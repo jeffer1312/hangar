@@ -2,7 +2,6 @@
 //! seguindo o mesmo padrão de `Jobs` do CLIProxyAPI (`hangar-managed-binary`).
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -12,6 +11,7 @@ use hangar_managed_binary::jobs::{self, Jobs, Progress};
 use reqwest::Client;
 use ring::digest::{Context as DigestContext, SHA256};
 use serde::Deserialize;
+use tokio::io::AsyncWriteExt;
 
 use super::detect::{self, InstallState};
 
@@ -23,6 +23,8 @@ const USER_AGENT: &str = concat!("Hangar/", env!("CARGO_PKG_VERSION"));
 const MAX_ARCHIVE_BYTES: u64 = 700 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
+const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(300);
+const CLI_STEP_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -156,24 +158,28 @@ async fn run_install(
         let client = http_client()?;
         let release = fetch_release(&client, release_api).await?;
         let tag = release.tag_name.clone();
-        let version = tag.trim_start_matches('v').to_owned();
+        let version = validate_version(tag.trim_start_matches('v'))?;
         let (asset_name, needs_sha) = browser_asset_name(std::env::consts::OS, std::env::consts::ARCH, &version)?;
         let asset = find_asset(&release, &asset_name)?;
+        let sha_name = format!("{asset_name}.sha256");
         let expected_sha = if needs_sha {
-            let sha_asset = find_asset(&release, &format!("{asset_name}.sha256"))?;
+            let sha_asset = find_asset(&release, &sha_name)?;
+            Some(fetch_sha256(&client, &sha_asset.browser_download_url).await?)
+        } else if let Ok(sha_asset) = find_asset(&release, &sha_name) {
             Some(fetch_sha256(&client, &sha_asset.browser_download_url).await?)
         } else {
             None
         };
         let tmp_dir = detect::managed_root(hangar_dir).join("tmp");
-        fs::create_dir_all(&tmp_dir)
+        tokio::fs::create_dir_all(&tmp_dir)
+            .await
             .map_err(|e| Failure::new("ardia_write_failed", format!("não criei pasta temporária: {e}")))?;
         let archive_path = tmp_dir.join(&asset_name);
         download_verified(&client, &asset.browser_download_url, &archive_path, expected_sha.as_deref()).await?;
 
         progress(Step::Extract);
         let extract_result = install_browser_archive(home, hangar_dir, &version, &archive_path).await;
-        let _ = fs::remove_file(&archive_path);
+        let _ = tokio::fs::remove_file(&archive_path).await;
         extract_result?;
         release_cache = Some(release);
         Outcome::Installed { tag }
@@ -182,9 +188,11 @@ async fn run_install(
     run_cli_and_skills(home, hangar_dir, release_cache.as_ref(), release_api, &progress).await?;
 
     if auto_enable {
-        if let Err(error) = super::save_enabled(hangar_dir, true) {
-            tracing::warn!(%error, "ardia: não consegui gravar preferência após instalar");
-        }
+        let dir = hangar_dir.to_path_buf();
+        tokio::task::spawn_blocking(move || super::save_enabled(&dir, true))
+            .await
+            .map_err(|e| Failure::new("ardia_save_failed", format!("falha interna ao ativar Ardia: {e}")))?
+            .map_err(|e| Failure::new("ardia_save_failed", format!("instalei o Ardia, mas não consegui ativá-lo: {e}")))?;
     }
     Ok(outcome)
 }
@@ -202,76 +210,113 @@ async fn run_cli_and_skills(
         let bundled = browser.path().and_then(detect::find_bundled_cli_dir);
         if let Some(cli_dir) = bundled {
             install_bundled_cli(home, &cli_dir).await?;
-        } else if cfg!(target_os = "linux") {
-            install_cli_from_release(home, hangar_dir, release, release_api).await?;
+        } else {
+            #[cfg(target_os = "linux")]
+            {
+                install_cli_from_release(home, hangar_dir, release, release_api).await?;
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (release, release_api);
+            }
         }
     }
+    let cli = detect::find_cli(home, std::env::var_os("PATH").as_deref())
+        .ok_or_else(|| Failure::new("ardia_cli_missing", "o navegador Ardia está presente, mas a CLI `ardia` não foi instalada nesta plataforma"))?;
+
     progress(Step::Skills);
-    if let Some(cli) = detect::find_cli(home, std::env::var_os("PATH").as_deref()) {
-        let _ = tokio::process::Command::new(&cli)
-            .args(["skills", "install", "--auto"])
-            .env("HOME", home)
-            .output()
-            .await;
+    let mut skills_cmd = tokio::process::Command::new(&cli);
+    skills_cmd
+        .args(["skills", "install", "--auto"])
+        .env("HOME", home)
+        .kill_on_drop(true);
+    match tokio::time::timeout(CLI_STEP_TIMEOUT, skills_cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => {}
+        Ok(Ok(out)) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            tracing::warn!(status = ?out.status.code(), stderr = stderr.trim(), "ardia: `ardia skills install --auto` falhou");
+        }
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "ardia: não consegui executar `ardia skills install --auto`");
+        }
+        Err(_) => {
+            tracing::warn!("ardia: `ardia skills install --auto` excedeu o prazo");
+        }
     }
     let home_copy = home.to_path_buf();
-    let _ = tokio::task::spawn_blocking(move || detect::sync_agent_skills(&home_copy)).await;
+    if let Err(error) = tokio::task::spawn_blocking(move || detect::sync_agent_skills(&home_copy)).await {
+        tracing::warn!(%error, "ardia: tarefa de sincronização da skill do Antigravity falhou");
+    }
     Ok(())
 }
 
 /// Instala a CLI usando o `ardia-cli-install.sh` e o `.tar.gz` já empacotados dentro do Ardia (offline, sem sudo).
 async fn install_bundled_cli(home: &Path, cli_dir: &Path) -> Result<(), Failure> {
-    let script = cli_dir.join("ardia-cli-install.sh");
-    let tarball = fs::read_dir(cli_dir)
-        .map_err(|e| Failure::new("ardia_cli_missing", format!("não li pasta cli/: {e}")))?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .find(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("ardia-cli-") && n.ends_with(".tar.gz"))
-        })
-        .ok_or_else(|| Failure::new("ardia_cli_missing", "pacote ardia-cli-*.tar.gz ausente em cli/"))?;
-    // O script lê o .sha256 ao lado quando `ARDIA_CLI_URL=file://...`; se o nome for `ardia-cli.sha256`,
-    // copiamos para `<tarball>.sha256` num diretório temporário para o script validar sem rede.
-    let stage = tempfile::tempdir()
-        .map_err(|e| Failure::new("ardia_write_failed", format!("não criei pasta da CLI: {e}")))?;
-    let staged_tar = stage.path().join(tarball.file_name().unwrap_or_default());
-    #[cfg(unix)]
-    let _ = std::os::unix::fs::symlink(&tarball, &staged_tar);
     #[cfg(not(unix))]
-    fs::copy(&tarball, &staged_tar)
-        .map_err(|e| Failure::new("ardia_write_failed", format!("não preparei pacote da CLI: {e}")))?;
-
-    let sha_target = PathBuf::from(format!("{}.sha256", staged_tar.display()));
-    let bundled_sha = cli_dir.join("ardia-cli.sha256");
-    if bundled_sha.is_file() {
-        let _ = fs::copy(&bundled_sha, &sha_target);
-    } else {
-        let hash = sha256_file(&tarball)?;
-        fs::write(&sha_target, format!("{hash}  {}\n", tarball.file_name().unwrap_or_default().to_string_lossy()))
-            .map_err(|e| Failure::new("ardia_write_failed", format!("não gravei sha256 da CLI: {e}")))?;
+    {
+        let _ = (home, cli_dir);
+        return Err(Failure::new("ardia_cli_missing", "instalador empacotado .sh da CLI não roda neste sistema"));
     }
+    #[cfg(unix)]
+    {
+        let script = cli_dir.join("ardia-cli-install.sh");
+        let tarball = fs::read_dir(cli_dir)
+            .map_err(|e| Failure::new("ardia_cli_missing", format!("não li pasta cli/: {e}")))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("ardia-cli-") && n.ends_with(".tar.gz"))
+            })
+            .ok_or_else(|| Failure::new("ardia_cli_missing", "pacote ardia-cli-*.tar.gz ausente em cli/"))?;
+        let canonical_tar = tarball.canonicalize()
+            .map_err(|e| Failure::new("ardia_write_failed", format!("não resolvi caminho do pacote da CLI: {e}")))?;
+        let stage = tempfile::tempdir()
+            .map_err(|e| Failure::new("ardia_write_failed", format!("não criei pasta da CLI: {e}")))?;
+        let staged_tar = stage.path().join(tarball.file_name().unwrap_or_default());
+        std::os::unix::fs::symlink(&canonical_tar, &staged_tar)
+            .map_err(|e| Failure::new("ardia_write_failed", format!("não preparei link do pacote da CLI: {e}")))?;
 
-    let url = format!("file://{}", staged_tar.display());
-    let out = tokio::process::Command::new("sh")
-        .arg(&script)
-        .env("HOME", home)
-        .env("ARDIA_CLI_URL", url)
-        .env("ARDIA_CLI_BIN_DIR", home.join(".local/bin"))
-        .output()
-        .await
-        .map_err(|e| Failure::new("ardia_cli_failed", format!("não consegui rodar instalador da CLI: {e}")))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let detail = [stderr.trim(), stdout.trim()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" | ");
-        return Err(Failure::new("ardia_cli_failed", if detail.is_empty() { "instalador da CLI falhou".into() } else { detail }));
+        let sha_target = PathBuf::from(format!("{}.sha256", staged_tar.display()));
+        let bundled_sha = cli_dir.join("ardia-cli.sha256");
+        if bundled_sha.is_file() {
+            fs::copy(&bundled_sha, &sha_target)
+                .map_err(|e| Failure::new("ardia_write_failed", format!("não copiei checksum da CLI: {e}")))?;
+        } else {
+            let tar_copy = canonical_tar.clone();
+            let hash = tokio::task::spawn_blocking(move || sha256_file(&tar_copy))
+                .await
+                .map_err(|e| Failure::new("ardia_write_failed", format!("falha ao calcular SHA-256 da CLI: {e}")))??;
+            fs::write(&sha_target, format!("{hash}  {}\n", tarball.file_name().unwrap_or_default().to_string_lossy()))
+                .map_err(|e| Failure::new("ardia_write_failed", format!("não gravei sha256 da CLI: {e}")))?;
+        }
+
+        let url = reqwest::Url::from_file_path(&staged_tar)
+            .map_err(|()| Failure::new("ardia_write_failed", "não montei URL file:// da CLI"))?
+            .to_string();
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg(&script)
+            .env("HOME", home)
+            .env("ARDIA_CLI_URL", url)
+            .env("ARDIA_CLI_BIN_DIR", home.join(".local/bin"))
+            .kill_on_drop(true);
+        let out = tokio::time::timeout(CLI_STEP_TIMEOUT, cmd.output())
+            .await
+            .map_err(|_| Failure::new("ardia_cli_failed", "instalador da CLI excedeu o tempo limite"))?
+            .map_err(|e| Failure::new("ardia_cli_failed", format!("não consegui rodar instalador da CLI: {e}")))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let detail = [stderr.trim(), stdout.trim()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" | ");
+            return Err(Failure::new("ardia_cli_failed", if detail.is_empty() { "instalador da CLI falhou".into() } else { detail }));
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 /// Fallback: baixa `ardia-cli-<ver>-linux-<arch>.tar.gz` da release do GitHub quando não há pasta `cli/` local.
+#[cfg(target_os = "linux")]
 async fn install_cli_from_release(
     home: &Path,
     hangar_dir: &Path,
@@ -287,7 +332,7 @@ async fn install_cli_from_release(
             &fetched
         }
     };
-    let version = release.tag_name.trim_start_matches('v');
+    let version = validate_version(release.tag_name.trim_start_matches('v'))?;
     let arch = match std::env::consts::ARCH {
         "x86_64" => "x64",
         "aarch64" => "arm64",
@@ -299,49 +344,72 @@ async fn install_cli_from_release(
     let expected_sha = fetch_sha256(&client, &sha_asset.browser_download_url).await?;
 
     let tmp_dir = detect::managed_root(hangar_dir).join("tmp");
-    fs::create_dir_all(&tmp_dir)
+    tokio::fs::create_dir_all(&tmp_dir)
+        .await
         .map_err(|e| Failure::new("ardia_write_failed", format!("não criei pasta temporária: {e}")))?;
     let tar_path = tmp_dir.join(&asset_name);
     download_verified(&client, &asset.browser_download_url, &tar_path, Some(&expected_sha)).await?;
 
     let cli_home = home.join(".local/share/ardia/cli");
-    let dest = cli_home.join(version);
+    let dest = cli_home.join(&version);
     let staging = cli_home.join(format!("{version}.partial"));
-    let _ = fs::remove_dir_all(&staging);
-    fs::create_dir_all(&staging)
-        .map_err(|e| Failure::new("ardia_write_failed", format!("não criei pasta da CLI: {e}")))?;
-    let status = tokio::process::Command::new("tar")
-        .args(["-xzf"])
-        .arg(&tar_path)
-        .arg("-C")
-        .arg(&staging)
-        .status()
+    remove_dir_blocking(&staging).await;
+    tokio::fs::create_dir_all(&staging)
         .await
+        .map_err(|e| Failure::new("ardia_write_failed", format!("não criei pasta da CLI: {e}")))?;
+    let mut tar_cmd = tokio::process::Command::new("tar");
+    tar_cmd.args(["-xzf"]).arg(&tar_path).arg("-C").arg(&staging).kill_on_drop(true);
+    let status = tokio::time::timeout(SUBPROCESS_TIMEOUT, tar_cmd.status())
+        .await
+        .map_err(|_| Failure::new("ardia_extract_failed", "tar excedeu o prazo ao extrair a CLI"))?
         .map_err(|e| Failure::new("ardia_extract_failed", format!("tar falhou ao extrair a CLI: {e}")))?;
-    let _ = fs::remove_file(&tar_path);
+    let _ = tokio::fs::remove_file(&tar_path).await;
     if !status.success() {
-        let _ = fs::remove_dir_all(&staging);
+        remove_dir_blocking(&staging).await;
         return Err(Failure::new("ardia_extract_failed", "tar retornou erro ao extrair a CLI"));
     }
-    let _ = fs::remove_dir_all(&dest);
-    fs::rename(&staging, &dest)
-        .map_err(|e| Failure::new("ardia_write_failed", format!("não movi a CLI extraída: {e}")))?;
+    let home_copy = home.to_path_buf();
+    let staging_copy = staging.clone();
+    let dest_copy = dest.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), Failure> {
+        let _ = fs::remove_dir_all(&dest_copy);
+        fs::rename(&staging_copy, &dest_copy)
+            .map_err(|e| Failure::new("ardia_write_failed", format!("não movi a CLI extraída: {e}")))?;
+        let cli_bin = find_executable_named(&dest_copy, "ardia")
+            .ok_or_else(|| Failure::new("ardia_cli_missing", "binário ardia ausente dentro do pacote da CLI"))?;
+        let current = cli_home.join("current");
+        let current_tmp = cli_home.join("current.new");
+        let _ = fs::remove_file(&current_tmp);
+        if fs::symlink_metadata(&current).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()) {
+            fs::remove_dir_all(&current)
+                .map_err(|e| Failure::new("ardia_write_failed", format!("não removi pasta current antiga da CLI: {e}")))?;
+        }
+        std::os::unix::fs::symlink(&dest_copy, &current_tmp)
+            .map_err(|e| Failure::new("ardia_write_failed", format!("não criei symlink current da CLI: {e}")))?;
+        fs::rename(&current_tmp, &current)
+            .map_err(|e| Failure::new("ardia_write_failed", format!("não atualizei symlink current da CLI: {e}")))?;
 
-    let cli_bin = find_file_named(&dest, "ardia")
-        .ok_or_else(|| Failure::new("ardia_cli_missing", "binário ardia ausente dentro do pacote da CLI"))?;
-    let current = cli_home.join("current");
-    let _ = fs::remove_file(&current);
-    #[cfg(unix)]
-    {
-        let _ = std::os::unix::fs::symlink(&dest, &current);
-        let bin_dir = home.join(".local/bin");
+        let bin_dir = home_copy.join(".local/bin");
         fs::create_dir_all(&bin_dir)
             .map_err(|e| Failure::new("ardia_write_failed", format!("não criei ~/.local/bin: {e}")))?;
         let link = bin_dir.join("ardia");
-        let _ = fs::remove_file(&link);
-        std::os::unix::fs::symlink(&cli_bin, &link)
-            .map_err(|e| Failure::new("ardia_write_failed", format!("não criei link ~/.local/bin/ardia: {e}")))?;
-    }
+        match fs::symlink_metadata(&link) {
+            Ok(meta) if !meta.file_type().is_symlink() => {
+                return Err(Failure::new("ardia_write_failed", "~/.local/bin/ardia já existe como arquivo próprio; não sobrescrevi"));
+            }
+            Ok(_) | Err(_) => {
+                let link_tmp = bin_dir.join(".ardia.new");
+                let _ = fs::remove_file(&link_tmp);
+                std::os::unix::fs::symlink(&cli_bin, &link_tmp)
+                    .map_err(|e| Failure::new("ardia_write_failed", format!("não criei link ~/.local/bin/ardia: {e}")))?;
+                fs::rename(&link_tmp, &link)
+                    .map_err(|e| Failure::new("ardia_write_failed", format!("não atualizei ~/.local/bin/ardia: {e}")))?;
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| Failure::new("ardia_write_failed", format!("falha interna ao finalizar CLI: {e}")))??;
     Ok(())
 }
 
@@ -356,90 +424,122 @@ async fn install_browser_archive(
         let versions = detect::managed_root(hangar_dir).join("versions");
         let staging = versions.join(format!("{version}.partial"));
         let final_dir = versions.join(version);
-        let _ = fs::remove_dir_all(&staging);
-        fs::create_dir_all(&staging)
-            .map_err(|e| Failure::new("ardia_write_failed", format!("não criei pasta de extração: {e}")))?;
-        let out = tokio::process::Command::new("tar")
-            .args(["-xJf"])
-            .arg(archive)
-            .arg("-C")
-            .arg(&staging)
-            .output()
+        remove_dir_blocking(&staging).await;
+        tokio::fs::create_dir_all(&staging)
             .await
+            .map_err(|e| Failure::new("ardia_write_failed", format!("não criei pasta de extração: {e}")))?;
+        let mut tar_cmd = tokio::process::Command::new("tar");
+        tar_cmd.args(["-xJf"]).arg(archive).arg("-C").arg(&staging).kill_on_drop(true);
+        let out = tokio::time::timeout(SUBPROCESS_TIMEOUT, tar_cmd.output())
+            .await
+            .map_err(|_| Failure::new("ardia_extract_failed", "tar excedeu o prazo ao extrair o Ardia"))?
             .map_err(|e| Failure::new("ardia_extract_failed", format!("não consegui rodar tar: {e}")))?;
         if !out.status.success() {
-            let _ = fs::remove_dir_all(&staging);
+            remove_dir_blocking(&staging).await;
             let stderr = String::from_utf8_lossy(&out.stderr);
             return Err(Failure::new("ardia_extract_failed", format!("tar falhou ao extrair o Ardia: {}", stderr.trim())));
         }
-        // O tarball pode extrair diretamente ou dentro de uma subpasta (ex.: `ardia/`).
-        let payload = find_ardia_payload_dir(&staging)
-            .ok_or_else(|| {
+        let home_copy = home.to_path_buf();
+        let managed_root = detect::managed_root(hangar_dir);
+        let version_owned = version.to_owned();
+        tokio::task::spawn_blocking(move || -> Result<(), Failure> {
+            // O tarball pode extrair diretamente ou dentro de uma subpasta (ex.: `ardia/`).
+            let payload = find_ardia_payload_dir(&staging)
+                .ok_or_else(|| {
+                    let _ = fs::remove_dir_all(&staging);
+                    Failure::new("ardia_binary_missing", "executável ardia não encontrado dentro do pacote")
+                })?;
+            let _ = fs::remove_dir_all(&final_dir);
+            if payload == staging {
+                fs::rename(&staging, &final_dir)
+                    .map_err(|e| Failure::new("ardia_write_failed", format!("não movi a versão extraída: {e}")))?;
+            } else {
+                fs::rename(&payload, &final_dir)
+                    .map_err(|e| Failure::new("ardia_write_failed", format!("não movi a subpasta extraída: {e}")))?;
                 let _ = fs::remove_dir_all(&staging);
-                Failure::new("ardia_binary_missing", "executável ardia não encontrado dentro do pacote")
-            })?;
-        let _ = fs::remove_dir_all(&final_dir);
-        if payload == staging {
-            fs::rename(&staging, &final_dir)
-                .map_err(|e| Failure::new("ardia_write_failed", format!("não movi a versão extraída: {e}")))?;
-        } else {
-            fs::rename(&payload, &final_dir)
-                .map_err(|e| Failure::new("ardia_write_failed", format!("não movi a subpasta extraída: {e}")))?;
-            let _ = fs::remove_dir_all(&staging);
-        }
-        if !final_dir.join("VERSION").is_file() {
-            let _ = fs::write(final_dir.join("VERSION"), format!("{version}\n"));
-        }
-        let current = detect::managed_root(hangar_dir).join("current");
-        let current_tmp = detect::managed_root(hangar_dir).join("current.new");
-        let _ = fs::remove_file(&current_tmp);
-        std::os::unix::fs::symlink(&final_dir, &current_tmp)
-            .map_err(|e| Failure::new("ardia_write_failed", format!("não criei symlink current: {e}")))?;
-        fs::rename(&current_tmp, &current)
-            .map_err(|e| Failure::new("ardia_write_failed", format!("não atualizei symlink current: {e}")))?;
-        install_linux_user_shortcut(home, &current);
+            }
+            if !final_dir.join("VERSION").is_file() {
+                fs::write(final_dir.join("VERSION"), format!("{version_owned}\n"))
+                    .map_err(|e| Failure::new("ardia_write_failed", format!("não gravei VERSION do Ardia: {e}")))?;
+            }
+            let current = managed_root.join("current");
+            let current_tmp = managed_root.join("current.new");
+            let _ = fs::remove_file(&current_tmp);
+            std::os::unix::fs::symlink(&final_dir, &current_tmp)
+                .map_err(|e| Failure::new("ardia_write_failed", format!("não criei symlink current: {e}")))?;
+            fs::rename(&current_tmp, &current)
+                .map_err(|e| Failure::new("ardia_write_failed", format!("não atualizei symlink current: {e}")))?;
+            install_linux_user_shortcut(&home_copy, &current);
+            Ok(())
+        })
+        .await
+        .map_err(|e| Failure::new("ardia_write_failed", format!("falha interna ao finalizar extração: {e}")))??;
         Ok(())
     }
     #[cfg(target_os = "macos")]
     {
         let apps = home.join("Applications");
-        fs::create_dir_all(&apps)
+        tokio::fs::create_dir_all(&apps)
+            .await
             .map_err(|e| Failure::new("ardia_write_failed", format!("não criei ~/Applications: {e}")))?;
         let staging = detect::managed_root(hangar_dir).join(format!("stage-{version}"));
-        let _ = fs::remove_dir_all(&staging);
-        fs::create_dir_all(&staging)
-            .map_err(|e| Failure::new("ardia_write_failed", format!("não criei pasta de extração: {e}")))?;
-        let out = tokio::process::Command::new("ditto")
-            .args(["-xk"])
-            .arg(archive)
-            .arg(&staging)
-            .output()
+        remove_dir_blocking(&staging).await;
+        tokio::fs::create_dir_all(&staging)
             .await
+            .map_err(|e| Failure::new("ardia_write_failed", format!("não criei pasta de extração: {e}")))?;
+        let mut ditto = tokio::process::Command::new("ditto");
+        ditto.args(["-xk"]).arg(archive).arg(&staging).kill_on_drop(true);
+        let out = tokio::time::timeout(SUBPROCESS_TIMEOUT, ditto.output())
+            .await
+            .map_err(|_| Failure::new("ardia_extract_failed", "ditto excedeu o prazo ao extrair Ardia.app"))?
             .map_err(|e| Failure::new("ardia_extract_failed", format!("ditto falhou: {e}")))?;
         if !out.status.success() {
-            let _ = fs::remove_dir_all(&staging);
+            remove_dir_blocking(&staging).await;
             return Err(Failure::new("ardia_extract_failed", "não consegui extrair Ardia.app"));
         }
         let extracted_app = staging.join("Ardia.app");
         if !extracted_app.is_dir() {
-            let _ = fs::remove_dir_all(&staging);
+            remove_dir_blocking(&staging).await;
             return Err(Failure::new("ardia_binary_missing", "Ardia.app não encontrado no pacote"));
         }
-        let _ = fs::write(extracted_app.join(".hangar-managed"), format!("{version}\n"));
-        let dest = apps.join("Ardia.app");
-        let _ = fs::remove_dir_all(&dest);
-        fs::rename(&extracted_app, &dest)
-            .map_err(|e| Failure::new("ardia_write_failed", format!("não movi Ardia.app: {e}")))?;
-        let _ = fs::remove_dir_all(&staging);
+        // Confere a assinatura do bundle antes de mover para ~/Applications (e grava a marca fora do .app).
+        let mut verify = tokio::process::Command::new("codesign");
+        verify.args(["--verify", "--deep", "--strict"]).arg(&extracted_app).kill_on_drop(true);
+        let sig = tokio::time::timeout(CLI_STEP_TIMEOUT, verify.output())
+            .await
+            .map_err(|_| Failure::new("ardia_signature_invalid", "verificação codesign excedeu o prazo"))?
+            .map_err(|e| Failure::new("ardia_signature_invalid", format!("não consegui verificar assinatura do Ardia.app: {e}")))?;
+        if !sig.status.success() {
+            remove_dir_blocking(&staging).await;
+            let stderr = String::from_utf8_lossy(&sig.stderr);
+            return Err(Failure::new("ardia_signature_invalid", format!("assinatura do Ardia.app inválida: {}", stderr.trim())));
+        }
+        let managed_root = detect::managed_root(hangar_dir);
+        let version_owned = version.to_owned();
+        tokio::task::spawn_blocking(move || -> Result<(), Failure> {
+            let dest = apps.join("Ardia.app");
+            let _ = fs::remove_dir_all(&dest);
+            fs::rename(&extracted_app, &dest)
+                .map_err(|e| Failure::new("ardia_write_failed", format!("não movi Ardia.app: {e}")))?;
+            fs::create_dir_all(&managed_root)
+                .map_err(|e| Failure::new("ardia_write_failed", format!("não criei pasta gerenciada do Ardia: {e}")))?;
+            fs::write(managed_root.join("macos-managed"), format!("{version_owned}\n"))
+                .map_err(|e| Failure::new("ardia_write_failed", format!("não gravei marca gerenciada do Ardia: {e}")))?;
+            let _ = fs::remove_dir_all(&staging);
+            Ok(())
+        })
+        .await
+        .map_err(|e| Failure::new("ardia_write_failed", format!("falha interna ao mover Ardia.app: {e}")))??;
         Ok(())
     }
     #[cfg(target_os = "windows")]
     {
         let _ = (home, hangar_dir, version);
-        let out = tokio::process::Command::new(archive)
-            .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
-            .output()
+        let mut setup = tokio::process::Command::new(archive);
+        setup.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]).kill_on_drop(true);
+        let out = tokio::time::timeout(SUBPROCESS_TIMEOUT, setup.output())
             .await
+            .map_err(|_| Failure::new("ardia_extract_failed", "instalador do Ardia excedeu o prazo"))?
             .map_err(|e| Failure::new("ardia_extract_failed", format!("não consegui rodar o instalador: {e}")))?;
         if !out.status.success() {
             return Err(Failure::new("ardia_extract_failed", format!("instalador retornou código {:?}", out.status.code())));
@@ -451,6 +551,25 @@ async fn install_browser_archive(
         let _ = (home, hangar_dir, version, archive);
         Err(Failure::new("ardia_unsupported_platform", "plataforma não suportada"))
     }
+}
+
+async fn remove_dir_blocking(path: &Path) {
+    let target = path.to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || { let _ = fs::remove_dir_all(&target); }).await;
+}
+
+/// Garante que a tag de release vinda do GitHub seja segura para compor caminhos (sem `..`, `/` nem `\`).
+pub(crate) fn validate_version(raw: &str) -> Result<String, Failure> {
+    let trimmed = raw.trim();
+    let valid = !trimmed.is_empty()
+        && trimmed.len() <= 64
+        && !trimmed.starts_with('.')
+        && !trimmed.contains("..")
+        && trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+    if !valid {
+        return Err(Failure::new("ardia_version_invalid", format!("versão inválida na release: {raw}")));
+    }
+    Ok(trimmed.to_owned())
 }
 
 #[cfg(target_os = "linux")]
@@ -496,16 +615,25 @@ fn find_ardia_payload_dir(root: &Path) -> Option<PathBuf> {
     None
 }
 
-fn find_file_named(root: &Path, name: &str) -> Option<PathBuf> {
+#[cfg(target_os = "linux")]
+fn find_executable_named(root: &Path, name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let is_exec = |p: &Path| fs::metadata(p).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0));
+    let direct_bin = root.join("bin").join(name);
+    if is_exec(&direct_bin) {
+        return Some(direct_bin);
+    }
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else { continue };
         for entry in entries.filter_map(Result::ok) {
+            let Ok(ft) = entry.file_type() else { continue };
             let p = entry.path();
-            if p.is_file() && p.file_name().and_then(|n| n.to_str()) == Some(name) {
+            if ft.is_file() && p.file_name().and_then(|n| n.to_str()) == Some(name) && is_exec(&p) {
                 return Some(p);
             }
-            if p.is_dir() {
+            // Não segue symlinks de diretório (evita loop infinito em tarball malformado).
+            if ft.is_dir() {
                 stack.push(p);
             }
         }
@@ -534,9 +662,18 @@ fn find_asset<'a>(release: &'a GithubRelease, name: &str) -> Result<&'a GithubAs
 }
 
 fn http_client() -> Result<Client, Failure> {
-    Client::builder()
+    hangar_core::net::http_client()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 {
+                attempt.error("muitos redirecionamentos")
+            } else if attempt.url().scheme() != "https" {
+                attempt.error("redirecionamento fora de HTTPS recusado")
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
         .map_err(|e| Failure::new("ardia_download_failed", format!("cliente HTTP indisponível: {e}")))
 }
@@ -586,7 +723,7 @@ pub(crate) fn parse_sha256(text: &str) -> Option<String> {
 
 async fn download_verified(client: &Client, url: &str, dest: &Path, expected_sha: Option<&str>) -> Result<(), Failure> {
     let partial = dest.with_extension("partial");
-    let _ = fs::remove_file(&partial);
+    let _ = tokio::fs::remove_file(&partial).await;
     let response = client
         .get(url)
         .timeout(DOWNLOAD_TIMEOUT)
@@ -596,42 +733,60 @@ async fn download_verified(client: &Client, url: &str, dest: &Path, expected_sha
     if !response.status().is_success() {
         return Err(Failure::new("ardia_download_failed", format!("download retornou HTTP {}", response.status().as_u16())));
     }
-    let mut file = fs::File::create(&partial)
+    let mut file = tokio::fs::File::create(&partial)
+        .await
         .map_err(|e| Failure::new("ardia_write_failed", format!("não criei arquivo temporário: {e}")))?;
     let mut hasher = DigestContext::new(&SHA256);
     let mut written: u64 = 0;
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| {
-            let _ = fs::remove_file(&partial);
-            Failure::new("ardia_download_failed", format!("download interrompido: {e}"))
-        })?;
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(e) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&partial).await;
+                return Err(Failure::new("ardia_download_failed", format!("download interrompido: {e}")));
+            }
+        };
         written = written.saturating_add(chunk.len() as u64);
         if written > MAX_ARCHIVE_BYTES {
-            let _ = fs::remove_file(&partial);
+            drop(file);
+            let _ = tokio::fs::remove_file(&partial).await;
             return Err(Failure::new("ardia_download_too_large", "arquivo maior que o limite esperado"));
         }
         hasher.update(&chunk);
-        file.write_all(&chunk).map_err(|e| {
-            let _ = fs::remove_file(&partial);
-            Failure::new("ardia_write_failed", format!("falha ao gravar download: {e}"))
-        })?;
+        if let Err(e) = file.write_all(&chunk).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&partial).await;
+            return Err(Failure::new("ardia_write_failed", format!("falha ao gravar download: {e}")));
+        }
+    }
+    if let Err(e) = file.flush().await {
+        drop(file);
+        let _ = tokio::fs::remove_file(&partial).await;
+        return Err(Failure::new("ardia_write_failed", format!("falha ao gravar download: {e}")));
     }
     drop(file);
     let actual = hex_lower(hasher.finish().as_ref());
     if let Some(expected) = expected_sha {
         if actual != expected.to_ascii_lowercase() {
-            let _ = fs::remove_file(&partial);
+            let _ = tokio::fs::remove_file(&partial).await;
             return Err(Failure::new("ardia_hash_mismatch", format!("SHA-256 divergente (esperado {expected}, obtido {actual})")));
         }
     }
-    fs::rename(&partial, dest).map_err(|e| {
-        let _ = fs::remove_file(&partial);
-        Failure::new("ardia_write_failed", format!("não movi arquivo baixado: {e}"))
-    })?;
+    let from = partial.clone();
+    let to = dest.to_path_buf();
+    tokio::task::spawn_blocking(move || hangar_core::fs::replace(&from, &to))
+        .await
+        .map_err(|e| Failure::new("ardia_write_failed", format!("falha interna ao mover download: {e}")))?
+        .map_err(|e| {
+            let _ = fs::remove_file(&partial);
+            Failure::new("ardia_write_failed", format!("não movi arquivo baixado: {e}"))
+        })?;
     Ok(())
 }
 
+#[cfg(unix)]
 fn sha256_file(path: &Path) -> Result<String, Failure> {
     let mut file = fs::File::open(path)
         .map_err(|e| Failure::new("ardia_write_failed", format!("não abri arquivo para SHA-256: {e}")))?;
@@ -697,5 +852,16 @@ mod tests {
         let flat = tempfile::tempdir().unwrap();
         fs::write(flat.path().join("ardia"), b"bin").unwrap();
         assert_eq!(find_ardia_payload_dir(flat.path()), Some(flat.path().to_path_buf()));
+    }
+
+    #[test]
+    fn validate_version_rejects_path_traversal_and_accepts_semver() {
+        assert_eq!(validate_version("0.2.52").unwrap(), "0.2.52");
+        assert_eq!(validate_version("0.2.52-rc.1").unwrap(), "0.2.52-rc.1");
+        assert!(validate_version("").is_err());
+        assert!(validate_version("../evil").is_err());
+        assert!(validate_version("0.2/../../x").is_err());
+        assert!(validate_version("0.2\\evil").is_err());
+        assert!(validate_version(".hidden").is_err());
     }
 }

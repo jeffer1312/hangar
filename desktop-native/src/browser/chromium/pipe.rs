@@ -143,8 +143,6 @@ pub struct Browser {
     /// Porta do SOCKS de um servidor remoto → contexto com esse proxy, um só para todas as sessões dele: os cookies de
     /// `localhost` de lá não se misturam com os daqui. Vivem enquanto o processo vive.
     proxied: RefCell<HashMap<u16, Shared<LocalBoxFuture<'static, Result<String, String>>>>>,
-    /// Portas cujo contexto remoto já recebeu os cookies do perfil padrão (`auto_browser_login`).
-    proxied_seeded: RefCell<HashSet<u16>>,
     downloads: RefCell<Downloads>,
     _drain: RefCell<Option<Task<()>>>,
 }
@@ -229,13 +227,16 @@ fn download_behavior(staging: Option<&str>, watch: bool, context: Option<&str>) 
 /// Cookie de `localhost` / loopback nunca é copiado entre máquinas: cada servidor remoto preserva o próprio `localhost`.
 fn is_loopback_cookie(cookie: &Value) -> bool {
     let host = match cookie["domain"].as_str() {
-        Some(d) => d.trim_start_matches('.').to_ascii_lowercase(),
+        Some(d) => d.trim_start_matches('.').trim_end_matches('.').to_ascii_lowercase(),
         None => match cookie["url"].as_str().and_then(|u| url::Url::parse(u).ok()).and_then(|u| u.host_str().map(str::to_owned)) {
-            Some(h) => h.to_ascii_lowercase(),
+            Some(h) => h.trim_end_matches('.').to_ascii_lowercase(),
             None => return false,
         },
     };
-    host == "localhost" || host.ends_with(".localhost") || host == "127.0.0.1" || host == "::1" || host == "[::1]"
+    let clean = host.trim_start_matches('[').trim_end_matches(']');
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || clean.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Grava `cookies` num contexto do Chromium pelo endpoint do Browser (`None` = perfil padrão em disco).
@@ -243,11 +244,16 @@ async fn set_context_cookies(browser: &Browser, context: Option<&str>, cookies: 
     if cookies.is_empty() { return; }
     let mut batch = json!({"cookies": cookies});
     if let Some(ctx) = context { batch["browserContextId"] = ctx.into(); }
-    if browser.call(None, "Storage.setCookies", batch).await.is_ok() { return; }
-    for cookie in cookies {
-        let mut one = json!({"cookies": [cookie]});
-        if let Some(ctx) = context { one["browserContextId"] = ctx.into(); }
-        let _ = browser.call(None, "Storage.setCookies", one).await;
+    if let Err(err) = browser.call(None, "Storage.setCookies", batch).await {
+        let mut written = 0usize;
+        for cookie in cookies {
+            let mut one = json!({"cookies": [cookie]});
+            if let Some(ctx) = context { one["browserContextId"] = ctx.into(); }
+            if browser.call(None, "Storage.setCookies", one).await.is_ok() { written += 1; }
+        }
+        if written == 0 {
+            eprintln!("[nav] cookies: falha ao gravar {} cookie(s) no contexto ({err})", cookies.len());
+        }
     }
 }
 
@@ -311,6 +317,14 @@ thread_local! {
 }
 
 impl Browser {
+    /// Aguarda fora da thread da UI um processo anterior do mesmo perfil soltar o `SingletonLock`.
+    pub async fn wait_previous_exit(kind: Kind, background: &BackgroundExecutor) {
+        let prev = lock(&EXITING)[kind as usize].take();
+        if let Some(handle) = prev {
+            background.spawn(async move { let _ = handle.join(); }).await;
+        }
+    }
+
     /// Segura o processo `Kind::Panel` por `PANEL_SWAP_HOLD` para sobreviver à troca de motor da única aba aberta.
     pub fn hold_panel_briefly(executor: &ForegroundExecutor, background: &BackgroundExecutor) {
         let Some(browser) = Self::current(Kind::Panel) else { return };
@@ -481,11 +495,6 @@ impl Browser {
 
     /// Processo, thread de leitura e entrega dos eventos; nenhuma espera pelo CDP.
     fn spawn(bin: &Path, profile: &Path, kind: Kind, scale: f32, executor: &ForegroundExecutor) -> Result<Rc<Browser>, String> {
-        // Se um Chromium anterior deste mesmo perfil acabou de fechar, espera ele soltar o `SingletonLock` antes de
-        // subir outro (sem isto o novo sai na hora com código 21).
-        if let Some(prev) = lock(&EXITING)[kind as usize].take() {
-            let _ = prev.join();
-        }
         let launched = launch::spawn(bin, profile, scale, kind == Kind::Panel)
             .map_err(|e| format!("o Chromium ({}) nao abriu: {e}", bin.display()))?;
         let wire = Wire::new(launched.writer, Some(launched.child));
@@ -498,7 +507,7 @@ impl Browser {
             wire, kind, scale, is_shell: launch::is_shell(bin), handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(), ready: RefCell::new(None),
             ardia_sync: RefCell::new(None), version: RefCell::new(Value::Null), auto_sessions: RefCell::default(), proxied: RefCell::default(),
-            proxied_seeded: RefCell::default(), downloads: RefCell::new(Downloads::new()), _drain: RefCell::new(None),
+            downloads: RefCell::new(Downloads::new()), _drain: RefCell::new(None),
         });
         let weak = Rc::downgrade(&browser);
         *browser._drain.borrow_mut() = Some(executor.spawn(async move {
@@ -527,60 +536,49 @@ impl Browser {
     }
 
     /// O contexto com o SOCKS em `port` e o `bypass` daquele listener (cada porta é de um modo só). Aberturas
-    /// simultâneas esperam a mesma criação; a que falhou sai do mapa para a próxima tentar de novo.
-    pub fn proxied_context(self: &Rc<Self>, port: u16, bypass: &'static str) -> impl Future<Output = Result<String, String>> + use<> {
+    /// simultâneas esperam a mesma criação (incluindo semeadura dos cookies); a que falhou sai do mapa para a próxima
+    /// tentar de novo.
+    pub fn proxied_context(self: &Rc<Self>, port: u16, bypass: &'static str, background: &BackgroundExecutor) -> impl Future<Output = Result<String, String>> + use<> {
         let shared = self.proxied.borrow_mut().entry(port).or_insert_with(|| {
             let call = self.call(None, "Target.createBrowserContext",
                 json!({"proxyServer": format!("socks5://127.0.0.1:{port}"), "proxyBypassList": bypass}));
             let weak = Rc::downgrade(self);
+            let bg = background.clone();
             async move {
                 let created = call.await.and_then(|r| r["browserContextId"].as_str().map(str::to_owned).ok_or_else(|| "createBrowserContext sem id".into()));
                 if created.is_err() && let Some(browser) = weak.upgrade() { browser.proxied.borrow_mut().remove(&port); }
-                // O download é por contexto: o do servidor remoto não herda o do perfil. A pasta é lida agora: ela pode ter
-                // voltado enquanto o contexto nascia.
                 if let Ok(context) = &created && let Some(browser) = weak.upgrade() {
                     let staging = browser.downloads.borrow().dirs.as_ref().and_then(|(_, staging)| staging.to_str().map(str::to_owned));
                     let behavior = browser.call(None, "Browser.setDownloadBehavior", download_behavior(staging.as_deref(), true, Some(context.as_str())));
-                    drop(browser);
                     if let Err(e) = behavior.await { diary_line(&format!("[nav] download no contexto do servidor remoto: {e}")); }
+                    // Máquinas do próprio dono (convidados/pares externos nunca recebem o canal do navegador):
+                    // herdam os logins externos (exceto loopback) do perfil principal antes da 1ª aba abrir.
+                    let _ = futures::future::select(std::pin::pin!(browser.ardia_sync()), std::pin::pin!(bg.timer(Duration::from_secs(2)))).await;
+                    match browser.call(None, "Storage.getCookies", json!({})).await {
+                        Ok(reply) => {
+                            let cookies: Vec<Value> = reply["cookies"].as_array().into_iter().flatten()
+                                .map(crate::browser::chrome_import::to_param)
+                                .filter(|c| !is_loopback_cookie(c))
+                                .collect();
+                            set_context_cookies(&browser, Some(context), &cookies).await;
+                        }
+                        Err(e) => eprintln!("[nav] cookies: falha ao ler perfil para o contexto remoto: {e}"),
+                    }
                 }
                 created
             }.boxed_local().shared()
         }).clone();
-        let weak = Rc::downgrade(self);
-        async move {
-            let context = shared.await?;
-            // Máquinas do próprio dono (convidados/pares externos nunca recebem o canal do navegador):
-            // herdam os logins externos (exceto loopback) do perfil principal, tanto para o usuário quanto para o agente.
-            if let Some(browser) = weak.upgrade()
-                && browser.proxied_seeded.borrow_mut().insert(port)
-            {
-                let sync = browser.ardia_sync();
-                sync.await;
-                if let Ok(reply) = browser.call(None, "Storage.getCookies", json!({})).await {
-                    let cookies: Vec<Value> = reply["cookies"].as_array().into_iter().flatten()
-                        .map(crate::browser::chrome_import::to_param)
-                        .filter(|c| !is_loopback_cookie(c))
-                        .collect();
-                    set_context_cookies(&browser, Some(&context), &cookies).await;
-                }
-            }
-            Ok(context)
-        }
+        shared
     }
 
     /// Espelha cookies trazidos manualmente (exceto loopback) no perfil principal em disco e nos contextos remotos
-    /// já semeados, para que nunca se percam ao reiniciar o app nem ao alternar entre usuário e agente.
+    /// ativos, para que nunca se percam ao reiniciar o app nem ao alternar entre usuário e agente.
     pub async fn mirror_cookies(self: &Rc<Self>, cookies: &[Value]) {
         let external: Vec<Value> = cookies.iter().filter(|c| !is_loopback_cookie(c)).cloned().collect();
         if external.is_empty() { return; }
         set_context_cookies(self, None, &external).await;
-        let seeded: Vec<_> = {
-            let ports = self.proxied_seeded.borrow();
-            let map = self.proxied.borrow();
-            ports.iter().filter_map(|p| map.get(p).cloned()).collect()
-        };
-        for fut in seeded {
+        let contexts: Vec<_> = self.proxied.borrow().values().cloned().collect();
+        for fut in contexts {
             if let Ok(ctx) = fut.await {
                 set_context_cookies(self, Some(&ctx), &external).await;
             }
@@ -891,9 +889,11 @@ impl Drop for Browser {
         self.wire.send(None, "Browser.close", json!({}), None);
         let Some(mut child) = lock(&self.wire.child).take() else { return };
         let kind = self.kind;
-        // A espera (até 2 s) fora da thread da tela, que fechava o painel congelada; o handle fica em `EXITING` para
-        // que um novo `spawn` no mesmo perfil espere o `SingletonLock` ser liberado antes de abrir.
+        let prev = lock(&EXITING)[kind as usize].take();
+        // A espera (até 2 s) fora da thread da tela; encadeia qualquer `prev` pendente e guarda o handle em `EXITING`
+        // para que o próximo `Starter::browser` aguarde fora da UI antes de subir outro processo no mesmo perfil.
         let waited = std::thread::Builder::new().name("chromium-exit".into()).spawn(move || {
+            if let Some(prev) = prev { let _ = prev.join(); }
             for _ in 0..40 {
                 if !matches!(child.try_wait(), Ok(None)) { return; }
                 std::thread::sleep(Duration::from_millis(50));
@@ -1105,7 +1105,7 @@ impl Session {
             wire, kind: Kind::Panel, scale: 1.0, is_shell: true, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(),
             ready: RefCell::default(), ardia_sync: RefCell::default(), version: RefCell::new(Value::Null), auto_sessions: RefCell::default(),
-            proxied: RefCell::default(), proxied_seeded: RefCell::default(), downloads: RefCell::new(Downloads::new()), _drain: RefCell::default(),
+            proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), _drain: RefCell::default(),
         });
         (Rc::new(Self { browser, id: id.into(), viewport: Viewport::default() }), reader)
     }
@@ -1615,7 +1615,7 @@ mod tests {
                 "product": "HeadlessChrome/157.0.8103.78",
                 "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.8103.78 Safari/537.36",
             })),
-            auto_sessions: RefCell::default(), proxied: RefCell::default(), proxied_seeded: RefCell::default(), downloads: RefCell::new(Downloads::new()), _drain: RefCell::default(),
+            auto_sessions: RefCell::default(), proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), _drain: RefCell::default(),
         };
         // Anexo manual (`waitingForDebugger: false`) não dispara override nem resume.
         browser.dispatch(json!({
@@ -1659,8 +1659,10 @@ mod tests {
     fn loopback_cookies_are_excluded_from_cross_context_sync() {
         assert!(is_loopback_cookie(&json!({"domain": "localhost"})));
         assert!(is_loopback_cookie(&json!({"domain": ".localhost"})));
+        assert!(is_loopback_cookie(&json!({"domain": "localhost."})));
         assert!(is_loopback_cookie(&json!({"url": "http://localhost:3000/"})));
         assert!(is_loopback_cookie(&json!({"url": "http://127.0.0.1:8765/"})));
+        assert!(is_loopback_cookie(&json!({"url": "http://127.0.0.2:8765/"})));
         assert!(is_loopback_cookie(&json!({"url": "http://[::1]:5173/"})));
         assert!(is_loopback_cookie(&json!({"domain": "app.localhost"})));
         assert!(!is_loopback_cookie(&json!({"domain": ".google.com"})));

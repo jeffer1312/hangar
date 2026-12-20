@@ -31,7 +31,7 @@ pub fn matches(method: &Method, path: &str) -> bool {
         || (*method == Method::POST && path == "/api/ardia/install")
 }
 
-async fn status_payload(st: &AppState) -> Value {
+async fn status_payload(st: &AppState) -> Result<Value, Response> {
     let home = st.accounts.env.home.clone();
     let hangar_dir = st.hangar_dir.clone();
     let detected = tokio::task::spawn_blocking(move || {
@@ -44,16 +44,14 @@ async fn status_payload(st: &AppState) -> Value {
         Ok(value) => value,
         Err(error) => {
             tracing::error!(%error, "ardia: leitura da instalação caiu");
-            (super::ArdiaConfig::default(), detect::Detection {
-                state: detect::InstallState::Absent,
-                cli_path: None,
-                skill_installed: false,
-                bundled_cli_dir: None,
-                platform_supported: detect::platform_supported(),
-            })
+            return Err(error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "ardia_detect_failed",
+                "falha interna ao verificar a instalação do Ardia",
+            ));
         }
     };
-    json!({
+    Ok(json!({
         "enabled": config.enabled,
         "state": det.state.kind(),
         "version": det.state.version(),
@@ -63,7 +61,7 @@ async fn status_payload(st: &AppState) -> Value {
         "skill_installed": det.skill_installed,
         "platform_supported": det.platform_supported,
         "job": INSTALLER.job(),
-    })
+    }))
 }
 
 #[derive(Deserialize)]
@@ -94,7 +92,10 @@ pub async fn handle(
         return response;
     }
     if *request.method() == Method::GET {
-        return json_response(StatusCode::OK, status_payload(&st).await);
+        return match status_payload(&st).await {
+            Ok(payload) => json_response(StatusCode::OK, payload),
+            Err(response) => response,
+        };
     }
     let body = match to_bytes(request.into_body(), 8 * 1024).await {
         Ok(bytes) => bytes,
@@ -121,7 +122,10 @@ pub async fn handle(
             if enabled && det.state.installed() && det.cli_path.is_none() && !INSTALLER.busy() {
                 let _ = INSTALLER.start_cli_only(st.accounts.env.home.clone(), st.hangar_dir.clone());
             }
-            json_response(StatusCode::OK, status_payload(&st).await)
+            match status_payload(&st).await {
+                Ok(payload) => json_response(StatusCode::OK, payload),
+                Err(response) => response,
+            }
         }
         Ok(Err(error)) => {
             tracing::warn!(%error, "ardia: não consegui gravar preferência");
@@ -157,7 +161,10 @@ pub async fn handle_install(
         }
     };
     match INSTALLER.start_install(st.accounts.env.home.clone(), st.hangar_dir.clone(), parsed.enable) {
-        Ok(()) => json_response(StatusCode::ACCEPTED, status_payload(&st).await),
+        Ok(()) => match status_payload(&st).await {
+            Ok(payload) => json_response(StatusCode::ACCEPTED, payload),
+            Err(response) => response,
+        },
         Err(Busy) => error_response(StatusCode::CONFLICT, "ardia_install_busy", "já existe uma instalação do Ardia em andamento"),
     }
 }

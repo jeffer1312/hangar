@@ -18,12 +18,21 @@ fn config_path(hangar_dir: &Path) -> PathBuf {
     hangar_dir.join("ardia.json")
 }
 
-/// Lê a preferência salva; ausente ou ilegível equivale a desligado.
+/// Lê a preferência salva; ausente ou ilegível equivale a desligado (falhas reais vão ao log).
 pub fn read_config(hangar_dir: &Path) -> ArdiaConfig {
-    let Ok(bytes) = crate::runtime::queue::read_replaced(&config_path(hangar_dir)) else {
-        return ArdiaConfig::default();
+    let path = config_path(hangar_dir);
+    let bytes = match crate::runtime::queue::read_replaced(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return ArdiaConfig::default(),
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "ardia: erro ao ler ardia.json");
+            return ArdiaConfig::default();
+        }
     };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+        tracing::warn!(%error, path = %path.display(), "ardia: ardia.json inválido, usando padrão desligado");
+        ArdiaConfig::default()
+    })
 }
 
 pub fn is_enabled(hangar_dir: &Path) -> bool {

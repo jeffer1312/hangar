@@ -135,7 +135,8 @@ fn detect_browser_macos(home: &Path, hangar_dir: &Path, system_candidates: &[&Pa
     let user_app = home.join("Applications/Ardia.app");
     if user_app.join("Contents/MacOS/Ardia").is_file() {
         let version = read_macos_version(&user_app);
-        if user_app.join(".hangar-managed").is_file() {
+        // Marca fora do .app para preservar a assinatura de código/notarização do bundle.
+        if managed_root(hangar_dir).join("macos-managed").is_file() {
             return InstallState::Managed { path: user_app, version };
         }
         return InstallState::External { path: user_app, version };
@@ -213,11 +214,20 @@ pub fn find_cli(home: &Path, path_env: Option<&OsStr>) -> Option<PathBuf> {
             return Some(candidate);
         }
     }
-    let path_env = path_env?;
-    for dir in std::env::split_paths(path_env) {
-        let candidate = dir.join(bin_name);
-        if is_executable(&candidate) && !is_browser_launcher(&candidate) {
-            return Some(candidate);
+    if let Some(path_env) = path_env {
+        for dir in std::env::split_paths(path_env) {
+            let candidate = dir.join(bin_name);
+            if is_executable(&candidate) && !is_browser_launcher(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(found) = hangar_core::process::resolve_program(bin_name, std::iter::empty::<(&String, &String)>())
+            && is_executable(&found) && !is_browser_launcher(&found)
+        {
+            return Some(found);
         }
     }
     None
@@ -268,14 +278,27 @@ pub fn sync_agent_skills(home: &Path) {
             if target.try_exists().unwrap_or(true) {
                 return;
             }
-            let _ = fs::remove_file(&target);
+            #[cfg(windows)]
+            let removed = if meta.is_dir() { fs::remove_dir(&target) } else { fs::remove_file(&target) };
+            #[cfg(not(windows))]
+            let removed = fs::remove_file(&target);
+            if let Err(error) = removed {
+                tracing::warn!(%error, path = %target.display(), "ardia: não consegui remover link quebrado da skill");
+                return;
+            }
         }
         Ok(_) => return,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return,
+        Err(error) => {
+            tracing::warn!(%error, path = %target.display(), "ardia: erro ao inspecionar pasta de skill do Antigravity");
+            return;
+        }
     }
     if let Some(parent) = target.parent() {
-        let _ = fs::create_dir_all(parent);
+        if let Err(error) = fs::create_dir_all(parent) {
+            tracing::warn!(%error, path = %parent.display(), "ardia: não consegui criar pasta de skills do Antigravity");
+            return;
+        }
     }
     #[cfg(unix)]
     if let Err(error) = std::os::unix::fs::symlink(&source, &target) {
@@ -322,11 +345,12 @@ mod tests {
     #[test]
     fn distinguishes_system_browser_launcher_from_ardia_cli() {
         let dir = tempfile::tempdir().unwrap();
+        let bin_name = if cfg!(windows) { "ardia.exe" } else { "ardia" };
         let usr_bin = dir.path().join("usr-bin");
-        make_exec(&usr_bin.join("ardia"), "#!/usr/bin/env sh\nexec \"/usr/lib/ardia/ardia-launch\" \"$@\"\n");
+        make_exec(&usr_bin.join(bin_name), "#!/usr/bin/env sh\nexec \"/usr/lib/ardia/ardia-launch\" \"$@\"\n");
         assert_eq!(find_cli(dir.path(), Some(usr_bin.as_os_str())), None, "o launcher do app não é a CLI");
 
-        let cli = dir.path().join(".local/bin/ardia");
+        let cli = dir.path().join(".local/bin").join(bin_name);
         make_exec(&cli, "#!/bin/sh\necho ardia-cli\n");
         assert_eq!(find_cli(dir.path(), Some(usr_bin.as_os_str())), Some(cli));
     }
@@ -366,9 +390,17 @@ mod tests {
 
         sync_agent_skills(home);
         let agy_skill = home.join(".gemini/antigravity-cli/skills/ardia");
+        // No Windows sem Developer Mode, `symlink_dir` falha com permissão e o código só loga.
+        #[cfg(windows)]
+        if !agy_skill.exists() {
+            return;
+        }
         assert!(agy_skill.join("SKILL.md").is_file());
 
         // Se a pessoa tiver uma pasta própria, nunca sobrescreve.
+        #[cfg(windows)]
+        fs::remove_dir(&agy_skill).unwrap();
+        #[cfg(not(windows))]
         fs::remove_file(&agy_skill).unwrap();
         fs::create_dir_all(&agy_skill).unwrap();
         fs::write(agy_skill.join("SKILL.md"), "# Minha skill\n").unwrap();

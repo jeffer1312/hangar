@@ -619,7 +619,7 @@ impl Starter {
                 let context = match proxy {
                     None => Context::Profile,
                     Some((port, bypass)) => Context::Proxied(answer(&self.background, "Target.createBrowserContext",
-                        browser.proxied_context(port, bypass)).await?),
+                        browser.proxied_context(port, bypass, &self.background)).await?),
                 };
                 self.open(browser, context, None, events.clone(), Some(downloads.clone())).await
             }).await
@@ -674,6 +674,7 @@ impl Starter {
     }
 
     async fn browser(&self, kind: Kind) -> Result<Rc<Browser>, String> {
+        Browser::wait_previous_exit(kind, &self.background).await;
         let browser = Browser::shared_async(&self.executor, &self.background, kind, self.scale)?;
         browser.ready().await?;
         Ok(browser)

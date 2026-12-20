@@ -2641,16 +2641,7 @@ impl BrowserPanel {
         #[cfg(target_os = "linux")]
         {
             let mut sources = chrome_import::disk::sources();
-            // Perfil salvo de uma escolha anterior (Chrome, Ardia, Firefox…): reaproveita sem perguntar toda vez.
-            if let Some(saved) = crate::appearance::cookie_source()
-                && let Some(pos) = sources.iter().position(|s| s.label == saved)
-            {
-                let chosen = sources.remove(pos);
-                self.read_disk_cookies(chosen, cx);
-                return;
-            }
-            // Quando o agente pediu `login` (aprovado manualmente ou via `auto_browser_login`), escolhe direto o
-            // perfil do Ardia (se Ardia Beta ligado) ou o primeiro perfil quando `auto_browser_login` está ligado.
+            // Quando o agente pediu `login` com o Ardia Beta ligado, prefere o Ardia antes de qualquer escolha antiga.
             if self.login_reply.is_some() && crate::appearance::get().ardia_browser {
                 let ardia_pos: Vec<usize> = sources.iter().enumerate()
                     .filter(|(_, s)| s.label.starts_with("Ardia"))
@@ -2661,6 +2652,14 @@ impl BrowserPanel {
                     self.read_disk_cookies(chosen, cx);
                     return;
                 }
+            }
+            // Perfil salvo de uma escolha anterior (Chrome, Ardia, Firefox…): reaproveita sem perguntar toda vez.
+            if let Some(saved) = crate::appearance::cookie_source()
+                && let Some(pos) = sources.iter().position(|s| s.label == saved)
+            {
+                let chosen = sources.remove(pos);
+                self.read_disk_cookies(chosen, cx);
+                return;
             }
             if sources.len() == 1 || (self.login_reply.is_some() && Self::auto_login_enabled() && !sources.is_empty()) {
                 self.read_disk_cookies(sources.remove(0), cx);

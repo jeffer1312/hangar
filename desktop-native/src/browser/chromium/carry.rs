@@ -177,7 +177,9 @@ pub async fn sync_ardia(browser: Rc<Browser>, profile: PathBuf, ardia_db: PathBu
         return;
     }
     eprintln!("[nav] cookies do Ardia: {written} de {total} sincronizados, {fleeting} de sessao ou vencidos, {locked} sem chave");
-    if total == 0 || written > 0 {
+    // Se algum cookie veio trancado pelo chaveiro (`locked > 0`), não grava o carimbo para tentar de novo depois que
+    // o chaveiro destrancar.
+    if locked == 0 && (total == 0 || written > 0) {
         if let Err(e) = std::fs::create_dir_all(&profile).and_then(|_| std::fs::write(profile.join(ARDIA_SYNC), &stamp)) {
             eprintln!("[nav] cookies do Ardia: carimbo nao gravado: {e}");
         }

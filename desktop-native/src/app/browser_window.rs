@@ -240,7 +240,11 @@ impl Hangar {
     pub(super) fn start_ardia_cowatch(&mut self, key: &str, url: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         match url {
             Some(url) => self.open_browser_url_outside(key, url, false, window, cx),
-            None => { let _ = launch_ardia_gui(None); }
+            None => {
+                if !launch_ardia_gui(None) {
+                    return;
+                }
+            }
         }
         if self.browser_key().as_deref() != Some(key) || !self.can_send() { return; }
         let Some(session_key) = self.selected_key() else { return };
@@ -504,11 +508,19 @@ pub(super) fn launch_ardia_gui(url: Option<&str>) -> bool {
         use std::process::{Command, Stdio};
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
         let Some(bin) = find_ardia_gui_in(&home) else { return false };
-        let fd_close = "for fd in $(seq 3 1023); do eval \"exec $fd>&-\"; done 2>/dev/null; exec \"$0\" \"$@\"";
-        let mut cmd = Command::new("sh");
-        cmd.args(["-c", fd_close]).arg(&bin).process_group(0)
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut cmd = Command::new(&bin);
         if let Some(url) = url { cmd.arg(url); }
+        cmd.process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // Fecha fds herdados acima de 2 direto no filho (sem `sh`), preservando o erro real de `exec` para o fallback.
+        // SAFETY: apenas `libc::close` (async-signal-safe) entre `fork` e `exec`.
+        unsafe {
+            cmd.pre_exec(|| {
+                for fd in 3..1024 {
+                    libc::close(fd);
+                }
+                Ok(())
+            });
+        }
         match cmd.spawn() {
             Ok(mut child) => {
                 std::thread::spawn(move || { let _ = child.wait(); });
@@ -523,28 +535,79 @@ pub(super) fn launch_ardia_gui(url: Option<&str>) -> bool {
     #[cfg(target_os = "macos")]
     {
         use std::process::{Command, Stdio};
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+        let Some(app) = find_ardia_macos_app(&home) else { return false };
         let mut cmd = Command::new("open");
-        cmd.args(["-a", "Ardia"]);
+        cmd.arg("-a").arg(&app);
         if let Some(url) = url { cmd.arg(url); }
-        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
+        match cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || { let _ = child.wait(); });
+                true
+            }
+            Err(e) => {
+                eprintln!("[nav] Ardia nao abriu ({}): {e}", app.display());
+                false
+            }
+        }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        use std::process::{Command, Stdio};
+        let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_default();
+        let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Local"));
+        let Some(bin) = [
+            local.join("Programs").join("Ardia").join("Ardia.exe"),
+            local.join("Ardia").join("Application").join("Ardia.exe"),
+            local.join("Ardia").join("Application").join("ardia.exe"),
+        ].into_iter().find(|p| p.is_file()) else { return false };
+        let mut cmd = Command::new(&bin);
+        if let Some(url) = url { cmd.arg(url); }
+        match cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || { let _ = child.wait(); });
+                true
+            }
+            Err(e) => {
+                eprintln!("[nav] Ardia nao abriu ({}): {e}", bin.display());
+                false
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = url;
         false
     }
 }
 
-#[cfg(target_os = "linux")]
-fn find_ardia_gui_in(home: &std::path::Path) -> Option<std::path::PathBuf> {
+#[cfg(target_os = "macos")]
+fn find_ardia_macos_app(home: &std::path::Path) -> Option<std::path::PathBuf> {
     [
-        std::path::PathBuf::from("/usr/bin/ardia"),
-        std::path::PathBuf::from("/usr/lib/ardia/ardia-launch"),
-        home.join(".hangar/ardia/current/ardia-launch"),
-        home.join(".hangar/ardia/current/ardia"),
+        home.join(".hangar/ardia/Ardia.app"),
+        home.join("Applications/Ardia.app"),
+        std::path::PathBuf::from("/Applications/Ardia.app"),
     ]
     .into_iter()
-    .find(|p| p.is_file())
+    .find(|app| app.join("Contents/MacOS/Ardia").is_file())
+}
+
+#[cfg(target_os = "linux")]
+fn find_ardia_gui_in(home: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let is_exec = |p: &std::path::Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0));
+    [
+        home.join(".hangar/ardia/current/ardia-launch"),
+        home.join(".hangar/ardia/current/ardia"),
+        std::path::PathBuf::from("/usr/bin/ardia"),
+        std::path::PathBuf::from("/usr/lib/ardia/ardia-launch"),
+        std::path::PathBuf::from("/opt/ardia/ardia"),
+        home.join(".local/lib/ardia/ardia"),
+        home.join(".local/share/ardia/ardia"),
+    ]
+    .into_iter()
+    .find(|p| is_exec(p))
 }
 
 #[cfg(test)]
