@@ -33,7 +33,7 @@ pub mod cdp {
 #[cfg(target_os = "linux")]
 mod chromium;
 #[cfg(target_os = "linux")]
-pub use chromium::{Engine, POPUP_GONE, Wake, Warm, carry::take_notice as take_cookie_notice};
+pub use chromium::{Engine, POPUP_GONE, Wake, Warm, carry::take_notice as take_cookie_notice, pipe::is_loopback_cookie};
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 mod wry_engine;

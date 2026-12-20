@@ -2763,6 +2763,11 @@ impl BrowserPanel {
             Some(site) => crate::browser::chrome_import::for_site(cookies, site),
             None => cookies,
         };
+        // Aba de outra máquina: o `localhost` dela é o de lá, e o loopback daqui não vai para ele.
+        #[cfg(target_os = "linux")]
+        if matches!(if self.engine_agent { &self.agent_proxy } else { &self.proxy }, Some(Ok(_))) {
+            cookies.retain(|c| !crate::browser::is_loopback_cookie(c));
+        }
         // Cookie do disco que a chave do chaveiro não abriu: conta por site, para o login que faltou não virar "nenhum cookie".
         let before = cookies.len();
         cookies.retain(|c| c.get("__locked").is_none());

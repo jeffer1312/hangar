@@ -177,6 +177,7 @@ pub async fn sync_ardia(browser: Rc<Browser>, profile: PathBuf, ardia_db: PathBu
         return;
     }
     if written > 0 {
+        super::pipe::ARDIA_WRITES.fetch_add(1, Ordering::AcqRel);
         browser.seed_resolved_proxied(&lasting).await;
     }
     eprintln!("[nav] cookies do Ardia: {written} de {total} sincronizados, {fleeting} de sessao ou vencidos, {locked} sem chave");

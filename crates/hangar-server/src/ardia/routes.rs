@@ -124,8 +124,8 @@ pub async fn handle(
     .await;
     match saved {
         Ok(Ok(det)) => {
-            // Se o navegador já está instalado mas falta a CLI ou a skill, dispara a instalação complementar em background.
-            if enabled && det.state.installed() && (det.cli_path.is_none() || !det.skill_installed) && !INSTALLER.busy() {
+            // Se o navegador já está instalado mas falta a CLI ou a skill (ou a última tentativa parou nelas), dispara a instalação complementar em background.
+            if enabled && det.state.installed() && (det.cli_path.is_none() || !det.skill_installed || INSTALLER.skills_failed()) && !INSTALLER.busy() {
                 let _ = INSTALLER.start_cli_only(st.accounts.env.home.clone(), st.hangar_dir.clone());
             }
             match status_payload(&st).await {

@@ -103,6 +103,11 @@ impl Installer {
         self.jobs.busy()
     }
 
+    /// A última instalação parou nas skills: uma skill já em disco pode ser só parte do que `ardia skills install` cria.
+    pub fn skills_failed(&self) -> bool {
+        skills_failed(&self.jobs.job())
+    }
+
     /// Grava `enabled` sob a trava de geração para que uma instalação em andamento não sobrescreva um `PUT` posterior.
     pub fn save_enabled_explicit(&self, hangar_dir: &Path, enabled: bool) -> std::io::Result<()> {
         let mut epoch = self.enabled_guard.lock().unwrap_or_else(|e| e.into_inner());
@@ -845,6 +850,10 @@ fn hex_lower(bytes: &[u8]) -> String {
 
 /// Estado atual sem iniciar nenhuma tarefa, para checar em testes.
 #[allow(dead_code)]
+fn skills_failed(job: &serde_json::Value) -> bool {
+    job["error"]["code"] == "ardia_skills_failed"
+}
+
 pub fn state_label(state: &InstallState) -> &'static str {
     state.kind()
 }
@@ -852,6 +861,15 @@ pub fn state_label(state: &InstallState) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_job_that_stopped_at_skills_asks_for_another_try() {
+        let failed = |code: &str| serde_json::json!({"kind": "cli", "step": "skills", "done": true, "error": {"code": code, "detail": "x"}, "outcome": null});
+        assert!(skills_failed(&failed("ardia_skills_failed")));
+        assert!(!skills_failed(&failed("ardia_cli_missing")));
+        assert!(!skills_failed(&serde_json::json!({"kind": "cli", "step": "skills", "done": true, "error": null, "outcome": "cli_installed"})));
+        assert!(!skills_failed(&serde_json::Value::Null));
+    }
 
     #[test]
     fn browser_asset_names_match_github_release_convention() {

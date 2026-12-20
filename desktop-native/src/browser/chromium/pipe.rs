@@ -225,7 +225,7 @@ fn download_behavior(staging: Option<&str>, watch: bool, context: Option<&str>) 
 }
 
 /// Cookie de `localhost` / loopback nunca é copiado entre máquinas: cada servidor remoto preserva o próprio `localhost`.
-fn is_loopback_cookie(cookie: &Value) -> bool {
+pub fn is_loopback_cookie(cookie: &Value) -> bool {
     let host = match cookie["domain"].as_str() {
         Some(d) => d.trim_start_matches('.').trim_end_matches('.').to_ascii_lowercase(),
         None => match cookie["url"].as_str().and_then(|u| url::Url::parse(u).ok()).and_then(|u| u.host_str().map(str::to_owned)) {
@@ -236,8 +236,11 @@ fn is_loopback_cookie(cookie: &Value) -> bool {
     let clean = host.trim_start_matches('[').trim_end_matches(']');
     host == "localhost"
         || host.ends_with(".localhost")
-        || clean.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        || clean.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.to_canonical().is_loopback())
 }
+
+/// Sobe a cada gravação dos cookies do Ardia no perfil: o contexto remoto que leu o perfil antes dela lê de novo.
+pub(super) static ARDIA_WRITES: AtomicU64 = AtomicU64::new(0);
 
 /// Grava `cookies` num contexto do Chromium pelo endpoint do Browser (`None` = perfil padrão em disco).
 async fn set_context_cookies(browser: &Browser, context: Option<&str>, cookies: &[Value]) {
@@ -554,15 +557,21 @@ impl Browser {
                     // Máquinas do próprio dono (convidados/pares externos nunca recebem o canal do navegador):
                     // herdam os logins externos (exceto loopback) do perfil principal antes da 1ª aba abrir.
                     let _ = futures::future::select(std::pin::pin!(browser.ardia_sync()), std::pin::pin!(bg.timer(Duration::from_secs(2)))).await;
-                    match browser.call(None, "Storage.getCookies", json!({})).await {
-                        Ok(reply) => {
-                            let cookies: Vec<Value> = reply["cookies"].as_array().into_iter().flatten()
-                                .map(crate::browser::chrome_import::to_param)
-                                .filter(|c| !is_loopback_cookie(c))
-                                .collect();
-                            set_context_cookies(&browser, Some(context), &cookies).await;
+                    // O Ardia que gravar enquanto este contexto ainda não resolveu fica fora do `seed_resolved_proxied`:
+                    // relê o perfil até não mudar. Sem `await` entre a conferência e o fim do futuro, nada escapa às duas.
+                    loop {
+                        let seen = ARDIA_WRITES.load(Ordering::Acquire);
+                        match browser.call(None, "Storage.getCookies", json!({})).await {
+                            Ok(reply) => {
+                                let cookies: Vec<Value> = reply["cookies"].as_array().into_iter().flatten()
+                                    .map(crate::browser::chrome_import::to_param)
+                                    .filter(|c| !is_loopback_cookie(c))
+                                    .collect();
+                                set_context_cookies(&browser, Some(context), &cookies).await;
+                            }
+                            Err(e) => { eprintln!("[nav] cookies: falha ao ler perfil para o contexto remoto: {e}"); break; }
                         }
-                        Err(e) => eprintln!("[nav] cookies: falha ao ler perfil para o contexto remoto: {e}"),
+                        if ARDIA_WRITES.load(Ordering::Acquire) == seen { break; }
                     }
                 }
                 created
@@ -1679,5 +1688,9 @@ mod tests {
         assert!(is_loopback_cookie(&json!({"domain": "app.localhost"})));
         assert!(!is_loopback_cookie(&json!({"domain": ".google.com"})));
         assert!(!is_loopback_cookie(&json!({"url": "https://mail.google.com/"})));
+        assert!(is_loopback_cookie(&json!({"url": "http://[::ffff:127.0.0.1]:3000/"})));
+        assert!(is_loopback_cookie(&json!({"domain": "[::ffff:7f00:1]"})));
+        assert!(is_loopback_cookie(&json!({"domain": "::ffff:127.0.0.5"})));
+        assert!(!is_loopback_cookie(&json!({"domain": "[::ffff:8.8.8.8]"})));
     }
 }
