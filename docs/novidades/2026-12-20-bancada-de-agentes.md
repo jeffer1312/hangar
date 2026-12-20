@@ -4,6 +4,7 @@ tipo: novo
 onde: todos
 experimente: Abra Configurações › Bancada de agentes e monte uma rodada na aba Nova rodada.
 ancora: settings-bench
+requer: bancada
 animacao: bancada-de-agentes
 app: 6
 ---

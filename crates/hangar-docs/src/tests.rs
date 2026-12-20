@@ -74,6 +74,19 @@ fn news_item_carries_the_app_level() {
     for bad in ["app: 0\n", "app: dois\n", "app: +1\n", "app: 100\n"] { assert_eq!(level(bad), None, "{bad}"); }
 }
 
+/// `requer: bancada` sai como `"requires": "bench"`, no cartão e no histórico; sem o campo, sem a chave; outro valor
+/// ignora o arquivo.
+#[test]
+fn news_item_carries_the_required_feature() {
+    let requires = |extra: &str| news_item("2026-01-01-x", &news("novo", extra, "C."), "linux").map(|(_, item)| item.get("requires").cloned());
+    assert_eq!(requires(""), Some(None));
+    assert_eq!(requires("requer: bancada\n"), Some(Some(json!("bench"))));
+    for bad in ["requer: bench\n", "requer: memoria\n"] { assert_eq!(requires(bad), None, "{bad}"); }
+    let tmp = root();
+    write(tmp.path(), "docs/novidades/2026-01-01-bancada.md", &news("novo", "requer: bancada\n", "C."));
+    assert_eq!(history(tmp.path(), "linux").unwrap()[0]["requires"], "bench");
+}
+
 #[test]
 fn history_orders_and_fills_the_new_fields() {
     let tmp = root();

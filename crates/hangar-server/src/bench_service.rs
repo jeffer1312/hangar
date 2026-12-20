@@ -27,6 +27,15 @@ pub(crate) fn bind(state: &AppState, local: SocketAddr) {
     }
 }
 
+/// A bancada já tem uso neste servidor (`hangar_bench::Service::available`), lido fora do laço do servidor.
+pub(crate) async fn available(state: &AppState) -> bool {
+    let bench = state.bench.clone();
+    tokio::task::spawn_blocking(move || bench.available()).await.unwrap_or_else(|error| {
+        tracing::warn!(code = "bench_available_failed", %error, "leitura da bancada caiu; a novidade dela fica de fora");
+        false
+    })
+}
+
 /// Depois do restauro das sessões (a retomada fecha pelo nome as que sobraram da queda), a rodada marcada ativa volta;
 /// cada fim que não é o Parar do dono vira aviso.
 pub(crate) fn spawn(state: Arc<AppState>, restoration: crate::startup::Readiness) -> tokio::task::JoinHandle<()> {
