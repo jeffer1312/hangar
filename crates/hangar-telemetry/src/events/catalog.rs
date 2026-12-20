@@ -659,6 +659,7 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/machine-moves/incoming/{}/abort", "machine_moves.incoming.abort"),
     ("/api/sessions/{}/move", "sessions.move"), ("/api/sessions/{}/move/preview", "sessions.move.preview"),
     ("/api/machine-moves/{}", "machine_moves.item"), ("/api/machine-moves/{}/back", "machine_moves.back"),
+    ("/api/bench", "bench"),
     ("/api/assistant", "assistant"), ("/api/assistant/messages", "assistant.messages"),
     ("/api/assistant/settings", "assistant.settings"), ("/api/assistant/beta", "assistant.beta"), ("/api/assistant/run", "assistant.run"),
     ("/api/assistant/rounds/{}", "assistant.rounds.item"), ("/api/assistant/notes/{}", "assistant.notes.item"),
