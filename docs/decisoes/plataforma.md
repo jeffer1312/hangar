@@ -9452,10 +9452,17 @@ avisar falha quando o modelo esquece de chamar uma ferramenta.
   `closed`, `kept_hidden`, `released`, `reveal_failed`) e `cause` (o gatilho: `jev_notify`, `jev_failed`,
   `notify_owner`, `lettered_options`, `awaiting_reply`, `direct_interaction`, `settled_silent`,
   `key_changed`, `already_visible` e outros), e a triagem grava `scheduled_hidden.triage` com a escolha e a confiança de
-  `action` e `problem` (também quando o Jev falha, está desligado ou o texto passa do teto). Antes, a revelação pelo Jev, pelas opções com letras e pelos sinais da lista não deixava rastro.
+  `action` e `problem` (também quando o Jev falha ou está desligado). Antes, a revelação pelo Jev, pelas opções com letras e pelos sinais da lista não deixava rastro.
   Revelação que não grava no disco fica pendente (`reveal_pending`) e o vigia a repete com backoff, sem refazer o gatilho
   nem a triagem a cada tique. Exceção: a execução que passa de 12 h sai do acompanhamento mesmo sem a revelação
   gravar (o push, se pedido, já saiu), para o acompanhamento não ficar preso para sempre.
+- **Texto longo não revela por si (19/12/2026).** Pedido acima de 2.000 caracteres ou resposta acima de 12.000 vão ao
+  Jev cortados (o começo do pedido, o fim da resposta, com `truncated`), em vez de revelar sem perguntar. Turno com mais
+  eventos que a janela de leitura (execução com muitas ferramentas) fica sem o pedido nela; vale o fim da janela, que é
+  todo do turno atual; um alerta escrito antes da janela e não repetido no fim não é visto (decisão do dono: basta o
+  fim da conversa). Sem Jev configurado ninguém julga esse fim, e só o turno longo revela (`long_turn_unjudged`); o resto
+  segue valendo pelas camadas 1 e 2. Motivo: o playbook do vigia do homelab (~3.600 caracteres) revelava até uma resposta
+  `OK — nada a reportar`, e uma remediação com muitos passos revelava como `transcript_unreadable`.
 
 ## Assistente abre Antigravity sem terminal, honra padrão salvo com owner_request e usa janela de 10 mensagens / 1 hora (19/12/2026)
 
