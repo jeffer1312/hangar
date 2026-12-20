@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use hangar_session_open_policy::ServiceTier;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -133,7 +134,9 @@ pub(crate) fn add(file: &Path, request: &NewCompetitor) -> Result<Value, RosterE
     if let Some(same) = list.iter().find(|c| c.id == id || session_safe(&c.id) == session_safe(&id) || c.name.trim() == name) {
         return Err(RosterError::Exists(format!("já há um competidor com esse nome: {} ({})", same.name, same.id)));
     }
-    if let Some(same) = list.iter().find(|c| c.harness == harness && c.model == model && c.effort == effort && c.account == account && c.engine.is_none()) {
+    // O novo nasce na velocidade padrão: o igual no resto com outra velocidade roda diferente.
+    let twin = |c: &&Competitor| c.harness == harness && c.model == model && c.effort == effort && c.account == account && c.engine.is_none() && c.service_tier == ServiceTier::Default;
+    if let Some(same) = list.iter().find(twin) {
         return Err(RosterError::Exists(format!("{} já é esse harness, modelo, esforço e conta", same.name)));
     }
     let mut entry = toml::Table::new();
@@ -236,6 +239,16 @@ mod tests {
         assert!(matches!(add(&file, &NewCompetitor { harness: "pi".into(), ..request("X", "m") }), Err(RosterError::Invalid(_))));
         assert!(matches!(add(&file, &NewCompetitor { effort: Some("enorme".into()), ..request("Y", "m") }), Err(RosterError::Invalid(_))));
         assert!(matches!(add(&file, &request("Z", "  ")), Err(RosterError::Invalid(_))));
+    }
+
+    /// O mesmo modelo, esforço e conta noutra velocidade roda diferente: a referência na padrão entra ao lado.
+    #[test]
+    fn the_default_tier_is_not_the_same_setup_as_fast() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("competitors.toml");
+        std::fs::write(&file, "[[competitor]]\nid = \"rapido\"\nname = \"Rápido\"\nharness = \"codex\"\nmodel = \"modelo-b\"\neffort = \"high\"\nservice_tier = \"priority\"\n").unwrap();
+        add(&file, &request("Padrão", "modelo-b")).unwrap();
+        assert!(matches!(add(&file, &request("De novo", "modelo-b")), Err(RosterError::Exists(_))), "dois na padrão continuam iguais");
     }
 
     #[test]

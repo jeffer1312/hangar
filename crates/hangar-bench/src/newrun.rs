@@ -128,7 +128,8 @@ fn account_of(competitor: &Competitor, history: &[Past], current: &[Value]) -> O
     let listed = |id: &str| current.iter().filter_map(|row| row["id"].as_str()).find(|known| report::same_account(known, id)).map(str::to_owned);
     match (competitor.harness, competitor.account.as_deref()) {
         (Harness::Claude, Some(dir)) => {
-            let id = format!("claude:{dir}");
+            // A abertura troca `~` pela pasta do usuário; a leitura de cota traz o caminho absoluto.
+            let id = format!("claude:{}", driver::expand_home(dir));
             Some(listed(&id).unwrap_or(id))
         }
         (Harness::Claude, None) => current.iter().find(|row| row["default"] == true).and_then(|row| row["id"].as_str()).map(str::to_owned),
@@ -240,7 +241,9 @@ pub(crate) fn estimate(root: &Path, request: &EstimateRequest, pricing: &Pricing
     #[allow(clippy::cast_precision_loss, reason = "contagem de execuções")]
     let time_s = (!timed.is_empty()).then(|| {
         let executions = (timed.len() * per_run) as f64;
-        (timed.iter().sum::<f64>() + executions * overhead.unwrap_or(0.0)) / parallel as f64
+        // A fila não abre mais execuções ao mesmo tempo do que a rodada tem.
+        let lanes = parallel.min(forecast.lines.len() * per_run).max(1);
+        (timed.iter().sum::<f64>() + executions * overhead.unwrap_or(0.0)) / lanes as f64
     });
     let measured = points_per_usd(root, pricing);
     let accounts: Vec<Value> = by_account
@@ -359,6 +362,8 @@ mod tests {
         assert_eq!(ran, [("demo-a", true), ("demo-b", false)]);
         assert_eq!(listed["competitors"][0]["envs"], json!(["clean", "user_no_memory", "user"]));
         assert_eq!((&listed["competitors"][0]["ran"], &listed["competitors"][1]["ran"]), (&json!(true), &json!(false)), "tirar só quem nunca rodou");
+        let wide = estimate(&root, &EstimateRequest { parallel: Some(8), ..request.clone() }, &pricing, quotas(30.0)).unwrap();
+        assert_eq!(wide["time_s"], json!(200.0), "com duas execuções, paralelo acima de 2 não encurta a previsão");
         let unread = estimate(&root, &request, &pricing, Err("HTTP 503".into())).unwrap();
         assert_eq!((&unread["quota_error"], &unread["accounts"][0]["pct_after"]), (&json!("HTTP 503"), &Value::Null));
     }
@@ -375,6 +380,25 @@ mod tests {
         assert_eq!(all["cases"], json!(6));
         let unknown = estimate(&root, &EstimateRequest { cases: vec!["NADA-9".into()], ..request }, &pricing, quotas(30.0)).unwrap_err();
         assert!(unknown.contains("NADA-9"), "{unknown}");
+    }
+
+    /// A conta com `~` acha a leitura da cota, que vem com o caminho absoluto.
+    #[test]
+    fn an_account_with_a_tilde_matches_the_quota_reading() {
+        let Some(home) = std::env::home_dir() else { return };
+        let competitor = Competitor {
+            id: "c".into(),
+            name: "c".into(),
+            harness: Harness::Claude,
+            model: "m".into(),
+            effort: None,
+            account: Some("~/.claude-trabalho".into()),
+            engine: None,
+            engine_account: None,
+            service_tier: hangar_session_open_policy::ServiceTier::Default,
+        };
+        let listed = format!("claude:{}", home.join(".claude-trabalho").display());
+        assert_eq!(account_of(&competitor, &[], &[json!({"id": listed})]), Some(listed));
     }
 
     #[test]

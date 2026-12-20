@@ -180,9 +180,9 @@ fn fill_b(mut out: Verdict, id: &str, mean_b: f64, (graded, cost, time): (usize,
 #[must_use]
 pub(crate) fn sentence(verdict: &Verdict, name: impl Fn(&str) -> String) -> String {
     let (a, b) = (verdict.a.as_deref().map(&name).unwrap_or_default(), verdict.b.as_deref().map(&name).unwrap_or_default());
-    let pct = |value: Option<f64>| value.map_or_else(String::new, |value| format!("{value:.1}%"));
     match verdict.kind {
-        Kind::Win => format!("{a} venceu {b}: {} contra {} em {} casos", pct(verdict.mean_a), pct(verdict.mean_b), verdict.n_paired),
+        // As médias gerais contam casos sem par: a frase fala só da diferença nos casos comparados.
+        Kind::Win => format!("{a} venceu {b} por {:.1} pontos em {} casos", verdict.diff.unwrap_or(0.0), verdict.n_paired),
         Kind::Exact => format!("Empate exato entre {a} e {b} nos {} casos", verdict.n_paired),
         Kind::Tie => match verdict.margin {
             Some(margin) => format!("Empate entre {a} e {b}: a diferença de {:.1} pontos cabe na margem de {margin:.1}", verdict.diff.unwrap_or(0.0).abs()),
@@ -309,7 +309,8 @@ mod tests {
         let flipped = verdict(&report(&[("1", "back", Some(60.0), Some(50.0)), ("2", "back", Some(60.0), Some(50.0)), ("3", "back", Some(61.0), Some(51.0)), ("4", "back", None, Some(100.0))]), None);
         assert_eq!((flipped.kind, flipped.a.as_deref(), flipped.b.as_deref()), (Kind::Win, Some("a"), Some("b")));
         assert!(flipped.diff.unwrap() > 0.0);
+        assert_eq!(sentence(&flipped, str::to_uppercase), "A venceu B por 10.0 pontos em 3 casos", "a média geral de B (com o caso sem par) não entra");
         let text = sentence(&all.front, str::to_uppercase);
-        assert_eq!(text, "A venceu B: 91.7% contra 37.5% em 2 casos");
+        assert_eq!(text, "A venceu B por 50.0 pontos em 2 casos");
     }
 }
