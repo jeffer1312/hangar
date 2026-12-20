@@ -26,7 +26,7 @@ pub struct RoundOutcome {
 /// Janela máxima da ordem do dono (`owner_request`): últimas 10 mensagens do dono em até 1 hora.
 pub const OWNER_REQUEST_WINDOW_LIMIT: usize = 10;
 pub const OWNER_REQUEST_MAX_AGE_SECS: i64 = 3600;
-/// Prazo de vencimento dos cartões de ação novos (48 horas). Cartões de tarefa e cartões criados antes da regra não vencem.
+/// Prazo de vencimento dos cartões de ação novos. Cartões de tarefa e cartões criados antes da regra não vencem.
 pub const ACTION_CARD_TTL_SECS: i64 = 48 * 3600;
 /// Teto de cartões aceitos numa única operação de ignorar/desfazer em lote.
 pub const BATCH_CARD_MAX: usize = 200;
@@ -348,21 +348,30 @@ impl Store {
         })
     }
 
-    /// Vence cartões de ação ainda `open` cujo `expires_at <= now`. Cartões sem `expires_at` (tarefas e cartões
-    /// criados antes da regra) nunca são fechados.
-    ///
-    /// # Errors
-    ///
-    /// `assistant_unavailable` quando o banco falha.
+    /// Vence cartões de ação ainda `open` cujo `expires_at <= now`; tarefas e cartões sem prazo ficam intactos.
     pub fn expire_due_cards(&self, now: DateTime<Utc>) -> Result<usize, Error> {
         self.transaction(|tx| expire_due_cards_tx(tx, now))
     }
 
+    /// Próximo prazo de vencimento entre cartões de ação abertos, para acordar o vencimento sem outra atividade.
+    pub fn next_card_expiry(&self) -> Result<Option<DateTime<Utc>>, Error> {
+        let connection = self.lock()?;
+        let mut stmt = connection.prepare(
+            "SELECT json_extract(body, '$.card.expires_at') FROM messages \
+             WHERE card_id IS NOT NULL AND json_extract(body, '$.card.state') = 'open' \
+               AND json_extract(body, '$.card.expires_at') IS NOT NULL",
+        )?;
+        let mut earliest: Option<DateTime<Utc>> = None;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for raw in rows {
+            if let Some(at) = crate::parse_stamp(&raw?) {
+                earliest = Some(earliest.map_or(at, |prev| prev.min(at)));
+            }
+        }
+        Ok(earliest)
+    }
+
     /// Lista todos os cartões `open` (do mais novo para o mais velho) com `message_id` e data, após vencer os vencidos.
-    ///
-    /// # Errors
-    ///
-    /// `assistant_unavailable` quando o banco falha.
     pub fn open_card_items(&self, now: DateTime<Utc>) -> Result<Vec<OpenCardItem>, Error> {
         self.expire_due_cards(now)?;
         let connection = self.lock()?;
@@ -380,11 +389,7 @@ impl Store {
             .collect())
     }
 
-    /// Fecha como `superseded` cartões ainda `open` cujo `topic_key` esteja em `topic_keys`.
-    ///
-    /// # Errors
-    ///
-    /// `assistant_unavailable` quando o banco falha.
+    /// Fecha cartões abertos cujo `topic_key` esteja em `topic_keys` e bloqueia Desfazer de ocultos do mesmo assunto.
     pub fn supersede_open_by_topic(&self, topic_keys: &[String], by: Option<&str>, now: DateTime<Utc>) -> Result<usize, Error> {
         if topic_keys.is_empty() {
             return Ok(0);
@@ -462,6 +467,7 @@ impl Store {
         check_expiry_at: Option<DateTime<Utc>>,
     ) -> Result<Card, Error> {
         let now = check_expiry_at.unwrap_or_else(Utc::now);
+        // Confirma o vencimento antes de devolver o erro de domínio: só falhas reais de gravação voltam atrás.
         self.transaction(|tx| {
             let mut message = card_message(tx, id)?;
             let card = message.card.as_mut().ok_or_else(|| Error::missing("O cartão"))?;
@@ -469,13 +475,15 @@ impl Store {
                 && card.state == CardState::Open
                 && is_card_expired(card, at)
             {
-                card.state = CardState::Expired;
+                mark_expired(card, at);
                 let expired = card.clone();
                 write_message(tx, &message)?;
                 pending::card_changed(tx, &expired, at)?;
-                return Err(card_expired_error());
+                return Ok(Err(card_expired_error()));
             }
-            check_transition(card, next)?;
+            if let Err(err) = check_transition(card, next) {
+                return Ok(Err(err));
+            }
             card.state = next;
             card.error = error.map(|error| error.chars().take(400).collect());
             if matches!(next, CardState::Failed | CardState::Open) && matches!(card.body, CardBody::Task { .. }) {
@@ -497,8 +505,8 @@ impl Store {
                     supersede_open_tx(tx, &keys, Some(&updated.id), now)?;
                 }
             }
-            Ok(updated)
-        })
+            Ok(Ok(updated))
+        })?
     }
 
     /// Oculta um cartão aberto (ação ou tarefa), opcionalmente guardando `dismissal` para permitir Desfazer.
@@ -512,21 +520,23 @@ impl Store {
             let mut message = card_message(tx, id)?;
             let card = message.card.as_mut().ok_or_else(|| Error::missing("O cartão"))?;
             if card.state == CardState::Open && is_card_expired(card, now) {
-                card.state = CardState::Expired;
+                mark_expired(card, now);
                 let expired = card.clone();
                 write_message(tx, &message)?;
                 pending::card_changed(tx, &expired, now)?;
-                return Err(card_expired_error());
+                return Ok(Err(card_expired_error()));
             }
-            check_transition(card, CardState::Hidden)?;
+            if let Err(err) = check_transition(card, CardState::Hidden) {
+                return Ok(Err(err));
+            }
             card.state = CardState::Hidden;
             card.error = None;
             card.dismissal = dismissal.map(str::to_owned);
             let updated = card.clone();
             write_message(tx, &message)?;
             pending::card_changed(tx, &updated, now)?;
-            Ok(updated)
-        })
+            Ok(Ok(updated))
+        })?
     }
 
     /// Iniciar de um cartão de tarefa; `session` é a sessão que o cliente abriu por ele e `opened` o que ela abriu de fato.
@@ -626,7 +636,7 @@ impl Store {
                     continue;
                 }
                 if is_card_expired(card, now) {
-                    card.state = CardState::Expired;
+                    mark_expired(card, now);
                     let expired = card.clone();
                     write_message(tx, &message)?;
                     pending::card_changed(tx, &expired, now)?;
@@ -649,10 +659,7 @@ impl Store {
     }
 
     /// Desfaz um descarte em lote (ação e/ou tarefa) que compartilhe o mesmo `dismissal`.
-    ///
-    /// # Errors
-    ///
-    /// `assistant_invalid` para lista vazia, acima de `BATCH_CARD_MAX`, ou `dismissal` inválido.
+    /// Ações já vencidas e cartões cujo assunto já foi substituído não são reabertos.
     pub fn restore_cards_batch(&self, ids: &[String], dismissal: &str, now: DateTime<Utc>) -> Result<Vec<Card>, Error> {
         if ids.is_empty() || ids.len() > BATCH_CARD_MAX {
             return Err(Error::invalid(format!("Informe entre 1 e {BATCH_CARD_MAX} cartões.")));
@@ -667,7 +674,18 @@ impl Store {
                 }
                 let Ok(mut message) = card_message(tx, id) else { continue };
                 let Some(card) = message.card.as_mut() else { continue };
-                if card.state != CardState::Hidden || card.dismissal.as_deref() != Some(dismissal) {
+                if card.state != CardState::Hidden
+                    || card.is_expired()
+                    || card.is_superseded()
+                    || card.dismissal.as_deref() != Some(dismissal)
+                {
+                    continue;
+                }
+                if is_card_expired(card, now) {
+                    mark_expired(card, now);
+                    let expired = card.clone();
+                    write_message(tx, &message)?;
+                    pending::card_changed(tx, &expired, now)?;
                     continue;
                 }
                 card.state = CardState::Open;
@@ -687,19 +705,33 @@ impl Store {
     /// # Errors
     ///
     /// `assistant_not_found`; `assistant_card_not_dismissed` (409) para cartão que não foi descartado pelo dono ou cujo
-    /// descarte de agora é outro.
+    /// descarte de agora é outro; `assistant_card_expired` (409) para ação já vencida.
     pub fn restore_card(&self, id: &str, dismissal: &str, now: DateTime<Utc>) -> Result<Card, Error> {
-        self.change_card(id, now, |card| {
+        self.transaction(|tx| {
+            let mut message = card_message(tx, id)?;
+            let card = message.card.as_mut().ok_or_else(|| Error::missing("O cartão"))?;
             // A volta do Mandar recusado também é `→ open`; o Desfazer só vale para o descartado, e só para este descarte.
             if card.dismissal.as_deref() != Some(dismissal) {
-                return Err(not_dismissed());
+                return Ok(Err(not_dismissed()));
             }
-            check_transition(card, CardState::Open)?;
+            if is_card_expired(card, now) {
+                mark_expired(card, now);
+                let expired = card.clone();
+                write_message(tx, &message)?;
+                pending::card_changed(tx, &expired, now)?;
+                return Ok(Err(card_expired_error()));
+            }
+            if let Err(err) = check_transition(card, CardState::Open) {
+                return Ok(Err(err));
+            }
             card.state = CardState::Open;
             card.dismissed = None;
             card.dismissal = None;
-            Ok(())
-        })
+            let saved = card.clone();
+            write_message(tx, &message)?;
+            pending::card_changed(tx, &saved, now)?;
+            Ok(Ok(saved))
+        })?
     }
 
     /// O Mandar do cartão de tarefa: `open` → `approved` antes da entrega, com a sessão que vai receber em `session`
@@ -1331,11 +1363,12 @@ pub fn store_path(hangar_dir: &Path) -> PathBuf {
 }
 
 /// Chave estável de assunto para abertura de sessão (`new_session` ou `start_task`).
+/// Distingue `"auto"` de `"local"` para que posicionamento automático noutra máquina não feche cartão local.
 #[must_use]
 pub fn session_open_topic_key(machine: Option<&str>, name: &str) -> String {
     let clean_machine = machine
         .map(str::trim)
-        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("auto"))
+        .filter(|m| !m.is_empty())
         .map_or_else(|| "local".to_owned(), str::to_lowercase);
     format!("hangar:new_session:{clean_machine}:{}", name.trim().to_lowercase())
 }
@@ -1366,6 +1399,20 @@ pub fn hangar_action_topic_key(tool: &str, arguments: &serde_json::Value) -> Opt
     }
 }
 
+/// Chave estável de assunto para uma ação de integração externa; exige identificador de conversa/assunto
+/// (nunca só o canal/destinatário) para não substituir propostas independentes ao mesmo destino.
+#[must_use]
+pub fn integration_action_topic_key(integration: &str, tool: &str, arguments: &serde_json::Value) -> Option<String> {
+    let field = |name: &str| arguments.get(name).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let target = field("thread_ts")
+        .map(|ts| format!("{}:{}", field("channel").unwrap_or_default(), ts))
+        .or_else(|| field("thread_id").map(str::to_owned))
+        .or_else(|| field("event_id").map(str::to_owned))
+        .or_else(|| field("message_id").map(str::to_owned))
+        .or_else(|| field("to").and_then(|to| field("subject").map(|subject| format!("{to}:{subject}"))));
+    target.map(|t| format!("int:{}:{}:{}", integration.to_lowercase(), tool.to_lowercase(), normalize_topic(&t)))
+}
+
 /// Chave estável de assunto do cartão: cartões abertos com a mesma chave se substituem automaticamente.
 #[must_use]
 pub fn card_topic_key(body: &CardBody) -> Option<String> {
@@ -1374,15 +1421,7 @@ pub fn card_topic_key(body: &CardBody) -> Option<String> {
             if integration == "Hangar" {
                 return hangar_action_topic_key(tool, arguments);
             }
-            let field = |name: &str| arguments.get(name).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-            let target = field("thread_ts")
-                .map(|ts| format!("{}:{}", field("channel").unwrap_or_default(), ts))
-                .or_else(|| field("thread_id").map(str::to_owned))
-                .or_else(|| field("event_id").map(str::to_owned))
-                .or_else(|| field("message_id").map(str::to_owned))
-                .or_else(|| field("channel").map(str::to_owned))
-                .or_else(|| field("to").map(|to| format!("{to}:{}", field("subject").unwrap_or_default())));
-            target.map(|t| format!("int:{}:{}:{}", integration.to_lowercase(), tool.to_lowercase(), normalize_topic(&t)))
+            integration_action_topic_key(integration, tool, arguments)
         }
         CardBody::Task { title, machine, send_to, .. } => {
             if let Some(target) = send_to.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1420,6 +1459,19 @@ fn is_card_expired(card: &Card, now: DateTime<Utc>) -> bool {
         .is_some_and(|deadline| deadline <= now)
 }
 
+fn mark_expired(card: &mut Card, now: DateTime<Utc>) {
+    card.state = CardState::Hidden;
+    card.expired_at = Some(stamp(now));
+    card.dismissal = None;
+    card.dismissed = None;
+}
+
+fn mark_superseded(card: &mut Card, by: &str) {
+    card.state = CardState::Hidden;
+    card.superseded_by = Some(by.to_owned());
+    card.dismissal = None;
+}
+
 fn expire_due_cards_tx(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<usize, Error> {
     let messages: Vec<Message> = read_bodies(
         tx,
@@ -1430,7 +1482,7 @@ fn expire_due_cards_tx(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<usize
     for mut message in messages {
         let Some(card) = message.card.as_mut() else { continue };
         if is_card_expired(card, now) {
-            card.state = CardState::Expired;
+            mark_expired(card, now);
             let saved = card.clone();
             write_message(tx, &message)?;
             pending::card_changed(tx, &saved, now)?;
@@ -1441,26 +1493,31 @@ fn expire_due_cards_tx(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<usize
 }
 
 fn supersede_open_tx(tx: &Transaction<'_>, topic_keys: &[String], by: Option<&str>, now: DateTime<Utc>) -> Result<usize, Error> {
+    // Além dos abertos, trava o Desfazer de cartões ocultos do mesmo assunto que ainda tenham `dismissal`,
+    // preservando `dismissed` (`Never`/`Later`) para o histórico.
     let messages: Vec<Message> = read_bodies(
         tx,
-        "SELECT body FROM messages WHERE card_id IS NOT NULL AND json_extract(body, '$.card.state') = 'open'",
+        "SELECT body FROM messages WHERE card_id IS NOT NULL AND (json_extract(body, '$.card.state') = 'open' \
+         OR (json_extract(body, '$.card.state') = 'hidden' AND json_extract(body, '$.card.dismissal') IS NOT NULL))",
         [],
     )?;
     let mut count = 0;
+    let marker = by.unwrap_or("direct");
     for mut message in messages {
         let Some(card) = message.card.as_mut() else { continue };
         if by.is_some_and(|id| card.id == id) {
             continue;
         }
-        // Usa `card.topic_key` gravado, ou deriva no ato para cartões antigos anteriores ao campo.
         let key = card.topic_key.clone().or_else(|| card_topic_key(&card.body));
         if key.as_ref().is_some_and(|k| topic_keys.iter().any(|wanted| wanted == k)) {
-            card.state = CardState::Superseded;
-            card.superseded_by = Some(by.unwrap_or("direct").to_owned());
+            let was_open = card.state == CardState::Open;
+            mark_superseded(card, marker);
             let saved = card.clone();
             write_message(tx, &message)?;
-            pending::card_changed(tx, &saved, now)?;
-            count += 1;
+            if was_open {
+                pending::card_changed(tx, &saved, now)?;
+                count += 1;
+            }
         }
     }
     Ok(count)
@@ -1496,6 +1553,7 @@ fn new_message(
                 dismissal: None,
                 topic_key,
                 expires_at,
+                expired_at: None,
                 superseded_by: None,
             }
         }),
@@ -1643,16 +1701,20 @@ fn card_superseded_error() -> Error {
 }
 
 fn check_transition(card: &Card, next: CardState) -> Result<(), Error> {
-    use CardState::{Approved, Expired, Failed, Hidden, Open, Sent, Started, Superseded, Uncertain};
+    use CardState::{Approved, Failed, Hidden, Open, Sent, Started, Uncertain};
+    if card.is_expired() && matches!(next, Started | Approved | Hidden | Open) {
+        return Err(card_expired_error());
+    }
+    if card.is_superseded() && matches!(next, Started | Approved | Hidden) {
+        return Err(card_superseded_error());
+    }
     match (card.state, next, &card.body) {
         (Open, Hidden, _)
         | (Open, Started, CardBody::Task { .. })
         | (Open, Approved, CardBody::Action { .. } | CardBody::Task { send_to: Some(_), .. })
         | (Approved, Sent | Uncertain | Failed, _) => Ok(()),
-        (Hidden, Open, _) if card.dismissed.is_some() || card.dismissal.is_some() => Ok(()),
+        (Hidden, Open, _) if !card.is_expired() && !card.is_superseded() && (card.dismissed.is_some() || card.dismissal.is_some()) => Ok(()),
         (Approved, Open, CardBody::Task { .. }) => Ok(()),
-        (Expired, Started | Approved | Hidden, _) => Err(card_expired_error()),
-        (Superseded, Started | Approved | Hidden, _) => Err(card_superseded_error()),
         (_, Open, _) => Err(not_dismissed()),
         (Open, Approved, CardBody::Task { .. }) => Err(Error::invalid("Diga a sessão que recebe o pedido.")),
         (Open, Started, _) => Err(Error::invalid(

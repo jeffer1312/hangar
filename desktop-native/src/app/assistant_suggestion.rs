@@ -317,7 +317,7 @@ fn drop_restored(undo: Option<Undo>, card: &str, dismissal: &str) -> Option<Undo
 
 /// Um id para o descarte, que o cliente dá para achar o próprio descarte quando a resposta se perde. Sem o sorteio, o
 /// tempo com um contador: dois descartes no mesmo instante não dividem o id.
-fn new_dismissal() -> String {
+pub(super) fn new_dismissal() -> String {
     static FALLBACK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut raw = [0u8; 8];
     match ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut raw) {
@@ -363,7 +363,7 @@ fn reread_dismissal(card: Option<&Card>, mine: &str) -> Reread {
     match card {
         None => Reread::Missing,
         // Sem id gravado, o servidor é anterior a ele: o escondido é este descarte, só que sem Desfazer.
-        Some(card) if card.state == CardState::Hidden && card.dismissal.as_deref().is_none_or(|d| d == mine) => Reread::Mine,
+        Some(card) if card.state == CardState::Hidden && !card.is_expired() && !card.is_superseded() && card.dismissal.as_deref().is_none_or(|d| d == mine) => Reread::Mine,
         Some(card) if card.state == CardState::Open => Reread::Open,
         Some(_) => Reread::Elsewhere,
     }
@@ -657,9 +657,9 @@ impl Hangar {
         }
     }
 
-    /// O cartão de tarefa saindo da conversa ou já escondido: não aparece.
+    /// O cartão de tarefa saindo da conversa ou já escondido pelo dono: não aparece.
     pub(super) fn suggestion_gone(&self, card: &Card) -> bool {
-        card.state == CardState::Hidden && !self.assistant.suggest.leaving.contains_key(&card.id)
+        card.state == CardState::Hidden && !card.is_expired() && !card.is_superseded() && !self.assistant.suggest.leaving.contains_key(&card.id)
     }
 
     /// Cartões abertos que a conversa mostra, sem os que estão saindo.
@@ -777,6 +777,26 @@ impl Hangar {
                 Some(pill().child(dot).child(text).into_any_element())
             }
             CardState::Sent => Some(pill().child(chrome::small_icon(IconName::Check, 13., theme::success_text())).child(tr_shared("assistant_suggest_delivered", &[])).into_any_element()),
+            _ if card.is_superseded() => {
+                let text = if card.superseded_by.as_deref() == Some("direct") {
+                    tr("assistant_card_superseded_direct")
+                } else {
+                    tr("assistant_card_superseded")
+                };
+                Some(
+                    div()
+                        .h(px(22.))
+                        .px(px(9.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.))
+                        .text_color(theme::muted())
+                        .bg(theme::raised())
+                        .child(text)
+                        .into_any_element(),
+                )
+            }
             _ => None,
         }
     }
@@ -2181,7 +2201,7 @@ mod tests {
 
     fn card(id: &str, body: CardBody, state: CardState, error: Option<&str>) -> Card {
         Card { id: id.into(), body, state, error: error.map(str::to_owned), session: None, opened: None, dismissed: None, dismissal: None,
-            topic_key: None, expires_at: None, superseded_by: None }
+            topic_key: None, expires_at: None, expired_at: None, superseded_by: None }
     }
 
     #[test]

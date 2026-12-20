@@ -1,6 +1,9 @@
 use chrono::{Duration, TimeZone, Utc};
 use hangar_api::assistant::{CardBody, CardState, DismissReason, MessageKind};
-use hangar_assistant::{ACTION_CARD_TTL_SECS, Store, hangar_action_topic_key, session_open_topic_key};
+use hangar_assistant::{
+    ACTION_CARD_TTL_SECS, Store, card_topic_key, hangar_action_topic_key, integration_action_topic_key,
+    session_open_topic_key,
+};
 use serde_json::json;
 
 fn action_new_session(name: &str) -> CardBody {
@@ -67,8 +70,10 @@ fn same_topic_supersedes_old_card_and_start_task_or_direct_action_closes_open_ca
         .card
         .unwrap();
 
-    assert_eq!(store.card(&first.id).unwrap().state, CardState::Superseded);
-    assert_eq!(store.card(&first.id).unwrap().superseded_by.as_deref(), Some(second.id.as_str()));
+    let first_now = store.card(&first.id).unwrap();
+    assert_eq!(first_now.state, CardState::Hidden);
+    assert!(first_now.is_superseded());
+    assert_eq!(first_now.superseded_by.as_deref(), Some(second.id.as_str()));
     assert_eq!(store.card(&second.id).unwrap().state, CardState::Open);
     assert_eq!(store.open_card_count().unwrap(), 1);
 
@@ -79,8 +84,10 @@ fn same_topic_supersedes_old_card_and_start_task_or_direct_action_closes_open_ca
         .card
         .unwrap();
     store.start_task(&task.id, Some("filtro-canais"), None).unwrap();
-    assert_eq!(store.card(&second.id).unwrap().state, CardState::Superseded);
-    assert_eq!(store.card(&second.id).unwrap().superseded_by.as_deref(), Some(task.id.as_str()));
+    let second_now = store.card(&second.id).unwrap();
+    assert_eq!(second_now.state, CardState::Hidden);
+    assert!(second_now.is_superseded());
+    assert_eq!(second_now.superseded_by.as_deref(), Some(task.id.as_str()));
     assert_eq!(store.open_card_count().unwrap(), 0);
 
     // Ação direta fecha cartão aberto do mesmo assunto.
@@ -92,8 +99,10 @@ fn same_topic_supersedes_old_card_and_start_task_or_direct_action_closes_open_ca
     let key = hangar_action_topic_key("new_session", &json!({"nome": "outra-sessao"})).unwrap();
     assert_eq!(key, session_open_topic_key(None, "outra-sessao"));
     assert_eq!(store.supersede_open_by_topic(&[key], None, t0 + Duration::seconds(60)).unwrap(), 1);
-    assert_eq!(store.card(&direct_target.id).unwrap().state, CardState::Superseded);
-    assert_eq!(store.card(&direct_target.id).unwrap().superseded_by.as_deref(), Some("direct"));
+    let direct_now = store.card(&direct_target.id).unwrap();
+    assert_eq!(direct_now.state, CardState::Hidden);
+    assert!(direct_now.is_superseded());
+    assert_eq!(direct_now.superseded_by.as_deref(), Some("direct"));
 }
 
 #[test]
@@ -116,14 +125,18 @@ fn action_cards_expire_after_48h_while_tasks_never_expire() {
     assert!(action.expires_at.is_some());
     assert!(task.expires_at.is_none());
 
-    // Antes de 48h, nenhum vence.
+    // Antes do prazo, nenhum vence.
+    assert_eq!(store.next_card_expiry().unwrap(), Some(t0 + Duration::seconds(ACTION_CARD_TTL_SECS)));
     assert_eq!(store.expire_due_cards(t0 + Duration::seconds(ACTION_CARD_TTL_SECS - 1)).unwrap(), 0);
     assert_eq!(store.open_card_count().unwrap(), 2);
 
-    // Depois de 48h, só a ação vence; a tarefa segue aberta.
+    // Depois do prazo, só a ação vence; a tarefa segue aberta.
     assert_eq!(store.expire_due_cards(t0 + Duration::seconds(ACTION_CARD_TTL_SECS + 1)).unwrap(), 1);
-    assert_eq!(store.card(&action.id).unwrap().state, CardState::Expired);
+    let action_now = store.card(&action.id).unwrap();
+    assert_eq!(action_now.state, CardState::Hidden);
+    assert!(action_now.is_expired());
     assert_eq!(store.card(&task.id).unwrap().state, CardState::Open);
+    assert_eq!(store.next_card_expiry().unwrap(), None);
 
     // Tentar aprovar cartão vencido retorna 409 assistant_card_expired.
     let err = store.set_card_state(&action.id, CardState::Approved, None).unwrap_err();
@@ -165,4 +178,58 @@ fn batch_dismiss_and_restore_work_for_both_action_and_task_cards() {
     assert_eq!(store.open_card_count().unwrap(), 2);
     assert_eq!(store.card(&action.id).unwrap().state, CardState::Open);
     assert_eq!(store.card(&task.id).unwrap().state, CardState::Open);
+}
+
+#[test]
+fn expiry_persists_on_hide_and_blocks_restore_after_deadline_or_supersede() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("assistant.sqlite3")).unwrap();
+    let t0 = Utc.with_ymd_and_hms(2026, 12, 19, 10, 0, 0).unwrap();
+
+    // Ocultar uma ação já vencida confirma o vencimento no banco antes de responder 409.
+    let overdue = store.add_message(MessageKind::Assistant, "", None, Some(action_new_session("atrasada")), t0).unwrap().card.unwrap();
+    let after = t0 + Duration::seconds(ACTION_CARD_TTL_SECS + 5);
+    let err = store.hide_card(&overdue.id, Some("d1"), after).unwrap_err();
+    assert_eq!((err.status, err.code), (409, "assistant_card_expired"));
+    let saved = store.card(&overdue.id).unwrap();
+    assert_eq!(saved.state, CardState::Hidden);
+    assert!(saved.is_expired());
+
+    // Descartada antes do prazo e restaurada depois: não reabre como aberta.
+    let near = store.add_message(MessageKind::Assistant, "", None, Some(action_new_session("quase-vence")), t0).unwrap().card.unwrap();
+    let (dismissal, _) = store.dismiss_cards_batch(&[near.id.clone()], None, Some("d-near"), t0 + Duration::seconds(ACTION_CARD_TTL_SECS - 1)).unwrap();
+    let restored = store.restore_cards_batch(&[near.id.clone()], &dismissal, after).unwrap();
+    assert!(restored.is_empty());
+    assert!(store.card(&near.id).unwrap().is_expired());
+
+    // Descartada e depois substituída por cartão novo do mesmo assunto: Desfazer não reabre.
+    let hidden = store.add_message(MessageKind::Assistant, "", None, Some(action_new_session("mesmo-assunto")), t0).unwrap().card.unwrap();
+    let (d_hidden, _) = store.dismiss_cards_batch(&[hidden.id.clone()], None, Some("d-hid"), t0 + Duration::seconds(5)).unwrap();
+    let _newer = store.add_message(MessageKind::Assistant, "", None, Some(action_new_session("mesmo-assunto")), t0 + Duration::seconds(10)).unwrap().card.unwrap();
+    let reopened = store.restore_cards_batch(&[hidden.id.clone()], &d_hidden, t0 + Duration::seconds(15)).unwrap();
+    assert!(reopened.is_empty());
+    assert!(store.card(&hidden.id).unwrap().is_superseded());
+}
+
+#[test]
+fn topic_keys_require_thread_identity_for_external_channels_and_separate_auto_from_local() {
+    assert_eq!(
+        integration_action_topic_key("Slack", "send_message", &json!({"channel": "C123", "text": "oi"})),
+        None
+    );
+    assert!(
+        integration_action_topic_key("Slack", "send_message", &json!({"channel": "C123", "thread_ts": "1700.1", "text": "oi"})).is_some()
+    );
+    let bare_email = CardBody::Action {
+        integration: "Gmail".into(),
+        tool: "send".into(),
+        arguments: json!({"to": "a@b.com"}),
+        preview: "email".into(),
+        config_fingerprint: "fp".into(),
+    };
+    assert_eq!(card_topic_key(&bare_email), None);
+    assert_ne!(
+        session_open_topic_key(Some("auto"), "sess"),
+        session_open_topic_key(None, "sess"),
+    );
 }

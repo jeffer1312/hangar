@@ -11,6 +11,9 @@ use super::{Remote, TIMEOUT, hangar_preview_parts, when};
 use crate::i18n::{tr, tr_shared};
 use crate::theme;
 
+/// Teto de cartões aceitos por pedido de lote no servidor (`hangar_assistant::BATCH_CARD_MAX`).
+const BATCH_CARD_MAX: usize = 200;
+
 /// Estado do painel de cartões abertos no Assistente.
 #[derive(Default)]
 pub(in crate::app) struct CardsInbox {
@@ -28,6 +31,7 @@ pub(in crate::app) struct CardsUndo {
     pub dismissal: String,
     pub ids: Vec<String>,
     pub count: usize,
+    pub error: Option<String>,
 }
 
 impl CardsInbox {
@@ -113,11 +117,11 @@ impl Hangar {
         }
         self.assistant.cards_inbox.open = true;
         self.assistant.cards_inbox.error = None;
-        self.load_assistant_open_cards(cx);
+        self.load_assistant_open_cards(false, cx);
         cx.notify();
     }
 
-    pub(super) fn load_assistant_open_cards(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn load_assistant_open_cards(&mut self, auto_refresh: bool, cx: &mut Context<Self>) {
         let Some(owner) = self.assistant.owner.clone() else { return };
         let Some(api) = self.assistant_owner().map(|m| m.api.clone()) else { return };
         // Na prévia local (sem servidor), mantém os dados de amostra já carregados.
@@ -141,22 +145,38 @@ impl Hangar {
                             .and_then(|v| serde_json::from_value::<Vec<OpenCardItem>>(v).ok());
                         match parsed {
                             Some(items) => {
-                                if let Some(open) = value.get("open_cards").and_then(Value::as_u64) {
-                                    this.assistant.open_cards.insert(owner.clone(), open as usize);
+                                // Só aplica as contagens se esta resposta for a do último pedido.
+                                if this.assistant.cards_inbox.items.finish(seq, Ok(items)) {
+                                    if let Some(open) = value.get("open_cards").and_then(Value::as_u64) {
+                                        this.assistant.open_cards.insert(owner.clone(), open as usize);
+                                    }
+                                    if let Some(unseen) = value.get("unseen_cards").and_then(Value::as_u64) {
+                                        this.assistant.unseen_cards.insert(owner.clone(), Some(unseen as usize));
+                                    }
+                                    this.assistant.cards_inbox.prune_selected();
                                 }
-                                if let Some(unseen) = value.get("unseen_cards").and_then(Value::as_u64) {
-                                    this.assistant.unseen_cards.insert(owner.clone(), Some(unseen as usize));
-                                }
-                                this.assistant.cards_inbox.items.finish(seq, Ok(items));
-                                this.assistant.cards_inbox.prune_selected();
                             }
                             None => {
-                                this.assistant.cards_inbox.items.finish(seq, Err(tr("assistant_err_unavailable")));
+                                if auto_refresh && this.assistant.cards_inbox.items.ok().is_some() {
+                                    if this.assistant.cards_inbox.items.seq == seq {
+                                        this.assistant.cards_inbox.items.loading = false;
+                                    }
+                                    eprintln!("[assistente] atualização automática de cartões devolveu payload inválido");
+                                } else {
+                                    this.assistant.cards_inbox.items.finish(seq, Err(tr("assistant_err_unavailable")));
+                                }
                             }
                         }
                     }
                     Err(error) => {
-                        this.assistant.cards_inbox.items.finish(seq, Err(Self::assistant_failure(&error)));
+                        if auto_refresh && this.assistant.cards_inbox.items.ok().is_some() {
+                            if this.assistant.cards_inbox.items.seq == seq {
+                                this.assistant.cards_inbox.items.loading = false;
+                            }
+                            eprintln!("[assistente] atualização automática de cartões falhou: {}", error.detail);
+                        } else {
+                            this.assistant.cards_inbox.items.finish(seq, Err(Self::assistant_failure(&error)));
+                        }
                     }
                 }
                 cx.notify();
@@ -200,50 +220,103 @@ impl Hangar {
         self.assistant.cards_inbox.error = None;
         cx.notify();
 
-        let body = json!({ "ids": ids, "reason": "later" });
+        // Identidade gerada antes do envio: permite reconciliar e oferecer Desfazer mesmo se a resposta se perder.
+        let dismissal = super::suggestion::new_dismissal();
+        let requested_count = ids.len();
         run_no_window(
             &self.runtime,
-            async move { api.server_send(reqwest::Method::POST, &["assistant", "cards", "dismiss-batch"], Some(body), TIMEOUT).await },
+            async move {
+                let mut updated: Vec<Card> = Vec::new();
+                let mut open_cards: Option<usize> = None;
+                let mut unseen_cards: Option<usize> = None;
+                let mut failed: Option<crate::api::Failure> = None;
+                let mut reconciled_ids: Vec<String> = Vec::new();
+
+                for chunk in ids.chunks(BATCH_CARD_MAX) {
+                    let body = json!({ "ids": chunk, "reason": "later", "dismissal": dismissal });
+                    match api.server_send(reqwest::Method::POST, &["assistant", "cards", "dismiss-batch"], Some(body), TIMEOUT).await {
+                        Ok(value) => {
+                            if let Some(cards) = value.get("cards").cloned().and_then(|v| serde_json::from_value::<Vec<Card>>(v).ok()) {
+                                updated.extend(cards);
+                            }
+                            if let Some(open) = value.get("open_cards").and_then(Value::as_u64) {
+                                open_cards = Some(open as usize);
+                            }
+                            if let Some(unseen) = value.get("unseen_cards").and_then(Value::as_u64) {
+                                unseen_cards = Some(unseen as usize);
+                            }
+                        }
+                        Err(error) => {
+                            // Falha sem confirmação HTTP (rede/timeout): relê abertos para descobrir se o lote gravou.
+                            if error.uncertain || error.status.is_none() {
+                                if let Ok(check) = api.server_send(reqwest::Method::GET, &["assistant", "cards"], None, TIMEOUT).await
+                                    && let Some(items) = check.get("cards").cloned().and_then(|v| serde_json::from_value::<Vec<OpenCardItem>>(v).ok())
+                                {
+                                    let still_open: HashSet<&str> = items.iter().map(|i| i.card.id.as_str()).collect();
+                                    for id in chunk {
+                                        if !still_open.contains(id.as_str()) {
+                                            reconciled_ids.push(id.clone());
+                                        }
+                                    }
+                                    if let Some(open) = check.get("open_cards").and_then(Value::as_u64) {
+                                        open_cards = Some(open as usize);
+                                    }
+                                    if let Some(unseen) = check.get("unseen_cards").and_then(Value::as_u64) {
+                                        unseen_cards = Some(unseen as usize);
+                                    }
+                                }
+                            }
+                            failed = Some(error);
+                            break;
+                        }
+                    }
+                }
+                Ok((dismissal, updated, reconciled_ids, open_cards, unseen_cards, failed))
+            },
             cx,
             move |this: &mut Self, result, cx| {
                 this.assistant.cards_inbox.busy = false;
+                let Ok((dismissal, updated, reconciled_ids, open_cards, unseen_cards, failed)) = result else {
+                    return;
+                };
                 if this.assistant.owner.as_deref() != Some(owner.as_str()) {
                     return;
                 }
-                match result {
-                    Ok(value) => {
-                        let dismissal = value.get("dismissal").and_then(Value::as_str).map(str::to_owned);
-                        let updated = value
-                            .get("cards")
-                            .cloned()
-                            .and_then(|v| serde_json::from_value::<Vec<Card>>(v).ok())
-                            .unwrap_or_default();
-                        let updated_ids: Vec<String> = updated.iter().map(|c| c.id.clone()).collect();
-                        for card in updated {
-                            this.assistant_replace_card(card);
-                        }
-                        if let Some(open) = value.get("open_cards").and_then(Value::as_u64) {
-                            this.assistant.open_cards.insert(owner.clone(), open as usize);
-                        }
-                        if let Some(unseen) = value.get("unseen_cards").and_then(Value::as_u64) {
-                            this.assistant.unseen_cards.insert(owner.clone(), Some(unseen as usize));
-                        }
-                        if let Some(Ok(list)) = this.assistant.cards_inbox.items.value.as_mut() {
-                            let drop: HashSet<&str> = updated_ids.iter().map(String::as_str).collect();
-                            list.retain(|item| !drop.contains(item.card.id.as_str()));
-                        }
-                        this.assistant.cards_inbox.prune_selected();
-                        if let Some(dismissal) = dismissal && !updated_ids.is_empty() {
-                            this.assistant.cards_inbox.undo = Some(CardsUndo {
-                                dismissal,
-                                count: updated_ids.len(),
-                                ids: updated_ids,
-                            });
-                        }
+                let mut undo_ids: Vec<String> = updated.iter().map(|c| c.id.clone()).collect();
+                for card in updated {
+                    this.assistant_replace_card(card);
+                }
+                for id in reconciled_ids {
+                    if !undo_ids.contains(&id) {
+                        undo_ids.push(id);
                     }
-                    Err(error) => {
-                        this.assistant.cards_inbox.error = Some(Self::assistant_failure(&error));
+                }
+                if let Some(open) = open_cards {
+                    this.assistant.open_cards.insert(owner.clone(), open);
+                }
+                if let Some(unseen) = unseen_cards {
+                    this.assistant.unseen_cards.insert(owner.clone(), Some(unseen));
+                }
+                if let Some(Ok(list)) = this.assistant.cards_inbox.items.value.as_mut() {
+                    let drop: HashSet<&str> = undo_ids.iter().map(String::as_str).collect();
+                    list.retain(|item| !drop.contains(item.card.id.as_str()));
+                }
+                this.assistant.cards_inbox.prune_selected();
+                if !undo_ids.is_empty() {
+                    this.assistant.cards_inbox.undo = Some(CardsUndo {
+                        dismissal,
+                        count: undo_ids.len(),
+                        ids: undo_ids.clone(),
+                        error: None,
+                    });
+                }
+                if let Some(error) = failed {
+                    this.assistant.cards_inbox.error = Some(Self::assistant_failure(&error));
+                    if this.assistant.cards_inbox.open {
+                        this.load_assistant_open_cards(true, cx);
                     }
+                } else if undo_ids.len() < requested_count && this.assistant.cards_inbox.open {
+                    this.load_assistant_open_cards(true, cx);
                 }
                 cx.notify();
             },
@@ -259,41 +332,78 @@ impl Hangar {
         let Some(api) = self.assistant_owner().map(|m| m.api.clone()) else { return };
         self.assistant.cards_inbox.busy = true;
         self.assistant.cards_inbox.error = None;
+        if let Some(current) = self.assistant.cards_inbox.undo.as_mut() {
+            current.error = None;
+        }
         cx.notify();
 
-        let body = json!({ "ids": undo.ids, "dismissal": undo.dismissal });
         run_no_window(
             &self.runtime,
-            async move { api.server_send(reqwest::Method::POST, &["assistant", "cards", "restore-batch"], Some(body), TIMEOUT).await },
+            async move {
+                let mut restored: Vec<Card> = Vec::new();
+                let mut remaining: Vec<String> = Vec::new();
+                let mut open_cards: Option<usize> = None;
+                let mut unseen_cards: Option<usize> = None;
+                let mut failed: Option<crate::api::Failure> = None;
+
+                for (idx, chunk) in undo.ids.chunks(BATCH_CARD_MAX).enumerate() {
+                    let body = json!({ "ids": chunk, "dismissal": undo.dismissal });
+                    match api.server_send(reqwest::Method::POST, &["assistant", "cards", "restore-batch"], Some(body), TIMEOUT).await {
+                        Ok(value) => {
+                            if let Some(cards) = value.get("cards").cloned().and_then(|v| serde_json::from_value::<Vec<Card>>(v).ok()) {
+                                restored.extend(cards);
+                            }
+                            if let Some(open) = value.get("open_cards").and_then(Value::as_u64) {
+                                open_cards = Some(open as usize);
+                            }
+                            if let Some(unseen) = value.get("unseen_cards").and_then(Value::as_u64) {
+                                unseen_cards = Some(unseen as usize);
+                            }
+                        }
+                        Err(error) => {
+                            remaining.extend(undo.ids[idx * BATCH_CARD_MAX..].iter().cloned());
+                            failed = Some(error);
+                            break;
+                        }
+                    }
+                }
+                Ok((restored, remaining, open_cards, unseen_cards, failed))
+            },
             cx,
             move |this: &mut Self, result, cx| {
                 this.assistant.cards_inbox.busy = false;
+                let Ok((restored, remaining, open_cards, unseen_cards, failed)) = result else {
+                    return;
+                };
                 if this.assistant.owner.as_deref() != Some(owner.as_str()) {
                     return;
                 }
-                match result {
-                    Ok(value) => {
+                for card in restored {
+                    this.assistant_replace_card(card);
+                }
+                if let Some(open) = open_cards {
+                    this.assistant.open_cards.insert(owner.clone(), open);
+                }
+                if let Some(unseen) = unseen_cards {
+                    this.assistant.unseen_cards.insert(owner.clone(), Some(unseen));
+                }
+                match failed {
+                    None => {
                         this.assistant.cards_inbox.undo = None;
-                        let restored = value
-                            .get("cards")
-                            .cloned()
-                            .and_then(|v| serde_json::from_value::<Vec<Card>>(v).ok())
-                            .unwrap_or_default();
-                        for card in restored {
-                            this.assistant_replace_card(card);
-                        }
-                        if let Some(open) = value.get("open_cards").and_then(Value::as_u64) {
-                            this.assistant.open_cards.insert(owner.clone(), open as usize);
-                        }
-                        if let Some(unseen) = value.get("unseen_cards").and_then(Value::as_u64) {
-                            this.assistant.unseen_cards.insert(owner.clone(), Some(unseen as usize));
-                        }
                         if this.assistant.cards_inbox.open {
-                            this.load_assistant_open_cards(cx);
+                            this.load_assistant_open_cards(true, cx);
                         }
                     }
-                    Err(error) => {
-                        this.assistant.cards_inbox.error = Some(Self::assistant_failure(&error));
+                    Some(error) => {
+                        let msg = Self::assistant_failure(&error);
+                        this.assistant.cards_inbox.error = Some(msg.clone());
+                        if let Some(current) = this.assistant.cards_inbox.undo.as_mut() {
+                            if !remaining.is_empty() {
+                                current.count = remaining.len();
+                                current.ids = remaining;
+                            }
+                            current.error = Some(msg);
+                        }
                     }
                 }
                 cx.notify();
@@ -315,28 +425,37 @@ impl Hangar {
                 .rounded(px(10.))
                 .bg(theme::boxed())
                 .border_1()
-                .border_color(theme::border_strong())
+                .border_color(if undo.error.is_some() { theme::danger_text() } else { theme::border_strong() })
                 .shadow_sm()
                 .flex()
-                .items_center()
-                .gap(px(10.))
-                .child(div().flex_1().min_w_0().text_xs().text_color(theme::text()).child(undo_label(undo.count)))
+                .flex_col()
+                .gap(px(4.))
                 .child(
-                    Button::new("assistant-cards-undo-btn")
-                        .small()
-                        .ghost()
-                        .label(tr_shared("assistant_cards_inbox_undo", &[]))
-                        .loading(busy)
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.restore_open_cards_batch(cx))),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(div().flex_1().min_w_0().text_xs().text_color(theme::text()).child(undo_label(undo.count)))
+                        .child(
+                            Button::new("assistant-cards-undo-btn")
+                                .small()
+                                .ghost()
+                                .label(tr_shared("assistant_cards_inbox_undo", &[]))
+                                .loading(busy)
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.restore_open_cards_batch(cx))),
+                        )
+                        .child(
+                            chrome::icon_button("assistant-cards-undo-close", IconName::Close, tr("close"), cx)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.assistant.cards_inbox.undo = None;
+                                    cx.notify();
+                                })),
+                        ),
                 )
-                .child(
-                    chrome::icon_button("assistant-cards-undo-close", IconName::Close, tr("close"), cx)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.assistant.cards_inbox.undo = None;
-                            cx.notify();
-                        })),
-                )
+                .children(undo.error.as_ref().map(|err| {
+                    div().text_xs().text_color(theme::danger_text()).whitespace_normal().child(err.clone())
+                }))
                 .into_any_element(),
         )
     }
@@ -468,7 +587,7 @@ impl Hangar {
                         .small()
                         .ghost()
                         .label(tr("retry"))
-                        .on_click(cx.listener(|this, _, _, cx| this.load_assistant_open_cards(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.load_assistant_open_cards(false, cx))),
                 )
                 .into_any_element(),
             Some(Ok(list)) if list.is_empty() => div()
@@ -630,7 +749,7 @@ impl Hangar {
         let exp_38h = stamp(now + chrono::Duration::hours(38));
         let exp_14h = stamp(now + chrono::Duration::hours(14));
 
-        let action_card = |id: &str, preview: &str, state: CardState, exp: Option<String>, sup: Option<String>| Card {
+        let action_card = |id: &str, preview: &str, state: CardState, exp: Option<String>, expired_at: Option<String>, sup: Option<String>| Card {
             id: id.into(),
             body: CardBody::Action {
                 integration: "Hangar".into(),
@@ -647,6 +766,7 @@ impl Hangar {
             dismissal: None,
             topic_key: Some(format!("hangar:new_session:local:{id}")),
             expires_at: exp,
+            expired_at,
             superseded_by: sup,
         };
         let task_item = |id: &str, title: &str| Card {
@@ -672,6 +792,7 @@ impl Hangar {
             dismissal: None,
             topic_key: Some(format!("task:local:{id}")),
             expires_at: None,
+            expired_at: None,
             superseded_by: None,
         };
 
@@ -682,7 +803,7 @@ impl Hangar {
                 round: None,
                 kind: hangar_api::assistant::MessageKind::Assistant,
                 text: String::new(),
-                card: Some(action_card("exp-1", "Abrir sessão filtro-canais-atendimentos", CardState::Expired, Some(at_old.clone()), None)),
+                card: Some(action_card("exp-1", "Abrir sessão filtro-canais-atendimentos", CardState::Hidden, Some(at_old.clone()), Some(at_old.clone()), None)),
                 summary: false,
                 attachments: Vec::new(),
                 mentions: Vec::new(),
@@ -697,7 +818,7 @@ impl Hangar {
                 round: None,
                 kind: hangar_api::assistant::MessageKind::Assistant,
                 text: String::new(),
-                card: Some(action_card("sup-1", "Abrir sessão mock-indicador-subagente", CardState::Superseded, None, Some("direct".into()))),
+                card: Some(action_card("sup-1", "Abrir sessão mock-indicador-subagente", CardState::Hidden, None, None, Some("direct".into()))),
                 summary: false,
                 attachments: Vec::new(),
                 mentions: Vec::new(),
@@ -730,7 +851,7 @@ impl Hangar {
                 OpenCardItem {
                     message_id: "m-a1".into(),
                     at: at_now.clone(),
-                    card: action_card("a1", "Abrir sessão revisar-pr-1108:\n\nConferir comentários do CodeRabbit na branch.", CardState::Open, Some(exp_38h), None),
+                    card: action_card("a1", "Abrir sessão revisar-pr-1108:\n\nConferir comentários do CodeRabbit na branch.", CardState::Open, Some(exp_38h), None, None),
                 },
                 OpenCardItem {
                     message_id: "m-t1".into(),
@@ -740,7 +861,7 @@ impl Hangar {
                 OpenCardItem {
                     message_id: "m-a2".into(),
                     at: at_old.clone(),
-                    card: action_card("a2", "Recado para hangar-release:\n\nPublicar notas da versão beta no canal.", CardState::Open, Some(exp_14h), None),
+                    card: action_card("a2", "Recado para hangar-release:\n\nPublicar notas da versão beta no canal.", CardState::Open, Some(exp_14h), None, None),
                 },
                 OpenCardItem {
                     message_id: "m-t2".into(),
@@ -767,6 +888,7 @@ impl Hangar {
                 dismissal: "prev-undo".into(),
                 ids: vec!["x1".into(), "x2".into()],
                 count: 2,
+                error: None,
             });
         }
         cx.notify();

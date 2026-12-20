@@ -1816,7 +1816,9 @@ mod tests {
         let (tx, _rx) = watch::channel(Arc::new(Published::default()));
         let (mut last, diag, t0) = (Last::default(), DiagClient::new(), tokio::time::Instant::now());
         let published = |changed: bool| {
-            let frame = format!("event: assistant\r\ndata: {{\"messages_changed\":{changed},\"open_cards\":0,\"running\":false");
+            let frame = format!(
+                "event: assistant\r\ndata: {{\"messages_changed\":{changed},\"open_cards\":0,\"unseen_cards\":0,\"running\":false"
+            );
             tx.borrow().assistant.as_ref().is_some_and(|f| f.starts_with(frame.as_bytes()))
         };
         publish_assistant(&tx, &mut last, Some(&feed), false, t0, &diag).await;

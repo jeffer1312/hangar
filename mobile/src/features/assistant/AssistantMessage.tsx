@@ -9,7 +9,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
   assistantDraftText, assistantFilteredText, assistantPendingPill, assistantPendingStatus, assistantUploadUrlNative, fileAuthHeader,
-  groupAssistantPendings, hangarPreviewParts, hasCardLinks, splitCardLinks, type AssistantCard, type AssistantFiltered, type AssistantMessage,
+  groupAssistantPendings, hangarPreviewParts, hasCardLinks, isAssistantCardExpired, isAssistantCardSuperseded, splitCardLinks, type AssistantCard, type AssistantFiltered, type AssistantMessage,
   type AssistantMessagePiece as MessagePiece, type AssistantPending, type AssistantPendingKind, type AssistantPendingPill, type AssistantRound,
   type AssistantIntegrationLogo, type AssistantRoundStep, type AssistantRoundStepApp,
 } from '@hangar/core';
@@ -262,13 +262,14 @@ function Piece({ piece, md, muted, indent, cards, handlers, serverId }: {
 
 const STATE_TEXT: Partial<Record<AssistantCard['state'], () => string>> = {
   started: m.assistant_state_started, hidden: m.assistant_state_hidden, approved: m.assistant_state_approved,
-  sent: m.assistant_state_sent, uncertain: m.assistant_state_uncertain, expired: m.assistant_state_expired,
+  sent: m.assistant_state_sent, uncertain: m.assistant_state_uncertain,
 };
 const stateText = (card: AssistantCard) => {
-  if (card.state === 'failed') return m.assistant_state_failed({ error: card.error ?? '' });
-  if (card.state === 'superseded') {
+  if (isAssistantCardExpired(card)) return m.assistant_state_expired();
+  if (isAssistantCardSuperseded(card)) {
     return card.superseded_by === 'direct' ? m.assistant_state_superseded_direct() : m.assistant_state_superseded();
   }
+  if (card.state === 'failed') return m.assistant_state_failed({ error: card.error ?? '' });
   return STATE_TEXT[card.state]?.();
 };
 const stateColor = (card: AssistantCard, theme: Theme, muted: string) =>

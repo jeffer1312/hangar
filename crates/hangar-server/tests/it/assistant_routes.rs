@@ -238,7 +238,8 @@ impl Scene {
 
 /// Hora fixa das mensagens gravadas direto no banco: nada aqui depende do relógio.
 fn at() -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339("2026-12-15T12:00:00Z").unwrap().with_timezone(&Utc)
+    // Data fixa futura: cartões de ação criados nos testes de rota não vencem contra o relógio da máquina.
+    DateTime::parse_from_rfc3339("2099-12-15T12:00:00Z").unwrap().with_timezone(&Utc)
 }
 
 fn code(body: &Value) -> &Value {
@@ -635,19 +636,19 @@ async fn assistant_upload_over_the_cap_answers_the_upload_json() {
 async fn assistant_routes_start_records_the_session_the_client_opened() {
     let scene = Scene::new().await;
     let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
-    let task = || CardBody::Task { title: "Revisar".into(), context: "Revise o PR".into(), cwd: None, provider: None, links: Vec::new(), machine: None, model: None, effort: None, account: None, send_to: None, reasons: Default::default() };
-    let named = store.add_message(MessageKind::Assistant, "", None, Some(task()), at()).unwrap().card.unwrap().id;
-    let bare = store.add_message(MessageKind::Assistant, "", None, Some(task()), at()).unwrap().card.unwrap().id;
+    let task = |title: &str| CardBody::Task { title: title.into(), context: "Revise o PR".into(), cwd: None, provider: None, links: Vec::new(), machine: None, model: None, effort: None, account: None, send_to: None, reasons: Default::default() };
+    let named = store.add_message(MessageKind::Assistant, "", None, Some(task("Revisar 1")), at()).unwrap().card.unwrap().id;
+    let bare = store.add_message(MessageKind::Assistant, "", None, Some(task("Revisar 2")), at()).unwrap().card.unwrap().id;
 
     let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{named}/start"), Some(json!({"session": "revisar"}))).await;
     assert_eq!((status, &card["state"], &card["session"]), (200, &json!("started"), &json!("revisar")), "{card}");
     let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{bare}/start"), None).await;
     assert_eq!((status, &card["state"], &card["session"]), (200, &json!("started"), &Value::Null), "cliente antigo inicia sem corpo: {card}");
-    let opened = store.add_message(MessageKind::Assistant, "", None, Some(task()), at()).unwrap().card.unwrap().id;
+    let opened = store.add_message(MessageKind::Assistant, "", None, Some(task("Revisar 3")), at()).unwrap().card.unwrap().id;
     let body = json!({"session": "pmedico", "opened": {"machine": "notebook", "provider": "claude", "account": "/h/.claude"}});
     let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{opened}/start"), Some(body)).await;
     assert_eq!((status, &card["opened"]["account"]), (200, &json!("/h/.claude")), "{card}");
-    let remote = store.add_message(MessageKind::Assistant, "", None, Some(task()), at()).unwrap().card.unwrap().id;
+    let remote = store.add_message(MessageKind::Assistant, "", None, Some(task("Revisar 4")), at()).unwrap().card.unwrap().id;
     let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{remote}/start"), Some(json!({"session": "notebook::pmedico"}))).await;
     assert_eq!((status, &card["session"]), (200, &json!("notebook::pmedico")), "aberta noutra máquina: {card}");
     scene.shutdown().await;

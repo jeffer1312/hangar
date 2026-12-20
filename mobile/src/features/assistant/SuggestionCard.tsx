@@ -5,7 +5,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  editedFields, folderLabel, launchFromCard, machineLabel, providerName, rotuloEstado, type AssistantCard, type AssistantIntegrationLogo,
+  editedFields, folderLabel, isAssistantCardSuperseded, launchFromCard, machineLabel, providerName, rotuloEstado, type AssistantCard, type AssistantIntegrationLogo,
   type AssistantLaunch, type AssistantOpened, type AssistantLaunchToken, type AssistantPending, type AssistantTaskSuggestion,
 } from '@hangar/core';
 import { Icon, type IconName } from '../../ui/Icon';
@@ -384,6 +384,11 @@ function StateBadge({ card, handlers }: { card: AssistantTaskSuggestion; handler
     <Icon name="Check" size={12} color={ok} />
     <Text style={[styles.badgeText, { color: ok }]}>{m.assistant_suggest_delivered()}</Text>
   </Animated.View>;
+  if (isAssistantCardSuperseded(card)) return <View style={[styles.badge, { backgroundColor: theme.tokens.bg.elevated }]}>
+    <Text style={[styles.badgeText, { color: theme.tokens.text.secondary }]}>
+      {card.superseded_by === 'direct' ? m.assistant_state_superseded_direct() : m.assistant_state_superseded()}
+    </Text>
+  </View>;
   if (card.state !== 'started' || !card.session) return null;
   const text = state ? `${ref.name} · ${rotuloEstado(state).toLowerCase()}` : ref.name;
   return <Animated.View entering={reduced ? undefined : popIn} style={[styles.badge, { backgroundColor: withAlpha(ok, 0.12) }]} accessibilityLiveRegion="polite">

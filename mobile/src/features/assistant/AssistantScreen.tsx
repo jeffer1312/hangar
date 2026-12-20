@@ -6,8 +6,10 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   approveAssistantCard, assistantActive, assistantBetaMachine, assistantSourceName, cardLinkIds, citedAssistantPendings, countOpenSuggestions,
-  createSessionForServer, discoverAssistant, dismissAssistantCard, editAssistantCard, errorText, expandMentionsForLegacyServer, getAssistant, markAssistantSeen, openCountKind, ownUpdatableServers,
-  restoreAssistantCard, restoreAssistantCardsBatch, sendAssistantCard, startAssistantCard, ASSISTANT_MENTIONS_API, type AssistantDismissReason, type AssistantSessionMention, type AssistantTaskSuggestion,
+  createSessionForServer, discoverAssistant, dismissAssistantCard, editAssistantCard, errorText, expandMentionsForLegacyServer, getAssistant,
+  isAssistantCardExpired, isAssistantCardSuperseded, markAssistantSeen, openCountKind, ownUpdatableServers,
+  restoreAssistantCard, restoreAssistantCardsBatch, sendAssistantCard, startAssistantCard, ASSISTANT_CARDS_INBOX_API, ASSISTANT_MENTIONS_API,
+  type AssistantDismissReason, type AssistantSessionMention, type AssistantTaskSuggestion,
   assistantTakesOpened, getClientApiForServer,
   getAssistantMessages, getAssistantPendings, getAssistantRound, hasCardLinks, hideAssistantCard, muteAssistantPending, postAssistantMessage,
   resolveAssistantPending, runAssistant, snoozeAssistantPending, uploadAssistantFile,
@@ -196,7 +198,7 @@ export function AssistantScreen() {
           : phase.kind === 'error' ? <Centered><Notice text={phase.text} error /><Pill label={m.assistant_retry()} icon="RotateCw" onPress={() => void discover()} /></Centered>
           : phase.kind === 'off' ? <Off server={phase.server} status={phase.status} onDone={() => void discover()} />
           : <Chat key={phase.server.id} server={phase.server} status={phase.status}
-            cardsInboxOpen={cardsInboxOpen} onCloseCardsInbox={() => setCardsInboxOpen(false)}
+            focused={focused} cardsInboxOpen={cardsInboxOpen} onCloseCardsInbox={() => setCardsInboxOpen(false)}
             onDisabled={() => void discover()} onStatus={(status) => setPhase({ ...phase, status })} />}
       </KeyboardAvoidingView>
       {intro && place ? <AssistantIntro enabled={!!on} apps={place.status.integrations}
@@ -215,6 +217,16 @@ function Header({ phase, names, onBack, onOpenCards, onSettings, onStatus }: {
   const on = phase.kind === 'on' ? phase : null;
   const [running, setRunning] = useState(false);
   const [error, setError] = useState('');
+  const [supportsInbox, setSupportsInbox] = useState(false);
+  const ownerId = on?.server.id ?? null;
+  useEffect(() => {
+    if (!on) { setSupportsInbox(false); return; }
+    let live = true;
+    void getClientApiForServer(on.server)
+      .then((api) => { if (live) setSupportsInbox(typeof api === 'number' && api >= ASSISTANT_CARDS_INBOX_API); })
+      .catch(() => { if (live) setSupportsInbox(false); });
+    return () => { live = false; };
+  }, [ownerId]);
   const openCards = useAssistantLive((s) => (on ? s.byServer[on.server.id]?.openCards ?? 0 : 0));
   const unseenCards = useAssistantLive((s) => {
     if (!on) return 0;
@@ -255,7 +267,7 @@ function Header({ phase, names, onBack, onOpenCards, onSettings, onStatus }: {
         </View>
       </View>
       {on ? <View style={styles.headerActions}>
-        {openCards > 0 ? <Pill label={cardsCountText(openCards)} icon="Lightbulb" onPress={onOpenCards} /> : null}
+        {openCards > 0 && supportsInbox ? <Pill label={cardsCountText(openCards)} icon="Lightbulb" onPress={onOpenCards} /> : null}
         <Pill label={m.assistant_run_now()} icon="RotateCw" onPress={() => void run()} disabled={running || on.status.running} />
         <Pill label={m.assistant_settings()} icon="Settings" onPress={onSettings} />
       </View> : null}
@@ -291,8 +303,8 @@ function Off({ server, status, onDone }: { server: Server; status: AssistantStat
   );
 }
 
-export function Chat({ server, status, cardsInboxOpen, onCloseCardsInbox, onDisabled, onStatus }: {
-  server: Server; status: AssistantStatus; cardsInboxOpen: boolean; onCloseCardsInbox: () => void; onDisabled: () => void; onStatus: (status: AssistantStatus) => void;
+export function Chat({ server, status, focused, cardsInboxOpen, onCloseCardsInbox, onDisabled, onStatus }: {
+  server: Server; status: AssistantStatus; focused: boolean; cardsInboxOpen: boolean; onCloseCardsInbox: () => void; onDisabled: () => void; onStatus: (status: AssistantStatus) => void;
 }) {
   const router = useRouter();
   const { theme } = useUnistyles();
@@ -333,21 +345,27 @@ export function Chat({ server, status, cardsInboxOpen, onCloseCardsInbox, onDisa
   const running = useAssistantLive((s) => s.byServer[server.id]?.running);
   const [batchUndo, setBatchUndo] = useState<{ id: number; at: number; dismissal: string; ids: string[] } | null>(null);
   const seenUnsupported = useRef(false);
-  // Ao abrir o Assistente ou receber cartão novo com a tela aberta, marca visto no servidor (limpa badge em todos os aparelhos).
+  // Ao abrir o Assistente em foco (ou voltar a ele com cartão novo), marca visto no servidor (limpa badge em todos os aparelhos).
   useEffect(() => {
-    if (seenUnsupported.current) return;
+    if (!focused || seenUnsupported.current) return;
     let active = true;
     const mark = async () => {
+      const before = useAssistantLive.getState().byServer[server.id];
+      const beforeOpen = before?.openCards;
+      const beforeUnseen = before?.unseenCards;
       try {
         const res = await markAssistantSeen(server);
-        if (active) setAssistantCounts(server.id, res.open_cards, res.unseen_cards);
+        const live = useAssistantLive.getState().byServer[server.id];
+        if (active && live?.openCards === beforeOpen && live?.unseenCards === beforeUnseen) {
+          setAssistantCounts(server.id, res.open_cards, res.unseen_cards);
+        }
       } catch (e) {
         if (errorStatus(e) === 404) seenUnsupported.current = true;
       }
     };
     if (unseenCards === undefined || unseenCards > 0) void mark();
     return () => { active = false; };
-  }, [server, unseenCards]);
+  }, [server, focused, unseenCards]);
   const liveReading = useAssistantLive((s) => s.byServer[server.id]?.reading ?? null);
   const pendingsRev = useAssistantLive((s) => s.byServer[server.id]?.pendingsRev ?? 0);
   const pendings = useAssistantPendings(server.id);
@@ -839,6 +857,8 @@ export function Chat({ server, status, cardsInboxOpen, onCloseCardsInbox, onDisa
           onBatchDismissed={(result: BatchDismissResult) => {
             for (const c of result.cards) applyCard(c);
             setBatchUndo({ id: Date.now(), at: Date.now(), dismissal: result.dismissal, ids: result.ids });
+            // Fecha a folha para deixar o UndoToast acessível imediatamente na conversa.
+            onCloseCardsInbox();
           }}
         />
       </ComposerViewport>
@@ -847,7 +867,8 @@ export function Chat({ server, status, cardsInboxOpen, onCloseCardsInbox, onDisa
 }
 
 const messageKey = (x: AssistantMessage) => x.id;
-const hiddenTask = (card: AssistantCard, keep: ReadonlySet<string>) => card.type === 'task' && card.state === 'hidden' && !keep.has(card.id);
+const hiddenTask = (card: AssistantCard, keep: ReadonlySet<string>) =>
+  card.type === 'task' && card.state === 'hidden' && !isAssistantCardExpired(card) && !isAssistantCardSuperseded(card) && !keep.has(card.id);
 const DISMISSED: Record<AssistantDismissReason, () => string> = {
   done: m.assistant_suggest_toast_done, later: m.assistant_suggest_toast_later, never: m.assistant_suggest_toast_never,
 };

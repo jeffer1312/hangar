@@ -464,39 +464,7 @@ run_instalador() {
 
     # Passo D: quando gravou vídeos curtos, junta apenas os estados selecionados nesta rodada num vídeo compilado.
     local compiled_video=""
-    if ((DO_VIDEO && ${#selected_states[@]} > 0)) && command -v ffmpeg >/dev/null 2>&1; then
-        compiled_video="$OUT_DIR/${SCREEN}-galeria.mp4"
-        python3 - "$OUT_DIR" "$compiled_video" "${selected_states[@]}" <<'PY'
-import sys, pathlib, subprocess
-out_dir = pathlib.Path(sys.argv[1])
-dest = pathlib.Path(sys.argv[2])
-states = sys.argv[3:]
-w, h = 1280, 760
-segs = []
-for st in states:
-    src = out_dir / f"{st}.mp4"
-    if not src.exists():
-        continue
-    seg = out_dir / f".seg-{st}.mp4"
-    esc = st.replace(":", "\\:").replace("'", "\\'")
-    subprocess.run([
-        "ffmpeg", "-y", "-v", "error", "-i", str(src),
-        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease:in_color_matrix=bt709:out_color_matrix=bt709:in_range=tv:out_range=tv,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=#121013,fps=30,drawbox=x=12:y=12:w=260:h=34:color=black@0.75:t=fill,drawtext=text='{esc}':x=22:y=20:fontsize=18:fontcolor=white,format=yuv420p",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
-        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-        "-an", str(seg),
-    ], check=True)
-    segs.append(seg)
-if segs:
-    lst = out_dir / ".concat.txt"
-    lst.write_text("\n".join(f"file '{s}'" for s in segs) + "\n")
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
-        "-c", "copy", "-movflags", "+faststart", str(dest)], check=True)
-    lst.unlink(missing_ok=True)
-    for s in segs:
-        s.unlink(missing_ok=True)
-PY
-    fi
+    compiled_video=$(compile_gallery_video "${selected_states[@]}")
 
     local total_ms=$(($(date +%s%3N) - T_START))
     echo ""
@@ -602,6 +570,9 @@ run_assistant_cards() {
     t1=$(date +%s%3N)
     T_SHEET_MS=$((t1 - t0))
 
+    local compiled_video=""
+    compiled_video=$(compile_gallery_video "${selected_states[@]}")
+
     local total_ms=$(($(date +%s%3N) - T_START))
     echo ""
     echo "=== Galeria '$SCREEN' concluída ==="
@@ -612,8 +583,50 @@ run_assistant_cards() {
         "$(LC_ALL=C awk "BEGIN{print $T_CAP_MS/1000}")" \
         "$(LC_ALL=C awk "BEGIN{print $T_SHEET_MS/1000}")" \
         "$(LC_ALL=C awk "BEGIN{print $total_ms/1000}")"
+    if [[ -n $compiled_video && -s $compiled_video ]]; then
+        echo "Vídeo compilado:"
+        echo "  $compiled_video"
+    fi
     echo "Folhas:"
     for s in "${sheets[@]}"; do echo "  $s"; done
+}
+
+compile_gallery_video() {
+    local states=("$@")
+    if ((DO_VIDEO && ${#states[@]} > 0)) && command -v ffmpeg >/dev/null 2>&1; then
+        local dest="$OUT_DIR/${SCREEN}-galeria.mp4"
+        python3 - "$OUT_DIR" "$dest" "${states[@]}" <<'PY'
+import sys, pathlib, subprocess
+out_dir = pathlib.Path(sys.argv[1])
+dest = pathlib.Path(sys.argv[2])
+states = sys.argv[3:]
+w, h = 1280, 760
+segs = []
+for st in states:
+    src = out_dir / f"{st}.mp4"
+    if not src.exists():
+        continue
+    seg = out_dir / f".seg-{st}.mp4"
+    esc = st.replace(":", "\\:").replace("'", "\\'")
+    subprocess.run([
+        "ffmpeg", "-y", "-v", "error", "-i", str(src),
+        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease:in_color_matrix=bt709:out_color_matrix=bt709:in_range=tv:out_range=tv,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=#121013,fps=30,drawbox=x=12:y=12:w=260:h=34:color=black@0.75:t=fill,drawtext=text='{esc}':x=22:y=20:fontsize=18:fontcolor=white,format=yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+        "-an", str(seg),
+    ], check=True)
+    segs.append(seg)
+if segs:
+    lst = out_dir / ".concat.txt"
+    lst.write_text("\n".join(f"file '{s}'" for s in segs) + "\n")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
+        "-c", "copy", "-movflags", "+faststart", str(dest)], check=True)
+    lst.unlink(missing_ok=True)
+    for s in segs:
+        s.unlink(missing_ok=True)
+PY
+        echo "$dest"
+    fi
 }
 
 case "$SCREEN" in

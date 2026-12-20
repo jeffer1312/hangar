@@ -87,7 +87,11 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
         ("GET", []) => status(st).await,
         ("GET", ["messages"]) => {
             let tasks = st.scheduled_tasks.published();
-            with_store(st, move |store| messages(store, &query, tasks.as_deref().map(Vec::as_slice))).await
+            let (value, expired) = with_store(st, move |store| messages(store, &query, tasks.as_deref().map(Vec::as_slice))).await?;
+            if expired > 0 {
+                st.assistant.mark_changed();
+            }
+            Ok(value)
         }
         ("GET", ["slack", "channels"]) => slack_channels(routes).await,
         ("POST", ["messages"]) => {
@@ -127,13 +131,17 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
                 up_to_seq: Option<i64>,
             }
             let Seen { up_to_seq } = optional_body(req).await?;
-            let (seen_seq, open_cards, unseen_cards) = with_store(st, move |store| {
-                store.expire_due_cards(Utc::now())?;
+            let (seen_seq, open_cards, unseen_cards, expired) = with_store(st, move |store| {
+                let expired = store.expire_due_cards(Utc::now())?;
                 let seen_seq = store.mark_cards_seen(up_to_seq)?;
-                Ok((seen_seq, store.open_card_count()?, store.unseen_open_card_count()?))
+                Ok((seen_seq, store.open_card_count()?, store.unseen_open_card_count()?, expired))
             })
             .await?;
-            st.assistant.mark_counts_changed();
+            if expired > 0 {
+                st.assistant.mark_changed();
+            } else {
+                st.assistant.mark_counts_changed();
+            }
             Ok(json!({"seen_seq": seen_seq, "open_cards": open_cards, "unseen_cards": unseen_cards}))
         }
         ("GET", ["cards"]) => {
@@ -144,7 +152,11 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
                 return Err(Error::invalid(format!("filtro state='{state}' inválido; use state=open")));
             }
             let tasks = st.scheduled_tasks.published();
-            with_store(st, move |store| open_cards_list(store, tasks.as_deref().map(Vec::as_slice))).await
+            let (value, expired) = with_store(st, move |store| open_cards_list(store, tasks.as_deref().map(Vec::as_slice))).await?;
+            if expired > 0 {
+                st.assistant.mark_changed();
+            }
+            Ok(value)
         }
         ("POST", ["cards", "dismiss-batch"]) => {
             #[derive(Deserialize)]
@@ -190,9 +202,19 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             }
             let Hide { dismissal } = optional_body(req).await?;
             let id = (*id).to_owned();
-            let card = with_store(st, move |store| store.hide_card(&id, dismissal.as_deref(), Utc::now())).await?;
-            st.assistant.mark_changed();
-            Ok(json!(card))
+            let result = with_store(st, move |store| store.hide_card(&id, dismissal.as_deref(), Utc::now())).await;
+            match result {
+                Ok(card) => {
+                    st.assistant.mark_changed();
+                    Ok(json!(card))
+                }
+                Err(err) => {
+                    if err.code == "assistant_card_expired" {
+                        st.assistant.mark_changed();
+                    }
+                    Err(err)
+                }
+            }
         }
         ("POST", ["cards", id, "start"]) => {
             // Corpo opcional: cliente antigo inicia sem dizer a sessão.
@@ -571,18 +593,20 @@ fn refresh_hangar_preview(card: &mut Card, tasks: Option<&[hangar_scheduled_task
     }
 }
 
-fn open_cards_list(store: &Store, tasks: Option<&[hangar_scheduled_tasks::Task]>) -> Result<Value, Error> {
-    let mut items = store.open_card_items(Utc::now())?;
+fn open_cards_list(store: &Store, tasks: Option<&[hangar_scheduled_tasks::Task]>) -> Result<(Value, usize), Error> {
+    let now = Utc::now();
+    let expired = store.expire_due_cards(now)?;
+    let mut items = store.open_card_items(now)?;
     for item in &mut items {
         refresh_hangar_preview(&mut item.card, tasks);
     }
     let open_cards = items.len();
     let unseen_cards = store.unseen_open_card_count()?;
-    Ok(json!({"cards": items, "open_cards": open_cards, "unseen_cards": unseen_cards}))
+    Ok((json!({"cards": items, "open_cards": open_cards, "unseen_cards": unseen_cards}), expired))
 }
 
-fn messages(store: &Store, query: &str, tasks: Option<&[hangar_scheduled_tasks::Task]>) -> Result<Value, Error> {
-    store.expire_due_cards(Utc::now())?;
+fn messages(store: &Store, query: &str, tasks: Option<&[hangar_scheduled_tasks::Task]>) -> Result<(Value, usize), Error> {
+    let expired = store.expire_due_cards(Utc::now())?;
     let (mut before, mut after, mut limit) = (None, None, PAGE);
     for (key, value) in form_urlencoded::parse(query.as_bytes()) {
         match key.as_ref() {
@@ -604,7 +628,7 @@ fn messages(store: &Store, query: &str, tasks: Option<&[hangar_scheduled_tasks::
     }
     let cited: Vec<String> = messages.iter().flat_map(|message| message.pendings.iter().cloned()).collect();
     let pendings = store.pendings(&cited, Utc::now())?;
-    Ok(json!({"messages": messages, "pendings": pendings}))
+    Ok((json!({"messages": messages, "pendings": pendings}), expired))
 }
 
 /// `GET /pendings?ids=a,b`: as destes ids, no estado de agora (o id que não existe fica de fora).
@@ -646,29 +670,30 @@ fn snooze_until(until: SnoozeFor, now: DateTime<Utc>, zone: &chrono_tz::Tz) -> D
 /// `uncertain`; a configuração que muda entre a conferência e o envio dá `failed` e 409 `assistant_card_stale`.
 async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
     let id = id.to_owned();
-    let card = {
+    let (card, expired) = {
         let id = id.clone();
         with_store(&routes.st, move |store| {
-            store.expire_due_cards(Utc::now())?;
-            store.card(&id)
+            let expired = store.expire_due_cards(Utc::now())?;
+            Ok((store.card(&id)?, expired))
         })
         .await?
     };
+    if expired > 0 {
+        routes.st.assistant.mark_changed();
+    }
     // A conferência pode ir à rede: cartão já usado, vencido ou substituído responde antes dela.
-    match card.state {
-        CardState::Open => {}
-        CardState::Expired => {
-            routes.st.assistant.mark_counts_changed();
-            return Err(Error::new(409, "assistant_card_expired", "Este cartão venceu sem aprovação."));
-        }
-        CardState::Superseded => {
-            return Err(Error::new(
-                409,
-                "assistant_card_superseded",
-                "Este cartão já foi substituído por outro mais recente ou concluído por outro caminho.",
-            ));
-        }
-        _ => return Err(Error::new(409, "assistant_card_not_open", "Este cartão já foi usado ou escondido.")),
+    if card.is_expired() {
+        return Err(Error::new(409, "assistant_card_expired", "Este cartão venceu sem aprovação."));
+    }
+    if card.is_superseded() {
+        return Err(Error::new(
+            409,
+            "assistant_card_superseded",
+            "Este cartão já foi substituído por outro mais recente ou concluído por outro caminho.",
+        ));
+    }
+    if card.state != CardState::Open {
+        return Err(Error::new(409, "assistant_card_not_open", "Este cartão já foi usado ou escondido."));
     }
     let CardBody::Action { integration, tool, arguments, config_fingerprint: proposed, .. } = card.body else {
         return Err(Error::invalid("só cartão de ação se aprova"));
@@ -680,7 +705,15 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
         return approve_hangar(routes, id, tool, arguments).await;
     }
     let (config, tool, fingerprint) = admission(&routes.st, &routes.api, &integration, &tool, &proposed).await?;
-    let card = with_store(&routes.st, move |store| store.set_card_state_at(&id, CardState::Approved, None, Utc::now())).await?;
+    let card = match with_store(&routes.st, move |store| store.set_card_state_at(&id, CardState::Approved, None, Utc::now())).await {
+        Ok(card) => card,
+        Err(err) => {
+            if err.code == "assistant_card_expired" {
+                routes.st.assistant.mark_changed();
+            }
+            return Err(err);
+        }
+    };
     routes.st.assistant.mark_changed();
     let (st, api) = (routes.st.clone(), routes.api.clone());
     let approved = card.clone();

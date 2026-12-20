@@ -22,7 +22,8 @@ pub use overview::overview;
 pub use steps::{reading_source, round_steps};
 pub use store::{
     ACTION_CARD_TTL_SECS, BATCH_CARD_MAX, Change, OWNER_REQUEST_MAX_AGE_SECS, OWNER_REQUEST_WINDOW_LIMIT,
-    RoundOutcome, Store, Track, card_topic_key, hangar_action_topic_key, session_open_topic_key, store_path, validate_card,
+    RoundOutcome, Store, Track, card_topic_key, hangar_action_topic_key, integration_action_topic_key,
+    session_open_topic_key, store_path, validate_card,
 };
 pub use tools::{HangarToolKind, hangar_tool_kind, help_order_quoted, mentions, order_words, owner_asked};
 

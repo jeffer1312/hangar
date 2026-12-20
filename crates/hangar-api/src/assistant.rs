@@ -273,16 +273,34 @@ pub struct Card {
     /// reabre um descarte posterior do mesmo cartão.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismissal: Option<String>,
-    /// Chave estável de assunto do cartão: um cartão novo com a mesma chave substitui o anterior (`Superseded`),
-    /// e concluir o assunto por outro caminho fecha o cartão aberto.
+    /// Chave estável de assunto do cartão: um cartão novo com a mesma chave substitui o anterior, e concluir o
+    /// assunto por outro caminho fecha o cartão aberto.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic_key: Option<String>,
     /// Prazo de vencimento (UTC, RFC 3339) para cartões de ação novos; `None` em tarefas e cartões criados antes da regra.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
-    /// Id do cartão mais novo (ou `"direct"` quando concluído por outro caminho) que substituiu este cartão.
+    /// Instante em que o cartão venceu sem aprovação (`state` fica `hidden` por compatibilidade com versões anteriores).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expired_at: Option<String>,
+    /// Id do cartão mais novo (ou `"direct"` quando concluído por outro caminho) que substituiu este cartão
+    /// (`state` fica `hidden` por compatibilidade com versões anteriores).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by: Option<String>,
+}
+
+impl Card {
+    /// O cartão venceu sem aprovação.
+    #[must_use]
+    pub fn is_expired(&self) -> bool {
+        self.expired_at.is_some()
+    }
+
+    /// O cartão foi substituído por outro mais recente ou concluído por outro caminho.
+    #[must_use]
+    pub fn is_superseded(&self) -> bool {
+        self.superseded_by.is_some()
+    }
 }
 
 /// Um cartão aberto na lista centralizada (`GET /api/assistant/cards?state=open`), com a mensagem e a data dele.
@@ -415,8 +433,6 @@ pub enum CardState {
     Uncertain,
     Failed,
     Hidden,
-    Superseded,
-    Expired,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

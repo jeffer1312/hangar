@@ -3,8 +3,8 @@ import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-nati
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  dismissAssistantCardsBatch, errorText, folderLabel, listOpenAssistantCards, providerName,
-  type AssistantCard, type OpenAssistantCard, type Server,
+  dismissAssistantCardsBatch, errorText, folderLabel, listOpenAssistantCards, newAssistantDismissalId, providerName,
+  type AssistantCard, type OpenAssistantCard, type Provider, type Server,
 } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
 import { Icon } from '../../ui/Icon';
@@ -12,7 +12,7 @@ import { haptic } from '../../ui/haptics';
 import { Pill } from '../config/PageHeader';
 import { Notice } from '../machines/parts';
 import { withAlpha } from '../config/colors';
-import { hhmm, setAssistantCounts } from './model';
+import { errorStatus, hhmm, setAssistantCounts } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export interface BatchDismissResult {
@@ -23,7 +23,7 @@ export interface BatchDismissResult {
 
 function cardSummary(card: AssistantCard): { isAction: boolean; title: string; detail: string | null } {
   if (card.type === 'task') {
-    const parts = [card.provider ? providerName(card.provider) : '', card.cwd ? folderLabel(card.cwd) : ''].filter(Boolean);
+    const parts = [card.provider ? providerName(card.provider as Provider) : '', card.cwd ? folderLabel(card.cwd) : ''].filter(Boolean);
     return { isAction: false, title: card.title, detail: parts.length ? parts.join(' · ') : null };
   }
   const lines = card.preview.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -110,18 +110,51 @@ function OpenCardsBody({
     if (!ids.length || busy) return;
     setBusy(true);
     setError('');
+    // Gera e retém o id do descarte antes do envio para preservar Desfazer em falha incerta ou parcial.
+    const dismissal = newAssistantDismissalId();
+    const dismissedCards: AssistantCard[] = [];
+    const dismissedIds = new Set<string>();
     try {
-      const res = await dismissAssistantCardsBatch(server, ids, { reason: 'later' });
+      const res = await dismissAssistantCardsBatch(server, ids, {
+        reason: 'later',
+        dismissal,
+        onChunk: (chunk) => {
+          dismissedCards.length = 0;
+          dismissedCards.push(...chunk.cards);
+          for (const c of chunk.cards) dismissedIds.add(c.id);
+          setAssistantCounts(server.id, chunk.open_cards, chunk.unseen_cards);
+        },
+      });
       const dropped = new Set(res.cards.map((c) => c.id));
       setItems((prev) => prev?.filter((x) => !dropped.has(x.card.id)) ?? prev);
       setSelected((prev) => new Set([...prev].filter((id) => !dropped.has(id))));
       setAssistantCounts(server.id, res.open_cards, res.unseen_cards);
+      if (res.cards.length < ids.length) {
+        // Algum cartão já tinha fechado noutro aparelho ou vencido: sincroniza a lista.
+        void load();
+      }
       if (res.cards.length) {
         haptic.success();
-        onBatchDismissed({ dismissal: res.dismissal, ids: res.cards.map((c) => c.id), cards: res.cards });
+        onBatchDismissed({ dismissal: res.dismissal || dismissal, ids: res.cards.map((c) => c.id), cards: res.cards });
       }
     } catch (e) {
       haptic.error();
+      // Falha incerta (rede/timeout): relê abertos para recuperar o Desfazer dos cartões que já gravaram.
+      if (!errorStatus(e)) {
+        try {
+          const check = await listOpenAssistantCards(server);
+          setItems(check.cards);
+          setAssistantCounts(server.id, check.open_cards, check.unseen_cards);
+          const stillOpen = new Set(check.cards.map((x) => x.card.id));
+          for (const id of ids) {
+            if (!stillOpen.has(id)) dismissedIds.add(id);
+          }
+          setSelected((prev) => new Set([...prev].filter((id) => stillOpen.has(id))));
+        } catch { /* mantém erro original */ }
+      }
+      if (dismissedIds.size > 0) {
+        onBatchDismissed({ dismissal, ids: [...dismissedIds], cards: dismissedCards });
+      }
       setError(errorText(e));
     } finally {
       setBusy(false);
@@ -177,7 +210,7 @@ function OpenCardsBody({
         )
       ) : items.length === 0 ? (
         <View style={styles.centered}>
-          <Icon name="Check" size={22} color={theme.tokens.text.tertiary} />
+          <Icon name="Check" size={22} color={theme.tokens.text.muted} />
           <Text style={styles.muted}>{m.assistant_cards_inbox_empty()}</Text>
         </View>
       ) : (
@@ -193,7 +226,7 @@ function OpenCardsBody({
                 style={[
                   styles.row,
                   {
-                    backgroundColor: checked ? withAlpha(theme.tokens.accent.base, 0.1) : theme.tokens.surface.card,
+                    backgroundColor: checked ? withAlpha(theme.tokens.accent.base, 0.1) : theme.tokens.bg.surface,
                     borderColor: checked ? withAlpha(theme.tokens.accent.base, 0.45) : theme.tokens.border.subtle,
                   },
                 ]}
@@ -223,7 +256,7 @@ function OpenCardsBody({
                     <View
                       style={[
                         styles.kindPill,
-                        { backgroundColor: isAction ? withAlpha(theme.tokens.status.warning, 0.15) : theme.tokens.surface.raised },
+                        { backgroundColor: isAction ? withAlpha(theme.tokens.status.warning, 0.15) : theme.tokens.bg.elevated },
                       ]}
                     >
                       <Text style={[styles.kindText, { color: isAction ? theme.tokens.status.warning : theme.tokens.text.secondary }]}>
@@ -259,7 +292,7 @@ const styles = StyleSheet.create((theme) => ({
   wrap: { flex: 1, paddingHorizontal: theme.base.space[4], paddingTop: theme.base.space[3] },
   header: { gap: theme.base.space[2], paddingBottom: theme.base.space[3] },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
-  title: { fontSize: theme.base.text.md, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
+  title: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   countPill: { paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[0.5], borderRadius: theme.base.radius.full },
   countText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] },
   toolbar: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
@@ -273,7 +306,7 @@ const styles = StyleSheet.create((theme) => ({
   meta: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.base.space[1.5] },
   kindPill: { paddingHorizontal: theme.base.space[1.5], paddingVertical: theme.base.space[0.5], borderRadius: theme.base.radius.xs },
   kindText: { fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.medium },
-  time: { fontSize: theme.base.text.xxs, color: theme.tokens.text.tertiary },
+  time: { fontSize: theme.base.text.xxs, color: theme.tokens.text.muted },
   rowTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   rowDetail: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   ignoreHit: { minWidth: theme.base.space[10], minHeight: theme.base.space[10], alignItems: 'center', justifyContent: 'center', paddingHorizontal: theme.base.space[2] },

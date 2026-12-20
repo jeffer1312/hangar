@@ -59,7 +59,15 @@ export function setAssistantCounts(serverId: string, openCards: number, unseenCa
 export function markAssistantRunning(serverId: string, seen: AssistantLive | undefined): void {
   const byServer = useAssistantLive.getState().byServer;
   if (byServer[serverId] !== seen) return;
-  useAssistantLive.setState({ byServer: { ...byServer, [serverId]: { openCards: seen?.openCards ?? 0, changes: seen?.changes ?? 0, running: true, pendingsRev: seen?.pendingsRev ?? 0 } } });
+  useAssistantLive.setState({
+    byServer: {
+      ...byServer,
+      [serverId]: {
+        ...(seen ?? { openCards: 0, changes: 0, pendingsRev: 0 }),
+        running: true,
+      },
+    },
+  });
 }
 
 /** O Beta da máquina do Assistente (ou da ativa): desligado, o botão, a tela e a abertura não aparecem. `owner` é o id do

@@ -1005,9 +1005,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `POST /api/assistant/seen`, `marks.cards_seen_seq`) conta apenas cartões abertos criados depois da última abertura do
   Assistente (desktop e celular em sincronia); a lista de cartões abertos (`GET /api/assistant/cards?state=open`,
   `dismiss-batch`, `restore-batch`) permite ignorar um, vários ou todos com Desfazer. Cartões novos com o mesmo
-  `topic_key` substituem o anterior (`CardState::Superseded`), concluir o assunto por ação direta/`start`/`send` fecha
-  o cartão aberto correspondente, e cartões de ação novos vencem em 48 h (`CardState::Expired`, `409 assistant_card_expired`;
-  tarefas sugeridas e cartões anteriores à regra não vencem). Sem a configuração lida, a rodada não lê integração nenhuma. As instruções do dono (`Settings::instructions`, até 2000 caracteres) entram no pedido depois das
+  `topic_key` substituem o anterior (`state: hidden` com `superseded_by`, mantendo compatibilidade com clientes e
+  binários anteriores), concluir o assunto por ação direta/`start`/`send` fecha o cartão aberto correspondente e
+  bloqueia Desfazer de ocultos do mesmo assunto, e cartões de ação novos vencem em 48 h (`state: hidden` com
+  `expired_at`, `409 assistant_card_expired`; tarefas sugeridas e cartões anteriores à regra não vencem). Sem a configuração lida, a rodada não lê integração nenhuma. As instruções do dono (`Settings::instructions`, até 2000 caracteres) entram no pedido depois das
   regras e não liberam o que elas proíbem: quem segura as ações é o servidor. Integração em `Settings::excluded_integrations` some
   da lista da rodada, recusa chamada e não conta para o liga-sozinho. O `PUT /settings` grava só os campos que vieram; o ausente
   fica como está. A rodada guarda as ações diretas (`Round::actions`) e o gasto informado pelo `claude -p` (`Round::cost_usd`),
