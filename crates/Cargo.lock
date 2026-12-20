@@ -3010,6 +3010,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-zap"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "eventsource-stream",
+ "futures-util",
+ "hangar-core",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

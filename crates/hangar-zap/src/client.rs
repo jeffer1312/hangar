@@ -1,0 +1,244 @@
+//! As rotas do zap que o Hangar chama: estado, perfil, conta, pareamento, a fila do agente e os
+//! eventos. Cada pedido abre uma conexão própria, sem reaproveitar conexão que o zap já fechou.
+
+use std::path::Path;
+use std::pin::Pin;
+use std::time::Duration;
+
+use futures_util::Stream;
+use http_body_util::{BodyDataStream, BodyExt as _, Full, Limited};
+use hyper::body::{Bytes, Incoming};
+use hyper::{Method, Request, Response, StatusCode, header};
+use hyper_util::rt::TokioIo;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::events::decode;
+use crate::transport::Endpoint;
+use crate::types::{AgentAccount, AgentRequest, Connection, Outcome, PairingCode, Profile, SentMessage, Status, ZapEvent};
+
+/// Prazo padrão de um pedido; o código de pareamento espera o WhatsApp gerá-lo.
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Teto de um corpo JSON lido inteiro.
+const MAX_BODY: usize = 8 << 20;
+
+/// Os eventos de uma conexão com `GET /eventos`, até ela cair.
+pub type EventStream = Pin<Box<dyn Stream<Item = Result<ZapEvent, ZapError>> + Send>>;
+
+/// Falha ao falar com o zap.
+#[derive(Debug, thiserror::Error)]
+pub enum ZapError {
+    /// Ninguém atende no endereço: o zap não está rodando ou ainda não subiu.
+    #[error("o zap não atende em {endpoint}: {source}")]
+    Unavailable {
+        endpoint: String,
+        #[source]
+        source: std::io::Error,
+    },
+    /// O zap respondeu com erro; `message` é o `{"erro"}` do corpo.
+    #[error("o zap respondeu {status}: {message}")]
+    Status { status: u16, message: String },
+    #[error("o zap não respondeu em {} s", .0.as_secs())]
+    Timeout(Duration),
+    #[error("resposta inválida do zap: {0}")]
+    Protocol(String),
+}
+
+impl ZapError {
+    /// O status HTTP da resposta de erro.
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::Status { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
+}
+
+/// Cliente do zap de uma conta.
+#[derive(Debug, Clone)]
+pub struct ZapClient {
+    endpoint: Endpoint,
+    timeout: Duration,
+}
+
+impl ZapClient {
+    pub fn new(endpoint: Endpoint) -> Self {
+        Self { endpoint, timeout: DEFAULT_TIMEOUT }
+    }
+
+    /// O zap da conta `account` na pasta de dados `data_dir`.
+    pub fn for_account(data_dir: &Path, account: &str) -> Self {
+        Self::new(Endpoint::for_account(data_dir, account))
+    }
+
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    /// `GET /status`.
+    pub async fn status(&self) -> Result<Status, ZapError> {
+        self.get("/status").await
+    }
+
+    /// `GET /api/perfil`.
+    pub async fn profile(&self) -> Result<Profile, ZapError> {
+        self.get("/api/perfil").await
+    }
+
+    /// `GET /api/estado`: a conexão e o pareamento em andamento.
+    pub async fn connection(&self) -> Result<Connection, ZapError> {
+        self.get("/api/estado").await
+    }
+
+    /// `GET /conta`: quem pode pedir ao agente.
+    pub async fn account(&self) -> Result<AgentAccount, ZapError> {
+        self.get("/conta").await
+    }
+
+    /// `POST /conta`: grava e devolve o que ficou gravado.
+    pub async fn save_account(&self, account: &AgentAccount) -> Result<AgentAccount, ZapError> {
+        self.post("/conta", account, &[]).await
+    }
+
+    /// `POST /api/pareamento/qr`: o QR code chega depois, pelo evento `pareamento`.
+    pub async fn request_pairing_qr(&self) -> Result<(), ZapError> {
+        self.post::<Ignored>("/api/pareamento/qr", &json!({}), &[]).await.map(drop)
+    }
+
+    /// `POST /api/pareamento/codigo`: o código para digitar no celular de `phone`.
+    pub async fn request_pairing_code(&self, phone: &str) -> Result<PairingCode, ZapError> {
+        self.post("/api/pareamento/codigo", &json!({"telefone": phone}), &[]).await
+    }
+
+    /// `POST /agente/iniciar`: o zap marca como incerto o que outro gateway deixou em execução.
+    pub async fn start_agent(&self, gateway: &str, name: &str) -> Result<(), ZapError> {
+        self.post::<Ignored>("/agente/iniciar", &json!({"gateway": gateway, "nome": name}), &[]).await.map(drop)
+    }
+
+    /// `GET /agente/pendentes`: até 100 pedidos pendentes com `seq` maior que `after`, em ordem.
+    pub async fn pending(&self, after: i64) -> Result<Vec<AgentRequest>, ZapError> {
+        self.get(&format!("/agente/pendentes?depois={after}")).await
+    }
+
+    /// `POST /agente/assumir`: 409 quando outro já assumiu ou o pedido deixou de valer.
+    pub async fn claim(&self, gateway: &str, seq: i64) -> Result<(), ZapError> {
+        self.post::<Ignored>("/agente/assumir", &json!({"seq": seq, "gateway": gateway}), &[]).await.map(drop)
+    }
+
+    /// `POST /agente/concluir`.
+    pub async fn finish(&self, gateway: &str, seq: i64, outcome: Outcome, error: &str) -> Result<(), ZapError> {
+        let body = json!({"seq": seq, "gateway": gateway, "estado": outcome.wire(), "erro": error});
+        self.post::<Ignored>("/agente/concluir", &body, &[]).await.map(drop)
+    }
+
+    /// Responde ao pedido assumido por `gateway`, na conversa dele. A `key` faz a resposta sair uma
+    /// vez só (até 200 bytes). Os cabeçalhos provam ao zap que este gateway assumiu o pedido: sem
+    /// eles, a resposta num grupo é recusada.
+    pub async fn reply(&self, gateway: &str, request: &AgentRequest, key: &str, text: &str) -> Result<SentMessage, ZapError> {
+        let headers = [("x-zap-seq", request.seq.to_string()), ("x-zap-gateway", gateway.to_owned())];
+        self.post("/agente/enviar", &json!({"chave": key, "para": request.chat, "texto": text}), &headers).await
+    }
+
+    /// Envia `text` à conversa direta `to` (do dono ou de um autorizado), fora de um pedido.
+    pub async fn send(&self, key: &str, to: &str, text: &str) -> Result<SentMessage, ZapError> {
+        self.post("/agente/enviar", &json!({"chave": key, "para": to, "texto": text}), &[]).await
+    }
+
+    /// `GET /eventos`: o fluxo até a conexão cair. Só a abertura tem prazo.
+    pub async fn events(&self) -> Result<EventStream, ZapError> {
+        let response = self.within(self.open(Method::GET, "/eventos", &[], None)).await?;
+        if response.status() != StatusCode::OK {
+            let status = response.status();
+            let body = self.within(read_body(response.into_body())).await?;
+            return Err(refusal(status, &body));
+        }
+        Ok(Box::pin(decode(BodyDataStream::new(response.into_body()))))
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ZapError> {
+        self.call(Method::GET, path, &[], None).await
+    }
+
+    async fn post<T: DeserializeOwned>(&self, path: &str, body: &impl Serialize, headers: &[(&'static str, String)]) -> Result<T, ZapError> {
+        let body = serde_json::to_vec(body).map_err(|error| ZapError::Protocol(error.to_string()))?;
+        self.call(Method::POST, path, headers, Some(body)).await
+    }
+
+    async fn call<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        headers: &[(&'static str, String)],
+        body: Option<Vec<u8>>,
+    ) -> Result<T, ZapError> {
+        let bytes = self
+            .within(async {
+                let response = self.open(method, path, headers, body).await?;
+                let status = response.status();
+                let bytes = read_body(response.into_body()).await?;
+                if status.is_success() { Ok(bytes) } else { Err(refusal(status, &bytes)) }
+            })
+            .await?;
+        serde_json::from_slice(&bytes).map_err(|error| ZapError::Protocol(format!("{path}: {error}")))
+    }
+
+    async fn within<T>(&self, work: impl Future<Output = Result<T, ZapError>>) -> Result<T, ZapError> {
+        tokio::time::timeout(self.timeout, work).await.map_err(|_| ZapError::Timeout(self.timeout))?
+    }
+
+    async fn open(
+        &self,
+        method: Method,
+        path: &str,
+        headers: &[(&'static str, String)],
+        body: Option<Vec<u8>>,
+    ) -> Result<Response<Incoming>, ZapError> {
+        let stream = self.endpoint.connect().await.map_err(|source| ZapError::Unavailable {
+            endpoint: self.endpoint.path().display().to_string(),
+            source,
+        })?;
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.map_err(protocol)?;
+        // A conexão termina sozinha quando a resposta é lida inteira ou solta.
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let mut request = Request::builder().method(method).uri(path).header(header::HOST, "localhost");
+        if body.is_some() {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+        }
+        for (name, value) in headers {
+            request = request.header(*name, value);
+        }
+        let request = request.body(Full::new(Bytes::from(body.unwrap_or_default()))).map_err(protocol)?;
+        sender.send_request(request).await.map_err(protocol)
+    }
+}
+
+/// Corpo que só confirma (`{"ok": true}`).
+#[derive(Deserialize)]
+struct Ignored {}
+
+async fn read_body(body: Incoming) -> Result<Bytes, ZapError> {
+    Limited::new(body, MAX_BODY).collect().await.map(|collected| collected.to_bytes()).map_err(|error| ZapError::Protocol(error.to_string()))
+}
+
+/// O erro com a mensagem do `{"erro"}`, ou o corpo cru quando ele não vem nesse formato.
+fn refusal(status: StatusCode, body: &[u8]) -> ZapError {
+    #[derive(Deserialize)]
+    struct Body {
+        erro: String,
+    }
+    let message = serde_json::from_slice::<Body>(body).map_or_else(|_| String::from_utf8_lossy(body).into_owned(), |b| b.erro);
+    ZapError::Status { status: status.as_u16(), message }
+}
+
+fn protocol(error: impl std::fmt::Display) -> ZapError {
+    ZapError::Protocol(error.to_string())
+}
