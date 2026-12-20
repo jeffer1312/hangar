@@ -420,8 +420,9 @@ impl Service {
         view::has_run(&self.root) || newrun::competitors_file(&self.root, None).is_file() || self.drafts.names_suite()
     }
 
-    /// Republica o `available` do evento quando ele muda: o rascunho e os competidores mudam fora de uma rodada.
-    fn note_available(&self) -> bool {
+    /// Republica o `available` do evento quando ele muda: o rascunho e os competidores mudam fora de uma rodada, e a
+    /// rodada pelo terminal e o arquivo editado à mão mudam fora do servidor.
+    pub fn note_available(&self) -> bool {
         let available = self.available();
         self.feed.send_if_modified(|feed| {
             if feed.event["available"] == available {
@@ -1970,5 +1971,23 @@ mod tests {
         std::fs::write(root.join("runs").join("r1").join("run.json"), "{}").unwrap();
         let service = fresh();
         assert_eq!(service.subscribe().borrow().event["available"], true, "a primeira notícia já diz");
+    }
+
+    #[test]
+    fn a_run_made_outside_the_server_is_published_when_noted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("bench");
+        let service = Service::build(root.clone(), None, FAST, false, Some(dir.path().join("pricing")), Duration::from_millis(20));
+        let mut feed = service.subscribe();
+        assert_eq!(feed.borrow_and_update().event["available"], false);
+        std::fs::create_dir_all(root.join("runs").join("r1")).unwrap();
+        std::fs::write(root.join("runs").join("r1").join("run.json"), "{}").unwrap();
+        assert!(!feed.has_changed().unwrap(), "o disco mudou, mas ninguém releu");
+        assert!(service.note_available());
+        assert!(feed.has_changed().unwrap());
+        assert_eq!(feed.borrow_and_update().event["available"], true);
+        std::fs::remove_file(root.join("runs").join("r1").join("run.json")).unwrap();
+        assert!(!service.note_available());
+        assert_eq!(feed.borrow_and_update().event["available"], false, "apagar também se publica");
     }
 }

@@ -9,6 +9,10 @@ use crate::routes::AppState;
 /// Quanto a retomada espera o restauro das sessões antes de seguir sem ele.
 const RESTORATION_DEADLINE: Duration = Duration::from_secs(300);
 
+/// De quanto em quanto o servidor relê se a bancada tem uso: a rodada pelo terminal e o `competitors.toml` escrito à
+/// mão não passam por ele, e o app esconde a página até saber.
+const AVAILABLE_EVERY: Duration = Duration::from_secs(30);
+
 /// As sessões abrem pelo loopback quando o servidor escuta em todas as interfaces. O build `bench-demo` já nasce com
 /// as sessões simuladas (`AppState::build`).
 pub(crate) fn bind(state: &AppState, local: SocketAddr) {
@@ -37,7 +41,7 @@ pub(crate) async fn available(state: &AppState) -> bool {
 }
 
 /// Depois do restauro das sessões (a retomada fecha pelo nome as que sobraram da queda), a rodada marcada ativa volta;
-/// cada fim que não é o Parar do dono vira aviso.
+/// cada fim que não é o Parar do dono vira aviso. O uso da bancada é relido de tempos em tempos.
 pub(crate) fn spawn(state: Arc<AppState>, restoration: crate::startup::Readiness) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let ready = async {
@@ -50,7 +54,19 @@ pub(crate) fn spawn(state: Arc<AppState>, restoration: crate::startup::Readiness
         let mut feed = state.bench.subscribe();
         let mut told = feed.borrow_and_update().finished.clone();
         state.bench.boot().await;
-        while feed.changed().await.is_ok() {
+        let mut reread = tokio::time::interval(AVAILABLE_EVERY);
+        reread.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                changed = feed.changed() => if changed.is_err() { break },
+                _ = reread.tick() => {
+                    let bench = state.bench.clone();
+                    if let Err(error) = tokio::task::spawn_blocking(move || bench.note_available()).await {
+                        tracing::warn!(code = "bench_available_failed", %error, "releitura do uso da bancada caiu");
+                    }
+                    continue;
+                }
+            }
             let finished = feed.borrow_and_update().finished.clone();
             if finished == told {
                 continue;

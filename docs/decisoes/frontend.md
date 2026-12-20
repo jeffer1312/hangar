@@ -302,7 +302,9 @@ ou o rascunho apontando uma suíte. A leitura só olha arquivos, sem montar o pl
 manda na conexão. O campo é do servidor, não do aparelho: a bancada mora no servidor, e o mesmo dono vê o mesmo nos dois
 apps. Servidor sem o campo (versão anterior) conta como sem bancada. A novidade sai no servidor, e não no app, para o
 app antigo também não mostrar. A página aberta por link ou por `HANGAR_NATIVE_OPEN` continua abrindo, porque quem
-chega por lá foi buscá-la; no nativo ela fica na barra enquanto aberta.
+chega por lá foi buscá-la; no nativo ela fica na barra enquanto aberta. O servidor relê o uso a cada 30 s, porque a
+rodada pelo terminal e o `competitors.toml` escrito à mão não passam por ele. A novidade que chegou quando o servidor
+ainda não usava a bancada não volta como chegada depois: quem passa a usar já achou a página, e ela fica no histórico.
 
 ## Mock de tela nativa é a folha da galeria (19/12/2026)
 
