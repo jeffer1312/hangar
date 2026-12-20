@@ -659,8 +659,9 @@ impl SettingsUi {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("settings_search")));
         subscriptions.push(cx.subscribe_in(&search, window, |this: &mut Hangar, state, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
-                // Atualizações e Manual somem para o convidado; a busca também não os acha.
-                let found = find(&state.read(cx).value()).into_iter().filter(|f| this.guide_visible(f.page)).collect();
+                // Atualizações e Manual somem para o convidado, e a Bancada no servidor que nunca a usou; a busca também não os acha.
+                let shown = this.settings_shown(None);
+                let found = find(&state.read(cx).value()).into_iter().filter(|f| shown.keeps(f.page)).collect();
                 let ui = &mut this.settings_ui;
                 ui.found = found;
                 (ui.pick, ui.hit) = (0, None);
@@ -1208,13 +1209,7 @@ impl Hangar {
                         .size(px(7.)).flex_shrink_0().rounded_full().bg(color))))
                 .when_some(status_dot.clone().filter(|_| page_item == Page::Status), |el, (_, text)| el.tooltip(text))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_settings(page_item, window, cx)))
-                .map(|button| div().relative().flex_shrink_0().when(page_item == Page::Scheduled, |el| popup::anchor(el, crate::tour::anchors::SCHEDULED_TASKS))
-                    .when(page_item == Page::ResourceCatalog, |el| popup::anchor(el, crate::tour::anchors::RESOURCE_CATALOG))
-                    .when(page_item == Page::LimitSwitch, |el| popup::anchor(el, crate::tour::anchors::LIMIT_SWITCH))
-                    .when(page_item == Page::ApiKeys, |el| popup::anchor(el, crate::tour::anchors::API_KEYS))
-                    .when(page_item == Page::Company, |el| popup::anchor(el, crate::tour::anchors::COMPANY))
-                    .when(page_item == Page::Webhooks, |el| popup::anchor(el, crate::tour::anchors::WEBHOOKS))
-                    .when(page_item == Page::Bench, |el| popup::anchor(el, crate::tour::anchors::BENCH))
+                .map(|button| div().relative().flex_shrink_0().when_some(navigation::nav_anchor(page_item), |el, id| popup::anchor(el, id))
                     .child(button)
                     .when(reveal_here_item, |el| el.child(navigation::reveal_nav_item(nav_scroll.clone(), nav_reveal.clone(), page_item))))
         };
@@ -1222,7 +1217,8 @@ impl Hangar {
             self.render_found(&server_scope, cx).into_any_element()
         } else {
             let viewport_height = f32::from(window.viewport_size().height);
-            let blocks = self.settings_ui.navigation.blocks(page, guides, viewport_height);
+            let shown = self.settings_shown(Some(page));
+            let blocks = self.settings_ui.navigation.blocks(page, shown, viewport_height);
             let mut list = div().id("settings-nav").h_full().overflow_y_scroll()
                 .track_scroll(&nav_scroll).flex().flex_col().pr(px(2.)).gap(px(2.));
             for block in &blocks {
@@ -1389,6 +1385,11 @@ impl Hangar {
     }
 
     pub(super) fn search_hit(&self, key: &str) -> bool { self.settings_ui.hit == Some(key) }
+
+    /// As páginas que dependem do servidor ativo; `open`, a aberta agora, fica na barra mesmo sem a bancada (aberta por link).
+    fn settings_shown(&self, open: Option<Page>) -> navigation::Shown {
+        navigation::Shown { guides: self.guide_visible(Page::Updates), bench: open == Some(Page::Bench) || self.settings_ui.bench.available(&self.active_key()) }
+    }
 
     /// Atalho de seção de outras páginas: rola até a linha marcada com `key`.
     pub(super) fn jump_to(&mut self, key: &'static str) {
@@ -1969,6 +1970,17 @@ mod tests {
         assert_eq!(Page::Bench.title(), "Bancada de agentes");
         assert!(find("bancada").iter().any(|hit| hit.page == Page::Bench && hit.row.is_none()));
         assert!(find("nova rodada").iter().any(|hit| hit.page == Page::Bench && hit.row == Some("bench_tab_new")));
+    }
+
+    /// A busca segue a mesma regra da barra: no servidor que nunca usou a bancada, nem a página nem as abas dela.
+    #[test]
+    fn search_finds_the_bench_only_where_the_server_uses_it() {
+        use super::{Page, find, navigation::Shown};
+        crate::i18n::english_in_this_thread(false);
+        let hits = |bench: bool| find("bancada").into_iter().chain(find("nova rodada")).filter(|f| Shown { guides: true, bench }.keeps(f.page))
+            .filter(|f| f.page == Page::Bench).count();
+        assert_eq!(hits(false), 0);
+        assert!(hits(true) >= 2);
     }
 
     #[test]

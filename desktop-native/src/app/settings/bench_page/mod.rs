@@ -46,6 +46,8 @@ pub(in crate::app) struct PageUi {
     /// Rodadas vistas ativas neste processo; só elas avisam ao terminar, e uma vez cada.
     seen_active: HashSet<String>,
     notified: HashSet<String>,
+    /// Servidores em que a bancada já tem uso (o `available` do evento e do overview): só neles a página, a busca e a dica aparecem.
+    available: HashSet<String>,
     /// A rodada que o Parar pediu, esperando a confirmação do diálogo.
     pending_stop: Option<String>,
     /// A rodada e o teto novo que o Continuar pediu, esperando a confirmação.
@@ -63,7 +65,7 @@ pub(in crate::app) struct PageUi {
 
 /// O que o evento `bench` mudou.
 #[derive(Debug, Default, PartialEq)]
-pub(super) struct EventOutcome { pub changed: bool, pub progressed: bool, pub notify: Option<crate::api::bench::Finished> }
+pub(super) struct EventOutcome { pub changed: bool, pub progressed: bool, pub notify: Option<crate::api::bench::Finished>, pub available: bool }
 
 impl PageUi {
     /// Voltar à página relê tudo do servidor; o que já estava na tela fica até a resposta chegar.
@@ -103,6 +105,13 @@ impl PageUi {
         }
     }
 
+    /// `true` quando mudou.
+    fn set_available(&mut self, server: &str, on: bool) -> bool {
+        if on { self.available.insert(server.to_owned()) } else { self.available.remove(server) }
+    }
+
+    pub(super) fn available(&self, server: &str) -> bool { self.available.contains(server) }
+
     pub(super) fn receive_overview(&mut self, server: &str, seq: u64, result: Result<Overview, String>) {
         let result = result.map(|mut overview| {
             overview.runs.sort_by(|a, b| b.created_ts.total_cmp(&a.created_ts));
@@ -111,9 +120,11 @@ impl PageUi {
         if !self.overview.finish(seq, result) { return; }
         let active = self.overview.ok().and_then(|o| o.active.clone()).filter(|a| a.state.active());
         self.set_live(server, active);
+        if let Some(on) = self.overview.ok().map(|o| o.available) { self.set_available(server, on); }
     }
 
     pub(super) fn receive_event(&mut self, server: &str, event: Event) -> EventOutcome {
+        let available = self.set_available(server, event.available);
         let before = self.live.get(server).map(|a| (a.done, a.failed, a.running.len(), a.state));
         let mut changed = self.set_live(server, event.active.filter(|a| a.state.active()));
         let after = self.live.get(server).map(|a| (a.done, a.failed, a.running.len(), a.state));
@@ -123,7 +134,7 @@ impl PageUi {
             // Só a rodada que esta tela viu andar avisa: o fim de uma antiga repetido na reconexão não.
             if self.seen_active.contains(&finished.run_id) && self.notified.insert(finished.run_id.clone()) { notify = Some(finished); }
         }
-        EventOutcome { changed, progressed: before != after, notify }
+        EventOutcome { changed, progressed: before != after, notify, available }
     }
 
     /// A rodada da pílula: só enquanto há uma ativa no servidor da tela.
@@ -287,8 +298,10 @@ impl Hangar {
             self.settings_ui.bench.run_for = None;
             if self.settings_ui.bench.live.get(server).is_none() { self.load_bench_overview(cx); }
         }
-        if outcome.changed || outcome.progressed { cx.notify(); }
-        Some(outcome.changed || outcome.progressed)
+        // A bancada que passa a ter uso aparece na barra e na busca das Configurações.
+        let shown = outcome.changed || outcome.progressed || outcome.available;
+        if shown { cx.notify(); }
+        Some(shown)
     }
 
     /// A pílula da barra de cima enquanto há rodada ativa: o progresso, e o clique abre a página.
@@ -373,7 +386,7 @@ mod tests {
         assert!(matches!(page.shown("pc"), Shown::Live(r) if r.run_id == "r2"));
         // Reaberto do zero (app reiniciado), o evento da lista já basta, antes da leitura chegar.
         let mut fresh = PageUi::default();
-        fresh.receive_event("pc", Event { active: Some(run("r2", RunState::Stopping, 3)), finished: None });
+        fresh.receive_event("pc", Event { available: true, active: Some(run("r2", RunState::Stopping, 3)), finished: None });
         assert!(matches!(fresh.shown("pc"), Shown::Live(r) if r.state == RunState::Stopping));
         // Sem rodada nem leitura: carregando, não vazio.
         assert_eq!(PageUi::default().shown("pc"), Shown::Loading);
@@ -393,14 +406,30 @@ mod tests {
         assert_eq!(page.shown("pc"), Shown::Empty);
     }
 
+    /// O `available` do evento e do overview, por servidor; servidor sem o campo não tem a bancada.
+    #[test]
+    fn the_bench_is_available_only_on_servers_that_say_so() {
+        let mut page = PageUi::default();
+        assert!(!page.available("pc"));
+        let old: Event = serde_json::from_value(serde_json::json!({"active": null, "finished": null})).unwrap();
+        assert!(!page.receive_event("pc", old).available, "servidor antigo, sem o campo");
+        assert!(!page.available("pc"));
+        assert!(page.receive_event("pc", Event { available: true, active: None, finished: None }).available, "mudou");
+        assert!(page.available("pc") && !page.available("other"));
+        assert!(!page.receive_event("pc", Event { available: true, active: None, finished: None }).available, "igual não muda");
+        let seq = page.overview.start();
+        page.receive_overview("pc", seq, Ok(Overview::default()));
+        assert!(!page.available("pc"), "o overview também diz");
+    }
+
     #[test]
     fn the_pill_shows_only_while_a_run_is_active_on_this_server() {
         let mut page = PageUi::default();
         assert!(page.pill("pc").is_none());
-        page.receive_event("pc", Event { active: Some(run("r1", RunState::Running, 1)), finished: None });
+        page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 1)), finished: None });
         assert_eq!(page.pill("pc").map(|r| r.done), Some(1));
         assert!(page.pill("other").is_none());
-        page.receive_event("pc", Event { active: None, finished: Some(Finished { run_id: "r1".into(), state: RunState::Done }) });
+        page.receive_event("pc", Event { available: true, active: None, finished: Some(Finished { run_id: "r1".into(), state: RunState::Done }) });
         assert!(page.pill("pc").is_none());
     }
 
@@ -409,10 +438,10 @@ mod tests {
         let mut page = PageUi::default();
         let finished = || Some(Finished { run_id: "r1".into(), state: RunState::Done });
         // Fim de uma rodada que esta tela nunca viu andar (repetido na reconexão): sem aviso.
-        assert!(page.receive_event("pc", Event { active: None, finished: finished() }).notify.is_none());
-        page.receive_event("pc", Event { active: Some(run("r1", RunState::Running, 3)), finished: None });
-        assert_eq!(page.receive_event("pc", Event { active: None, finished: finished() }).notify.map(|f| f.run_id), Some("r1".to_owned()));
-        assert!(page.receive_event("pc", Event { active: None, finished: finished() }).notify.is_none());
+        assert!(page.receive_event("pc", Event { available: true, active: None, finished: finished() }).notify.is_none());
+        page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 3)), finished: None });
+        assert_eq!(page.receive_event("pc", Event { available: true, active: None, finished: finished() }).notify.map(|f| f.run_id), Some("r1".to_owned()));
+        assert!(page.receive_event("pc", Event { available: true, active: None, finished: finished() }).notify.is_none());
     }
 
     /// Começar com outra rodada já ativa (outro aparelho, outro clique): a tela vai para o andamento dela.
@@ -421,7 +450,7 @@ mod tests {
         let mut page = PageUi::default();
         page.tab = super::Tab::NewRun;
         page.chosen = Some("old".into());
-        page.receive_event("pc", Event { active: Some(run("r9", RunState::Running, 0)), finished: None });
+        page.receive_event("pc", Event { available: true, active: Some(run("r9", RunState::Running, 0)), finished: None });
         page.show_live();
         assert_eq!(page.tab, super::Tab::Result);
         assert!(matches!(page.shown("pc"), Shown::Live(r) if r.run_id == "r9"));
@@ -432,7 +461,7 @@ mod tests {
     fn an_interrupted_run_opens_in_its_result_without_the_pill() {
         let mut page = PageUi::default();
         let stuck = run("r2", RunState::Interrupted, 3);
-        page.receive_event("pc", Event { active: Some(stuck.clone()), finished: None });
+        page.receive_event("pc", Event { available: true, active: Some(stuck.clone()), finished: None });
         assert!(page.pill("pc").is_none(), "a pílula não conta a interrompida");
         let seq = page.overview.start();
         page.receive_overview("pc", seq, Ok(Overview { interrupted: Some(stuck.clone()), runs: vec![run("r1", RunState::Done, 4), stuck], ..Default::default() }));
@@ -463,9 +492,9 @@ mod tests {
     #[test]
     fn progress_in_the_event_asks_for_a_fresh_grid() {
         let mut page = PageUi::default();
-        assert!(page.receive_event("pc", Event { active: Some(run("r1", RunState::Running, 1)), finished: None }).progressed);
-        let same = page.receive_event("pc", Event { active: Some(run("r1", RunState::Running, 1)), finished: None });
+        assert!(page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 1)), finished: None }).progressed);
+        let same = page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 1)), finished: None });
         assert!(!same.progressed && !same.changed);
-        assert!(page.receive_event("pc", Event { active: Some(run("r1", RunState::Running, 2)), finished: None }).progressed);
+        assert!(page.receive_event("pc", Event { available: true, active: Some(run("r1", RunState::Running, 2)), finished: None }).progressed);
     }
 }

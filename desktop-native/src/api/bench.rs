@@ -146,6 +146,8 @@ pub struct Overview {
     #[serde(deserialize_with = "lenient")] pub interrupted: Option<RunSummary>,
     #[serde(deserialize_with = "list")] pub runs: Vec<RunSummary>,
     #[serde(deserialize_with = "list")] pub suites: Vec<Suite>,
+    /// A bancada já tem uso no servidor: a página, a busca e a dica aparecem.
+    #[serde(deserialize_with = "lenient")] pub available: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -557,6 +559,8 @@ pub struct Finished {
 pub struct Event {
     #[serde(deserialize_with = "lenient")] pub active: Option<RunSummary>,
     #[serde(deserialize_with = "lenient")] pub finished: Option<Finished>,
+    /// O mesmo `available` do overview; servidor sem o campo não tem a bancada.
+    #[serde(deserialize_with = "lenient")] pub available: bool,
 }
 
 #[cfg(test)]
