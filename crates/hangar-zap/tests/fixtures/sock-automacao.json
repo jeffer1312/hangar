@@ -1,0 +1,37 @@
+{
+  "config": {
+    "silenciarArquivar": true,
+    "permitidas": [
+      "120363000000000001@g.us",
+      "5511999990011@s.whatsapp.net"
+    ]
+  },
+  "estado": {
+    "automacao_erro": "",
+    "concluida": 1,
+    "falha": 1,
+    "agente_erro": "",
+    "agente_nome": "Hermes",
+    "agente_visto": "1796656800",
+    "ocorrencias": [
+      {
+        "origem": "Resposta",
+        "identidade": "resposta-ficticia-2",
+        "destino": "5511999990012@s.whatsapp.net",
+        "descricao": "texto:  resposta incerta",
+        "erro": "A tentativa não teve confirmação local; confira antes de repetir.",
+        "em": 1796656650
+      },
+      {
+        "origem": "Pedido",
+        "identidade": "20",
+        "destino": "5511999990012@s.whatsapp.net",
+        "descricao": "Hermes, envie o relatório fictício.",
+        "erro": "erro fictício",
+        "em": 1796656620
+      }
+    ],
+    "pendente": 1,
+    "respostas_incertas": 1
+  }
+}

@@ -1,7 +1,8 @@
 //! O número de agente do WhatsApp ligado ao despachante: o ouvinte do zap entrega cada pedido como uma mensagem
 //! na fila da próxima rodada, e cada pedido termina no zap com um desfecho, nunca em silêncio: a rodada que
 //! falhou tenta de novo e, na terceira, conclui com falha e avisa o dono; o Assistente desligado responde que
-//! está desligado; a rodada que terminou sem responder conclui o pedido.
+//! está desligado; a rodada que terminou sem responder conclui o pedido. O pedido que o `/agente/iniciar` marcou
+//! como incerto (a vida anterior do servidor parou no meio dele) vira aviso ao dono.
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -11,8 +12,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use hangar_api::assistant::{AgentMessage, MessageKind, Round, RoundOrigin, RoundStatus, RoundTrigger};
 use hangar_assistant::{DispatchHandle, Error, Host, HostFuture, Store};
-use hangar_zap::{AgentRequest, ListenerOptions, Outcome, Pause, ZapClient, ZapError, ZapListener, new_gateway};
-use serde::Deserialize;
+use hangar_zap::{AgentOccurrence, AgentRequest, ListenerOptions, Outcome, Pause, ZapClient, ZapError, ZapListener, new_gateway};
 use tokio::task::JoinHandle;
 
 use super::{blocking, with_store};
@@ -43,29 +43,6 @@ pub trait OwnerNotice: Send + Sync {
 /// A pasta de dados do zap no Hangar.
 pub fn data_dir(hangar_dir: &Path) -> PathBuf {
     hangar_dir.join("zap")
-}
-
-/// A conta de agente da pasta de dados do zap: a primeira, em ordem alfabética, com `tipo = "agente"` no
-/// `conta.toml` dela. Lê o disco.
-pub fn agent_account(data_dir: &Path) -> Option<String> {
-    #[derive(Deserialize)]
-    struct AccountFile {
-        #[serde(default)]
-        tipo: String,
-    }
-    let accounts = data_dir.join("contas");
-    let mut names: Vec<String> = std::fs::read_dir(&accounts)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .collect();
-    names.sort();
-    names.into_iter().find(|name| {
-        std::fs::read_to_string(accounts.join(name).join("conta.toml"))
-            .ok()
-            .and_then(|text| toml::from_str::<AccountFile>(&text).ok())
-            .is_some_and(|file| file.tipo == "agente")
-    })
 }
 
 /// O número de um JID de telefone, limpo como o zap limpa o dono (`normalizar_destino`), sem o aparelho
@@ -122,31 +99,49 @@ struct Live {
     listener: ZapListener,
     /// Os pedidos entregues ao despachante que ainda esperam desfecho.
     requests: Mutex<HashMap<i64, AgentRequest>>,
-    consumer: Mutex<Option<JoinHandle<()>>>,
+    tasks: Mutex<Vec<JoinHandle<()>>>,
 }
+
+/// O que a ponte guarda de um pedido entregue. O `id` separa o pedido novo que reaproveitou o `seq` (o zap dá o
+/// `seq` de mensagem apagada à seguinte), que começa do zero.
+#[derive(Default)]
+struct Tracked {
+    id: String,
+    /// Rodadas `failed`/`limited` seguidas.
+    failures: u32,
+    /// A rodada em curso já concluiu o pedido no zap (a resposta dela): o fim da rodada não o conclui de novo.
+    concluded: bool,
+}
+
+/// A ocorrência de pedido incerto: o `seq` em texto e a hora da mensagem, que separa o `seq` reaproveitado.
+type OccurrenceKey = (String, i64);
 
 /// A ponte entre o zap e o despachante, uma por vida do servidor.
 pub struct ZapBridge {
     live: Mutex<Option<Arc<Live>>>,
-    /// Rodadas `failed`/`limited` seguidas de cada pedido.
-    failures: Mutex<HashMap<i64, u32>>,
-    /// Os pedidos que a rodada em curso já concluiu no zap (a resposta dela): o fim da rodada não os conclui de novo.
-    concluded: Mutex<HashSet<i64>>,
+    tracked: Mutex<HashMap<i64, Tracked>>,
+    /// Os pedidos incertos já avisados ao dono, ou que já estavam incertos antes do primeiro iniciar desta ligação.
+    uncertain: Mutex<HashSet<OccurrenceKey>>,
     notice: Arc<dyn OwnerNotice>,
     pause: Pause,
 }
 
 impl ZapBridge {
     pub fn new(notice: Arc<dyn OwnerNotice>, pause: Pause) -> Arc<Self> {
-        Arc::new(Self { live: Mutex::default(), failures: Mutex::default(), concluded: Mutex::default(), notice, pause })
+        Arc::new(Self { live: Mutex::default(), tracked: Mutex::default(), uncertain: Mutex::default(), notice, pause })
     }
 
     /// Sobe o ouvinte do zap de `client` com o `gateway` desta vida do servidor e entrega cada pedido em `inbox`.
     /// Troca o zap ligado antes, se havia.
     pub async fn connect(self: &Arc<Self>, client: ZapClient, gateway: String, inbox: DispatchHandle, options: ListenerOptions) {
         self.disconnect().await;
+        // Antes do primeiro iniciar: o incerto que já estava lá foi avisado na vida que o viu nascer.
+        match client.agent_state().await {
+            Ok(state) => lock(&self.uncertain).extend(state.occurrences.iter().filter(|o| o.left_by_restart()).map(occurrence_key)),
+            Err(error) => tracing::warn!(code = "assistant_zap_state_unread", %error, "estado da fila do agente ilegível antes de iniciar; incerto antigo pode ser avisado de novo"),
+        }
         let (listener, mut requests) = ZapListener::spawn(client.clone(), gateway.clone(), options);
-        let live = Arc::new(Live { client, gateway, listener, requests: Mutex::default(), consumer: Mutex::default() });
+        let live = Arc::new(Live { client, gateway, listener, requests: Mutex::default(), tasks: Mutex::default() });
         let consumer = tokio::spawn({
             let (bridge, live) = (self.clone(), live.clone());
             async move {
@@ -155,7 +150,16 @@ impl ZapBridge {
                 }
             }
         });
-        *lock(&live.consumer) = Some(consumer);
+        let uncertain = tokio::spawn({
+            let (bridge, live) = (self.clone(), live.clone());
+            async move {
+                let mut starts = live.listener.starts();
+                while starts.changed().await.is_ok() {
+                    bridge.tell_uncertain(&live).await;
+                }
+            }
+        });
+        lock(&live.tasks).extend([consumer, uncertain]);
         *lock(&self.live) = Some(live);
     }
 
@@ -163,17 +167,41 @@ impl ZapBridge {
     pub async fn disconnect(&self) {
         let Some(live) = lock(&self.live).take() else { return };
         live.listener.stop().await;
-        let consumer = lock(&live.consumer).take();
-        if let Some(consumer) = consumer {
-            consumer.abort();
+        let tasks = std::mem::take(&mut *lock(&live.tasks));
+        for task in &tasks {
+            task.abort();
+        }
+        for task in tasks {
             // O fim por `abort` é o pedido.
-            let _ = consumer.await;
+            let _ = task.await;
         }
     }
 
     /// A rodada já concluiu o pedido `seq` no zap (respondeu): o fim dela não o conclui de novo.
     pub fn concluded(&self, seq: i64) {
-        lock(&self.concluded).insert(seq);
+        if let Some(tracked) = lock(&self.tracked).get_mut(&seq) {
+            tracked.concluded = true;
+        }
+    }
+
+    /// Avisa o dono, uma vez cada, dos pedidos que o último iniciar marcou como incertos.
+    async fn tell_uncertain(&self, live: &Live) {
+        let state = match self.with_retries(|| live.client.agent_state()).await {
+            Ok(state) => state,
+            Err(error) => {
+                tracing::warn!(code = "assistant_zap_state_unread", %error, "estado da fila do agente ilegível; pedido incerto sem aviso até o próximo iniciar");
+                return;
+            }
+        };
+        for occurrence in state.occurrences.iter().filter(|o| o.left_by_restart()) {
+            if lock(&self.uncertain).insert(occurrence_key(occurrence)) {
+                self.notice.notify(format!(
+                    "A mensagem de {} no WhatsApp do agente ficou sem desfecho certo: o Hangar parou enquanto a atendia. Confira se ela foi atendida antes de pedir de novo. A mensagem: \u{201c}{}\u{201d}",
+                    occurrence.chat,
+                    excerpt(&occurrence.text)
+                ));
+            }
+        }
     }
 
     fn current(&self) -> Option<Arc<Live>> {
@@ -195,6 +223,12 @@ impl ZapBridge {
         }
         let seq = request.seq;
         let message = message_for(&request, owner);
+        {
+            let mut tracked = lock(&self.tracked);
+            if tracked.get(&seq).is_none_or(|t| t.id != request.id) {
+                tracked.insert(seq, Tracked { id: request.id.clone(), ..Tracked::default() });
+            }
+        }
         lock(&live.requests).insert(seq, request);
         if inbox.enqueue_message(message).is_err() {
             tracing::warn!(code = "assistant_zap_inbox_full", seq, "fila do Assistente cheia; o pedido volta depois");
@@ -222,8 +256,8 @@ impl ZapBridge {
             let seq = message.seq;
             match round.status {
                 RoundStatus::Done => {
-                    lock(&self.failures).remove(&seq);
-                    if lock(&self.concluded).remove(&seq) {
+                    let replied = lock(&self.tracked).remove(&seq).is_some_and(|t| t.concluded);
+                    if replied {
                         lock(&live.requests).remove(&seq);
                     } else {
                         // Sem resposta da rodada: concluído, para o pedido não voltar em toda rodada.
@@ -232,16 +266,16 @@ impl ZapBridge {
                 }
                 RoundStatus::Failed | RoundStatus::Limited => {
                     let failures = {
-                        let mut failures = lock(&self.failures);
-                        let count = failures.entry(seq).or_default();
-                        *count += 1;
-                        *count
+                        let mut tracked = lock(&self.tracked);
+                        let entry = tracked.entry(seq).or_default();
+                        entry.failures += 1;
+                        entry.failures
                     };
                     if failures < ROUND_FAILURES_MAX {
                         self.redeliver_later(&live, seq, FAILED_ROUND_RETRY);
                         continue;
                     }
-                    lock(&self.failures).remove(&seq);
+                    lock(&self.tracked).remove(&seq);
                     let reason = format!("A rodada do Assistente falhou {failures} vezes seguidas.");
                     self.conclude(&live, seq, Outcome::Failed, &reason).await;
                     self.notice.notify(format!(
@@ -327,6 +361,10 @@ impl ZapBridge {
     }
 }
 
+fn occurrence_key(occurrence: &AgentOccurrence) -> OccurrenceKey {
+    (occurrence.identity.clone(), occurrence.at)
+}
+
 /// O começo do texto, para o aviso ao dono.
 fn excerpt(text: &str) -> String {
     const EXCERPT_MAX: usize = 200;
@@ -410,7 +448,7 @@ pub(crate) async fn supervise(st: Arc<AppState>, store: Arc<Store>, bridge: Arc<
     let mut serving: Option<String> = None;
     loop {
         let (read, folder) = (store.clone(), data.clone());
-        match blocking(move || Ok(read.settings()?.beta.then(|| agent_account(&folder)).flatten())).await {
+        match blocking(move || Ok(read.settings()?.beta.then(|| hangar_zap::local_agent(&folder).map(|agent| agent.name)).flatten())).await {
             Ok(wanted) if wanted != serving => {
                 bridge.disconnect().await;
                 if let Some(account) = &wanted {

@@ -3,22 +3,28 @@
 //! ouvinte que transforma os eventos do zap em pedidos da fila do agente.
 //!
 //! O evento do zap só acorda o Hangar: o que atender vem sempre de `/agente/pendentes`, relido
-//! desde o começo a cada evento e a cada conexão nova.
+//! desde o começo a cada evento que pode mudar a fila (mensagem, conversa, recarregar) e a cada
+//! conexão nova.
 
 mod call;
 mod client;
 mod events;
+mod http;
+pub mod install;
 mod listener;
+pub mod release;
 mod transport;
 mod types;
 mod voice;
 
 pub use call::{CallBridgeOptions, FRAME_DURATION, FrameClock, ZapCallBridge, real_time_clock};
 pub use client::{EventStream, ZapClient, ZapError};
+pub use http::{AssistantHere, ZapManager, router};
+pub use install::{LocalAgent, local_agent};
 pub use listener::{Backoff, ListenerOptions, Pause, ZapListener, new_gateway};
 pub use transport::Endpoint;
 pub use types::{
-    AgentAccount, AgentRequest, ChatMessage, Connection, Outcome, PairingCode, PairingState, Profile, Reaction,
+    AgentAccount, AgentOccurrence, AgentRequest, AgentState, ChatMessage, Connection, Outcome, PairingCode, PairingState, Profile, Reaction,
     SentMessage, Status, Vote, ZapEvent,
 };
 pub use voice::{

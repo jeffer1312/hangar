@@ -181,6 +181,8 @@ pub struct AppState {
     pub ticket_actions: std::sync::OnceLock<Arc<hangar_ticket_actions::Engine>>,
     /// WhatsApp: leitura e envio de rascunho aprovado (`hangar-whatsapp`); nasce com o roteador, pela pasta pessoal das contas.
     pub whatsapp: std::sync::OnceLock<Arc<hangar_whatsapp::WhatsApp>>,
+    /// O zap do número de agente do Assistente (`hangar-zap`); nasce com o roteador ou com o relógio da atualização.
+    pub zap: std::sync::OnceLock<Arc<hangar_zap::ZapManager>>,
     pub central_widgets: std::sync::OnceLock<Arc<crate::central::CentralWidgetService>>,
     /// Continuar sozinho depois de parada passageira: a agenda e o registro, ligados na subida com o runtime.
     pub auto_continue: std::sync::OnceLock<Arc<crate::auto_continue::AutoContinue>>,
@@ -380,6 +382,7 @@ impl AppState {
             mission_notify,
             ticket_actions: Default::default(),
             whatsapp: Default::default(),
+            zap: Default::default(),
             central_widgets: Default::default(),
             auto_continue: Default::default(),
             status: Arc::default(),
@@ -1372,6 +1375,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
             }));
             wa
         }))
+        // WhatsApp do agente (zap): só o dono, nunca na porta do convidado.
+        .merge(hangar_zap::router(state.edge(), crate::zap_update::manager(&state)))
         .route("/api/claude/customizations", get(crate::claude_customizations::catalog_route).fallback(pass_registered))
         .route("/api/claude/commands", get(crate::commands::new_chat_route).fallback(pass_registered))
         // Senha do chaveiro: só o dono; o preflight do CORS cai no caminho sem rota.

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt as _;
 use futures_util::future::BoxFuture;
-use tokio::sync::{Notify, broadcast, mpsc};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::client::{ZapClient, ZapError};
@@ -71,6 +71,7 @@ pub struct ZapListener {
     events: broadcast::Sender<ZapEvent>,
     redeliver: mpsc::UnboundedSender<i64>,
     queue_error: QueueError,
+    starts: watch::Receiver<u64>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
 }
 
@@ -85,6 +86,7 @@ impl ZapListener {
         let (requests, received) = mpsc::channel(REQUEST_BUFFER);
         let wake = Wake::default();
         let queue_error = QueueError::default();
+        let (started, starts) = watch::channel(0);
         let reader = Reader {
             client: client.clone(),
             gateway: gateway.clone(),
@@ -95,10 +97,11 @@ impl ZapListener {
             backoff: options.backoff,
             pause: Arc::clone(&options.pause),
             error: Arc::clone(&queue_error),
+            started,
         };
         let watcher = Watcher { client, wake, events: events.clone(), backoff: options.backoff, pause: options.pause };
         let tasks = vec![tokio::spawn(reader.run()), tokio::spawn(watcher.run())];
-        (Self { gateway, events, redeliver, queue_error, tasks: Mutex::new(tasks) }, received)
+        (Self { gateway, events, redeliver, queue_error, starts, tasks: Mutex::new(tasks) }, received)
     }
 
     pub fn gateway(&self) -> &str {
@@ -109,6 +112,12 @@ impl ZapListener {
     /// fora); `None` depois de uma leitura que deu certo.
     pub fn queue_error(&self) -> Option<String> {
         self.queue_error.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Quantos `/agente/iniciar` o zap aceitou; muda a cada um. Depois de um, o zap pode ter marcado
+    /// como incerto o que outro gateway deixou em execução.
+    pub fn starts(&self) -> watch::Receiver<u64> {
+        self.starts.clone()
     }
 
     /// Os eventos brutos do zap, tipados nos que o Hangar usa.
@@ -237,6 +246,7 @@ struct Reader {
     backoff: Backoff,
     pause: Pause,
     error: QueueError,
+    started: watch::Sender<u64>,
 }
 
 impl Reader {
@@ -301,6 +311,7 @@ impl Reader {
         if !*started {
             self.client.start_agent(&self.gateway, &self.name).await?;
             *started = true;
+            self.started.send_modify(|starts| *starts += 1);
         }
         let mut seen = HashSet::new();
         let mut after = 0;

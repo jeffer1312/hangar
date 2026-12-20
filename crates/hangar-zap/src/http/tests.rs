@@ -1,0 +1,251 @@
+//! As rotas contra um zap de mentira no socket da conta de agente, na pasta de dados temporária.
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use axum::body::Body;
+use hangar_core::auth::{Auth, TrustedHosts};
+use hangar_core::diag::DiagClient;
+use hangar_core::guest::GuestGrant;
+use hangar_managed_binary::record;
+use tower::ServiceExt;
+
+use super::*;
+use crate::release::{Github, Platform};
+
+const OWNER: &str = "dono-zap";
+
+struct Scene {
+    _home: tempfile::TempDir,
+    zap: Arc<ZapManager>,
+    here: Arc<AtomicBool>,
+    seen: Arc<Mutex<Vec<(String, Value)>>>,
+    _server: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Scene {
+    fn new(platform: Platform) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let ctx = Context {
+            paths: install::Paths::new(home.path()),
+            platform,
+            github: Github { api: "http://127.0.0.1:9".into(), download: "http://127.0.0.1:9".into() },
+            binary: crate::release::BINARY,
+            prerelease: false,
+        };
+        let here = Arc::new(AtomicBool::new(true));
+        let flag = here.clone();
+        let assistant_here: AssistantHere = Arc::new(move || {
+            let here = flag.load(Ordering::SeqCst);
+            Box::pin(async move { here })
+        });
+        Self { _home: home, zap: ZapManager::with_context(ctx, assistant_here), here, seen: Arc::default(), _server: None }
+    }
+
+    fn linux() -> Self {
+        Self::new(Platform { os: "linux", arch: "x86_64" })
+    }
+
+    fn paths(&self) -> &install::Paths {
+        &self.zap.ctx.paths
+    }
+
+    /// `install.json` apontando para um programa que existe no disco (e nunca roda nestas provas).
+    fn install(&self) {
+        let binary = self.paths().service.join("bin/0.3.1/zap");
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::write(&binary, b"x").unwrap();
+        record::write(&self.paths().record(), "v0.3.1", &binary).unwrap();
+    }
+
+    /// A conta de agente com o zap de mentira atendendo no socket dela.
+    #[cfg(unix)]
+    async fn serve_agent(&mut self) {
+        let dir = self.paths().data.join("contas/hangar");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("conta.toml"), "tipo = \"agente\"\n").unwrap();
+        let listener = tokio::net::UnixListener::bind(dir.join("zap.sock")).unwrap();
+        let seen = self.seen.clone();
+        let app = Router::new().fallback(move |request: Request| fake_zap(request, seen.clone()));
+        self._server = Some(tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }));
+    }
+
+    async fn call(&self, method: Method, uri: &str, owner: bool, body: Option<&str>) -> (u16, Value) {
+        self.send(method, uri, owner, None, body).await
+    }
+
+    async fn send(&self, method: Method, uri: &str, owner: bool, guest: Option<Caller>, body: Option<&str>) -> (u16, Value) {
+        let edge = Edge { trusted: TrustedHosts::parse("127.0.0.1"), auth: Auth::new(OWNER), diag: DiagClient::new() };
+        let app: Router = router(edge, self.zap.clone());
+        let mut request = axum::http::Request::builder().method(method).uri(uri);
+        if owner {
+            request = request.header("authorization", format!("Bearer {OWNER}"));
+        }
+        if body.is_some() {
+            request = request.header("content-type", "application/json");
+        }
+        let mut request = request.body(body.map_or_else(Body::empty, |b| Body::from(b.to_owned()))).unwrap();
+        request.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000))));
+        if let Some(guest) = guest {
+            request.extensions_mut().insert(guest);
+        }
+        let response = app.oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        let raw = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&raw).unwrap_or(Value::Null))
+    }
+}
+
+/// As respostas do `zap serve` de uma conta de agente sem sessão, com o QR da vez (formatos do `zap-api`).
+#[cfg(unix)]
+async fn fake_zap(request: Request, seen: Arc<Mutex<Vec<(String, Value)>>>) -> Response {
+    let (method, path) = (request.method().to_string(), request.uri().path().to_owned());
+    let raw = axum::body::to_bytes(request.into_body(), 1 << 20).await.unwrap();
+    let body: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+    seen.lock().unwrap().push((format!("{method} {path}"), body.clone()));
+    let (status, reply) = match (method.as_str(), path.as_str()) {
+        ("GET", "/status") => (200, json!({"conectado": false, "sincronizado": false, "jid": "5511999990001:7@s.whatsapp.net"})),
+        ("GET", "/api/estado") => (200, json!({"conectado": false, "eu": "", "anonimo": false,
+            "pareamento": {"qr": "2@abc,def,ghi", "qrVencido": false, "codigo": null, "confirmado": false, "desconectada": false, "erro": ""}})),
+        ("POST", "/api/pareamento/codigo") => (200, json!({"codigo": "ABCD-EFGH", "telefone": body["telefone"], "validoAte": 1796656900})),
+        ("GET", "/conta") => (200, json!({"dono": "5511999990002@s.whatsapp.net",
+            "autorizados": ["5511999990002@s.whatsapp.net"], "grupos": []})),
+        ("POST", "/conta") if body["dono"] == "x" => (400, json!({"erro": "dono inválido: x"})),
+        ("POST", "/conta") => (200, body),
+        _ => (404, json!({"erro": "rota desconhecida"})),
+    };
+    json_response(StatusCode::from_u16(status).unwrap(), reply)
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        if let Some(server) = self._server.take() {
+            server.abort();
+        }
+    }
+}
+
+fn code(body: &Value) -> &str {
+    body["detail"]["code"].as_str().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_guest_is_refused_and_a_stranger_needs_the_token() {
+    let s = Scene::linux();
+    let guest = Caller::Guest(Arc::new(GuestGrant {
+        token: "convidado".into(), token_hash: String::new(), sessions: Default::default(), pair_roots: vec![], invite: true }));
+    for (method, uri, body) in [(Method::GET, "/api/zap", None), (Method::GET, "/api/zap/allowed", None),
+        (Method::POST, "/api/zap/install", Some(r#"{"accept":true}"#)), (Method::PUT, "/api/zap/allowed", Some(r#"{"owner":"1"}"#))] {
+        let (status, reply) = s.send(method.clone(), uri, true, Some(guest.clone()), body).await;
+        assert_eq!((status, code(&reply)), (403, "zap_owner_only"), "{method} {uri}");
+    }
+    assert!(!s.paths().accepted().exists(), "convidado não aceita por ninguém");
+    let (status, _) = s.call(Method::GET, "/api/zap", false, None).await;
+    assert_eq!(status, 401, "sem o token do dono");
+}
+
+#[tokio::test]
+async fn install_needs_the_acceptance_and_the_assistant_on_this_machine() {
+    let s = Scene::linux();
+    for body in [None, Some("{}"), Some(r#"{"accept":false}"#), Some(r#"{"accept":"sim"}"#)] {
+        let (status, reply) = s.call(Method::POST, "/api/zap/install", true, body).await;
+        assert_eq!((status, code(&reply)), (400, "zap_accept_required"), "{body:?}");
+    }
+    s.here.store(false, Ordering::SeqCst);
+    let (status, reply) = s.call(Method::POST, "/api/zap/install", true, Some(r#"{"accept":true}"#)).await;
+    assert_eq!((status, code(&reply)), (409, "zap_assistant_elsewhere"));
+    assert!(!s.paths().accepted().exists());
+    assert_eq!(s.zap.installer.job(), Value::Null, "nenhuma tarefa começou");
+}
+
+#[tokio::test]
+async fn the_account_is_created_only_where_the_assistant_runs() {
+    let s = Scene::linux();
+    let (status, reply) = s.call(Method::POST, "/api/zap/account", true, Some(r#"{"owner":"5511999990002"}"#)).await;
+    assert_eq!((status, code(&reply)), (409, "zap_not_installed"));
+    s.install();
+    s.here.store(false, Ordering::SeqCst);
+    let (status, reply) = s.call(Method::POST, "/api/zap/account", true, Some(r#"{"owner":"5511999990002"}"#)).await;
+    assert_eq!((status, code(&reply)), (409, "zap_assistant_elsewhere"));
+    let (status, reply) = s.call(Method::POST, "/api/zap/account", true, Some(r#"{"owner":"  "}"#)).await;
+    assert_eq!((status, code(&reply)), (400, "zap_bad_request"));
+    assert_eq!(s.zap.installer.job(), Value::Null);
+}
+
+/// O estado diz onde o zap tem pacote, sem confundir com instalado.
+#[tokio::test]
+async fn the_state_says_where_the_zap_is_supported() {
+    for (platform, supported) in [(Platform { os: "linux", arch: "x86_64" }, true), (Platform { os: "windows", arch: "x86_64" }, true),
+        (Platform { os: "macos", arch: "aarch64" }, false), (Platform { os: "linux", arch: "aarch64" }, false)] {
+        let s = Scene::new(platform);
+        let (status, state) = s.call(Method::GET, "/api/zap", true, None).await;
+        assert_eq!(status, 200);
+        assert_eq!((&state["supported"], &state["installed"], &state["service"]), (&json!(supported), &json!(false), &json!("absent")), "{platform:?}");
+    }
+    let s = Scene::new(Platform { os: "macos", arch: "aarch64" });
+    let (status, reply) = s.call(Method::POST, "/api/zap/install", true, Some(r#"{"accept":true}"#)).await;
+    assert_eq!((status, code(&reply)), (409, "zap_unsupported"));
+    assert!(!s.paths().accepted().exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_state_shows_the_number_the_version_and_the_qr() {
+    let mut s = Scene::linux();
+    s.install();
+    let (_, state) = s.call(Method::GET, "/api/zap", true, None).await;
+    assert_eq!((&state["installed"], &state["account"], &state["service"]), (&json!(true), &Value::Null, &json!("stopped")), "sem conta");
+    s.serve_agent().await;
+    let (status, state) = s.call(Method::GET, "/api/zap", true, None).await;
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["account"], "hangar");
+    assert_eq!(state["service"], "running");
+    assert_eq!(state["connected"], false);
+    assert_eq!(state["number"], "5511999990001", "sem o aparelho nem o domínio");
+    assert_eq!(state["version"], "0.3.1");
+    assert!(state["pairing"]["qr_svg"].as_str().is_some_and(|svg| svg.starts_with("<svg")), "{state}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pairing_by_code_goes_to_the_zap_with_the_phone() {
+    let mut s = Scene::linux();
+    s.install();
+    let (status, reply) = s.call(Method::POST, "/api/zap/pair", true, Some(r#"{"method":"code","phone":"5511999990001"}"#)).await;
+    assert_eq!((status, code(&reply)), (409, "zap_no_account"));
+    s.serve_agent().await;
+    let (status, reply) = s.call(Method::POST, "/api/zap/pair", true, Some(r#"{"method":"code","phone":"5511999990001"}"#)).await;
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply, json!({"code": "ABCD-EFGH", "phone": "5511999990001", "valid_until": 1796656900}));
+    let (status, reply) = s.call(Method::POST, "/api/zap/pair", true, Some(r#"{"method":"code"}"#)).await;
+    assert_eq!((status, code(&reply)), (400, "zap_bad_request"));
+}
+
+/// A lista de quem pode falar vai e volta do `/conta` do zap, com a recusa dele como 400.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_allowed_list_is_read_and_saved_in_the_zap() {
+    let mut s = Scene::linux();
+    s.install();
+    s.serve_agent().await;
+    let (status, list) = s.call(Method::GET, "/api/zap/allowed", true, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(list, json!({"owner": "5511999990002@s.whatsapp.net", "allowed": ["5511999990002@s.whatsapp.net"], "groups": []}));
+    let wanted = r#"{"owner":"5511999990002","allowed":["5511999990012"],"groups":["120363000000000077@g.us"]}"#;
+    let (status, saved) = s.call(Method::PUT, "/api/zap/allowed", true, Some(wanted)).await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved, json!({"owner": "5511999990002", "allowed": ["5511999990012"], "groups": ["120363000000000077@g.us"]}));
+    let sent = s.seen.lock().unwrap().iter().find(|(call, _)| call == "POST /conta").map(|(_, body)| body.clone());
+    assert_eq!(sent, Some(json!({"dono": "5511999990002", "autorizados": ["5511999990012"], "grupos": ["120363000000000077@g.us"]})),
+        "só os três campos, com os nomes do zap");
+    let (status, reply) = s.call(Method::PUT, "/api/zap/allowed", true, Some(r#"{"owner":"x","allowed":[],"groups":[]}"#)).await;
+    assert_eq!((status, code(&reply), reply["detail"]["msg"].as_str()), (400, "zap_refused", Some("dono inválido: x")));
+    let (status, reply) = s.call(Method::PUT, "/api/zap/allowed", true, Some(r#"{"owner":"1","allowed":"todos"}"#)).await;
+    assert_eq!((status, code(&reply)), (400, "zap_bad_request"));
+}
+
+#[tokio::test]
+async fn reads_without_the_account_are_409() {
+    let s = Scene::linux();
+    s.install();
+    let (status, reply) = s.call(Method::GET, "/api/zap/allowed", true, None).await;
+    assert_eq!((status, code(&reply)), (409, "zap_no_account"));
+}

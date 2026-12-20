@@ -1,0 +1,360 @@
+//! Rotas `/api/zap*`, só do dono: estado, instalar com aceite de risco, criar a conta de agente, parear, atualizar,
+//! remover e a lista de quem pode falar com o número. Convidado leva 403 antes de qualquer leitura, e a porta do
+//! convidado não monta este roteador.
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::response::Response;
+use futures_util::future::BoxFuture;
+use hangar_core::edge::Edge;
+use hangar_core::guest::Caller;
+use hangar_core::http::{detail, json_response};
+use serde_json::{Value, json};
+
+use crate::client::{ZapClient, ZapError};
+use crate::install::{self, Context, Installer, Mode, Step};
+use crate::types::AgentAccount as Allowed;
+
+const MAX_BODY: usize = 64 * 1024;
+const OWNER_ONLY: (&str, &str) = ("zap_owner_only", "só o dono usa o WhatsApp do agente");
+/// O estado não espera um zap travado.
+const OVERVIEW_TIMEOUT: Duration = Duration::from_secs(3);
+/// A tarefa da passada do relógio: as telas reagem só a `update`, que é a do dono.
+const AUTO_UPDATE_KIND: &str = "auto_update";
+
+/// Diz se o Assistente roda nesta máquina: só nela o número de agente é instalado e criado.
+pub type AssistantHere = Arc<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>;
+
+/// O zap de uma máquina: instalação, conta de agente e o cliente do socket dela.
+pub struct ZapManager {
+    ctx: Context,
+    installer: Installer,
+    assistant_here: AssistantHere,
+    /// O último texto do QR e o desenho dele: o estado relido com o mesmo QR não o desenha de novo.
+    qr: Mutex<Option<(String, Option<String>)>>,
+}
+
+struct Http {
+    edge: Edge,
+    zap: Arc<ZapManager>,
+}
+
+impl ZapManager {
+    pub fn new(home: &Path, assistant_here: AssistantHere) -> Arc<Self> {
+        Self::with_context(Context::new(home), assistant_here)
+    }
+
+    pub fn with_context(ctx: Context, assistant_here: AssistantHere) -> Arc<Self> {
+        Arc::new(Self { ctx, installer: Installer::default(), assistant_here, qr: Mutex::default() })
+    }
+
+    pub fn context(&self) -> &Context {
+        &self.ctx
+    }
+
+    /// A conta de agente instalada nesta máquina, com o programa no disco.
+    pub fn local_agent(&self) -> Option<install::LocalAgent> {
+        install::current(&self.ctx.paths)?;
+        install::local_agent(&self.ctx.paths.data)
+    }
+
+    /// A atualização do relógio: a procura corre fora da vez; só a troca a reserva. `None`: zap não instalado,
+    /// ou outra tarefa com a vez.
+    pub async fn auto_update(&self) -> Option<install::AutoUpdate> {
+        let (old, latest) = install::auto_latest(&self.ctx).await?;
+        let latest = match latest {
+            Ok(latest) => latest,
+            Err(failure) => return Some(install::AutoUpdate { from: old.tag.clone(), to: old.tag, result: Err(failure) }),
+        };
+        let reservation = self.installer.reserve(AUTO_UPDATE_KIND, Step::Download).ok()?;
+        let (sent, got) = tokio::sync::oneshot::channel();
+        let (ctx, to) = (self.ctx.clone(), latest.tag.clone());
+        reservation.start(move |progress| async move {
+            let result = install::update_to(&ctx, Mode::Auto, &latest, &*progress).await;
+            let _ = sent.send(result.clone());
+            result
+        }).await;
+        let result = got.await.unwrap_or_else(|_| Err(install::Failure::new("zap_job_crashed", "a atualização automática parou no meio")));
+        Some(install::AutoUpdate { from: old.tag, to, result })
+    }
+
+    fn qr_svg(&self, text: &str) -> Option<String> {
+        let mut cached = self.qr.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((last, svg)) = cached.as_ref() && last == text {
+            return svg.clone();
+        }
+        let svg = hangar_core::qr::svg(text);
+        *cached = Some((text.to_owned(), svg.clone()));
+        svg
+    }
+
+    fn client(&self) -> Option<ZapClient> {
+        self.local_agent().map(|account| ZapClient::new(account.endpoint))
+    }
+}
+
+/// As rotas do dono. A porta do convidado não monta este roteador.
+pub fn router<S: Clone + Send + Sync + 'static>(edge: Edge, zap: Arc<ZapManager>) -> Router<S> {
+    Router::new()
+        .route("/api/zap", axum::routing::any(public))
+        .route("/api/zap/{*rest}", axum::routing::any(public))
+        .with_state(Arc::new(Http { edge, zap }))
+}
+
+async fn public(
+    State(state): State<Arc<Http>>,
+    peer: Result<ConnectInfo<SocketAddr>, axum::extract::rejection::ExtensionRejection>,
+    request: Request,
+) -> Response {
+    if let Some(response) = hangar_core::http_cors::preflight(request.method(), request.headers()) {
+        return response;
+    }
+    let mut origin = HeaderMap::new();
+    if let Some(value) = request.headers().get(header::ORIGIN) {
+        origin.insert(header::ORIGIN, value.clone());
+    }
+    let mut response = reply(&state, peer.ok().map(|peer| peer.0), request).await;
+    hangar_core::http_cors::apply(&origin, &mut response);
+    response
+}
+
+async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Response {
+    // Convidado (convite, par ou login) nunca chega ao zap, nem com o porteiro deixando passar.
+    if hangar_core::edge::on_guest_port(&request) || matches!(hangar_core::guest::caller(&request), Some(Caller::Guest(_))) {
+        return refused(StatusCode::FORBIDDEN, OWNER_ONLY.0, OWNER_ONLY.1);
+    }
+    let socket = peer.unwrap_or_else(|| "0.0.0.0:0".parse().expect("endereço estático válido"));
+    if let Err(response) = state.edge.owner_only(socket, &request, OWNER_ONLY).await {
+        return response;
+    }
+    let path = hangar_core::http::uvicorn_path(request.uri().path());
+    let route = path.trim_end_matches('/').strip_prefix("/api/zap").unwrap_or_default().to_owned();
+    let method = request.method().clone();
+    let zap = &state.zap;
+    match (method, route.as_str()) {
+        (Method::GET, "") => overview(zap).await,
+        (Method::POST, "/install") => match body(request).await {
+            Ok(body) => start_install(zap, &body).await,
+            Err(response) => response,
+        },
+        (Method::POST, "/account") => match body(request).await {
+            Ok(body) => start_account(zap, &body).await,
+            Err(response) => response,
+        },
+        (Method::POST, "/update") => start_update(zap),
+        (Method::POST, "/pair") => match body(request).await {
+            Ok(body) => pair(zap, &body).await,
+            Err(response) => response,
+        },
+        (Method::POST, "/uninstall") => uninstall(zap).await,
+        (Method::GET, "/allowed") => match zap.client() {
+            Some(client) => answer(client.account().await.map(allowed_json)),
+            None => no_account(),
+        },
+        (Method::PUT, "/allowed") => match body(request).await {
+            Ok(body) => save_allowed(zap, &body).await,
+            Err(response) => response,
+        },
+        _ => refused(StatusCode::NOT_FOUND, "zap_not_found", "rota do zap desconhecida"),
+    }
+}
+
+/// `GET /api/zap`: plataforma, instalação, aceite, conta, serviço, conexão, número, pareamento, tarefa e versão.
+async fn overview(zap: &ZapManager) -> Response {
+    let paths = &zap.ctx.paths;
+    let current = install::current(paths);
+    let account = current.as_ref().and(install::local_agent(&paths.data));
+    let mut state = json!({
+        "supported": zap.ctx.supported(), "installed": current.is_some(), "accepted_at": install::accepted_at(paths),
+        "installed_tag": current.as_ref().map(|c| c.tag.as_str()),
+        "version": current.as_ref().map(|c| c.tag.trim_start_matches('v')),
+        "account": account.as_ref().map(|a| a.name.as_str()),
+        "service": if current.is_some() { "stopped" } else { "absent" },
+        "connected": false, "number": null, "pairing": null,
+        "job": zap.installer.job(),
+        "update": available_update(current.as_ref(), install::read_update_check(paths)),
+    });
+    if let Some(account) = account {
+        let client = ZapClient::new(account.endpoint).with_timeout(OVERVIEW_TIMEOUT);
+        if let Ok(status) = client.status().await {
+            state["service"] = json!("running");
+            state["connected"] = json!(status.connected);
+            state["number"] = json!(phone_of(&status.jid));
+            if let Ok(connection) = client.connection().await && let Some(pairing) = connection.pairing {
+                let qr_svg = (!pairing.qr.is_empty()).then(|| zap.qr_svg(&pairing.qr)).flatten();
+                state["pairing"] = json!({
+                    "qr_svg": qr_svg, "qr_expired": pairing.qr_expired,
+                    "code": pairing.code.map(|c| json!({"code": c.code, "phone": c.phone, "valid_until": c.valid_until})),
+                    "confirmed": pairing.confirmed, "disconnected": pairing.disconnected, "error": pairing.error,
+                });
+            }
+        }
+    }
+    json_response(StatusCode::OK, state)
+}
+
+/// O número de um JID de telefone, sem o aparelho; vazio sem sessão.
+fn phone_of(jid: &str) -> Option<String> {
+    let user = jid.split('@').next()?.split(':').next()?;
+    (!user.is_empty() && user.bytes().all(|b| b.is_ascii_digit())).then(|| user.to_owned())
+}
+
+fn available_update(current: Option<&install::Installed>, check: Option<install::UpdateCheck>) -> Value {
+    match (current, check) {
+        (Some(current), Some(check)) if crate::release::newer(&check.latest, &current.tag) => json!({"latest": check.latest, "checked_at": check.checked_at}),
+        _ => Value::Null,
+    }
+}
+
+async fn start_install(zap: &ZapManager, body: &Value) -> Response {
+    if body["accept"] != true {
+        return refused(StatusCode::BAD_REQUEST, "zap_accept_required", "ligar o WhatsApp do agente exige aceitar o aviso de risco");
+    }
+    if !zap.ctx.supported() {
+        return refused(StatusCode::CONFLICT, "zap_unsupported", "o zap não tem pacote para esta máquina");
+    }
+    if !(zap.assistant_here)().await {
+        return elsewhere();
+    }
+    // A vez é guardada antes de gravar: um 409 não registra aceite, e o aceite gravado sempre começa a tarefa.
+    let Ok(reservation) = zap.installer.reserve("install", Step::Download) else { return busy() };
+    if let Err(failure) = install::accept(&zap.ctx.paths) {
+        tracing::warn!(code = failure.code, detail = %failure.detail, "zap: aceite não gravado");
+        return refused(StatusCode::INTERNAL_SERVER_ERROR, failure.code, "não consegui gravar o aceite");
+    }
+    let ctx = zap.ctx.clone();
+    drop(reservation.start(move |progress| async move { install::install(&ctx, &*progress).await }));
+    started(zap)
+}
+
+/// `POST /api/zap/account {"owner"}`: cria a conta de agente com esse dono e liga o serviço dela.
+async fn start_account(zap: &ZapManager, body: &Value) -> Response {
+    let Some(owner) = body["owner"].as_str().map(str::trim).filter(|o| !o.is_empty()).map(str::to_owned) else {
+        return refused(StatusCode::BAD_REQUEST, "zap_bad_request", "owner é o número do dono");
+    };
+    if install::current(&zap.ctx.paths).is_none() {
+        return not_installed();
+    }
+    if !(zap.assistant_here)().await {
+        return elsewhere();
+    }
+    let Ok(reservation) = zap.installer.reserve("account", Step::Account) else { return busy() };
+    let ctx = zap.ctx.clone();
+    drop(reservation.start(move |progress| async move { install::create_account(&ctx, &owner, &*progress).await }));
+    started(zap)
+}
+
+fn start_update(zap: &ZapManager) -> Response {
+    if install::current(&zap.ctx.paths).is_none() {
+        return not_installed();
+    }
+    let Ok(reservation) = zap.installer.reserve("update", Step::Download) else { return busy() };
+    let ctx = zap.ctx.clone();
+    drop(reservation.start(move |progress| async move { install::update(&ctx, Mode::Manual, &*progress).await }));
+    started(zap)
+}
+
+/// `POST /api/zap/pair`: `{"method":"qr"}` (o QR chega no estado) ou `{"method":"code","phone"}`.
+async fn pair(zap: &ZapManager, body: &Value) -> Response {
+    let Some(client) = zap.client() else { return no_account() };
+    match (body["method"].as_str(), body["phone"].as_str()) {
+        (Some("qr"), _) => answer(client.request_pairing_qr().await.map(|()| json!({}))),
+        (Some("code"), Some(phone)) if !phone.trim().is_empty() => answer(client.request_pairing_code(phone.trim()).await
+            .map(|c| json!({"code": c.code, "phone": c.phone, "valid_until": c.valid_until}))),
+        _ => refused(StatusCode::BAD_REQUEST, "zap_bad_request", "method é \"qr\" ou \"code\" com phone"),
+    }
+}
+
+/// Tira o serviço e o programa; os dados do zap (a sessão do WhatsApp inclusive) e o aceite ficam.
+async fn uninstall(zap: &ZapManager) -> Response {
+    let Ok(_guard) = zap.installer.inline() else { return busy() };
+    match install::uninstall(&zap.ctx).await {
+        Ok(()) => {
+            zap.installer.forget();
+            json_response(StatusCode::OK, json!({"ok": true}))
+        }
+        Err(failure) => {
+            tracing::warn!(code = failure.code, detail = %failure.detail, "zap: remoção falhou");
+            refused(StatusCode::INTERNAL_SERVER_ERROR, failure.code, "não consegui remover o zap")
+        }
+    }
+}
+
+/// `PUT /api/zap/allowed {"owner","allowed","groups"}`: grava no `/conta` do zap, que já decide pela lista nova.
+async fn save_allowed(zap: &ZapManager, body: &Value) -> Response {
+    let Some(client) = zap.client() else { return no_account() };
+    let texts = |key: &str| -> Option<Vec<String>> {
+        match &body[key] {
+            Value::Null => Some(Vec::new()),
+            Value::Array(items) => items.iter().map(|i| i.as_str().map(str::to_owned)).collect(),
+            _ => None,
+        }
+    };
+    let (Some(owner), Some(allowed), Some(groups)) = (body["owner"].as_str(), texts("allowed"), texts("groups")) else {
+        return refused(StatusCode::BAD_REQUEST, "zap_bad_request", "owner é texto; allowed e groups são listas de texto");
+    };
+    let wanted = Allowed { owner: owner.to_owned(), allowed, groups };
+    answer(client.save_account(&wanted).await.map(allowed_json))
+}
+
+fn allowed_json(account: Allowed) -> Value {
+    json!({"owner": account.owner, "allowed": account.allowed, "groups": account.groups})
+}
+
+/// O que o zap respondeu, no formato da casa: recusa dele (400) com a frase dele; fora do ar é 409.
+fn answer(result: Result<Value, ZapError>) -> Response {
+    match result {
+        Ok(value) => json_response(StatusCode::OK, value),
+        Err(ZapError::Unavailable { .. }) => refused(StatusCode::CONFLICT, "zap_off", "o zap do agente não está rodando"),
+        Err(ZapError::Status { status, message }) if (400..500).contains(&status) => refused(StatusCode::BAD_REQUEST, "zap_refused", &message),
+        Err(error) => {
+            tracing::warn!(%error, "zap: pedido ao zap falhou");
+            refused(StatusCode::BAD_GATEWAY, "zap_unreachable", "o zap do agente não respondeu")
+        }
+    }
+}
+
+fn started(zap: &ZapManager) -> Response {
+    json_response(StatusCode::ACCEPTED, json!({"job": zap.installer.job()}))
+}
+
+fn elsewhere() -> Response {
+    refused(StatusCode::CONFLICT, "zap_assistant_elsewhere", "o Assistente não roda nesta máquina")
+}
+
+fn not_installed() -> Response {
+    refused(StatusCode::CONFLICT, "zap_not_installed", "o zap não está instalado")
+}
+
+fn no_account() -> Response {
+    refused(StatusCode::CONFLICT, "zap_no_account", "a conta de agente do zap ainda não foi criada")
+}
+
+fn busy() -> Response {
+    refused(StatusCode::CONFLICT, "zap_busy", "outra instalação ou remoção do zap está em curso")
+}
+
+fn refused(status: StatusCode, code: &str, msg: &str) -> Response {
+    detail(status, code, msg, json!({}))
+}
+
+/// Corpo JSON de objeto; vazio vale `{}`.
+async fn body(request: Request) -> Result<Value, Response> {
+    let raw = axum::body::to_bytes(request.into_body(), MAX_BODY).await
+        .map_err(|_| refused(StatusCode::PAYLOAD_TOO_LARGE, "zap_bad_request", "corpo do pedido grande demais"))?;
+    if raw.iter().all(u8::is_ascii_whitespace) {
+        return Ok(json!({}));
+    }
+    match serde_json::from_slice::<Value>(&raw) {
+        Ok(value @ Value::Object(_)) => Ok(value),
+        _ => Err(refused(StatusCode::BAD_REQUEST, "zap_bad_request", "corpo do pedido deve ser um objeto JSON")),
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -118,6 +118,50 @@ impl AgentRequest {
     }
 }
 
+/// O motivo que o `/agente/iniciar` grava no pedido que outro gateway deixou em execução.
+const RESTART_REASON: &str = "O agente reiniciou durante o processamento; confira o resultado antes de repetir.";
+
+/// A fila do agente em `GET /automacao`, só com as ocorrências.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AgentState {
+    /// As últimas falhas e incertezas, de pedidos e de respostas misturados.
+    #[serde(rename = "ocorrencias")]
+    pub occurrences: Vec<AgentOccurrence>,
+}
+
+/// Pedido ou resposta do agente com falha ou resultado incerto.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AgentOccurrence {
+    /// `Pedido` ou `Resposta`.
+    #[serde(rename = "origem")]
+    pub origin: String,
+    /// O `seq` do pedido, em texto; a chave da resposta.
+    #[serde(rename = "identidade")]
+    pub identity: String,
+    /// A conversa do pedido.
+    #[serde(rename = "destino")]
+    pub chat: String,
+    /// O começo do texto do pedido.
+    #[serde(rename = "descricao")]
+    pub text: String,
+    #[serde(rename = "erro")]
+    pub error: String,
+    /// Do pedido, a hora da mensagem em segundos Unix: separa o pedido novo que reaproveitou o `seq`.
+    #[serde(rename = "em")]
+    pub at: i64,
+}
+
+impl AgentOccurrence {
+    /// O pedido que o `/agente/iniciar` de um gateway novo marcou como incerto: estava em execução
+    /// quando o agente anterior parou.
+    pub fn left_by_restart(&self) -> bool {
+        // A ocorrência não traz o estado: só o motivo que o iniciar grava separa o incerto da falha.
+        self.origin == "Pedido" && self.error == RESTART_REASON
+    }
+}
+
 /// Resposta de `POST /agente/enviar`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]

@@ -36,6 +36,7 @@ pub fn fixture(name: &str) -> Value {
         "api-perfil.json" => include_str!("../fixtures/api-perfil.json"),
         "api-estado.json" => include_str!("../fixtures/api-estado.json"),
         "sse-mensagem.json" => include_str!("../fixtures/sse-mensagem.json"),
+        "sock-automacao.json" => include_str!("../fixtures/sock-automacao.json"),
         other => panic!("fixture desconhecida: {other}"),
     };
     serde_json::from_str(text).expect("fixture em JSON")
@@ -51,6 +52,18 @@ pub fn request_entry(seq: i64) -> Value {
     let mut entry = fixture("agente-pendentes.json")[0].clone();
     entry["seq"] = Value::from(seq);
     entry
+}
+
+/// O pedido `seq` que o `/agente/iniciar` de outro gateway deixou incerto, como o zap grava a ocorrência.
+pub fn restart_uncertain(seq: i64) -> Value {
+    serde_json::json!({
+        "origem": "Pedido",
+        "identidade": seq.to_string(),
+        "destino": "5511999990012@s.whatsapp.net",
+        "descricao": "Hermes, confira a agenda fictícia.",
+        "erro": "O agente reiniciou durante o processamento; confira o resultado antes de repetir.",
+        "em": 1796656700
+    })
 }
 
 /// Um pedido recebido pelo dublê.
@@ -70,6 +83,7 @@ struct Shared {
     changed: Notify,
     sse: Mutex<Option<mpsc::UnboundedSender<Bytes>>>,
     not_agent: AtomicBool,
+    automation: Mutex<Option<Value>>,
 }
 
 pub struct FakeZap {
@@ -99,6 +113,11 @@ impl FakeZap {
     /// A conta deixa (ou volta a) ser de agente: sem a ponte, o zap não tem as rotas da fila.
     pub fn set_agent_account(&self, agent: bool) {
         self.shared.not_agent.store(!agent, Ordering::SeqCst);
+    }
+
+    /// O corpo de `GET /automacao` numa conta de agente; sem ele, o da fixture.
+    pub fn set_automation(&self, body: Value) {
+        *self.shared.automation.lock().unwrap() = Some(body);
     }
 
     pub fn add_pending(&self, entry: Value) {
@@ -189,6 +208,14 @@ fn respond(shared: &Shared, call: &Call) -> Response {
         }
         ("POST", "/agente/iniciar" | "/agente/concluir") => json(StatusCode::OK, fixture("agente-ok.json")),
         ("GET", "/agente/pendentes") => pending(shared, call),
+        ("GET", "/automacao") => {
+            let mut body = shared.automation.lock().unwrap().clone().unwrap_or_else(|| fixture("sock-automacao.json"));
+            // Fora da conta de agente, o zap manda só a configuração.
+            if shared.not_agent.load(Ordering::SeqCst) {
+                body["estado"] = Value::Null;
+            }
+            json(StatusCode::OK, body)
+        }
         ("POST", "/agente/assumir") => {
             let seq = call.body["seq"].as_i64();
             let mut pending = shared.pending.lock().unwrap();

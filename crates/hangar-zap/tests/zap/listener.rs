@@ -59,6 +59,22 @@ async fn delivers_every_page_once_after_starting_the_gateway() {
 }
 
 #[tokio::test]
+async fn each_start_of_the_gateway_is_signalled_after_the_zap_accepts_it() {
+    let fake = FakeZap::start().await;
+    let (listener, requests) = listen(&fake);
+    let mut starts = listener.starts();
+
+    for n in 1..=2 {
+        tokio::time::timeout(CEILING, starts.changed()).await.expect("sinal a tempo").expect("ouvinte vivo");
+        assert_eq!(*starts.borrow_and_update(), n);
+        assert_eq!(fake.calls_to("/agente/iniciar").len(), usize::try_from(n).unwrap(), "o sinal vem depois do iniciar");
+        // O zap que reinicia pede outro iniciar.
+        fake.close_sse();
+    }
+    stop(listener, requests).await;
+}
+
+#[tokio::test]
 async fn after_the_zap_restarts_nothing_repeats_and_nothing_is_lost() {
     let fake = FakeZap::start().await;
     fake.set_pending(vec![request_entry(18)]);
@@ -137,6 +153,7 @@ async fn while_the_queue_fails_only_a_reconnection_cuts_the_retry_wait() {
     assert_eq!(first_wait, Duration::from_millis(10));
     let error = listener.queue_error().expect("o erro da fila fica à vista");
     assert!(error.contains("404"), "{error}");
+    assert_eq!(*listener.starts().borrow(), 0, "o iniciar recusado não conta");
 
     for frame in [
         "event: presenca\ndata: {\"jid\":\"5511999990011@s.whatsapp.net\",\"estado\":\"digitando\"}\n\n".to_owned(),

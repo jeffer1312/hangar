@@ -16,7 +16,7 @@ use serde_json::json;
 
 use crate::events::decode;
 use crate::transport::Endpoint;
-use crate::types::{AgentAccount, AgentRequest, Connection, Outcome, PairingCode, Profile, SentMessage, Status, ZapEvent};
+use crate::types::{AgentAccount, AgentRequest, AgentState, Connection, Outcome, PairingCode, Profile, SentMessage, Status, ZapEvent};
 
 /// Prazo padrão de um pedido; o código de pareamento espera o WhatsApp gerá-lo.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -120,6 +120,16 @@ impl ZapClient {
     /// `POST /agente/iniciar`: o zap marca como incerto o que outro gateway deixou em execução.
     pub async fn start_agent(&self, gateway: &str, name: &str) -> Result<(), ZapError> {
         self.post::<Ignored>("/agente/iniciar", &json!({"gateway": gateway, "nome": name}), &[]).await.map(drop)
+    }
+
+    /// `GET /automacao`: o estado da fila do agente; vazio numa conta que não é de agente.
+    pub async fn agent_state(&self) -> Result<AgentState, ZapError> {
+        #[derive(Deserialize)]
+        struct Automation {
+            estado: Option<AgentState>,
+        }
+        let automation: Automation = self.get("/automacao").await?;
+        Ok(automation.estado.unwrap_or_default())
     }
 
     /// `GET /agente/pendentes`: até 100 pedidos pendentes com `seq` maior que `after`, em ordem.

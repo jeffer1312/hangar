@@ -3015,9 +3015,11 @@ name = "hangar-zap"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "chrono",
  "eventsource-stream",
  "futures-util",
  "hangar-core",
+ "hangar-managed-binary",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -3027,6 +3029,8 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
+ "toml",
+ "tower",
  "tracing",
 ]
 

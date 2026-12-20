@@ -4,7 +4,7 @@ use hangar_zap::{AgentAccount, AgentRequest, Endpoint, Outcome, ZapClient, ZapEr
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
-use crate::fake::{FakeZap, fixture};
+use crate::fake::{FakeZap, fixture, restart_uncertain};
 
 fn client(fake: &FakeZap) -> ZapClient {
     ZapClient::new(Endpoint::Unix(fake.socket.clone()))
@@ -98,6 +98,29 @@ async fn agent_queue_starts_lists_claims_and_finishes() {
     let direct = &pending[1];
     assert_eq!((direct.seq, direct.chat.as_str()), (22, "5511999990002@s.whatsapp.net"));
     assert!(!direct.is_group() && !direct.direct_mention);
+}
+
+#[tokio::test]
+async fn agent_state_reads_the_occurrences_and_spots_the_requests_a_restart_left_uncertain() {
+    let fake = FakeZap::start().await;
+    let mut body = fixture("sock-automacao.json");
+    body["estado"]["ocorrencias"].as_array_mut().unwrap().push(restart_uncertain(23));
+    fake.set_automation(body);
+    let zap = client(&fake);
+
+    let occurrences = zap.agent_state().await.expect("estado da fila").occurrences;
+
+    let read: Vec<(&str, &str, bool)> = occurrences.iter().map(|o| (o.origin.as_str(), o.identity.as_str(), o.left_by_restart())).collect();
+    assert_eq!(read, [("Resposta", "resposta-ficticia-2", false), ("Pedido", "20", false), ("Pedido", "23", true)]);
+    let uncertain = &occurrences[2];
+    assert_eq!(
+        (uncertain.chat.as_str(), uncertain.text.as_str(), uncertain.at),
+        ("5511999990012@s.whatsapp.net", "Hermes, confira a agenda fictícia.", 1796656700)
+    );
+    assert_eq!(fake.calls_to("/automacao")[0].method, "GET");
+
+    fake.set_agent_account(false);
+    assert!(zap.agent_state().await.expect("conta que não é de agente").occurrences.is_empty());
 }
 
 #[tokio::test]

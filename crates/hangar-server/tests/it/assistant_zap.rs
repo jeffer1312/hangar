@@ -1,6 +1,7 @@
 //! O WhatsApp do agente ligado ao despachante, com o zap falso num socket temporário: a fila cheia não perde
 //! pedido, a terceira rodada que falha conclui com falha e avisa o dono, o Assistente desligado responde com a
-//! chave do pedido e a rodada sabe quem é o dono.
+//! chave do pedido, a rodada sabe quem é o dono, o pedido novo que reaproveita o `seq` começa do zero e o incerto
+//! que o iniciar deixou é avisado ao dono uma vez.
 #![cfg(unix)]
 
 use std::collections::BTreeSet;
@@ -21,7 +22,7 @@ use futures_util::stream::{self, StreamExt as _};
 use hangar_api::assistant::{AgentMessage, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings};
 use hangar_assistant::{DispatchHandle, Dispatcher, Error, Host, HostFuture, MESSAGES_MAX, Store};
 use hangar_server::assistant::zap::{
-    FAILED_ROUND_RETRY, INBOX_RETRY, OwnerNotice, TEXT_MAX, WithZap, ZapBridge, agent_account,
+    FAILED_ROUND_RETRY, INBOX_RETRY, OwnerNotice, TEXT_MAX, WithZap, ZapBridge,
 };
 use hangar_zap::{Backoff, Endpoint, ListenerOptions, Pause, ZapClient};
 use serde_json::Value;
@@ -67,6 +68,11 @@ struct Shared {
     sse: Mutex<Option<mpsc::UnboundedSender<Bytes>>>,
     /// Quantos `/agente/enviar` seguidos respondem 503 antes do primeiro que passa.
     failing_sends: AtomicUsize,
+    starts: AtomicUsize,
+    /// As ocorrências de `GET /automacao` desde antes do primeiro `/agente/iniciar`.
+    occurrences: Mutex<Vec<Value>>,
+    /// As que o primeiro `/agente/iniciar` acrescenta.
+    occurrences_after_start: Mutex<Vec<Value>>,
 }
 
 /// O `zap serve` de uma conta de agente: as fixtures do `zap-api` e as regras da fila que a ponte usa.
@@ -122,6 +128,18 @@ impl Drop for FakeZap {
     }
 }
 
+/// O pedido `seq` que o iniciar de um gateway novo marcou como incerto, como o zap grava a ocorrência.
+fn restart_uncertain(seq: i64, text: &str) -> Value {
+    serde_json::json!({
+        "origem": "Pedido",
+        "identidade": seq.to_string(),
+        "destino": OTHER,
+        "descricao": text,
+        "erro": "O agente reiniciou durante o processamento; confira o resultado antes de repetir.",
+        "em": 1_796_656_600 + seq
+    })
+}
+
 /// Os `seq` concluídos com `estado`.
 fn finished(calls: &[Call], estado: &str) -> BTreeSet<i64> {
     calls.iter().filter(|c| c.path == "/agente/concluir" && c.body["estado"] == estado).filter_map(|c| c.body["seq"].as_i64()).collect()
@@ -144,7 +162,18 @@ fn respond(shared: &Shared, call: &Call, query: &str, headers: &HeaderMap) -> Re
     match call.path.as_str() {
         "/eventos" => sse(shared),
         "/conta" => json(StatusCode::OK, fixture("agente-configuracao.json")),
-        "/agente/iniciar" | "/agente/concluir" => json(StatusCode::OK, fixture("agente-ok.json")),
+        "/agente/iniciar" => {
+            shared.starts.fetch_add(1, Ordering::SeqCst);
+            json(StatusCode::OK, fixture("agente-ok.json"))
+        }
+        "/agente/concluir" => json(StatusCode::OK, fixture("agente-ok.json")),
+        "/automacao" => {
+            let mut occurrences = shared.occurrences.lock().unwrap().clone();
+            if shared.starts.load(Ordering::SeqCst) > 0 {
+                occurrences.extend(shared.occurrences_after_start.lock().unwrap().iter().cloned());
+            }
+            json(StatusCode::OK, serde_json::json!({"config": {}, "estado": {"ocorrencias": occurrences}}))
+        }
         "/agente/pendentes" => {
             let after = query.split('&').filter_map(|p| p.split_once('=')).find(|(k, _)| *k == "depois").map_or(0, |(_, v)| v.parse().unwrap());
             let page: Vec<Value> =
@@ -314,8 +343,10 @@ async fn zap_request_that_finds_the_inbox_full_comes_back_later_and_is_answered(
         seen.extend(s.next_round().await.iter().map(|m| m.seq));
     }
     assert_eq!(seen, (1..=last).collect::<BTreeSet<_>>());
-    fake.wait_until("todos concluídos", |calls| finished(calls, "concluida").contains(&last)).await;
-    assert_eq!(finished(&fake.calls_to("/agente/concluir"), "concluida"), (1..=last).collect::<BTreeSet<_>>(), "rodada sem resposta conclui o pedido");
+    // Cada rodada conclui o lote numa tarefa própria: a segunda pode terminar antes da primeira.
+    let all = (1..=last).collect::<BTreeSet<_>>();
+    fake.wait_until("todos concluídos", |calls| finished(calls, "concluida") == all).await;
+    assert_eq!(finished(&fake.calls_to("/agente/concluir"), "concluida"), all, "rodada sem resposta conclui o pedido");
     s.stop(dispatcher).await;
 }
 
@@ -339,6 +370,58 @@ async fn zap_third_failed_round_finishes_the_request_as_failed_and_tells_the_own
     assert_eq!(fake.calls_to("/agente/assumir").iter().filter(|c| c.body["seq"] == 18).count(), 1);
     let notice = tokio::time::timeout(CEILING, s.notices.recv()).await.expect("aviso ao dono").unwrap();
     assert!(notice.contains(OTHER), "o aviso diz quem mandou: {notice}");
+    s.stop(dispatcher).await;
+}
+
+#[tokio::test]
+async fn zap_new_request_on_a_reused_seq_does_not_inherit_the_failures_of_the_old_one() {
+    let fake = FakeZap::start(vec![direct(18)]).await;
+    let (pause, mut waited, release) = gated_pause();
+    let mut s = setup(on(), RoundStatus::Failed, pause);
+    s.connect(&fake).await;
+    let dispatcher = s.run();
+
+    for round in 1..=3 {
+        assert_eq!(s.next_round().await.iter().map(|m| m.seq).collect::<Vec<_>>(), [18]);
+        let wait = tokio::time::timeout(CEILING, waited.recv()).await.unwrap_or_else(|_| panic!("rodada {round} sem nova tentativa"));
+        assert_eq!(wait, Some(FAILED_ROUND_RETRY));
+        if round == 2 {
+            // A conversa limpa leva o pedido H1, e a mensagem seguinte herda o seq 18.
+            let mut reused = direct(18);
+            reused["id"] = Value::from("H9");
+            *fake.shared.pending.lock().unwrap() = vec![reused];
+        }
+        if round < 3 {
+            release.add_permits(1);
+        }
+    }
+    assert!(finished(&fake.calls_to("/agente/concluir"), "falha").is_empty(), "a primeira falha do pedido novo não o conclui");
+    assert!(s.notices.try_recv().is_err());
+    s.stop(dispatcher).await;
+}
+
+#[tokio::test]
+async fn zap_request_a_restart_left_uncertain_is_told_to_the_owner_once() {
+    let fake = FakeZap::start(Vec::new()).await;
+    // O incerto antigo já estava lá antes do iniciar desta vida; a falha não é incerto.
+    let failed = serde_json::json!({"origem": "Pedido", "identidade": "19", "destino": OTHER, "descricao": "pedido que falhou", "erro": "erro fictício", "em": 1_796_656_619});
+    *fake.shared.occurrences.lock().unwrap() = vec![restart_uncertain(5, "pedido antigo"), failed];
+    *fake.shared.occurrences_after_start.lock().unwrap() = vec![restart_uncertain(18, "pedido que ficou no meio")];
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let mut s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    let dispatcher = s.run();
+
+    let notice = tokio::time::timeout(CEILING, s.notices.recv()).await.expect("aviso ao dono").unwrap();
+    assert!(notice.contains(OTHER) && notice.contains("pedido que ficou no meio"), "{notice}");
+
+    // Cada reconexão faz outro iniciar e outra leitura, e a leitura seguinte só começa depois de a anterior avisar.
+    for reads in [3, 4] {
+        fake.shared.sse.lock().unwrap().take();
+        fake.wait_until("outra leitura do estado", |calls| calls.iter().filter(|c| c.path == "/automacao").count() >= reads).await;
+    }
+    assert!(s.notices.try_recv().is_err(), "o mesmo incerto não é avisado de novo");
     s.stop(dispatcher).await;
 }
 
@@ -388,18 +471,4 @@ async fn zap_round_marks_only_the_owner_and_caps_long_text() {
     assert_eq!(text.chars().count(), TEXT_MAX);
     assert!(text.ends_with("[\u{2026}]") && text.starts_with("éé"), "cortado em limite de caractere");
     s.stop(dispatcher).await;
-}
-
-#[test]
-fn zap_agent_account_is_the_one_marked_agente() {
-    let dir = tempfile::tempdir().unwrap();
-    for (name, file) in [("pessoal", None), ("outra", Some("tipo = \"outro\"\n")), ("loja", Some("tipo = \"agente\"\ndono = \"5511900000001\"\n"))] {
-        let folder = dir.path().join("contas").join(name);
-        std::fs::create_dir_all(&folder).unwrap();
-        if let Some(file) = file {
-            std::fs::write(folder.join("conta.toml"), file).unwrap();
-        }
-    }
-    assert_eq!(agent_account(dir.path()).as_deref(), Some("loja"));
-    assert_eq!(agent_account(&dir.path().join("nada")), None);
 }
