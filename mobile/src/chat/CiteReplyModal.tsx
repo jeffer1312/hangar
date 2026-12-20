@@ -3,7 +3,7 @@ import { Keyboard, Modal, Platform, Pressable, ScrollView, Text, TextInput, View
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
-import { codeLabel, elementLabel, withContextRefComment } from '@hangar/core';
+import { codeLabel, elementLabel, sessionRefLabel, withContextRefComment } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { mkMutedMarkdownStyle } from './AssistantBubble';
 import { addContextRef } from '../stores/contextRefs';
@@ -75,7 +75,9 @@ function CiteReplyCard({ request, onFinish }: { request: CiteRequest; onFinish: 
                 <Text style={[styles.code, { color: theme.tokens.text.secondary }]}>{ref.text}</Text>
               </>
             )
-            : <Text style={{ color: theme.tokens.text.primary }}>{elementLabel(ref)}</Text>}
+            : ref.kind === 'session'
+              ? <Text style={{ color: theme.tokens.text.primary }}>{sessionRefLabel(ref)}</Text>
+              : <Text style={{ color: theme.tokens.text.primary }}>{elementLabel(ref)}</Text>}
       </ScrollView>
       <TextInput
         ref={input}

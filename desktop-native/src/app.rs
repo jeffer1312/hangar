@@ -43,6 +43,7 @@ mod edits;
 mod terminal_look;
 mod desktop_look;
 mod capsule_look;
+mod nested_scroll;
 mod memory_card;
 mod footer_bar;
 mod git;
@@ -132,7 +133,8 @@ pub(crate) use rows::{agent_card, agent_clock, lettered_button, lettered_line};
 pub(crate) use files::comment_card;
 pub(crate) use org_photo::person_photo;
 pub(crate) use costs::week_news;
-pub(crate) use assistant::{card_view as assistant_card_view, topbar_button as assistant_topbar_button};
+pub(crate) use assistant::{card_view as assistant_card_view, engine_chip as assistant_engine_chip, engine_row as assistant_engine_row,
+    topbar_button as assistant_topbar_button};
 pub(crate) use quotes::ref_chip;
 pub(crate) use desktop_look::{call_button as desktop_call_button, desktop_summary, group_block as desktop_group_block, summary_button as desktop_summary_button};
 pub(crate) use session_tabs::{PlateMark, PlateSegment, plate, tab_frame, tab_title, with_context_ring};
@@ -650,6 +652,7 @@ enum HistoryKind { Initial, Revalidate, Expand, Manual }
 
 enum Payload {
     Sessions(Result<Vec<SessionInfo>, Failure>),
+    LocalTokenRecovered { address: String, token: String, sessions: Vec<SessionInfo> },
     Stream(Update),
     History(u64, u64, usize, HistoryKind, Result<api::History, Failure>),
     // Mensagem entregue e o texto do campo que a originou (com anexo os dois diferem).
@@ -662,8 +665,8 @@ enum Payload {
     UploadStep(SessionKey, u64, Option<Result<Uploaded, Failure>>),
     /// A legenda e as referências do Enter vão com os uploads até a mensagem sair.
     UploadsDone(SessionKey, String, String, Vec<crate::context_refs::ContextRef>, SendTiming, HashSet<String>, Option<Vec<String>>),
-    /// O lote do compositor do Assistente fechou: a máquina dona e o texto do Enter vão com ele até a mensagem sair.
-    AssistantUploadsDone(Api, String),
+    /// O lote do compositor do Assistente fechou: a máquina dona, o texto e as menções do Enter vão com ele até a mensagem sair.
+    AssistantUploadsDone(Api, String, Vec<(hangar_api::assistant::SessionMention, Option<String>)>, bool, Option<String>),
     QueueJev(String, u64, Result<bool, String>),
     Commands(String, u64, Result<Vec<CommandInfo>, Failure>),
     Recent(SessionKey, Result<Vec<UploadFile>, Failure>),
@@ -1351,6 +1354,9 @@ pub struct Hangar {
     row_ids: Vec<String>,
     row_signatures: Vec<String>,
     conversation: conversation::incremental::Incremental,
+    /// Agentes da gaveta na conversa aberta e o começo do mais antigo (`refresh_open_subagents`); `None` com a conversa
+    /// ainda carregando.
+    open_subagents: Option<(usize, Option<f64>)>,
     row_assets: Vec<row_patch::RowAssets>,
     expanded: HashSet<String>,
     capsule_filters: HashMap<String, capsule_look::CapsuleFilter>,
@@ -1419,6 +1425,7 @@ pub struct Hangar {
     slash_open: bool,
     suggest_dismissed: Option<String>,
     mention: mention::Mention,
+    mention_peek: Option<mention::MentionPeek>,
     command_panel: bool,
     /// Cartão aberto pelo anel de contexto do compositor.
     context_card: bool,
@@ -1884,7 +1891,13 @@ impl Hangar {
                         n if n.starts_with("status-page") || n.starts_with("health-popover") => this.status_preview(n, window, cx),
                         "tour" | "tour-new" => this.tour_preview(&name, cx),
                         "assistant-suggestion" => this.assistant_suggestion_preview(window, cx),
+                        n if n.starts_with("assistant-cards") => this.assistant_cards_preview(n, window, cx),
                         "assistant-done" => this.assistant_done_preview(window, cx),
+                        "assistant-mention-popup" => this.assistant_mention_preview(false, window, cx),
+                        "assistant-mention-chips" => this.assistant_mention_preview(true, window, cx),
+                        "assistant-mention-peek" => this.assistant_mention_peek_preview(window, cx),
+                        "assistant-mention-demo" => this.assistant_mention_demo_preview(window, cx),
+                        "session-mention-popup" => this.session_mention_preview(window, cx),
                         _ => crate::news::open_preview(name, window, cx),
                     }
                 });
@@ -1943,7 +1956,7 @@ impl Hangar {
             note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), login_expiring: HashMap::new(), login_expiring_redraw: None, vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, api_keys: Default::default(), integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
-            list_state, rail_hover: None, rail_rows: Vec::new(), follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), kept_expanded: HashMap::new(), kept_capsule_filters: HashMap::new(), kept_group_anchors: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(),
+            list_state, rail_hover: None, rail_rows: Vec::new(), follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), open_subagents: None, row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), kept_expanded: HashMap::new(), kept_capsule_filters: HashMap::new(), kept_group_anchors: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(),
             table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), sent_picks: HashMap::new(), lettered_send_empty: true, composer_empty: true, post_connect: PostConnectGate::default(), deferred_session: DeferredSessionWork::default(), live_clear_epoch: 0, rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0, rich_frame: 0,
             preview_drop_epoch: 0, preview_drop_scheduled: false,
             visible_preview: Preview::default(), preview_cache: PreviewSource::default(), preview_tick_epoch: 0, preview_tick_scheduled: false,
@@ -1952,6 +1965,7 @@ impl Hangar {
             plugin_question_seen: None,
             suggest_pick: 0, new_chat_commands_seen: None, slash_open: false, suggest_dismissed: None, command_panel: false, context_card: false, command_search, confirm: None, confirm_no_ask: false,
             mention: Default::default(),
+            mention_peek: None,
             terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_expanded: None, plugin_pane_trees: HashMap::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_open_steps: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
             side: side::Side::default(), ports: Default::default(),
             #[cfg(not(target_os = "macos"))]
@@ -2004,7 +2018,14 @@ impl Hangar {
             cx.notify();
         }).detach();
         chrome::set_window_active(window.is_window_active());
-        chrome::set_software_gpu(window.gpu_specs().is_some_and(|gpu| gpu.is_software_emulated));
+        let software_gpu = window.gpu_specs().is_some_and(|gpu| gpu.is_software_emulated);
+        chrome::set_software_gpu(software_gpu);
+        // VM Windows com renderizador por software (WARP) costuma herdar ClientAreaAnimation=0 de sessões RDP anteriores.
+        #[cfg(target_os = "windows")]
+        if software_gpu && cx.reduce_motion() && std::env::var_os("HANGAR_NATIVE_REDUCE_MOTION").is_none() {
+            crate::log_line("windows: VM/WARP com reduce_motion do sistema; animações reativadas");
+            gpui_kit::base::set_reduce_motion_preference(gpui_kit::base::ReduceMotionPreference::Allow, cx);
+        }
         cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
             chrome::set_window_active(active);
@@ -2287,7 +2308,7 @@ impl Hangar {
             }
         };
         // Como o `cp_active` do web: a máquina que abriu vira a da próxima abertura.
-        self.unsaved_connection = Some((address, token.clone()));
+        self.unsaved_connection = Some((address.clone(), token.clone()));
         self.keep_draft(cx);
         let reopen = self.selected.clone().zip(self.session_server().map(|s| servers::norm(&s)));
         // A lista da máquina que sai fica na barra até o SSE dela chegar, sem piscar vazia.
@@ -2301,7 +2322,7 @@ impl Hangar {
             integration_requests::drop_requests(&mut self.integrations, &servers::norm(&api.identity()), cx);
         }
         if let Some(connect) = connect { self.connect = connect; }
-        self.active_token = token;
+        self.active_token = token.clone();
         self.api = Some(api.clone());
         self.server = Some(api.identity());
         if let Some((key, sessions, online, error, live_terms)) = previous {
@@ -2312,9 +2333,20 @@ impl Hangar {
         let tx = self.tx.clone();
         let connection = self.connection;
         let ready_sessions = self.ready_sessions.take();
+        let invite = self.active_invite();
         self.list_task = Some(self.runtime.spawn(async move {
             api::route::ensure(&api).await;
             let result = match ready_sessions { Some(sessions) => Ok(sessions), None => api.sessions().await };
+            if let Err(error) = &result
+                && let Some((fresh_token, sessions)) = try_local_token_recovery(&api, &address, &token, invite, error, setup::local_install_token).await
+            {
+                let _ = tx.send(Envelope {
+                    connection,
+                    selection: None,
+                    payload: Payload::LocalTokenRecovered { address, token: fresh_token, sessions },
+                }).await;
+                return;
+            }
             let fatal = result.as_ref().err().is_some_and(|e| matches!(e.status, Some(401 | 403 | 410)));
             if tx.send(Envelope { connection, selection: None, payload: Payload::Sessions(result) }).await.is_err() || fatal { return; }
             forward_stream(api, None, connection, None, tx).await;
@@ -2342,7 +2374,7 @@ impl Hangar {
             // O rascunho é deste servidor: na troca ele morre, no "Reconectar" ao mesmo ele fica.
             self.server_config.reconnected(format!("{}\n{}", self.server.as_deref().unwrap_or(""), self.token.read(cx).value()));
             // Página do servidor aberta na troca: relê do servidor novo.
-            if let Some(page) = self.settings { self.settings_opened(page, cx); }
+            if let Some(page) = self.settings { self.settings_opened(page, window, cx); }
         }
         self.post_connect.arm(connection);
         self.refresh_desktop_palette(cx);
@@ -2396,7 +2428,8 @@ impl Hangar {
         // O diálogo aberto pelo botão segura a entidade: esvaziada, ele não segue com o cartão e a Api antigos.
         let key = self.active_key();
         integration_requests::drop_requests(&mut self.integrations, &key, cx);
-        self.integrations_page = None;
+        (self.integrations_page, self.plugins_page, self.vault_page) = (None, None, None);
+        self.memory_page_connection_dropped();
         whatsapp_outbox::drop_outbox(&mut self.whatsapp_outbox, &key, cx);
         self.close_terminal(false, window, cx);
         // As respostas da conexão velha são descartadas: a prévia ficaria esperando para sempre.
@@ -2514,6 +2547,7 @@ impl Hangar {
 
     fn open_session(&mut self, open_api: Option<Api>, session: SessionInfo, window: &mut Window, cx: &mut Context<Self>) {
         api::open_trace_start(&session.name);
+        self.mention_peek = None;
         self.forget_notice_actions();
         // Outra conversa escolhida no meio da criação: a mensagem segue sendo enviada, mas a bolha é da tela que ficou.
         self.opening = None;
@@ -3009,7 +3043,7 @@ impl Hangar {
                 cx.notify();
                 return;
             }
-            Payload::AssistantUploadsDone(api, text) => { self.finish_assistant_uploads(api, text, window, cx); cx.notify(); return; }
+            Payload::AssistantUploadsDone(api, text, mentions, supports_mentions, origin_owner) => { self.finish_assistant_uploads(api, text, mentions, supports_mentions, origin_owner, window, cx); cx.notify(); return; }
             Payload::UploadProgress(key, id, sent, total) => {
                 let key = self.delivery.current(key);
                 if let Some(attachment) = self.attachments.get_mut(&key).and_then(|list| list.iter_mut().find(|a| a.id == id))
@@ -3331,6 +3365,14 @@ impl Hangar {
                     && let Some(session) = self.sessions.iter().find(|s| s.name == name).cloned() {
                     self.select(session, window, cx);
                 }
+            }
+            Payload::LocalTokenRecovered { address, token, sessions } => {
+                crate::log_line("token salvo recusado no servidor local; reconectando com o token da instalação local");
+                self.address.update(cx, |input, cx| input.set_value(address, window, cx));
+                self.token.update(cx, |input, cx| input.set_value(token, window, cx));
+                self.ready_sessions = Some(sessions);
+                self.connect(window, cx);
+                notify_areas = None;
             }
             Payload::Sessions(Err(error)) => {
                 notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::TOP);
@@ -6403,6 +6445,7 @@ impl Hangar {
         api::open_trace(|| format!("sync_rows prepared {} rows", self.row_ids.len()));
         self.check_cites(delta.stable_events, cx);
         if self.sync_transcript_question() { self.question_changed(cx); }
+        self.sync_open_subagents(cx);
     }
 
     /// Devolve se a pergunta mudou.
@@ -7118,10 +7161,7 @@ impl Hangar {
     /// dois (conversa aberta no meio de um turno sem envio), não há o que contar.
     fn turn_start(&self) -> Option<Instant> {
         let sent = self.chat.events.iter().rev().find(|event| event.kind == "user_msg" && !event.queued()).and_then(|event| event.ts)
-            .and_then(|ts| {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
-                Instant::now().checked_sub(Duration::from_secs_f64((now - ts).max(0.)))
-            });
+            .and_then(activity::since_wall);
         match (sent, self.turn_seen) { (Some(sent), Some(seen)) => Some(sent.max(seen)), (sent, seen) => sent.or(seen) }
     }
 
@@ -8360,7 +8400,7 @@ impl Hangar {
         // botão moram na camada da raiz (`popup.rs`), presos ao botão.
         let floating: Vec<AnyElement> = confirm.map(|el| chrome::popover(el, false)).into_iter()
             .chain((!suggestions.is_empty()).then(|| chrome::popover(self.render_suggestions(&suggestions, cx), false)))
-            .chain(self.render_mentions(cx).map(|el| chrome::popover(el, false)))
+            .chain(self.render_mentions(window, cx))
             .collect();
         let status = self.status();
         let repo = status.as_ref().and_then(|s| s.repo.clone()).filter(|_| readable);
@@ -8569,7 +8609,7 @@ impl Hangar {
                 .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.read_paths(paths.paths().to_vec(), cx))))
             .child(popup::anchor(frame.relative().flex().flex_col(), crate::tour::anchors::COMPOSER)
                 .when(!floating.is_empty(), |el| {
-                    let layer = div().absolute().left_0().right_0().flex().flex_col().gap_2().occlude().children(floating);
+                    let layer = div().absolute().left_0().right_0().flex().flex_col().items_start().gap_2().occlude().children(floating);
                     // Na Central a caixa fica no topo da tela: as sugestões descem, por cima das faixas de baixo.
                     el.child(if central { deferred(layer.top(relative(1.)).pt_2()).into_any_element() }
                         else { layer.bottom(relative(1.)).pb_2().into_any_element() })
@@ -10154,7 +10194,7 @@ impl Hangar {
             .children(session.last_activity.map(side::since));
         // Id da marca com a máquina: a de mesmo nome em outra máquina não divide a animação.
         let row_key = if remote.is_some() { target.id() } else { name.clone() };
-        let mut look = sidebar::session_look(&session);
+        let mut look = sidebar::session_look(&session).subagents(self.subagents_of(&target, &session).0 > 0);
         // O que só esta linha conta (envio recusado, problema, fila) continua no anel; o resto o avatar já mostra.
         if !matches!(state, "working" | "input" | "idle" | "limited" | "dead" | "unknown") { look = look.ring(theme::conversation_status(state)); }
         let status = self.nav_avatar(format!("conversation-mark-{row_key}"), look, 18.);
@@ -10279,8 +10319,9 @@ impl Hangar {
         let mut server = show_server.then(|| self.row_machine(&target.server, frame.here.as_ref())).flatten();
         let move_line = self.move_phase(&session).map(|p| self.move_phase_line(&target, p, 11., cx));
         let mark_size = layout.mark.side(30., 22.);
+        let (subagents, _) = self.subagents_of(&target, &session);
         let avatar = mark_size.map(|size| {
-            let mark = self.nav_avatar(format!("row-mark-{row_key}"), row_pieces::look_for(layout.state, &session), size);
+            let mark = self.nav_avatar(format!("row-mark-{row_key}"), row_pieces::look_for(layout.state, &session).subagents(subagents > 0), size);
             if layout.ring { session_tabs::with_context_ring(mark, session_tabs::context_pct(&session), size) } else { mark }
         });
         let state_label = tr(&format!("chip_{}", if limited { "limited" } else { session.shown_state() }));
@@ -10360,7 +10401,8 @@ impl Hangar {
         let group: Vec<AnyElement> = pair_badges(&session).map(IntoElement::into_any_element)
             .chain(seal.filter(|_| trim.is_none()).map(|seal| self.render_seal(&target, seal, cx).into_any_element())).collect();
         parts.put(ItemKind::Group, (!group.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(group)));
-        parts.put(ItemKind::Review, self.work_review_chip_button(&target, false, cx));
+        parts.put(ItemKind::Review, chrome::subagents_and_review(subagents, false,
+            self.work_review_chip_button(&target, false, cx)));
         parts.put(ItemKind::Questions, (questions > 0).then(|| div().flex_shrink_0().text_xs().text_color(theme::warning()).child(format!("? {questions}"))));
         parts.put(ItemKind::Orphan, orphan.map(|text| badge(text, theme::muted()).flex_shrink_1().min_w_0().truncate()));
         parts.put(ItemKind::Engine, engine_label.clone().map(|label| div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(theme::accent()).child(label)));
@@ -10421,6 +10463,7 @@ impl Hangar {
         if let Some(parent) = &session.orphaned_from { spoken.push(orphan_label(parent)); }
         if session.headless { spoken.push(tr("create_mode_headless")); }
         if let Some((text, _)) = self.work_review_badge(&target.server, &session.name) { spoken.push(text); }
+        if subagents > 0 { spoken.push(chrome::subagents_label(subagents)); }
         session_row_frame(SharedString::from(row_id), selected)
             .when_some(row_pieces::ask_fill(options.row_ask_fill, &session, selected), |el, fill| el.bg(fill))
             .when_some(focus.as_ref(), |el, focus| el.track_focus(focus))
@@ -10692,6 +10735,44 @@ fn sweep_private_copies(base: &std::path::Path, now: std::time::SystemTime) {
 // A conexão que funcionou volta na próxima abertura, como o login do app web; só o dono lê o arquivo.
 fn saved_connection_path() -> Option<PathBuf> {
     Some(appearance::dir()?.join("connection.json"))
+}
+
+/// Depois de trocar a instalação local, o token salvo pode ficar velho: antes de mostrar "Token recusado",
+/// tenta uma vez o token do `.env` local quando o destino bate com a porta loopback da instalação descoberta e não é convite.
+async fn try_local_token_recovery(
+    api: &Api,
+    address: &str,
+    refused_token: &str,
+    invite: bool,
+    error: &Failure,
+    read_local_install: impl FnOnce() -> Option<(u16, String)> + Send + 'static,
+) -> Option<(String, Vec<SessionInfo>)> {
+    let port = api.loopback_port()?;
+    if invite || !matches!(error.status, Some(401 | 403)) {
+        return None;
+    }
+    let (install_port, fresh) = match tokio::task::spawn_blocking(read_local_install).await {
+        Ok(found) => found?,
+        Err(e) => {
+            crate::log_line(&format!("token local: a leitura da instalação local falhou: {e}"));
+            return None;
+        }
+    };
+    if install_port != port {
+        crate::log_line(&format!("token local: servidor recusado na porta {port}, instalação local na {install_port}; sem troca"));
+        return None;
+    }
+    if fresh.trim().is_empty() || fresh.trim() == refused_token.trim() {
+        return None;
+    }
+    let candidate = Api::new(address, &fresh).ok()?;
+    match candidate.sessions().await {
+        Ok(sessions) => Some((fresh, sessions)),
+        Err(e) => {
+            crate::log_line(&format!("token local: o token da instalação local também foi recusado ({:?})", e.status));
+            None
+        }
+    }
 }
 
 use crate::browser::downloads::downloads_dir as downloads_folder;
@@ -12123,6 +12204,12 @@ impl Hangar {
             return;
         }
         if note.anchor == crate::tour::anchors::SETTINGS_GROUPS { self.show_settings_groups(window, cx); }
+        // O cartão dos motores só existe com a máquina dona na API dele: a página mostra a novidade quando ele aparece.
+        if note.anchor == crate::tour::anchors::ASSISTANT_ENGINES {
+            self.open_settings(settings::Page::Assistant, window, cx);
+            self.settings_ui.engines_news = Some(note);
+            return;
+        }
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }
@@ -12391,10 +12478,11 @@ impl Render for Hangar {
         self.sync_a11y_retain(window, cx);
         // Selos e visuais dos grupos refazem a chave uma vez neste quadro (`group_key`).
         self.group_key_stale();
+        self.refresh_open_subagents();
         // O assistente ocupa a janela: nada da conversa por baixo recebe tecla nem clique.
         if let Some(setup) = self.setup.clone() {
             // Sem a camada de fundo, Imagem e Desktop deixavam a raiz transparente e o texto ficava sobre o papel de parede cru.
-            return div().id("hangar-root").relative().size_full().bg(theme::window_fill()).text_color(theme::text()).text_base()
+            return div().id("hangar-root").relative().size_full().overflow_hidden().bg(theme::window_fill()).text_color(theme::text()).text_base()
                 .font_family(theme::ui_font()).children(self.render_backdrop(window)).child(setup).into_any_element();
         }
         // A cortina em tela cheia cobre a janela inteira; Esc ou recolher a devolvem ao diálogo. O cartão de conexão
@@ -12496,6 +12584,9 @@ impl Render for Hangar {
             .then(|| self.render_integration_float_from(topbar::height() + 12., 0., window, cx))
             .flatten();
         let header_description = self.render_header_description(cx);
+        // Ao lado do selo do estado, que segue sendo da sessão: quantos subagentes rodam e há quanto tempo.
+        let header_subagents = Some(self.selected_subagents()).filter(|(n, _)| *n > 0 && session_chip)
+            .map(|(n, since)| chrome::subagents_chip(n, since.and_then(activity::since_wall), cx.listener(|this, _, window, cx| this.open_agents_drawer(window, cx))));
         let pair_chips = self.render_pair_access_chips(window, cx);
         let hide_central_header = self.new_chat_screen()
             && self.reopen.is_none()
@@ -12531,6 +12622,7 @@ impl Render for Hangar {
                     .child(div().min_w_0().truncate().child(self.session_label(cx))))))
                     .children(header_description))
                 .children(pair_chips)
+                .children(header_subagents)
                 // Sem sessão, o estado da ligação só aparece quando ela não está normal: "Conectado" não diz nada.
                 .when(session_chip || header_state != "connected", |el| el.child(if session_chip && appearance::conversation_beta() {
                         // Rodando, o tempo do turno vem junto; o próprio selo redesenha a raiz quando o texto vira.
@@ -12814,8 +12906,9 @@ impl Render for Hangar {
                 if this.reviews.view.is_some() { this.close_reviews(window, cx); cx.stop_propagation(); return; }
                 if this.mission.open { this.close_mission(window, cx); cx.stop_propagation(); return; }
                 if this.assistant.open {
-                    // O menu da frase de um cartão fecha antes da página.
-                    if !this.close_suggestion_menu(window, cx) { this.close_assistant(window, cx); }
+                    // O Peek de menção e o menu da frase de um cartão fecham antes da página.
+                    if this.mention_peek.take().is_some() { cx.notify(); }
+                    else if !this.close_suggestion_menu(window, cx) { this.close_assistant(window, cx); }
                     cx.stop_propagation();
                     return;
                 }
@@ -13856,5 +13949,57 @@ mod tests {
         assert!(should_redraw_bottom_on_change(false, false, false, false, true, false, false));
         assert!(should_redraw_bottom_on_change(false, false, false, false, false, true, false));
         assert!(should_redraw_bottom_on_change(false, false, false, false, false, false, true));
+    }
+
+    #[tokio::test]
+    async fn local_token_recovery_uses_local_env_token_after_401_on_loopback() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let ok = req.contains("Bearer fresh-local-token");
+                let resp = if ok {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]"
+                } else {
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let port = addr.port();
+        let url = format!("http://{addr}");
+        let stale = crate::api::Api::new(&url, "old-token").unwrap();
+        let err_401 = crate::api::Failure { status: Some(401), detail: "unauthorized".into(), code: None, retry_after: None, uncertain: false };
+        let err_500 = crate::api::Failure { status: Some(500), detail: "boom".into(), code: None, retry_after: None, uncertain: false };
+
+        // Token local novo aceito na mesma porta da instalação local: recupera sem mostrar erro.
+        let recovered = super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, move || Some((port, "fresh-local-token".into()))).await;
+        assert_eq!(recovered.as_ref().map(|(t, s)| (t.as_str(), s.len())), Some(("fresh-local-token", 0)));
+
+        // Outra porta loopback (ex.: túnel SSH para outro servidor) nunca recebe o token da instalação local.
+        let other_port = port.wrapping_add(1);
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, move || Some((other_port, "fresh-local-token".into()))).await.is_none());
+
+        // Token local igual ao recusado não tenta de novo nem entra em loop.
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, move || Some((port, " old-token ".into()))).await.is_none());
+
+        // Token local também recusado devolve None para cair na tela de erro.
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, move || Some((port, "still-wrong".into()))).await.is_none());
+
+        // Convite, erro não-auth e endereço não-loopback nunca leem nem enviam o token local.
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", true, &err_401, || panic!("convite não lê token local")).await.is_none());
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_500, || panic!("500 não lê token local")).await.is_none());
+        let remote_url = format!("http://0.0.0.0:{port}");
+        let remote = crate::api::Api::new(&remote_url, "old-token").unwrap();
+        assert!(super::try_local_token_recovery(&remote, &remote_url, "old-token", false, &err_401, || panic!("remoto não lê token local")).await.is_none());
+
+        server.abort();
     }
 }

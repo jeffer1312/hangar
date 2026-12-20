@@ -297,7 +297,7 @@ export default function ArchivedConversation() {
   } else if (events.length === 0) {
     body = <View style={styles.center}><Text style={styles.hint}>{m.arquivo_sem_mensagens()}</Text></View>;
   } else {
-    body = <MessageList events={events} preview="" olderFailed="" onLoadOlder={noop} />;
+    body = <MessageList events={events} serverId={server?.id} preview="" olderFailed="" onLoadOlder={noop} />;
   }
 
   const claudeLabel = configs.find((c) => c.path === selectedAccount)?.label ?? m.criar_padrao();

@@ -108,8 +108,8 @@ mod tests {
         Message { id: format!("{round}-{text}"), at: at.into(), round: Some(round.into()), kind: MessageKind::Assistant, text: text.into(),
             card: card.map(|state| Card { id: "c".into(), body: CardBody::Task { title: "t".into(), context: "c".into(), cwd: None,
                 provider: None, links: Vec::new(), machine: None, model: None, effort: None, account: None, send_to: None, reasons: Default::default() }, state, error: None, session: None,
-                opened: None, dismissed: None, dismissal: None }),
-            summary: false, attachments: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None }
+                opened: None, dismissed: None, dismissal: None, topic_key: None, expires_at: None, expired_at: None, superseded_by: None }),
+            summary: false, attachments: Vec::new(), mentions: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None }
     }
 
     #[test]

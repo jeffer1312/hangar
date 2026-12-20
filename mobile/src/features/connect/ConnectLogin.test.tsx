@@ -83,7 +83,7 @@ describe('entrar pela tela do Connect', () => {
     useConnect.setState({ signIn, signInAnywhere });
     await act(async () => root.render(<ConnectLogin />));
     await click('fixture-login');
-    await type(m.connect_account_name(), 'ana@casa');
+    await type(m.login_account_or_user(), 'ana@casa');
     await type(m.login_senha(), 'fixture-right');
     await click(m.login_entrar());
     expect(signInAnywhere).toHaveBeenCalledWith('ana@casa', 'fixture-right');
@@ -94,6 +94,64 @@ describe('entrar pela tela do Connect', () => {
     await click(m.login_guest_enter_one());
     expect(useServers.getState().servers.map((s) => s.label)).toEqual(['notebook']);
     expect(mocks.replace).toHaveBeenCalledWith('/');
+  });
+});
+
+describe('sair e voltar', () => {
+  it('nome e e-mail digitados voltam com a tela; a senha não', async () => {
+    await act(async () => root.render(<ConnectLogin initialMode="create" />));
+    await type(m.connect_account_name(), 'acme');
+    await type(m.connect_email(), 'ana@example.com');
+    await type(m.login_senha(), 'long-password');
+    await act(async () => root.unmount());
+    root = createRoot(el);
+    await act(async () => root.render(<ConnectLogin initialMode="create" />));
+    const value = (label: string) => (el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement).value;
+    expect(value(m.connect_account_name())).toBe('acme');
+    expect(value(m.connect_email())).toBe('ana@example.com');
+    expect(value(m.login_senha())).toBe('');
+  });
+
+  it('a conta aberta não deixa o nome digitado para a próxima pessoa', async () => {
+    useConnect.setState({ signInAnywhere: vi.fn(async () => {
+      useConnect.setState({ account: { serviceUrl: CONNECT_SERVICE_URL, token: 'fixture-token', name: 'ana' } });
+      return { kind: 'account' as const };
+    }) } as never);
+    await act(async () => root.render(<ConnectLogin />));
+    await click('fixture-login');
+    await type(m.login_account_or_user(), 'ana');
+    await type(m.login_senha(), 'fixture-right');
+    await click(m.login_entrar());
+    await act(async () => root.unmount());
+    root = createRoot(el);
+    await act(async () => root.render(<ConnectLogin />));
+    await click('fixture-login');
+    expect((el.querySelector(`input[aria-label="${m.login_account_or_user()}"]`) as HTMLInputElement).value).toBe('');
+  });
+
+  it('a conta aberta que termina de entrar depois de sair dela não apaga o próximo formulário', async () => {
+    let devicesRead: () => void = () => {};
+    useConnect.setState({ signInAnywhere: vi.fn(async () => {
+      useConnect.setState({ account: { serviceUrl: CONNECT_SERVICE_URL, token: 'fixture-token', name: 'ana' } });
+      // A leitura dos aparelhos depois de publicar a conta ainda não terminou.
+      await new Promise<void>((resolve) => { devicesRead = resolve; });
+      return { kind: 'account' as const };
+    }) } as never);
+    await act(async () => root.render(<ConnectLogin />));
+    await click('fixture-login');
+    await type(m.login_account_or_user(), 'ana');
+    await type(m.login_senha(), 'fixture-right');
+    await click(m.login_entrar());
+    await act(async () => root.unmount());
+
+    // Saiu da conta e começou a entrar com outra.
+    useConnect.setState({ account: null });
+    root = createRoot(el);
+    await act(async () => root.render(<ConnectLogin />));
+    await click('fixture-login');
+    await type(m.login_account_or_user(), 'bia');
+    await act(async () => devicesRead());
+    expect((el.querySelector(`input[aria-label="${m.login_account_or_user()}"]`) as HTMLInputElement).value).toBe('bia');
   });
 });
 

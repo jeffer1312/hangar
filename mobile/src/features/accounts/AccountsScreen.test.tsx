@@ -121,6 +121,8 @@ describe('integração das contas Claude', () => {
     await switchTo(b);
     expect(view.container.querySelector('[role="dialog"]')).toBeNull();
     expect(calls.claudeStart).not.toHaveBeenCalledWith(b, 'Returned');
+    // Contas desmonta a página da máquina anterior; a tentativa aberta nela é cancelada assim mesmo.
+    expect(calls.claudeCancel).toHaveBeenCalledWith(a, 'Returned');
     await click(view.container, '+ Nova conta');
     expect(view.container.textContent).toContain('Conta do ChatGPT (Codex)');
   });

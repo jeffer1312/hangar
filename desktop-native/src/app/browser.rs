@@ -3559,15 +3559,22 @@ impl Hangar {
         { let _ = cx; Vec::new() }
     }
 
+    /// Sem `browser_host` no macOS, não há navegador de outra máquina a chamar.
+    #[cfg(target_os = "macos")]
+    pub(super) fn note_session_seen(&mut self, _: &mut Context<Self>) {}
+
     /// A cada quadro da janela, antes das áreas guardadas desenharem.
     pub(super) fn sync_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(not(target_os = "macos"))]
         self.browser_host_focus(window, cx);
         // Escolher a sessão com a janela ativa também é usá-la: o clique na lista é capturado antes da troca.
-        let key = self.side_key().filter(|_| window.is_window_active());
-        if key.is_some() && key != self.browser_hosts.shown {
-            self.browser_hosts.shown = key;
-            self.note_session_seen(cx);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let key = self.side_key().filter(|_| window.is_window_active());
+            if key.is_some() && key != self.browser_hosts.shown {
+                self.browser_hosts.shown = key;
+                self.note_session_seen(cx);
+            }
         }
         // Acabou de passar ao navegador da máquina da sessão: a aba aberta mostra a tela de lá, uma vez.
         #[cfg(not(target_os = "macos"))]

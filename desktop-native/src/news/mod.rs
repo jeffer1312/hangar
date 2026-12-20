@@ -30,6 +30,7 @@ mod code_comments;
 mod compact_idle;
 mod context_chips;
 mod expanded_top_actions;
+mod assistant_engines;
 mod composer_history;
 mod connect_approval;
 mod connect_devices;
@@ -66,6 +67,7 @@ mod resource_catalog;
 mod proxy_update;
 mod adopt_cliproxy;
 mod scheduled_tasks;
+mod scheduled_hidden;
 mod scheduled_machines;
 mod scheduled_session;
 mod hide_from_list;
@@ -141,6 +143,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "kimi-permissions" => Some(kimi_permissions::render),
         "limite-semanal" => Some(week_limit::render),
         "historico-compositor" => Some(composer_history::render),
+        "assistente-motores" => Some(assistant_engines::render),
         "my-messages" => Some(my_messages::render),
         "comparacao-em-pagina" => Some(visual_page::render),
         "navegador-da-sessao" => Some(browser_use::render),
@@ -169,6 +172,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "revisoes-pr-mr" => Some(reviews::render),
         "tickets-board" => Some(tickets::render),
         "scheduled-tasks" => Some(scheduled_tasks::render),
+        "tarefas-agendadas-ocultas" => Some(scheduled_hidden::render),
         "sessao-da-tarefa-agendada" => Some(scheduled_session::render),
         "tarefas-de-todas-as-maquinas" => Some(scheduled_machines::render),
         "settings-groups" => Some(settings_groups::render),

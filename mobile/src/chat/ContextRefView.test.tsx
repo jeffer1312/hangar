@@ -9,6 +9,8 @@ import { composeWithContextRefs, type ContextRef } from '@hangar/core';
 vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), ...Object.fromEntries(
   'cite_quoted cite_go_to_source cite_element cite_element_html cite_code'.split(' ').map((k) => [k, () => k]),
 ) }));
+vi.mock('expo-router', () => ({ router: { push: vi.fn() } }));
+vi.mock('../stores/servers', () => ({ useServers: (select: (state: unknown) => unknown) => select({ servers: [] }) }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('./AssistantBubble', () => ({ mkMarkdownStyle: () => ({ paragraph: {} }), mkMutedMarkdownStyle: () => ({ paragraph: {} }) }));
 vi.mock('react-native-enriched-markdown', () => ({

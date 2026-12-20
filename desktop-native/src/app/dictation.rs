@@ -529,7 +529,7 @@ impl Dictation {
         match &mut self.voice_hold { Some(choice) => { *choice = muted; true } None => muted }
     }
 
-    fn clear_config_error(&mut self) {
+    pub(super) fn clear_config_error(&mut self) {
         if let Some(shown) = self.config_error.take() && self.error.as_ref() == Some(&shown) { self.error = None; }
     }
 
@@ -931,6 +931,8 @@ impl Hangar {
                 };
                 let shown = format!("{failed} ({error})");
                 this.dictation.error = Some(shown.clone());
+                #[cfg(debug_assertions)]
+                if std::env::var_os("HANGAR_NATIVE_PREVIEW").is_some() { return; }
                 this.dictation.config_error = Some(shown);
                 // Nova leitura só depois de uma pausa: limpar a tarefa na hora faria o observador reler a cada redesenho.
                 this.dictation.style_task = Some(cx.spawn(async move |this, cx| {

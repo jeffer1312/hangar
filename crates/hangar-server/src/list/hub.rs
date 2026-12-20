@@ -944,12 +944,12 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     let read = tokio::task::spawn_blocking(move || {
         // Sem banco o Assistente nunca rodou aqui: a lista não o cria só para contar zero.
         if !hangar_assistant::store_path(&dir).exists() {
-            return Ok((0, false, 0, 0));
+            return Ok((0, 0, false, 0, 0, 0));
         }
         assistant.store(&dir).and_then(|store| assistant_counts(&store))
     })
     .await;
-    let (open_cards, running, open_pendings, pendings_rev) = match read {
+    let (open_cards, unseen_cards, running, open_pendings, pendings_rev, expired_cards) = match read {
         Ok(Ok(read)) => read,
         failed => {
             let code = match failed { Ok(Err(error)) => error.code, _ => "assistant_task_failed" };
@@ -962,24 +962,34 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     last.assistant_retry = None;
     let mut next = (**tx.borrow()).clone();
     let reading = running.then(|| feed.assistant.reading()).flatten();
-    let event = hangar_api::assistant::ListEvent { messages_changed, open_cards, running, open_pendings, pendings_rev, reading };
+    let event = hangar_api::assistant::ListEvent {
+        messages_changed: messages_changed || expired_cards > 0,
+        open_cards,
+        unseen_cards: Some(unseen_cards),
+        running,
+        open_pendings,
+        pendings_rev,
+        reading,
+    };
     next.assistant = Some(sse_frame("assistant", &serde_json::to_string(&event).unwrap_or_default(), None));
     next.assistant_seq += 1;
     last.assistant_published = true;
     tx.send_replace(Arc::new(next));
 }
 
-/// Os cartões abertos, a rodada em curso, as pendências abertas e o contador das gravações delas. Fora de
-/// `Settings::active` as telas escondem o Assistente: o selo da lista não conta cartão que ninguém vê.
-fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, bool, usize, u64), hangar_assistant::Error> {
+/// Os cartões abertos, os ainda não vistos pelo dono, a rodada em curso, as pendências abertas, o contador das gravações
+/// delas e quantos cartões venceram nesta leitura. Fora de `Settings::active` as telas escondem o Assistente.
+fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, usize, bool, usize, u64, usize), hangar_assistant::Error> {
+    let now = chrono::Utc::now();
     let running = store.last_round()?.is_some_and(|round| round.status == hangar_api::assistant::RoundStatus::Running);
-    // Antes do contador: o adiamento que vence agora já sai neste evento.
-    store.expire_due(chrono::Utc::now())?;
+    // Antes do contador: adiamentos e cartões de ação vencidos já saem neste evento.
+    store.expire_due(now)?;
+    let expired_cards = store.expire_due_cards(now)?;
     let rev = store.pendings_rev()?;
     if !store.settings()?.active() {
-        return Ok((0, running, 0, rev));
+        return Ok((0, 0, running, 0, rev, expired_cards));
     }
-    Ok((store.open_card_count()?, running, store.open_pending_count(chrono::Utc::now())?, rev))
+    Ok((store.open_card_count()?, store.unseen_open_card_count()?, running, store.open_pending_count(now)?, rev, expired_cards))
 }
 
 /// O host que os apps podem usar: conferido de fora e com túnel e Caddy de pé agora (o passo fica em `ready` quando o
@@ -1398,9 +1408,11 @@ mod tests {
         store.add_message(MessageKind::Assistant, "", None, Some(task), now).unwrap();
         // Ligado, mas fora do Beta.
         store.save_settings(Settings { enabled: true, ..Settings::default() }, now).unwrap();
-        assert_eq!(assistant_counts(&store).unwrap(), (0, false, 0, 0));
+        assert_eq!(assistant_counts(&store).unwrap(), (0, 0, false, 0, 0, 0));
         store.save_settings(Settings { enabled: true, beta: true, ..Settings::default() }, now).unwrap();
-        assert_eq!(assistant_counts(&store).unwrap(), (1, false, 0, 0));
+        assert_eq!(assistant_counts(&store).unwrap(), (1, 1, false, 0, 0, 0));
+        store.mark_cards_seen(None).unwrap();
+        assert_eq!(assistant_counts(&store).unwrap(), (1, 0, false, 0, 0, 0));
     }
 
     fn published(sessions: &str, seq: u64) -> Published {
@@ -1521,6 +1533,19 @@ mod tests {
         let rows = guest_rows([&row], &guest, &HashMap::new());
         assert_eq!(rows.len(), 1);
         assert!(serde_json::to_value(&rows[0]).unwrap().get("ports").is_none());
+    }
+
+    /// Os subagentes rodando são atividade da sessão que o convidado já vê, como o estado: o convite e o par recebem.
+    #[test]
+    fn a_guest_row_keeps_the_running_subagents() {
+        let share: crate::share::store::Share = serde_json::from_value(json!({"id": "1", "session": "s", "life": null,
+            "created_at": 0.0, "code_expires_at": 0.0, "code_hash": "h"})).unwrap();
+        let row: SessionRow = serde_json::from_value(json!({"name": "s", "subagents_running": 2, "subagents_since": 5.0})).unwrap();
+        for invite in [true, false] {
+            let guest = Guest { token_hash: "t".into(), records: vec![share.clone()], invite };
+            let seen = &guest_rows([&row], &guest, &HashMap::new())[0];
+            assert_eq!((seen.subagents_running, seen.subagents_since), (2, Some(5.0)), "invite={invite}");
+        }
     }
 
     /// A sugestão nunca chega ao convidado; a descrição só ao par, como a tarefa do grupo.
@@ -1850,7 +1875,9 @@ mod tests {
         let (tx, _rx) = watch::channel(Arc::new(Published::default()));
         let (mut last, diag, t0) = (Last::default(), DiagClient::new(), tokio::time::Instant::now());
         let published = |changed: bool| {
-            let frame = format!("event: assistant\r\ndata: {{\"messages_changed\":{changed},\"open_cards\":0,\"running\":false");
+            let frame = format!(
+                "event: assistant\r\ndata: {{\"messages_changed\":{changed},\"open_cards\":0,\"unseen_cards\":0,\"running\":false"
+            );
             tx.borrow().assistant.as_ref().is_some_and(|f| f.starts_with(frame.as_bytes()))
         };
         publish_assistant(&tx, &mut last, Some(&feed), false, t0, &diag).await;

@@ -7,6 +7,13 @@ use super::sidebar::menu_style;
 use gpui_kit::component::spinner::Spinner;
 
 /// Importação conferida pelo backend, esperando a pessoa confirmar.
+impl ImportDraft {
+    /// Os valores secretos digitados nos marcadores não ficam fora da página.
+    pub(super) fn forget_secrets(&self, window: &mut Window, cx: &mut App) {
+        for (.., input) in &self.fields { input.update(cx, |input, cx| input.set_value("", window, cx)); }
+    }
+}
+
 pub(super) struct ImportDraft {
     api: Api,
     connection: u64,

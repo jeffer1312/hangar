@@ -231,23 +231,9 @@ impl Render for Onboarding {
                         let r = side * 25. / 60.;
                         window.paint_quad(fill(Bounds::centered_at(center, size(px(2. * r), px(2. * r))), accent.opacity(0.12 * circle)).corner_radii(px(r)));
                         if let Some(path) = circle_path(center, r, 3. * side / 60., circle) { window.paint_path(path, accent); }
-                        if check > 0. {
-                            // O check (19,31) → (26,38) → (41,22) no desenho de 60, traçado até `check`.
-                            let at = |x: f32, y: f32| point(bounds.origin.x + px(x * side / 60.), bounds.origin.y + px(y * side / 60.));
-                            let (a, b, c) = ((19., 31.), (26., 38.), (41., 22.));
-                            let (first, second) = (7f32.hypot(7.), 15f32.hypot(16.));
-                            let len = check * (first + second);
-                            let options = StrokeOptions { line_width: 4. * side / 60., line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
-                            let mut path = PathBuilder::stroke(px(4. * side / 60.)).with_style(PathStyle::Stroke(options));
-                            path.move_to(at(a.0, a.1));
-                            let f = (len / first).min(1.);
-                            path.line_to(at(a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f));
-                            if len > first {
-                                let g = ((len - first) / second).min(1.);
-                                path.line_to(at(b.0 + (c.0 - b.0) * g, b.1 + (c.1 - b.1) * g));
-                            }
-                            if let Ok(path) = path.build() { window.paint_path(path, theme::text()); }
-                        }
+                        // O check (19,31) → (26,38) → (41,22) no desenho de 60, traçado até `check`.
+                        let unit = side / 60.;
+                        chrome::paint_drawn_check(bounds.origin, unit, [(19., 31.), (26., 38.), (41., 22.)], 4. * unit, check, theme::text(), window);
                     }).size(px(110.)))
                     .into_any_element()
             }

@@ -17,6 +17,10 @@ const FILTERS: [(Filter, &str); 3] = [
     (Filter::Paused, "scheduled_paused"),
 ];
 
+fn default_visibility() -> String {
+    "visible".into()
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 struct Task {
     id: String,
@@ -26,6 +30,8 @@ struct Task {
     enabled: bool,
     schedule: Value,
     target: Value,
+    #[serde(default = "default_visibility")]
+    visibility: String,
     next_run_at: Option<String>,
     last_run_at: Option<String>,
     last_status: String,
@@ -1039,6 +1045,11 @@ impl TaskPage {
         } else {
             chip(t("scheduled_status_paused"), theme::muted(), theme::inset())
         };
+        let visibility_badge = match task.visibility.as_str() {
+            "hidden" => Some(chip(t("scheduled_badge_hidden"), theme::muted(), theme::inset())),
+            "hidden_notify" => Some(chip(t("scheduled_badge_hidden_notify"), theme::accent_text(), theme::accent().alpha(0.12))),
+            _ => None,
+        };
         row_frame(SharedString::from(format!("scheduled-row-{}", task.id)))
             .px_4()
             .hover(|el| el.bg(theme::hover()))
@@ -1054,7 +1065,15 @@ impl TaskPage {
                     .children(destination)
                     .children(open),
             )
-            .child(div().pt(px(2.)).child(badge))
+            .child(
+                div()
+                    .pt(px(2.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(visibility_badge)
+                    .child(badge),
+            )
             .child(
                 Switch::new(SharedString::from(format!("scheduled-toggle-{}", task.id)))
                     .checked(task.enabled)

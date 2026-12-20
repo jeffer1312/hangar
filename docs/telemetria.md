@@ -146,7 +146,7 @@ desse trecho sai `unavailable`, nunca o valor da abertura. Turno acima de 64 MiB
 Entre as ações contadas estão `session.auto_continue`, `session.baton`, `session.rename_suggestion`,
 `session.codex_permissions`, `session.mod_press`, `placement.clone`, `limit_switch.config`, `plugins.update`, `plugins.enable`,
 `plugins.disable`, `plugins.uninstall`, `plugins.marketplace_add`, `integrations.add` e `resource_catalog`.
-O diário também reconhece as telas `anexos`, `conversa`, `integrations`, `servidores` e `work_review`, e no celular inclui `config.api-keys`, `config.limit-switch` e `config.company`. As rotas do cadastro central de chaves (`/api/api-keys`, `/api/api-keys/{}` e `/api/api-keys/bindings/{}`, módulo `api_keys`) e as rotas de Empresa no Hangar Connect (`/api/orgs*`, `/api/sessions/{}/org-share`, `/api/sessions/{}/org-pair` e `/api/sessions/{}/org-pair-request`) entram no catálogo do servidor pelos seus códigos de erro e módulos (`orgs`, `org`), sem segredos, nomes de empresas, contas ou recados.
+O diário também reconhece as telas `anexos`, `conversa`, `integrations`, `servidores` e `work_review`, e no celular inclui `config.api-keys`, `config.limit-switch`, `config.company` e `config.group`. As rotas do cadastro central de chaves (`/api/api-keys`, `/api/api-keys/{}` e `/api/api-keys/bindings/{}`, módulo `api_keys`) e as rotas de Empresa no Hangar Connect (`/api/orgs*`, `/api/sessions/{}/org-share`, `/api/sessions/{}/org-pair` e `/api/sessions/{}/org-pair-request`) entram no catálogo do servidor pelos seus códigos de erro e módulos (`orgs`, `org`), sem segredos, nomes de empresas, contas ou recados.
 
 ### Erros
 

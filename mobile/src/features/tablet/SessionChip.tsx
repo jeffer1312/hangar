@@ -2,16 +2,19 @@ import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  alignTabs, currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, shownState, slotItems, tagHex, trimGroupPrefix, waitsForUser,
+  alignTabs, currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, rowReviewBadge, shownState, slotItems, subagentsCountLabel, tagHex, trimGroupPrefix, waitsForUser,
   type AggSession, type RowLook, type RowPiece, type RowSlots, type RowViewLayout,
 } from '@hangar/core';
 import { useRowOptions } from '../../stores/rowOptions';
+import { useSessionSubagents } from '../../stores/openSubagents';
+import { SessionSubagents } from '../sessions/SessionSubagents';
 import { AskFill } from '../../ui/AskFill';
 import { groupHex } from '../sessions/SessionSection';
 import type { GroupLook } from './barRows';
 import { SessionAvatar } from '../sessions/SessionAvatar';
 import { HeadlessSignal } from '../sessions/HeadlessSignal';
 import { Icon, type IconName } from '../../ui/Icon';
+import { BotMark } from '../../ui/BotMark';
 import { StateDot } from '../../ui/StateDot';
 import { accountChip } from '../sessions/accountChip';
 import { AccountGlyph } from '../sessions/SessionPlate';
@@ -76,7 +79,10 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const on = [session, ...members].some(s => keyOf(s) === selectedKey);
   const grouped = members.length > 0;
   const pendingQuestions = (session.pending_questions ?? 0) + children.filter(waits).length;
-  const review = useWorkReviewSummary(session.serverId, session.name);
+  const reviewBadge = rowReviewBadge(useWorkReviewSummary(session.serverId, session.name));
+  const { subagents, shown: avatarSession } = useSessionSubagents(session);
+  const subagentsCount = subagents?.count ?? 0;
+  const subagentsLabel = subagentsCount > 0 ? subagentsCountLabel(subagentsCount) : null;
   const names = [session, ...members].map(s => s.name);
   const agents = new Map<AggSession['provider'], number>();
   for (const child of children) {
@@ -90,12 +96,13 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const ahead = session.git_ahead ?? 0;
   const behind = session.git_behind ?? 0;
   const meta = doing ?? (full ? [folder && folder !== session.name ? folder : null, branch, ahead > 0 || behind > 0 ? m.git_sync_titulo({ ahead, behind }) : null].filter(Boolean).join(', ') : '');
-  const aria = `${session.name}, ${description(session)}${label ? `, ${label.trim()}` : ''}${meta ? `, ${meta}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${review?.badge ? `, ${review.badge.text}` : ''}${full && session.headless ? `, ${m.criar_modo_exec_headless()}` : ''}`;
+  const aria = `${session.name}, ${description(session)}${label ? `, ${label.trim()}` : ''}${meta ? `, ${meta}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${subagentsLabel ? `, ${subagentsLabel}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${full && session.headless ? `, ${m.criar_modo_exec_headless()}` : ''}`;
   const chosen = useRowLayoutNow();
   // O Completo/Compacto da barra manda na faixa sob o nome, como sempre mandou.
   const view = useMemo(() => layout ?? alignTabs(chosen, full).tabs, [layout, chosen, full]);
   const stateApart = view.state === 'end' || view.state === 'text';
-  const quiet = useMemo(() => ({ ...session, state: null }), [session]);
+  // Sem o estado a marca não sabe que a sessão morreu: o zero dos subagentes vai junto.
+  const quiet = useMemo(() => ({ ...avatarSession, state: null }), [avatarSession]);
   const muted = theme.tokens.text.muted;
   const tiny = (value: string, color = muted): Part => ({ node: <Text numberOfLines={1} style={[styles.metaText, { color }]}>{value}</Text>, join: 'gap' });
   const labeled = (icon: IconName, value: string, look: RowLook | undefined): Part => ({
@@ -110,18 +117,20 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
     name: { node: <Text numberOfLines={1} style={[styles.name, styles.titleName]}>{shownName}</Text>, join: 'gap' },
   };
   if (session.headless) parts.no_terminal = { node: <HeadlessSignal />, join: 'gap' };
-  if (review?.badge) {
-    parts.review = {
-      node: onWorkReview ? (
-        // Toque no texto abre a sessão já na aba Revisão; no resto da aba, a sessão como sempre.
-        <Pressable testID="review-chip" onPress={() => { setOpen(false); onWorkReview(session); }} hitSlop={REVIEW_HIT_SLOP}
-          accessibilityRole="button" accessibilityLabel={review.badge.text} style={styles.reviewTarget}>
-          <Text numberOfLines={1} style={[styles.review, { color: badgeColor(theme, review.badge.tone) }]}>{review.badge.text}</Text>
-        </Pressable>
-      ) : <Text numberOfLines={1} style={[styles.review, { color: badgeColor(theme, review.badge.tone) }]}>{review.badge.text}</Text>,
-      join: 'gap',
-    };
-  }
+  // Os subagentes vão na peça da revisão, como na lista: robô e quantos, no tom de destaque.
+  if (subagentsLabel || reviewBadge) parts.review = { node: <View style={styles.reviewGroup}>
+    {subagentsLabel ? <View testID="subagents-tag" style={styles.subagents}>
+      <BotMark size={11} color={theme.tokens.accent.base} />
+      <Text numberOfLines={1} style={[styles.review, { color: theme.tokens.accent.base }]}>{subagentsLabel}</Text>
+    </View> : null}
+    {reviewBadge ? (onWorkReview ? (
+      // Toque no texto abre a sessão já na aba Revisão; no resto da aba, a sessão como sempre.
+      <Pressable testID="review-chip" onPress={() => { setOpen(false); onWorkReview(session); }} hitSlop={REVIEW_HIT_SLOP}
+        accessibilityRole="button" accessibilityLabel={reviewBadge.text} style={styles.reviewTarget}>
+        <Text numberOfLines={1} style={[styles.review, { color: badgeColor(theme, reviewBadge.tone) }]}>{reviewBadge.text}</Text>
+      </Pressable>
+    ) : <Text numberOfLines={1} style={[styles.review, { color: badgeColor(theme, reviewBadge.tone) }]}>{reviewBadge.text}</Text>) : null}
+  </View>, join: 'gap' };
   if (pendingQuestions > 0) parts.questions = { node: <Text style={styles.pending}>{`? ${pendingQuestions}`}</Text>, join: 'gap' };
   if (folder && folder !== session.name) parts.folder = labeled('Folder', folder, lookOf(view, 'folder'));
   const branchLook = lookOf(view, 'branch');
@@ -212,7 +221,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
             accessibilityState={{ selected: on }} accessibilityLabel={tabLabel}
             style={({ pressed }) => [styles.main, { backgroundColor: pressed ? superficie(theme, 0.8) : 'transparent' }]}>
             {view.mark === 'none' ? null
-              : <SessionAvatar session={stateApart ? quiet : session} size={view.mark === 'small' ? 16 : 22} ctxPct={view.ring ? undefined : null} />}
+              : <SessionAvatar session={stateApart ? quiet : avatarSession} size={view.mark === 'small' ? 16 : 22} ctxPct={view.ring ? undefined : null} />}
             <View style={styles.text}>
               <View style={styles.title}>{titleNodes}</View>
               {full && doing && !pieceShown(view, 'summary') ? <Text numberOfLines={1} style={[styles.metaText, { fontStyle: 'italic' }]}>{doing}</Text> : full ? <View style={styles.below}>
@@ -236,14 +245,15 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
         {plateNodes.length ? <View testID="machine-legend" pointerEvents="none" style={styles.machine}>{plateNodes}</View> : null}
       </View>
       {grouped ? <View style={styles.children}>
-          {children.slice(0, 3).map(child => <Pressable key={keyOf(child)} testID="child-chip" accessibilityRole="button"
-            accessibilityLabel={`${child.name}, ${description(child)}`} accessibilityState={{ selected: keyOf(child) === selectedKey }}
-            onPress={() => pick(child)} onLongPress={() => showName(child)} style={styles.childTarget}>
-            <View style={[styles.child, { borderColor: keyOf(child) === selectedKey ? theme.tokens.accent.base : theme.tokens.border.default }]}>
-              <SessionAvatar session={child} size={10} />
-              <Text numberOfLines={1} style={styles.childName}>{shortName(child.name, names)}</Text>
-            </View>
-          </Pressable>)}
+          {children.slice(0, 3).map(child => <SessionSubagents key={keyOf(child)} session={child}>{(shown, subagentsText) =>
+            <Pressable testID="child-chip" accessibilityRole="button"
+              accessibilityLabel={`${child.name}, ${description(child)}${subagentsText}`} accessibilityState={{ selected: keyOf(child) === selectedKey }}
+              onPress={() => pick(child)} onLongPress={() => showName(child)} style={styles.childTarget}>
+              <View style={[styles.child, { borderColor: keyOf(child) === selectedKey ? theme.tokens.accent.base : theme.tokens.border.default }]}>
+                <SessionAvatar session={shown} size={10} />
+                <Text numberOfLines={1} style={styles.childName}>{shortName(child.name, names)}</Text>
+              </View>
+            </Pressable>}</SessionSubagents>)}
           {children.length > 3 ? <Pressable onPress={() => setOpen(true)} style={styles.more} accessibilityRole="button"
             accessibilityLabel={m.tab_group_children({ n: members.length })}>
             <Text style={styles.count}>{`+${children.length - 3}`}</Text>
@@ -257,11 +267,12 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
               <Icon name="X" size={20} />
             </Pressable>
           </View>
-          {[session, ...children].map(s => <Pressable key={keyOf(s)} onPress={() => pick(s)} onLongPress={() => showName(s)}
-            accessibilityRole="button" accessibilityLabel={`${s.name}, ${description(s)}`} accessibilityState={{ selected: keyOf(s) === selectedKey }} style={styles.member}>
-            <SessionAvatar session={s} size={30} />
-            <View style={styles.text}><Text style={styles.name}>{s.name}</Text><Text style={styles.metaText}>{description(s)}</Text></View>
-          </Pressable>)}
+          {[session, ...children].map(s => <SessionSubagents key={keyOf(s)} session={s}>{(shown, subagentsText) =>
+            <Pressable onPress={() => pick(s)} onLongPress={() => showName(s)}
+              accessibilityRole="button" accessibilityLabel={`${s.name}, ${description(s)}${subagentsText}`} accessibilityState={{ selected: keyOf(s) === selectedKey }} style={styles.member}>
+              <SessionAvatar session={shown} size={30} />
+              <View style={styles.text}><Text style={styles.name}>{s.name}</Text><Text style={styles.metaText}>{description(s)}</Text></View>
+            </Pressable>}</SessionSubagents>)}
         </ScrollView>
       </Sheet> : null}
     </View>
@@ -280,6 +291,8 @@ const styles = StyleSheet.create((theme) => ({
   pending: { flexShrink: 0, fontSize: theme.base.text.xxs, color: theme.tokens.status.warning },
   review: { flexShrink: 1, maxWidth: 96, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold },
   reviewTarget: { flexShrink: 1, maxWidth: 96 },
+  subagents: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[0.5], flexShrink: 1, maxWidth: 96 },
+  reviewGroup: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], flexShrink: 1, minWidth: 0 },
   name: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   tagLegend: { position: 'absolute', top: -8, left: 8, maxWidth: 96, paddingHorizontal: theme.base.space[1], borderWidth: 1, borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.bg.base },
   machine: { position: 'absolute', top: -8, right: 8, maxWidth: 160, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], paddingHorizontal: theme.base.space[1], borderRadius: theme.base.radius.sm, backgroundColor: theme.tokens.bg.base },

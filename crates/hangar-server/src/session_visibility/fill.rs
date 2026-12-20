@@ -18,7 +18,7 @@ use crate::list::mux::Mux;
 /// `(oculta, tirar a marca)`. `state == "idle"` já exclui trabalhando e carregando; com `problema`, o
 /// "parada" pode ser falso (retrato do runtime quebrado, fatos do Python velhos).
 pub fn decide(row: &SessionRow, mark: Option<&Mark>, cfg: &AutoHide, now: f64) -> (bool, bool) {
-    let waiting = row.state == "awaiting_input" || row.pending_questions > 0;
+    let waiting = row.state == "awaiting_input" || row.pending_questions > 0 || row.awaiting_reply;
     let manual = mark.is_some_and(|m| m.hidden);
     if manual && waiting { return (false, true); }
     let since = |last: f64| mark.and_then(|m| m.shown_at).map_or(last, |shown| last.max(shown));
@@ -177,6 +177,9 @@ mod tests {
         let mut asked = row("working", Some(1.0));
         asked.pending_questions = 2;
         assert_eq!(decide(&asked, Some(&hidden(true, None)), &ON, NOW), (false, true));
+        let mut lettered = row("idle", Some(1.0));
+        lettered.awaiting_reply = true;
+        assert_eq!(decide(&lettered, Some(&hidden(true, None)), &ON, NOW), (false, true));
     }
 
     #[test]

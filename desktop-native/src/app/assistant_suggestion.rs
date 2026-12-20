@@ -130,6 +130,11 @@ pub(super) fn quick_body(prompt: &str, launch: &Launch, name: &str, own: Option<
         _ => {}
     }
     if launch.machine.as_deref().is_some_and(|m| Some(m) != own) { put("machine", &launch.machine); }
+    if launch.provider.as_deref() == Some("antigravity")
+        && let Some(dir) = launch.account.as_deref().filter(|a| *a != "default")
+    {
+        body["config_dir"] = json!(dir);
+    }
     body
 }
 
@@ -137,6 +142,7 @@ pub(super) fn quick_body(prompt: &str, launch: &Launch, name: &str, own: Option<
 /// `conta` = `claude:<dir>`), Codex pelo id da conta (`codex_account`).
 pub(super) fn session_account(session: &SessionInfo) -> Option<String> {
     if session.provider == "codex" { return clean(session.codex_account.as_deref()); }
+    if session.provider == "antigravity" { return clean(session.config_dir.as_deref()); }
     clean(session.config_dir.as_deref()).or_else(|| clean(session.conta.as_deref().and_then(|c| c.strip_prefix("claude:"))))
 }
 
@@ -311,7 +317,7 @@ fn drop_restored(undo: Option<Undo>, card: &str, dismissal: &str) -> Option<Undo
 
 /// Um id para o descarte, que o cliente dá para achar o próprio descarte quando a resposta se perde. Sem o sorteio, o
 /// tempo com um contador: dois descartes no mesmo instante não dividem o id.
-fn new_dismissal() -> String {
+pub(super) fn new_dismissal() -> String {
     static FALLBACK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut raw = [0u8; 8];
     match ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut raw) {
@@ -357,7 +363,7 @@ fn reread_dismissal(card: Option<&Card>, mine: &str) -> Reread {
     match card {
         None => Reread::Missing,
         // Sem id gravado, o servidor é anterior a ele: o escondido é este descarte, só que sem Desfazer.
-        Some(card) if card.state == CardState::Hidden && card.dismissal.as_deref().is_none_or(|d| d == mine) => Reread::Mine,
+        Some(card) if card.state == CardState::Hidden && !card.is_expired() && !card.is_superseded() && card.dismissal.as_deref().is_none_or(|d| d == mine) => Reread::Mine,
         Some(card) if card.state == CardState::Open => Reread::Open,
         Some(_) => Reread::Elsewhere,
     }
@@ -372,7 +378,7 @@ pub(super) struct Created { session: String, opened: Opened, owner: String }
 fn sent_launch(body: &Value) -> Launch {
     let text = |key: &str| clean(body.get(key).and_then(Value::as_str));
     let provider = text("provider");
-    let account = match provider.as_deref().unwrap_or("claude") { "claude" => text("config_dir"), "codex" => text("codex_account"), _ => None };
+    let account = match provider.as_deref().unwrap_or("claude") { "claude" | "antigravity" => text("config_dir"), "codex" => text("codex_account"), _ => None };
     Launch { machine: None, cwd: text("cwd"), provider, model: text("model"), effort: text("effort"), account }
 }
 
@@ -651,9 +657,9 @@ impl Hangar {
         }
     }
 
-    /// O cartão de tarefa saindo da conversa ou já escondido: não aparece.
+    /// O cartão de tarefa saindo da conversa ou já escondido pelo dono: não aparece.
     pub(super) fn suggestion_gone(&self, card: &Card) -> bool {
-        card.state == CardState::Hidden && !self.assistant.suggest.leaving.contains_key(&card.id)
+        card.state == CardState::Hidden && !card.is_expired() && !card.is_superseded() && !self.assistant.suggest.leaving.contains_key(&card.id)
     }
 
     /// Cartões abertos que a conversa mostra, sem os que estão saindo.
@@ -771,6 +777,26 @@ impl Hangar {
                 Some(pill().child(dot).child(text).into_any_element())
             }
             CardState::Sent => Some(pill().child(chrome::small_icon(IconName::Check, 13., theme::success_text())).child(tr_shared("assistant_suggest_delivered", &[])).into_any_element()),
+            _ if card.is_superseded() => {
+                let text = if card.superseded_by.as_deref() == Some("direct") {
+                    tr("assistant_card_superseded_direct")
+                } else {
+                    tr("assistant_card_superseded")
+                };
+                Some(
+                    div()
+                        .h(px(22.))
+                        .px(px(9.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.))
+                        .text_color(theme::muted())
+                        .bg(theme::raised())
+                        .child(text)
+                        .into_any_element(),
+                )
+            }
             _ => None,
         }
     }
@@ -2174,7 +2200,8 @@ mod tests {
     }
 
     fn card(id: &str, body: CardBody, state: CardState, error: Option<&str>) -> Card {
-        Card { id: id.into(), body, state, error: error.map(str::to_owned), session: None, opened: None, dismissed: None, dismissal: None }
+        Card { id: id.into(), body, state, error: error.map(str::to_owned), session: None, opened: None, dismissed: None, dismissal: None,
+            topic_key: None, expires_at: None, expired_at: None, superseded_by: None }
     }
 
     #[test]
@@ -2201,7 +2228,7 @@ mod tests {
     fn assistant_suggestion_dismiss_reread_asks_for_the_window_that_holds_the_card() {
         let message = |id: &str, card_id: Option<&str>| hangar_api::assistant::Message { id: id.into(), at: "2026-12-16T12:00:00Z".into(), round: None,
             kind: hangar_api::assistant::MessageKind::Assistant, text: String::new(), card: card_id.map(|c| card(c, task(None, None), CardState::Open, None)),
-            summary: false, attachments: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None };
+            summary: false, attachments: Vec::new(), mentions: Vec::new(), pendings: Vec::new(), filtered: Vec::new(), open_pendings: None, done: None };
         let list = [message("m1", None), message("m2", Some("t")), message("m3", None)];
         assert_eq!(reread_before(&list, "t").as_deref(), Some("m3"), "as anteriores à seguinte trazem o cartão");
         assert_eq!(reread_before(&list[..2], "t"), None, "o último vem na página mais nova");

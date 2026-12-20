@@ -4,6 +4,27 @@ use serde_json::Value;
 
 /// Anexos por mensagem do dono: o servidor recusa acima disso e os clientes não deixam passar.
 pub const MAX_ATTACHMENTS: usize = 10;
+/// Menções de sessão (`@`) por mensagem do dono.
+pub const MAX_MENTIONS: usize = 10;
+/// Teto do rótulo amigável de máquina em `SessionMention`.
+pub const MENTION_LABEL_MAX: usize = 128;
+
+/// Uma sessão referenciada com `@` numa mensagem do dono, ligada ao alvo canônico dela.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMention {
+    /// O texto exato que aparece na mensagem do dono (ex.: `@hangar` ou `@delphi-02::hangar`).
+    pub token: String,
+    /// O alvo canônico que as tools do Hangar aceitam, relativo à máquina dona (`nome` ou `servidor::nome`).
+    pub target: String,
+    /// Nome da sessão, sem prefixo de máquina.
+    pub name: String,
+    /// Id da máquina (peer); `None` = máquina dona do Assistente.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// Rótulo amigável da máquina no momento do envio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_label: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Message {
@@ -23,6 +44,9 @@ pub struct Message {
     /// `GET /api/assistant/uploads/{nome}`.
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// Sessões referenciadas com `@` na mensagem do dono, com o alvo exato (`nome` ou `servidor::nome`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<SessionMention>,
     /// As pendências que a mensagem mostra (`Pending::id`): no resumo, agrupadas por `PendingKind`; nas outras, em lista.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pendings: Vec<String>,
@@ -249,6 +273,43 @@ pub struct Card {
     /// reabre um descarte posterior do mesmo cartão.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismissal: Option<String>,
+    /// Chave estável de assunto do cartão: um cartão novo com a mesma chave substitui o anterior, e concluir o
+    /// assunto por outro caminho fecha o cartão aberto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_key: Option<String>,
+    /// Prazo de vencimento (UTC, RFC 3339) para cartões de ação novos; `None` em tarefas e cartões criados antes da regra.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// Instante em que o cartão venceu sem aprovação (`state` fica `hidden` por compatibilidade com versões anteriores).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expired_at: Option<String>,
+    /// Id do cartão mais novo (ou `"direct"` quando concluído por outro caminho) que substituiu este cartão
+    /// (`state` fica `hidden` por compatibilidade com versões anteriores).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+}
+
+impl Card {
+    /// O cartão venceu sem aprovação.
+    #[must_use]
+    pub fn is_expired(&self) -> bool {
+        self.expired_at.is_some()
+    }
+
+    /// O cartão foi substituído por outro mais recente ou concluído por outro caminho.
+    #[must_use]
+    pub fn is_superseded(&self) -> bool {
+        self.superseded_by.is_some()
+    }
+}
+
+/// Um cartão aberto na lista centralizada (`GET /api/assistant/cards?state=open`), com a mensagem e a data dele.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OpenCardItem {
+    pub message_id: String,
+    /// UTC, RFC 3339.
+    pub at: String,
+    pub card: Card,
 }
 
 /// O que o Iniciar do cartão de tarefa abriu de fato. `account` como a lista de contas do agente a identifica.
@@ -478,7 +539,11 @@ pub struct Settings {
     pub times: Vec<String>,
     /// Domingo = 0, como nas tarefas agendadas.
     pub weekdays: Vec<u32>,
+    /// O modelo do Claude na ordem automática (`engines` vazia), e o único que a máquina anterior a `ENGINES_API` lê.
     pub model: String,
+    /// Os motores em que a rodada roda, na ordem em que tenta; vazia é a ordem automática (as contas Claude, depois
+    /// as Codex, depois as Antigravity). Até `ENGINES_MAX`.
+    pub engines: Vec<EngineSlot>,
     /// Uso da conta Claude (janela de 5 h ou semana, a mais cheia) a partir do qual a rodada não roda nela; de
     /// `QUOTA_CEILING_MIN` a 100.
     pub quota_ceiling_pct: u32,
@@ -505,6 +570,47 @@ pub struct Settings {
     /// Canais, pessoas ou e-mails que ele não lê ("#alertas", "@bot alerta", "news@x.com"), como o dono escreveu.
     pub ignored: Vec<String>,
 }
+
+/// Um motor da lista do Assistente.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineSlot {
+    pub provider: EngineProvider,
+    /// Como a lista de contas do motor a identifica: no Claude a pasta de config, no Codex o id do catálogo, no
+    /// Antigravity o nome da conta. `None` é a padrão.
+    #[serde(default)]
+    pub account: Option<String>,
+    /// Vazio é o modelo padrão do motor.
+    pub model: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EngineProvider {
+    Claude,
+    Codex,
+    Antigravity,
+}
+
+impl EngineProvider {
+    /// O nome no JSON, que é também o `provedor` das linhas de cota.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
+        }
+    }
+}
+
+/// A API do servidor em que o Assistente ganhou badge de novidades (`unseen_cards`), lista/ignorar em lote de cartões,
+/// substituição por assunto e vencimento de cartões de ação.
+pub const CARDS_INBOX_API: u32 = 59;
+/// A API do servidor em que `POST /api/assistant/messages` ganhou `mentions`.
+pub const MENTIONS_API: u32 = 58;
+/// A API do servidor em que a configuração ganhou `engines`: antes dela a rodada só roda no Claude.
+pub const ENGINES_API: u32 = 57;
+/// Teto de `Settings::engines`.
+pub const ENGINES_MAX: usize = 8;
 
 /// O menor `Settings::quota_ceiling_pct` aceito.
 pub const QUOTA_CEILING_MIN: u32 = 50;
@@ -698,6 +804,10 @@ pub struct ListEvent {
     /// Houve gravação: a tela pede as mensagens depois da última que conhece (`after`). A primeira publicação só conta.
     pub messages_changed: bool,
     pub open_cards: usize,
+    /// Cartões abertos ainda não vistos pelo dono desde a última abertura do Assistente (`POST /api/assistant/seen`).
+    /// `None` em servidores anteriores a `CARDS_INBOX_API` (clientes usam `open_cards`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unseen_cards: Option<usize>,
     /// Há rodada em curso; o evento sai também quando ela começa.
     pub running: bool,
     /// Pendências abertas (`Open`, ou `Snoozed` vencida). Mudou sem mensagem nova: a tela relê as pendências que mostra.
@@ -739,6 +849,7 @@ impl Default for Settings {
                 .to_vec(),
             weekdays: vec![1, 2, 3, 4, 5],
             model: "sonnet".into(),
+            engines: Vec::new(),
             quota_ceiling_pct: 90,
             budget_usd: None,
             notes: Vec::new(),

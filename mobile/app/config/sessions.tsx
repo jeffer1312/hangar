@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, type ReactNode } from 'react';
 import { Switch, Text, TextInput, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { Stack, useRouter } from 'expo-router';
 import { autoHideDiverges, autoHideSleepReference, ownUpdatableServers, readAutoHideAll, saveAutoHideAll, type AutoHideConfig, type AutoHideResult } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
+import { keptGet, keptTurn, serversScope, useKept, useKeptPage } from '../../src/features/config/keptState';
 import { useSettingsColors } from '../../src/features/config/colors';
 import { MachineGroup, MachineRow } from '../../src/features/machines/MachineRows';
 import { Notice } from '../../src/features/machines/parts';
@@ -25,26 +26,29 @@ export default function SessionsSettings() {
   const servers = useServers((s) => s.servers);
   const ready = useServers((s) => s.ready);
   const own = useMemo(() => ownUpdatableServers(servers), [servers]);
-  const ownKey = own.map((s) => `${s.id}@${s.baseUrl}`).join('|');
   const hiddenCount = useSessions((s) => s.rows.filter((r) => r.hidden_from_list && r.state !== 'dead').length);
   useEffect(() => useSessions.getState().retain(), []);
 
-  const [read, setRead] = useState<AutoHideResult[] | null>(null);
-  const [saved, setSaved] = useState<AutoHideResult[] | null>(null);
-  const [cfg, setCfg] = useState<AutoHideConfig>(DEFAULT);
-  const [draft, setDraft] = useState<string | null>(null);
-  const [sleepDraft, setSleepDraft] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  // Só a resposta da última leitura ou gravação vale: outra mais nova a substitui.
-  const seq = useRef(0);
+  // Token trocado também é outra lista: a página zera e precisa reler.
+  const scope = serversScope(own);
+  const k = useKeptPage('sessions', scope);
+  const [read, setRead] = useKept<AutoHideResult[] | null>(k('read'), null);
+  const [saved, setSaved] = useKept<AutoHideResult[] | null>(k('saved'), null);
+  const [cfg, setCfg] = useKept<AutoHideConfig>(k('cfg'), DEFAULT);
+  const [draft, setDraft] = useKept<string | null>(k('draft'), null);
+  const [sleepDraft, setSleepDraft] = useKept<string | null>(k('sleepDraft'), null);
+  const [saving, setSaving] = useKept(k('saving'), false);
 
-  const load = useCallback(() => {
-    const n = ++seq.current;
-    setRead(null);
-    setSaved(null);
-    setSaving(false);
+  // Só a resposta da última leitura ou gravação vale: outra mais nova a substitui. `fresh` = começar do vazio.
+  const load = useCallback((fresh = true) => {
+    const current = keptTurn(k('turn'));
+    if (fresh) {
+      setRead(null);
+      setSaved(null);
+      setSaving(false);
+    }
     void readAutoHideAll(own).then((results) => {
-      if (n !== seq.current) return;
+      if (!current()) return;
       const diverging = new Set(autoHideDiverges(results));
       const base = results.find((r) => r.ok && r.config && !diverging.has(r.serverId))?.config ?? DEFAULT;
       // O adormecer vem só das máquinas que o têm; nenhuma → a linha some.
@@ -52,17 +56,23 @@ export default function SessionsSettings() {
       setRead(results);
     });
   }, [own]);
-  useEffect(() => { if (own.length) load(); }, [ownKey]);
+  useEffect(() => {
+    if (!own.length) return;
+    // Voltando à tela: relê por baixo, sem apagar o resultado da última gravação. Com uma em voo, a resposta
+    // dela é o que vale; a leitura poderia chegar depois com o disco de antes.
+    if (keptGet(k('saving'), false)) return;
+    load(keptGet(k('read'), null) === null);
+  }, [scope]);
 
   const save = (next: AutoHideConfig) => {
-    const n = ++seq.current;
+    const current = keptTurn(k('turn'));
     const before = cfg;
     setCfg(next);
     setSaving(true);
     // Servidor antigo recusa o campo `sleep`: só vai a quem o devolveu na leitura.
     const sleepIds = new Set(read?.filter((r) => r.ok && r.config?.sleep).map((r) => r.serverId));
     void saveAutoHideAll(own, next, sleepIds).then((results) => {
-      if (n !== seq.current) return;
+      if (!current()) return;
       setSaving(false);
       setSaved(results);
       // Nenhuma gravou: o interruptor e o prazo voltam ao que as máquinas guardam.
@@ -112,7 +122,7 @@ export default function SessionsSettings() {
   else if (read && failedReads.length === read.length) {
     body = <MachineGroup>
       {failedReads.map((r) => <MachineRow key={r.serverId} title={label(r.serverId)} description={r.error} />)}
-      <MachineRow title={m.mobile_machines_retry()} action onPress={load} />
+      <MachineRow title={m.mobile_machines_retry()} action onPress={() => load()} />
     </MachineGroup>;
   } else {
     body = <>

@@ -907,6 +907,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   terceiro servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
   [Contrato e provas](#sincronização-da-memória-privada-13122026) e
   [máquinas do dono](#máquinas-do-dono-sem-cartão-15122026).
+- **Esquecer um projeto da memória vale para sempre e em toda a frota.** `POST /api/memory/forget`
+  (só do aparelho do dono) grava o id em `memory/forgotten.json`, lista que só cresce e vai às outras
+  máquinas pelo laço da sincronização (`POST /api/memory/forget/peer`); quem recebe repassa. Cada
+  máquina apaga as pastas, o registro, os vínculos, as aprovações e o que o Sonho guarda do projeto, e
+  `open_store` recusa o id, então nenhum caminho (sincronização, sessão, importação) recria a pasta.
+  Camada Pessoal ou Conhecimento nunca entra na lista.
+  [Motivo](#esquecer-projeto-da-memória-em-toda-a-frota-18122026).
 - **Decisões de equipe exigem empresa e permissão do projeto.** Só o dono publica pela
   prévia. Toda leitura e escrita exige autorização online. Cada entrada na empresa é
   distinta. O registro fica fora da memória privada, da captura e do Sonho. A página do dono
@@ -950,31 +957,67 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   estado; ID fora do acervo ativo é 409 `dream_memory_changed`, como no `PUT /api/dream/project`. No
   status, `path` é a pasta que o registro da memória lembra, ou `null`.
   [Motivo](#projetos-novos-e-mudança-em-lote-no-sonho-17122026).
-- **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada num `claude -p` enxuto
-  e só lê as integrações.** A rodada sai sem o perfil do usuário (`--setting-sources "" --strict-mcp-config
-  --tools ""`; sem `--safe-mode`, que tira todo MCP) e sem `ANTHROPIC_*`, `CLAUDE_*`, `CP_*`, `HANGAR_*` e
-  `TMUX*` no ambiente. Roda na conta Claude da máquina (`claude_p::order`) só se o uso dela (a janela geral mais
-  cheia, 5 h ou semana) estiver abaixo de `Settings::quota_ceiling_pct` (padrão 90, de 50 a 100); sem nenhuma abaixo, a
-  rodada fica `limited` com aviso e não tenta. O dono não configura teto em dólar; a rodada leva só o freio de segurança de US$ 5 (`ROUND_SAFETY_USD`) e o prazo.
-  [Motivo](#assistente-usa-teto-de-uso-da-conta-não-teto-em-dólar-17122026). Fala com o servidor só pelo `/mcp/assistant/`, com um token que vale durante a
-  rodada, num arquivo de `--mcp-config` 0600 apagado ao fim e em cabeçalho `Authorization` fixo; nunca
-  `headersHelper`, que manda a identidade do pane e faria o servidor tomar a rodada por uma sessão.
+- **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada no motor da vez, enxuto, e só lê
+  as integrações.** Os motores são a lista em ordem de `Settings::engines` (provedor, conta, modelo; modelo vazio é o
+  padrão do motor) ou, sem lista, a ordem automática: as contas Claude de `claude_p::order`, depois as Codex e as
+  Antigravity. A rodada pula o motor sem o programa, a conta Codex ou Antigravity que a cota lê sem login (a Claude não:
+  no macOS a credencial fica no Keychain e a leitura erra) e a conta com uso (a janela geral mais cheia, 5 h ou semana)
+  acima de `Settings::quota_ceiling_pct` (padrão 90, de 50 a 100); limite ou "sem login" na execução passam ao próximo,
+  enquanto nada foi gravado pelo MCP. Sem nenhum, a rodada fica `limited` (teto ou limite) ou `failed` com o motivo de
+  cada pulo; o motivo de uma falha é o texto do motor, nunca `null`. Cada motor sai sem o perfil do usuário e com só o
+  MCP do Assistente:
+  - Claude: `claude -p` com `--setting-sources "" --strict-mcp-config --tools ""` (sem `--safe-mode`, que tira todo
+    MCP), sem `ANTHROPIC_*`, `CLAUDE_*`, `CP_*`, `HANGAR_*` e `TMUX*` no ambiente; o token vai num `--mcp-config` 0600
+    apagado ao fim.
+  - Codex: `codex exec --ignore-user-config --ephemeral --sandbox read-only` com o mínimo do ditado (sem shell, pesquisa,
+    imagem, skills, plugins e apps), o MCP por `-c` e o token em `bearer_token_env_var`, nunca na linha de comando. Fica o
+    `AGENTS.md` global do `CODEX_HOME` (parcial aceito pelo dono, como a D7 da bancada).
+  - Antigravity: `agy acp` sem navegador, com o MCP do Assistente no `session/new`. O Hangar é o cliente ACP: libera só
+    a permissão do servidor `assistant`, recusa o resto e cancela o turno no `schedule`. Leitura na pasta da rodada,
+    escrita em `/tmp` e a pesquisa na web rodam sem pedir, então a rodada dele conta como lida de terceiros desde o
+    início e toda ação vira cartão.
+  O dono não configura teto em dólar: o freio de US$ 5 (`ROUND_SAFETY_USD`) só existe no Claude, o único que informa
+  gasto, e o prazo vale para todos. [Motivo](#assistente-usa-teto-de-uso-da-conta-não-teto-em-dólar-17122026),
+  [medição dos motores](harnesses.md#antigravity-como-motor-da-rodada-do-assistente-17122026). Fala com o servidor só pelo
+  `/mcp/assistant/`, com um token que vale durante a rodada e em cabeçalho `Authorization` fixo; nunca `headersHelper`,
+  que manda a identidade do pane e faria o servidor tomar a rodada por uma sessão.
   Integração só se lê (`read_only_hint == Some(true)`); escrita vira cartão que o dono aprova, com a prévia
   montada pelo servidor (`format_arguments_preview`), nunca pelo modelo, e o Aprovar reconfere a
-  configuração, a política e a ferramenta. `assistant_remember` só em rodada pedida pelo dono. A ordem escrita pelo próprio dono passa da trava: com `owner_request` (o trecho dele que pede a ação), conferido no servidor contra o texto das mensagens do dono que a rodada responde (`Store::owner_texts`, `hangar_assistant::owner_asked`, caixa e espaço ignorados, 8 caracteres no mínimo), a tool do Hangar que age e a escrita de integração saem direto mesmo depois de ler terceiros, menos integração de WhatsApp (id, preset, nome, endereço ou ferramenta com "whatsapp", "wpp" ou "zap"), que sempre vira cartão. O trecho precisa mandar fazer a ação, com o verbo dela como palavra inteira (`order_words`: "salva", "anota" para a Memória; "manda", "responde", "avisa" para `send`; "abre", "cria" para `new_session`; "agende", "me lembra" para a agenda), e a escrita numa integração também precisa do nome dela (`mentions`, "e-mail" no Gmail); falar do assunto ("qual sessão travou no slack?") não basta, e vale só a mensagem que a rodada responde (sem marca de resposta anterior, só a mais nova): uma frase qualquer do dono não libera nada. `assistant_memory_save` (camada Pessoal) só grava com ele, e ler a Memória marca leitura de terceiros. A escrita direta numa integração fica na rodada como `integration_send` ("Fez em Slack: …"), não como proposta. A rodada leva `--max-budget-usd` de US$ 5 como freio de segurança (conta sem leitura de cota passa pelo teto de uso), e o `budget_usd` que a configuração ainda devolve é esse freio, para o app antigo. [Motivo](#ordem-do-dono-passa-da-trava-do-assistente-17122026). A rodada tem as tools do Hangar que não pedem
-  uma sessão que chama (`HANGAR_TOOLS` em `assistant/mcp.rs`: sessões, máquinas, leitura remota, `new_session`, `send`,
+  configuração, a política e a ferramenta. `assistant_remember` só em rodada pedida pelo dono. A ordem escrita pelo próprio dono passa da trava: com `owner_request` (o trecho dele que pede a ação), conferido no servidor contra as últimas 10 mensagens do dono em até 1 hora (`Store::recent_owner_messages`, `OWNER_REQUEST_WINDOW_LIMIT = 10`, `OWNER_REQUEST_MAX_AGE_SECS = 3600`, `hangar_assistant::owner_asked`, caixa e espaço ignorados, 8 caracteres no mínimo), e com uso único por `(message_id, action)` (`consumed_owner_orders` / `Store::consume_owner_order`), a tool do Hangar que age e a escrita de integração saem direto mesmo depois de ler terceiros, menos integração de WhatsApp (id, preset, nome, endereço ou ferramenta com "whatsapp", "wpp" ou "zap"), que sempre vira cartão. O trecho precisa mandar fazer a ação, com o verbo dela como palavra inteira (`order_words`: "salva", "anota" para a Memória; "manda", "responde", "avisa" para `send`; "abre", "cria" para `new_session`; "agende", "me lembra" para a agenda), e a escrita numa integração também precisa do nome dela (`mentions`, "e-mail" no Gmail); falar do assunto ("qual sessão travou no slack?") não basta, e cada ordem consumida não libera a mesma ação uma segunda vez. `assistant_memory_save` (camada Pessoal) só grava com ele, e ler a Memória marca leitura de terceiros. A escrita direta numa integração fica na rodada como `integration_send` ("Fez em Slack: …"), não como proposta. A rodada leva `--max-budget-usd` de US$ 5 como freio de segurança (conta sem leitura de cota passa pelo teto de uso), e o `budget_usd` que a configuração ainda devolve é esse freio, para o app antigo. [Motivo](#ordem-do-dono-passa-da-trava-do-assistente-17122026), [revisão da janela e permissão](#assistente-abre-antigravity-sem-terminal-honra-padrão-salvo-com-owner_request-e-usa-janela-de-10-mensagens--1-hora-19122026). A rodada tem as tools do Hangar que não pedem
+  uma sessão que chama (`HANGAR_TOOLS` em `hangar-assistant/src/tools.rs`: sessões, máquinas, `accounts`, leitura remota, `new_session`, `send`,
   `close_session`, `scheduled_tasks`, WhatsApp de leitura), chamadas por dentro do processo como o Assistente
   (`identity::as_assistant`, origem `assistente`, sem cabeçalho), em todas as máquinas do dono. A que age só executa direto
   na rodada pedida pelo dono e enquanto nada de terceiros entrou nela: depois de `integrations_list`, `integration_tools`,
   `integration_call`, `assistant_propose_action`, WhatsApp, conversa de outra sessão (`session_read`, `fleet_search`) ou
   arquivo, pasta ou git de outra máquina (`remote_read`, `remote_list`, `remote_status`: nome de arquivo e de branch
   também é texto de terceiros), marcado antes da chamada porque até o erro é texto de terceiros, e em toda rodada agendada, a chamada vira cartão de ação do app `Hangar` (com maiúscula, que nenhum id de
-  integração usa), e o Aprovar roda a tool como o Assistente, só se ela for uma das que agem. A ação direta conta como
+  integração usa), com o motivo real na nota do cartão, e o Aprovar roda a tool como o Assistente, só se ela for uma das que agem. A ação direta conta como
   gravação da rodada antes de rodar: a rodada que bate no limite depois dela não repete na outra conta. Texto de integração de rodadas anteriores que está na conversa
-  do pedido é risco aceito, assim como a pergunta e a descrição de outras sessões que `sessions` traz; por isso a sessão
-  que ele abre direto sempre pede aprovação (Claude em `default` ou `plan`, Codex sem terminal em `Ask for approval`; sem
-  modo dito entra o que pergunta, não o padrão salvo), e outro modo, outro agente, herdar ou retomar vira cartão. Cada ação
-  direta deixa uma linha na conversa, que a próxima rodada lê e não repete. Sem a configuração lida, a rodada não lê integração nenhuma. As instruções do dono (`Settings::instructions`, até 2000 caracteres) entram no pedido depois das
+  do pedido é risco aceito, assim como a pergunta e a descrição de outras sessões que `sessions` traz. Com `owner_request`
+  conferido, `new_session` abre direto Claude, Codex sem terminal ou Antigravity sem terminal usando o padrão de permissão
+  salvo do dono quando `permissao` é omitida (inclusive bypass se for o padrão salvo — risco aceito: texto de terceiros já presente
+  na conversa pode entrar no pedido de uma sessão em bypass); `permissao` permissiva explícita só passa quando a própria ordem
+  citada pede esse modo. `assistant_web_read` continua conferindo links apenas nas mensagens do dono da rodada atual. Sem `owner_request`, continua valendo a trava do modo que
+  pergunta (Claude em `default` ou `plan`, Codex sem terminal em `Ask for approval`, Antigravity sem terminal em `manual`,
+  `default` ou `plan`; sem modo dito entra o que pergunta, não o padrão salvo), e outro modo, outro agente, terminal de
+  Codex/Antigravity, `inherit: true` ou `resume` vira cartão com o motivo real. Cada ação
+  direta deixa uma linha na conversa, que a próxima rodada lê e não repete. O selo no topo (`ListEvent::unseen_cards`,
+  `POST /api/assistant/seen`, `marks.cards_seen_seq`) conta apenas cartões abertos criados depois da última abertura do
+  Assistente (desktop e celular em sincronia); a lista de cartões abertos (`GET /api/assistant/cards?state=open`,
+  `dismiss-batch`, `restore-batch`) permite ignorar um, vários ou todos com Desfazer. Cartões novos com o mesmo
+  `topic_key` substituem o anterior (`state: hidden` com `superseded_by`, mantendo compatibilidade com clientes e
+  binários anteriores), concluir o assunto por ação direta/`start`/`send` fecha o cartão aberto correspondente e
+  bloqueia Desfazer de ocultos do mesmo assunto, e cartões de ação novos vencem em 48 h (`state: hidden` com
+  `expired_at`, `409 assistant_card_expired`; tarefas sugeridas e cartões anteriores à regra não vencem). O Assistente
+  mantém um diário próprio na tabela `journal` (com índice FTS5 `journal_fts`) do `assistant.sqlite3`, fora da Memória
+  do Hangar: o servidor registra automaticamente sessões abertas, recados, agendamentos, cartões e desfechos (máquina,
+  conta, pedido do dono, resultado, descobertas e próximo passo); a rodada recebe só um índice curto de até 15 itens
+  (abertos primeiro, sem `findings`/`next_step` e omitindo `target` e `outcome` de itens com conteúdo de terceiros) e consulta o resto
+  via `assistant_journal_search`, `assistant_journal_read` e `assistant_journal_update`. A marca `contains_third_party`
+  é irreversível; `assistant_journal_search` e `assistant_journal_update` devolvem só metadados seguros sem texto livre
+  anterior e sem contaminar a rodada, enquanto `assistant_journal_read` num item marcado chama `mark_third_party_read()`
+  antes de devolver o conteúdo (mantendo o isolamento de ações diretas). Falhas do diário em transições de cartão são
+  isoladas em savepoint (`assistant_journal_write_failed`) para nunca reverter a ação principal. Itens encerrados são podados após 30 dias e qualquer item após 60 dias. Sem a configuração lida, a rodada não lê integração nenhuma. As instruções do dono (`Settings::instructions`, até 2000 caracteres) entram no pedido depois das
   regras e não liberam o que elas proíbem: quem segura as ações é o servidor. Integração em `Settings::excluded_integrations` some
   da lista da rodada, recusa chamada e não conta para o liga-sozinho. O `PUT /settings` grava só os campos que vieram; o ausente
   fica como está. A rodada guarda as ações diretas (`Round::actions`) e o gasto informado pelo `claude -p` (`Round::cost_usd`),
@@ -1110,8 +1153,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   incerta nunca; agentes usam a tool `scheduled_tasks` ou `hangar-send --tasks`. A conversa nova leva
   o nome da tarefa (`-2`… em uso) e o id dela no spec; a linha do dono mostra `scheduled`. O destino
   Sessão segue a sessão (`/clear`, outra vida no nome, retomada pelo Arquivo) e regrava o vínculo.
+  O campo opcional `visibility` (`visible` | `hidden` | `hidden_notify`, só do dono) marca a conversa como oculta já na
+  abertura (`START_HIDDEN`), silencia o push rotineiro de "terminou" e fecha automaticamente conversas novas que
+  terminam sem precisar avisar; em `hidden_notify`, três camadas decidem se a conversa sobe à lista com push: sinais
+  determinísticos (`awaiting_input`, `pending_questions`, `awaiting_reply`, cofre/WhatsApp, limite/queda), a tool MCP
+  `notify_owner` (`POST /api/sessions/{name}/notify-owner` / `hangar-send --avisar`) e a triagem pelo Jev no fim do turno
+  (que, se configurada e falhar, revela por segurança).
   [Regras](#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026),
-  [destino e marca](#tarefas-agendadas-nome-da-conversa-marca-na-lista-e-destino-que-segue-a-sessão-06122026).
+  [destino e marca](#tarefas-agendadas-nome-da-conversa-marca-na-lista-e-destino-que-segue-a-sessão-06122026),
+  [execução oculta](#tarefas-agendadas-ocultas-e-aviso-sob-demanda-18122026).
 - **Paleta e papel de parede da máquina são do Rust (`hangar-desktop-theme`).** O SCSS Material
   You e o ponteiro do wallpaper são relidos a cada pedido; no Windows, o ponteiro vem do registro
   do usuário. As duas rotas `/api/desktop/*` exigem o dono e cliente efetivo local. A imagem
@@ -1203,6 +1253,33 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `site/tools/video/scripts/voice-clips.mjs` envia `omnivoice_job.py` ou `voxcpm_job.py`
   de `site/tools/video/colab/` para a VM temporária. O servidor, o pacote e os instaladores não os executam.
   Motivo em [plataforma.md](#worker-python-da-narração-no-colab-14122026).
+- **Plano em `docs/planos/`, spec em `docs/specs/`; o servidor também lê `docs/superpowers/plans/`.**
+  A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
+  repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
+  [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Pasta de planos sem o nome do Superpowers (18/12/2026)
+
+Spec e plano do repositório moravam em `docs/superpowers/`, nome herdado do plugin Superpowers. A
+pasta passou a `docs/specs/` e `docs/planos/`, mas o servidor continua lendo
+`docs/superpowers/plans/` por dois motivos. É a pasta padrão do plugin: quem o usa em outro
+repositório perderia a barra de progresso. E `docs/superpowers/` está no `.gitignore`: só os 23
+arquivos versionados mudaram de lugar, e os planos locais de cada checkout ficaram na pasta antiga.
+Ler só a pasta nova esconderia esses planos no meio da execução.
+
+## Esquecer projeto da memória em toda a frota (18/12/2026)
+
+A bancada deixou 93 projetos "agent" na memória privada em 16/12/2026. Apagar as pastas numa máquina não
+bastava: cada vínculo de `sync.json` reabre o projeto pelo id (`Link::access`) e o lote da outra máquina recria a
+pasta, sem nome, em poucos segundos. Não havia como desfazer um vínculo nem tirar um projeto do estado do Sonho.
+
+A lista de esquecidos só cresce: juntar duas é a união, sem carimbo, e a versão entregue a cada máquina é o tamanho
+dela. Ela fica fora da geração da memória: chega com a memória desligada e a limpeza espera ela ligar. O id esquecido é
+recusado no `open_store`, por onde toda pasta de projeto nasce: barrar só na sincronização deixava a sessão e a
+importação recriarem a pasta. A limpeza varre quando a lista cresce ou a última falhou (arquivo aberto no Windows),
+cada id por si, para um que falha sempre não segurar os outros. O Sonho é limpo fora da trava da sincronização (a tela do Sonho pega as duas travas na
+ordem inversa) e espera a rodada acabar, porque ela grava o estado inteiro que leu no começo. Quem recebe a lista
+repassa às máquinas dele, como as escolhas da memória: a máquina que a origem não alcança recebe por outra.
 
 ## Instruções do MCP viram índice por gatilho (17/12/2026)
 
@@ -1516,7 +1593,7 @@ arquivo: o Claude Code 2.1.339 carrega o `AGENTS.md` quando a pasta não tem `CL
 
 Pedido #788. Uma sessão aberta muda para outra máquina do dono levando a conversa, a branch, os commits
 locais, o stage, as mudanças e os arquivos novos, pelo canal dos peers; nada é publicado no remoto do git.
-Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
+Spec: `docs/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
 
 - **Decisões do dono.** (1) Conversa inteira onde dá, resumo no resto. (2) A worktree do Hangar na origem
   sai depois da confirmação; a branch fica; a pasta principal nunca é apagada. (3) Grupo, pai e filhas
@@ -5787,7 +5864,7 @@ login `unknown`: "Outros agentes" é o grupo das chaves de API.
 ## Perguntas, permissões e ciclo de vida no Rust: fronteira com o Python
 
 (11/10/2026, branch `Hangar-rust`, contrato interno **52**; **58** depois das fusões com a
-`main`, que chegou a 57 com a descoberta da conversa no Rust; **63** na abertura do PR #158; desenho [`2026-10-10-conversation-permissions-rust-design.md`](../superpowers/specs/2026-10-10-conversation-permissions-rust-design.md),
+`main`, que chegou a 57 com a descoberta da conversa no Rust; **63** na abertura do PR #158; desenho [`2026-10-10-conversation-permissions-rust-design.md`](../specs/2026-10-10-conversation-permissions-rust-design.md),
 decisões A/B do usuário de 11/10.) Perguntas, aprovações de ferramenta e modos de permissão do
 Claude e do Codex, e o ciclo de vida da sessão já aberta, passaram a ter um dono só: o
 `hangar-server`. O motivo é o mesmo do dono único: cada ida Rust → Python → Rust era um ponto onde
@@ -7481,7 +7558,7 @@ o topo, que monta o `AppState`, as rotas e o `main.rs`. Crate novo entra em `mem
 `[workspace.dependencies]` de `crates/Cargo.toml`, herda `version`/`edition` do workspace e repete
 as features de `serde`, `serde_json` e `tokio` que o `hangar-server` declara (sem isso, compilar
 um crate sozinho guarda outra cópia das dependências no `target`). A divisão do que já existe segue
-[o plano](../superpowers/plans/2026-11-06-split-hangar-server.md).
+[o plano](../planos/2026-11-06-split-hangar-server.md).
 
 **Por quê.** O `hangar-server` é um crate só, e o `rustc` dele não cabe na máquina de trabalho:
 
@@ -7697,7 +7774,7 @@ no servidor, contra a regra "módulo novo nasce como crate próprio":
   `AppState` (lista, peers, contas). Extrair pede descer o `Scrubber` ao core primeiro.
 
 - `costs/pricing_refresh.rs` mora em `costs/`, que a Task 6 do
-  [plano da divisão](../superpowers/plans/2026-11-06-split-hangar-server.md) leva inteiro para o
+  [plano da divisão](../planos/2026-11-06-split-hangar-server.md) leva inteiro para o
   `hangar-costs`, com o `py::normalized_number` de que ele depende. Extrair só este arquivo antes
   criaria um crate que a Task 6 fundiria em seguida.
 - `session_write/unowned.rs` e `runtime/close_name.rs` são partes de `session_write` e `runtime`,
@@ -9355,3 +9432,77 @@ título serifado, "Em uma frase", texto corrido). Cada ação de memória ganhou
 glifo da Memória (guardou, atualizou, consultou, leu, esqueceu). A revisão achou que comparar a pasta
 da sessão com o `path` do projeto falha em toda worktree do Hangar (o servidor junta worktrees no
 projeto da raiz do git): por isso o resultado passou a trazer `project`.
+
+## Tarefas agendadas ocultas e aviso sob demanda (18/12/2026)
+
+Tarefas recorrentes (como checar backups ou logs) poluíam a lista principal mesmo quando tudo estava em ordem, e o
+push de "Terminou" interrompia o dono sem necessidade. Por outro lado, confiar só numa instrução de prompt para a IA
+avisar falha quando o modelo esquece de chamar uma ferramenta.
+
+- **Três modos em `TaskInput::visibility` (`visible` padrão, `hidden`, `hidden_notify`), só do dono.** Convidado com
+  login continua restrito a `visible` (403 `scheduled_visibility_owner_only`), coerente com `session-visibility.json`
+  ser só do dono. Clientes omitem `visibility` quando no padrão `visible` para manter compatibilidade com servidores
+  antigos (`deny_unknown_fields`).
+- **Nasce oculta sem piscar e sem push de "Terminou".** `START_HIDDEN` grava a marca em `session-visibility.json` logo
+  após `record::write`, antes do sidecar ou do pane existir. `push::watch` suprime `Notice::Finished` enquanto a linha
+  estiver oculta ou em execução oculta acompanhada.
+- **Três camadas em `hidden_notify`:**
+  1. **Determinística:** `awaiting_input`, `pending_questions`, `awaiting_reply` (também desocultado em `session_visibility/fill.rs`),
+     cofre/WhatsApp e falhas (`limited`, `stalled`, `dead`) revelam imediatamente e cancelam o fechamento silencioso.
+  2. **Explícita:** o prompt despachado (nunca gravado no SQLite) instrui o agente a chamar a tool MCP `notify_owner`
+     (ou `hangar-send --avisar`), que aciona `POST /api/sessions/{name}/notify-owner`, desoculta e envia `Notice::Scheduled`.
+  3. **Rede de segurança via Jev (`scheduled_tasks/jev.rs`):** ao assentar `idle` sem `notify_owner`, se o servidor
+     tiver Jev configurado, o servidor classifica pedido + resposta final (`action = silent` com `p >= 0,80` e veto
+     `problem = no` com `p >= 0,60`). Erro ou timeout do Jev revela por segurança (fail-open). Sem Jev configurado,
+     valem as camadas 1 e 2.
+- **Fechamento silencioso em conversa nova:** em `Target::New`, conclusão silenciosa chama `push::watch::suppress_dead`
+  (evitando push "Caiu" falso) e fecha a sessão via `session_write::bridge::close_session`, preservando o histórico no
+  Arquivo e liberando a próxima ocorrência de intervalo. Em `Target::Session`, a sessão nunca fecha sozinha.
+- **Resposta curta ao concluir em silêncio (19/12/2026).** O texto injetado nos dois modos ocultos pede ao agente que
+  responda apenas `OK — nada a reportar` (`watch::SILENT_REPLY`), sem relatório, números ou resumo; no `hidden`,
+  poucas linhas só se algo falhou ou se o pedido mandou deixar um resultado por escrito. A mesma frase entra como exemplo de `silent` nas instruções do Jev. Motivo: uma tarefa
+  de rotina terminou com um resumo de itens processados e limites de espaço, que a triagem leu como alerta, e a conversa
+  apareceu ao dono sem precisar.
+- **Desfecho no diário.** Cada desfecho do vigia, e o "Mostrar" do dono (`shown_by_owner`), grava
+  `scheduled_hidden.outcome` com `codigo` (`revealed`,
+  `closed`, `kept_hidden`, `released`, `reveal_failed`) e `cause` (o gatilho: `jev_notify`, `jev_failed`,
+  `notify_owner`, `lettered_options`, `awaiting_reply`, `direct_interaction`, `settled_silent`,
+  `key_changed`, `already_visible` e outros), e a triagem grava `scheduled_hidden.triage` com a escolha e a confiança de
+  `action` e `problem` (também quando o Jev falha ou está desligado). Antes, a revelação pelo Jev, pelas opções com letras e pelos sinais da lista não deixava rastro.
+  Revelação que não grava no disco fica pendente (`reveal_pending`) e o vigia a repete com backoff, sem refazer o gatilho
+  nem a triagem a cada tique. Exceção: a execução que passa de 12 h sai do acompanhamento mesmo sem a revelação
+  gravar (o push, se pedido, já saiu), para o acompanhamento não ficar preso para sempre.
+- **Texto longo não revela por si (19/12/2026).** Pedido acima de 2.000 caracteres ou resposta acima de 12.000 vão ao
+  Jev cortados (o começo do pedido, o fim da resposta, com `truncated`), em vez de revelar sem perguntar. Turno com mais
+  eventos que a janela de leitura (execução com muitas ferramentas) fica sem o pedido nela; vale o fim da janela, que é
+  todo do turno atual; um alerta escrito antes da janela e não repetido no fim não é visto (decisão do dono: basta o
+  fim da conversa). Sem Jev configurado ninguém julga esse fim, e só o turno longo revela (`long_turn_unjudged`); o resto
+  segue valendo pelas camadas 1 e 2. Motivo: o playbook do vigia do homelab (~3.600 caracteres) revelava até uma resposta
+  `OK — nada a reportar`, e uma remediação com muitos passos revelava como `transcript_unreadable`.
+
+## Assistente abre Antigravity sem terminal, honra padrão salvo com owner_request e usa janela de 10 mensagens / 1 hora (19/12/2026)
+
+Nas rodadas reais do dono em 19/12/2026 (issue #1100), cinco falhas travaram o uso do Assistente:
+1. `ASK_MODES` em `assistant/mcp.rs` só tinha `claude` e `codex`, então `new_session` de Antigravity sempre virava cartão.
+2. Sem `permissao`, `asks_approval` injetava `"default"` mesmo quando o dono ordenou abrir a sessão, ignorando o padrão salvo dele (ex.: `bypassPermissions`).
+3. `owner_request` aceitava apenas as mensagens posteriores à última resposta do Assistente (ou só a última mensagem), falhando quando o dono dava contexto em mensagens consecutivas, sem impedir o reuso repetido da mesma ordem dentro da mesma janela.
+4. `conta` do Antigravity no MCP só aceitava caminho absoluto (`erro_config_dir_invalido`), nenhuma tool listava contas/uso, `created()` devolvia `config_dir: null` sem informar `"default"`, `suggest.rs` recusava conta de Antigravity e `help.rs` dizia incorretamente "apenas conta Google padrão".
+5. O aviso genérico `PROPOSED` escondia o motivo real pelo qual a chamada virou cartão.
+
+Decisão aprovada pelo dono:
+- **Antigravity sem terminal** entra em `ASK_MODES` (`("antigravity", &["manual", "default", "plan"], Some(true))`) para abrir direto pelo Assistente.
+- **Permissão com `owner_request`:** com ordem conferida do dono, omitir `permissao` usa o padrão salvo do dono (ou aceita o modo pedido, inclusive bypass); sem `owner_request`, mantém a trava do modo que pergunta ou vira cartão. **Risco aceito:** texto de terceiros já presente na conversa pode entrar no pedido de uma sessão aberta em bypass.
+- **Janela e uso único de `owner_request`:** aceita as últimas 10 mensagens do dono em até 1 hora (`Store::recent_owner_messages`), e cada ordem `(message_id, action)` é gravada em `consumed_owner_orders` antes da execução para valer uma única vez.
+- **Contas no MCP:** nova tool de leitura `accounts` (Claude, Codex e Antigravity com nome, padrão e uso de `/api/cotas`); `conta` no `new_session` (local e peer) e `account` em `suggest.rs` aceitam nome da conta Antigravity (e `"default"`), devolvendo as opções disponíveis quando inválida; `created()` sempre inclui `"account"`; guia `help.rs` atualizado e cartões do Assistente passam a informar o motivo real.
+
+## Diário próprio do Assistente com FTS5 e isolamento de terceiros (19/12/2026)
+
+Cada rodada do Assistente recebia apenas as últimas 30 mensagens da conversa, sem memória estruturada das sessões abertas, recados enviados, cartões propostos ou descobertas de rodadas anteriores (issue #1102). Colocar esses registros efêmeros na Memória do Hangar poluiria os fatos duráveis do usuário, e ler o histórico inteiro no prompt estouraria o contexto.
+
+Decisão aprovada pelo dono:
+- **Tabela dedicada `journal` + FTS5 no `assistant.sqlite3`:** colunas escalares indexadas (`journal_open_updated`, `journal_updated`, `journal_status_updated`, `journal_topic_updated`) e `journal_fts` (`unicode61 remove_diacritics 2`) mantido por gatilhos SQLite, garantindo leitura em O(1) do índice do prompt e busca em O(log N) sem carregar blobs JSON.
+- **Registro automático pelo servidor:** `record_done_with` e `write_card` gravam entradas no diário na mesma chamada fora do executor, e `journal::card_changed` atualiza o estado/desfecho em um savepoint isolado dentro da transação de cada transição de cartão (`start`, `send`, falha, vencimento, substituição, ocultar/restaurar) para que falha do diário nunca reverta a ação principal.
+- **Índice curto + 3 tools:** o prompt recebe até 15 linhas (`JOURNAL_INDEX_MAX`) priorizando itens `open`/`waiting_session` (omitindo `target` e `outcome` quando `contains_third_party = true`); `assistant_journal_search` busca via FTS5 devolvendo apenas metadados seguros (sem `target`/`outcome` de terceiros e sem contaminar a rodada); `assistant_journal_read` abre os detalhes completos e dispara `round.mark_third_party_read()` quando `contains_third_party == true`; `assistant_journal_update` permite anotar `status`, `findings` e `next_step` (com `contains_third_party` irreversível via `MAX`) e devolve apenas confirmação estruturada sem expor texto livre anterior.
+- **Retenção:** `start_round` poda itens encerrados (`done`/`failed`) após 30 dias e aplica teto duro de 60 dias para qualquer entrada.
+
+

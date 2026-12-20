@@ -13,6 +13,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if path == "/api/memory/place" { return *method == Method::POST; }
     if path == "/api/memory/stats" || path == "/api/memory/activity" { return *method == Method::GET; }
     if path == "/api/memory/team" { return *method == Method::POST; }
+    if path == "/api/memory/forget" { return *method == Method::POST; }
     if path == "/api/memory" { return *method == Method::POST; }
     if crate::auxiliary::owns_path(path) { return true; }
     let workflow = path.strip_prefix("/api/sessions/").and_then(|rest| rest.split_once('/'))
@@ -153,6 +154,10 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     }
     // Ocultar da lista (`session_visibility`): só o dono, nunca repassada.
     if matches!(*method, Method::PUT | Method::DELETE) && tail == Some("hidden") {
+        return true;
+    }
+    // Aviso ao dono a partir de sessão oculta (`scheduled_tasks::watch`): só o dono, nunca repassada.
+    if *method == Method::POST && tail == Some("notify-owner") {
         return true;
     }
     // Continuar sozinho depois de queda (`auto_continue`): interruptor e Cancelar, só do dono, nunca repassada.

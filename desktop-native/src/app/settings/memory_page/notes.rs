@@ -301,12 +301,21 @@ impl Hangar {
         let failure = ex.teach_failure.clone();
         let hint = div().mx(px(10.)).mb(px(6.)).text_size(px(11.5)).text_color(theme::faint()).whitespace_normal().child(hint_key);
         let body = if team { self.render_memory_team_list(window, cx) } else { self.render_memory_note_list(window, cx) };
+        let ex = &self.settings_ui.memory_page.explorer;
+        let (head_scroll, list_scroll) = (ex.notes_head_scroll.clone(), ex.notes_list_scroll.clone());
         // O cabeçalho (título, busca, filtros e "Ensinar algo") fica parado e só a lista rola; em coluna baixa o
         // cabeçalho encolhe e rola sozinho, para a lista nunca sumir.
         div().flex().flex_col().min_w_0().min_h_0()
-            .child(div().id("memory-notes-head").flex_shrink(1.).min_h_0().overflow_y_scroll().flex().flex_col().child(head).child(teach).child(hint)
-                .children(failure.map(|f| div().mx(px(10.)).mb(px(6.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal().child(f))))
-            .child(div().id("memory-notes-list").flex_1().min_h(px(120.)).overflow_y_scroll().px(px(12.)).pt(px(6.)).pb(px(12.)).child(body))
+            .child(div().relative().flex_shrink(1.).min_h_0().flex().flex_col()
+                .child(crate::app::nested_scroll::stop_wheel_when_scrollable(div().id("memory-notes-head").flex_shrink(1.).min_h_0().overflow_y_scroll().track_scroll(&head_scroll)
+                    .flex().flex_col().child(head).child(teach).child(hint)
+                    .children(failure.map(|f| div().mx(px(10.)).mb(px(6.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal().child(f))),
+                    head_scroll.clone()))
+                .child(div().absolute().inset_0().child(Scrollbar::vertical(&head_scroll).mode(ScrollbarMode::Always))))
+            .child(div().relative().flex_1().min_h(px(120.)).flex().flex_col()
+                .child(crate::app::nested_scroll::stop_wheel_when_scrollable(div().id("memory-notes-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&list_scroll)
+                    .px(px(12.)).pt(px(6.)).pb(px(12.)).child(body), list_scroll.clone()))
+                .child(div().absolute().inset_0().child(Scrollbar::vertical(&list_scroll).mode(ScrollbarMode::Always))))
     }
 
     fn render_memory_note_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {

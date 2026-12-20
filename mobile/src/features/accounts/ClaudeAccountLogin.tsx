@@ -9,6 +9,8 @@ import {
   type ClaudeLoginStep, type Server,
 } from '@hangar/core';
 import { Sheet, type SheetRef } from '../../ui/Sheet';
+import { keptGet, keptKey, keptOnServerSwitch, keptSet, serverScope, useKept } from '../config/keptState';
+import { useServers } from '../../stores/servers';
 import { Pill } from '../config/PageHeader';
 import { SectionCard } from '../config/SectionCard';
 import { SettingsRow } from '../config/SettingsRow';
@@ -30,6 +32,27 @@ function enqueue<T>(key: string, task: () => Promise<T>): Promise<T> {
   void tail.then(() => { if (writes.get(key) === tail) writes.delete(key); });
   return result;
 }
+// Tentativa aberta no servidor e ainda não confirmada nem cancelada. Sair da tela não a cancela: voltar relê o
+// passo dela, e a linha da conta reabre a folha enquanto ela existir.
+const loginKey = (server: Server, label: string, field = '') =>
+  keptKey('claude-login', '', JSON.stringify([server.id, server.baseUrl, server.token, label, field]));
+const runningKey = (server: Server, label: string) => loginKey(server, label);
+// Conta que entrou com a tela fechada: a próxima folha mostra o fim e só então esquece.
+const finishedKey = (server: Server, label: string) => loginKey(server, label, 'finished');
+// Recusa que chegou com a folha fechada: a próxima folha mostra e só então esquece.
+type Failure = { text: string; halted: boolean };
+const failedKey = (server: Server, label: string) => loginKey(server, label, 'failed');
+// Quantas folhas desta tentativa estão montadas: a linha da conta não abre uma segunda.
+const openKey = (server: Server, label: string) => loginKey(server, label, 'open');
+export function useClaudeLoginRunning(server: Server, label: string): boolean {
+  const running = useKept(runningKey(server, label), false)[0];
+  const finished = useKept<ClaudeLoginStep | null>(finishedKey(server, label), null)[0];
+  const failed = useKept<Failure | null>(failedKey(server, label), null)[0];
+  return running || finished !== null || failed !== null;
+}
+export function useClaudeLoginOpen(server: Server, label: string): boolean {
+  return useKept(openKey(server, label), 0)[0] > 0;
+}
 const cause = (e: unknown) => e instanceof Error ? e.message : m.contas_login_nao_confirmado();
 const conflict = (e: unknown) => (e as { status?: number } | null)?.status === 409 || (e instanceof Error && /^409\b/.test(e.message));
 
@@ -48,16 +71,34 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
     read: () => void; submit: (value: string) => void; cancel: (restart?: boolean, dismissed?: boolean) => void;
     external: (copy: boolean, url: string) => void;
   } | null>(null);
+  // Sair da tela não cancela; trocar de máquina ou de conta com a folha aberta, sim, mesmo quando a troca desmonta
+  // a folha (Contas monta uma página por servidor).
+  const leaving = useRef(false);
+  useEffect(() => {
+    leaving.current = false;
+    return () => { leaving.current = true; };
+  }, []);
 
   useEffect(() => {
     const target = { ...server };
-    let disposed = false, writing = false, needed = false, confirmed = false, halted = false, version = 0;
+    const run = runningKey(target, label);
+    const finished = finishedKey(target, label);
+    const open = openKey(target, label);
+    const failed = failedKey(target, label);
+    keptSet<number>(open, (n) => n + 1, 0);
+    let disposed = false, writing = false, confirmed = false, halted = false, version = 0;
+    const needed = () => keptGet(run, false);
+    const setNeeded = (value: boolean) => keptSet(run, value);
     let reader: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const active = () => !disposed && identity.current === key;
     const stopReading = () => { clearTimeout(timer); reader?.abort(); reader = undefined; ++version; };
     const report = (e: unknown) => {
-      if (!active()) return;
+      if (!active()) {
+        // Saiu da tela (não trocou de servidor nem de conta): a linha reabre a folha com a recusa.
+        if (leaving.current && identity.current === key) keptSet<Failure | null>(failed, { text: cause(e), halted: conflict(e) });
+        return;
+      }
       if (conflict(e)) { halted = true; setTerminal(true); }
       setError(cause(e));
     };
@@ -68,7 +109,7 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
     };
     function finish(next: ClaudeLoginStep) {
       if (confirmed && !active()) return;
-      confirmed = true; needed = false; halted = true; stopReading();
+      confirmed = true; setNeeded(false); halted = true; stopReading();
       if (!active()) return;
       setStep(next); setTerminal(true); setError('');
       void (async () => {
@@ -88,6 +129,8 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
         if (next.etapa === 'concluido') { finish(next); return; }
         setStep(next);
         if (next.etapa === 'idle') {
+          // O servidor já não tem a tentativa (prazo, reinício): a linha da conta não a reabre mais.
+          setNeeded(false);
           halted = true; setTerminal(true); setError(m.erro_login_sem_tentativa());
         } else timer = setTimeout(() => void read(), 2000);
       } catch (e) { if (active() && generation === version) report(e); }
@@ -100,9 +143,10 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
       try {
         await enqueue(writeKey, async () => {
           if (!active()) return;
-          needed = true;
+          setNeeded(true);
           const result = await startClaudeAccountLoginForServer(target, label);
-          if (result.ok !== true) throw new Error(m.contas_login_nao_confirmado());
+          // Recusa respondida: nada abriu no servidor.
+          if (result.ok !== true) { setNeeded(false); throw new Error(m.contas_login_nao_confirmado()); }
           started = true;
         });
       } catch (e) { report(e); }
@@ -119,11 +163,13 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
         const result = await enqueue(writeKey, async () => {
           const result = await submitClaudeAccountLoginCodeForServer(target, label, value.trim());
           if (result.ok !== true) throw new Error(m.contas_login_nao_confirmado());
-          // A limpeza enfileirada pelo unmount já precisa saber que a conta entrou.
-          confirmed = true; needed = false;
+          // A limpeza enfileirada pela troca de máquina já precisa saber que a conta entrou.
+          confirmed = true; setNeeded(false);
           return result;
         });
-        if (active()) finish({ etapa: 'concluido', url: null, email: result.email ?? null, plano: result.plano ?? null });
+        const step: ClaudeLoginStep = { etapa: 'concluido', url: null, email: result.email ?? null, plano: result.plano ?? null };
+        if (active()) finish(step);
+        else keptSet(finished, step);
       } catch (e) { report(e); }
       finally { writing = false; if (active()) setBusy(null); }
     }
@@ -135,17 +181,17 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
       let restarted = false;
       try {
         await enqueue(writeKey, async () => {
-          if (needed) {
+          if (needed()) {
             const result = await cancelClaudeAccountLoginForServer(target, label);
             if (result.ok !== true) throw new Error(m.contas_login_nao_confirmado());
-            needed = false;
+            setNeeded(false);
           }
           if (!active()) return;
           halted = false; setTerminal(false); setStep(null); setCode('');
           if (restart) {
-            setBusy('start'); needed = true;
+            setBusy('start'); setNeeded(true);
             const result = await startClaudeAccountLoginForServer(target, label);
-            if (result.ok !== true) throw new Error(m.contas_login_nao_confirmado());
+            if (result.ok !== true) { setNeeded(false); throw new Error(m.contas_login_nao_confirmado()); }
             restarted = true;
           }
         });
@@ -170,19 +216,50 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
     }
     handlers.current = { read: () => void read(true), submit: value => void submit(value),
       cancel: (restart, dismissed) => void cancel(restart, dismissed), external: (copy, url) => void external(copy, url) };
+    // Voltando com a tentativa aberta: espera o que estava em curso (início, código) e relê o passo, sem abrir outra.
+    async function resume() {
+      setBusy('start');
+      await enqueue(writeKey, async () => {}).catch(() => {});
+      if (!active()) return;
+      setBusy(null);
+      // O código enviado pela folha anterior pode ter concluído durante a espera. O servidor não guarda o fim (relido
+      // daria 'idle'): vale o guardado, que sai para a linha da conta não reabrir a folha depois de Concluir.
+      const ended = keptGet<ClaudeLoginStep | null>(finished, null);
+      keptSet(finished, null);
+      if (ended) finish(ended);
+      else void read();
+    }
     setStep(null); setCode(''); setError(''); setTerminal(false);
-    void start();
+    const ended = keptGet<ClaudeLoginStep | null>(finished, null);
+    const failure = keptGet<Failure | null>(failed, null);
+    if (failure) {
+      keptSet<Failure | null>(failed, null);
+      halted = failure.halted; setTerminal(failure.halted); setError(failure.text);
+    }
+    if (ended) { keptSet(finished, null); finish(ended); }
+    else if (needed()) void resume();
+    else if (failure) setBusy(null);
+    else void start();
     const listener = AppState.addEventListener('change', state => { if (state === 'active') void read(true); });
+    // `open`: lido na hora da troca de servidor, que zera o guardado antes de a fila chegar aqui.
+    const abandon = (open?: boolean) => void enqueue(writeKey, async () => {
+      if (!(open ?? needed()) || confirmed) return;
+      const result = await cancelClaudeAccountLoginForServer(target, label);
+      if (result.ok !== true) throw new Error(m.contas_login_nao_confirmado());
+      setNeeded(false);
+    }).catch(e => {
+      Alert.alert(m.contas_login_titulo({ nome: label }), `${m.contas_login_servidor({ nome: target.label })}\n${cause(e)}`);
+    });
+    // Trocar de servidor cancela, com a folha aberta ou já fechada; a folha que voltar assume o lugar desta.
+    const unregister = keptOnServerSwitch(key, () => abandon(needed()));
     return () => {
       disposed = true; stopReading(); listener.remove();
-      void enqueue(writeKey, async () => {
-        if (!needed || confirmed) return;
-        const result = await cancelClaudeAccountLoginForServer(target, label);
-        if (result.ok !== true) throw new Error(m.contas_login_nao_confirmado());
-        needed = false;
-      }).catch(e => {
-        Alert.alert(m.contas_login_titulo({ nome: label }), `${m.contas_login_servidor({ nome: target.label })}\n${cause(e)}`);
-      });
+      keptSet<number>(open, (n) => Math.max(0, n - 1), 0);
+      const now = useServers.getState().active();
+      // Sair da tela não cancela.
+      if (leaving.current && now && serverScope(now) === serverScope(target)) return;
+      unregister();
+      abandon();
     };
   }, [server.id, server.baseUrl, server.token, label]);
 

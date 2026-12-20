@@ -2,13 +2,14 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { AntigravityContaLogin } from './AntigravityContaLogin';
+import { AntigravityContaLogin, abandonAntigravityLogin } from './AntigravityContaLogin';
 import { onAntigravitySignedIn } from '../accounts/antigravitySignal';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const calls = vi.hoisted(() => ({
   create: vi.fn(), start: vi.fn(), read: vi.fn(), submit: vi.fn(), cancel: vi.fn(),
   open: vi.fn(), copy: vi.fn(), paste: vi.fn(), foreground: undefined as undefined | ((state: string) => void),
+  active: null as null | { id: string; label: string; baseUrl: string; token: string },
 }));
 const server = { id: 'b', label: 'B', baseUrl: 'https://b.local', token: 'test' };
 const link = 'https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback';
@@ -18,6 +19,7 @@ const accounts = [
 ];
 
 vi.mock('expo-linking', () => ({ openURL: calls.open }));
+vi.mock('../../stores/servers', () => ({ useServers: { getState: () => ({ active: () => calls.active }) } }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: calls.copy, getStringAsync: calls.paste }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children, open }: { children: ReactNode; open?: boolean }) => open === false ? null : createElement('div', null, children) }));
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
@@ -48,6 +50,7 @@ vi.mock('@hangar/core', async original => ({
 beforeEach(() => {
   for (const call of [calls.create, calls.start, calls.read, calls.submit, calls.cancel, calls.open, calls.copy, calls.paste]) call.mockReset();
   calls.foreground = undefined;
+  calls.active = server;
   calls.start.mockResolvedValue({ attempt_id: 'a1', estado: 'iniciando' });
   calls.read.mockResolvedValue(waiting);
   calls.submit.mockResolvedValue({ ok: true });
@@ -149,7 +152,54 @@ describe('AntigravityContaLogin', () => {
       expect(view.container.textContent).toContain('código errado');
       expect(view.container.textContent).toContain(link);
     } finally { await act(async () => view.root.unmount()); }
-    expect(calls.cancel).toHaveBeenCalledWith(server, 'default', 'a1');
+    // Sair da tela não cancela: o servidor encerra a tentativa abandonada sozinho.
+    expect(calls.cancel).not.toHaveBeenCalled();
+  });
+
+  it('sair e voltar: o login continua, a volta relê o passo sem abrir outro e o código digitado some', async () => {
+    const first = mount({ accountId: 'default' });
+    await first.render();
+    await flush();
+    await type(first.container, m.contas_login_codigo(), '4/0AVG');
+    await act(async () => first.root.unmount());
+    expect(calls.cancel).not.toHaveBeenCalled();
+    const reads = calls.read.mock.calls.length;
+
+    const back = mount({ accountId: 'default' });
+    try {
+      await back.render();
+      await flush();
+      expect(calls.start).toHaveBeenCalledTimes(1);
+      expect(calls.read.mock.calls.length).toBeGreaterThan(reads);
+      expect(back.container.textContent).toContain(link);
+      expect(back.container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${m.contas_login_codigo()}"]`)?.value).toBe('');
+    } finally { await act(async () => back.root.unmount()); }
+  });
+
+  it('trocar de máquina com a folha aberta cancela a tentativa, que ninguém mais leria', async () => {
+    const view = mount({ accountId: 'default' });
+    await view.render();
+    await flush();
+    calls.active = { id: 'c', label: 'C', baseUrl: 'https://c.local', token: 'other' };
+    await act(async () => view.root.unmount());
+    expect(calls.cancel).toHaveBeenCalledExactlyOnceWith(server, 'default', 'a1');
+  });
+
+  it('folha largada pela página: a tentativa viva é cancelada e o próximo Entrar começa outra', async () => {
+    const first = mount({ accountId: 'default' });
+    await first.render();
+    await flush();
+    await act(async () => first.root.unmount());
+    expect(calls.cancel).not.toHaveBeenCalled();
+    await act(async () => abandonAntigravityLogin(server, 'default'));
+    expect(calls.cancel).toHaveBeenCalledExactlyOnceWith(server, 'default', 'a1');
+
+    const next = mount({ accountId: 'default' });
+    try {
+      await next.render();
+      await flush();
+      expect(calls.start).toHaveBeenCalledTimes(2);
+    } finally { await act(async () => next.root.unmount()); }
   });
 
   it('Cancelar encerra a tentativa no servidor antes de fechar; falha ao cancelar não fecha', async () => {

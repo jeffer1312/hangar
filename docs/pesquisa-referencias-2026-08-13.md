@@ -11,7 +11,7 @@
 > viva ao lado) e vira nível do drill-down no celular, escopo de diff selecionável, e a aba
 > **Arquivos** no modal de Git do celular.
 >
-> Plano arquivado em `docs/superpowers/plans/feitos/2026-08-15-arvore-de-arquivos-e-diff.md`;
+> Plano arquivado em `docs/planos/feitos/2026-08-15-arvore-de-arquivos-e-diff.md`;
 > retrospectiva em `~/.claude/orq-retros/2026-08-15-arv.md`.
 >
 > **O resto do backlog continua valendo** — leia o que vem abaixo como pendente, menos este item.

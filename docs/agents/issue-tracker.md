@@ -6,19 +6,19 @@ existiam antes destas skills:
 
 | O quê | Onde | Quem mais lê |
 |---|---|---|
-| Spec / research | `docs/superpowers/specs/<AAAA-MM-DD>-<slug>.md` | o plano cita o arquivo |
-| Plano com os tickets | `docs/superpowers/plans/<AAAA-MM-DD>-<slug>.md` | `backend/app/planprog.py`, `skills/orquestrar` |
-| Plano concluído | `docs/superpowers/plans/feitos/` | arquivo morto |
+| Spec / research | `docs/specs/<AAAA-MM-DD>-<slug>.md` | o plano cita o arquivo |
+| Plano com os tickets | `docs/planos/<AAAA-MM-DD>-<slug>.md` | `crates/hangar-server/src/list/plan.rs`, `skills/orquestrar` |
+| Plano concluído | `docs/planos/feitos/` | arquivo morto |
 
-**Por que não `.scratch/` nem GitHub Issues:** o próprio app lê esse diretório. `planprog.py`
-varre `docs/superpowers/plans/` e alimenta a barra de progresso do plano (chip 📋 no celular,
+**Por que não `.scratch/` nem GitHub Issues:** o próprio app lê esse diretório. O servidor
+varre `docs/planos/` (e `docs/superpowers/plans/`, a pasta padrão do plugin Superpowers) e alimenta a barra de progresso do plano (chip 📋 no celular,
 barra segmentada no card). E `skills/orquestrar` recorta a Task da vez desse mesmo
 arquivo para entregar ao executor. Ticket publicado em outro lugar sai do campo de visão das duas
 coisas.
 
 ## O formato — ele não é livre
 
-`planprog.py` casa duas expressões regulares, e o plano só aparece na barra se respeitar as duas
+O servidor casa duas expressões regulares, e o plano só aparece na barra se respeitar as duas
 **exatamente**:
 
 ```
@@ -36,9 +36,9 @@ coisas.
 
 ## Quando uma skill disser "publique no issue tracker"
 
-- **`/to-spec`** → escreve `docs/superpowers/specs/<AAAA-MM-DD>-<slug>.md`.
+- **`/to-spec`** → escreve `docs/specs/<AAAA-MM-DD>-<slug>.md`.
 - **`/to-tickets`** → **não** escreve um arquivo por ticket. Cada ticket vira uma
-  `### Task <n>: …` dentro de **um** arquivo de plano em `docs/superpowers/plans/`, com os Steps
+  `### Task <n>: …` dentro de **um** arquivo de plano em `docs/planos/`, com os Steps
   dela como `- [ ] **Step <n>: …**`. As arestas de bloqueio viram a **ordem** das Tasks mais uma
   seção no topo do plano dizendo o que corre em paralelo e o que é serial (o precedente é
   `## Lotes — o que corre em paralelo`, em `feitos/2026-08-15-arvore-de-arquivos-e-diff.md`).

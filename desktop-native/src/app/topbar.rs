@@ -41,7 +41,7 @@ fn shrinking(el: impl IntoElement) -> Div {
 /// Minimizar, maximizar e fechar do Windows, desenhados na barra do app. A área de cada um é marcada para o sistema, que
 /// cuida do clique e do menu de encaixe do Windows 11; por isso não há `on_click` aqui, nem `stop_propagation`: apertar
 /// consumido pelo GPUI nunca vira clique de botão do sistema.
-fn window_buttons(window: &Window, floating: bool) -> Div {
+pub(super) fn window_buttons(window: &Window, floating: bool) -> Div {
     let button = |id: &'static str, icon: IconName, area: WindowControlArea, close: bool| div().id(id)
         .w(px(46.)).h_full().flex().items_center().justify_center().text_color(theme::muted())
         .hover(move |el| if close { el.bg(gpui::rgb(0xc42b1c)).text_color(gpui::white()) } else { el.bg(theme::hover()).text_color(theme::text()) })

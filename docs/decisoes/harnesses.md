@@ -2036,6 +2036,31 @@ Medido no `agy` 1.5.16, Linux, em sessões abertas pelo Hangar desta máquina.
   máquina tem ~37 KB, então o `AGENTS.md` ligado a ele chega cortado (o fim, com o bloco das sessões-irmãs,
   fica de fora). O aviso de `SessionStart` cobre o que o `agy` precisa do Hangar.
 
+## Antigravity como motor da rodada do Assistente (17/12/2026)
+
+Medido com `agy` 1.5.32 na conta padrão, `agy acp` com o ambiente do Hangar sem navegador (`SSH_CONNECTION` falso,
+`AGY_ACP_FORCE_FILE_STORAGE=1`, `BROWSER=true`, sem `DISPLAY`), cliente ACP de teste respondendo as permissões,
+pasta de trabalho temporária e um MCP HTTP de teste. Seis conversas curtas, cerca de 1,1 milhão de tokens somados
+(`usage` do fim de cada turno), a maior parte lida do cache.
+
+- **MCP por HTTP com cabeçalho:** o `initialize` anuncia `mcpCapabilities.http: true`; `session/new` com
+  `mcpServers: [{type: "http", name: "assistant", url, headers: [{name: "Authorization", value: "Bearer …"}]}]` leva o
+  cabeçalho em todo pedido (`server/discover`, `initialize`, `tools/list`, `tools/call`, `DELETE` no fim).
+- **Pede permissão (`session/request_permission`, opções `allow`/`deny`):** toda ferramenta MCP, de qualquer servidor,
+  com `rawInput.ServerName` e `ToolName`; `run_command` (inclusive o `curl` que ele usa para abrir URL); ler ou
+  escrever arquivo na home fora das pastas dele. O `deny` encerra o turno na hora (`end_turn`, resposta vazia).
+- **Não pede:** ler arquivo da pasta de trabalho e das pastas internas do `agy` (`~/.gemini/antigravity-cli/…`),
+  escrever em `/tmp` (fora da pasta de trabalho também), `search_web` (a busca roda e o texto volta ao modelo) e
+  `schedule`, que segurou o turno por 6 min até o cliente encerrar.
+- **MCP `hangar` da conta:** o do `mcp_config.json` aparece na sessão sem ferramenta habilitada
+  (`tool who_am_i is not enabled for server hangar`), e de todo modo passaria pela permissão.
+- **Modo `plan`** (`session/set_mode`): o modelo não chama nem o MCP; só escreve um plano em
+  `~/.gemini/antigravity-cli/brain/`. Não serve para a rodada.
+- **Decisão do dono:** o Antigravity entra no Assistente com isolamento parcial. O Hangar libera só a permissão do
+  servidor `assistant` e recusa o resto; a rodada do `agy` conta como lida de terceiros desde o início (a busca na web
+  entra sem o servidor saber), então toda ação dela vira cartão; `schedule` cancela o turno; a recusa que encerra o
+  turno vira o motivo da rodada.
+
 ## Antigravity conserva o contexto injetado na retomada (13/12/2026)
 
 No Linux, com conta real, o `agy` 1.5.30 reproduziu três códigos de teste enviados por
@@ -2528,7 +2553,7 @@ trabalho de fundo, hook ou status não renovam o cache e deixavam a conta atrasa
 O motor do Claude sem terminal (`crates/hangar-claude-engine/src/claude.rs`) jogava fora, no `_ => return` de `on_system`,
 eventos que o terminal mostra: nova tentativa da API, MCP e plugin que não subiram, hooks, avisos da
 CLI, troca de modelo por recusa. O `terminal_reason` do `result` também não aparecia. Plano e decisões:
-`docs/superpowers/plans/2026-11-02-claude-avisos-sem-terminal.md`.
+`docs/planos/2026-11-02-claude-avisos-sem-terminal.md`.
 
 | Evento | Canal |
 |---|---|
@@ -2561,7 +2586,7 @@ só ao diário como `system/*`.
 ## Avisos do Claude com terminal pelo transcript (02/11/2026)
 
 O usuário vetou ler a tela do terminal para isso ("ler da tela é sempre um caminho ruim"); o que não sai
-por transcript ou plugin ficou de fora. Plano: `docs/superpowers/plans/2026-11-02-claude-avisos-com-terminal.md`.
+por transcript ou plugin ficou de fora. Plano: `docs/planos/2026-11-02-claude-avisos-com-terminal.md`.
 
 | Aviso | Fonte no transcript | Nota |
 |---|---|---|
@@ -2902,7 +2927,7 @@ provar que ele acontece.
 ## Codex com terminal no Rust: adoção e dono único
 
 (11/10/2026, branch `Hangar-rust`, contrato interno 52; desenho
-[`2026-10-10-conversation-permissions-rust-design.md`](../superpowers/specs/2026-10-10-conversation-permissions-rust-design.md).)
+[`2026-10-10-conversation-permissions-rust-design.md`](../specs/2026-10-10-conversation-permissions-rust-design.md).)
 Antes, a tabela de escritas entregava o Codex com terminal ao Python, que mantinha um cliente
 WebSocket próprio no app-server do pane. Agora o Rust é o único cliente Hangar dessa sessão, além
 da TUI. A fronteira com o Python está em
@@ -7197,3 +7222,9 @@ Hangar em toda sessão da bancada (`HANGAR_MEMORY_BETA` no Claude, hooks de lemb
 `user` eles seguiam ligados e cada hook ou tool só colhia `memory_disabled`. A memória de conversas do próprio harness
 (Claude, Codex) segue como antes: no `user`, a escolha do usuário; desligada no `clean` e no `user_no_memory`. O
 app-server compartilhado do Codex não muda: o `user` segue nele.
+
+Os projetos que já existiam saem pelo esquecimento de projeto (`POST /api/memory/forget` com `{"ids": [...]}`), que
+limpa todas as máquinas. O rótulo "agent" sozinho não basta para escolher os ids, porque vem do nome da pasta e um
+projeto comum pode ter o mesmo nome. Entra só o id cujo caminho gravado no registro (`path`) é de uma rodada da
+bancada (`<trabalho>/<rodada>/<caso>/agent`); o id sem caminho gravado se confere pelas notas antes de entrar. Apagar as pastas numa só não basta, a sincronização as recria. Ver
+[plataforma.md](plataforma.md#esquecer-projeto-da-memória-em-toda-a-frota-18122026).

@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use hangar_scheduled_tasks::{Outcome, Schedule, Status, Store, Target, TaskInput};
+use hangar_scheduled_tasks::{Outcome, Schedule, Status, Store, Target, TaskInput, Visibility};
 fn at(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
 }
@@ -14,6 +14,7 @@ fn input() -> TaskInput {
             worktree: false,
             base: None,
         },
+        visibility: Visibility::Visible,
     }
 }
 #[test]

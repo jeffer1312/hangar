@@ -35,7 +35,7 @@ pub(super) struct SettingsUi {
     pending: Option<Pending>,
     pub(super) sync: Remote<SyncStatus>,
     /// A conexão e o projeto de onde veio o estado das máquinas.
-    sync_for: Option<(u64, String)>,
+    pub(super) sync_for: Option<(u64, String)>,
     syncing: bool,
     /// "Guardar para quem está desligada" desligado: espera a confirmação.
     stop_hosting: bool,
@@ -283,7 +283,7 @@ impl Hangar {
     fn settle_memory_saving(&mut self, panel: Option<&Entity<Panel>>, dream: Option<&Entity<DreamPage>>, cx: &mut Context<Self>) {
         let Some(pending) = &self.settings_ui.memory_page.settings.pending else { return };
         let outcome = match &pending.on {
-            Waiting::Panel => panel.map(|p| p.read(cx)).and_then(|p| (!p.busy()).then(|| p.failure().is_none() && p.storage_error.is_none())),
+            Waiting::Panel => panel.map(|p| p.read(cx)).and_then(|p| (!p.busy()).then(|| p.failure().is_none() && p.storage_error.is_none() && !p.write_failed)),
             Waiting::Dream(key) => dream.map(|d| d.read(cx)).and_then(|d| (!d.busy.contains(key)).then(|| d.field_error.is_none() && d.failed.as_ref() != Some(key))),
         };
         let Some(ok) = outcome else {

@@ -22,6 +22,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Markdown NUNCA aparece cru.** Todo `.md` exibido passa por `renderMarkdown`. Um `<pre>` com
   `**` e `##` à mostra é bug, não estilo.
 - **Tela ou lista nova trata os quatro estados: carregando, vazio, erro e sucesso.**
+- **Configurações: começou, continua; saiu e voltou, a tela mostra como está ou como terminou.** Ação em voo,
+  resultado, erro e texto digitado moram fora do ciclo de abrir e sair da página: no nativo, num campo do `Hangar` ou
+  numa entidade guardada pela conexão (`Hangar::kept_page`); no Expo, num store zustand pela chave do servidor, como
+  `features/plugins/store.ts`. Abrir relê do servidor por baixo do que está na tela, sem apagar o resultado da última
+  ação; sair apaga só senha, código, chave e cookie digitados e a senha revelada; trocar de servidor zera. Ação que não
+  pode seguir sem a tela avisa antes de sair.
+  [Decisão](#configurações-começou-continua-saiu-e-voltou-a-tela-mostra-17122026).
 - **As linhas de "O que ele conferiu" (`Round.steps`) são texto do servidor em pt-BR e não viram
   chave**, como as mensagens do Assistente: título e detalhe chegam prontos e os clientes só
   desenham. O que é da tela em volta delas (rótulos, "Detalhes técnicos") continua em `m.<chave>()`.
@@ -118,6 +125,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   janela). Sem ícone de pé ou sem hospedeiro de bandeja, fechar encerra: o app nunca fica vivo e
   invisível. No Wayland esconder troca os objetos xdg na mesma superfície; só desmapear com
   buffer nulo não volta no Hyprland.
+- **Mock de tela nativa é a folha da galeria (`desktop-native/tools/galeria.sh`), não HTML.**
+  HTML só entra na primeira rodada de direção visual; a partir da implementação, a referência
+  aprovada são os prints reais do app em `desktop-native/mocks/<tela>/<estado>.png`, gerados pela
+  galeria com dados falsos, PNG + vídeo curto por estado (em `libx264rgb` lossless → `yuv420p`
+  BT.709, num monitor sem foco) e folhas lado a lado. PR que muda uma tela com mock aprovado traz
+  a folha mock × app na descrição e atualiza os prints aprovados quando a mudança for intencional.
+  [Decisão](#mock-de-tela-nativa-é-a-folha-da-galeria-19122026) · [Como usar e adicionar tela](../../desktop-native/tools/galeria.md).
 
 ### App Expo
 
@@ -273,6 +287,53 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Mock de tela nativa é a folha da galeria (19/12/2026)
+
+Na implementação do assistente de instalação (PR #1096), o mock aprovado estava só em HTML
+(`mock-autocontido.html`). A primeira entrega compilou e passou nos 175 testes unitários, mas ao
+abrir na DELPHI-02 faltavam layout, ícones, linha contínua, botões em pílula e animações — e uma
+regra silenciosa do `ButtonCustomVariant` no `gpui-component` diluía botões primários a 20% de
+opacidade (e `.hover(...)` duplicado em `Button` só deu panic rodando a tela real).
+
+Por isso o fluxo de tela nativa mudou: HTML serve só para a primeira rodada de direção visual;
+a referência viva de toda tela aprovada é a folha da galeria (`desktop-native/tools/galeria.sh`),
+com os prints aprovados versionados em `desktop-native/mocks/<tela>/<estado>.png` e vídeo curto
+compilado por rodada.
+
+Duas armadilhas da captura medidas na mesma rodada e travadas no script:
+- **Foco e mouse:** chamar `focusmonitor`/`focus workspace` puxava o cursor do dono. O script agora
+  escolhe um monitor sem foco (preferindo `sdrSaturation == 1`) e abre a janela com
+  `silent; noinitialfocus; nodim`.
+- **Cor do vídeo:** o `wf-recorder` padrão gravava em `yuvj420p` (`color_range=pc`,
+  `color_space=unknown`), deslocando o preto real `srgb(18,16,19)` (medido no PNG e na janela real)
+  para cinza lavado `srgb(32,29,32)`. Gravando em `libx264rgb` (`crf=0`) e convertendo uma vez com
+  `ffmpeg` (`scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p` e tags BT.709),
+  o quadro decodificado voltou a medir `srgb(16,13,17)` (diferença de 0 a 2 canais contra o PNG).
+
+Medição da rodada completa com 15 estados (PNG + vídeo + folhas): `1m 45s` editando 1 arquivo de
+tela (`54.2s` build incremental + `41.4s` captura + `9.3s` folhas) e `2m 17s` editando vários
+arquivos + mensagens (`82.4s` build + `47.0s` captura + `7.3s` folhas).
+
+## Configurações: começou, continua; saiu e voltou, a tela mostra (17/12/2026)
+
+Issue #1076. No nativo, Plugins, Integrações e Cofre eram descartados a cada troca de página e renasciam vazios, e as
+outras páginas zeravam o próprio estado ao abrir ou ao sair. Reproduzido num app e num servidor isolados: instalar um
+plugin, ir a Geral e voltar trazia "Carregando plugins…", sem sinal da instalação, com a aba e o filtro perdidos. O
+servidor terminava o trabalho; a resposta chegava a uma página que não existia mais. No Integrações, o "Conectar" criava
+o item e o login não abria, porque o segundo passo dependia da resposta do primeiro na página descartada.
+
+O que mudou: as três páginas ficam vivas pela conexão e, ao voltar, relêem por baixo do que está na tela, sem apagar
+resultado e erro; Contas, Convidados, Máquinas, Sessões, Diário, Connect, Sincronização, Atalhos, Orquestração, Computador e Memória
+deixaram de zerar ao abrir ou sair. Sair apaga só segredos digitados e a senha revelada do Cofre.
+
+Login do Claude e do Antigravity: sair da página deixou de cancelar, por decisão do dono. O Antigravity já se encerra em
+10 min no servidor. O Claude segura uma trava exclusiva da conta e uma janela escondida do CLI, sem prazo; ganhou o mesmo
+prazo de 10 min (`LOGIN_ABANDONED` em `claude_login.rs`), que espera a confirmação de um código já enviado. Fecha
+pela leitura do passo, quando alguém lê, e por um relógio no servidor, porque o celular para de ler ao sair da tela. O
+relógio guarda só referências fracas: a primeira versão guardava uma cópia do serviço e prendia a tentativa (e a trava
+da conta) depois de o serviço acabar.
+Trocar de servidor continua cancelando.
 
 ## O que ele conferiu é texto do servidor em pt-BR (17/12/2026)
 
@@ -1697,7 +1758,7 @@ também sai no campo `cdp_local` do sidecar da sessão.
 
 ## Página da conversa no Windows: WebView2 fora da tela (14/10/2026)
 
-Prova da Task 9 de `docs/superpowers/plans/2026-10-07-paginas-na-conversa.md`, na DELPHI-02
+Prova da Task 9 de `docs/planos/2026-10-07-paginas-na-conversa.md`, na DELPHI-02
 (Windows Server 2025, VM sem GPU, WebView2 155.0.4283.45), pelo navegador da sessão do app nativo
 e pelo `/cdp` da tela remota (os mesmos `Page.startScreencast`/`screencastFrameAck` e
 `Input.dispatchMouseEvent` que o modo página usaria):

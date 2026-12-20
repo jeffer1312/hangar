@@ -22,6 +22,7 @@ impl Hangar {
     /// continuarem. Reabrir pelo menu reaproveita `setup_hidden`.
     pub(in crate::app) fn hide_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.setup_hidden = self.setup.take();
+        if let Some(hidden) = &self.setup_hidden { hidden.update(cx, |wizard, cx| wizard.set_hidden(true, cx)); }
         // O foco ficaria no assistente escondido: as teclas do app não chegariam.
         if self.api.is_none() { self.open_connection(window, cx); } else { self.root_focus.focus(window, cx); }
         cx.notify();
@@ -73,7 +74,10 @@ impl Hangar {
         if self.setup.is_some() || !supported() { return; }
         // O escondido volta como estava: nunca dois assistentes nem duas execuções.
         if let Some(hidden) = self.setup_hidden.take() {
-            hidden.update(cx, |wizard, cx| wizard.focus.focus(window, cx));
+            hidden.update(cx, |wizard, cx| {
+                wizard.focus.focus(window, cx);
+                wizard.set_hidden(false, cx);
+            });
             self.setup = Some(hidden);
             cx.notify();
             return;

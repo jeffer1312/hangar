@@ -1,7 +1,6 @@
 //! Sincronização deste servidor: estado lido da rota de setup e ações que preservam a conta.
 use super::*;
 use super::device::Remote;
-use super::server_config::chip;
 use super::settings::{settings_alert_banner, settings_box, Page, PageHeader, SettingsPage};
 use base64::{Engine as _, engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}};
 use hangar_connect_client::crypto;
@@ -102,14 +101,18 @@ impl Hangar {
         }
     }
 
+    /// Página aberta: relê o estado. O resultado e o erro da última gravação e o usuário digitado ficam; a troca de
+    /// conexão é que zera tudo.
     pub(super) fn sync_opened(&mut self, cx: &mut Context<Self>) {
-        let (seq, save_seq, saving) = (self.sync.setup.seq, self.sync.save_seq, self.sync.saving);
-        self.sync = Sync { save_seq, saving, ..Sync::default() };
-        self.sync.setup.seq = seq;
+        self.sync.copied = false;
         self.load_sync(cx);
     }
 
-    pub(super) fn sync_page_left(&mut self) { self.sync.form = None; }
+    /// As senhas digitadas não ficam fora da página.
+    pub(super) fn sync_page_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &self.sync.form else { return };
+        for input in [form.password.clone(), form.confirmation.clone()] { input.update(cx, |input, cx| input.set_value("", window, cx)); }
+    }
 
     fn sync_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sync.form.is_some() || self.settings != Some(Page::Sync) { return; }
@@ -230,7 +233,7 @@ impl Hangar {
     pub(super) fn render_sync(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         // A falha de gravar vale para a página toda: fica no cabeçalho, à vista de qualquer botão que a causou.
         let write_error = self.sync.error.clone().filter(|_| self.api.is_some());
-        let header = PageHeader::new(Page::Sync.title()).badge(chip(tr("server_scope"), theme::muted(), theme::inset()))
+        let header = PageHeader::new(Page::Sync.title())
             .lead(tr("sync_config_ganho"))
             .when_some(write_error, |header, error| header.note(settings_alert_banner(theme::Alert::Danger, error)
                 .id("sync-write-error").role(Role::Alert)));

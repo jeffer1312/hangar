@@ -12,7 +12,7 @@ export function tourText(id: string): { title: string; body: string } {
   // Passo que virou dica ("tour-search") fala como o passo.
   switch (id.replace(/^tour-/, '')) {
     case 'settings-tutorials': return { title: m.mobile_tour_tip_settings_tutorials_title(), body: m.mobile_tour_tip_settings_tutorials_body() };
-    case 'settings-groups': return { title: m.native_tour_tip_settings_groups_title(), body: m.native_tour_tip_settings_groups_body() };
+    case 'settings-groups': return { title: m.native_tour_tip_settings_groups_title(), body: m.mobile_tour_tip_settings_groups_body() };
     case 'api-keys': return { title: m.native_tour_tip_api_keys_title(), body: m.native_tour_tip_api_keys_body() };
     case 'resource-catalog': return { title: m.native_tour_tip_catalog_title(), body: m.native_tour_tip_catalog_body() };
     case 'new': return { title: m.native_tour_new_title(), body: m.mobile_tour_new_body() };
@@ -32,6 +32,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'session-description': return { title: m.mobile_tour_tip_session_description_title(), body: m.mobile_tour_tip_session_description_body() };
     case 'codex-hooks': return { title: m.native_tour_tip_codex_hooks_title(), body: m.mobile_tour_tip_codex_hooks_body() };
     case 'limit_switch': return { title: m.mobile_tour_tip_limit_switch_title(), body: m.mobile_tour_tip_limit_switch_body() };
+    case 'assistant-engines': return { title: m.mobile_tour_tip_assistant_engines_title(), body: m.mobile_tour_tip_assistant_engines_body() };
     case 'memory-team': return { title: m.mobile_tour_memory_team_title(), body: m.mobile_tour_memory_team_body() };
     case 'memory-first-prompt': return { title: m.mobile_tour_first_prompt_title(), body: m.mobile_tour_first_prompt_body() };
     case 'memory-sync': return { title: m.mobile_tour_memory_sync_title(), body: m.mobile_tour_memory_sync_body() };

@@ -5,6 +5,7 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AccountDevice, ConnectMachine, Server } from '@hangar/core';
 import { CheckRow } from '../config/CheckRow';
+import { keptClear, useKept, useKeptPage } from '../config/keptState';
 import { InfoNotice } from '../config/InfoNotice';
 import { Pill } from '../config/PageHeader';
 import { SectionCard } from '../config/SectionCard';
@@ -472,7 +473,9 @@ function DeleteAccountSheet({ onClose }: { onClose: () => void }) {
 function EmailSheet({ onClose, onConfirmed }: { onClose: () => void; onConfirmed: () => void }) {
   const name = useConnect((s) => s.account?.name ?? '');
   const title = useConnect((s) => (s.email?.email ? m.connect_email_change() : m.connect_email_add()));
-  const [email, setEmail] = useState('');
+  // O e-mail digitado volta com a folha, por conta; a senha não.
+  const k = useKeptPage('connect-email', name);
+  const [email, setEmail] = useKept(k('email'), '');
   const [password, setPassword] = useState('');
   // Para onde o código foi: a etapa seguinte e o reenviar usam este, não o campo.
   const [sentTo, setSentTo] = useState('');
@@ -488,7 +491,7 @@ function EmailSheet({ onClose, onConfirmed }: { onClose: () => void; onConfirmed
   };
   return <MachineSheet title={title} onClose={onClose}>
     <View style={machineStyles.content}>
-      {sentTo ? <EmailCodeStep name={name} email={sentTo} password={password} onDone={onConfirmed} onLater={onClose} /> : <>
+      {sentTo ? <EmailCodeStep name={name} email={sentTo} password={password} onDone={() => { keptClear(k('')); onConfirmed(); }} onLater={onClose} /> : <>
         <Field label={m.connect_email()} value={email} onChangeText={setEmail} editable={!action.busy} keyboardType="email-address"
           textContentType="emailAddress" autoComplete="email" returnKeyType="next" />
         <Field label={m.connect_email_current_password()} value={password} onChangeText={setPassword} editable={!action.busy} secureTextEntry

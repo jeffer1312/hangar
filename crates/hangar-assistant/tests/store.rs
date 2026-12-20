@@ -313,6 +313,49 @@ fn store_settings_save_keeps_the_stored_notes() {
 }
 
 #[test]
+fn store_settings_engines_keep_their_order_and_refuse_bad_entries() {
+    use hangar_api::assistant::{ENGINES_MAX, EngineProvider, EngineSlot};
+    let (dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let claude_b = dir.path().join(".claude-b").to_string_lossy().into_owned();
+    let slot = |provider, account: Option<&str>, model: &str| EngineSlot { provider, account: account.map(str::to_owned), model: model.into() };
+    let mut edit = store.settings().unwrap();
+    edit.engines = vec![
+        slot(EngineProvider::Codex, Some("trabalho"), "gpt-6"),
+        slot(EngineProvider::Claude, None, "sonnet"),
+        slot(EngineProvider::Claude, Some(&claude_b), "opus"),
+        slot(EngineProvider::Antigravity, Some("dono-gmail-com"), "gemini-4-neon-high"),
+    ];
+    let saved = store.save_settings(edit.clone(), now).unwrap();
+    assert_eq!(saved.engines, edit.engines);
+    assert_eq!(store.settings().unwrap().engines, edit.engines);
+    let mut agy = saved.clone();
+    agy.engines = vec![slot(EngineProvider::Antigravity, Some("default"), "")];
+    assert_eq!(store.save_settings(agy, now).unwrap().engines, [slot(EngineProvider::Antigravity, None, "")], "default é a conta padrão");
+
+    let refused = |engines: Vec<EngineSlot>| {
+        let mut bad = saved.clone();
+        bad.engines = engines;
+        store.save_settings(bad, now).unwrap_err().status
+    };
+    assert_eq!(refused(vec![slot(EngineProvider::Claude, None, "sonnet"), slot(EngineProvider::Claude, None, "opus")]), 400, "conta repetida");
+    assert_eq!(refused(vec![slot(EngineProvider::Claude, Some("conta-b"), "sonnet")]), 400, "conta Claude é a pasta");
+    assert_eq!(refused(vec![slot(EngineProvider::Codex, Some("../fora"), "gpt-6")]), 400);
+    assert_eq!(refused(vec![slot(EngineProvider::Codex, None, "gpt 6")]), 400, "modelo com espaço");
+    let mut custom = saved.clone();
+    custom.engines = vec![slot(EngineProvider::Codex, Some("local"), "llama3:8b"), slot(EngineProvider::Codex, None, "qwen/qwen3-coder")];
+    assert_eq!(store.save_settings(custom, now).unwrap().engines.len(), 2, "id do provedor próprio do Codex");
+    let mut default_model = saved.clone();
+    default_model.engines = vec![slot(EngineProvider::Codex, None, "")];
+    assert_eq!(store.save_settings(default_model, now).unwrap().engines[0].model, "", "vazio é o padrão do motor");
+    let many = (0..=ENGINES_MAX).map(|n| slot(EngineProvider::Codex, Some(&format!("c{n}")), "gpt-6")).collect();
+    assert_eq!(refused(many), 400);
+    assert_eq!(store.settings().unwrap().engines, [slot(EngineProvider::Codex, None, "")], "a recusa não grava");
+    let unknown: Result<Settings, _> = serde_json::from_value(serde_json::json!({"engines": [{"provider": "kimi", "model": "k3"}]}));
+    assert!(unknown.is_err(), "provedor desconhecido não entra");
+}
+
+#[test]
 fn store_delete_note_removes_it_and_unknown_id_is_404() {
     let (_dir, store) = open();
     let now = at("2026-12-15T12:00:00Z");
@@ -512,4 +555,32 @@ fn a_done_action_is_a_system_line_that_keeps_the_action() {
     assert_eq!(saved.kind, MessageKind::System);
     assert_eq!(saved.done, Some(done));
     assert!(saved.text.starts_with("Recado enviado para revisar"), "o cliente antigo lê o texto: {}", saved.text);
+}
+
+#[test]
+fn owner_message_persists_deduped_session_mentions_and_rejects_invalid_ones() {
+    let (_dir, store) = open();
+    let now = at("2026-12-19T12:00:00Z");
+    let mention = hangar_api::assistant::SessionMention {
+        token: "@delphi-02::api".into(),
+        target: "delphi-02::api".into(),
+        name: "api".into(),
+        machine: Some("delphi-02".into()),
+        machine_label: Some("Delphi 02".into()),
+    };
+    let saved = store
+        .add_owner_message_with_mentions("manda pra @delphi-02::api", Vec::new(), vec![mention.clone(), mention.clone()], now)
+        .unwrap();
+    assert_eq!(saved.mentions, vec![mention.clone()]);
+    let reloaded = store.messages(None, 1).unwrap().pop().unwrap();
+    assert_eq!(reloaded.mentions, vec![mention]);
+
+    let bad = hangar_api::assistant::SessionMention {
+        token: "sem-arroba".into(),
+        target: "api".into(),
+        name: "api".into(),
+        machine: None,
+        machine_label: None,
+    };
+    assert!(store.add_owner_message_with_mentions("oi", Vec::new(), vec![bad], now).is_err());
 }

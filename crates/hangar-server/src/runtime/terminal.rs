@@ -1784,8 +1784,12 @@ impl Executor {
                 // A dica que aparecer num turno novo não é desta mensagem: nenhuma tecla.
                 if !self.expected_work(payload) {return Ok(reply(id,Disposition::Rejected,json!({"code":"queue_steer_work_changed","cleanup":"not_needed"})));}
                 steered=driver.steer().await;
-                // Guardada na fila da CLI, sem dica para promover: o próprio turno a puxa.
-                if steered.disposition==input::Disposition::Deferred && self.entry_enqueued(&entry).await {queued=true; break;}
+                // Guardada na fila da CLI, sem dica para promover: o próprio turno a puxa. A dica que chegou junto com
+                // o `enqueue` ainda tem a vez.
+                if steered.disposition==input::Disposition::Deferred && self.entry_enqueued(&entry).await {
+                    steered=driver.steer().await;
+                    if steered.disposition==input::Disposition::Deferred {queued=true; break;}
+                }
             }
             return Ok(match if queued {input::Disposition::Accepted} else {steered.disposition} {
                 // Marcada antes da resposta: outro clique nela não aperta o ctrl+x ctrl+s de novo.
@@ -1845,12 +1849,15 @@ impl Executor {
             }
             steered=driver.steer().await;
             // A dica tem a vez: com ela o atalho corta o turno. Sem ela, a CLI que guardou a mensagem na fila dela
-            // a puxa na próxima pausa do turno.
+            // a puxa na próxima pausa do turno. A dica que chegou junto com o `enqueue` ainda é olhada.
             if steered.disposition==input::Disposition::Deferred && self.entry_enqueued(&entry).await {
-                // Sem a marca, a desistência por falta de prova daria como "não chegou" o que a CLI ainda tem na fila.
-                self.action(Action::SetDelivered {entry_id:entry.clone(),value:true,steered:true}).await?;
-                self.publish().await?;
-                return Ok(reply(id,Disposition::Accepted,json!({"steered":true,"drained":1})));
+                steered=driver.steer().await;
+                if steered.disposition==input::Disposition::Deferred {
+                    // Sem a marca, a desistência por falta de prova daria como "não chegou" o que a CLI ainda tem na fila.
+                    self.action(Action::SetDelivered {entry_id:entry.clone(),value:true,steered:true}).await?;
+                    self.publish().await?;
+                    return Ok(reply(id,Disposition::Accepted,json!({"steered":true,"drained":1})));
+                }
             }
         }
         // O ctrl+x ctrl+s pode ter ido sem se comprovar: nem "orientou" nem "a dica não veio", e quem clicou confere.

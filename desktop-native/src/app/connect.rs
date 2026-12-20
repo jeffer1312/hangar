@@ -21,7 +21,7 @@ const FULL_EVERY: u32 = 10;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Status { enabled: bool, running: bool, host: Option<String>, error: Option<String>, stage: Option<ConnectStage> }
 
-fn parse_status(value: Value) -> Result<Status, String> {
+pub(super) fn parse_status(value: Value) -> Result<Status, String> {
     let flag = |key: &str| value.get(key).and_then(Value::as_bool).ok_or_else(|| tr("invalid_response"));
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     // Passo ilegível não derruba o resto do estado.
@@ -43,15 +43,15 @@ fn phase(status: &Status) -> Phase {
 }
 
 /// Os passos da ligação, na ordem da lista na tela.
-const LINK_STEPS: [ConnectStep; 7] = [ConnectStep::SigningIn, ConnectStep::Registering, ConnectStep::DownloadingCaddy, ConnectStep::TunnelLogin,
+pub(super) const LINK_STEPS: [ConnectStep; 7] = [ConnectStep::SigningIn, ConnectStep::Registering, ConnectStep::DownloadingCaddy, ConnectStep::TunnelLogin,
     ConnectStep::StartingSite, ConnectStep::Certificate, ConnectStep::CheckingOutside];
 
 /// O cartão da página. A ligação andando ou parada num passo vale mais que a fase: o certificado e a conferência de fora
 /// andam com o túnel e o Caddy já de pé.
 #[derive(Clone, Debug, PartialEq)]
-enum Shown { Unlinked, Stopped, Steps { at: usize, download: Option<(u64, Option<u64>)> }, Starting, Failed { text: String, at: Option<ConnectStep> }, Ready }
+pub(super) enum Shown { Unlinked, Stopped, Steps { at: usize, download: Option<(u64, Option<u64>)> }, Starting, Failed { text: String, at: Option<ConnectStep> }, Ready }
 
-fn shown(status: &Status) -> Shown {
+pub(super) fn shown(status: &Status) -> Shown {
     let now = phase(status);
     if let Some(stage) = &status.stage {
         if let Some(at) = LINK_STEPS.iter().position(|step| *step == stage.step) {
@@ -130,7 +130,20 @@ pub(super) struct Device {
     #[serde(default)] test: bool,
 }
 
-fn parse_devices(value: Value) -> Result<Vec<Device>, String> {
+impl Device {
+    pub(super) fn id(&self) -> &str { &self.device_id }
+    pub(super) fn name(&self) -> &str { &self.name }
+    pub(super) fn install_code(&self) -> Option<&str> { self.install_code.as_deref() }
+    pub(super) fn created_at(&self) -> f64 { self.created_at }
+    pub(super) fn is_machine(&self) -> bool { self.kind == DeviceKind::Machine }
+    #[cfg(debug_assertions)]
+    pub(super) fn demo_pending(id: &str, name: &str, code: &str, created_at: f64) -> Self {
+        Self { device_id: id.into(), name: name.into(), status: DeviceStatus::Pending, kind: DeviceKind::Device, created_at,
+            approved_at: None, install_code: Some(code.into()), last_used: None, city: None, test: false }
+    }
+}
+
+pub(super) fn parse_devices(value: Value) -> Result<Vec<Device>, String> {
     let mut all: Vec<Device> = serde_json::from_value(value).map_err(|_| tr("invalid_response"))?;
     all.retain(|device| device.status != DeviceStatus::Gone);
     // O pedido esperando liberação é o que pede ação.
@@ -156,6 +169,12 @@ fn account_groups(devices: &[Device]) -> AccountGroups<'_> {
     groups
 }
 
+/// Os pedidos de acesso da conta, celulares e computadores esperando: os mesmos da faixa da página.
+pub(super) fn account_requests(devices: &[Device]) -> Vec<&Device> { account_groups(devices).requests }
+
+/// Os celulares já liberados na conta (não inclui PCs nem emuladores de teste).
+pub(super) fn account_approved_phones(devices: &[Device]) -> Vec<&Device> { account_groups(devices).phones }
+
 /// Sem uso conhecido conta como o mais antigo.
 fn used_at(device: &Device) -> f64 { device.last_used.unwrap_or(f64::MIN) }
 
@@ -178,6 +197,23 @@ pub(super) struct LocalDevice {
     #[serde(default)] peers_checked: bool,
     /// Desde quando o servidor grava o uso; servidor antigo não manda.
     #[serde(default)] tracked_since: Option<u64>,
+}
+
+impl LocalDevice {
+    pub(super) fn id(&self) -> &str { &self.device_id }
+    pub(super) fn name(&self) -> &str { &self.name }
+    pub(super) fn install_code(&self) -> Option<&str> { self.install_code.as_deref() }
+    pub(super) fn created_at(&self) -> Option<f64> { self.created_at.map(|ts| ts as f64) }
+    pub(super) fn is_pending(&self) -> bool { self.status == LocalStatus::Pending }
+    pub(super) fn is_approved_app(&self) -> bool { self.status == LocalStatus::Approved && self.peers_checked && self.peer.is_none() }
+}
+
+/// Todos os aparelhos desta máquina, inclusive os que entraram pré-aprovados pela conta (usado pelo assistente).
+pub(super) fn parse_all_local_devices(value: Value) -> Result<Vec<LocalDevice>, String> {
+    let mut all: Vec<LocalDevice> = serde_json::from_value(value).map_err(|_| tr("invalid_response"))?;
+    all.retain(|device| device.status != LocalStatus::Denied);
+    all.sort_by_key(|device| device.status != LocalStatus::Pending);
+    Ok(all)
 }
 
 /// Só os que não vieram pela conta; recusado só fica guardado para o aparelho ler a recusa. Pendente primeiro.
@@ -438,8 +474,29 @@ fn remove_failure_text(error: &Failure, name: &str) -> String {
     }
 }
 
+/// O botão de ligar do formulário da conta: a página e o assistente dizem o mesmo.
+pub(super) fn link_button_label(saving: bool, relink: bool, create: bool) -> String {
+    if saving { tr("connect_turning_on") } else if relink { tr("connect_turn_on_again") }
+    else if create { tr("connect_create_and_link") } else { tr("connect_login_and_link") }
+}
+
+/// O `GET /api/connect`: a página e o assistente leem o estado pela mesma rota e prazo.
+pub(super) async fn read_status(api: &Api) -> Result<Value, Failure> { api.server_read(&["connect"], &[], 10).await }
+
+/// Os aparelhos da conta, com os pedidos de acesso (`GET /api/connect/account-devices`).
+pub(super) async fn read_account_devices(api: &Api) -> Result<Value, Failure> { api.server_read(&["connect", "account-devices"], &[], 10).await }
+
+/// Os aparelhos desta máquina (`GET /api/connect/devices`): pedidos locais e celulares que já conectaram aqui.
+pub(super) async fn read_local_devices(api: &Api) -> Result<Value, Failure> { api.server_read(&["connect", "devices"], &[], 10).await }
+
+/// Libera ou recusa um pedido local desta máquina (`POST /api/connect/devices/{id}/approve` ou `DELETE`).
+pub(super) async fn answer_local_device_api(api: &Api, device: &str, approve: bool) -> Result<Value, Failure> {
+    if approve { api.server_send(reqwest::Method::POST, &["connect", "devices", device, "approve"], None, 15).await }
+        else { api.server_send(reqwest::Method::DELETE, &["connect", "devices", device], None, 15).await }
+}
+
 /// Recusa conhecida na língua da pessoa; o resto, a frase do servidor.
-fn failure_text(error: &Failure) -> String {
+pub(super) fn failure_text(error: &Failure) -> String {
     match error.code.as_deref() {
         Some("connect_login_refused") => tr_shared("connect_error_login", &[]),
         Some("connect_name_invalid" | "connect_service_refused") => tr_shared("connect_account_rules", &[]),
@@ -587,43 +644,186 @@ fn take_password(input: &Entity<InputState>, window: &mut Window, cx: &mut App) 
     password
 }
 
-fn submit_on_enter(input: &Entity<InputState>, window: &mut Window, cx: &mut Context<Hangar>) -> Subscription {
-    cx.subscribe_in(input, window, |this: &mut Hangar, _, event: &InputEvent, window, cx| {
-        if let InputEvent::PressEnter { .. } = event { this.submit_link(window, cx); }
+fn submit_on_enter<T: 'static>(input: &Entity<InputState>, submit: fn(&mut T, &mut Window, &mut Context<T>), window: &mut Window,
+    cx: &mut Context<T>) -> Subscription {
+    cx.subscribe_in(input, window, move |this: &mut T, _, event: &InputEvent, window, cx| {
+        if let InputEvent::PressEnter { .. } = event { submit(this, window, cx); }
     })
 }
 
 /// O endereço de exemplo acompanha o que se digita na conta e no nome.
-fn redraw_on_change(input: &Entity<InputState>, cx: &mut Context<Hangar>) -> Subscription {
-    cx.subscribe(input, |_: &mut Hangar, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) { cx.notify(); })
+fn redraw_on_change<T: 'static>(input: &Entity<InputState>, cx: &mut Context<T>) -> Subscription {
+    cx.subscribe(input, |_: &mut T, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) { cx.notify(); })
 }
 
-struct LinkForm { account: Entity<InputState>, password: Entity<InputState>, machine: Entity<InputState>, email: Entity<InputState>,
+/// O formulário de ligar, da página do Connect e do assistente de instalação: cada um diz o que o Enter envia.
+pub(super) struct LinkForm { account: Entity<InputState>, password: Entity<InputState>, machine: Entity<InputState>, email: Entity<InputState>,
     _subscriptions: [Subscription; 6] }
+
+/// O pedido de ligar já conferido, com a senha fora do campo.
+pub(super) struct LinkRequest { account: String, password: String, machine_name: String, create_account: bool, email: String }
+
+impl LinkRequest {
+    /// O que a conta nova leva para a etapa do código (o Reenviar usa o e-mail e a senha).
+    pub(super) fn signup(&self) -> Option<(String, String, String)> {
+        self.create_account.then(|| (self.account.clone(), self.email.clone(), self.password.clone()))
+    }
+
+    pub(super) async fn send(self, api: Api) -> Result<Value, Failure> {
+        let mut body = json!({"service_url": SERVICE_URL, "account": self.account, "password": self.password, "machine_name": self.machine_name,
+            "create_account": self.create_account});
+        if self.create_account { body["email"] = json!(self.email); }
+        // Servidor antigo só responde depois de baixar o Caddy: prazo longo.
+        api.server_send(reqwest::Method::POST, &["connect", "link"], Some(body), 180).await
+    }
+}
+
+/// "Tentar de novo" da ligação que parou: sobe outra vez com a ligação gravada, sem pedir a senha.
+pub(super) async fn retry_link(api: &Api) -> Result<Value, Failure> {
+    api.server_send(reqwest::Method::POST, &["connect", "retry"], None, 30).await
+}
+
+/// A conta nasceu (mesmo que a ligação tenha falhado depois): o código já foi ao e-mail.
+fn account_created(result: &Result<Value, Failure>) -> bool {
+    result.as_ref().map_or_else(|error| error.code.as_deref() == Some("connect_account_created_link_failed"), |_| true)
+}
+
+/// A resposta de ligar: `created`, a conta nasceu; `to_login`, criar de novo daria nome já usado; e o estado novo ou a frase.
+pub(super) struct LinkReply { pub(super) created: bool, pub(super) to_login: bool, pub(super) status: Result<Status, String> }
+
+/// `creating`: o pedido enviado foi o de criar conta.
+pub(super) fn link_reply(result: Result<Value, Failure>, creating: bool) -> LinkReply {
+    let created = account_created(&result);
+    // Criar sem resposta (prazo, rede): a conta pode ter nascido, com o código já no e-mail.
+    let unanswered = creating && result.as_ref().is_err_and(|error| error.status.is_none());
+    // A conta nasceu e só a ligação falhou: criar de novo daria nome já usado, então o formulário vira o de entrar.
+    let to_login = unanswered || result.as_ref().is_err_and(|error| error.code.as_deref() == Some("connect_account_created_link_failed"));
+    let status = result.map_err(|error| if unanswered { tr("connect_error_account_maybe_created") } else { failure_text(&error) }).and_then(parse_status);
+    LinkReply { created, to_login, status }
+}
 
 /// Cadastrar ou trocar o e-mail da conta e confirmar pelo código. `sent`: o e-mail para o qual o código saiu e a senha
 /// que o pedido usou, guardada só para o Reenviar.
-struct EmailStep {
+pub(super) struct EmailStep {
     account: String,
     email: Entity<InputState>, password: Entity<InputState>, code: Entity<InputState>,
     sent: Option<(String, String)>,
     busy: bool,
+    /// A pessoa saiu da página com o envio em voo: a senha que a resposta devolve não fica, mesmo que ela já tenha voltado.
+    left_while_busy: bool,
     error: Option<String>,
     _subscriptions: [Subscription; 3],
 }
 
 impl EmailStep {
-    fn new(account: String, sent: Option<(String, String)>, window: &mut Window, cx: &mut Context<Hangar>) -> Self {
+    /// `enter`: o que o Enter faz em quem mostra a etapa (enviar ou confirmar).
+    pub(super) fn new<T: 'static>(account: String, sent: Option<(String, String)>, enter: fn(&mut T, &mut Window, &mut Context<T>),
+        window: &mut Window, cx: &mut Context<T>) -> Self {
         let email = cx.new(|cx| InputState::new(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let code = cx.new(|cx| InputState::new(window, cx));
         let _subscriptions = [&email, &password, &code].map(|input| cx.subscribe_in(input, window,
-            |this: &mut Hangar, _, event: &InputEvent, window, cx| match event {
-                InputEvent::PressEnter { .. } => this.email_step_enter(window, cx),
+            move |this: &mut T, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => enter(this, window, cx),
                 InputEvent::Change => cx.notify(),
                 _ => {}
             }));
-        Self { account, email, password, code, sent, busy: false, error: None, _subscriptions }
+        Self { account, email, password, code, sent, busy: false, left_while_busy: false, error: None, _subscriptions }
+    }
+
+    /// O código já saiu: o Enter confirma em vez de enviar.
+    pub(super) fn waits_code(&self) -> bool { self.sent.is_some() }
+
+    /// Enviar e reenviar: a conta, o e-mail e a senha que vão, ou `None` (o erro, quando há, já está no passo). A senha
+    /// autentica a troca: token roubado não troca o e-mail da conta.
+    pub(super) fn begin_send(&mut self, window: &mut Window, cx: &mut App) -> Option<(String, String, String)> {
+        if self.busy { return None; }
+        let (email, password) = match self.sent.clone() {
+            Some((email, password)) if !password.is_empty() => (email, password),
+            // A senha saiu com a página: o Reenviar volta ao formulário, com o e-mail, para pedi-la de novo.
+            Some((email, _)) => {
+                self.email.update(cx, |input, cx| input.set_value(email, window, cx));
+                self.sent = None;
+                return None;
+            }
+            None => {
+                let email = self.email.read(cx).value().trim().to_owned();
+                if !looks_like_email(&email) {
+                    self.error = Some(tr_shared("connect_email_invalid", &[]));
+                    return None;
+                }
+                let password = take_password(&self.password, window, cx);
+                if password.is_empty() { return None; }
+                (email, password)
+            }
+        };
+        (self.busy, self.left_while_busy, self.error) = (true, false, None);
+        Some((self.account.clone(), email, password))
+    }
+
+    /// A conta e o código digitado, quando o código já saiu e tem a forma certa.
+    pub(super) fn begin_confirm(&mut self, cx: &App) -> Option<(String, String)> {
+        if self.busy || self.sent.is_none() { return None; }
+        let code = email_code(&self.code.read(cx).value())?;
+        (self.busy, self.error) = (true, None);
+        Some((self.account.clone(), code))
+    }
+
+    /// A resposta do envio do código: o passo vira o de digitar o código, ou mostra o erro. `away`: quem mostra a etapa
+    /// já não está nela; com isso, ou com a pessoa tendo saído durante o pedido, a senha não fica para o Reenviar.
+    pub(super) fn sent_reply(&mut self, result: Result<(String, String), String>, away: bool, window: &mut Window, cx: &mut App) {
+        self.busy = false;
+        match result {
+            Ok(mut sent) => {
+                if std::mem::take(&mut self.left_while_busy) || away { sent.1.clear(); }
+                (self.sent, self.error) = (Some(sent), None);
+                self.code.update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    pub(super) fn refused(&mut self, error: String) { (self.busy, self.error) = (false, Some(error)); }
+}
+
+/// Pede ao serviço o código para `email`; devolve o e-mail e a senha, que o Reenviar usa.
+pub(super) async fn send_email_code(account: String, email: String, password: String) -> Result<(String, String), String> {
+    let client = super::sign_in::new_client()?;
+    client.change_email(SERVICE_URL, &account, &password, &email).await.map(|()| (email, password))
+        .map_err(|error| super::sign_in::change_email_failure(&error))
+}
+
+pub(super) async fn confirm_email_code(account: String, code: String) -> Result<(), String> {
+    let client = super::sign_in::new_client()?;
+    client.confirm_email(SERVICE_URL, &account, &code).await.map_err(|error| super::sign_in::email_failure(&error))
+}
+
+/// O que os botões da etapa do e-mail chamam em quem a mostra.
+pub(super) struct EmailActions<T> {
+    pub(super) send: fn(&mut T, &mut Window, &mut Context<T>),
+    pub(super) confirm: fn(&mut T, &mut Context<T>),
+    pub(super) close: fn(&mut T, &mut Context<T>),
+}
+
+/// Cadastrar ou trocar o e-mail (e-mail e senha atual) e, depois, o código que chegou nele.
+pub(super) fn email_step_view<T: 'static>(step: &EmailStep, has_email: bool, actions: EmailActions<T>, cx: &mut Context<T>) -> Div {
+    let EmailActions { send, confirm, close } = actions;
+    let busy = step.busy;
+    match &step.sent {
+        None => {
+            let ready = looks_like_email(&step.email.read(cx).value()) && !step.password.read(cx).value().is_empty();
+            email_form_step(has_email, super::sync::sync_field(tr_shared("connect_email", &[]), &step.email, busy),
+                super::sync::sync_field(tr_shared("connect_email_current_password", &[]), &step.password, busy), step.error.clone(), busy, ready,
+                Button::new("connect-email-send").on_click(cx.listener(move |this, _, window, cx| send(this, window, cx))),
+                Button::new("connect-email-cancel").on_click(cx.listener(move |this, _, _, cx| close(this, cx))))
+        }
+        Some((email, _)) => {
+            let ready = email_code(&step.code.read(cx).value()).is_some();
+            email_code_step(email, super::sync::sync_field(tr_shared("connect_email_code", &[]), &step.code, busy), step.error.clone(), busy, ready,
+                Button::new("connect-email-confirm").on_click(cx.listener(move |this, _, _, cx| confirm(this, cx))),
+                Button::new("connect-email-resend").on_click(cx.listener(move |this, _, window, cx| send(this, window, cx))),
+                Button::new("connect-email-later").on_click(cx.listener(move |this, _, _, cx| close(this, cx))))
+        }
     }
 }
 
@@ -641,7 +841,7 @@ fn link_fields_error(account: &str, no_password: bool, machine_name: &str, email
 }
 
 /// O nome que o app já mostra para esta máquina, no formato que o serviço aceita: minúsculas, números e hífen, sem `--`.
-fn machine_label(shown: &str) -> String {
+pub(super) fn machine_label(shown: &str) -> String {
     let mut label = String::new();
     for c in shown.trim().to_lowercase().chars() {
         let c = if c.is_ascii_alphanumeric() { c } else { '-' };
@@ -652,16 +852,50 @@ fn machine_label(shown: &str) -> String {
 }
 
 impl LinkForm {
-    fn new(machine_name: String, window: &mut Window, cx: &mut Context<Hangar>) -> Self {
+    /// `submit`: o que o Enter na senha, no nome ou no e-mail envia.
+    pub(super) fn new<T: 'static>(machine_name: String, submit: fn(&mut T, &mut Window, &mut Context<T>), window: &mut Window,
+        cx: &mut Context<T>) -> Self {
         let account = cx.new(|cx| InputState::new(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let machine = cx.new(|cx| InputState::new(window, cx).default_value(machine_name));
         let email = cx.new(|cx| InputState::new(window, cx));
-        let _subscriptions = [submit_on_enter(&password, window, cx), submit_on_enter(&machine, window, cx), submit_on_enter(&email, window, cx),
-            redraw_on_change(&account, cx), redraw_on_change(&machine, cx), redraw_on_change(&email, cx)];
+        let _subscriptions = [submit_on_enter(&password, submit, window, cx), submit_on_enter(&machine, submit, window, cx),
+            submit_on_enter(&email, submit, window, cx), redraw_on_change(&account, cx), redraw_on_change(&machine, cx), redraw_on_change(&email, cx)];
         Self { account, password, machine, email, _subscriptions }
     }
+
+    /// Confere antes de tirar a senha do campo: Enter com o e-mail pela metade não a apaga. `create_account` pede o e-mail.
+    pub(super) fn take_request(&self, create_account: bool, window: &mut Window, cx: &mut App) -> Result<LinkRequest, String> {
+        let account = service_name(&self.account.read(cx).value());
+        let machine_name = service_name(&self.machine.read(cx).value());
+        let email = self.email.read(cx).value().trim().to_owned();
+        if let Some(error) = link_fields_error(&account, self.password.read(cx).value().is_empty(), &machine_name, create_account.then_some(email.as_str())) {
+            return Err(error);
+        }
+        let password = take_password(&self.password, window, cx);
+        Ok(LinkRequest { account, password, machine_name, create_account, email })
+    }
 }
+
+/// Os campos de criar conta ou de entrar, com a prévia do endereço; quem mostra põe em volta o título e os botões.
+pub(super) fn link_form_fields(form: &LinkForm, create: bool, saving: bool, cx: &App) -> Div {
+    let hint = |text: String| div().text_xs().text_color(theme::muted()).whitespace_normal().child(text);
+    let account_value = form.account.read(cx).value().to_string();
+    let show_preview = create || !account_value.contains('@');
+    let preview = address_preview(&form.machine.read(cx).value().to_string(), &account_value);
+    let account_label = tr_shared(if create { "connect_account_name" } else { "connect_reset_login" }, &[]);
+    div().flex().flex_col().gap_3()
+        .child(div().flex().flex_col().gap_1().child(super::sync::sync_field(account_label, &form.account, saving))
+            .when(show_preview, |el| el.child(hint(tr("connect_address_preview").replace("{address}", &preview)))))
+        .when(create, |el| el.child(super::sync::sync_field(tr_shared("connect_email", &[]), &form.email, saving)))
+        .child(div().flex().flex_col().gap_1().child(super::sync::sync_field(tr("connect_password"), &form.password, saving))
+            .when(create, |el| el.child(hint(tr("connect_password_hint")))))
+        .child(div().flex().flex_col().gap_1().child(super::sync::sync_field(tr("connect_machine_name"), &form.machine, saving))
+            .child(hint(tr("connect_machine_hint"))))
+}
+
+/// Criar conta só envia com algo que pareça e-mail.
+pub(super) fn link_form_ready(form: &LinkForm, create: bool, cx: &App) -> bool { !create || looks_like_email(&form.email.read(cx).value()) }
 
 #[derive(Default)]
 pub(in crate::app) struct Connect {
@@ -739,13 +973,9 @@ impl Connect {
     /// `creating`: o pedido enviado foi o de criar conta.
     fn saved(&mut self, result: Result<Value, Failure>, creating: bool) -> Option<Phase> {
         self.saving = false;
-        // Criar sem resposta (prazo, rede): a conta pode ter nascido, com o código já no e-mail.
-        let unanswered = creating && result.as_ref().is_err_and(|error| error.status.is_none());
-        // A conta nasceu e só a ligação falhou: criar de novo daria nome já usado, então o formulário vira o de entrar.
-        if unanswered || result.as_ref().is_err_and(|error| error.code.as_deref() == Some("connect_account_created_link_failed")) {
-            self.entry = Some(Entry::Login);
-        }
-        match result.map_err(|error| failure_text(&error)).and_then(parse_status) {
+        let reply = link_reply(result, creating);
+        if reply.to_login { self.entry = Some(Entry::Login); }
+        match reply.status {
             Ok(status) => {
                 let now = phase(&status);
                 // Desligado: as máquinas e os pedidos eram da ligação que acabou.
@@ -757,7 +987,7 @@ impl Connect {
                 self.status.set(Ok(status));
                 Some(now)
             }
-            Err(error) => { self.error = Some(if unanswered { tr("connect_error_account_maybe_created") } else { error }); None }
+            Err(error) => { self.error = Some(error); None }
         }
     }
 
@@ -852,14 +1082,25 @@ impl Hangar {
         }
     }
 
-    // Senha digitada e não enviada não fica no campo fora da página.
-    pub(super) fn connect_page_left(&mut self) { (self.connect.form, self.connect.email_step) = (None, None); }
+    /// Senha e código digitados não ficam fora da página, nem a senha guardada para o Reenviar; o resto do formulário e o
+    /// passo do e-mail voltam.
+    pub(super) fn connect_page_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut secrets = Vec::new();
+        if let Some(form) = &self.connect.form { secrets.push(form.password.clone()); }
+        if let Some(step) = self.connect.email_step.as_mut() {
+            secrets.extend([step.password.clone(), step.code.clone()]);
+            if let Some((_, password)) = step.sent.as_mut() { password.clear(); }
+            if step.busy { step.left_while_busy = true; }
+        }
+        // Criar conta em voo: a etapa do código nasceria com a senha para o Reenviar.
+        if let Some((_, _, password)) = self.connect.signup.as_mut() { password.clear(); }
+        for input in secrets { input.update(cx, |input, cx| input.set_value("", window, cx)); }
+    }
 
     /// Conexão nova: um "Ligar" em voo da anterior deixaria a página travada, e o formulário dela montado.
     pub(super) fn connect_reset(&mut self) { self.connect = Connect::default(); }
 
     pub(super) fn connect_opened(&mut self, cx: &mut Context<Self>) {
-        (self.connect.error, self.connect.device_error, self.connect.local_error, self.connect.remove_error) = (None, None, None, None);
         self.load_connect(cx);
         self.load_connect_devices(cx);
         self.load_local_devices(cx);
@@ -880,64 +1121,37 @@ impl Hangar {
     }
 
     fn email_step_open(&mut self, account: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.connect.email_step = Some(EmailStep::new(account, None, window, cx));
+        self.connect.email_step = Some(EmailStep::new(account, None, Self::email_step_enter, window, cx));
+        cx.notify();
+    }
+
+    fn close_email_step(&mut self, cx: &mut Context<Self>) {
+        self.connect.email_step = None;
         cx.notify();
     }
 
     fn email_step_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.connect.email_step.as_ref().map(|step| step.sent.is_some()) {
+        match self.connect.email_step.as_ref().map(EmailStep::waits_code) {
             Some(false) => self.email_step_send(window, cx),
             Some(true) => self.email_step_confirm(cx),
             None => {}
         }
     }
 
-    /// Enviar e reenviar o código. A senha autentica a troca: token roubado não troca o e-mail da conta.
+    /// Enviar e reenviar o código.
     fn email_step_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let done = self.connect_send_later();
         let Some(step) = &mut self.connect.email_step else { return };
-        if step.busy { return; }
-        let (email, password) = match step.sent.clone() {
-            Some(sent) => sent,
-            None => {
-                let email = step.email.read(cx).value().trim().to_owned();
-                if !looks_like_email(&email) {
-                    step.error = Some(tr_shared("connect_email_invalid", &[]));
-                    cx.notify();
-                    return;
-                }
-                let password = take_password(&step.password, window, cx);
-                if password.is_empty() { return; }
-                (email, password)
-            }
-        };
-        let account = step.account.clone();
-        (step.busy, step.error) = (true, None);
-        self.runtime.spawn(async move {
-            let result = match super::sign_in::new_client() {
-                Err(error) => Err(error),
-                Ok(client) => client.change_email(SERVICE_URL, &account, &password, &email).await.map(|()| (email, password))
-                    .map_err(|error| super::sign_in::change_email_failure(&error)),
-            };
-            done(ConnectReply::EmailSent(result)).await
-        });
+        let Some((account, email, password)) = step.begin_send(window, cx) else { return cx.notify() };
+        self.runtime.spawn(async move { done(ConnectReply::EmailSent(send_email_code(account, email, password).await)).await });
         cx.notify();
     }
 
     fn email_step_confirm(&mut self, cx: &mut Context<Self>) {
         let done = self.connect_send_later();
         let Some(step) = &mut self.connect.email_step else { return };
-        if step.busy || step.sent.is_none() { return; }
-        let Some(code) = email_code(&step.code.read(cx).value()) else { return };
-        let account = step.account.clone();
-        (step.busy, step.error) = (true, None);
-        self.runtime.spawn(async move {
-            let result = match super::sign_in::new_client() {
-                Err(error) => Err(error),
-                Ok(client) => client.confirm_email(SERVICE_URL, &account, &code).await.map_err(|error| super::sign_in::email_failure(&error)),
-            };
-            done(ConnectReply::EmailConfirmed(result)).await
-        });
+        let Some((account, code)) = step.begin_confirm(cx) else { return };
+        self.runtime.spawn(async move { done(ConnectReply::EmailConfirmed(confirm_email_code(account, code).await)).await });
         cx.notify();
     }
 
@@ -988,7 +1202,7 @@ impl Hangar {
         let Some(api) = self.api.clone() else { return };
         let seq = self.connect.status.start();
         let done = self.connect_send_later();
-        self.runtime.spawn(async move { done(ConnectReply::Loaded(seq, api.server_read(&["connect"], &[], 10).await)).await });
+        self.runtime.spawn(async move { done(ConnectReply::Loaded(seq, read_status(&api).await)).await });
         cx.notify();
     }
 
@@ -996,7 +1210,7 @@ impl Hangar {
         let Some(api) = self.api.clone() else { return };
         let seq = self.connect.devices.start();
         let done = self.connect_send_later();
-        self.runtime.spawn(async move { done(ConnectReply::Devices(seq, api.server_read(&["connect", "account-devices"], &[], 10).await)).await });
+        self.runtime.spawn(async move { done(ConnectReply::Devices(seq, read_account_devices(&api).await)).await });
         cx.notify();
     }
 
@@ -1099,28 +1313,20 @@ impl Hangar {
     fn submit_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.connect.saving { return; }
         let Some(form) = &self.connect.form else { return };
-        let account = service_name(&form.account.read(cx).value());
-        let machine_name = service_name(&form.machine.read(cx).value());
-        let email = form.email.read(cx).value().trim().to_owned();
         let create_account = self.connect.shown_entry() == Entry::Create;
-        // Confere antes de tirar a senha do campo: Enter com o e-mail pela metade não a apaga.
-        if let Some(error) = link_fields_error(&account, form.password.read(cx).value().is_empty(), &machine_name, create_account.then_some(email.as_str())) {
-            self.connect.error = Some(error);
-            cx.notify();
-            return;
-        }
-        let password = take_password(&form.password, window, cx);
+        let request = match form.take_request(create_account, window, cx) {
+            Ok(request) => request,
+            Err(error) => {
+                self.connect.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
         let Some(api) = self.api.clone() else { return };
         (self.connect.saving, self.connect.error) = (true, None);
-        self.connect.signup = create_account.then(|| (account.clone(), email.clone(), password.clone()));
+        self.connect.signup = request.signup();
         let done = self.connect_send_later();
-        self.runtime.spawn(async move {
-            let mut body = json!({"service_url": SERVICE_URL, "account": account, "password": password, "machine_name": machine_name,
-                "create_account": create_account});
-            if create_account { body["email"] = json!(email); }
-            // Servidor antigo só responde depois de baixar o Caddy: prazo longo.
-            done(ConnectReply::Saved(api.server_send(reqwest::Method::POST, &["connect", "link"], Some(body), 180).await)).await
-        });
+        self.runtime.spawn(async move { done(ConnectReply::Saved(request.send(api).await)).await });
         cx.notify();
     }
 
@@ -1141,15 +1347,12 @@ impl Hangar {
         cx.notify();
     }
 
-    /// "Tentar de novo" da ligação que parou: sobe outra vez com a ligação gravada, sem pedir a senha.
     fn retry_connect(&mut self, cx: &mut Context<Self>) {
         if self.connect.saving { return; }
         let Some(api) = self.api.clone() else { return };
         (self.connect.saving, self.connect.error) = (true, None);
         let done = self.connect_send_later();
-        self.runtime.spawn(async move {
-            done(ConnectReply::Saved(api.server_send(reqwest::Method::POST, &["connect", "retry"], None, 30).await)).await
-        });
+        self.runtime.spawn(async move { done(ConnectReply::Saved(retry_link(&api).await)).await });
         cx.notify();
     }
 
@@ -1218,11 +1421,7 @@ impl Hangar {
         if self.connect.answering.is_some() { return; }
         (self.connect.answering, self.connect.device_error) = (Some(device.clone()), None);
         let done = self.connect_send_later();
-        self.runtime.spawn(async move {
-            let result = if release { api.server_send(reqwest::Method::POST, &["connect", "account-devices", &device, "approve"], None, 15).await }
-                else { api.server_send(reqwest::Method::DELETE, &["connect", "account-devices", &device], None, 15).await };
-            done(ConnectReply::Answered(result)).await
-        });
+        self.runtime.spawn(async move { done(ConnectReply::Answered(answer_account_device(&api, &device, release).await)).await });
         cx.notify();
     }
 
@@ -1237,12 +1436,11 @@ impl Hangar {
                 if !was_ready && ready(&self.connect.status.value) { self.wake_company_inbox(); }
             }
             ConnectReply::Saved(result) => {
-                // A conta nasceu (mesmo que a ligação tenha falhado depois): o código já foi ao e-mail.
-                let created = result.as_ref().map_or_else(|error| error.code.as_deref() == Some("connect_account_created_link_failed"), |_| true);
+                let created = account_created(&result);
                 let signup = self.connect.signup.take();
                 let creating = signup.is_some();
                 if let Some((account, email, password)) = signup.filter(|_| created) {
-                    self.connect.email_step = Some(EmailStep::new(account, Some((email, password)), window, cx));
+                    self.connect.email_step = Some(EmailStep::new(account, Some((email, password)), Self::email_step_enter, window, cx));
                 }
                 match self.connect.saved(result, creating) {
                     Some(Phase::Unlinked) => {}
@@ -1325,16 +1523,8 @@ impl Hangar {
                 if !self.connect.email.finish(seq, email_read(result)) { return; }
             }
             ConnectReply::EmailSent(result) => {
-                if let Some(step) = &mut self.connect.email_step {
-                    step.busy = false;
-                    match result {
-                        Ok(sent) => {
-                            (step.sent, step.error) = (Some(sent), None);
-                            step.code.update(cx, |input, cx| input.set_value("", window, cx));
-                        }
-                        Err(error) => step.error = Some(error),
-                    }
-                }
+                let away = self.settings != Some(Page::Connect);
+                if let Some(step) = &mut self.connect.email_step { step.sent_reply(result, away, window, cx); }
                 self.load_connect_email(cx);
             }
             ConnectReply::EmailConfirmed(result) => {
@@ -1343,14 +1533,14 @@ impl Hangar {
                         self.connect.email_step = None;
                         window.push_notification(Notification::success(tr_shared("connect_email_confirmed", &[])), cx);
                     }
-                    Err(error) => if let Some(step) = &mut self.connect.email_step { (step.busy, step.error) = (false, Some(error)); },
+                    Err(error) => if let Some(step) = &mut self.connect.email_step { step.refused(error); },
                 }
                 self.load_connect_email(cx);
             }
         }
         if self.connect.form.is_none() && self.settings == Some(Page::Connect) {
             let name = machine_label(&self.vault_machine_label(&self.active_key(), cx));
-            self.connect.form = Some(LinkForm::new(name, window, cx));
+            self.connect.form = Some(LinkForm::new(name, Self::submit_link, window, cx));
         }
         cx.notify();
     }
@@ -1381,11 +1571,9 @@ impl Hangar {
     /// Faixa do pedido esperando: Recusar e Liberar, com a cidade, quando pediu e o código que o aparelho mostra. Pedido da
     /// conta ou só desta máquina.
     fn render_request(&self, request: Request<'_>, now: f64, cx: &mut Context<Self>) -> AnyElement {
-        let (id, name, legend, machine, local) = match request {
-            Request::Account(device) => (device.device_id.clone(), device.name.clone(),
-                request_legend(device.city.as_deref(), Some(device.created_at), device.install_code.as_deref(), now), device.kind == DeviceKind::Machine, false),
-            Request::Local(device) => (device.device_id.clone(), device.name.clone(),
-                request_legend(None, device.created_at.map(|at| at as f64), device.install_code.as_deref(), now), false, true),
+        let (id, name, local) = match request {
+            Request::Account(device) => (device.device_id.clone(), device.name.clone(), false),
+            Request::Local(device) => (device.device_id.clone(), device.name.clone(), true),
         };
         let (busy, blocked, error) = if local {
             (self.connect.local_answering.as_deref() == Some(id.as_str()), self.connect.local_answering.is_some() || self.connect.pruning,
@@ -1401,18 +1589,11 @@ impl Hangar {
             .child(button("release").primary().label(tr_shared("connect_account_device_release", &[])).loading(busy)
                 .on_click(cx.listener(move |this, _, window, cx| if local { this.confirm_local_approve(release.clone(), release_name.clone(), window, cx) }
                     else { this.confirm_release(release.clone(), release_name.clone(), window, cx) })));
-        div().id(SharedString::from(format!("connect-request-{id}"))).flex().flex_wrap().items_center().gap_3().px_4().py_3()
-            .rounded(px(14.)).border_1().border_color(theme::warning().alpha(0.45)).bg(theme::warning().alpha(0.1))
-            .child(chrome::small_icon(if machine { IconName::Monitor } else { IconName::Smartphone }, 18., theme::warning()))
-            .child(div().flex_1().min_w(px(240.)).flex().flex_col().gap_1()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(tr("connect_request_title").replace("{name}", &name)))
-                .child(legend_view(legend))
-                // Quem libera confere o código: senha vazada também gera pedido.
-                .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr_shared("connect_request_help", &[])))
-                .children(error.map(|error| div().id(SharedString::from(format!("connect-request-error-{id}"))).role(Role::Alert)
-                    .text_sm().text_color(theme::danger_text()).whitespace_normal().child(error))))
-            .child(actions)
-            .into_any_element()
+        match request {
+            Request::Account(device) => account_request_strip(device, now, error, actions),
+            Request::Local(device) => request_strip(&id, &name,
+                request_legend(None, device.created_at.map(|at| at as f64), device.install_code.as_deref(), now), false, error, actions),
+        }
     }
 
     /// "Pedidos de acesso": os da conta e os só desta máquina, antes das listas. Sem pedido, a seção não aparece.
@@ -1556,17 +1737,13 @@ impl Hangar {
 
     /// A abertura de quem nunca ligou: o que o Connect dá e os dois caminhos.
     fn render_connect_hero(&self, cx: &mut Context<Self>) -> Div {
-        let perk = |key: &str| div().flex().items_start().gap_2()
-            .child(div().pt(px(2.)).child(chrome::small_icon(IconName::Check, 14., theme::success())))
-            .child(div().flex_1().min_w_0().text_sm().whitespace_normal().child(tr_shared(key, &[])));
         let width = px(400.);
         settings_box().p_6().items_center().gap_3()
             .child(connect_mark("connect-hero-mark", 72., false, cx.reduce_motion()))
             .child(div().text_2xl().font_weight(FontWeight::BOLD).child(tr_shared("connect_title", &[])))
             .child(div().max_w(width).text_sm().text_color(theme::muted()).text_center().whitespace_normal().child(tr_shared("connect_hero_subtitle", &[])))
             .child(chip(tr_shared("connect_free", &[]), theme::accent_text(), theme::accent_dim()))
-            .child(div().w_full().max_w(width).flex().flex_col().gap_2()
-                .child(perk("connect_perk_networks")).child(perk("connect_perk_approve")).child(perk("connect_perk_one_account")))
+            .child(connect_perks().w_full().max_w(width))
             .child(div().w_full().max_w(px(320.)).pt_2().flex().flex_col().gap_2()
                 .child(Button::new("connect-create").primary().w_full().label(tr_shared("connect_create_free", &[]))
                     .on_click(cx.listener(|this, _, _, cx| { (this.connect.entry, this.connect.error) = (Some(Entry::Create), None); cx.notify(); })))
@@ -1582,23 +1759,14 @@ impl Hangar {
         let (title, help) = if relink { (tr("connect_stopped"), tr("connect_stopped_help")) }
             else if create { (tr_shared("connect_sign_up", &[]), tr("connect_create_help")) }
             else { (tr("connect_login_title"), tr("connect_link_help")) };
-        let hint = |text: String| div().text_xs().text_color(theme::muted()).whitespace_normal().child(text);
-        let preview = address_preview(&form.machine.read(cx).value().to_string(), &form.account.read(cx).value().to_string());
-        let label = if saving { tr("connect_turning_on") } else if relink { tr("connect_turn_on_again") }
-            else if create { tr("connect_create_and_link") } else { tr("connect_login_and_link") };
-        let email_ok = !create || looks_like_email(&form.email.read(cx).value());
+        let label = link_button_label(saving, relink, create);
+        let email_ok = link_form_ready(form, create, cx);
         Some(settings_box().p_5().gap_3()
             .child(div().flex().items_center().gap_2()
                 .child(connect_mark("connect-form-mark", 24., false, true))
                 .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title)))
             .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(help))
-            .child(div().flex().flex_col().gap_1().child(super::sync::sync_field(tr_shared("connect_account_name", &[]), &form.account, saving))
-                .child(hint(tr("connect_address_preview").replace("{address}", &preview))))
-            .when(create, |el| el.child(super::sync::sync_field(tr_shared("connect_email", &[]), &form.email, saving)))
-            .child(div().flex().flex_col().gap_1().child(super::sync::sync_field(tr("connect_password"), &form.password, saving))
-                .when(create, |el| el.child(hint(tr("connect_password_hint")))))
-            .child(div().flex().flex_col().gap_1().child(super::sync::sync_field(tr("connect_machine_name"), &form.machine, saving))
-                .child(hint(tr("connect_machine_hint"))))
+            .child(link_form_fields(form, create, saving, cx))
             .child(div().flex().items_center().gap_2().pt_1()
                 .child(Button::new("connect-on").primary().label(label).loading(saving).disabled(saving || !email_ok)
                     .on_click(cx.listener(|this, _, window, cx| this.submit_link(window, cx))))
@@ -1609,24 +1777,9 @@ impl Hangar {
     /// Cadastrar ou trocar o e-mail (e-mail e senha atual) e, depois, o código que chegou nele.
     fn render_email_step(&self, cx: &mut Context<Self>) -> Option<Div> {
         let step = self.connect.email_step.as_ref()?;
-        let busy = step.busy;
-        Some(match &step.sent {
-            None => {
-                let has_email = self.connect.email.ok().is_some_and(|email| email.as_ref().is_some_and(|email| email.email.is_some()));
-                let ready = looks_like_email(&step.email.read(cx).value()) && !step.password.read(cx).value().is_empty();
-                email_form_step(has_email, super::sync::sync_field(tr_shared("connect_email", &[]), &step.email, busy),
-                    super::sync::sync_field(tr_shared("connect_email_current_password", &[]), &step.password, busy), step.error.clone(), busy, ready,
-                    Button::new("connect-email-send").on_click(cx.listener(|this, _, window, cx| this.email_step_send(window, cx))),
-                    Button::new("connect-email-cancel").on_click(cx.listener(|this, _, _, cx| { this.connect.email_step = None; cx.notify(); })))
-            }
-            Some((email, _)) => {
-                let ready = email_code(&step.code.read(cx).value()).is_some();
-                email_code_step(email, super::sync::sync_field(tr_shared("connect_email_code", &[]), &step.code, busy), step.error.clone(), busy, ready,
-                    Button::new("connect-email-confirm").on_click(cx.listener(|this, _, _, cx| this.email_step_confirm(cx))),
-                    Button::new("connect-email-resend").on_click(cx.listener(|this, _, window, cx| this.email_step_send(window, cx))),
-                    Button::new("connect-email-later").on_click(cx.listener(|this, _, _, cx| { this.connect.email_step = None; cx.notify(); })))
-            }
-        })
+        let has_email = self.connect.email.ok().is_some_and(|email| email.as_ref().is_some_and(|email| email.email.is_some()));
+        Some(email_step_view(step, has_email,
+            EmailActions { send: Self::email_step_send, confirm: Self::email_step_confirm, close: Self::close_email_step }, cx))
     }
 
     /// O e-mail da conta na página pronta: o confirmado, o que espera o código e o botão de cadastrar ou trocar. Sem
@@ -1795,7 +1948,7 @@ impl Hangar {
     }
 
     pub(super) fn render_connect(&mut self, cx: &mut Context<Self>) -> SettingsPage {
-        let mut header = PageHeader::new(Page::Connect.title()).badge(chip(tr("server_scope"), theme::muted(), theme::inset()))
+        let mut header = PageHeader::new(Page::Connect.title())
             .action(tutorials::connect());
         // Fora do "ligado" a página é um formulário ou um aviso: fica na largura de leitura, encostada à esquerda.
         let narrow = |page: Div| page.w_full().max_w(px(720.));
@@ -1875,6 +2028,42 @@ impl Hangar {
             .child(connect_footer());
         SettingsPage::new(header, page)
     }
+}
+
+/// A faixa do pedido esperando: quem pede, a cidade, quando e o código, e os botões de quem a mostra.
+fn request_strip(id: &str, name: &str, legend: Legend, machine: bool, error: Option<String>, actions: Div) -> AnyElement {
+    div().id(SharedString::from(format!("connect-request-{id}"))).flex().flex_wrap().items_center().gap_3().px_4().py_3()
+        .rounded(px(14.)).border_1().border_color(theme::warning().alpha(0.45)).bg(theme::warning().alpha(0.1))
+        .child(chrome::small_icon(if machine { IconName::Monitor } else { IconName::Smartphone }, 18., theme::warning()))
+        .child(div().flex_1().min_w(px(240.)).flex().flex_col().gap_1()
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(tr("connect_request_title").replace("{name}", name)))
+            .child(legend_view(legend))
+            // Quem libera confere o código: senha vazada também gera pedido.
+            .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr_shared("connect_request_help", &[])))
+            .children(error.map(|error| div().id(SharedString::from(format!("connect-request-error-{id}"))).role(Role::Alert)
+                .text_sm().text_color(theme::danger_text()).whitespace_normal().child(error))))
+        .child(actions)
+        .into_any_element()
+}
+
+/// Um pedido da conta: a página e o celular do assistente de instalação mostram a mesma faixa.
+pub(super) fn account_request_strip(device: &Device, now: f64, error: Option<String>, actions: Div) -> AnyElement {
+    request_strip(&device.device_id, &device.name, request_legend(device.city.as_deref(), Some(device.created_at), device.install_code.as_deref(), now),
+        device.kind == DeviceKind::Machine, error, actions)
+}
+
+/// `release` libera o pendente; sem ele, a conta revoga: é o Recusar do pendente e o Tirar acesso do liberado.
+pub(super) async fn answer_account_device(api: &Api, device: &str, release: bool) -> Result<Value, Failure> {
+    if release { api.server_send(reqwest::Method::POST, &["connect", "account-devices", device, "approve"], None, 15).await }
+        else { api.server_send(reqwest::Method::DELETE, &["connect", "account-devices", device], None, 15).await }
+}
+
+/// O que o Connect dá: na abertura da página e no assistente de instalação.
+pub(super) fn connect_perks() -> Div {
+    let perk = |key: &str| div().flex().items_start().gap_2()
+        .child(div().pt(px(2.)).child(chrome::small_icon(IconName::Check, 14., theme::success())))
+        .child(div().flex_1().min_w_0().text_sm().whitespace_normal().child(tr_shared(key, &[])));
+    div().flex().flex_col().gap_2().child(perk("connect_perk_networks")).child(perk("connect_perk_approve")).child(perk("connect_perk_one_account"))
 }
 
 /// A ligação andando: os passos na ordem, feito, em andamento ou esperando, e a barra do download no passo dele.

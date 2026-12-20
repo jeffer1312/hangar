@@ -3,13 +3,16 @@ import { listVaultPeers, type Server, type VaultPeer } from '@hangar/core';
 import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { MachineSheet, Notice } from '../machines/parts';
 import { InfoNotice } from '../config/InfoNotice';
+import { useKept } from '../config/keptState';
 import { haptic } from '../../ui/haptics';
 import { vaultErrorText } from './errors';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-/** Lista as máquinas do `peers.json` de `server`; `onPick(null)` só aparece com `noneLabel`. */
-export function VaultPeerSheet({ server, title, help, current, noneLabel, onPick, onClose }: {
+/** Lista as máquinas do `peers.json` de `server`; `onPick(null)` só aparece com `noneLabel`.
+ *  `keep`: chave do keptState em que a escolha em curso e o erro sobrevivem à tela. */
+export function VaultPeerSheet({ server, keep, title, help, current, noneLabel, onPick, onClose }: {
   server: Server;
+  keep: string;
   title: string;
   help: string;
   current?: string | null;
@@ -19,8 +22,8 @@ export function VaultPeerSheet({ server, title, help, current, noneLabel, onPick
 }) {
   const [peers, setPeers] = useState<VaultPeer[] | null>(null);
   const [loadError, setLoadError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [busy, setBusy] = useKept(`${keep}:busy`, false);
+  const [error, setError] = useKept(`${keep}:error`, '');
 
   useEffect(() => {
     let alive = true;
@@ -34,7 +37,8 @@ export function VaultPeerSheet({ server, title, help, current, noneLabel, onPick
     if (busy) return;
     setBusy(true);
     setError('');
-    try { await onPick(id); onClose(); }
+    // Livre antes de fechar: a página só limpa a folha que não tem nada em curso.
+    try { await onPick(id); setBusy(false); onClose(); }
     catch (e) { setError(vaultErrorText(e)); haptic.error(); }
     finally { setBusy(false); }
   };

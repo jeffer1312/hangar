@@ -4,6 +4,7 @@ import { Stack } from 'expo-router';
 import { findOwnerServer, getVaultStatus, listVaultEntries, listVaultPeers, putVaultConfig, type Server, type VaultEntry, type VaultPeer, type VaultState, type VaultStatus } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
+import { keptClear, keptGet, keptSet, keptTurn, serverScope, useKept, useKeptPage } from '../../src/features/config/keptState';
 import { MachineGroup, MachineHelp, MachineRow } from '../../src/features/machines/MachineRows';
 import { Notice } from '../../src/features/machines/parts';
 import { VaultEntrySheet } from '../../src/features/vault/VaultEntrySheet';
@@ -24,6 +25,10 @@ const STATE: Record<VaultState, () => string> = {
   unavailable: m.vault_err_chaveiro_indisponivel,
 };
 
+type Sheet = 'owner' | 'backup' | 'recovery' | 'restore';
+// Cada abertura da página ganha um número; a leitura que termina confirma a dona para a abertura em vigor.
+let openings = 0;
+
 const host = (url?: string) => {
   if (!url) return '';
   try { return new URL(url).host || url; } catch { return url; }
@@ -31,24 +36,46 @@ const host = (url?: string) => {
 
 export default function Cofre() {
   const server = useServers((s) => s.active());
-  const [status, setStatus] = useState<VaultStatus | null>(null);
-  const [entries, setEntries] = useState<VaultEntry[] | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [editing, setEditing] = useState<VaultEntry | 'new' | null>(null);
-  const [sheet, setSheet] = useState<'owner' | 'backup' | 'recovery' | 'restore' | null>(null);
+  // Restaurar, trocar a dona e gravar a senha de recuperação seguem com a tela fechada; o resultado e o erro
+  // ficam com o servidor. A folha aberta também, para o andamento dela aparecer ao voltar.
+  const k = useKeptPage('vault', server ? serverScope(server) : '');
+  const [status, setStatus] = useKept<VaultStatus | null>(k('status'), null);
+  const [entries, setEntries] = useKept<VaultEntry[] | null>(k('entries'), null);
+  const [loading, setLoading] = useKept(k('loading'), false);
+  const [error, setError] = useKept(k('error'), '');
+  // Falha de ação, à parte da leitura: reler ao voltar não a apaga.
+  const [actionError, setActionError] = useKept(k('actionError'), '');
+  const [busy, setBusy] = useKept(k('busy'), false);
+  const [editing, setEditing] = useKept<VaultEntry | 'new' | null>(k('editing'), null);
+  const entryKey = (entry: VaultEntry | 'new' | null) => k(`entry:${entry === 'new' ? '' : entry?.id ?? ''}`);
+  const closeEditor = (key: string) => {
+    if (!keptGet(`${key}:busy`, false)) keptClear(`${key}:`);
+    if (entryKey(keptGet(k('editing'), null)) === key) setEditing(null);
+  };
+  const [sheet, setSheet] = useKept<Sheet | null>(k('sheet'), null);
+  const sheetKey: Record<Sheet, string> = { owner: k('ownerSheet'), backup: k('backupSheet'), recovery: k('recovery'), restore: k('restore') };
+  // Fechar sem nada em curso faz a folha abrir limpa da próxima vez; o pedido que termina com outra folha aberta não
+  // fecha a outra.
+  const closeSheet = (kind: Sheet) => {
+    if (!keptGet(`${sheetKey[kind]}:busy`, false)) keptClear(`${sheetKey[kind]}:`);
+    if (keptGet(k('sheet'), null) === kind) setSheet(null);
+  };
   // Quem recebe gravar, revelar e apagar: a própria máquina na dona, o servidor salvo da dona na remota.
-  const [writer, setWriter] = useState<Server | null>(null);
-  const [ownerLookupError, setOwnerLookupError] = useState('');
-  const writerOwner = useRef<string | undefined>(undefined);
-  const generation = useRef(0);
-  // A lista republica o objeto do servidor sem mudar nada; recarregar por isso fecharia o formulário aberto.
+  const [writer, setWriter] = useKept<Server | null>(k('writer'), null);
+  // A dona guardada pode ter mudado com a tela fechada: gravar, revelar e apagar esperam a leitura desta abertura.
+  // A confirmação fica com o servidor, para a leitura pedida por uma gravação de antes da saída valer na volta.
+  const [opening] = useState(() => ++openings);
+  const [checkedOpening, setCheckedOpening] = useKept(k('checkedOpening'), 0);
+  const writerChecked = checkedOpening === opening;
+  const writable = writerChecked ? writer : null;
+  const [ownerLookupError, setOwnerLookupError] = useKept(k('ownerLookupError'), '');
+  // A lista republica o objeto do servidor sem mudar nada; `k` só muda com o servidor, e recarregar por isso
+  // fecharia o formulário aberto.
   const serverRef = useRef(server);
   serverRef.current = server;
 
   const load = useCallback(() => {
-    const now = ++generation.current;
+    const now = keptTurn(k('load'));
     const current = serverRef.current;
     if (!current) return;
     setLoading(true);
@@ -66,33 +93,30 @@ export default function Cofre() {
         const ownerUrl = next.owner_url ?? peers.find((p) => p.id === next.owner)?.base_url;
         const owner = next.role === 'owner' ? current
           : next.role === 'remote' && ownerUrl ? findOwnerServer(ownerUrl, useServers.getState().servers) : null;
-        if (now !== generation.current) return;
+        if (!now()) return;
         setStatus(next);
         setEntries(list);
         // Falha ao reler os peers não fecha o formulário aberto, desde que a dona seja a mesma.
-        const sameOwner = writerOwner.current === next.owner;
-        writerOwner.current = next.owner ?? undefined;
+        const sameOwner = keptGet<string | undefined>(k('writerOwner'), undefined) === next.owner;
+        keptSet(k('writerOwner'), next.owner ?? undefined);
         // Relida da lista: token ou endereço trocados não ficam presos no objeto antigo.
         setWriter((known) => owner ?? (lookupError && sameOwner && known
           ? useServers.getState().servers.find((s) => s.id === known.id && !s.invite && !s.disabled) ?? null : null));
         setOwnerLookupError(lookupError);
+        setCheckedOpening(keptGet(k('opening'), 0));
       } catch (e) {
-        if (now === generation.current) setError(vaultErrorText(e));
+        if (now()) setError(vaultErrorText(e));
       } finally {
-        if (now === generation.current) setLoading(false);
+        if (now()) setLoading(false);
       }
     })();
-  }, []);
+  }, [k]);
 
+  useEffect(() => { keptSet(k('opening'), opening); }, [k, opening]);
+
+  // Relê por baixo do que está na tela, sem apagar o resultado da última ação.
   useEffect(() => {
-    setStatus(null);
-    setEntries(null);
-    setWriter(null);
-    setOwnerLookupError('');
-    setEditing(null);
-    setSheet(null);
     load();
-    return () => { generation.current++; };
   }, [load, server?.id, server?.baseUrl, server?.token]);
 
   // A rota fica montada no fundo: ao voltar, status e senhas podem ter mudado em outro aparelho.
@@ -107,10 +131,10 @@ export default function Cofre() {
       { text: m.comum_cancelar(), style: 'cancel' },
       { text: m.vault_app_owner_self(), onPress: () => {
         setBusy(true);
-        setError('');
+        setActionError('');
         putVaultConfig(server, { owner: 'self' })
           .then(() => { toast.ok(m.vault_app_owner_saved()); load(); })
-          .catch((e: unknown) => { setError(vaultErrorText(e)); haptic.error(); })
+          .catch((e: unknown) => { setActionError(vaultErrorText(e)); haptic.error(); })
           .finally(() => setBusy(false));
       } },
     ]);
@@ -157,6 +181,7 @@ export default function Cofre() {
             : state === 'absent' ? <InfoNotice text={status.detail ?? m.vault_app_absent_help()} />
             : null}
           <Notice text={error} error />
+          <Notice text={actionError} error />
           {state === 'open' && status.role !== 'none' ? <>
             <MachineHelp>{m.vault_app_entries()}</MachineHelp>
             {entries && entries.length === 0 ? <InfoNotice text={m.vault_app_empty()} /> : null}
@@ -164,12 +189,12 @@ export default function Cofre() {
               {entries.map((e) => <MachineRow key={e.id} title={e.name}
                 description={[e.username, host(e.url)].filter(Boolean).join(' · ') || undefined}
                 value={e.policy === 'free' ? m.vault_app_policy_free() : m.vault_app_policy_ask()}
-                onPress={writer ? () => setEditing(e) : undefined} />)}
+                onPress={writable ? () => setEditing(e) : undefined} />)}
             </MachineGroup> : null}
-            {!writer ? ownerLookupError ? <Notice text={m.vault_app_read_only_failed({ error: ownerLookupError })} error />
+            {writerChecked && !writer ? ownerLookupError ? <Notice text={m.vault_app_read_only_failed({ error: ownerLookupError })} error />
               : <InfoNotice text={m.vault_app_read_only({ owner: status.owner ?? '?' })} /> : null}
             <MachineGroup>
-              {writer ? <MachineRow title={m.vault_app_add()} action onPress={() => setEditing('new')} /> : null}
+              {writable ? <MachineRow title={m.vault_app_add()} action onPress={() => setEditing('new')} /> : null}
               <MachineRow title={m.vault_app_retry()} disabled={loading} onPress={load} />
             </MachineGroup>
           </> : <MachineGroup><MachineRow title={m.vault_app_retry()} disabled={loading} onPress={load} /></MachineGroup>}
@@ -190,19 +215,19 @@ export default function Cofre() {
             <MachineRow title={m.vault_app_restore()} description={m.vault_app_restore_row_help()} disabled={busy} onPress={() => setSheet('restore')} />
           </MachineGroup> : null}
         </> : null}
-      {writer && editing ? <VaultEntrySheet server={writer} entry={editing === 'new' ? null : editing}
-        onClose={() => setEditing(null)} onChanged={load} /> : null}
-      {server && sheet === 'owner' ? <VaultPeerSheet server={server} title={m.vault_app_owner_choose()}
+      {writable && editing ? <VaultEntrySheet server={writable} keep={entryKey(editing)} entry={editing === 'new' ? null : editing}
+        onClose={() => closeEditor(entryKey(editing))} onChanged={load} /> : null}
+      {server && sheet === 'owner' ? <VaultPeerSheet server={server} keep={sheetKey.owner} title={m.vault_app_owner_choose()}
         help={m.vault_app_owner_choose_help({ server: server.label })} current={status?.owner}
         noneLabel={status?.role === 'remote' ? m.vault_app_owner_none() : undefined}
         onPick={async (id) => { await putVaultConfig(server, { owner: id }); toast.ok(m.vault_app_owner_saved()); load(); }}
-        onClose={() => setSheet(null)} /> : null}
-      {server && sheet === 'backup' ? <VaultPeerSheet server={server} title={m.vault_app_backup_peer()}
+        onClose={() => closeSheet('owner')} /> : null}
+      {server && sheet === 'backup' ? <VaultPeerSheet server={server} keep={sheetKey.backup} title={m.vault_app_backup_peer()}
         help={m.vault_app_backup_peer_help()} current={backup?.peer ?? null} noneLabel={m.vault_app_backup_none()}
         onPick={async (id) => { await putVaultConfig(server, { backup_peer: id }); toast.ok(m.vault_app_backup_saved()); load(); }}
-        onClose={() => setSheet(null)} /> : null}
-      {server && sheet === 'recovery' ? <VaultRecoverySheet server={server} onClose={() => setSheet(null)} onChanged={load} /> : null}
-      {server && sheet === 'restore' ? <VaultRestoreSheet server={server} onClose={() => setSheet(null)} onChanged={load} /> : null}
+        onClose={() => closeSheet('backup')} /> : null}
+      {server && sheet === 'recovery' ? <VaultRecoverySheet server={server} keep={sheetKey.recovery} onClose={() => closeSheet('recovery')} onChanged={load} /> : null}
+      {server && sheet === 'restore' ? <VaultRestoreSheet server={server} keep={sheetKey.restore} onClose={() => closeSheet('restore')} onChanged={load} /> : null}
     </Pagina>
   );
 }

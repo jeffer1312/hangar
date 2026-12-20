@@ -33,6 +33,7 @@ import {
   type RemoteMachine,
 } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
+import { keptClear, keptGet, keptSet, keptTurn, serverScope, useKept, useKeptPage } from '../../src/features/config/keptState';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { MachineGroup, MachineRow } from '../../src/features/machines/MachineRows';
 import { Notice } from '../../src/features/machines/parts';
@@ -76,6 +77,8 @@ type EditorState = EditorDraft & {
 
 type SelectionState = {
   serverKey: string;
+  /** Uma por abertura: o estado guardado da folha (teste, login) não passa de uma abertura para outra. */
+  instance: number;
   id: string;
   /** Usado apenas durante a transição de criação antes da lista refletir o item novo. */
   pendingNew?: IntegrationView;
@@ -88,82 +91,85 @@ const serverScopeKey = (srv: { id: string; baseUrl: string; token?: string | nul
 export default function IntegrationsScreen() {
   const server = useServers((s) => s.active());
   const serverKey = serverScopeKey(server);
-  const [integrations, setIntegrations] = useState<IntegrationView[] | null>(null);
-  const [presets, setPresets] = useState<IntegrationPreset[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [foundAgent, setFoundAgent] = useState<AgentMcpAgent | null>(null);
+  // Lista, folhas abertas, criação em curso e o resultado de cada uma ficam com o servidor: sair e voltar mostra
+  // como está ou como terminou, e o "Conectar" segue até o login mesmo com a tela fechada. As leituras síncronas
+  // (`keptGet`) fazem o papel das refs, que se perderiam com a tela.
+  const k = useKeptPage('integrations', server ? serverScope(server) : '');
+  const [integrations, setIntegrations] = useKept<IntegrationView[] | null>(k('integrations'), null);
+  const [presets, setPresets] = useKept<IntegrationPreset[]>(k('presets'), []);
+  const [loading, setLoading] = useKept(k('loading'), false);
+  const [error, setError] = useKept(k('error'), '');
+  const [foundAgent, setFoundAgent] = useKept<AgentMcpAgent | null>(k('foundAgent'), null);
   const [howShown, setHowShown] = useState(() => !readHowHidden());
   // Instância da folha do projeto próprio aberta; `null` fechada.
-  const [ownOpen, setOwnOpen] = useState<number | null>(null);
-  const ownSeqRef = useRef(0);
-  const ownOpenRef = useRef<number | null>(null);
-  ownOpenRef.current = ownOpen;
-  const [connecting, setConnecting] = useState<string | null>(null);
-  // O estado só chega no próximo render: dois toques seguidos passariam pela checagem dele.
-  const connectingRef = useRef(false);
+  const [ownOpen, setOwnOpen] = useKept<number | null>(k('ownOpen'), null);
+  const [connecting, setConnecting] = useKept<string | null>(k('connecting'), null);
+  // Falha de conectar, usar ou copiar, à parte das leituras: com a tela fechada o aviso passageiro some, este fica.
+  const [actionError, setActionError] = useKept(k('actionError'), '');
   const scrollRef = useRef<ScrollView>(null);
   const addY = useRef<number | null>(null);
   const header = useHeaderHeight();
   const { theme } = useUnistyles();
-  const [selection, setSelection] = useState<SelectionState | null>(null);
-  const selectionRef = useRef(selection);
-  selectionRef.current = selection;
-  const [editor, setEditor] = useState<EditorState | null>(null);
-  const [found, setFound] = useState<AgentMcpScan | null>(null);
-  const [foundError, setFoundError] = useState('');
+  const [selection, setSelection] = useKept<SelectionState | null>(k('selection'), null);
+  const [editor, setEditor] = useKept<EditorState | null>(k('editor'), null);
+  const [found, setFound] = useKept<AgentMcpScan | null>(k('found'), null);
+  const [foundError, setFoundError] = useKept(k('foundError'), '');
   // Outras máquinas (C7): lista própria, a falha dela não derruba a página.
-  const [remote, setRemote] = useState<RemoteMachine[] | null>(null);
-  const [remoteError, setRemoteError] = useState('');
-  const [remoteBusy, setRemoteBusy] = useState<string | null>(null);
-  const remoteLock = useRef(false);
-  const remoteGeneration = useRef(0);
-  const [copyTarget, setCopyTarget] = useState<{ serverKey: string; id: string } | null>(null);
+  const [remote, setRemote] = useKept<RemoteMachine[] | null>(k('remote'), null);
+  const [remoteError, setRemoteError] = useKept(k('remoteError'), '');
+  const [remoteBusy, setRemoteBusy] = useKept<string | null>(k('remoteBusy'), null);
+  const [copyTarget, setCopyTarget] = useKept<{ serverKey: string; id: string } | null>(k('copyTarget'), null);
 
-  const generation = useRef(0);
-  const hasLoadedRef = useRef(false);
-  const manualLoadingRef = useRef(false);
-  const editorSeqRef = useRef(0);
-  const foundGeneration = useRef(0);
-  const foundLoadedRef = useRef(false);
-  const activeEditorInstanceRef = useRef<number | null>(null);
   const serverRef = useRef(server);
   serverRef.current = server;
   const serverKeyRef = useRef(serverKey);
   serverKeyRef.current = serverKey;
+  const nextSeq = useCallback((field: string) => {
+    const n = keptGet(k(field), 0) + 1;
+    keptSet(k(field), n);
+    return n;
+  }, [k]);
+  const nextSelection = (id: string, extra: Omit<SelectionState, 'serverKey' | 'instance' | 'id'>, key = serverKey) =>
+    key ? { serverKey: key, instance: nextSeq('selectionSeq'), id, ...extra } : null;
 
   const openEditor = useCallback((draft: EditorDraft) => {
     const key = serverKeyRef.current;
     if (!key) return;
-    const instance = ++editorSeqRef.current;
-    activeEditorInstanceRef.current = instance;
-    setEditor({ ...draft, serverKey: key, instance });
-  }, []);
+    setEditor({ ...draft, serverKey: key, instance: nextSeq('editorSeq') });
+  }, [nextSeq, setEditor]);
 
   const closeEditor = useCallback((instance?: number) => {
-    if (instance !== undefined && activeEditorInstanceRef.current !== instance) return;
-    activeEditorInstanceRef.current = null;
+    const active = keptGet<EditorState | null>(k('editor'), null)?.instance;
+    if (instance !== undefined && active !== instance) return;
+    if (active !== undefined) keptClear(k(`editor:${active}`));
     setEditor(null);
-  }, []);
+  }, [k, setEditor]);
+
+  // Como o editor: a folha antiga que termina uma remoção não fecha a aberta depois dela.
+  const closeSelection = (instance?: number) => {
+    const active = keptGet<SelectionState | null>(k('selection'), null)?.instance;
+    if (instance !== undefined && active !== instance) return;
+    if (active !== undefined) keptClear(k(`detail:${active}`));
+    setSelection(null);
+  };
 
   // Lista própria: falhar ao ler os agentes não pode derrubar as Integrações já configuradas.
   const loadFound = useCallback((opts?: { silent?: boolean }) => {
     const silent = opts?.silent ?? false;
-    const now = ++foundGeneration.current;
+    const now = keptTurn(k('foundTurn'));
     const current = serverRef.current;
     const currentKey = serverKeyRef.current;
     if (!current || !currentKey) return;
     if (!silent) setFoundError('');
     void listAgentMcpServers(current)
       .then((next) => {
-        if (now !== foundGeneration.current || serverKeyRef.current !== currentKey) return;
-        foundLoadedRef.current = true;
+        if (!now()) return;
         setFoundError('');
         setFound((prev) => keepSameAgentMcpScan(prev, next));
       })
       .catch((e: unknown) => {
-        if (now !== foundGeneration.current || serverKeyRef.current !== currentKey) return;
-        if (silent && foundLoadedRef.current) {
+        if (!now()) return;
+        if (silent && keptGet(k('found'), null) !== null) {
           registrarDiag({
             evento: 'integrations.refresh_failed',
             nivel: 'aviso',
@@ -177,35 +183,48 @@ export default function IntegrationsScreen() {
         }
         setFoundError(integrationErrorText(e));
       });
-  }, []);
+  }, [k]);
 
   const loadRemote = useCallback((opts?: { silent?: boolean }) => {
-    const now = ++remoteGeneration.current;
+    const now = keptTurn(k('remoteTurn'));
     const current = serverRef.current;
     const currentKey = serverKeyRef.current;
     if (!current || !currentKey) return;
     if (!opts?.silent) setRemoteError('');
     void listRemoteIntegrations(current)
       .then((next) => {
-        if (now !== remoteGeneration.current || serverKeyRef.current !== currentKey) return;
+        if (!now()) return;
         setRemoteError('');
         setRemote(next);
       })
       .catch((e: unknown) => {
-        if (now !== remoteGeneration.current || serverKeyRef.current !== currentKey) return;
+        if (!now()) return;
+        // Releitura automática com a lista já na tela: a falha vai ao diário, não ao cartão.
+        if (opts?.silent && keptGet(k('remote'), null) !== null) {
+          registrarDiag({
+            evento: 'integrations.refresh_failed',
+            nivel: 'aviso',
+            tela: 'integrations',
+            codigo: typeof (e as { code?: unknown } | null)?.code === 'string'
+              ? (e as { code: string }).code
+              : e instanceof Error ? e.name : 'erro',
+            detalhe: 'remote_silent_refresh_failed',
+          }, current.baseUrl);
+          return;
+        }
         setRemoteError(integrationErrorText(e) || m.integrations_remote_load_error());
       });
-  }, []);
+  }, [k]);
 
   // `listOnly`: depois de criar, só a lista muda; o catálogo continua o mesmo.
   const load = useCallback((opts?: { silent?: boolean; listOnly?: boolean }) => {
     const silent = opts?.silent ?? false;
-    const now = ++generation.current;
+    const now = keptTurn(k('turn'));
     const current = serverRef.current;
     const currentKey = serverKeyRef.current;
     if (!current || !currentKey) return;
     if (!silent) {
-      manualLoadingRef.current = true;
+      keptSet(k('manualLoading'), true);
       setLoading(true);
       setError('');
     }
@@ -213,8 +232,7 @@ export default function IntegrationsScreen() {
     loadRemote(opts);
     void Promise.all([listIntegrations(current), opts?.listOnly ? null : listCatalog(current)])
       .then(([list, catalog]) => {
-        if (now !== generation.current || serverKeyRef.current !== currentKey) return;
-        hasLoadedRef.current = true;
+        if (!now()) return;
         setError('');
         setIntegrations(list);
         if (catalog) setPresets(catalog);
@@ -228,7 +246,7 @@ export default function IntegrationsScreen() {
         });
       })
       .catch((e: unknown) => {
-        if (now !== generation.current || serverKeyRef.current !== currentKey) return;
+        if (!now()) return;
         if (silent) {
           // Atualização automática em segundo plano não derruba nem polui a lista já carregada.
           registrarDiag({
@@ -246,54 +264,30 @@ export default function IntegrationsScreen() {
       })
       .finally(() => {
         // Se uma carga silenciosa assumiu uma carga manual em andamento, ela encerra o indicador ao concluir.
-        if (now === generation.current && serverKeyRef.current === currentKey && (!silent || manualLoadingRef.current)) {
-          manualLoadingRef.current = false;
+        if (now() && (!silent || keptGet(k('manualLoading'), false))) {
+          keptSet(k('manualLoading'), false);
           setLoading(false);
         }
       });
-  }, [loadFound, loadRemote]);
+  }, [loadFound, loadRemote, k]);
+  const hasLoaded = () => keptGet(k('integrations'), null) !== null;
 
+  // Abrir relê por baixo do que está na tela: lista, folhas abertas e resultados ficam.
   useEffect(() => {
-    hasLoadedRef.current = false;
-    manualLoadingRef.current = false;
-    activeEditorInstanceRef.current = null;
-    setLoading(false);
-    setIntegrations(null);
-    setPresets([]);
-    setError('');
-    setSelection(null);
-    setEditor(null);
-    setOwnOpen(null);
-    setConnecting(null);
-    connectingRef.current = false;
-    foundLoadedRef.current = false;
-    setFound(null);
-    setFoundError('');
-    setRemote(null);
-    setRemoteError('');
-    setRemoteBusy(null);
-    setCopyTarget(null);
     load();
-    return () => {
-      generation.current++;
-      foundGeneration.current++;
-      remoteGeneration.current++;
-      manualLoadingRef.current = false;
-      activeEditorInstanceRef.current = null;
-    };
   }, [load, serverKey]);
 
   // Ao voltar do navegador após concluir o OAuth, atualiza o estado das integrações.
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') load({ silent: hasLoadedRef.current });
+      if (state === 'active') load({ silent: hasLoaded() });
     });
     return () => sub.remove();
   }, [load]);
 
   // O retorno pelo link termina depois do `active` acima: a troca do código só acaba com a tela já de volta.
   useEffect(() => onOAuthFinished((serverId) => {
-    if (serverId === serverRef.current?.id) load({ silent: hasLoadedRef.current });
+    if (serverId === serverRef.current?.id) load({ silent: hasLoaded() });
   }), [load]);
 
   const addFound = useCallback((picked: AgentMcpServer) => openEditor({ mode: 'imported', found: picked }), [openEditor]);
@@ -326,8 +320,7 @@ export default function IntegrationsScreen() {
   const sameServerScope = (ownerKey: string) => serverKeyRef.current === ownerKey;
 
   const open = (item: IntegrationView, autoStartOAuth = false) => {
-    if (!serverKey) return;
-    setSelection({ serverKey, id: item.id, autoStartOAuth });
+    setSelection(nextSelection(item.id, { autoStartOAuth }));
   };
 
   // Login de novo: OAuth pela folha (no aparelho ou repassado ao computador); token pelo formulário de edição.
@@ -347,32 +340,31 @@ export default function IntegrationsScreen() {
   const connectHangarApp = async (preset: IntegrationPreset) => {
     const current = serverRef.current;
     const key = serverKeyRef.current;
-    if (!current || !key || connectingRef.current) return;
+    // O estado do render chega atrasado: dois toques seguidos passariam pela checagem dele.
+    if (!current || !key || keptGet(k('connecting'), null) !== null) return;
     const input = hangarAppIntegrationInput(preset, suggestIntegrationId(preset.id, existingIds));
     if (!input) {
       toast.erro(m.integrations_unknown_kind());
       return;
     }
-    connectingRef.current = true;
     setConnecting(preset.id);
+    setActionError('');
     // Se a pessoa abrir outro detalhe enquanto a criação corre, a resposta não o troca pela integração nova.
-    const selectionAtStart = selectionRef.current;
+    const selectedAt = () => keptGet<SelectionState | null>(k('selection'), null)?.id ?? null;
+    const selectionAtStart = selectedAt();
     try {
       const created = await createIntegration(current, input);
       if (!sameServerScope(key)) return;
       toast.ok(m.integrations_created());
       addCreated([created]);
-      if ((selectionRef.current?.id ?? null) === (selectionAtStart?.id ?? null)) {
-        setSelection({ serverKey: key, id: created.id, pendingNew: created, autoStartOAuth: true });
+      if (selectedAt() === selectionAtStart) {
+        setSelection(nextSelection(created.id, { pendingNew: created, autoStartOAuth: true }, key));
       }
       load({ silent: true, listOnly: true });
     } catch (e) {
-      if (sameServerScope(key)) toast.erro(integrationErrorText(e));
+      if (sameServerScope(key)) { toast.erro(integrationErrorText(e)); setActionError(integrationErrorText(e)); }
     } finally {
-      if (sameServerScope(key)) {
-        connectingRef.current = false;
-        setConnecting(null);
-      }
+      if (sameServerScope(key)) setConnecting(null);
     }
   };
 
@@ -387,10 +379,10 @@ export default function IntegrationsScreen() {
   const useRemote = async (machine: RemoteMachine, item: RemoteIntegration, use: boolean) => {
     const current = serverRef.current;
     const key = serverKeyRef.current;
-    if (!current || !key || remoteLock.current) return;
-    remoteLock.current = true;
+    if (!current || !key || keptGet(k('remoteBusy'), null) !== null) return;
     const hiddenKey = remoteKey(machine, item);
     setRemoteBusy(hiddenKey);
+    setActionError('');
     try {
       const hidden = await setRemoteHidden(current, hiddenKey, !use);
       if (!sameServerScope(key)) return;
@@ -399,9 +391,12 @@ export default function IntegrationsScreen() {
         integrations: mc.integrations.map((it) => ({ ...it, hidden_here: hidden.includes(remoteKey(mc, it)) })),
       }) ?? cur);
     } catch (e) {
-      if (sameServerScope(key)) toast.erro(m.integrations_remote_toggle_failed({ reason: integrationErrorText(e) }));
+      if (sameServerScope(key)) {
+        const text = m.integrations_remote_toggle_failed({ reason: integrationErrorText(e) });
+        toast.erro(text);
+        setActionError(text);
+      }
     } finally {
-      remoteLock.current = false;
       if (sameServerScope(key)) setRemoteBusy(null);
     }
   };
@@ -409,20 +404,22 @@ export default function IntegrationsScreen() {
   const copyHere = async (machine: RemoteMachine, item: RemoteIntegration) => {
     const current = serverRef.current;
     const key = serverKeyRef.current;
-    if (!current || !key || remoteLock.current) return;
-    remoteLock.current = true;
+    if (!current || !key || keptGet(k('remoteBusy'), null) !== null) return;
     setRemoteBusy(`copy:${remoteKey(machine, item)}`);
+    setActionError('');
     try {
       const results = await copyIntegrationHere(current, machine.server_id, item.id);
       if (!sameServerScope(key)) return;
       const text = results.map((r) => copyResultText(r, m.integrations_this_machine(), item.id)).join(' · ');
       if (results.length > 0 && results.every(copyResultOk)) toast.ok(text);
-      else toast.erro(text || m.integrations_load_error());
+      else {
+        toast.erro(text || m.integrations_load_error());
+        setActionError(text || m.integrations_load_error());
+      }
       load({ silent: true, listOnly: true });
     } catch (e) {
-      if (sameServerScope(key)) toast.erro(integrationErrorText(e));
+      if (sameServerScope(key)) { toast.erro(integrationErrorText(e)); setActionError(integrationErrorText(e)); }
     } finally {
-      remoteLock.current = false;
       if (sameServerScope(key)) setRemoteBusy(null);
     }
   };
@@ -465,6 +462,7 @@ export default function IntegrationsScreen() {
       ) : integrations ? (
         <>
           {error ? <Notice text={error} error /> : null}
+          {actionError ? <Notice text={actionError} error /> : null}
           <IntegrationsHero connected={connectedCount} attention={attention.length} onHow={toggleHow} onAdd={goAdd} />
           {howShown ? <HowItWorks onHide={toggleHow} /> : null}
           {attention.map((item) => (
@@ -502,7 +500,7 @@ export default function IntegrationsScreen() {
                 ownVideoMinutes={ownVideoMinutes}
                 onConnect={connectPreset}
                 onOpen={(item) => open(item)}
-                onOwn={() => setOwnOpen(++ownSeqRef.current)}
+                onOwn={() => setOwnOpen(nextSeq('ownSeq'))}
               />
             </TourAnchor>
           ) : null}
@@ -539,9 +537,9 @@ export default function IntegrationsScreen() {
             if (!sameServerScope(serverKey)) return;
             addCreated(created);
             // Folha fechada (ou reaberta) durante o lote: a lista recebe o que entrou, mas nada fecha nem abre login.
-            if (complete && ownOpenRef.current === ownOpen) {
+            if (complete && keptGet(k('ownOpen'), null) === ownOpen) {
               setOwnOpen(null);
-              setSelection({ serverKey, id: created[0].id, pendingNew: created[0], autoStartOAuth: true });
+              setSelection(nextSelection(created[0].id, { pendingNew: created[0], autoStartOAuth: true }, serverKey));
             }
             load({ silent: true, listOnly: true });
           }}
@@ -551,14 +549,15 @@ export default function IntegrationsScreen() {
       {server && serverKey && activeSelection && selected ? (
         <IntegrationDetailSheet
           // Uma instância por alvo: trocar de integração não herda o `busy` do login da anterior.
-          key={`${activeSelection.serverKey}:${selected.id}`}
+          key={`${activeSelection.serverKey}:${activeSelection.instance}`}
+          keep={k(`detail:${activeSelection.instance}`)}
           server={server}
           integration={selected}
           presetGroup={selected.preset ? presetGroup(presets.find((p) => p.id === selected.preset) ?? { id: selected.preset }) : null}
           autoStartOAuth={activeSelection.autoStartOAuth}
           onClose={() => {
             if (!sameServerScope(activeSelection.serverKey)) return;
-            setSelection(null);
+            closeSelection(activeSelection.instance);
           }}
           onChanged={(updated) => {
             if (!sameServerScope(activeSelection.serverKey)) return;
@@ -569,7 +568,7 @@ export default function IntegrationsScreen() {
           }}
           onEdit={(item) => {
             if (!sameServerScope(activeSelection.serverKey)) return;
-            setSelection(null);
+            closeSelection(activeSelection.instance);
             openEditor({ mode: 'edit', integration: item });
           }}
           machines={remote}
@@ -577,7 +576,7 @@ export default function IntegrationsScreen() {
           onRetryMachines={() => loadRemote()}
           onCopyTo={(item) => {
             if (!sameServerScope(activeSelection.serverKey)) return;
-            setSelection(null);
+            closeSelection(activeSelection.instance);
             setCopyTarget({ serverKey: activeSelection.serverKey, id: item.id });
           }}
         />
@@ -597,6 +596,7 @@ export default function IntegrationsScreen() {
       {server && activeEditor ? (
         <IntegrationEditorSheet
           key={activeEditor.instance}
+          keep={k(`editor:${activeEditor.instance}`)}
           server={server}
           preset={
             activeEditor.mode === 'preset'
@@ -623,15 +623,11 @@ export default function IntegrationsScreen() {
               return [...cur, saved];
             });
             // Só abre detalhe/OAuth se esta gravação ainda pertencer à instância ativa do editor.
-            if (activeEditorInstanceRef.current === activeEditor.instance) {
+            if (keptGet<EditorState | null>(k('editor'), null)?.instance === activeEditor.instance) {
               // A integração nova abre na hora: a pessoa vê onde ela entrou e o que fazer em seguida (Testar, ou o login).
               if (isNew) {
-                setSelection({
-                  serverKey: activeEditor.serverKey,
-                  id: saved.id,
-                  pendingNew: saved,
-                  autoStartOAuth: supportsIntegrationOAuth(saved),
-                });
+                setSelection(nextSelection(saved.id, { pendingNew: saved, autoStartOAuth: supportsIntegrationOAuth(saved) },
+                  activeEditor.serverKey));
               }
             }
             load();

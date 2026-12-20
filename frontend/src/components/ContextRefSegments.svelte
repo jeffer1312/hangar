@@ -1,6 +1,6 @@
 <script lang="ts">
   import { linkedText } from './OptionButtons.svelte';
-  import { codeLabel, elementLabel, parseContextRefs, type QuoteRef } from '@hangar/core';
+  import { codeLabel, elementLabel, parseContextRefs, sessionRefLabel, type QuoteRef } from '@hangar/core';
   import { renderMarkdown } from '../lib/markdown';
   import * as m from '../paraglide/messages';
 
@@ -54,6 +54,11 @@
           <span class="cref-code-name" title={ref.path}>{label}</span>
           {#if !label.startsWith(ref.path)}<span class="cref-el-url">{ref.path}</span>{/if}
           <pre class="cref-code-text" data-lang={ref.lang || undefined}>{ref.text}</pre>
+        </div>
+      {:else if ref.kind === 'session'}
+        <div class="cref-el">
+          <span class="cref-head">{m.cite_session()}</span>
+          <span class="cref-el-name">{sessionRefLabel(ref)}</span>
         </div>
       {:else}
         <div class="cref-el">
