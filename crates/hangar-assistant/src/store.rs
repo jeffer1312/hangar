@@ -21,11 +21,14 @@ pub use journal::{
 };
 pub use pending::{Change, Track};
 
-/// O que só o fim da rodada sabe: as tools do Hangar que agiram direto e o gasto informado pelo `claude -p`.
+/// O que só o fim da rodada sabe: as tools do Hangar que agiram direto, o gasto informado pelo `claude -p` e se ela
+/// parou a pedido.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RoundOutcome {
     pub actions: Vec<RoundCall>,
     pub cost_usd: Option<f64>,
+    /// `Round::stopped`.
+    pub stopped: bool,
 }
 
 /// Janela máxima da ordem do dono (`owner_request`): últimas 10 mensagens do dono em até 1 hora.
@@ -915,6 +918,7 @@ impl Store {
             last_owner_message: None,
             steps: Vec::new(),
             origin,
+            stopped: false,
         };
         self.transaction(|tx| {
             purge_rounds(tx, now)?;
@@ -960,7 +964,7 @@ impl Store {
         outcome: RoundOutcome,
         now: DateTime<Utc>,
     ) -> Result<Round, Error> {
-        let RoundOutcome { mut actions, cost_usd } = outcome;
+        let RoundOutcome { mut actions, cost_usd, stopped } = outcome;
         calls.truncate(CALLS_MAX);
         actions.truncate(CALLS_MAX);
         for call in calls.iter_mut().chain(actions.iter_mut()) {
@@ -991,6 +995,7 @@ impl Store {
             round.calls = calls;
             round.actions = actions;
             round.cost_usd = cost_usd.filter(|cost| cost.is_finite() && *cost >= 0.0);
+            round.stopped = stopped;
             write_round(tx, &round)?;
             if round.trigger == RoundTrigger::Owner
                 && status == RoundStatus::Done

@@ -28,9 +28,33 @@ pub const MIN_API: u32 = 1;
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// O pacote de Linux do zap é compilado contra esta glibc: abaixo dela o programa nem abre.
+pub const MIN_GLIBC: (u32, u32) = (2, 39);
+
 /// O zap só publica pacote para Linux e Windows em x86_64: nas outras plataformas o recurso não aparece.
 pub fn supported(platform: Platform) -> bool {
     matches!(platform.os, "linux" | "windows") && platform.arch == "x86_64"
+}
+
+/// A versão da glibc (`2.39`, `2.40.1`) atende o pacote do zap. Ilegível não atende.
+pub fn glibc_ok(version: &str) -> bool {
+    let mut parts = version.trim().split('.').map(str::parse::<u32>);
+    match (parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= MIN_GLIBC,
+        _ => false,
+    }
+}
+
+/// A glibc desta máquina; `None` fora do Linux com glibc (Windows, musl).
+pub fn local_glibc() -> Option<String> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: a glibc devolve um texto estático terminado em NUL, válido pela vida do processo.
+        let version = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) };
+        Some(version.to_string_lossy().into_owned())
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    None
 }
 
 /// A release publicada mais nova da versão maior [`MAJOR`] no repositório do `binary`.
@@ -152,6 +176,14 @@ pub(crate) mod tests {
         }
         assert_eq!(BINARY.repo, "WSjunior/zap");
         assert_eq!(CODES.no_asset, "zap_sem_asset");
+    }
+
+    #[test]
+    fn the_glibc_of_the_linux_package_is_2_39_or_newer() {
+        for (version, ok) in [("2.39", true), ("2.40", true), ("2.41.9000", true), ("3.0", true), ("2.38", false), ("2.31", false),
+            ("1.99", false), ("", false), ("2", false), ("dois.39", false)] {
+            assert_eq!(glibc_ok(version), ok, "{version:?}");
+        }
     }
 
     #[cfg(unix)]

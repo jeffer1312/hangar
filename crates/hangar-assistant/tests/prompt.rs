@@ -443,11 +443,23 @@ fn with_origin(origin: Option<&RoundOrigin>) -> String {
     })
 }
 
+fn agent_message() -> AgentMessage {
+    AgentMessage { seq: 0, id: String::new(), contact: String::new(), text: String::new(), owner: false, group: false, kind: None }
+}
+
+/// As regras do bloco do lote e o lote em JSON.
+fn whatsapp_block(messages: Vec<AgentMessage>) -> (String, String) {
+    let text = with_origin(Some(&RoundOrigin::Whatsapp { messages }));
+    let (_, section) = text.split_once("Mensagens no WhatsApp do agente").expect("o bloco do lote");
+    let (rules, batch) = section.split_once("\n[").expect("o lote em JSON depois das regras do bloco");
+    (rules.to_owned(), batch.lines().next().unwrap_or_default().to_owned())
+}
+
 #[test]
 fn prompt_whatsapp_batch_lists_each_message_with_its_seq_and_how_to_answer() {
     let batch = RoundOrigin::Whatsapp { messages: vec![
-        AgentMessage { seq: 18, contact: "5511999990012@s.whatsapp.net".into(), text: "resuma o dia".into(), owner: false },
-        AgentMessage { seq: 19, contact: "5511999990002@s.whatsapp.net".into(), text: "abre uma sessão no hangar".into(), owner: true },
+        AgentMessage { seq: 18, contact: "5511999990012@s.whatsapp.net".into(), text: "resuma o dia".into(), ..agent_message() },
+        AgentMessage { seq: 19, contact: "5511999990002@s.whatsapp.net".into(), text: "abre uma sessão no hangar".into(), owner: true, ..agent_message() },
     ] };
     let text = with_origin(Some(&batch));
     let (rules, section) = text.split_once("Mensagens no WhatsApp do agente").expect("o bloco do lote");
@@ -460,8 +472,8 @@ fn prompt_whatsapp_batch_lists_each_message_with_its_seq_and_how_to_answer() {
 #[test]
 fn prompt_whatsapp_batch_says_which_message_is_from_the_owner() {
     let batch = RoundOrigin::Whatsapp { messages: vec![
-        AgentMessage { seq: 18, contact: "5511999990012@s.whatsapp.net".into(), text: "resuma o dia".into(), owner: false },
-        AgentMessage { seq: 19, contact: "5511999990002@s.whatsapp.net".into(), text: "abre uma sessão".into(), owner: true },
+        AgentMessage { seq: 18, contact: "5511999990012@s.whatsapp.net".into(), text: "resuma o dia".into(), ..agent_message() },
+        AgentMessage { seq: 19, contact: "5511999990002@s.whatsapp.net".into(), text: "abre uma sessão".into(), owner: true, ..agent_message() },
     ] };
     let text = with_origin(Some(&batch));
     let (_, section) = text.split_once("Mensagens no WhatsApp do agente").expect("o bloco do lote");
@@ -476,3 +488,28 @@ fn prompt_without_whatsapp_batch_has_no_whatsapp_block() {
     assert!(!with_origin(None).contains("Mensagens no WhatsApp do agente"));
     assert!(!with_origin(Some(&RoundOrigin::Other)).contains("Mensagens no WhatsApp do agente"));
 }
+
+/// A menção do dono num grupo autorizado chega com `owner: true`, mas a resposta vai ao grupo inteiro: o bloco
+/// marca a mensagem e manda tratá-la como a de quem não é o dono.
+#[test]
+fn prompt_whatsapp_group_message_is_marked_and_treated_as_public() {
+    let group = AgentMessage { seq: 21, contact: "5511999990002@s.whatsapp.net".into(), text: "resuma a mesa".into(), owner: true, group: true, ..agent_message() };
+    let direct = AgentMessage { seq: 22, contact: "5511999990002@s.whatsapp.net".into(), text: "e a agenda?".into(), owner: true, ..agent_message() };
+    let (rules, batch) = whatsapp_block(vec![group, direct]);
+    let marked: Vec<serde_json::Value> = serde_json::from_str(&format!("[{batch}")).expect("o lote em JSON");
+    assert_eq!((marked[0]["seq"].as_i64(), &marked[0]["group"]), (Some(21), &serde_json::json!(true)), "{batch}");
+    assert!(marked[1].get("group").is_none(), "a conversa direta não leva a marca: {batch}");
+    let rule = rules.lines().find(|line| line.contains("group: true")).unwrap_or_else(|| panic!("regra do grupo: {rules}"));
+    assert!(rule.contains("mesmo") && rule.contains("dono"), "vale mesmo vinda do dono: {rule}");
+}
+
+/// Áudio e imagem chegam sem o conteúdo: o bloco marca o tipo e diz o que fazer com eles.
+#[test]
+fn prompt_whatsapp_message_that_is_not_text_carries_its_kind() {
+    let audio = AgentMessage { seq: 23, contact: "5511999990012@s.whatsapp.net".into(), kind: Some("audio".into()), ..agent_message() };
+    let (rules, batch) = whatsapp_block(vec![audio]);
+    let marked: Vec<serde_json::Value> = serde_json::from_str(&format!("[{batch}")).expect("o lote em JSON");
+    assert_eq!(marked[0]["kind"], "audio", "{batch}");
+    assert!(rules.lines().any(|line| line.contains("kind") && line.contains("escrito")), "a regra pede o pedido por escrito: {rules}");
+}
+

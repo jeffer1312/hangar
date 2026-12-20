@@ -407,7 +407,11 @@ pub async fn run_round_from(
             call
         })
         .collect();
-    let recorded = RoundOutcome { actions: std::mem::take(&mut writes.actions), cost_usd: cost.into_inner().unwrap_or_else(PoisonError::into_inner) };
+    let recorded = RoundOutcome {
+        actions: std::mem::take(&mut writes.actions),
+        cost_usd: cost.into_inner().unwrap_or_else(PoisonError::into_inner),
+        stopped,
+    };
     let round_id = round.id.clone();
     let finished = blocking(move || {
         let note = match quiet.map(|quiet| (store.round_wrote(&round_id), quiet)) {
@@ -903,9 +907,13 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(wake_due_cards(st.clone(), store.clone()));
         let bridge = super::zap::ZapBridge::new(Arc::new(super::zap::ServerNotice { st: st.clone() }), super::zap::real_pause());
         let host = Arc::new(super::zap::WithZap { inner: ServerHost { st: st.clone(), executor: Cli { st: st.clone() } }, bridge: bridge.clone() });
-        let (handle, dispatcher) = Dispatcher::new(store.clone(), host);
+        // Pedido entregue esperando desfecho segura a atualização automática do zap; fraco, para o zap guardado no
+        // estado não prender a ponte.
+        let weak = Arc::downgrade(&bridge);
+        crate::zap_update::manager(&st).add_in_use(Arc::new(move || weak.upgrade().is_some_and(|bridge| bridge.in_use())));
+        let (handle, dispatcher) = Dispatcher::new(store, host);
         let _ = st.assistant.dispatch.set(handle.clone());
-        tokio::spawn(super::zap::supervise(st.clone(), store, bridge, handle));
+        tokio::spawn(super::zap::supervise(st.clone(), bridge, handle));
         dispatcher.run().await;
     })
 }

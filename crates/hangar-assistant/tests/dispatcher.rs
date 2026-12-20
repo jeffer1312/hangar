@@ -5,7 +5,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use hangar_api::assistant::{AgentMessage, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings};
-use hangar_assistant::{Dispatcher, Error, Host, HostFuture, InboxFull, MESSAGES_MAX, Store};
+use hangar_assistant::{Dispatcher, Error, Host, HostFuture, MESSAGES_MAX, Refused, Store};
 use hangar_scheduled_tasks::zone_or_utc;
 use tokio::sync::{Semaphore, mpsc};
 
@@ -194,7 +194,11 @@ async fn next_call(calls: &mut mpsc::UnboundedReceiver<Call>) -> Option<Call> {
 }
 
 fn message(seq: i64, text: &str) -> AgentMessage {
-    AgentMessage { seq, contact: "5511999990012@s.whatsapp.net".into(), text: text.into(), owner: false }
+    message_id(seq, &format!("H{seq}"), text)
+}
+
+fn message_id(seq: i64, id: &str, text: &str) -> AgentMessage {
+    AgentMessage { seq, id: id.into(), contact: "5511999990012@s.whatsapp.net".into(), text: text.into(), owner: false, group: false, kind: None }
 }
 
 fn whatsapp(messages: Vec<AgentMessage>) -> Option<RoundOrigin> {
@@ -281,7 +285,7 @@ async fn dispatcher_full_inbox_refuses_the_newest_and_keeps_the_rest() {
         handle.enqueue_message(item.clone()).unwrap();
     }
 
-    assert_eq!(handle.enqueue_message(message(MESSAGES_MAX as i64 + 1, "oi")), Err(InboxFull));
+    assert_eq!(handle.enqueue_message(message(MESSAGES_MAX as i64 + 1, "oi")), Err(Refused::Full));
     s.gate.add_permits(10);
     tokio::spawn(dispatcher.run());
     assert_eq!(next_call(&mut s.calls).await, Some((RoundTrigger::Manual, None, whatsapp(waiting))));
@@ -300,5 +304,36 @@ async fn dispatcher_round_not_recorded_keeps_the_batch_for_the_retry() {
     let batch = whatsapp(vec![message(18, "resuma o dia")]);
     assert_eq!(next_call(&mut s.calls).await, Some((RoundTrigger::Manual, None, batch.clone())));
     assert_eq!(next_call(&mut s.calls).await, Some((RoundTrigger::Manual, None, batch)));
+    no_more_calls(&mut s.calls).await;
+}
+
+
+/// O zap deu o `seq` 18 da mensagem apagada (H1) à seguinte (H9): na fila, o pedido novo toma o lugar do velho.
+#[tokio::test(start_paused = true)]
+async fn dispatcher_new_request_on_a_waiting_seq_replaces_the_old_one() {
+    let mut s = setup(at("2026-12-15T09:00:00-03:00"));
+    let (handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
+    handle.enqueue_message(message_id(18, "H1", "resuma o dia")).unwrap();
+    handle.enqueue_message(message_id(18, "H9", "e a agenda?")).unwrap();
+    s.gate.add_permits(10);
+    tokio::spawn(dispatcher.run());
+
+    assert_eq!(next_call(&mut s.calls).await, Some((RoundTrigger::Manual, None, whatsapp(vec![message_id(18, "H9", "e a agenda?")]))));
+    no_more_calls(&mut s.calls).await;
+}
+
+/// Com o 18 (H1) na rodada em curso, o pedido novo no mesmo `seq` não entra: a ponte o entrega de novo depois. A
+/// releitura do H1 continua sem efeito.
+#[tokio::test(start_paused = true)]
+async fn dispatcher_new_request_on_a_seq_in_the_round_is_refused() {
+    let mut s = setup(at("2026-12-15T09:00:00-03:00"));
+    let (handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
+    tokio::spawn(dispatcher.run());
+
+    handle.enqueue_message(message_id(18, "H1", "resuma o dia")).unwrap();
+    assert_eq!(next_call(&mut s.calls).await, Some((RoundTrigger::Manual, None, whatsapp(vec![message_id(18, "H1", "resuma o dia")]))));
+    assert_eq!(handle.enqueue_message(message_id(18, "H9", "e a agenda?")), Err(Refused::InRound));
+    assert_eq!(handle.enqueue_message(message_id(18, "H1", "resuma o dia")), Ok(()));
+    s.gate.add_permits(10);
     no_more_calls(&mut s.calls).await;
 }

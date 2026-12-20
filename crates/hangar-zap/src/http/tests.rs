@@ -30,6 +30,7 @@ impl Scene {
             github: Github { api: "http://127.0.0.1:9".into(), download: "http://127.0.0.1:9".into() },
             binary: crate::release::BINARY,
             prerelease: false,
+            glibc: Some("2.39".into()),
         };
         let here = Arc::new(AtomicBool::new(true));
         let flag = here.clone();
@@ -248,4 +249,70 @@ async fn reads_without_the_account_are_409() {
     s.install();
     let (status, reply) = s.call(Method::GET, "/api/zap/allowed", true, None).await;
     assert_eq!((status, code(&reply)), (409, "zap_no_account"));
+}
+
+
+/// A glibc abaixo da do pacote do zap tira o recurso desta máquina com o motivo próprio; fora do Linux ela não conta.
+#[tokio::test]
+async fn the_state_says_an_old_glibc_is_not_supported() {
+    let cases = [("linux", Some("2.31"), false, json!("glibc_too_old")), ("linux", None, false, json!("glibc_too_old")),
+        ("linux", Some("2.39"), true, Value::Null), ("windows", None, true, Value::Null)];
+    for (os, glibc, supported, reason) in cases {
+        let mut s = Scene::new(Platform { os, arch: "x86_64" });
+        Arc::get_mut(&mut s.zap).unwrap().ctx.glibc = glibc.map(str::to_owned);
+        let (_, state) = s.call(Method::GET, "/api/zap", true, None).await;
+        assert_eq!((&state["supported"], &state["unsupported_reason"]), (&json!(supported), &reason), "{os} {glibc:?}");
+    }
+    let (_, state) = Scene::new(Platform { os: "macos", arch: "aarch64" }).call(Method::GET, "/api/zap", true, None).await;
+    assert_eq!(state["unsupported_reason"], "platform");
+    let mut s = Scene::linux();
+    Arc::get_mut(&mut s.zap).unwrap().ctx.glibc = Some("2.31".into());
+    let (status, reply) = s.call(Method::POST, "/api/zap/install", true, Some(r#"{"accept":true}"#)).await;
+    assert_eq!((status, code(&reply)), (409, "zap_unsupported"));
+}
+
+/// O ouvinte do Assistente só atende o zap instalado, sem pausa, na máquina que é a do Assistente; o estado diz quando
+/// ele está noutra.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_assistant_listens_only_to_the_installed_zap_on_its_machine() {
+    let mut s = Scene::linux();
+    s.serve_agent().await;
+    assert_eq!(s.zap.serves_assistant().await, None, "conta sem o zap instalado (removido)");
+    s.install();
+    assert_eq!(s.zap.serves_assistant().await.map(|a| a.name).as_deref(), Some("hangar"));
+    let (_, state) = s.call(Method::GET, "/api/zap", true, None).await;
+    assert_eq!(state["assistant_elsewhere"], false);
+    s.here.store(false, Ordering::SeqCst);
+    assert_eq!(s.zap.serves_assistant().await, None, "Assistente noutra máquina");
+    let (_, state) = s.call(Method::GET, "/api/zap", true, None).await;
+    assert_eq!(state["assistant_elsewhere"], true);
+}
+
+/// Pausar para o zap e o marca no estado: o ouvinte sai, e atualizar pede religar antes. Sem o zap ou sem a conta, nada
+/// a pausar nem religar.
+#[cfg(unix)]
+#[tokio::test]
+async fn pausing_stops_the_listener_and_the_update_until_resumed() {
+    let mut s = Scene::linux();
+    for route in ["/api/zap/pause", "/api/zap/resume"] {
+        let (status, reply) = s.call(Method::POST, route, true, None).await;
+        assert_eq!((status, code(&reply)), (409, "zap_not_installed"), "{route}");
+    }
+    s.install();
+    for route in ["/api/zap/pause", "/api/zap/resume"] {
+        let (status, reply) = s.call(Method::POST, route, true, None).await;
+        assert_eq!((status, code(&reply)), (409, "zap_no_account"), "{route}");
+    }
+    s.serve_agent().await;
+    let (_, state) = s.call(Method::GET, "/api/zap", true, None).await;
+    assert_eq!(state["paused"], false);
+    let (status, reply) = s.call(Method::POST, "/api/zap/pause", true, None).await;
+    assert_eq!(status, 200, "{reply}");
+    let (_, state) = s.call(Method::GET, "/api/zap", true, None).await;
+    assert_eq!(state["paused"], true);
+    assert_eq!(s.zap.serves_assistant().await, None, "pausado, o ouvinte não liga");
+    tokio::time::timeout(Duration::from_secs(10), s.zap.changed()).await.expect("quem segue o zap é acordado");
+    let (status, reply) = s.call(Method::POST, "/api/zap/update", true, None).await;
+    assert_eq!((status, code(&reply)), (409, "zap_paused"));
 }

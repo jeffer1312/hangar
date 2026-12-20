@@ -1,6 +1,6 @@
 //! Rotas `/api/zap*`, só do dono: estado, instalar com aceite de risco, criar a conta de agente, parear, atualizar,
-//! remover e a lista de quem pode falar com o número. Convidado leva 403 antes de qualquer leitura, e a porta do
-//! convidado não monta este roteador.
+//! pausar e religar, remover e a lista de quem pode falar com o número. Convidado leva 403 antes de qualquer
+//! leitura, e a porta do convidado não monta este roteador.
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,6 +15,7 @@ use hangar_core::edge::Edge;
 use hangar_core::guest::Caller;
 use hangar_core::http::{detail, json_response};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use crate::client::{ZapClient, ZapError};
 use crate::install::{self, Context, Installer, Mode, Step};
@@ -27,14 +28,20 @@ const OVERVIEW_TIMEOUT: Duration = Duration::from_secs(3);
 /// A tarefa da passada do relógio: as telas reagem só a `update`, que é a do dono.
 const AUTO_UPDATE_KIND: &str = "auto_update";
 
-/// Diz se o Assistente roda nesta máquina: só nela o número de agente é instalado e criado.
+/// Diz se o Assistente é desta máquina: só nela o número de agente é instalado, criado e atendido.
 pub type AssistantHere = Arc<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>;
+
+/// Algo em andamento no zap que religar derrubaria (pedido do Assistente, ligação): a atualização automática espera.
+pub type InUse = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// O zap de uma máquina: instalação, conta de agente e o cliente do socket dela.
 pub struct ZapManager {
     ctx: Context,
     installer: Installer,
     assistant_here: AssistantHere,
+    in_use: Mutex<Vec<InUse>>,
+    /// Pausar, religar e remover acordam quem segue o zap (o ouvinte do Assistente) sem esperar a próxima conferência.
+    changed: Notify,
     /// O último texto do QR e o desenho dele: o estado relido com o mesmo QR não o desenha de novo.
     qr: Mutex<Option<(String, Option<String>)>>,
 }
@@ -50,7 +57,7 @@ impl ZapManager {
     }
 
     pub fn with_context(ctx: Context, assistant_here: AssistantHere) -> Arc<Self> {
-        Arc::new(Self { ctx, installer: Installer::default(), assistant_here, qr: Mutex::default() })
+        Arc::new(Self { ctx, installer: Installer::default(), assistant_here, in_use: Mutex::default(), changed: Notify::new(), qr: Mutex::default() })
     }
 
     pub fn context(&self) -> &Context {
@@ -61,6 +68,25 @@ impl ZapManager {
     pub fn local_agent(&self) -> Option<install::LocalAgent> {
         install::current(&self.ctx.paths)?;
         install::local_agent(&self.ctx.paths.data)
+    }
+
+    /// A conta que o ouvinte do Assistente atende: instalada, sem pausa e nesta máquina, que é a do Assistente.
+    pub async fn serves_assistant(&self) -> Option<install::LocalAgent> {
+        if install::paused(&self.ctx.paths) {
+            return None;
+        }
+        let agent = self.local_agent()?;
+        (self.assistant_here)().await.then_some(agent)
+    }
+
+    /// Mais um sinal de "em uso" para a atualização automática.
+    pub fn add_in_use(&self, hook: InUse) {
+        self.in_use.lock().unwrap_or_else(PoisonError::into_inner).push(hook);
+    }
+
+    /// Termina no próximo pausar, religar ou remover (ou já, se um aconteceu desde a última espera).
+    pub async fn changed(&self) {
+        self.changed.notified().await;
     }
 
     /// A atualização do relógio: a procura corre fora da vez; só a troca a reserva. `None`: zap não instalado,
@@ -74,8 +100,10 @@ impl ZapManager {
         let reservation = self.installer.reserve(AUTO_UPDATE_KIND, Step::Download).ok()?;
         let (sent, got) = tokio::sync::oneshot::channel();
         let (ctx, to) = (self.ctx.clone(), latest.tag.clone());
+        let hooks = self.in_use.lock().unwrap_or_else(PoisonError::into_inner).clone();
         reservation.start(move |progress| async move {
-            let result = install::update_to(&ctx, Mode::Auto, &latest, &*progress).await;
+            let in_use = move || hooks.iter().any(|hook| hook());
+            let result = install::update_to(&ctx, Mode::Auto, &latest, &in_use, &*progress).await;
             let _ = sent.send(result.clone());
             result
         }).await;
@@ -151,6 +179,8 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
             Ok(body) => pair(zap, &body).await,
             Err(response) => response,
         },
+        (Method::POST, "/pause") => pause(zap).await,
+        (Method::POST, "/resume") => resume(zap).await,
         (Method::POST, "/uninstall") => uninstall(zap).await,
         (Method::GET, "/allowed") => match zap.client() {
             Some(client) => answer(client.account().await.map(allowed_json)),
@@ -164,13 +194,17 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
     }
 }
 
-/// `GET /api/zap`: plataforma, instalação, aceite, conta, serviço, conexão, número, pareamento, tarefa e versão.
+/// `GET /api/zap`: plataforma, instalação, aceite, conta, serviço, pausa, onde está o Assistente, conexão, número,
+/// pareamento, tarefa e versão.
 async fn overview(zap: &ZapManager) -> Response {
     let paths = &zap.ctx.paths;
     let current = install::current(paths);
     let account = current.as_ref().and(install::local_agent(&paths.data));
+    let unsupported = zap.ctx.unsupported();
     let mut state = json!({
-        "supported": zap.ctx.supported(), "installed": current.is_some(), "accepted_at": install::accepted_at(paths),
+        "supported": unsupported.is_none(), "unsupported_reason": unsupported.map(install::Unsupported::code),
+        "installed": current.is_some(), "accepted_at": install::accepted_at(paths),
+        "paused": install::paused(paths), "assistant_elsewhere": !(zap.assistant_here)().await,
         "installed_tag": current.as_ref().map(|c| c.tag.as_str()),
         "version": current.as_ref().map(|c| c.tag.trim_start_matches('v')),
         "account": account.as_ref().map(|a| a.name.as_str()),
@@ -253,6 +287,9 @@ fn start_update(zap: &ZapManager) -> Response {
     if install::current(&zap.ctx.paths).is_none() {
         return not_installed();
     }
+    if install::paused(&zap.ctx.paths) {
+        return refused(StatusCode::CONFLICT, "zap_paused", "o zap está pausado; religue antes de atualizar");
+    }
     let Ok(reservation) = zap.installer.reserve("update", Step::Download) else { return busy() };
     let ctx = zap.ctx.clone();
     drop(reservation.start(move |progress| async move { install::update(&ctx, Mode::Manual, &*progress).await }));
@@ -270,10 +307,54 @@ async fn pair(zap: &ZapManager, body: &Value) -> Response {
     }
 }
 
+/// `POST /api/zap/pause`: para o zap e mantém a sessão do WhatsApp; só o religar o sobe de novo.
+async fn pause(zap: &ZapManager) -> Response {
+    if let Some(response) = without_agent(zap) {
+        return response;
+    }
+    let Ok(_guard) = zap.installer.inline() else { return busy() };
+    let paused = install::pause(&zap.ctx).await;
+    zap.changed.notify_one();
+    match paused {
+        Ok(()) => json_response(StatusCode::OK, json!({"ok": true})),
+        Err(failure) => {
+            tracing::warn!(code = failure.code, detail = %failure.detail, "zap: pausa falhou");
+            refused(StatusCode::INTERNAL_SERVER_ERROR, failure.code, "não consegui pausar o zap")
+        }
+    }
+}
+
+/// `POST /api/zap/resume`: religa o zap pausado e responde quando o socket dele atende.
+async fn resume(zap: &ZapManager) -> Response {
+    if let Some(response) = without_agent(zap) {
+        return response;
+    }
+    let Ok(_guard) = zap.installer.inline() else { return busy() };
+    let resumed = install::resume(&zap.ctx, &|_| {}).await;
+    zap.changed.notify_one();
+    match resumed {
+        Ok(()) => json_response(StatusCode::OK, json!({"ok": true})),
+        Err(failure) => {
+            tracing::warn!(code = failure.code, detail = %failure.detail, "zap: religar falhou");
+            refused(StatusCode::INTERNAL_SERVER_ERROR, failure.code, "não consegui religar o zap")
+        }
+    }
+}
+
+/// O 409 de quem pausa ou religa sem o zap instalado ou sem a conta de agente.
+fn without_agent(zap: &ZapManager) -> Option<Response> {
+    if install::current(&zap.ctx.paths).is_none() {
+        return Some(not_installed());
+    }
+    zap.local_agent().is_none().then(no_account)
+}
+
 /// Tira o serviço e o programa; os dados do zap (a sessão do WhatsApp inclusive) e o aceite ficam.
 async fn uninstall(zap: &ZapManager) -> Response {
     let Ok(_guard) = zap.installer.inline() else { return busy() };
-    match install::uninstall(&zap.ctx).await {
+    let removed = install::uninstall(&zap.ctx).await;
+    zap.changed.notify_one();
+    match removed {
         Ok(()) => {
             zap.installer.forget();
             json_response(StatusCode::OK, json!({"ok": true}))

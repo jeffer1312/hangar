@@ -67,6 +67,26 @@ pub struct Context {
     pub binary: Binary,
     /// Aceita pré-release: só no teste, que prova a atualização com uma rc do fork.
     pub prerelease: bool,
+    /// A glibc da máquina (`release::local_glibc`); `None` fora do Linux com glibc.
+    pub glibc: Option<String>,
+}
+
+/// Por que o zap não roda nesta máquina.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsupported {
+    /// O zap não publica pacote para o sistema ou o processador.
+    Platform,
+    /// Linux com a glibc abaixo de `release::MIN_GLIBC`, ou sem como lê-la.
+    Glibc,
+}
+
+impl Unsupported {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Platform => "platform",
+            Self::Glibc => "glibc_too_old",
+        }
+    }
 }
 
 /// A conta de agente que o zap tem na pasta de dados: o nome e onde o `zap serve` dela atende.
@@ -114,7 +134,8 @@ pub enum Mode {
 pub struct UpdateCheck {
     pub latest: String,
     pub checked_at: String,
-    /// A tag cuja troca falhou e voltou para a anterior: o relógio não a tenta de novo.
+    /// A tag cuja troca falhou depois de o serviço passar para ela: o relógio não a tenta de novo. A falha antes disso
+    /// (procura, download, conferência) não prende a tag, e a próxima passada tenta outra vez.
     #[serde(default)]
     pub failed: Option<String>,
 }
@@ -147,6 +168,11 @@ impl Paths {
     pub fn update_check(&self) -> PathBuf {
         self.service.join("update-check.json")
     }
+
+    /// A marca do zap pausado pelo dono.
+    pub fn paused(&self) -> PathBuf {
+        self.service.join("paused.json")
+    }
 }
 
 impl Context {
@@ -159,6 +185,7 @@ impl Context {
             github: Github::default(),
             binary: release::BINARY,
             prerelease: false,
+            glibc: release::local_glibc(),
         };
         if cfg!(debug_assertions) {
             if let Some(repo) = std::env::var("HANGAR_ZAP_RELEASE_REPO").ok().filter(|r| valid_repo(r)) {
@@ -170,8 +197,15 @@ impl Context {
         ctx
     }
 
+    pub fn unsupported(&self) -> Option<Unsupported> {
+        if !release::supported(self.platform) {
+            return Some(Unsupported::Platform);
+        }
+        (self.platform.os == "linux" && !self.glibc.as_deref().is_some_and(release::glibc_ok)).then_some(Unsupported::Glibc)
+    }
+
     pub fn supported(&self) -> bool {
-        release::supported(self.platform)
+        self.unsupported().is_none()
     }
 
     fn service(&self, binary: &Path, account: &str) -> Service {
@@ -324,15 +358,16 @@ pub fn read_update_check(paths: &Paths) -> Option<UpdateCheck> {
     serde_json::from_slice(&std::fs::read(paths.update_check()).ok()?).ok()
 }
 
-/// Baixa e confere o programa (se preciso) e, com a conta de agente criada, liga o serviço dela e espera o socket.
-/// Já instalado e de pé, não mexe em nada.
+/// Baixa e confere o programa (se preciso) e, com a conta de agente criada e sem pausa, liga o serviço dela e espera
+/// o socket. Já instalado e de pé, não mexe em nada.
 ///
 /// # Errors
 ///
-/// `zap_unsupported` fora de Linux e Windows x86_64; falha do download, da conferência, do serviço ou da subida.
+/// `zap_unsupported` fora de Linux e Windows x86_64 ou com a glibc velha; falha do download, da conferência, do
+/// serviço ou da subida.
 pub async fn install(ctx: &Context, progress: &(dyn Fn(Step) + Send + Sync)) -> Result<Outcome, Failure> {
     if !ctx.supported() {
-        return Err(unsupported(ctx.platform));
+        return Err(unsupported(ctx));
     }
     let account = local_agent(&ctx.paths.data);
     if current(&ctx.paths).is_some() && let Some(account) = &account && up(account).await {
@@ -350,10 +385,66 @@ pub async fn install(ctx: &Context, progress: &(dyn Fn(Step) + Send + Sync)) -> 
             installed
         }
     };
-    if let Some(account) = account {
+    // Pausado, só o dono religa.
+    if let Some(account) = account.filter(|_| !paused(&ctx.paths)) {
         start_service(ctx, &installed, &account, progress).await?;
     }
     Ok(Outcome::Installed)
+}
+
+/// O dono pausou o zap: o serviço está parado e nada além do religar o sobe.
+pub fn paused(paths: &Paths) -> bool {
+    paths.paused().is_file()
+}
+
+/// Para o `zap serve` da conta e o marca como pausado, sem tirar o serviço nem a sessão do WhatsApp: o logon, a
+/// instalação e a atualização automática não o religam.
+///
+/// # Errors
+///
+/// `zap_not_installed`; `zap_no_account`; `zap_pause_failed` sem a marca gravada; a recusa do gerenciador, que
+/// deixa o zap sem a marca.
+pub async fn pause(ctx: &Context) -> Result<(), Failure> {
+    current(&ctx.paths).ok_or_else(not_installed)?;
+    let account = local_agent(&ctx.paths.data).ok_or_else(no_account)?;
+    // A marca vem antes da parada: o ouvinte do Assistente sai antes de o socket sumir.
+    write_file(&ctx.paths.paused(), json!({"at": now()}).to_string().as_bytes()).map_err(|e| Failure::new("zap_pause_failed", e))?;
+    let stopped = async {
+        service::set_autostart(&ctx.paths.home, &SERVICE, false).await?;
+        orderly_stop(ctx, &account.name).await?;
+        // No Windows a parada ordenada já parou a tarefa.
+        if !ctx.windows() {
+            service::stop(&ctx.paths.home, &ctx.paths.service, &SERVICE).await?;
+        }
+        Ok::<(), Failure>(())
+    }.await;
+    if let Err(failure) = &stopped {
+        tracing::warn!(code = failure.code, detail = %failure.detail, "zap: a pausa não parou o serviço; o zap segue como estava");
+        if let Err(error) = std::fs::remove_file(ctx.paths.paused()) {
+            tracing::warn!(%error, "zap: a marca de pausa ficou sem a pausa");
+        }
+    }
+    stopped
+}
+
+/// Religa o zap pausado e espera o socket responder; a sessão do WhatsApp que ficou nos dados volta conectada. O
+/// registro do serviço liga de novo a subida no logon.
+///
+/// # Errors
+///
+/// `zap_not_installed`; `zap_no_account`; `zap_resume_failed` sem tirar a marca; falha do serviço ou da subida.
+pub async fn resume(ctx: &Context, progress: &(dyn Fn(Step) + Send + Sync)) -> Result<(), Failure> {
+    let installed = current(&ctx.paths).ok_or_else(not_installed)?;
+    let account = local_agent(&ctx.paths.data).ok_or_else(no_account)?;
+    remove_if_present(&ctx.paths.paused()).map_err(|e| Failure::new("zap_resume_failed", e))?;
+    start_service(ctx, &installed, &account, progress).await
+}
+
+fn remove_if_present(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+        _ => Ok(()),
+    }
 }
 
 /// Cria a conta de agente com `owner` de dono e liga o serviço dela.
@@ -454,22 +545,35 @@ where
 ///
 /// # Errors
 ///
-/// `zap_not_installed`; falha da procura, do download, da conferência; `zap_update_rolled_back` quando a nova
-/// não subiu e a anterior voltou; `zap_update_no_rollback` quando nem a anterior voltou.
+/// `zap_not_installed`; `zap_paused`; falha da procura, do download, da conferência; `zap_update_rolled_back`
+/// quando a nova não subiu e a anterior voltou; `zap_update_no_rollback` quando nem a anterior voltou.
 pub async fn update(ctx: &Context, mode: Mode, progress: &(dyn Fn(Step) + Send + Sync)) -> Result<Outcome, Failure> {
     current(&ctx.paths).ok_or_else(not_installed)?;
     progress(Step::Download);
     let latest = release::latest(&ctx.github, &ctx.binary, ctx.prerelease).await?;
-    update_to(ctx, mode, &latest, progress).await
+    update_to(ctx, mode, &latest, &|| false, progress).await
 }
 
-/// [`update`] para a release já achada.
+/// [`update`] para a release já achada. No relógio (`Mode::Auto`), o zap pausado, a tag que já falhou, `in_use`
+/// e o pareamento em curso adiam a troca (`Skipped`): religar derrubaria o que está em andamento.
 ///
 /// # Errors
 ///
 /// As de [`update`].
-pub async fn update_to(ctx: &Context, mode: Mode, latest: &Release, progress: &(dyn Fn(Step) + Send + Sync)) -> Result<Outcome, Failure> {
+pub async fn update_to(
+    ctx: &Context,
+    mode: Mode,
+    latest: &Release,
+    in_use: &(dyn Fn() -> bool + Send + Sync),
+    progress: &(dyn Fn(Step) + Send + Sync),
+) -> Result<Outcome, Failure> {
     let old = current(&ctx.paths).ok_or_else(not_installed)?;
+    if paused(&ctx.paths) {
+        return match mode {
+            Mode::Auto => Ok(Outcome::Skipped),
+            Mode::Manual => Err(Failure::new("zap_paused", "o zap está pausado; religue antes de atualizar")),
+        };
+    }
     if !release::newer(&latest.tag, &old.tag) {
         save_check(&ctx.paths, &latest.tag, None);
         return Ok(Outcome::AlreadyLatest);
@@ -477,19 +581,56 @@ pub async fn update_to(ctx: &Context, mode: Mode, latest: &Release, progress: &(
     if mode == Mode::Auto && read_update_check(&ctx.paths).is_some_and(|c| c.failed.as_deref() == Some(latest.tag.as_str())) {
         return Ok(Outcome::Skipped);
     }
-    let result = switch(ctx, &old, latest, progress).await;
-    save_check(&ctx.paths, &latest.tag, result.as_ref().err().map(|_| latest.tag.clone()));
+    let mut switching = false;
+    let result = switch(ctx, mode, &old, latest, in_use, &mut switching, progress).await;
+    record_check(&ctx.paths, &latest.tag, switching, &result);
     result
 }
 
-async fn switch(ctx: &Context, old: &Installed, latest: &Release, progress: &(dyn Fn(Step) + Send + Sync)) -> Result<Outcome, Failure> {
+/// Só a falha depois de o serviço passar para a nova (`switching`) prende a tag em `failed`; a de antes e o
+/// adiamento guardam o `failed` que a mesma tag já tinha.
+fn record_check(paths: &Paths, latest: &str, switching: bool, result: &Result<Outcome, Failure>) {
+    let kept = || read_update_check(paths).filter(|c| c.latest == latest).and_then(|c| c.failed);
+    let failed = match result {
+        Ok(Outcome::Skipped) => kept(),
+        Ok(_) => None,
+        Err(_) if switching => Some(latest.to_owned()),
+        Err(_) => kept(),
+    };
+    save_check(paths, latest, failed);
+}
+
+/// O zap da conta está pareando: o QR ou o código esperam o celular, que ainda não confirmou.
+async fn pairing_now(account: Option<&LocalAgent>) -> bool {
+    let Some(account) = account else { return false };
+    let client = ZapClient::new(account.endpoint.clone()).with_timeout(STATUS_TIMEOUT);
+    client.connection().await.is_ok_and(|connection| connection.pairing.is_some_and(|pairing| !pairing.confirmed))
+}
+
+async fn switch(
+    ctx: &Context,
+    mode: Mode,
+    old: &Installed,
+    latest: &Release,
+    in_use: &(dyn Fn() -> bool + Send + Sync),
+    switching: &mut bool,
+    progress: &(dyn Fn(Step) + Send + Sync),
+) -> Result<Outcome, Failure> {
     let (binary, fetched) = ctx.binary.fetch_new(&ctx.github, latest, ctx.platform, &ctx.paths.service).await?;
     if let Err(failure) = release::check(&binary).await {
         discard(old, &binary, fetched);
         return Err(failure);
     }
     let new = Installed { tag: latest.tag.clone(), binary };
-    if let Some(account) = local_agent(&ctx.paths.data)
+    let account = local_agent(&ctx.paths.data);
+    // Religar derruba o pedido em andamento, a ligação e o pareamento: o relógio deixa para a próxima passada.
+    if mode == Mode::Auto && (in_use() || pairing_now(account.as_ref()).await) {
+        tracing::info!(from = %old.tag, to = %new.tag, "zap: em uso ou pareando; a troca fica para a próxima passada");
+        discard(old, &new.binary, fetched);
+        return Ok(Outcome::Skipped);
+    }
+    *switching = true;
+    if let Some(account) = account
         && let Err(failure) = start_service(ctx, &new, &account, progress).await
     {
         tracing::warn!(code = failure.code, from = %old.tag, to = %new.tag, "zap: a versão nova não subiu; voltando para a anterior");
@@ -547,6 +688,8 @@ pub async fn uninstall(ctx: &Context) -> Result<(), Failure> {
         orderly_stop(ctx, &account.name).await?;
     }
     service::unregister(&ctx.paths.home, &ctx.paths.service, &SERVICE).await?;
+    // Instalar de novo é religar: a pausa não sobrevive à remoção.
+    remove_if_present(&ctx.paths.paused()).map_err(|e| Failure::new("zap_remove_failed", e))?;
     let gone = |path: &Path, e: std::io::Error| Failure::new("zap_remove_failed", format!("{}: {e}", path.display()));
     let bin = ctx.paths.service.join("bin");
     match std::fs::remove_dir_all(&bin) {
@@ -559,12 +702,21 @@ pub async fn uninstall(ctx: &Context) -> Result<(), Failure> {
     }
 }
 
-fn unsupported(platform: Platform) -> Failure {
-    Failure::new("zap_unsupported", format!("o zap não publica pacote para {} {}", platform.os, platform.arch))
+fn unsupported(ctx: &Context) -> Failure {
+    let Context { platform, .. } = ctx;
+    match ctx.unsupported() {
+        Some(Unsupported::Glibc) => Failure::new("zap_unsupported", format!("o zap precisa da glibc {}.{} ou mais nova; esta máquina tem {}",
+            release::MIN_GLIBC.0, release::MIN_GLIBC.1, ctx.glibc.as_deref().unwrap_or("uma que não se lê"))),
+        _ => Failure::new("zap_unsupported", format!("o zap não publica pacote para {} {}", platform.os, platform.arch)),
+    }
 }
 
 fn not_installed() -> Failure {
     Failure::new("zap_not_installed", "o zap não está instalado")
+}
+
+fn no_account() -> Failure {
+    Failure::new("zap_no_account", "a conta de agente do zap ainda não foi criada")
 }
 
 fn write_record(paths: &Paths, installed: &Installed) -> Result<(), Failure> {

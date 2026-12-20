@@ -30,6 +30,7 @@ fn round(trigger: RoundTrigger, started: &str, finished: &str) -> Round {
         last_owner_message: None,
         steps: Vec::new(),
         origin: None,
+        stopped: false,
     }
 }
 

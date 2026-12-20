@@ -468,6 +468,9 @@ pub struct Round {
     /// O lote que a rodada atende além do gatilho; ausente na rodada sem lote e na gravada antes dele.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<RoundOrigin>,
+    /// A rodada parou a pedido (o Assistente foi desligado no meio dela): `failed` sem culpa do motor.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 /// De onde veio o lote da rodada. O gatilho continua um de `RoundTrigger`: variante nova ali quebraria quem lê a
@@ -485,12 +488,22 @@ pub enum RoundOrigin {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentMessage {
     pub seq: i64,
+    /// O id da mensagem no zap: com o `seq`, separa o pedido novo que herdou o `seq` de uma mensagem apagada. A rodada
+    /// gravada antes do campo lê vazio.
+    #[serde(default)]
+    pub id: String,
     pub contact: String,
     pub text: String,
     /// Quem mandou é o dono do número, conferido pelo servidor no `/conta` do zap; a rodada gravada antes do campo
     /// lê como não sendo.
     #[serde(default)]
     pub owner: bool,
+    /// Veio de um grupo: a resposta chega ao grupo inteiro, mesmo quando quem pediu é o dono.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub group: bool,
+    /// O tipo do zap quando a mensagem não é texto (`audio`, `imagem`...): o conteúdo não vem, só o texto que veio junto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 /// Uma linha de "O que ele conferiu": o título é texto pronto do servidor (pt-BR), não chave de tradução.

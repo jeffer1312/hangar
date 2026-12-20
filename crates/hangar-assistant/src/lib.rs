@@ -4,6 +4,7 @@
 mod dispatcher;
 mod done;
 mod error;
+mod machine;
 pub mod media;
 mod overview;
 pub mod prompt;
@@ -14,9 +15,10 @@ mod tools;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 
-pub use dispatcher::{DispatchHandle, Dispatcher, Host, HostFuture, InboxFull, MESSAGES_MAX};
+pub use dispatcher::{DispatchHandle, Dispatcher, Host, HostFuture, MESSAGES_MAX, Refused};
 pub use done::{done_action, done_text, opened_without_link, proposal_preview};
 pub use error::Error;
+pub use machine::assistant_here;
 pub use schedule::{Next, next_round};
 pub use overview::overview;
 pub use steps::{reading_source, round_steps};

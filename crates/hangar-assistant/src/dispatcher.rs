@@ -40,9 +40,14 @@ pub trait Host: Send + Sync {
 /// A fila de mensagens recusa a mais nova acima disso.
 pub const MESSAGES_MAX: usize = 50;
 
-/// A fila de mensagens está cheia: a mensagem não entrou.
+/// A mensagem não entrou na fila; quem a entregou tenta de novo depois.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InboxFull;
+pub enum Refused {
+    /// `MESSAGES_MAX` à espera.
+    Full,
+    /// A rodada em curso atende outro pedido com o mesmo `seq`.
+    InRound,
+}
 
 struct Shared {
     wake: Notify,
@@ -55,8 +60,12 @@ struct Shared {
 #[derive(Default)]
 struct Inbox {
     waiting: VecDeque<AgentMessage>,
-    /// Os `seq` tirados para a rodada em curso: a releitura das pendentes do zap não os repete.
-    taken: Vec<i64>,
+    /// Os `(seq, id)` tirados para a rodada em curso: a releitura das pendentes do zap não os repete.
+    taken: Vec<(i64, String)>,
+}
+
+fn identity(message: &AgentMessage) -> (i64, String) {
+    (message.seq, message.id.clone())
 }
 
 fn inbox(shared: &Shared) -> std::sync::MutexGuard<'_, Inbox> {
@@ -67,14 +76,14 @@ fn inbox(shared: &Shared) -> std::sync::MutexGuard<'_, Inbox> {
 fn take_messages(shared: &Shared) -> Vec<AgentMessage> {
     let mut inbox = inbox(shared);
     let messages: Vec<AgentMessage> = inbox.waiting.drain(..).collect();
-    inbox.taken.extend(messages.iter().map(|message| message.seq));
+    inbox.taken.extend(messages.iter().map(identity));
     messages
 }
 
 /// O lote não rodou: volta à frente da fila, na mesma ordem.
 fn put_back(shared: &Shared, messages: Vec<AgentMessage>) {
     let mut inbox = inbox(shared);
-    inbox.taken.retain(|seq| !messages.iter().any(|message| message.seq == *seq));
+    inbox.taken.retain(|(seq, id)| !messages.iter().any(|message| message.seq == *seq && message.id == *id));
     for message in messages.into_iter().rev() {
         inbox.waiting.push_front(message);
     }
@@ -103,19 +112,25 @@ impl DispatchHandle {
         self.shared.wake.notify_one();
     }
 
-    /// Enfileira uma mensagem do WhatsApp do agente para a próxima rodada.
+    /// Enfileira uma mensagem do WhatsApp do agente para a próxima rodada. A mesma `(seq, id)` de novo não muda nada;
+    /// outro `id` no `seq` de uma que espera toma o lugar dela (o zap deu o `seq` da apagada à seguinte).
     ///
     /// # Errors
     ///
-    /// `InboxFull` com `MESSAGES_MAX` à espera.
-    pub fn enqueue_message(&self, message: AgentMessage) -> Result<(), InboxFull> {
+    /// `Refused::Full` com `MESSAGES_MAX` à espera; `Refused::InRound` com outro `id` desse `seq` na rodada em curso.
+    pub fn enqueue_message(&self, message: AgentMessage) -> Result<(), Refused> {
         {
             let mut inbox = inbox(&self.shared);
-            let known = inbox.taken.contains(&message.seq) || inbox.waiting.iter().any(|item| item.seq == message.seq);
-            if !known {
+            if let Some((_, id)) = inbox.taken.iter().find(|(seq, _)| *seq == message.seq) {
+                // O fim da rodada daria ao novo o desfecho do velho.
+                return if *id == message.id { Ok(()) } else { Err(Refused::InRound) };
+            }
+            if let Some(waiting) = inbox.waiting.iter_mut().find(|item| item.seq == message.seq) {
+                *waiting = message;
+            } else {
                 // Recusar a mais nova deixa o pedido pendente no zap, que a entrega de novo depois.
                 if inbox.waiting.len() >= MESSAGES_MAX {
-                    return Err(InboxFull);
+                    return Err(Refused::Full);
                 }
                 inbox.waiting.push_back(message);
             }
