@@ -18,6 +18,11 @@ export function clearBenchFeed() {
   notify();
 }
 
+/** A bancada já tem uso no servidor; antes do primeiro evento, não. */
+export function useBenchAvailable(serverId: string | null | undefined): boolean {
+  return useSyncExternalStore(subscribe, () => (serverId ? all[serverId]?.available === true : false));
+}
+
 export function useBenchFeed(serverId: string | null | undefined): BenchEvent | null {
   return useSyncExternalStore(subscribe, () => (serverId ? all[serverId] ?? null : null));
 }

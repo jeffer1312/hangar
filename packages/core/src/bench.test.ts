@@ -48,13 +48,14 @@ describe('leitura tolerante', () => {
   it('o evento da lista, os casos para revisar e o caso aberto', () => {
     expect(parseBenchEvent('not json')).toBeNull();
     // Como o desktop: a ativa do evento só anda ou para; a interrompida vem do overview.
-    expect(parseBenchEvent(JSON.stringify({ active: { run_id: 'r3', state: 'interrupted' }, finished: null }))).toEqual({ active: null, finished: null });
+    expect(parseBenchEvent(JSON.stringify({ active: { run_id: 'r3', state: 'interrupted' }, finished: null }))).toEqual({ active: null, finished: null, available: false });
     expect(parseBenchEvent(JSON.stringify({ active: { run_id: 'r3', state: 'stopping' }, finished: null }))?.active?.state).toBe('stopping');
     const stuck = parseBenchOverview({ active: { run_id: 'r3', state: 'interrupted' }, interrupted: { run_id: 'r3', state: 'interrupted', error: 'teto' }, runs: [] });
     expect([stuck.active, stuck.interrupted?.run_id, stuck.interrupted?.error]).toEqual([null, 'r3', 'teto']);
     expect(parseBenchEvent('[]')).toBeNull();
-    expect(parseBenchEvent(JSON.stringify({ active: null, finished: { run_id: 'r1', state: 'done' } })))
-      .toEqual({ active: null, finished: { run_id: 'r1', state: 'done' } });
+    expect(parseBenchEvent(JSON.stringify({ active: null, finished: { run_id: 'r1', state: 'done' }, available: true })))
+      .toEqual({ active: null, finished: { run_id: 'r1', state: 'done' }, available: true });
+    expect(parseBenchEvent(JSON.stringify({ active: null, finished: null, available: 'sim' }))?.available).toBe(false);
     const cases = parseBenchSuiteCases({ suite: { path: '/s', name: 'Demo' }, run: { run_id: 'r1' },
       review: [{ case: 'c1', test: 'mod::t1', failed_by: ['Alfa', 3, 'Beta'] }, { case: 'c2' }] });
     expect(cases).toEqual({ suite: { path: '/s', name: 'Demo' }, run_id: 'r1',

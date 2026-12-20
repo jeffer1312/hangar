@@ -99,10 +99,10 @@ it('o evento da bancada atualiza o andamento na hora e o fim relê a página', a
   await render();
   const overviews = calls('/api/bench/overview');
   await act(async () => setBenchFeed('casa', { active: { ...activeRun(4), done: 6, total: 8, failed: 0, competitors, running: [], estimate_usd: 9, error: null, cases: 4,
-    created_ts: now() - 50 * 60, run_id: 'r2', suite_name: 'Loja de brinquedo', suite_path: '/suites/toy', state: 'running', cost_usd: 4, env: 'clean' }, finished: null }));
+    created_ts: now() - 50 * 60, run_id: 'r2', suite_name: 'Loja de brinquedo', suite_path: '/suites/toy', state: 'running', cost_usd: 4, env: 'clean' }, finished: null, available: true }));
   expect(text()).toContain(m.bench_mobile_progress({ feitas: '6', total: '8', tempo: m.native_bench_elapsed_min({ n: '50' }) }));
   routes['/api/bench/overview'] = json({ active: null, runs: [{ ...activeRun(8), state: 'done' }, lastRun], suites: [] });
-  await act(async () => setBenchFeed('casa', { active: null, finished: { run_id: 'r2', state: 'done' } }));
+  await act(async () => setBenchFeed('casa', { active: null, finished: { run_id: 'r2', state: 'done' }, available: true }));
   expect(calls('/api/bench/overview')).toBeGreaterThan(overviews);
   expect(text()).not.toContain(m.native_bench_run_now());
 });

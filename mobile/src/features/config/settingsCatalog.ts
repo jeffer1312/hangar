@@ -146,9 +146,11 @@ export const SERVER_PAGES: SettingsPageEntry[] = [
   { route: '/config/advanced', page: 'advanced', scope: 'server', title: m.native_settings_page_advanced, rows: [] },
 ];
 
-export function availablePages(docsVisible: boolean): Map<SettingsPageId, SettingsPageEntry> {
+/** `benchAvailable`: a Bancada é de uso específico e só aparece no servidor que já a usa (o `available` do evento `bench`). */
+export function availablePages(docsVisible: boolean, benchAvailable: boolean): Map<SettingsPageId, SettingsPageEntry> {
   const device = docsVisible ? DEVICE_PAGES : DEVICE_PAGES.filter((p) => p.route !== UPDATES_ROUTE && p.route !== MANUAL_ROUTE);
-  return new Map<SettingsPageId, SettingsPageEntry>([...device, ...SERVER_PAGES].map((p) => [p.page, p]));
+  const server = benchAvailable ? SERVER_PAGES : SERVER_PAGES.filter((p) => p.page !== 'bench');
+  return new Map<SettingsPageId, SettingsPageEntry>([...device, ...server].map((p) => [p.page, p]));
 }
 
 export function groupPages(id: Group, available: ReadonlyMap<SettingsPageId, SettingsPageEntry>): SettingsPageEntry[] {

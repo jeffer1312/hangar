@@ -47,7 +47,8 @@ export interface BenchSuiteCases { suite: { path: string; name: string }; run_id
 export interface BenchHiddenFile { path: string; text: string; truncated: boolean }
 export interface BenchCaseDetail { id: string; prompt: string; interface: string | null; hidden: BenchHiddenFile[] }
 /** O evento `bench` da lista do dono: a rodada ativa e o último fim desde que o servidor subiu. */
-export interface BenchEvent { active: BenchRunSummary | null; finished: { run_id: string; state: BenchRunState } | null }
+/** `available`: a bancada já tem uso no servidor; só então a página, a busca e a dica dela aparecem. */
+export interface BenchEvent { active: BenchRunSummary | null; finished: { run_id: string; state: BenchRunState } | null; available: boolean }
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -148,7 +149,8 @@ export function parseBenchEvent(data: string): BenchEvent | null {
   if (!isObj(raw)) return null;
   const finished = isObj(raw.finished) && str(raw.finished.run_id)
     ? { run_id: str(raw.finished.run_id), state: oneOf(raw.finished.state, RUN_STATES, 'unknown') } : null;
-  return { active: activeSummary(raw.active), finished };
+  // Servidor sem o campo não tem a bancada.
+  return { active: activeSummary(raw.active), finished, available: raw.available === true };
 }
 
 const BASE = '/api/bench';
