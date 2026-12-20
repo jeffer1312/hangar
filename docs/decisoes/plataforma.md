@@ -1021,7 +1021,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   regras e não liberam o que elas proíbem: quem segura as ações é o servidor. Integração em `Settings::excluded_integrations` some
   da lista da rodada, recusa chamada e não conta para o liga-sozinho. O `PUT /settings` grava só os campos que vieram; o ausente
   fica como está. A rodada guarda as ações diretas (`Round::actions`) e o gasto informado pelo `claude -p` (`Round::cost_usd`),
-  e `GET /api/assistant/overview` monta deles os sete dias e a atividade de Configurações › Assistente. O anexo
+  e `GET /api/assistant/overview` monta deles os sete dias e a atividade de Configurações › Assistente. `Settings::effort`
+  (`EFFORT_API = 60`, `None` = padrão do motor ou `"low"|"medium"|"high"|"max"`) ajusta o esforço de raciocínio das
+  rodadas em Claude (`--effort`) e Codex (`-c model_reasoning_effort=...`, com `"max"` → `"xhigh"`); `RULES` e
+  `OWNER_ACTS` orientam o Assistente a investigar no guia (`hangar_help`), contas/máquinas/sessões e código antes de
+  desistir, sempre explicando o que tentou e o bloqueio real. O anexo
   do dono vai ao cofre dos anexos (`uploads/assistant/conversation`, rota `/api/assistant/uploads`) e segue a retenção
   dos anexos das sessões: o antigo expira e a conversa fica com o nome dele. Só imagem chega ao
   modelo, como turno `--input-format stream-json`, até 5 por rodada (as da mensagem mais nova primeiro; a cortada não
@@ -9513,5 +9517,14 @@ Decisão aprovada pelo dono:
 - **Separação por camada (`layer`):** `pessoal` (padrão) continua exigindo `owner_request` conferido e de uso único; `conhecimento` grava em `conhecimento:hangar/<slug>`, separando fatos técnicos do ambiente das preferências pessoais do dono e deixando-os visíveis a todos os agentes.
 - **Gravação autônoma restrita a rodada limpa:** em `conhecimento`, `assistant_memory_save` grava sem `owner_request` somente quando `!round.cards_only()` e `!round.read_third_party()`, até `AUTO_MEMORY_SAVES_PER_ROUND = 2` por rodada (contador `AtomicU8` sem lock com CAS em `RoundGuards`), deixando `DoneAction` visível na conversa e pulando duplicata exata no mesmo slug sem queimar cota.
 - **Barreira de terceiros e aprovação por cartão:** se a rodada já leu conteúdo externo/terceiros (integrações, WhatsApp, página web, memória, `session_read`, `fleet_search`, `remote_*` ou item tainted do diário), está em `cards_only` ou excedeu o limite por rodada, `assistant_memory_save` em `conhecimento` nunca grava direto — vira cartão de ação (`integration: "Hangar"`, `tool: "assistant_memory_save"`, com `topic_key` deduplicado) executado por `approve_hangar` (`run_memory_save`) só após aprovação explícita do dono.
+
+## Assistente insiste investigando antes de desistir e aceita esforço ajustável (20/12/2026)
+
+Antes, `OWNER_ACTS` só orientava a ler o mínimo, fazendo o Assistente devolver perguntas ou dizer "não consigo" sem consultar o guia (`hangar_help`), contas/máquinas ou código; além disso, `dream::cli::Spec` e `engine::codex::args` não passavam esforço de raciocínio (issue #1104).
+
+Decisão aprovada pelo dono:
+- **Insistir antes de desistir (`RULES` e `OWNER_ACTS`):** continuar evitando leituras de integrações externas à toa antes de agir em pedidos diretos, mas antes de responder "não consigo", "não sei" ou devolver dúvida técnica, consultar `hangar_help`, `accounts`/`machines`/`sessions`, o diário e código/sessões (`remote_list`/`remote_read`/`fleet_search`/`session_read`), sempre informando o que tentou, onde consultou e o motivo concreto quando houver bloqueio real.
+- **Esforço único nas configurações (`Settings::effort`, `EFFORT_API = 60`, `CLIENT_API = 60`):** valores `None` (padrão do motor), `"low"`, `"medium"`, `"high"` e `"max"`; repassado para Claude via `--effort` (`dream::cli::Spec::effort`) e para Codex via `-c model_reasoning_effort=...` (`"max"` mapeado para `"xhigh"`); ignorado sem erro no Antigravity ACP. Controle segmentado em Configurações › Assistente no desktop nativo (`assistant_page.rs`) e no app Expo (`AssistantPage.tsx`), exibido apenas em servidores `>= EFFORT_API`.
+
 
 

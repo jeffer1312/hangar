@@ -36,6 +36,7 @@ const DISMISSED_IN_PROMPT: usize = 30;
 /// Uma tentativa num motor.
 pub struct Attempt<'a> {
     pub engine: &'a Engine,
+    pub effort: Option<&'a str>,
     pub prompt: Prompt<'a>,
     pub mcp: &'a RoundMcp<'a>,
     /// Cada linha que o motor escreve, na ordem.
@@ -119,6 +120,7 @@ impl Cli {
         let turn = (!attempt.prompt.images.is_empty()).then(|| cli::Turn::new(attempt.prompt.images.to_vec(), attempt.prompt.text));
         let spec = Spec {
             model: attempt.engine.model.as_deref().unwrap_or(DEFAULT_CLAUDE_MODEL),
+            effort: attempt.effort,
             input: turn.as_ref().map_or(cli::Input::Text(attempt.prompt.text), cli::Input::Turn),
             workdir: attempt.mcp.dir,
             // A rodada usa a cota da conta e quem a segura é o teto de uso (`engine::candidates`); este freio só para a
@@ -160,7 +162,7 @@ impl Cli {
         let model = attempt.engine.model.clone().or_else(|| {
             crate::dictation::catalog::codex_configuration(&context.home).ok()?.get("model")?.as_str().map(str::to_owned)
         });
-        command.args(engine::codex::args(model.as_deref(), attempt.mcp.url, attempt.mcp.dir, &images));
+        command.args(engine::codex::args(model.as_deref(), attempt.effort, attempt.mcp.url, attempt.mcp.dir, &images));
         let mut environment = context.env.clone();
         crate::dictation::harness::codex_account_overrides(&mut command, st, &context, &mut environment).map_err(|code| start(codex_reason(code)))?;
         command.arg("-");
@@ -599,7 +601,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
                 *total = Some(total.unwrap_or_default() + spent);
             }
         };
-        let result = executor.run(Attempt { engine: &current, prompt, mcp: &mcp, on_line: &on_line, stop: stop.clone() }).await;
+        let result = executor.run(Attempt { engine: &current, effort: settings.effort.as_deref(), prompt, mcp: &mcp, on_line: &on_line, stop: stop.clone() }).await;
         st.assistant.set_cards_only(&round.id, false);
         let hit_limit = match classify(provider, result) {
             Outcome::Limited => true,
