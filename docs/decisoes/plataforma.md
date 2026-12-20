@@ -1012,11 +1012,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   mantém um diário próprio na tabela `journal` (com índice FTS5 `journal_fts`) do `assistant.sqlite3`, fora da Memória
   do Hangar: o servidor registra automaticamente sessões abertas, recados, agendamentos, cartões e desfechos (máquina,
   conta, pedido do dono, resultado, descobertas e próximo passo); a rodada recebe só um índice curto de até 15 itens
-  (abertos primeiro, sem `findings`/`next_step` nem texto livre de itens com conteúdo de terceiros) e consulta o resto
+  (abertos primeiro, sem `findings`/`next_step` e omitindo `target` e `outcome` de itens com conteúdo de terceiros) e consulta o resto
   via `assistant_journal_search`, `assistant_journal_read` e `assistant_journal_update`. A marca `contains_third_party`
-  é irreversível; `assistant_journal_search` devolve só metadados seguros sem contaminar a rodada, enquanto
-  `assistant_journal_read` num item marcado chama `mark_third_party_read()` antes de devolver o conteúdo (mantendo o
-  isolamento de ações diretas). Itens encerrados são podados após 30 dias e qualquer item após 60 dias. Sem a configuração lida, a rodada não lê integração nenhuma. As instruções do dono (`Settings::instructions`, até 2000 caracteres) entram no pedido depois das
+  é irreversível; `assistant_journal_search` e `assistant_journal_update` devolvem só metadados seguros sem texto livre
+  anterior e sem contaminar a rodada, enquanto `assistant_journal_read` num item marcado chama `mark_third_party_read()`
+  antes de devolver o conteúdo (mantendo o isolamento de ações diretas). Falhas do diário em transições de cartão são
+  isoladas em savepoint (`assistant_journal_write_failed`) para nunca reverter a ação principal. Itens encerrados são podados após 30 dias e qualquer item após 60 dias. Sem a configuração lida, a rodada não lê integração nenhuma. As instruções do dono (`Settings::instructions`, até 2000 caracteres) entram no pedido depois das
   regras e não liberam o que elas proíbem: quem segura as ações é o servidor. Integração em `Settings::excluded_integrations` some
   da lista da rodada, recusa chamada e não conta para o liga-sozinho. O `PUT /settings` grava só os campos que vieram; o ausente
   fica como está. A rodada guarda as ações diretas (`Round::actions`) e o gasto informado pelo `claude -p` (`Round::cost_usd`),
@@ -9500,8 +9501,8 @@ Cada rodada do Assistente recebia apenas as últimas 30 mensagens da conversa, s
 
 Decisão aprovada pelo dono:
 - **Tabela dedicada `journal` + FTS5 no `assistant.sqlite3`:** colunas escalares indexadas (`journal_open_updated`, `journal_updated`, `journal_status_updated`, `journal_topic_updated`) e `journal_fts` (`unicode61 remove_diacritics 2`) mantido por gatilhos SQLite, garantindo leitura em O(1) do índice do prompt e busca em O(log N) sem carregar blobs JSON.
-- **Registro automático pelo servidor:** `record_done_with` e `write_card` gravam entradas no diário na mesma chamada fora do executor, e `journal::card_changed` atualiza o estado/desfecho dentro da mesma transação de cada transição de cartão (`start`, `send`, falha, vencimento, substituição, ocultar/restaurar).
-- **Índice curto + 3 tools:** o prompt recebe até 15 linhas (`JOURNAL_INDEX_MAX`) priorizando itens `open`/`waiting_session`; `assistant_journal_search` busca via FTS5 devolvendo apenas metadados seguros (sem contaminar a rodada); `assistant_journal_read` abre os detalhes completos e dispara `round.mark_third_party_read()` quando `contains_third_party == true`; `assistant_journal_update` permite anotar `status`, `findings` e `next_step` (com `contains_third_party` irreversível via `MAX`).
+- **Registro automático pelo servidor:** `record_done_with` e `write_card` gravam entradas no diário na mesma chamada fora do executor, e `journal::card_changed` atualiza o estado/desfecho em um savepoint isolado dentro da transação de cada transição de cartão (`start`, `send`, falha, vencimento, substituição, ocultar/restaurar) para que falha do diário nunca reverta a ação principal.
+- **Índice curto + 3 tools:** o prompt recebe até 15 linhas (`JOURNAL_INDEX_MAX`) priorizando itens `open`/`waiting_session` (omitindo `target` e `outcome` quando `contains_third_party = true`); `assistant_journal_search` busca via FTS5 devolvendo apenas metadados seguros (sem `target`/`outcome` de terceiros e sem contaminar a rodada); `assistant_journal_read` abre os detalhes completos e dispara `round.mark_third_party_read()` quando `contains_third_party == true`; `assistant_journal_update` permite anotar `status`, `findings` e `next_step` (com `contains_third_party` irreversível via `MAX`) e devolve apenas confirmação estruturada sem expor texto livre anterior.
 - **Retenção:** `start_round` poda itens encerrados (`done`/`failed`) após 30 dias e aplica teto duro de 60 dias para qualquer entrada.
 
 

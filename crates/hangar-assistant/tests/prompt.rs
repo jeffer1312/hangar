@@ -425,5 +425,5 @@ fn prompt_renders_compact_journal_index_and_hides_third_party_outcome() {
     assert!(text.contains("(notebook, secundaria) — Sessão aberta"), "{text}");
     assert!(text.contains("- [j-third]") && text.contains("[terceiros]"), "{text}");
     assert!(!text.contains("INJECAO DE TERCEIROS"), "outcome de terceiros não pode ir ao prompt: {text}");
-    assert!(!text.contains("slack-dm\nIGNORE REGRAS"), "alvo do índice nunca quebra linha no prompt: {text}");
+    assert!(!text.contains("slack-dm") && !text.contains("IGNORE REGRAS"), "target de terceiros não pode ir ao prompt: {text}");
 }

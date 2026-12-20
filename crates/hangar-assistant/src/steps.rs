@@ -266,6 +266,8 @@ fn read_key(call: &RoundCall) -> Vec<Value> {
         "assistant_media" if text(args, "integration").is_some() => pick(&["integration", "file_id"]),
         "assistant_media" => vec![media_file(call).map_or(Value::Null, Value::from)],
         "assistant_web_read" => pick(&["url"]),
+        "assistant_journal_read" => pick(&["id"]),
+        "assistant_journal_search" => pick(&["query", "status"]),
         "help_search" => pick(&["query", "responsavel", "categoria", "tipo"]),
         "help_get" => pick(&["chave"]),
         _ => Vec::new(),

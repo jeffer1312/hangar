@@ -289,6 +289,7 @@ fn journal_index_prioritizes_open_hides_third_party_outcome_and_bounds_large_tab
     // Itens abertos/waiting vêm antes mesmo sendo mais antigos que os 200 encerrados.
     assert_eq!(index[0].id, open_third.id);
     assert!(index[0].contains_third_party);
+    assert!(index[0].target.is_none(), "target de terceiros não entra no índice");
     assert!(index[0].outcome.is_none(), "outcome de terceiros não entra no índice");
     assert_eq!(index[1].id, open_clean.id);
     assert_eq!(index[1].outcome.as_deref(), Some("Sessão aberta"));
@@ -347,6 +348,7 @@ fn journal_fts_search_handles_diacritics_punctuation_and_status_filters() {
     assert_eq!(done.len(), 1);
     assert_eq!(done[0].id, e2.id);
     assert!(done[0].contains_third_party);
+    assert!(done[0].target.is_none(), "busca não vaza target de terceiros");
     assert!(done[0].outcome.is_none(), "busca não vaza outcome de terceiros");
 }
 
@@ -401,4 +403,42 @@ fn journal_retention_purges_old_closed_and_hard_capped_rows_keeping_fts_clean() 
     assert!(store.journal_search(Some("antiga"), None, 10).unwrap().is_empty());
     assert!(store.journal_search(Some("velha"), None, 10).unwrap().is_empty());
     assert_eq!(store.journal_search(Some("aberta"), None, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn journal_write_failure_inside_card_transition_never_rolls_back_the_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("assistant.sqlite3");
+    let store = Store::open(&db_path).unwrap();
+
+    let msg = store.add_message(MessageKind::Assistant, "", Some("r1"), Some(action_new_session("resiliente")), t(19, 10, 0)).unwrap();
+    let card = msg.card.unwrap();
+    store
+        .record_journal(
+            JournalRecord {
+                topic_key: card.topic_key.clone(),
+                card_id: Some(card.id.clone()),
+                kind: Some(JournalKind::CardAction),
+                status: Some(JournalStatus::Open),
+                target: Some("resiliente".into()),
+                ..JournalRecord::default()
+            },
+            t(19, 10, 0),
+        )
+        .unwrap();
+
+    // Injeta um gatilho que falha em qualquer UPDATE na tabela `journal`, simulando corrupção do FTS5.
+    let raw = rusqlite::Connection::open(&db_path).unwrap();
+    raw.execute_batch(
+        "CREATE TRIGGER journal_fail_update BEFORE UPDATE ON journal BEGIN
+            SELECT RAISE(ABORT, 'simulated fts5 failure');
+        END;",
+    )
+    .unwrap();
+    drop(raw);
+
+    // Mesmo com o diário falhando, a ação principal no cartão faz commit normalmente.
+    let hidden = store.dismiss_card(&card.id, DismissReason::Later, Some("d-safe"), t(19, 10, 5)).unwrap();
+    assert_eq!(hidden.state, CardState::Hidden);
+    assert_eq!(store.open_card_count().unwrap(), 0);
 }

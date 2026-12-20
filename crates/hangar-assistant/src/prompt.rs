@@ -183,7 +183,9 @@ fn append_journal_index(out: &mut String, items: &[JournalIndexItem], zone: Tz) 
             .map(|at| at.with_timezone(&zone).format("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_else(|| item.updated_at.clone());
         let _ = write!(out, "\n- [{}] {} | {} | {}", item.id, when, item.status.as_str(), item.kind.as_str());
-        if let Some(target) = item.target.as_deref().map(|s| single_line_clip(s, 80)).filter(|s| !s.is_empty()) {
+        if !item.contains_third_party
+            && let Some(target) = item.target.as_deref().map(|s| single_line_clip(s, 80)).filter(|s| !s.is_empty())
+        {
             let _ = write!(out, " | {target}");
         }
         let machine = item.machine.as_deref().map(|s| single_line_clip(s, 48)).filter(|s| !s.is_empty());

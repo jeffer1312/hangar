@@ -134,7 +134,7 @@ pub struct JournalEntry {
 }
 
 /// Projeção compacta para o índice do prompt e para `assistant_journal_search`.
-/// Nunca carrega `findings`/`next_step`/`owner_request` e omite `outcome` quando `contains_third_party = true`,
+/// Nunca carrega `findings`/`next_step`/`owner_request` e omite `target` e `outcome` quando `contains_third_party = true`,
 /// impedindo que texto de terceiros contamine a rodada antes de `assistant_journal_read`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JournalIndexItem {
@@ -445,7 +445,9 @@ impl Store {
         let connection = self.lock()?;
         let mut out = query_index_rows(
             &connection,
-            "SELECT id, updated_at, kind, status, target, machine, account,
+            "SELECT id, updated_at, kind, status,
+                    CASE WHEN contains_third_party = 0 THEN target ELSE NULL END,
+                    machine, account,
                     CASE WHEN contains_third_party = 0 THEN outcome ELSE NULL END,
                     contains_third_party
              FROM journal
@@ -458,7 +460,9 @@ impl Store {
             let rem = cap - out.len();
             let closed = query_index_rows(
                 &connection,
-                "SELECT id, updated_at, kind, status, target, machine, account,
+                "SELECT id, updated_at, kind, status,
+                        CASE WHEN contains_third_party = 0 THEN target ELSE NULL END,
+                        machine, account,
                         CASE WHEN contains_third_party = 0 THEN outcome ELSE NULL END,
                         contains_third_party
                  FROM journal
@@ -492,7 +496,9 @@ impl Store {
         match (fts, status) {
             (Some(match_expr), Some(st)) => query_index_rows(
                 &connection,
-                "SELECT j.id, j.updated_at, j.kind, j.status, j.target, j.machine, j.account,
+                "SELECT j.id, j.updated_at, j.kind, j.status,
+                        CASE WHEN j.contains_third_party = 0 THEN j.target ELSE NULL END,
+                        j.machine, j.account,
                         CASE WHEN j.contains_third_party = 0 THEN j.outcome ELSE NULL END,
                         j.contains_third_party
                  FROM journal_fts
@@ -504,7 +510,9 @@ impl Store {
             ),
             (Some(match_expr), None) => query_index_rows(
                 &connection,
-                "SELECT j.id, j.updated_at, j.kind, j.status, j.target, j.machine, j.account,
+                "SELECT j.id, j.updated_at, j.kind, j.status,
+                        CASE WHEN j.contains_third_party = 0 THEN j.target ELSE NULL END,
+                        j.machine, j.account,
                         CASE WHEN j.contains_third_party = 0 THEN j.outcome ELSE NULL END,
                         j.contains_third_party
                  FROM journal_fts
@@ -516,7 +524,9 @@ impl Store {
             ),
             (None, Some(st)) => query_index_rows(
                 &connection,
-                "SELECT id, updated_at, kind, status, target, machine, account,
+                "SELECT id, updated_at, kind, status,
+                        CASE WHEN contains_third_party = 0 THEN target ELSE NULL END,
+                        machine, account,
                         CASE WHEN contains_third_party = 0 THEN outcome ELSE NULL END,
                         contains_third_party
                  FROM journal
@@ -527,7 +537,9 @@ impl Store {
             ),
             (None, None) => query_index_rows(
                 &connection,
-                "SELECT id, updated_at, kind, status, target, machine, account,
+                "SELECT id, updated_at, kind, status,
+                        CASE WHEN contains_third_party = 0 THEN target ELSE NULL END,
+                        machine, account,
                         CASE WHEN contains_third_party = 0 THEN outcome ELSE NULL END,
                         contains_third_party
                  FROM journal

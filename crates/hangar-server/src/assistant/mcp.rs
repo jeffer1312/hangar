@@ -755,7 +755,14 @@ impl Handler {
                     store.update_journal(&id, patch, Utc::now()).map_err(store_error)
                 })
                 .await?;
-                Ok(dict(serde_json::to_value(&entry).unwrap_or_else(|_| json!({}))))
+                // Devolve apenas confirmação estruturada: nunca expõe `findings`/`outcome`/`next_step`/`target`
+                // anteriores sem passar pela barreira de terceiros do `assistant_journal_read`.
+                Ok(dict(json!({
+                    "id": entry.id,
+                    "status": entry.status,
+                    "updated_at": entry.updated_at,
+                    "contains_third_party": entry.contains_third_party,
+                })))
             }
             "assistant_memory_save" => {
                 let a: MemorySaveArgs = parse(raw)?;

@@ -554,10 +554,20 @@ async fn assistant_mcp_journal_tools_and_third_party_isolation() {
     let items = found_third["items"].as_array().unwrap();
     assert_eq!(items.len(), 1, "{found_third}");
     assert_eq!(items[0]["contains_third_party"], json!(true));
+    assert!(items[0].get("target").is_none(), "busca não expõe target de terceiros: {found_third}");
     assert!(items[0].get("outcome").is_none(), "busca não expõe outcome de terceiros: {found_third}");
     let third_id = items[0]["id"].as_str().unwrap().to_owned();
 
-    // Atualizar item limpo depois de `assistant_journal_search` mantém `contains_third_party: false`.
+    // Atualizar o item de terceiros devolve apenas confirmação estruturada (sem findings/outcome/target anteriores) e não contamina a rodada.
+    let closed_third = success(&r2.call("assistant_journal_update", json!({
+        "id": third_id,
+        "status": "open"
+    })).await);
+    assert_eq!(closed_third["contains_third_party"], json!(true), "{closed_third}");
+    assert!(closed_third.get("outcome").is_none() && closed_third.get("findings").is_none() && closed_third.get("target").is_none(),
+        "update não expõe texto livre anterior: {closed_third}");
+
+    // Atualizar item limpo depois de `assistant_journal_search` e `assistant_journal_update` mantém `contains_third_party: false`.
     let found_clean = success(&r2.call("assistant_journal_search", json!({"query": "painel limpo"})).await);
     let clean_id = found_clean["items"][0]["id"].as_str().unwrap().to_owned();
     let updated_clean = success(&r2.call("assistant_journal_update", json!({
@@ -565,7 +575,7 @@ async fn assistant_mcp_journal_tools_and_third_party_isolation() {
         "findings": "Conferido pelo dono",
         "next_step": "Aguardar aprovação"
     })).await);
-    assert_eq!(updated_clean["contains_third_party"], json!(false), "busca no diário não contamina a rodada: {updated_clean}");
+    assert_eq!(updated_clean["contains_third_party"], json!(false), "busca/update no diário não contamina a rodada: {updated_clean}");
 
     // Abrir o item de terceiros com `assistant_journal_read` traz o detalhe, avisa e contamina a rodada.
     let opened = success(&r2.call("assistant_journal_read", json!({"id": third_id})).await);

@@ -902,7 +902,7 @@ impl Store {
         };
         self.transaction(|tx| {
             purge_rounds(tx, now)?;
-            journal::purge(tx, now)?;
+            run_journal_best_effort(tx, "journal_purge", |tx| journal::purge(tx, now));
             let body = round_body(&round)?;
             tx.execute(
                 "INSERT INTO rounds(id, started, body) VALUES(?1, ?2, ?3)",
@@ -1499,8 +1499,31 @@ fn mark_superseded(card: &mut Card, by: &str) {
 
 fn notify_card_changed(tx: &Transaction<'_>, card: &Card, now: DateTime<Utc>) -> Result<(), Error> {
     pending::card_changed(tx, card, now)?;
-    journal::card_changed(tx, card, now)?;
+    run_journal_best_effort(tx, "journal_card_sync", |tx| journal::card_changed(tx, card, now));
     Ok(())
+}
+
+/// Isola falhas do diário (ex.: FTS5) em um savepoint para nunca reverter transições de cartão ou abertura de rodada.
+fn run_journal_best_effort(
+    tx: &Transaction<'_>,
+    savepoint: &str,
+    run: impl FnOnce(&Transaction<'_>) -> Result<(), Error>,
+) {
+    if let Err(err) = tx.execute_batch(&format!("SAVEPOINT {savepoint}")) {
+        tracing::warn!(code = "assistant_journal_write_failed", savepoint, error = %err, "savepoint do diário falhou");
+        return;
+    }
+    match run(tx) {
+        Ok(()) => {
+            if let Err(err) = tx.execute_batch(&format!("RELEASE SAVEPOINT {savepoint}")) {
+                tracing::warn!(code = "assistant_journal_write_failed", savepoint, error = %err, "release do savepoint do diário falhou");
+            }
+        }
+        Err(err) => {
+            let _ = tx.execute_batch(&format!("ROLLBACK TO SAVEPOINT {savepoint}; RELEASE SAVEPOINT {savepoint}"));
+            tracing::warn!(code = "assistant_journal_write_failed", savepoint, detail = ?err.detail, "atualização do diário falhou sem afetar a ação principal");
+        }
+    }
 }
 
 fn expire_due_cards_tx(tx: &Transaction<'_>, now: DateTime<Utc>) -> Result<usize, Error> {
