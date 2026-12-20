@@ -179,6 +179,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'new-folder', anchor: 'create-folder', need: 'none', screen: 'home' },
   // O botão do Assistente é só a marca, sem nome: a dica diz o que ele faz e o que o número conta.
   { id: 'assistant', anchor: 'home-assistant', need: 'none', screen: 'home' },
+  // A Bancada de agentes é mais uma linha em Configurações › Agentes: quem já passou por lá não a nota.
+  { id: 'bench', anchor: 'settings-bench', need: 'none', screen: 'settings' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

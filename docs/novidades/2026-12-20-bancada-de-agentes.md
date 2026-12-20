@@ -4,6 +4,8 @@ tipo: novo
 onde: todos
 experimente: Abra Configurações › Bancada de agentes e monte uma rodada na aba Nova rodada.
 ancora: settings-bench
+animacao: bancada-de-agentes
+app: 6
 ---
 
 A Bancada de agentes põe agentes diferentes nas mesmas tarefas reais do seu código e dá a nota pelos testes escondidos, que eles não veem enquanto trabalham. O resultado diz quem foi melhor ou se foi empate, com o custo e o tempo de cada um.

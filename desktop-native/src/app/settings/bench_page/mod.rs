@@ -8,6 +8,7 @@ mod detail;
 mod live;
 mod new_run;
 mod result;
+pub(crate) use result::verdict_card_view;
 
 use super::*;
 use super::super::device::Remote;
@@ -146,6 +147,22 @@ fn failure(error: &Failure) -> String {
     if error.status == Some(404) { tr("bench_old_server") } else { Hangar::fetch_failure(error) }
 }
 
+/// A pílula da rodada ativa, sem o clique: a barra de cima e a animação da novidade desenham a mesma.
+pub(crate) fn pill_view(run: &RunSummary) -> Button {
+    let interrupted = run.state == crate::api::bench::RunState::Interrupted;
+    let label = if interrupted { tr("bench_pill_interrupted") } else { tr("bench_pill_running") };
+    let count = format!("{}/{}", run.done + run.failed, run.total);
+    let progress = if run.total == 0 { 0. } else { (run.done + run.failed) as f32 * 100. / run.total as f32 };
+    let color = if interrupted { theme::warning_text() } else { theme::accent() };
+    let aria = tr("bench_pill_aria").replace("{feitas}", &(run.done + run.failed).to_string()).replace("{total}", &run.total.to_string());
+    Button::new("bench-pill").ghost().h(px(28.)).w(px(170.)).min_w(px(130.)).px(px(6.)).accessibility_label(aria.clone()).tooltip(aria)
+        .child(div().w_full().min_w_0().flex().flex_col().gap(px(3.))
+            .child(div().w_full().flex().items_center().gap(px(8.)).text_size(px(11.))
+                .child(div().flex_1().min_w_0().truncate().text_color(color).child(label))
+                .child(div().flex_shrink_0().text_color(theme::muted()).child(count)))
+            .child(gpui_kit::component::progress::Progress::new("bench-pill-progress").with_size(px(3.)).value(progress).color(color)))
+}
+
 impl Hangar {
     pub(in crate::app) fn bench_page_open(&self) -> bool { self.settings == Some(Page::Bench) && !self.settings_ui.live }
 
@@ -248,20 +265,7 @@ impl Hangar {
     /// A pílula da barra de cima enquanto há rodada ativa: o progresso, e o clique abre a página.
     pub(in crate::app) fn render_bench_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let run = self.settings_ui.bench.pill(&self.active_key())?;
-        let interrupted = run.state == crate::api::bench::RunState::Interrupted;
-        let label = if interrupted { tr("bench_pill_interrupted") } else { tr("bench_pill_running") };
-        let count = format!("{}/{}", run.done + run.failed, run.total);
-        let progress = if run.total == 0 { 0. } else { (run.done + run.failed) as f32 * 100. / run.total as f32 };
-        let color = if interrupted { theme::warning_text() } else { theme::accent() };
-        let aria = tr("bench_pill_aria").replace("{feitas}", &(run.done + run.failed).to_string()).replace("{total}", &run.total.to_string());
-        Some(Button::new("bench-pill").ghost().h(px(28.)).w(px(170.)).min_w(px(130.)).px(px(6.)).accessibility_label(aria.clone()).tooltip(aria)
-            .child(div().w_full().min_w_0().flex().flex_col().gap(px(3.))
-                .child(div().w_full().flex().items_center().gap(px(8.)).text_size(px(11.))
-                    .child(div().flex_1().min_w_0().truncate().text_color(color).child(label))
-                    .child(div().flex_shrink_0().text_color(theme::muted()).child(count)))
-                .child(gpui_kit::component::progress::Progress::new("bench-pill-progress").with_size(px(3.)).value(progress).color(color)))
-            .on_click(cx.listener(|this, _, window, cx| this.open_settings(Page::Bench, window, cx)))
-            .into_any_element())
+        Some(pill_view(run).on_click(cx.listener(|this, _, window, cx| this.open_settings(Page::Bench, window, cx))).into_any_element())
     }
 
     pub(in crate::app) fn render_bench_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {

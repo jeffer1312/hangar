@@ -450,6 +450,28 @@ fn score_cell(exec: Option<&Exec>, best: bool) -> AnyElement {
         .into_any_element()
 }
 
+/// O cartão do veredito; `repeat` é o convite de repetir os casos que diferem, já com o clique.
+fn verdict_card(v: VerdictText, repeat: Option<AnyElement>) -> Div {
+    let color = if v.win { theme::success_text() } else if v.chips.is_empty() || v.trust == tr("bench_trust_none") { theme::muted() } else { theme::warning_text() };
+    bench_card().p(px(20.)).gap(px(12.))
+        .child(div().flex().items_start().gap(px(14.))
+            .child(div().flex_shrink_0().mt(px(1.)).px(px(10.)).py(px(4.)).rounded_full().border_1().border_color(color.opacity(0.5)).bg(color.opacity(0.1))
+                .text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(color).child(v.pill))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.)).text_size(px(14.)).whitespace_normal()
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(v.head))
+                .child(div().text_color(theme::body_text()).child(v.body))))
+        .when(!v.chips.is_empty(), |el| el.child(div().flex().flex_wrap().gap(px(8.))
+            .children(v.chips.into_iter().map(|c| chip(c.text, if c.warn { IconName::TriangleAlert } else { IconName::Dices }, c.warn)))))
+        .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).whitespace_normal().child(v.trust))
+        .child(div().flex().flex_wrap().items_center().gap(px(8.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal()
+            .child(tr("bench_margin_note")).children(repeat))
+}
+
+/// O cartão do veredito da rodada toda, sem o convite de repetir: o que a animação da novidade mostra.
+pub(crate) fn verdict_card_view(v: &Verdict, name: &dyn Fn(&str) -> String) -> Div {
+    verdict_card(verdict_text(v, name, Category::All), None)
+}
+
 const CELL_WIDTH: f32 = 170.;
 const GAP_WIDTH: f32 = 110.;
 
@@ -467,23 +489,11 @@ impl Hangar {
         div().flex().flex_col().gap(px(16.)).children(verdict).child(glossary()).child(board).children(holdout).child(cases).into_any_element()
     }
 
-    fn bench_verdict_card(&self, v: VerdictText, fill: Option<Prefill>, cx: &mut Context<Self>) -> Div {
-        let color = if v.win { theme::success_text() } else if v.chips.is_empty() || v.trust == tr("bench_trust_none") { theme::muted() } else { theme::warning_text() };
-        let repeat = v.repeat.zip(fill).map(|(text, fill)| Press::new("bench-repeat").text_size(px(12.)).text_color(theme::faint()).cursor_pointer()
+    fn bench_verdict_card(&self, mut v: VerdictText, fill: Option<Prefill>, cx: &mut Context<Self>) -> Div {
+        let repeat = v.repeat.take().zip(fill).map(|(text, fill)| Press::new("bench-repeat").text_size(px(12.)).text_color(theme::faint()).cursor_pointer()
             .hover(|s| s.text_color(theme::text())).focus_visible(|s| s.text_color(theme::text()))
-            .child(text).on_click(cx.listener(move |this, _, _, cx| this.bench_prefill(fill.clone(), cx))));
-        bench_card().p(px(20.)).gap(px(12.))
-            .child(div().flex().items_start().gap(px(14.))
-                .child(div().flex_shrink_0().mt(px(1.)).px(px(10.)).py(px(4.)).rounded_full().border_1().border_color(color.opacity(0.5)).bg(color.opacity(0.1))
-                    .text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(color).child(v.pill))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.)).text_size(px(14.)).whitespace_normal()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(v.head))
-                    .child(div().text_color(theme::body_text()).child(v.body))))
-            .when(!v.chips.is_empty(), |el| el.child(div().flex().flex_wrap().gap(px(8.))
-                .children(v.chips.into_iter().map(|c| chip(c.text, if c.warn { IconName::TriangleAlert } else { IconName::Dices }, c.warn)))))
-            .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).whitespace_normal().child(v.trust))
-            .child(div().flex().flex_wrap().items_center().gap(px(8.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal()
-                .child(tr("bench_margin_note")).children(repeat))
+            .child(text).on_click(cx.listener(move |this, _, _, cx| this.bench_prefill(fill.clone(), cx))).into_any_element());
+        verdict_card(v, repeat)
     }
 
     fn bench_board_card(&self, rows: Vec<BoardRow>, name: &dyn Fn(&str) -> String, category: Category) -> Div {

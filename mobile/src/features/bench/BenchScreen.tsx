@@ -4,9 +4,9 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import {
-  benchCaseRows, benchCompetitorCards, benchCompetitorIds, benchCompetitorName, benchLiveText, benchMinutes, benchPct, benchRunActive,
-  benchUsd, benchVerdictLine, benchVerdictText, errorText, getBenchCase, getBenchOverview, getBenchRun, getBenchSuiteCases,
-  type BenchCaseDetail, type BenchExec, type BenchOverview, type BenchRunDetail, type BenchRunSummary, type BenchSuiteCases, type Server,
+  benchCaseRows, benchCompetitorCards, benchCompetitorIds, benchCompetitorName, benchMinutes, benchPct, benchRunActive,
+  benchUsd, benchVerdictText, errorText, getBenchCase, getBenchOverview, getBenchRun, getBenchSuiteCases,
+  type BenchCaseDetail, type BenchExec, type BenchOverview, type BenchRunDetail, type BenchSuiteCases, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Pagina } from '../config/Pagina';
@@ -16,11 +16,10 @@ import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
-import { useNow } from '../../ui/useNow';
 import { useBenchFeed } from './benchFeed';
+import { GroupTitle, LastRunRow, LiveCard, type Load } from './BenchParts';
 
 // O celular só acompanha a bancada: começar rodada e escrever caso ficam no desktop.
-type Load<T> = { kind: 'loading' } | { kind: 'error'; text: string } | { kind: 'ok'; data: T };
 type Params = { server?: string; view?: string; run?: string; suite?: string; case?: string };
 
 const owned = (s: Server | null | undefined) => (s && !s.invite && !s.disabled && !s.removed && !s.ephemeral ? s : null);
@@ -73,11 +72,6 @@ function Notice({ text, error = false }: { text: string; error?: boolean }) {
     style={[styles.notice, { color: error ? theme.tokens.status.error : c.text }]}>{text}</Text>;
 }
 
-function GroupTitle({ children }: { children: string }) {
-  const c = useSettingsColors();
-  return <Text accessibilityRole="header" style={[styles.groupTitle, { color: c.muted }]}>{children}</Text>;
-}
-
 function Status<T>({ load, retry, children }: { load: Load<T>; retry: () => void; children: (data: T) => ReactNode }) {
   if (load.kind === 'loading') return <MachineHelp>{m.comum_carregando()}</MachineHelp>;
   if (load.kind === 'error') return <><Notice text={load.text} error /><MachineGroup><MachineRow title={m.orq_panel_retry()} action onPress={retry} /></MachineGroup></>;
@@ -122,45 +116,6 @@ export function BenchHome({ server }: { server: Server }) {
       <MachineHelp>{m.bench_mobile_desktop_only()}</MachineHelp>
     </>;
   }}</Status>;
-}
-
-function LastRunRow({ run, detail, onPress }: { run: BenchRunSummary; detail: Load<BenchRunDetail>; onPress: () => void }) {
-  const verdict = detail.kind === 'ok' ? detail.data.verdict.all : null;
-  const line = verdict ? benchVerdictLine(verdict, (id) => benchCompetitorName(detail.kind === 'ok' ? detail.data.summary : run, id)) : null;
-  const description = detail.kind === 'error' ? detail.text : detail.kind === 'loading' ? m.comum_carregando() : line?.detail ?? run.suite_name;
-  return <MachineRow title={line?.title ?? run.suite_name} description={description || undefined} onPress={onPress} />;
-}
-
-export function LiveCard({ run }: { run: BenchRunSummary }) {
-  const c = useSettingsColors();
-  const { theme } = useUnistyles();
-  const running = run.state === 'running';
-  // O tempo andando entre um evento e outro; parado, fica o último.
-  const now = useNow(running, 30000);
-  const live = benchLiveText(run, now / 1000);
-  const tone = running ? c.accentText : theme.tokens.status.warning;
-  const pill = run.state === 'stopping' ? m.native_bench_live_stopping() : run.state === 'interrupted' ? m.native_bench_live_interrupted() : m.native_bench_live_running();
-  const names = run.competitors.map((x) => x.name || x.id).join(' × ');
-  return <SectionCard>
-    <View style={styles.live}>
-      <View style={styles.liveHead}>
-        <Text style={[styles.strong, { color: c.text }]} numberOfLines={2}>{run.suite_name}</Text>
-        <Text style={[styles.pill, { color: tone, borderColor: withAlpha(tone, 0.5) }]}>{pill}</Text>
-      </View>
-      {names ? <Text style={[styles.small, { color: c.muted }]}>{names}</Text> : null}
-      <View accessible accessibilityRole="progressbar" accessibilityLabel={m.native_bench_pill_aria({ feitas: String(live.finished), total: String(live.total) })}
-        accessibilityValue={{ min: 0, max: live.total, now: live.finished }} style={[styles.track, { backgroundColor: c.border }]}>
-        <View style={[styles.fill, { width: `${Math.round(live.progress * 100)}%` as const, backgroundColor: tone }]} />
-      </View>
-      <View style={styles.liveFoot}>
-        <Text style={[styles.small, { color: c.text }]}>{live.line}</Text>
-        <Text style={[styles.small, { color: c.text }]}>{live.spent}</Text>
-      </View>
-      {live.failed ? <Text style={[styles.small, { color: theme.tokens.status.warning }]}>{live.failed}</Text> : null}
-      {run.error ? <Text selectable style={[styles.small, { color: theme.tokens.status.error }]}>{run.error}</Text> : null}
-      <Text style={[styles.small, { color: c.faint }]}>{run.state === 'interrupted' ? m.native_bench_live_interrupted_note() : m.native_bench_live_note()}</Text>
-    </View>
-  </SectionCard>;
 }
 
 const cellText = (e: BenchExec | null) => (!e ? '—' : e.state === 'done' && e.pct !== null ? benchPct(e.pct) : e.state === 'failed' ? m.native_bench_cell_no_grade() : '—');
@@ -251,20 +206,14 @@ export function BenchCase({ server, suite, id }: { server: Server; suite: string
 }
 
 const styles = StyleSheet.create((theme) => ({
-  groupTitle: { paddingHorizontal: theme.base.space[4], fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, marginBottom: -theme.base.space[2] },
   pad: { padding: theme.base.space[4] },
   notice: { paddingHorizontal: theme.base.space[4], fontSize: theme.base.text.sm },
-  live: { padding: theme.base.space[4], gap: theme.base.space[2] },
-  liveHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[2] },
-  liveFoot: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: theme.base.space[2] },
   strong: { flexShrink: 1, fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold },
   body: { fontSize: theme.base.text.sm, lineHeight: 21 },
   small: { fontSize: theme.base.text.xs, lineHeight: 18 },
   pill: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.bold, borderWidth: 1, borderRadius: theme.base.radius.full,
     paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[0.5], overflow: 'hidden' },
   pillStart: { alignSelf: 'flex-start' },
-  track: { height: 6, borderRadius: theme.base.radius.full, overflow: 'hidden' },
-  fill: { height: '100%', borderRadius: theme.base.radius.full },
   verdict: { padding: theme.base.space[4], gap: theme.base.space[2] },
   file: { gap: theme.base.space[4] },
   mono: { fontFamily: theme.base.fontMono, fontSize: theme.base.text.xs },
