@@ -136,7 +136,8 @@ fn restart_uncertain(seq: i64, text: &str) -> Value {
         "destino": OTHER,
         "descricao": text,
         "erro": "O agente reiniciou durante o processamento; confira o resultado antes de repetir.",
-        "em": 1_796_656_600 + seq
+        "em": 1_796_656_600 + seq,
+        "estado": "incerto"
     })
 }
 
@@ -404,7 +405,7 @@ async fn zap_new_request_on_a_reused_seq_does_not_inherit_the_failures_of_the_ol
 async fn zap_request_a_restart_left_uncertain_is_told_to_the_owner_once() {
     let fake = FakeZap::start(Vec::new()).await;
     // O incerto antigo já estava lá antes do iniciar desta vida; a falha não é incerto.
-    let failed = serde_json::json!({"origem": "Pedido", "identidade": "19", "destino": OTHER, "descricao": "pedido que falhou", "erro": "erro fictício", "em": 1_796_656_619});
+    let failed = serde_json::json!({"origem": "Pedido", "identidade": "19", "destino": OTHER, "descricao": "pedido que falhou", "erro": "erro fictício", "em": 1_796_656_619, "estado": "falha"});
     *fake.shared.occurrences.lock().unwrap() = vec![restart_uncertain(5, "pedido antigo"), failed];
     *fake.shared.occurrences_after_start.lock().unwrap() = vec![restart_uncertain(18, "pedido que ficou no meio")];
     let (pause, _waited, release) = gated_pause();

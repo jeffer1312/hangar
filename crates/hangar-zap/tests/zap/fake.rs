@@ -62,7 +62,8 @@ pub fn restart_uncertain(seq: i64) -> Value {
         "destino": "5511999990012@s.whatsapp.net",
         "descricao": "Hermes, confira a agenda fictícia.",
         "erro": "O agente reiniciou durante o processamento; confira o resultado antes de repetir.",
-        "em": 1796656700
+        "em": 1796656700,
+        "estado": "incerto"
     })
 }
 

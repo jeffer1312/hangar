@@ -20,7 +20,8 @@
         "destino": "5511999990012@s.whatsapp.net",
         "descricao": "texto:  resposta incerta",
         "erro": "A tentativa não teve confirmação local; confira antes de repetir.",
-        "em": 1796656650
+        "em": 1796656650,
+        "estado": "incerto"
       },
       {
         "origem": "Pedido",
@@ -28,7 +29,8 @@
         "destino": "5511999990012@s.whatsapp.net",
         "descricao": "Hermes, envie o relatório fictício.",
         "erro": "erro fictício",
-        "em": 1796656620
+        "em": 1796656620,
+        "estado": "falha"
       }
     ],
     "pendente": 1,
