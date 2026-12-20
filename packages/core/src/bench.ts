@@ -235,8 +235,9 @@ export function benchVerdictText(v: BenchVerdict, name: (id: string) => string, 
   const chips: BenchChip[] = [];
   if (v.kind === 'exact') chips.push({ text: m.native_bench_chip_zero({ n }), warn: false });
   else if (v.kind !== 'none' && v.n_paired >= 2) {
+    // O número escrito decide o plural: "0 pontos", "1 ponto", "2,5 pontos".
     const params = { d: benchPoints(Math.abs(v.diff)), n, m: benchPoints(v.margin) };
-    chips.push({ text: Math.abs(v.diff) >= 2 ? m.native_bench_chip_margin_many(params) : m.native_bench_chip_margin_one(params), warn: false });
+    chips.push({ text: params.d === '1' ? m.native_bench_chip_margin_one(params) : m.native_bench_chip_margin_many(params), warn: false });
   }
   if (v.kind !== 'none') chips.push({ text: m.native_bench_chip_same({ igual: String(Math.max(0, v.n_paired - v.differ)), n }), warn: false });
   for (const [nome, graded, total] of [[a, v.graded_a, v.total_a], [b, v.graded_b, v.total_b]] as const) {

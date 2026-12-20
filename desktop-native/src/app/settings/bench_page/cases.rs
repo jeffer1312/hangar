@@ -4,7 +4,7 @@
 use super::*;
 use super::super::page_kit::{seg, seg_option};
 use super::new_run::{DEFAULT_ENV, Prefill, competitor_label, duration};
-use super::result::{bench_card, card_head, category_tag, chip, pct, run_when, usd};
+use super::result::{bench_card, card_head, category_tag, chip, pct, run_when, short_name, usd};
 use crate::api::bench::{CaseCheck, CaseDetail, CaseForm, CheckPhase, CompetitorEntry, Draft, Estimate, Overview, SuiteCases};
 use gpui_kit::component::checkbox::Checkbox;
 use serde_json::{Value, json};
@@ -14,6 +14,7 @@ const SAVE_AFTER: Duration = Duration::from_millis(600);
 /// A conferência roda no servidor; a tela aberta relê o estado neste ritmo enquanto ela corre.
 const CHECK_POLL: Duration = Duration::from_secs(2);
 const CATEGORIES: [&str; 2] = ["back", "front"];
+const SCORE_WIDTH: f32 = 84.;
 
 /// Os campos de texto do Escrever caso, criados no primeiro desenho.
 pub(in crate::app) struct CaseInputs {
@@ -634,7 +635,8 @@ impl Hangar {
         match &page.detail.value {
             Some(Ok(detail)) => panel
                 .child(label(tr("bench_cases_prompt")).mt(px(0.)))
-                .child(mono(detail.prompt.clone()))
+                .child(div().w_full().px(px(12.)).py(px(10.)).rounded(px(8.)).bg(theme::page_backdrop()).border_1().border_color(theme::border()).text_size(px(13.))
+                    .child(markdown_block(format!("bench-case-prompt-{}", detail.id), detail.prompt.clone())))
                 .children(detail.interface.clone().map(|text| div().flex().flex_col().child(label(tr("bench_cases_interface"))).child(mono(text))))
                 .children(detail.hidden.iter().map(|file| div().flex().flex_col()
                     .child(label(tr("bench_cases_hidden_file").replace("{arquivo}", &file.path)))
@@ -653,7 +655,7 @@ impl Hangar {
             let (pick, folder, run, result) = (suite.path.clone(), suite.path.clone(), suite.path.clone(), last.as_ref().map(|r| r.run_id.clone()));
             body = body.child(div().flex().items_center().gap(px(10.)).px(px(12.)).py(px(9.)).rounded(px(10.)).border_1()
                 .border_color(if on { theme::accent() } else { theme::border() }).when(on, |el| el.bg(theme::accent_dim()))
-                .child(Press::new(SharedString::from(format!("bench-cases-suite-{ix}"))).selected(on).flex_1().min_w_0().flex().flex_col().gap(px(2.)).cursor_pointer()
+                .child(Press::new(SharedString::from(format!("bench-cases-suite-{ix}"))).selected(on).flex_1().min_w_0().flex().flex_col().items_start().gap(px(2.)).cursor_pointer()
                     .focus_visible(|s| s.text_color(theme::accent_text()))
                     .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(suite.name.clone()))
                     .child(div().text_size(px(12.)).text_color(theme::muted()).child(counts))
@@ -680,7 +682,6 @@ impl Hangar {
 
     fn bench_cases_table(&self, list: &SuiteCases, cx: &mut Context<Self>) -> Div {
         let name = |id: &str| list.competitors.iter().find(|c| c.id == id).map_or_else(|| id.to_owned(), |c| if c.name.is_empty() { c.id.clone() } else { c.name.clone() });
-        let names = list.competitors.iter().map(|c| name(&c.id)).collect::<Vec<_>>().join(" · ");
         let head_cell = |text: String, w: Option<f32>| {
             let cell = div().text_size(px(11.5)).text_color(theme::faint());
             match w { Some(w) => cell.w(px(w)).flex_shrink_0(), None => cell.flex_1().min_w_0() }.child(text)
@@ -691,12 +692,23 @@ impl Hangar {
             .child(head_cell(tr("bench_cases_col_kind"), Some(56.)))
             .child(head_cell(tr("bench_cases_col_repo"), Some(110.)))
             .child(head_cell(tr("bench_cases_col_tests"), Some(52.)))
-            .child(head_cell(if names.is_empty() { tr("bench_cases_col_last") } else { tr("bench_cases_col_last_of").replace("{quem}", &names) }, Some(150.)))
+            // Uma coluna por competidor, com o nome curto, para o cabeçalho caber na coluna estreita.
+            .map(|header| if list.competitors.is_empty() { header.child(head_cell(tr("bench_cases_col_last"), Some(SCORE_WIDTH))) } else {
+                header.children(list.competitors.iter().map(|c| head_cell(short_name(&name(&c.id)), Some(SCORE_WIDTH)).whitespace_normal()))
+            })
             .child(head_cell(tr("bench_cases_col_state"), Some(84.)))
             .child(div().w(px(64.)).flex_shrink_0());
         let rows = list.cases.iter().enumerate().map(|(ix, case)| {
-            let score = if case.hidden { tr("bench_cases_hidden_score") } else if case.scores.is_empty() { "—".to_owned() } else {
-                list.competitors.iter().map(|c| case.scores.get(&c.id).copied().flatten().map_or_else(|| tr("bench_cases_no_score"), pct)).collect::<Vec<_>>().join(" · ")
+            let score_cell = |text: String, columns: usize| div().w(px(SCORE_WIDTH * columns as f32 + 10. * columns.saturating_sub(1) as f32)).flex_shrink_0()
+                .truncate().text_size(px(12.)).text_color(theme::muted()).child(text);
+            let scores = if case.hidden || list.competitors.is_empty() {
+                vec![score_cell(if case.hidden { tr("bench_cases_hidden_score") } else { "—".to_owned() }, list.competitors.len().max(1))]
+            } else {
+                list.competitors.iter().map(|c| score_cell(match case.scores.get(&c.id).copied().flatten() {
+                    Some(value) => pct(value),
+                    None if case.scores.is_empty() => "—".to_owned(),
+                    None => tr("bench_cases_no_score"),
+                }, 1)).collect()
             };
             let approved = case.state == "approved";
             div().flex().items_center().gap(px(10.)).px(px(20.)).py(px(8.)).border_b_1().border_color(theme::border())
@@ -705,7 +717,7 @@ impl Hangar {
                 .child(div().w(px(56.)).flex_shrink_0().children(category_tag(case.category.as_deref())))
                 .child(div().w(px(110.)).flex_shrink_0().truncate().text_size(px(12.)).text_color(theme::faint()).child(case.repo.clone().unwrap_or_default()))
                 .child(div().w(px(52.)).flex_shrink_0().text_size(px(12.5)).text_color(theme::text()).child(case.new_tests.to_string()))
-                .child(div().w(px(150.)).flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(score))
+                .children(scores)
                 .child(div().w(px(84.)).flex_shrink_0().child(chip(tr(if approved { "bench_cases_approved" } else { "bench_cases_draft" }), if approved { IconName::Check } else { IconName::Pencil }, !approved)))
                 // Só o aprovado roda: o rascunho do gerador ainda não está em cases/.
                 .child(div().w(px(64.)).flex_shrink_0().flex().justify_end().when(approved, |el| {

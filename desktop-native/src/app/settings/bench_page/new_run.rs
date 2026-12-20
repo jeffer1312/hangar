@@ -535,7 +535,7 @@ impl Hangar {
             seg_option(SharedString::from(format!("bench-new-env-{value}")), tr(&format!("bench_new_env_{value}")), choice.env == value, false, window, cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.edit_bench_choice(move |c| c.env = value.into(), cx)))
                 .into_any_element()
-        }).collect()).flex_wrap();
+        }).collect()).flex_wrap().flex_shrink(1.).min_w_0();
         let env_hint = match last_env(overview, &choice.suite) {
             Some(last) if last == choice.env => format!("{} {}", tr("bench_new_env_same"), tr("bench_new_env_hint")),
             _ => tr("bench_new_env_hint"),

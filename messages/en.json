@@ -16758,7 +16758,6 @@
   "native_bench_cases_col_repo": "Repository",
   "native_bench_cases_col_tests": "Tests",
   "native_bench_cases_col_last": "Last score",
-  "native_bench_cases_col_last_of": "Last score ({quem})",
   "native_bench_cases_col_state": "State",
   "native_bench_cases_hidden_score": "hidden test",
   "native_bench_cases_no_score": "no score",

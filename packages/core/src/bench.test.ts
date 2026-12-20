@@ -80,6 +80,13 @@ describe('frase do veredito, a mesma do nativo', () => {
     expect(text.chips.every((c) => !c.text.includes('±'))).toBe(true);
   });
 
+  it('o chip da diferença concorda em número com os pontos', () => {
+    const chip = (diff: number) => benchVerdictText(verdict('tie', diff), name).chips[0].text;
+    expect([chip(0), chip(1), chip(-2.5)].map((t) => t.split(';')[0])).toEqual(['Diferença de 0 pontos', 'Diferença de 1 ponto', 'Diferença de 2,5 pontos']);
+    overwriteGetLocale(() => 'en');
+    expect([chip(0), chip(1), chip(1.5)].map((t) => t.split(';')[0])).toEqual(['0 points apart', '1 point apart', '1.5 points apart']);
+  });
+
   it('empate exato é dito assim, no recorte', () => {
     const text = benchVerdictText(verdict('exact', 0, { differ: 0 }), name, 'front');
     expect(text.head).toBe('Empate exato.');

@@ -116,8 +116,10 @@ pub(super) fn verdict_text(v: &Verdict, name: &dyn Fn(&str) -> String, category:
         VerdictKind::None => {}
         VerdictKind::Exact => chips.push(Chip { text: fill("bench_chip_zero", &[("n", &n)]), warn: false }),
         _ if v.n_paired >= 2 => {
-            let key = if v.diff.abs() >= 2. { "bench_chip_margin_many" } else { "bench_chip_margin_one" };
-            chips.push(Chip { text: fill(key, &[("d", &points(v.diff.abs())), ("n", &n), ("m", &points(v.margin))]), warn: false });
+            // O número escrito decide o plural: "0 pontos", "1 ponto", "2,5 pontos".
+            let d = points(v.diff.abs());
+            let key = if d == "1" { "bench_chip_margin_one" } else { "bench_chip_margin_many" };
+            chips.push(Chip { text: fill(key, &[("d", &d), ("n", &n), ("m", &points(v.margin))]), warn: false });
         }
         _ => {}
     }
@@ -575,7 +577,7 @@ impl Hangar {
 }
 
 /// "Claude Code · Opus 5.5" → "Opus 5.5": a coluna estreita fica com o que distingue o competidor.
-fn short_name(full: &str) -> String {
+pub(super) fn short_name(full: &str) -> String {
     full.rsplit(" · ").next().unwrap_or(full).to_owned()
 }
 
@@ -608,6 +610,20 @@ mod tests {
     fn the_gap_column_keeps_the_model_part_of_the_name() {
         assert_eq!(super::short_name("Claude Code · Opus 5.5"), "Opus 5.5");
         assert_eq!(super::short_name("Agente A"), "Agente A");
+    }
+
+    #[test]
+    fn the_difference_chip_agrees_in_number_with_the_points() {
+        let chip = |diff: f64| verdict_text(&verdict(VerdictKind::Tie, diff), &name, Category::All).chips.remove(0).text;
+        crate::i18n::english_in_this_thread(false);
+        assert!(chip(0.).starts_with("Diferença de 0 pontos;"), "{}", chip(0.));
+        assert!(chip(1.).starts_with("Diferença de 1 ponto;"), "{}", chip(1.));
+        assert!(chip(-2.5).starts_with("Diferença de 2,5 pontos;"), "{}", chip(-2.5));
+        crate::i18n::english_in_this_thread(true);
+        assert!(chip(0.).starts_with("0 points apart"), "{}", chip(0.));
+        assert!(chip(1.).starts_with("1 point apart"), "{}", chip(1.));
+        assert!(chip(1.5).starts_with("1.5 points apart"), "{}", chip(1.5));
+        crate::i18n::english_in_this_thread(false);
     }
 
     #[test]

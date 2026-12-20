@@ -16758,7 +16758,6 @@
   "native_bench_cases_col_repo": "Repositório",
   "native_bench_cases_col_tests": "Testes",
   "native_bench_cases_col_last": "Última nota",
-  "native_bench_cases_col_last_of": "Última nota ({quem})",
   "native_bench_cases_col_state": "Estado",
   "native_bench_cases_hidden_score": "prova escondida",
   "native_bench_cases_no_score": "sem nota",
