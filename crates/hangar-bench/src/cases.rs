@@ -140,7 +140,14 @@ impl Reviews {
         let line = format!("{}\ttirado {} de tests.{list}\t{reason}\n", now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), entries.join(", "));
         let log = row.dir.join(CASE_LOG);
         let appended = std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|mut out| out.write_all(line.as_bytes()));
-        appended.map_err(|error| io(&log, &error))?;
+        if let Err(error) = appended {
+            // Sem a linha no registro, a edição volta: repetir a ação depois acha o teste de novo.
+            let restored = std::fs::copy(&backup, &file).map(|_| ()).and_then(|()| std::fs::remove_file(&backup));
+            return Err(match restored {
+                Ok(()) => io(&log, &error),
+                Err(restore) => ReviewError::Io(format!("{}: {error}; o case.toml não voltou ({restore}), o original está em {}", log.display(), backup.display())),
+            });
+        }
         Ok(json!({"case": case, "removed": entries, "list": list, "backup": backup, "log": log}))
     }
 }
@@ -413,6 +420,19 @@ mod tests {
         assert!(dropped["backup"].as_str().unwrap().ends_with("case.toml.20270115T080000Z.bak"));
         assert_eq!(tests_of(&service.suite_cases(&suite).unwrap()), [pair("DEMO-3", "loja.demo_3::t4")], "o tirado sai da revisão");
         assert!(matches!(service.drop_test(&review(&suite, "DEMO-5", "loja.demo_5::t4"), now()), Err(ServiceError::Missing(_))));
+        // Registro que não grava: a edição volta e repetir depois tira o teste.
+        let toml_before = std::fs::read_to_string(case_dir.join("case.toml")).unwrap();
+        let log_path = case_dir.join("review.log");
+        let kept_log = case_dir.join("review.log.kept");
+        std::fs::rename(&log_path, &kept_log).unwrap();
+        std::fs::create_dir(&log_path).unwrap();
+        let backups = || std::fs::read_dir(&case_dir).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().ends_with(".bak")).count();
+        let backups_before = backups();
+        assert!(matches!(service.drop_test(&review(&suite, "DEMO-5", "loja.demo_5::t1"), now()), Err(ServiceError::Io(_))));
+        assert_eq!(std::fs::read_to_string(case_dir.join("case.toml")).unwrap(), toml_before, "o case.toml voltou");
+        assert_eq!(backups(), backups_before, "a cópia da tentativa que voltou sai");
+        std::fs::remove_dir(&log_path).unwrap();
+        std::fs::rename(&kept_log, &log_path).unwrap();
         for test in ["t1", "t2"] {
             service.drop_test(&review(&suite, "DEMO-5", &format!("loja.demo_5::{test}")), now()).unwrap();
         }
@@ -460,6 +480,20 @@ mod tests {
             assert_eq!(refused(phase), Err(ServiceError::RunUnfinished { run_id: run_id.clone() }), "{phase} com execução sem registro");
         }
         assert_eq!(std::fs::read_to_string(&case_file).unwrap(), before, "a recusa não mexe no caso");
+        // Uma rodada mais nova terminada não libera a de antes, que o Continuar ainda refaz.
+        let newer_id = format!("{run_id}-nova");
+        let newer = dir.path().join("bench").join("runs").join(&newer_id);
+        sh(dir.path(), &format!("cp -R '{}' '{}'", run_dir.display(), newer.display()));
+        let mut newer_run: Value = serde_json::from_str(&std::fs::read_to_string(newer.join("run.json")).unwrap()).unwrap();
+        newer_run["run_id"] = json!(newer_id);
+        newer_run["created_ts"] = json!(newer_run["created_ts"].as_f64().unwrap() + 1.0);
+        newer_run["repeat"] = json!(1);
+        std::fs::write(newer.join("run.json"), newer_run.to_string()).unwrap();
+        let mut newer_state: Value = serde_json::from_str(&std::fs::read_to_string(newer.join("service.json")).unwrap()).unwrap();
+        newer_state["state"] = json!("done");
+        std::fs::write(newer.join("service.json"), newer_state.to_string()).unwrap();
+        assert_eq!(refused("stopped"), Err(ServiceError::RunUnfinished { run_id: run_id.clone() }), "a rodada antiga parada no meio segura o caso");
+        std::fs::remove_dir_all(&newer).unwrap();
         rewrite("run.json", &|run: &mut Value| run["repeat"] = json!(1));
         let dropped = refused("interrupted").unwrap();
         assert_eq!(dropped["removed"], json!(["loja.demo_5::t4"]), "interrompida com tudo registrado não segura o caso");
@@ -512,14 +546,23 @@ mod tests {
         assert_eq!((&done["result"]["new"], &done["result"]["passing"]), (&json!(["tests.toy::test_soma"]), &json!(["tests.toy::test_velho"])));
         assert_eq!((&done["base_sha"], &done["category"]), (&json!(base), &json!("back")));
 
+        // A queda entre publicar o caso e gravar `saved`: a repetição reconhece o caso igual, e só ele.
+        let staged = dir.path().join("bench").join("case-checks").join(&check_id).join("case").join("SOMA-1");
+        let published = suite.join("cases").join("SOMA-1");
+        std::fs::create_dir_all(suite.join("cases")).unwrap();
+        sh(dir.path(), &format!("cp -R '{}' '{}'", staged.display(), published.display()));
+        std::fs::write(published.join("prompt.md"), "outro pedido\n").unwrap();
+        assert!(matches!(other.save_case(&check_id), Err(ServiceError::CaseExists(_))), "caso diferente no lugar não é substituído");
+        std::fs::copy(staged.join("prompt.md"), published.join("prompt.md")).unwrap();
         let saved = other.save_case(&check_id).unwrap();
+        assert!(!staged.exists(), "a montagem sai depois do saved gravado");
         let target = suite.canonicalize().unwrap().join("cases").join("SOMA-1");
         assert_eq!((&saved["state"], &saved["saved_path"]), (&json!("saved"), &json!(target)));
         let (_, case) = crate::suite::load_case(&target).unwrap();
         assert_eq!((case.commit.as_str(), case.tests.new.as_slice(), case.hidden.len()), (base.as_str(), ["tests.toy::test_soma".to_owned()].as_slice(), 1));
         assert_eq!(std::fs::read_to_string(target.join("prompt.md")).unwrap(), "# Soma\n\nCorrija a soma.\n");
         assert_eq!(first.save_case(&check_id).unwrap(), saved, "o segundo clique devolve o mesmo caso");
-        let again = first.start_check(serde_json::from_value(request).unwrap()).await.unwrap_err();
+        let again = first.start_check(serde_json::from_value(request.clone()).unwrap()).await.unwrap_err();
         assert!(matches!(&again, ServiceError::Invalid(message) if message.contains("já existe")), "{again:?}");
 
         let mut stale: crate::generate::write::CheckState = serde_json::from_value(done).unwrap();
@@ -532,5 +575,13 @@ mod tests {
         rebooted.boot().await;
         assert_eq!(rebooted.check(None).unwrap()["state"], "interrupted");
         assert!(matches!(rebooted.save_case("chk-caiu"), Err(ServiceError::NotChecked(_))));
+
+        // Sem id, ele sai do SHA da solução, não do nome `HEAD` que a pessoa escreveu.
+        let mut unnamed = request;
+        unnamed.as_object_mut().unwrap().remove("id");
+        let named_by_sha = first.start_check(serde_json::from_value(unnamed).unwrap()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(120), ended.wait_for(|id| id.as_deref() == Some(named_by_sha.as_str()))).await.expect("a conferência terminou").unwrap();
+        let solution = sh(&clone, "git rev-parse HEAD");
+        assert_eq!(first.check(Some(&named_by_sha)).unwrap()["case_id"], json!(format!("case-{}", &solution[..7])));
     }
 }

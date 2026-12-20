@@ -149,6 +149,16 @@ fn revision(field: &str, value: &str) -> Result<String, String> {
     Ok(value.to_owned())
 }
 
+/// Sem id escrito pela pessoa: a conferência o tira do SHA da solução.
+fn default_id(id: Option<&str>) -> bool {
+    id.map(str::trim).is_none_or(str::is_empty)
+}
+
+/// A pasta do caso ou do rascunho que já tem este id.
+fn taken(suite: &Suite, id: &str) -> Option<PathBuf> {
+    ["cases", "drafts"].iter().map(|folder| suite.dir.join(folder).join(id)).find(|dir| dir.exists())
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_ID && id.bytes().all(id_byte) && !id.contains("__")
 }
@@ -203,7 +213,7 @@ pub(crate) fn plan(check_id: String, request: CaseRequest, remembered: Option<Pa
     if !valid_id(&id) {
         return Err(format!("id {id:?}: até {MAX_ID} letras, números, ponto, hífen ou _, sem \"__\""));
     }
-    if let Some(taken) = ["cases", "drafts"].iter().map(|folder| suite.dir.join(folder).join(&id)).find(|dir| dir.exists()) {
+    if let Some(taken) = taken(&suite, &id) {
         return Err(format!("{} já existe; escolha outro id", taken.display()));
     }
     let clone = request.clone.clone().filter(|clone| !clone.as_os_str().is_empty()).or(remembered)
@@ -269,6 +279,13 @@ async fn assemble_and_check(root: &Path, state: &mut CheckState, work: &Path) ->
         return Err("o ponto de partida e a solução são o mesmo commit".to_owned());
     }
     (state.base_sha, state.solution_sha) = (Some(base.clone()), Some(solution.clone()));
+    if default_id(request.id.as_deref()) {
+        // O id padrão sai do SHA: `HEAD` ou um nome de branch dariam o mesmo id a soluções diferentes.
+        state.case_id = format!("case-{}", &solution[..solution.len().min(7)]);
+        if let Some(taken) = taken(&suite, &state.case_id) {
+            return Err(format!("{} já existe; escolha outro id", taken.display()));
+        }
+    }
     let dir = check_dir(root, &state.check_id).join(CASE_DIR);
     crate::copy::remove_entry(&dir).map_err(|error| error.to_string())?;
     let case_dir = dir.join(&state.case_id);
@@ -344,18 +361,48 @@ pub(crate) fn save(root: &Path, check_id: &str) -> Result<CheckState, SaveError>
     Case::load(&staged, &suite).map_err(|error| SaveError::NotChecked(error.to_string()))?;
     let cases = suite.dir.join("cases");
     let target = cases.join(&state.case_id);
-    if target.exists() {
+    let io = |path: &Path, error: std::io::Error| SaveError::Io(format!("{}: {error}", path.display()));
+    // O caso igual ao conferido já na suíte é desta conferência, que caiu antes de gravar `saved`.
+    let published = target.exists() && same_tree(&staged, &target).map_err(|error| io(&target, error))?;
+    if target.exists() && !published {
         return Err(SaveError::Exists(target));
     }
-    let partial = cases.join(format!(".{}.{check_id}", state.case_id));
-    let io = |path: &Path, error: std::io::Error| SaveError::Io(format!("{}: {error}", path.display()));
-    let _ = crate::copy::remove_entry(&partial);
-    copy_tree(&staged, &partial).map_err(|error| io(&partial, error))?;
-    std::fs::rename(&partial, &target).map_err(|error| io(&target, error))?;
+    if !published {
+        let partial = cases.join(format!(".{}.{check_id}", state.case_id));
+        let _ = crate::copy::remove_entry(&partial);
+        copy_tree(&staged, &partial).map_err(|error| io(&partial, error))?;
+        std::fs::rename(&partial, &target).map_err(|error| io(&target, error))?;
+    }
     crate::suite::load_case(&target).map_err(|error| SaveError::Io(error.to_string()))?;
-    let _ = crate::copy::remove_entry(&staged);
     state.state = CheckPhase::Saved;
     state.saved_path = Some(target);
     write_state(root, &state).map_err(SaveError::Io)?;
+    // Só depois do `saved` gravado: a repetição que achar o caso publicado ainda compara com ele.
+    let _ = crate::copy::remove_entry(&staged);
     Ok(state)
+}
+
+/// As duas árvores têm os mesmos arquivos com o mesmo conteúdo.
+fn same_tree(a: &Path, b: &Path) -> std::io::Result<bool> {
+    let names = |dir: &Path| -> std::io::Result<Vec<std::ffi::OsString>> {
+        let mut names = std::fs::read_dir(dir)?.map(|entry| entry.map(|entry| entry.file_name())).collect::<std::io::Result<Vec<_>>>()?;
+        names.sort();
+        Ok(names)
+    };
+    let listed = names(a)?;
+    if listed != names(b)? {
+        return Ok(false);
+    }
+    for name in listed {
+        let (left, right) = (a.join(&name), b.join(&name));
+        let same = match (left.is_dir(), right.is_dir()) {
+            (true, true) => same_tree(&left, &right)?,
+            (false, false) => std::fs::read(&left)? == std::fs::read(&right)?,
+            _ => false,
+        };
+        if !same {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
