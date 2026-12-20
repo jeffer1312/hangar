@@ -15,9 +15,9 @@ pub mod zap;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
-use hangar_api::assistant::{RoundCall, RoundTrigger};
+use hangar_api::assistant::{AgentMessage, RoundCall, RoundTrigger};
 use hangar_assistant::{DispatchHandle, Error, Store, store_path};
 use hangar_integrations::{IntegrationConfig, config_fingerprint};
 use subtle::ConstantTimeEq;
@@ -76,6 +76,11 @@ struct RoundGuards {
     cards_only: AtomicBool,
     /// Quantos fatos duráveis em Conhecimento esta rodada já gravou sem ordem explícita do dono.
     auto_memory_saves: AtomicU8,
+    /// A rodada leu dado do dono (e-mail, Memória, diário, sessões): a resposta do WhatsApp a quem não é o dono vira
+    /// cartão. Separado do `third_party_read`, que toda rodada com lote do WhatsApp já liga.
+    owner_data_read: AtomicBool,
+    /// O lote do WhatsApp do agente que a rodada atende (`RoundOrigin::Whatsapp`).
+    whatsapp: Mutex<Vec<AgentMessage>>,
 }
 
 impl ActiveRound {
@@ -87,6 +92,25 @@ impl ActiveRound {
     /// O que a rodada pedir dali em diante pode ter vindo de terceiros.
     pub(crate) fn read_third_party(&self) -> bool {
         self.guards.third_party_read.load(Ordering::SeqCst)
+    }
+
+    /// A rodada trouxe dado do dono para o contexto (`hangar_assistant::zap::reads_owner_data`, ou uma ação direta).
+    pub(crate) fn mark_owner_data_read(&self) {
+        self.guards.owner_data_read.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn read_owner_data(&self) -> bool {
+        self.guards.owner_data_read.load(Ordering::SeqCst)
+    }
+
+    /// A mensagem `seq` do lote do WhatsApp desta rodada.
+    pub(crate) fn whatsapp_message(&self, seq: i64) -> Option<AgentMessage> {
+        lock(&self.guards.whatsapp).iter().find(|message| message.seq == seq).cloned()
+    }
+
+    /// A rodada atende mensagens do WhatsApp do agente: o cartão dela também pede a decisão ao dono por lá.
+    pub(crate) fn has_whatsapp(&self) -> bool {
+        !lock(&self.guards.whatsapp).is_empty()
     }
 
     /// Toda ação vira cartão, com ou sem ordem citada.
@@ -186,6 +210,10 @@ pub struct Assistant {
     /// O que a rodada em curso lê agora (`reading_source`); muda `reading_changed`.
     reading: Mutex<Option<String>>,
     reading_changed: watch::Sender<u64>,
+    /// A ponte do WhatsApp do agente, que é do despachante: fraca, para o estado não a prender.
+    zap: Mutex<Weak<zap::ZapBridge>>,
+    /// O Aprovar e o Descartar das rotas, para a decisão que chega pelo WhatsApp seguir o mesmo caminho.
+    cards: Mutex<Option<http::CardDesk>>,
 }
 
 impl Default for Assistant {
@@ -199,6 +227,8 @@ impl Default for Assistant {
             dispatch: OnceLock::new(),
             reading: Mutex::default(),
             reading_changed: watch::Sender::new(0),
+            zap: Mutex::new(Weak::new()),
+            cards: Mutex::default(),
         }
     }
 }
@@ -257,6 +287,24 @@ impl Assistant {
         self.stop.subscribe()
     }
 
+    /// Liga a ponte do WhatsApp do agente às ferramentas `zap_*` da rodada e ao aviso do fim dela.
+    pub fn set_zap(&self, bridge: &Arc<zap::ZapBridge>) {
+        *lock(&self.zap) = Arc::downgrade(bridge);
+    }
+
+    /// A ponte do WhatsApp do agente, enquanto o despachante existe.
+    pub fn zap(&self) -> Option<Arc<zap::ZapBridge>> {
+        lock(&self.zap).upgrade()
+    }
+
+    pub(crate) fn set_cards(&self, desk: http::CardDesk) {
+        *lock(&self.cards) = Some(desk);
+    }
+
+    pub(crate) fn cards(&self) -> Option<http::CardDesk> {
+        lock(&self.cards).clone()
+    }
+
     /// O despachante desta máquina, depois da subida (`spawn`): `settings_changed` e `request`.
     pub fn dispatch(&self) -> Option<&DispatchHandle> {
         self.dispatch.get()
@@ -286,6 +334,13 @@ impl Assistant {
         let guards = Arc::default();
         self.rounds().insert(round_id.to_owned(), Grant { token: token.clone(), trigger, guards, writes });
         token
+    }
+
+    /// O lote do WhatsApp do agente que a rodada atende: as ferramentas `zap_*` respondem só a ele.
+    pub fn attach_whatsapp(&self, round_id: &str, messages: Vec<AgentMessage>) {
+        if let Some(grant) = self.rounds().get(round_id) {
+            *lock(&grant.guards.whatsapp) = messages;
+        }
     }
 
     /// A rodada lê texto de terceiros que o MCP não vê (a pesquisa do motor): o que ela pedir dali em diante vira cartão.

@@ -108,6 +108,7 @@ impl Store {
                 CREATE TABLE IF NOT EXISTS marks (name TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS pendings (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, key TEXT NOT NULL UNIQUE, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS consumed_owner_orders (message_id TEXT NOT NULL, action TEXT NOT NULL, used_at TEXT NOT NULL, PRIMARY KEY (message_id, action));
+                CREATE TABLE IF NOT EXISTS approval_codes (seq INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT NOT NULL UNIQUE);
                 CREATE INDEX IF NOT EXISTS pendings_state ON pendings(json_extract(body, '$.state'));
                 CREATE INDEX IF NOT EXISTS pendings_reply_card ON pendings(json_extract(body, '$.reply_card'));
                 CREATE INDEX IF NOT EXISTS pendings_task_card ON pendings(json_extract(body, '$.task_card'));
@@ -423,6 +424,46 @@ impl Store {
             .into_iter()
             .filter_map(|message| message.card)
             .collect())
+    }
+
+    /// O código curto com que o dono decide o cartão `card` pela conversa do WhatsApp do agente. O mesmo cartão guarda o
+    /// mesmo código; o seguinte ganha o próximo da sequência, que só cresce (`AUTOINCREMENT`): nenhum código volta.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_not_found` para cartão inexistente.
+    pub fn approval_code(&self, card: &str) -> Result<String, Error> {
+        let connection = self.lock()?;
+        card_message(&connection, card)?;
+        let known = || connection.query_row("SELECT seq FROM approval_codes WHERE card_id=?1", [card], |row| row.get::<_, i64>(0)).optional();
+        // Sem o `INSERT OR IGNORE`: o conflito ignorado também gasta um número da sequência.
+        let seq = match known()? {
+            Some(seq) => seq,
+            None => {
+                connection.execute("INSERT INTO approval_codes(card_id) VALUES(?1)", [card])?;
+                connection.last_insert_rowid()
+            }
+        };
+        let index = u64::try_from(seq - 1).map_err(|_| Error::unavailable())?;
+        Ok(crate::zap::approval_code(index))
+    }
+
+    /// O cartão ainda aberto do código (em qualquer caixa), depois de vencer os vencidos; `None` para código que nenhum
+    /// cartão recebeu ou de cartão que já não está aberto.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn open_card_by_code(&self, code: &str, now: DateTime<Utc>) -> Result<Option<Card>, Error> {
+        let Some(seq) = crate::zap::approval_index(code).and_then(|index| i64::try_from(index).ok()).and_then(|index| index.checked_add(1)) else {
+            return Ok(None);
+        };
+        self.expire_due_cards(now)?;
+        let connection = self.lock()?;
+        let card: Option<String> =
+            connection.query_row("SELECT card_id FROM approval_codes WHERE seq=?1", [seq], |row| row.get(0)).optional()?;
+        let Some(card) = card else { return Ok(None) };
+        Ok(card_message(&connection, &card)?.card.filter(|card| card.state == CardState::Open))
     }
 
     /// # Errors

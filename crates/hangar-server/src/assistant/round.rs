@@ -363,8 +363,11 @@ pub async fn run_round_from(
     let (store, round) = with_store(st, move |store| Ok((store.clone(), store.start_round_from(trigger, since, origin, now)?))).await?;
     let token = st.assistant.begin_round(&round.id, trigger);
     // O lote vai no pedido: a rodada já começa tendo lido texto de terceiros.
-    if matches!(&round.origin, Some(RoundOrigin::Whatsapp { messages }) if !messages.is_empty()) {
+    if let Some(RoundOrigin::Whatsapp { messages }) = &round.origin
+        && !messages.is_empty()
+    {
         st.assistant.mark_third_party_read(&round.id);
+        st.assistant.attach_whatsapp(&round.id, messages.clone());
     }
     // A lista avisa que a rodada começou (`ListEvent::running`).
     st.assistant.mark_changed();
@@ -446,6 +449,7 @@ pub async fn run_round_from(
             Ok(sender) => sender.assistant(&st.current_server_id(), id, text),
             Err(code) => tracing::warn!(code, "push do Assistente sem configuração"),
         }
+        drop(super::zap::forward_post(st, id, text));
     }
     finished
 }
@@ -905,7 +909,9 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
         };
         tokio::spawn(wake_snoozed(st.clone(), store.clone()));
         tokio::spawn(wake_due_cards(st.clone(), store.clone()));
-        let bridge = super::zap::ZapBridge::new(Arc::new(super::zap::ServerNotice { st: st.clone() }), super::zap::real_pause());
+        let bridge = super::zap::ZapBridge::new(Arc::new(super::zap::ServerNotice { st: Arc::downgrade(&st) }), super::zap::real_pause());
+        bridge.set_desk(Arc::new(super::zap::ServerDesk { st: Arc::downgrade(&st) }));
+        st.assistant.set_zap(&bridge);
         let host = Arc::new(super::zap::WithZap { inner: ServerHost { st: st.clone(), executor: Cli { st: st.clone() } }, bridge: bridge.clone() });
         // Pedido entregue esperando desfecho segura a atualização automática do zap; fraco, para o zap guardado no
         // estado não prender a ponte.

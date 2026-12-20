@@ -12,6 +12,7 @@ mod schedule;
 mod steps;
 mod store;
 mod tools;
+pub mod zap;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 

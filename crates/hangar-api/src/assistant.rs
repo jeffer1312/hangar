@@ -614,6 +614,8 @@ pub struct Settings {
     /// (`default` é a padrão).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call_voice_account: Option<String>,
+    /// O `assistant_post` com aviso também vai ao dono pelo número de agente do WhatsApp, fora do horário de silêncio.
+    pub whatsapp_notify: bool,
 }
 
 /// O fornecedor da voz da ligação do número de agente.
@@ -919,6 +921,7 @@ impl Default for Settings {
             ignored: Vec::new(),
             call_voice: CallVoice::Gemini,
             call_voice_account: None,
+            whatsapp_notify: false,
         }
     }
 }

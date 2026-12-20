@@ -4,16 +4,24 @@
 //! está desligado; a rodada que terminou sem responder conclui o pedido; a rodada interrompida entrega de novo sem
 //! contar como falha. O pedido que o `/agente/iniciar` marcou como incerto (a vida anterior do servidor parou no meio
 //! dele) vira aviso ao dono.
+//!
+//! A rodada responde pelo número de agente (`reply`), e o cartão aberto que veio de um pedido daqui pede a decisão ao
+//! dono pela mesma conversa, com um código curto: a resposta "1 <código>" ou "2 <código>" dele, na conversa direta,
+//! decide o cartão antes de virar rodada (`ApprovalDesk`).
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use hangar_api::assistant::{AgentMessage, MessageKind, Round, RoundOrigin, RoundStatus, RoundTrigger};
+use hangar_api::assistant::{AgentMessage, Card, CardBody, CardState, MessageKind, Round, RoundOrigin, RoundStatus, RoundTrigger};
+use hangar_assistant::zap::{self as rules, Decision};
 use hangar_assistant::{DispatchHandle, Error, Host, HostFuture, Refused};
-use hangar_zap::{AgentOccurrence, AgentRequest, ListenerOptions, Outcome, Pause, ZapClient, ZapError, ZapListener, new_gateway};
+use hangar_zap::{
+    AgentOccurrence, AgentRequest, ListenerOptions, Outcome, Pause, SentMessage, ZapClient, ZapError, ZapListener, new_gateway,
+};
+use serde_json::Value;
 use tokio::task::JoinHandle;
 
 use super::with_store;
@@ -37,10 +45,73 @@ const ZAP_TRIES: u32 = 3;
 const ACCOUNT_RECHECK: Duration = Duration::from_secs(60);
 /// A resposta a quem manda mensagem com o Assistente desligado.
 pub const OFF_TEXT: &str = "O Assistente do Hangar está desligado agora e não vai responder por aqui. Quando ele for religado, mande de novo.";
+/// O motivo de nada sair com o zap fora.
+pub const ZAP_OFF: &str = "o WhatsApp do agente está desligado";
+/// A sessão do push do Assistente (`push::send`): o horário de silêncio dela vale para o aviso pelo WhatsApp.
+const PUSH_SESSION: &str = "assistant";
 
 /// Quem recebe o aviso ao dono (a conversa do Assistente e o push, no servidor).
 pub trait OwnerNotice: Send + Sync {
     fn notify(&self, text: String);
+}
+
+/// Quem decide o cartão pela resposta do dono com o código (no servidor, o mesmo caminho das rotas dos cartões).
+pub trait ApprovalDesk: Send + Sync {
+    /// O id do cartão de ação aberto com `code`; `None` quando nenhum aberto o tem, e a mensagem segue para a rodada.
+    fn open_card<'a>(&'a self, code: &'a str) -> HostFuture<'a, Option<String>>;
+    /// Aprova ou recusa o cartão e devolve a frase que volta ao dono.
+    fn decide<'a>(&'a self, card: &'a str, decision: Decision) -> HostFuture<'a, String>;
+}
+
+/// A resposta pelo número de agente que não saiu certa.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplyFailure {
+    /// Nada saiu: o zap ou o WhatsApp recusou, ou o pedido não está mais com o Hangar.
+    NotSent(String),
+    /// Pode ter saído: quem lê confere antes de repetir.
+    Uncertain(String),
+}
+
+impl ReplyFailure {
+    pub fn uncertain(&self) -> bool {
+        matches!(self, Self::Uncertain(_))
+    }
+
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::NotSent(reason) | Self::Uncertain(reason) => reason,
+        }
+    }
+
+    fn outcome(&self) -> Outcome {
+        if self.uncertain() { Outcome::Uncertain } else { Outcome::Failed }
+    }
+}
+
+impl std::fmt::Display for ReplyFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotSent(reason) => write!(f, "zap_reply_failed: nada saiu ({reason})"),
+            Self::Uncertain(reason) => write!(f, "zap_reply_uncertain: a resposta pode ter saído ({reason}); confira no WhatsApp antes de repetir"),
+        }
+    }
+}
+
+/// O envio que falhou pelo que o zap diz. O 502 é a recusa do WhatsApp, que o zap grava: a mesma chave não sai de novo.
+/// O 409 é a chave já tentada sem confirmação; o 5xx e o prazo, uma resposta que pode ter saído.
+fn send_failure(error: &ZapError) -> ReplyFailure {
+    let reason = error.to_string();
+    match error {
+        ZapError::Status { status: 502, .. } | ZapError::Unavailable { .. } => ReplyFailure::NotSent(reason),
+        ZapError::Status { status, .. } if *status == 409 || *status >= 500 => ReplyFailure::Uncertain(reason),
+        ZapError::Status { .. } => ReplyFailure::NotSent(reason),
+        ZapError::Timeout(_) | ZapError::Protocol(_) => ReplyFailure::Uncertain(reason),
+    }
+}
+
+/// O que se tenta de novo: o zap fora do ar, o prazo e o 5xx; o 502 não, que é a recusa do WhatsApp já gravada.
+fn retryable(error: &ZapError) -> bool {
+    error.status().is_none_or(|status| status >= 500 && status != 502)
 }
 
 /// A pasta de dados do zap no Hangar.
@@ -94,12 +165,6 @@ pub fn message_for(request: &AgentRequest, owner: bool) -> AgentMessage {
     }
 }
 
-/// A resposta do dono que decide um cartão (código de aprovação) é atendida aqui, sem rodada. Sem código de
-/// aprovação ainda, nada é interceptado.
-fn owner_reply_decided(_request: &AgentRequest, _owner: bool) -> bool {
-    false
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -137,6 +202,8 @@ pub struct ZapBridge {
     /// Os pedidos incertos já avisados ao dono, ou que já estavam incertos antes do primeiro iniciar desta ligação.
     uncertain: Mutex<HashSet<OccurrenceKey>>,
     notice: Arc<dyn OwnerNotice>,
+    /// Sem ela, nenhuma resposta do dono decide cartão: tudo vira rodada.
+    desk: OnceLock<Arc<dyn ApprovalDesk>>,
     pause: Pause,
 }
 
@@ -148,8 +215,25 @@ impl ZapBridge {
             tracked: Mutex::default(),
             uncertain: Mutex::default(),
             notice,
+            desk: OnceLock::new(),
             pause,
         })
+    }
+
+    /// Quem decide o cartão pela resposta do dono com o código; a primeira vale.
+    pub fn set_desk(&self, desk: Arc<dyn ApprovalDesk>) {
+        let _ = self.desk.set(desk);
+    }
+
+    /// O zap da conta de agente está ligado a esta ponte: as ferramentas `zap_*` aparecem na rodada.
+    pub fn is_live(&self) -> bool {
+        self.current().is_some()
+    }
+
+    /// O pedido `seq` (mensagem `id`) entregue ao despachante e ainda sem desfecho.
+    pub fn request(&self, seq: i64, id: &str) -> Option<AgentRequest> {
+        let live = self.current()?;
+        lock(&live.requests).get(&seq).filter(|request| request.id == id).cloned()
     }
 
     /// Sobe o ouvinte do zap de `client` com o `gateway` desta vida do servidor e entrega cada pedido em `inbox`.
@@ -275,8 +359,16 @@ impl ZapBridge {
                 false
             }
         };
-        if owner_reply_decided(&request, owner) {
-            self.conclude(live, request.seq, Outcome::Done, "").await;
+        // Só o dono, na conversa direta dele, decide pelo código; o código que nenhum cartão aberto tem segue para a rodada.
+        if owner
+            && !request.is_group()
+            && let Some((decision, code)) = rules::approval_reply(&request.text)
+            && let Some(desk) = self.desk.get().cloned()
+            && let Some(card) = desk.open_card(&code).await
+        {
+            let (bridge, live) = (self.clone(), live.clone());
+            // Tarefa própria: o Aprovar pode demorar (o envio da integração) e não segura os pedidos seguintes.
+            tokio::spawn(async move { bridge.decide_by_text(&live, &*desk, request, &card, decision).await });
             return;
         }
         let seq = request.seq;
@@ -298,6 +390,157 @@ impl ZapBridge {
                 tracing::debug!(seq, "a rodada em curso atende outro pedido com este seq; o novo volta depois");
                 self.redeliver_later(live, seq, INBOX_RETRY);
             }
+        }
+    }
+
+    /// Assume o pedido do dono, decide o cartão, responde a ele com o desfecho e conclui o pedido sem rodada.
+    async fn decide_by_text(&self, live: &Arc<Live>, desk: &dyn ApprovalDesk, request: AgentRequest, card: &str, decision: Decision) {
+        let seq = request.seq;
+        match self.with_retries(|| live.client.claim(&live.gateway, seq)).await {
+            Ok(()) => {}
+            Err(error) if error.status() == Some(409) => {
+                tracing::debug!(seq, %error, "resposta do dono já atendida; o cartão não é decidido de novo");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(code = "assistant_zap_claim_failed", seq, %error, "resposta do dono com código não assumida; volta depois");
+                self.redeliver_later(live, seq, INBOX_RETRY);
+                return;
+            }
+        }
+        let answer = desk.decide(card, decision).await;
+        let key = rules::reply_key("decide", seq, &request.id);
+        let (outcome, error) = match self.with_retries(|| live.client.reply(&live.gateway, &request, &key, &answer)).await {
+            Ok(_) => (Outcome::Done, String::new()),
+            Err(error) => {
+                tracing::warn!(code = "assistant_zap_decision_reply_failed", seq, %error, "o desfecho do cartão não chegou ao dono pelo WhatsApp");
+                (send_failure(&error).outcome(), error.to_string())
+            }
+        };
+        self.finish(live, seq, outcome, &error).await;
+    }
+
+    /// Responde, na rodada `round`, a mensagem do lote dela: assume o pedido, envia com a chave da rodada e conclui. A
+    /// falha conclui o pedido com ela e avisa o dono; o fim da rodada não o conclui de novo.
+    ///
+    /// # Errors
+    ///
+    /// `ReplyFailure` com o que aconteceu.
+    pub async fn reply(&self, round: &str, message: &AgentMessage, text: &str) -> Result<SentMessage, ReplyFailure> {
+        let (live, request) = self.held_request(message)?;
+        if lock(&self.tracked).get(&message.seq).is_some_and(|tracked| tracked.id == message.id && tracked.concluded) {
+            return Err(ReplyFailure::NotSent("esta mensagem já teve resposta".to_owned()));
+        }
+        self.claim_for_reply(&live, message).await?;
+        let key = rules::reply_key(round, message.seq, &message.id);
+        match self.with_retries(|| live.client.reply(&live.gateway, &request, &key, text)).await {
+            Ok(sent) => {
+                self.finish(&live, message.seq, Outcome::Done, "").await;
+                Ok(sent)
+            }
+            Err(error) => {
+                let failure = send_failure(&error);
+                self.finish(&live, message.seq, failure.outcome(), &error.to_string()).await;
+                let how = if failure.uncertain() { "ficou sem confirmação de que saiu" } else { "não saiu" };
+                self.notice.notify(format!(
+                    "A resposta a {} no WhatsApp do agente {how} ({error}). A mensagem: \u{201c}{}\u{201d}",
+                    message.contact,
+                    excerpt(&message.text)
+                ));
+                Err(failure)
+            }
+        }
+    }
+
+    /// Segura o pedido do grupo para a resposta que virou cartão: a resposta num grupo só sai com o pedido assumido por
+    /// este gateway. O fim da rodada não o conclui; quem conclui é a decisão do cartão.
+    ///
+    /// # Errors
+    ///
+    /// `ReplyFailure::NotSent` quando o pedido não está mais com o Hangar ou o zap não deixa assumir.
+    pub async fn hold(&self, message: &AgentMessage) -> Result<AgentRequest, ReplyFailure> {
+        let (live, request) = self.held_request(message)?;
+        self.claim_for_reply(&live, message).await?;
+        Ok(request)
+    }
+
+    /// Conclui o pedido de grupo seguro por `hold` cujo cartão o dono recusou ou que não chegou a virar cartão.
+    pub async fn release(&self, seq: i64, reason: &str) {
+        if let Some(live) = self.current() {
+            self.finish(&live, seq, Outcome::Done, reason).await;
+        }
+    }
+
+    /// Manda a resposta do cartão `card` aprovado pelo dono: no grupo, dentro do pedido seguro por `hold`; na conversa
+    /// direta, como mensagem nova (o pedido já teve desfecho no fim da rodada). A chave é a do cartão, que só se aprova uma vez.
+    ///
+    /// # Errors
+    ///
+    /// `ReplyFailure` com o que aconteceu.
+    pub async fn send_approved(&self, card: &str, arguments: &Value) -> Result<(), ReplyFailure> {
+        let field = |key: &str| arguments.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let (chat, text, id) = (field("chat"), field("text"), field("id"));
+        let seq = arguments.get("seq").and_then(Value::as_i64);
+        let group = arguments.get("group").and_then(Value::as_bool) == Some(true);
+        if chat.is_empty() || text.trim().is_empty() || (group && seq.is_none()) {
+            return Err(ReplyFailure::NotSent("o cartão não diz para quem nem o quê".to_owned()));
+        }
+        let live = self.current().ok_or_else(|| ReplyFailure::NotSent(ZAP_OFF.to_owned()))?;
+        let key = format!("hangar-card-{card}");
+        let Some(seq) = seq.filter(|_| group) else {
+            return self.with_retries(|| live.client.send(&key, &chat, &text)).await.map(drop).map_err(|error| send_failure(&error));
+        };
+        let request = AgentRequest { seq, id, chat, ..AgentRequest::default() };
+        let sent = self.with_retries(|| live.client.reply(&live.gateway, &request, &key, &text)).await;
+        match &sent {
+            Ok(_) => self.finish(&live, seq, Outcome::Done, "").await,
+            Err(error) => self.finish(&live, seq, send_failure(error).outcome(), &error.to_string()).await,
+        }
+        sent.map(drop).map_err(|error| send_failure(&error))
+    }
+
+    /// Manda `text` ao dono, na conversa direta dele com o número de agente; a mesma `key` não sai duas vezes.
+    ///
+    /// # Errors
+    ///
+    /// O motivo de não ter saído, ou de não se saber.
+    pub async fn notify_owner(&self, key: &str, text: &str) -> Result<SentMessage, String> {
+        let live = self.current().ok_or_else(|| ZAP_OFF.to_owned())?;
+        let account = self.with_retries(|| live.client.account()).await.map_err(|error| format!("o dono do número não se leu ({error})"))?;
+        if account.owner.trim().is_empty() {
+            return Err("o número de agente ainda não tem dono".to_owned());
+        }
+        self.with_retries(|| live.client.send(key, &account.owner, text)).await.map_err(|error| send_failure(&error).to_string())
+    }
+
+    /// Pede ao dono a decisão do cartão `card` que veio de um pedido do WhatsApp, com o código dele.
+    ///
+    /// # Errors
+    ///
+    /// Os de `notify_owner`.
+    pub async fn ask_owner(&self, card: &str, code: &str, preview: &str) -> Result<SentMessage, String> {
+        self.notify_owner(&format!("hangar-ask-{card}"), &rules::approval_prompt(preview, code)).await
+    }
+
+    /// O zap ligado e o pedido da mensagem, como ele o entregou.
+    fn held_request(&self, message: &AgentMessage) -> Result<(Arc<Live>, AgentRequest), ReplyFailure> {
+        let live = self.current().ok_or_else(|| ReplyFailure::NotSent(ZAP_OFF.to_owned()))?;
+        let request = lock(&live.requests).get(&message.seq).filter(|request| request.id == message.id).cloned();
+        let request = request.ok_or_else(|| ReplyFailure::NotSent("o pedido não está mais com o Hangar (já teve desfecho ou o zap reconectou)".to_owned()))?;
+        Ok((live, request))
+    }
+
+    /// Assume o pedido da resposta e marca que o fim da rodada não o conclui.
+    async fn claim_for_reply(&self, live: &Live, message: &AgentMessage) -> Result<(), ReplyFailure> {
+        match self.with_retries(|| live.client.claim(&live.gateway, message.seq)).await {
+            Ok(()) => {
+                self.concluded(message.seq, &message.id);
+                Ok(())
+            }
+            Err(error) if error.status() == Some(409) => {
+                Err(ReplyFailure::NotSent("o zap não deixa mais responder este pedido (já atendido, ou quem mandou saiu da lista)".to_owned()))
+            }
+            Err(error) => Err(ReplyFailure::NotSent(format!("o zap não atendeu ({error})"))),
         }
     }
 
@@ -441,12 +684,13 @@ impl ZapBridge {
         }
     }
 
-    /// Tenta de novo o que o zap não atendeu (fora do ar, prazo, erro 5xx); a recusa dele volta na hora.
+    /// Tenta de novo o que o zap não atendeu (fora do ar, prazo, erro 5xx); a recusa dele, e a do WhatsApp (502), volta
+    /// na hora. O envio repetido leva a mesma chave, e o zap não manda duas vezes.
     async fn with_retries<T, F: Future<Output = Result<T, ZapError>>>(&self, call: impl Fn() -> F) -> Result<T, ZapError> {
         let mut tries = 1;
         loop {
             match call().await {
-                Err(error) if tries < ZAP_TRIES && error.status().is_none_or(|status| status >= 500) => {
+                Err(error) if tries < ZAP_TRIES && retryable(&error) => {
                     tries += 1;
                     (self.pause)(ZAP_RETRY).await;
                 }
@@ -505,14 +749,14 @@ impl<H: Host> Host for WithZap<H> {
     }
 }
 
-/// O aviso ao dono na conversa do Assistente, com push.
+/// O aviso ao dono na conversa do Assistente, com push. Fraco: a ponte mora no estado do servidor.
 pub(crate) struct ServerNotice {
-    pub(crate) st: Arc<AppState>,
+    pub(crate) st: Weak<AppState>,
 }
 
 impl OwnerNotice for ServerNotice {
     fn notify(&self, text: String) {
-        let st = self.st.clone();
+        let Some(st) = self.st.upgrade() else { return };
         tokio::spawn(async move {
             let added = with_store(&st, move |store| store.add_message(MessageKind::System, &text, None, None, Utc::now())).await;
             match added {
@@ -527,6 +771,135 @@ impl OwnerNotice for ServerNotice {
             }
         });
     }
+}
+
+/// O cartão pelo código no banco do Assistente e a decisão pelo Aprovar e pelo Descartar das rotas.
+pub(crate) struct ServerDesk {
+    pub(crate) st: Weak<AppState>,
+}
+
+impl ApprovalDesk for ServerDesk {
+    fn open_card<'a>(&'a self, code: &'a str) -> HostFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let st = self.st.upgrade()?;
+            let code = code.to_owned();
+            match with_store(&st, move |store| store.open_card_by_code(&code, Utc::now())).await {
+                // Só o cartão de ação se aprova; o de tarefa se inicia na tela.
+                Ok(card) => card.filter(|card| matches!(card.body, CardBody::Action { .. })).map(|card| card.id),
+                Err(error) => {
+                    tracing::warn!(code = error.code, detail = ?error.detail, "cartão do código ilegível; a resposta do dono vira rodada");
+                    None
+                }
+            }
+        })
+    }
+
+    fn decide<'a>(&'a self, card: &'a str, decision: Decision) -> HostFuture<'a, String> {
+        Box::pin(async move {
+            let desk = self.st.upgrade().and_then(|st| st.assistant.cards());
+            let Some(desk) = desk else { return "Não deu para decidir o cartão agora: o Hangar está parando. Decida pelo app.".to_owned() };
+            let decided = match decision {
+                Decision::Approve => desk.approve(card).await,
+                Decision::Dismiss => desk.dismiss(card).await,
+            };
+            decided_text(decision, decided)
+        })
+    }
+}
+
+/// O desfecho do cartão, dito ao dono no WhatsApp.
+fn decided_text(decision: Decision, decided: Result<Value, Error>) -> String {
+    let card = match decided {
+        Ok(value) => serde_json::from_value::<Card>(value).ok(),
+        Err(error) => return format!("Não decidi o cartão: {}", error.message),
+    };
+    let Some(card) = card else { return "Decidido, mas não li o resultado do cartão; confira no app.".to_owned() };
+    let what = match &card.body {
+        CardBody::Action { preview, .. } => excerpt(preview),
+        CardBody::Task { title, .. } => excerpt(title),
+    };
+    let error = card.error.as_deref().unwrap_or("sem motivo");
+    match (decision, card.state) {
+        (Decision::Dismiss, _) => format!("Recusado: {what}"),
+        (Decision::Approve, CardState::Sent) => format!("Aprovado e feito: {what}"),
+        (Decision::Approve, CardState::Failed) => format!("Aprovado, mas não saiu ({error}): {what}"),
+        (Decision::Approve, CardState::Uncertain) => format!("Aprovado, mas sem confirmação de que saiu ({error}). Confira antes de repetir: {what}"),
+        (Decision::Approve, _) => format!("Aprovado: {what}"),
+    }
+}
+
+/// O horário de silêncio do push vale para o aviso pelo WhatsApp. Sem as preferências lidas, o aviso fica segurado, como o
+/// push do Assistente.
+pub(crate) async fn owner_quiet(st: &Arc<AppState>) -> bool {
+    match crate::push::send::Sender::from_state(st.clone()) {
+        Ok(sender) => {
+            let gate = sender.gate(PUSH_SESSION).await;
+            gate.quiet || gate.muted
+        }
+        Err(code) => {
+            tracing::warn!(code, "preferências do push ilegíveis; aviso pelo WhatsApp do agente segurado");
+            true
+        }
+    }
+}
+
+/// O `assistant_post` com aviso da rodada também vai ao dono pelo número de agente, com a opção ligada e fora do horário
+/// de silêncio. A chave é a da mensagem: a mesma não sai duas vezes. Devolve a tarefa, que segue sozinha.
+pub fn forward_post(st: &Arc<AppState>, message_id: &str, text: &str) -> JoinHandle<()> {
+    let (st, key, text) = (st.clone(), format!("hangar-post-{message_id}"), text.to_owned());
+    tokio::spawn(async move {
+        let settings = match with_store(&st, |store| store.settings()).await {
+            Ok(settings) => settings,
+            Err(error) => {
+                tracing::warn!(code = error.code, detail = ?error.detail, "configuração do Assistente ilegível; aviso pelo WhatsApp do agente não saiu");
+                return;
+            }
+        };
+        if !settings.whatsapp_notify {
+            return;
+        }
+        let Some(bridge) = st.assistant.zap().filter(|bridge| bridge.is_live()) else {
+            tracing::debug!("aviso pelo WhatsApp do agente sem o zap ligado");
+            return;
+        };
+        if owner_quiet(&st).await {
+            tracing::debug!("aviso pelo WhatsApp do agente no horário de silêncio");
+            return;
+        }
+        if let Err(reason) = bridge.notify_owner(&key, &text).await {
+            tracing::warn!(code = "assistant_zap_notify_failed", %reason, "aviso da rodada pelo WhatsApp do agente não saiu");
+        }
+    })
+}
+
+/// O cartão novo de uma rodada com pedido do WhatsApp: o código dele e a mensagem ao dono, fora da chamada do MCP.
+pub(crate) fn ask_owner_later(st: &Arc<AppState>, card: &str, preview: &str) {
+    let Some(bridge) = st.assistant.zap() else { return };
+    let (st, card, preview) = (st.clone(), card.to_owned(), preview.to_owned());
+    tokio::spawn(async move {
+        let id = card.clone();
+        let code = match with_store(&st, move |store| store.approval_code(&id)).await {
+            Ok(code) => code,
+            Err(error) => {
+                tracing::warn!(code = error.code, detail = ?error.detail, %card, "cartão sem código; o dono decide pelo app");
+                return;
+            }
+        };
+        if let Err(reason) = bridge.ask_owner(&card, &code, &preview).await {
+            tracing::warn!(code = "assistant_zap_ask_failed", %reason, %card, "pedido de aprovação pelo WhatsApp do agente não saiu; o dono decide pelo app");
+        }
+    });
+}
+
+/// O cartão de resposta de grupo fechado sem aprovação solta o pedido que segurava.
+pub(crate) fn card_closed(st: &Arc<AppState>, card: &Card) {
+    let CardBody::Action { integration, tool, arguments, .. } = &card.body else { return };
+    let group = arguments.get("group").and_then(Value::as_bool) == Some(true);
+    let (Some(seq), Some(bridge)) = (arguments.get("seq").and_then(Value::as_i64), st.assistant.zap()) else { return };
+    if integration != super::mcp::HANGAR || tool != rules::ZAP_REPLY || !group || card.state != CardState::Hidden {
+        return;
+    }
+    tokio::spawn(async move { bridge.release(seq, "o dono recusou a resposta").await });
 }
 
 /// A espera de verdade.

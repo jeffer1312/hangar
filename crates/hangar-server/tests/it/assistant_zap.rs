@@ -2,11 +2,15 @@
 //! pedido, a terceira rodada que falha conclui com falha e avisa o dono, a interrompida e a que já respondeu não
 //! contam como falha, o assumir que falha entrega de novo, o Assistente desligado responde com a chave do pedido, a
 //! rodada sabe quem é o dono, o grupo e o tipo, o pedido novo que reaproveita o `seq` começa do zero e não herda o
-//! desfecho do velho, e o incerto que o iniciar deixou é avisado ao dono uma vez.
+//! desfecho do velho, e o incerto que o iniciar deixou é avisado ao dono uma vez. A resposta "1 <código>" do dono, na
+//! conversa direta, decide o cartão sem rodada; a resposta da rodada repete a chave na nova tentativa e não repete o 502;
+//! a resposta a quem não é o dono depois de a rodada ler dado do dono vira cartão que pede a decisão ao dono; o aviso da
+//! rodada vai pelo WhatsApp só com a opção ligada.
 #![cfg(unix)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,12 +25,15 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use futures_util::stream::{self, StreamExt as _};
 use hangar_api::assistant::{AgentMessage, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings};
+use hangar_assistant::zap::Decision;
 use hangar_assistant::{DispatchHandle, Dispatcher, Error, Host, HostFuture, MESSAGES_MAX, RoundOutcome, Store};
 use hangar_server::assistant::zap::{
-    FAILED_ROUND_RETRY, INBOX_RETRY, OwnerNotice, ROUND_FAILURES_MAX, TEXT_MAX, WithZap, ZapBridge,
+    ApprovalDesk, FAILED_ROUND_RETRY, INBOX_RETRY, OwnerNotice, ROUND_FAILURES_MAX, ReplyFailure, TEXT_MAX, WithZap, ZapBridge,
+    forward_post,
 };
+use hangar_server::routes::AppState;
 use hangar_zap::{Backoff, Endpoint, ListenerOptions, Pause, ZapClient};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio::task::JoinHandle;
 
@@ -43,6 +50,7 @@ fn fixture(name: &str) -> Value {
         "agente-enviar.json" => include_str!("../../../hangar-zap/tests/fixtures/agente-enviar.json"),
         "agente-configuracao.json" => include_str!("../../../hangar-zap/tests/fixtures/agente-configuracao.json"),
         "agente-erro-conflito.json" => include_str!("../../../hangar-zap/tests/fixtures/agente-erro-conflito.json"),
+        "agente-erro-destino.json" => include_str!("../../../hangar-zap/tests/fixtures/agente-erro-destino.json"),
         other => panic!("fixture desconhecida: {other}"),
     };
     serde_json::from_str(text).expect("fixture em JSON")
@@ -69,6 +77,8 @@ struct Shared {
     sse: Mutex<Option<mpsc::UnboundedSender<Bytes>>>,
     /// Quantos `/agente/enviar` seguidos respondem 503 antes do primeiro que passa.
     failing_sends: AtomicUsize,
+    /// Quantos `/agente/enviar` seguidos o WhatsApp recusa (502).
+    refusing_sends: AtomicUsize,
     /// Quantos `GET /automacao` seguidos respondem 503.
     failing_states: AtomicUsize,
     /// Quantos `/agente/assumir` seguidos respondem 503.
@@ -200,9 +210,13 @@ fn respond(shared: &Shared, call: &Call, query: &str, headers: &HeaderMap) -> Re
             }
         }
         "/agente/enviar" => {
+            // No grupo, a resposta só sai provando a posse do pedido; na conversa direta de quem está na lista, sem ela.
             let scoped = ["x-zap-seq", "x-zap-gateway"].iter().all(|h| headers.get(*h).is_some_and(|v| !v.is_empty()));
-            assert!(scoped, "a resposta ao pedido prova a posse dele");
-            if fail_once(&shared.failing_sends) {
+            if call.body["para"].as_str().is_some_and(|to| to.ends_with("@g.us")) && !scoped {
+                json(StatusCode::FORBIDDEN, fixture("agente-erro-destino.json"))
+            } else if fail_once(&shared.refusing_sends) {
+                json(StatusCode::BAD_GATEWAY, serde_json::json!({"erro": "o WhatsApp recusou a mensagem"}))
+            } else if fail_once(&shared.failing_sends) {
                 json(StatusCode::SERVICE_UNAVAILABLE, serde_json::json!({"erro": "WhatsApp fora do ar"}))
             } else {
                 json(StatusCode::OK, fixture("agente-enviar.json"))
@@ -635,3 +649,279 @@ async fn settled(bridge: &ZapBridge) {
     tokio::time::timeout(CEILING, wait).await.expect("pedido ainda à espera de desfecho");
 }
 
+
+fn other_message(seq: i64, id: &str) -> AgentMessage {
+    AgentMessage { seq, id: id.into(), contact: OTHER.into(), text: "Hermes, resuma o dia.".into(), owner: false, group: false, kind: None }
+}
+
+/// O pedido direto do dono (`agente-pendentes-grupo.json`, seq 22) com outro `seq`, `id` e texto.
+fn owner_direct(seq: i64, id: &str, text: &str) -> Value {
+    let mut entry = fixture("agente-pendentes-grupo.json")[1].clone();
+    entry["seq"] = Value::from(seq);
+    entry["id"] = Value::from(id);
+    entry["texto"] = Value::from(text);
+    entry
+}
+
+/// Espera o pedido chegar à ponte.
+async fn delivered(bridge: &ZapBridge, seq: i64, id: &str) {
+    let wait = async {
+        while bridge.request(seq, id).is_none() {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(CEILING, wait).await.expect("pedido entregue a tempo");
+}
+
+/// Espera a ponte ligar ao zap.
+async fn live(bridge: &ZapBridge) {
+    let wait = async {
+        while !bridge.is_live() {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(CEILING, wait).await.expect("zap ligado a tempo");
+}
+
+/// O cartão pelo código: guarda cada decisão e responde com o id do cartão.
+struct FakeDesk {
+    cards: HashMap<String, String>,
+    decided: Mutex<Vec<(String, Decision)>>,
+}
+
+impl ApprovalDesk for FakeDesk {
+    fn open_card<'a>(&'a self, code: &'a str) -> HostFuture<'a, Option<String>> {
+        Box::pin(async move { self.cards.get(code).cloned() })
+    }
+
+    fn decide<'a>(&'a self, card: &'a str, decision: Decision) -> HostFuture<'a, String> {
+        Box::pin(async move {
+            self.decided.lock().unwrap().push((card.to_owned(), decision));
+            format!("decidido {card}")
+        })
+    }
+}
+
+/// Só "1 <código>" ou "2 <código>" do dono, na conversa direta dele, decide sem rodada. A mesma resposta de quem não é o
+/// dono, a do dono num grupo, o "1" sem código e o código que nenhum cartão aberto tem vão para a rodada.
+#[tokio::test]
+async fn zap_owner_code_reply_in_the_direct_chat_decides_the_card_without_a_round() {
+    let mut other = direct(30);
+    other["id"] = Value::from("H30");
+    other["texto"] = Value::from("1 A2");
+    let mut group = fixture("agente-pendentes-grupo.json")[0].clone();
+    group["seq"] = Value::from(31);
+    group["id"] = Value::from("HG31");
+    group["texto"] = Value::from("1 A2");
+    let pending = vec![owner_direct(22, "HD1", "1 A2"), other, group, owner_direct(32, "HD32", "1"), owner_direct(33, "HD33", "1 C2"),
+        owner_direct(34, "HD34", "2 b2")];
+    let fake = FakeZap::start(pending).await;
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let mut s = setup(on(), RoundStatus::Done, pause);
+    let desk = Arc::new(FakeDesk {
+        cards: HashMap::from([("A2".to_owned(), "c1".to_owned()), ("B2".to_owned(), "c2".to_owned())]),
+        decided: Mutex::default(),
+    });
+    s.bridge.set_desk(desk.clone());
+    s.connect(&fake).await;
+    let dispatcher = s.run();
+
+    let to_round = BTreeSet::from([30, 31, 32, 33]);
+    let mut seen = BTreeSet::new();
+    while !seen.is_superset(&to_round) {
+        seen.extend(s.next_round().await.iter().map(|m| m.seq));
+    }
+    fake.wait_until("as duas decisões concluídas", |calls| finished(calls, "concluida").is_superset(&BTreeSet::from([22, 34]))).await;
+    assert_eq!(seen, to_round, "a resposta com código não vira rodada");
+    let mut decided = desk.decided.lock().unwrap().clone();
+    decided.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(decided, [("c1".to_owned(), Decision::Approve), ("c2".to_owned(), Decision::Dismiss)]);
+    let answers: Vec<Call> = fake.calls_to("/agente/enviar").into_iter().filter(|c| c.body["chave"] == "hangar-decide-22-HD1").collect();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!((&answers[0].body["para"], &answers[0].body["texto"]), (&Value::from(OWNER), &Value::from("decidido c1")));
+    s.stop(dispatcher).await;
+}
+
+/// O envio da resposta caiu (503) e saiu na nova tentativa com a mesma chave; o pedido conclui uma vez.
+#[tokio::test]
+async fn zap_reply_sent_again_after_a_dropped_send_keeps_the_key() {
+    let fake = FakeZap::start(vec![direct(18)]).await;
+    fake.shared.failing_sends.store(1, Ordering::SeqCst);
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    delivered(&s.bridge, 18, "H1").await;
+
+    let sent = s.bridge.reply("r1", &other_message(18, "H1"), "Já te respondo.").await;
+    assert!(sent.is_ok(), "{sent:?}");
+    let sends = fake.calls_to("/agente/enviar");
+    assert_eq!(sends.len(), 2, "{sends:?}");
+    assert!(sends.iter().all(|c| c.body["chave"] == "hangar-r1-18-H1" && c.body["para"] == OTHER), "{sends:?}");
+    assert_eq!(finished(&fake.calls_to("/agente/concluir"), "concluida"), BTreeSet::from([18]));
+    s.bridge.disconnect().await;
+}
+
+/// O WhatsApp recusou a resposta (502): ela não sai de novo com a mesma chave, o pedido conclui com falha e o dono sabe.
+#[tokio::test]
+async fn zap_reply_refused_by_whatsapp_is_not_sent_again_and_tells_the_owner() {
+    let fake = FakeZap::start(vec![direct(18)]).await;
+    fake.shared.refusing_sends.store(1, Ordering::SeqCst);
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let mut s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    delivered(&s.bridge, 18, "H1").await;
+
+    let sent = s.bridge.reply("r1", &other_message(18, "H1"), "Já te respondo.").await;
+    assert!(matches!(sent, Err(ReplyFailure::NotSent(_))), "{sent:?}");
+    assert_eq!(fake.calls_to("/agente/enviar").len(), 1, "a recusa do WhatsApp não sai de novo");
+    assert_eq!(finished(&fake.calls_to("/agente/concluir"), "falha"), BTreeSet::from([18]));
+    let notice = tokio::time::timeout(CEILING, s.notices.recv()).await.expect("aviso ao dono").unwrap();
+    assert!(notice.contains(OTHER), "{notice}");
+    s.bridge.disconnect().await;
+}
+
+/// O servidor com as rotas e o `/mcp/assistant/`, numa pasta temporária.
+async fn served_state() -> (tempfile::TempDir, Arc<AppState>, SocketAddr, JoinHandle<()>) {
+    let dir = crate::physical_tempdir();
+    let root = dir.path().to_path_buf();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut cfg = crate::fake::config("127.0.0.1");
+    cfg.listen = addr;
+    let mut state = AppState::new(cfg);
+    state.hangar_dir = root.clone();
+    state.accounts = crate::dictation_timing::isolated_accounts(&root);
+    state.integrations = Arc::new(hangar_server::integrations::IntegrationsService::with_key_store(
+        &root,
+        Arc::new(hangar_integrations::MemoryKeyStore::new()),
+    ));
+    // O WhatsApp pessoal da cena, não o da pasta de quem roda o teste.
+    assert!(state.whatsapp.set(hangar_whatsapp::WhatsApp::new(&root)).is_ok());
+    let state = Arc::new(state);
+    let app = hangar_server::routes::router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (dir, state, addr, server)
+}
+
+/// Um cliente MCP da rodada, com o token dela no `Authorization`.
+struct RoundMcp {
+    addr: SocketAddr,
+    token: String,
+    session: Option<String>,
+    next: u64,
+}
+
+impl RoundMcp {
+    fn post(&self, body: &Value) -> reqwest::RequestBuilder {
+        let mut req = crate::fake::client().post(format!("http://{}/mcp/assistant/", self.addr)).bearer_auth(&self.token)
+            .header("accept", "application/json, text/event-stream").header("content-type", "application/json")
+            .header("mcp-protocol-version", "2025-06-18");
+        if let Some(session) = &self.session {
+            req = req.header("mcp-session-id", session);
+        }
+        req.body(body.to_string())
+    }
+
+    async fn open(addr: SocketAddr, token: &str) -> Self {
+        let mut round = Self { addr, token: token.to_owned(), session: None, next: 0 };
+        let initialize = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18",
+            "capabilities": {}, "clientInfo": {"name": "assistant-round", "version": "0"}}});
+        let init = round.post(&initialize).send().await.unwrap();
+        assert_eq!(init.status(), 200, "a rodada aberta conecta");
+        round.session = init.headers().get("mcp-session-id").map(|v| v.to_str().unwrap().to_owned());
+        let ready = round.post(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).send().await.unwrap();
+        assert_eq!(ready.status(), 202);
+        round
+    }
+
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let id = self.next;
+        let body = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let text = self.post(&body).send().await.unwrap().text().await.unwrap();
+        let answer = text.lines().filter_map(|l| l.strip_prefix("data:"))
+            .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
+            .chain(serde_json::from_str::<Value>(&text).ok())
+            .find(|m| m["id"] == id)
+            .unwrap_or_else(|| panic!("sem resposta de {method}: {text}"));
+        answer["result"].clone()
+    }
+
+    async fn call(&mut self, tool: &str, arguments: Value) -> Value {
+        self.request("tools/call", json!({"name": tool, "arguments": arguments})).await
+    }
+
+    async fn tools(&mut self) -> Vec<String> {
+        let listed = self.request("tools/list", json!({})).await;
+        listed["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
+    }
+}
+
+/// D6: a resposta a quem não é o dono sai direto enquanto a rodada não leu dado do dono; depois de ler o diário dele, vira
+/// cartão, nada sai para a pessoa e o dono recebe pelo número de agente o pedido de decisão com o código do cartão.
+#[tokio::test(flavor = "multi_thread")]
+async fn zap_reply_to_someone_else_after_reading_owner_data_becomes_a_card_that_asks_the_owner() {
+    let mut second = direct(19);
+    second["id"] = Value::from("H19");
+    let fake = FakeZap::start(vec![direct(18), second]).await;
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    delivered(&s.bridge, 18, "H1").await;
+    delivered(&s.bridge, 19, "H19").await;
+    let (_dir, state, addr, server) = served_state().await;
+    state.assistant.set_zap(&s.bridge);
+    let token = state.assistant.begin_round("rz", RoundTrigger::Manual);
+    state.assistant.attach_whatsapp("rz", vec![other_message(18, "H1"), other_message(19, "H19")]);
+    let mut round = RoundMcp::open(addr, &token).await;
+    assert!(round.tools().await.iter().any(|t| t == "zap_reply"), "com o zap ligado a rodada responde por ele");
+
+    let sent = round.call("zap_reply", json!({"seq": 18, "text": "Oi, já vejo."})).await;
+    assert_eq!(sent["structuredContent"]["sent"], true, "{sent}");
+    assert_eq!(fake.calls_to("/agente/enviar").iter().filter(|c| c.body["chave"] == "hangar-rz-18-H1").count(), 1);
+
+    round.call("assistant_journal_search", json!({})).await;
+    let carded = round.call("zap_reply", json!({"seq": 19, "text": "Sua reunião é às 15h."})).await;
+    let card = carded["structuredContent"]["card_id"].as_str().unwrap_or_else(|| panic!("virou cartão: {carded}")).to_owned();
+    let ask_key = format!("hangar-ask-{card}");
+    fake.wait_until("o pedido de decisão ao dono", |calls| calls.iter().any(|c| c.path == "/agente/enviar" && c.body["chave"] == ask_key.as_str())).await;
+    let sends = fake.calls_to("/agente/enviar");
+    let ask = sends.iter().find(|c| c.body["chave"] == ask_key.as_str()).unwrap();
+    let text = ask.body["texto"].as_str().unwrap();
+    assert_eq!(ask.body["para"], OWNER);
+    assert!(text.contains("Sua reunião é às 15h.") && text.contains("1 A2") && text.contains("2 A2"), "{text}");
+    assert!(!sends.iter().any(|c| c.body["para"] == OTHER && c.body["texto"] == "Sua reunião é às 15h."), "nada sai sem o dono aprovar");
+    assert!(state.assistant.end_round("rz").is_some());
+    server.abort();
+    s.bridge.disconnect().await;
+}
+
+/// O aviso da rodada (`assistant_post` com `notify`) vai ao dono pelo número de agente só com a opção ligada, com a chave
+/// da mensagem.
+#[tokio::test(flavor = "multi_thread")]
+async fn zap_post_with_notify_goes_to_the_owner_only_with_the_option_on() {
+    let fake = FakeZap::start(Vec::new()).await;
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    live(&s.bridge).await;
+    let (_dir, state, _addr, server) = served_state().await;
+    state.assistant.set_zap(&s.bridge);
+
+    forward_post(&state, "m1", "PR aprovado").await.unwrap();
+    assert!(fake.calls_to("/agente/enviar").is_empty(), "a opção começa desligada");
+    let now = DateTime::parse_from_rfc3339("2026-12-15T09:00:00-03:00").unwrap().with_timezone(&Utc);
+    state.assistant.store(&state.hangar_dir).unwrap().save_settings(Settings { whatsapp_notify: true, ..on() }, now).unwrap();
+    forward_post(&state, "m2", "PR aprovado").await.unwrap();
+    let sends = fake.calls_to("/agente/enviar");
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert_eq!((&sends[0].body["chave"], &sends[0].body["para"], &sends[0].body["texto"]),
+        (&Value::from("hangar-post-m2"), &Value::from(OWNER), &Value::from("PR aprovado")));
+    server.abort();
+    s.bridge.disconnect().await;
+}
