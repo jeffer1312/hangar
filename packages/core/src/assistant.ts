@@ -160,6 +160,8 @@ export interface AssistantSettings {
   enabled_at: string | null;
   /** "HH:MM" no fuso da máquina; `weekdays` com domingo = 0. */
   times: string[]; weekdays: number[]; model: string; notes: AssistantNote[];
+  /** Esforço de raciocínio nas rodadas (`null` = padrão do motor; aplicado a Claude e Codex). Servidor anterior a `ASSISTANT_EFFORT_API` não manda. */
+  effort?: AssistantEffort | null;
   /** Os motores em que a rodada roda, na ordem; vazia é a ordem automática. Servidor anterior a `ASSISTANT_ENGINES_API` não manda. */
   engines?: AssistantEngineSlot[];
   /** Uso da conta (5 h ou semana) a partir do qual a rodada não roda nela, de 50 a 100; servidor antigo não manda. */
@@ -180,6 +182,10 @@ export interface AssistantSettings {
 /** Espelha `hangar_api::assistant::EngineSlot`. `account`: pasta de config no Claude, id no Codex, nome no Antigravity; `null` = padrão.
  * `model` vazio = o padrão do motor. */
 export interface AssistantEngineSlot { provider: 'claude' | 'codex' | 'antigravity'; account: string | null; model: string }
+/** Níveis de esforço aceitos em `AssistantSettings.effort` (`hangar_api::assistant::EFFORT_LEVELS`). */
+export type AssistantEffort = 'low' | 'medium' | 'high' | 'max';
+/** A API em que a configuração ganhou `effort` (`hangar_api::assistant::EFFORT_API`). */
+export const ASSISTANT_EFFORT_API = 60;
 /** A API em que o Assistente ganhou badge de novidades (`unseen_cards`), lista/ignorar em lote de cartões,
  * substituição por assunto e vencimento de cartões de ação (`hangar_api::assistant::CARDS_INBOX_API`). */
 export const ASSISTANT_CARDS_INBOX_API = 59;

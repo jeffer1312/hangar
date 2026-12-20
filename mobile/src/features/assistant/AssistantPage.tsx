@@ -13,7 +13,7 @@ import {
   assistantBetaMachine, assistantSettingsBody, deleteAssistantNote, discoverAssistant, errorText, getAssistant, getAssistantOverview,
   getAssistantSlackChannels, IGNORED_ITEM_MAX, IGNORED_MAX, MAX_INSTRUCTIONS, PENDING_AFTER_HOURS, putAssistantSettings, WATCHED_MAX,
   type AssistantSlackChannel,
-  runAssistant, validDreamHour, type AssistantDiscovery, type AssistantIntegration, type AssistantIntegrationLogo, type AssistantNote,
+  runAssistant, validDreamHour, type AssistantDiscovery, type AssistantEffort, type AssistantIntegration, type AssistantIntegrationLogo, type AssistantNote,
   type AssistantOverview, type AssistantPlace, type AssistantSettings, type AssistantSettingsInput, type Server, type AssistantEngineSlot,
 } from '@hangar/core';
 import { EnginesSection } from './EnginesCard';
@@ -1068,7 +1068,10 @@ function ModelCard({ owner, server, settings, persist, setSettings, error, setEr
   // Servidor antigo não manda o teto: vale o padrão dele.
   const ceiling = settings.quota_ceiling_pct ?? 90;
   const [draft, setDraft] = useState({ owner, text: String(ceiling) });
-  // Por máquina: a resposta pendente de uma não mexe na lista confirmada da outra.
+  // Por máquina: a resposta pendente de uma não mexe no valor confirmado da outra.
+  const ownerRef = useRef(owner);
+  ownerRef.current = owner;
+  const effortSaves = useRef<Record<string, { inFlight: number; confirmed: AssistantEffort | null | undefined }>>({});
   const enginesSaves = useRef<Record<string, { inFlight: number; confirmed: AssistantEngineSlot[] }>>({});
   // Outra dona: o campo passa ao teto dela já neste desenho, antes que um toque grave o da anterior.
   if (draft.owner !== owner) setDraft({ owner, text: String(ceiling) });
@@ -1080,6 +1083,24 @@ function ModelCard({ owner, server, settings, persist, setSettings, error, setEr
     const before = settings.model;
     setSettings((s) => (s ? { ...s, model: id } : s));
     void persist({ model: id }, 'model', { ok: m.assistant_page_saved(), revert: () => setSettings((s) => (s ? { ...s, model: before } : s)) });
+  };
+  const chooseEffort = (value: AssistantEffort | null) => {
+    const currentEffort = settings.effort ?? null;
+    if (value === currentEffort) return;
+    const ownerAtSave = owner;
+    const at = (effortSaves.current[ownerAtSave] ??= { inFlight: 0, confirmed: settings.effort });
+    if (at.inFlight === 0) at.confirmed = settings.effort;
+    at.inFlight += 1;
+    setSettings((s) => (s ? { ...s, effort: value } : s));
+    void persist({ effort: value }, 'model', {
+      ok: m.assistant_page_saved(),
+      revert: () => {
+        if (ownerRef.current !== ownerAtSave) return;
+        setSettings((s) => (s ? { ...s, effort: at.confirmed } : s));
+      },
+    })
+      .then((ok) => { if (ok) at.confirmed = value; })
+      .finally(() => { at.inFlight -= 1; });
   };
   const commitQuota = () => {
     const value = Number(quota.trim().replace('%', ''));
@@ -1117,6 +1138,13 @@ function ModelCard({ owner, server, settings, persist, setSettings, error, setEr
         })}
       </View>
   );
+  const effortOptions: { value: AssistantEffort | null; label: string }[] = [
+    { value: null, label: m.assistant_page_effort_default() },
+    { value: 'low', label: m.assistant_page_effort_low() },
+    { value: 'medium', label: m.assistant_page_effort_medium() },
+    { value: 'high', label: m.assistant_page_effort_high() },
+    { value: 'max', label: m.assistant_page_effort_max() },
+  ];
   // Servidor sem a lista de motores não manda o campo: fica o cartão de modelo de antes.
   const engines = settings.engines;
   return (
@@ -1124,6 +1152,22 @@ function ModelCard({ owner, server, settings, persist, setSettings, error, setEr
       subtitle={engines ? m.assistant_engines_sub() : undefined}>
       {engines ? <EnginesSection server={server} engines={engines} save={saveEngines} claudeModel={seg} claudeModelId={settings.model} /> : seg}
       {current && (!engines || engines.length === 0) ? <Text style={[styles.hint, { color: p.ter }]}>{current.hint()}</Text> : null}
+      {/* Servidor anterior a ASSISTANT_EFFORT_API não manda o campo `effort`. */}
+      {settings.effort === undefined ? null : <View style={[styles.effortBlock, { borderTopColor: p.line }]}>
+        <Text style={[styles.rowTitle, { color: p.ink }]}>{m.assistant_page_effort_title()}</Text>
+        <Text style={[styles.appDesc, { color: p.sub }]}>{m.assistant_page_effort_sub()}</Text>
+        <View style={[styles.seg, styles.effortSeg, { backgroundColor: p.canvas, borderColor: p.line }]}>
+          {effortOptions.map((opt) => {
+            const on = (settings.effort ?? null) === opt.value;
+            return <View key={opt.value ?? 'default'} style={styles.segCell}>
+              <Tap onPress={() => { haptic.selection(); chooseEffort(opt.value); }} selected={on} label={opt.label}
+                style={[styles.segBtn, styles.effortBtn, on && { backgroundColor: p.s3, borderColor: p.line2 }]}>
+                <Text numberOfLines={1} style={[styles.segText, { color: on ? p.ink : p.sub }]}>{opt.label}</Text>
+              </Tap>
+            </View>;
+          })}
+        </View>
+      </View>}
       {/* Servidor antigo ignora o campo: gravar mostraria "Salvo" sem efeito. */}
       {settings.quota_ceiling_pct === undefined ? null : <View style={styles.row}>
         <View style={styles.appTexts}>
@@ -1293,6 +1337,9 @@ const styles = StyleSheet.create((theme) => ({
   segCell: { flex: 1 },
   segBtn: { minHeight: 32, alignItems: 'center', justifyContent: 'center', borderRadius: theme.base.radius.sm, borderWidth: 1, borderColor: 'transparent' },
   segText: { fontSize: theme.base.text.xs },
+  effortBlock: { borderTopWidth: 1, marginTop: theme.base.space[3], paddingTop: theme.base.space[3], gap: theme.base.space[1] },
+  effortSeg: { marginTop: theme.base.space[1.5] },
+  effortBtn: { paddingHorizontal: theme.base.space[1] },
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingVertical: theme.base.space[3], marginTop: theme.base.space[1.5] },
   hoursTouch: { paddingVertical: theme.base.space[1.5] },
   hoursPill: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },

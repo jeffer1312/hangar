@@ -62,7 +62,16 @@ enum After { Toast(String), Instructions(u64) }
 /// De onde veio um aviso de erro da página: ele só sai quando a pessoa mexe de novo ali ou fecha a página, nunca com a
 /// gravação boa de outro lugar nem com a de uma tentativa seguinte no mesmo lugar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Field { Master, Move, Run, Instructions, Notes, Apps, Times, Weekdays, Model, Engines, Quota, Watch, Ignore, Channels }
+enum Field { Master, Move, Run, Instructions, Notes, Apps, Times, Weekdays, Model, Effort, Engines, Quota, Watch, Ignore, Channels }
+
+/// Opções do seletor de esforço (`None` = padrão do motor).
+const EFFORTS: [(Option<&str>, &str); 5] = [
+    (None, "assistant_page_effort_default"),
+    (Some("low"), "assistant_page_effort_low"),
+    (Some("medium"), "assistant_page_effort_medium"),
+    (Some("high"), "assistant_page_effort_high"),
+    (Some("max"), "assistant_page_effort_max"),
+];
 
 /// Como a troca de máquina terminou quando não deu: a dona ligada (nunca desligou ou religou), desligada, ou sem
 /// confirmação de nenhum dos dois.
@@ -1611,6 +1620,7 @@ impl Hangar {
         card(ICON_STAR, tr("assistant_page_model_title"), None, None, div().flex().flex_col()
             .child(self.claude_model_seg(model, cx))
             .child(hint(model_hint))
+            .children(self.page_effort(&status.settings, cx))
             .children(self.page_quota())
             .child(hint(tr("assistant_page_account_note"))))
     }
@@ -1629,6 +1639,33 @@ impl Hangar {
                         this.patch_page(Field::Model, json!({ "model": id }), After::Toast(tr("assistant_page_saved")), cx);
                     }))
             }))
+    }
+
+    /// Esforço de raciocínio nas rodadas, só na máquina que conhece `EFFORT_API`.
+    fn page_effort(&self, settings: &Settings, cx: &mut Context<Self>) -> Option<Div> {
+        let effort_known = self.page_machine().and_then(|m| m.api_level).is_some_and(|level| level >= hangar_api::assistant::EFFORT_API);
+        if !effort_known {
+            return None;
+        }
+        let current = settings.effort.clone();
+        let seg = div().mt(px(8.)).flex().gap(px(2.)).p(px(3.)).rounded(px(9.)).bg(theme::inset()).border_1().border_color(theme::border())
+            .children(EFFORTS.into_iter().map(|(value, label)| {
+                let on = current.as_deref() == value;
+                let id_suffix = value.unwrap_or("default");
+                press(SharedString::from(format!("assistant-page-effort-{id_suffix}")), Look::Ghost).flex_1().px(px(6.)).py(px(5.)).rounded(px(6.)).border_0()
+                    .text_size(px(12.)).font_weight(FontWeight::NORMAL).selected(on)
+                    .when(on, |el| el.bg(s3()).text_color(theme::text()).border_1().border_color(theme::border_strong()))
+                    .child(tr(label))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.page_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.effort.as_deref() != value) {
+                            this.patch_page(Field::Effort, json!({ "effort": value }), After::Toast(tr("assistant_page_saved")), cx);
+                        }
+                    }))
+            }));
+        Some(div().mt(px(12.)).pt(px(12.)).border_t_1().border_color(theme::border()).flex().flex_col()
+            .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(tr("assistant_page_effort_title")))
+            .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("assistant_page_effort_sub")))
+            .child(seg))
     }
 
     /// O teto de uso da conta, só na máquina que o conhece: a antiga gravaria "Salvo" sem efeito.
@@ -1947,6 +1984,7 @@ impl Hangar {
         let card = card(ICON_STAR, tr("assistant_engines_title"), Some(tr("assistant_engines_sub")), None, div().flex().flex_col()
             .child(seg)
             .child(body)
+            .children(self.page_effort(settings, cx))
             .children(self.page_quota())
             .child(hint(tr("assistant_engines_note"))));
         popup::anchor(card, crate::tour::anchors::ASSISTANT_ENGINES)

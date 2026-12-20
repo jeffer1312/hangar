@@ -541,6 +541,10 @@ pub struct Settings {
     pub weekdays: Vec<u32>,
     /// O modelo do Claude na ordem automática (`engines` vazia), e o único que a máquina anterior a `ENGINES_API` lê.
     pub model: String,
+    /// Esforço de raciocínio nas rodadas (`None` = padrão do motor; `"low"`, `"medium"`, `"high"` ou `"max"`).
+    /// Aplicado a Claude (`--effort`) e Codex (`model_reasoning_effort`).
+    #[serde(default)]
+    pub effort: Option<String>,
     /// Os motores em que a rodada roda, na ordem em que tenta; vazia é a ordem automática (as contas Claude, depois
     /// as Codex, depois as Antigravity). Até `ENGINES_MAX`.
     pub engines: Vec<EngineSlot>,
@@ -602,6 +606,10 @@ impl EngineProvider {
     }
 }
 
+/// A API do servidor em que a configuração ganhou `effort` (esforço de raciocínio do Assistente).
+pub const EFFORT_API: u32 = 60;
+/// Níveis válidos para `Settings::effort` (`None` = padrão do motor).
+pub const EFFORT_LEVELS: [&str; 4] = ["low", "medium", "high", "max"];
 /// A API do servidor em que o Assistente ganhou badge de novidades (`unseen_cards`), lista/ignorar em lote de cartões,
 /// substituição por assunto e vencimento de cartões de ação.
 pub const CARDS_INBOX_API: u32 = 59;
@@ -849,6 +857,7 @@ impl Default for Settings {
                 .to_vec(),
             weekdays: vec![1, 2, 3, 4, 5],
             model: "sonnet".into(),
+            effort: None,
             engines: Vec::new(),
             quota_ceiling_pct: 90,
             budget_usd: None,
