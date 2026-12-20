@@ -272,7 +272,7 @@ impl Hangar {
             .map(|el| {
                 let controls = div().flex().justify_end().gap(px(6.))
                     .children(cleanup.map(control))
-                    .children(bench.map(control))
+                    .children(bench.map(|bench| popup::anchor(control(bench), crate::tour::anchors::TOPBAR_BENCH)))
                     .children(account.map(|account| shrinking(popup::anchor(div().min_w_0(), "topbar-account").child(account))))
                     .children(presence.map(|presence| popup::anchor(control(presence), crate::tour::anchors::TOPBAR_PRESENCE)))
                     .children(invites.map(|invites| popup::anchor(control(invites), crate::tour::anchors::TOPBAR_COMPANY_INVITES)))
