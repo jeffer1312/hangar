@@ -13,6 +13,7 @@ import { useScriptStep } from './scriptStep';
 
 const CYCLE = 6;
 const TOTAL = 12;
+const TIE_MARGIN = 8;
 /** Execuções prontas a cada degrau; em `RESULT` a rodada acaba e a linha do veredito aparece. */
 const PROGRESS: readonly (readonly [number, number])[] = [[0, 3], [0.5, 5], [1, 7], [1.5, 9], [2, 11], [2.5, 12]];
 const RESULT = 3;
@@ -54,7 +55,7 @@ export function BenchAnimation({ width }: { width: number }) {
   }), [done, startedAt]);
   const detail = useMemo<BenchRunDetail>(() => {
     // Empate com notas próximas, e um deles custando menos da metade por caso.
-    const verdict: BenchVerdict = { kind: 'tie', a: 'a', b: 'b', mean_a: 82, mean_b: 79, diff: 3, margin: 8, n_paired: 12, differ: 3,
+    const verdict: BenchVerdict = { kind: 'tie', a: 'a', b: 'b', mean_a: 82, mean_b: 79, diff: 3, margin: TIE_MARGIN, n_paired: 12, differ: 3,
       graded_a: 12, total_a: 12, graded_b: 12, total_b: 12, cost_a: 10.8, cost_b: 4.8, time_a: null, time_b: null };
     return { summary: { ...run, state: 'done', done: TOTAL }, verdict: { all: verdict, front: null, back: null }, execs: [], cases: [], suspect: [], holdout: null };
   }, [run]);
