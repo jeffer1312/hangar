@@ -176,6 +176,10 @@ export interface AssistantSettings {
   ignored?: string[];
   /** Canais do Slack que ele lê por inteiro (até `WATCHED_MAX`); servidor antigo não manda. */
   watched_channels?: AssistantWatchedChannel[];
+  /** Quem fala na ligação do número de agente no WhatsApp; servidor antigo não manda (vale `gemini`). */
+  call_voice?: 'gemini' | 'codex';
+  /** A conta Codex da ligação (o `id` do catálogo, `default` = padrão), obrigatória com `call_voice: 'codex'`. */
+  call_voice_account?: string;
 }
 /** Espelha `hangar_api::assistant::EngineSlot`. `account`: pasta de config no Claude, id no Codex, nome no Antigravity; `null` = padrão.
  * `model` vazio = o padrão do motor. */

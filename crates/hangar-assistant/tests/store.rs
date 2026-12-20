@@ -312,6 +312,29 @@ fn store_settings_save_keeps_the_stored_notes() {
     assert_eq!(store.save_settings(bad, now).unwrap_err().status, 400);
 }
 
+/// A voz da ligação do número de agente: a configuração de antes do campo lê Gemini, e Codex sem a conta não grava.
+#[test]
+fn store_settings_call_voice_reads_old_settings_as_gemini_and_codex_needs_an_account() {
+    use hangar_api::assistant::CallVoice;
+    let old: Settings = serde_json::from_value(serde_json::json!({
+        "enabled": true, "beta": true, "configured": true, "times": ["09:00"], "weekdays": [1], "model": "sonnet",
+        "watched_channels": [], "pending_after_hours": 4, "ignored": [],
+    }))
+    .unwrap();
+    assert_eq!((old.call_voice, old.call_voice_account.as_deref()), (CallVoice::Gemini, None));
+
+    let (_dir, store) = open();
+    let now = at("2026-12-15T12:00:00Z");
+    let with = |voice, account: Option<&str>| Settings { call_voice: voice, call_voice_account: account.map(str::to_owned), ..Settings::default() };
+    assert_eq!(store.save_settings(with(CallVoice::Codex, None), now).unwrap_err().status, 400, "codex sem conta");
+    assert_eq!(store.save_settings(with(CallVoice::Codex, Some("  ")), now).unwrap_err().status, 400, "conta em branco é sem conta");
+    assert_eq!(store.save_settings(with(CallVoice::Codex, Some("../fora")), now).unwrap_err().status, 400);
+    let saved = store.save_settings(with(CallVoice::Codex, Some(" trabalho ")), now).unwrap();
+    assert_eq!((saved.call_voice, saved.call_voice_account.as_deref()), (CallVoice::Codex, Some("trabalho")));
+    assert_eq!(store.settings().unwrap(), saved);
+    assert_eq!(store.save_settings(with(CallVoice::Gemini, None), now).unwrap().call_voice, CallVoice::Gemini);
+}
+
 #[test]
 fn store_settings_engines_keep_their_order_and_refuse_bad_entries() {
     use hangar_api::assistant::{ENGINES_MAX, EngineProvider, EngineSlot};

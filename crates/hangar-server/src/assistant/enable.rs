@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures_util::future::{BoxFuture, join_all};
-use hangar_api::assistant::{MessageKind, RoundTrigger, Settings, Status, owner_key};
+use hangar_api::assistant::{CallVoice, MessageKind, RoundTrigger, Settings, Status, owner_key};
 use hangar_assistant::{Error, Store, stamp};
 use reqwest::Method;
 
@@ -230,13 +230,34 @@ pub fn save(st: &AppState, store: &Store, mut settings: Settings, now: DateTime<
 /// `assistant_invalid` para campo do tipo errado ou valor fora da regra; `assistant_unavailable` quando o banco falha.
 pub fn save_patch(st: &AppState, store: &Store, patch: &serde_json::Map<String, serde_json::Value>, now: DateTime<Utc>) -> Result<Settings, Error> {
     // Os tipos se conferem antes da trava, para o erro sair como `assistant_invalid`.
-    merged(&store.settings()?, patch)?;
+    let wanted = merged(&store.settings()?, patch)?;
+    // Só o PUT que mexe na voz da ligação confere a conta: a que sumiu depois não trava o resto da configuração.
+    if ["call_voice", "call_voice_account"].iter().any(|key| patch.contains_key(*key)) {
+        check_call_voice_account(st, &wanted)?;
+    }
     store_settings(st, store, now, |before| {
         let mut settings = merged(before, patch).unwrap_or_else(|_| before.clone());
         settings.beta = before.beta;
         settings.configured = true;
         settings
     })
+}
+
+/// A conta Codex da ligação existe nesta máquina, pelo mesmo `id` do catálogo que a voz ao vivo usa. Sem conta, quem
+/// recusa é a validação do `Store`. Lê o disco.
+fn check_call_voice_account(st: &AppState, settings: &Settings) -> Result<(), Error> {
+    let wanted = settings.call_voice_account.as_deref().map(str::trim).filter(|account| !account.is_empty());
+    let (CallVoice::Codex, Some(wanted)) = (settings.call_voice, wanted) else {
+        return Ok(());
+    };
+    let accounts = st.accounts.visible_codex_accounts().map_err(|error| {
+        Error::new(503, "assistant_unavailable", format!("Não deu para ler as contas Codex desta máquina ({}).", error.code))
+    })?;
+    if accounts.iter().any(|account| account.id == wanted) {
+        Ok(())
+    } else {
+        Err(Error::invalid(format!("A conta Codex '{wanted}' não existe nesta máquina.")))
+    }
 }
 
 fn merged(before: &Settings, patch: &serde_json::Map<String, serde_json::Value>) -> Result<Settings, Error> {
@@ -516,6 +537,44 @@ mod tests {
         fn refuse_messages(&self, _messages: Vec<AgentMessage>) {
             unreachable!("o teste não enfileira mensagens");
         }
+    }
+
+    /// A conta Codex da voz da ligação existe nesta máquina; a conferência só vale para o PUT que mexe na voz.
+    #[test]
+    fn save_patch_refuses_a_call_voice_codex_account_this_machine_does_not_have() {
+        use hangar_api::assistant::CallVoice;
+        use serde_json::{Map, Value, json};
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let work = home.join(".codex-work");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::write(work.join(crate::accounts::storage::CODEX_MARKER), json!({"version": 1, "id": "work"}).to_string()).unwrap();
+        let mut st = AppState::new(crate::config::Config {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            internal_secret: "s".into(),
+            auth_token: "owner".into(),
+            log_path: None,
+            trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
+        });
+        st.hangar_dir = home.join(".hangar");
+        st.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
+            [("HOME".to_owned(), home.to_string_lossy().into_owned())].into(),
+        ));
+        let store = st.assistant.store(&st.hangar_dir).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 20, 12, 0, 0).unwrap();
+        let patch = |value: Value| -> Map<String, Value> { value.as_object().unwrap().clone() };
+
+        let saved = super::save_patch(&st, &store, &patch(json!({"call_voice": "codex", "call_voice_account": "work"})), now).unwrap();
+        assert_eq!((saved.call_voice, saved.call_voice_account.as_deref()), (CallVoice::Codex, Some("work")));
+        let refused = super::save_patch(&st, &store, &patch(json!({"call_voice_account": "sumida"})), now).unwrap_err();
+        assert_eq!((refused.status, refused.code), (400, "assistant_invalid"), "conta que a máquina não tem");
+        let refused = super::save_patch(&st, &store, &patch(json!({"call_voice_account": null})), now).unwrap_err();
+        assert_eq!((refused.status, refused.code), (400, "assistant_invalid"), "codex sem conta");
+        assert_eq!(store.settings().unwrap().call_voice_account.as_deref(), Some("work"), "a recusa não grava");
+
+        // A conta sumiu depois de escolhida: mudar outro campo continua gravando.
+        store.save_settings(Settings { call_voice: CallVoice::Codex, call_voice_account: Some("sumida".into()), ..store.settings().unwrap() }, now).unwrap();
+        assert_eq!(super::save_patch(&st, &store, &patch(json!({"model": "opus"})), now).unwrap().model, "opus");
     }
 
     #[tokio::test]

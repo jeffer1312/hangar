@@ -595,6 +595,23 @@ pub struct Settings {
     pub pending_after_hours: u32,
     /// Canais, pessoas ou e-mails que ele não lê ("#alertas", "@bot alerta", "news@x.com"), como o dono escreveu.
     pub ignored: Vec<String>,
+    /// Quem fala na ligação do número de agente no WhatsApp.
+    pub call_voice: CallVoice,
+    /// A conta Codex da ligação quando `call_voice` é `codex`: o `id` do catálogo, como o `codex_account` da voz ao vivo
+    /// (`default` é a padrão).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_voice_account: Option<String>,
+}
+
+/// O fornecedor da voz da ligação do número de agente.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CallVoice {
+    /// O agy com `/voice live`, na conta Google padrão.
+    #[default]
+    Gemini,
+    /// O realtime do `codex app-server`, na conta de `Settings::call_voice_account`.
+    Codex,
 }
 
 /// Um motor da lista do Assistente.
@@ -887,6 +904,8 @@ impl Default for Settings {
             watch_hangar: true,
             pending_after_hours: 4,
             ignored: Vec::new(),
+            call_voice: CallVoice::Gemini,
+            call_voice_account: None,
         }
     }
 }

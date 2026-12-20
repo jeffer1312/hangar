@@ -1876,6 +1876,7 @@ fn validate_settings(settings: &mut Settings, now: DateTime<Utc>) -> Result<(), 
         return Err(Error::invalid("Informe o nome do modelo, como sonnet."));
     }
     validate_engines(&mut settings.engines)?;
+    validate_call_voice(settings)?;
     if !(hangar_api::assistant::QUOTA_CEILING_MIN..=100).contains(&settings.quota_ceiling_pct) {
         return Err(Error::invalid(format!(
             "O teto de uso da conta precisa ficar entre {}% e 100%.",
@@ -1919,9 +1920,7 @@ fn validate_engines(engines: &mut [hangar_api::assistant::EngineSlot]) -> Result
             let ok = match slot.provider {
                 // A pasta de `/api/claude-configs`: `C:\\Users\\…` no Windows.
                 EngineProvider::Claude => std::path::Path::new(account.as_str()).is_absolute() && short(account, 512),
-                EngineProvider::Codex | EngineProvider::Antigravity => {
-                    short(account, 128) && account.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'@'))
-                }
+                EngineProvider::Codex | EngineProvider::Antigravity => account_id(account),
             };
             if !ok {
                 return Err(Error::invalid(format!("Conta inválida na lista de motores: '{account}'.")));
@@ -1930,6 +1929,25 @@ fn validate_engines(engines: &mut [hangar_api::assistant::EngineSlot]) -> Result
         if !seen.insert((slot.provider, slot.account.clone())) {
             return Err(Error::invalid("A mesma conta aparece duas vezes na lista de motores."));
         }
+    }
+    Ok(())
+}
+
+/// O id curto de conta do Codex e do Antigravity.
+fn account_id(account: &str) -> bool {
+    short(account, 128) && account.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'@'))
+}
+
+/// A conta Codex da ligação com a mesma forma das contas Codex da lista de motores; se ela existe na máquina, o servidor
+/// confere no `PUT`.
+fn validate_call_voice(settings: &mut Settings) -> Result<(), Error> {
+    use hangar_api::assistant::CallVoice;
+    settings.call_voice_account = settings.call_voice_account.take().map(|account| account.trim().to_owned()).filter(|account| !account.is_empty());
+    if let Some(account) = &settings.call_voice_account && !account_id(account) {
+        return Err(Error::invalid(format!("Conta Codex inválida na voz da ligação: '{account}'.")));
+    }
+    if settings.call_voice == CallVoice::Codex && settings.call_voice_account.is_none() {
+        return Err(Error::invalid("Escolha a conta Codex da voz da ligação."));
     }
     Ok(())
 }
