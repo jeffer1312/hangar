@@ -1859,6 +1859,17 @@ fn validate_settings(settings: &mut Settings, now: DateTime<Utc>) -> Result<(), 
     if !valid_model(&settings.model) {
         return Err(Error::invalid("Informe o nome do modelo, como sonnet."));
     }
+    if let Some(raw) = settings.effort.take() {
+        let normalized = raw.trim().to_ascii_lowercase();
+        if !normalized.is_empty() {
+            if !hangar_api::assistant::EFFORT_LEVELS.contains(&normalized.as_str()) {
+                return Err(Error::invalid(format!(
+                    "Esforço inválido: '{raw}'. Use low, medium, high, max ou vazio (padrão)."
+                )));
+            }
+            settings.effort = Some(normalized);
+        }
+    }
     validate_engines(&mut settings.engines)?;
     if !(hangar_api::assistant::QUOTA_CEILING_MIN..=100).contains(&settings.quota_ceiling_pct) {
         return Err(Error::invalid(format!(
