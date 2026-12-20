@@ -71,6 +71,27 @@ async fn pairing_asks_for_qr_and_for_a_code_by_phone() {
     assert_eq!((code.code.as_str(), code.phone.as_str(), code.valid_until), ("ABCD-EFGH", "5511999990002", 1796656900));
 }
 
+/// O logout confirmado não traz aviso; o não confirmado (502) é sucesso com o aviso, porque a sessão daqui saiu; a
+/// recusa (409) volta como erro com a frase do zap, sem nada ter mudado.
+#[tokio::test]
+async fn disconnect_tells_a_confirmed_logout_an_unconfirmed_one_and_a_refusal_apart() {
+    let fake = FakeZap::start().await;
+    let zap = client(&fake);
+
+    assert_eq!(zap.disconnect().await.expect("logout confirmado"), None);
+    assert_eq!(fake.calls_to("/api/desconectar")[0].method, "POST");
+
+    let unconfirmed = "o WhatsApp não confirmou o logout (prazo); a sessão daqui saiu, confira os aparelhos conectados no celular";
+    fake.set_logout(502, json!({"erro": unconfirmed}));
+    assert_eq!(zap.disconnect().await.expect("a sessão daqui saiu").as_deref(), Some(unconfirmed));
+
+    fake.set_logout(409, json!({"erro": "a conta não tem sessão para desconectar"}));
+    let error = zap.disconnect().await.expect_err("sem sessão, nada a desconectar");
+    let ZapError::Status { status, message } = &error else { panic!("{error:?}") };
+    assert_eq!((*status, message.as_str()), (409, "a conta não tem sessão para desconectar"));
+    assert_eq!(fake.calls_to("/api/desconectar").len(), 3);
+}
+
 #[tokio::test]
 async fn agent_queue_starts_lists_claims_and_finishes() {
     let fake = FakeZap::start().await;

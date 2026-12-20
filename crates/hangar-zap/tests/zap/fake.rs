@@ -85,6 +85,7 @@ struct Shared {
     sse: Mutex<Option<mpsc::UnboundedSender<Bytes>>>,
     not_agent: AtomicBool,
     automation: Mutex<Option<Value>>,
+    logout: Mutex<Option<(StatusCode, Value)>>,
 }
 
 pub struct FakeZap {
@@ -119,6 +120,11 @@ impl FakeZap {
     /// O corpo de `GET /automacao` numa conta de agente; sem ele, o da fixture.
     pub fn set_automation(&self, body: Value) {
         *self.shared.automation.lock().unwrap() = Some(body);
+    }
+
+    /// A resposta de `POST /api/desconectar`; sem ela, o logout confirmado (`{"ok": true}`).
+    pub fn set_logout(&self, status: u16, body: Value) {
+        *self.shared.logout.lock().unwrap() = Some((StatusCode::from_u16(status).expect("status"), body));
     }
 
     pub fn add_pending(&self, entry: Value) {
@@ -203,6 +209,10 @@ fn respond(shared: &Shared, call: &Call) -> Response {
         ("GET", "/conta") => json(StatusCode::OK, fixture("agente-configuracao.json")),
         ("POST", "/conta") => json(StatusCode::OK, call.body.clone()),
         ("POST", "/api/pareamento/qr") => json(StatusCode::OK, fixture("agente-ok.json")),
+        ("POST", "/api/desconectar") => {
+            let (status, body) = shared.logout.lock().unwrap().clone().unwrap_or_else(|| (StatusCode::OK, fixture("agente-ok.json")));
+            json(status, body)
+        }
         ("POST", "/api/pareamento/codigo") => {
             let phone = call.body["telefone"].clone();
             json(StatusCode::OK, serde_json::json!({"codigo": "ABCD-EFGH", "telefone": phone, "validoAte": 1796656900}))

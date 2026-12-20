@@ -117,6 +117,17 @@ impl ZapClient {
         self.post("/api/pareamento/codigo", &json!({"telefone": phone}), &[]).await
     }
 
+    /// `POST /api/desconectar`: logout no WhatsApp; a conta volta a pedir pareamento, com o histórico no lugar.
+    /// `Some(motivo)` quando o WhatsApp não confirmou (502): a sessão daqui saiu mesmo assim. A recusa sem mudar nada
+    /// (409: sem sessão, sem conexão ou outro logout em andamento) volta como erro.
+    pub async fn disconnect(&self) -> Result<Option<String>, ZapError> {
+        match self.post::<Ignored>("/api/desconectar", &json!({}), &[]).await {
+            Ok(_) => Ok(None),
+            Err(ZapError::Status { status: 502, message }) => Ok(Some(message)),
+            Err(error) => Err(error),
+        }
+    }
+
     /// `POST /agente/iniciar`: o zap marca como incerto o que outro gateway deixou em execução.
     pub async fn start_agent(&self, gateway: &str, name: &str) -> Result<(), ZapError> {
         self.post::<Ignored>("/agente/iniciar", &json!({"gateway": gateway, "nome": name}), &[]).await.map(drop)

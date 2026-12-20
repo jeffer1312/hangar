@@ -1,5 +1,5 @@
-//! Rotas `/api/zap*`, só do dono: estado, instalar com aceite de risco, criar a conta de agente, parear, atualizar,
-//! pausar e religar, remover e a lista de quem pode falar com o número. Convidado leva 403 antes de qualquer
+//! Rotas `/api/zap*`, só do dono: estado, instalar com aceite de risco, criar a conta de agente, parear, desconectar,
+//! atualizar, pausar e religar, remover e a lista de quem pode falar com o número. Convidado leva 403 antes de qualquer
 //! leitura, e a porta do convidado não monta este roteador.
 use std::net::SocketAddr;
 use std::path::Path;
@@ -23,6 +23,7 @@ use crate::types::AgentAccount as Allowed;
 
 const MAX_BODY: usize = 64 * 1024;
 const OWNER_ONLY: (&str, &str) = ("zap_owner_only", "só o dono usa o WhatsApp do agente");
+const UNCONFIRMED_LOGOUT: &str = "a sessão daqui saiu; confira no celular se o aparelho saiu da lista";
 /// O estado não espera um zap travado.
 const OVERVIEW_TIMEOUT: Duration = Duration::from_secs(3);
 /// A tarefa da passada do relógio: as telas reagem só a `update`, que é a do dono.
@@ -179,6 +180,7 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
             Ok(body) => pair(zap, &body).await,
             Err(response) => response,
         },
+        (Method::POST, "/disconnect") => disconnect(zap).await,
         (Method::POST, "/pause") => pause(zap).await,
         (Method::POST, "/resume") => resume(zap).await,
         (Method::POST, "/uninstall") => uninstall(zap).await,
@@ -304,6 +306,21 @@ async fn pair(zap: &ZapManager, body: &Value) -> Response {
         (Some("code"), Some(phone)) if !phone.trim().is_empty() => answer(client.request_pairing_code(phone.trim()).await
             .map(|c| json!({"code": c.code, "phone": c.phone, "valid_until": c.valid_until}))),
         _ => refused(StatusCode::BAD_REQUEST, "zap_bad_request", "method é \"qr\" ou \"code\" com phone"),
+    }
+}
+
+/// `POST /api/zap/disconnect`: logout no WhatsApp. Sem a confirmação dele a sessão daqui saiu do mesmo jeito, então
+/// a resposta é de sucesso com o aviso, e a tela volta ao pareamento. A recusa do zap não mudou nada: 409 com a frase dele.
+async fn disconnect(zap: &ZapManager) -> Response {
+    let Some(client) = zap.client() else { return no_account() };
+    match client.disconnect().await {
+        Ok(None) => json_response(StatusCode::OK, json!({"ok": true, "confirmed": true})),
+        Ok(Some(reason)) => {
+            tracing::warn!(%reason, "zap: o WhatsApp não confirmou o logout");
+            json_response(StatusCode::OK, json!({"ok": true, "confirmed": false, "warning": UNCONFIRMED_LOGOUT}))
+        }
+        Err(ZapError::Status { status: 409, message }) => refused(StatusCode::CONFLICT, "zap_disconnect_refused", &message),
+        Err(error) => answer(Err(error)),
     }
 }
 

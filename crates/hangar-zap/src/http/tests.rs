@@ -18,6 +18,8 @@ struct Scene {
     zap: Arc<ZapManager>,
     here: Arc<AtomicBool>,
     seen: Arc<Mutex<Vec<(String, Value)>>>,
+    /// A resposta do zap ao `POST /api/desconectar`.
+    logout: Arc<Mutex<(u16, Value)>>,
     _server: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -38,7 +40,8 @@ impl Scene {
             let here = flag.load(Ordering::SeqCst);
             Box::pin(async move { here })
         });
-        Self { _home: home, zap: ZapManager::with_context(ctx, assistant_here), here, seen: Arc::default(), _server: None }
+        Self { _home: home, zap: ZapManager::with_context(ctx, assistant_here), here, seen: Arc::default(),
+            logout: Arc::new(Mutex::new((200, json!({"ok": true})))), _server: None }
     }
 
     fn linux() -> Self {
@@ -64,8 +67,8 @@ impl Scene {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("conta.toml"), "tipo = \"agente\"\n").unwrap();
         let listener = tokio::net::UnixListener::bind(dir.join("zap.sock")).unwrap();
-        let seen = self.seen.clone();
-        let app = Router::new().fallback(move |request: Request| fake_zap(request, seen.clone()));
+        let (seen, logout) = (self.seen.clone(), self.logout.clone());
+        let app = Router::new().fallback(move |request: Request| fake_zap(request, seen.clone(), logout.clone()));
         self._server = Some(tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }));
     }
 
@@ -97,7 +100,7 @@ impl Scene {
 
 /// As respostas do `zap serve` de uma conta de agente sem sessão, com o QR da vez (formatos do `zap-api`).
 #[cfg(unix)]
-async fn fake_zap(request: Request, seen: Arc<Mutex<Vec<(String, Value)>>>) -> Response {
+async fn fake_zap(request: Request, seen: Arc<Mutex<Vec<(String, Value)>>>, logout: Arc<Mutex<(u16, Value)>>) -> Response {
     let (method, path) = (request.method().to_string(), request.uri().path().to_owned());
     let raw = axum::body::to_bytes(request.into_body(), 1 << 20).await.unwrap();
     let body: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
@@ -111,6 +114,7 @@ async fn fake_zap(request: Request, seen: Arc<Mutex<Vec<(String, Value)>>>) -> R
             "autorizados": ["5511999990002@s.whatsapp.net"], "grupos": []})),
         ("POST", "/conta") if body["dono"] == "x" => (400, json!({"erro": "dono inválido: x"})),
         ("POST", "/conta") => (200, body),
+        ("POST", "/api/desconectar") => logout.lock().unwrap().clone(),
         _ => (404, json!({"erro": "rota desconhecida"})),
     };
     json_response(StatusCode::from_u16(status).unwrap(), reply)
@@ -315,4 +319,38 @@ async fn pausing_stops_the_listener_and_the_update_until_resumed() {
     tokio::time::timeout(Duration::from_secs(10), s.zap.changed()).await.expect("quem segue o zap é acordado");
     let (status, reply) = s.call(Method::POST, "/api/zap/update", true, None).await;
     assert_eq!((status, code(&reply)), (409, "zap_paused"));
+}
+
+/// Desconectar faz o logout no zap: confirmado ou não pelo WhatsApp, a sessão daqui saiu e a conta volta a pedir
+/// pareamento; a recusa do zap (409) chega ao dono com a frase dele, sem nada ter mudado. Convidado nem chega ao zap.
+#[cfg(unix)]
+#[tokio::test]
+async fn disconnecting_logs_out_and_passes_on_the_refusal_and_the_unconfirmed_logout() {
+    let mut s = Scene::linux();
+    let (status, reply) = s.call(Method::POST, "/api/zap/disconnect", true, None).await;
+    assert_eq!((status, code(&reply)), (409, "zap_no_account"));
+    s.install();
+    s.serve_agent().await;
+    let guest = Caller::Guest(Arc::new(GuestGrant {
+        token: "convidado".into(), token_hash: String::new(), sessions: Default::default(), pair_roots: vec![], invite: true }));
+    let (status, reply) = s.send(Method::POST, "/api/zap/disconnect", true, Some(guest), None).await;
+    assert_eq!((status, code(&reply)), (403, "zap_owner_only"));
+    let logouts = || s.seen.lock().unwrap().iter().filter(|(call, _)| call == "POST /api/desconectar").count();
+    assert_eq!(logouts(), 0, "o convidado não desconecta");
+
+    let (status, reply) = s.call(Method::POST, "/api/zap/disconnect", true, None).await;
+    assert_eq!((status, &reply), (200, &json!({"ok": true, "confirmed": true})));
+    assert_eq!(logouts(), 1);
+
+    *s.logout.lock().unwrap() = (409, json!({"erro": "a conta não está conectada ao WhatsApp; tente de novo quando conectar"}));
+    let (status, reply) = s.call(Method::POST, "/api/zap/disconnect", true, None).await;
+    assert_eq!((status, code(&reply), reply["detail"]["msg"].as_str()),
+        (409, "zap_disconnect_refused", Some("a conta não está conectada ao WhatsApp; tente de novo quando conectar")));
+
+    *s.logout.lock().unwrap() = (502, json!({"erro": "o WhatsApp não confirmou o logout (prazo); a sessão daqui saiu, confira os aparelhos conectados no celular"}));
+    let (status, reply) = s.call(Method::POST, "/api/zap/disconnect", true, None).await;
+    assert_eq!(status, 200, "a sessão daqui saiu: a tela volta ao pareamento, {reply}");
+    assert_eq!((&reply["ok"], &reply["confirmed"]), (&json!(true), &json!(false)));
+    assert_eq!(reply["warning"], "a sessão daqui saiu; confira no celular se o aparelho saiu da lista");
+    assert_eq!(logouts(), 3);
 }
