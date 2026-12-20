@@ -1023,8 +1023,7 @@ impl Tools {
             },
             "hangar_help" => match args::<HelpArgs>(name, raw) {
                 Ok(a) => {
-                    let show_ardia = acting_guest().is_none()
-                        && crate::ardia::active_for_agents(&self.st.accounts.env.home, &self.st.hangar_dir);
+                    let show_ardia = acting_guest().is_none() && self.feature_flags_async().await.ardia;
                     Ok(text(super::help::lookup_with_ardia(a.topic.as_deref(), show_ardia)))
                 }
                 Err(e) => Err(e),

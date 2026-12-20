@@ -535,6 +535,8 @@ pub(super) struct SettingsUi {
     ardia_saving: Option<u64>,
     /// Polling de 1 s enquanto uma instalação do Ardia está em andamento no servidor.
     ardia_poll: Option<Task<()>>,
+    /// Sequência monotônica das consultas/gravações do Ardia para descartar respostas fora de ordem.
+    ardia_seq: u64,
     _subscriptions: Vec<Subscription>,
     _disk_watch: Task<()>,
 }
@@ -689,7 +691,7 @@ impl SettingsUi {
         }));
         Self { navigation: Default::default(), sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
             accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
-            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, ardia_status: None, ardia_error: None, ardia_saving: None, ardia_poll: None, _subscriptions: subscriptions,
+            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, ardia_status: None, ardia_error: None, ardia_saving: None, ardia_poll: None, ardia_seq: 0, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }
 

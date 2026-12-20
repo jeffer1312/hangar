@@ -3,10 +3,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -94,7 +91,7 @@ impl jobs::Failure for Failure {
 #[derive(Default)]
 pub struct Installer {
     jobs: Jobs<Step, Outcome, Failure>,
-    enabled_epoch: Arc<AtomicU64>,
+    enabled_guard: Arc<Mutex<u64>>,
 }
 
 impl Installer {
@@ -106,9 +103,12 @@ impl Installer {
         self.jobs.busy()
     }
 
-    /// Marca uma alteração explícita de `enabled` pelo dono para que uma instalação em andamento não a reverta.
-    pub fn note_config_change(&self) {
-        self.enabled_epoch.fetch_add(1, Ordering::AcqRel);
+    /// Grava `enabled` sob a trava de geração para que uma instalação em andamento não sobrescreva um `PUT` posterior.
+    pub fn save_enabled_explicit(&self, hangar_dir: &Path, enabled: bool) -> std::io::Result<()> {
+        let mut epoch = self.enabled_guard.lock().unwrap_or_else(|e| e.into_inner());
+        *epoch = epoch.wrapping_add(1);
+        super::save_enabled(hangar_dir, enabled)?;
+        Ok(())
     }
 
     /// Instala o navegador Ardia (se ausente), a CLI `ardia` e as skills dos agentes.
@@ -118,10 +118,10 @@ impl Installer {
         } else {
             Step::Download
         };
-        let enabled_epoch = Arc::clone(&self.enabled_epoch);
-        let epoch_at_start = enabled_epoch.load(Ordering::Acquire);
+        let enabled_guard = Arc::clone(&self.enabled_guard);
+        let epoch_at_start = *enabled_guard.lock().unwrap_or_else(|e| e.into_inner());
         let _ = self.jobs.start("install", first, move |progress| async move {
-            run_install(&home, &hangar_dir, auto_enable, &enabled_epoch, epoch_at_start, GITHUB_API, progress).await
+            run_install(&home, &hangar_dir, auto_enable, enabled_guard, epoch_at_start, GITHUB_API, progress).await
         })?;
         Ok(())
     }
@@ -152,7 +152,7 @@ async fn run_install(
     home: &Path,
     hangar_dir: &Path,
     auto_enable: bool,
-    enabled_epoch: &AtomicU64,
+    enabled_guard: Arc<Mutex<u64>>,
     epoch_at_start: u64,
     release_api: &str,
     progress: Progress<Step>,
@@ -201,12 +201,18 @@ async fn run_install(
 
     run_cli_and_skills(home, hangar_dir, release_cache.as_ref(), release_api, &progress).await?;
 
-    if auto_enable && enabled_epoch.load(Ordering::Acquire) == epoch_at_start {
+    if auto_enable {
         let dir = hangar_dir.to_path_buf();
-        tokio::task::spawn_blocking(move || super::save_enabled(&dir, true))
-            .await
-            .map_err(|e| Failure::new("ardia_save_failed", format!("falha interna ao ativar Ardia: {e}")))?
-            .map_err(|e| Failure::new("ardia_save_failed", format!("instalei o Ardia, mas não consegui ativá-lo: {e}")))?;
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            let epoch = enabled_guard.lock().unwrap_or_else(|e| e.into_inner());
+            if *epoch == epoch_at_start {
+                super::save_enabled(&dir, true)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| Failure::new("ardia_save_failed", format!("falha interna ao ativar Ardia: {e}")))?
+        .map_err(|e| Failure::new("ardia_save_failed", format!("instalei o Ardia, mas não consegui ativá-lo: {e}")))?;
     }
     Ok(outcome)
 }

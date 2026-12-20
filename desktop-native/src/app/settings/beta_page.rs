@@ -156,49 +156,59 @@ impl Hangar {
         self.fetch_ardia_status(ArdiaOp::Read, cx);
     }
 
+    fn next_ardia_seq(&mut self) -> u64 {
+        self.settings_ui.ardia_seq = self.settings_ui.ardia_seq.wrapping_add(1);
+        self.settings_ui.ardia_seq
+    }
+
     fn fetch_ardia_status(&mut self, op: ArdiaOp, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         let connection = self.connection;
+        let seq = self.next_ardia_seq();
         if self.settings_ui.ardia_status.as_ref().is_none_or(|(owner, _)| *owner != connection) {
             self.settings_ui.ardia_status = Some((connection, None));
         }
         let task = self.runtime.spawn(async move { api.server_read(&["ardia"], &[], 10).await });
-        self.handle_ardia_reply(connection, task, op, cx);
+        self.handle_ardia_reply(connection, seq, task, op, cx);
     }
 
     fn toggle_ardia(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.settings_ui.ardia_saving == Some(self.connection) { return; }
         let Some(api) = self.api.clone() else { return };
         let connection = self.connection;
+        let seq = self.next_ardia_seq();
+        self.settings_ui.ardia_poll = None;
         self.settings_ui.ardia_saving = Some(connection);
         self.settings_ui.ardia_error = None;
         cx.notify();
         let task = self.runtime.spawn(async move {
             api.server_send(reqwest::Method::PUT, &["ardia"], Some(serde_json::json!({"enabled": on})), 15).await
         });
-        self.handle_ardia_reply(connection, task, ArdiaOp::Save, cx);
+        self.handle_ardia_reply(connection, seq, task, ArdiaOp::Save, cx);
     }
 
     fn install_ardia(&mut self, cx: &mut Context<Self>) {
         if self.settings_ui.ardia_saving == Some(self.connection) { return; }
         let Some(api) = self.api.clone() else { return };
         let connection = self.connection;
+        let seq = self.next_ardia_seq();
+        self.settings_ui.ardia_poll = None;
         self.settings_ui.ardia_saving = Some(connection);
         self.settings_ui.ardia_error = None;
         cx.notify();
         let task = self.runtime.spawn(async move {
             api.server_send(reqwest::Method::POST, &["ardia", "install"], Some(serde_json::json!({"enable": true})), 15).await
         });
-        self.handle_ardia_reply(connection, task, ArdiaOp::Save, cx);
+        self.handle_ardia_reply(connection, seq, task, ArdiaOp::Save, cx);
     }
 
-    fn handle_ardia_reply(&self, connection: u64, task: tokio::task::JoinHandle<Result<serde_json::Value, crate::api::Failure>>, op: ArdiaOp, cx: &mut Context<Self>) {
+    fn handle_ardia_reply(&self, connection: u64, seq: u64, task: tokio::task::JoinHandle<Result<serde_json::Value, crate::api::Failure>>, op: ArdiaOp, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let result = task.await.unwrap_or_else(|error| Err(crate::api::Failure::local(error.to_string())));
             let _ = this.update(cx, |this, cx| {
+                if this.connection != connection || this.settings_ui.ardia_seq != seq { return; }
                 let save = matches!(op, ArdiaOp::Save);
                 if save && this.settings_ui.ardia_saving == Some(connection) { this.settings_ui.ardia_saving = None; }
-                if this.connection != connection { cx.notify(); return; }
                 match result.and_then(|value| serde_json::from_value::<ArdiaStatus>(value).map_err(|e| crate::api::Failure::local(format!("invalid_response: {e}")))) {
                     Ok(status) => {
                         let running = status.running();

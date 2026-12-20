@@ -2672,7 +2672,10 @@ impl BrowserPanel {
                         .filter(|(_, s)| s.label == saved)
                         .map(|(i, _)| i)
                         .collect();
-                    (by_label.len() == 1).then_some(by_label[0])
+                    match by_label.as_slice() {
+                        [only] => Some(*only),
+                        _ => None,
+                    }
                 });
                 if let Some(pos) = matched {
                     let chosen = sources.remove(pos);

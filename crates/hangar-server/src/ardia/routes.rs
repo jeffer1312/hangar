@@ -114,9 +114,8 @@ pub async fn handle(
     let hangar_dir = st.hangar_dir.clone();
     let home = st.accounts.env.home.clone();
     let enabled = parsed.enabled;
-    INSTALLER.note_config_change();
     let saved = tokio::task::spawn_blocking(move || -> std::io::Result<detect::Detection> {
-        super::save_enabled(&hangar_dir, enabled)?;
+        INSTALLER.save_enabled_explicit(&hangar_dir, enabled)?;
         if enabled {
             detect::sync_agent_skills(&home);
         }
