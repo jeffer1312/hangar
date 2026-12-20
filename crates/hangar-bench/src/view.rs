@@ -21,6 +21,8 @@ pub(crate) struct Running {
     pub case: String,
     pub competitor: String,
     pub since_ts: f64,
+    /// A sessão aberta na tentativa de agora, para a tela abrir a conversa.
+    pub session: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -229,8 +231,10 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
         .iter()
         .filter(|exec| active && !recorded(&exec.id))
         .filter_map(|exec| {
-            let since_ts = events.get(&exec.id)?.since_ts?;
-            Some(Running { exec_id: exec.id.clone(), case: exec.case.clone(), competitor: exec.competitor.clone(), since_ts })
+            let events = events.get(&exec.id)?;
+            let since_ts = events.since_ts?;
+            let session = events.opened.last().filter(|(ts, name, _)| *ts >= since_ts && !name.is_empty()).map(|(_, name, _)| name.clone());
+            Some(Running { exec_id: exec.id.clone(), case: exec.case.clone(), competitor: exec.competitor.clone(), since_ts, session })
         })
         .collect();
     let failed = planned.iter().filter(|exec| records.get(&exec.id).is_some_and(|record| !graded(&record.status))).count();

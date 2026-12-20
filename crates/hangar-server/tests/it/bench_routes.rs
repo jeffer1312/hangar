@@ -156,6 +156,53 @@ async fn the_draft_holds_the_choices_and_its_request_id_starts_one_run() {
     f.stopped(run_id).await;
 }
 
+/// Novo competidor e rodar só parte pelas rotas: o competidor criado entra no arquivo da bancada (com a cópia do de
+/// antes ao lado), o nome repetido é recusado, o que nunca rodou sai; estimativa e rodada aceitam os casos escolhidos.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_competitor_is_added_and_removed_and_a_run_takes_only_the_chosen_cases() {
+    let f = Fixture::start().await;
+    use reqwest::Method;
+    let root = f._dir.path().join("bench");
+    std::fs::create_dir_all(&root).unwrap();
+    let original = "# lista escrita à mão\n";
+    std::fs::write(root.join("competitors.toml"), original).unwrap();
+    let new = json!({"harness": "claude", "model": "modelo-teste", "effort": "high", "name": "Claude Code · Modelo Teste"});
+    assert_eq!(f.call(Method::POST, "/api/bench/competitors", false, Some(&new)).await.0 / 100, 4, "só o dono");
+    let (status, made) = f.call(Method::POST, "/api/bench/competitors", true, Some(&new)).await;
+    assert_eq!((status, &made["id"]), (201, &json!("claude-code-modelo-teste")), "{made}");
+    assert_eq!(std::fs::read_to_string(root.join("competitors.toml.original")).unwrap(), original);
+    let (status, listed) = f.call(Method::GET, "/api/bench/competitors", true, None).await;
+    assert_eq!((status, &listed["competitors"][0]["id"], &listed["competitors"][0]["ran"]), (200, &made["id"], &json!(false)), "{listed}");
+    let (status, again) = f.call(Method::POST, "/api/bench/competitors", true, Some(&new)).await;
+    assert_eq!((status, code(&again)), (409, &json!("bench_competitor_exists")));
+    let (status, bad) = f.call(Method::POST, "/api/bench/competitors", true, Some(&json!({"harness": "pi", "model": "m", "name": "x"}))).await;
+    assert_eq!((status, code(&bad)), (400, &json!("bench_invalid_request")));
+    assert_eq!(f.call(Method::DELETE, "/api/bench/competitors/claude-code-modelo-teste", true, None).await.0, 200);
+    let (status, gone) = f.call(Method::DELETE, "/api/bench/competitors/claude-code-modelo-teste", true, None).await;
+    assert_eq!((status, code(&gone)), (404, &json!("bench_not_found")));
+    assert_eq!(f.call(Method::PUT, "/api/bench/competitors/x", true, None).await.0, 405);
+
+    let mut estimate = f.body.clone();
+    estimate.as_object_mut().unwrap().remove("request_id");
+    estimate["cases"] = json!(["DEMO-2"]);
+    let (status, forecast) = f.call(Method::POST, "/api/bench/estimate", true, Some(&estimate)).await;
+    assert_eq!((status, &forecast["cases"], &forecast["executions"]), (200, &json!(1), &json!(2)), "{forecast}");
+    let mut start = f.body.clone();
+    start["cases"] = json!(["DEMO-2"]);
+    let (status, started) = f.call(Method::POST, "/api/bench/runs", true, Some(&start)).await;
+    assert_eq!(status, 202, "{started}");
+    let run_id = started["run_id"].as_str().unwrap().to_owned();
+    let (_, overview) = f.call(Method::GET, "/api/bench/overview", true, None).await;
+    assert_eq!((&overview["active"]["cases"], &overview["active"]["total"]), (&json!(["DEMO-2"]), &json!(2)), "{overview}");
+    let file = percent(f.body["competitors_file"].as_str().unwrap());
+    let (status, ran) = f.call(Method::DELETE, &format!("/api/bench/competitors/demo-a?file={file}"), true, None).await;
+    assert_eq!((status, code(&ran)), (409, &json!("bench_competitor_ran")));
+    // Duas execuções curtas da demonstração podem acabar antes do Parar.
+    if f.call(Method::POST, &format!("/api/bench/runs/{run_id}/stop"), true, None).await.0 == 202 {
+        f.stopped(&run_id).await;
+    }
+}
+
 fn git(dir: &std::path::Path, args: &[&str]) -> String {
     let output = std::process::Command::new("git")
         .args(args)

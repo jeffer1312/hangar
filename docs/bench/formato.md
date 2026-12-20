@@ -137,6 +137,11 @@ Antigravity sem Fast ignoram o `default`.
 O nome da sessão leva o id com `.` trocado por `-`: dois competidores cujos ids só diferem nisso (`opus-4.5` e
 `opus-4-5`) abririam a mesma sessão, e o arquivo é recusado com o erro citando os dois.
 
+A Nova rodada da tela também cria competidor (harness, conta, modelo, esforço e nome) e tira o que nunca entrou numa
+rodada (`POST` e `DELETE /api/bench/competitors`). O id sai do nome, e nome ou combinação repetida é recusado. O
+arquivo muda por bloco `[[competitor]]`, e os comentários dos outros blocos ficam. Na primeira gravação, o arquivo de
+antes fica copiado em `competitors.toml.original`.
+
 ## record.json (uma execução)
 
 ```json

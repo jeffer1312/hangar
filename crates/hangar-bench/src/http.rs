@@ -15,6 +15,7 @@ use crate::cases::ReviewRequest;
 use crate::draft::DraftUpdate;
 use crate::generate::write::CaseRequest;
 use crate::newrun::EstimateRequest;
+use crate::roster::NewCompetitor;
 use crate::service::{Service, ServiceError, StartRequest};
 
 const MAX_BODY: usize = 64 * 1024;
@@ -74,6 +75,13 @@ fn error(failure: &ServiceError) -> Response {
         ServiceError::LastTest => {
             detail(StatusCode::CONFLICT, "bench_case_last_test", "é o último teste que dá nota no caso; sem ele o caso não tem nota", json!({}))
         }
+        ServiceError::CompetitorExists(message) => detail(StatusCode::CONFLICT, "bench_competitor_exists", message, json!({})),
+        ServiceError::CompetitorRan => detail(
+            StatusCode::CONFLICT,
+            "bench_competitor_ran",
+            "o competidor já entrou numa rodada; tirá-lo apagaria o nome do histórico",
+            json!({}),
+        ),
         ServiceError::Io(message) => detail(StatusCode::INTERNAL_SERVER_ERROR, "bench_io_error", message, json!({})),
     }
 }
@@ -134,6 +142,26 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
             let query = request.uri().query();
             let (suite, file) = (query_param(query, "suite"), query_param(query, "file"));
             read(service, move |service| Ok(service.competitors(suite.as_deref().map(std::path::Path::new), file.as_deref().map(std::path::Path::new)))).await
+        }
+        (Method::POST, ["api", "bench", "competitors"]) => {
+            let body: NewCompetitor = match body(request).await {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            match tokio::task::spawn_blocking({
+                let service = service.clone();
+                move || service.add_competitor(&body)
+            })
+            .await
+            {
+                Ok(Ok(value)) => json_response(StatusCode::CREATED, value),
+                Ok(Err(failure)) => error(&failure),
+                Err(join) => error(&ServiceError::Io(join.to_string())),
+            }
+        }
+        (Method::DELETE, ["api", "bench", "competitors", id]) => {
+            let (id, file) = ((*id).to_owned(), query_param(request.uri().query(), "file"));
+            read(service, move |service| service.remove_competitor(&id, file.as_deref().map(std::path::Path::new))).await
         }
         (Method::POST, ["api", "bench", "estimate"]) => {
             let body: EstimateRequest = match body(request).await {
@@ -228,7 +256,7 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
             Err(failure) => error(&failure),
         },
         (_, ["api", "bench", "overview" | "competitors" | "estimate" | "draft" | "cases"] | ["api", "bench", "runs"] | ["api", "bench", "runs", _] | ["api", "bench", "runs", _, "execs", _])
-        | (_, ["api", "bench", "runs", _, "stop" | "continue"])
+        | (_, ["api", "bench", "runs", _, "stop" | "continue"] | ["api", "bench", "competitors", _])
         | (_, ["api", "bench", "suites", "cases" | "case"] | ["api", "bench", "suites", "cases", "keep" | "drop-test"])
         | (_, ["api", "bench", "cases", "check"] | ["api", "bench", "cases", "check", _]) => {
             detail(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "método não aceito nesta rota", json!({}))

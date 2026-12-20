@@ -21,6 +21,7 @@ use crate::estimate;
 use crate::newrun::{self, EstimateRequest};
 use crate::record::{self, RunLock};
 use crate::report;
+use crate::roster::{self, NewCompetitor, RosterError};
 use crate::runner::{self, Plan, Summary, Timing};
 use crate::start::{self, Allocated, NewRun, Resumed, Selection, Setup};
 use crate::suite::Category;
@@ -235,7 +236,23 @@ pub enum ServiceError {
     Missing(String),
     /// Tirar o teste deixaria o caso sem nota.
     LastTest,
+    /// Novo competidor com o nome ou a combinação de outro.
+    CompetitorExists(String),
+    /// Tirar um competidor que já entrou numa rodada.
+    CompetitorRan,
     Io(String),
+}
+
+impl From<RosterError> for ServiceError {
+    fn from(error: RosterError) -> Self {
+        match error {
+            RosterError::Invalid(message) => Self::Invalid(message),
+            RosterError::Exists(message) => Self::CompetitorExists(message),
+            RosterError::Ran => Self::CompetitorRan,
+            RosterError::Missing(message) => Self::Missing(message),
+            RosterError::Io(message) => Self::Io(message),
+        }
+    }
 }
 
 impl From<ReviewError> for ServiceError {
@@ -291,6 +308,8 @@ pub struct Service {
     checking: Mutex<Option<String>>,
     /// A última conferência que terminou aqui.
     check_ended: watch::Sender<Option<String>>,
+    /// Novo e tirar competidor mexem no mesmo arquivo: um de cada vez.
+    roster: Mutex<()>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -321,6 +340,7 @@ impl Service {
             reviews: Reviews::new(&root),
             checking: Mutex::new(None),
             check_ended: watch::channel(None).0,
+            roster: Mutex::new(()),
             root,
             work_root,
             timing,
@@ -819,6 +839,29 @@ impl Service {
         newrun::competitors(&self.root, file, suite)
     }
 
+    /// `POST competitors`: grava o competidor novo no arquivo e devolve como ele ficou.
+    ///
+    /// # Errors
+    ///
+    /// Campo inválido, nome ou combinação repetida, arquivo que não lê ou não grava.
+    pub fn add_competitor(&self, request: &NewCompetitor) -> Result<Value, ServiceError> {
+        let file = newrun::competitors_file(&self.root, request.file.as_deref());
+        let _guard = locked(&self.roster);
+        roster::add(&file, request).map_err(ServiceError::from)
+    }
+
+    /// `DELETE competitors/{id}`: só o competidor que nunca entrou numa rodada.
+    ///
+    /// # Errors
+    ///
+    /// Competidor desconhecido, que já rodou, ou arquivo que não grava.
+    pub fn remove_competitor(&self, id: &str, file: Option<&Path>) -> Result<Value, ServiceError> {
+        let file = newrun::competitors_file(&self.root, file);
+        let _guard = locked(&self.roster);
+        roster::remove(&self.root, &file, id).map_err(ServiceError::from)?;
+        Ok(json!({"removed": id}))
+    }
+
     /// A lista de cotas de agora, reusada por [`QUOTA_FRESH`].
     async fn quotas(&self) -> Result<Value, String> {
         if let Some((at, value)) = locked(&self.quotas).as_ref()
@@ -1187,6 +1230,7 @@ mod tests {
         assert_eq!((&active["state"], &active["done"], &active["total"]), (&json!("running"), &json!(1), &json!(2)));
         assert_eq!(active["running"][0]["exec_id"], "TOY-1__b");
         assert!(active["running"][0]["since_ts"].as_f64().is_some());
+        assert_eq!(active["running"][0]["session"], format!("bench-{}-TOY-1-b", &run_id[..6]), "a tela abre a conversa por este nome");
         assert_eq!(overview["suites"][0]["name"], "brinquedo");
         let detail = fresh.run(&run_id).unwrap();
         let states: Vec<&str> = detail["execs"].as_array().unwrap().iter().map(|exec| exec["state"].as_str().unwrap()).collect();
@@ -1349,5 +1393,39 @@ mod tests {
         let state = read_state(&bed.root(), &run_id).unwrap();
         assert_eq!(state.lost.len(), 1);
         assert!(state.lost[0].usd.unwrap() > 0.0);
+    }
+
+    /// Rodar só parte: os casos escolhidos são os da rodada; caso que não existe é recusado sem rodada nenhuma.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_of_the_chosen_cases_runs_only_them() {
+        let bed = bed(&[("a", "solve")]);
+        let service = bed.service();
+        let unknown = StartRequest { cases: vec!["NADA-9".into()], ..bed.request("r0", &["a"]) };
+        assert!(matches!(service.start(unknown).await, Err(ServiceError::Invalid(message)) if message.contains("NADA-9")));
+        assert!(view::run_ids(&bed.root()).is_empty());
+        let run_id = service.start(StartRequest { cases: vec!["TOY-1".into()], ..bed.request("r1", &["a"]) }).await.unwrap();
+        finished(&service, &run_id, Phase::Done).await;
+        let summary = &service.overview()["runs"][0];
+        assert_eq!((&summary["cases"], &summary["total"]), (&json!(["TOY-1"]), &json!(1)));
+    }
+
+    /// Novo competidor pela tela: grava no arquivo da bancada e já entra na lista; tirar só quem nunca rodou.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_competitor_added_on_screen_is_listed_and_removed_only_before_it_runs() {
+        let bed = bed(&[("a", "solve")]);
+        let service = bed.service();
+        let request = |name: &str| NewCompetitor { harness: "claude".into(), model: "solve".into(), effort: Some("high".into()), account: None, name: name.into(), file: None };
+        let made = service.add_competitor(&request("Novo")).unwrap();
+        assert_eq!(made["id"], "novo");
+        let listed = service.competitors(None, None);
+        let ids: Vec<&str> = listed["competitors"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["a", "novo"]);
+        assert!(matches!(service.add_competitor(&request("novo")), Err(ServiceError::CompetitorExists(_))));
+        let run_id = service.start(bed.request("r1", &["a"])).await.unwrap();
+        finished(&service, &run_id, Phase::Done).await;
+        assert_eq!(service.remove_competitor("a", None), Err(ServiceError::CompetitorRan));
+        assert_eq!(service.remove_competitor("novo", None).unwrap()["removed"], "novo");
+        assert!(matches!(service.remove_competitor("novo", None), Err(ServiceError::Missing(_))));
+        assert!(bed.root().join("competitors.toml.original").exists(), "a cópia do arquivo de antes");
     }
 }

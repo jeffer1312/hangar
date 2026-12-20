@@ -66,6 +66,7 @@ pub(crate) fn competitors(root: &Path, file: Option<&Path>, suite: Option<&Path>
         let runs = runs_of_suite(root, suite);
         estimate::load_history(root, None).into_iter().filter(|past| past.graded && runs.contains(&past.run_id)).map(|past| past.competitor).collect()
     });
+    let ran_any = crate::roster::ran_ids(root);
     let (list, error) = match Competitor::load_all(&file) {
         Ok(list) => (list, None),
         Err(error) => (Vec::new(), Some(error.to_string())),
@@ -76,7 +77,8 @@ pub(crate) fn competitors(root: &Path, file: Option<&Path>, suite: Option<&Path>
             let envs: Vec<&str> =
                 ENVS.iter().copied().filter(|env| driver::parse_env(env).is_some_and(|env| driver::env_unsupported(env, competitor).is_none())).collect();
             json!({"id": competitor.id, "name": competitor.name, "harness": competitor.harness, "model": competitor.model, "effort": competitor.effort,
-                "account": competitor.account, "engine": competitor.engine, "envs": envs, "ran_suite": ran.contains(&competitor.id)})
+                "account": competitor.account, "engine": competitor.engine, "envs": envs, "ran_suite": ran.contains(&competitor.id),
+                "ran": ran_any.contains(&competitor.id)})
         })
         .collect();
     json!({"file": file.to_string_lossy(), "competitors": rows, "error": error})
@@ -356,8 +358,23 @@ mod tests {
         let ran: Vec<(&str, bool)> = listed["competitors"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap(), c["ran_suite"] == true)).collect();
         assert_eq!(ran, [("demo-a", true), ("demo-b", false)]);
         assert_eq!(listed["competitors"][0]["envs"], json!(["clean", "user_no_memory", "user"]));
+        assert_eq!((&listed["competitors"][0]["ran"], &listed["competitors"][1]["ran"]), (&json!(true), &json!(false)), "tirar só quem nunca rodou");
         let unread = estimate(&root, &request, &pricing, Err("HTTP 503".into())).unwrap();
         assert_eq!((&unread["quota_error"], &unread["accounts"][0]["pct_after"]), (&json!("HTTP 503"), &Value::Null));
+    }
+
+    /// Rodar só parte: os casos escolhidos limitam a conta; sem escolha, a suíte inteira; caso que não existe é recusado.
+    #[cfg(unix)]
+    #[test]
+    fn the_chosen_cases_limit_the_estimate() {
+        let (_dir, root, request) = bed();
+        let pricing = Pricing::load(&root.join("pricing"));
+        let two = estimate(&root, &EstimateRequest { cases: vec!["DEMO-1".into(), "DEMO-3".into()], ..request.clone() }, &pricing, quotas(30.0)).unwrap();
+        assert_eq!((&two["cases"], &two["executions"]), (&json!(2), &json!(4)), "{two}");
+        let all = estimate(&root, &EstimateRequest { cases: Vec::new(), ..request.clone() }, &pricing, quotas(30.0)).unwrap();
+        assert_eq!(all["cases"], json!(6));
+        let unknown = estimate(&root, &EstimateRequest { cases: vec!["NADA-9".into()], ..request }, &pricing, quotas(30.0)).unwrap_err();
+        assert!(unknown.contains("NADA-9"), "{unknown}");
     }
 
     #[test]
