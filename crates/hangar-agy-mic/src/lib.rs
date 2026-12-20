@@ -22,8 +22,8 @@ use futures_util::stream::BoxStream;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
 use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 /// Taxa do microfone: a mesma da ligação.
@@ -40,6 +40,8 @@ const GREETING_OK: &[u8] = b"\nJETSKI-AUDIO/1 OK\n";
 /// microfone.
 const GREETING_WAIT: Duration = Duration::from_millis(700);
 const GREETING_MAX: usize = 128;
+/// O começo de toda saudação: a conexão já tomada por microfone que diz isto era o alto-falante atrasado.
+const GREETING_PREFIX: &[u8] = b"JETSKI-AUDIO/";
 /// Quadros do WhatsApp à espera do microfone (cerca de 1 s); cheio, o novo se perde.
 const HEARD_BUFFER: usize = 16;
 /// Áudio mandado além do relógio que ainda adia o silêncio: cobre um quadro do WhatsApp atrasado. Mais
@@ -86,6 +88,13 @@ impl Default for MicOptions {
     }
 }
 
+/// O que o agy tem ligado agora: sem os dois, o `/voice live` não abriu ou caiu.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Links {
+    pub microphone: bool,
+    pub speaker: bool,
+}
+
 /// O servidor rodando em `127.0.0.1`, numa porta do sistema. Soltar ou [`AgyMic::stop`] fecha o
 /// servidor e as conexões do agy.
 pub struct AgyMic {
@@ -95,12 +104,61 @@ pub struct AgyMic {
 }
 
 /// A conexão de microfone da vez; a mais nova toma o lugar da anterior.
-#[derive(Default)]
 struct Heard {
     sender: Option<mpsc::Sender<Vec<i16>>>,
-    connection: u64,
+    current: u64,
+    next_id: u64,
+    /// O microfone que a conexão mais nova tirou da vez: volta a ela se a nova for o alto-falante que
+    /// saudou atrasado. Fica vivo, mandando silêncio, até a próxima troca ou até o agy fechá-lo.
+    standby: Option<(u64, mpsc::Sender<Vec<i16>>)>,
+    speakers: usize,
     /// Quadros perdidos com o microfone cheio, para o aviso no fim da conexão.
     dropped: usize,
+    links: watch::Sender<Links>,
+}
+
+impl Heard {
+    fn new() -> Self {
+        Self { sender: None, current: 0, next_id: 0, standby: None, speakers: 0, dropped: 0, links: watch::channel(Links::default()).0 }
+    }
+
+    fn take_turn(&mut self, sender: mpsc::Sender<Vec<i16>>) -> u64 {
+        self.next_id += 1;
+        let previous = self.sender.replace(sender);
+        self.report_dropped(previous.is_some());
+        self.standby = previous.map(|previous| (self.current, previous));
+        self.current = self.next_id;
+        self.publish();
+        self.current
+    }
+
+    /// A conexão `id` deixou de ser microfone; se era a da vez, a anterior volta, se ainda estiver viva.
+    fn leave(&mut self, id: u64, give_back: bool) {
+        if self.current == id {
+            let ours = self.sender.take();
+            self.report_dropped(ours.is_some());
+            if give_back && let Some((previous, sender)) = self.standby.take() && !sender.is_closed() {
+                self.sender = Some(sender);
+                self.current = previous;
+            }
+        } else if self.standby.as_ref().is_some_and(|(standby, _)| *standby == id) {
+            self.standby = None;
+        }
+        self.publish();
+    }
+
+    /// Um aviso por conexão de microfone, com o total: por quadro inundaria o log.
+    fn report_dropped(&mut self, had_connection: bool) {
+        let dropped = std::mem::take(&mut self.dropped);
+        if had_connection && dropped > 0 {
+            tracing::warn!("microfone do agy: {dropped} quadros do WhatsApp perdidos com o agy sem ler");
+        }
+    }
+
+    fn publish(&self) {
+        let now = Links { microphone: self.sender.is_some(), speaker: self.speakers > 0 };
+        self.links.send_if_modified(|links| std::mem::replace(links, now) != now);
+    }
 }
 
 impl AgyMic {
@@ -108,7 +166,7 @@ impl AgyMic {
     pub async fn bind(sink: SpeechSink, options: MicOptions) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let addr = listener.local_addr()?;
-        let heard = Arc::new(Mutex::new(Heard::default()));
+        let heard = Arc::new(Mutex::new(Heard::new()));
         let task = tokio::spawn(serve(listener, Arc::clone(&heard), sink, options));
         Ok(Self { addr, heard, task: Mutex::new(Some(task)) })
     }
@@ -120,6 +178,11 @@ impl AgyMic {
     /// O valor de `ANTIGRAVITY_MIC` do agy.
     pub fn env_value(&self) -> String {
         self.addr.to_string()
+    }
+
+    /// O microfone e o alto-falante do agy ligados, mudando conforme ele conecta e fecha.
+    pub fn links(&self) -> watch::Receiver<Links> {
+        lock(&self.heard).links.subscribe()
     }
 
     /// Áudio do WhatsApp, PCM s16 mono 16 kHz, de qualquer tamanho. Sem o microfone do agy ligado, se
@@ -188,26 +251,28 @@ async fn connection(stream: TcpStream, heard: Arc<Mutex<Heard>>, sink: SpeechSin
             Ok(0) | Err(_) => {}
             Ok(n) => {
                 buf.truncate(n);
-                speaker(reader, writer, buf, &sink).await;
+                speaker(reader, writer, buf, &sink, &heard).await;
             }
         },
-        () = (options.pause)(GREETING_WAIT) => microphone(reader, writer, &heard, &options.clock).await,
+        () = (options.pause)(GREETING_WAIT) => {
+            if let Some((reader, writer, greeting)) = microphone(reader, writer, &heard, &options.clock).await {
+                speaker(reader, writer, greeting, &sink, &heard).await;
+            }
+        }
     }
 }
 
-async fn microphone(mut reader: OwnedReadHalf, mut writer: OwnedWriteHalf, heard: &Mutex<Heard>, clock: &MicClock) {
+/// Volta com a conexão quando ela se revela o alto-falante, que saudou depois da espera.
+async fn microphone(mut reader: OwnedReadHalf, mut writer: OwnedWriteHalf, heard: &Mutex<Heard>, clock: &MicClock)
+-> Option<(OwnedReadHalf, OwnedWriteHalf, Vec<u8>)> {
     let (sender, mut receiver) = mpsc::channel(HEARD_BUFFER);
-    let id = {
-        let mut heard = lock(heard);
-        let previous = heard.sender.replace(sender);
-        report_dropped(&mut heard, previous.is_some());
-        heard.connection += 1;
-        heard.connection
-    };
+    let id = lock(heard).take_turn(sender);
     tracing::info!("microfone do agy ligado");
     let mut ticks = clock();
     let mut ahead = 0_usize;
     let mut scratch = [0_u8; 512];
+    // Os primeiros bytes, enquanto ainda podem ser a saudação.
+    let mut early = Some(Vec::new());
     loop {
         let pcm = tokio::select! {
             biased;
@@ -228,7 +293,20 @@ async fn microphone(mut reader: OwnedReadHalf, mut writer: OwnedWriteHalf, heard
             },
             read = reader.read(&mut scratch) => match read {
                 Ok(0) | Err(_) => break,
-                Ok(_) => continue,
+                Ok(n) => {
+                    if let Some(bytes) = early.as_mut() {
+                        bytes.extend_from_slice(&scratch[..n]);
+                        let shared = bytes.len().min(GREETING_PREFIX.len());
+                        if bytes[..shared] != GREETING_PREFIX[..shared] {
+                            early = None;
+                        } else if shared == GREETING_PREFIX.len() {
+                            tracing::warn!("microfone do agy: saudação atrasada; a conexão é o alto-falante");
+                            lock(heard).leave(id, true);
+                            return Some((reader, writer, early.unwrap_or_default()));
+                        }
+                    }
+                    continue;
+                }
             },
         };
         if pcm.is_empty() {
@@ -240,23 +318,28 @@ async fn microphone(mut reader: OwnedReadHalf, mut writer: OwnedWriteHalf, heard
             break;
         }
     }
-    let mut heard = lock(heard);
-    if heard.connection == id {
-        let ours = heard.sender.take();
-        report_dropped(&mut heard, ours.is_some());
-    }
+    lock(heard).leave(id, false);
     tracing::info!("microfone do agy fechado");
+    None
 }
 
-/// Um aviso por conexão de microfone, com o total: por quadro inundaria o log.
-fn report_dropped(heard: &mut Heard, had_connection: bool) {
-    let dropped = std::mem::take(&mut heard.dropped);
-    if had_connection && dropped > 0 {
-        tracing::warn!("microfone do agy: {dropped} quadros do WhatsApp perdidos com o agy sem ler");
+async fn speaker(reader: OwnedReadHalf, writer: OwnedWriteHalf, pending: Vec<u8>, sink: &SpeechSink, heard: &Mutex<Heard>) {
+    let mut opened = false;
+    speak(reader, writer, pending, sink, || {
+        opened = true;
+        let mut heard = lock(heard);
+        heard.speakers += 1;
+        heard.publish();
+    })
+    .await;
+    if opened {
+        let mut heard = lock(heard);
+        heard.speakers -= 1;
+        heard.publish();
     }
 }
 
-async fn speaker(mut reader: OwnedReadHalf, mut writer: OwnedWriteHalf, mut pending: Vec<u8>, sink: &SpeechSink) {
+async fn speak(mut reader: OwnedReadHalf, mut writer: OwnedWriteHalf, mut pending: Vec<u8>, sink: &SpeechSink, opened: impl FnOnce()) {
     let mut buf = vec![0_u8; 16 * 1024];
     let rest = loop {
         if let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
@@ -281,6 +364,7 @@ async fn speaker(mut reader: OwnedReadHalf, mut writer: OwnedWriteHalf, mut pend
         tracing::debug!("alto-falante do agy: resposta falhou: {error}");
         return;
     }
+    opened();
     tracing::info!("alto-falante do agy ligado");
     let mut decoder = Decoder::default();
     let mut out = Vec::new();
@@ -363,22 +447,62 @@ impl Decoder {
     }
 }
 
-/// 24 kHz para 16 kHz por interpolação linear: de cada três amostras saem duas, a primeira e a média
-/// das outras duas. A sobra menor que três espera o próximo pedaço.
-#[derive(Default)]
+/// Meia largura do passa-baixa, em amostras a 24 kHz: múltiplo de 3 para o atraso cair inteiro a 16 kHz.
+const LOW_PASS_HALF: usize = 30;
+/// Abaixo dos 8 kHz que cabem a 16 kHz: o que o agy fala entre 8 e 12 kHz rebateria em 4 a 8 kHz.
+const LOW_PASS_CUTOFF_HZ: f64 = 7_000.0;
+
+/// Sinc com janela de Hamming, soma 1: a fala até uns 6,5 kHz passa inteira e acima de 7,7 kHz cai mais de 50 dB.
+fn low_pass() -> Vec<f32> {
+    let half = LOW_PASS_HALF as f64;
+    let cutoff = 2.0 * LOW_PASS_CUTOFF_HZ / f64::from(SPEAKER_RATE);
+    let taps: Vec<f64> = (0..=2 * LOW_PASS_HALF)
+        .map(|n| {
+            let x = n as f64 - half;
+            let sinc = if n == LOW_PASS_HALF { 1.0 } else { (std::f64::consts::PI * cutoff * x).sin() / (std::f64::consts::PI * cutoff * x) };
+            let window = 0.54 + 0.46 * (std::f64::consts::PI * x / half).cos();
+            sinc * window
+        })
+        .collect();
+    let sum: f64 = taps.iter().sum();
+    taps.iter().map(|tap| (tap / sum) as f32).collect()
+}
+
+/// 24 kHz para 16 kHz: o passa-baixa e depois a interpolação linear, que de cada três amostras tira duas,
+/// a primeira e a média das outras duas. A sobra menor que três espera o próximo pedaço.
 struct Resampler {
-    pending: Vec<i16>,
+    taps: Vec<f32>,
+    /// As últimas amostras de entrada, que o filtro ainda usa; começa em silêncio.
+    history: Vec<f32>,
+    pending: Vec<f32>,
+}
+
+impl Default for Resampler {
+    fn default() -> Self {
+        let taps = low_pass();
+        Self { history: vec![0.0; taps.len() - 1], taps, pending: Vec::new() }
+    }
 }
 
 impl Resampler {
     fn push(&mut self, input: &[i16], out: &mut Vec<i16>) {
-        self.pending.extend_from_slice(input);
+        self.history.extend(input.iter().map(|sample| f32::from(*sample)));
+        let len = self.taps.len();
+        for window in self.history.windows(len) {
+            self.pending.push(window.iter().zip(&self.taps).map(|(sample, tap)| sample * tap).sum());
+        }
+        let keep = self.history.len().min(len - 1);
+        self.history.drain(..self.history.len() - keep);
         let (triples, _) = self.pending.as_chunks::<3>();
         for [first, second, third] in triples {
-            out.push(*first);
-            out.push(((i32::from(*second) + i32::from(*third)) >> 1) as i16);
+            out.push(to_i16(*first));
+            out.push(to_i16((second + third) / 2.0));
         }
         let used = triples.len() * 3;
         self.pending.drain(..used);
     }
+}
+
+fn to_i16(sample: f32) -> i16 {
+    sample.round().clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
 }

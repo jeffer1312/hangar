@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
-use hangar_agy_mic::{AgyMic, MicClock, MicOptions, Pause, SpeechSink};
+use hangar_agy_mic::{AgyMic, Links, MicClock, MicOptions, Pause, SpeechSink};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 /// Teto das esperas por sinal: só estoura se o servidor travar.
 const CEILING: Duration = Duration::from_secs(10);
@@ -117,37 +117,77 @@ async fn speaker_frames_from_the_pilot_come_down_to_16_khz_across_split_reads() 
     spoken.wait(5_900).await;
     agy.write_all(&frames[mid_header..]).await.expect("parte 3");
 
-    // A taxa cai a dois terços; a amostra 3k a 24 kHz cai no mesmo instante da 2k a 16 kHz.
-    let out = spoken.wait(8_752).await;
-    assert_eq!(out.len(), 8_752);
-    for k in 0..out.len() / 2 {
-        assert_eq!(out[2 * k], input[3 * k], "amostra {}", 2 * k);
-    }
+    // A taxa cai a dois terços: de cada três amostras inteiras saem duas.
+    let split = spoken.wait(8_752).await;
+    assert_eq!(split.len(), 8_752);
+
+    // O mesmo fluxo de uma vez só dá a mesma fala: partir não perde nem desloca amostra.
+    let (whole_mic, mut whole_spoken) = speaker_server().await;
+    let mut whole_agy = open_speaker(&whole_mic).await;
+    whole_agy.write_all(frames).await.expect("fluxo inteiro");
+    assert_eq!(whole_spoken.wait(8_752).await, split);
     mic.stop().await;
+    whole_mic.stop().await;
+}
+
+/// Quadros `'A'` com `payload` partido nos tamanhos dados, o último com o resto.
+fn speaker_frames(payload: &[u8], sizes: &[usize]) -> Vec<u8> {
+    let mut stream = Vec::new();
+    let mut rest = payload;
+    for (index, size) in sizes.iter().enumerate() {
+        let size = if index + 1 == sizes.len() { rest.len() } else { *size };
+        let (frame, tail) = rest.split_at(size);
+        stream.push(b'A');
+        stream.extend_from_slice(&u32::try_from(size).unwrap().to_le_bytes());
+        stream.extend_from_slice(frame);
+        rest = tail;
+    }
+    stream
 }
 
 #[tokio::test]
 async fn speech_in_frames_of_odd_size_keeps_the_ramp() {
     let (mic, mut spoken) = speaker_server().await;
     let mut agy = open_speaker(&mic).await;
-    // Uma rampa de 300 por amostra a 24 kHz é a rampa de 450 por amostra a 16 kHz.
-    let ramp: Vec<u8> = (0..61_i16).flat_map(|k| (300 * k).to_le_bytes()).collect();
-    let mut stream = Vec::new();
-    let mut rest = ramp.as_slice();
-    for size in [7_usize, 13, 1, 101] {
-        let (payload, tail) = rest.split_at(size);
-        stream.push(b'A');
-        stream.extend_from_slice(&u32::try_from(size).unwrap().to_le_bytes());
-        stream.extend_from_slice(payload);
-        rest = tail;
-    }
-    assert!(rest.is_empty());
-    agy.write_all(&stream).await.expect("quadros");
+    // Uma rampa de 100 por amostra a 24 kHz é a rampa de 150 por amostra a 16 kHz.
+    let ramp: Vec<u8> = (0..241_i16).flat_map(|k| (100 * k).to_le_bytes()).collect();
+    agy.write_all(&speaker_frames(&ramp, &[7, 13, 1, 0])).await.expect("quadros");
 
-    let out = spoken.wait(40).await;
-    let expected: Vec<i16> = (0..40_i16).map(|j| 450 * j).collect();
-    assert_eq!(out, expected);
+    let out = spoken.wait(160).await;
+    assert_eq!(out.len(), 160, "241 amostras inteiras são 80 trios, 160 amostras");
+    // Passado o começo do filtro, a rampa segue com o mesmo passo e um atraso fixo de no máximo 2 ms.
+    let steady = &out[60..];
+    let delay = 60 - (f64::from(steady[0]) / 150.0).round() as i32;
+    assert!((0..=32).contains(&delay), "atraso de {delay} amostras");
+    for (k, sample) in steady.iter().enumerate() {
+        let expected = 150 * (60 + k as i32 - delay);
+        assert!((i32::from(*sample) - expected).abs() <= 1, "amostra {}: {sample} contra {expected}", 60 + k);
+    }
     mic.stop().await;
+}
+
+/// Um tom a 24 kHz pelo alto-falante; volta a força dele a 16 kHz, passado o começo do filtro.
+async fn speaker_tone_rms(hz: f64) -> f64 {
+    let (mic, mut spoken) = speaker_server().await;
+    let mut agy = open_speaker(&mic).await;
+    let tone: Vec<u8> = (0..4_800)
+        .flat_map(|n| ((10_000.0 * (std::f64::consts::TAU * hz * f64::from(n) / 24_000.0).sin()).round() as i16).to_le_bytes())
+        .collect();
+    agy.write_all(&speaker_frames(&tone, &[0])).await.expect("tom");
+    let out = spoken.wait(3_200).await;
+    mic.stop().await;
+    let steady = &out[200..];
+    (steady.iter().map(|sample| f64::from(*sample).powi(2)).sum::<f64>() / steady.len() as f64).sqrt()
+}
+
+#[tokio::test]
+async fn speech_above_8_khz_does_not_fold_into_the_16_khz_line() {
+    // Um seno de amplitude 10 000 tem força 7 071.
+    let voice = speaker_tone_rms(1_000.0).await;
+    assert!((6_500.0..7_600.0).contains(&voice), "a voz a 1 kHz passa: {voice}");
+    // 10 kHz não cabe a 16 kHz; sem filtro, voltaria como 6 kHz com a força inteira.
+    let folded = speaker_tone_rms(10_000.0).await;
+    assert!(folded < 350.0, "10 kHz rebatido com força {folded}");
 }
 
 #[tokio::test]
@@ -246,5 +286,138 @@ async fn the_microphone_sends_whatsapp_audio_at_once_and_silence_in_real_time() 
     mic.hear(frame);
     assert_eq!(read_bytes(&mut agy, 1280).await, vec![0; 1280], "o silêncio dos 40 ms");
     assert_eq!(read_bytes(&mut agy, WHATSAPP_FRAME.len()).await, WHATSAPP_FRAME, "o quadro seguinte");
+    mic.stop().await;
+}
+
+/// Um microfone só de quadros do WhatsApp: o relógio do teste e toda conexão calada já é microfone.
+async fn microphone_server() -> (AgyMic, Metronome) {
+    let metronome = Metronome::new();
+    let (sink, _spoken) = recorder();
+    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause: at_once() }).await.expect("servidor");
+    (mic, metronome)
+}
+
+async fn hear_three_frames(mic: &AgyMic, agy: &mut TcpStream) {
+    for _ in 0..3 {
+        mic.hear(samples(WHATSAPP_FRAME));
+        assert_eq!(read_bytes(agy, WHATSAPP_FRAME.len()).await, WHATSAPP_FRAME);
+    }
+}
+
+#[tokio::test]
+async fn a_new_microphone_connection_takes_the_whatsapp_audio() {
+    let (mic, metronome) = microphone_server().await;
+    let mut old = TcpStream::connect(mic.addr()).await.expect("primeira conexão");
+    metronome.wait_microphone(1).await;
+    let mut new = TcpStream::connect(mic.addr()).await.expect("segunda conexão");
+    metronome.wait_microphone(2).await;
+
+    mic.hear(samples(WHATSAPP_FRAME));
+    assert_eq!(read_bytes(&mut new, WHATSAPP_FRAME.len()).await, WHATSAPP_FRAME, "o áudio vai à conexão nova");
+    mic.stop().await;
+    assert_eq!(until_closed(&mut old).await, b"", "a antiga não recebeu o áudio");
+}
+
+#[tokio::test]
+async fn audio_sent_ahead_of_the_clock_defers_silence_by_at_most_120_ms() {
+    let (mic, metronome) = microphone_server().await;
+    let mut agy = TcpStream::connect(mic.addr()).await.expect("conexão");
+    metronome.wait_microphone(1).await;
+    // 180 ms de áudio de uma vez; o relógio anda os mesmos 180 ms. Só 120 ms contam à frente: faltam 60 ms
+    // de silêncio, 960 amostras.
+    hear_three_frames(&mic, &mut agy).await;
+    metronome.tick(9).await;
+    mic.hear(samples(WHATSAPP_FRAME));
+    assert_eq!(read_bytes(&mut agy, 1_920).await, vec![0; 1_920], "o silêncio dos 60 ms além do teto");
+    assert_eq!(read_bytes(&mut agy, WHATSAPP_FRAME.len()).await, WHATSAPP_FRAME, "o quadro seguinte");
+    mic.stop().await;
+}
+
+#[tokio::test]
+async fn a_late_tick_sends_at_most_one_second_of_silence() {
+    let (mic, metronome) = microphone_server().await;
+    let mut agy = TcpStream::connect(mic.addr()).await.expect("conexão");
+    metronome.wait_microphone(1).await;
+    // O agy travou 2 s: sai 1 s de silêncio, 16 000 amostras, e logo o áudio.
+    metronome.tick(100).await;
+    mic.hear(samples(WHATSAPP_FRAME));
+    assert_eq!(read_bytes(&mut agy, 32_000).await, vec![0; 32_000], "1 s de silêncio");
+    assert_eq!(read_bytes(&mut agy, WHATSAPP_FRAME.len()).await, WHATSAPP_FRAME, "o quadro logo depois");
+    mic.stop().await;
+}
+
+/// Uma espera que só acaba quando o teste solta; cada pedido chega com a duração.
+fn held_pause() -> (Pause, mpsc::UnboundedReceiver<(Duration, oneshot::Sender<()>)>) {
+    let (requests, received) = mpsc::unbounded_channel();
+    let pause: Pause = Arc::new(move |duration| {
+        let (release, released) = oneshot::channel();
+        let _ = requests.send((duration, release));
+        Box::pin(async move {
+            let _ = released.await;
+        })
+    });
+    (pause, received)
+}
+
+#[tokio::test]
+async fn a_connection_silent_for_700_ms_is_the_microphone() {
+    let metronome = Metronome::new();
+    let (pause, mut pauses) = held_pause();
+    let (sink, _spoken) = recorder();
+    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause }).await.expect("servidor");
+    let _agy = TcpStream::connect(mic.addr()).await.expect("conexão");
+    let (duration, release) = tokio::time::timeout(CEILING, pauses.recv()).await.expect("espera pedida a tempo").expect("servidor vivo");
+    assert_eq!(duration, Duration::from_millis(700));
+    assert_eq!(*metronome.created.borrow(), 0, "antes da espera acabar, ainda não é microfone");
+    release.send(()).expect("conexão esperando");
+    metronome.wait_microphone(1).await;
+    mic.stop().await;
+}
+
+#[tokio::test]
+async fn a_speaker_that_greets_after_the_wait_still_speaks_and_hands_the_microphone_back() {
+    let metronome = Metronome::new();
+    let (sink, mut spoken) = recorder();
+    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause: at_once() }).await.expect("servidor");
+    let mut microphone = TcpStream::connect(mic.addr()).await.expect("microfone");
+    metronome.wait_microphone(1).await;
+    // A espera já passou quando o alto-falante saúda: ele tomou a vez de microfone.
+    let mut late = TcpStream::connect(mic.addr()).await.expect("alto-falante");
+    metronome.wait_microphone(2).await;
+    late.write_all(&SPEAKER[..GREETING_LEN]).await.expect("saudação");
+    let mut ok = vec![0; OK.len()];
+    tokio::time::timeout(CEILING, late.read_exact(&mut ok)).await.expect("OK a tempo").expect("OK");
+    assert_eq!(ok, OK, "a saudação atrasada é atendida");
+
+    late.write_all(&speaker_frames(&SPEAKER[GREETING_LEN + 5..GREETING_LEN + 5 + 300], &[0])).await.expect("fala");
+    assert_eq!(spoken.wait(100).await.len(), 100, "a fala chega ao motor");
+    mic.hear(samples(WHATSAPP_FRAME));
+    assert_eq!(read_bytes(&mut microphone, WHATSAPP_FRAME.len()).await, WHATSAPP_FRAME, "o microfone de antes voltou à vez");
+    mic.stop().await;
+}
+
+async fn links_become(links: &mut watch::Receiver<Links>, expected: Links) {
+    tokio::time::timeout(CEILING, links.wait_for(|now| *now == expected)).await.expect("estado a tempo").expect("servidor vivo");
+}
+
+#[tokio::test]
+async fn links_show_when_the_agy_microphone_and_speaker_are_open() {
+    let metronome = Metronome::new();
+    let (pause, mut pauses) = held_pause();
+    let (sink, _spoken) = recorder();
+    let mic = AgyMic::bind(sink, MicOptions { clock: metronome.clock(), pause }).await.expect("servidor");
+    let mut links = mic.links();
+    assert_eq!(*links.borrow(), Links::default(), "nada ligado antes do agy");
+
+    let microphone = TcpStream::connect(mic.addr()).await.expect("microfone");
+    let (_, release) = tokio::time::timeout(CEILING, pauses.recv()).await.expect("espera a tempo").expect("servidor vivo");
+    release.send(()).expect("conexão esperando");
+    links_become(&mut links, Links { microphone: true, speaker: false }).await;
+    let speaker = open_speaker(&mic).await;
+    links_become(&mut links, Links { microphone: true, speaker: true }).await;
+    drop(speaker);
+    links_become(&mut links, Links { microphone: true, speaker: false }).await;
+    drop(microphone);
+    links_become(&mut links, Links::default()).await;
     mic.stop().await;
 }

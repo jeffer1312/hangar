@@ -1,5 +1,5 @@
 //! O par WebRTC com o realtime da OpenAI: o app-server só troca o SDP; o áudio vai direto daqui para a OpenAI.
-use crate::FRAME;
+use crate::{FRAME, RATE};
 use std::{net::{IpAddr, SocketAddr, UdpSocket}, sync::{Arc, Once, atomic::{AtomicBool, Ordering}}, thread::JoinHandle, time::{Duration, Instant}};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig,
     change::{SdpAnswer, SdpPendingOffer}, format::Codec, media::{Direction, Frequency, MediaKind, MediaTime, Mid}, net::{Protocol, Receive}};
@@ -15,11 +15,18 @@ pub enum RtcEvent { Connected, Closed, Levels(f32, f32), Failed(RtcError) }
 pub struct Offer { pub sdp: String, rtc: Rtc, socket: UdpSocket, local: SocketAddr, mid: Mid, pending: SdpPendingOffer }
 
 /// O som de uma ponta do par: microfone e alto-falante do aparelho, ou o PCM da ligação no servidor. Criado na thread do
-/// par, depois de aceita a resposta; 48 kHz mono, quadros de [`FRAME`] para o Opus.
+/// par, depois de aceita a resposta; mono, em quadros de 20 ms para o Opus.
 pub trait Port {
-    /// O próximo quadro para a OpenAI, quando já há um inteiro.
-    fn next_frame(&mut self) -> Option<[f32; FRAME]>;
-    /// O que a OpenAI falou, já decodificado.
+    /// A taxa desta ponta (8, 12, 16, 24 ou 48 kHz). O Opus codifica e decodifica direto nela, com o filtro dele:
+    /// reamostrar depois rebateria o que passa da metade da taxa.
+    fn rate(&self) -> u32 { RATE }
+    /// O próximo quadro de [`FRAME`] amostras a [`RATE`] para a OpenAI, quando já há um inteiro: a ponta a 48 kHz.
+    fn next_frame(&mut self) -> Option<[f32; FRAME]> { None }
+    /// O próximo quadro de 20 ms na taxa da ponta, em `frame`; falso enquanto não há um inteiro.
+    fn fill_frame(&mut self, frame: &mut [f32]) -> bool {
+        self.next_frame().is_some_and(|next| { frame.copy_from_slice(&next); true })
+    }
+    /// O que a OpenAI falou, já decodificado na taxa da ponta.
     fn play(&mut self, samples: &[f32]);
     /// Uma volta do laço com a chamada conectada, antes de ler os quadros.
     fn refill(&mut self) {}
@@ -148,6 +155,14 @@ fn turn_detection_update() -> String {
     serde_json::json!({"type": "session.update", "session": {"audio": {"input": {"turn_detection": detection}}}}).to_string()
 }
 
+/// O codificador e o decodificador Opus na taxa da ponta.
+pub(crate) fn codec(rate: u32) -> Result<(opus_rs::OpusEncoder, opus_rs::OpusDecoder), RtcError> {
+    let rate = i32::try_from(rate).map_err(|_| RtcError::Media)?;
+    let encoder = opus_rs::OpusEncoder::new(rate, 1, opus_rs::Application::Voip).map_err(|_| RtcError::Media)?;
+    let decoder = opus_rs::OpusDecoder::new(rate, 1).map_err(|_| RtcError::Media)?;
+    Ok((encoder, decoder))
+}
+
 /// Só o campo `type` dos eventos do canal; o resto pode trazer fala transcrita.
 fn event_type(data: &[u8]) -> String {
     serde_json::from_slice::<serde_json::Value>(data).ok()
@@ -165,8 +180,8 @@ fn drive<P: Port>(offer: Offer, answer: String, open: impl FnOnce() -> Result<P,
     let (mut window, mut last_summary) = (Window::default(), Instant::now());
     let (mut last_type, mut repeats, mut usage_logged) = (String::new(), 0u32, 0u32);
     let (mut heard_user, mut delegated) = (false, false);
-    let mut encoder = opus_rs::OpusEncoder::new(48_000, 1, opus_rs::Application::Voip).map_err(|_| RtcError::Media)?;
-    let mut decoder = opus_rs::OpusDecoder::new(48_000, 1).map_err(|_| RtcError::Media)?;
+    let (mut encoder, mut decoder) = codec(audio.rate())?;
+    let mut frame = vec![0f32; audio.rate() as usize / 50];
     let (mut connected, mut timestamp, mut buffer) = (false, 0u64, vec![0u8; 2000]);
     let mut rtp_start = RtpStart::default();
     let (mut last_raw, mut last_media): (Option<Instant>, Option<Instant>) = (None, None);
@@ -275,8 +290,8 @@ fn drive<P: Port>(offer: Offer, answer: String, open: impl FnOnce() -> Result<P,
         if connected {
             audio.refill();
             let mut return_media_failure = false;
-            while let Some(frame) = audio.next_frame() {
-                let Ok(len) = encoder.encode(&frame, FRAME, &mut packet) else { window.encode_errors += 1; continue };
+            while audio.fill_frame(&mut frame) {
+                let Ok(len) = encoder.encode(&frame, frame.len(), &mut packet) else { window.encode_errors += 1; continue };
                 let Some(writer) = rtc.writer(mid) else { window.no_writer += 1; break };
                 let Some(pt) = writer.payload_params().find(|p| p.spec().codec == Codec::Opus).map(|p| p.pt()) else { window.no_opus += 1; break };
                 // Falha persistente de escrita deixaria a chamada conectada com o microfone mudo para a OpenAI.
@@ -284,6 +299,7 @@ fn drive<P: Port>(offer: Offer, answer: String, open: impl FnOnce() -> Result<P,
                     Ok(_) => { write_errors = 0; window.written += 1; last_written = Instant::now(); }
                     Err(_) => { write_errors += 1; window.write_errors += 1; if write_errors >= 50 { return_media_failure = true; break; } }
                 }
+                // O relógio do RTP do Opus é sempre de 48 kHz, qualquer que seja a taxa da ponta.
                 timestamp += FRAME as u64;
             }
             if return_media_failure { break Err(RtcError::Media); }

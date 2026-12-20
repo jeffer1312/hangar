@@ -4,7 +4,7 @@ mod pcm;
 mod peer;
 mod resample;
 
-pub use pcm::PcmPort;
+pub use pcm::{PcmPort, PortClock};
 pub use peer::{Offer, Port, RtcError, RtcEvent, offer, offer_on, run};
 pub use resample::Resampler;
 
