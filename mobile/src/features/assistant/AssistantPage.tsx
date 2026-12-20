@@ -1068,7 +1068,10 @@ function ModelCard({ owner, server, settings, persist, setSettings, error, setEr
   // Servidor antigo não manda o teto: vale o padrão dele.
   const ceiling = settings.quota_ceiling_pct ?? 90;
   const [draft, setDraft] = useState({ owner, text: String(ceiling) });
-  // Por máquina: a resposta pendente de uma não mexe na lista confirmada da outra.
+  // Por máquina: a resposta pendente de uma não mexe no valor confirmado da outra.
+  const ownerRef = useRef(owner);
+  ownerRef.current = owner;
+  const effortSaves = useRef<Record<string, { inFlight: number; confirmed: AssistantEffort | null | undefined }>>({});
   const enginesSaves = useRef<Record<string, { inFlight: number; confirmed: AssistantEngineSlot[] }>>({});
   // Outra dona: o campo passa ao teto dela já neste desenho, antes que um toque grave o da anterior.
   if (draft.owner !== owner) setDraft({ owner, text: String(ceiling) });
@@ -1084,9 +1087,20 @@ function ModelCard({ owner, server, settings, persist, setSettings, error, setEr
   const chooseEffort = (value: AssistantEffort | null) => {
     const currentEffort = settings.effort ?? null;
     if (value === currentEffort) return;
-    const before = settings.effort;
+    const ownerAtSave = owner;
+    const at = (effortSaves.current[ownerAtSave] ??= { inFlight: 0, confirmed: settings.effort });
+    if (at.inFlight === 0) at.confirmed = settings.effort;
+    at.inFlight += 1;
     setSettings((s) => (s ? { ...s, effort: value } : s));
-    void persist({ effort: value }, 'model', { ok: m.assistant_page_saved(), revert: () => setSettings((s) => (s ? { ...s, effort: before } : s)) });
+    void persist({ effort: value }, 'model', {
+      ok: m.assistant_page_saved(),
+      revert: () => {
+        if (ownerRef.current !== ownerAtSave) return;
+        setSettings((s) => (s ? { ...s, effort: at.confirmed } : s));
+      },
+    })
+      .then((ok) => { if (ok) at.confirmed = value; })
+      .finally(() => { at.inFlight -= 1; });
   };
   const commitQuota = () => {
     const value = Number(quota.trim().replace('%', ''));
