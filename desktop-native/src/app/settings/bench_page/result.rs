@@ -2,6 +2,7 @@
 //! confiança, o placar por competidor e a tabela por caso, tudo no recorte Tudo/Front/Back.
 use super::*;
 use super::super::page_kit::{money, seg, seg_option};
+use super::new_run::Prefill;
 use crate::api::bench::{CaseInfo, Exec, Holdout, RunDetail, RunSummary, Verdict, VerdictKind, Verdicts};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -230,6 +231,13 @@ pub(super) fn case_rows(detail: &RunDetail, ids: &[String], category: Category) 
     rows.into_iter().map(|(_, row)| row).collect()
 }
 
+/// "repetir só os casos que diferem": os casos com nota diferente entre os dois primeiros competidores no recorte,
+/// com esses dois, no ambiente da rodada. Nenhum caso diferente, nada a repetir.
+pub(super) fn differing(run: &RunSummary, rows: &[CaseRow], ids: &[String]) -> Option<Prefill> {
+    let cases: Vec<String> = rows.iter().filter(|row| matches!(row.gap, Gap::Ahead(..))).map(|row| row.info.case.clone()).collect();
+    (!cases.is_empty() && ids.len() >= 2).then(|| Prefill { suite: run.suite_path.clone(), cases, competitors: Some(ids[..2].to_vec()), env: Some(run.env.clone()) })
+}
+
 /// Casos por recorte, para os rótulos do filtro.
 pub(super) fn category_counts(detail: &RunDetail) -> [usize; 3] {
     let count = |c: Category| detail.cases.iter().filter(|i| c.holds(i.category.as_deref())).count();
@@ -449,18 +457,19 @@ impl Hangar {
         let ids = competitor_ids(detail, run);
         let summary = if detail.summary.competitors.is_empty() { run } else { &detail.summary };
         let name = |id: &str| summary.competitor_name(id);
-        let verdict = category.verdict(&detail.verdict).map(|v| self.bench_verdict_card(verdict_text(v, &name, category), cx));
+        let repeat = differing(run, &case_rows(detail, &ids, category), &ids);
+        let verdict = category.verdict(&detail.verdict).map(|v| self.bench_verdict_card(verdict_text(v, &name, category), repeat, cx));
         let board = self.bench_board_card(board(detail, &ids, category), &name, category);
         let cases = self.bench_cases_card(case_rows(detail, &ids, category), &ids, &name, cx);
         let holdout = detail.holdout.as_ref().filter(|h| h.cases > 0).map(|h| holdout_card(h, &name));
         div().flex().flex_col().gap(px(16.)).children(verdict).child(glossary()).child(board).children(holdout).child(cases).into_any_element()
     }
 
-    fn bench_verdict_card(&self, v: VerdictText, cx: &mut Context<Self>) -> Div {
+    fn bench_verdict_card(&self, v: VerdictText, fill: Option<Prefill>, cx: &mut Context<Self>) -> Div {
         let color = if v.win { theme::success_text() } else if v.chips.is_empty() || v.trust == tr("bench_trust_none") { theme::muted() } else { theme::warning_text() };
-        let repeat = v.repeat.map(|text| Press::new("bench-repeat").text_size(px(12.)).text_color(theme::faint()).cursor_pointer()
+        let repeat = v.repeat.zip(fill).map(|(text, fill)| Press::new("bench-repeat").text_size(px(12.)).text_color(theme::faint()).cursor_pointer()
             .hover(|s| s.text_color(theme::text())).focus_visible(|s| s.text_color(theme::text()))
-            .child(text).on_click(cx.listener(|this, _, _, cx| { this.settings_ui.bench.tab = Tab::NewRun; cx.notify(); })));
+            .child(text).on_click(cx.listener(move |this, _, _, cx| this.bench_prefill(fill.clone(), cx))));
         bench_card().p(px(20.)).gap(px(12.))
             .child(div().flex().items_start().gap(px(14.))
                 .child(div().flex_shrink_0().mt(px(1.)).px(px(10.)).py(px(4.)).rounded_full().border_1().border_color(color.opacity(0.5)).bg(color.opacity(0.1))

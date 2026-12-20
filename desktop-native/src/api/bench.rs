@@ -93,6 +93,8 @@ pub struct RunningExec {
     #[serde(deserialize_with = "lenient")] pub case: String,
     #[serde(deserialize_with = "lenient")] pub competitor: String,
     #[serde(deserialize_with = "lenient")] pub since_ts: Option<f64>,
+    /// A sessão aberta agora; nula enquanto a cópia é preparada.
+    #[serde(deserialize_with = "lenient")] pub session: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -291,6 +293,8 @@ pub struct CompetitorEntry {
     /// Os ambientes que o harness aceita.
     #[serde(deserialize_with = "lenient")] pub envs: Vec<String>,
     #[serde(deserialize_with = "truthy")] pub ran_suite: bool,
+    /// Já entrou em alguma rodada: não sai mais da lista pela tela.
+    #[serde(deserialize_with = "truthy")] pub ran: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -358,6 +362,8 @@ pub struct NewRunChoice {
     #[serde(deserialize_with = "lenient")] pub env: String,
     #[serde(deserialize_with = "lenient")] pub repeat: u32,
     #[serde(deserialize_with = "truthy")] pub holdout: bool,
+    /// Só estes casos da suíte; vazio, todos.
+    #[serde(deserialize_with = "lenient")] pub cases: Vec<String>,
 }
 
 /// O Escrever caso, como fica no rascunho do servidor.
@@ -376,6 +382,8 @@ pub struct CaseForm {
     #[serde(deserialize_with = "lenient")] pub tests: String,
     #[serde(deserialize_with = "lenient")] pub solution_commit: String,
     #[serde(deserialize_with = "lenient")] pub id: String,
+    /// Os competidores do "Rodar este caso em"; nulo até a pessoa mexer, e aí valem os da Nova rodada.
+    #[serde(deserialize_with = "lenient")] pub run_on: Option<Vec<String>>,
 }
 
 /// `GET|PUT draft`: o rascunho único do servidor; o `request_id` é o da próxima rodada.

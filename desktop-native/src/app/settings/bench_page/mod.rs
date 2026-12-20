@@ -3,6 +3,7 @@
 //! servidor diz, e parar passa por confirmação. O evento `bench` da lista ao vivo mantém a pílula da barra de cima e
 //! avisa no sistema quando a rodada termina.
 mod cases;
+mod competitor_form;
 mod detail;
 mod live;
 mod new_run;

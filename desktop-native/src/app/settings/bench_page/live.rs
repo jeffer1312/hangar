@@ -82,11 +82,11 @@ impl Hangar {
             .children(run.error.clone().map(|e| settings_alert_banner(theme::Alert::Danger, e)))
             .children(action_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
             .child(actions);
-        let grid = self.bench_live_grid(run, detail.as_ref());
+        let grid = self.bench_live_grid(run, detail.as_ref(), cx);
         div().flex().flex_col().gap(px(16.)).child(top).child(grid).into_any_element()
     }
 
-    fn bench_live_grid(&self, run: &RunSummary, detail: Option<&RunDetail>) -> Div {
+    fn bench_live_grid(&self, run: &RunSummary, detail: Option<&RunDetail>, cx: &mut Context<Self>) -> Div {
         let card = bench_card().child(card_head(tr("bench_live_execs"), Some(tr("bench_live_execs_sub"))));
         let Some(detail) = detail else {
             let text = match &self.settings_ui.bench.run.value {
@@ -102,6 +102,21 @@ impl Hangar {
             if !cases.iter().any(|(c, _)| c == &exec.case) { cases.push((exec.case.clone(), None)); }
         }
         let now = chrono::Utc::now().timestamp() as f64;
+        let server = self.active_key();
+        // A conversa abre pelo mesmo caminho do detalhe; sessão que a lista do app não tem fica sem o botão.
+        let watch = |case: &str, competitor: &str, ix: usize| working_session(run, case, competitor)
+            .filter(|name| self.target_session(&crate::app::sidebar::Target::new(&server, name)).is_some())
+            .map(|name| {
+                let name = name.to_owned();
+                Button::new(SharedString::from(format!("bench-live-see-{ix}"))).ghost().size(px(22.))
+                    .icon(chrome::small_icon(IconName::SquareTerminal, 13., theme::muted()))
+                    .accessibility_label(tr("bench_live_see_session")).tooltip(tr("bench_live_see_session"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let target = crate::app::sidebar::Target::new(&this.active_key(), &name);
+                        this.close_settings(window, cx);
+                        this.open_target(&target, window, cx);
+                    }))
+            });
         let draw = |state: Cell| {
             let (icon, text, color) = match state {
                 Cell::Queue => (None, tr("bench_cell_queue"), theme::faint()),
@@ -117,18 +132,23 @@ impl Hangar {
         let header = div().flex().items_center().gap(px(8.)).px(px(20.)).py(px(8.)).border_b_1().border_color(theme::border()).text_size(px(11.5)).text_color(theme::faint())
             .child(div().flex_1().min_w(px(160.)).child(tr("bench_cases_case")))
             .children(ids.iter().map(|id| div().w(px(200.)).flex_shrink_0().truncate().child(summary.competitor_name(id))));
-        let rows = cases.into_iter().map(|(case, category)| div().flex().items_center().gap(px(8.)).px(px(20.)).py(px(9.)).border_b_1().border_color(theme::border())
+        let rows = cases.into_iter().enumerate().map(|(row, (case, category))| div().flex().items_center().gap(px(8.)).px(px(20.)).py(px(9.)).border_b_1().border_color(theme::border())
             .child(div().flex_1().min_w(px(160.)).flex().items_center().gap(px(8.)).text_size(px(12.5))
                 .child(div().font_family(theme::MONO).text_color(theme::text()).child(case.clone()))
                 .children(super::result::category_tag(category.as_deref())))
-            .children(ids.iter().map(|id| draw(cell(run, Some(detail), &case, id)))));
+            .children(ids.iter().enumerate().map(|(col, id)| draw(cell(run, Some(detail), &case, id)).children(watch(&case, id, row * ids.len() + col))))).collect::<Vec<_>>();
         card.child(div().id("bench-live-grid").overflow_x_scroll().child(div().min_w(px(180. + 208. * ids.len() as f32)).child(header).children(rows)))
     }
 }
 
+/// A sessão de quem está trabalhando no caso agora, pelo resumo da rodada.
+pub(super) fn working_session<'a>(run: &'a RunSummary, case: &str, competitor: &str) -> Option<&'a str> {
+    run.running.iter().find(|r| r.case == case && r.competitor == competitor)?.session.as_deref().filter(|name| !name.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Cell, cell, elapsed};
+    use super::{Cell, cell, elapsed, working_session};
     use crate::api::bench::{Exec, ExecState, RunDetail, RunSummary, RunningExec};
 
     #[test]
@@ -142,6 +162,8 @@ mod tests {
         let done = RunDetail { execs: vec![exec(ExecState::Failed)], ..Default::default() };
         assert_eq!(cell(&RunSummary::default(), Some(&done), "c1", "a"), Cell::Dropped);
         assert_eq!(cell(&RunSummary::default(), None, "c1", "a"), Cell::Missing);
+        run.running[0].session = Some("bench-r1-c1-a".into());
+        assert_eq!((working_session(&run, "c1", "a"), working_session(&run, "c1", "b")), (Some("bench-r1-c1-a"), None));
     }
 
     #[test]

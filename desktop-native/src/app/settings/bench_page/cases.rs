@@ -3,8 +3,10 @@
 //! no servidor (o campo `case` do rascunho) e a conferência também: reabrir a tela relê os dois.
 use super::*;
 use super::super::page_kit::{seg, seg_option};
-use super::result::{bench_card, card_head, category_tag, chip, pct, run_when};
-use crate::api::bench::{CaseCheck, CaseDetail, CaseForm, CheckPhase, Draft, Overview, SuiteCases};
+use super::new_run::{DEFAULT_ENV, Prefill, competitor_label, duration};
+use super::result::{bench_card, card_head, category_tag, chip, pct, run_when, usd};
+use crate::api::bench::{CaseCheck, CaseDetail, CaseForm, CheckPhase, CompetitorEntry, Draft, Estimate, Overview, SuiteCases};
+use gpui_kit::component::checkbox::Checkbox;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -54,6 +56,9 @@ pub(in crate::app) struct CasesUi {
     starting: Remote<()>,
     storing: Remote<()>,
     inputs: Option<CaseInputs>,
+    /// A estimativa por caso de cada competidor na suíte do caso escrito, para o "Rodar este caso em".
+    run_estimate: Remote<Estimate>,
+    run_estimate_for: Option<(u64, Value)>,
 }
 
 /// Os testes do formulário, um por linha, sem vazios.
@@ -165,6 +170,32 @@ impl CasesUi {
     pub(super) fn shown_check(&self) -> Option<&CaseCheck> { self.check.ok().and_then(Option::as_ref) }
 
     pub(super) fn running(&self) -> bool { self.shown_check().is_some_and(|check| check.state == CheckPhase::Running) }
+
+    /// A conferência que passou para o formulário de agora: só com ela o caso salva (e roda).
+    pub(super) fn passed_check(&self, form: &CaseForm) -> Option<&CaseCheck> {
+        self.shown_check().filter(|check| check.state == CheckPhase::Passed && Self::check_matches(check, form))
+    }
+}
+
+/// Os competidores do "Rodar este caso em": os que a pessoa marcou ou, sem mexer, os da Nova rodada; só os da lista.
+pub(super) fn run_on(form: &CaseForm, new_run: &[String], listed: &[CompetitorEntry]) -> Vec<String> {
+    form.run_on.clone().unwrap_or_else(|| new_run.to_vec()).into_iter().filter(|id| listed.iter().any(|c| &c.id == id)).collect()
+}
+
+/// "~US$ 2,80 · ~6 min" por caso: a estimativa da suíte inteira dividida pelos casos que têm base; sem base, `None`.
+pub(super) fn per_case(estimate: &Estimate, id: &str) -> Option<String> {
+    let row = estimate.competitors.iter().find(|c| c.id == id)?;
+    let priced = estimate.cases.saturating_sub(row.unestimated);
+    let timed = estimate.cases.saturating_sub(row.time_unestimated);
+    let cost = (priced > 0).then(|| format!("~{}", usd(row.usd / f64::from(priced))))?;
+    let time = row.agent_s.filter(|_| timed > 0).map(|s| duration(s / f64::from(timed)));
+    Some(time.map_or(cost.clone(), |time| format!("{cost} · {time}")))
+}
+
+/// "Salvar e rodar…": o caso salvo, com os competidores marcados.
+pub(super) fn written_case(check: &CaseCheck, form: &CaseForm, competitors: Vec<String>) -> Prefill {
+    let case = Some(check.case_id.clone()).filter(|id| !id.is_empty()).unwrap_or_else(|| form.id.trim().to_owned());
+    Prefill { suite: form.suite.clone(), cases: vec![case], competitors: Some(competitors), env: None }
 }
 
 /// Os competidores pelo nome curto, para "A e B erraram".
@@ -422,7 +453,68 @@ impl Hangar {
         });
     }
 
-    fn store_bench_case(&mut self, check_id: String, cx: &mut Context<Self>) {
+    /// "Rodar este caso em": os competidores da suíte do caso, marcáveis, com o custo e o tempo por caso; e o que o
+    /// "Salvar e rodar…" põe na Nova rodada (nada sem competidor marcado).
+    fn bench_run_written(&self, check: &CaseCheck, form: &CaseForm, cx: &mut Context<Self>) -> (Div, Option<Prefill>) {
+        let page = &self.settings_ui.bench;
+        let block = div().flex().flex_col().child(label(tr("bench_write_run_on")));
+        let listed = page.new_run.competitors.ok().filter(|_| page.new_run.competitors_for.as_ref().is_some_and(|(_, suite)| suite == &form.suite));
+        let Some(listed) = listed.map(|list| list.competitors.clone()).filter(|list| !list.is_empty()) else {
+            let text = if page.new_run.competitors.loading { tr("loading") } else { tr("bench_write_run_on_none") };
+            return (block.child(hint(text)), None);
+        };
+        let current = page.new_run.current(page.overview.ok()).map(|choice| choice.competitors).unwrap_or_default();
+        let chosen = run_on(form, &current, &listed);
+        let estimate = page.cases.run_estimate.ok();
+        let rows = listed.iter().enumerate().map(|(ix, c)| {
+            let (id, base, on) = (c.id.clone(), chosen.clone(), chosen.contains(&c.id));
+            let cost = estimate.and_then(|e| per_case(e, &c.id)).map_or_else(|| tr("bench_new_no_basis"), |text| tr("bench_write_per_case").replace("{valor}", &text));
+            let check = Checkbox::new(SharedString::from(format!("bench-write-run-{ix}"))).checked(on).accessibility_label(competitor_label(c))
+                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                    let (id, checked, mut list) = (id.clone(), *checked, base.clone());
+                    list.retain(|known| known != &id);
+                    if checked { list.push(id); }
+                    this.edit_bench_case(move |f| f.run_on = Some(list), cx);
+                }));
+            super::new_run::option_row(check, competitor_label(c), Some(cost), false)
+        }).collect::<Vec<_>>();
+        let fill = (!chosen.is_empty()).then(|| written_case(check, form, chosen));
+        (block.children(rows).child(hint(tr("bench_write_run_on_hint"))), fill)
+    }
+
+    /// A lista de competidores e a estimativa por caso que o "Rodar este caso em" mostra, só com a conferência passada.
+    fn ensure_bench_run_written(&mut self, cx: &mut Context<Self>) {
+        let overview = self.settings_ui.bench.overview.ok().cloned();
+        let suite = overview.as_ref().and_then(|o| self.settings_ui.bench.cases.suite_for(o));
+        let form = self.settings_ui.bench.cases.current(suite.as_deref());
+        if form.suite.is_empty() || self.settings_ui.bench.cases.passed_check(&form).is_none() { return; }
+        let connection = self.connection;
+        if self.settings_ui.bench.new_run.competitors_for != Some((connection, form.suite.clone())) {
+            self.load_bench_competitors(form.suite.clone(), cx);
+            return;
+        }
+        let Some(list) = self.settings_ui.bench.new_run.competitors.ok() else { return };
+        let env = self.settings_ui.bench.new_run.current(overview.as_ref()).map_or_else(|| DEFAULT_ENV.to_owned(), |choice| choice.env);
+        let ids: Vec<&String> = list.competitors.iter().filter(|c| c.envs.is_empty() || c.envs.contains(&env)).map(|c| &c.id).collect();
+        if ids.is_empty() { return; }
+        let body = json!({"suite": form.suite, "competitors": ids, "env": env, "repeat": 1, "parallel": 1});
+        if self.settings_ui.bench.cases.run_estimate_for == Some((connection, body.clone())) { return; }
+        let Some(api) = self.api.clone() else { return };
+        let page = &mut self.settings_ui.bench.cases;
+        page.run_estimate_for = Some((connection, body.clone()));
+        let seq = page.run_estimate.start();
+        run_no_window(&self.runtime, async move {
+            api.server_send(reqwest::Method::POST, &["bench", "estimate"], Some(body), TIMEOUT).await
+        }, cx, move |this: &mut Self, result, cx| {
+            let result = result.map_err(|e| failure(&e)).and_then(|v| serde_json::from_value::<Estimate>(v).map_err(|_| tr("invalid_response")));
+            this.settings_ui.bench.cases.run_estimate.finish(seq, result);
+            cx.notify();
+        });
+    }
+
+    /// Salvar: o caso entra na suíte. Com `then` (o "Salvar e rodar…"), a Nova rodada fica preenchida com ele, à espera
+    /// do Começar.
+    fn store_bench_case(&mut self, check_id: String, then: Option<Prefill>, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         let page = &mut self.settings_ui.bench.cases;
         if page.storing.loading { return; }
@@ -433,10 +525,11 @@ impl Hangar {
             let ok = result.is_ok();
             if !this.settings_ui.bench.cases.storing.finish(seq, result.map(|_| ()).map_err(|e| failure(&e))) { return; }
             if ok {
-                this.settings_ui.bench.toast.show(tr("bench_write_saved"), cx);
+                this.settings_ui.bench.toast.show(tr(if then.is_some() { "bench_write_saved_fill" } else { "bench_write_saved" }), cx);
                 this.load_bench_check(cx);
                 this.reload_bench_cases(cx);
                 this.settings_ui.bench.overview_for = None;
+                if let Some(fill) = then { this.bench_prefill(fill, cx); }
             }
             cx.notify();
         });
@@ -448,6 +541,7 @@ impl Hangar {
         if self.settings_ui.bench.cases.check_for != Some(connection) { self.load_bench_check(cx); }
         self.bench_cases_ensure_list(cx);
         self.ensure_bench_case_inputs(window, cx);
+        self.ensure_bench_run_written(cx);
         let top = div().mt(px(20.)).flex().flex_col().gap(px(16.));
         let Some(overview) = self.bench_overview().cloned() else {
             return top.child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading"))).into_any_element();
@@ -471,7 +565,7 @@ impl Hangar {
             None => top = top.child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading"))),
         }
         top = top.child(self.bench_suites_card(&overview, &suite, cx));
-        if let Some(list) = &list { top = top.child(self.bench_cases_table(list)); }
+        if let Some(list) = &list { top = top.child(self.bench_cases_table(list, cx)); }
         top.child(self.bench_write_card(list.as_ref(), &overview, window, cx)).into_any_element()
     }
 
@@ -578,13 +672,13 @@ impl Hangar {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let path = run.clone();
                         this.settings_ui.bench.tab = Tab::NewRun;
-                        this.edit_bench_choice(move |c| { c.suite = path; c.category = "all".into(); }, cx);
+                        this.edit_bench_choice(move |c| { c.suite = path; c.category = "all".into(); c.cases.clear(); }, cx);
                     }))));
         }
         bench_card().child(card_head(tr("bench_cases_suites"), Some(tr("bench_cases_suites_sub")))).child(body)
     }
 
-    fn bench_cases_table(&self, list: &SuiteCases) -> Div {
+    fn bench_cases_table(&self, list: &SuiteCases, cx: &mut Context<Self>) -> Div {
         let name = |id: &str| list.competitors.iter().find(|c| c.id == id).map_or_else(|| id.to_owned(), |c| if c.name.is_empty() { c.id.clone() } else { c.name.clone() });
         let names = list.competitors.iter().map(|c| name(&c.id)).collect::<Vec<_>>().join(" · ");
         let head_cell = |text: String, w: Option<f32>| {
@@ -598,8 +692,9 @@ impl Hangar {
             .child(head_cell(tr("bench_cases_col_repo"), Some(110.)))
             .child(head_cell(tr("bench_cases_col_tests"), Some(52.)))
             .child(head_cell(if names.is_empty() { tr("bench_cases_col_last") } else { tr("bench_cases_col_last_of").replace("{quem}", &names) }, Some(150.)))
-            .child(head_cell(tr("bench_cases_col_state"), Some(84.)));
-        let rows = list.cases.iter().map(|case| {
+            .child(head_cell(tr("bench_cases_col_state"), Some(84.)))
+            .child(div().w(px(64.)).flex_shrink_0());
+        let rows = list.cases.iter().enumerate().map(|(ix, case)| {
             let score = if case.hidden { tr("bench_cases_hidden_score") } else if case.scores.is_empty() { "—".to_owned() } else {
                 list.competitors.iter().map(|c| case.scores.get(&c.id).copied().flatten().map_or_else(|| tr("bench_cases_no_score"), pct)).collect::<Vec<_>>().join(" · ")
             };
@@ -612,6 +707,13 @@ impl Hangar {
                 .child(div().w(px(52.)).flex_shrink_0().text_size(px(12.5)).text_color(theme::text()).child(case.new_tests.to_string()))
                 .child(div().w(px(150.)).flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(score))
                 .child(div().w(px(84.)).flex_shrink_0().child(chip(tr(if approved { "bench_cases_approved" } else { "bench_cases_draft" }), if approved { IconName::Check } else { IconName::Pencil }, !approved)))
+                // Só o aprovado roda: o rascunho do gerador ainda não está em cases/.
+                .child(div().w(px(64.)).flex_shrink_0().flex().justify_end().when(approved, |el| {
+                    let fill = Prefill { suite: list.suite.path.clone(), cases: vec![case.id.clone()], competitors: None, env: None };
+                    el.child(Button::new(SharedString::from(format!("bench-case-run-{ix}"))).small().ghost().label(tr("bench_cases_run"))
+                        .accessibility_label(tr("bench_cases_run_one").replace("{caso}", &case.id))
+                        .on_click(cx.listener(move |this, _, _, cx| this.bench_prefill(fill.clone(), cx))))
+                }))
         }).collect::<Vec<_>>();
         let sub = tr("bench_cases_table_sub").replace("{n}", &list.cases.len().to_string());
         let body = if rows.is_empty() { vec![div().px(px(20.)).py(px(12.)).text_size(px(13.)).text_color(theme::muted()).child(tr("bench_cases_empty"))] } else { rows };
@@ -709,9 +811,15 @@ impl Hangar {
         let can_check = body.is_some() && !running && !page.starting.loading;
         let check_button = Button::new("bench-write-check").label(tr("bench_write_check")).icon(IconName::Play).disabled(!can_check)
             .on_click(cx.listener(move |this, _, _, cx| if let Some(body) = body.clone() { this.start_bench_check(body, cx) }));
+        let run = page.passed_check(form).cloned().map(|check| self.bench_run_written(&check, form, cx));
+        let (run_block, fill) = run.map_or((None, None), |(block, fill)| (Some(block), fill));
         let save_button = Button::new("bench-write-save").primary().label(tr("bench_write_save")).disabled(passed.is_none() || page.storing.loading)
-            .on_click(cx.listener(move |this, _, _, cx| if let Some(id) = passed.clone() { this.store_bench_case(id, cx) }));
-        panel.child(div().mt(px(6.)).flex().flex_wrap().gap(px(8.)).child(check_button).child(save_button))
+            .on_click(cx.listener({ let passed = passed.clone(); move |this, _, _, cx| if let Some(id) = passed.clone() { this.store_bench_case(id, None, cx) } }));
+        let save_run = passed.clone().filter(|_| run_block.is_some()).map(|id| Button::new("bench-write-save-run").ghost().label(tr("bench_write_save_run"))
+            .disabled(fill.is_none() || page.storing.loading)
+            .on_click(cx.listener(move |this, _, _, cx| if let Some(fill) = fill.clone() { this.store_bench_case(id.clone(), Some(fill), cx) })));
+        panel.children(run_block)
+            .child(div().mt(px(6.)).flex().flex_wrap().gap(px(8.)).child(check_button).child(save_button).children(save_run))
             .when(CasesUi::check_body(form).is_none(), |el| el.child(hint(tr("bench_write_missing"))))
     }
 }
@@ -725,9 +833,10 @@ pub(super) fn badge(count: usize) -> Div {
 #[cfg(test)]
 mod tests {
     // Sem `use super::*`: o glob traz o `test` do gpui_kit, que toma o lugar do `#[test]`.
-    use super::CasesUi;
+    use super::{CasesUi, per_case, run_on, written_case};
     use super::super::PageUi;
-    use crate::api::bench::{CaseCheck, CaseForm, CheckPhase, CheckRequest, Draft, ReviewItem, SuiteCases, SuiteRef};
+    use super::super::new_run::Prefill;
+    use crate::api::bench::{CaseCheck, CaseForm, CheckPhase, CheckRequest, CompetitorEntry, Draft, Estimate, EstimateCompetitor, ReviewItem, SuiteCases, SuiteRef};
     use serde_json::json;
 
     fn draft(revision: u64, case: Option<CaseForm>) -> Draft { Draft { revision, request_id: "req-1".into(), new_run: None, case } }
@@ -811,5 +920,29 @@ mod tests {
         changed.prompt.push_str(" Mais.");
         assert!(!CasesUi::check_matches(&check, &changed));
         assert!(CasesUi::check_body(&CaseForm { tests: " \n".into(), ..form }).is_none(), "sem teste não confere");
+    }
+
+    /// "Salvar e rodar…": os competidores marcados no caso (sem mexer, os da Nova rodada que estão na lista) e o caso
+    /// salvo vão para a Nova rodada; o custo por caso sai da média da suíte, e sem base diz que não tem.
+    #[test]
+    fn save_and_run_takes_the_saved_case_and_the_marked_competitors() {
+        crate::i18n::english_in_this_thread(false);
+        let listed = vec![CompetitorEntry { id: "a".into(), ..Default::default() }, CompetitorEntry { id: "b".into(), ..Default::default() }];
+        let mut form = form();
+        assert_eq!(run_on(&form, &["a".to_owned(), "sumiu".to_owned()], &listed), ["a"]);
+        form.run_on = Some(vec!["b".into()]);
+        assert_eq!(run_on(&form, &["a".to_owned()], &listed), ["b"], "a escolha do caso vale sobre a da Nova rodada");
+        form.run_on = Some(Vec::new());
+        assert!(run_on(&form, &["a".to_owned()], &listed).is_empty(), "desmarcar tudo fica desmarcado");
+        let check = CaseCheck { check_id: "chk-1".into(), case_id: "ESCRITO-1".into(), state: CheckPhase::Passed, ..Default::default() };
+        assert_eq!(written_case(&check, &form, vec!["b".into()]),
+            Prefill { suite: "/s/loja".into(), cases: vec!["ESCRITO-1".into()], competitors: Some(vec!["b".into()]), env: None });
+        let estimate = Estimate { cases: 4, competitors: vec![
+            EstimateCompetitor { id: "a".into(), usd: 8., agent_s: Some(1200.), ..Default::default() },
+            EstimateCompetitor { id: "b".into(), unestimated: 4, time_unestimated: 4, ..Default::default() },
+        ], ..Default::default() };
+        let a = per_case(&estimate, "a").unwrap();
+        assert!(a.starts_with("~US$ 2,00") && a.ends_with("~5 min"), "{a}");
+        assert_eq!(per_case(&estimate, "b"), None);
     }
 }

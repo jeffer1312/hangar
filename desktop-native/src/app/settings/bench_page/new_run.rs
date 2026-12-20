@@ -12,7 +12,7 @@ use std::time::Duration;
 const SAVE_AFTER: Duration = Duration::from_millis(600);
 const ESTIMATE_AFTER: Duration = Duration::from_millis(400);
 const ENVS: [&str; 3] = ["clean", "user_no_memory", "user"];
-const DEFAULT_ENV: &str = "user_no_memory";
+pub(super) const DEFAULT_ENV: &str = "user_no_memory";
 /// Cada competidor trabalha ao mesmo tempo, até este limite de sessões abertas na máquina.
 const MAX_PARALLEL: usize = 4;
 /// A partir daqui a semana da assinatura pede atenção.
@@ -32,12 +32,13 @@ pub(in crate::app) struct NewRunUi {
     saving: bool,
     /// A última gravação falhou; a escolha continua na tela e vai na próxima mudança.
     save_error: Option<String>,
-    competitors: Remote<CompetitorList>,
-    competitors_for: Option<(u64, String)>,
+    pub(super) competitors: Remote<CompetitorList>,
+    pub(super) competitors_for: Option<(u64, String)>,
     estimate: Remote<Estimate>,
     estimate_for: Option<(u64, Value)>,
     estimate_wait: u64,
     start: Remote<()>,
+    pub(super) form: super::competitor_form::CompetitorForm,
 }
 
 /// A última rodada da suíte, a mais nova primeiro na lista.
@@ -55,7 +56,7 @@ fn default_choice(overview: &Overview) -> Option<NewRunChoice> {
     let suite = overview.runs.first().map(|run| run.suite_path.clone()).filter(|path| overview.suites.iter().any(|s| &s.path == path))
         .or_else(|| overview.suites.first().map(|s| s.path.clone()))?;
     let competitors = last_run(Some(overview), &suite).map(|run| run.competitors.iter().map(|c| c.id.clone()).collect()).unwrap_or_default();
-    Some(NewRunChoice { suite, category: "all".into(), competitors, env: String::new(), repeat: 1, holdout: false })
+    Some(NewRunChoice { suite, category: "all".into(), competitors, env: String::new(), repeat: 1, holdout: false, cases: Vec::new() })
 }
 
 fn complete(mut choice: NewRunChoice, overview: Option<&Overview>) -> NewRunChoice {
@@ -73,7 +74,20 @@ pub(super) fn estimate_body(choice: &NewRunChoice) -> Option<Value> {
     let mut body = json!({"suite": choice.suite, "competitors": choice.competitors, "env": choice.env, "repeat": choice.repeat.max(1),
         "parallel": parallel(choice), "holdout": choice.holdout});
     if choice.category != "all" { body["category"] = json!(choice.category); }
+    if !choice.cases.is_empty() { body["cases"] = json!(choice.cases); }
     Some(body)
+}
+
+/// O que uma entrada de fora da aba (detalhe, Resultado, Casos, Escrever caso) põe na Nova rodada. Só preenche: quem
+/// começa é a pessoa, no Começar.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Prefill {
+    pub suite: String,
+    pub cases: Vec<String>,
+    /// Sem lista, ficam os competidores já marcados.
+    pub competitors: Option<Vec<String>>,
+    /// O ambiente da rodada de origem, para repetir nas mesmas condições.
+    pub env: Option<String>,
 }
 
 impl NewRunUi {
@@ -119,6 +133,22 @@ impl NewRunUi {
         if seq == self.save_seq { self.dirty = false; }
     }
 
+    /// Troca a escolha pelo que a entrada de fora pediu e marca para gravar; nunca começa nada.
+    pub(super) fn prefill(&mut self, overview: Option<&Overview>, fill: Prefill) -> u64 {
+        let mut choice = self.current(overview).unwrap_or_default();
+        choice.suite = fill.suite;
+        choice.cases = fill.cases;
+        (choice.category, choice.repeat, choice.holdout) = ("all".into(), 1, false);
+        if let Some(competitors) = fill.competitors { choice.competitors = competitors; }
+        if let Some(env) = fill.env.filter(|env| ENVS.contains(&env.as_str())) { choice.env = env; }
+        self.choice = Some(complete(choice, overview));
+        self.dirty = true;
+        self.save_seq += 1;
+        self.save_seq
+    }
+
+    pub(super) fn form_busy(&self) -> bool { self.form.busy() }
+
     /// O Escrever caso gravou o mesmo rascunho: a versão nova vale aqui também, sem mexer na escolha.
     pub(super) fn draft_moved(&mut self, draft: Draft) { self.draft.set(Ok(draft)); }
 
@@ -135,6 +165,14 @@ impl NewRunUi {
 }
 
 impl PageUi {
+    /// Preenche a Nova rodada e vai para ela.
+    pub(super) fn prefill_new_run(&mut self, fill: Prefill) -> u64 {
+        let overview = self.overview.ok().cloned();
+        self.tab = Tab::NewRun;
+        self.open_case = None;
+        self.new_run.prefill(overview.as_ref(), fill)
+    }
+
     /// O Começar respondeu. Começou, ou já havia rodada neste servidor (`409 bench_run_active`): a tela vai para o
     /// andamento dela, com o aviso devolvido.
     pub(super) fn start_answered(&mut self, ok: bool, code: Option<&str>) -> Option<String> {
@@ -144,6 +182,15 @@ impl PageUi {
     }
 }
 
+/// "1 caso escolhido: A" ou "3 casos escolhidos: A, B, C"; muitos, os primeiros e quantos faltam.
+pub(super) fn chosen_cases(cases: &[String]) -> String {
+    const SHOWN: usize = 4;
+    let mut names = cases.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    if cases.len() > SHOWN { names.push_str(&tr("bench_new_cases_more").replace("{n}", &(cases.len() - SHOWN).to_string())); }
+    let key = if cases.len() == 1 { "bench_new_cases_one" } else { "bench_new_cases_many" };
+    tr(key).replace("{n}", &cases.len().to_string()).replace("{casos}", &names)
+}
+
 /// "~55 min" ou "~1h40".
 pub(super) fn duration(seconds: f64) -> String {
     let minutes = (seconds.max(0.) / 60.).round() as u64;
@@ -151,7 +198,7 @@ pub(super) fn duration(seconds: f64) -> String {
     else { tr("bench_about_hours").replace("{h}", &(minutes / 60).to_string()).replace("{m}", &format!("{:02}", minutes % 60)) }
 }
 
-fn effort_label(effort: &str) -> String {
+pub(super) fn effort_label(effort: &str) -> String {
     match effort {
         "low" => tr("bench_effort_low"),
         "medium" => tr("bench_effort_medium"),
@@ -238,7 +285,7 @@ fn hint(text: String) -> Div {
 }
 
 /// Uma opção de marcar: a caixa, o título e a linha de baixo.
-fn option_row(check: Checkbox, title: impl IntoElement, sub: Option<String>, warn: bool) -> Div {
+pub(super) fn option_row(check: Checkbox, title: impl IntoElement, sub: Option<String>, warn: bool) -> Div {
     div().flex().items_start().gap(px(10.)).px(px(12.)).py(px(9.)).mb(px(6.)).rounded(px(10.)).border_1().border_color(theme::border())
         .child(div().mt(px(2.)).child(check))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
@@ -306,6 +353,16 @@ impl Hangar {
     pub(super) fn edit_bench_choice(&mut self, change: impl FnOnce(&mut NewRunChoice), cx: &mut Context<Self>) {
         let overview = self.settings_ui.bench.overview.ok().cloned();
         let Some(seq) = self.settings_ui.bench.new_run.edit(overview.as_ref(), change) else { return };
+        self.save_bench_choice_later(seq, cx);
+    }
+
+    /// A entrada de fora preenche a Nova rodada e troca para ela; a rodada só começa no Começar.
+    pub(super) fn bench_prefill(&mut self, fill: Prefill, cx: &mut Context<Self>) {
+        let seq = self.settings_ui.bench.prefill_new_run(fill);
+        self.save_bench_choice_later(seq, cx);
+    }
+
+    fn save_bench_choice_later(&mut self, seq: u64, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             let _ = this.update(cx, |this, cx| if this.settings_ui.bench.new_run.save_seq == seq { this.save_bench_draft(cx) });
@@ -313,7 +370,7 @@ impl Hangar {
         cx.notify();
     }
 
-    fn load_bench_competitors(&mut self, suite: String, cx: &mut Context<Self>) {
+    pub(super) fn load_bench_competitors(&mut self, suite: String, cx: &mut Context<Self>) {
         if self.api.is_none() { return; }
         let page = &mut self.settings_ui.bench.new_run;
         page.competitors_for = Some((self.connection, suite.clone()));
@@ -394,12 +451,13 @@ impl Hangar {
         if let Some(body) = body.clone() && self.settings_ui.bench.new_run.estimate_for != Some((connection, body.clone())) {
             self.schedule_bench_estimate(body, cx);
         }
-        let left = self.bench_new_choices(&choice, overview.as_ref(), window, cx);
+        let form = self.bench_competitor_form(window, cx);
+        let left = self.bench_new_choices(&choice, overview.as_ref(), form, window, cx);
         let aside = self.bench_new_estimate(server, &choice, body.is_some(), cx);
         (top.child(left).into_any_element(), Some(aside))
     }
 
-    fn bench_new_choices(&self, choice: &NewRunChoice, overview: Option<&Overview>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn bench_new_choices(&self, choice: &NewRunChoice, overview: Option<&Overview>, form: AnyElement, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let page = &self.settings_ui.bench.new_run;
         let suites = overview.map(|o| o.suites.clone()).unwrap_or_default();
         let suite_rows = suites.iter().enumerate().map(|(ix, suite)| {
@@ -418,7 +476,7 @@ impl Hangar {
                 .children(last.map(|text| div().flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child(text)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let path = path.clone();
-                    this.edit_bench_choice(move |c| { c.suite = path; c.category = "all".into(); }, cx);
+                    this.edit_bench_choice(move |c| { c.suite = path; c.category = "all".into(); c.cases.clear(); }, cx);
                 }))
                 .into_any_element()
         }).collect::<Vec<_>>();
@@ -430,6 +488,13 @@ impl Hangar {
                 .on_click(cx.listener(move |this, _, _, cx| this.edit_bench_choice(move |c| c.category = value.into(), cx)))
                 .into_any_element()
         }).collect());
+        let chosen = (!choice.cases.is_empty()).then(|| div().mt(px(8.)).flex().flex_wrap().items_center().gap(px(8.)).text_size(px(12.5))
+            .child(chrome::small_icon(IconName::ListChecks, 14., theme::accent_text()))
+            .child(div().text_color(theme::text()).whitespace_normal().child(chosen_cases(&choice.cases)))
+            .child(Press::new("bench-new-cases-clear").text_color(theme::accent_text()).cursor_pointer()
+                .hover(|s| s.text_color(theme::text())).focus_visible(|s| s.text_color(theme::text()))
+                .child(tr("bench_new_cases_clear"))
+                .on_click(cx.listener(|this, _, _, cx| this.edit_bench_choice(|c| c.cases.clear(), cx)))));
         let estimate = page.estimate.ok();
         let competitors = match &page.competitors.value {
             Some(Ok(list)) if list.competitors.is_empty() => vec![div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal()
@@ -455,7 +520,12 @@ impl Hangar {
                             if checked { c.competitors.push(id); }
                         }, cx);
                     }));
-                option_row(check, competitor_label(c), Some(sub.join(" · ")), !fits || gaps > 0).into_any_element()
+                let (id, name) = (c.id.clone(), competitor_label(c));
+                let remove = (!c.ran).then(|| Button::new(SharedString::from(format!("bench-new-comp-remove-{ix}"))).ghost().small()
+                    .icon(IconName::Trash).accessibility_label(tr("bench_comp_remove").replace("{nome}", &name)).tooltip(tr("bench_comp_remove").replace("{nome}", &name))
+                    .disabled(page.form_busy())
+                    .on_click(cx.listener(move |this, _, window, cx| this.ask_remove_competitor(id.clone(), name.clone(), window, cx))));
+                option_row(check, competitor_label(c), Some(sub.join(" · ")), !fits || gaps > 0).children(remove).into_any_element()
             }).collect(),
             Some(Err(error)) if !page.competitors.loading => vec![settings_alert_banner(theme::Alert::Danger, error.clone()).into_any_element()],
             _ => vec![div().text_size(px(12.5)).text_color(theme::muted()).child(tr("loading")).into_any_element()],
@@ -488,9 +558,11 @@ impl Hangar {
             .children(suite_rows)
             .child(label(tr("bench_new_category")))
             .child(div().flex().child(category))
+            .children(chosen)
             .child(label(tr("bench_new_competitors")))
             .child(hint(tr("bench_new_competitors_hint")).mt(px(-4.)).mb(px(8.)))
             .children(competitors)
+            .child(div().mt(px(2.)).child(form))
             .child(label(tr("bench_new_env")))
             .child(div().flex().child(env))
             .child(hint(env_hint))
@@ -576,9 +648,12 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     // Sem `use super::*`: o glob traz o `test` do gpui_kit, que toma o lugar do `#[test]`.
-    use super::{CostLine, NewRunUi, cost_lines, week_line};
+    use super::{CostLine, NewRunUi, Prefill, chosen_cases, cost_lines, estimate_body, week_line};
     use super::super::{PageUi, Tab};
-    use crate::api::bench::{Competitor, Draft, Estimate, EstimateAccount, EstimateCompetitor, NewRunChoice, Overview, RunState, RunSummary, Suite};
+    use super::super::detail::retry_one;
+    use super::super::result::{Category, case_rows, differing};
+    use crate::api::bench::{CaseCheck, CaseForm, CaseInfo, CheckPhase, Competitor, Draft, Estimate, EstimateAccount, EstimateCompetitor, Exec, ExecState,
+        NewRunChoice, Overview, RunDetail, RunState, RunSummary, Suite};
     use serde_json::json;
 
     fn overview() -> Overview {
@@ -656,6 +731,58 @@ mod tests {
         other_device.receive_draft(seq, Ok(draft(2, "req-7", None)));
         other_device.estimate.set(Ok(estimate()));
         assert_eq!(other_device.start_body(&choice).unwrap()["request_id"], "req-7");
+    }
+
+    /// Rodar só parte: os casos escolhidos vão na estimativa e no Começar; sem escolha, a suíte inteira.
+    #[test]
+    fn the_chosen_cases_go_in_the_estimate_and_read_in_words() {
+        crate::i18n::english_in_this_thread(false);
+        let mut choice = NewRunUi::default().current(Some(&overview())).unwrap();
+        assert!(estimate_body(&choice).unwrap().get("cases").is_none());
+        choice.cases = vec!["C-1".into(), "C-2".into()];
+        assert_eq!(estimate_body(&choice).unwrap()["cases"], json!(["C-1", "C-2"]));
+        assert_eq!(chosen_cases(&["C-1".to_owned()]), "1 caso escolhido: C-1");
+        let many: Vec<String> = (1..=6).map(|n| format!("C-{n}")).collect();
+        assert_eq!(chosen_cases(&many), "6 casos escolhidos: C-1, C-2, C-3, C-4 e mais 2");
+    }
+
+    /// Cada entrada de fora (Rodar de novo só este, repetir só os casos que diferem, Rodar… de um caso, Salvar e
+    /// rodar…) só preenche a Nova rodada e troca para ela: nenhuma começa rodada.
+    #[test]
+    fn every_outside_entry_only_fills_the_new_run_and_never_starts() {
+        let run = RunSummary { run_id: "r1".into(), suite_path: "/s/loja".into(), env: "user".into(), state: RunState::Done,
+            competitors: vec![Competitor { id: "a".into(), name: "A".into() }, Competitor { id: "b".into(), name: "B".into() }], ..Default::default() };
+        let exec = |case: &str, competitor: &str, pct: Option<f64>| Exec { exec_id: format!("{case}__{competitor}"), case: case.into(), competitor: competitor.into(),
+            state: if pct.is_some() { ExecState::Done } else { ExecState::Failed }, pct, ..Default::default() };
+        let dropped = exec("C-3", "b", None);
+        let detail = RunDetail { execs: vec![exec("C-1", "a", Some(80.)), exec("C-1", "b", Some(60.)), exec("C-2", "a", Some(50.)), exec("C-2", "b", Some(50.)),
+            exec("C-3", "a", Some(70.)), dropped.clone()], cases: ["C-1", "C-2", "C-3"].iter().map(|c| CaseInfo { case: (*c).into(), ..Default::default() }).collect(),
+            ..Default::default() };
+        let ids = vec!["a".to_owned(), "b".to_owned()];
+        let differ = differing(&run, &case_rows(&detail, &ids, Category::All), &ids).unwrap();
+        assert_eq!((differ.cases.clone(), differ.competitors.clone(), differ.env.clone()), (vec!["C-1".to_owned()], Some(ids.clone()), Some("user".to_owned())));
+        let retry = retry_one(&run, &dropped);
+        assert_eq!((retry.cases.clone(), retry.competitors.clone()), (vec!["C-3".to_owned()], Some(vec!["b".to_owned()])));
+        let check = CaseCheck { case_id: "ESCRITO-1".into(), state: CheckPhase::Passed, ..Default::default() };
+        let written = super::super::cases::written_case(&check, &CaseForm { suite: "/s/loja".into(), ..Default::default() }, vec!["b".into()]);
+        let one = Prefill { suite: "/s/loja".into(), cases: vec!["C-2".into()], competitors: None, env: None };
+        for fill in [retry, differ, one, written] {
+            let mut page = PageUi::default();
+            let seq = page.overview.start();
+            page.receive_overview("pc", seq, Ok(overview()));
+            let seq = page.new_run.draft.start();
+            page.new_run.receive_draft(seq, Ok(draft(2, "req-1", None)));
+            page.new_run.estimate.set(Ok(estimate()));
+            page.prefill_new_run(fill.clone());
+            assert_eq!(page.tab, Tab::NewRun);
+            let choice = page.new_run.current(page.overview.ok()).unwrap();
+            assert_eq!((&choice.suite, &choice.cases, choice.repeat), (&fill.suite, &fill.cases, 1));
+            assert_eq!(choice.competitors, fill.competitors.clone().unwrap_or_else(|| vec!["a".to_owned()]), "sem lista, ficam os marcados");
+            assert_eq!(choice.env, fill.env.clone().unwrap_or_else(|| "clean".to_owned()));
+            assert!(!page.new_run.start.loading && page.new_run.start.value.is_none(), "nada começou: só o Começar manda o POST runs");
+            assert_eq!(page.new_run.save_body().unwrap()["new_run"]["cases"], json!(fill.cases), "a escolha vai para o rascunho do servidor");
+        }
+        assert!(differing(&run, &case_rows(&RunDetail::default(), &ids, Category::All), &ids).is_none(), "sem caso diferente, nada a repetir");
     }
 
     #[test]

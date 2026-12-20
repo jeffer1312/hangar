@@ -3,7 +3,8 @@
 use super::*;
 use super::super::page_kit::{seg, seg_option};
 use super::result::{category_tag, competitor_ids, minutes, mtok, pct, usd};
-use crate::api::bench::{CaseInfo, Exec, ExecDetail, RunDetail, RunSummary};
+use super::new_run::Prefill;
+use crate::api::bench::{CaseInfo, Exec, ExecDetail, ExecState, RunDetail, RunSummary};
 
 const ASIDE_WIDTH: f32 = 460.;
 const FILES_SHOWN: usize = 6;
@@ -64,7 +65,7 @@ impl Hangar {
         let body = match (&exec, &page.exec.value) {
             (None, _) => div().mt(px(16.)).text_size(px(13.)).text_color(theme::muted()).child(tr("bench_detail_no_exec")).into_any_element(),
             (Some(exec), Some(Ok(d))) if !page.exec.loading || page.exec_for.as_ref().is_some_and(|(_, e)| e == &exec.exec_id) =>
-                self.bench_exec_body(exec, d, &suspects, other, cx).into_any_element(),
+                self.bench_exec_body(run, exec, d, &suspects, other, cx).into_any_element(),
             (Some(_), Some(Err(error))) if !page.exec.loading => div().mt(px(16.)).child(settings_alert_banner(theme::Alert::Danger, error.clone())).into_any_element(),
             _ => div().mt(px(16.)).text_size(px(13.)).text_color(theme::muted()).child(tr("loading")).into_any_element(),
         };
@@ -72,7 +73,7 @@ impl Hangar {
             .px(px(20.)).py(px(20.)).child(head).child(body).into_any_element()
     }
 
-    fn bench_exec_body(&self, exec: &Exec, d: &ExecDetail, suspects: &[String], other: Option<String>, cx: &mut Context<Self>) -> Div {
+    fn bench_exec_body(&self, run: &RunSummary, exec: &Exec, d: &ExecDetail, suspects: &[String], other: Option<String>, cx: &mut Context<Self>) -> Div {
         let graded = exec.graded();
         let time = d.agent_s.or(exec.agent_s).map(minutes).unwrap_or_else(|| "—".into());
         let cost = d.cost_usd.or(exec.cost_usd).map(usd).unwrap_or_else(|| "—".into());
@@ -94,6 +95,12 @@ impl Hangar {
                     .child(chrome::small_icon(IconName::CircleAlert, 15., theme::danger_text()))
                     .child(div().flex_1().child(tr("bench_detail_dropped"))))
                 .children(reason.map(|r| div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(r))));
+            if exec.state == ExecState::Failed {
+                let fill = retry_one(run, exec);
+                body = body.child(div().mb(px(12.)).flex().child(Button::new("bench-retry-one").ghost().small().icon(IconName::RotateCcw)
+                    .label(tr("bench_detail_retry_one"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.bench_prefill(fill.clone(), cx)))));
+            }
         }
         body = body.child(div().flex().flex_wrap().gap(px(8.)).children(tiles.into_iter().map(|(v, l)| tile(v, l))));
         if graded.is_some() {
@@ -155,6 +162,11 @@ impl Hangar {
         }
         body
     }
+}
+
+/// "Rodar de novo só este": o caso e o competidor da execução que caiu, no ambiente da rodada dela.
+pub(super) fn retry_one(run: &RunSummary, exec: &Exec) -> Prefill {
+    Prefill { suite: run.suite_path.clone(), cases: vec![exec.case.clone()], competitors: Some(vec![exec.competitor.clone()]), env: Some(run.env.clone()) }
 }
 
 #[cfg(test)]
