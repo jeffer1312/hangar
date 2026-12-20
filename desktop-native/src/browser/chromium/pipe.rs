@@ -571,6 +571,18 @@ impl Browser {
         shared
     }
 
+    /// Propaga cookies externos (exceto loopback) para contextos remotos já prontos (`peek`, sem espera circular).
+    pub async fn seed_resolved_proxied(&self, cookies: &[Value]) {
+        let external: Vec<Value> = cookies.iter().filter(|c| !is_loopback_cookie(c)).cloned().collect();
+        if external.is_empty() { return; }
+        let contexts: Vec<String> = self.proxied.borrow().values()
+            .filter_map(|c| c.peek()?.as_ref().ok().cloned())
+            .collect();
+        for ctx in contexts {
+            set_context_cookies(self, Some(&ctx), &external).await;
+        }
+    }
+
     /// Espelha cookies trazidos manualmente (exceto loopback) no perfil principal em disco e nos contextos remotos
     /// ativos, para que nunca se percam ao reiniciar o app nem ao alternar entre usuário e agente.
     pub async fn mirror_cookies(self: &Rc<Self>, cookies: &[Value]) {

@@ -70,11 +70,17 @@ struct UpdateBody {
     enabled: bool,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InstallBody {
     #[serde(default = "default_enable")]
     enable: bool,
+}
+
+impl Default for InstallBody {
+    fn default() -> Self {
+        Self { enable: default_enable() }
+    }
 }
 
 fn default_enable() -> bool {
@@ -108,6 +114,7 @@ pub async fn handle(
     let hangar_dir = st.hangar_dir.clone();
     let home = st.accounts.env.home.clone();
     let enabled = parsed.enabled;
+    INSTALLER.note_config_change();
     let saved = tokio::task::spawn_blocking(move || -> std::io::Result<detect::Detection> {
         super::save_enabled(&hangar_dir, enabled)?;
         if enabled {
@@ -118,8 +125,8 @@ pub async fn handle(
     .await;
     match saved {
         Ok(Ok(det)) => {
-            // Se o navegador já está instalado mas falta só a CLI, dispara a instalação da CLI em background sem outro clique.
-            if enabled && det.state.installed() && det.cli_path.is_none() && !INSTALLER.busy() {
+            // Se o navegador já está instalado mas falta a CLI ou a skill, dispara a instalação complementar em background.
+            if enabled && det.state.installed() && (det.cli_path.is_none() || !det.skill_installed) && !INSTALLER.busy() {
                 let _ = INSTALLER.start_cli_only(st.accounts.env.home.clone(), st.hangar_dir.clone());
             }
             match status_payload(&st).await {
@@ -166,5 +173,17 @@ pub async fn handle_install(
             Err(response) => response,
         },
         Err(Busy) => error_response(StatusCode::CONFLICT, "ardia_install_busy", "já existe uma instalação do Ardia em andamento"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_body_empty_and_empty_object_default_to_enable_true() {
+        assert!(InstallBody::default().enable);
+        assert!(serde_json::from_str::<InstallBody>("{}").unwrap().enable);
+        assert!(!serde_json::from_str::<InstallBody>(r#"{"enable":false}"#).unwrap().enable);
     }
 }

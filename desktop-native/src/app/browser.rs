@@ -2554,25 +2554,37 @@ impl BrowserPanel {
 
     #[cfg(not(target_os = "macos"))]
     fn auto_login_enabled() -> bool {
-        let a = crate::appearance::get();
-        a.auto_browser_login || a.ardia_browser
+        crate::appearance::get().auto_browser_login
     }
 
     /// Pedido do agente: só a linha desenhada pelo app aprova. Clique do agente cai na página (pela depuração) e o
-    /// celular só vê a página, então nenhum dos dois alcança esta linha. Com o Beta do Ardia ou `auto_browser_login`
-    /// ligado, aprova direto sem mostrar a faixa de confirmação.
+    /// celular só vê a página, então nenhum dos dois alcança esta linha. Com `auto_browser_login` ligado no Beta,
+    /// aprova direto sem mostrar a faixa de confirmação.
     #[cfg(not(target_os = "macos"))]
     pub(super) fn request_login(&mut self, site: Option<String>, reply: futures::channel::oneshot::Sender<crate::browser::control::Reply>,
         cx: &mut Context<Self>) {
         let site = site.or_else(|| self.page_site());
-        if Self::auto_login_enabled() && let Some(cdp) = self.cdp.clone() {
-            if let Some((_, old)) = self.login_reply.replace((site.clone(), reply)) {
-                let _ = old.send(crate::browser::control::Reply::Error("login_not_finished", "erro: outro pedido de login foi aprovado no lugar".into()));
+        if Self::auto_login_enabled() {
+            if let Some(cdp) = self.cdp.clone() {
+                if let Some((_, old)) = self.login_reply.replace((site.clone(), reply)) {
+                    let _ = old.send(crate::browser::control::Reply::Error("login_not_finished", "erro: outro pedido de login foi aprovado no lugar".into()));
+                }
+                self.import_site = site;
+                self.login_hint = None;
+                self.import_chrome_login_with(cdp, cx);
+                return;
             }
-            self.import_site = site;
-            self.login_hint = None;
-            self.import_chrome_login_with(cdp, cx);
-            return;
+            if self.starting.is_some() {
+                if let Some((_, old)) = self.login_reply.replace((site.clone(), reply)) {
+                    let _ = old.send(crate::browser::control::Reply::Error("login_not_finished", "erro: outro pedido de login foi aprovado no lugar".into()));
+                }
+                self.import_site = site;
+                self.login_hint = None;
+                self.import_pending = true;
+                self.cookies_status = Some(tr("browser_cookies_starting"));
+                cx.notify();
+                return;
+            }
         }
         if let Some((_, old)) = self.login_request.replace((site, reply)) {
             let _ = old.send(crate::browser::control::Reply::Error("login_not_finished", "erro: outro pedido de login substituiu este".into()));
@@ -2653,13 +2665,20 @@ impl BrowserPanel {
                     return;
                 }
             }
-            // Perfil salvo de uma escolha anterior (Chrome, Ardia, Firefox…): reaproveita sem perguntar toda vez.
-            if let Some(saved) = crate::appearance::cookie_source()
-                && let Some(pos) = sources.iter().position(|s| s.label == saved)
-            {
-                let chosen = sources.remove(pos);
-                self.read_disk_cookies(chosen, cx);
-                return;
+            // Perfil salvo de uma escolha anterior (identidade pelo caminho do banco; rótulo legado só se for único).
+            if let Some(saved) = crate::appearance::cookie_source() {
+                let matched = sources.iter().position(|s| s.id() == saved).or_else(|| {
+                    let by_label: Vec<usize> = sources.iter().enumerate()
+                        .filter(|(_, s)| s.label == saved)
+                        .map(|(i, _)| i)
+                        .collect();
+                    (by_label.len() == 1).then_some(by_label[0])
+                });
+                if let Some(pos) = matched {
+                    let chosen = sources.remove(pos);
+                    self.read_disk_cookies(chosen, cx);
+                    return;
+                }
             }
             if sources.len() == 1 || (self.login_reply.is_some() && Self::auto_login_enabled() && !sources.is_empty()) {
                 self.read_disk_cookies(sources.remove(0), cx);
@@ -2692,9 +2711,9 @@ impl BrowserPanel {
     /// Lê os cookies do perfil escolhido em thread de fundo (cópia do banco e `sqlite3`).
     #[cfg(target_os = "linux")]
     fn read_disk_cookies(&mut self, source: crate::browser::chrome_import::disk::Source, cx: &mut Context<Self>) {
-        // Guarda o perfil escolhido (Chrome, Ardia, Firefox…) quando veio do seletor, para não perguntar toda vez.
+        // Guarda a identidade estável do perfil escolhido (caminho do banco) para não perguntar toda vez.
         if !self.cookie_sources.is_empty() && !source.label.is_empty() {
-            crate::appearance::remember_cookie_source(&source.label);
+            crate::appearance::remember_cookie_source(&source.id());
         }
         self.cookie_sources.clear();
         let Some(cdp) = self.cdp.clone() else {

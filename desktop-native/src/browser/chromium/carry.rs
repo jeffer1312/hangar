@@ -176,6 +176,9 @@ pub async fn sync_ardia(browser: Rc<Browser>, profile: PathBuf, ardia_db: PathBu
         eprintln!("[nav] cookies do Ardia: o Chromium fechou durante a sincronizacao");
         return;
     }
+    if written > 0 {
+        browser.seed_resolved_proxied(&lasting).await;
+    }
     eprintln!("[nav] cookies do Ardia: {written} de {total} sincronizados, {fleeting} de sessao ou vencidos, {locked} sem chave");
     // Se algum cookie veio trancado pelo chaveiro (`locked > 0`), não grava o carimbo para tentar de novo depois que
     // o chaveiro destrancar.

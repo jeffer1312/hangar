@@ -2,6 +2,14 @@
 use super::*;
 use serde::Deserialize;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArdiaOp {
+    Read,
+    Poll,
+    Save,
+    Reconcile,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub(super) struct ArdiaJob {
     pub kind: String,
@@ -139,17 +147,23 @@ impl Hangar {
     /// Lê o estado do Ardia no servidor conectado (uma vez por conexão, e a cada 1 s durante uma instalação).
     pub(in crate::app) fn ask_ardia_status(&mut self, cx: &mut Context<Self>) {
         if self.settings_ui.ardia_status.as_ref().is_some_and(|(connection, _)| *connection == self.connection) { return; }
-        self.fetch_ardia_status(cx);
+        self.fetch_ardia_status(ArdiaOp::Read, cx);
     }
 
-    fn fetch_ardia_status(&mut self, cx: &mut Context<Self>) {
+    /// Revalida o estado do Ardia sem apagar o último valor conhecido (reconexão ou reabertura do Beta).
+    pub(in crate::app) fn refresh_ardia_status(&mut self, cx: &mut Context<Self>) {
+        if self.settings_ui.ardia_saving == Some(self.connection) { return; }
+        self.fetch_ardia_status(ArdiaOp::Read, cx);
+    }
+
+    fn fetch_ardia_status(&mut self, op: ArdiaOp, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
         let connection = self.connection;
         if self.settings_ui.ardia_status.as_ref().is_none_or(|(owner, _)| *owner != connection) {
             self.settings_ui.ardia_status = Some((connection, None));
         }
         let task = self.runtime.spawn(async move { api.server_read(&["ardia"], &[], 10).await });
-        self.handle_ardia_reply(connection, task, false, cx);
+        self.handle_ardia_reply(connection, task, op, cx);
     }
 
     fn toggle_ardia(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -162,7 +176,7 @@ impl Hangar {
         let task = self.runtime.spawn(async move {
             api.server_send(reqwest::Method::PUT, &["ardia"], Some(serde_json::json!({"enabled": on})), 15).await
         });
-        self.handle_ardia_reply(connection, task, true, cx);
+        self.handle_ardia_reply(connection, task, ArdiaOp::Save, cx);
     }
 
     fn install_ardia(&mut self, cx: &mut Context<Self>) {
@@ -175,21 +189,27 @@ impl Hangar {
         let task = self.runtime.spawn(async move {
             api.server_send(reqwest::Method::POST, &["ardia", "install"], Some(serde_json::json!({"enable": true})), 15).await
         });
-        self.handle_ardia_reply(connection, task, true, cx);
+        self.handle_ardia_reply(connection, task, ArdiaOp::Save, cx);
     }
 
-    fn handle_ardia_reply(&self, connection: u64, task: tokio::task::JoinHandle<Result<serde_json::Value, crate::api::Failure>>, save: bool, cx: &mut Context<Self>) {
+    fn handle_ardia_reply(&self, connection: u64, task: tokio::task::JoinHandle<Result<serde_json::Value, crate::api::Failure>>, op: ArdiaOp, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let result = task.await.unwrap_or_else(|error| Err(crate::api::Failure::local(error.to_string())));
             let _ = this.update(cx, |this, cx| {
+                let save = matches!(op, ArdiaOp::Save);
                 if save && this.settings_ui.ardia_saving == Some(connection) { this.settings_ui.ardia_saving = None; }
                 if this.connection != connection { cx.notify(); return; }
                 match result.and_then(|value| serde_json::from_value::<ArdiaStatus>(value).map_err(|e| crate::api::Failure::local(format!("invalid_response: {e}")))) {
                     Ok(status) => {
                         let running = status.running();
                         let enabled = status.enabled;
+                        let changed = this.settings_ui.ardia_status.as_ref()
+                            .and_then(|(c, prev)| (*c == connection).then_some(prev.as_ref()).flatten())
+                            .is_none_or(|prev| prev.enabled != status.enabled || prev.state != status.state || prev.running() != running);
                         this.settings_ui.ardia_status = Some((connection, Some(status)));
-                        this.settings_ui.ardia_error = None;
+                        if !matches!(op, ArdiaOp::Reconcile) || running || changed {
+                            this.settings_ui.ardia_error = None;
+                        }
                         // Só sincroniza a escolha local do app desktop com o servidor desta mesma máquina.
                         if this.api.as_ref().is_some_and(Api::is_loopback) {
                             let mut next = appearance::get();
@@ -207,20 +227,32 @@ impl Hangar {
                     Err(error) => {
                         this.settings_ui.ardia_poll = None;
                         let msg = if error.status == Some(404) { tr("settings_ardia_beta_server_old") } else { Hangar::fetch_failure(&error) };
-                        this.settings_ui.ardia_error = Some((connection, msg));
                         let still_running = this.settings_ui.ardia_status.as_ref()
                             .is_some_and(|(c, s)| *c == connection && s.as_ref().is_some_and(ArdiaStatus::running));
-                        if error.status != Some(404) && still_running {
-                            // Falha transitória durante download: retenta em 3 s em vez de travar "Instalando…".
+                        if matches!(op, ArdiaOp::Poll) && error.status != Some(404) && still_running {
+                            // Falha transitória só no acompanhamento: mantém o progresso visível e registra no log.
+                            let line = format!("[ardia] acompanhamento da instalação falhou: {msg}");
+                            eprintln!("{line}");
+                            crate::log_line(&line);
                             this.schedule_ardia_poll(connection, Duration::from_secs(3), cx);
-                        } else if error.status != Some(404) && this.settings_ui.ardia_status.as_ref().is_some_and(|(c, s)| *c == connection && s.is_none()) {
-                            cx.spawn(async move |this, cx| {
-                                cx.background_executor().timer(Duration::from_secs(30)).await;
-                                this.update(cx, |this, cx| if this.settings_ui.ardia_status.as_ref().is_some_and(|(c, s)| *c == connection && s.is_none()) {
-                                    this.settings_ui.ardia_status = None;
-                                    cx.notify();
-                                }).ok();
-                            }).detach();
+                        } else {
+                            if !matches!(op, ArdiaOp::Reconcile) {
+                                this.settings_ui.ardia_error = Some((connection, msg));
+                            }
+                            if save && error.status != Some(404) {
+                                // Resultado incerto de PUT/POST (ex.: resposta perdida após iniciar instalação): reconcilia via GET.
+                                this.fetch_ardia_status(ArdiaOp::Reconcile, cx);
+                            } else if error.status != Some(404) && still_running {
+                                this.schedule_ardia_poll(connection, Duration::from_secs(3), cx);
+                            } else if error.status != Some(404) && this.settings_ui.ardia_status.as_ref().is_some_and(|(c, s)| *c == connection && s.is_none()) {
+                                cx.spawn(async move |this, cx| {
+                                    cx.background_executor().timer(Duration::from_secs(30)).await;
+                                    this.update(cx, |this, cx| if this.settings_ui.ardia_status.as_ref().is_some_and(|(c, s)| *c == connection && s.is_none()) {
+                                        this.settings_ui.ardia_status = None;
+                                        cx.notify();
+                                    }).ok();
+                                }).detach();
+                            }
                         }
                     }
                 }
@@ -234,7 +266,7 @@ impl Hangar {
             cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |this, cx| {
                 if this.connection != connection { return; }
-                this.fetch_ardia_status(cx);
+                this.fetch_ardia_status(ArdiaOp::Poll, cx);
             });
         }));
     }

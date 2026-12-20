@@ -67,12 +67,11 @@ pub fn detect_with_path(home: &Path, hangar_dir: &Path, path_env: Option<&OsStr>
     }
 }
 
+/// Plataformas com instalação completa em um clique (navegador + CLI `ardia`).
 pub fn platform_supported() -> bool {
     matches!(
         (std::env::consts::OS, std::env::consts::ARCH),
-        ("linux", "x86_64" | "aarch64")
-            | ("macos", "aarch64" | "x86_64")
-            | ("windows", "x86_64" | "aarch64")
+        ("linux", "x86_64" | "aarch64") | ("macos", "aarch64" | "x86_64")
     )
 }
 

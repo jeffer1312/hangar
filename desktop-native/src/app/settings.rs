@@ -169,6 +169,23 @@ const APPEARANCE_ROWS: [(&str, Option<&str>); 45] = [
     ("settings_session_order", Some("settings_session_order_hint")),
 ];
 
+#[cfg(not(target_os = "macos"))]
+const BETA_ROWS: &[(&str, Option<&str>)] = &[
+    ("settings_central_beta", Some("settings_central_beta_hint")),
+    ("settings_conversation_beta", Some("settings_conversation_beta_hint")),
+    ("settings_code_mode", Some("settings_code_mode_hint")),
+    ("settings_ardia_beta", Some("settings_ardia_beta_hint")),
+    ("settings_auto_browser_login", Some("settings_auto_browser_login_desc")),
+];
+
+#[cfg(target_os = "macos")]
+const BETA_ROWS: &[(&str, Option<&str>)] = &[
+    ("settings_central_beta", Some("settings_central_beta_hint")),
+    ("settings_conversation_beta", Some("settings_conversation_beta_hint")),
+    ("settings_code_mode", Some("settings_code_mode_hint")),
+    ("settings_ardia_beta", Some("settings_ardia_beta_hint")),
+];
+
 /// Linhas das outras páginas prontas, no mesmo formato.
 const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
     // As entradas de Máquinas do web (`BuscaConfig.svelte`); a busca só abre a página, sem abrir o detalhe.
@@ -190,7 +207,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("settings_delivery_mode", Some("settings_delivery_mode_search")),
         ("settings_tray", Some("settings_tray_desc")), ("settings_chrome_autofill", Some("settings_chrome_autofill_desc")),
         ("settings_full_chrome", Some("settings_full_chrome_desc"))]),
-    (Page::Beta, &[("settings_central_beta", Some("settings_central_beta_hint")), ("settings_conversation_beta", Some("settings_conversation_beta_hint")), ("settings_code_mode", Some("settings_code_mode_hint")), ("settings_ardia_beta", Some("settings_ardia_beta_hint")), ("settings_auto_browser_login", Some("settings_auto_browser_login_desc"))]),
+    (Page::Beta, BETA_ROWS),
     (Page::Assistant, &[("assistant_page_instructions_title", Some("assistant_page_instructions_sub")), ("assistant_page_where_title", Some("assistant_page_where_sub")),
         ("assistant_page_apps_title", None), ("assistant_page_when_title", None), ("assistant_page_model_title", None), ("assistant_engines_title", Some("assistant_engines_sub")), ("assistant_page_activity_title", None)]),
     (Page::Sessions, &[("settings_auto_hide_label", None), ("settings_sleep_title", Some("settings_sleep_hint"))]),

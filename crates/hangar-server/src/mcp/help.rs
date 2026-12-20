@@ -279,37 +279,43 @@ Falta de tool não quer dizer que o Hangar não faz: o app chama rotas do servid
 ];
 
 /// Índice de tópicos quando `hangar_help` é chamado sem argumento (ou com tópico desconhecido).
-pub(crate) fn index() -> String {
+pub(crate) fn index_with_ardia(show_ardia: bool) -> String {
     let mut out = String::from("Tópicos disponíveis em `hangar_help(topic)` (aceita também o nome de qualquer tool):\n");
-    for entry in ENTRIES {
+    for entry in ENTRIES.iter().filter(|e| show_ardia || e.topic != "ardia") {
         let _ = writeln!(out, "- `{}`: {}", entry.topic, entry.summary);
     }
     out
 }
 
 /// Busca o guia detalhado por tópico/tool/alias exato, parcial em tópico/tool/alias ou parcial no resumo (case-insensitive Unicode).
-pub(crate) fn lookup(topic: Option<&str>) -> String {
+pub(crate) fn lookup_with_ardia(topic: Option<&str>, show_ardia: bool) -> String {
+    let visible = |e: &&HelpEntry| show_ardia || e.topic != "ardia";
     let raw = topic.map(str::trim).unwrap_or("");
     let needle = raw.to_lowercase();
     if needle.is_empty() || matches!(needle.as_str(), "list" | "index" | "all" | "hangar_help") {
-        return index();
+        return index_with_ardia(show_ardia);
     }
-    if let Some(entry) = ENTRIES.iter().find(|e| {
+    if let Some(entry) = ENTRIES.iter().filter(visible).find(|e| {
         e.topic == needle || e.tools.contains(&needle.as_str()) || e.aliases.contains(&needle.as_str())
     }) {
         return entry.doc.to_owned();
     }
-    if let Some(entry) = ENTRIES.iter().find(|e| {
+    if let Some(entry) = ENTRIES.iter().filter(visible).find(|e| {
         e.topic.contains(&needle)
             || e.tools.iter().any(|t| t.contains(&needle))
             || e.aliases.iter().any(|a| a.contains(&needle))
     }) {
         return entry.doc.to_owned();
     }
-    if let Some(entry) = ENTRIES.iter().find(|e| e.summary.to_lowercase().contains(&needle)) {
+    if let Some(entry) = ENTRIES.iter().filter(visible).find(|e| e.summary.to_lowercase().contains(&needle)) {
         return entry.doc.to_owned();
     }
-    format!("Tópico \"{raw}\" não encontrado.\n\n{}", index())
+    format!("Tópico \"{raw}\" não encontrado.\n\n{}", index_with_ardia(show_ardia))
+}
+
+#[cfg(test)]
+pub(crate) fn lookup(topic: Option<&str>) -> String {
+    lookup_with_ardia(topic, true)
 }
 
 /// Guia completo associado a uma tool, se ela possui documentação sob demanda em `hangar_help`.
@@ -345,5 +351,7 @@ mod tests {
         assert!(lookup(Some("memória")).starts_with("# Memória"), "consulta 'memória' deve achar memory");
         assert_eq!(lookup(Some("hangar_help")), idx, "hangar_help deve devolver o índice");
         assert!(lookup(Some("inexistente_xyz")).contains("não encontrado"));
+        assert!(!lookup_with_ardia(None, false).contains("`ardia`"));
+        assert!(lookup_with_ardia(Some("ardia"), false).contains("não encontrado"));
     }
 }

@@ -149,15 +149,36 @@ impl Hangar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_browser_url_outside_inner(key, url, from_remote_view, false, window, cx);
+    }
+
+    fn open_browser_url_outside_inner(
+        &mut self,
+        key: &str,
+        url: String,
+        from_remote_view: bool,
+        cowatch_ardia: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open_now = |this: &mut Self, target: &str, cx: &mut Context<Self>| {
+            if cowatch_ardia {
+                if (target.starts_with("http://") || target.starts_with("https://")) && launch_ardia_gui(Some(target)) {
+                    this.send_ardia_cowatch_prompt(key, cx);
+                }
+            } else {
+                open_in_preferred_browser(target, cx);
+            }
+        };
         let Some((server, _)) = key.rsplit_once("::") else {
-            return open_in_preferred_browser(&url, cx);
+            return open_now(self, &url, cx);
         };
         let remote_api = owner_server(&self.servers, server)
             .then(|| self.machine_api(server))
             .flatten()
             .filter(|api| !api.is_loopback());
         let (Some(api), Some(target)) = (remote_api, loopback_open_target(&url)) else {
-            return open_in_preferred_browser(&url, cx);
+            return open_now(self, &url, cx);
         };
         // Se o clique saiu de uma janela destacada, mostra eventual erro lá (caindo para a principal se fechou).
         let notify_handle = self.side.detached_browsers
@@ -174,14 +195,15 @@ impl Hangar {
         // No Windows/macOS o navegador embutido local já navega na porta local encaminhada; o remoto mostra a porta de lá.
         let server_id = api.identity();
         if !from_remote_view && cfg!(not(target_os = "linux")) && already_forwarded_local(&self.ports.forwards.list(&server_id), port) {
-            return open_in_preferred_browser(&url, cx);
+            return open_now(self, &url, cx);
         }
         let existed = self.ports.forwards.local_for_host(&server_id, port, host).is_some();
         let Some(opening) = self.forward_port_for(server, port, host, Some(key.to_owned()), false, cx) else {
-            return open_in_preferred_browser(&url, cx);
+            return open_now(self, &url, cx);
         };
         let token = self.server_token(server);
         let runtime = self.runtime.handle().clone();
+        let cowatch_key = key.to_owned();
         cx.spawn_in(window, async move |this, cx| {
             match opening.wait().await {
                 Some(Ok(local)) => {
@@ -195,7 +217,13 @@ impl Hangar {
                             }).unwrap_or(false);
                             if still_active {
                                 let target = replace_port(parsed, local);
-                                let _ = cx.update(|_, cx| open_in_preferred_browser(&target, cx));
+                                if cowatch_ardia {
+                                    if launch_ardia_gui(Some(&target)) {
+                                        let _ = this.update(cx, |this, cx| this.send_ardia_cowatch_prompt(&cowatch_key, cx));
+                                    }
+                                } else {
+                                    let _ = cx.update(|_, cx| open_in_preferred_browser(&target, cx));
+                                }
                             }
                         }
                         Ok(Err(error)) => {
@@ -224,7 +252,13 @@ impl Hangar {
                 }
                 // Servidor é esta mesma máquina acessada por outro endereço (ex.: Tailscale): abre direto.
                 Some(Err(OpenError::SameMachine)) => {
-                    let _ = cx.update(|_, cx| open_in_preferred_browser(&url, cx));
+                    if cowatch_ardia {
+                        if launch_ardia_gui(Some(&url)) {
+                            let _ = this.update(cx, |this, cx| this.send_ardia_cowatch_prompt(&cowatch_key, cx));
+                        }
+                    } else {
+                        let _ = cx.update(|_, cx| open_in_preferred_browser(&url, cx));
+                    }
                 }
                 Some(Err(error)) => {
                     let msg = tr("browser_open_out_failed").replace("{error}", &open_text(error));
@@ -235,17 +269,20 @@ impl Hangar {
         }).detach();
     }
 
-    /// Botão "Ver junto no Ardia": abre a URL atual (ou a janela do Ardia) e envia direto para o agente acompanhar
-    /// a aba ativa do usuário no Ardia, sem mexer no campo de texto nem exigir Enter.
+    /// Botão "Ver junto no Ardia": abre a URL atual (ou a janela do Ardia) e só envia o pedido de acompanhamento ao
+    /// agente depois de confirmar que o Ardia abriu (incluindo conclusão do túnel em URL local remota).
     pub(super) fn start_ardia_cowatch(&mut self, key: &str, url: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         match url {
-            Some(url) => self.open_browser_url_outside(key, url, false, window, cx),
+            Some(url) => self.open_browser_url_outside_inner(key, url, false, true, window, cx),
             None => {
-                if !launch_ardia_gui(None) {
-                    return;
+                if launch_ardia_gui(None) {
+                    self.send_ardia_cowatch_prompt(key, cx);
                 }
             }
         }
+    }
+
+    fn send_ardia_cowatch_prompt(&mut self, key: &str, cx: &mut Context<Self>) {
         if self.browser_key().as_deref() != Some(key) || !self.can_send() { return; }
         let Some(session_key) = self.selected_key() else { return };
         let text = tr("browser_ardia_cowatch_prompt");
@@ -511,12 +548,15 @@ pub(super) fn launch_ardia_gui(url: Option<&str>) -> bool {
         let mut cmd = Command::new(&bin);
         if let Some(url) = url { cmd.arg(url); }
         cmd.process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        // Fecha fds herdados acima de 2 direto no filho (sem `sh`), preservando o erro real de `exec` para o fallback.
-        // SAFETY: apenas `libc::close` (async-signal-safe) entre `fork` e `exec`.
+        // Fecha apenas fds herdados sem FD_CLOEXEC, preservando o pipe interno de erro de `exec` do Rust.
+        // SAFETY: `fcntl(F_GETFD)` e `close` são async-signal-safe entre `fork` e `exec`.
         unsafe {
             cmd.pre_exec(|| {
                 for fd in 3..1024 {
-                    libc::close(fd);
+                    let flags = libc::fcntl(fd, libc::F_GETFD);
+                    if flags >= 0 && (flags & libc::FD_CLOEXEC) == 0 {
+                        libc::close(fd);
+                    }
                 }
                 Ok(())
             });

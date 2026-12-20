@@ -3,6 +3,10 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -90,6 +94,7 @@ impl jobs::Failure for Failure {
 #[derive(Default)]
 pub struct Installer {
     jobs: Jobs<Step, Outcome, Failure>,
+    enabled_epoch: Arc<AtomicU64>,
 }
 
 impl Installer {
@@ -101,6 +106,11 @@ impl Installer {
         self.jobs.busy()
     }
 
+    /// Marca uma alteração explícita de `enabled` pelo dono para que uma instalação em andamento não a reverta.
+    pub fn note_config_change(&self) {
+        self.enabled_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
     /// Instala o navegador Ardia (se ausente), a CLI `ardia` e as skills dos agentes.
     pub fn start_install(&self, home: PathBuf, hangar_dir: PathBuf, auto_enable: bool) -> Result<(), Busy> {
         let first = if detect::detect_browser(&home, &hangar_dir).installed() {
@@ -108,8 +118,10 @@ impl Installer {
         } else {
             Step::Download
         };
+        let enabled_epoch = Arc::clone(&self.enabled_epoch);
+        let epoch_at_start = enabled_epoch.load(Ordering::Acquire);
         let _ = self.jobs.start("install", first, move |progress| async move {
-            run_install(&home, &hangar_dir, auto_enable, GITHUB_API, progress).await
+            run_install(&home, &hangar_dir, auto_enable, &enabled_epoch, epoch_at_start, GITHUB_API, progress).await
         })?;
         Ok(())
     }
@@ -140,6 +152,8 @@ async fn run_install(
     home: &Path,
     hangar_dir: &Path,
     auto_enable: bool,
+    enabled_epoch: &AtomicU64,
+    epoch_at_start: u64,
     release_api: &str,
     progress: Progress<Step>,
 ) -> Result<Outcome, Failure> {
@@ -187,7 +201,7 @@ async fn run_install(
 
     run_cli_and_skills(home, hangar_dir, release_cache.as_ref(), release_api, &progress).await?;
 
-    if auto_enable {
+    if auto_enable && enabled_epoch.load(Ordering::Acquire) == epoch_at_start {
         let dir = hangar_dir.to_path_buf();
         tokio::task::spawn_blocking(move || super::save_enabled(&dir, true))
             .await
@@ -234,19 +248,30 @@ async fn run_cli_and_skills(
         Ok(Ok(out)) if out.status.success() => {}
         Ok(Ok(out)) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
-            tracing::warn!(status = ?out.status.code(), stderr = stderr.trim(), "ardia: `ardia skills install --auto` falhou");
+            let detail = stderr.trim();
+            tracing::warn!(status = ?out.status.code(), stderr = detail, "ardia: `ardia skills install --auto` falhou");
+            return Err(Failure::new(
+                "ardia_skills_failed",
+                if detail.is_empty() {
+                    format!("`ardia skills install --auto` falhou (código {:?})", out.status.code())
+                } else {
+                    format!("`ardia skills install --auto` falhou: {detail}")
+                },
+            ));
         }
         Ok(Err(error)) => {
             tracing::warn!(%error, "ardia: não consegui executar `ardia skills install --auto`");
+            return Err(Failure::new("ardia_skills_failed", format!("não consegui executar `ardia skills install --auto`: {error}")));
         }
         Err(_) => {
             tracing::warn!("ardia: `ardia skills install --auto` excedeu o prazo");
+            return Err(Failure::new("ardia_skills_failed", "`ardia skills install --auto` excedeu o prazo"));
         }
     }
     let home_copy = home.to_path_buf();
-    if let Err(error) = tokio::task::spawn_blocking(move || detect::sync_agent_skills(&home_copy)).await {
-        tracing::warn!(%error, "ardia: tarefa de sincronização da skill do Antigravity falhou");
-    }
+    tokio::task::spawn_blocking(move || detect::sync_agent_skills(&home_copy))
+        .await
+        .map_err(|error| Failure::new("ardia_skills_failed", format!("falha interna ao sincronizar skill do Antigravity: {error}")))?;
     Ok(())
 }
 
