@@ -569,16 +569,19 @@ async fn review(
         .get(pid)
         .cloned()
         .unwrap_or_else(|| unsaved(ctx.config, pid));
-    let (sources, pending, sweep, catalog) = with_root_store(dir, generation, pid, false, |root, store| {
+    let (sources, pending, sweep, catalog, known) = with_root_store(dir, generation, pid, false, |root, store| {
         // Absorve arquivos .md soltos em inbox/ antes de montar o lote de consolidação.
         store.ingest_inbox()?;
-        let Selection { sources, pending, sweep } = select(store, inputs(store, state, pid)?, ps.sweep.as_deref())?;
+        let current = inputs(store, state, pid)?;
+        // As notas vigentes do projeto: a marca de faxina de nota que saiu do acervo é podada.
+        let known: BTreeSet<String> = current.notes.iter().map(|n| cursor(pid, &n.id)).collect();
+        let Selection { sources, pending, sweep } = select(store, current, ps.sweep.as_deref())?;
         // Só a revisão de um projeto recebe o catálogo e pode elevar; a de uma camada, não.
         let catalog = match layer_of(pid) {
             None if !sources.is_empty() => Some(catalog(root, &sources)?),
             _ => None,
         };
-        Ok((sources, pending, sweep, catalog))
+        Ok((sources, pending, sweep, catalog, known))
     })?;
     if sources.is_empty() {
         // A faxina que chegou ao fim sem nada a ler encerra a passada.
@@ -640,7 +643,7 @@ async fn review(
 
     let mut cursors: BTreeMap<_, _> = sources
         .iter()
-        .filter(|(id, _)| pending.contains(*id))
+        .filter(|(id, _)| pending.contains(*id) && !analysis.cut.contains(*id))
         .map(|(id, n)| {
             Ok((
                 cursor(pid, id),
@@ -660,6 +663,7 @@ async fn review(
             .collect(),
         last_dream_before: ps.last_dream_at,
         deferred_before: Default::default(),
+        swept: Vec::new(),
     };
     progress::project(idx, |p| p.status = Status::Writing);
     let (counts, updated_revisions, partial) = with_root_store(dir, generation, pid, false, |root, store| {
@@ -808,12 +812,26 @@ async fn review(
         }
     }
     state.cursors.extend(cursors);
-    // Tudo o que a rodada leu ou gravou conta como varrido nessa revisão.
-    let read = sources.iter().map(|(id, read)| (id, read.revision));
+    let prefix = format!("{pid}/");
+    state.swept.retain(|key, _| !key.starts_with(&prefix) || known.contains(key));
+    // Tudo o que a rodada leu ou gravou conta como varrido nessa revisão, menos o que só as ações
+    // descartadas pelo teto citavam.
+    let read = sources
+        .iter()
+        .filter(|(id, _)| !analysis.cut.contains(*id))
+        .map(|(id, read)| (id, read.revision));
+    let mut swept = Vec::new();
     for (id, revision) in read.chain(updated_revisions.iter().map(|(id, rev)| (id, *rev))) {
         if let Ok(revision) = usize::try_from(revision) {
-            state.swept.insert(cursor(pid, id), revision);
+            let key = cursor(pid, id);
+            state.swept.insert(key.clone(), revision);
+            swept.push(key);
         }
+    }
+    // O Desfazer tira estas marcas, e a faxina relê o que a rodada desfeita tinha lido.
+    if record.places.iter().any(|p| p.written) {
+        record.swept = swept;
+        super::save_record(ctx.paths, &record).map_err(|_| "dream_io")?;
     }
     let entry = entry_for(state, ctx.config, pid);
     entry.last_dream_at = Some(ctx.now);

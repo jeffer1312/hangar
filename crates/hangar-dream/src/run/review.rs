@@ -81,6 +81,23 @@ pub struct CatalogEntry {
 pub struct Analysis {
     pub summary_markdown: String,
     pub actions: Vec<ConsolidationAction>,
+    /// Notas citadas só nas ações e achados acima do teto: a rodada não as dá por lidas.
+    pub cut: BTreeSet<String>,
+}
+
+impl ConsolidationAction {
+    /// As notas que a ação cita.
+    fn ids(&self) -> Vec<&str> {
+        match self {
+            Self::Promote { source_id, .. } => vec![source_id.as_str()],
+            Self::Merge { keep_id, absorb_ids, .. } => {
+                std::iter::once(keep_id.as_str()).chain(absorb_ids.iter().map(String::as_str)).collect()
+            }
+            Self::Supersede { old_id, new_id, .. } => vec![old_id.as_str(), new_id.as_str()],
+            Self::Link { from_id, to_id, .. } => vec![from_id.as_str(), to_id.as_str()],
+            Self::Elevate { id, .. } | Self::Retire { id, .. } => vec![id.as_str()],
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -228,9 +245,22 @@ pub fn parse_reply_with(
     let mut lines = Vec::new();
     // Recusar a resposta inteira repetiria a mesma chamada paga na rodada seguinte, com a mesma
     // seleção: valem as 32 primeiras, na ordem dada, e o resto fica registrado como descartado.
-    let extra = raw_actions.len().saturating_sub(LIMIT) + findings.len().saturating_sub(LIMIT);
-    raw_actions.truncate(LIMIT);
-    findings.truncate(LIMIT);
+    let dropped_actions = raw_actions.split_off(LIMIT.min(raw_actions.len()));
+    let dropped_findings = findings.split_off(LIMIT.min(findings.len()));
+    let extra = dropped_actions.len() + dropped_findings.len();
+    // A nota que só as descartadas citam não foi revista: o cursor e a faxina não passam por ela.
+    let kept: BTreeSet<&str> = raw_actions
+        .iter()
+        .flat_map(ConsolidationAction::ids)
+        .chain(findings.iter().flat_map(|f| f.ids.iter().map(String::as_str)))
+        .collect();
+    let cut: BTreeSet<String> = dropped_actions
+        .iter()
+        .flat_map(ConsolidationAction::ids)
+        .chain(dropped_findings.iter().flat_map(|f| f.ids.iter().map(String::as_str)))
+        .filter(|id| !kept.contains(id))
+        .map(str::to_owned)
+        .collect();
     if extra > 0 {
         lines.push(format!("- Descartadas {extra} ações ou achados acima do teto de {LIMIT}."));
     }
@@ -526,6 +556,7 @@ pub fn parse_reply_with(
     Ok(Analysis {
         summary_markdown: lines.join("\n"),
         actions,
+        cut,
     })
 }
 
@@ -1013,6 +1044,9 @@ mod tests {
         assert!(matches!(&analysis.actions[0], ConsolidationAction::Link { from_id, .. } if from_id == "notes/n00"));
         assert!(matches!(&analysis.actions[31], ConsolidationAction::Link { from_id, .. } if from_id == "notes/n31"));
         assert!(analysis.summary_markdown.contains("Descartadas 7"));
+        // A n32 aparece numa ação aplicada; as seguintes só nas descartadas.
+        let cut: Vec<String> = (33..40).map(|n| format!("notes/n{n:02}")).collect();
+        assert_eq!(analysis.cut.into_iter().collect::<Vec<_>>(), cut);
     }
 
     #[test]

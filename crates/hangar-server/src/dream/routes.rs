@@ -844,6 +844,9 @@ pub(in crate::dream) fn reread_restored(app: &AppState, restored: &[round::RunRe
             None => state.cursors.remove(key),
         };
     }
+    for key in restored.iter().flat_map(|r| &r.swept).filter(|key| !gone(key)) {
+        state.swept.remove(key);
+    }
     for record in restored.iter().filter(|record| !gone(&record.project)) {
         let entry = state.projects.entry(record.project.clone()).or_default();
         if private { entry.last_run_id = None; }

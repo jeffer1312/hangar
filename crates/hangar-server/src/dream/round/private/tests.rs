@@ -105,6 +105,8 @@ async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
             .unwrap();
         let mut saved = State::default();
         saved.projects.insert(project.clone(), Default::default());
+        // Marca de faxina de uma nota que já saiu do acervo.
+        saved.swept.insert(cursor(&project, "sumida"), 4);
         let config = Config {
             api_key: "teste".into(),
             machine: "local".into(),
@@ -137,6 +139,7 @@ async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
         assert!(!saved.cursors.is_empty());
         // O que a rodada leu fica marcado como varrido na revisão lida.
         assert_eq!(saved.swept.get(&cursor(&project, "origin")), Some(&1));
+        assert!(!saved.swept.contains_key(&cursor(&project, "sumida")));
         let summary = store
             .current_notes()
             .unwrap()
@@ -167,10 +170,73 @@ async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
         assert_eq!(status, 200, "{result}");
         assert_eq!(result["results"][0]["ok"], !edited);
         assert_eq!(load_state(&app).unwrap().cursors.is_empty(), !edited);
+        // Desfeita a rodada, a faxina relê o que ela tinha lido.
+        assert_eq!(load_state(&app).unwrap().swept.is_empty(), !edited);
         assert_eq!(store.get(&summary.id).is_ok(), edited);
         assert_eq!(store.get("origin").unwrap().revision, 1);
         assert!(!temp.path().join(".claude/projects").exists());
     }
+}
+
+#[tokio::test]
+async fn dream_private_reply_over_the_cap_leaves_the_notes_it_dropped_pending() {
+    struct Long;
+    impl Model for Long {
+        fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
+            let findings: Vec<Value> = (0..33)
+                .map(|n| json!({"kind":"decision","ids":[format!("notes/n{n:02}")],"detail":"Conservar."}))
+                .collect();
+            let text = Value::Array(findings).to_string();
+            Box::pin(async move { Ok(Reply { cost_usd: 0.1, text }) })
+        }
+    }
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    for n in 0..33 {
+        store
+            .save(Draft {
+                id: Some(format!("notes/n{n:02}")),
+                title: format!("Nota {n}"),
+                body: format!("Corpo {n}."),
+                ..Draft::default()
+            })
+            .unwrap();
+    }
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let config = Config {
+        api_key: "teste".into(),
+        machine: "local".into(),
+        ..Config::default()
+    };
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "private-cap",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        fallback: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &Long)
+        .await
+        .unwrap();
+    assert_eq!(counts.unwrap().new, 1);
+    let first = cursor(&project, "notes/n00");
+    assert!(saved.cursors.contains_key(&first) && saved.swept.contains_key(&first));
+    // Só o achado descartado pelo teto cita a n32: ela continua pendente.
+    let dropped = cursor(&project, "notes/n32");
+    assert!(!saved.cursors.contains_key(&dropped) && !saved.swept.contains_key(&dropped));
 }
 
 #[tokio::test]
@@ -1006,6 +1072,7 @@ fn dream_private_undo_resumes_after_restoring_an_intermediate_revision() {
         cursors_before: Default::default(),
         last_dream_before: None,
         deferred_before: Default::default(),
+        swept: Vec::new(),
     };
     let mut saved = State::default();
     saved.projects.entry(project.clone()).or_default().last_run_id = Some(run_id.into());
@@ -1233,6 +1300,7 @@ async fn dream_private_undoes_a_run_that_wrote_only_in_a_layer() {
         cursors_before: BTreeMap::new(),
         last_dream_before: None,
         deferred_before: BTreeMap::new(),
+        swept: Vec::new(),
     };
     let mut saved = State::default();
     saved.projects.entry(project).or_default().last_run_id = Some("r1".into());

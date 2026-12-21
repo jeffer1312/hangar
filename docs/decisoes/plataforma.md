@@ -992,22 +992,27 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   lote que acabou de ser resumido (o texto dos lotes anteriores não fica guardado: chega pelo resumo) e
   até 20 notas ligadas ao assunto (busca de texto pelos termos, completada por recentes), com o começo
   do corpo (até 1200 bytes). Sem entradas é o normal (até 6; com mais, ficam as de maior confiança); cada
-  uma traz `confidence`, em número ou texto numérico, e abaixo de 0,75 o código a descarta. Entrada
+  uma traz `confidence`, em número ou texto numérico, e fora de 0,75 a 1 o código a descarta. Entrada
   malformada ou recusada pelo acervo sai sozinha, e o servidor registra só o motivo e a contagem.
-  Resposta recusada inteira tem mais uma tentativa; na segunda a atividade é dada por revista. Na troca
-  de arquivo, o fim do arquivo antigo ainda é resumido e revisto antes de seguir o novo. Andamento (PR, commit, release, tarefa, espera, checkout, CI, estado de validação), falha
+  Resposta recusada inteira tem mais uma tentativa sobre a mesma atividade; na segunda a atividade é
+  dada por revista. Os arquivos que a vida seguiu ficam em `memory/transcripts/<chave>` (até 8, só
+  caminho e conversa), e o fim de cada anterior é resumido e revisto antes do atual, também depois de
+  um reinício; arquivo apagado sai da lista. Andamento (PR, commit, release, tarefa, espera, checkout, CI, estado de validação), falha
   passageira de ambiente, teste de fumaça e narrativa de tarefa única ficam fora; correção ou
   preferência do dono vira regra. `topic` igual ao ID de uma nota mostrada, com ou sem a pasta,
-  atualiza essa nota no tipo dela. A nota que veio cortada, ou que existe e não foi mostrada, recebe o
-  texto novo no fim, com o título dela; texto que já está nela (cada frase, sem diferença de caixa,
-  acento e pontuação) não entra, e nota cheia fica para a faxina. Tema de nota superada ou aposentada
-  ganha ID novo. A entrada sem evento citado leva a evidência do resumo. No Sonho de projeto,
+  atualiza essa nota no tipo dela. A nota que veio cortada, que mudou depois de mostrada ou que existe
+  e não foi mostrada recebe no fim só as frases que ainda não tem (comparadas sem caixa, acento,
+  pontuação nem as linhas `Relacionado:`), com o título dela, e nota cheia fica para a faxina. Tema de
+  nota superada ou aposentada ganha ID novo, com outro sufixo enquanto o ID também for de nota não
+  vigente (até 4 tentativas). A entrada sem evento citado leva a evidência do resumo. No Sonho de projeto,
   cada pendente (mais novas primeiro) entra com as parecidas pelo título e, com o índice por
   significado completo, pelos vetores já gravados, sem chamada nova; 32 notas e 48 KB da rodada ficam
   para a faxina, que anda por `ProjectState.sweep` na ordem dos IDs, pula a nota que não mudou desde
   a última varredura (`State.swept`, revisão por nota) e só começa uma passada numa rodada com
   pendentes. Resumo de sessão pendente entra inteiro ou espera outra rodada sem avançar o cursor, e não
-  é mesclado, absorvido nem substituído. Da resposta com mais de 32 ações valem as 32 primeiras. A op `retire`
+  é mesclado, absorvido nem substituído. Da resposta com mais de 32 ações valem as 32 primeiras, e a
+  nota citada só nas descartadas não avança cursor nem marca de faxina. O Desfazer tira as marcas de
+  faxina da rodada, e a de nota que saiu do acervo é podada. A op `retire`
   aposenta como superada, com o motivo no corpo, e o Desfazer da rodada a devolve; nota fixada e
   resumo de sessão viram sugestão. `elevate` para a Pessoal só leva regra do dono escrita como regra
   curta. [Medição](#captura-enxuta-e-faxina-do-sonho-21122026).
@@ -1427,8 +1432,8 @@ aberta e parada há mais de uma hora espera o próximo lote ou o fechamento. O c
 O Desfazer não volta o cursor da faxina, e as notas daquela parte só voltam na passada
 seguinte; nota equivalente já na Pessoal recebe `supersede` da nota do projeto, sem o Sonho reescrever
 a da camada; os vizinhos por vetor não têm teste automatizado (o teste da seleção cobre a busca de
-texto). O fim do arquivo antigo, na troca, fica guardado só na memória do servidor: reiniciar antes de
-resumi-lo perde esse trecho.
+texto). Numa sequência de mais de 8 trocas de arquivo sem ler, o fim dos mais antigos se perde, e
+arquivo que a vida não seguiu enquanto o servidor rodava não entra na lista.
 
 Ajustes da revisão de código (21/12/2026): uma resposta da revisão com um campo a mais, a confiança em
 texto ou uma sétima entrada era recusada inteira, e a atividade era zerada mesmo assim; agora sai só a

@@ -80,6 +80,7 @@ mod tests {
             cursors_before: [(format!("memory:{id}/decisions/regra"), Some(3))].into(),
             last_dream_before: None,
             deferred_before: Default::default(),
+            swept: Vec::new(),
         };
         crate::dream::routes::reread_restored(&st, &[record(&a), record(&b)], true).unwrap();
         let after = State::load(&Paths::of(&st).state()).unwrap();
