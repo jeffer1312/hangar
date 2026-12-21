@@ -17,6 +17,7 @@ import {
   type AssistantOverview, type AssistantPlace, type AssistantSettings, type AssistantSettingsInput, type Server, type AssistantEngineSlot,
 } from '@hangar/core';
 import { EnginesSection } from './EnginesCard';
+import { WhatsappAgentRow } from './WhatsappAgentRow';
 import { Pagina } from '../config/Pagina';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
@@ -344,6 +345,7 @@ export function AssistantPage() {
                 onMoved={async () => { await discover(true); void refreshAssistantBeta(useServers.getState().servers, useServers.getState().activeId); }} />
               <AppsCard place={at} settings={settings} persist={persist} setSettings={setSettings} error={errors.apps ?? ''}
                 marquee={active && visible.apps} onConnect={openIntegrations} onLayout={measure('apps')} />
+              <WhatsappAgentRow server={at.server} />
               {settings.watch_waiting !== undefined ? <WatchCard settings={settings} persist={persist} setSettings={setSettings}
                 error={errors.watch ?? ''} setError={setError} /> : null}
               {settings.watched_channels !== undefined ? <ChannelsCard place={at} settings={settings} setSettings={setSettings}
