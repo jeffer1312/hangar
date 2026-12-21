@@ -37,19 +37,20 @@ jobs:
             served=$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .digest // empty' <<<"$pinned_release")
             [ "$served" = "sha256:$sha" ] || changed+=("$name: fixado $sha, a release serve ${served:-nada}")
           done <<<"$pinned_table"
+          pinned_ok=0
           if [ ${#changed[@]} -gt 0 ]; then
             {
               echo "## A release $pinned do Ardia mudou: a instalação do Hangar falha na conferência"
               printf -- '- %s\n' "${changed[@]}"
             } | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 1
+            pinned_ok=1
           fi
 
           release=$(gh api repos/ardia-browser/ardia/releases/latest)
           latest=$(jq -r '.tag_name | ltrimstr("v")' <<<"$release")
           if [ "$latest" = "$pinned" ]; then
             echo "O Hangar já instala a versão mais nova do Ardia ($pinned)."
-            exit 0
+            exit "$pinned_ok"
           fi
 
           # Os pacotes são os de `PINNED_SHA256`, com a versão trocada pela nova.
