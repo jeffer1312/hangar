@@ -116,7 +116,8 @@ impl Activity {
 }
 
 impl Capture {
-    /// Soma o lote à atividade da vida. Chame depois de o resumo dele ser gravado.
+    /// Soma o lote à atividade da vida. Chame antes de gravar o resumo dele: depois de gravado o
+    /// lote não volta, e repetir a contagem do mesmo lote não soma de novo.
     ///
     /// # Errors
     /// Propaga marca ilegível e falhas de persistência.
@@ -125,8 +126,10 @@ impl Capture {
             return Ok(());
         };
         let mut state = Activity::read(dir, &self.key_hash)?;
-        // O mesmo lote confirmado de novo depois de um reinício não conta duas vezes.
-        if state.counted.as_deref() == Some(last.id.as_str()) {
+        // O mesmo lote confirmado de novo depois de um reinício não conta duas vezes. O ID do evento
+        // se repete entre conversas da mesma vida (o Antigravity numera `agy:7`), e a conversa entra.
+        let batch = format!("{}#{}", self.conversation.as_deref().unwrap_or_default(), last.id);
+        if state.counted.as_deref() == Some(batch.as_str()) {
             return Ok(());
         }
         if state.events == 0 {
@@ -139,7 +142,7 @@ impl Capture {
         if let Some(latest) = self.last_ts {
             state.last = Some(state.last.map_or(latest, |old| old.max(latest)));
         }
-        state.counted = Some(last.id.clone());
+        state.counted = Some(batch);
         state.write(dir, &self.key_hash)
     }
 

@@ -168,9 +168,12 @@ struct ExistingHint {
     excerpt: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     cut: bool,
-    /// Revisão mostrada: a nota que mudou depois disso não é reescrita pelo que o modelo viu.
+    /// Revisão e corpo mostrados: a nota que mudou depois disso não é reescrita pelo que o modelo
+    /// viu. O corpo editado à mão no arquivo não muda a revisão.
     #[serde(skip)]
     revision: u64,
+    #[serde(skip)]
+    digest: String,
 }
 
 impl From<Note> for ExistingHint {
@@ -181,6 +184,7 @@ impl From<Note> for ExistingHint {
             excerpt: body[..end].to_owned(),
             cut: end < body.len(),
             revision: note.revision,
+            digest: fingerprint(note.body.as_bytes()),
             id: note.id,
             kind: note.kind,
             title: note.title,
@@ -701,8 +705,8 @@ struct Prepared {
     id: String,
     kind: Kind,
     shown: bool,
-    /// Revisão mostrada inteira ao modelo: só nela o corpo pode ser reescrito.
-    overwrite: Option<u64>,
+    /// Revisão e corpo mostrados inteiros ao modelo: só neles o corpo pode ser reescrito.
+    overwrite: Option<(u64, String)>,
     title: String,
     body: String,
     origin: String,
@@ -776,7 +780,11 @@ fn write_entries(
         };
         let (mut entry_id, kind, overwrite) = match shown {
             // O tipo da nota existente fica: outro tipo mudaria a pasta e criaria outra nota.
-            Some(hint) => (hint.id.clone(), hint.kind, (!hint.cut).then_some(hint.revision)),
+            Some(hint) => (
+                hint.id.clone(),
+                hint.kind,
+                (!hint.cut).then(|| (hint.revision, hint.digest.clone())),
+            ),
             // O slug do ID corta em 48 caracteres; o hash do tema inteiro separa os temas longos.
             None if slug.len() > 48 => (
                 slug_id(asked, &slug, Some(&fingerprint(slug.as_bytes())[..8])),
@@ -880,7 +888,10 @@ fn write_entries(
                 }
                 // Nota cortada, fora dos candidatos ou mudada depois de mostrada: o modelo não viu
                 // o corpo atual inteiro, e o texto dele entra no fim, sem apagar o resto.
-                let body = if overwrite == Some(existing.revision) {
+                let seen = overwrite.as_ref().is_some_and(|(revision, digest)| {
+                    *revision == existing.revision && *digest == fingerprint(existing.body.as_bytes())
+                });
+                let body = if seen {
                     entry_body
                 } else {
                     let Some(addition) = missing(&existing.body, &entry_body) else {
@@ -895,7 +906,7 @@ fn write_entries(
                     format!("{}\n\n{addition}", existing.body.trim_end())
                 };
                 // Título de nota que o modelo nem viu, ou que mudou depois de mostrada, continua o dela.
-                let title = if shown && overwrite == Some(existing.revision) { title } else { existing.title.clone() };
+                let title = if shown && seen { title } else { existing.title.clone() };
                 if existing.title == title && existing.body == body && existing.kind == kind {
                     continue;
                 }
@@ -943,7 +954,7 @@ fn missing(existing: &str, addition: &str) -> Option<String> {
     let link = |line: &str| line.trim_start().starts_with("Relacionado: [");
     let known = plain(&existing.lines().filter(|&line| !link(line)).collect::<Vec<_>>().join("\n"));
     let (mut lines, mut links) = (Vec::new(), Vec::new());
-    let (mut fresh, mut proved, mut gone) = (false, false, false);
+    let (mut fresh, mut gone) = (false, false);
     for line in addition.lines() {
         if link(line) {
             if !existing.contains(line.trim()) {
@@ -961,12 +972,14 @@ fn missing(existing: &str, addition: &str) -> Option<String> {
         let (mut kept, mut dropped) = (String::new(), false);
         for piece in sentences(line) {
             let words = plain(piece);
-            // Pedaço de menos de três palavras (número, rótulo) não prova nem desfaz repetição.
-            let long = words.split_whitespace().count() >= 3;
-            if long && known.contains(&words) {
-                (proved, dropped) = (true, true);
+            let count = words.split_whitespace().count();
+            let seen = known.contains(&words);
+            // Pedaço de menos de três palavras (número, rótulo) não prova repetição e fica; o que
+            // falta na nota, mesmo curto, torna a entrada nova.
+            if count >= 3 && seen {
+                dropped = true;
             } else {
-                fresh |= long;
+                fresh |= count > 0 && !seen;
                 kept.push_str(piece);
             }
         }
@@ -978,7 +991,7 @@ fn missing(existing: &str, addition: &str) -> Option<String> {
             lines.push(format!("{indent}{}", kept.trim()));
         }
     }
-    if !fresh && (proved || lines.iter().all(|line| line.trim().is_empty())) {
+    if !fresh {
         return None;
     }
     let mut text = lines.join("\n").trim_matches('\n').trim_end().to_owned();

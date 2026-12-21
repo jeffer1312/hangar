@@ -237,6 +237,7 @@ async fn dream_private_reply_over_the_cap_leaves_the_notes_it_dropped_pending() 
     // Só o achado descartado pelo teto cita a n32: ela continua pendente.
     let dropped = cursor(&project, "notes/n32");
     assert!(!saved.cursors.contains_key(&dropped) && !saved.swept.contains_key(&dropped));
+    assert!(inputs(&store, &saved, &project).unwrap().pending.contains("notes/n32"));
 }
 
 #[tokio::test]

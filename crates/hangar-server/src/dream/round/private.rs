@@ -703,8 +703,10 @@ async fn review(
                 Err(error) => return Err(error),
             }
         }
+        // A pendente que só as ações descartadas citavam continua pendente na próxima rodada.
         let versions = pending
             .iter()
+            .filter(|id| !analysis.cut.contains(*id))
             .map(|id| replica::version_hash(&live[id]))
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -755,17 +757,20 @@ async fn review(
                         body.push_str(&format!("\n- [{id}](/{id}.md)"));
                     }
                 }
-                let saved = store.save_review(
-                    Draft {
-                        id: Some(review_id.clone()),
-                        title: format!("Revisão do Sonho — {}", name(dir, pid)),
-                        body,
-                        kind: Kind::Summary,
-                        evidence: Some(evidence_tag.clone()),
-                        ..Draft::default()
-                    },
-                    versions,
-                );
+                let review = Draft {
+                    id: Some(review_id.clone()),
+                    title: format!("Revisão do Sonho — {}", name(dir, pid)),
+                    body,
+                    kind: Kind::Summary,
+                    evidence: Some(evidence_tag.clone()),
+                    ..Draft::default()
+                };
+                // Rodada só da faxina não tem pendente a marcar como revista.
+                let saved = if versions.is_empty() {
+                    store.save(review)
+                } else {
+                    store.save_review(review, versions)
+                };
                 reconciled(store, &review_id, 1, &evidence_tag, saved, || {
                     unsettled = true;
                 })
@@ -827,7 +832,13 @@ async fn review(
     // registro gravado, nenhuma marca entra.
     if record.places.iter().any(|p| p.written) {
         record.swept = swept.iter().map(|(key, _)| key.clone()).collect();
-        super::save_record(ctx.paths, &record).map_err(|_| "dream_io")?;
+        if super::save_record(ctx.paths, &record).is_err() {
+            // O registro gravado antes já cobre as mudanças: o Desfazer segue valendo, a faxina não avança.
+            entry_for(state, ctx.config, pid).last_run_id = Some(ctx.run_id.into());
+            ctx.st.embeddings.changed();
+            ctx.st.memory_sync.wake.notify_one();
+            return Err("dream_io".into());
+        }
     }
     state.cursors.extend(cursors);
     let prefix = format!("{pid}/");
@@ -835,7 +846,13 @@ async fn review(
     state.swept.extend(swept);
     let entry = entry_for(state, ctx.config, pid);
     entry.last_dream_at = Some(ctx.now);
-    entry.sweep = sweep;
+    // Nota antiga que só as ações descartadas citavam ficou sem marca: a passada recomeça do início,
+    // e as marcas de varrida pulam o que já foi lido.
+    entry.sweep = if analysis.cut.iter().any(|id| !pending.contains(id)) {
+        Some(String::new())
+    } else {
+        sweep
+    };
     // Revisão sem alterações não tem o que desfazer: o Desfazer continua na última que gravou.
     if record.places.iter().any(|p| p.written) {
         entry.last_run_id = Some(ctx.run_id.into());

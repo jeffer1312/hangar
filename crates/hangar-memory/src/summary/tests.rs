@@ -641,6 +641,33 @@ fn paused(store: &Store, life: &str, first: usize, count: usize, step: f64) -> C
 }
 
 #[test]
+fn memory_summary_same_event_id_in_another_conversation_still_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let count = |sid: &str| {
+        let mut batch = Capture::begin(&store, "life", "tema").unwrap();
+        batch.follow_conversation("antigravity", sid);
+        for n in 0..4 {
+            batch.observe_at(&format!("agy:{n}"), Role::User, &format!("evento {n} do pgbouncer"), 40.0 * n as f64);
+        }
+        // O mesmo lote confirmado duas vezes conta uma.
+        batch.record_activity(dir.path(), 1_000).unwrap();
+        batch.record_activity(dir.path(), 1_000).unwrap();
+    };
+    let due = || {
+        Capture::begin(&store, "life", "tema")
+            .unwrap()
+            .review_due(dir.path(), 1_000, true)
+            .unwrap()
+    };
+    count("a");
+    assert!(!due());
+    // Depois do /clear, a conversa nova repete os IDs `agy:N` e ainda assim soma.
+    count("b");
+    assert!(due());
+}
+
+#[test]
 fn memory_summary_pause_batch_only_updates_the_summary() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
@@ -903,6 +930,39 @@ fn memory_summary_review_appends_when_the_shown_note_changed_after_being_shown()
 }
 
 #[test]
+fn memory_summary_review_appends_when_only_the_file_body_changed_after_being_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(Draft {
+            id: Some("notes/deploy".into()),
+            title: "Deploy do worker".into(),
+            body: "Subir com 2 réplicas.".into(),
+            kind: Kind::Note,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut batch = Capture::begin(&store, "life", "deploy").unwrap();
+    batch.observe("m1", Role::User, "O deploy do worker precisa de 3 réplicas agora.");
+    let review = review_of(&store, &batch, "Deploy do worker.");
+    assert!(review.input().contains("notes/deploy"));
+    // O dono edita o arquivo à mão: o corpo muda e a revisão, não.
+    let path = dir.path().join("notes/deploy.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("Subir com 2 réplicas.", "Subir com 2 réplicas e conferir o health check.")).unwrap();
+    let before = store.get("notes/deploy").unwrap();
+    assert!(before.body.contains("health check"));
+    let reply = json!({"entries": [
+        {"kind":"note","topic":"notes/deploy","title":"Deploy do worker",
+         "body":"Subir com 3 réplicas.","sources":[1],"confidence":0.9}
+    ]});
+    assert_eq!(review.commit(&store, "claude", "conv", &reply.to_string()).unwrap().saved, 1);
+    let note = store.get("notes/deploy").unwrap();
+    assert!(note.body.starts_with("Subir com 2 réplicas e conferir o health check."));
+    assert!(note.body.ends_with("Subir com 3 réplicas."));
+}
+
+#[test]
 fn memory_summary_review_gets_past_a_superseded_suffixed_id() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
@@ -959,6 +1019,11 @@ fn memory_summary_review_appends_only_the_missing_sentences() {
     assert_eq!(
         missing("A regra vale sempre aqui.", "Nova regra para o deploy.\n\nRelacionado: [B](b.md)"),
         Some("Nova regra para o deploy.\n\nRelacionado: [B](b.md)".into())
+    );
+    // Fato curto que falta na nota entra, mesmo ao lado de uma frase repetida.
+    assert_eq!(
+        missing("Usar 90s no probe do chart.", "Usar 90s no probe do chart.\nTimeout: 30s."),
+        Some("Timeout: 30s.".into())
     );
     // Versão, caminho e recuo saem como o modelo escreveu.
     assert_eq!(

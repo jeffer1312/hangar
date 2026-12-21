@@ -593,7 +593,18 @@ async fn read(
     if let Some(review) = early {
         durable(st, row, settings, &authorized, &project, pending, review, &conversation, now).await?;
     }
-    if rejected || !batch.ready(flush)? {
+    // Cursor perdido no arquivo anterior (regravado sem o evento dele) também é falha de leitura.
+    let ready = match (rejected, batch.ready(flush)) {
+        (true, _) => false,
+        (false, Ok(ready)) => ready,
+        (false, Err(error)) => {
+            if let Some(old) = tail {
+                give_up(st, &life_key, &old.path).await?;
+            }
+            return Err(error);
+        }
+    };
+    if !ready {
         if let Some(old) = tail {
             finish(st, &life_key, &old.path).await?;
         }
@@ -617,13 +628,15 @@ async fn read(
     let (authorized, project, (finished, review)) = tokio::task::spawn_blocking(move || {
         let conversation = committed;
         let (_, outcome) = in_scope(&directory, &authorized, Some(&project), |store| {
+            // A contagem vem antes do resumo: gravado o resumo, o cursor avança e o lote não volta
+            // para ser contado se a contagem falhar.
+            if output.is_ok() {
+                batch.record_activity(&directory, now)?;
+            }
             let (finished, saved) = match output
                 .and_then(|text| batch.commit_outcome(store, &provider, &conversation, &text))
             {
-                Ok(CommitOutcome::Saved) => {
-                    batch.record_activity(&directory, now)?;
-                    (false, true)
-                }
+                Ok(CommitOutcome::Saved) => (false, true),
                 // O próximo ciclo segue depois do lote trivial em vez de oferecê-lo de novo.
                 Ok(CommitOutcome::Skipped) => {
                     batch.skip(&directory, since, &provider, &conversation)?;
