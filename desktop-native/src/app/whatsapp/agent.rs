@@ -175,6 +175,9 @@ fn should_poll_agent(view: AgentView, asked: bool) -> bool {
     view == AgentView::Working || (view == AgentView::Pairing && asked)
 }
 
+/// O `/status` do zap não respondeu no meio da ligação: o servidor ainda a mostra, então é soluço, não zap parado.
+fn call_stalled(state: &ZapState) -> bool { state.reachable == Some(false) && state.call.is_some() }
+
 /// Relê também com o número conectado, para a ligação aparecer e sumir sem recarregar a tela.
 fn should_poll_state(state: &ZapState, asked: bool) -> bool {
     let view = agent_view(state);
@@ -634,8 +637,9 @@ impl Hangar {
         let result = result.map_err(|error| if error.status == Some(404) { tr("zap_old_server") } else { zap_failure(&error) })
             .and_then(|value| serde_json::from_value::<ZapState>(value).map_err(|_| tr("invalid_response")));
         // Falha de acompanhamento: o estado da tela fica, a falha vai ao log, sem aviso, e a releitura segue.
-        if follow && a.state.ok().is_some() && let Err(error) = &result {
-            crate::log_line(&format!("[zap] releitura do número de agente falhou: {error}"));
+        if follow && a.state.ok().is_some() && (result.is_err() || result.as_ref().is_ok_and(call_stalled)) {
+            let why = match &result { Err(error) => format!("{error}"), Ok(_) => "o zap não respondeu ao status com a ligação no ar".to_owned() };
+            crate::log_line(&format!("[zap] releitura do número de agente falhou: {why}"));
             let asked = a.qr_wanted || a.by_phone || a.awaiting_pair.is_some_and(|until| Instant::now() < until);
             if a.state.ok().is_some_and(|state| should_poll_state(state, asked)) && self.zap_watching() { self.zap_read(true, cx); }
             return;
@@ -1664,7 +1668,7 @@ mod tests {
         agent_watch_options, allowed_adding, call_voice_patch,
         allowed_removing, direct_jid, failed_zap_job, group_jid, jid_label, logout_unconfirmed, masked_phone, minutes_left, modes_for, phone_text,
         should_poll_agent, watched_adding, watched_jid, Tone, ZapChats, chat_sub, remember_names, ZapCall, CALL_WATCH_EVERY, call_elapsed,
-        call_strip_text, poll_wait, should_poll_state};
+        call_stalled, call_strip_text, poll_wait, should_poll_state};
     use core::prelude::v1::test;
     use serde_json::json;
 
@@ -1678,6 +1682,14 @@ mod tests {
     }
 
     fn with(mut value: serde_json::Value, key: &str, field: serde_json::Value) -> serde_json::Value { value[key] = field; value }
+
+    #[test]
+    fn a_silent_status_with_the_call_on_air_is_a_hiccup_and_without_it_the_zap_is_off() {
+        let call = json!({"contact": "5564999990000", "name": "Piterson", "started_at": "2026-12-21T10:00:00Z", "voice": "gemini", "mode": "message"});
+        assert!(call_stalled(&zap(with(with(running(), "reachable", json!(false)), "call", call.clone()))));
+        assert!(!call_stalled(&zap(with(running(), "reachable", json!(false)))), "sem ligação, o zap calado aparece como fora");
+        assert!(!call_stalled(&zap(with(with(running(), "reachable", json!(true)), "call", call))));
+    }
 
     #[test]
     fn each_server_state_has_its_own_view() {
