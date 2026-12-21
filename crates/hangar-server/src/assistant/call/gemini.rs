@@ -1,19 +1,27 @@
 //! A voz do Gemini na ligação: o `agy` da ligação (`agent_call`) com o `/voice live` ligado ao microfone falso
-//! (`hangar_agy_mic`). Conversa nova a cada ligação: o `agy` sobe com o contexto dela e cai no fim.
+//! (`hangar_agy_mic`). Conversa nova a cada ligação: o `agy` sobe com o contexto dela e cai no fim. A transcrição sai da
+//! conversa falada que o `agy` grava (`voice_chats`), nunca da tela do terminal.
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hangar_agy_mic::{AgyMic, MicOptions, SpeechSink};
-use hangar_zap::{CallLine, CallStart};
+use hangar_antigravity::{Account, paths};
+use hangar_transcript::agy_voice::{self, VoiceSpeaker};
+use hangar_zap::{CallLine, CallStart, Speaker, TranscriptLine};
 
 use super::context::Prepared;
-use super::{EndSignal, Ended, Talk, ended};
+use super::{EndSignal, Ended, TRANSCRIPT_LINES_MAX, Talk, ended};
 use crate::routes::AppState;
 
 /// O que liga a voz no `agy`.
 const VOICE_LIVE: &str = "/voice live";
 /// Quanto o `/voice live` tem para ligar o microfone e o alto-falante depois de digitado.
 const VOICE_LIVE_WAIT: Duration = Duration::from_secs(20);
+/// Quanto o `agy` tem para gravar a conversa falada depois de o microfone cair, antes de ele ser fechado.
+const VOICE_SAVE_WAIT: Duration = Duration::from_secs(5);
+/// Intervalo entre as leituras do arquivo enquanto o `agy` grava: ele não avisa.
+const VOICE_SAVE_POLL: Duration = Duration::from_millis(200);
 
 /// A ligação inteira no `agy`, até o zap encerrar ou a voz cair. A voz que não abre desliga a ligação e volta o motivo.
 pub(super) async fn talk(st: &Arc<AppState>, call: &CallStart, prepared: &Prepared, line: CallLine, end: &mut EndSignal) -> Talk {
@@ -35,21 +43,79 @@ pub(super) async fn talk(st: &Arc<AppState>, call: &CallStart, prepared: &Prepar
             }
         }
     });
+    let since = unix_ms();
     let outcome = live(st, call, prepared, &mic, end).await;
-    st.agent_call.stop(st).await;
+    // O microfone cai antes do `agy`: a conversa falada fecha e ele a grava antes de ser fechado.
     mic.stop().await;
     forward.abort();
+    let (home, workspace) = (st.accounts.env.home.clone(), crate::agent_call::workspace(&st.hangar_dir));
+    if outcome.is_ok() {
+        wait_saved(&home, &workspace, since).await;
+    }
+    st.agent_call.stop(st).await;
+    let transcript = if outcome.is_ok() { read_transcript(home, workspace, since).await } else { Vec::new() };
+    if outcome.is_ok() && transcript.is_empty() {
+        tracing::warn!(code = "assistant_call_transcript_missing", call = %call.id, "a conversa falada do agy não trouxe fala nenhuma");
+    }
     match outcome {
-        Ok(Ended::ByZap) => Talk::default(),
+        Ok(Ended::ByZap) => Talk { transcript, failure: None },
         Ok(Ended::ByVoice) => {
             speech.hang_up();
-            Talk::default()
+            Talk { transcript, failure: None }
         }
         Err(reason) => {
             speech.hang_up();
             Talk::failed(reason)
         }
     }
+}
+
+/// As falas finais da conversa que o `agy` da ligação gravou na pasta dela desde `since_ms`, com quem falou e o tempo
+/// desde o começo da conversa falada. Sem a conversa, nenhuma.
+pub(super) fn transcript_of(home: &Path, workspace: &Path, since_ms: u64) -> Vec<TranscriptLine> {
+    voice_chat_at(home, workspace, since_ms).unwrap_or_default().lines.into_iter().take(TRANSCRIPT_LINES_MAX).map(|line| TranscriptLine {
+        who: match line.speaker {
+            VoiceSpeaker::Person => Speaker::Person,
+            VoiceSpeaker::Voice => Speaker::Agent,
+        },
+        text: line.text,
+        em_ms: line.offset_ms,
+    }).collect()
+}
+
+/// A conversa falada da ligação; `None` quando ninguém digitou o `/voice live` na pasta dela desde `since_ms`.
+fn voice_chat_at(home: &Path, workspace: &Path, since_ms: u64) -> Option<agy_voice::VoiceChat> {
+    let account = Account::default();
+    let conversation = paths::conversation_in_workspace(&account, home, workspace, since_ms)?;
+    let path = account.voice_chat_path(home, &conversation)?;
+    Some(std::fs::read_to_string(path).map(|text| agy_voice::voice_chat(&text)).unwrap_or_default())
+}
+
+async fn read_transcript(home: PathBuf, workspace: PathBuf, since_ms: u64) -> Vec<TranscriptLine> {
+    tokio::task::spawn_blocking(move || transcript_of(&home, &workspace, since_ms)).await.unwrap_or_default()
+}
+
+/// Até o `agy` fechar a conversa falada da ligação, com teto: sem conversa nesta ligação não há o que esperar.
+async fn wait_saved(home: &Path, workspace: &Path, since_ms: u64) {
+    let deadline = tokio::time::Instant::now() + VOICE_SAVE_WAIT;
+    loop {
+        let (home, workspace) = (home.to_owned(), workspace.to_owned());
+        let chat = tokio::task::spawn_blocking(move || voice_chat_at(&home, &workspace, since_ms)).await.ok().flatten();
+        match chat {
+            None => return,
+            Some(chat) if chat.stopped => return,
+            Some(_) if tokio::time::Instant::now() >= deadline => {
+                tracing::warn!(code = "assistant_call_voice_unsaved", "o agy não fechou a conversa falada no prazo; ele fecha sem esperar");
+                return;
+            }
+            Some(_) => tokio::time::sleep(VOICE_SAVE_POLL).await,
+        }
+    }
+}
+
+/// Agora, em ms desde 1970, no mesmo relógio do `timestamp` do `history.jsonl` do `agy`.
+fn unix_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Abre o `agy`, liga a voz e espera o fim. `Err` com o motivo quando a voz não chegou a abrir.

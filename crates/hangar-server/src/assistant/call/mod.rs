@@ -111,10 +111,10 @@ impl Job {
             return;
         }
         let voice = settings.call_voice;
-        let prepared = context::prepare(&st, &call, &settings, voice, started).await;
+        let prepared = context::prepare(&st, &call, &settings, started).await;
         let talk = match voice {
             CallVoice::Gemini => gemini::talk(&st, &call, &prepared, line, &mut end).await,
-            CallVoice::Codex => codex::talk(&st, &settings, &prepared, line, &mut end).await,
+            CallVoice::Codex => codex::talk(&st, &call, &settings, &prepared, line, &mut end).await,
         };
         prepared.close(&st);
         finish(&st, &self.client, &*self.notice, &call, prepared.round_id(), talk, started).await;

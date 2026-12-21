@@ -14,6 +14,7 @@ use serde_json::{Map, Value};
 use crate::{event, finish, py};
 
 mod tools;
+pub mod voice;
 
 const REQUEST_OPEN: &str = "<USER_REQUEST>";
 const REQUEST_CLOSE: &str = "</USER_REQUEST>";

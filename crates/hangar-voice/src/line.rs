@@ -85,7 +85,8 @@ async fn start_with(spawn: Spawn, options: LineOptions, heard: mpsc::Receiver<Ve
 }
 
 /// O `thread/start` com os MCP e os plugins da conta desligados pelo nome (`mcp_servers: {}` não desliga nenhum): a ligação
-/// fala com quem a voz do Codex atende, e as ferramentas do dono não vão a ela.
+/// fala com quem a voz do Codex atende, e as ferramentas do dono não vão a ela. O que quem chama pôs no `thread/start` (o
+/// MCP da ligação) fica como veio.
 fn extensions_off(mut thread: Value, config: &Value) -> Value {
     for key in ["mcp_servers", "plugins"] {
         let Some(names) = config[key].as_object().filter(|names| !names.is_empty()) else { continue };
@@ -93,7 +94,9 @@ fn extensions_off(mut thread: Value, config: &Value) -> Value {
             thread["config"] = json!({});
         }
         for name in names.keys() {
-            thread["config"][key][name] = json!({"enabled": false});
+            if thread["config"][key].get(name).is_none() {
+                thread["config"][key][name] = json!({"enabled": false});
+            }
         }
     }
     thread
@@ -165,6 +168,16 @@ mod tests {
         assert_eq!(thread["config"]["plugins"]["gmail"], json!({"enabled": false}));
         assert_eq!(thread["config"]["features.shell_tool"], false, "o resto do config de quem chama fica");
         assert_eq!(extensions_off(json!({"ephemeral": true}), &json!({})), json!({"ephemeral": true}), "sem extensão na conta, nada muda");
+    }
+
+    /// O MCP da ligação que quem chama pôs fica, mesmo com o mesmo nome na conta; o `hangar` da conta cai como os outros.
+    #[test]
+    fn the_line_thread_keeps_the_call_mcp_and_still_turns_off_the_hangar_one() {
+        let config = json!({"mcp_servers": {"hangar": {"url": "http://127.0.0.1:8765/mcp/"}, "ligacao": {"url": "https://x"}}});
+        let ours = json!({"enabled": true, "command": "/opt/hangar-server", "args": ["mcp-stdio", "--call", "/c/mcp-call.json"]});
+        let thread = extensions_off(json!({"config": {"mcp_servers": {"ligacao": ours.clone()}}}), &config);
+        assert_eq!(thread["config"]["mcp_servers"]["ligacao"], ours);
+        assert_eq!(thread["config"]["mcp_servers"]["hangar"], json!({"enabled": false}), "o MCP hangar inteiro não vai à ligação");
     }
 
     #[test]

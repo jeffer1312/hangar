@@ -1,7 +1,7 @@
-//! A ligação do número de agente pelo `agy` (voz do Gemini): a identidade limitada do MCP dela e o `agy` numa pasta
-//! própria (`~/.hangar/agent-call`), sem terminal, sem arquivos e só com o MCP da ligação. Uma ligação por vez: o
-//! `start` gera o token dela, que vale até o `stop`, e o servidor o confere em `/mcp/call/` (`mcp`). Quem liga ao
-//! ciclo da ligação e ao `VoiceEngine` é o motor do Gemini.
+//! A ligação do número de agente: a identidade limitada do MCP dela e, na voz do Gemini, o `agy` numa pasta própria
+//! (`~/.hangar/agent-call`), sem terminal, sem arquivos e só com o MCP da ligação. Uma ligação por vez: o `start` (Gemini)
+//! ou o `grant_line` (Codex, sem `agy`) gera o token dela, que vale até o `stop` ou o `release_line`, e o servidor o
+//! confere em `/mcp/call/` (`mcp`). Quem liga ao ciclo da ligação e ao `VoiceEngine` são os motores de voz.
 mod mcp;
 
 use std::path::{Path, PathBuf};
@@ -210,6 +210,39 @@ impl AgentCalls {
         }
     }
 
+    /// A identidade da ligação sem o `agy` (a voz do Codex): o mesmo token, o mesmo `/mcp/call/` e a mesma ponte
+    /// `hangar-server mcp-stdio --call`, que o motor sobe. Vale até o `release_line`.
+    ///
+    /// # Errors
+    ///
+    /// `Busy` com o `agy` de uma ligação aberto e `Io` quando o arquivo do token não grava; nesse caso nada fica valendo.
+    pub async fn grant_line(&self, st: &AppState, mode: CallMode, round_token: Option<String>) -> Result<McpCommand, CallError> {
+        let live = self.live.lock().await;
+        if live.is_some() {
+            return Err(CallError::Busy);
+        }
+        let root = st.hangar_dir.join(FOLDER);
+        let issued = std::env::current_exe().and_then(|server| issue(&root, st.cfg.listen.port(), &server));
+        let (token, mcp) = match issued {
+            Ok(issued) => issued,
+            Err(error) => {
+                self.revoke(&root);
+                return Err(CallError::Io(format!("o token da ligação não gravou: {error}")));
+            }
+        };
+        let round = (mode == CallMode::Owner).then_some(round_token).flatten();
+        *self.grants() = Some(Grant::new(token, grant_mode(mode), round).0);
+        Ok(mcp)
+    }
+
+    /// Fecha a identidade do `grant_line`. Com o `agy` de uma ligação aberto, a identidade é dele e fica.
+    pub async fn release_line(&self, st: &AppState) {
+        let live = self.live.lock().await;
+        if live.is_none() {
+            self.revoke(&st.hangar_dir.join(FOLDER));
+        }
+    }
+
     /// Digita `text` e Enter no `agy` da ligação (o `/voice live`, por exemplo).
     ///
     /// # Errors
@@ -346,18 +379,29 @@ fn credential_path(root: &Path) -> PathBuf {
     root.join(SECRET).join(CREDENTIAL)
 }
 
+/// A pasta onde o `agy` da ligação roda: a conversa dele é a digitada nela (`paths::conversation_in_workspace`).
+pub(crate) fn workspace(hangar_dir: &Path) -> PathBuf {
+    hangar_dir.join(FOLDER).join(WORKSPACE)
+}
+
+/// O token novo no arquivo só do dono e a ponte que o lê.
+fn issue(root: &Path, port: u16, server: &Path) -> std::io::Result<(String, McpCommand)> {
+    private_dir(&root.join(SECRET))?;
+    let token = hangar_core::ids::random_hex(32);
+    let credential = credential_path(root);
+    Credential { url: format!("http://127.0.0.1:{port}{}", mcp::PATH), token: token.clone() }.write(&credential)?;
+    let mcp = McpCommand { program: server.to_owned(),
+        args: vec!["mcp-stdio".into(), "--call".into(), credential.to_string_lossy().into_owned()] };
+    Ok((token, mcp))
+}
+
 /// A pasta da ligação com o agente e o arquivo do token novo, e o comando do pane.
 fn prepare(hangar_dir: &Path, port: u16, server: &Path, agy: &Path, inherited: &dyn Fn(&str) -> Option<String>, call: &CallStart)
     -> std::io::Result<Prepared> {
     let root = hangar_dir.join(FOLDER);
-    let workspace = root.join(WORKSPACE);
+    let workspace = workspace(hangar_dir);
     std::fs::create_dir_all(&workspace)?;
-    private_dir(&root.join(SECRET))?;
-    let token = hangar_core::ids::random_hex(32);
-    let credential = credential_path(&root);
-    Credential { url: format!("http://127.0.0.1:{port}{}", mcp::PATH), token: token.clone() }.write(&credential)?;
-    let mcp = McpCommand { program: server.to_owned(),
-        args: vec!["mcp-stdio".into(), "--call".into(), credential.to_string_lossy().into_owned()] };
+    let (token, mcp) = issue(&root, port, server)?;
     let agent = agent_path(&workspace);
     if let Some(parent) = agent.parent() {
         std::fs::create_dir_all(parent)?;

@@ -856,8 +856,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   ferramentas `assistant_*` gravam pelo `hangar-assistant`, não por rota; as do Hangar que ela recebe passam
   pelas mesmas tools do `/mcp/`, chamadas como o Assistente.
   Outra exceção: o `/mcp/call/` é a identidade limitada da ligação do número de agente (`agent_call/mcp.rs`,
-  conferência em `hangar_mcp_stdio::call`). Só de loopback e só com o token da ligação aberta, que nasce no `start` e
-  cai no `stop`; o bearer do dono e o da rodada não valem ali, e o da ligação não vale no `/mcp/` nem no
+  conferência em `hangar_mcp_stdio::call`). Só de loopback e só com o token da ligação aberta, que nasce no `start`
+  (Gemini) ou no `grant_line` (Codex, sem `agy`) e cai no `stop` ou no `release_line`; as duas vozes chegam a ele pela
+  mesma ponte `hangar-server mcp-stdio --call`, com o arquivo do token. O bearer do dono e o da rodada não valem ali, e o da ligação não vale no `/mcp/` nem no
   `/mcp/assistant/`. A ligação com o dono segue ao `/mcp/assistant/` com o token da rodada dela, que nunca sai do
   servidor, e alcança só `OWNER_TOOLS` (leitura, mais `assistant_propose_action` e `assistant_suggest_task`, que viram
   cartão; `scheduled_tasks` só com `action=list`), sem `owner_request` no pedido nem no esquema listado: na
@@ -1206,6 +1207,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     mesma chave e cobre só zap fora, prazo e 5xx que não seja 502. `zap_notify` e o `assistant_post` com aviso
     (`Settings::whatsapp_notify`, desligado por padrão) respeitam o horário de silêncio do push. [Medição e
     motivo](#número-de-agente-do-whatsapp-pelo-zap-20122026).
+  - **Ligar para o dono.** `zap_call_owner` (`assistant/call/owner.rs`, `POST /agente/ligar`) só liga com
+    `Settings::call_owner_urgent` ligado e por pendência aberta marcada urgente, uma vez por pendência: a vaga
+    (`Store::reserve_owner_call`, tabela `zap_owner_calls`) fica gravada antes de tocar e só volta quando o zap diz que
+    a ligação nem saiu (zap fora, 400, 409 ou 503, como `agente_desconectado`). 502 e prazo mantêm a vaga
+    (`zap_call_owner_uncertain`), porque a ligação pode ter tocado.
 - **Tarefas agendadas (`hangar-scheduled-tasks`): o despachante dorme até a próxima ocorrência, o
   SQLite roda fora das threads do servidor e a execução não sobe a revisão.** Intervalo com conversa
   nova não abre outra com a anterior aberta (`skipped`); falha comprovada se repete em 1, 5 e 15 min,
@@ -1379,10 +1385,13 @@ Plano em `docs/planos/2026-12-20-assistente-whatsapp-zap.md`. O Assistente atend
   motor depois do pedido, prazo) e já gravou a chave: repetir com outra chave mandaria duas vezes, e com a mesma não
   adianta. O 409 da chave já tentada sem confirmação conta igual.
 
-Pendente: a prova manual de atualização e volta da Task 3 (Step 13), o uso real da Entrega 1 no número da Claro (Step
-28) e a ligação para o dono em pendência urgente (só a opção `call_owner_urgent` está gravada; a ferramenta
-`zap_call_owner` não existe). O código desta entrada ainda não foi compilado nem testado: compilação e testes rodam
-uma vez no fim, por ordem do dono.
+- **Ligar para o dono uma vez por pendência.** Com 502 ou prazo a ligação pode ter tocado, como no envio: devolver a
+  vaga deixaria a rodada seguinte ligar de novo pela mesma pendência. Só a recusa antes de tocar devolve.
+
+Pendente: a prova manual de atualização e volta da Task 3 (Step 13) e o uso real da Entrega 1 no número da Claro (Step
+28). A ligação para o dono em pendência urgente saiu depois (`zap_call_owner`, regra acima) e fica para o uso real da
+Entrega 2 (Step 47, em `harnesses.md`). O código desta entrada ainda não foi compilado nem testado: compilação e
+testes rodam uma vez no fim, por ordem do dono.
 
 ## Crates do número de agente (20/12/2026)
 

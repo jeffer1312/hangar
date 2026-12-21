@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 use super::context::{self, MESSAGE, Prepared};
-use super::{AssistantVoice, Talk, Transcript, call_owner, codex, finish};
+use super::{AssistantVoice, Talk, Transcript, call_owner, codex, finish, gemini};
 use crate::assistant::zap::OwnerNotice;
 use crate::routes::AppState;
 
@@ -182,16 +182,16 @@ async fn call_from_someone_else_opens_the_voice_with_the_message_text_and_nothin
     let settings = store.settings().unwrap();
     let secrets = ["INSTRUCAO-DO-DONO", "NOTA-DO-DONO", "PENDENCIA-DO-DONO", "MEMORIA-DO-DONO"];
 
-    let owner = context::prepare(st, &call_from(OWNER, CallMode::Owner), &settings, CallVoice::Gemini, now()).await;
+    let owner = context::prepare(st, &call_from(OWNER, CallMode::Owner), &settings, now()).await;
     for secret in secrets {
         assert!(owner.instructions.contains(secret), "a ligação do dono leva {secret}: {}", owner.instructions);
     }
-    let token = owner.round_token().expect("a ligação do dono no Gemini abre uma rodada").to_owned();
+    let token = owner.round_token().expect("a ligação do dono abre uma rodada").to_owned();
     assert!(st.assistant.round_for_token(token.as_bytes()).is_some_and(|round| round.cards_only()), "a rodada da ligação só cria cartões");
     owner.close(st);
     assert!(st.assistant.round_for_token(token.as_bytes()).is_none(), "o fim da ligação fecha a rodada");
 
-    let message = context::prepare(st, &call_from(OTHER, CallMode::Message), &settings, CallVoice::Gemini, now()).await;
+    let message = context::prepare(st, &call_from(OTHER, CallMode::Message), &settings, now()).await;
     for secret in secrets {
         assert!(!message.instructions.contains(secret), "o recado levou {secret}: {}", message.instructions);
     }
@@ -224,7 +224,7 @@ async fn call_with_the_codex_voice_never_falls_back_to_the_default_account() {
         async move {
             let (line, _heard, speech) = CallLine::standalone();
             let (_end, mut ended) = watch::channel(None);
-            let talk = codex::talk(&st, &settings, &Prepared::message(), line, &mut ended).await;
+            let talk = codex::talk(&st, &call_from(OTHER, CallMode::Message), &settings, &Prepared::message(), line, &mut ended).await;
             (talk, speech.hang_up_requested())
         }
     };
@@ -270,6 +270,75 @@ async fn call_codex_answers_every_request_and_keeps_both_sides_of_the_transcript
     assert_eq!((&reply["id"], &reply["result"]["decision"]), (&json!(7), &json!("decline")), "{reply}");
     let lines: Vec<(Speaker, &str)> = transcript.lines.iter().map(|line| (line.who, line.text.as_str())).collect();
     assert_eq!(lines, [(Speaker::Person, "Me liga amanhã cedo"), (Speaker::Agent, "Combinado, anotei.")]);
+}
+
+/// A ligação com o dono no Codex tem um MCP só, a ponte da ligação com o token dela (a identidade limitada, nunca o MCP
+/// `hangar` inteiro), que cai com o `release_line`; o recado não ganha MCP nem token.
+#[tokio::test]
+async fn call_codex_gets_only_the_call_mcp_with_the_owner_and_none_in_a_message() {
+    use hangar_mcp_stdio::call::{Credential, Mode};
+    let scene = scene();
+    let st = &scene.st;
+    let workspace = st.hangar_dir.join("agent-call/codex");
+
+    let call = call_from(OWNER, CallMode::Owner);
+    let owner = context::prepare(st, &call, &Settings::default(), now()).await;
+    let mcp = codex::identity(st, &call, &owner).await.expect("a identidade abre").expect("a ligação com o dono tem o MCP da ligação");
+    assert_eq!(mcp.args[..2], ["mcp-stdio", "--call"], "{mcp:?}");
+    let credential = PathBuf::from(&mcp.args[2]);
+    let token = Credential::read(&credential).expect("o token da ligação está no arquivo dela").token;
+    let grant = st.agent_call.grant_for(token.as_bytes()).expect("o /mcp/call/ aceita o token da ligação");
+    assert_eq!((grant.mode, grant.round.as_deref()), (Mode::Owner, owner.round_token()));
+
+    let thread = codex::thread_start(&owner.instructions, &workspace, Some(&mcp));
+    let servers = thread["config"]["mcp_servers"].as_object().expect("a thread do dono leva um MCP");
+    assert_eq!(servers.keys().collect::<Vec<_>>(), ["ligacao"], "{thread}");
+    let entry = &servers["ligacao"];
+    assert_eq!(entry["command"], &*mcp.program.to_string_lossy());
+    assert_eq!(entry["args"], json!(mcp.args));
+    assert!(entry.get("url").is_none(), "a ponte da ligação, não o /mcp/ do dono: {entry}");
+    assert_eq!(entry["default_tools_approval_mode"], "approve", "com approvalPolicy never, sem isto toda ferramenta é negada");
+
+    st.agent_call.release_line(st).await;
+    owner.close(st);
+    assert!(st.agent_call.grant_for(token.as_bytes()).is_none(), "o fim da ligação fecha o token");
+    assert!(!credential.exists(), "o arquivo do token sai com a ligação");
+
+    let message = call_from(OTHER, CallMode::Message);
+    assert_eq!(codex::identity(st, &message, &Prepared::message()).await, Ok(None), "o recado não tem ferramenta");
+    assert!(!credential.exists(), "o recado não gera token");
+    assert!(codex::thread_start(MESSAGE, &workspace, None)["config"].get("mcp_servers").is_none());
+}
+
+/// A transcrição do Gemini sai da conversa falada que o `agy` gravou na conversa digitada na pasta da ligação desde o
+/// começo dela: as falas finais dos dois lados, com o tempo desde o começo da fala. A conversa de antes na mesma pasta
+/// não entra.
+#[test]
+fn call_gemini_transcript_comes_from_the_voice_chat_the_agy_saved() {
+    const BEFORE: &str = "11111111-1111-1111-1111-111111111111";
+    const THIS: &str = "081e5526-c7c1-4b4d-b4c4-12ba4f417510";
+    let home = tempfile::tempdir().unwrap();
+    let workspace = home.path().join(".hangar/agent-call/workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let data = home.path().join(".gemini/antigravity-cli");
+    std::fs::create_dir_all(data.join("voice_chats")).unwrap();
+    let typed = |ms: u64, id: &str| format!("{}\n", json!({"display": "/voice live", "timestamp": ms, "workspace": workspace.to_string_lossy(),
+        "conversationId": id, "type": "slash_command"}));
+    std::fs::write(data.join("history.jsonl"), [typed(1_000, BEFORE), typed(5_000, THIS)].concat()).unwrap();
+    let before = json!({"chats": [{"startedAt": "2026-12-20T10:00:00Z", "stoppedAt": "2026-12-20T10:01:00Z",
+        "lines": [{"role": "ROLE_USER", "text": "LIGACAO-ANTERIOR", "time": "2026-12-20T10:00:05Z"}]}]});
+    std::fs::write(data.join(format!("voice_chats/{BEFORE}.json")), before.to_string()).unwrap();
+    std::fs::write(data.join(format!("voice_chats/{THIS}.json")),
+        include_str!("../../../../hangar-transcript/tests/fixtures/agy-voice/voice_chat.json")).unwrap();
+
+    let lines = gemini::transcript_of(home.path(), &workspace, 4_000);
+    assert_eq!(lines, [
+        said(Speaker::Person, "Oi, aqui é o Bruno.", 16_276),
+        said(Speaker::Agent, "Olá, Bruno! Qual é o recado?", 16_316),
+        said(Speaker::Person, "O servidor da loja caiu, pede para ele me ligar.", 29_164),
+        said(Speaker::Agent, "Anotado: o servidor da loja caiu e você pede retorno. O recado chega a ele.", 34_760),
+    ]);
+    assert!(gemini::transcript_of(home.path(), &workspace, 6_000).is_empty(), "sem conversa desta ligação, nenhuma fala");
 }
 
 /// A ligação ao dono só sai por pendência urgente, com a opção ligada, e uma vez por pendência.
