@@ -408,7 +408,7 @@ pub const WARN_CODES: &[&str] = &[
     "transcription_quota_persist_failed", "transfer_active_line_invalid", "transfer_index_unreadable",
     "tts_audio_unavailable", "unowned_send_aborted", "update_arrived_record_failed", "update_arrived_unavailable",
     "update_auto_config_failed", "update_chromium_failed", "update_deferred_index_down", "update_deferred_list_down",
-    "update_dev_fetch_failed", "update_dev_rust_fetch_failed", "update_index_retry", "update_lock_unavailable",
+    "update_dev_fetch_failed", "update_dev_rust_fetch_failed", "update_download_retry", "update_index_retry", "update_lock_unavailable",
     "update_news_unreadable", "update_queue_unreadable", "update_recover_failed", "update_state_write_failed",
     "update_unproven_not_cleared", "update_web_ui_unreadable", "upload_claim_preserved",
     "upload_claim_restore_failed", "upload_prune_failed", "upload_temporary_cleanup_failed",
