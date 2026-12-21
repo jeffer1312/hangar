@@ -179,6 +179,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'new-folder', anchor: 'create-folder', need: 'none', screen: 'home' },
   // O botão do Assistente é só a marca, sem nome: a dica diz o que ele faz e o que o número conta.
   { id: 'assistant', anchor: 'home-assistant', need: 'none', screen: 'home' },
+  // O número de agente mora no seletor "Número" de WhatsApp: quem já usa o pessoal não o nota.
+  { id: 'whatsapp-numbers', anchor: 'settings-whatsapp-numbers', need: 'none', screen: 'settings' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

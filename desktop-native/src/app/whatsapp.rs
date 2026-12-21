@@ -14,6 +14,7 @@ use hangar_api::assistant::WhatsappNumber;
 
 mod agent;
 pub(super) use agent::assistant_line;
+pub(crate) use agent::{agent_stat_tiles, agent_status_card, call_account_button, call_card, call_gemini_note, number_picker};
 use agent::{AgentUi, NumberTab};
 
 /// As etapas do job, na ordem do `step` do servidor.

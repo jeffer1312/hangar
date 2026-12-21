@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { ActivityIndicator, AppState, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
 import { SvgXml } from 'react-native-svg';
 import { MenuView } from '@react-native-menu/menu';
@@ -9,7 +9,7 @@ import {
   ZAP_POLL_MS, addWatched, addZapAllowed, createZapAccount, disconnectZap, discoverAssistant, formatPhone, getCodexAccountsForServer, installZap,
   isGroupJid, jidDigits, maskPhone, pairZapCode, pairZapQr, pauseZap, providerName, removeZapAllowed, resumeZap, uninstallZap, updateZap,
   watchedOf, zapAllowedPeople, zapCodeMinutesLeft, zapFailedJob, zapJobRunning, zapPhoneDigits, zapPhoneValid, zapStepIndex, zapSteps, zapView,
-  type CodexAccount, type Server, type WatchedContact, type WhatsappNumber, type ZapState, type ZapStep, type ZapView,
+  type CodexAccount, type Server, type WatchedContact, type WhatsappNumber, type WhatsappOverview, type ZapState, type ZapStep, type ZapView,
 } from '@hangar/core';
 import { InstallItems } from '../accounts/InstallItems';
 import { Segmented } from './Segmented';
@@ -227,7 +227,7 @@ export function AgentNumber({ server }: { server: Server }) {
     case 'paused': {
       const paused = view === 'paused';
       body = <>
-        <StatusCard state={zap} machine={server.label} paused={paused} onUpdate={update} />
+        <StatusCard state={zap} machine={server.label} paused={paused} onUpdate={update} overview={st.overview} busy={st.busy} />
         <View style={paused ? styles.dim : styles.stack} pointerEvents={paused ? 'none' : 'auto'}>
           <WhoCard server={server} watched={watched} paused={paused} onAdd={() => setPicking('allowed')} onAddGroup={() => setPicking('group')} />
           <NotifyCard server={server} />
@@ -462,13 +462,15 @@ function Pairing({ state, server, onAskQr }: { state: ZapState; server: Server; 
   </Card></>;
 }
 
-function StatusCard({ state, machine, paused, onUpdate }: { state: ZapState; machine: string; paused: boolean; onUpdate: () => void }) {
+/** O cartão do número de agente conectado ou pausado, da página e da animação da novidade. */
+export function StatusCard({ state, machine, paused, onUpdate, overview, busy }: {
+  state: ZapState; machine: string; paused: boolean; onUpdate: () => void; overview: WhatsappOverview | null; busy: ZapAct | null;
+}) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
-  const st = useZapStore();
   const number = state.number ? maskPhone(state.number) : '';
   const color = paused ? theme.tokens.status.warning : theme.tokens.status.success;
-  const o = st.overview;
+  const o = overview;
   const tiles: Array<[number, string]> = o ? [
     [o.requests_week, m.whatsapp_agent_stat_requests()], [o.text_decisions_week, m.whatsapp_agent_stat_approvals()], [o.calls_week, m.whatsapp_agent_stat_calls()],
   ] : [];
@@ -496,9 +498,9 @@ function StatusCard({ state, machine, paused, onUpdate }: { state: ZapState; mac
           {state.update ? m.whatsapp_agent_update_available({ tag: state.update.latest }) : m.whatsapp_agent_up_to_date()}
         </Text>
       </View>
-      {st.busy === 'update' ? <ActivityIndicator size="small" color={c.accent} /> : null}
+      {busy === 'update' ? <ActivityIndicator size="small" color={c.accent} /> : null}
       <SmallButton tone={state.update ? 'primary' : 'plain'} label={state.update ? m.whatsapp_agent_update() : m.whatsapp_agent_check_update()}
-        onPress={onUpdate} disabled={!!st.busy || paused} />
+        onPress={onUpdate} disabled={!!busy || paused} />
     </View>
   </Card>;
 }
@@ -578,8 +580,6 @@ function NotifyCard({ server }: { server: Server }) {
 const codexValue = (a: CodexAccount) => (a.is_default ? 'default' : a.id);
 
 function CallCard({ server }: { server: Server }) {
-  const c = useSettingsColors();
-  const { theme } = useUnistyles();
   const st = useZapStore();
   const settings = st.settings;
   const voice = settings?.call_voice ?? 'gemini';
@@ -601,37 +601,48 @@ function CallCard({ server }: { server: Server }) {
     // A ligação pelo Codex exige a conta: sem escolha, vai a padrão.
     void st.saveSettings(server, v === 'codex' ? { call_voice: v, call_voice_account: account } : { call_voice: v });
   };
-  const urgent = settings.call_owner_urgent;
+  return <CallCardView voice={voice} accountName={accountName} accountError={accounts?.error} urgent={settings.call_owner_urgent}
+    onVoice={setVoice} onUrgent={(v) => { haptic.selection(); void st.saveSettings(server, { call_owner_urgent: v }); }}
+    menu={(select) => <MenuView title={m.whatsapp_agent_call_codex_pick()}
+      actions={(accounts?.list ?? []).map((a) => ({ id: codexValue(a), title: a.is_default ? m.assistant_engines_default() : a.name,
+        state: (codexValue(a) === account ? 'on' : 'off') as 'on' | 'off' }))}
+      onPressAction={({ nativeEvent }) => {
+        if (nativeEvent.event !== account) { haptic.selection(); void st.saveSettings(server, { call_voice_account: nativeEvent.event }); }
+      }}>
+      {/* Sem Pressable aqui dentro: ele roubaria o toque que abre o menu nativo. */}
+      {select}
+    </MenuView>} />;
+}
+
+/** O cartão "Ligação", da página e da animação da novidade; `menu` embrulha a conta do Codex no menu das contas. */
+export function CallCardView({ voice, accountName, accountError, urgent, onVoice, onUrgent, menu }: {
+  voice: 'gemini' | 'codex'; accountName: string; accountError?: string; urgent: boolean | undefined;
+  onVoice: (v: 'gemini' | 'codex') => void; onUrgent: (v: boolean) => void; menu?: (select: ReactElement) => ReactNode;
+}) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const select = <View accessible accessibilityRole="button" accessibilityLabel={m.whatsapp_agent_call_codex_account({ name: accountName })}
+    style={[styles.select, { borderColor: c.borderStrong }]}>
+    <Text style={[styles.body, styles.flex, { color: c.text }]}>{m.whatsapp_agent_call_codex_account({ name: accountName })}</Text>
+    <Icon name="ChevronDown" size={14} color={c.muted} />
+  </View>;
   return <Card>
     <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{m.whatsapp_agent_call_title()}</Text>
     <Text style={[styles.body, { color: c.muted }]}>{m.whatsapp_agent_call_body()}</Text>
     <Text style={[styles.small, { color: c.faint }]}>{m.whatsapp_agent_call_voice()}</Text>
     <Segmented options={[{ v: 'gemini', label: m.whatsapp_agent_call_gemini() }, { v: 'codex', label: providerName('codex') }]}
-      value={voice} onChange={setVoice} label={m.whatsapp_agent_call_voice()} />
+      value={voice} onChange={onVoice} label={m.whatsapp_agent_call_voice()} />
     {voice === 'gemini' ? <Text style={[styles.small, { color: c.muted }]}>{m.whatsapp_agent_call_gemini_note()}</Text>
-      : <MenuView title={m.whatsapp_agent_call_codex_pick()}
-        actions={(accounts?.list ?? []).map((a) => ({ id: codexValue(a), title: a.is_default ? m.assistant_engines_default() : a.name,
-          state: (codexValue(a) === account ? 'on' : 'off') as 'on' | 'off' }))}
-        onPressAction={({ nativeEvent }) => {
-          if (nativeEvent.event !== account) { haptic.selection(); void st.saveSettings(server, { call_voice_account: nativeEvent.event }); }
-        }}>
-        {/* Sem Pressable aqui dentro: ele roubaria o toque que abre o menu nativo. */}
-        <View accessible accessibilityRole="button" accessibilityLabel={m.whatsapp_agent_call_codex_account({ name: accountName })}
-          style={[styles.select, { borderColor: c.borderStrong }]}>
-          <Text style={[styles.body, styles.flex, { color: c.text }]}>{m.whatsapp_agent_call_codex_account({ name: accountName })}</Text>
-          <Icon name="ChevronDown" size={14} color={c.muted} />
-        </View>
-      </MenuView>}
-    {voice === 'codex' && accounts?.error ? <Text accessibilityRole="alert" style={[styles.small, { color: theme.tokens.status.error }]}>
-      {accounts.error}
+      : menu ? menu(select) : select}
+    {voice === 'codex' && accountError ? <Text accessibilityRole="alert" style={[styles.small, { color: theme.tokens.status.error }]}>
+      {accountError}
     </Text> : null}
     {urgent !== undefined ? <View style={[styles.versionRow, { borderTopColor: c.border }]}>
       <View style={styles.flex}>
         <Text style={[styles.body, { color: c.text }]}>{m.whatsapp_agent_call_urgent()}</Text>
         <Text style={[styles.small, { color: c.muted }]}>{m.whatsapp_agent_call_urgent_hint()}</Text>
       </View>
-      <Switch value={urgent} accessibilityLabel={m.whatsapp_agent_call_urgent()}
-        onValueChange={(v) => { haptic.selection(); void st.saveSettings(server, { call_owner_urgent: v }); }} />
+      <Switch value={urgent} accessibilityLabel={m.whatsapp_agent_call_urgent()} onValueChange={onUrgent} />
     </View> : null}
   </Card>;
 }

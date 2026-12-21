@@ -4,6 +4,9 @@ tipo: novo
 onde: todos
 sistema: linux, windows
 experimente: Em Configurações › WhatsApp, escolha "+ Número de agente", aceite o aviso e conecte o celular do chip do Assistente pelo código na tela.
+animacao: numero-de-agente
+ancora: settings-whatsapp-numbers
+app: 6
 ---
 
 O Assistente agora pode atender um número de WhatsApp próprio: você escreve para ele como para uma pessoa, ele responde, avisa você do que importa e pede a sua aprovação por lá. O seu número pessoal continua como está.

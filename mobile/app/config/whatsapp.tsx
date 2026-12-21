@@ -19,6 +19,7 @@ import {
 } from '../../src/features/config/whatsapp';
 import { AcceptRisks, Button, Check, Connected, Off, Pair, Problem, Version, Working, styles, type Act } from '../../src/features/config/WhatsAppParts';
 import { useWhatsAppSeen } from '../../src/features/config/whatsappSeen';
+import { TourAnchor } from '../../src/features/tour/TourAnchor';
 import { AgentNumber, NumberPicker, agentPill, type Tone } from '../../src/features/config/AgentNumber';
 import { ContactSheet, WatchedCard } from '../../src/features/config/WatchedContacts';
 import { serverScope } from '../../src/features/config/keptState';
@@ -378,8 +379,10 @@ export default function WhatsApp() {
           <PageHeader title={m.native_settings_page_whatsapp()} />
           <Chip text={m.native_server_scope()} />
         </View>
-        {picker && server ? <NumberPicker value={number} onChange={(n) => zapStore.select(server, n)}
-          personal={{ tone: personalTone, sub: view === 'connected' ? data?.status?.device ?? '' : '' }} agent={agentPill(picker)} /> : null}
+        {picker && server ? <TourAnchor id="settings-whatsapp-numbers">
+          <NumberPicker value={number} onChange={(n) => zapStore.select(server, n)}
+            personal={{ tone: personalTone, sub: view === 'connected' ? data?.status?.device ?? '' : '' }} agent={agentPill(picker)} />
+        </TourAnchor> : null}
         {number === 'agent' && server ? <AgentNumber server={server} /> : <>
           {writeError ? <Problem tone="error" icon="CircleAlert" text={writeError} /> : null}
           {unlinkOnPhone ? <Problem tone="warning" icon="TriangleAlert" text={m.native_whatsapp_unlink_on_phone()} /> : null}

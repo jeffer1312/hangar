@@ -342,7 +342,95 @@ fn card_title(text: String) -> Div { div().text_base().font_weight(FontWeight::S
 
 fn card_text(text: String) -> Div { div().text_sm().text_color(theme::muted()).whitespace_normal().child(text) }
 
-fn dot(tone: Tone) -> Div { div().size(px(8.)).flex_shrink_0().rounded_full().bg(tone_color(tone)) }
+fn dot(tone: Tone) -> Div { dot_color(tone_color(tone)) }
+
+fn dot_color(color: Hsla) -> Div { div().size(px(8.)).flex_shrink_0().rounded_full().bg(color) }
+
+/// O seletor "Número", da página e da animação da novidade: o pessoal com o ponto e o número, e o de agente com o ponto
+/// e a nota, ou sem eles o convite a criar. `press` liga cada aba (`true` = a do agente) ao que ela faz.
+pub(crate) fn number_picker(agent_on: bool, personal: (Hsla, Option<String>), agent: Option<(Hsla, String)>, cx: &App,
+    press: impl Fn(Button, bool) -> Button) -> Div {
+    let active_bg = if theme::is_floating() { theme::accent().alpha(0.24) } else { theme::selected_row() };
+    let item = |id: &'static str, on: bool, body: Div, agent: bool| press(Button::new(id)
+        .role(Role::Tab).aria_selected(on)
+        .custom(ButtonCustomVariant::new(cx).color(if on { active_bg } else { transparent_black() })
+            .foreground(if on { theme::text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
+        .h(px(29.)).px(px(11.)).rounded(px(7.)).border_1().border_color(if on { theme::border_strong() } else { transparent_black() })
+        .when(on, |el| el.bg(active_bg))
+        .child(body), agent);
+    let label = |text: String, on: bool| div().text_size(px(12.8)).when(on, |el| el.font_weight(FontWeight::SEMIBOLD)).child(text);
+    let note = |text: String| div().text_size(px(12.5)).text_color(theme::faint()).child(text);
+    let (personal_color, device) = personal;
+    let personal = div().flex().items_center().gap(px(7.)).child(dot_color(personal_color))
+        .child(label(tr_shared("whatsapp_number_personal", &[]), !agent_on)).children(device.map(note));
+    let agent = match agent {
+        Some((color, text)) => div().flex().items_center().gap(px(7.)).child(dot_color(color)).child(label(tr("zap_tab_agent"), agent_on))
+            .when(!text.is_empty(), |el| el.child(note(text))),
+        None => div().text_color(theme::accent_text()).child(label(tr_shared("whatsapp_number_agent_add", &[]), agent_on)),
+    };
+    let tray = div().id("whatsapp-number-tabs").role(Role::TabList).aria_label(tr_shared("whatsapp_number_label", &[]))
+        .flex().flex_wrap().items_center().gap(px(3.)).p(px(3.)).rounded(px(8.)).border_1().border_color(theme::border()).bg(theme::inset())
+        .child(item("whatsapp-number-personal", !agent_on, personal, false))
+        .child(item("whatsapp-number-agent", agent_on, agent, true));
+    div().w_full().flex().flex_wrap().items_center().gap(px(10.)).pl(px(12.)).pr(px(10.)).py(px(6.)).rounded(px(11.))
+        .border_1().border_color(theme::border()).bg(theme::settings_section_head_bg())
+        .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(tr_shared("whatsapp_number_label", &[])))
+        .child(tray)
+}
+
+/// O cartão do número de agente conectado ou pausado, sem a linha da versão: da página e da animação da novidade.
+pub(crate) fn agent_status_card(paused: bool, headline: String, body: String, tiles: Option<AnyElement>) -> Stateful<Div> {
+    settings_box().id("zap-status").p_4().gap_2()
+        .child(div().flex().items_center().gap_2().child(dot(if paused { Tone::Amber } else { Tone::Green })).child(card_title(headline)))
+        .child(card_text(body))
+        .children(tiles)
+}
+
+/// Os números da semana do número de agente: pedidos, aprovações pelo código e ligações.
+pub(crate) fn agent_stat_tiles(requests: u32, approvals: u32, calls: u32) -> Div {
+    div().pt_2().flex().flex_wrap().gap(px(10.))
+        .child(tile(grouped_number(u64::from(requests)), tr_shared("whatsapp_agent_stat_requests", &[])))
+        .child(tile(grouped_number(u64::from(approvals)), tr_shared("whatsapp_agent_stat_approvals", &[])))
+        .child(tile(grouped_number(u64::from(calls)), tr_shared("whatsapp_agent_stat_calls", &[])))
+}
+
+/// O cartão "Ligação", da página e da animação da novidade: a voz com o detalhe dela e o "Ligar para mim quando for
+/// urgente". `pick` liga cada opção da voz ao valor dela (`gemini`, `codex`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn call_card(voice: Option<CallVoice>, off: bool, detail: AnyElement, urgent: bool, pick: impl Fn(Press, &'static str) -> Press,
+    change_urgent: impl Fn(bool, &mut Window, &mut App) + 'static, window: &mut Window, cx: &App) -> Stateful<Div> {
+    let options = [(CallVoice::Gemini, "zap_voice_gemini", "gemini"), (CallVoice::Codex, "zap_voice_codex", "codex")].into_iter()
+        .map(|(choice, key, value)| pick(seg_option(SharedString::from(format!("zap-voice-{value}")), tr(key), voice == Some(choice), off, window, cx), value)
+            .into_any_element())
+        .collect();
+    let urgent_title = tr_shared("whatsapp_agent_call_urgent", &[]);
+    let switch = toggle("zap-call-urgent".into(), urgent, off, urgent_title.clone(), window, cx, change_urgent);
+    settings_box().id("zap-call").p_4().gap_2()
+        .child(card_title(tr_shared("whatsapp_agent_call_title", &[])))
+        .child(card_text(tr("zap_call_body")))
+        .child(div().pt_2().flex().flex_wrap().items_center().gap_3()
+            .child(div().w(px(56.)).text_sm().text_color(theme::faint()).child(tr_shared("whatsapp_agent_call_voice", &[])))
+            .child(seg(options))
+            .child(detail))
+        .child(div().mt_2().pt_3().border_t_1().border_color(theme::border()).flex().items_center().gap_3()
+            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+                .child(div().text_sm().child(urgent_title))
+                .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr_shared("whatsapp_agent_call_urgent_hint", &[]))))
+            .child(switch))
+}
+
+/// A nota da voz Gemini, no lugar da conta.
+pub(crate) fn call_gemini_note() -> AnyElement {
+    div().text_xs().text_color(theme::faint()).child(tr_shared("whatsapp_agent_call_gemini_note", &[])).into_any_element()
+}
+
+/// A conta Codex da ligação; a página põe o menu das contas.
+pub(crate) fn call_account_button(current: &str, off: bool) -> Button {
+    Button::new("zap-voice-account").outline().small().rounded(px(8.)).disabled(off)
+        .child(div().flex().items_center().gap(px(6.)).max_w(px(220.))
+            .child(div().truncate().child(tr_shared("whatsapp_agent_call_codex_account", &[]).replace("{name}", current)))
+            .child(chrome::small_icon(IconName::ChevronDown, 13., theme::muted())))
+}
 
 /// Um número da semana, no desenho dos números do cartão do pessoal.
 fn tile(value: String, label: String) -> Div {
@@ -820,18 +908,6 @@ impl Hangar {
 
     /// O seletor "Número", no desenho da faixa "Em" logo acima.
     pub(super) fn render_number_picker(&self, cx: &mut Context<Self>) -> Div {
-        let tab = self.whatsapp.tab;
-        let active_bg = if theme::is_floating() { theme::accent().alpha(0.24) } else { theme::selected_row() };
-        let item = |id: &'static str, on: bool, body: Div, target: NumberTab, cx: &mut Context<Self>| Button::new(id)
-            .role(Role::Tab).aria_selected(on)
-            .custom(ButtonCustomVariant::new(cx).color(if on { active_bg } else { transparent_black() })
-                .foreground(if on { theme::text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
-            .h(px(29.)).px(px(11.)).rounded(px(7.)).border_1().border_color(if on { theme::border_strong() } else { transparent_black() })
-            .when(on, |el| el.bg(active_bg))
-            .child(body)
-            .on_click(cx.listener(move |this, _, _, cx| this.zap_pick_tab(target, cx)));
-        let label = |text: String, on: bool| div().text_size(px(12.8)).when(on, |el| el.font_weight(FontWeight::SEMIBOLD)).child(text);
-        let note = |text: String| div().text_size(px(12.5)).text_color(theme::faint()).child(text);
         // O pessoal: o ponto pela vista dele e o número que o servidor já manda mascarado.
         let personal = self.whatsapp.state.ok();
         let personal_tone = match personal.map(view_of) {
@@ -841,29 +917,18 @@ impl Hangar {
             Some(_) => Tone::Red,
         };
         let device = personal.and_then(|s| s.status.as_ref()).and_then(|s| s.device.clone()).filter(|d| !d.is_empty());
-        let on = tab == NumberTab::Personal;
-        let personal = div().flex().items_center().gap(px(7.)).child(dot(personal_tone)).child(label(tr_shared("whatsapp_number_personal", &[]), on))
-            .children(device.map(note));
-        let on = tab == NumberTab::Agent;
         let owner = self.assistant_owner_api().map(|(_, label, _)| label);
         let a = &self.whatsapp.agent;
         let agent = match a.state.ok() {
             Some(state) => agent_tab(state, owner.as_deref(), a.last_number.as_deref()),
             None => Some((Tone::Grey, String::new())),
         };
-        let agent = match agent {
-            Some((tone, text)) => div().flex().items_center().gap(px(7.)).child(dot(tone)).child(label(tr("zap_tab_agent"), on))
-                .when(!text.is_empty(), |el| el.child(note(text))),
-            None => div().text_color(theme::accent_text()).child(label(tr_shared("whatsapp_number_agent_add", &[]), on)),
-        };
-        let tray = div().id("whatsapp-number-tabs").role(Role::TabList).aria_label(tr_shared("whatsapp_number_label", &[]))
-            .flex().flex_wrap().items_center().gap(px(3.)).p(px(3.)).rounded(px(8.)).border_1().border_color(theme::border()).bg(theme::inset())
-            .child(item("whatsapp-number-personal", tab == NumberTab::Personal, personal, NumberTab::Personal, cx))
-            .child(item("whatsapp-number-agent", tab == NumberTab::Agent, agent, NumberTab::Agent, cx));
-        div().w_full().flex().flex_wrap().items_center().gap(px(10.)).pl(px(12.)).pr(px(10.)).py(px(6.)).rounded(px(11.))
-            .border_1().border_color(theme::border()).bg(theme::settings_section_head_bg())
-            .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(tr_shared("whatsapp_number_label", &[])))
-            .child(tray)
+        let picker = number_picker(self.whatsapp.tab == NumberTab::Agent, (tone_color(personal_tone), device),
+            agent.map(|(tone, text)| (tone_color(tone), text)), cx,
+            |button, agent| button.on_click(cx.listener(move |this, _, _, cx|
+                this.zap_pick_tab(if agent { NumberTab::Agent } else { NumberTab::Personal }, cx))));
+        // Só o seletor da página leva a âncora da dica; o da animação da novidade não.
+        crate::app::popup::anchor(picker.relative(), crate::tour::anchors::WHATSAPP_NUMBERS)
     }
 
     pub(super) fn render_whatsapp_agent(&mut self, mut header: PageHeader, mut page: Div, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
@@ -1075,10 +1140,7 @@ impl Hangar {
         };
         let body = if paused { tr("zap_paused_body") } else { tr_shared("whatsapp_agent_serving", &[]).replace("{machine}", &self.server_label(cx)) };
         let tiles: Option<AnyElement> = match &a.overview.value {
-            Some(Ok(o)) => Some(div().pt_2().flex().flex_wrap().gap(px(10.))
-                .child(tile(grouped_number(u64::from(o.requests_week)), tr_shared("whatsapp_agent_stat_requests", &[])))
-                .child(tile(grouped_number(u64::from(o.text_decisions_week)), tr_shared("whatsapp_agent_stat_approvals", &[])))
-                .child(tile(grouped_number(u64::from(o.calls_week)), tr_shared("whatsapp_agent_stat_calls", &[]))).into_any_element()),
+            Some(Ok(o)) => Some(agent_stat_tiles(o.requests_week, o.text_decisions_week, o.calls_week).into_any_element()),
             Some(Err(error)) => Some(alert_row("zap-overview-error", error.clone(), Button::new("zap-overview-retry").outline().small()
                 .label(tr("server_retry")).on_click(cx.listener(|this, _, _, cx| this.zap_read_assistant(cx)))).into_any_element()),
             None => Some(div().text_sm().text_color(theme::muted()).child(tr("loading")).into_any_element()),
@@ -1100,11 +1162,7 @@ impl Hangar {
                     .child(div().text_xs().text_color(color).whitespace_normal().child(note)))
                 .child(div().flex_shrink_0().child(button))
         });
-        settings_box().id("zap-status").p_4().gap_2()
-            .child(div().flex().items_center().gap_2().child(dot(if paused { Tone::Amber } else { Tone::Green })).child(card_title(headline)))
-            .child(card_text(body))
-            .children(tiles)
-            .children(version)
+        agent_status_card(paused, headline, body, tiles).children(version)
     }
 
     fn render_zap_who(&self, locked: bool, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1333,10 +1391,6 @@ impl Hangar {
         let settings = a.settings.ok();
         let voice = settings.map(|s| s.call_voice);
         let off = locked || a.saving || settings.is_none();
-        let options = [(CallVoice::Gemini, "zap_voice_gemini", "gemini"), (CallVoice::Codex, "zap_voice_codex", "codex")].into_iter().map(|(choice, key, value)| {
-            seg_option(SharedString::from(format!("zap-voice-{value}")), tr(key), voice == Some(choice), off, window, cx)
-                .on_click(cx.listener(move |this, _, _, cx| this.zap_patch_settings(json!({"call_voice": value}), cx))).into_any_element()
-        }).collect();
         let detail = match voice {
             Some(CallVoice::Codex) => {
                 let accounts = a.codex.ok().cloned().unwrap_or_default();
@@ -1346,10 +1400,7 @@ impl Hangar {
                 let weak = cx.entity().downgrade();
                 let loading = a.codex.loading;
                 let failed = a.codex.value.as_ref().and_then(|v| v.as_ref().err()).cloned();
-                Button::new("zap-voice-account").outline().small().rounded(px(8.)).disabled(off)
-                    .child(div().flex().items_center().gap(px(6.)).max_w(px(220.))
-                        .child(div().truncate().child(tr_shared("whatsapp_agent_call_codex_account", &[]).replace("{name}", &current)))
-                        .child(chrome::small_icon(IconName::ChevronDown, 13., theme::muted())))
+                call_account_button(&current, off)
                     .dropdown_menu(move |menu, _, _| {
                         let menu = accounts.iter().fold(menu, |menu, (id, name)| {
                             let (weak, id) = (weak.clone(), id.clone());
@@ -1363,25 +1414,14 @@ impl Hangar {
                         }
                     }).into_any_element()
             }
-            _ => div().text_xs().text_color(theme::faint()).child(tr_shared("whatsapp_agent_call_gemini_note", &[])).into_any_element(),
+            _ => call_gemini_note(),
         };
         let urgent = settings.is_some_and(|s| s.call_owner_urgent);
         let weak = cx.entity().downgrade();
-        let urgent_title = tr_shared("whatsapp_agent_call_urgent", &[]);
-        let switch = toggle("zap-call-urgent".into(), urgent, off, urgent_title.clone(), window, cx,
-            move |next, _, cx| { let _ = weak.update(cx, |this, cx| this.zap_patch_settings(json!({"call_owner_urgent": next}), cx)); });
-        settings_box().id("zap-call").p_4().gap_2()
-            .child(card_title(tr_shared("whatsapp_agent_call_title", &[])))
-            .child(card_text(tr("zap_call_body")))
-            .child(div().pt_2().flex().flex_wrap().items_center().gap_3()
-                .child(div().w(px(56.)).text_sm().text_color(theme::faint()).child(tr_shared("whatsapp_agent_call_voice", &[])))
-                .child(seg(options))
-                .child(detail))
-            .child(div().mt_2().pt_3().border_t_1().border_color(theme::border()).flex().items_center().gap_3()
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-                    .child(div().text_sm().child(urgent_title))
-                    .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr_shared("whatsapp_agent_call_urgent_hint", &[]))))
-                .child(switch))
+        call_card(voice, off, detail, urgent,
+            |option, value| option.on_click(cx.listener(move |this, _, _, cx| this.zap_patch_settings(json!({"call_voice": value}), cx))),
+            move |next, _, cx| { let _ = weak.update(cx, |this, cx| this.zap_patch_settings(json!({"call_owner_urgent": next}), cx)); },
+            window, cx)
             .children(self.zap_settings_problem("zap-call-error", cx))
     }
 
