@@ -516,3 +516,109 @@ fn memory_summary_entries_keep_pinned_and_superseded_notes_and_need_a_source() {
     let summary = notes.iter().find(|n| n.kind == Kind::Summary).unwrap();
     assert!(summary.body.contains("solutions/probe"));
 }
+
+#[test]
+fn memory_summary_candidates_follow_the_batch_subject_not_only_the_newest_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let old = store
+        .save(Draft {
+            id: Some("solutions/pgbouncer-conexoes-longas".into()),
+            title: "Pgbouncer derruba conexões longas".into(),
+            body: "Em modo transaction o pgbouncer corta conexões longas; usar modo session no worker.".into(),
+            kind: Kind::Solution,
+            ..Default::default()
+        })
+        .unwrap();
+    for n in 0..40 {
+        store
+            .save(Draft {
+                id: Some(format!("notes/fila-{n}")),
+                title: format!("Fila de mensagens {n}"),
+                body: format!("Convenção {n} da fila de mensagens."),
+                kind: Kind::Note,
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let mut batch = Capture::begin(&store, "life", "tema").unwrap();
+    batch.observe("m1", Role::User, "O pgbouncer voltou a derrubar conexões longas do worker.");
+    batch.observe("m2", Role::Assistant, "As conexões longas caem porque o pgbouncer está em transaction.");
+    // Só as recentes antes de conhecer o assunto do lote.
+    assert!(!batch.input().contains(&old.id));
+    batch.relate(&store);
+    let input = batch.input();
+    assert!(input.contains(&old.id));
+    assert!(input.contains("usar modo session"));
+    assert!(input.contains("existing_notes"));
+}
+
+#[test]
+fn memory_summary_updates_the_shown_id_with_its_folder_and_keeps_its_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(Draft {
+            id: Some("solutions/k8s-startup-probe".into()),
+            title: "startupProbe curto derruba pod".into(),
+            body: "Aumentar o startupProbe para 60s.".into(),
+            kind: Kind::Solution,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut batch = Capture::begin(&store, "life", "deploy").unwrap();
+    batch.observe("m1", Role::User, "O startupProbe de 60s ainda derruba o pod; 90s resolveu.");
+    batch.relate(&store);
+    let reply = json!({
+        "summary": "Ajuste do startupProbe.",
+        "sources": [1],
+        "entries": [
+            {"kind":"note","topic":"solutions/k8s-startup-probe","title":"startupProbe curto derruba pod",
+             "body":"Aumentar o startupProbe para 90s.","sources":[1]}
+        ]
+    });
+    batch
+        .commit_outcome(&store, "claude", "conv", &reply.to_string())
+        .unwrap();
+    let note = store.get("solutions/k8s-startup-probe").unwrap();
+    assert_eq!((note.revision, note.kind), (2, Kind::Solution));
+    assert!(note.body.contains("90s"));
+    assert!(store.get("solutions/solutions-k8s-startup-probe").is_err());
+    assert!(store.get("notes/k8s-startup-probe").is_err());
+    assert!(store.get("notes/solutions-k8s-startup-probe").is_err());
+}
+
+#[test]
+fn memory_summary_appends_to_a_cut_candidate_instead_of_erasing_its_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let long = format!("Regra do índice git. {}", "Detalhe antigo que precisa ficar. ".repeat(20));
+    store
+        .save(Draft {
+            id: Some("decisions/index-lock".into()),
+            title: "Index lock do git".into(),
+            body: long.clone(),
+            kind: Kind::Decision,
+            ..Default::default()
+        })
+        .unwrap();
+    let mut batch = Capture::begin(&store, "life", "git").unwrap();
+    batch.observe("m1", Role::User, "O index lock do git apareceu de novo; avisar em vez de apagar.");
+    batch.relate(&store);
+    assert!(batch.input().contains(r#""cut":true"#));
+    let reply = json!({
+        "summary": "Index lock.",
+        "sources": [1],
+        "entries": [
+            {"kind":"decision","topic":"index-lock","title":"Index lock do git",
+             "body":"Avisar o dono em vez de apagar o lock.","sources":[1]}
+        ]
+    });
+    batch
+        .commit_outcome(&store, "claude", "conv", &reply.to_string())
+        .unwrap();
+    let note = store.get("decisions/index-lock").unwrap();
+    assert_eq!(note.revision, 2);
+    assert!(note.body.starts_with(long.trim_end()));
+    assert!(note.body.ends_with("Avisar o dono em vez de apagar o lock."));
+}

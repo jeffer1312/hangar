@@ -437,7 +437,7 @@ async fn process(
     let closed_start = pending.map(|job| job.created);
     let mut initial = row.clone();
     initial.transfer_id.clone_from(&authorized.transfer);
-    let (authorized, project, batch, flush) = tokio::task::spawn_blocking(move || {
+    let (authorized, project, mut batch, flush) = tokio::task::spawn_blocking(move || {
         let created = match closed_start {
             Some(created) => created,
             None => creation(&home, &key, &initial.provider, since)?,
@@ -471,8 +471,12 @@ async fn process(
     revalidate(st, row, &authorized, pending).await?;
     let directory = st.hangar_dir.clone();
     let (authorized, project, batch, rejected) = tokio::task::spawn_blocking(move || {
-        let (_, rejected) = in_scope(&directory, &authorized, Some(&project), |_| {
+        let (_, rejected) = in_scope(&directory, &authorized, Some(&project), |store| {
             batch.checkpoint(&directory)?;
+            // Os candidatos dependem dos eventos, lidos depois do início da captura.
+            if batch.ready(flush).unwrap_or(false) {
+                batch.relate(store);
+            }
             batch.rejected(&directory)
         })?;
         Ok::<_, Error>((authorized, project, batch, rejected))
