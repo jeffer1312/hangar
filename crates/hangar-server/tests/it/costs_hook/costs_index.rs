@@ -90,7 +90,7 @@ fn corrupt_table(dir: &Path, table: &str) {
     file.write_all(&[0xff]).unwrap();
     file.sync_all().unwrap();
     let conn = database(dir);
-    assert_eq!(conn.query_row("SELECT v FROM meta WHERE k='esquema'", [], |r| r.get::<_, String>(0)).unwrap(), "1");
+    assert_eq!(conn.query_row("SELECT v FROM meta WHERE k='esquema'", [], |r| r.get::<_, String>(0)).unwrap(), hangar_server::costs::index::SCHEMA.to_string());
     let error = conn.execute_batch(&format!("SELECT * FROM {table}")).unwrap_err();
     assert_eq!(error.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt));
 }
@@ -513,7 +513,7 @@ fn usage_row() -> UsoLinha {
         detalhe: "ação".into(), origem: "origem".into(), chamadas: 11, ctx_chars: 12,
         tokens_est: 13, input: 14, output: 15, cache_write: 16, cache_read: 17,
         cache_write_1h: 18, fast: true, ocupados: 19, respostas: 20, ocupados_eq: 21,
-        fonte: "fonte".into(), subagente: true, session_id: "sessão".into(),
+        fonte: "fonte".into(), subagente: true, session_id: "sessão".into(), minuto: 1_790_000_040,
     }
 }
 
@@ -541,7 +541,7 @@ impl Fold for WithAreas {
             header: AreaHeader { fonte: None, session_id: None, subagente: None },
             turns: vec![(vec![], vec![Unit {
                 dia: "2026-09-30".into(), cwd: "projeto".into(), model: "modelo".into(),
-                fast: false, values: [cost.input, 0, 0, 0, 0],
+                fast: false, values: [cost.input, 0, 0, 0, 0], minuto: 0,
             }])],
         });
         output

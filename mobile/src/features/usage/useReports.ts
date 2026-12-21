@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
-import { Aquecendo, fetchCostsForServer, fetchUsoForServer, motivoDoServidor, type CostReport, type Server, type UsoFiltros, type UsoReport } from '@hangar/core';
+import { Aquecendo, aplicadoConfere, fetchCostsForServer, fetchUsoForServer, motivoDoServidor, type CostReport, type Renovacao, type Server, type UsoFiltros, type UsoReport } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export type ReportKind = 'costs' | 'usage';
@@ -10,14 +10,14 @@ export interface ReportPart<R> { id: string; label: string; report: Partial<R> |
 // Um resultado por pedido: a gaveta (hoje) e a Home (período escolhido) não apagam o cache uma da outra.
 const summaryCache = new Map<string, { at: number; parts: ReportPart<CostReport>[] }>();
 
-export function useReports<K extends ReportKind>(kind: K, servers: Server[], period: string, filters: UsoFiltros, active: boolean, summary = false) {
+export function useReports<K extends ReportKind>(kind: K, servers: Server[], period: string, filters: UsoFiltros, active: boolean, summary = false, renewal: Renovacao | null = null) {
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => setForeground(state === 'active'));
     return () => subscription.remove();
   }, []);
   const chosen = servers.filter((s) => !s.invite && !s.disabled && !s.ephemeral).sort((a, b) => a.id.localeCompare(b.id));
-  const key = JSON.stringify([kind, chosen, period, filters, summary]);
+  const key = JSON.stringify([kind, chosen, period, filters, summary, renewal]);
   const [attempt, setAttempt] = useState(0);
   const fresh = useRef(false);
   const refresh = useCallback(() => { fresh.current = true; setAttempt((n) => n + 1); }, []);
@@ -49,8 +49,8 @@ export function useReports<K extends ReportKind>(kind: K, servers: Server[], per
     const read = async (server: Server, tries: number) => {
       try {
         const report = (kind === 'costs'
-          ? await fetchCostsForServer(server, period, force, summary)
-          : await fetchUsoForServer(server, period, filters, force)) as Partial<Reports[K]>;
+          ? await fetchCostsForServer(server, period, force, summary, renewal)
+          : await fetchUsoForServer(server, period, filters, force, renewal)) as Partial<Reports[K]>;
         if (!alive) return;
         if (!report || !report.totals || typeof report.totals !== 'object') throw new Error(m.home_usage_load_failed());
         if (kind === 'usage') {
@@ -67,7 +67,7 @@ export function useReports<K extends ReportKind>(kind: K, servers: Server[], per
           }
         }
         update(server, { report, pending: false, warming: undefined,
-          error: report.applied?.period === period ? undefined : m.home_usage_period_unsupported() });
+          error: aplicadoConfere(report.applied, period, renewal) ? undefined : m.home_usage_period_unsupported() });
       } catch (error) {
         if (!alive) return;
         if (error instanceof Aquecendo && tries < 99) {

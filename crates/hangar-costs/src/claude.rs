@@ -43,7 +43,8 @@ impl ClaudeFold {
     }
 
     fn costs(&self) -> Vec<UsageRow> {
-        let mut groups: IndexMap<(String, String, String, bool), UsageRow> = IndexMap::new();
+        // Por minuto, não por dia: o corte desde a renovação de uma conta é pelo instante.
+        let mut groups: IndexMap<(String, i64, String, String, bool), UsageRow> = IndexMap::new();
         let mut previous: Option<i64> = None;
         for (key, row) in &self.responses {
             let mut row = row.clone();
@@ -61,7 +62,7 @@ impl ClaudeFold {
                 }
             }
             previous = Some(row.input + row.cache_write + row.cache_read);
-            let group = (row.ts.day(), row.model.clone(), row.project.clone(), row.fast);
+            let group = (row.ts.day(), row.ts.minute(), row.model.clone(), row.project.clone(), row.fast);
             if let Some(before) = groups.get_mut(&group) {
                 before.input += row.input;
                 before.output += row.output;
@@ -97,6 +98,7 @@ impl Fold for ClaudeFold {
         let msg = d.get("message").and_then(Value::as_object);
         let model = msg.and_then(|m| text(m, "model"));
         if model.is_some_and(|m| IGNORADOS.contains(&m.trim_matches(python_space))) { return; }
+        if let Some(ts) = when { self.accumulator.minute = ts.minute(); }
         self.accumulator.consume(&d, &when.map_or(String::new(), |ts| ts.day()));
         if text(&d, "subtype") == Some("compact_boundary") { self.compacted = true; }
         if text(&d, "type") != Some("assistant") { return; }
@@ -211,4 +213,26 @@ fn decode(raw: &[u8]) -> Option<Map<String, Value>> {
         ].into_iter().filter_map(|(k, v)| v.map(|v| (k.into(), v))).collect());
     }
     parse_obj(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn responses_of_the_same_day_stay_apart_by_minute_in_costs_and_areas() {
+        let mut fold = ClaudeFold::new("s".into(), false, false);
+        for (id, ts) in [("m1", "2026-10-01T12:00:10Z"), ("m2", "2026-10-01T12:00:50Z"), ("m3", "2026-10-01T12:01:05Z")] {
+            let line = serde_json::json!({"type": "assistant", "timestamp": ts, "cwd": "/repo", "requestId": id,
+                "message": {"id": id, "model": "claude-opus-5", "usage": {"input_tokens": 1, "output_tokens": 1}}});
+            fold.line(line.to_string().as_bytes());
+        }
+        let minute = |ts: &str| LocalTs::from_iso(ts).unwrap().minute();
+        let out = fold.close();
+        let costs: Vec<_> = out.costs.iter().map(|r| (r.ts.minute(), r.input)).collect();
+        assert_eq!(costs, [(minute("2026-10-01T12:00:00Z"), 2), (minute("2026-10-01T12:01:00Z"), 1)]);
+        let mut areas: Vec<_> = out.areas.unwrap().turns.iter().flat_map(|(_, units)| units.iter().map(|u| (u.minuto, u.values[0])).collect::<Vec<_>>()).collect();
+        areas.sort();
+        assert_eq!(areas, [(minute("2026-10-01T12:00:00Z"), 2), (minute("2026-10-01T12:01:00Z"), 1)]);
+    }
 }

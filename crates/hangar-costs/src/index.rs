@@ -13,14 +13,16 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, atomic::{AtomicU64, AtomicUsize, Ordering}, mpsc};
 use std::time::{Duration, Instant};
 
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 pub const FILE_NAME: &str = "custos-rust.sqlite3";
 const TAIL_BYTES: u64 = 64;
 const BATCH_TIME: Duration = Duration::from_secs(1);
 const READ_WINDOW: usize = 64;
 const BATCH_ROWS: usize = 2048;
 const COST_FIELDS: &str = "ts, source, provider, model, project, session_id, input, output, cache_write, cache_read, subagente, account_id, codex_long_context, cache_write_1h, fast, regravado, regravado_1h";
-const USAGE_FIELDS: &str = "dia, cwd, model, tipo, nome, plugin, detalhe, origem, chamadas, ctx_chars, tokens_est, input, output, cache_write, cache_read, cache_write_1h, fast, ocupados, respostas, ocupados_eq, fonte, subagente, session_id";
+const USAGE_FIELDS: &str = "dia, cwd, model, tipo, nome, plugin, detalhe, origem, chamadas, ctx_chars, tokens_est, input, output, cache_write, cache_read, cache_write_1h, fast, ocupados, respostas, ocupados_eq, fonte, subagente, session_id, minuto";
+// O contrato com o leitor Python não tem o minuto.
+const USAGE_CONTRACT_FIELDS: &str = "dia, cwd, model, tipo, nome, plugin, detalhe, origem, chamadas, ctx_chars, tokens_est, input, output, cache_write, cache_read, cache_write_1h, fast, ocupados, respostas, ocupados_eq, fonte, subagente, session_id";
 const TABLES: &str = "
 CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, scope TEXT NOT NULL,
@@ -33,7 +35,7 @@ CREATE TABLE custo(file_id INTEGER NOT NULL, dia TEXT, ts, source, provider, mod
 CREATE INDEX custo_file ON custo(file_id);
 CREATE TABLE uso(file_id INTEGER NOT NULL, dia, cwd, model, tipo, nome, plugin, detalhe, origem, chamadas,
     ctx_chars, tokens_est, input, output, cache_write, cache_read, cache_write_1h, fast, ocupados, respostas,
-    ocupados_eq, fonte, subagente, session_id);
+    ocupados_eq, fonte, subagente, session_id, minuto);
 CREATE INDEX uso_file ON uso(file_id);";
 
 pub trait Fold: Serialize + DeserializeOwned + Send {
@@ -181,12 +183,19 @@ pub fn dump_for_tests(ix: &Index, base: &Path, prefix: &str) -> serde_json::Valu
             .unwrap().to_string_lossy().replace('\\', "/");
         if !relative.starts_with(prefix) { continue; }
         let mut parts = Map::new();
-        for (name, table, fields, filter) in [
-            ("custo", "custo", COST_FIELDS, ""),
-            ("uso", "uso", USAGE_FIELDS, " AND tipo<>'area'"),
-            ("areas", "uso", USAGE_FIELDS, " AND tipo='area'"),
+        // O contrato com o Python soma por dia; o índice separa por minuto, então o dump junta os minutos do dia.
+        for (name, query) in [
+            ("custo", "SELECT MIN(ts), source, provider, model, project, session_id, SUM(input), SUM(output), SUM(cache_write), \
+                SUM(cache_read), subagente, account_id, codex_long_context, SUM(cache_write_1h), fast, SUM(regravado), SUM(regravado_1h) \
+                FROM custo WHERE file_id=? GROUP BY dia, source, provider, model, project, session_id, subagente, account_id, \
+                codex_long_context, fast ORDER BY MIN(ts), model, project".to_owned()),
+            ("uso", format!("SELECT {USAGE_CONTRACT_FIELDS} FROM uso WHERE file_id=? AND tipo<>'area' ORDER BY rowid")),
+            ("areas", "SELECT dia, cwd, model, tipo, nome, plugin, detalhe, origem, SUM(chamadas), SUM(ctx_chars), SUM(tokens_est), \
+                SUM(input), SUM(output), SUM(cache_write), SUM(cache_read), SUM(cache_write_1h), MAX(fast), SUM(ocupados), \
+                SUM(respostas), SUM(ocupados_eq), fonte, subagente, session_id FROM uso WHERE file_id=? AND tipo='area' \
+                GROUP BY dia, cwd, model, nome, fonte, subagente, session_id ORDER BY MIN(rowid)".to_owned()),
         ] {
-            let mut stmt = conn.prepare(&format!("SELECT {fields} FROM {table} WHERE file_id=?{filter} ORDER BY rowid")).unwrap();
+            let mut stmt = conn.prepare(&query).unwrap();
             let count = stmt.column_count();
             let rows = stmt.query_map([id], |row| {
                 let mut values = Vec::new();
@@ -602,7 +611,7 @@ fn usage_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<UsoLinha> {
         ctx_chars: r.get(9)?, tokens_est: r.get(10)?, input: r.get(11)?, output: r.get(12)?,
         cache_write: r.get(13)?, cache_read: r.get(14)?, cache_write_1h: r.get(15)?,
         fast: r.get(16)?, ocupados: r.get(17)?, respostas: r.get(18)?, ocupados_eq: r.get(19)?,
-        fonte: r.get(20)?, subagente: r.get(21)?, session_id: r.get(22)?,
+        fonte: r.get(20)?, subagente: r.get(21)?, session_id: r.get(22)?, minuto: r.get(23)?,
     })
 }
 
@@ -849,12 +858,12 @@ fn write_file(conn: &Connection, job: &ReadJob, scope: &str, version: &str, read
 }
 
 fn write_usage(conn: &Connection, id: i64, rows: Vec<UsoLinha>) -> rusqlite::Result<()> {
-    let mut stmt = conn.prepare("INSERT INTO uso VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
+    let mut stmt = conn.prepare("INSERT INTO uso VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")?;
     for row in rows {
         stmt.execute(params![id, row.dia, row.cwd, row.model, row.tipo, row.nome, row.plugin, row.detalhe,
             row.origem, row.chamadas, row.ctx_chars, row.tokens_est, row.input, row.output, row.cache_write,
             row.cache_read, row.cache_write_1h, row.fast, row.ocupados, row.respostas, row.ocupados_eq,
-            row.fonte, row.subagente, row.session_id])?;
+            row.fonte, row.subagente, row.session_id, row.minuto])?;
     }
     Ok(())
 }
@@ -914,7 +923,7 @@ mod recovery_tests {
             detalhe: "detalhe".into(), origem: "origem".into(), chamadas: n, ctx_chars: 2 * n,
             tokens_est: 3 * n, input: 4 * n, output: 5 * n, cache_write: 6 * n, cache_read: 7 * n,
             cache_write_1h: 8 * n, fast: true, ocupados: 9 * n, respostas: 10 * n, ocupados_eq: 11 * n,
-            fonte: "fonte".into(), subagente: true, session_id: "sessão".into(),
+            fonte: "fonte".into(), subagente: true, session_id: "sessão".into(), minuto: 12 * n,
         }).collect::<Vec<_>>();
         let conn = index.connect().unwrap();
         conn.execute("INSERT INTO files(id, path, scope, versao) VALUES (1, 'fixture', 'scope', '1')", []).unwrap();

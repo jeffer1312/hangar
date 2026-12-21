@@ -156,7 +156,7 @@ fn png_header_estimates_pixels_and_invalid_or_other_formats_only_count_chars() {
 }
 
 fn unit(day: &str, fast: bool, values: [i64; 5]) -> Unit {
-    Unit { dia: day.into(), cwd: "/project".into(), model: "m".into(), fast, values }
+    Unit { dia: day.into(), cwd: "/project".into(), model: "m".into(), fast, values, minuto: 0 }
 }
 
 #[test]

@@ -115,10 +115,22 @@ pub fn windows(quotas: &Value, now: f64, identity: impl Fn(&str) -> std::io::Res
     Ok(out)
 }
 
-/// O que as linhas das `keys` gastaram a partir de `start` (segundos). Linha de motor tem outro provedor e fica fora:
-/// não gasta o limite da conta.
+/// O minuto de `start` (segundos), em microssegundos: o índice soma as linhas por minuto, e o minuto da renovação entra
+/// inteiro.
+pub fn from_micros(start: f64) -> i64 {
+    (start / 60.0).floor() as i64 * 60_000_000
+}
+
+/// As linhas das `keys` a partir de `start` (segundos). Linha de motor tem outro provedor e fica fora: não gasta o
+/// limite da conta.
+pub fn since(rows: Vec<UsageRow>, keys: &[String], start: f64) -> Vec<UsageRow> {
+    let from = from_micros(start);
+    rows.into_iter().filter(|r| r.ts.0 >= from && keys.contains(&r.provider)).collect()
+}
+
+/// O que as linhas das `keys` gastaram a partir de `start` (segundos).
 pub fn spent(rows: &[UsageRow], keys: &[String], start: f64, pricing: &Pricing) -> Spent {
-    let from = (start * 1e6) as i64;
+    let from = from_micros(start);
     let mut total = Spent::default();
     for row in rows.iter().filter(|r| r.ts.0 >= from && keys.contains(&r.provider)) {
         let tokens = row.input + row.output + row.cache_write + row.cache_read;
@@ -144,10 +156,22 @@ mod tests {
     #[test]
     fn only_the_account_rows_from_the_window_start_count() {
         let keys = vec!["anthropic:a".to_owned()];
-        let rows = [row("anthropic:a", 99, 100), row("anthropic:a", 100, 10), row("anthropic:b", 200, 1000), row("openrouter", 300, 1000)];
+        let rows = [row("anthropic:a", 59, 100), row("anthropic:a", 60, 10), row("anthropic:b", 200, 1000), row("openrouter", 300, 1000)];
         let got = spent(&rows, &keys, 100.0, &Pricing::load(Path::new("/nonexistent-pricing-dir")));
         assert_eq!((got.input, got.output, got.cache_write, got.cache_read), (10, 2, 3, 4));
         assert_eq!((got.unpriced, got.cost_input), (19, 0.0), "sem tabela de preço, os tokens vão para unpriced");
+    }
+
+    #[test]
+    fn since_renewal_report_counts_only_the_account_from_the_renewal_minute() {
+        let rows = vec![row("anthropic:a", 59, 100), row("anthropic:a", 60, 10), row("anthropic:a", 3600, 1),
+            row("anthropic:b", 200, 1000), row("openrouter", 300, 1000)];
+        let kept = since(rows, &["anthropic:a".to_owned()], 100.0);
+        let pricing = Pricing::load(Path::new("/nonexistent-pricing-dir"));
+        let report = crate::report_costs::build(kept, "renovacao", LocalTs(7_200_000_000), &pricing, &|_| None);
+        assert_eq!(report.totals.input, 11);
+        assert_eq!(report.by_provider.iter().map(|b| b.key.as_str()).collect::<Vec<_>>(), ["anthropic:a"]);
+        assert!(report.anterior.is_none(), "sem janela anterior para comparar");
     }
 
     #[test]

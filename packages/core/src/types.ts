@@ -775,6 +775,23 @@ export interface RateInfo {
 // máquina A" com "sempre da máquina B" e mostraria como um período só.
 export interface Applied {
   period: string;
+  // Só no período "desde a renovação": o instante (segundos) e a conta pedidos, ecoados pelo servidor.
+  inicio?: number;
+  identidade?: string;
+}
+
+// O período "desde a renovação" de uma conta do limite semanal; cada máquina traduz a conta para as pastas dela.
+export interface Renovacao {
+  inicio: number;
+  identidade: string;
+}
+
+export const PERIODO_RENOVACAO = 'renovacao';
+
+// A resposta é deste pedido: período e, na renovação, instante e conta. Servidor antigo ecoa outro período.
+export function aplicadoConfere(applied: Applied | null | undefined, period: string, renovacao: Renovacao | null = null): boolean {
+  if (applied?.period !== period) return false;
+  return !renovacao || (applied.inicio === renovacao.inicio && applied.identidade === renovacao.identidade);
 }
 
 // Formato COMPLETO — o que mergeReports produz e a tela consome. A tolerância a servidor antigo

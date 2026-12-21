@@ -271,7 +271,7 @@ impl Usage {
         let turns = turns.iter().map(|(turn, responses)| {
             if let Some(known) = self.turn_cwd.get(turn) { cwd = known.clone(); }
             (self.turn_areas.get(turn).cloned().unwrap_or_default(), responses.iter().map(|r| Unit {
-                dia: r.ts.day(), cwd: cwd.clone(), model: r.model.clone(), fast: false,
+                dia: r.ts.day(), minuto: r.ts.minute(), cwd: cwd.clone(), model: r.model.clone(), fast: false,
                 values: [r.input, r.output, r.cache_write, r.cache_read, 0] }).collect())
         }).collect();
         AreaEntries { header: AreaHeader { fonte: Some("codex".into()), session_id: Some(self.session_id.clone()), subagente: Some(self.subagent) }, turns }
@@ -424,9 +424,10 @@ impl Fold for CodexFold {
 
     fn close(&mut self) -> FoldOutput {
         let turns = self.responses.by_turn();
-        let mut grouped: IndexMap<(String, String, bool), UsageRow> = IndexMap::new();
+        // Por minuto, como o Claude: o corte desde a renovação é pelo instante.
+        let mut grouped: IndexMap<(String, i64, String, bool), UsageRow> = IndexMap::new();
         for row in turns.values().flatten() {
-            let key = (row.ts.day(), row.model.clone(), row.codex_long_context);
+            let key = (row.ts.day(), row.ts.minute(), row.model.clone(), row.codex_long_context);
             if let Some(before) = grouped.get_mut(&key) {
                 before.input += row.input; before.output += row.output; before.cache_read += row.cache_read; before.cache_write += row.cache_write;
             } else { grouped.insert(key, row.clone()); }

@@ -19,6 +19,7 @@ Uso: desktop-native/tools/galeria.sh <tela> [opções]
 Telas disponíveis:
   instalador       Assistente de instalação (todos os estados + comparação com o mock)
   assistant-cards  Painel de cartões abertos do Assistente (lista, seleção, Desfazer e vazio)
+  costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
 
 Opções:
   --no-build          Pula o `scripts/cargo-pinned build` e usa o binário já compilado
@@ -168,6 +169,7 @@ STAGE_MON=""
 STAGE_WS=""
 ACTIVE_PID=""
 REC_PID=""
+FIXTURE_PID=""
 TMP_ROOT=$(mktemp -d /tmp/galeria-work-XXXXXX)
 HYPR_LUA=0
 
@@ -200,6 +202,7 @@ cleanup() {
         done
         kill -9 "$ACTIVE_PID" 2>/dev/null || true
     fi
+    if [[ -n $FIXTURE_PID ]]; then kill "$FIXTURE_PID" 2>/dev/null || true; fi
     rm -rf "$TMP_ROOT"
 }
 trap cleanup EXIT INT TERM
@@ -591,6 +594,58 @@ run_assistant_cards() {
     for s in "${sheets[@]}"; do echo "  $s"; done
 }
 
+run_costs() {
+    # Formato: "estado_app|variáveis do app|settle_ms"
+    local specs=(
+        "semana|HANGAR_NATIVE_OPEN=costs HANGAR_NATIVE_COSTS_SCROLL=860|2500"
+        "renovacao|HANGAR_NATIVE_OPEN=costs-renewal|3000"
+        "novidade|HANGAR_NATIVE_PREVIEW=custos-desde-renovacao HANGAR_NATIVE_REDUCE_MOTION=1|6000"
+    )
+    local fixture_dir="$TMP_ROOT/costs-fixture"
+    mkdir -p "$fixture_dir"
+    python3 -I "$SCRIPT_DIR/costs_fixture.py" --dir "$fixture_dir" >"$fixture_dir/out.json" &
+    FIXTURE_PID=$!
+    local deadline=$((SECONDS + 10))
+    until [[ -s "$fixture_dir/out.json" ]]; do
+        ((SECONDS < deadline)) || { echo "galeria: costs_fixture.py não subiu" >&2; return 1; }
+        sleep 0.1
+    done
+
+    local t0 t1
+    t0=$(date +%s%3N)
+    setup_hypr_stage
+    local all_app=() selected_states=()
+    for spec in "${specs[@]}"; do
+        IFS='|' read -r st app_env settle <<<"$spec"
+        state_selected "$st" || continue
+        selected_states+=("$st")
+        echo "galeria: capturando estado '$st'..."
+        capture_app_state "$st" "XDG_CONFIG_HOME='$fixture_dir/config' $app_env" "$settle"
+        all_app+=("$OUT_DIR/$st.png")
+    done
+    t1=$(date +%s%3N)
+    T_CAP_MS=$((t1 - t0))
+
+    t0=$(date +%s%3N)
+    local sheets=()
+    if ((${#all_app[@]} > 0)); then
+        local generated
+        generated=$(folha "${all_app[@]}" -o "$OUT_DIR")
+        local dest="$OUT_DIR/folha-app-01.png"
+        mv "$generated" "$dest"
+        sheets+=("$dest")
+    fi
+    t1=$(date +%s%3N)
+    T_SHEET_MS=$((t1 - t0))
+    compile_gallery_video "${selected_states[@]}" >/dev/null || true
+
+    echo ""
+    echo "=== Galeria '$SCREEN' concluída ==="
+    echo "Pasta: $OUT_DIR"
+    echo "Folhas:"
+    for s in "${sheets[@]}"; do echo "  $s"; done
+}
+
 compile_gallery_video() {
     local states=("$@")
     if ((DO_VIDEO && ${#states[@]} > 0)) && command -v ffmpeg >/dev/null 2>&1; then
@@ -632,7 +687,8 @@ PY
 case "$SCREEN" in
     instalador) run_instalador ;;
     assistant-cards) run_assistant_cards ;;
+    costs) run_costs ;;
     *)
-        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards)" >&2
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, costs)" >&2
         exit 2 ;;
 esac

@@ -153,7 +153,7 @@ fn usage_direct_append_preserves_scope_order_accounts_and_every_row_field() {
             detalhe: "detalhe".into(), origem: "origem".into(), chamadas: 1, ctx_chars: 2,
             tokens_est: 3, input: 4, output: 5, cache_write: 6, cache_read: 7,
             cache_write_1h: 8, fast: true, ocupados: 9, respostas: 10, ocupados_eq: 11,
-            fonte: "fonte".into(), subagente: true, session_id: "sessão".into(),
+            fonte: "fonte".into(), subagente: true, session_id: "sessão".into(), minuto: 60 * n as i64,
         };
         let path = base.join(format!("usage-{n}.jsonl"));
         std::fs::write(&path, "{}\n").unwrap();

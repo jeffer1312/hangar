@@ -45,6 +45,7 @@ import type {
   AnswerItem,
   CostReport,
   CostsWeek,
+  Renovacao,
   OrqConductor,
   OrqPanel,
   OrqExecucao,
@@ -693,8 +694,9 @@ export async function cancelHandoffForServer(s: Server, name: string): Promise<v
 // `fresco` = botão "Atualizar dados": o servidor coleta agora em vez de servir a última leitura.
 // `summary` = tela inicial: só totals/by_day/by_model/sem_tarifa/applied/usd_brl, sem `combos`.
 // Servidor antigo ignora o parâmetro e manda o relatório inteiro, que tem os mesmos campos.
-export async function fetchCostsForServer(s: Server, period: string, fresco = false, summary = false): Promise<Partial<CostReport>> {
-  const res = await apiFetchRes(`/api/costs?period=${encodeURIComponent(period)}${fresco ? '&fresco=1' : ''}${summary ? '&view=summary' : ''}`, {
+// `renovacao`: o período é `PERIODO_RENOVACAO`, recortado na conta e no instante dados.
+export async function fetchCostsForServer(s: Server, period: string, fresco = false, summary = false, renovacao: Renovacao | null = null): Promise<Partial<CostReport>> {
+  const res = await apiFetchRes(`/api/costs?period=${encodeURIComponent(period)}${renovacaoQuery(renovacao)}${fresco ? '&fresco=1' : ''}${summary ? '&view=summary' : ''}`, {
     signal: AbortSignal.timeout(20000),
   }, s);
   if (res.status === 202) throw await Aquecendo.de(res);
@@ -738,8 +740,10 @@ export async function fetchCotacao(): Promise<number | null> {
 }
 
 // Uso de skills/tools/hooks de UMA máquina: mesmo cache e mesmo 202 "aquecendo" do /api/costs.
-export async function fetchUsoForServer(s: Server, period: string, filtros: UsoFiltros = {}, fresco = false): Promise<Partial<UsoReport>> {
-  const partes = [`period=${encodeURIComponent(period)}`];
+const renovacaoQuery = (r: Renovacao | null) => r ? `&inicio=${encodeURIComponent(String(r.inicio))}&identidade=${encodeURIComponent(r.identidade)}` : '';
+
+export async function fetchUsoForServer(s: Server, period: string, filtros: UsoFiltros = {}, fresco = false, renovacao: Renovacao | null = null): Promise<Partial<UsoReport>> {
+  const partes = [`period=${encodeURIComponent(period)}${renovacaoQuery(renovacao)}`];
   // Filtros de lista vão repetidos (`conta=a&conta=b`): o backend lê `list[str]`.
   for (const [k, v] of Object.entries(filtros)) {
     for (const x of Array.isArray(v) ? v : v ? [v] : []) partes.push(`${k}=${encodeURIComponent(x)}`);
@@ -3106,7 +3110,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
 }
 
 /** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
-export const NEWS_APP_LEVEL = 7;
+export const NEWS_APP_LEVEL = 8;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
  *  visto. Servidor sem a rota (404/405): `null`. */

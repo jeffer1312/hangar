@@ -63,6 +63,9 @@ pub struct UsoFilters {
     pub modelo: Vec<String>,
     pub plugin: Vec<String>,
     pub foco: Option<String>,
+    /// Desde a renovação de uma conta, em microssegundos: as áreas cortam no minuto, o resto (sem a hora no índice)
+    /// no dia.
+    pub desde: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -235,6 +238,7 @@ pub struct UsoBuilder<'a> {
     filters: Vec<String>,
     focus: Option<String>,
     cutoff: Option<String>,
+    from: Option<i64>,
     period: String,
     origins: Option<&'a IndexMap<String, String>>,
     all_agents: Agents,
@@ -256,9 +260,11 @@ impl<'a> UsoBuilder<'a> {
     pub fn new(tokens: &[UsageRow], period: &str, now: LocalTs, f: &UsoFilters,
                origins: Option<&'a IndexMap<String, String>>, pricing: &Pricing) -> Self {
         let accounts = filter_values(&f.conta); let projects = filter_values(&f.projeto);
+        let from = f.desde;
         let cutoff = report_costs::PERIODS.iter().find(|(p, _)| *p == period)
-            .map(|(_, n)| LocalTs(now.0 - (n - 1) * 86_400_000_000).day());
-        let in_period = |r: &&UsageRow| cutoff.as_ref().is_none_or(|c| r.ts.day() >= *c);
+            .map(|(_, n)| LocalTs(now.0 - (n - 1) * 86_400_000_000).day())
+            .or_else(|| from.map(|from| LocalTs(from).day()));
+        let in_period = |r: &&UsageRow| cutoff.as_ref().is_none_or(|c| r.ts.day() >= *c) && from.is_none_or(|from| r.ts.0 >= from);
         let all_agents = agent_costs(tokens.iter().filter(in_period), pricing);
         let filtered_agents = if accounts.is_empty() && projects.is_empty() { None } else {
             Some(agent_costs(tokens.iter().filter(in_period).filter(|r|
@@ -267,7 +273,7 @@ impl<'a> UsoBuilder<'a> {
         };
         Self {
             models: filter_values(&f.modelo), filters: filter_values(&f.plugin),
-            focus: f.foco.clone().filter(|s| !s.is_empty()), accounts, projects, cutoff, period: period.into(),
+            focus: f.foco.clone().filter(|s| !s.is_empty()), accounts, projects, cutoff, from, period: period.into(),
             origins, all_agents, filtered_agents, by_account: Groups::new(), by_project: Groups::new(),
             by_model: Groups::new(), by_kind: IndexMap::new(), plugins: Groups::new(), by_day: Groups::new(),
             by_area_day: Groups::new(), total: Bucket::default(), series: Vec::new(), real: IndexSet::new(),
@@ -277,6 +283,7 @@ impl<'a> UsoBuilder<'a> {
     pub fn push(&mut self, t: &UsoLinha, account: &str, pricing: &Pricing) {
         if !from_attachment(t) && !self.real.contains(&t.session_id) { self.real.insert(t.session_id.clone()); }
         if self.cutoff.as_ref().is_some_and(|c| t.dia.is_empty() || t.dia < *c) { return; }
+        if self.from.is_some_and(|from| t.tipo == "area" && t.minuto * 1_000_000 < from) { return; }
         let plugin = if !t.plugin.is_empty() { t.plugin.as_str() }
             else if t.tipo == "skill" && self.origins.is_some() { self.origins.unwrap().get(&t.nome).map_or("@embutida", String::as_str) }
             else if t.tipo == "agente" { prefix(&t.nome) } else { "" };
@@ -339,7 +346,7 @@ impl<'a> UsoBuilder<'a> {
             by_conta: dimension(by_account, Some(label), &real), by_projeto: dimension(by_project, None, &real),
             by_modelo: dimension(by_model, None, &real), by_day: daily(by_day, &real), conta: accounts, projeto: projects,
             modelo: models, plugin: filters, foco: focus,
-            applied: Some(Applied { period }), usd_brl: None,
+            applied: Some(Applied { period, ..Default::default() }), usd_brl: None,
         }
     }
 }
@@ -376,5 +383,18 @@ mod tests {
         assert_eq!(report.by_day[0].sessions, 2);
         // As somas não mudam: só a contagem de sessões ignora a reserva.
         assert_eq!(report.by_contexto.iter().find(|b| b.key == hook).unwrap().ctx_chars, 20);
+    }
+
+    #[test]
+    fn since_renewal_areas_start_at_the_renewal_minute_and_keep_only_the_account() {
+        let area = |minuto: i64, input: i64, conta: &str| (UsoLinha { dia: LocalTs(minuto * 1_000_000).day(), cwd: "/repo".into(),
+            tipo: "area".into(), nome: "back".into(), fonte: "claude".into(), session_id: "s".into(), input, minuto,
+            ..UsoLinha::default() }, conta.to_owned());
+        let uso = vec![area(540, 1, "a"), area(600, 2, "a"), area(660, 4, "a"), area(660, 8, "b")];
+        let filters = UsoFilters { conta: vec!["a".into()], desde: Some(crate::week::from_micros(630.0)), ..Default::default() };
+        let pricing = Pricing::load(Path::new("/nonexistent-pricing-dir"));
+        let report = build(&uso, &[], "renovacao", LocalTs(3_600_000_000), &filters, None, &pricing, &|_| None);
+        assert_eq!(report.by_area.iter().map(|b| (b.key.as_str(), b.input)).collect::<Vec<_>>(), [("back", 6)],
+            "o minuto da renovação entra inteiro, o anterior e a outra conta ficam fora");
     }
 }

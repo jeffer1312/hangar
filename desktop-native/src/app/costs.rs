@@ -13,7 +13,7 @@ use gpui_kit::component::progress::ProgressCircle;
 use serde::Deserialize;
 
 mod week;
-pub(crate) use week::week_news;
+pub(crate) use week::{renewal_button, week_news, week_overview};
 
 /// Quantas vezes a página repergunta enquanto o servidor ainda lê o histórico (202 `aquecendo`), a cada 3 s: ~5 min.
 pub(super) const WARM_TRIES: u32 = 100;
@@ -447,6 +447,23 @@ pub(super) fn warming_note(w: &Warming) -> Div {
         .child(div().h_full().rounded_full().bg(theme::accent()).w(relative(done))))
 }
 
+fn renewal_banner(r: &Renewal, cx: &mut Context<Hangar>) -> Div {
+    renewal_strip(&r.label, r.start, Button::new("costs-renewal-close").ghost().small().icon(IconName::Close).label(web("custos_renovacao_voltar"))
+        .on_click(cx.listener(|this, _, _, cx| this.set_period(Period::Week, cx))))
+}
+
+/// A faixa do período "desde a renovação": de qual conta e desde quando, com o X que volta aos 7 dias.
+pub(crate) fn renewal_strip(label: &str, start: f64, back: Button) -> Div {
+    div().flex().flex_wrap().items_center().justify_between().gap(px(12.)).px(px(14.)).py(px(10.)).rounded(px(10.))
+        .bg(theme::accent().alpha(0.10)).border_1().border_color(theme::accent().alpha(0.35))
+        .child(div().flex_1().min_w(px(220.)).flex().flex_col().gap(px(2.))
+            .child(div().flex().flex_wrap().gap(px(6.)).text_size(px(13.5))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(label.to_owned()))
+                .child(div().text_color(theme::muted()).child(web_with("custos_renovacao_desde", &[("quando", week::day_time(start))]))))
+            .child(hint_text(web("custos_renovacao_faixa_pe"))))
+        .child(back)
+}
+
 pub(super) fn partial_note(id: &'static str, partial: &Partial, retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
     div().px(px(14.)).py(px(10.)).rounded(px(10.)).border_1().border_color(theme::warning().alpha(0.35)).bg(theme::warning().alpha(0.1))
         .flex().items_center().gap(px(10.)).text_size(px(13.)).text_color(theme::warning())
@@ -507,21 +524,26 @@ fn merge_areas(parts: &[Option<Vec<Area>>]) -> Vec<Area> {
 pub(super) enum View { #[default] Costs, Usage }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Period { Day, Week, #[default] Month, Quarter, All }
+pub(super) enum Period { Day, Week, #[default] Month, Quarter, All, Renewal }
 
 impl Period {
     pub(super) const ALL: [Period; 5] = [Period::Day, Period::Week, Period::Month, Period::Quarter, Period::All];
     pub(super) fn key(self) -> &'static str {
-        match self { Period::Day => "1d", Period::Week => "7d", Period::Month => "30d", Period::Quarter => "90d", Period::All => "all" }
+        match self { Period::Day => "1d", Period::Week => "7d", Period::Month => "30d", Period::Quarter => "90d", Period::All => "all",
+            Period::Renewal => "renovacao" }
     }
     pub(super) fn label(self) -> String {
         web(match self { Period::Day => "custos_periodo_1d", Period::Week => "custos_periodo_7d", Period::Month => "custos_periodo_30d",
-            Period::Quarter => "custos_periodo_90d", Period::All => "custos_periodo_tudo" })
+            Period::Quarter => "custos_periodo_90d", Period::All => "custos_periodo_tudo", Period::Renewal => "custos_periodo_renovacao" })
     }
-    fn days(self) -> f64 { match self { Period::Day => 1., Period::Week => 7., Period::Month => 30., Period::Quarter => 90., Period::All => 0. } }
+    fn days(self) -> f64 { match self { Period::Day => 1., Period::Week => 7., Period::Month => 30., Period::Quarter => 90., Period::All | Period::Renewal => 0. } }
     pub(super) fn labels() -> Vec<String> { Self::ALL.map(Period::label).to_vec() }
-    pub(super) fn index(self) -> usize { Self::ALL.iter().position(|p| *p == self).unwrap_or(2) }
+    pub(super) fn index(self) -> usize { if self == Period::Renewal { Self::ALL.len() } else { Self::ALL.iter().position(|p| *p == self).unwrap_or(2) } }
 }
+
+/// A conta do período "desde a renovação": a identidade do login, o nome e o instante em que a semana dela renovou.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Renewal { pub(super) identity: String, pub(super) label: String, pub(super) start: f64 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Dim { Provider, Source, Project, Model, Machine }
@@ -673,6 +695,8 @@ pub(super) struct Costs {
     /// Aberta por cima da janela; `None` é a janela da conversa.
     pub(super) view: Option<View>,
     period: Period,
+    /// Só com `Period::Renewal`.
+    renewal: Option<Renewal>,
     /// A soma das máquinas que já responderam; `loading` enquanto falta alguma.
     report: Remote<Report>,
     parts: Vec<MachinePart<Report>>,
@@ -939,9 +963,12 @@ impl Hangar {
 
     /// Outra conexão: recarrega custos/uso apenas se a página estiver aberta e ainda não tiver iniciado carga nesta conexão.
     pub(super) fn costs_reconnected(&mut self, cx: &mut Context<Self>) {
-        // Só para ver e fotografar no build de debug: HANGAR_NATIVE_OPEN=costs abre a página assim que o servidor conecta.
+        // Só para ver e fotografar no build de debug: HANGAR_NATIVE_OPEN=costs abre a página assim que o servidor conecta;
+        // costs-renewal abre já desde a renovação da primeira conta do limite semanal.
         #[cfg(debug_assertions)]
-        if self.costs.view.is_none() && std::env::var("HANGAR_NATIVE_OPEN").as_deref() == Ok("costs") { self.costs.view = Some(View::Costs); }
+        if self.costs.view.is_none() && matches!(std::env::var("HANGAR_NATIVE_OPEN").as_deref(), Ok("costs" | "costs-renewal")) {
+            self.costs.view = Some(View::Costs);
+        }
         match self.costs.view {
             Some(View::Costs) if !self.costs.report.loading && self.costs.report.value.is_none() => self.load_costs(false, cx),
             Some(View::Usage) => self.usage_stats_opened(cx),
@@ -955,7 +982,7 @@ impl Hangar {
         let machines = self.chosen_machines();
         (self.costs.parts, self.costs.pending, self.costs.warming, self.costs.partial) = (Vec::new(), machines.len(), Vec::new(), Partial::default());
         if machines.is_empty() { self.costs.report.finish(seq, Err(tr("connection_failed"))); }
-        let mut query = vec![("period".to_owned(), self.costs.period.key().to_owned())];
+        let mut query = self.period_query();
         if fresh { query.push(("fresco".into(), "true".into())); }
         let read = MachineRead { seq, alive: |this, seq| this.costs.report.seq == seq,
             warm: |this, m, progress| set_warming(&mut this.costs.warming, m, progress), done: Self::costs_part };
@@ -969,8 +996,7 @@ impl Hangar {
     /// Uma máquina respondeu: a tela passa a mostrar a soma de quem já respondeu, sem esperar a mais lenta.
     fn costs_part(&mut self, seq: u64, m: &Machine, result: Result<Value, String>, cx: &mut Context<Self>) {
         if seq != self.costs.report.seq { return; }
-        let period = self.costs.period.key();
-        let part = match result.and_then(|v| Report::parse(&v).map(|r| (v.pointer("/applied/period").and_then(Value::as_str) == Some(period), r))) {
+        let part = match result.and_then(|v| Report::parse(&v).map(|r| (self.applied_matches(&v), r))) {
             Ok((true, r)) => Part::Ok(r),
             Ok((false, r)) => Part::Mismatched(r.usd_brl),
             Err(error) => Part::Failed(error),
@@ -1020,13 +1046,13 @@ impl Hangar {
         let machines = self.chosen_machines();
         let (projects, models) = (self.costs.filter.get(Dim::Project).to_vec(), self.costs.filter.get(Dim::Model).to_vec());
         let ids: Vec<&str> = machines.iter().map(|m| m.id.as_str()).collect();
-        let key = format!("{}|{}|{}|{}", self.costs.period.key(), projects.join("\n"), models.join("\n"), ids.join("\n"));
+        let key = format!("{:?}|{}|{}|{}", self.period_query(), projects.join("\n"), models.join("\n"), ids.join("\n"));
         if key == self.costs.areas_key && (self.costs.areas.loading || self.costs.areas.value.is_some()) { return; }
         self.costs.areas_key = key;
         let seq = self.costs.areas.start();
         (self.costs.area_parts, self.costs.area_pending, self.costs.area_partial) = (Vec::new(), machines.len(), Partial::default());
         if machines.is_empty() { self.costs.areas.finish(seq, Err(web("custos_areas_erro"))); }
-        let mut query = vec![("period".to_owned(), self.costs.period.key().to_owned())];
+        let mut query = self.period_query();
         query.extend(projects.into_iter().map(|p| ("projeto".to_owned(), p)));
         query.extend(models.into_iter().map(|m| ("modelo".to_owned(), m)));
         let read = MachineRead { seq, alive: |this, seq| this.costs.areas.seq == seq, warm: |_, _, _| {}, done: Self::areas_part };
@@ -1036,8 +1062,7 @@ impl Hangar {
     /// Áreas só saem quando todas as máquinas responderam; erro só se nenhuma respondeu.
     fn areas_part(&mut self, seq: u64, m: &Machine, result: Result<Value, String>, cx: &mut Context<Self>) {
         if seq != self.costs.areas.seq { return; }
-        let period = self.costs.period.key();
-        let in_period = result.as_ref().is_ok_and(|v| v.pointer("/applied/period").and_then(Value::as_str) == Some(period));
+        let in_period = result.as_ref().is_ok_and(|v| self.applied_matches(v));
         let part = result.ok().and_then(|v| match in_period {
             // Fora do período: respondeu, mas não soma.
             false => Some(Vec::new()),
@@ -1058,8 +1083,38 @@ impl Hangar {
         cx.notify();
     }
 
+    /// O período no pedido; o da renovação leva o instante e a conta, traduzida em cada máquina.
+    fn period_query(&self) -> Vec<(String, String)> {
+        let mut query = vec![("period".to_owned(), self.costs.period.key().to_owned())];
+        if let (Period::Renewal, Some(r)) = (self.costs.period, &self.costs.renewal) {
+            query.extend([("inicio".to_owned(), r.start.to_string()), ("identidade".to_owned(), r.identity.clone())]);
+        }
+        query
+    }
+
+    /// A resposta é deste pedido: o servidor ecoa o período e, na renovação, o instante e a conta. Servidor antigo
+    /// responde outro período e fica fora da soma.
+    fn applied_matches(&self, v: &Value) -> bool {
+        let applied = &v["applied"];
+        if applied["period"].as_str() != Some(self.costs.period.key()) { return false; }
+        match (self.costs.period, &self.costs.renewal) {
+            (Period::Renewal, Some(r)) => applied["inicio"].as_f64() == Some(r.start) && applied["identidade"].as_str() == Some(r.identity.as_str()),
+            _ => true,
+        }
+    }
+
+    /// O botão de uma conta no limite semanal: a página inteira passa a contar dela a partir da renovação.
+    pub(super) fn show_renewal(&mut self, renewal: Renewal, cx: &mut Context<Self>) {
+        self.costs.renewal = Some(renewal);
+        self.costs.period = Period::Renewal;
+        self.costs.hover_day = None;
+        self.costs.scroll.set_offset(point(px(0.), px(0.)));
+        self.load_costs(false, cx);
+    }
+
     fn set_period(&mut self, period: Period, cx: &mut Context<Self>) {
         if self.costs.period == period && self.costs.report.value.is_some() { return; }
+        if period != Period::Renewal { self.costs.renewal = None; }
         self.costs.period = period;
         self.costs.hover_day = None;
         self.load_costs(false, cx);
@@ -1151,8 +1206,12 @@ impl Hangar {
         let intro = div().flex().flex_col().gap(px(4.))
             .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(web("custos_consumo_estimativa")))
             .child(div().max_w(px(640.)).text_size(px(13.5)).text_color(theme::muted()).whitespace_normal().child(web("custos_aviso_estimativa")));
-        let period = segments("costs-period", &Period::labels(), self.costs.period.index(), 5, false, String::new(),
-            |this: &mut Hangar, n, _: &mut Window, cx| this.set_period(Period::ALL[n], cx), cx);
+        let renewal = self.costs.renewal.clone().filter(|_| self.costs.period == Period::Renewal);
+        let mut labels = Period::labels();
+        if renewal.is_some() { labels.push(Period::Renewal.label()); }
+        let count = labels.len();
+        let period = segments("costs-period", &labels, self.costs.period.index(), count, false, String::new(),
+            |this: &mut Hangar, n, _: &mut Window, cx| if let Some(p) = Period::ALL.get(n) { this.set_period(*p, cx) }, cx);
         let brl = appearance::get().currency == Currency::Brl && rate.is_some();
         let currency = segments("costs-currency", &["US$".into(), "R$".into()], brl as usize, if rate.is_some() { 2 } else { 1 }, false,
             web("custos_cotacao_indisponivel"),
@@ -1162,7 +1221,8 @@ impl Hangar {
                 this.apply_appearance(next, true, cx);
             }, cx);
         let toolbar = div().flex().flex_wrap().items_center().gap(px(8.)).child(period).child(currency);
-        let mut page = div().flex().flex_col().gap(px(16.)).child(intro).child(toolbar);
+        let mut page = div().flex().flex_col().gap(px(16.)).child(intro).child(toolbar)
+            .children(renewal.map(|r| renewal_banner(&r, cx)));
         let warming: Vec<Div> = self.costs.warming.iter().map(warming_note).collect();
 
         let report = match &self.costs.report.value {
@@ -1504,6 +1564,11 @@ impl Hangar {
                 Ok(v) => Ok(v),
                 Err(error) => Err(Self::failure(&error)),
             });
+            #[cfg(debug_assertions)]
+            if this.costs.renewal.is_none() && std::env::var("HANGAR_NATIVE_OPEN").as_deref() == Ok("costs-renewal") {
+                let first = this.costs.week.as_ref().and_then(|w| w.as_ref().ok()).and_then(|v| v["contas"].get(0).cloned());
+                if let Some(a) = first { this.show_renewal(week::renewal_of(&a, chrono::Utc::now().timestamp() as f64), cx); }
+            }
             cx.notify();
         });
     }

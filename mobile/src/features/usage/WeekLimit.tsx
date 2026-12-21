@@ -38,6 +38,7 @@ function relativeDay(secs: number, now: number): string {
 }
 
 const sourceName = (provider: string) => provider === 'claude' ? m.custos_claude_code() : provider === 'codex' ? 'Codex' : provider;
+export const weekAccountName = (account: CostsWeekAccount) => account.label || sourceName(account.provedor);
 
 function useTone(pct: number) {
   const { theme } = useUnistyles();
@@ -131,7 +132,25 @@ function WeekChart({ account, now, color, full, final }: { account: CostsWeekAcc
 }
 
 /** Cartão principal: quanto sobra, quando acaba, quando renova e a curva da semana. */
-export function WeekSummary({ account, now, machines }: { account: CostsWeekAccount; now: number; machines: string }) {
+/** A faixa do período "desde a renovação": de qual conta e desde quando, com o X que volta aos 7 dias. */
+export function RenewalBanner({ label, start, onBack }: { label: string; start: number; onBack?: () => void }) {
+  const { theme } = useUnistyles();
+  const sc = useSettingsColors();
+  return <View style={{ gap: SPACE[1], padding: SPACE[3], borderRadius: RADIUS.lg, borderWidth: 1, borderColor: withAlpha(sc.accent, 0.35), backgroundColor: withAlpha(sc.accent, 0.1) }}>
+    <Text style={{ color: sc.text, fontSize: theme.base.text.sm }}><Text style={{ fontWeight: theme.base.weight.semibold }}>{label}</Text>{` ${m.custos_renovacao_desde({ quando: dayAndTime(start) })}`}</Text>
+    <Copy muted>{m.custos_renovacao_faixa_pe()}</Copy>
+    <View style={{ alignSelf: 'flex-start' }}><Action label={m.custos_renovacao_voltar()} icon="X" onPress={onBack ?? (() => {})} /></View>
+  </View>;
+}
+
+function RenewalAction({ account, onRenewal, anchored }: { account: CostsWeekAccount; onRenewal: (account: CostsWeekAccount) => void; anchored: boolean }) {
+  const anchor = useTourAnchor(anchored ? 'costs-week-renewal' : null);
+  return <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false} style={{ alignSelf: 'flex-start' }}>
+    <Action label={m.custos_limite_ver_desde()} icon="Search" onPress={() => { haptic.selection(); onRenewal(account); }} />
+  </View>;
+}
+
+export function WeekSummary({ account, now, machines, onRenewal, anchored = false }: { account: CostsWeekAccount; now: number; machines: string; onRenewal?: (account: CostsWeekAccount) => void; anchored?: boolean }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const tone = useTone(account.pct);
@@ -188,6 +207,7 @@ export function WeekSummary({ account, now, machines }: { account: CostsWeekAcco
       </Tile>
     </View>
     <WeekChart account={account} now={now} color={tone} full={pace.full} final={pace.final} />
+    {onRenewal && <RenewalAction account={account} onRenewal={onRenewal} anchored={anchored} />}
   </Panel>;
 }
 
@@ -298,11 +318,11 @@ export function WeekWorth({ account, cash, now }: { account: CostsWeekAccount; c
   </Panel>;
 }
 
-export function WeekAccount({ account, cash, now, machines }: { account: CostsWeekAccount; cash: Cash; now: number; machines: string }) {
+export function WeekAccount({ account, cash, now, machines, onRenewal, anchored }: { account: CostsWeekAccount; cash: Cash; now: number; machines: string; onRenewal?: (account: CostsWeekAccount) => void; anchored?: boolean }) {
   const { uso: u } = account;
   const used = u.input + u.output + u.cache_write + u.cache_read > 0;
   return <View style={{ gap: SPACE[3] }}>
-    <WeekSummary account={account} now={now} machines={machines} />
+    <WeekSummary account={account} now={now} machines={machines} onRenewal={onRenewal} anchored={anchored} />
     {used ? <><WeekSpend account={account} cash={cash} /><WeekWorth account={account} cash={cash} now={now} /></> : <Copy muted>{m.custos_limite_sem_uso()}</Copy>}
   </View>;
 }
@@ -311,7 +331,7 @@ const machineState = (estado: string) => ({ fora: m.custos_limite_estado_fora(),
   aquecendo: m.custos_limite_estado_aquecendo() } as Record<string, string | undefined>)[estado] ?? m.custos_limite_estado_falhou();
 
 /** O limite semanal vem da máquina ativa, que soma as outras do peers.json dela. */
-export function WeekLimit({ server, rate, focused }: { server: Server | undefined; rate: number | null; focused: boolean }) {
+export function WeekLimit({ server, rate, focused, onRenewal }: { server: Server | undefined; rate: number | null; focused: boolean; onRenewal?: (account: CostsWeekAccount) => void }) {
   const { theme } = useUnistyles();
   const [load, setLoad] = useState<Load>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
@@ -340,7 +360,7 @@ export function WeekLimit({ server, rate, focused }: { server: Server | undefine
       {load.status === 'error' && <><Text style={{ color: theme.tokens.status.warning, fontSize: theme.base.text.sm }}>{load.message}</Text><Action label={m.config_server_tentar_de_novo()} onPress={() => setAttempt((n) => n + 1)} /></>}
       {load.status === 'ok' && <Copy muted>{m.custos_limite_vazio()}</Copy>}
     </Panel>}
-    {accounts.map((account) => <WeekAccount key={account.id} account={account} cash={cash} now={now} machines={machines} />)}
+    {accounts.map((account, index) => <WeekAccount key={account.id} account={account} cash={cash} now={now} machines={machines} onRenewal={onRenewal} anchored={index === 0} />)}
     {left.length > 0 && <Copy muted>{m.custos_limite_fora({ maquinas: left.join(', ') })}</Copy>}
   </View>;
 }
