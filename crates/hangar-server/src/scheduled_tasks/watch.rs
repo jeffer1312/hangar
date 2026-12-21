@@ -698,8 +698,9 @@ fn has_new_reply(run: &TrackedRun, row: &SessionRow) -> bool {
     run.saw_working && row.last_reply.is_some()
 }
 
-/// A resposta do último turno e se o pedido dele foi visto na leitura.
-fn read_last_turn_reply(row: &SessionRow) -> io::Result<(Option<String>, bool)> {
+/// A resposta do último turno, se o pedido dele foi visto na leitura, e se o último bloco textual
+/// desse turno é apenas de coordenação (`[coord-interno]` ou `[coord-update]`).
+fn read_last_turn_reply(row: &SessionRow) -> io::Result<(Option<String>, bool, bool)> {
     let jsonl = row.jsonl.as_deref().filter(|p| !p.is_empty());
     let provider = Provider::parse(&row.provider);
     if let (Some(jsonl), Some(provider)) = (jsonl, provider) {
@@ -711,21 +712,34 @@ fn read_last_turn_reply(row: &SessionRow) -> io::Result<(Option<String>, bool)> 
             tail_window: TAIL_WINDOW,
         };
         // Com transcript, o `last_reply` pode ser de um turno anterior: a resposta sai só da janela.
-        return Ok(turn_reply(&merged_history_capped(&req, MAX_HISTORY_BYTES)?));
+        return Ok(turn_reply_with_coord(&merged_history_capped(&req, MAX_HISTORY_BYTES)?));
     }
-    Ok((row.last_reply.clone().filter(|t| !t.trim().is_empty()), true))
+    let reply = row.last_reply.clone().filter(|t| !t.trim().is_empty());
+    let last_is_coord = reply
+        .as_deref()
+        .is_some_and(hangar_delegation::coord_marker::is_coord_only_reply);
+    Ok((reply, true, last_is_coord))
 }
 
-/// O texto do assistente depois do último pedido. Turno com mais eventos que a janela (muitas ferramentas) fica
-/// sem o pedido nela: vale o fim, que é todo do turno atual, e o `false` diz que o começo não foi lido.
-fn turn_reply(events: &[ChatEvent]) -> (Option<String>, bool) {
+fn turn_reply_with_coord(events: &[ChatEvent]) -> (Option<String>, bool, bool) {
     let prompt_at = events.iter().rposition(|ev| ev.kind == ChatKind::UserMsg);
     let texts: Vec<&str> = events[prompt_at.map_or(0, |idx| idx + 1)..]
         .iter()
         .filter(|ev| ev.kind == ChatKind::AssistantMsg)
         .filter_map(|ev| ev.text.as_deref().map(str::trim).filter(|t| !t.is_empty()))
         .collect();
-    ((!texts.is_empty()).then(|| texts.join("\n\n")), prompt_at.is_some())
+    let last_is_coord = texts
+        .last()
+        .is_some_and(|last| hangar_delegation::coord_marker::is_coord_only_reply(last));
+    ((!texts.is_empty()).then(|| texts.join("\n\n")), prompt_at.is_some(), last_is_coord)
+}
+
+/// O texto do assistente depois do último pedido. Turno com mais eventos que a janela (muitas ferramentas) fica
+/// sem o pedido nela: vale o fim, que é todo do turno atual, e o `false` diz que o começo não foi lido.
+#[cfg(test)]
+fn turn_reply(events: &[ChatEvent]) -> (Option<String>, bool) {
+    let (reply, seen, _) = turn_reply_with_coord(events);
+    (reply, seen)
 }
 
 /// Motivo e causa da revelação depois da triagem; `None` = segue em silêncio. Sem Jev ninguém julga o turno
@@ -813,16 +827,16 @@ async fn finish_settled_run(
         close_retries.remove(&run.run_id);
         let row_read = row.clone();
         let reply_result = tokio::task::spawn_blocking(move || read_last_turn_reply(&row_read)).await;
-        let (reply, prompt_seen) = match reply_result {
-            Ok(Ok((Some(text), prompt_seen))) => (text, prompt_seen),
-            Ok(Ok((None, _))) => {
+        let (reply, prompt_seen, last_is_coord) = match reply_result {
+            Ok(Ok((Some(text), prompt_seen, last_is_coord))) => (text, prompt_seen, last_is_coord),
+            Ok(Ok((None, _, _))) => {
                 if run.visibility == Visibility::HiddenNotify && row.jsonl.as_deref().is_some_and(|p| !p.is_empty()) {
                     tracing::warn!(code = "scheduled_hidden_transcript_failed", session = %live_name, "resposta final vazia na tarefa oculta; revelando por segurança");
                     st.diag.report("rust.scheduled_tasks", &live_name, "scheduled_hidden_transcript_failed", "resposta final vazia na tarefa oculta; revelada por segurança");
                     let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), crate::push::watch::summary(row.last_reply.as_deref()), true, "empty_reply").await;
                     return;
                 }
-                (String::new(), true)
+                (String::new(), true, false)
             }
             Ok(Err(error)) => {
                 if run.visibility == Visibility::HiddenNotify {
@@ -831,7 +845,7 @@ async fn finish_settled_run(
                     let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), crate::push::watch::summary(row.last_reply.as_deref()), true, "transcript_unreadable").await;
                     return;
                 }
-                (String::new(), true)
+                (String::new(), true, false)
             }
             Err(_) => {
                 if run.visibility == Visibility::HiddenNotify {
@@ -840,9 +854,12 @@ async fn finish_settled_run(
                     let _ = reveal_session(st, &live_name, Some(run.session_key.clone()), crate::push::watch::summary(row.last_reply.as_deref()), true, "transcript_unreadable").await;
                     return;
                 }
-                (String::new(), true)
+                (String::new(), true, false)
             }
         };
+        if crate::coordination_beta::enabled(st) && last_is_coord {
+            return;
+        }
         if run.visibility == Visibility::HiddenNotify {
             if !reply.is_empty() && hangar_api::lettered::awaits_reply(&reply) {
                 if tracker.contains(&run.run_id) {
@@ -1133,6 +1150,14 @@ async fn step_run(
         close_retries.remove(&run.run_id);
         return;
     }
+    // Boletim de andamento (`[coord-update]`) ou nota interna (`[coord-interno]`) não conclui a execução agendada.
+    if crate::coordination_beta::enabled(st)
+        && row.last_reply.as_deref().is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)
+    {
+        idle_since.remove(&run.run_id);
+        close_retries.remove(&run.run_id);
+        return;
+    }
     if row.awaiting_reply {
         idle_since.remove(&run.run_id);
         close_retries.remove(&run.run_id);
@@ -1211,6 +1236,23 @@ mod tests {
         assert_eq!(turn_reply(&[old.clone(), ev(ChatKind::UserMsg, "pedido")]), (None, true));
         let reply = turn_reply(&[old, ev(ChatKind::UserMsg, "pedido"), ev(ChatKind::AssistantMsg, " feito ")]);
         assert_eq!(reply, (Some("feito".to_owned()), true));
+
+        // Apenas o último bloco textual do turno decide se a resposta é interna/boletim de coordenação.
+        let coord_then_final = [
+            ev(ChatKind::UserMsg, "pedido"),
+            ev(ChatKind::AssistantMsg, "[coord-interno] Conferindo diff da filha..."),
+            ev(ChatKind::ToolUse, "Read"),
+            ev(ChatKind::AssistantMsg, "Tudo pronto."),
+        ];
+        assert!(!turn_reply_with_coord(&coord_then_final).2);
+
+        let narration_then_update = [
+            ev(ChatKind::UserMsg, "pedido"),
+            ev(ChatKind::AssistantMsg, "Conferindo entregas..."),
+            ev(ChatKind::ToolUse, "Read"),
+            ev(ChatKind::AssistantMsg, "[coord-update] Ainda aguardando irmã."),
+        ];
+        assert!(turn_reply_with_coord(&narration_then_update).2);
     }
 
     #[test]

@@ -76,9 +76,9 @@ pub(super) async fn settled(source: &dyn FinishSources, sid: &str, started: f64,
         Ok(row) => row,
         Err(code) => { source.failure(sid, &code); return; }
     };
-    // Suprime resposta interna `[coord-interno]` ANTES de consumir a série (evita matar o push final).
+    // Suprime `[coord-interno]` e `[coord-update]` ANTES de consumir a série (evita matar o push final).
     if source.coordination_beta()
-        && row.as_ref().and_then(|r| r.last_reply.as_deref()).is_some_and(hangar_delegation::coord_marker::is_internal_reply)
+        && row.as_ref().and_then(|r| r.last_reply.as_deref()).is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)
     {
         source.mark_coord_suppressed(sid, started);
         return;

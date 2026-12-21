@@ -2443,8 +2443,7 @@ impl Hangar {
         // As respostas da conexão velha são descartadas: a prévia ficaria esperando para sempre.
         self.close_tab_preview(cx);
         self.tab_preview_wallpaper_loading = false;
-        self.coord_float.open = false;
-        self.coord_float.tab = None;
+        self.coord_float.reset_view();
         self.settings_ui.coordination_beta_error = None;
         self.mention.close();
         self.active_token.clear();
@@ -2559,8 +2558,7 @@ impl Hangar {
     fn open_session(&mut self, open_api: Option<Api>, session: SessionInfo, window: &mut Window, cx: &mut Context<Self>) {
         api::open_trace_start(&session.name);
         self.mention_peek = None;
-        self.coord_float.open = false;
-        self.coord_float.tab = None;
+        self.coord_float.reset_view();
         self.forget_notice_actions();
         // Outra conversa escolhida no meio da criação: a mensagem segue sendo enviada, mas a bolha é da tela que ficou.
         self.opening = None;
@@ -3271,11 +3269,17 @@ impl Hangar {
                     }
                     self.remote_changed(&key, window, cx);
                     if changed {
-                        let areas = if self.new_chat_screen() && self.central_enabled() {
+                        let mut areas = if self.new_chat_screen() && self.central_enabled() {
                             panes::AreaSet::NAV | panes::AreaSet::BOTTOM
                         } else {
                             panes::AreaSet::NAV
                         };
+                        if self.should_filter_child_chatter()
+                            && self.coord_known_children() != *self.conversation.known_children()
+                        {
+                            self.sync_rows(cx);
+                            areas |= panes::AreaSet::CONVERSATION;
+                        }
                         self.notify_areas(areas, cx);
                     }
                     // Depois do `follow_open`: a aberta que fechou de vez já saiu da seleção.
@@ -3365,6 +3369,14 @@ impl Hangar {
                     self.sync_updater(cx);
                 }
                 self.replace_sessions(sessions, window, cx);
+                if self.should_filter_child_chatter()
+                    && self.coord_known_children() != *self.conversation.known_children()
+                {
+                    self.sync_rows(cx);
+                    if let Some(areas) = &mut notify_areas {
+                        *areas |= panes::AreaSet::CONVERSATION;
+                    }
+                }
                 let active = self.active_key();
                 self.notify_replies(&active, window);
                 if self.selected != selected_before {
@@ -6439,6 +6451,12 @@ impl Hangar {
         let stable = self.chat.take_unsynced();
         self.conversation.require_agent_states(self.provider().0 == "codex");
         self.conversation.set_agent_states(self.codex_agent_states());
+        let known_children = if self.should_filter_child_chatter() {
+            self.coord_known_children()
+        } else {
+            HashSet::new()
+        };
+        self.conversation.set_known_children(known_children);
         let had_activity = self.has_activity();
         let delta = self.conversation.update(
             &self.chat.events,

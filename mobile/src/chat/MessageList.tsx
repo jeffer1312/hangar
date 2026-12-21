@@ -30,8 +30,10 @@ import { flashQuoteSource } from '../stores/quoteFlash';
 import { chatJumpRoute, consumeChatJump, JUMP_TTL_MS, useChatJump } from '../stores/chatJump';
 import { ConversationGallery, type ConversationGalleryHandle } from './ConversationGallery';
 import { GalleryContext } from './galleryContext';
-import { echoInQueuePanel, hexParaRgb, isHiddenCoordinationEvent, isInternalCoordReply, needsCoordPrefixBuffer, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
+import { collectKnownCoordinationChildren, echoInQueuePanel, hexParaRgb, isCoordOnlyReply, isHiddenCoordinationEvent, linkedChildrenForParent, needsCoordPrefixBuffer, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
+import { useShallow } from 'zustand/shallow';
 import { useServers } from '../stores/servers';
+import { useSessions } from '../stores/sessions';
 import { useCoordinationBeta } from '../stores/coordinationBeta';
 import { CoordinationFloat } from './CoordinationFloat';
 import { VisualTurnCard } from '../features/visual/VisualCard';
@@ -175,12 +177,65 @@ export function MessageList({
   const coordBeta = useCoordinationBeta((s) => (coordinationEnabled && serverId ? Boolean(s.enabledByServer[serverId]) : false));
   const coordShowAll = useCoordinationBeta((s) => (coordinationEnabled && serverId && sessionName ? Boolean(s.showAllBySession[`${serverId}::${sessionName}`]) : false));
   const filterChildChatter = coordinationEnabled && coordBeta && !coordShowAll;
-  const visiblePreview = filterChildChatter && rawPreview && (isInternalCoordReply(rawPreview) || needsCoordPrefixBuffer(rawPreview))
+  const serverIdentEntries = useServers(
+    useShallow((s) =>
+      filterChildChatter
+        ? s.servers.map(
+            (srv) => `${srv.id}\0${srv.lan?.id || srv.remote?.id || srv.connect?.id || srv.label || srv.id}`,
+          )
+        : [],
+    ),
+  );
+  const identByServer = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of serverIdentEntries) {
+      const [id, ident] = entry.split('\0');
+      if (id) map.set(id, ident || id);
+    }
+    return map;
+  }, [serverIdentEntries]);
+  const liveChildNames = useSessions(
+    useShallow((s) => {
+      if (!filterChildChatter || !serverId || !sessionName) return [];
+      return linkedChildrenForParent(
+        s.rows,
+        { serverId, serverIdent: identByServer.get(serverId) ?? null, name: sessionName },
+        identByServer,
+      ).map((c) => c.displayName);
+    }),
+  );
+  const liveChildKey = liveChildNames.join('\0');
+  const knownChildren = useMemo(
+    () => (filterChildChatter ? collectKnownCoordinationChildren(events, new Set(liveChildNames)) : new Set<string>()),
+    [filterChildChatter, events, eventsRevision, liveChildKey],
+  );
+  const knownChildrenKey = useMemo(
+    () => (filterChildChatter ? [...knownChildren].sort().join('\0') : ''),
+    [filterChildChatter, knownChildren],
+  );
+  const coordProjectionRef = useRef<{ filter: boolean; childrenKey: string; baseRev: number | undefined; rev: number }>({
+    filter: filterChildChatter,
+    childrenKey: knownChildrenKey,
+    baseRev: eventsRevision,
+    rev: 1,
+  });
+  let projectionRevision: number | undefined;
+  if (eventsRevision !== undefined) {
+    const cur = coordProjectionRef.current;
+    if (cur.filter !== filterChildChatter || cur.childrenKey !== knownChildrenKey || cur.baseRev !== eventsRevision) {
+      cur.filter = filterChildChatter;
+      cur.childrenKey = knownChildrenKey;
+      cur.baseRev = eventsRevision;
+      cur.rev += 1;
+    }
+    projectionRevision = cur.rev;
+  }
+  const visiblePreview = filterChildChatter && rawPreview && (isCoordOnlyReply(rawPreview) || needsCoordPrefixBuffer(rawPreview))
     ? ''
     : rawPreview;
   const filteredEvents = useMemo(
-    () => (filterChildChatter ? events.filter((ev) => !isHiddenCoordinationEvent(ev)) : events),
-    [events, eventsRevision, filterChildChatter],
+    () => (filterChildChatter ? events.filter((ev) => !isHiddenCoordinationEvent(ev, knownChildren)) : events),
+    [events, eventsRevision, filterChildChatter, knownChildrenKey],
   );
   const detail = useRef<ToolDetailHandle>(null);
   const pref = useAparencia((s) => s.pensamentoTools);
@@ -210,7 +265,7 @@ export function MessageList({
   const fixes = useMemo(() => fixTrack.current(events, eventsRevision), [events, eventsRevision]);
   const projection = projectConversation(previous.current, {
     events: filteredEvents,
-    eventsRevision: eventsRevision !== undefined && filterChildChatter ? -eventsRevision - 1 : eventsRevision,
+    eventsRevision: projectionRevision,
     pref, merge: look === 'tree', everyRun, tasksEnabled: tarefasLigadas,
     pagesEnabled: !!sessionName, running: new Set(agentesRodando.map((a) => a.id)), queuePanel: hiddenQueue,
   });

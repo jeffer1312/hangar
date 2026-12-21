@@ -224,6 +224,7 @@ pub struct PeerClient {
     connect_route: bool,
     secret_timeouts: Option<(Duration, Duration)>,
     message_source: Option<&'static str>,
+    child_return: bool,
     connections: Arc<Connections>,
 }
 
@@ -251,7 +252,7 @@ struct Connections {
 impl PeerClient {
     pub fn new(book: PeerBook) -> Self {
         Self { diagnostics: None, book: Arc::new(book), connect_route: false, secret_timeouts: None,
-            message_source: None, connections: Arc::default() }
+            message_source: None, child_return: false, connections: Arc::default() }
     }
 
     pub fn with_secret_timeouts(mut self, short: Duration, long: Duration) -> Self {
@@ -268,6 +269,12 @@ impl PeerClient {
             _ => "excluded",
         };
         Self { message_source: Some(source), ..self.clone() }
+    }
+
+    /// Sinaliza ao servidor remoto que esta entrega é um retorno automático de filha ligada,
+    /// permitindo preservar a origem mesmo quando o Beta está desligado na máquina da filha.
+    pub fn with_child_return(&self) -> Self {
+        Self { child_return: true, ..self.clone() }
     }
 
     /// `None`: nenhuma chamada boa desde a subida ou desde que a conexão falhou.
@@ -480,7 +487,7 @@ impl PeerClient {
                 operation.emit(serde_json::json!({"evento":"peer.outro_caminho","nivel":"aviso","etapa":route.name()}));
             }
             let (url, method) = (format!("{base}{path}"), method.clone());
-            async move { request_observed(agent, self.message_source, http, server, &url, Some(token), method, body, operation).await }
+            async move { request_observed(agent, self.message_source, self.child_return, http, server, &url, Some(token), method, body, operation).await }
         }).await
     }
 
@@ -675,14 +682,19 @@ pub fn transport(label: &str, e: &dyn std::error::Error) -> PeerError {
 /// token vazio não manda `Authorization`.
 pub async fn request(http: &reqwest::Client, label: &str, url: &str, token: Option<&str>, method: reqwest::Method,
                             body: Option<&Value>) -> Result<(u16, Option<Value>), PeerError> {
-    request_observed(None,None,http,label,url,token,method,body,None).await.map_err(|failed| failed.error)
+    request_observed(None,None,false,http,label,url,token,method,body,None).await.map_err(|failed| failed.error)
 }
-async fn request_observed(agent: Option<&str>, message_source: Option<&str>, http: &reqwest::Client, label: &str, url: &str, token: Option<&str>, method: reqwest::Method,
+async fn request_observed(agent: Option<&str>, message_source: Option<&str>, child_return: bool, http: &reqwest::Client, label: &str, url: &str, token: Option<&str>, method: reqwest::Method,
     body:Option<&Value>, operation:Option<&Operation>)->Result<(u16,Option<Value>),Failed> {
     let mut req = http.request(method.clone(), url).header(reqwest::header::CONTENT_TYPE, "application/json");
     if let Some(agent) = agent { req = req.header(reqwest::header::USER_AGENT, agent); }
-    if matches!(method, reqwest::Method::POST | reqwest::Method::PUT | reqwest::Method::DELETE) && let Some(source) = message_source {
-        req = req.header("x-hangar-message-source", source);
+    if matches!(method, reqwest::Method::POST | reqwest::Method::PUT | reqwest::Method::DELETE) {
+        if let Some(source) = message_source {
+            req = req.header("x-hangar-message-source", source);
+        }
+        if child_return {
+            req = req.header("x-hangar-child-return", "1");
+        }
     }
     if let Some(operation)=operation &&!operation.context.request.is_empty(){req=req.header("x-hangar-req",&operation.context.request);}
     if let Some(token) = token.filter(|t| !t.is_empty()) { req = req.bearer_auth(token); }
