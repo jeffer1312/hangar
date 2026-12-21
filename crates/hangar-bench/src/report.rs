@@ -201,7 +201,7 @@ pub(crate) struct ExecCost {
     pub null_reason: Option<String>,
 }
 
-fn exec_cost(exec: &Exec, pricing: &Pricing) -> ExecCost {
+pub(crate) fn exec_cost(exec: &Exec, pricing: &Pricing) -> ExecCost {
     if let Some(usd) = exec.cost_usd {
         return ExecCost { usd: Some(usd), source: Some("record"), null_reason: None };
     }
@@ -429,7 +429,7 @@ pub(crate) struct QuotaRead {
 }
 
 /// Mesma conta: o caminho do Claude pela regra do servidor (barra final, link, Windows); os outros ids sem a barra final.
-fn same_account(a: &str, b: &str) -> bool {
+pub(crate) fn same_account(a: &str, b: &str) -> bool {
     match (a.strip_prefix("claude:"), b.strip_prefix("claude:")) {
         (Some(a), Some(b)) => known_config_dir([a], b).is_some(),
         _ => a.trim_end_matches(['/', '\\']) == b.trim_end_matches(['/', '\\']),
@@ -483,6 +483,8 @@ pub(crate) type Loaded = (Value, Vec<Exec>, Vec<String>);
 ///
 /// `run.json` ausente ou ilegível, ou a pasta `exec` que não abre.
 pub(crate) fn load(run_dir: &Path) -> Result<Loaded, String> {
+    #[cfg(test)]
+    crate::on_loop::note();
     let run_file = run_dir.join("run.json");
     let text = std::fs::read_to_string(&run_file).map_err(|error| format!("{}: {error}", run_file.display()))?;
     let run: Value = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", run_file.display()))?;

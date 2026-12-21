@@ -17,15 +17,29 @@ static LIMITED: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?
 static LOGGED_OUT: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"(?i)not logged in|codex login|unauthorized|token (?:has )?expired").unwrap());
 
+/// Converte o esforço da configuração do Assistente para o nome aceito pelo Codex (`model_reasoning_effort`).
+fn codex_effort(effort: &str) -> Option<&'static str> {
+    match effort {
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        "max" => Some("xhigh"),
+        _ => None,
+    }
+}
+
 /// Os argumentos do `codex exec` até o login da conta, que vem depois (`harness::codex_account_overrides`), e o `-` do
 /// pedido pelo stdin, que fecha a linha.
-pub fn args(model: Option<&str>, url: &str, dir: &Path, images: &[PathBuf]) -> Vec<String> {
+pub fn args(model: Option<&str>, effort: Option<&str>, url: &str, dir: &Path, images: &[PathBuf]) -> Vec<String> {
     let mut args = vec!["exec".to_owned()];
     // Antes das flags: o `--image` aceita vários valores e engoliria o `-` do fim.
     args.extend(images.iter().map(|image| format!("--image={}", image.to_string_lossy())));
     args.extend(["--ignore-user-config", "--ignore-rules", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--json"].map(String::from));
     if let Some(model) = model {
         args.extend(["--model".to_owned(), model.to_owned()]);
+    }
+    if let Some(level) = effort.and_then(codex_effort) {
+        args.extend(["-c".to_owned(), format!("model_reasoning_effort=\"{level}\"")]);
     }
     // O mínimo do ditado (sem shell, pesquisa, imagem, skills, plugins, apps), menos o `mcp_servers = {}` dele.
     let minimal = crate::dictation::catalog::codex_minimal_config().into_iter().filter(|(key, _)| key != "mcp_servers");
@@ -145,11 +159,17 @@ mod tests {
     #[test]
     fn the_token_stays_out_of_the_arguments_and_the_shell_off() {
         let dir = Path::new("/tmp/rodada");
-        let args = args(Some("gpt-6"), "http://127.0.0.1:8765/mcp/assistant/", dir, &[PathBuf::from("/tmp/rodada/a.png")]);
+        let args = args(Some("gpt-6"), None, "http://127.0.0.1:8765/mcp/assistant/", dir, &[PathBuf::from("/tmp/rodada/a.png")]);
         assert_eq!(args[..2], ["exec".to_owned(), "--image=/tmp/rodada/a.png".to_owned()]);
         for wanted in ["--ignore-user-config", "features.shell_tool=false", "web_search=\"disabled\"", "mcp_servers.assistant.bearer_token_env_var=\"HANGAR_ASSISTANT_TOKEN\""] {
             assert!(args.iter().any(|a| a == wanted), "falta {wanted}: {args:?}");
         }
         assert!(!args.iter().any(|a| a.starts_with("mcp_servers={")), "o mínimo do ditado não apaga o MCP do Assistente");
+        assert!(!args.iter().any(|a| a.starts_with("model_reasoning_effort=")), "sem esforço configurado não fixa o campo");
+
+        let with_high = super::args(Some("gpt-6"), Some("high"), "http://127.0.0.1:8765/mcp/assistant/", dir, &[]);
+        assert!(with_high.iter().any(|a| a == "model_reasoning_effort=\"high\""), "{with_high:?}");
+        let with_max = super::args(Some("gpt-6"), Some("max"), "http://127.0.0.1:8765/mcp/assistant/", dir, &[]);
+        assert!(with_max.iter().any(|a| a == "model_reasoning_effort=\"xhigh\""), "{with_max:?}");
     }
 }

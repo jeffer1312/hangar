@@ -2161,6 +2161,17 @@ fn validate_settings(settings: &mut Settings, now: DateTime<Utc>) -> Result<(), 
     if !valid_model(&settings.model) {
         return Err(Error::invalid("Informe o nome do modelo, como sonnet."));
     }
+    if let Some(raw) = settings.effort.take() {
+        let normalized = raw.trim().to_ascii_lowercase();
+        if !normalized.is_empty() {
+            if !hangar_api::assistant::EFFORT_LEVELS.contains(&normalized.as_str()) {
+                return Err(Error::invalid(format!(
+                    "Esforço inválido: '{raw}'. Use low, medium, high, max ou vazio (padrão)."
+                )));
+            }
+            settings.effort = Some(normalized);
+        }
+    }
     validate_engines(&mut settings.engines)?;
     validate_call_voice(settings)?;
     validate_watched_contacts(&mut settings.watched_contacts)?;

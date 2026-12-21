@@ -137,6 +137,7 @@ export const SERVER_PAGES: SettingsPageEntry[] = [
   { route: '/config/harnesses', page: 'harnesses', scope: 'server', title: m.native_settings_page_harnesses, rows: [] },
   { route: '/config/voice', page: 'voice', scope: 'server', title: m.native_settings_page_voice, rows: [] },
   { route: '/config/jev', page: 'jev', scope: 'server', title: m.jev_title, rows: [] },
+  { route: '/config/bench', page: 'bench', scope: 'server', anchor: 'settings-bench', title: m.native_settings_page_bench, rows: [m.native_bench_run_now, m.bench_mobile_last_run, m.native_bench_cases_review_title] },
   { route: '/config/notifications', page: 'notifications', scope: 'server', title: m.native_settings_page_notifications, rows: [] },
   { route: '/config/shortcuts', page: 'shortcuts', scope: 'server', title: m.native_settings_page_shortcuts, rows: [] },
   { route: '/config/attachments', page: 'attachments', scope: 'server', title: m.native_settings_page_attachments, rows: [] },
@@ -146,9 +147,11 @@ export const SERVER_PAGES: SettingsPageEntry[] = [
   { route: '/config/advanced', page: 'advanced', scope: 'server', title: m.native_settings_page_advanced, rows: [] },
 ];
 
-export function availablePages(docsVisible: boolean): Map<SettingsPageId, SettingsPageEntry> {
+/** `benchAvailable`: a Bancada é de uso específico e só aparece no servidor que já a usa (o `available` do evento `bench`). */
+export function availablePages(docsVisible: boolean, benchAvailable: boolean): Map<SettingsPageId, SettingsPageEntry> {
   const device = docsVisible ? DEVICE_PAGES : DEVICE_PAGES.filter((p) => p.route !== UPDATES_ROUTE && p.route !== MANUAL_ROUTE);
-  return new Map<SettingsPageId, SettingsPageEntry>([...device, ...SERVER_PAGES].map((p) => [p.page, p]));
+  const server = benchAvailable ? SERVER_PAGES : SERVER_PAGES.filter((p) => p.page !== 'bench');
+  return new Map<SettingsPageId, SettingsPageEntry>([...device, ...server].map((p) => [p.page, p]));
 }
 
 export function groupPages(id: Group, available: ReadonlyMap<SettingsPageId, SettingsPageEntry>): SettingsPageEntry[] {

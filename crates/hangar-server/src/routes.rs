@@ -190,6 +190,8 @@ pub struct AppState {
     pub status: Arc<crate::status::Status>,
     /// Revisão do trabalho (`work_review/v1`) das sessões ligadas a um ticket.
     pub work_review: Arc<hangar_work_review::Engine>,
+    /// A bancada de agentes: a rodada é do servidor (`hangar-bench`), não da página.
+    pub bench: Arc<hangar_bench::Service>,
     /// Prints de antes e depois da página aberta no navegador da sessão (`~/.hangar/visual`).
     pub visual: Arc<crate::visual::Visual>,
     /// Uma vez por sessão: os verbos do navegador dela não se misturam (MCP e prints automáticos).
@@ -345,6 +347,11 @@ impl AppState {
         let search = crate::search::Index::server(accounts.clone());
         let nav_home = accounts.env.home.clone();
         let webhooks = Arc::new(hangar_webhooks::Webhooks::open(hangar_dir.join("webhooks.json")));
+        // O build de demonstração já nasce com as sessões simuladas e o ritmo delas.
+        #[cfg(feature = "bench-demo")]
+        let bench = hangar_bench::Service::demo(hangar_dir.join("bench"));
+        #[cfg(not(feature = "bench-demo"))]
+        let bench = hangar_bench::Service::new(hangar_dir.join("bench"));
         AppState { assistant: Arc::default(), agent_call: Arc::default(), scheduled_tasks: Arc::default(), desktop_theme: Arc::new(hangar_desktop_theme::DesktopTheme::system()), local_commands: Arc::new(crate::auxiliary::NativeCommands(accounts.env.clone())), startup: Default::default(), startup_producers: Arc::default(), settings_snapshot: std::sync::OnceLock::new(), login_guests: Arc::new(crate::login_guests::Service::uninitialized(&accounts.env.home,&accounts.env.claude_base)), accounts, search, claude_p: None, command_catalog: Arc::default(), groups, server_id, machine_identity: std::sync::RwLock::new(None), peers: Arc::new(crate::groups::peers_from_env().with_connect_route()), auth: Auth::configured(&cfg.auth_token), http, side, cfg, terminal, public_v6: None, front: None, connect: None, preview: None, webhook: None, connect_previews: Arc::default(), draft_port: tokio::sync::OnceCell::new(), connect_preview_reach: Arc::new(crate::share::owner_routes::Reach::preview()), webhooks, connect_webhook_reach: Arc::new(crate::share::owner_routes::Reach::preview()), diag,
             workspace_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             login_browser: Arc::default(),
@@ -375,7 +382,11 @@ impl AppState {
             update_release_base: crate::update::RELEASE_BASE.to_owned(),
             diag_report_base: crate::diag_report::WORKER_BASE.to_owned(),
             vault: Arc::new(crate::vault::Vault::system()),
-            hub: Arc::new(crate::list::hub::ListHub::with_feeds(vault_requests.feed(), integrations.approvals.feed())),
+            hub: {
+                let hub = Arc::new(crate::list::hub::ListHub::with_feeds(vault_requests.feed(), integrations.approvals.feed()));
+                hub.bind_bench(bench.subscribe());
+                hub
+            },
             integrations,
             vault_requests,
             claude_plugins: Arc::default(),
@@ -389,6 +400,7 @@ impl AppState {
             auto_continue: Default::default(),
             status: Arc::default(),
             work_review,
+            bench,
             visual: Arc::new(crate::visual::Visual::new(hangar_dir.join("visual"))),
             nav_locks: Default::default(),
             telemetry: None,
@@ -473,6 +485,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     // Guarda a porta real vinculada (mesmo quando cfg.listen usa :0) para o callback OAuth.
     state.integrations.set_local_port(local_addr.port());
     state.voice.set_self(local_addr, &state.cfg.auth_token);
+    crate::bench_service::bind(&state, local_addr);
     let reserved_ports: Vec<u16> = [local_addr.port()].into_iter()
         .chain(plugin.as_ref().and_then(|plugin| plugin.local_addr().ok()).map(|addr| addr.port()))
         .chain([guest, state.front, state.connect, state.preview, state.webhook].into_iter().flatten().map(|addr| addr.port()))
@@ -553,6 +566,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let restoration=crate::startup::Readiness::pending();
     let _session_restore = crate::session_open::restore::spawn(state.clone(),restoration.clone()).map(crate::AbortOnDrop);
     if _session_restore.is_none() {restoration.finish();}
+    let _bench = crate::AbortOnDrop(crate::bench_service::spawn(state.clone(), restoration.clone()));
     let _scheduled_tasks=crate::AbortOnDrop(crate::scheduled_tasks::spawn(state.clone(),restoration));
     let _scheduled_watch=crate::AbortOnDrop(crate::scheduled_tasks::watch::spawn(state.clone()));
     let _dream_clock = crate::AbortOnDrop(crate::dream::spawn(state.clone()));
@@ -1367,6 +1381,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
             state.ticket_actions.get_or_init(|| hangar_ticket_actions::Engine::new(hangar_ticket_actions::Ledger::new(state.hangar_dir.join("ticket-actions")),
                 state.mission.clone(),state.connectors.clone(),state.mission_notify.clone())).clone()))
         .merge(hangar_work_review::http::router(state.edge(), state.work_review.clone()))
+        // Bancada: só o dono, nunca repassada (o Python não tem as rotas).
+        .merge(hangar_bench::http::router(state.edge(), state.bench.clone()))
         // WhatsApp: só o dono, nunca na porta do convidado (o Python não tem as rotas).
         .merge(hangar_whatsapp::router(state.edge(), {
             let wa = state.whatsapp.get_or_init(|| hangar_whatsapp::WhatsApp::new(&state.accounts.env.home)).clone();

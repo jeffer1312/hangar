@@ -181,6 +181,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'assistant', anchor: 'home-assistant', need: 'none', screen: 'home' },
   // O número de agente mora no seletor "Número" de WhatsApp: quem já usa o pessoal não o nota.
   { id: 'whatsapp-numbers', anchor: 'settings-whatsapp-numbers', need: 'none', screen: 'settings' },
+  // A Bancada de agentes é mais uma linha em Configurações › Agentes: quem já passou por lá não a nota.
+  { id: 'bench', anchor: 'settings-bench', need: 'none', screen: 'settings' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

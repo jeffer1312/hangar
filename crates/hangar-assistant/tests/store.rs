@@ -621,3 +621,23 @@ fn round_origin_is_optional_both_ways() {
     let round: hangar_api::assistant::Round = serde_json::from_value(newer).unwrap();
     assert_eq!(round.origin, Some(hangar_api::assistant::RoundOrigin::Other));
 }
+
+#[test]
+fn store_settings_effort_normalizes_valid_levels_and_rejects_unknown() {
+    let (_dir, store) = open();
+    let now = at("2026-12-20T12:00:00Z");
+
+    let saved = store.save_settings(Settings { effort: Some(" HIGH ".into()), ..Settings::default() }, now).unwrap();
+    assert_eq!(saved.effort.as_deref(), Some("high"));
+
+    let cleared = store.save_settings(Settings { effort: Some("   ".into()), ..Settings::default() }, now).unwrap();
+    assert_eq!(cleared.effort, None);
+
+    for level in hangar_api::assistant::EFFORT_LEVELS {
+        let saved = store.save_settings(Settings { effort: Some(level.into()), ..Settings::default() }, now).unwrap();
+        assert_eq!(saved.effort.as_deref(), Some(level));
+    }
+
+    let err = store.save_settings(Settings { effort: Some("turbo".into()), ..Settings::default() }, now).unwrap_err();
+    assert_eq!(err.code, "assistant_invalid");
+}

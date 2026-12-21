@@ -561,3 +561,15 @@ fn prompt_third_party_round_carries_only_the_batch_and_the_rules() {
         assert!(text.contains(data), "dono na conversa direta: {data} vai à rodada: {text}");
     }
 }
+
+#[test]
+fn owner_round_prompt_instructs_investigation_before_giving_up() {
+    let settings = Settings::default();
+    let text = prompt(&Context {
+        trigger: RoundTrigger::Owner, since: None, now: now(), settings: &settings, messages: &[], cards: &[], folders: None, agents: None,
+        owner: None, morning: false, images: &[], unopened: &[], pendings: &[], dismissed: &[], never_suggest: &[], later_suggest: &[], slack: &[], journal: &[],
+        origin: None,
+    });
+    assert!(text.contains("hangar_help"), "{text}");
+    assert!(text.contains("o que tentou") && text.contains("motivo concreto do bloqueio"), "{text}");
+}

@@ -590,6 +590,22 @@ mod tests {
         }
     }
 
+    /// A recusa da bancada chega ao diário pela causa: código que `http.rs` devolve e a lista não tem viraria `other`.
+    #[test]
+    fn bench_refusal_codes_keep_their_cause() {
+        let http = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../hangar-bench/src/http.rs");
+        let text = std::fs::read_to_string(&http).unwrap();
+        let codes: Vec<&str> = text.match_indices("\"bench_").filter_map(|(at, _)| {
+            let rest = &text[at + 1..];
+            let end = rest.find(|c: char| !(c.is_ascii_lowercase() || c == '_'))?;
+            rest[end..].starts_with('"').then(|| &rest[..end])
+        }).collect();
+        assert!(codes.len() > 10, "a varredura não achou os códigos: {codes:?}");
+        for code in codes {
+            assert_eq!(server_failure(code).0, code, "{code} fora de SERVER_CODES");
+        }
+    }
+
     /// Os apps de hoje: nome de evento, código e rota que um deles manda e a lista não tem chegaria `other`.
     /// Literal que tem a cara de evento sem ser um vai em `NOT_EVENTS`.
     #[test]
