@@ -190,7 +190,7 @@ const RENEWAL: &str = "renovacao";
 
 fn renewal(query: Option<&str>) -> Option<(f64, String)> {
     if crate::auth::query_param(query, "period").as_deref() != Some(RENEWAL) { return None; }
-    let start = crate::auth::query_param(query, "inicio")?.parse::<f64>().ok().filter(|s| s.is_finite())?;
+    let start = crate::auth::query_param(query, "inicio")?.parse::<f64>().ok().filter(|s| (0.0..=4.0e9).contains(s))?;
     Some((start, crate::auth::query_param(query, "identidade").filter(|id| !id.is_empty())?))
 }
 
