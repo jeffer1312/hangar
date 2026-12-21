@@ -611,10 +611,18 @@ run_costs() {
         sleep 0.1
     done
 
+    local mock_dir=""
+    if [[ -n $MOCK_SRC ]]; then
+        if [[ -d $MOCK_SRC ]]; then mock_dir=$MOCK_SRC
+        else echo "galeria: --mock precisa ser pasta para costs: $MOCK_SRC" >&2; return 2; fi
+    elif [[ -d "$REPO_ROOT/desktop-native/mocks/costs" ]]; then
+        mock_dir="$REPO_ROOT/desktop-native/mocks/costs"
+    fi
+
     local t0 t1
     t0=$(date +%s%3N)
     setup_hypr_stage
-    local all_app=() selected_states=()
+    local all_app=() selected_states=() paired=()
     for spec in "${specs[@]}"; do
         IFS='|' read -r st app_env settle <<<"$spec"
         state_selected "$st" || continue
@@ -622,12 +630,25 @@ run_costs() {
         echo "galeria: capturando estado '$st'..."
         capture_app_state "$st" "XDG_CONFIG_HOME='$fixture_dir/config' $app_env" "$settle"
         all_app+=("$OUT_DIR/$st.png")
+        if [[ -n $mock_dir && -f "$mock_dir/$st.png" ]]; then
+            cp "$mock_dir/$st.png" "$OUT_DIR/mock-$st.png"
+            paired+=("$OUT_DIR/mock-$st.png" "$OUT_DIR/$st.png")
+        fi
     done
     t1=$(date +%s%3N)
     T_CAP_MS=$((t1 - t0))
 
     t0=$(date +%s%3N)
     local sheets=()
+    local i=0
+    while ((i < ${#paired[@]})); do
+        local generated
+        generated=$(folha "${paired[@]:i:4}" -o "$OUT_DIR")
+        local dest="$OUT_DIR/folha-comparacao-$(printf '%02d' $((i / 4 + 1))).png"
+        mv "$generated" "$dest"
+        sheets+=("$dest")
+        i=$((i + 4))
+    done
     if ((${#all_app[@]} > 0)); then
         local generated
         generated=$(folha "${all_app[@]}" -o "$OUT_DIR")

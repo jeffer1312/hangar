@@ -66,8 +66,10 @@ export function useReports<K extends ReportKind>(kind: K, servers: Server[], per
             return;
           }
         }
-        update(server, { report, pending: false, warming: undefined,
-          error: aplicadoConfere(report.applied, period, renewal) ? undefined : m.home_usage_period_unsupported() });
+        const confere = aplicadoConfere(report.applied, period, renewal);
+        // Recorte de renovação recusado fica fora da soma, que só confere o período.
+        update(server, { report: confere || !renewal ? report : null, pending: false, warming: undefined,
+          error: confere ? undefined : m.home_usage_period_unsupported() });
       } catch (error) {
         if (!alive) return;
         if (error instanceof Aquecendo && tries < 99) {

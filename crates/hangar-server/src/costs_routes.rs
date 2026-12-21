@@ -248,8 +248,10 @@ pub async fn costs(
         }
         let now = LocalTs(chrono::Utc::now().timestamp_micros());
         let labels = worker.costs.labels_key();
+        // As chaves entram na chave do cache: a pasta do Codex pode trocar de login sem mudar o índice.
+        let keys = renewal.as_ref().map(|(_, identity)| renewal_keys(&worker, identity)).transpose()?;
         let mut route = vec![if summary { "costs-summary" } else { "costs" }.into(), period.clone(), now.day()];
-        if let Some((start, identity)) = &renewal { route.extend([start.to_string(), identity.clone()]); }
+        if let (Some((start, identity)), Some(keys)) = (&renewal, &keys) { route.extend([start.to_string(), identity.clone(), keys.join(",")]); }
         let key = CacheKey {
             data_version: worker.costs.data_version(),
             pricing_generation: worker.costs.pricing().generation(),
@@ -257,12 +259,12 @@ pub async fn costs(
             labels: labels.clone(),
             route,
         };
-        let read = || match &renewal {
-            None => worker.costs.read_costs(report_costs::since(&period, now).as_deref()).map_err(|error| error_reason(&error)),
-            Some((start, identity)) => {
+        let read = || match (&renewal, &keys) {
+            (Some((start, _)), Some(keys)) => {
                 let rows = worker.costs.read_costs(Some(&renewal_since(*start))).map_err(|error| error_reason(&error))?;
-                Ok(week::since(rows, &renewal_keys(&worker, identity)?, *start))
+                Ok(week::since(rows, keys, *start))
             }
+            _ => worker.costs.read_costs(report_costs::since(&period, now).as_deref()).map_err(|error| error_reason(&error)),
         };
         let applied = renewal.as_ref().map(|(start, identity)| renewal_applied(*start, identity));
         if summary {
