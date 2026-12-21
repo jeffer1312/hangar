@@ -383,6 +383,7 @@ impl Hangar {
             Page::Sessions => self.auto_hide_opened(cx),
             Page::Assistant => self.assistant_page_opened(cx),
             Page::Memory => self.memory_page_opened(),
+            Page::Bench => self.bench_page_opened(cx),
             Page::Updates => self.updates_opened(cx),
             Page::Manual => self.manual_opened(cx),
             Page::Shortcuts => self.shortcuts_opened(cx),

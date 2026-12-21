@@ -117,6 +117,19 @@ fn row_of<'a>(rows: &'a [Value], engine: &Engine) -> Option<&'a Value> {
     })
 }
 
+/// O motor leva ao modelo o que é do dono sem o servidor ver e sem jeito suportado de tirar: a rodada nasce como tendo
+/// lido dado do dono, e a resposta do número de agente a quem não é o dono vira cartão.
+pub fn carries_owner_data(provider: EngineProvider) -> bool {
+    match provider {
+        // `--setting-sources ""`: nada do perfil da conta, nem o `CLAUDE.md` global.
+        EngineProvider::Claude => false,
+        // O `codex exec` lê o `AGENTS.md`/`AGENTS.override.md` do `CODEX_HOME`, e nenhuma flag pula esse nível.
+        EngineProvider::Codex => true,
+        // O `agy` lê a pasta interna (conversas, memória, histórico) e as personalizações do `~/.gemini`.
+        EngineProvider::Antigravity => true,
+    }
+}
+
 /// A chamada que o modelo pediu. Nasce `failed`: a que fica sem resultado (rodada interrompida) não foi feita.
 fn started_call(tool: &str, arguments: Value) -> RoundCall {
     RoundCall { tool: tool.to_owned(), arguments, failed: true, unread: false, file: None }
@@ -223,6 +236,12 @@ mod tests {
             Skipped { label: "codex:padrão".into(), why: Skip::OverCeiling },
             Skipped { label: "antigravity:padrão".into(), why: Skip::NotInstalled },
         ]);
+    }
+
+    #[test]
+    fn only_the_claude_round_runs_without_the_owner_instructions() {
+        let carried: Vec<bool> = [EngineProvider::Claude, EngineProvider::Codex, EngineProvider::Antigravity].map(carries_owner_data).into();
+        assert_eq!(carried, [false, true, true]);
     }
 
     #[test]

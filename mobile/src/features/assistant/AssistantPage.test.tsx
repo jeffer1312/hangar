@@ -22,6 +22,11 @@ vi.mock('@react-native-menu/menu', () => ({
       onClick: () => onPressAction({ nativeEvent: { event: a.id } }) }, a.title))),
 }));
 vi.mock('expo-linear-gradient', async () => ({ LinearGradient: (await import('react-native')).View }));
+// A linha do número de agente traz a folha de contatos, que carrega estes módulos nativos.
+vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: () => null }));
+vi.mock('expo-glass-effect', async () => ({ GlassView: (await import('react-native')).View, isLiquidGlassAvailable: () => false }));
+vi.mock('expo-blur', async () => ({ BlurView: (await import('react-native')).View }));
+vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
 vi.mock('../../stores/sessions', () => ({
   useSessions: Object.assign((pick: (s: { rows: unknown[] }) => unknown) => pick({ rows: [] }), { getState: () => ({ retain: () => () => {} }) }),
 }));
@@ -83,6 +88,8 @@ beforeEach(() => {
     if (routes[key]) return routes[key](init);
     const state = states[target.host];
     if (target.pathname.startsWith('/api/diag')) return new Response(null, { status: 204 });
+    // Servidor sem o zap: a linha do número de agente não aparece.
+    if (method === 'GET' && target.pathname === '/api/zap') return json({ detail: 'Not Found' }, 404);
     if (!state) throw new Error(`Rota inesperada: ${key}`);
     if (method === 'GET' && target.pathname === '/api/assistant') return json(state);
     if (method === 'GET' && target.pathname === '/api/assistant/overview') return json(overview);
@@ -444,4 +451,35 @@ it('sem Slack ligado o cartão pede para conectar, 404 sem o código é erro com
   states['casa.test'].settings = baseSettings();
   await mount(); await opened();
   expect(host.textContent).not.toContain(m.assistant_channels_title());
+});
+
+it('seletor de esforço grava o nível escolhido, limpa com Padrão e some em servidor antigo', async () => {
+  states['casa.test'].settings = { ...baseSettings(), effort: null };
+  await mount(); await opened();
+  expect(host.textContent).toContain(m.assistant_page_effort_title());
+  await act(async () => find(m.assistant_page_effort_high())!.click());
+  await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toEqual([{ effort: 'high' }]));
+  await act(async () => find(m.assistant_page_effort_default())!.click());
+  await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toEqual([{ effort: 'high' }, { effort: null }]));
+
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  states['casa.test'].settings = baseSettings();
+  await mount(); await opened();
+  expect(host.textContent).not.toContain(m.assistant_page_effort_title());
+});
+
+it('duas falhas consecutivas no esforço restauram o último valor confirmado', async () => {
+  states['casa.test'].settings = { ...baseSettings(), effort: null };
+  await mount(); await opened();
+  failPut('casa.test');
+  await act(async () => {
+    find(m.assistant_page_effort_high())!.click();
+    find(m.assistant_page_effort_low())!.click();
+  });
+  await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toEqual([{ effort: 'high' }, { effort: 'low' }]));
+  await until(() => expect(host.querySelector('[role="alert"]')?.textContent).toBe(m.assistant_page_save_failed({ error: 'boom' })));
+  // Se voltou ao confirmado (null) em vez de ficar preso em 'high', tocar em Alto dispara uma nova gravação.
+  await act(async () => find(m.assistant_page_effort_high())!.click());
+  await until(() => expect(sent('casa.test', '/api/assistant/settings', 'PUT')).toHaveLength(3));
 });

@@ -1,8 +1,9 @@
 //! `hangar-server mcp-stdio`: o MCP `hangar` para agente que só fala stdio com cabeçalho fixo (o `agy`). Cada
 //! mensagem JSON-RPC de uma linha vai ao `/mcp/` local; a resposta (JSON ou SSE) volta uma mensagem por linha.
 //! A identidade da sessão sai do ambiente deste processo, herdado do agente, como no `env_http_headers` do
-//! Codex; o token sai do `.env`, nunca do ambiente da sessão.
-use std::path::PathBuf;
+//! Codex; o token sai do `.env`, nunca do ambiente da sessão. Com `--call <arquivo>` é a ponte da ligação do
+//! número de agente (`call`): endereço e token saem do arquivo da ligação, sem `.env` e sem identidade de sessão.
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,6 +15,8 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 
+pub mod call;
+
 /// Só o conectar tem prazo: a tool do cofre espera o dono por até 10 min.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -22,11 +25,21 @@ const REOPEN_ID: &str = "hangar-mcp-stdio-reopen";
 
 pub fn cli(args: &[String]) -> ExitCode {
     let mut err = std::io::stderr();
-    let invocation = match hangar_registration::from_process(args, "mcp-stdio", false, &mut err) {
-        Ok(invocation) => invocation,
-        Err(code) => return ExitCode::from(code),
+    let loaded = if args.first().map(String::as_str) == Some("--call") {
+        match args {
+            [_, file] => Config::call(Path::new(file)),
+            _ => {
+                eprintln!("uso: hangar-server mcp-stdio --call <arquivo da ligação>");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        match hangar_registration::from_process(args, "mcp-stdio", false, &mut err) {
+            Ok(invocation) => Config::load(&invocation),
+            Err(code) => return ExitCode::from(code),
+        }
     };
-    let config = match Config::load(&invocation) {
+    let config = match loaded {
         Ok(config) => config,
         Err(reason) => {
             // Sem servidor o agente só vê o MCP falhar: a frase vai ao stderr, que ele guarda no log.
@@ -45,12 +58,21 @@ pub fn cli(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Para onde e como falar: o `/mcp/` da porta do `.env`, o `.env` (relido quando o token muda) e a identidade.
+/// Para onde e como falar: o `/mcp/` da porta do `.env`, de onde vem o token (relido quando ele muda) e a identidade.
 #[derive(Clone, Debug)]
 pub struct Config {
     pub url: String,
-    pub env_file: PathBuf,
+    pub token: TokenSource,
     pub identity: Vec<(&'static str, String)>,
+}
+
+/// O arquivo de onde sai o token.
+#[derive(Clone, Debug)]
+pub enum TokenSource {
+    /// O `CP_AUTH_TOKEN` do `.env`: o MCP `hangar` inteiro.
+    Env(PathBuf),
+    /// O arquivo da ligação (`call::Credential`): só a identidade limitada.
+    Call(PathBuf),
 }
 
 impl Config {
@@ -63,9 +85,19 @@ impl Config {
         let port = env.get("cp_port").filter(|port| !port.is_empty()).map_or("8765", String::as_str);
         Ok(Self {
             url: format!("http://127.0.0.1:{port}/mcp/"),
-            env_file,
+            token: TokenSource::Env(env_file),
             identity: hangar_registration::mcp_headers::identity(&invocation.vars),
         })
+    }
+
+    /// A ponte da ligação: o endereço e o token do arquivo dela, sem identidade de sessão.
+    ///
+    /// # Errors
+    ///
+    /// O arquivo que não abre ou não traz o endereço e o token.
+    pub fn call(file: &Path) -> Result<Self, String> {
+        let credential = call::Credential::read(file)?;
+        Ok(Self { url: credential.url, token: TokenSource::Call(file.to_owned()), identity: Vec::new() })
     }
 }
 
@@ -146,7 +178,7 @@ impl Bridge {
         // Loopback nunca passa por proxy do ambiente.
         let client = hangar_core::net::http_client().no_proxy().connect_timeout(CONNECT_TIMEOUT).build()
             .unwrap_or_else(|_| reqwest::Client::new());
-        let token = read_token(&config.env_file).unwrap_or_default();
+        let token = read_token(&config.token).unwrap_or_default();
         Self { client, config, token: Mutex::new(token), session: Mutex::new(None), protocol: Mutex::new(None), init: Mutex::new(None), stale: Mutex::new(false), out }
     }
 
@@ -178,7 +210,7 @@ impl Bridge {
             if !token_reread && status == reqwest::StatusCode::UNAUTHORIZED {
                 // O token pode ter mudado com o servidor de pé.
                 token_reread = true;
-                *self.token.lock().unwrap() = read_token(&self.config.env_file)?;
+                *self.token.lock().unwrap() = read_token(&self.config.token)?;
                 continue;
             }
             // Só pedido do agente reabre: o `notifications/initialized` da própria reabertura não entra em laço.
@@ -291,7 +323,11 @@ impl Bridge {
     }
 }
 
-fn read_token(env_file: &std::path::Path) -> Result<String, String> {
+fn read_token(source: &TokenSource) -> Result<String, String> {
+    let env_file = match source {
+        TokenSource::Env(env_file) => env_file,
+        TokenSource::Call(file) => return call::Credential::read(file).map(|credential| credential.token),
+    };
     let env = hangar_registration::read_env(env_file).map_err(|error| format!("não consegui ler {}: {error}", env_file.display()))?;
     env.get("cp_auth_token").filter(|token| !token.is_empty()).cloned()
         .ok_or_else(|| format!("CP_AUTH_TOKEN ausente em {}", env_file.display()))

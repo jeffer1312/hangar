@@ -1,7 +1,8 @@
 //! A ponte contra um servidor MCP de verdade (o mesmo SDK e transporte do `/mcp/` do Hangar).
 use std::sync::Arc;
 
-use hangar_mcp_stdio::{Config, run};
+use hangar_mcp_stdio::call::Credential;
+use hangar_mcp_stdio::{Config, TokenSource, run};
 use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ServerCapabilities, ServerConfig};
 use rmcp::service::RequestContext;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -46,13 +47,20 @@ impl Agent {
     }
 }
 
+fn attach(config: Config, env: tempfile::TempDir) -> Agent {
+    let (input, bridge_in) = tokio::io::duplex(1 << 16);
+    let (bridge_out, output) = tokio::io::duplex(1 << 16);
+    tokio::spawn(run(config, bridge_in, bridge_out));
+    Agent { input, output: BufReader::new(output).lines(), _env: env }
+}
+
 fn start(port: u16) -> Agent {
     let env = tempfile::tempdir().unwrap();
     let env_file = env.path().join(".env");
     std::fs::write(&env_file, format!("CP_AUTH_TOKEN=tok\nCP_PORT={port}\n")).unwrap();
     let config = Config {
         url: format!("http://127.0.0.1:{port}/mcp/"),
-        env_file,
+        token: TokenSource::Env(env_file),
         identity: vec![("X-Hangar-Key", "chave-1".into()), ("X-Hangar-Pane", "%3".into())],
     };
     let (input, bridge_in) = tokio::io::duplex(1 << 16);
@@ -118,4 +126,60 @@ async fn a_request_without_a_server_gets_an_error_instead_of_silence() {
     assert_eq!(answer["id"], 7);
     assert_eq!(answer["error"]["code"], -32000);
     assert!(answer["error"]["message"].as_str().unwrap().contains("não respondeu"), "{answer}");
+}
+
+/// A ponte da ligação: o token é o do arquivo dela e nenhuma identidade de sessão vai junto.
+#[tokio::test]
+async fn call_bridge_sends_only_the_call_token() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let _server = serve(listener).await;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("mcp-call.json");
+    Credential { url: format!("http://127.0.0.1:{port}/mcp/"), token: "call-1".into() }.write(&file).unwrap();
+    let mut agent = attach(Config::call(&file).unwrap(), dir);
+    agent.send(initialize(1)).await;
+    agent.read().await;
+    agent.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+    agent.send(call(2)).await;
+    let answer = agent.read().await;
+    assert_eq!(answer["result"]["content"][0]["text"], "Bearer call-1|||who_am_i", "{answer}");
+}
+
+/// O 401 relê o arquivo da ligação, e só ele: o token completo do `.env` nunca vai.
+#[tokio::test]
+async fn call_bridge_rereads_the_call_file_after_401() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let router = {
+        let seen = seen.clone();
+        axum::Router::new().route("/mcp/", axum::routing::post(move |headers: axum::http::HeaderMap| {
+            let seen = seen.clone();
+            async move {
+                let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+                let first = { let mut seen = seen.lock().unwrap(); seen.push(auth.clone()); seen.len() == 1 };
+                // O primeiro pedido cai como se o token tivesse mudado com o servidor de pé.
+                if first || auth != "Bearer call-2" {
+                    return (axum::http::StatusCode::UNAUTHORIZED, [("content-type", "application/json")], "{}".to_owned());
+                }
+                let body = json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18", "capabilities": {},
+                    "serverInfo": {"name": "t", "version": "0"}}});
+                (axum::http::StatusCode::OK, [("content-type", "application/json")], body.to_string())
+            }
+        }))
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move { let _ = axum::serve(listener, router).await; });
+    let dir = tempfile::tempdir().unwrap();
+    // Um .env com o token completo ao lado: a ponte da ligação não o lê.
+    std::fs::write(dir.path().join(".env"), format!("CP_AUTH_TOKEN=full\nCP_PORT={port}\n")).unwrap();
+    let file = dir.path().join("mcp-call.json");
+    Credential { url: format!("http://127.0.0.1:{port}/mcp/"), token: "call-2".into() }.write(&file).unwrap();
+    let mut agent = attach(Config::call(&file).unwrap(), dir);
+    agent.send(initialize(1)).await;
+    let answer = agent.read().await;
+    assert_eq!(answer["id"], 1, "{answer}");
+    assert!(answer["result"]["protocolVersion"].is_string(), "{answer}");
+    assert_eq!(*seen.lock().unwrap(), ["Bearer call-2", "Bearer call-2"]);
+    server.abort();
 }

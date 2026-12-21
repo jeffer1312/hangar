@@ -143,3 +143,12 @@ fn update_branch_follows_env_then_dotenv_then_main() {
     assert_eq!(update_branch(Some("-x".into()), None), "main");
     assert_eq!(update_branch(Some("a..b".into()), None), "main");
 }
+
+/// A novidade com `requires: bench` só fica no servidor que já usa a bancada; a lista sem `news` passa como está.
+#[test]
+fn news_that_requires_the_bench_leaves_without_it() {
+    let notes = json!({"target": "v2", "news": [{"id": "a"}, {"id": "b", "requires": "bench"}]});
+    assert_eq!(only_used(notes.clone(), false)["news"], json!([{"id": "a"}]));
+    assert_eq!(only_used(notes.clone(), true), notes);
+    assert_eq!(only_used(json!({"warnings": []}), false), json!({"warnings": []}));
+}

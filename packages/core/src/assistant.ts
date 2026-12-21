@@ -3,6 +3,7 @@ import { apiFetchForServer, postUpload, uploadUrlNativeAt } from './api';
 import { validDreamHour } from './dream';
 import type { Server } from './servers';
 import { ownUpdatableServers } from './updateAll';
+import type { WatchedContact } from './zap';
 
 export type AssistantMessageKind = 'assistant' | 'owner' | 'quiet' | 'system';
 export type AssistantCardState = 'open' | 'started' | 'approved' | 'sent' | 'uncertain' | 'failed' | 'hidden';
@@ -160,6 +161,8 @@ export interface AssistantSettings {
   enabled_at: string | null;
   /** "HH:MM" no fuso da máquina; `weekdays` com domingo = 0. */
   times: string[]; weekdays: number[]; model: string; notes: AssistantNote[];
+  /** Esforço de raciocínio nas rodadas (`null` = padrão do motor; aplicado a Claude e Codex). Servidor anterior a `ASSISTANT_EFFORT_API` não manda. */
+  effort?: AssistantEffort | null;
   /** Os motores em que a rodada roda, na ordem; vazia é a ordem automática. Servidor anterior a `ASSISTANT_ENGINES_API` não manda. */
   engines?: AssistantEngineSlot[];
   /** Uso da conta (5 h ou semana) a partir do qual a rodada não roda nela, de 50 a 100; servidor antigo não manda. */
@@ -176,10 +179,24 @@ export interface AssistantSettings {
   ignored?: string[];
   /** Canais do Slack que ele lê por inteiro (até `WATCHED_MAX`); servidor antigo não manda. */
   watched_channels?: AssistantWatchedChannel[];
+  /** Quem fala na ligação do número de agente no WhatsApp; servidor antigo não manda (vale `gemini`). */
+  call_voice?: 'gemini' | 'codex';
+  /** A conta Codex da ligação (o `id` do catálogo, `default` = padrão), obrigatória com `call_voice: 'codex'`. */
+  call_voice_account?: string;
+  /** Os avisos do Assistente também saem pelo número de agente, fora do horário de silêncio; servidor antigo não manda. */
+  whatsapp_notify?: boolean;
+  /** O Assistente liga para o dono em pendência urgente; servidor sem o recurso não manda, e a tela esconde a opção. */
+  call_owner_urgent?: boolean;
+  /** Só leitura aqui: quem grava é `putAssistantWatched` (Configurações › WhatsApp). */
+  watched_contacts?: WatchedContact[];
 }
 /** Espelha `hangar_api::assistant::EngineSlot`. `account`: pasta de config no Claude, id no Codex, nome no Antigravity; `null` = padrão.
  * `model` vazio = o padrão do motor. */
 export interface AssistantEngineSlot { provider: 'claude' | 'codex' | 'antigravity'; account: string | null; model: string }
+/** Níveis de esforço aceitos em `AssistantSettings.effort` (`hangar_api::assistant::EFFORT_LEVELS`). */
+export type AssistantEffort = 'low' | 'medium' | 'high' | 'max';
+/** A API em que a configuração ganhou `effort` (`hangar_api::assistant::EFFORT_API`). */
+export const ASSISTANT_EFFORT_API = 60;
 /** A API em que o Assistente ganhou badge de novidades (`unseen_cards`), lista/ignorar em lote de cartões,
  * substituição por assunto e vencimento de cartões de ação (`hangar_api::assistant::CARDS_INBOX_API`). */
 export const ASSISTANT_CARDS_INBOX_API = 59;
@@ -199,7 +216,7 @@ export interface AssistantSlackChannel { id: string; name: string; is_private?: 
 export const WATCHED_MAX = 10;
 /** O servidor marca `configured` e `enabled_at` e ignora `notes` e `beta` (o Beta só muda por `putAssistantBeta`);
  * campo ausente fica como está gravado. */
-export type AssistantSettingsInput = Partial<Omit<AssistantSettings, 'configured' | 'enabled_at' | 'notes'>>;
+export type AssistantSettingsInput = Partial<Omit<AssistantSettings, 'configured' | 'enabled_at' | 'notes' | 'watched_contacts'>>;
 /** O servidor recusa `instructions` maior que isso (`hangar_api::assistant::MAX_INSTRUCTIONS`). */
 export const MAX_INSTRUCTIONS = 2000;
 export type AssistantIntegrationLogo = 'gmail' | 'googlecalendar' | 'slack';

@@ -62,7 +62,16 @@ enum After { Toast(String), Instructions(u64) }
 /// De onde veio um aviso de erro da página: ele só sai quando a pessoa mexe de novo ali ou fecha a página, nunca com a
 /// gravação boa de outro lugar nem com a de uma tentativa seguinte no mesmo lugar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Field { Master, Move, Run, Instructions, Notes, Apps, Times, Weekdays, Model, Engines, Quota, Watch, Ignore, Channels }
+enum Field { Master, Move, Run, Instructions, Notes, Apps, Times, Weekdays, Model, Effort, Engines, Quota, Watch, Ignore, Channels }
+
+/// Opções do seletor de esforço (`None` = padrão do motor).
+const EFFORTS: [(Option<&str>, &str); 5] = [
+    (None, "assistant_page_effort_default"),
+    (Some("low"), "assistant_page_effort_low"),
+    (Some("medium"), "assistant_page_effort_medium"),
+    (Some("high"), "assistant_page_effort_high"),
+    (Some("max"), "assistant_page_effort_max"),
+];
 
 /// Como a troca de máquina terminou quando não deu: a dona ligada (nunca desligou ou religou), desligada, ou sem
 /// confirmação de nenhum dos dois.
@@ -132,6 +141,9 @@ pub(super) struct PageUi {
     channels_for: Option<String>,
     channel_filter: Option<Entity<InputState>>,
     channel_sync: Option<ChannelSync>,
+    /// O estado do WhatsApp do agente na máquina do Assistente, para a linha que leva à tela do WhatsApp.
+    zap_line: Remote<String>,
+    zap_line_for: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -147,8 +159,10 @@ impl PageUi {
 }
 
 /// Campos que cada servidor controla por si: a troca de máquina nunca os leva.
-// `engines` cita contas desta máquina: na outra elas não existem.
-const SERVER_FIELDS: [&str; 6] = ["beta", "notes", "enabled", "enabled_at", "configured", "engines"];
+// `engines` e a voz da ligação citam contas desta máquina: na outra elas não existem, e o PUT da voz com a conta que
+// falta é recusado. Os vigiados, os avisos e a ligação ao dono são do número de agente desta máquina, que não vai junto.
+const SERVER_FIELDS: [&str; 11] = ["beta", "notes", "enabled", "enabled_at", "configured", "engines", "call_voice", "call_voice_account",
+    "watched_contacts", "whatsapp_notify", "call_owner_urgent"];
 
 /// O que a troca de máquina leva da dona para a escolhida, ligada: toda escolha do dono que a configuração lida da
 /// escolhida também tem, menos o que o servidor controla. Campo novo vai junto sem mexer aqui.
@@ -438,6 +452,8 @@ impl Hangar {
         // A lista de canais relê ao abrir: o Slack pode ter sido conectado na tela de integrações.
         page.channels_for = None;
         page.overview_for = None;
+        // O número de agente pode ter mudado na tela do WhatsApp.
+        page.zap_line_for = None;
         // As contas também: o login de uma conta nova acontece na tela de Contas.
         page.engines.lists_for = None;
         self.discover_assistant(cx);
@@ -484,6 +500,30 @@ impl Hangar {
             page.seen_rounds.extend(rounds);
             page.overview_gen += 1;
         });
+    }
+
+    fn load_assistant_zap_line(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some(api) = self.assistant.machines.iter().find(|m| m.key == key).map(|m| m.api.clone()) else { return };
+        let page = &mut self.assistant.page;
+        page.zap_line_for = Some(key.clone());
+        let seq = page.zap_line.start();
+        run_no_window(&self.runtime, async move { api.server_read(&["zap"], &[], TIMEOUT).await }, cx, move |this: &mut Self, result, _| {
+            let page = &mut this.assistant.page;
+            if page.zap_line_for.as_deref() != Some(key.as_str()) { return; }
+            // Servidor sem o zap (404) ou sem resposta: a linha não aparece.
+            let value = result.map_err(|error| Self::assistant_failure(&error)).and_then(super::super::whatsapp::assistant_line);
+            page.zap_line.finish(seq, value);
+        });
+    }
+
+    /// A linha "WhatsApp do agente": a tela do WhatsApp na máquina do Assistente, já no número de agente.
+    fn open_agent_whatsapp(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.assistant_owner().map(|m| m.key.clone()) && !self.is_active_key(&key)
+            && let Some(entry) = self.servers.iter().find(|s| super::servers::norm(&s.address) == key).cloned() {
+            self.activate_server(entry, window, cx);
+        }
+        self.show_agent_number();
+        self.open_settings(super::super::settings::Page::WhatsApp, window, cx);
     }
 
     fn load_assistant_channels(&mut self, key: String, cx: &mut Context<Self>) {
@@ -1052,6 +1092,9 @@ impl Hangar {
             && self.assistant.page.channels_for.as_ref() != Some(&key) {
             self.load_assistant_channels(key, cx);
         }
+        if let Some(key) = self.assistant_owner().map(|m| m.key.clone()) && self.assistant.page.zap_line_for.as_ref() != Some(&key) {
+            self.load_assistant_zap_line(key, cx);
+        }
         let running = self.assistant_running();
         // Só a rodada que a dona mostrou rodando termina; o pedido do "Rodar agora" voltar não diz nada da rodada.
         let round = self.assistant_round_running();
@@ -1110,6 +1153,7 @@ impl Hangar {
         let second = column()
             .child(self.render_page_machines(key, window, cx))
             .child(self.render_page_apps(status, cx))
+            .children(self.render_page_whatsapp_line(cx))
             .child(card(ICON_SHIELD, tr("assistant_page_can_title"), Some(tr("assistant_page_can_sub")), None, div().flex().flex_col().gap(px(8.))
                 .child(permission("✓", tr("assistant_page_can_direct"), tr("assistant_page_can_direct_sub")))
                 .child(permission("◇", tr("assistant_page_can_suggest"), tr("assistant_page_can_suggest_sub")))));
@@ -1152,6 +1196,19 @@ impl Hangar {
             .child(rise(div().mt(px(24.)), r2).child(dim(div()).child(columns)))
             .children(self.render_page_toast(window, cx))
             .into_any_element()
+    }
+
+    /// "WhatsApp do agente: conectado ›", só com o Assistente ligado; a configuração do número fica na tela do WhatsApp.
+    fn render_page_whatsapp_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let owner = self.assistant_owner()?.key.clone();
+        if self.assistant.page.zap_line_for.as_deref() != Some(owner.as_str()) { return None; }
+        let state = self.assistant.page.zap_line.ok()?.clone();
+        Some(press("assistant-page-whatsapp", Look::Plain).w_full().justify_between().px(px(16.)).py(px(12.)).rounded(px(12.))
+            .child(div().flex().items_center().gap(px(10.)).child(logo_mark(Logo::Glyph("✆"), 15.))
+                .child(div().text_size(px(13.5)).child(tr("assistant_page_whatsapp_line").replace("{estado}", &state))))
+            .child(chrome::small_icon(IconName::ChevronRight, 14., theme::muted()))
+            .on_click(cx.listener(|this, _, window, cx| this.open_agent_whatsapp(window, cx)))
+            .into_any_element())
     }
 
     /// "Como funciona": o tutorial de como configurar o Assistente, cartão até a primeira abertura e botão depois.
@@ -1611,6 +1668,7 @@ impl Hangar {
         card(ICON_STAR, tr("assistant_page_model_title"), None, None, div().flex().flex_col()
             .child(self.claude_model_seg(model, cx))
             .child(hint(model_hint))
+            .children(self.page_effort(&status.settings, cx))
             .children(self.page_quota())
             .child(hint(tr("assistant_page_account_note"))))
     }
@@ -1629,6 +1687,33 @@ impl Hangar {
                         this.patch_page(Field::Model, json!({ "model": id }), After::Toast(tr("assistant_page_saved")), cx);
                     }))
             }))
+    }
+
+    /// Esforço de raciocínio nas rodadas, só na máquina que conhece `EFFORT_API`.
+    fn page_effort(&self, settings: &Settings, cx: &mut Context<Self>) -> Option<Div> {
+        let effort_known = self.page_machine().and_then(|m| m.api_level).is_some_and(|level| level >= hangar_api::assistant::EFFORT_API);
+        if !effort_known {
+            return None;
+        }
+        let current = settings.effort.clone();
+        let seg = div().mt(px(8.)).flex().gap(px(2.)).p(px(3.)).rounded(px(9.)).bg(theme::inset()).border_1().border_color(theme::border())
+            .children(EFFORTS.into_iter().map(|(value, label)| {
+                let on = current.as_deref() == value;
+                let id_suffix = value.unwrap_or("default");
+                press(SharedString::from(format!("assistant-page-effort-{id_suffix}")), Look::Ghost).flex_1().px(px(6.)).py(px(5.)).rounded(px(6.)).border_0()
+                    .text_size(px(12.)).font_weight(FontWeight::NORMAL).selected(on)
+                    .when(on, |el| el.bg(s3()).text_color(theme::text()).border_1().border_color(theme::border_strong()))
+                    .child(tr(label))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.page_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.effort.as_deref() != value) {
+                            this.patch_page(Field::Effort, json!({ "effort": value }), After::Toast(tr("assistant_page_saved")), cx);
+                        }
+                    }))
+            }));
+        Some(div().mt(px(12.)).pt(px(12.)).border_t_1().border_color(theme::border()).flex().flex_col()
+            .child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(tr("assistant_page_effort_title")))
+            .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("assistant_page_effort_sub")))
+            .child(seg))
     }
 
     /// O teto de uso da conta, só na máquina que o conhece: a antiga gravaria "Salvo" sem efeito.
@@ -1947,6 +2032,7 @@ impl Hangar {
         let card = card(ICON_STAR, tr("assistant_engines_title"), Some(tr("assistant_engines_sub")), None, div().flex().flex_col()
             .child(seg)
             .child(body)
+            .children(self.page_effort(settings, cx))
             .children(self.page_quota())
             .child(hint(tr("assistant_engines_note"))));
         popup::anchor(card, crate::tour::anchors::ASSISTANT_ENGINES)
@@ -2042,7 +2128,7 @@ mod tests {
     use super::{Activity, After, Failure, Field, IGNORED_ITEM_MAX, IGNORED_MAX, MoveFailure, PageUi, Refresh, RoundStatus, RoundTrigger, Settings, VecDeque, Write,
         activity_line, apply_patch, carried_settings, days_hint, hours_label, move_callout_cap, next_round, off_outcome, reading_list, refresh, restored,
         settings_body, tr, with_ignored, with_pending, arrival_order, channels_shown, not_listed, merge_channels, with_channel};
-    use hangar_api::assistant::{SlackChannel, WATCHED_MAX, WatchedChannel};
+    use hangar_api::assistant::{CallVoice, SlackChannel, WATCHED_MAX, WatchedChannel};
     use hangar_api::assistant::RoundCall;
     use chrono::{Local, TimeZone};
     use serde_json::json;
@@ -2116,6 +2202,22 @@ mod tests {
         assert_eq!(moved.quota_ceiling_pct, 80);
         assert!(carried.get("enabled").is_none() && carried.get("notes").is_none(), "ligar é de quem liga; notas não vão pelo PUT");
         assert!(["beta", "enabled_at", "configured"].iter().all(|key| carried.get(key).is_none()), "o que o servidor controla fica");
+    }
+
+    /// A voz da ligação cita uma conta Codex desta máquina: fica nela, como os motores, e a escolhida não recusa a troca.
+    /// O resto do número de agente (vigiados, avisos, ligação ao dono) também é desta máquina.
+    #[test]
+    fn moving_leaves_the_call_voice_on_its_machine() {
+        let watched = hangar_api::assistant::WatchedContact {
+            number: hangar_api::assistant::WhatsappNumber::Agent, jid: "5511999990011@s.whatsapp.net".into(), name: "Ana".into(),
+            mode: hangar_api::assistant::WatchMode::Notify,
+        };
+        let settings = Settings { call_voice: CallVoice::Codex, call_voice_account: Some("trabalho".into()), whatsapp_notify: true,
+            call_owner_urgent: true, watched_contacts: vec![watched], ..Settings::default() };
+        let carried = carried_settings(&settings, &Settings::default());
+        for key in ["call_voice", "call_voice_account", "watched_contacts", "whatsapp_notify", "call_owner_urgent"] {
+            assert!(carried.get(key).is_none(), "{key}: {carried}");
+        }
     }
 
     #[test]

@@ -518,3 +518,164 @@ async fn assistant_mcp_tracks_pendings_and_posts_them() {
     assert!(failure(&round.call("assistant_pending_track", hangar).await).starts_with("assistant_pending_unwatched:"));
     scene.shutdown().await;
 }
+
+/// Diário do Assistente: grava cartões automaticamente, busca sem contaminar a rodada e só marca
+/// leitura de terceiros quando `assistant_journal_read` abre um item marcado como tal.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_journal_tools_and_third_party_isolation() {
+    let scene = Scene::new().await;
+    scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
+    // A pasta da tarefa precisa existir na máquina; `/tmp` não existe no Windows.
+    let cwd = scene._dir.path().to_str().unwrap().to_owned();
+
+    // Rodada 1: lê integração (marca terceiros) e propõe tarefa -> diário registra com contains_third_party = true.
+    let t1 = scene.state.assistant.begin_round("r-third", RoundTrigger::Schedule);
+    let mut r1 = RoundClient::open(scene.addr, &t1).await;
+    let tools = r1.tools().await;
+    for name in ["assistant_journal_search", "assistant_journal_read", "assistant_journal_update"] {
+        assert!(tools.iter().any(|t| t == name), "falta tool {name}: {tools:?}");
+    }
+    let _ = success(&r1.call("integration_call", json!({"integration": "gh", "tool": "read_issues", "arguments": {}})).await);
+    let _ = success(&r1.call("assistant_suggest_task", json!({
+        "title": "Revisar issue do GitHub",
+        "context": "Pedido vindo de terceiro na issue #42",
+        "cwd": &cwd
+    })).await);
+    scene.state.assistant.end_round("r-third");
+
+    // Rodada 2 (limpa, do dono): grava um cartão limpo e busca o item de terceiros sem contaminar a rodada.
+    let t2 = scene.state.assistant.begin_round("r-clean", RoundTrigger::Owner);
+    let mut r2 = RoundClient::open(scene.addr, &t2).await;
+    let _ = success(&r2.call("assistant_suggest_task", json!({
+        "title": "Ajustar painel limpo",
+        "context": "Tarefa pedida direto pelo dono",
+        "cwd": &cwd
+    })).await);
+
+    let found_third = success(&r2.call("assistant_journal_search", json!({"query": "GitHub"})).await);
+    let items = found_third["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{found_third}");
+    assert_eq!(items[0]["contains_third_party"], json!(true));
+    assert!(items[0].get("target").is_none(), "busca não expõe target de terceiros: {found_third}");
+    assert!(items[0].get("outcome").is_none(), "busca não expõe outcome de terceiros: {found_third}");
+    let third_id = items[0]["id"].as_str().unwrap().to_owned();
+
+    // Atualizar o item de terceiros devolve apenas confirmação estruturada (sem findings/outcome/target anteriores) e não contamina a rodada.
+    let closed_third = success(&r2.call("assistant_journal_update", json!({
+        "id": third_id,
+        "status": "open"
+    })).await);
+    assert_eq!(closed_third["contains_third_party"], json!(true), "{closed_third}");
+    assert!(closed_third.get("outcome").is_none() && closed_third.get("findings").is_none() && closed_third.get("target").is_none(),
+        "update não expõe texto livre anterior: {closed_third}");
+
+    // Atualizar item limpo depois de `assistant_journal_search` e `assistant_journal_update` mantém `contains_third_party: false`.
+    let found_clean = success(&r2.call("assistant_journal_search", json!({"query": "painel limpo"})).await);
+    let clean_id = found_clean["items"][0]["id"].as_str().unwrap().to_owned();
+    let updated_clean = success(&r2.call("assistant_journal_update", json!({
+        "id": clean_id,
+        "findings": "Conferido pelo dono",
+        "next_step": "Aguardar aprovação"
+    })).await);
+    assert_eq!(updated_clean["contains_third_party"], json!(false), "busca/update no diário não contamina a rodada: {updated_clean}");
+
+    // Abrir o item de terceiros com `assistant_journal_read` traz o detalhe, avisa e contamina a rodada.
+    let opened = success(&r2.call("assistant_journal_read", json!({"id": third_id})).await);
+    assert_eq!(opened["contains_third_party"], json!(true), "{opened}");
+    assert!(opened["note"].as_str().unwrap_or_default().contains("terceiros"), "{opened}");
+
+    // Agora a rodada leu terceiros: atualização no diário propaga a marca e ação do Hangar vira cartão em vez de executar direto.
+    let tainted = success(&r2.call("assistant_journal_update", json!({
+        "id": clean_id,
+        "status": "done",
+        "findings": "Anotado depois de ler item de terceiros"
+    })).await);
+    assert_eq!(tainted["contains_third_party"], json!(true), "leitura de item de terceiros propaga marca: {tainted}");
+    let proposed = success(&r2.call("close_session", json!({"alvo": "sessao-qualquer"})).await);
+    assert!(proposed["card_id"].as_str().is_some(), "após ler diário com terceiros, close_session vira cartão: {proposed}");
+
+    scene.state.assistant.end_round("r-clean");
+    scene.shutdown().await;
+}
+
+/// Fatos duráveis em Conhecimento gravam sem `owner_request` apenas em rodada limpa (até 2 por rodada, sem duplicar);
+/// após ler terceiros (ou acima do limite) viram cartão que, ao ser aprovado pelo dono, grava na Memória.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_knowledge_memory_autonomous_when_clean_and_card_after_third_party() {
+    let scene = Scene::new().await;
+    scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
+    hangar_memory::settings::set(&scene.state.hangar_dir, true).unwrap();
+
+    // Rodada 1 (limpa): camada pessoal sem owner_request continua recusada; conhecimento grava direto até 2 vezes.
+    let t1 = scene.state.assistant.begin_round("r-mem-clean", RoundTrigger::Schedule);
+    let mut r1 = RoundClient::open(scene.addr, &t1).await;
+
+    let personal_denied = r1.call("assistant_memory_save", json!({
+        "title": "Preferência",
+        "body": "Nunca usar emojis."
+    })).await;
+    assert!(failure(&personal_denied).starts_with("assistant_memory_save_owner_only:"), "{personal_denied}");
+
+    let k1 = success(&r1.call("assistant_memory_save", json!({
+        "title": "Antigravity contas",
+        "body": "A conta secundária só abre sem terminal.",
+        "layer": "conhecimento"
+    })).await);
+    assert_eq!(k1["note"]["id"], json!("conhecimento:hangar/antigravity-contas"), "{k1}");
+
+    // Duplicata exata devolve unchanged e não consome o limite de 2 por rodada.
+    let k1_dup = success(&r1.call("assistant_memory_save", json!({
+        "title": "Antigravity contas",
+        "body": "A conta secundária só abre sem terminal.",
+        "layer": "conhecimento"
+    })).await);
+    assert_eq!(k1_dup["unchanged"], json!(true), "{k1_dup}");
+
+    let k2 = success(&r1.call("assistant_memory_save", json!({
+        "title": "Desktop Windows",
+        "body": "Máquina desktop usa psmux.",
+        "layer": "conhecimento"
+    })).await);
+    assert_eq!(k2["note"]["id"], json!("conhecimento:hangar/desktop-windows"), "{k2}");
+
+    // 3ª gravação autônoma na mesma rodada excede o limite e vira cartão de aprovação.
+    let k3_card = success(&r1.call("assistant_memory_save", json!({
+        "title": "Terceiro fato",
+        "body": "Excedeu o limite da rodada.",
+        "layer": "conhecimento"
+    })).await);
+    assert!(k3_card["card_id"].as_str().is_some(), "3ª gravação autônoma vira cartão: {k3_card}");
+    assert!(k3_card["note"].as_str().unwrap_or_default().contains("limite"), "{k3_card}");
+    scene.state.assistant.end_round("r-mem-clean");
+
+    // Rodada 2: após ler integração externa (terceiros), gravação em Conhecimento vira cartão — nunca grava direto.
+    let t2 = scene.state.assistant.begin_round("r-mem-third", RoundTrigger::Owner);
+    let mut r2 = RoundClient::open(scene.addr, &t2).await;
+    let _ = success(&r2.call("integration_call", json!({"integration": "gh", "tool": "read_issues", "arguments": {}})).await);
+    let proposed = success(&r2.call("assistant_memory_save", json!({
+        "title": "Fato após leitura externa",
+        "body": "Só entra na Memória depois de o dono aprovar.",
+        "layer": "conhecimento"
+    })).await);
+    let card_id = proposed["card_id"].as_str().expect("após terceiros vira cartão").to_owned();
+    assert!(proposed["note"].as_str().unwrap_or_default().contains("terceiros"), "{proposed}");
+    scene.state.assistant.end_round("r-mem-third");
+
+    // Aprovar o cartão grava a nota em Conhecimento e fecha o cartão como `sent`.
+    let resp = client()
+        .post(format!("http://{}/api/assistant/cards/{card_id}/approve", scene.addr))
+        .bearer_auth(OWNER)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let approved: Value = resp.json().await.unwrap();
+    assert_eq!(approved["state"], json!("sent"), "{approved}");
+
+    // Confirma na camada Conhecimento que a nota aprovada foi realmente gravada.
+    let store = hangar_memory::layer::open(&scene.state.hangar_dir.join("memory"), hangar_memory::layer::Layer::Knowledge).unwrap();
+    let saved = store.read_hit("hangar/fato-apos-leitura-externa").unwrap();
+    assert_eq!(saved.note.body.trim(), "Só entra na Memória depois de o dono aprovar.");
+
+    scene.shutdown().await;
+}

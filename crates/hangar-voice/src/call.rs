@@ -262,7 +262,28 @@ async fn call(options: CallOptions, spawn: Spawn, events: async_channel::Sender<
     let _ = events.send(VoiceEvent::Phase(Phase::Closed)).await;
 }
 
-fn rpc_failure(error: RpcError) -> VoiceFailure {
+/// A resposta SDP do `thread/realtime/start` chega como notificação; até lá, só ela interessa.
+pub(crate) async fn sdp_answer(incoming: &async_channel::Receiver<Incoming>, thread: &str, last_delta: &mut Option<(String, String)>)
+    -> Result<String, VoiceFailure> {
+    tokio::time::timeout(ANSWER_WAIT, async {
+        while let Ok(item) = incoming.recv().await {
+            match item {
+                Incoming::Notification { method, params } if method == "thread/realtime/sdp" => return Ok(params["sdp"].as_str().unwrap_or_default().to_owned()),
+                Incoming::Notification { method, params } if method == "thread/realtime/error" =>
+                    return Err(VoiceFailure::Realtime(params["message"].as_str().unwrap_or_default().to_owned())),
+                Incoming::Notification { method, params } => {
+                    let ours = params["threadId"].as_str() == Some(thread);
+                    log_notification(&method, &params, ours, last_delta);
+                }
+                Incoming::Request { method, .. } => log(format!("request before sdp {method} (unanswered)")),
+                Incoming::Exited => return Err(VoiceFailure::AppServer),
+            }
+        }
+        Err(VoiceFailure::AppServer)
+    }).await.map_err(|_| VoiceFailure::Timeout).and_then(|answer| answer)
+}
+
+pub(crate) fn rpc_failure(error: RpcError) -> VoiceFailure {
     match error { RpcError::Timeout => VoiceFailure::Timeout, RpcError::Server(m) => VoiceFailure::Realtime(m), _ => VoiceFailure::AppServer }
 }
 
@@ -368,24 +389,8 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
     rpc.request("thread/realtime/start", realtime).await.map_err(rpc_failure).map_err(failed("thread/realtime/start"))?;
     log(format!("realtime/start sent offer_bytes={}", offer_sdp.len()));
 
-    // A resposta SDP chega como notificação; até lá, só ela interessa.
     let mut last_delta = None;
-    let answer = tokio::time::timeout(ANSWER_WAIT, async {
-        while let Ok(item) = incoming.recv().await {
-            match item {
-                Incoming::Notification { method, params } if method == "thread/realtime/sdp" => return Ok(params["sdp"].as_str().unwrap_or_default().to_owned()),
-                Incoming::Notification { method, params } if method == "thread/realtime/error" =>
-                    return Err(VoiceFailure::Realtime(params["message"].as_str().unwrap_or_default().to_owned())),
-                Incoming::Notification { method, params } => {
-                    let ours = params["threadId"].as_str() == Some(thread.as_str());
-                    log_notification(&method, &params, ours, &mut last_delta);
-                }
-                Incoming::Request { method, .. } => log(format!("request before sdp {method} (unanswered)")),
-                Incoming::Exited => return Err(VoiceFailure::AppServer),
-            }
-        }
-        Err(VoiceFailure::AppServer)
-    }).await.map_err(|_| VoiceFailure::Timeout).and_then(|answer| answer).map_err(failed("sdp answer"))?;
+    let answer = sdp_answer(&incoming, &thread, &mut last_delta).await.map_err(failed("sdp answer"))?;
     log(format!("sdp answer received bytes={}", answer.len()));
     let _ = events.send(VoiceEvent::Answer(offer_seq, answer)).await;
 

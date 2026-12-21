@@ -144,6 +144,14 @@ pub(crate) fn session_name(run_id: &str, case: &str, competitor: &str, repeat: O
     format!("{}{suffix}", full[..SESSION_NAME_MAX - suffix.len()].trim_end_matches('-'))
 }
 
+/// Travas que este processo segura. O servidor roda toda rodada no mesmo pid: trava com o pid dele que não está
+/// aqui sobrou de uma tarefa que caiu sem soltá-la.
+static HELD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+fn held() -> std::sync::MutexGuard<'static, BTreeSet<PathBuf>> {
+    HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Trava de uma rodada (`runs/<id>/lock`, com o pid de quem roda): dois `run`/`--resume` da mesma rodada
 /// fechariam as sessões e apagariam as cópias um do outro. Sai quando o valor cai.
 #[derive(Debug)]
@@ -168,6 +176,7 @@ impl RunLock {
                         let _ = std::fs::remove_file(&path);
                         return Err(format!("{}: {error}", path.display()));
                     }
+                    held().insert(path.clone());
                     return Ok(Self { path });
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -176,7 +185,11 @@ impl RunLock {
                     let Ok(pid) = text.trim().parse::<u32>() else {
                         return Err(format!("a rodada já está em uso (trava {} sem pid legível); se nenhum hangar-server bench roda, apague-a", path.display()));
                     };
-                    match hangar_core::terminal_process::pid_alive(pid) {
+                    let own = pid == std::process::id();
+                    if own && held().contains(&path) {
+                        return Err(format!("a rodada já está rodando neste processo (trava {})", path.display()));
+                    }
+                    match if own { Ok(false) } else { hangar_core::terminal_process::pid_alive(pid) } {
                         Ok(false) => {
                             eprintln!("hangar-server bench: trava velha do pid {pid} (processo encerrado); assumindo a rodada");
                             std::fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -194,6 +207,7 @@ impl RunLock {
 
 impl Drop for RunLock {
     fn drop(&mut self) {
+        held().remove(&self.path);
         if let Err(error) = std::fs::remove_file(&self.path)
             && error.kind() != io::ErrorKind::NotFound
         {
@@ -499,6 +513,11 @@ pub(crate) struct RunFile {
     /// O envelope de leitura da máquina (`bwrap`, `sandbox-exec`) ou `none`, com o motivo.
     pub isolation: String,
     pub isolation_reason: Option<String>,
+    /// A prova final escondida (`holdout::to_json`); ausente sem ela.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holdout: Option<Value>,
+    /// `false` enquanto a máquina não foi conferida (versões, envelope, commit da suíte): a retomada completa.
+    pub prepared: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -536,6 +555,7 @@ pub(crate) struct SavedRun {
     /// Ausente em rodada gravada antes do campo.
     pub work_root: Option<PathBuf>,
     pub versions: BTreeMap<String, Option<String>>,
+    pub prepared: bool,
 }
 
 /// O `run.json` inteiro, como está no disco.
@@ -585,6 +605,8 @@ pub(crate) fn read_run(path: &Path) -> Result<SavedRun, String> {
         keep_copies: raw["keep_copies"].as_bool().unwrap_or(false),
         work_root: raw["work_root"].as_str().filter(|path| !path.is_empty()).map(PathBuf::from),
         versions,
+        // A rodada gravada antes do campo nasceu com a máquina conferida.
+        prepared: raw["prepared"].as_bool().unwrap_or(true),
     })
 }
 
@@ -682,8 +704,12 @@ mod tests {
         assert!(!dir.path().join("lock").exists());
         // Pid acima do teto do sistema, que não existe: trava velha de uma queda dura.
         std::fs::write(dir.path().join("lock"), "999999999").unwrap();
-        let _taken = RunLock::acquire(dir.path()).unwrap();
+        let taken = RunLock::acquire(dir.path()).unwrap();
         assert_eq!(std::fs::read_to_string(dir.path().join("lock")).unwrap(), std::process::id().to_string());
+        // A trava com o pid deste processo que ele não segura sobrou de uma tarefa que caiu (o servidor roda tudo num pid).
+        std::mem::forget(taken);
+        held().remove(&dir.path().join("lock"));
+        let _again = RunLock::acquire(dir.path()).unwrap();
     }
 
     #[test]
