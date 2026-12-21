@@ -30,12 +30,15 @@ fn state_of(event: &str) -> Option<&'static str> {
 }
 
 /// Falha calada em qualquer ponto: o primeiro erro encerra o resto, como a exceção do Python.
+/// No `Stop` com o Beta "Nova coordenação" ligado, pode bloquear a parada sem marcar `idle`.
 pub fn handle(stdin: &[u8], context: &Context, processes: &impl Processes, parent: Option<u32>) -> Outcome {
-    let _ = write_markers(stdin, context, processes, parent);
-    Outcome::default()
+    match write_markers(stdin, context, processes, parent) {
+        Some(Some(reason)) => crate::coord_stop::block_outcome(&reason),
+        _ => Outcome::default(),
+    }
 }
 
-fn write_markers(stdin: &[u8], context: &Context, processes: &impl Processes, parent: Option<u32>) -> Option<()> {
+fn write_markers(stdin: &[u8], context: &Context, processes: &impl Processes, parent: Option<u32>) -> Option<Option<String>> {
     let event = input::parse(&input::decode(stdin))?;
     let event = event.as_object()?;
     let name = event.get("hook_event_name").unwrap_or(&Value::Null);
@@ -46,6 +49,9 @@ fn write_markers(stdin: &[u8], context: &Context, processes: &impl Processes, pa
     let sid = event.get("session_id").unwrap_or(&Value::Null);
     let base = context.config_base()?;
     let name = name.as_str().unwrap_or_default();
+    if name == "Stop" && let Some(reason) = crate::coord_stop::check_claude(event, context) {
+        return Some(Some(reason));
+    }
     // A retomada traz a conversa com a lista dentro; as outras origens começam sem ela.
     if name == "SessionStart" && event.get("source").and_then(Value::as_str) != Some("resume") {
         crate::sessions::forget(context, sid);
@@ -88,7 +94,7 @@ fn write_markers(stdin: &[u8], context: &Context, processes: &impl Processes, pa
             marker(context, &base, ".hangar-active", &boot, &Value::Object(active))?;
         }
     }
-    Some(())
+    Some(None)
 }
 
 /// A raiz git do arquivo que uma ferramenta de escrita gravou, pelo `.git` em disco: sem processo, a cada escrita.

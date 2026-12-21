@@ -93,6 +93,7 @@ pub(crate) mod page_card;
 mod page_fullscreen;
 mod queue;
 mod linked_children;
+mod coordination_float;
 pub(crate) mod popup;
 mod rail;
 mod rows;
@@ -1469,6 +1470,7 @@ pub struct Hangar {
     tasks_in_footer: bool,
     /// Conversas com a linha "N subagentes" aberta; fora daqui ela fica fechada.
     linked_children_open: HashSet<sidebar::Target>,
+    coord_float: coordination_float::CoordinationFloatUi,
     plugin_body_scrolls: HashMap<SessionKey, HashMap<String, ScrollHandle>>,
     plugin_question_focus: FocusHandle,
     plugin_question_seen: Option<(Option<SessionKey>, String)>,
@@ -1967,7 +1969,7 @@ impl Hangar {
             suggest_pick: 0, new_chat_commands_seen: None, slash_open: false, suggest_dismissed: None, command_panel: false, context_card: false, command_search, confirm: None, confirm_no_ask: false,
             mention: Default::default(),
             mention_peek: None,
-            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_expanded: None, plugin_pane_trees: HashMap::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_open_steps: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
+            terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_expanded: None, plugin_pane_trees: HashMap::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), coord_float: Default::default(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_open_steps: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
             side: side::Side::default(), ports: Default::default(),
             #[cfg(not(target_os = "macos"))]
             browser_hosts: Default::default(),
@@ -2256,6 +2258,7 @@ impl Hangar {
                 }
             });
         }
+        self.ask_coordination_beta(cx);
         self.costs_reconnected(cx);
         self.worktrees_reconnected(cx);
         self.reviews_reconnected(cx);
@@ -2436,6 +2439,9 @@ impl Hangar {
         // As respostas da conexão velha são descartadas: a prévia ficaria esperando para sempre.
         self.close_tab_preview(cx);
         self.tab_preview_wallpaper_loading = false;
+        self.coord_float.open = false;
+        self.coord_float.tab = None;
+        self.settings_ui.coordination_beta_error = None;
         self.mention.close();
         self.active_token.clear();
         self.connection += 1;
@@ -2549,6 +2555,8 @@ impl Hangar {
     fn open_session(&mut self, open_api: Option<Api>, session: SessionInfo, window: &mut Window, cx: &mut Context<Self>) {
         api::open_trace_start(&session.name);
         self.mention_peek = None;
+        self.coord_float.open = false;
+        self.coord_float.tab = None;
         self.forget_notice_actions();
         // Outra conversa escolhida no meio da criação: a mensagem segue sendo enviada, mas a bolha é da tela que ficou.
         self.opening = None;
@@ -6428,7 +6436,12 @@ impl Hangar {
         self.conversation.require_agent_states(self.provider().0 == "codex");
         self.conversation.set_agent_states(self.codex_agent_states());
         let had_activity = self.has_activity();
-        let delta = self.conversation.update(&self.chat.events, stable, conversation::View::for_look_with_capsule(a.tool_look, a.thinking_tools, a.task_list, true));
+        let delta = self.conversation.update(
+            &self.chat.events,
+            stable,
+            conversation::View::for_look_with_capsule(a.tool_look, a.thinking_tools, a.task_list, true)
+                .with_child_filter(self.should_filter_child_chatter()),
+        );
         reconcile_group_keys(&self.conversation.items, &self.chat.events, &mut self.expanded, &mut self.capsule_filters, &mut self.group_anchors);
         if delta.activity_changed {
             self.sync_activity(cx);
@@ -6560,7 +6573,7 @@ impl Hangar {
             ids.push(LIVE_THINKING.into());
             signatures.push(format!("cap:{}", self.chat.live_thinking.len()));
         }
-        if !self.visible_preview.text.is_empty() { ids.push(PREVIEW.into()); signatures.push(String::new()); }
+        if !self.visible_preview.text.is_empty() && !self.preview_hidden_by_coord() { ids.push(PREVIEW.into()); signatures.push(String::new()); }
         if opening { ids.push(landing::OPENING.into()); signatures.push(String::new()); }
         if self.working_row_shown() { ids.push(WORKING.into()); signatures.push(String::new()); }
         let patch = row_patch::RowPatch::between(from, &self.row_ids[from..], &self.row_signatures[from..],
@@ -6734,6 +6747,7 @@ impl Hangar {
     /// Passo do streaming com a linha da prévia já na lista: só ela muda, e o resto da conversa não é refeito
     /// a cada quadro. Devolve falso quando a linha ainda não existe e é preciso o `sync_rows` inteiro.
     fn sync_preview_row(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.preview_hidden_by_coord() { return false; }
         let Some(index) = self.row_ids.iter().rposition(|id| id == PREVIEW) else { return false };
         let body = self.preview_cache.source(&self.visible_preview);
         let Some(cached) = self.rich.get(PREVIEW) else { return true };
@@ -8689,6 +8703,7 @@ impl Hangar {
         }
         // Esc sai da edição da mensagem da fila sem mudar nada.
         else if self.queue_edit_active() { self.finish_queue_edit(window, cx); }
+        else if self.close_coord_float() {}
         else if self.close_popups() {}
         else if self.side_menu_escape(cx) {}
         else if self.escape_dictation() {}
@@ -10327,17 +10342,23 @@ impl Hangar {
         });
         let state_label = tr(&format!("chip_{}", if limited { "limited" } else { session.shown_state() }));
         // Parada com opções em letras: a segunda linha segue sendo a resposta, que traz as opções.
+        // Com a Nova coordenação (Beta) ligada, coordenadora parada com filhas ativas mostra "Aguardando N filhas".
+        let coord_waiting = self.coord_waiting_subtitle(&target.server, &session.name, state);
         let reply = session.last_reply.as_deref().filter(|r| state == "idle" && !r.trim().is_empty());
         let asking = session.waits_for_user();
-        let fresh = match reply {
-            Some(r) => Some((conversation::one_line(r, 120), sidebar::Sub::Reply)),
-            None if asking => session.question.clone().map(|q| (conversation::one_line(&q, 80), sidebar::Sub::Question)),
-            None if state == "working" => match row_pieces::doing(&session, options) {
-                Some(text) => Some((text, sidebar::Sub::Working)),
-                None => session.label.clone().filter(|l| !l.trim().is_empty())
-                    .map(|l| (conversation::one_line(l.split(" (").next().unwrap_or(&l), 80), sidebar::Sub::Working)),
-            },
-            None => None,
+        let fresh = if let Some(label) = coord_waiting {
+            Some((label, sidebar::Sub::Working))
+        } else {
+            match reply {
+                Some(r) => Some((self.clean_session_reply(r, 120), sidebar::Sub::Reply)),
+                None if asking => session.question.clone().map(|q| (conversation::one_line(&q, 80), sidebar::Sub::Question)),
+                None if state == "working" => match row_pieces::doing(&session, options) {
+                    Some(text) => Some((text, sidebar::Sub::Working)),
+                    None => session.label.clone().filter(|l| !l.trim().is_empty())
+                        .map(|l| (conversation::one_line(l.split(" (").next().unwrap_or(&l), 80), sidebar::Sub::Working)),
+                },
+                None => None,
+            }
         };
         let sub = self.sidebar.keep_sub(&target, session.jsonl.as_deref(), fresh);
         // Âmbar só com a pergunta aberta agora: a guardada de antes, já respondida, fica na cor de sempre.
@@ -11512,11 +11533,12 @@ impl Hangar {
                         .child(page_card::Paint::edge(&self.pages.paint, true))
                         .child(list(self.list_state.clone(), move |i, window, cx| {
                             view.update(cx, |this, cx| this.render_row(i, window, cx)).unwrap_or_else(|_| div().into_any_element())
-                        }).flex_1().min_h_0())
+                        }).flex_1().min_h_0().when(self.has_coordination_float(), |el| el.pb(px(46.))))
                         .child(page_card::Paint::edge(&self.pages.paint, false))
                         .child(self.wheel_layer(cx))
                         .children(self.render_rail(cx))
                         .children(self.render_jump_pill(cx))
+                        .children(self.render_coordination_float(window, cx))
                         .child(self.rail_watch())
                         .children(self.render_find(cx)));
                     self.schedule_scroll(window, cx);

@@ -536,6 +536,7 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/reviews/detail", "reviews.detail"), ("/api/scheduled-tasks", "scheduled_tasks"),
     ("/api/search/context", "search.context"), ("/api/session-auto-hide", "session_auto_hide"),
     ("/api/session-defaults", "session_defaults"), ("/api/session-options", "session_options"),
+    ("/api/coordination/beta", "coordination.beta"),
     ("/api/sessions/creation-progress", "sessions.creation_progress"), ("/api/sessions/prewarm", "sessions.prewarm"),
     ("/api/share/prereqs", "share.prereqs"), ("/api/shortcuts/export", "shortcuts.export"),
     ("/api/shortcuts/import", "shortcuts.import"), ("/api/sync/guests", "sync.guests"),

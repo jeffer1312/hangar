@@ -7,10 +7,15 @@ impl Hangar {
         // O Code Mode já ligado pelo settings.json do Claude vale em toda sessão: a opção aparece marcada e travada.
         self.ask_code_mode_settings(cx);
         self.ask_session_options(cx);
+        self.ask_coordination_beta(cx);
         let from_settings = self.settings_ui.code_mode_settings.is_some_and(|(_, on)| on);
         let server = self.settings_ui.session_options.and_then(|(_, options)| options);
         // Sem a leitura do servidor, ou com uma gravação no ar, o Code Mode fica travado.
         let busy = server.is_none() || self.settings_ui.session_options_saving == Some(self.connection);
+        let coord_server = self.settings_ui.coordination_beta
+            .filter(|(connection, _)| *connection == self.connection)
+            .and_then(|(_, on)| on);
+        let coord_busy = coord_server.is_none() || self.settings_ui.coordination_beta_saving == Some(self.connection);
         // O desenho da conversa é deste computador e muda mesmo com o servidor fora; o servidor recebe a escolha
         // quando puder.
         let conversation = segments("conversation-beta", &[tr("settings_conversation_beta_off"), tr("settings_conversation_beta_on")],
@@ -30,13 +35,86 @@ impl Hangar {
                 next.central_beta = index == 1;
                 this.apply_appearance(next, true, cx);
             }, cx);
+        let coordination = segments("coordination-beta", &[tr("settings_coordination_beta_off"), tr("settings_coordination_beta_on")],
+            coord_server.unwrap_or(false) as usize, 2, coord_busy, tr("settings_next_version"),
+            |this: &mut Hangar, index, _: &mut Window, cx| this.change_coordination_beta(index == 1, cx), cx);
         let hint = self.settings_ui.session_options_error.clone()
             .unwrap_or_else(|| tr(if from_settings { "settings_code_mode_settings" } else { "settings_code_mode_hint" }));
+        let coord_hint = self.settings_ui.coordination_beta_error.clone()
+            .unwrap_or_else(|| tr("settings_coordination_beta_hint"));
         let rows = settings_box()
             .child(self.row(IconName::LayoutDashboard, "settings_central_beta", Some(tr("settings_central_beta_hint")), true, central))
             .child(self.row(IconName::MessageSquare, "settings_conversation_beta", Some(tr("settings_conversation_beta_hint")), true, conversation))
-            .child(self.row(IconName::Code, "settings_code_mode", Some(hint), server_beta, code_mode));
+            .child(self.row(IconName::Code, "settings_code_mode", Some(hint), server_beta, code_mode))
+            .child(self.row(IconName::Users, "settings_coordination_beta", Some(coord_hint), true, coordination));
         SettingsPage::new(self.page_top("settings_page_beta", tr("settings_beta_lead")), div().flex().flex_col().gap_3().child(rows))
+    }
+
+    /// Estado atual da Nova coordenação no servidor conectado (`false` até confirmar ou em falha).
+    pub(in crate::app) fn coordination_beta_enabled(&self) -> bool {
+        self.settings_ui.coordination_beta
+            .filter(|(connection, _)| *connection == self.connection)
+            .and_then(|(_, on)| on)
+            .unwrap_or(false)
+    }
+
+    /// Uma leitura por conexão da flag Beta "Nova coordenação" (`/api/coordination/beta`).
+    pub(in crate::app) fn ask_coordination_beta(&mut self, cx: &mut Context<Self>) {
+        if self.settings_ui.coordination_beta.is_some_and(|(connection, _)| connection == self.connection) { return; }
+        let Some(api) = self.api.clone() else { return };
+        let connection = self.connection;
+        self.settings_ui.coordination_beta = Some((connection, None));
+        let task = self.runtime.spawn(async move { api.read_coordination_beta().await });
+        self.coordination_beta_reply(connection, task, false, cx);
+    }
+
+    fn change_coordination_beta(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.settings_ui.coordination_beta_saving == Some(self.connection) { return; }
+        let Some(api) = self.api.clone() else { return };
+        let connection = self.connection;
+        self.settings_ui.coordination_beta_saving = Some(connection);
+        cx.notify();
+        let task = self.runtime.spawn(async move { api.save_coordination_beta(enabled).await });
+        self.coordination_beta_reply(connection, task, true, cx);
+    }
+
+    fn coordination_beta_reply(
+        &self,
+        connection: u64,
+        task: tokio::task::JoinHandle<Result<bool, crate::api::Failure>>,
+        save: bool,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let result = task.await.unwrap_or_else(|error| Err(crate::api::Failure::local(error.to_string())));
+            let _ = this.update(cx, |this, cx| {
+                if save && this.settings_ui.coordination_beta_saving == Some(connection) {
+                    this.settings_ui.coordination_beta_saving = None;
+                }
+                if this.connection != connection { cx.notify(); return; }
+                match result {
+                    Ok(enabled) => {
+                        this.settings_ui.coordination_beta = Some((connection, Some(enabled)));
+                        this.settings_ui.coordination_beta_error = None;
+                        this.sync_rows(cx);
+                    }
+                    Err(error) => {
+                        this.settings_ui.coordination_beta_error = Some(Hangar::fetch_failure(&error));
+                        if this.settings_ui.coordination_beta == Some((connection, None)) {
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(Duration::from_secs(30)).await;
+                                this.update(cx, |this, cx| if this.connection == connection && this.settings_ui.coordination_beta == Some((connection, None)) {
+                                    this.settings_ui.coordination_beta = None;
+                                    this.ask_coordination_beta(cx);
+                                    cx.notify();
+                                }).ok();
+                            }).detach();
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     /// Uma leitura por conexão das opções que o servidor aplica a toda abertura.

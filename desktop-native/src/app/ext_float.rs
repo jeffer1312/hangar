@@ -87,6 +87,32 @@ fn pick<'a>(boards: &'a HashMap<String, Board>, active: &str) -> Option<Shown<'a
 }
 
 impl Hangar {
+    /// Altura vertical ocupada pelo plugin flutuante externo no lado esquerdo da conversa (0 quando ausente/minimizado).
+    pub(super) fn ext_float_vertical_overlap(&self, window: &Window) -> f32 {
+        let active = self.active_key();
+        let Some(shown) = pick(&self.ext_floats, &active) else { return 0.; };
+        if self.ext_float_ui.minimized { return 0.; }
+        let news = matches!(shown, Shown::Float(_, f) if f.spec.kind == Kind::News);
+        let width = if news { NEWS_WIDTH } else { ALERT_WIDTH };
+        let viewport = window.viewport_size();
+        let vw = f32::from(viewport.width);
+        let vh = f32::from(viewport.height);
+        let top_base = topbar::height() + 12.;
+        let (dx, dy) = self.ext_float_ui.offset;
+        let max_dx = (vw - width - 2. * MARGIN).max(0.);
+        let max_dy = (vh - top_base - 60.).max(0.);
+        let (dx, dy) = (dx.clamp(-max_dx, 0.), dy.clamp(-top_base + 4., max_dy));
+        // Só colide com o painel de coordenação (420 px à esquerda) se a borda esquerda do plugin invadir essa faixa.
+        let float_left = vw - MARGIN - width + dx;
+        if float_left > 480. { return 0.; }
+        (top_base + dy + FLOAT_BAR + 200.).min(vh * 0.7)
+    }
+
+    /// Minimiza o plugin flutuante externo para liberar espaço de leitura para o painel de coordenação.
+    pub(super) fn minimize_ext_float(&mut self) {
+        self.ext_float_ui.minimized = true;
+    }
+
     /// Quadro novo de uma máquina (`None`: stream caído); a raiz redesenha quando muda. `None` quando o corpo não se lê,
     /// e aí o quadro guardado fica.
     pub(super) fn set_ext_floats(&mut self, key: &str, data: Option<&serde_json::Value>, cx: &mut Context<Self>) -> Option<bool> {

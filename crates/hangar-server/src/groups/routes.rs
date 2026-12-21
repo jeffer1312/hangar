@@ -389,9 +389,10 @@ pub(super) async fn pair(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
 /// como na abertura (`session_open::prefix_child_line`); sem ela, como recado do pai.
 async fn deliver_linked_task(st: &AppState, parent: &str, children: &[String], harness: &BTreeMap<String, String>, prompt: &str) -> Vec<Value> {
     let mut failed = Vec::new();
+    let verified = crate::coordination_beta::enabled(st);
     for child in children {
         let text = if harness.get(child).is_some_and(|p| super::link_return::returnable(p)) {
-            hangar_delegation::guidance::with_child_prefix(parent, prompt)
+            hangar_delegation::guidance::with_child_prefix_for(parent, prompt, verified)
         } else {
             format!("[de: {parent}] {prompt}")
         };
