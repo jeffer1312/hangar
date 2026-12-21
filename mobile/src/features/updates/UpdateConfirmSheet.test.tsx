@@ -21,6 +21,7 @@ vi.mock('./TagsPlateAnimation', () => ({ TagsPlateAnimation: () => null }));
 vi.mock('./LetteredAnswersAnimation', () => ({ LetteredAnswersAnimation: () => null }));
 vi.mock('./SessionOrderAnimation', () => ({ SessionOrderAnimation: () => null }));
 vi.mock('./WeekLimitAnimation', () => ({ WeekLimitAnimation: () => null }));
+vi.mock('./CostsRenewalAnimation', () => ({ CostsRenewalAnimation: () => null }));
 vi.mock('./SlackAppAnimation', () => ({ SlackAppAnimation: () => null }));
 vi.mock('./GoogleAppAnimation', () => ({ GoogleAppAnimation: () => null }));
 vi.mock('./VisualScreensAnimation', () => ({ VisualScreensAnimation: () => null }));

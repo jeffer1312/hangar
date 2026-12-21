@@ -49,8 +49,8 @@ export function useReports<K extends ReportKind>(kind: K, servers: Server[], per
     const read = async (server: Server, tries: number) => {
       try {
         const report = (kind === 'costs'
-          ? await fetchCostsForServer(server, period, force, summary, renewal)
-          : await fetchUsoForServer(server, period, filters, force, renewal)) as Partial<Reports[K]>;
+          ? await (renewal ? fetchCostsForServer(server, period, force, summary, renewal) : fetchCostsForServer(server, period, force, summary))
+          : await (renewal ? fetchUsoForServer(server, period, filters, force, renewal) : fetchUsoForServer(server, period, filters, force))) as Partial<Reports[K]>;
         if (!alive) return;
         if (!report || !report.totals || typeof report.totals !== 'object') throw new Error(m.home_usage_load_failed());
         if (kind === 'usage') {
