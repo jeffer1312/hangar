@@ -1235,12 +1235,14 @@ dependencies = [
 name = "hangar-bench"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "chrono",
  "hangar-bench-isolation",
  "hangar-core",
  "hangar-costs",
  "hangar-session-open-policy",
  "hangar-transcript",
+ "percent-encoding",
  "quick-xml",
  "regex",
  "reqwest",

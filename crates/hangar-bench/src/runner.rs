@@ -137,6 +137,8 @@ pub(crate) struct Summary {
     pub left_open: Vec<String>,
     /// Eventos que não gravaram em `events.jsonl`.
     pub events_lost: usize,
+    /// O teto parou a fila: nenhuma execução nova abriu depois dele, com o motivo.
+    pub capped: Option<String>,
 }
 
 impl Summary {
@@ -146,7 +148,7 @@ impl Summary {
             return std::process::ExitCode::from(130);
         }
         let recorded = self.results.iter().filter(|result| result.status.is_some()).count();
-        if recorded < self.results.len() || !self.left_open.is_empty() || self.events_lost > 0 {
+        if recorded < self.results.len() || !self.left_open.is_empty() || self.events_lost > 0 || self.capped.is_some() {
             std::process::ExitCode::from(1)
         } else {
             std::process::ExitCode::SUCCESS
@@ -270,12 +272,12 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
         }
     };
     // Sem o arquivo aberto, cada evento da retomada também conta como perdido.
-    let unopened_lost = std::cell::Cell::new(0usize);
+    let unopened_lost = std::sync::atomic::AtomicUsize::new(0);
     let emit = |event: &str, exec: &str, extra: Value| {
         if let Some(events) = &events {
             events.emit(event, exec, extra);
         } else {
-            unopened_lost.set(unopened_lost.get() + 1);
+            unopened_lost.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     };
     let mut listed = None;
@@ -330,7 +332,7 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
             }
         }
     }
-    out.events_lost = events.as_ref().map_or(unopened_lost.get(), EventLog::lost);
+    out.events_lost = events.as_ref().map_or_else(|| unopened_lost.load(std::sync::atomic::Ordering::Relaxed), EventLog::lost);
     out
 }
 
@@ -340,7 +342,27 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
 /// # Errors
 ///
 /// `events.jsonl` que não abre.
+#[cfg(test)]
 pub(crate) async fn run<D: Driver>(driver: Arc<D>, plan: Arc<Plan>, skip: &BTreeSet<String>, interrupt: impl Future<Output = ()>) -> std::io::Result<Summary> {
+    run_capped(driver, plan, skip, interrupt, || std::future::ready(None)).await
+}
+
+/// O [`run`] que pergunta ao `cap` antes de abrir cada execução: com um motivo, a fila para, as que já rodam
+/// terminam e o resumo volta com `capped`.
+///
+/// # Errors
+///
+/// `events.jsonl` que não abre.
+pub(crate) async fn run_capped<D: Driver, F>(
+    driver: Arc<D>,
+    plan: Arc<Plan>,
+    skip: &BTreeSet<String>,
+    interrupt: impl Future<Output = ()>,
+    mut cap: impl FnMut() -> F,
+) -> std::io::Result<Summary>
+where
+    F: Future<Output = Option<String>>,
+{
     let events = EventLog::open(&plan.paths.events_file())?;
     let shared = Arc::new(Shared {
         driver,
@@ -359,7 +381,13 @@ pub(crate) async fn run<D: Driver>(driver: Arc<D>, plan: Arc<Plan>, skip: &BTree
     let mut tasks: std::collections::HashMap<tokio::task::Id, String> = std::collections::HashMap::new();
     tokio::pin!(interrupt);
     loop {
-        while set.len() < plan.parallel.max(1) {
+        while summary.capped.is_none() && set.len() < plan.parallel.max(1) && !queue.is_empty() {
+            // O registro de quem acabou de terminar já está em disco: o gasto dele conta para a próxima.
+            if let Some(reason) = cap().await {
+                eprintln!("hangar-server bench: {reason}; nenhuma execução nova abre");
+                summary.capped = Some(reason);
+                break;
+            }
             let Some(exec) = queue.pop_front() else { break };
             eprintln!("hangar-server bench: começando {} (sessão {})", exec.id, exec.session);
             let id = exec.id.clone();
@@ -441,7 +469,7 @@ fn result_line(result: &ExecResult) -> String {
     format!("{}: {status}{pct}{error}", result.exec_id)
 }
 
-fn closed_label(closed: &Closed) -> String {
+pub(crate) fn closed_label(closed: &Closed) -> String {
     match closed {
         Closed::Confirmed => "closed".to_owned(),
         Closed::Gone => "gone".to_owned(),
@@ -502,6 +530,11 @@ pub(crate) async fn settle_transcript<D: Driver>(driver: &D, name: &str, timing:
 /// No prazo, `Timeout` (com nota) só para quem trabalhou; a sessão que nem começou é erro, sem nota. Prazo que estoura
 /// com a lista falhando desde a última leitura boa também é erro, com o último erro.
 pub(crate) async fn wait<D: Driver>(driver: &D, name: &str, timeout: Duration, timing: &Timing, jsonl: &mut Option<String>) -> AgentEnd {
+    wait_watching(driver, name, timeout, timing, jsonl, &mut |_| {}).await
+}
+
+/// O [`wait`] que avisa `found` a cada transcript novo que a linha mostra.
+async fn wait_watching<D: Driver>(driver: &D, name: &str, timeout: Duration, timing: &Timing, jsonl: &mut Option<String>, found: &mut (dyn FnMut(&str) + Send)) -> AgentEnd {
     let deadline = Instant::now() + timeout;
     let (mut worked, mut idle_since, mut problem_since, mut missing) = (false, None::<Instant>, None::<Instant>, 0_u32);
     // Falhas seguidas da lista e a última delas; zera na leitura boa.
@@ -533,8 +566,9 @@ pub(crate) async fn wait<D: Driver>(driver: &D, name: &str, timeout: Duration, t
                 }
                 Some(row) => {
                     missing = 0;
-                    if row.jsonl.is_some() {
-                        jsonl.clone_from(&row.jsonl);
+                    if let Some(path) = row.jsonl.filter(|path| jsonl.as_deref() != Some(path.as_str())) {
+                        found(&path);
+                        *jsonl = Some(path);
                     }
                     // O Codex sem terminal acusa a cota pelo problema, sem `limited`.
                     if row.limited || row.problema.as_deref() == Some(CODEX_USAGE_LIMIT) {
@@ -761,12 +795,16 @@ impl<D: Driver> ExecRun<'_, D> {
         self.record.isolation = opened.isolation.clone().unwrap_or_else(|| "none".to_owned());
         self.record.env_left_on.clone_from(&opened.env_left_on);
         self.record.env_removed.clone_from(&opened.env_removed);
+        // O transcript vai no evento: a retomada conta o gasto da execução cortada no meio.
         self.emit("session_opened", json!({"session": name, "env": self.record.env, "env_left_on": opened.env_left_on,
-            "env_removed": opened.env_removed}));
+            "env_removed": opened.env_removed, "transcript": opened.jsonl}));
 
         let mut jsonl = opened.jsonl.clone();
         let timeout = Duration::from_secs(self.case.agent_timeout_s);
-        let end = wait(shared.driver.as_ref(), &name, timeout, &plan.timing, &mut jsonl).await;
+        // O transcript que só aparece depois da abertura também vai para os eventos, pelo mesmo motivo.
+        let (events, exec_id) = (&shared.events, self.exec.id.as_str());
+        let mut found = |path: &str| events.emit("transcript_found", exec_id, json!({"transcript": path}));
+        let end = wait_watching(shared.driver.as_ref(), &name, timeout, &plan.timing, &mut jsonl, &mut found).await;
         self.record.time.agent_s = Some(secs(started.elapsed()));
         let detail = match &end {
             AgentEnd::Error(detail) => Some(detail.clone()),
@@ -778,7 +816,11 @@ impl<D: Driver> ExecRun<'_, D> {
             self.error = Some(detail.clone());
         }
 
+        let before = jsonl.clone();
         settle_transcript(shared.driver.as_ref(), &name, &plan.timing, &mut jsonl).await;
+        if let Some(path) = jsonl.as_deref().filter(|path| before.as_deref() != Some(*path)) {
+            self.emit("transcript_found", json!({"transcript": path}));
+        }
         self.record.transcript = jsonl;
         let history_error = match shared.driver.history(&name).await {
             Ok(events) => {
@@ -1056,7 +1098,7 @@ pub(crate) fn harnesses(competitors: &[Competitor]) -> BTreeSet<&'static str> {
 
 #[cfg(test)]
 #[cfg(unix)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
@@ -1064,7 +1106,7 @@ mod tests {
     use crate::suite::Harness;
     use crate::grade::tests::toy::{self, GRADE, NEW_DOBRO, NEW_SOMA, OLD, Toy};
 
-    const FAST: Timing = Timing {
+    pub(crate) const FAST: Timing = Timing {
         poll: Duration::from_millis(10),
         settle: Duration::from_millis(30),
         read_delay: Duration::ZERO,
@@ -1074,7 +1116,7 @@ mod tests {
     };
 
     /// Sessão falsa: o comportamento vem do `model` do competidor (ou de `override_model`).
-    struct FakeSession {
+    pub(crate) struct FakeSession {
         cwd: PathBuf,
         model: String,
         polls: u32,
@@ -1084,36 +1126,40 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct FakeDriver {
-        sessions: Mutex<BTreeMap<String, FakeSession>>,
-        opened: Mutex<Vec<Value>>,
-        closed: Mutex<Vec<String>>,
-        transcripts: PathBuf,
-        kill_unconfirmed: std::sync::atomic::AtomicBool,
+    pub(crate) struct FakeDriver {
+        pub(crate) sessions: Mutex<BTreeMap<String, FakeSession>>,
+        pub(crate) opened: Mutex<Vec<Value>>,
+        pub(crate) closed: Mutex<Vec<String>>,
+        pub(crate) transcripts: PathBuf,
+        pub(crate) kill_unconfirmed: std::sync::atomic::AtomicBool,
         /// Fechamentos que ainda vão voltar `KillUnconfirmed` antes de fechar de verdade.
-        unconfirmed_closes: AtomicUsize,
+        pub(crate) unconfirmed_closes: AtomicUsize,
         /// A abertura cria a sessão escondida por algumas leituras e volta sem resposta.
-        open_times_out: std::sync::atomic::AtomicBool,
+        pub(crate) open_times_out: std::sync::atomic::AtomicBool,
         /// A lista não responde (servidor fora do ar).
-        list_fails: std::sync::atomic::AtomicBool,
-        override_model: Mutex<Option<String>>,
-        peak: AtomicUsize,
+        pub(crate) list_fails: std::sync::atomic::AtomicBool,
+        pub(crate) override_model: Mutex<Option<String>>,
+        /// A abertura volta sem o transcript; só a lista o mostra.
+        pub(crate) late_transcript: std::sync::atomic::AtomicBool,
+        pub(crate) peak: AtomicUsize,
         /// Sinal para o "Ctrl+C" do teste: uma sessão `hang` abriu.
-        hang_opened: tokio::sync::Notify,
+        pub(crate) hang_opened: tokio::sync::Notify,
+        /// Uma sessão `hang` apareceu na segunda leitura da lista: a espera já tratou a primeira.
+        pub(crate) hang_listed_twice: tokio::sync::Notify,
         /// As respostas de `GET /api/cotas`, em ordem; acabaram, o servidor não responde.
-        quotas: Mutex<VecDeque<Result<Value, DriverError>>>,
+        pub(crate) quotas: Mutex<VecDeque<Result<Value, DriverError>>>,
     }
 
     impl FakeDriver {
-        fn new(transcripts: PathBuf) -> Self {
+        pub(crate) fn new(transcripts: PathBuf) -> Self {
             Self { transcripts, ..Self::default() }
         }
 
-        fn closed(&self) -> Vec<String> {
+        pub(crate) fn closed(&self) -> Vec<String> {
             self.closed.lock().unwrap().clone()
         }
 
-        fn live(&self) -> usize {
+        pub(crate) fn live(&self) -> usize {
             self.sessions.lock().unwrap().len()
         }
 
@@ -1161,7 +1207,8 @@ mod tests {
             }
             // O servidor de verdade diz o envelope em que a sessão sobe.
             let isolation = body.get("bench_isolation").map(|_| "bwrap".to_owned());
-            Ok(Opened { name, jsonl: (!jsonl.is_empty()).then_some(jsonl), env_left_on: Vec::new(), env_removed: Vec::new(), account: Some("claude:/contas/a".into()), isolation })
+            let jsonl = (!jsonl.is_empty() && !self.late_transcript.load(Ordering::SeqCst)).then_some(jsonl);
+            Ok(Opened { name, jsonl, env_left_on: Vec::new(), env_removed: Vec::new(), account: Some("claude:/contas/a".into()), isolation })
         }
 
         async fn list(&self) -> Result<Vec<Row>, DriverError> {
@@ -1176,6 +1223,9 @@ mod tests {
                     continue;
                 }
                 session.polls += 1;
+                if session.model == "hang" && session.polls == 2 {
+                    self.hang_listed_twice.notify_one();
+                }
                 let mut row = Row { name: name.clone(), state: "working".into(), jsonl: (!session.jsonl.is_empty()).then(|| session.jsonl.clone()), ..Row::default() };
                 match (session.model.as_str(), session.polls) {
                     ("vanish", _) => continue,
@@ -1230,7 +1280,7 @@ mod tests {
         }
     }
 
-    fn competitor(id: &str, model: &str, effort: Option<&str>) -> Competitor {
+    pub(crate) fn competitor(id: &str, model: &str, effort: Option<&str>) -> Competitor {
         Competitor {
             id: id.into(),
             name: id.into(),

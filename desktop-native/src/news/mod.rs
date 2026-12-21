@@ -13,6 +13,7 @@ mod agy_terms;
 mod antigravity;
 mod auto_continue;
 mod auto_report;
+mod bench;
 mod browser_downloads;
 mod browser_popout;
 mod visual_page;
@@ -252,6 +253,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "aviso-login-vencendo" => Some(login_expiring::render),
         "assistente" => Some(assistant::render),
         "usage-card-by-harness" => Some(usage_card_harnesses::render),
+        "bancada-de-agentes" => Some(bench::render),
         _ => None,
     }
 }

@@ -6,6 +6,7 @@ publish = false
 
 # Mesmas features do hangar-server: sem elas o target guarda outra cópia de cada dependência.
 [dependencies]
+axum = { workspace = true }
 chrono.workspace = true
 hangar-bench-isolation.workspace = true
 hangar-core.workspace = true
@@ -14,6 +15,7 @@ hangar-session-open-policy.workspace = true
 quick-xml.workspace = true
 regex.workspace = true
 hangar-transcript.workspace = true
+percent-encoding = { workspace = true }
 reqwest = { workspace = true, features = ["rustls", "multipart"] }
 serde = { workspace = true, features = ["alloc"] }
 serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
