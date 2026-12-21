@@ -135,7 +135,7 @@ export const useZapStore = create<ZapStore>((set, get) => {
     } catch (e) {
       if (!same(s) || n !== zapSeq) return;
       if (statusOf(e) === 404 && !codeOf(e)) set({ zapMissing: true, zapError: '' });
-      else set({ zapError: zapErrorText(e) });
+      else set({ zapError: zapErrorText(e), zapMissing: false });
     }
   };
 

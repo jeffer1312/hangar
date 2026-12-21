@@ -563,8 +563,19 @@ mod tests {
 
     fn api(addr: SocketAddr) -> Api { Api::new(&format!("http://{addr}"), "t").unwrap() }
 
-    /// Porta remota livre aqui, para a local sair igual a ela.
-    fn free_port() -> u16 { std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port() }
+    /// Porta remota livre aqui, para a local sair igual a ela. Fora da faixa efêmera e uma por chamada: a porta solta
+    /// por um `bind(0)` podia voltar no `bind(0)` de outro teste em paralelo antes da escuta local pegá-la.
+    fn free_port() -> u16 {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        const FIRST: u32 = 20_000;
+        const SPAN: u32 = 12_000;
+        let start = std::process::id() % SPAN;
+        (0..SPAN).find_map(|_| {
+            let offset = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let port = u16::try_from(FIRST + (start + offset) % SPAN).expect("cabe em u16");
+            std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok().then_some(port)
+        }).expect("uma porta livre fora da faixa efêmera")
+    }
 
     async fn open(forwards: &mut PortForwards, api: &Api, port: u16) -> u16 {
         let opening = forwards.open(&Handle::current(), api, "t", port);
