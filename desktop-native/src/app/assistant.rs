@@ -57,6 +57,30 @@ impl Probe {
     fn ready(&self) -> Option<&Status> { match self { Self::Ready(status) => Some(status), _ => None } }
 }
 
+/// Recursos que `GET /api/assistant` já anunciou no JSON de `settings`, usados quando `GET /api/client-api`
+/// ainda não respondeu ou falhou (como o app mobile faz).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SettingsCapabilities {
+    engines: bool,
+    effort: bool,
+    quota_ceiling: bool,
+    watched_channels: bool,
+}
+
+impl SettingsCapabilities {
+    fn from_status_json(value: &Value) -> Self {
+        let Some(settings) = value.get("settings").and_then(Value::as_object) else {
+            return Self::default();
+        };
+        Self {
+            engines: settings.contains_key("engines"),
+            effort: settings.contains_key("effort"),
+            quota_ceiling: settings.contains_key("quota_ceiling_pct"),
+            watched_channels: settings.contains_key("watched_channels"),
+        }
+    }
+}
+
 struct Machine {
     key: String,
     label: String,
@@ -64,6 +88,48 @@ struct Machine {
     status: Probe,
     /// A API do servidor dela (`GET /api/client-api`); `None` enquanto não se sabe.
     api_level: Option<u32>,
+    /// Campos presentes no último `GET /api/assistant`, para não esconder cartões se `client-api` falhar.
+    capabilities: SettingsCapabilities,
+}
+
+impl Machine {
+    fn supports_engines(&self) -> Option<bool> {
+        if let Some(level) = self.api_level {
+            return Some(level >= hangar_api::assistant::ENGINES_API);
+        }
+        self.capabilities.engines.then_some(true)
+    }
+
+    fn supports_effort(&self) -> bool {
+        self.api_level.map_or(self.capabilities.effort, |level| level >= hangar_api::assistant::EFFORT_API)
+    }
+
+    fn supports_quota(&self) -> bool {
+        self.api_level.map_or(self.capabilities.quota_ceiling, |level| level >= hangar_api::assistant::QUOTA_API)
+    }
+
+    fn supports_watched_channels(&self) -> bool {
+        self.api_level.map_or(self.capabilities.watched_channels, |level| level >= hangar_api::assistant::WATCHED_API)
+    }
+}
+
+/// Escolhe a dona entre as máquinas prontas. Enquanto outras máquinas ainda respondem:
+/// - se a dona atual ainda está pendente ou segue ativa, mantém a escolha para não trocar e apagar a conversa;
+/// - se ainda não há dona (ou a antiga acabou de desligar), adota já uma máquina pronta com Assistente ativo,
+///   evitando esperar peers offline darem timeout com a tela travada em "Desligado".
+fn resolve_owner(machines: &[Machine], current: Option<&str>, pending: &HashSet<String>) -> Option<String> {
+    let has_pending = !pending.is_empty();
+    let keep_current = has_pending && current.is_some_and(|key| {
+        pending.contains(key)
+            || machines.iter().find(|m| m.key == key).and_then(|m| m.status.ready()).is_some_and(|s| s.settings.active())
+    });
+    if keep_current {
+        return current.map(str::to_owned);
+    }
+    machines.iter()
+        .filter_map(|m| m.status.ready().filter(|s| s.settings.active()).map(|s| (owner_key(&s.settings, &s.machine), &m.key)))
+        .min()
+        .map(|(_, key)| key.clone())
 }
 
 #[derive(Default)]
@@ -585,11 +651,12 @@ impl Hangar {
         self.assistant.seq += 1;
         self.assistant.status_stale = false;
         let seq = self.assistant.seq;
-        let mut before: HashMap<String, (Probe, Option<u32>)> = self.assistant.machines.drain(..).map(|m| (m.key, (m.status, m.api_level))).collect();
+        let mut before: HashMap<String, (Probe, Option<u32>, SettingsCapabilities)> = self.assistant.machines.drain(..)
+            .map(|m| (m.key, (m.status, m.api_level, m.capabilities))).collect();
         self.assistant.machines = self.worktree_sources().into_iter()
             .map(|(key, label, api)| {
-                let (status, api_level) = before.remove(&key).unwrap_or((Probe::Loading, None));
-                Machine { key, label, api, status, api_level }
+                let (status, api_level, capabilities) = before.remove(&key).unwrap_or((Probe::Loading, None, SettingsCapabilities::default()));
+                Machine { key, label, api, status, api_level, capabilities }
             }).collect();
         self.assistant.pending = self.assistant.machines.iter().map(|m| m.key.clone()).collect();
         for machine in &self.assistant.machines {
@@ -600,15 +667,24 @@ impl Hangar {
                 if this.assistant.seq != seq { return; }
                 let (result, level) = both.unwrap_or_else(|error| (Err(error), Ok(Value::Null)));
                 let level = crate::update::client_api(level);
-                let status = match result {
-                    Ok(value) => serde_json::from_value::<Status>(value).map_or_else(|_| Probe::Failed(tr("assistant_err_version")), Probe::Ready),
-                    Err(error) if error.status == Some(404) => Probe::Absent,
-                    Err(error) => Probe::Failed(Self::assistant_failure(&error)),
+                let (status, capabilities) = match result {
+                    Ok(value) => {
+                        let caps = SettingsCapabilities::from_status_json(&value);
+                        match serde_json::from_value::<Status>(value) {
+                            Ok(status) => (Probe::Ready(status), Some(caps)),
+                            Err(_) => (Probe::Failed(tr("assistant_err_version")), None),
+                        }
+                    }
+                    Err(error) if error.status == Some(404) => (Probe::Absent, None),
+                    Err(error) => (Probe::Failed(Self::assistant_failure(&error)), None),
                 };
                 this.assistant.pending.remove(&key);
                 if let Some(machine) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
                     machine.status = status;
                     machine.api_level = level.or(machine.api_level);
+                    if let Some(caps) = capabilities {
+                        machine.capabilities = caps;
+                    }
                 }
                 this.reapply_pending_writes(&key);
                 this.assistant_settle_owner(cx);
@@ -619,14 +695,16 @@ impl Hangar {
     /// Alguma máquina ainda não tem resposta nenhuma.
     fn assistant_probing(&self) -> bool { self.assistant.machines.iter().any(|m| matches!(m.status, Probe::Loading)) }
 
-    /// Com todas as respostas da última pergunta, escolhe a dona e lê a conversa dela. Antes disso, a escolha anterior
-    /// fica: uma resposta só poderia trocar a dona e apagar a conversa à toa.
+    /// Escolhe a dona entre as máquinas prontas e lê a conversa dela. Enquanto peers offline ainda respondem,
+    /// mantém a dona atual (para não apagar a conversa à toa), mas já adota uma máquina ativa se não havia dona
+    /// (ou se a anterior desligou) sem travar a tela em "Desligado" pelo timeout dos demais.
     fn assistant_settle_owner(&mut self, cx: &mut Context<Self>) {
-        if !self.assistant.pending.is_empty() { return cx.notify(); }
+        let has_pending = !self.assistant.pending.is_empty();
         let old_owner = self.assistant.owner.clone();
-        let owner = self.assistant.machines.iter()
-            .filter_map(|m| m.status.ready().filter(|s| s.settings.active()).map(|s| (owner_key(&s.settings, &s.machine), &m.key)))
-            .min().map(|(_, key)| key.clone());
+        let owner = resolve_owner(&self.assistant.machines, old_owner.as_deref(), &self.assistant.pending);
+        if has_pending && owner == old_owner {
+            return cx.notify();
+        }
         let changed = owner != old_owner;
         self.assistant.owner = owner;
         if changed {
@@ -648,10 +726,15 @@ impl Hangar {
             if self.uploading.contains_key(&assistant_key()) { self.assistant.uploads_elsewhere = true; }
             else { self.forget_assistant_uploads(&self.assistant_attachment_ids()); }
         }
-        let beta = self.assistant_beta_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.beta);
-        self.assistant.beta = beta;
-        // Fora do Beta a página não fica aberta; servidor antigo, sem o campo, conta como fora.
-        if !beta { self.assistant.open = false; }
+        if !has_pending {
+            let beta = self.assistant_beta_machine().and_then(|m| m.status.ready()).is_some_and(|s| s.settings.beta);
+            self.assistant.beta = beta;
+            // Fora do Beta a página não fica aberta; servidor antigo, sem o campo, conta como fora.
+            if !beta { self.assistant.open = false; }
+        } else if self.assistant.owner.is_some() {
+            // A dona adotada já tem `settings.active()` (`enabled && beta`): mostra o Assistente sem esperar peers offline.
+            self.assistant.beta = true;
+        }
         if self.assistant.owner.is_some() && self.assistant.open {
             if read { self.load_assistant_messages(cx); }
             self.mark_assistant_seen(cx);
@@ -703,10 +786,15 @@ impl Hangar {
         let Some(owner) = self.assistant_owner() else { return };
         let (key, api) = (owner.key.clone(), owner.api.clone());
         run_no_window(&self.runtime, async move { api.server_read(&["assistant"], &[], 8).await }, cx, move |this: &mut Self, result, cx| {
-            let Ok(Ok(status)) = result.map(serde_json::from_value::<Status>) else { this.assistant.status_stale = true; return };
+            let Ok(value) = result else { this.assistant.status_stale = true; return };
+            let caps = SettingsCapabilities::from_status_json(&value);
+            let Ok(status) = serde_json::from_value::<Status>(value) else { this.assistant.status_stale = true; return };
             this.assistant.status_stale = false;
             let off = !status.settings.active();
-            if let Some(m) = this.assistant.machines.iter_mut().find(|m| m.key == key) { m.status = Probe::Ready(status); }
+            if let Some(m) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
+                m.status = Probe::Ready(status);
+                m.capabilities = caps;
+            }
             this.reapply_pending_writes(&key);
             // Desligada por fora (outra tela, outra máquina): a escolha da dona recomeça.
             if off { this.assistant.owner = None; this.assistant_settle_owner(cx); }
@@ -1626,7 +1714,7 @@ impl Hangar {
             tr("assistant_next_round").replace("{hora}", &at)
         }).unwrap_or_else(|| tr("assistant_no_round"));
         // A máquina antiga não tem o teto de uso: o rodapé não promete uma pausa que ela não faz.
-        let quota = self.assistant_owner().and_then(|m| m.api_level).is_some_and(|level| level >= hangar_api::assistant::QUOTA_API)
+        let quota = self.assistant_owner().is_some_and(Machine::supports_quota)
             .then(|| tr("assistant_quota_round").replace("{n}", &settings.quota_ceiling_pct.to_string()));
         let event = self.assistant.owner.as_ref().and_then(|key| self.assistant.open_cards.get(key).copied());
         let cards = match event {
@@ -1662,7 +1750,8 @@ impl Hangar {
         let status = Status { machine: "Notebook".into(), settings: Settings { enabled: true, beta: true, ..Settings::default() }, ..Status::default() };
         let api = Api::new("http://127.0.0.1:1", "preview").expect("endereço válido");
         let a = &mut self.assistant;
-        a.machines = vec![Machine { key: "Notebook".into(), label: "Notebook".into(), api, status: Probe::Ready(status), api_level: None }];
+        a.machines = vec![Machine { key: "Notebook".into(), label: "Notebook".into(), api, status: Probe::Ready(status), api_level: None,
+            capabilities: SettingsCapabilities::default() }];
         (a.owner, a.beta, a.pending) = (Some("Notebook".into()), true, HashSet::new());
         a.checked = Some((self.connection, self.servers.len()));
         let at = chrono::Utc::now().to_rfc3339();
@@ -1937,14 +2026,63 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Api, Card, CardBody, CardState, Entry, HashMap, Machine, Message, MessageKind, Probe, Settings, Status, Value, and_list, append_after, hangar_preview_parts,
-        beta_body, beta_machine, card_open, entries, known_provider, owner_open_cards, page_fallback, parse_quota, parse_times, state_text, tr, unreachable_machines};
+    use super::{Api, Card, CardBody, CardState, Entry, HashMap, HashSet, Machine, Message, MessageKind, Probe, Settings, SettingsCapabilities, Status, Value, and_list,
+        append_after, beta_body, beta_machine, card_open, entries, hangar_preview_parts, known_provider, owner_open_cards, page_fallback, parse_quota, parse_times,
+        resolve_owner, state_text, tr, unreachable_machines};
     use serde_json::json;
 
     fn machine(key: &str, enabled: bool, beta: bool) -> Machine {
         let status = Status { machine: key.into(), settings: Settings { enabled, beta, ..Settings::default() }, ..Status::default() };
         Machine { key: key.into(), label: key.into(), api: Api::new("http://127.0.0.1:1", "t").expect("endereço válido"), status: Probe::Ready(status),
-            api_level: None }
+            api_level: None, capabilities: SettingsCapabilities::default() }
+    }
+
+    #[test]
+    fn capabilities_fallback_when_client_api_is_unknown() {
+        let mut m = machine("notebook", true, true);
+        m.capabilities = SettingsCapabilities::from_status_json(&json!({
+            "settings": { "engines": [], "effort": null, "quota_ceiling_pct": 90, "watched_channels": [] }
+        }));
+        assert_eq!(m.supports_engines(), Some(true));
+        assert!(m.supports_effort());
+        assert!(m.supports_quota());
+        assert!(m.supports_watched_channels());
+
+        // Com `api_level` conhecido abaixo do limite, a versão explícita prevalece.
+        m.api_level = Some(56);
+        assert_eq!(m.supports_engines(), Some(false));
+        assert!(!m.supports_effort());
+
+        // Servidor antigo sem os campos no JSON e sem `client-api`: não libera recursos inexistentes.
+        let mut old = machine("velho", true, true);
+        old.capabilities = SettingsCapabilities::from_status_json(&json!({ "settings": { "model": "sonnet" } }));
+        assert_eq!(old.supports_engines(), None);
+        assert!(!old.supports_effort());
+        assert!(!old.supports_quota());
+        assert!(!old.supports_watched_channels());
+    }
+
+    #[test]
+    fn resolve_owner_adopts_ready_active_machine_without_waiting_for_offline_peers() {
+        let mut offline = machine("delphi-02", false, false);
+        offline.status = Probe::Loading;
+        let machines = [machine("notebook", true, true), offline];
+        let pending = HashSet::from(["delphi-02".to_owned()]);
+
+        // Sem dona ainda: adota imediatamente a máquina pronta ativa sem esperar o peer pendente.
+        assert_eq!(resolve_owner(&machines, None, &pending).as_deref(), Some("notebook"));
+
+        // Já tendo dona ainda pendente, não troca prematuramente no meio da sondagem.
+        let pending_owner = HashSet::from(["notebook".to_owned()]);
+        let both_ready_other_active = [machine("notebook", true, true), machine("pc-casa", true, true)];
+        assert_eq!(resolve_owner(&both_ready_other_active, Some("notebook"), &pending_owner).as_deref(), Some("notebook"));
+
+        // Dona antiga acabou de responder desligada: limpa logo mesmo com outro peer pendente.
+        let mut off_notebook = machine("notebook", false, true);
+        off_notebook.status = Probe::Ready(Status { machine: "notebook".into(), settings: Settings { enabled: false, beta: true, ..Settings::default() }, ..Status::default() });
+        let mut still_offline = machine("delphi-02", false, false);
+        still_offline.status = Probe::Loading;
+        assert_eq!(resolve_owner(&[off_notebook, still_offline], Some("notebook"), &pending), None);
     }
 
     #[test]
