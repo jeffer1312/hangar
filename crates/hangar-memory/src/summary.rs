@@ -18,6 +18,8 @@ const CANDIDATES: usize = 20;
 /// Recentes que completam os candidatos quando a busca acha poucos.
 const RECENT: usize = 8;
 const EXCERPT_BYTES: usize = 1200;
+/// Sufixos tentados para o tema cujos IDs anteriores foram aposentados ou superados.
+const SUFFIX_ATTEMPTS: usize = 4;
 /// Termos do lote na busca dos candidatos; a consulta do Store usa até 12 depois das palavras vazias.
 const QUERY_TERMS: usize = 16;
 // Abaixo do teto do corpo no Store (64 KiB): a junção ao fim de uma nota longa não pode recusar o lote.
@@ -166,6 +168,9 @@ struct ExistingHint {
     excerpt: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     cut: bool,
+    /// Revisão mostrada: a nota que mudou depois disso não é reescrita pelo que o modelo viu.
+    #[serde(skip)]
+    revision: u64,
 }
 
 impl From<Note> for ExistingHint {
@@ -175,6 +180,7 @@ impl From<Note> for ExistingHint {
         Self {
             excerpt: body[..end].to_owned(),
             cut: end < body.len(),
+            revision: note.revision,
             id: note.id,
             kind: note.kind,
             title: note.title,
@@ -695,8 +701,8 @@ struct Prepared {
     id: String,
     kind: Kind,
     shown: bool,
-    /// Só a nota mostrada inteira ao modelo pode ter o corpo reescrito.
-    overwrite: bool,
+    /// Revisão mostrada inteira ao modelo: só nela o corpo pode ser reescrito.
+    overwrite: Option<u64>,
     title: String,
     body: String,
     origin: String,
@@ -770,22 +776,27 @@ fn write_entries(
         };
         let (mut entry_id, kind, overwrite) = match shown {
             // O tipo da nota existente fica: outro tipo mudaria a pasta e criaria outra nota.
-            Some(hint) => (hint.id.clone(), hint.kind, !hint.cut),
+            Some(hint) => (hint.id.clone(), hint.kind, (!hint.cut).then_some(hint.revision)),
             // O slug do ID corta em 48 caracteres; o hash do tema inteiro separa os temas longos.
             None if slug.len() > 48 => (
                 slug_id(asked, &slug, Some(&fingerprint(slug.as_bytes())[..8])),
                 asked,
-                false,
+                None,
             ),
-            None => (slug_id(asked, &slug, None), asked, false),
+            None => (slug_id(asked, &slug, None), asked, None),
         };
-        // Tema de nota aposentada ou superada ganha ID próprio: a antiga só volta por transição explícita.
-        if shown.is_none()
-            && let Ok(existing) = store.get(&entry_id)
-            && existing.validity != Validity::Current
-        {
-            let suffix = fingerprint(format!("{entry_id}:{}", existing.revision).as_bytes());
-            entry_id = slug_id(asked, &slug, Some(&suffix[..8]));
+        // Tema de nota aposentada ou superada ganha ID próprio: a antiga só volta por transição
+        // explícita. O ID com sufixo também pode ter sido aposentado, então o sufixo muda de novo.
+        if shown.is_none() {
+            for _ in 0..SUFFIX_ATTEMPTS {
+                match store.get(&entry_id) {
+                    Ok(existing) if existing.validity != Validity::Current => {
+                        let suffix = fingerprint(format!("{entry_id}:{}", existing.revision).as_bytes());
+                        entry_id = slug_id(asked, &slug, Some(&suffix[..8]));
+                    }
+                    _ => break,
+                }
+            }
         }
         if store.is_deleted(&entry_id)? {
             written.skip("deleted");
@@ -867,19 +878,21 @@ fn write_entries(
                     written.skip("not_current");
                     continue;
                 }
-                // Nota cortada ou fora dos candidatos: o modelo não viu o corpo inteiro, e o texto
-                // dele entra no fim, sem apagar o resto.
-                let body = if overwrite {
+                // Nota cortada, fora dos candidatos ou mudada depois de mostrada: o modelo não viu
+                // o corpo atual inteiro, e o texto dele entra no fim, sem apagar o resto.
+                let body = if overwrite == Some(existing.revision) {
                     entry_body
-                } else if repeated(&existing.body, &entry_body) {
-                    written.skip("repeated");
-                    continue;
-                } else if existing.body.len() + entry_body.len() + 2 > MERGED_BODY_BYTES {
-                    // Cheia: juntar o que se repete nela fica para a faxina do Sonho.
-                    written.skip("full");
-                    continue;
                 } else {
-                    format!("{}\n\n{entry_body}", existing.body.trim_end())
+                    let Some(addition) = missing(&existing.body, &entry_body) else {
+                        written.skip("repeated");
+                        continue;
+                    };
+                    if existing.body.len() + addition.len() + 2 > MERGED_BODY_BYTES {
+                        // Cheia: juntar o que se repete nela fica para a faxina do Sonho.
+                        written.skip("full");
+                        continue;
+                    }
+                    format!("{}\n\n{addition}", existing.body.trim_end())
                 };
                 // Título de nota que o modelo nem viu continua o dela.
                 let title = if shown { title } else { existing.title.clone() };
@@ -918,21 +931,56 @@ fn write_entries(
     Ok(written)
 }
 
-/// O texto novo já está na nota: contido como veio ou com cada frase relevante já escrita nela,
-/// sem diferença de maiúsculas, acentos e pontuação.
-fn repeated(existing: &str, addition: &str) -> bool {
-    if existing.contains(addition.trim()) {
-        return true;
+/// O que a entrada traz de novo para a nota: as frases já escritas nela (sem diferença de
+/// maiúsculas, acentos e pontuação) e os vínculos que ela já tem saem. `None` quando nada é novo.
+fn missing(existing: &str, addition: &str) -> Option<String> {
+    let addition = addition.trim();
+    if existing.contains(addition) {
+        return None;
     }
     let plain = |text: &str| format!(" {} ", normalize_topic(text).replace('-', " "));
-    let known = plain(existing);
-    let mut sentences = addition
-        .split(['.', '!', '?', ';', '\n'])
-        .map(plain)
-        // Pedaço de menos de três palavras (número, rótulo) não prova repetição.
-        .filter(|sentence| sentence.split_whitespace().count() >= 3)
-        .peekable();
-    sentences.peek().is_some() && sentences.all(|sentence| known.contains(&sentence))
+    // Os vínculos ficam fora da comparação: um link novo sozinho não torna a entrada nova.
+    let link = |line: &str| line.trim_start().starts_with("Relacionado: [");
+    let known = plain(&existing.lines().filter(|&line| !link(line)).collect::<Vec<_>>().join("\n"));
+    let (mut lines, mut links) = (Vec::new(), Vec::new());
+    let (mut fresh, mut proved) = (false, false);
+    for line in addition.lines() {
+        if link(line) {
+            if !existing.contains(line.trim()) {
+                links.push(line.trim());
+            }
+            continue;
+        }
+        let mut kept = String::new();
+        for piece in line.split_inclusive(['.', '!', '?', ';']) {
+            let words = plain(piece);
+            // Pedaço de menos de três palavras (número, rótulo) não prova nem desfaz repetição.
+            let long = words.split_whitespace().count() >= 3;
+            if known.contains(&words) {
+                proved |= long;
+            } else {
+                fresh |= long;
+                kept.push_str(piece);
+            }
+        }
+        // Linha em branco separa parágrafos; a que perdeu todas as frases sai.
+        if line.trim().is_empty() || !kept.trim().is_empty() {
+            lines.push(kept.trim().to_owned());
+        }
+    }
+    if !fresh && (proved || lines.iter().all(String::is_empty)) {
+        return None;
+    }
+    let mut text = lines.join("\n");
+    while text.contains("\n\n\n") {
+        text = text.replace("\n\n\n", "\n\n");
+    }
+    let mut text = text.trim().to_owned();
+    for line in links {
+        text.push_str("\n\n");
+        text.push_str(line);
+    }
+    Some(text)
 }
 
 /// Candidato que o modelo apontou pelo ID mostrado, com ou sem a pasta.
@@ -1115,6 +1163,82 @@ fn lot_query<'a>(texts: impl IntoIterator<Item = &'a str>) -> String {
         query.push_str(&word);
     }
     query
+}
+
+/// Arquivo de transcript que a vida seguiu e a conversa dele. Fica em `memory/transcripts`, fora
+/// da nota, para o caminho local não ir para o acervo.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Transcript {
+    pub path: String,
+    #[serde(default)]
+    pub sid: Option<String>,
+}
+
+/// Arquivos guardados por vida; numa sequência maior de trocas, o fim dos mais antigos se perde.
+pub const TRANSCRIPTS: usize = 8;
+
+fn transcripts_path(hangar_dir: &Path, key: &str) -> Result<std::path::PathBuf, Error> {
+    let folder = hangar_dir.join("memory/transcripts");
+    let path = folder.join(fingerprint(format!("summary:{key}").as_bytes()));
+    if folder.is_symlink() || path.is_symlink() {
+        return Err(Error::Unavailable);
+    }
+    Ok(path)
+}
+
+fn read_transcripts(hangar_dir: &Path, key: &str) -> Result<Vec<Transcript>, Error> {
+    match std::fs::read(transcripts_path(hangar_dir, key)?) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Error::Conflict),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn write_transcripts(hangar_dir: &Path, key: &str, list: &[Transcript]) -> Result<(), Error> {
+    let path = transcripts_path(hangar_dir, key)?;
+    std::fs::create_dir_all(hangar_dir.join("memory/transcripts"))?;
+    atomic_write(&path, &serde_json::to_vec(list).map_err(|_| Error::Invalid)?)?;
+    Ok(())
+}
+
+/// O arquivo mais antigo que a vida seguiu antes de `current` e cujo fim ainda não foi lido.
+///
+/// # Errors
+/// Recusa registro ilegível e propaga falhas de leitura.
+pub fn earlier_transcript(hangar_dir: &Path, key: &str, current: &str) -> Result<Option<Transcript>, Error> {
+    Ok(read_transcripts(hangar_dir, key)?
+        .into_iter()
+        .find(|transcript| transcript.path != current))
+}
+
+/// Guarda o arquivo que a vida segue agora, depois dos anteriores ainda não lidos até o fim.
+///
+/// # Errors
+/// Recusa registro ilegível e propaga falhas de persistência.
+pub fn follow_transcript(hangar_dir: &Path, key: &str, current: Transcript) -> Result<(), Error> {
+    let mut list = read_transcripts(hangar_dir, key)?;
+    if list.last() == Some(&current) {
+        return Ok(());
+    }
+    list.retain(|transcript| transcript.path != current.path);
+    list.push(current);
+    let excess = list.len().saturating_sub(TRANSCRIPTS);
+    list.drain(..excess);
+    write_transcripts(hangar_dir, key, &list)
+}
+
+/// O fim do arquivo foi lido: ele sai da lista.
+///
+/// # Errors
+/// Recusa registro ilegível e propaga falhas de persistência.
+pub fn finish_transcript(hangar_dir: &Path, key: &str, path: &str) -> Result<(), Error> {
+    let mut list = read_transcripts(hangar_dir, key)?;
+    let before = list.len();
+    list.retain(|transcript| transcript.path != path);
+    if list.len() == before {
+        return Ok(());
+    }
+    write_transcripts(hangar_dir, key, &list)
 }
 
 fn normalize_topic(raw: &str) -> String {

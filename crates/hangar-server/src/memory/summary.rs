@@ -336,8 +336,6 @@ struct Project {
 pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut seen: HashMap<String, Stamp> = HashMap::new();
-        // Arquivo anterior de cada vida cujo fim ainda não foi resumido depois da troca.
-        let mut previous: HashMap<String, String> = HashMap::new();
         let mut retry: HashMap<String, Instant> = HashMap::new();
         loop {
             tokio::time::sleep(TICK).await;
@@ -346,7 +344,6 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             };
             if !active(&settings) {
                 seen.clear();
-                previous.clear();
                 retry.clear();
                 continue;
             }
@@ -361,7 +358,6 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             pending::drain(&st, &settings, &mut retry).await;
             let now = SystemTime::now();
             seen.retain(|life, _| rows.iter().any(|r| r.lifecycle_id.as_ref() == Some(life)));
-            previous.retain(|life, _| rows.iter().any(|r| r.lifecycle_id.as_ref() == Some(life)));
             retry.retain(|_, until| *until > Instant::now());
             for row in rows.iter() {
                 let (Some(life), Some(path)) = (&row.lifecycle_id, &row.jsonl) else {
@@ -376,22 +372,6 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 let Ok(modified) = metadata.modified() else {
                     continue;
                 };
-                if let Some(old) = seen.get(life).filter(|old| old.path != *path) {
-                    previous.entry(life.clone()).or_insert_with(|| old.path.clone());
-                }
-                if let Some(old) = previous.get(life).cloned() {
-                    match process(&st, row, &settings, true, None, Some(old.as_str())).await {
-                        Ok(true) | Err(Error::UnknownProject | Error::Disabled | Error::NotFound) => {
-                            previous.remove(life);
-                        }
-                        // Ainda há lotes no arquivo anterior: o novo espera a próxima volta.
-                        Ok(false) => continue,
-                        Err(_) => {
-                            retry.insert(life.clone(), Instant::now() + RETRY);
-                            continue;
-                        }
-                    }
-                }
                 // A descoberta crua ainda não tem os fatos de atividade da lista.
                 let flush = row.asleep
                     || idle(modified, now)
@@ -406,7 +386,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 if seen.get(life) == Some(&stamp) {
                     continue;
                 }
-                match process(&st, row, &settings, flush, None, None).await {
+                match process(&st, row, &settings, flush, None).await {
                     Ok(true) => {
                         seen.insert(life.clone(), stamp);
                     }
@@ -423,17 +403,55 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     })
 }
 
-// A leitura do transcript e a inferência rodam sem as travas da memória.
-// Com `tail`, lê o fim do arquivo anterior da vida (depois de um /clear ou troca de arquivo),
-// resume e revisa a conversa que terminou antes de o arquivo novo ser lido.
+/// Resultado de uma leitura: terminou (`true` quando não há mais lote) ou achou antes um arquivo
+/// anterior da vida com o fim por ler.
+enum Step {
+    Read(bool),
+    Earlier(summary::Transcript),
+}
+
+/// Lê a vida; o fim de cada arquivo que ela seguiu antes (depois de um /clear ou troca de arquivo)
+/// é resumido e revisto antes do atual, também depois de um reinício, porque a lista fica no disco.
 async fn process(
     st: &Arc<AppState>,
     row: &SessionRow,
     settings: &Settings,
     flush: bool,
     pending: Option<&pending::Job>,
-    tail: Option<&str>,
 ) -> Result<bool, Error> {
+    // A lista anda a cada arquivo terminado; o teto só evita laço se ela parar de andar.
+    for _ in 0..=summary::TRANSCRIPTS {
+        match read(st, row, settings, flush, pending, None).await? {
+            Step::Read(finished) => return Ok(finished),
+            Step::Earlier(old) => {
+                // Erro passageiro mantém o arquivo na lista para a próxima volta.
+                if !matches!(read(st, row, settings, true, pending, Some(&old)).await?, Step::Read(true)) {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Tira da lista o arquivo anterior cujo fim já foi lido.
+async fn finish(st: &AppState, key: &str, path: &str) -> Result<(), Error> {
+    let (directory, key, path) = (st.hangar_dir.clone(), key.to_owned(), path.to_owned());
+    tokio::task::spawn_blocking(move || summary::finish_transcript(&directory, &key, &path))
+        .await
+        .map_err(|_| Error::Unavailable)?
+}
+
+// A leitura do transcript e a inferência rodam sem as travas da memória.
+// Com `tail`, lê o fim de um arquivo anterior da vida, a partir da posição guardada.
+async fn read(
+    st: &Arc<AppState>,
+    row: &SessionRow,
+    settings: &Settings,
+    flush: bool,
+    pending: Option<&pending::Job>,
+    tail: Option<&summary::Transcript>,
+) -> Result<Step, Error> {
     if row.owner.is_some()
         || row.guest_kind.is_some()
         || row.orq_arbiter.is_some()
@@ -455,7 +473,7 @@ async fn process(
     }
     // A transferência lê o histórico composto, não o arquivo anterior.
     if tail.is_some() && authorized.transfer.is_some() {
-        return Ok(true);
+        return Ok(Step::Read(true));
     }
     let key = authorized.key.clone().ok_or(Error::UnknownProject)?;
     if let Some(job) = pending {
@@ -471,11 +489,30 @@ async fn process(
     let mut initial = row.clone();
     initial.transfer_id.clone_from(&authorized.transfer);
     if let Some(old) = tail {
-        initial.jsonl = Some(old.to_owned());
+        initial.jsonl = Some(old.path.clone());
     }
     let reading = initial.jsonl.clone().ok_or(Error::UnknownProject)?;
     let conversation = crate::locate::session_key(&reading);
-    let following = tail.is_none();
+    let life_key = key.clone();
+    match tail {
+        None if authorized.transfer.is_none() => {
+            let (directory, key, current) = (directory.clone(), key.clone(), reading.clone());
+            let earlier =
+                tokio::task::spawn_blocking(move || summary::earlier_transcript(&directory, &key, &current))
+                    .await
+                    .map_err(|_| Error::Unavailable)??;
+            if let Some(old) = earlier {
+                return Ok(Step::Earlier(old));
+            }
+        }
+        // Arquivo anterior apagado não tem mais fim a ler.
+        Some(old) if !Path::new(&old.path).try_exists().map_err(Error::from)? => {
+            finish(st, &life_key, &old.path).await?;
+            return Ok(Step::Read(true));
+        }
+        _ => {}
+    }
+    let earlier = tail.cloned();
     let (authorized, project, batch, flush, boundary, switched) = tokio::task::spawn_blocking(move || {
         let created = match closed_start {
             Some(created) => created,
@@ -495,7 +532,7 @@ async fn process(
             &claude,
             created,
             since,
-            following,
+            earlier.as_ref(),
         )?;
         Ok::<_, Error>((authorized, project, batch, flush || boundary, boundary, switched))
     })
@@ -531,7 +568,10 @@ async fn process(
         durable(st, row, settings, &authorized, &project, pending, review, &conversation, now).await?;
     }
     if rejected || !batch.ready(flush)? {
-        return Ok(true);
+        if let Some(old) = tail {
+            finish(st, &life_key, &old.path).await?;
+        }
+        return Ok(Step::Read(true));
     }
     let output = generate(
         st,
@@ -583,11 +623,15 @@ async fn process(
     if let Some(review) = review {
         durable(st, row, settings, &authorized, &project, pending, review, &conversation, now).await?;
     }
-    Ok(finished)
+    if finished && let Some(old) = tail {
+        finish(st, &life_key, &old.path).await?;
+    }
+    Ok(Step::Read(finished))
 }
 
-/// Abre o lote e lê os eventos de `reading`. Sem `following`, `reading` é o arquivo anterior da
-/// vida: a posição guardada continua a da conversa que terminou, sem seguir a troca.
+/// Abre o lote e lê os eventos de `reading`. Com `tail`, `reading` é um arquivo anterior da vida
+/// e a conversa seguida é a dele: a posição guardada vale se for dela, senão ele é lido do começo.
+/// Sem `tail`, o arquivo atual entra na lista dos seguidos.
 #[allow(clippy::too_many_arguments)]
 fn gather(
     directory: &Path,
@@ -598,17 +642,30 @@ fn gather(
     claude: &Path,
     created: f64,
     since: u64,
-    following: bool,
+    tail: Option<&summary::Transcript>,
 ) -> Result<(Project, Capture, bool, bool), Error> {
     let (project, mut batch) = in_scope(directory, authorized, None, |store| {
         Capture::begin(store, key, &reading.name)
     })?;
+    let sid = match tail {
+        Some(old) => old.sid.as_deref(),
+        None => authorized.sid.as_deref(),
+    };
     let mut switched = false;
-    if following
-        && authorized.transfer.is_none()
-        && let Some(sid) = authorized.sid.as_deref()
+    if authorized.transfer.is_none()
+        && let Some(sid) = sid
     {
         switched = batch.follow_conversation(&reading.provider, sid);
+    }
+    if tail.is_none()
+        && authorized.transfer.is_none()
+        && let Some(path) = &reading.jsonl
+    {
+        let current = summary::Transcript {
+            path: path.clone(),
+            sid: authorized.sid.clone(),
+        };
+        summary::follow_transcript(directory, key, current)?;
     }
     batch.resume_skipped(directory, since)?;
     let boundary = read_events(&mut batch, reading, home, claude, created, project.resumed)?;
@@ -1826,7 +1883,7 @@ mod tests {
     }
 
     #[test]
-    fn memory_summary_reads_the_end_of_the_previous_file_before_following_the_switch() {
+    fn memory_summary_reads_the_end_of_each_previous_file_before_following_the_switch() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let cwd = dir.join("src");
@@ -1841,6 +1898,7 @@ mod tests {
                 .to_string()
         };
         let old = dir.join("antiga.jsonl");
+        let middle = dir.join("meio.jsonl");
         let new = dir.join("nova.jsonl");
         let authorized = |sid: &str, path: &Path| Scope {
             provider: "claude".into(),
@@ -1856,13 +1914,16 @@ mod tests {
             life: "k:life".into(),
             generation: current.generation,
         };
-        let read = |sid: &str, path: &Path, reading: &Path, following: bool| {
+        let transcript = |path: &Path, sid: &str| summary::Transcript {
+            path: path.to_string_lossy().into_owned(),
+            sid: Some(sid.into()),
+        };
+        let read = |sid: &str, path: &Path, reading: &Path, tail: Option<&summary::Transcript>| {
             let row: SessionRow =
                 serde_json::from_value(json!({"name":"tema","provider":"claude","jsonl":reading}))
                     .unwrap();
             let (_, batch, _, switched) =
-                gather(dir, &authorized(sid, path), "life", &row, dir, dir, 1.0, 0, following)
-                    .unwrap();
+                gather(dir, &authorized(sid, path), "life", &row, dir, dir, 1.0, 0, tail).unwrap();
             (batch, switched)
         };
         let commit = |sid: &str, path: &Path, batch: &Capture| {
@@ -1871,25 +1932,41 @@ mod tests {
             })
             .unwrap();
         };
+        // A lista vem do disco a cada consulta, como depois de um reinício.
+        let earlier = |current: &Path| {
+            summary::earlier_transcript(dir, "life", &current.to_string_lossy()).unwrap()
+        };
         std::fs::write(&old, format!("{}\n", line("a", 1, "pedido antigo"))).unwrap();
-        let (first, _) = read("antiga", &old, &old, true);
+        let (first, _) = read("antiga", &old, &old, None);
         commit("antiga", &old, &first);
-        // Uma fala a mais na conversa antiga e o /clear para a nova.
+        // Uma fala a mais na conversa antiga e o /clear para a do meio.
         std::fs::write(
             &old,
             format!("{}\n{}\n", line("a", 1, "pedido antigo"), line("b", 2, "pedido depois")),
         )
         .unwrap();
-        std::fs::write(&new, format!("{}\n", line("c", 3, "pedido novo"))).unwrap();
-        let (tail, switched) = read("nova", &new, &old, false);
+        std::fs::write(&middle, format!("{}\n", line("c", 3, "pedido do meio"))).unwrap();
+        assert_eq!(earlier(&middle), Some(transcript(&old, "antiga")));
+        let (tail, switched) = read("meio", &middle, &old, Some(&transcript(&old, "antiga")));
         assert!(!switched);
         let input = tail.input();
         assert!(input.contains("pedido depois"));
-        assert!(!input.contains("pedido antigo") && !input.contains("pedido novo"));
-        commit("antiga", &new, &tail);
-        // Só depois o arquivo novo segue a troca.
-        let (next, switched) = read("nova", &new, &new, true);
+        assert!(!input.contains("pedido antigo") && !input.contains("pedido do meio"));
+        commit("antiga", &middle, &tail);
+        summary::finish_transcript(dir, "life", &old.to_string_lossy()).unwrap();
+        // O arquivo do meio entra na lista ao ser seguido, mas troca de novo antes de gravar lote.
+        let (unsaved, switched) = read("meio", &middle, &middle, None);
         assert!(switched);
+        assert!(unsaved.input().contains("pedido do meio"));
+        std::fs::write(&new, format!("{}\n", line("d", 4, "pedido novo"))).unwrap();
+        assert_eq!(earlier(&new), Some(transcript(&middle, "meio")));
+        // A posição guardada é da conversa antiga: o arquivo do meio é lido desde o começo.
+        let (tail, switched) = read("nova", &new, &middle, Some(&transcript(&middle, "meio")));
+        assert!(switched);
+        assert!(tail.input().contains("pedido do meio"));
+        summary::finish_transcript(dir, "life", &middle.to_string_lossy()).unwrap();
+        assert_eq!(earlier(&new), None);
+        let (next, _) = read("nova", &new, &new, None);
         assert!(next.input().contains("pedido novo"));
     }
 

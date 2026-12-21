@@ -67,6 +67,10 @@ struct Activity {
     counted: Option<String>,
     #[serde(default)]
     failures: u32,
+    /// O último evento contado quando a primeira recusa aconteceu: recusa sobre outra atividade
+    /// recomeça a contagem.
+    #[serde(default)]
+    failed_on: Option<String>,
 }
 
 impl Activity {
@@ -227,7 +231,8 @@ impl Review {
         let mut confident: Vec<ExtractedEntry> = Vec::new();
         for value in reply.entries {
             match serde_json::from_value::<ExtractedEntry>(value) {
-                Ok(entry) if entry.confidence.is_some_and(|value| value >= MIN_CONFIDENCE) => {
+                // Fora de 0 a 1 a escala é outra, e o corte não saberia ler.
+                Ok(entry) if entry.confidence.is_some_and(|value| (MIN_CONFIDENCE..=1.0).contains(&value)) => {
                     confident.push(entry);
                 }
                 // Sem a confiança informada, a entrada fica de fora como a de confiança baixa.
@@ -267,6 +272,10 @@ impl Review {
     /// Propaga marca ilegível e falhas de persistência.
     pub fn failed(&self, dir: &Path, now: u64) -> Result<bool, Error> {
         let mut state = Activity::read(dir, &self.key_hash)?;
+        if state.failed_on != state.counted {
+            state.failures = 0;
+            state.failed_on = state.counted.clone();
+        }
         state.failures += 1;
         if state.failures >= ATTEMPTS {
             self.done(dir, now)?;
