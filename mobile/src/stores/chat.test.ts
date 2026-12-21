@@ -2742,6 +2742,32 @@ describe('envio incerto que a conversa confirma', () => {
     expect(readDraft('srv1', 'sess')).toBeNull();
   });
 
+  test('mensagem que entra na fila do servidor antes da queda não vira aviso de envio incerto', async () => {
+    historyResponses = [[]];
+    stubInput(async () => {
+      created[0].trigger('queue', JSON.stringify({ entries: [{ id: 'q9', text: 'que ci? o pr?', ts: agora() }], removed: [], actions: true }));
+      throw new TypeError('Network request failed');
+    });
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await tick();
+    await chat.send('que ci? o pr?');
+    expect(readDraft('srv1', 'sess')).toBeNull();
+  });
+
+  test('a mesma frase que já esperava na fila antes do envio não confirma o envio novo', async () => {
+    historyResponses = [[]];
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await tick();
+    const waiting = JSON.stringify({ entries: [{ id: 'q1', text: 'ok', ts: agora() }], removed: [], actions: true });
+    created[0].trigger('queue', waiting);
+    stubInput(async () => { throw new TypeError('Network request failed'); });
+    await expect(chat.send('ok')).rejects.toThrow(m.chat_envio_incerto());
+    created[0].trigger('queue', waiting);
+    expect(readDraft('srv1', 'sess')).toMatchObject({ submission: { status: 'unknown' } });
+  });
+
   test('fala do Claude sem horário, que chega na volta do fundo, confirma o envio', async () => {
     historyResponses = [[]];
     stubInput(async () => { throw new TypeError('Network request failed'); });
