@@ -553,8 +553,8 @@ const SLACK_CHANNEL_PAGES: usize = 20;
 /// Canais por página: a resposta da integração é cortada em 64 KiB, e um JSON cortado não se lê.
 const SLACK_CHANNEL_PAGE_SIZE: u64 = 300;
 
-/// Os canais do Slack que o dono pode marcar para o Assistente acompanhar, pela integração do Slack que ele usa: sem
-/// arquivados, por nome. Sem Slack ligado, 404 `assistant_slack_missing`; a leitura que falha, 503 com o motivo.
+/// Os canais do Slack que o dono pode marcar para o Assistente acompanhar, pela integração do Slack que ele usa: só os
+/// canais em que ele está, sem arquivados, por nome. Sem Slack ligado, 404 `assistant_slack_missing`; a leitura que falha, 503 com o motivo.
 async fn slack_channels(routes: &Routes) -> Result<Value, Error> {
     let st = &*routes.st;
     let excluded = {
@@ -585,13 +585,7 @@ async fn slack_channels(routes: &Routes) -> Result<Value, Error> {
         let Some(listed) = page["channels"].as_array() else {
             return Err(Error::new(503, "assistant_slack_unreadable", "o Slack respondeu fora do formato: sem a lista de canais"));
         };
-        let mut unreadable = 0usize;
-        for channel in listed.iter().filter(|channel| channel["is_archived"] != true) {
-            match serde_json::from_value(channel.clone()) {
-                Ok(channel) => channels.push(channel),
-                Err(_) => unreadable += 1,
-            }
-        }
+        let unreadable = listed_channels(listed, &mut channels);
         if unreadable > 0 {
             tracing::warn!(code = "assistant_slack_channel_unreadable", count = unreadable, "canais do Slack sem id ou nome ficaram fora da lista");
         }
@@ -608,6 +602,18 @@ async fn slack_channels(routes: &Routes) -> Result<Value, Error> {
         tracing::warn!(code = "assistant_watched_rename_failed", detail = ?error.detail, "nome novo dos canais acompanhados não gravou");
     }
     Ok(json!({"integration": config.id, "channels": channels, "complete": cursor.is_none()}))
+}
+
+fn listed_channels(listed: &[Value], channels: &mut Vec<hangar_api::assistant::SlackChannel>) -> usize {
+    let mut unreadable = 0usize;
+    // Só o falso explícito sai: integração de Slack que não manda `is_member` não pode esvaziar a lista.
+    for channel in listed.iter().filter(|channel| channel["is_archived"] != true && channel["is_member"] != false) {
+        match hangar_api::assistant::SlackChannel::deserialize(channel) {
+            Ok(channel) => channels.push(channel),
+            Err(_) => unreadable += 1,
+        }
+    }
+    unreadable
 }
 
 /// Uma página de `list_channels` lida do texto que a chamada devolve, que vem com o aviso de conteúdo externo na frente.
@@ -1363,6 +1369,22 @@ mod tests {
         let cut = hangar_integrations::wrap_external_result("slack-1", &"x".repeat(hangar_integrations::MAX_RESPONSE_BYTES + 1));
         assert_eq!(slack_page("slack-1", &cut).map_err(|e| e.code), Err("assistant_slack_unreadable"), "página cortada é falha");
         assert!(slack_page("slack-1", &hangar_integrations::wrap_external_result("slack-1", "{}")).is_err(), "sem channels é falha");
+    }
+
+    #[test]
+    fn the_channel_list_keeps_only_the_channels_the_owner_is_in() {
+        let listed = [
+            json!({"id": "C1", "name": "geral", "is_private": false, "is_member": true, "num_members": 40}),
+            json!({"id": "C2", "name": "alheio", "is_private": false, "is_member": false}),
+            json!({"id": "C3", "name": "antigo", "is_private": false, "is_member": true, "is_archived": true}),
+            json!({"id": "G4", "name": "lideres", "is_private": true}),
+            json!({"id": "C5", "is_member": true}),
+        ];
+        let mut channels = Vec::new();
+        let unreadable = listed_channels(&listed, &mut channels);
+        let ids: Vec<&str> = channels.iter().map(|channel| channel.id.as_str()).collect();
+        assert_eq!(ids, ["C1", "G4"], "fora: canal em que ele não está e arquivado; privado sem o campo fica");
+        assert_eq!(unreadable, 1);
     }
 
     #[test]

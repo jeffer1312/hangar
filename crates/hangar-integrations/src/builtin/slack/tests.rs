@@ -384,7 +384,7 @@ async fn list_channels_and_user_info_keep_the_short_fields() {
         ok(json!({
             "ok": true,
             "channels": [{ "id": "C123", "name": "geral", "is_private": false, "is_archived": false,
-                           "is_im": false, "is_mpim": false, "num_members": 4,
+                           "is_member": true, "is_im": false, "is_mpim": false, "num_members": 4,
                            "purpose": { "value": "tudo" }, "topic": { "value": "" } }],
             "response_metadata": { "next_cursor": "" }
         })),
@@ -406,6 +406,7 @@ async fn list_channels_and_user_info_keep_the_short_fields() {
     assert_eq!(channels["channels"][0]["name"], "geral");
     assert_eq!(channels["channels"][0]["is_private"], false);
     assert_eq!(channels["channels"][0]["num_members"], 4);
+    assert_eq!(channels["channels"][0]["is_member"], true);
     let user = parse(&user);
     assert_eq!(user["id"], "U42");
     assert_eq!(user["name"], "contato");
