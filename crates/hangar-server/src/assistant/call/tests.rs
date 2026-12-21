@@ -413,6 +413,29 @@ fn call_gemini_transcript_comes_from_the_voice_chat_the_agy_saved() {
     assert!(gemini::transcript_of(home.path(), &workspace, 6_000).is_empty(), "sem conversa desta ligação, nenhuma fala");
 }
 
+/// O arquivo da conversa falada que ainda não existe é conversa vazia, que o `agy` ainda pode gravar; o que existe e não
+/// se lê volta como erro com o caminho, e a espera da gravação acaba nele em vez de ir até o prazo.
+#[test]
+fn call_gemini_unreadable_voice_chat_is_an_error_with_its_path() {
+    const THIS: &str = "081e5526-c7c1-4b4d-b4c4-12ba4f417510";
+    let home = tempfile::tempdir().unwrap();
+    let workspace = home.path().join(".hangar/agent-call/workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let data = home.path().join(".gemini/antigravity-cli");
+    std::fs::create_dir_all(data.join("voice_chats")).unwrap();
+    let typed = json!({"display": "/voice live", "timestamp": 5_000, "workspace": workspace.to_string_lossy(),
+        "conversationId": THIS, "type": "slash_command"});
+    std::fs::write(data.join("history.jsonl"), format!("{typed}\n")).unwrap();
+
+    assert_eq!(gemini::voice_chat_at(home.path(), &workspace, 4_000).unwrap(), Some(hangar_transcript::agy_voice::VoiceChat::default()));
+    let file = data.join(format!("voice_chats/{THIS}.json"));
+    std::fs::create_dir_all(&file).unwrap();
+    let (path, _) = gemini::voice_chat_at(home.path(), &workspace, 4_000).unwrap_err();
+    assert_eq!(path, file);
+    assert!(gemini::transcript_of(home.path(), &workspace, 4_000).is_empty());
+    assert_eq!(gemini::voice_chat_at(home.path(), &workspace, 6_000).unwrap(), None, "sem conversa desta ligação");
+}
+
 /// A ligação ao dono só sai por pendência urgente, com a opção ligada, e uma vez por pendência.
 #[tokio::test]
 async fn call_owner_rings_once_and_only_for_an_urgent_pending_with_the_option_on() {

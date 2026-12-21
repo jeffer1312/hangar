@@ -201,7 +201,8 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
 }
 
 /// `GET /api/zap`: plataforma, instalação, aceite, conta, serviço, pausa, onde está o Assistente, conexão, número,
-/// pareamento, tarefa e versão.
+/// pareamento, tarefa e versão. `reachable`, só com a conta: o zap respondeu ao `/status`; `false` com o serviço
+/// `running` é o zap que aceita a conexão e não responde.
 async fn overview(zap: &ZapManager) -> Response {
     let paths = &zap.ctx.paths;
     let current = install::current(paths);
@@ -215,23 +216,37 @@ async fn overview(zap: &ZapManager) -> Response {
         "version": current.as_ref().map(|c| c.tag.trim_start_matches('v')),
         "account": account.as_ref().map(|a| a.name.as_str()),
         "service": if current.is_some() { "stopped" } else { "absent" },
-        "connected": false, "number": null, "pairing": null,
+        "reachable": null, "connected": false, "number": null, "pairing": null,
         "job": zap.installer.job(),
         "update": available_update(current.as_ref(), install::read_update_check(paths)),
     });
     if let Some(account) = account {
         let client = ZapClient::new(account.endpoint).with_timeout(OVERVIEW_TIMEOUT);
-        if let Ok(status) = client.status().await {
-            state["service"] = json!("running");
-            state["connected"] = json!(status.connected);
-            state["number"] = json!(phone_of(&status.jid));
-            if let Ok(connection) = client.connection().await && let Some(pairing) = connection.pairing {
-                let qr_svg = (!pairing.qr.is_empty()).then(|| zap.qr_svg(&pairing.qr)).flatten();
-                state["pairing"] = json!({
-                    "qr_svg": qr_svg, "qr_expired": pairing.qr_expired,
-                    "code": pairing.code.map(|c| json!({"code": c.code, "phone": c.phone, "valid_until": c.valid_until})),
-                    "confirmed": pairing.confirmed, "disconnected": pairing.disconnected, "error": pairing.error,
-                });
+        match client.status().await {
+            Ok(status) => {
+                state["service"] = json!("running");
+                state["reachable"] = json!(true);
+                state["connected"] = json!(status.connected);
+                state["number"] = json!(phone_of(&status.jid));
+                match client.connection().await {
+                    Ok(connection) => if let Some(pairing) = connection.pairing {
+                        let qr_svg = (!pairing.qr.is_empty()).then(|| zap.qr_svg(&pairing.qr)).flatten();
+                        state["pairing"] = json!({
+                            "qr_svg": qr_svg, "qr_expired": pairing.qr_expired,
+                            "code": pairing.code.map(|c| json!({"code": c.code, "phone": c.phone, "valid_until": c.valid_until})),
+                            "confirmed": pairing.confirmed, "disconnected": pairing.disconnected, "error": pairing.error,
+                        });
+                    },
+                    Err(error) => tracing::debug!(%error, "zap: /conexao falhou; a visão geral sai sem o pareamento"),
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error, "zap: /status falhou na visão geral");
+                state["reachable"] = json!(false);
+                // Quem aceita a conexão está de pé: só não responde. Ninguém no endereço é o serviço parado.
+                if !matches!(error, ZapError::Unavailable { .. }) {
+                    state["service"] = json!("running");
+                }
             }
         }
     }

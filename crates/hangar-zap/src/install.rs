@@ -325,10 +325,16 @@ pub fn local_agent(data: &Path) -> Option<LocalAgent> {
         .collect();
     names.sort();
     let name = names.into_iter().find(|name| {
-        std::fs::read_to_string(accounts.join(name).join("conta.toml"))
-            .ok()
-            .and_then(|text| toml::from_str::<AccountFile>(&text).ok())
-            .is_some_and(|file| file.tipo == "agente")
+        let read = std::fs::read_to_string(accounts.join(name).join("conta.toml")).map_err(|e| e.to_string())
+            .and_then(|text| toml::from_str::<AccountFile>(&text).map_err(|e| e.to_string()));
+        match read {
+            Ok(file) => file.tipo == "agente",
+            // A conta que não se lê some da tela sem o log dizer qual e por quê.
+            Err(error) => {
+                tracing::warn!(account = %name, %error, "zap: conta.toml ilegível ou inválido; a conta fica de fora");
+                false
+            }
+        }
     })?;
     Some(LocalAgent { endpoint: Endpoint::for_account(data, &name), name })
 }
@@ -409,15 +415,24 @@ pub async fn pause(ctx: &Context) -> Result<(), Failure> {
     let account = local_agent(&ctx.paths.data).ok_or_else(no_account)?;
     // A marca vem antes da parada: o ouvinte do Assistente sai antes de o socket sumir.
     write_file(&ctx.paths.paused(), json!({"at": now()}).to_string().as_bytes()).map_err(|e| Failure::new("zap_pause_failed", e))?;
-    let stopped = async {
-        service::set_autostart(&ctx.paths.home, &SERVICE, false).await?;
-        orderly_stop(ctx, &account.name).await?;
-        // No Windows a parada ordenada já parou a tarefa.
-        if !ctx.windows() {
-            service::stop(&ctx.paths.home, &ctx.paths.service, &SERVICE).await?;
+    let stopped = match service::set_autostart(&ctx.paths.home, &SERVICE, false).await {
+        Err(error) => Err(Failure::from(error)),
+        Ok(()) => {
+            let rest = async {
+                orderly_stop(ctx, &account.name).await?;
+                // No Windows a parada ordenada já parou a tarefa.
+                if !ctx.windows() {
+                    service::stop(&ctx.paths.home, &ctx.paths.service, &SERVICE).await?;
+                }
+                Ok::<(), Failure>(())
+            }.await;
+            // O zap segue de pé: sem religar a subida, o próximo logon não o sobe.
+            if rest.is_err() && let Err(error) = service::set_autostart(&ctx.paths.home, &SERVICE, true).await {
+                tracing::warn!(step = %error.step, detail = %error.detail, "zap: a subida no logon ficou desligada sem a pausa");
+            }
+            rest
         }
-        Ok::<(), Failure>(())
-    }.await;
+    };
     if let Err(failure) = &stopped {
         tracing::warn!(code = failure.code, detail = %failure.detail, "zap: a pausa não parou o serviço; o zap segue como estava");
         if let Err(error) = std::fs::remove_file(ctx.paths.paused()) {
@@ -514,8 +529,12 @@ async fn orderly_stop(ctx: &Context, account: &str) -> Result<(), Failure> {
     let dir = ctx.paths.data.join("contas").join(account);
     let pid_file = dir.join(PID_FILE);
     let alive = move || {
+        // Sem saber se o processo vive, conta como vivo: matar antes do prazo perde a ligação em andamento.
         std::fs::read_to_string(&pid_file).ok().and_then(|t| t.trim().parse::<u32>().ok())
-            .is_some_and(|pid| hangar_core::terminal_process::pid_alive(pid).unwrap_or(false))
+            .is_some_and(|pid| hangar_core::terminal_process::pid_alive(pid).unwrap_or_else(|error| {
+                tracing::warn!(pid, %error, "zap: não deu para saber se o processo saiu; espera o prazo da parada");
+                true
+            }))
     };
     let (home, managed) = (ctx.paths.home.clone(), ctx.paths.service.clone());
     stop_then(&dir, alive, ORDERLY_STOP, || async move {

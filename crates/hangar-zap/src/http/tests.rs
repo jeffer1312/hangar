@@ -223,10 +223,29 @@ async fn the_state_shows_the_number_the_version_and_the_qr() {
     assert_eq!(status, 200, "{state}");
     assert_eq!(state["account"], "hangar");
     assert_eq!(state["service"], "running");
+    assert_eq!(state["reachable"], true);
     assert_eq!(state["connected"], false);
     assert_eq!(state["number"], "5511999990001", "sem o aparelho nem o domínio");
     assert_eq!(state["version"], "0.3.1");
     assert!(state["pairing"]["qr_svg"].as_str().is_some_and(|svg| svg.starts_with("<svg")), "{state}");
+}
+
+/// Ninguém no socket é o serviço parado; quem aceita a conexão e falha no `/status` está de pé e não responde.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_zap_that_takes_the_connection_but_fails_the_status_is_unreachable_not_stopped() {
+    let mut s = Scene::linux();
+    s.install();
+    let dir = s.paths().data.join("contas/hangar");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("conta.toml"), "tipo = \"agente\"\n").unwrap();
+    let (_, state) = s.call(Method::GET, "/api/zap", true, None).await;
+    assert_eq!((&state["service"], &state["reachable"]), (&json!("stopped"), &json!(false)), "{state}");
+    let listener = tokio::net::UnixListener::bind(dir.join("zap.sock")).unwrap();
+    let broken = Router::new().fallback(|| async { json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({"erro": "quebrado"})) });
+    s._server = Some(tokio::spawn(async move { axum::serve(listener, broken).await.unwrap() }));
+    let (_, state) = s.call(Method::GET, "/api/zap", true, None).await;
+    assert_eq!((&state["service"], &state["reachable"], &state["connected"]), (&json!("running"), &json!(false), &json!(false)), "{state}");
 }
 
 #[cfg(unix)]

@@ -53,6 +53,9 @@ struct ZapState {
     #[serde(default)]
     account: Option<String>,
     service: Service,
+    /// `false` com o serviço de pé: o zap aceita a conexão e não responde; servidor sem o campo não manda.
+    #[serde(default)]
+    reachable: Option<bool>,
     #[serde(default)]
     connected: bool,
     /// Só os algarismos, sem o aparelho; vazio com o zap parado.
@@ -102,7 +105,7 @@ struct Allowed { owner: String, allowed: Vec<String>, groups: Vec<String> }
 
 /// O que a tela do número de agente mostra, decidido só pelo `GET /api/zap`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AgentView { Unsupported, Elsewhere, Working, Off, NoAccount, Paused, Stopped, Pairing, Connected }
+enum AgentView { Unsupported, Elsewhere, Working, Off, NoAccount, Paused, Stopped, Unreachable, Pairing, Connected }
 
 /// A tarefa da passada do relógio do servidor: atualiza sem trocar a tela, como no core (`zapJobRunning`).
 const AUTO_UPDATE: &str = "auto_update";
@@ -116,6 +119,7 @@ fn agent_view(s: &ZapState) -> AgentView {
     if s.account.is_none() { return AgentView::NoAccount; }
     if s.paused { return AgentView::Paused; }
     if s.service != Service::Running { return AgentView::Stopped; }
+    if s.reachable == Some(false) { return AgentView::Unreachable; }
     if s.connected { AgentView::Connected } else { AgentView::Pairing }
 }
 
@@ -262,6 +266,7 @@ fn agent_tab(s: &ZapState, owner: Option<&str>, last_number: Option<&str>) -> Op
         AgentView::NoAccount => (Tone::Amber, tr("zap_tab_no_account")),
         AgentView::Paused => (Tone::Amber, number().unwrap_or_else(|| tr("zap_state_paused"))),
         AgentView::Stopped => (Tone::Red, tr("zap_state_stopped")),
+        AgentView::Unreachable => (Tone::Red, tr_shared("whatsapp_agent_pill_off", &[])),
         AgentView::Pairing => (Tone::Amber, tr("zap_tab_waiting_phone")),
         AgentView::Connected => (Tone::Green, number().unwrap_or_default()),
     })
@@ -277,6 +282,7 @@ fn status_word(view: AgentView) -> String {
         AgentView::NoAccount => "zap_tab_no_account",
         AgentView::Paused => "zap_state_paused",
         AgentView::Stopped => "zap_state_stopped",
+        AgentView::Unreachable => return tr_shared("whatsapp_agent_pill_off", &[]),
         AgentView::Pairing => "zap_tab_waiting_phone",
         AgentView::Connected => "zap_state_connected",
     })
@@ -1022,7 +1028,11 @@ impl Hangar {
             AgentView::Working => page.child(render_zap_working(&state)),
             AgentView::Off => page.children(self.render_zap_off(cx)),
             AgentView::NoAccount => page.child(self.render_zap_account(cx)),
-            AgentView::Stopped => page.child(problem_box("zap-stopped", tr("zap_stopped_title"), tr("zap_stopped_body"))
+            AgentView::Stopped | AgentView::Unreachable => page.child(if view == AgentView::Stopped {
+                problem_box("zap-stopped", tr("zap_stopped_title"), tr("zap_stopped_body"))
+            } else {
+                problem_box("zap-unreachable", tr_shared("whatsapp_agent_unreachable_title", &[]), tr_shared("whatsapp_agent_unreachable_body", &[]))
+            }
                 .child(div().pt_1().flex().gap_2()
                     .child(Button::new("zap-restart").outline().small().label(tr("server_retry")).loading(busy == Some(ZapAct::Install))
                         .disabled(busy.is_some() || state.accepted_at.is_none()).on_click(cx.listener(|this, _, _, cx| this.zap_install(cx))))
@@ -1579,6 +1589,9 @@ mod tests {
         assert_eq!(agent_view(&zap(running())), AgentView::Connected);
         assert_eq!(agent_view(&zap(with(running(), "connected", json!(false)))), AgentView::Pairing);
         assert_eq!(agent_view(&zap(with(with(running(), "service", json!("stopped")), "connected", json!(false)))), AgentView::Stopped);
+        let silent = with(with(running(), "reachable", json!(false)), "connected", json!(false));
+        assert_eq!(agent_view(&zap(silent)), AgentView::Unreachable, "aceita a conexão e não responde não é parear");
+        assert_eq!(agent_view(&zap(with(running(), "reachable", json!(true)))), AgentView::Connected);
         assert_eq!(agent_view(&zap(with(running(), "account", json!(null)))), AgentView::NoAccount);
         assert_eq!(agent_view(&zap(with(running(), "installed", json!(false)))), AgentView::Off);
         let job = json!({"kind": "install", "step": "download", "done": false, "error": null, "outcome": null});

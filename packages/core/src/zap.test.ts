@@ -35,6 +35,7 @@ describe('zapView', () => {
     ['instalado sem conta', { account: null, connected: false }, 'no_account'],
     ['pausado, mesmo com a sessão do WhatsApp guardada', { paused: true, service: 'stopped' }, 'paused'],
     ['serviço que não responde', { service: 'stopped', connected: false }, 'unreachable'],
+    ['aceita a conexão e não responde não é parear', { reachable: false, connected: false }, 'unreachable'],
     ['de pé sem sessão', { connected: false }, 'pairing'],
     ['conectado', {}, 'connected'],
     ['a atualização do relógio não troca a tela', { job: { kind: 'auto_update', step: 'download', done: false, error: null, outcome: null } }, 'connected'],

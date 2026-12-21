@@ -73,7 +73,11 @@ pub(super) async fn talk(st: &Arc<AppState>, call: &CallStart, prepared: &Prepar
 /// As falas finais da conversa que o `agy` da ligação gravou na pasta dela desde `since_ms`, com quem falou e o tempo
 /// desde o começo da conversa falada. Sem a conversa, nenhuma.
 pub(super) fn transcript_of(home: &Path, workspace: &Path, since_ms: u64) -> Vec<TranscriptLine> {
-    voice_chat_at(home, workspace, since_ms).unwrap_or_default().lines.into_iter().take(TRANSCRIPT_LINES_MAX).map(|line| TranscriptLine {
+    let chat = voice_chat_at(home, workspace, since_ms).unwrap_or_else(|(path, error)| {
+        unreadable(&path, &error);
+        None
+    });
+    chat.unwrap_or_default().lines.into_iter().take(TRANSCRIPT_LINES_MAX).map(|line| TranscriptLine {
         who: match line.speaker {
             VoiceSpeaker::Person => Speaker::Person,
             VoiceSpeaker::Voice => Speaker::Agent,
@@ -83,16 +87,29 @@ pub(super) fn transcript_of(home: &Path, workspace: &Path, since_ms: u64) -> Vec
     }).collect()
 }
 
-/// A conversa falada da ligação; `None` quando ninguém digitou o `/voice live` na pasta dela desde `since_ms`.
-fn voice_chat_at(home: &Path, workspace: &Path, since_ms: u64) -> Option<agy_voice::VoiceChat> {
+/// A conversa falada da ligação; `Ok(None)` quando ninguém digitou o `/voice live` na pasta dela desde `since_ms`. O
+/// arquivo que ainda não existe é conversa vazia, porque o `agy` pode não tê-lo gravado; o que existe e não se lê volta
+/// com o caminho.
+pub(super) fn voice_chat_at(home: &Path, workspace: &Path, since_ms: u64) -> Result<Option<agy_voice::VoiceChat>, (PathBuf, std::io::Error)> {
     let account = Account::default();
-    let conversation = paths::conversation_in_workspace(&account, home, workspace, since_ms)?;
-    let path = account.voice_chat_path(home, &conversation)?;
-    Some(std::fs::read_to_string(path).map(|text| agy_voice::voice_chat(&text)).unwrap_or_default())
+    let Some(path) = paths::conversation_in_workspace(&account, home, workspace, since_ms)
+        .and_then(|conversation| account.voice_chat_path(home, &conversation)) else { return Ok(None) };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(Some(agy_voice::voice_chat(&text))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Some(agy_voice::VoiceChat::default())),
+        Err(error) => Err((path, error)),
+    }
+}
+
+fn unreadable(path: &Path, error: &std::io::Error) {
+    tracing::warn!(code = "assistant_call_voice_unreadable", path = %path.display(), %error, "a conversa falada do agy não se leu");
 }
 
 async fn read_transcript(home: PathBuf, workspace: PathBuf, since_ms: u64) -> Vec<TranscriptLine> {
-    tokio::task::spawn_blocking(move || transcript_of(&home, &workspace, since_ms)).await.unwrap_or_default()
+    tokio::task::spawn_blocking(move || transcript_of(&home, &workspace, since_ms)).await.unwrap_or_else(|error| {
+        tracing::warn!(code = "assistant_call_voice_read_panicked", %error, "a leitura da conversa falada do agy caiu");
+        Vec::new()
+    })
 }
 
 /// Até o `agy` fechar a conversa falada da ligação, com teto: sem conversa nesta ligação não há o que esperar.
@@ -100,7 +117,18 @@ async fn wait_saved(home: &Path, workspace: &Path, since_ms: u64) {
     let deadline = tokio::time::Instant::now() + VOICE_SAVE_WAIT;
     loop {
         let (home, workspace) = (home.to_owned(), workspace.to_owned());
-        let chat = tokio::task::spawn_blocking(move || voice_chat_at(&home, &workspace, since_ms)).await.ok().flatten();
+        // O arquivo que não se lê não melhora esperando: a espera acaba ali.
+        let chat = match tokio::task::spawn_blocking(move || voice_chat_at(&home, &workspace, since_ms)).await {
+            Ok(Ok(chat)) => chat,
+            Ok(Err((path, error))) => {
+                unreadable(&path, &error);
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(code = "assistant_call_voice_read_panicked", %error, "a leitura da conversa falada do agy caiu");
+                return;
+            }
+        };
         match chat {
             None => return,
             Some(chat) if chat.stopped => return,

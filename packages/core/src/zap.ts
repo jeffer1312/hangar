@@ -19,11 +19,12 @@ export interface ZapPairingCode { code: string; phone: string; valid_until: numb
 export interface ZapPairing {
   qr_svg: string | null; qr_expired: boolean; code: ZapPairingCode | null; confirmed: boolean; disconnected: boolean; error: string;
 }
-/** `GET /api/zap`. `number`: só algarismos, com o DDI. */
+/** `GET /api/zap`. `number`: só algarismos, com o DDI. `reachable: false` com o serviço `running`: o zap aceita a conexão e
+ *  não responde; sem conta (ou servidor sem o campo), não vem. */
 export interface ZapState {
   supported: boolean; unsupported_reason: 'platform' | 'glibc_too_old' | null;
   installed: boolean; accepted_at: string | null; paused: boolean; assistant_elsewhere: boolean;
-  installed_tag: string | null; version: string | null; account: string | null; service: ZapService;
+  installed_tag: string | null; version: string | null; account: string | null; service: ZapService; reachable?: boolean | null;
   connected: boolean; number: string | null; pairing: ZapPairing | null; job: ZapJob | null;
   update: { latest: string; checked_at: string } | null;
 }
@@ -114,7 +115,7 @@ export function zapView(state: ZapState): ZapView {
   if (!state.installed) return 'not_installed';
   if (!state.account) return 'no_account';
   if (state.paused) return 'paused';
-  if (state.service !== 'running') return 'unreachable';
+  if (state.service !== 'running' || state.reachable === false) return 'unreachable';
   return state.connected ? 'connected' : 'pairing';
 }
 

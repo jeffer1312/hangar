@@ -160,8 +160,9 @@ impl PageUi {
 
 /// Campos que cada servidor controla por si: a troca de máquina nunca os leva.
 // `engines` e a voz da ligação citam contas desta máquina: na outra elas não existem, e o PUT da voz com a conta que
-// falta é recusado.
-const SERVER_FIELDS: [&str; 8] = ["beta", "notes", "enabled", "enabled_at", "configured", "engines", "call_voice", "call_voice_account"];
+// falta é recusado. Os vigiados, os avisos e a ligação ao dono são do número de agente desta máquina, que não vai junto.
+const SERVER_FIELDS: [&str; 11] = ["beta", "notes", "enabled", "enabled_at", "configured", "engines", "call_voice", "call_voice_account",
+    "watched_contacts", "whatsapp_notify", "call_owner_urgent"];
 
 /// O que a troca de máquina leva da dona para a escolhida, ligada: toda escolha do dono que a configuração lida da
 /// escolhida também tem, menos o que o servidor controla. Campo novo vai junto sem mexer aqui.
@@ -2204,11 +2205,19 @@ mod tests {
     }
 
     /// A voz da ligação cita uma conta Codex desta máquina: fica nela, como os motores, e a escolhida não recusa a troca.
+    /// O resto do número de agente (vigiados, avisos, ligação ao dono) também é desta máquina.
     #[test]
     fn moving_leaves_the_call_voice_on_its_machine() {
-        let settings = Settings { call_voice: CallVoice::Codex, call_voice_account: Some("trabalho".into()), ..Settings::default() };
+        let watched = hangar_api::assistant::WatchedContact {
+            number: hangar_api::assistant::WhatsappNumber::Agent, jid: "5511999990011@s.whatsapp.net".into(), name: "Ana".into(),
+            mode: hangar_api::assistant::WatchMode::Notify,
+        };
+        let settings = Settings { call_voice: CallVoice::Codex, call_voice_account: Some("trabalho".into()), whatsapp_notify: true,
+            call_owner_urgent: true, watched_contacts: vec![watched], ..Settings::default() };
         let carried = carried_settings(&settings, &Settings::default());
-        assert!(carried.get("call_voice").is_none() && carried.get("call_voice_account").is_none(), "{carried}");
+        for key in ["call_voice", "call_voice_account", "watched_contacts", "whatsapp_notify", "call_owner_urgent"] {
+            assert!(carried.get(key).is_none(), "{key}: {carried}");
+        }
     }
 
     #[test]

@@ -148,7 +148,7 @@ export function AgentNumber({ server }: { server: Server }) {
     void st.act(server, 'pair', pairZapQr);
   }, [view, zap, st, server]);
 
-  const owner = useOwnerMachine(view === 'elsewhere');
+  const { owner, lookupError, retryLookup } = useOwnerMachine(view === 'elsewhere');
 
   if (!zap) {
     if (st.zapError) return <Problem tone="error" icon="CircleAlert" text={st.zapError} action={m.native_server_retry()}
@@ -180,6 +180,7 @@ export function AgentNumber({ server }: { server: Server }) {
     case 'elsewhere':
       body = <>
         <Notice icon="Info" text={owner ? m.whatsapp_agent_elsewhere({ machine: owner.label }) : m.whatsapp_agent_elsewhere_unknown()} />
+        {lookupError ? <Problem tone="warning" icon="TriangleAlert" text={lookupError} action={m.native_server_retry()} onPress={retryLookup} /> : null}
         {owner ? <Button kind="ghost" label={m.whatsapp_agent_elsewhere_open({ machine: owner.label })} onPress={() => {
           useZapStore.getState().select(owner, 'agent');
           useServers.getState().setActive(owner.id);
@@ -294,18 +295,21 @@ export function AgentNumber({ server }: { server: Server }) {
   </View>;
 }
 
-/** A máquina dona do Assistente, para o "Abrir o …" de quem está em outra. */
-function useOwnerMachine(on: boolean): Server | null {
-  const [owner, setOwner] = useState<Server | null>(null);
+/** A máquina dona do Assistente, para o "Abrir o …" de quem está em outra. A procura que falhou não é "sem dono": vem
+ *  com o erro e o Tentar de novo. */
+function useOwnerMachine(on: boolean): { owner: Server | null; lookupError: string | null; retryLookup: () => void } {
+  const [found, setFound] = useState<{ owner: Server | null; error: string | null }>({ owner: null, error: null });
+  const [tries, setTries] = useState(0);
   useEffect(() => {
     if (!on) return;
     let live = true;
     discoverAssistant(useServers.getState().servers)
-      .then((found) => { if (live) setOwner(found.owner?.server ?? null); })
-      .catch(() => { if (live) setOwner(null); });
+      .then((result) => { if (live) setFound({ owner: result.owner?.server ?? null, error: null }); })
+      .catch((e: unknown) => { if (live) setFound({ owner: null, error: zapErrorText(e) }); });
     return () => { live = false; };
-  }, [on]);
-  return on ? owner : null;
+  }, [on, tries]);
+  const retryLookup = () => { setFound({ owner: null, error: null }); setTries((n) => n + 1); };
+  return on ? { owner: found.owner, lookupError: found.error, retryLookup } : { owner: null, lookupError: null, retryLookup };
 }
 
 function Loading() {
