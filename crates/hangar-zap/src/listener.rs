@@ -16,8 +16,6 @@ use crate::types::{AgentRequest, ZapEvent};
 
 /// Tamanho da página de `/agente/pendentes` no zap.
 const PAGE_SIZE: usize = 100;
-/// O zap manda `: ping` a cada 25 s: sem nada por mais que isto, a conexão está morta.
-const IDLE_LIMIT: Duration = Duration::from_secs(90);
 /// Pedidos entregues e ainda não lidos por quem consome.
 const REQUEST_BUFFER: usize = 256;
 /// Eventos guardados para o assinante lento; os mais velhos se perdem, e o evento só acorda.
@@ -209,24 +207,25 @@ impl Watcher {
                     failing = false;
                     // O que chegou com a conexão fora só aparece relendo a fila.
                     self.wake.connected.notify_one();
+                    // O fluxo termina sozinho quando nem o `: ping` chega (`ZapClient::events`).
                     loop {
-                        match tokio::time::timeout(IDLE_LIMIT, stream.next()).await {
-                            Ok(Some(Ok(event))) => {
+                        match stream.next().await {
+                            Some(Ok(event)) => {
                                 // Sem assinante, o evento só acorda.
                                 if changes_queue(&event) {
                                     self.wake.event.notify_one();
                                 }
                                 let _ = self.events.send(event);
                             }
-                            Ok(Some(Err(error))) => {
+                            Some(Err(ZapError::Timeout(idle))) => {
+                                tracing::warn!("eventos do zap parados há {} s; reconectando", idle.as_secs());
+                                break;
+                            }
+                            Some(Err(error)) => {
                                 tracing::warn!("eventos do zap interrompidos: {error}");
                                 break;
                             }
-                            Ok(None) => break,
-                            Err(_) => {
-                                tracing::warn!("eventos do zap parados há {} s; reconectando", IDLE_LIMIT.as_secs());
-                                break;
-                            }
+                            None => break,
                         }
                     }
                 }

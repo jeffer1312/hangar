@@ -23,8 +23,9 @@ pub const CODES: ErrorCodes = hangar_managed_binary::error_codes!("zap");
 
 /// Só a mesma versão maior: outra pode ter mudado as rotas que o Hangar usa.
 pub const MAJOR: u64 = 0;
-/// `zap` com API menor que esta não tem as rotas `/agente/*` nem o `--data` que o Hangar usa.
-pub const MIN_API: u32 = 1;
+/// `zap` com API menor que esta não tem as rotas `/agente/*` nem o `--data` que o Hangar usa, e responde 502 também à
+/// recusa do WhatsApp no envio, que o Hangar leria como "pode ter saído".
+pub const MIN_API: u32 = 2;
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -191,7 +192,7 @@ pub(crate) mod tests {
     async fn an_api_below_the_minimum_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("zap");
-        for (api, ok) in [(0, false), (1, true), (2, true)] {
+        for (api, ok) in [(1, false), (2, true), (3, true)] {
             exec_script(&program, &format!("#!/bin/sh\n[ \"$1\" = --version ] && echo 'zap 0.3.1 (api {api})'\n"));
             let got = check(&program).await;
             if ok {
@@ -200,7 +201,7 @@ pub(crate) mod tests {
                 assert_eq!(got.unwrap_err().code, "zap_api_too_old", "api {api}");
             }
         }
-        exec_script(&program, "#!/bin/sh\necho 'zap 0.3.1 (api 1)'; exit 2\n");
+        exec_script(&program, "#!/bin/sh\necho 'zap 0.3.1 (api 2)'; exit 2\n");
         assert_eq!(check(&program).await.unwrap_err().code, "zap_version_unreadable", "saída com erro não vale");
     }
 }

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::time::Duration;
 
-use futures_util::Stream;
+use futures_util::{Stream, StreamExt as _};
 use http_body_util::{BodyDataStream, BodyExt as _, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::{Method, Request, Response, StatusCode, header};
@@ -27,6 +27,8 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const CALL_OWNER_TIMEOUT: Duration = Duration::from_secs(120);
 /// Teto de um corpo JSON lido inteiro.
 const MAX_BODY: usize = 8 << 20;
+/// O zap manda `: ping` a cada 25 s: sem nenhum byte do `/eventos` por mais que isto, a conexão está morta.
+const EVENTS_IDLE: Duration = Duration::from_secs(90);
 
 /// Os eventos de uma conexão com `GET /eventos`, até ela cair.
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<ZapEvent, ZapError>> + Send>>;
@@ -201,7 +203,8 @@ impl ZapClient {
         self.post::<Ignored>("/agente/chamadas/transcricao", &json!({"id": id, "itens": lines}), &[]).await.map(drop)
     }
 
-    /// `GET /eventos`: o fluxo até a conexão cair. Só a abertura tem prazo.
+    /// `GET /eventos`: o fluxo até a conexão cair, ou até `EVENTS_IDLE` sem nenhum byte, que termina com
+    /// `ZapError::Timeout`. O `: ping` do zap é comentário SSE e não vira evento, mas conta como sinal de vida.
     pub async fn events(&self) -> Result<EventStream, ZapError> {
         let response = self.within(self.open(Method::GET, "/eventos", &[], None)).await?;
         if response.status() != StatusCode::OK {
@@ -209,7 +212,8 @@ impl ZapClient {
             let body = self.within(read_body(response.into_body())).await?;
             return Err(refusal(status, &body));
         }
-        Ok(Box::pin(decode(BodyDataStream::new(response.into_body()))))
+        let body = Box::pin(BodyDataStream::new(response.into_body()));
+        Ok(Box::pin(decode(until_idle(body, EVENTS_IDLE))))
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, ZapError> {
@@ -269,6 +273,24 @@ impl ZapClient {
         let request = request.body(Full::new(Bytes::from(body.unwrap_or_default()))).map_err(protocol)?;
         sender.send_request(request).await.map_err(protocol)
     }
+}
+
+/// Os pedaços do corpo, terminando com `ZapError::Timeout` quando nenhum byte chega em `idle`. Conta o corpo, e não o
+/// evento: o decodificador SSE descarta o comentário `: ping`, que é o que o zap quieto manda.
+fn until_idle<S, E>(body: S, idle: Duration) -> impl Stream<Item = Result<Bytes, ZapError>> + Send
+where
+    S: Stream<Item = Result<Bytes, E>> + Send + Unpin,
+    E: std::fmt::Display + Send,
+{
+    futures_util::stream::unfold(Some(body), move |body| async move {
+        let mut body = body?;
+        match tokio::time::timeout(idle, body.next()).await {
+            Ok(Some(Ok(chunk))) => Some((Ok(chunk), Some(body))),
+            Ok(Some(Err(error))) => Some((Err(protocol(error)), None)),
+            Ok(None) => None,
+            Err(_) => Some((Err(ZapError::Timeout(idle)), None)),
+        }
+    })
 }
 
 /// Corpo que só confirma (`{"ok": true}`).

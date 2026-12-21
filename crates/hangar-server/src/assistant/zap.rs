@@ -3,7 +3,7 @@
 //! falhou tenta de novo e, na terceira, conclui com falha e avisa o dono; o Assistente desligado responde que
 //! está desligado; a rodada que terminou sem responder conclui o pedido; a rodada interrompida entrega de novo sem
 //! contar como falha. O pedido que o `/agente/iniciar` marcou como incerto (a vida anterior do servidor parou no meio
-//! dele) vira aviso ao dono.
+//! dele) vira aviso ao dono; o que o próprio Hangar concluiu como incerto não, porque o aviso dele já saiu com a causa certa.
 //!
 //! A rodada responde pelo número de agente (`reply`), e o cartão aberto que veio de um pedido daqui pede a decisão ao
 //! dono pela mesma conversa, com um código curto: a resposta "1 <código>" ou "2 <código>" dele, na conversa direta,
@@ -101,8 +101,11 @@ pub const QUIET_RECHECK: Duration = Duration::from_secs(5 * 60);
 /// A resposta pelo número de agente que não saiu certa.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplyFailure {
-    /// Nada saiu: o zap ou o WhatsApp recusou, ou o pedido não está mais com o Hangar.
+    /// Nada saiu e a chave não chegou a ser tentada: o zap fora, ou o pedido não está mais com o Hangar.
     NotSent(String),
+    /// Nada saiu: o WhatsApp ou o zap recusou (400 e os outros 4xx). A mesma chave não sai de novo: o zap já a gravou como
+    /// falha, e repetir só devolveria a chave já tentada.
+    Refused(String),
     /// Pode ter saído: quem lê confere antes de repetir.
     Uncertain(String),
 }
@@ -114,7 +117,7 @@ impl ReplyFailure {
 
     pub fn reason(&self) -> &str {
         match self {
-            Self::NotSent(reason) | Self::Uncertain(reason) => reason,
+            Self::NotSent(reason) | Self::Refused(reason) | Self::Uncertain(reason) => reason,
         }
     }
 
@@ -126,26 +129,27 @@ impl ReplyFailure {
 impl std::fmt::Display for ReplyFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotSent(reason) => write!(f, "zap_reply_failed: nada saiu ({reason})"),
+            Self::NotSent(reason) | Self::Refused(reason) => write!(f, "zap_reply_failed: nada saiu ({reason})"),
             Self::Uncertain(reason) => write!(f, "zap_reply_uncertain: a resposta pode ter saído ({reason}); confira no WhatsApp antes de repetir"),
         }
     }
 }
 
-/// O envio que falhou pelo que o zap diz. O 502 vem também quando a mensagem pode ter saído (falha do motor depois do
-/// pedido, prazo), e o 409 é a chave já tentada sem confirmação: os dois, como o 5xx e o prazo, podem ter saído.
+/// O envio que falhou pelo que o zap diz. O 400 é a recusa do WhatsApp (ou do zap) antes de qualquer coisa sair. O 502
+/// é a falha que pode ter deixado a mensagem sair (o motor depois do pedido, o prazo), e o 409 é a chave já tentada sem
+/// confirmação: os dois, como o 5xx e o prazo, podem ter saído.
 fn send_failure(error: &ZapError) -> ReplyFailure {
     let reason = error.to_string();
     match error {
         ZapError::Unavailable { .. } => ReplyFailure::NotSent(reason),
         ZapError::Status { status, .. } if *status == 409 || *status >= 500 => ReplyFailure::Uncertain(reason),
-        ZapError::Status { .. } => ReplyFailure::NotSent(reason),
+        ZapError::Status { .. } => ReplyFailure::Refused(reason),
         ZapError::Timeout(_) | ZapError::Protocol(_) => ReplyFailure::Uncertain(reason),
     }
 }
 
-/// O que se tenta de novo: o zap fora do ar, o prazo e o 5xx; o 502 não, que o zap já gravou com a chave (a mesma não sai de
-/// novo, e outra chave mandaria duas vezes o que pode ter saído).
+/// O que se tenta de novo: o zap fora do ar, o prazo e o 5xx. A recusa (4xx) não, que se repetiria; nem o 502, que o zap
+/// já gravou com a chave (a mesma não sai de novo, e outra chave mandaria duas vezes o que pode ter saído).
 fn retryable(error: &ZapError) -> bool {
     error.status().is_none_or(|status| status >= 500 && status != 502)
 }
@@ -232,8 +236,11 @@ pub struct ZapBridge {
     starting: Mutex<Option<JoinHandle<()>>>,
     live: Mutex<Option<Arc<Live>>>,
     tracked: Mutex<HashMap<i64, Tracked>>,
-    /// Os pedidos incertos já avisados ao dono, ou que já estavam incertos antes do primeiro iniciar desta ligação.
+    /// Os pedidos incertos já avisados ao dono, os que já estavam incertos antes do primeiro iniciar desta ligação e os que
+    /// o próprio Hangar concluiu como incertos.
     uncertain: Mutex<HashSet<OccurrenceKey>>,
+    /// Os pedidos de grupo seguros por `hold` até o cartão da resposta fechar, como o zap os entregou.
+    held: Mutex<HashMap<i64, AgentRequest>>,
     notice: Arc<dyn OwnerNotice>,
     /// Sem ela, nenhuma resposta do dono decide cartão: tudo vira rodada.
     desk: OnceLock<Arc<dyn ApprovalDesk>>,
@@ -255,6 +262,7 @@ impl ZapBridge {
             live: Mutex::default(),
             tracked: Mutex::default(),
             uncertain: Mutex::default(),
+            held: Mutex::default(),
             notice,
             desk: OnceLock::new(),
             asks: OnceLock::new(),
@@ -302,7 +310,12 @@ impl ZapBridge {
                         asks.mark_asked(&ask.card).await;
                     }
                     Err(failure) => {
-                        tracing::warn!(code = "assistant_zap_ask_failed", %failure, card = %ask.card, "pedido de decisão pelo WhatsApp do agente não saiu; o dono decide pelo app");
+                        // A recusa não sai de novo com a mesma chave; o zap fora fica para a próxima ligação.
+                        let refused = matches!(failure, ReplyFailure::Refused(_));
+                        tracing::warn!(code = "assistant_zap_ask_failed", %failure, refused, card = %ask.card, "pedido de decisão pelo WhatsApp do agente não saiu; o dono decide pelo app");
+                        if refused {
+                            asks.mark_asked(&ask.card).await;
+                        }
                     }
                 }
             }
@@ -580,7 +593,7 @@ impl ZapBridge {
                 (send_failure(&error).outcome(), error.to_string())
             }
         };
-        self.finish(live, seq, outcome, &error).await;
+        self.finish_request(live, &request, outcome, &error).await;
     }
 
     /// Responde, na rodada `round`, a mensagem do lote dela: assume o pedido, envia com a chave da rodada e conclui. A
@@ -603,7 +616,7 @@ impl ZapBridge {
             }
             Err(error) => {
                 let failure = send_failure(&error);
-                self.finish(&live, message.seq, failure.outcome(), &error.to_string()).await;
+                self.finish_request(&live, &request, failure.outcome(), &error.to_string()).await;
                 let how = if failure.uncertain() { "pode ter saído; confira na conversa antes de repetir" } else { "não saiu" };
                 self.notice.notify(format!(
                     "A resposta a {} no WhatsApp do agente {how} ({error}). A mensagem: \u{201c}{}\u{201d}",
@@ -624,11 +637,13 @@ impl ZapBridge {
     pub async fn hold(&self, message: &AgentMessage) -> Result<AgentRequest, ReplyFailure> {
         let (live, request) = self.held_request(message)?;
         self.claim_for_reply(&live, message).await?;
+        lock(&self.held).insert(message.seq, request.clone());
         Ok(request)
     }
 
     /// Conclui o pedido de grupo seguro por `hold` cujo cartão o dono recusou ou que não chegou a virar cartão.
     pub async fn release(&self, seq: i64, reason: &str) {
+        lock(&self.held).remove(&seq);
         if let Some(live) = self.current() {
             self.finish(&live, seq, Outcome::Done, reason).await;
         }
@@ -653,11 +668,15 @@ impl ZapBridge {
         let Some(seq) = seq.filter(|_| group) else {
             return self.with_retries(|| live.client.send(&key, &chat, &text)).await.map(drop).map_err(|error| send_failure(&error));
         };
-        let request = AgentRequest { seq, id, chat, ..AgentRequest::default() };
+        let held = {
+            let mut held = lock(&self.held);
+            if held.get(&seq).is_some_and(|request| request.id == id) { held.remove(&seq) } else { None }
+        };
+        let request = held.unwrap_or_else(|| AgentRequest { seq, id, chat, ..AgentRequest::default() });
         let sent = self.with_retries(|| live.client.reply(&live.gateway, &request, &key, &text)).await;
         match &sent {
             Ok(_) => self.finish(&live, seq, Outcome::Done, "").await,
-            Err(error) => self.finish(&live, seq, send_failure(error).outcome(), &error.to_string()).await,
+            Err(error) => self.finish_request(&live, &request, send_failure(error).outcome(), &error.to_string()).await,
         }
         sent.map(drop).map_err(|error| send_failure(&error))
     }
@@ -821,11 +840,12 @@ impl ZapBridge {
         let outcome = match self.with_retries(|| live.client.reply(&live.gateway, &request, &key, OFF_TEXT)).await {
             Ok(_) => (Outcome::Done, String::new()),
             Err(error) => {
-                tracing::warn!(code = "assistant_zap_off_reply_failed", seq, %error, "resposta de desligado sem confirmação de envio");
-                (send_failure(&error).outcome(), error.to_string())
+                let failure = send_failure(&error);
+                tracing::warn!(code = "assistant_zap_off_reply_failed", seq, %failure, "resposta de desligado não saiu certa");
+                (failure.outcome(), error.to_string())
             }
         };
-        self.finish(&live, seq, outcome.0, &outcome.1).await;
+        self.finish_request(&live, &request, outcome.0, &outcome.1).await;
     }
 
     /// Assume e conclui `seq`. O 409 diz que outro desfecho já levou o pedido; o zap que não atende entrega o pedido
@@ -860,6 +880,15 @@ impl ZapBridge {
                 result => return result,
             }
         }
+    }
+
+    /// Conclui o pedido no zap. O incerto que o próprio Hangar fechou aparece no `/automacao` igual ao que o reinício
+    /// deixou: entra entre os já avisados, para a reconexão não o avisar de novo com a causa errada.
+    async fn finish_request(&self, live: &Live, request: &AgentRequest, outcome: Outcome, error: &str) {
+        if outcome == Outcome::Uncertain {
+            lock(&self.uncertain).insert((request.seq.to_string(), request.at));
+        }
+        self.finish(live, request.seq, outcome, error).await;
     }
 
     async fn finish(&self, live: &Live, seq: i64, outcome: Outcome, error: &str) {

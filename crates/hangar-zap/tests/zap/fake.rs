@@ -4,7 +4,7 @@
 
 use std::convert::Infallible;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::Response;
+use futures_util::Stream;
 use futures_util::stream::{self, StreamExt as _};
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
@@ -87,6 +88,16 @@ struct Shared {
     not_agent: AtomicBool,
     automation: Mutex<Option<Value>>,
     logout: Mutex<Option<(StatusCode, Value)>>,
+    /// Com ele, cada conexão SSE manda também `: ping` nesse intervalo, como o zap quieto.
+    ping_every: Mutex<Option<Duration>>,
+    pings: Arc<Pings>,
+}
+
+/// Os `: ping` mandados, em todas as conexões.
+#[derive(Default)]
+struct Pings {
+    sent: AtomicUsize,
+    changed: Notify,
 }
 
 pub struct FakeZap {
@@ -169,9 +180,31 @@ impl FakeZap {
         sse.as_ref().expect("conexão SSE aberta").send(bytes.into()).expect("conexão SSE viva");
     }
 
-    /// Fecha a conexão SSE aberta, como o zap que reinicia.
+    /// Fecha a conexão SSE aberta, como o zap que reinicia. Com `ping_every`, só os eventos param.
     pub fn close_sse(&self) {
         self.shared.sse.lock().unwrap().take();
+    }
+
+    /// A conexão SSE aberta daqui em diante manda `: ping` a cada `every`, no relógio do tokio.
+    pub fn ping_every(&self, every: Duration) {
+        *self.shared.ping_every.lock().unwrap() = Some(every);
+    }
+
+    /// Espera o `n`-ésimo `: ping`, com `ceiling` no relógio do tokio: com ele parado, os pings andam o relógio.
+    pub async fn wait_pings(&self, n: usize, ceiling: Duration) {
+        let pings = &self.shared.pings;
+        let wait = async {
+            loop {
+                let changed = pings.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                if pings.sent.load(Ordering::SeqCst) >= n {
+                    return;
+                }
+                changed.await;
+            }
+        };
+        tokio::time::timeout(ceiling, wait).await.unwrap_or_else(|_| panic!("{} de {n} pings", pings.sent.load(Ordering::SeqCst)));
     }
 }
 
@@ -276,11 +309,31 @@ fn sse(shared: &Shared) -> Response {
     *shared.sse.lock().unwrap() = Some(send);
     let first = stream::once(async { Ok::<_, Infallible>(Bytes::from_static(b": conectado\n\n")) });
     let rest = stream::poll_fn(move |cx| receive.poll_recv(cx).map(|b| b.map(Ok::<_, Infallible>)));
+    let ping_every = *shared.ping_every.lock().unwrap();
+    let body = match ping_every {
+        Some(every) => Body::from_stream(first.chain(stream::select(rest, pings(Arc::clone(&shared.pings), every)))),
+        None => Body::from_stream(first.chain(rest)),
+    };
     Response::builder()
         .header(header::CONTENT_TYPE, "text/event-stream")
         .header(header::CACHE_CONTROL, "no-store")
-        .body(Body::from_stream(first.chain(rest)))
+        .body(body)
         .expect("resposta SSE")
+}
+
+/// `: ping` a cada `every`, a partir de `every` depois da conexão, contado em `pings` quando sai. O primeiro tique do
+/// `interval` vem na hora e é pulado.
+fn pings(pings: Arc<Pings>, every: Duration) -> impl Stream<Item = Result<Bytes, Infallible>> + Send + 'static {
+    let mut ticks = tokio::time::interval(every);
+    let mut primed = false;
+    stream::poll_fn(move |cx| loop {
+        std::task::ready!(ticks.poll_tick(cx));
+        if std::mem::replace(&mut primed, true) {
+            pings.sent.fetch_add(1, Ordering::SeqCst);
+            pings.changed.notify_waiters();
+            return std::task::Poll::Ready(Some(Ok::<_, Infallible>(Bytes::from_static(b": ping\n\n"))));
+        }
+    })
 }
 
 fn json(status: StatusCode, body: Value) -> Response {

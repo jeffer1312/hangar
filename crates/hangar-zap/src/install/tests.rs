@@ -162,7 +162,7 @@ fn installed_with_next(ctx: &Context) {
     for version in ["0.3.1", "0.3.2"] {
         let program = ctx.paths.service.join(format!("bin/{version}/zap"));
         std::fs::create_dir_all(program.parent().unwrap()).unwrap();
-        exec_script(&program, &format!("#!/bin/sh\n[ \"$1\" = --version ] && echo 'zap {version} (api 1)'\n"));
+        exec_script(&program, &format!("#!/bin/sh\n[ \"$1\" = --version ] && echo 'zap {version} (api 2)'\n"));
     }
     record::write(&ctx.paths.record(), "v0.3.1", &ctx.paths.service.join("bin/0.3.1/zap")).unwrap();
 }

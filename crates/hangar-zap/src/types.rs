@@ -160,6 +160,9 @@ pub struct AgentRequest {
     pub text: String,
     #[serde(rename = "mencaoDireta")]
     pub direct_mention: bool,
+    /// Segundos Unix: a hora da mensagem, que na ocorrência do `/automacao` separa o pedido novo que reaproveitou o `seq`.
+    #[serde(rename = "em")]
+    pub at: i64,
 }
 
 impl AgentRequest {

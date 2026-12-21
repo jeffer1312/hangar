@@ -1174,12 +1174,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   de hora em hora, esperando não haver pedido entregue sem desfecho nem ligação no ar (`ZapCallBridge::in_call`), e
   não tenta de novo sozinho a tag que falhou depois de começar a troca.
   - **Fila.** O SSE `GET /eventos` só acorda; o que atender vem sempre de `/agente/pendentes`, relido desde o começo,
-    com um `gateway` novo por vida do servidor. O pedido é `(seq, id)`: o zap dá o `seq` da mensagem apagada à
-    seguinte. Ele entra na rodada como lote (`Round::origin` `whatsapp`, sem variante nova em `RoundTrigger`) e sempre
-    termina com desfecho no zap: rodada que falhou ou bateu na cota tenta de novo e, na terceira, conclui com falha e
-    avisa o dono; o incerto do `/agente/iniciar` (lido pelo campo `estado` da ocorrência, nunca pelo texto do motivo)
-    vira aviso ao dono; com o Assistente desligado, quem mandou recebe `OFF_TEXT`. Quem é o dono diz o servidor, pelo
-    `dono` do `/conta` (`AgentMessage::owner`), nunca o texto.
+    com um `gateway` novo por vida do servidor. Qualquer byte do corpo conta como sinal de vida, inclusive o `: ping`
+    (comentário SSE, que não vira evento): só 90 s sem nenhum byte reconectam (`ZapClient::events`). O pedido é
+    `(seq, id)`: o zap dá o `seq` da mensagem apagada à seguinte. Ele entra na rodada como lote (`Round::origin`
+    `whatsapp`, sem variante nova em `RoundTrigger`) e sempre termina com desfecho no zap: rodada que falhou ou bateu
+    na cota tenta de novo e, na terceira, conclui com falha e avisa o dono; o incerto do `/agente/iniciar` (lido pelo
+    campo `estado` da ocorrência, nunca pelo texto do motivo) vira aviso ao dono, e o que o próprio Hangar concluiu
+    como incerto entra entre os já avisados pela chave `(seq, em)` da ocorrência, porque o `/automacao` o mostra igual
+    e o aviso dele já saiu; com o Assistente desligado, quem mandou recebe `OFF_TEXT`. Quem é o dono diz o servidor,
+    pelo `dono` do `/conta` (`AgentMessage::owner`), nunca o texto.
   - **Rodada de terceiro.** Mensagem do dono na conversa direta vai na rodada com o contexto dele. Mensagem de quem
     não é o dono ou de grupo (`zap::from_third_party`; grupo é público, a resposta chega a todos, mesmo pedida pelo
     dono) vai numa rodada só dela, que nasce sem a conversa, as notas, as pendências, os cartões e o diário do dono.
@@ -1207,9 +1210,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - **Envio.** Cada resposta, aviso e cartão tem chave própria no `/agente/enviar` (`hangar-<rodada>-<seq>-<id>`, a do
     aviso e a do cartão): a reconexão repete a chave e o zap não manda duas vezes. 502 do zap, 409 da chave já
     tentada, outro 5xx e prazo querem dizer "pode ter saído" (`zap_reply_uncertain`): a nova tentativa sozinha usa a
-    mesma chave e cobre só zap fora, prazo e 5xx que não seja 502. `zap_notify` e o `assistant_post` com aviso
-    (`Settings::whatsapp_notify`, desligado por padrão) respeitam o horário de silêncio do push. [Medição e
-    motivo](#número-de-agente-do-whatsapp-pelo-zap-20122026).
+    mesma chave e cobre só zap fora, prazo e 5xx que não seja 502. 400 (e outro 4xx) é a recusa do WhatsApp ou do zap:
+    nada saiu (`ReplyFailure::Refused`), o pedido conclui com falha, o aviso diz que não saiu, o cartão aprovado fecha
+    como falho e nada se repete com a mesma chave, que o zap já gravou como falha (o pedido de decisão recusado conta
+    como avisado, e o dono decide pelo app). Por isso o Hangar pede a API 2 do zap (`release::MIN_API`), a que separa a
+    recusa (400) do envio que pode ter saído (502). `zap_notify` e o `assistant_post` com aviso
+    (`Settings::whatsapp_notify`, desligado por padrão) respeitam o horário de silêncio do push.
+    [Medição e motivo](#número-de-agente-do-whatsapp-pelo-zap-20122026).
   - **Ligar para o dono.** `zap_call_owner` (`assistant/call/owner.rs`, `POST /agente/ligar`) só liga com
     `Settings::call_owner_urgent` ligado e por pendência aberta marcada urgente, uma vez por pendência: a vaga
     (`Store::reserve_owner_call`, tabela `zap_owner_calls`) fica gravada antes de tocar e só volta quando o zap diz que
@@ -1384,9 +1391,15 @@ Plano em `docs/planos/2026-12-20-assistente-whatsapp-zap.md`. O Assistente atend
 - **Pedido incerto pelo campo `estado` (Contrato 1).** Antes, o Hangar separava falha de incerto comparando o motivo
   com o texto que o `iniciar_agente` grava; mudado o texto, o aviso pararia sem erro. O zap passou a mandar `estado`
   em cada ocorrência de `GET /automacao`.
-- **502 do zap quer dizer "pode ter saído".** O zap devolve 502 também quando o WhatsApp pode ter recebido (falha do
-  motor depois do pedido, prazo) e já gravou a chave: repetir com outra chave mandaria duas vezes, e com a mesma não
-  adianta. O 409 da chave já tentada sem confirmação conta igual.
+- **502 do zap quer dizer "pode ter saído"; 400, "nada saiu".** O zap devolve 502 quando o WhatsApp pode ter recebido
+  (falha do motor depois do pedido, prazo) e já gravou a chave: repetir com outra chave mandaria duas vezes, e com a mesma
+  não adianta. O 409 da chave já tentada sem confirmação conta igual. Até a API 1 ele dava 502 também à recusa do
+  WhatsApp, e o Hangar avisava "pode ter saído" do que não saiu; a API 2 responde 400 à recusa no `/agente/enviar` e no
+  `/agente/aprovacoes`, e o Hangar recusa zap com API menor.
+- **Revisão cruzada, rodada 2.** O `: ping` de 25 s do zap é comentário SSE e o `eventsource-stream` o descarta: com o
+  prazo de silêncio medido em eventos, o número quieto reconectava a cada 90 s; o prazo passou a contar bytes do corpo.
+  O pedido que o próprio Hangar fechou como incerto no `/agente/concluir` aparecia no `/automacao` como o do reinício
+  e ganhava, na reconexão, um segundo aviso com a causa errada.
 
 - **Ligar para o dono uma vez por pendência.** Com 502 ou prazo a ligação pode ter tocado, como no envio: devolver a
   vaga deixaria a rodada seguinte ligar de novo pela mesma pendência. Só a recusa antes de tocar devolve.

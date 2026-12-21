@@ -3,7 +3,8 @@
 //! contam como falha, o assumir que falha entrega de novo, o Assistente desligado responde com a chave do pedido, a
 //! rodada sabe quem é o dono, o grupo e o tipo, o pedido novo que reaproveita o `seq` começa do zero e não herda o
 //! desfecho do velho, e o incerto que o iniciar deixou é avisado ao dono uma vez. A resposta "1 <código>" do dono, na
-//! conversa direta, decide o cartão sem rodada; a resposta da rodada repete a chave na nova tentativa e não repete o 502;
+//! conversa direta, decide o cartão sem rodada; a resposta da rodada repete a chave na nova tentativa e não repete o 502
+//! nem o 400 (a recusa, que conclui com falha), e o incerto que o próprio Hangar concluiu não volta como aviso de reinício;
 //! a resposta a quem não é o dono depois de a rodada ler dado do dono vira cartão que pede a decisão ao dono; o aviso da
 //! rodada vai pelo WhatsApp só com a opção ligada.
 #![cfg(unix)]
@@ -82,8 +83,12 @@ struct Shared {
     sse: Mutex<Option<mpsc::UnboundedSender<Bytes>>>,
     /// Quantos `/agente/enviar` seguidos respondem 503 antes do primeiro que passa.
     failing_sends: AtomicUsize,
-    /// Quantos `/agente/enviar` seguidos respondem 502 (o zap dá 502 também quando a mensagem pode ter saído).
-    refusing_sends: AtomicUsize,
+    /// Quantos `/agente/enviar` seguidos respondem 502: a mensagem pode ter saído.
+    uncertain_sends: AtomicUsize,
+    /// Quantos `/agente/enviar` seguidos respondem 400: o WhatsApp recusou e nada saiu.
+    rejected_sends: AtomicUsize,
+    /// Os pedidos assumidos, para o concluir incerto virar ocorrência do `/automacao` como no zap.
+    claimed: Mutex<HashMap<i64, Value>>,
     /// Quantos `/agente/assumir` seguidos assumem o pedido e respondem 503, como a resposta que se perdeu no prazo.
     lost_claims: AtomicUsize,
     /// Quantos `GET /automacao` seguidos respondem 503.
@@ -189,7 +194,17 @@ fn respond(shared: &Shared, call: &Call, query: &str, headers: &HeaderMap) -> Re
             shared.starts.fetch_add(1, Ordering::SeqCst);
             json(StatusCode::OK, fixture("agente-ok.json"))
         }
-        "/agente/concluir" => json(StatusCode::OK, fixture("agente-ok.json")),
+        "/agente/concluir" => {
+            // O zap mostra o concluído como incerto entre as ocorrências, igual ao que o iniciar de outro gateway marca.
+            if call.body["estado"] == "incerto"
+                && let Some(seq) = call.body["seq"].as_i64()
+                && let Some(entry) = shared.claimed.lock().unwrap().get(&seq).cloned()
+            {
+                shared.occurrences.lock().unwrap().push(serde_json::json!({"origem": "Pedido", "identidade": seq.to_string(),
+                    "destino": entry["conversa"], "descricao": entry["texto"], "erro": call.body["erro"], "em": entry["em"], "estado": "incerto"}));
+            }
+            json(StatusCode::OK, fixture("agente-ok.json"))
+        }
         "/automacao" if fail_once(&shared.failing_states) => json(StatusCode::SERVICE_UNAVAILABLE, serde_json::json!({"erro": "zap subindo"})),
         "/automacao" => {
             let mut occurrences = shared.occurrences.lock().unwrap().clone();
@@ -208,14 +223,15 @@ fn respond(shared: &Shared, call: &Call, query: &str, headers: &HeaderMap) -> Re
         "/agente/assumir" => {
             let seq = call.body["seq"].as_i64();
             let mut pending = shared.pending.lock().unwrap();
-            let before = pending.len();
-            pending.retain(|e| e["seq"].as_i64() != seq);
-            if pending.len() < before && fail_once(&shared.lost_claims) {
+            let Some(at) = pending.iter().position(|e| e["seq"].as_i64() == seq) else {
+                return json(StatusCode::CONFLICT, fixture("agente-erro-conflito.json"));
+            };
+            let entry = pending.remove(at);
+            shared.claimed.lock().unwrap().insert(entry["seq"].as_i64().unwrap(), entry);
+            if fail_once(&shared.lost_claims) {
                 json(StatusCode::SERVICE_UNAVAILABLE, serde_json::json!({"erro": "prazo"}))
-            } else if pending.len() < before {
-                json(StatusCode::OK, fixture("agente-ok.json"))
             } else {
-                json(StatusCode::CONFLICT, fixture("agente-erro-conflito.json"))
+                json(StatusCode::OK, fixture("agente-ok.json"))
             }
         }
         "/agente/enviar" => {
@@ -223,8 +239,10 @@ fn respond(shared: &Shared, call: &Call, query: &str, headers: &HeaderMap) -> Re
             let scoped = ["x-zap-seq", "x-zap-gateway"].iter().all(|h| headers.get(*h).is_some_and(|v| !v.is_empty()));
             if call.body["para"].as_str().is_some_and(|to| to.ends_with("@g.us")) && !scoped {
                 json(StatusCode::FORBIDDEN, fixture("agente-erro-destino.json"))
-            } else if fail_once(&shared.refusing_sends) {
-                json(StatusCode::BAD_GATEWAY, serde_json::json!({"erro": "o WhatsApp recusou a mensagem"}))
+            } else if fail_once(&shared.rejected_sends) {
+                json(StatusCode::BAD_REQUEST, serde_json::json!({"erro": "o WhatsApp recusou a mensagem"}))
+            } else if fail_once(&shared.uncertain_sends) {
+                json(StatusCode::BAD_GATEWAY, serde_json::json!({"erro": "o envio ficou sem confirmação do WhatsApp"}))
             } else if fail_once(&shared.failing_sends) {
                 json(StatusCode::SERVICE_UNAVAILABLE, serde_json::json!({"erro": "WhatsApp fora do ar"}))
             } else {
@@ -777,7 +795,7 @@ async fn zap_reply_sent_again_after_a_dropped_send_keeps_the_key() {
 #[tokio::test]
 async fn zap_reply_with_a_502_may_have_left_is_not_sent_again_and_tells_the_owner_to_check() {
     let fake = FakeZap::start(vec![direct(18)]).await;
-    fake.shared.refusing_sends.store(1, Ordering::SeqCst);
+    fake.shared.uncertain_sends.store(1, Ordering::SeqCst);
     let (pause, _waited, release) = gated_pause();
     release.add_permits(1000);
     let mut s = setup(on(), RoundStatus::Done, pause);
@@ -792,6 +810,58 @@ async fn zap_reply_with_a_502_may_have_left_is_not_sent_again_and_tells_the_owne
     assert!(finished(&finishes, "falha").is_empty(), "{finishes:?}");
     let notice = tokio::time::timeout(CEILING, s.notices.recv()).await.expect("aviso ao dono").unwrap();
     assert!(notice.contains(OTHER) && notice.contains("pode ter saído") && notice.contains("confira na conversa"), "{notice}");
+    s.bridge.disconnect().await;
+}
+
+/// O zap respondeu 400 ao envio: o WhatsApp recusou e nada saiu. A resposta não sai de novo (o zap já gravou a chave como
+/// falha), o pedido conclui com falha, não incerto, e o aviso ao dono diz que ela não saiu.
+#[tokio::test]
+async fn zap_reply_refused_with_a_400_finishes_as_failed_and_tells_the_owner_it_did_not_leave() {
+    let fake = FakeZap::start(vec![direct(18)]).await;
+    fake.shared.rejected_sends.store(1, Ordering::SeqCst);
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let mut s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    delivered(&s.bridge, 18, "H1").await;
+
+    let sent = s.bridge.reply("r1", &other_message(18, "H1"), "Já te respondo.").await;
+    assert!(matches!(sent, Err(ReplyFailure::Refused(_))), "o 400 diz que nada saiu: {sent:?}");
+    assert_eq!(fake.calls_to("/agente/enviar").len(), 1, "a recusa não sai de novo com a mesma chave");
+    let finishes = fake.calls_to("/agente/concluir");
+    assert_eq!(finished(&finishes, "falha"), BTreeSet::from([18]));
+    assert!(finished(&finishes, "incerto").is_empty(), "{finishes:?}");
+    let notice = tokio::time::timeout(CEILING, s.notices.recv()).await.expect("aviso ao dono").unwrap();
+    assert!(notice.contains(OTHER) && notice.contains("não saiu") && !notice.contains("pode ter saído"), "{notice}");
+    s.bridge.disconnect().await;
+}
+
+/// O pedido que o próprio Hangar concluiu como incerto (a resposta com 502) aparece no `/automacao` igual ao que o
+/// reinício deixou: o aviso da resposta já disse ao dono para conferir, e a reconexão não avisa de novo com a causa errada.
+#[tokio::test]
+async fn zap_request_the_hangar_finished_as_uncertain_is_not_told_again_on_reconnect() {
+    let fake = FakeZap::start(vec![direct(18)]).await;
+    fake.shared.uncertain_sends.store(1, Ordering::SeqCst);
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let mut s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    delivered(&s.bridge, 18, "H1").await;
+    // A leitura da subida e a do primeiro iniciar: a próxima é a da reconexão.
+    fake.wait_until("a leitura do primeiro iniciar", |calls| calls.iter().filter(|c| c.path == "/automacao").count() >= 2).await;
+
+    let sent = s.bridge.reply("r1", &other_message(18, "H1"), "Já te respondo.").await;
+    assert!(matches!(sent, Err(ReplyFailure::Uncertain(_))), "{sent:?}");
+    let notice = tokio::time::timeout(CEILING, s.notices.recv()).await.expect("aviso da resposta").unwrap();
+    assert!(notice.contains("pode ter saído"), "{notice}");
+    assert_eq!(fake.shared.occurrences.lock().unwrap().len(), 1, "o zap mostra o incerto do concluir");
+
+    // A leitura seguinte só começa depois de a anterior avisar.
+    for reads in [3, 4] {
+        fake.shared.sse.lock().unwrap().take();
+        fake.wait_until("outra leitura do estado", |calls| calls.iter().filter(|c| c.path == "/automacao").count() >= reads).await;
+    }
+    assert!(s.notices.try_recv().is_err(), "o incerto que o Hangar fechou não vira aviso de reinício");
     s.bridge.disconnect().await;
 }
 
@@ -1053,6 +1123,26 @@ async fn zap_approval_ask_waits_for_the_quiet_hours_and_survives_a_reconnect() {
     asks.wait_asked(&["c1", "c3"]).await;
     let keys: Vec<Value> = fake.calls_to("/agente/enviar").iter().map(|c| c.body["chave"].clone()).collect();
     assert_eq!(keys, [Value::from("hangar-ask-c1"), Value::from("hangar-ask-c3")], "o avisado não sai de novo");
+    s.bridge.disconnect().await;
+}
+
+/// O pedido de decisão que o WhatsApp recusou (400) conta como avisado: a mesma chave não sairia de novo, e a próxima
+/// ligação ao zap não o tenta outra vez; o dono decide pelo app.
+#[tokio::test]
+async fn zap_approval_ask_refused_with_a_400_counts_as_asked() {
+    let fake = FakeZap::start(Vec::new()).await;
+    fake.shared.rejected_sends.store(1, Ordering::SeqCst);
+    let clock = Arc::new(Mutex::new(DateTime::parse_from_rfc3339("2026-12-15T12:00:00Z").unwrap().with_timezone(&Utc)));
+    let asks = Arc::new(FakeAsks { clock: clock.clone(), open: Mutex::new(vec![ask("c1", "A2")]), asked: Mutex::default(), marked: Notify::new() });
+    let (pause, _waited, release) = clock_pause(clock);
+    release.add_permits(1000);
+    let s = setup(on(), RoundStatus::Done, pause);
+    s.bridge.set_asks(asks.clone());
+    s.connect(&fake).await;
+
+    asks.wait_asked(&["c1"]).await;
+    let keys: Vec<Value> = fake.calls_to("/agente/enviar").iter().map(|c| c.body["chave"].clone()).collect();
+    assert_eq!(keys, [Value::from("hangar-ask-c1")], "a recusa saiu uma vez só");
     s.bridge.disconnect().await;
 }
 

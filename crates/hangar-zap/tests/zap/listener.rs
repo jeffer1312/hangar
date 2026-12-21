@@ -198,6 +198,21 @@ async fn sse_frame_split_in_two_writes_arrives_as_one_event() {
     stop(listener, requests).await;
 }
 
+/// O zap quieto manda só o `: ping`, um comentário SSE que não vira evento: por mais que o limite de silêncio (90 s), ele
+/// mantém a conexão, sem reconectar. No relógio parado do tokio, os 25 s entre pings andam sozinhos.
+#[tokio::test(start_paused = true)]
+async fn pings_alone_keep_the_events_open_past_the_idle_limit() {
+    let fake = FakeZap::start().await;
+    fake.ping_every(Duration::from_secs(25));
+    let (listener, requests) = listen(&fake);
+    fake.wait_sse_connections(1).await;
+
+    // Doze pings são 300 s, mais de três vezes o limite; o teto só estoura se o relógio parar de andar.
+    fake.wait_pings(12, Duration::from_secs(3600)).await;
+    assert_eq!(fake.calls_to("/eventos").len(), 1, "o ping conta como sinal de vida");
+    stop(listener, requests).await;
+}
+
 #[tokio::test]
 async fn reconnect_waits_double_up_to_the_cap() {
     let dir = tempfile::tempdir().unwrap();
