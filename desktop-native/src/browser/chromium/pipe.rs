@@ -81,15 +81,15 @@ impl Wire {
         true
     }
 
-    fn send(&self, session: Option<&str>, method: &str, params: Value, done: Option<Done>) {
+    fn send(&self, session: Option<&str>, method: &str, params: Value, done: Option<Done>) -> Option<u64> {
         // Processo que já saiu: a escrita poderia até passar (pipe ainda aberto por um instante) e ninguém responderia.
         if let Some(gone) = self.gone.get() {
             if let Some(done) = done { done(Err(gone.clone())); }
-            return;
+            return None;
         }
         if session.is_some_and(|s| lock(&self.fallen).contains(s)) {
             if let Some(done) = done { done(Err("a pagina fechou".into())); }
-            return;
+            return None;
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let mut message = json!({"id": id, "method": method, "params": params});
@@ -101,6 +101,7 @@ impl Wire {
             // Sem o pipe não haverá resposta: quem espera recebe o erro agora.
             if let Some((_, done)) = lock(&self.pending).remove(&id) { done(Err(format!("{EXITED}: o Chromium fechou: {e}"))); }
         }
+        Some(id)
     }
 
     /// Envia já; o futuro só espera a resposta. O Ardia deixa sem resposta um `Page.captureScreenshot` a cada dois na
@@ -110,16 +111,20 @@ impl Wire {
         let (tx, mut replies) = futures::channel::mpsc::unbounded();
         let done = move || -> Done { let tx = tx.clone(); Box::new(move |reply| { let _ = tx.unbounded_send(reply); }) };
         let first = done();
-        let resend = self.resend.as_ref().filter(|_| method == SHOT)
-            .map(|clock| (clock.clone(), Arc::downgrade(self), session.map(str::to_owned), params.clone(), done));
-        self.send(session, method, params, Some(first));
+        let mut resend = self.resend.as_ref().filter(|_| method == SHOT)
+            .map(|clock| (clock.clone(), Shots { wire: Arc::downgrade(self), ids: Vec::new() }, session.map(str::to_owned), params.clone(), done));
+        let id = self.send(session, method, params, Some(first));
+        if let Some((_, shots, ..)) = &mut resend { shots.ids.extend(id); }
         async move {
-            if let Some((clock, wire, session, params, done)) = resend {
+            // Vive até o fim da espera: solta os pedidos que ficaram sem resposta.
+            let mut shots = None;
+            if let Some((clock, sent, session, params, done)) = resend {
+                let shots = shots.insert(sent);
                 for n in 0..SHOT_RESENDS {
                     let timer = clock.timer(SHOT_RESEND * 2u32.pow(n));
                     if let Either::Left((Some(reply), _)) = select(replies.next(), timer).await { return reply; }
-                    let Some(wire) = wire.upgrade() else { break };
-                    wire.send(session.as_deref(), SHOT, params.clone(), Some(done()));
+                    let Some(wire) = shots.wire.upgrade() else { break };
+                    shots.ids.extend(wire.send(session.as_deref(), SHOT, params.clone(), Some(done())));
                 }
             }
             replies.next().await.unwrap_or_else(|| Err("o Chromium fechou".into()))
@@ -130,6 +135,17 @@ impl Wire {
     fn fail(&self, session: &str) {
         let gone: Vec<_> = lock(&self.pending).extract_if(|_, (s, _)| s.as_deref() == Some(session)).collect();
         for (_, (_, done)) in gone { done(Err("a pagina fechou".into())); }
+    }
+}
+
+/// Os pedidos de um print com reenvio: respondido um, ou descartada a espera, os outros saem de `pending`.
+struct Shots { wire: std::sync::Weak<Wire>, ids: Vec<u64> }
+
+impl Drop for Shots {
+    fn drop(&mut self) {
+        let Some(wire) = self.wire.upgrade() else { return };
+        let mut pending = lock(&wire.pending);
+        for id in &self.ids { pending.remove(id); }
     }
 }
 
@@ -942,7 +958,7 @@ impl Browser {
 
     pub fn acker(&self, session: &str) -> Acker {
         let (wire, session) = (self.wire.clone(), session.to_owned());
-        Box::new(move |id| wire.send(Some(&session), "Page.screencastFrameAck", json!({"sessionId": id}), None))
+        Box::new(move |id| { wire.send(Some(&session), "Page.screencastFrameAck", json!({"sessionId": id}), None); })
     }
 
     fn forget(&self, session: &str) {
@@ -1356,7 +1372,7 @@ mod tests {
         assert_eq!(shot.now_or_never(), Some(Ok(json!({"data": "x"}))));
         cx.executor().advance_clock(SHOT_RESEND * 2u32.pow(SHOT_RESENDS));
         cx.run_until_parked();
-        assert_eq!(ids(&wire), [1, 2], "respondido, não sai mais");
+        assert_eq!(ids(&wire), [2], "respondido, não sai mais e solta o pedido sem resposta");
         route(json!({"id": 1, "result": {"data": "tarde"}}), &wire, &events);
         drop(other);
     }
@@ -1374,6 +1390,10 @@ mod tests {
         wire.fail("S");
         cx.run_until_parked();
         assert_eq!(shot.now_or_never(), Some(Err("a pagina fechou".into())));
+        let abandoned = wire.request(Some("S"), SHOT, json!({}));
+        assert_eq!(ids(&wire).len(), 1);
+        drop(abandoned);
+        assert!(ids(&wire).is_empty(), "quem desiste não deixa pedido para trás");
     }
 
     #[test]
