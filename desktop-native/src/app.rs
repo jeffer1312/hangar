@@ -11525,6 +11525,8 @@ impl Hangar {
                     self.paint_quote_flash(cx);
                     self.paint_media_flash(cx);
                     let cite_offer = self.render_cite_offer(window, cx);
+                    let coord_float = self.render_coordination_float(window, cx);
+                    let has_coord_float = coord_float.is_some();
                     content = content.child(div().relative().flex_1().min_h_0().flex().flex_col()
                         // A seleção numa resposta oferece "Citar" ao soltar o mouse.
                         .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| this.selection_released(event, window, cx)))
@@ -11533,12 +11535,12 @@ impl Hangar {
                         .child(page_card::Paint::edge(&self.pages.paint, true))
                         .child(list(self.list_state.clone(), move |i, window, cx| {
                             view.update(cx, |this, cx| this.render_row(i, window, cx)).unwrap_or_else(|_| div().into_any_element())
-                        }).flex_1().min_h_0().when(self.has_coordination_float(), |el| el.pb(px(46.))))
+                        }).flex_1().min_h_0().when(has_coord_float, |el| el.pb(px(46.))))
                         .child(page_card::Paint::edge(&self.pages.paint, false))
                         .child(self.wheel_layer(cx))
                         .children(self.render_rail(cx))
                         .children(self.render_jump_pill(cx))
-                        .children(self.render_coordination_float(window, cx))
+                        .children(coord_float)
                         .child(self.rail_watch())
                         .children(self.render_find(cx)));
                     self.schedule_scroll(window, cx);

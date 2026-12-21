@@ -276,9 +276,10 @@ pub fn decide_turn(events: &[TurnEvent]) -> Option<&'static str> {
     if !coord_marker::is_child_peer_message(user_text) {
         return None;
     }
-    let body = user_text
+    let raw_body = user_text
         .split_once(&format!("[{}]", coord_marker::CHILD_CHANNEL))
         .map_or(user_text.as_str(), |(_, rest)| rest.trim());
+    let body = coord_marker::strip_coord_metadata(raw_body);
     if is_control_notice(body) || !has_technical_claim(body) {
         return None;
     }
@@ -310,7 +311,7 @@ pub fn decide_turn(events: &[TurnEvent]) -> Option<&'static str> {
     Some(BLOCK_REASON)
 }
 
-fn read_tail_lines(path: &Path) -> Vec<String> {
+fn read_tail_lines(path: &Path) -> Vec<(u64, String)> {
     let Ok(mut file) = fs::File::open(path) else {
         return Vec::new();
     };
@@ -325,12 +326,22 @@ fn read_tail_lines(path: &Path) -> Vec<String> {
     if file.read_to_end(&mut raw).is_err() {
         return Vec::new();
     }
-    let text = String::from_utf8_lossy(&raw);
-    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    if start > 0 && !lines.is_empty() {
-        lines.remove(0);
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    let mut first = true;
+    while pos < raw.len() {
+        let line_start = pos;
+        let line_end = raw[pos..].iter().position(|&b| b == b'\n').map_or(raw.len(), |i| pos + i);
+        pos = (line_end + 1).min(raw.len());
+        if first && start > 0 {
+            first = false;
+            continue;
+        }
+        first = false;
+        let slice = raw[line_start..line_end].strip_suffix(b"\r").unwrap_or(&raw[line_start..line_end]);
+        out.push((start + line_start as u64, String::from_utf8_lossy(slice).into_owned()));
     }
-    lines
+    out
 }
 
 fn extract_command_arg(input: &Value) -> Option<String> {
@@ -365,6 +376,9 @@ fn is_codex_context_wrapper(text: &str) -> bool {
 }
 
 fn parse_claude_line(val: &Value, out: &mut Vec<TurnEvent>) {
+    if val.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+        return;
+    }
     let Some(kind) = val.get("type").and_then(Value::as_str) else {
         return;
     };
@@ -372,6 +386,10 @@ fn parse_claude_line(val: &Value, out: &mut Vec<TurnEvent>) {
     match kind {
         "user" => {
             if val.get("isCompactSummary").and_then(Value::as_bool) == Some(true) {
+                return;
+            }
+            let is_peer_origin = val["origin"]["kind"].as_str() == Some("peer");
+            if val.get("isMeta").and_then(Value::as_bool) == Some(true) && !is_peer_origin {
                 return;
             }
             if let Some(text) = content.as_str() {
@@ -397,6 +415,11 @@ fn parse_claude_line(val: &Value, out: &mut Vec<TurnEvent>) {
                 if !joined.trim().is_empty() {
                     out.push(TurnEvent::User(joined));
                 }
+            } else if is_peer_origin
+                && let Some(body) = val["origin"]["body"].as_str()
+                && !body.trim().is_empty()
+            {
+                out.push(TurnEvent::User(body.to_owned()));
             }
         }
         "assistant" => {
@@ -532,20 +555,31 @@ fn parse_antigravity_line(val: &Value, out: &mut Vec<TurnEvent>) {
     }
 }
 
-/// Lê a cauda do transcript do harness e extrai os eventos mínimos para o gate de verificação.
-pub fn parse_tail(harness: HarnessTranscript, path: &Path) -> Vec<TurnEvent> {
+fn parse_tail_with_offsets(harness: HarnessTranscript, path: &Path) -> Vec<(u64, TurnEvent)> {
     let mut out = Vec::new();
-    for line in read_tail_lines(path) {
+    for (offset, line) in read_tail_lines(path) {
         let Ok(val) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        let mut parsed = Vec::new();
         match harness {
-            HarnessTranscript::Claude => parse_claude_line(&val, &mut out),
-            HarnessTranscript::Codex => parse_codex_line(&val, &mut out),
-            HarnessTranscript::Antigravity => parse_antigravity_line(&val, &mut out),
+            HarnessTranscript::Claude => parse_claude_line(&val, &mut parsed),
+            HarnessTranscript::Codex => parse_codex_line(&val, &mut parsed),
+            HarnessTranscript::Antigravity => parse_antigravity_line(&val, &mut parsed),
+        }
+        for ev in parsed {
+            out.push((offset, ev));
         }
     }
     out
+}
+
+/// Lê a cauda do transcript do harness e extrai os eventos mínimos para o gate de verificação.
+pub fn parse_tail(harness: HarnessTranscript, path: &Path) -> Vec<TurnEvent> {
+    parse_tail_with_offsets(harness, path)
+        .into_iter()
+        .map(|(_, ev)| ev)
+        .collect()
 }
 
 fn fnv1a_hex(text: &str) -> String {
@@ -600,13 +634,14 @@ pub fn check_stop(
         return None;
     }
     let transcript = transcript_path?;
-    let events = parse_tail(harness, transcript);
+    let located = parse_tail_with_offsets(harness, transcript);
+    let events: Vec<TurnEvent> = located.iter().map(|(_, ev)| ev.clone()).collect();
     let reason = decide_turn(&events)?;
-    let (last_idx, last_user) = events.iter().enumerate().rev().find_map(|(i, ev)| match ev {
-        TurnEvent::User(text) if !text.trim().is_empty() => Some((i, text.as_str())),
+    let (line_offset, last_user) = located.iter().rev().find_map(|(offset, ev)| match ev {
+        TurnEvent::User(text) if !text.trim().is_empty() => Some((*offset, text.as_str())),
         _ => None,
     })?;
-    let fingerprint = fnv1a_hex(&format!("{last_idx}:{last_user}"));
+    let fingerprint = fnv1a_hex(&format!("{line_offset}:{last_user}"));
     match already_blocked_once(home, session_key, &fingerprint) {
         Ok(true) | Err(_) => return None,
         Ok(false) => {}
@@ -843,5 +878,32 @@ mod tests {
             ]),
             None
         );
+
+        // 6. Bloco injetado [regras de coordenação] não dispara falso positivo em retorno não técnico.
+        assert_eq!(
+            decide_turn(&[
+                TurnEvent::User(format!(
+                    "[de: f1] [filha] Entendido, vou começar.\n\n{}\n[coord: nenhuma outra filha ativa aqui]",
+                    coord_marker::coordinator_rules_text()
+                )),
+                TurnEvent::Assistant("Combinado.".into()),
+            ]),
+            None
+        );
+
+        // 7. Claude isMeta / isSidechain após [filha] não burlam o gate.
+        let claude_meta = home.path().join("claude-meta.jsonl");
+        fs::write(
+            &claude_meta,
+            format!(
+                "{}\n{}\n{}\n{}\n",
+                json!({"type":"user","message":{"content":"[de: f1] [filha] Corrigi src/a.rs"}}),
+                json!({"type":"user","isMeta":true,"message":{"content":"<local-command-caveat>x</local-command-caveat>"}}),
+                json!({"type":"user","isSidechain":true,"message":{"content":"subagente"}}),
+                json!({"type":"assistant","message":{"content":[{"type":"text","text":"Tudo pronto!"}]}}),
+            ),
+        )
+        .unwrap();
+        assert!(check_stop(home.path(), HarnessTranscript::Claude, "s-claude-meta", Some(&claude_meta), false).is_some());
     }
 }

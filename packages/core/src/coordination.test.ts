@@ -9,54 +9,84 @@ import {
 } from './coordination';
 import type { ChatEvent } from './types';
 
-function ev(partial: Partial<ChatEvent> & Pick<ChatEvent, 'kind'>): ChatEvent {
-  return { id: partial.id ?? 'e1', ...partial };
-}
-
 describe('coordination markers and O(1) filter', () => {
-  it('identifica e limpa prefixo [coord-interno] sem falsos positivos', () => {
-    expect(isInternalCoordReply('[coord-interno] conferindo diff')).toBe(true);
-    expect(isInternalCoordReply('  [coord-interno]: aguardando')).toBe(true);
-    expect(isInternalCoordReply('Resumo final [coord-interno]')).toBe(false);
-    expect(stripInternalCoordPrefix('[coord-interno] — ok')).toBe('ok');
-  });
+  it('detects and strips [coord-interno] and buffers partial prefixes during streaming', () => {
+    expect(isInternalCoordReply('[coord-interno] aguardando irmãs')).toBe(true);
+    expect(isInternalCoordReply('  [coord-interno]: conferindo')).toBe(true);
+    expect(isInternalCoordReply('Resposta final verificada.')).toBe(false);
 
-  it('segura prévia ao vivo só enquanto o começo é prefixo parcial de [coord-interno]', () => {
+    expect(stripInternalCoordPrefix('[coord-interno] aguardando irmãs')).toBe('aguardando irmãs');
+    expect(stripInternalCoordPrefix('[coord-interno]: conferindo')).toBe('conferindo');
+
     expect(needsCoordPrefixBuffer('[')).toBe(true);
     expect(needsCoordPrefixBuffer('[coord-')).toBe(true);
+    expect(needsCoordPrefixBuffer('   ')).toBe(true);
     expect(needsCoordPrefixBuffer('[coord-interno]')).toBe(false);
-    expect(needsCoordPrefixBuffer('[de: filha]')).toBe(false);
-    expect(needsCoordPrefixBuffer('texto normal')).toBe(false);
+    expect(needsCoordPrefixBuffer('[outro]')).toBe(false);
+    expect(needsCoordPrefixBuffer('Olá')).toBe(false);
   });
 
-  it('oculta apenas [de: ...] [filha] e [coord-interno], mantendo ferramentas e pares horizontais', () => {
-    expect(parseChildPeerMessage('[de: dev-api] [filha] Pronto em src/a.rs')).toEqual({
+  it('parses [de: <filha>] [filha] and strips server metadata', () => {
+    const raw = '[de: dev-api] [filha] Rota pronta.\n\n[regras de coordenação]\n- Regra\n[coord: nenhuma outra filha ativa aqui]';
+    expect(parseChildPeerMessage(raw)).toEqual({
       sender: 'dev-api',
-      body: 'Pronto em src/a.rs',
+      body: 'Rota pronta.',
     });
-    expect(parseChildPeerMessage('[de: par] [contrato] oi')).toBeNull();
-    expect(isHiddenCoordinationEvent(ev({ kind: 'user_msg', text: '[de: dev-api] [filha] Pronto' }))).toBe(true);
-    expect(isHiddenCoordinationEvent(ev({ kind: 'user_msg', text: '[de: par] [contrato] oi' }))).toBe(false);
-    expect(isHiddenCoordinationEvent(ev({ kind: 'assistant_msg', text: '[coord-interno] verificando' }))).toBe(true);
-    expect(isHiddenCoordinationEvent(ev({ kind: 'assistant_msg', text: 'Entrega verificada ao dono.' }))).toBe(false);
-    expect(isHiddenCoordinationEvent(ev({ kind: 'tool_use', tool_name: 'Read' }))).toBe(false);
+    expect(parseChildPeerMessage('[de: par] [contrato] Mensagem horizontal')).toBeNull();
   });
 
-  it('monta feed bilateral com retornos, notas internas e envios às filhas', () => {
+  it('hides only [filha] returns and [coord-interno] replies', () => {
+    expect(isHiddenCoordinationEvent({ kind: 'user_msg', text: '[de: dev-api] [filha] ok' })).toBe(true);
+    expect(isHiddenCoordinationEvent({ kind: 'assistant_msg', text: '[coord-interno] checando' })).toBe(true);
+    expect(isHiddenCoordinationEvent({ kind: 'user_msg', text: '[de: par] [contrato] oi' })).toBe(false);
+    expect(isHiddenCoordinationEvent({ kind: 'assistant_msg', text: 'Entrega final' })).toBe(false);
+    expect(isHiddenCoordinationEvent({ kind: 'tool_use', text: 'Read' })).toBe(false);
+  });
+
+  it('builds bilateral feed from real Hangar MCP payloads and avoids false error alerts', () => {
     const events: ChatEvent[] = [
-      ev({ id: '1', kind: 'tool_use', tool_name: 'mcp__hangar__new_session', tool_input: { name: 'dev-api', initial_prompt: 'Faça a rota' } }),
-      ev({ id: '2', kind: 'user_msg', text: '[de: dev-api] [filha] pergunta (interaction_id q1): qual porta?' }),
-      ev({ id: '3', kind: 'tool_use', tool_name: 'mcp__hangar__child_answer', tool_input: { session: 'dev-api', answer: '8765' } }),
-      ev({ id: '4', kind: 'assistant_msg', text: '[coord-interno] respondi a porta para dev-api' }),
-      ev({ id: '5', kind: 'assistant_msg', text: 'Tudo pronto e conferido!' }),
+      {
+        id: '1',
+        kind: 'tool_use',
+        tool_name: 'mcp__hangar__new_session',
+        tool_input: { nome: 'api', initial_prompt: 'Confira a rota' },
+        ts: 100,
+      },
+      {
+        id: '2',
+        kind: 'user_msg',
+        text: '[de: api] [filha] Corrigi o erro em src/routes.rs e nenhum teste falhou.\n\n[coord: nenhuma outra filha ativa aqui]',
+        ts: 110,
+      },
+      {
+        id: '3',
+        kind: 'tool_use',
+        tool_name: 'mcp__hangar__send',
+        tool_input: { alvo: 'api', texto: 'Adicione teste de borda' },
+        ts: 120,
+      },
+      {
+        id: '4',
+        kind: 'tool_use',
+        tool_name: 'mcp__hangar__child_answer',
+        tool_input: { alvo: 'remota::ui', interaction_id: 'q1', answers: [{ kind: 'choice', labels: ['Omita o campo'] }] },
+        ts: 125,
+      },
+      {
+        id: '5',
+        kind: 'assistant_msg',
+        text: '[coord-interno] aguardando irmã',
+        ts: 130,
+      },
     ];
-    const { items, hiddenCount } = buildCoordinationFeed(events, new Set(['dev-api']));
+    const { items, hiddenCount } = buildCoordinationFeed(events, new Set());
     expect(hiddenCount).toBe(2);
-    expect(items.map((x) => [x.kind, x.child, x.alert])).toEqual([
-      ['to_child', 'dev-api', undefined],
-      ['from_child', 'dev-api', 'question'],
-      ['to_child', 'dev-api', undefined],
-      ['internal', undefined, undefined],
+    expect(items.map((i) => [i.kind, i.child, i.text, i.alert])).toEqual([
+      ['to_child', 'api', 'Confira a rota', undefined],
+      ['from_child', 'api', 'Corrigi o erro em src/routes.rs e nenhum teste falhou.', undefined],
+      ['to_child', 'api', 'Adicione teste de borda', undefined],
+      ['to_child', 'remota::ui', 'Omita o campo', undefined],
+      ['internal', undefined, 'aguardando irmã', undefined],
     ]);
   });
 });

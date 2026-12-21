@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { Modal, Pressable, ScrollView, Switch, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -63,6 +63,11 @@ export const CoordinationFloat = memo(function CoordinationFloat({
   const [selectedTab, setSelectedTab] = useState<string | null>(null);
 
   const sessionKey = `${serverId}::${sessionName}`;
+  useEffect(() => {
+    setOpen(false);
+    setSelectedTab(null);
+  }, [sessionKey]);
+
   const showAll = useCoordinationBeta((s) => Boolean(s.showAllBySession[sessionKey]));
   const toggleShowAll = useCoordinationBeta((s) => s.toggleShowAll);
 
@@ -126,7 +131,7 @@ export const CoordinationFloat = memo(function CoordinationFloat({
   const activeTab = selectedTab && childNames.includes(selectedTab) ? selectedTab : null;
   const visibleItems = activeTab ? items.filter((i) => i.child === activeTab) : items;
   const selectedLive = activeTab ? liveByName.get(activeTab) : undefined;
-  const streamingInternal = Boolean(preview && isInternalCoordReply(preview));
+  const streamingInternal = !activeTab && Boolean(preview && isInternalCoordReply(preview));
 
   const subTarget = selectedLive ?? (activeTab ? undefined : (errorChild ?? questionChild));
   let subDotColor = theme.tokens.status.success;
@@ -443,35 +448,35 @@ export const CoordinationFloat = memo(function CoordinationFloat({
 const styles = StyleSheet.create((theme) => ({
   anchor: {
     position: 'absolute',
-    left: 24,
+    left: theme.base.space[6],
     zIndex: 8,
   },
   pill: {
     height: 32,
-    borderRadius: 16,
+    borderRadius: theme.base.radius.full,
     borderWidth: 1,
-    paddingHorizontal: 10,
+    paddingHorizontal: theme.base.space[3],
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: theme.base.space[1.5],
   },
   dot: {
     width: 7,
     height: 7,
-    borderRadius: 3.5,
+    borderRadius: theme.base.radius.full,
   },
   pillText: {
-    fontSize: 13,
-    fontWeight: '500',
+    ...theme.type.meta,
+    fontWeight: theme.base.weight.medium,
   },
   pillSignal: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: theme.base.space[1],
   },
   pillSignalText: {
-    fontSize: 12,
-    fontWeight: '500',
+    ...theme.type.caption,
+    fontWeight: theme.base.weight.medium,
   },
   divider: {
     width: 1,
@@ -480,10 +485,10 @@ const styles = StyleSheet.create((theme) => ({
   pillStat: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: theme.base.space[1],
   },
   pillStatText: {
-    fontSize: 12,
+    ...theme.type.caption,
   },
   backdrop: {
     flex: 1,
@@ -491,17 +496,17 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'flex-end',
   },
   sheet: {
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
+    borderTopLeftRadius: theme.base.radius.xl,
+    borderTopRightRadius: theme.base.radius.xl,
     borderTopWidth: 1,
     overflow: 'hidden',
   },
   handle: {
     width: 34,
     height: 4,
-    borderRadius: 2,
+    borderRadius: theme.base.radius.full,
     alignSelf: 'center',
-    marginTop: 8,
+    marginTop: theme.base.space[2],
   },
   sheetHeader: {
     flexDirection: 'row',
@@ -518,8 +523,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.base.space[2],
   },
   sheetTitle: {
-    fontSize: 15,
-    fontWeight: '600',
+    ...theme.type.control,
   },
   headerRight: {
     flexDirection: 'row',
@@ -527,7 +531,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.base.space[2],
   },
   headerMeta: {
-    fontSize: 12,
+    ...theme.type.caption,
   },
   closeBtn: {
     minWidth: 44,
@@ -550,38 +554,38 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
+    gap: theme.base.space[1.5],
+    paddingHorizontal: theme.base.space[3],
     borderBottomWidth: 2,
   },
   tabText: {
-    fontSize: 13,
-    fontWeight: '600',
+    ...theme.type.meta,
+    fontWeight: theme.base.weight.semibold,
     maxWidth: 130,
   },
   subhead: {
     minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: theme.base.space[2],
     paddingHorizontal: theme.base.space[4],
     borderBottomWidth: 1,
   },
   subheadText: {
     flex: 1,
-    fontSize: 12,
+    ...theme.type.caption,
   },
   openSessionBtn: {
     minHeight: 44,
     minWidth: 44,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 6,
+    gap: theme.base.space[1],
+    paddingHorizontal: theme.base.space[1.5],
   },
   openSessionText: {
-    fontSize: 12,
-    fontWeight: '600',
+    ...theme.type.caption,
+    fontWeight: theme.base.weight.semibold,
   },
   feed: {
     flexShrink: 1,
@@ -593,15 +597,15 @@ const styles = StyleSheet.create((theme) => ({
   empty: {
     textAlign: 'center',
     paddingVertical: theme.base.space[6],
-    fontSize: 13,
+    ...theme.type.meta,
   },
   entry: {
     position: 'relative',
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: 10,
-    paddingTop: 9,
-    paddingBottom: 6,
+    gap: theme.base.space[3],
+    paddingTop: theme.base.space[2],
+    paddingBottom: theme.base.space[1.5],
   },
   rail: {
     position: 'absolute',
@@ -613,32 +617,31 @@ const styles = StyleSheet.create((theme) => ({
   sym: {
     width: 21,
     height: 21,
-    borderRadius: 10.5,
+    borderRadius: theme.base.radius.full,
     alignItems: 'center',
     justifyContent: 'center',
   },
   entryCopy: {
     flex: 1,
-    gap: 2,
+    gap: theme.base.space[0.5],
   },
   entryHead: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     minHeight: 21,
-    gap: 8,
+    gap: theme.base.space[2],
   },
   entryDir: {
     flex: 1,
-    fontSize: 12,
-    fontWeight: '600',
+    ...theme.type.caption,
+    fontWeight: theme.base.weight.semibold,
   },
   entryTime: {
-    fontSize: 11,
+    ...theme.type.caption,
   },
   entryText: {
-    fontSize: 14,
-    lineHeight: 20,
+    ...theme.type.meta,
   },
   footer: {
     minHeight: 48,
@@ -650,6 +653,6 @@ const styles = StyleSheet.create((theme) => ({
     borderTopWidth: 1,
   },
   footerLabel: {
-    fontSize: 13,
+    ...theme.type.meta,
   },
 }));

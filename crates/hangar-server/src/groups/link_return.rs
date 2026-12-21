@@ -1130,13 +1130,28 @@ pub(crate) fn user_request(e: &ChatEvent) -> bool {
     !hangar_auto_continue::text::is_auto_continue(&stripped)
 }
 
+/// Pedido que inicia o turno da filha (com Beta ligado em coordenadora aninhada, ignora retornos `[filha]`
+/// de netas para que a janela de leitura alcance o pedido original do avô).
+fn origin_user_request(e: &ChatEvent, beta: bool) -> bool {
+    if !user_request(e) {
+        return false;
+    }
+    if beta
+        && let Some(text) = e.text.as_deref()
+        && hangar_delegation::coord_marker::is_child_peer_message(text)
+    {
+        return false;
+    }
+    true
+}
+
 /// Lê para trás crescendo a janela até achar a última mensagem do usuário. `Err` = não achada no teto de
 /// `max_read` bytes, com a cauda lida.
-fn read_turn(mut read: impl FnMut(usize) -> io::Result<Vec<ChatEvent>>, file_len: u64, max_read: u64) -> io::Result<Result<Turn, Vec<ChatEvent>>> {
+fn read_turn_with(mut read: impl FnMut(usize) -> io::Result<Vec<ChatEvent>>, file_len: u64, max_read: u64, beta: bool) -> io::Result<Result<Turn, Vec<ChatEvent>>> {
     let mut events = Vec::new();
     for limit in WINDOWS {
         events = read(limit)?;
-        let has_user = events.iter().any(user_request);
+        let has_user = events.iter().any(|e| origin_user_request(e, beta));
         // Menos eventos que o pedido: a leitura parou no começo do arquivo ou no teto de bytes.
         let exhausted = events.len() < limit;
         if has_user || exhausted {
@@ -1145,6 +1160,11 @@ fn read_turn(mut read: impl FnMut(usize) -> io::Result<Vec<ChatEvent>>, file_len
         }
     }
     Ok(Err(events))
+}
+
+#[cfg(test)]
+fn read_turn(read: impl FnMut(usize) -> io::Result<Vec<ChatEvent>>, file_len: u64, max_read: u64) -> io::Result<Result<Turn, Vec<ChatEvent>>> {
+    read_turn_with(read, file_len, max_read, false)
 }
 
 /// O que a leitura do fim da conversa da filha achou.
@@ -1383,12 +1403,12 @@ fn report(st: &AppState, child: &str, code: &str, reason: &'static str, detail: 
 }
 
 /// `known`: a varredura já feita para esta mesma resposta. Volta a feita agora, para ser guardada.
-fn read_history(provider: Provider, jsonl: &Path, max_read: u64, known: Option<&Scanned>) -> io::Result<(TurnRead, Option<Scanned>)> {
+fn read_history_with(provider: Provider, jsonl: &Path, max_read: u64, known: Option<&Scanned>, beta: bool) -> io::Result<(TurnRead, Option<Scanned>)> {
     let meta = std::fs::metadata(jsonl);
     let file_len = meta.as_ref().map_or(u64::MAX, |m| m.len());
-    let tail = match read_turn(|limit| merged_history_capped(&HistoryRequest {
+    let tail = match read_turn_with(|limit| merged_history_capped(&HistoryRequest {
         provider, jsonl: jsonl.to_path_buf(), queue: None, limit: Some(limit), tail_window: TAIL_WINDOW,
-    }, max_read), file_len, max_read)? {
+    }, max_read), file_len, max_read, beta)? {
         Ok(turn) => return Ok((TurnRead::Found(turn), None)),
         Err(tail) => tail,
     };
@@ -1404,13 +1424,18 @@ fn read_history(provider: Provider, jsonl: &Path, max_read: u64, known: Option<&
     // Turno maior que o teto (horas de prints): só o pedido é procurado antes da cauda, sem ler o resto.
     let scanned = match known {
         Some(scanned) => scanned.clone(),
-        None => history::last_event_before(provider, jsonl, before.saturating_sub(max_read.saturating_mul(SCAN_REACH)), before, user_request)?,
+        None => history::last_event_before(provider, jsonl, before.saturating_sub(max_read.saturating_mul(SCAN_REACH)), before, |e| origin_user_request(e, beta))?,
     };
     let read = match scanned.clone() {
         Some(asked) => TurnRead::Found(Turn { events: std::iter::once(asked).chain(tail).collect(), whole: false }),
         None => TurnRead::Unchecked(tail),
     };
     Ok((read, Some(scanned)))
+}
+
+#[cfg(test)]
+fn read_history(provider: Provider, jsonl: &Path, max_read: u64, known: Option<&Scanned>) -> io::Result<(TurnRead, Option<Scanned>)> {
+    read_history_with(provider, jsonl, max_read, known, false)
 }
 
 /// Pedido achado pela varredura, por filha, para a resposta (`last_reply_at`) e o transcript em que foi achado. O
@@ -1441,9 +1466,9 @@ fn keep_scan(child: &str, reply_at: Option<f64>, jsonl: &Path, scanned: Option<S
 }
 
 /// Lê o turno e guarda a varredura feita para a resposta `reply_at`.
-fn read_child(child: &str, provider: Provider, jsonl: &Path, reply_at: Option<f64>, max_read: u64) -> io::Result<TurnRead> {
+fn read_child(child: &str, provider: Provider, jsonl: &Path, reply_at: Option<f64>, max_read: u64, beta: bool) -> io::Result<TurnRead> {
     let known = known_scan(child, reply_at, jsonl);
-    let (read, scanned) = read_history(provider, jsonl, max_read, known.as_ref())?;
+    let (read, scanned) = read_history_with(provider, jsonl, max_read, known.as_ref(), beta)?;
     keep_scan(child, reply_at, jsonl, scanned);
     Ok(read)
 }
@@ -1451,7 +1476,7 @@ fn read_child(child: &str, provider: Provider, jsonl: &Path, reply_at: Option<f6
 /// O fim da conversa da filha pela mesma leitura do retorno, para o `child_status`: os eventos e se o pedido do
 /// turno foi achado. `None` = pedido fora do teto sem varredura possível (provedor, transcript, cauda).
 pub(crate) fn child_turn(child: &str, provider: Provider, jsonl: &Path, reply_at: Option<f64>) -> io::Result<Option<(Vec<ChatEvent>, bool)>> {
-    Ok(match read_child(child, provider, jsonl, reply_at, MAX_READ)? {
+    Ok(match read_child(child, provider, jsonl, reply_at, MAX_READ, false)? {
         TurnRead::Found(turn) => Some((turn.events, true)),
         TurnRead::Unchecked(tail) => Some((tail, false)),
         TurnRead::Unknown(_) => None,
@@ -1470,7 +1495,8 @@ async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at:
     };
     let jsonl = PathBuf::from(jsonl);
     let name = child.to_owned();
-    let read = match blocking(move || read_child(&name, provider, &jsonl, Some(reply_at), MAX_READ)).await {
+    let beta = check.coordination_beta;
+    let read = match blocking(move || read_child(&name, provider, &jsonl, Some(reply_at), MAX_READ, beta)).await {
         Ok(read) => read,
         Err(e) => {
             report(st, child, "link_return_history_failed", "histórico da filha ilegível", &io_kind(&e));
@@ -2077,9 +2103,9 @@ mod tests {
         let (_dir, path) = transcript(claude_turn(Some("[de: pai] tira os prints"), 20));
         let first = |read: TurnRead| found(read).events[0].text.clone();
         keep_scan("filha-cache-teste", Some(1.0), &path, Some(Some(ev(ChatKind::UserMsg, "[de: pai] guardado"))));
-        let cached = read_child("filha-cache-teste", Provider::Claude, &path, Some(1.0), SMALL_CAP).unwrap();
+        let cached = read_child("filha-cache-teste", Provider::Claude, &path, Some(1.0), SMALL_CAP, false).unwrap();
         assert_eq!(first(cached).as_deref(), Some("[de: pai] guardado"), "veio da varredura guardada");
-        let fresh = read_child("filha-cache-teste", Provider::Claude, &path, Some(2.0), SMALL_CAP).unwrap();
+        let fresh = read_child("filha-cache-teste", Provider::Claude, &path, Some(2.0), SMALL_CAP, false).unwrap();
         assert_eq!(first(fresh).as_deref(), Some("[de: pai] tira os prints"), "outra resposta varre de novo");
         assert!(known_scan("filha-cache-teste", Some(2.0), &path).is_some_and(|s| s.is_some()), "e guarda a nova");
         keep_scan("filha-cache-teste", None, &path, None);

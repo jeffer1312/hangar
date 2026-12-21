@@ -81,10 +81,34 @@ fn classify_alert(body: &str) -> Option<AlertKind> {
     if lower.contains("pergunta (interaction_id") || lower.contains("está esperando resposta") {
         return Some(AlertKind::Question);
     }
-    if lower.contains("não voltou sozinha") || lower.contains("erro") || lower.contains("falhou") {
+    if lower.contains("não voltou sozinha") || lower.contains("não pôde ser conferida") {
         return Some(AlertKind::Error);
     }
     None
+}
+
+fn summarize_answers(val: &serde_json::Value) -> Option<String> {
+    let items = val.as_array()?;
+    let mut parts = Vec::new();
+    for item in items {
+        if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            parts.push(s.to_owned());
+            continue;
+        }
+        if let Some(obj) = item.as_object() {
+            if let Some(v) = obj.get("value").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                parts.push(v.to_owned());
+            } else if let Some(labels) = obj.get("labels").and_then(|v| v.as_array()) {
+                let joined: Vec<&str> = labels.iter().filter_map(|v| v.as_str()).filter(|s| !s.trim().is_empty()).collect();
+                if !joined.is_empty() {
+                    parts.push(joined.join(", "));
+                }
+            } else if let Some(label) = obj.get("label").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                parts.push(label.to_owned());
+            }
+        }
+    }
+    if parts.is_empty() { None } else { Some(parts.join(" · ")) }
 }
 
 fn outbound_child_call(event: &ChatEvent) -> Option<(String, String, OutboundKind)> {
@@ -100,18 +124,26 @@ fn outbound_child_call(event: &ChatEvent) -> Option<(String, String, OutboundKin
         _ => return None,
     };
     let input = event.tool_input.as_ref()?;
-    let child = ["session", "name", "sessao", "child", "filha"]
+    let raw_child = ["alvo", "nome", "session", "name", "sessao", "child", "filha"]
         .iter()
         .find_map(|k| input.get(*k).and_then(|v| v.as_str()))
         .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_owned();
-    let text = ["message", "text", "prompt", "initial_prompt", "answer", "resposta"]
+        .filter(|s| !s.is_empty())?;
+    let child = if kind == OutboundKind::NewSession
+        && !raw_child.contains("::")
+        && let Some(machine) = input.get("machine").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty())
+    {
+        format!("{machine}::{raw_child}")
+    } else {
+        raw_child.to_owned()
+    };
+    let text = ["texto", "initial_prompt", "message", "text", "prompt", "answer", "resposta"]
         .iter()
         .find_map(|k| input.get(*k).and_then(|v| v.as_str()))
         .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_owned();
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| input.get("answers").and_then(summarize_answers))?;
     Some((child, text, kind))
 }
 
@@ -227,15 +259,6 @@ impl Hangar {
         is_internal_coord_reply(text) || needs_coord_prefix_buffer(text)
     }
 
-    /// Indica se a conversa aberta mostra a pílula/painel flutuante de coordenação (reserva folga inferior na lista).
-    pub(super) fn has_coordination_float(&self) -> bool {
-        if !self.coordination_beta_enabled() {
-            return false;
-        }
-        let (children, items, _) = self.collect_coordination_data();
-        !children.is_empty() || !items.is_empty()
-    }
-
     /// Fecha o painel flutuante pelo Esc; devolve `true` se estava aberto.
     pub(super) fn close_coord_float(&mut self) -> bool {
         if self.coord_float.open {
@@ -248,7 +271,8 @@ impl Hangar {
 
     /// Coleta filhas vivas (locais e remotas) e o feed bilateral em duas passadas para não perder
     /// os envios iniciais (`new_session`/`send`) feitos antes do primeiro retorno de filhas encerradas.
-    fn collect_coordination_data(&self) -> (Vec<ChildSummary>, Vec<FeedItem>, usize) {
+    /// Quando `need_items == false` (painel fechado), evita alocar e formatar `FeedItem` a cada quadro.
+    fn collect_coordination_data(&self, need_items: bool) -> (Vec<ChildSummary>, Vec<FeedItem>, usize) {
         let Some(selected) = &self.selected else {
             return (Vec::new(), Vec::new(), 0);
         };
@@ -322,7 +346,7 @@ impl Hangar {
             }
         }
 
-        // Passada 2: montar o feed bilateral em ordem cronológica completa.
+        // Passada 2: montar o feed bilateral em ordem cronológica completa (ou só contar quando o painel está fechado).
         let mut items = Vec::new();
         let mut hidden_count = 0usize;
 
@@ -335,8 +359,8 @@ impl Hangar {
             {
                 hidden_count += 1;
                 let sender = peer.from.to_owned();
-                let body = strip_coord_metadata(&peer.body).to_owned();
-                let alert = classify_alert(&body);
+                let body = strip_coord_metadata(&peer.body);
+                let alert = classify_alert(body);
                 live_children.entry(sender.clone()).or_insert_with(|| ChildSummary {
                     name: sender.clone(),
                     target: None,
@@ -344,13 +368,15 @@ impl Hangar {
                     has_question: alert == Some(AlertKind::Question),
                     has_error: alert == Some(AlertKind::Error),
                 });
-                items.push(FeedItem {
-                    kind: FeedKind::FromChild,
-                    child: Some(sender),
-                    text: body,
-                    ts: format_clock(ev.ts),
-                    alert,
-                });
+                if need_items {
+                    items.push(FeedItem {
+                        kind: FeedKind::FromChild,
+                        child: Some(sender),
+                        text: body.to_owned(),
+                        ts: format_clock(ev.ts),
+                        alert,
+                    });
+                }
                 continue;
             }
             if ev.kind == "assistant_msg"
@@ -358,16 +384,19 @@ impl Hangar {
                 && let Some(clean) = strip_internal_coord_prefix(text)
             {
                 hidden_count += 1;
-                items.push(FeedItem {
-                    kind: FeedKind::Internal,
-                    child: None,
-                    text: clean.to_owned(),
-                    ts: format_clock(ev.ts),
-                    alert: None,
-                });
+                if need_items {
+                    items.push(FeedItem {
+                        kind: FeedKind::Internal,
+                        child: None,
+                        text: clean.to_owned(),
+                        ts: format_clock(ev.ts),
+                        alert: None,
+                    });
+                }
                 continue;
             }
-            if let Some((child, text, kind)) = outbound_child_call(ev)
+            if need_items
+                && let Some((child, text, kind)) = outbound_child_call(ev)
                 && known_names.contains(&child)
             {
                 live_children.entry(child.clone()).or_insert_with(|| ChildSummary {
@@ -399,8 +428,8 @@ impl Hangar {
         }
         let selected = self.selected.as_ref()?.clone();
         let session_target = Target::new(&self.open_server(), &selected.name);
-        let (children, items, hidden_count) = self.collect_coordination_data();
-        if children.is_empty() && items.is_empty() {
+        let (children, items, hidden_count) = self.collect_coordination_data(self.coord_float.open);
+        if children.is_empty() && items.is_empty() && hidden_count == 0 {
             self.coord_float.open = false;
             return None;
         }
@@ -586,7 +615,8 @@ impl Hangar {
             .filter_map(|c| c.target.as_ref().map(|t| (c.name.as_str(), t.clone())))
             .collect();
 
-        let streaming_internal = self.preview_hidden_by_coord()
+        let streaming_internal = active_tab.is_none()
+            && self.preview_hidden_by_coord()
             && is_internal_coord_reply(&self.chat.preview.text);
         let streaming_body = streaming_internal
             .then(|| strip_internal_coord_prefix(&self.chat.preview.text).unwrap_or("").to_owned());

@@ -125,7 +125,7 @@ fn codex_personal_script_named_like_an_old_hook_stays() {
         "UserPromptSubmit": [{"hooks": [{"type": "command", "command": nav}]}],
     }});
     codex_hooks::reconcile(&mut data, Path::new(PROGRAM), ALLOW, false);
-    assert_eq!(commands(&data, "Stop"), vec![state.to_owned()]);
+    assert_eq!(commands(&data, "Stop"), vec![state.to_owned(), codex_hooks::command(Path::new(PROGRAM), "coord-stop-hook", false, false)]);
     assert_eq!(commands(&data, "UserPromptSubmit"), vec![nav.to_owned(), codex_hooks::command(Path::new(PROGRAM), "nav-hook", false, false)]);
 }
 

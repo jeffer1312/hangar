@@ -105,14 +105,14 @@ export interface CoordinationFeedItem {
   child?: string;
   text: string;
   ts?: number | null;
-  /** Indica alerta de pergunta ou erro vindo da filha. */
+  /** Indica alerta de pergunta ou erro estrutural vindo da filha. */
   alert?: 'question' | 'error';
 }
 
 function classifyChildAlert(body: string): 'question' | 'error' | undefined {
   const lower = body.toLowerCase();
   if (lower.includes('pergunta (interaction_id') || lower.includes('está esperando resposta')) return 'question';
-  if (lower.includes('não voltou sozinha') || lower.includes('erro') || lower.includes('falhou')) return 'error';
+  if (lower.includes('não voltou sozinha') || lower.includes('não pôde ser conferida')) return 'error';
   return undefined;
 }
 
@@ -124,6 +124,29 @@ function pickString(input: Record<string, unknown>, keys: readonly string[]): st
   return '';
 }
 
+function summarizeAnswers(raw: unknown): string {
+  if (!Array.isArray(raw)) return '';
+  const parts: string[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim().length > 0) {
+      parts.push(item.trim());
+      continue;
+    }
+    if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      if (typeof obj.value === 'string' && obj.value.trim().length > 0) {
+        parts.push(obj.value.trim());
+      } else if (Array.isArray(obj.labels)) {
+        const labels = obj.labels.filter((l): l is string => typeof l === 'string' && l.trim().length > 0);
+        if (labels.length > 0) parts.push(labels.join(', '));
+      } else if (typeof obj.label === 'string' && obj.label.trim().length > 0) {
+        parts.push(obj.label.trim());
+      }
+    }
+  }
+  return parts.join(' · ');
+}
+
 function extractOutboundChildCall(
   ev: ChatEvent,
 ): { child: string; text: string; outboundKind: CoordinationOutboundKind } | null {
@@ -133,9 +156,12 @@ function extractOutboundChildCall(
   if (short !== 'send' && short !== 'new_session' && short !== 'child_answer') return null;
   if (!ev.tool_input || typeof ev.tool_input !== 'object') return null;
   const input = ev.tool_input as Record<string, unknown>;
-  const child = pickString(input, ['session', 'name', 'sessao', 'child', 'filha']);
-  if (!child) return null;
-  const text = pickString(input, ['message', 'text', 'prompt', 'initial_prompt', 'answer', 'resposta']);
+  const rawChild = pickString(input, ['alvo', 'nome', 'session', 'name', 'sessao', 'child', 'filha']);
+  if (!rawChild) return null;
+  const machine = short === 'new_session' && !rawChild.includes('::') ? pickString(input, ['machine']) : '';
+  const child = machine ? `${machine}::${rawChild}` : rawChild;
+  const text = pickString(input, ['texto', 'initial_prompt', 'message', 'text', 'prompt', 'answer', 'resposta'])
+    || summarizeAnswers(input.answers);
   if (!text) return null;
   return { child, text, outboundKind: short };
 }

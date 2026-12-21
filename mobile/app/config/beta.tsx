@@ -29,6 +29,7 @@ export default function BetaSettings() {
 
   const load = useCallback(() => {
     const req = ++generation.current;
+    setSaving(false);
     if (!server) {
       setEnabled(null);
       setError(null);
@@ -36,11 +37,12 @@ export default function BetaSettings() {
     }
     setEnabled(null);
     setError(null);
+    const serverId = server.id;
     void getCoordinationBeta(server)
       .then((res) => {
+        useCoordinationBeta.getState().setServerEnabled(serverId, res.enabled);
         if (generation.current !== req) return;
         setEnabled(res.enabled);
-        useCoordinationBeta.getState().setServerEnabled(server.id, res.enabled);
       })
       .catch((err) => {
         if (generation.current !== req) return;
@@ -57,6 +59,7 @@ export default function BetaSettings() {
   const toggle = (next: boolean) => {
     if (!server || saving || enabled === null) return;
     const req = ++generation.current;
+    const serverId = server.id;
     haptic.selection();
     const prev = enabled;
     setEnabled(next);
@@ -64,9 +67,9 @@ export default function BetaSettings() {
     setError(null);
     void saveCoordinationBeta(server, next)
       .then((res) => {
+        useCoordinationBeta.getState().setServerEnabled(serverId, res.enabled);
         if (generation.current !== req) return;
         setEnabled(res.enabled);
-        useCoordinationBeta.getState().setServerEnabled(server.id, res.enabled);
         haptic.success();
       })
       .catch((err) => {
@@ -120,8 +123,7 @@ export default function BetaSettings() {
 
 const styles = StyleSheet.create((theme) => ({
   lead: {
-    fontSize: 14,
-    lineHeight: 20,
+    ...theme.type.meta,
     paddingHorizontal: theme.base.space[1],
   },
   card: {
@@ -138,15 +140,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   textWrap: {
     flex: 1,
-    gap: 4,
+    gap: theme.base.space[1],
   },
   label: {
-    fontSize: 15,
-    fontWeight: '600',
+    ...theme.type.control,
   },
   hint: {
-    fontSize: 13,
-    lineHeight: 18,
+    ...theme.type.meta,
   },
   retryBtn: {
     minHeight: 44,
@@ -154,7 +154,7 @@ const styles = StyleSheet.create((theme) => ({
     alignSelf: 'flex-start',
   },
   retryText: {
-    fontSize: 13,
-    fontWeight: '600',
+    ...theme.type.meta,
+    fontWeight: theme.base.weight.semibold,
   },
 }));

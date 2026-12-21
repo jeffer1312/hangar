@@ -74,6 +74,17 @@ pub fn coordinator_rules_text() -> &'static str {
 - Comece respostas internas (enquanto verifica, corrige ou aguarda irmãs) com `[coord-interno]`: elas ficam no painel de coordenação e não disparam push de término. Responda normalmente (sem `[coord-interno]`) só na entrega final verificada ou ao escalar ao dono."
 }
 
+/// Remove o bloco injetado pelo servidor (`[regras de coordenação]` e `[coord: ...]`) ao ler o corpo do retorno.
+pub fn strip_coord_metadata(body: &str) -> &str {
+    let mut out = body;
+    for marker in ["\n\n[regras de coordenação]", "\n\n[coord: ", "\n[coord: "] {
+        if let Some((head, _)) = out.split_once(marker) {
+            out = head;
+        }
+    }
+    out.trim()
+}
+
 /// Rodapé calculado na máquina do pai com as filhas ainda ativas localmente (`linked_by == pai`).
 /// Nunca afirma contagem global se houver pares remotos sem confirmação.
 pub fn siblings_footer(active_local: &[String], has_remote_peers: bool) -> String {

@@ -23,7 +23,7 @@ export const useCoordinationBeta = create<CoordinationBetaState>((set, get) => (
     inFlight.add(server.id);
     void getCoordinationBeta(server)
       .then((res) => {
-        set((s) => ({
+        set((s) => (s.loadedByServer[server.id] ? s : {
           enabledByServer: { ...s.enabledByServer, [server.id]: res.enabled },
           loadedByServer: { ...s.loadedByServer, [server.id]: true },
         }));

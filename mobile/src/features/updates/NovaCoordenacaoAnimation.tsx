@@ -92,19 +92,19 @@ const styles = StyleSheet.create((theme) => ({
   },
   pill: {
     height: 32,
-    borderRadius: 16,
+    borderRadius: theme.base.radius.full,
     borderWidth: 1,
     borderColor: theme.tokens.border.default,
     backgroundColor: theme.tokens.bg.elevated,
-    paddingHorizontal: 12,
+    paddingHorizontal: theme.base.space[3],
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: theme.base.space[1.5],
   },
   dot: {
     width: 7,
     height: 7,
-    borderRadius: 3.5,
+    borderRadius: theme.base.radius.full,
   },
   pillText: {
     ...theme.type.caption,
@@ -127,7 +127,7 @@ const styles = StyleSheet.create((theme) => ({
   head: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: theme.base.space[1.5],
   },
   title: {
     ...theme.type.label,
@@ -140,11 +140,11 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: 1,
     borderColor: theme.tokens.border.subtle,
     backgroundColor: superficie(theme, 0.7),
-    gap: 2,
+    gap: theme.base.space[0.5],
   },
   dir: {
-    fontSize: 11,
-    fontWeight: '600',
+    ...theme.type.badge,
+    fontWeight: theme.base.weight.semibold,
   },
   body: {
     ...theme.type.caption,
