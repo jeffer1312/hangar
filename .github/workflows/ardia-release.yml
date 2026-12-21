@@ -53,19 +53,24 @@ jobs:
           digest=$(jq -r --arg n "$pkg" '.assets[] | select(.name == $n) | .digest // empty' <<<"$release")
           if [ -n "$digest" ]; then
             work=$(mktemp -d)
-            curl -fsSL -o "$work/pkg" "https://github.com/ardia-browser/ardia/releases/download/v$latest/$pkg"
-            [ "sha256:$(sha256sum "$work/pkg" | cut -d' ' -f1)" = "$digest" ] || problems+=("SHA-256 de $pkg não bate com o da release")
             mkdir "$work/x"
-            tar -xJf "$work/pkg" -C "$work/x"
-            payload=""
-            for dir in "$work/x" "$work/x/lib/ardia" "$work/x"/*/ "$work/x"/*/lib/ardia; do
-              if [ -f "$dir/ardia" ]; then payload=$dir; break; fi
-            done
-            if [ -z "$payload" ]; then
-              problems+=("o executável ardia saiu das pastas que o instalador procura")
+            if ! curl -fsSL -o "$work/pkg" "https://github.com/ardia-browser/ardia/releases/download/v$latest/$pkg"; then
+              problems+=("não consegui baixar $pkg")
+            elif [ "sha256:$(sha256sum "$work/pkg" | cut -d' ' -f1)" != "$digest" ]; then
+              problems+=("SHA-256 de $pkg não bate com o da release")
+            elif ! tar -xJf "$work/pkg" -C "$work/x"; then
+              problems+=("não consegui extrair $pkg com tar -xJf")
             else
-              [ -f "$payload/VERSION" ] || problems+=("não há VERSION ao lado do executável")
-              [ -f "$payload/cli/ardia-cli-install.sh" ] || problems+=("não há cli/ardia-cli-install.sh ao lado do executável")
+              payload=""
+              for dir in "$work/x" "$work/x/lib/ardia" "$work/x"/*/ "$work/x"/*/lib/ardia; do
+                if [ -f "$dir/ardia" ]; then payload=$dir; break; fi
+              done
+              if [ -z "$payload" ]; then
+                problems+=("o executável ardia saiu das pastas que o instalador procura")
+              else
+                [ -f "$payload/VERSION" ] || problems+=("não há VERSION ao lado do executável")
+                [ -f "$payload/cli/ardia-cli-install.sh" ] || problems+=("não há cli/ardia-cli-install.sh ao lado do executável")
+              fi
             fi
           fi
 
