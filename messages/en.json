@@ -15860,6 +15860,8 @@
   "api_keys_error_load": "Could not load API keys.",
   "native_tour_tip_api_keys_title": "All API keys in one place",
   "native_tour_tip_api_keys_body": "Add each provider once and pick it straight from the Memory, Jev, and Voice selectors.",
+  "native_tour_tip_whatsapp_numbers_title": "A WhatsApp just for the Assistant",
+  "native_tour_tip_whatsapp_numbers_body": "In Number, pick the agent one so the Assistant answers its own WhatsApp; your personal number stays separate.",
   "assistant_title": "Assistant",
   "assistant_open_cards": "{count} open cards",
   "assistant_open_cards_one": "1 open card",

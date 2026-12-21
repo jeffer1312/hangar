@@ -15860,6 +15860,8 @@
   "api_keys_error_load": "Não foi possível carregar as chaves de API.",
   "native_tour_tip_api_keys_title": "Todas as chaves de API num só lugar",
   "native_tour_tip_api_keys_body": "Cadastre cada provedor uma vez e escolha a chave direto nos seletores de Memória, Jev e Voz.",
+  "native_tour_tip_whatsapp_numbers_title": "Um WhatsApp só do Assistente",
+  "native_tour_tip_whatsapp_numbers_body": "Em Número, escolha o de agente para o Assistente atender um WhatsApp próprio; o seu número pessoal continua à parte.",
   "assistant_title": "Assistente",
   "assistant_open_cards": "{count} cartões abertos",
   "assistant_open_cards_one": "1 cartão aberto",
