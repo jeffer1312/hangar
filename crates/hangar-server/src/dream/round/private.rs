@@ -811,9 +811,6 @@ async fn review(
             cursors.insert(cursor(pid, id), r);
         }
     }
-    state.cursors.extend(cursors);
-    let prefix = format!("{pid}/");
-    state.swept.retain(|key, _| !key.starts_with(&prefix) || known.contains(key));
     // Tudo o que a rodada leu ou gravou conta como varrido nessa revisão, menos o que só as ações
     // descartadas pelo teto citavam.
     let read = sources
@@ -823,16 +820,19 @@ async fn review(
     let mut swept = Vec::new();
     for (id, revision) in read.chain(updated_revisions.iter().map(|(id, rev)| (id, *rev))) {
         if let Ok(revision) = usize::try_from(revision) {
-            let key = cursor(pid, id);
-            state.swept.insert(key.clone(), revision);
-            swept.push(key);
+            swept.push((cursor(pid, id), revision));
         }
     }
-    // O Desfazer tira estas marcas, e a faxina relê o que a rodada desfeita tinha lido.
+    // O Desfazer tira estas marcas, e a faxina relê o que a rodada desfeita tinha lido; sem o
+    // registro gravado, nenhuma marca entra.
     if record.places.iter().any(|p| p.written) {
-        record.swept = swept;
+        record.swept = swept.iter().map(|(key, _)| key.clone()).collect();
         super::save_record(ctx.paths, &record).map_err(|_| "dream_io")?;
     }
+    state.cursors.extend(cursors);
+    let prefix = format!("{pid}/");
+    state.swept.retain(|key, _| !key.starts_with(&prefix) || known.contains(key));
+    state.swept.extend(swept);
     let entry = entry_for(state, ctx.config, pid);
     entry.last_dream_at = Some(ctx.now);
     entry.sweep = sweep;

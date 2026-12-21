@@ -894,8 +894,8 @@ fn write_entries(
                     }
                     format!("{}\n\n{addition}", existing.body.trim_end())
                 };
-                // Título de nota que o modelo nem viu continua o dela.
-                let title = if shown { title } else { existing.title.clone() };
+                // Título de nota que o modelo nem viu, ou que mudou depois de mostrada, continua o dela.
+                let title = if shown && overwrite == Some(existing.revision) { title } else { existing.title.clone() };
                 if existing.title == title && existing.body == body && existing.kind == kind {
                     continue;
                 }
@@ -943,7 +943,7 @@ fn missing(existing: &str, addition: &str) -> Option<String> {
     let link = |line: &str| line.trim_start().starts_with("Relacionado: [");
     let known = plain(&existing.lines().filter(|&line| !link(line)).collect::<Vec<_>>().join("\n"));
     let (mut lines, mut links) = (Vec::new(), Vec::new());
-    let (mut fresh, mut proved) = (false, false);
+    let (mut fresh, mut proved, mut gone) = (false, false, false);
     for line in addition.lines() {
         if link(line) {
             if !existing.contains(line.trim()) {
@@ -951,36 +951,61 @@ fn missing(existing: &str, addition: &str) -> Option<String> {
             }
             continue;
         }
-        let mut kept = String::new();
-        for piece in line.split_inclusive(['.', '!', '?', ';']) {
+        if line.trim().is_empty() {
+            // A linha em branco que vinha depois de uma linha que saiu inteira sai junto.
+            if !gone {
+                lines.push(String::new());
+            }
+            continue;
+        }
+        let (mut kept, mut dropped) = (String::new(), false);
+        for piece in sentences(line) {
             let words = plain(piece);
             // Pedaço de menos de três palavras (número, rótulo) não prova nem desfaz repetição.
             let long = words.split_whitespace().count() >= 3;
-            if known.contains(&words) {
-                proved |= long;
+            if long && known.contains(&words) {
+                (proved, dropped) = (true, true);
             } else {
                 fresh |= long;
                 kept.push_str(piece);
             }
         }
-        // Linha em branco separa parágrafos; a que perdeu todas as frases sai.
-        if line.trim().is_empty() || !kept.trim().is_empty() {
-            lines.push(kept.trim().to_owned());
+        gone = dropped && kept.trim().is_empty();
+        if !dropped {
+            lines.push(line.trim_end().to_owned());
+        } else if !gone {
+            let indent = &line[..line.len() - line.trim_start().len()];
+            lines.push(format!("{indent}{}", kept.trim()));
         }
     }
-    if !fresh && (proved || lines.iter().all(String::is_empty)) {
+    if !fresh && (proved || lines.iter().all(|line| line.trim().is_empty())) {
         return None;
     }
-    let mut text = lines.join("\n");
-    while text.contains("\n\n\n") {
-        text = text.replace("\n\n\n", "\n\n");
-    }
-    let mut text = text.trim().to_owned();
+    let mut text = lines.join("\n").trim_matches('\n').trim_end().to_owned();
     for line in links {
         text.push_str("\n\n");
         text.push_str(line);
     }
     Some(text)
+}
+
+/// Frases da linha: o corte vem depois de `.`, `!`, `?` ou `;` seguidos de espaço ou do fim, para
+/// versão e caminho (`v1.2.3`, `src/a.rs`) não se partirem.
+fn sentences(line: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    let mut chars = line.char_indices().peekable();
+    while let Some((at, ch)) = chars.next() {
+        if matches!(ch, '.' | '!' | '?' | ';') && chars.peek().is_none_or(|&(_, next)| next.is_whitespace()) {
+            let end = at + ch.len_utf8();
+            pieces.push(&line[start..end]);
+            start = end;
+        }
+    }
+    if start < line.len() {
+        pieces.push(&line[start..]);
+    }
+    pieces
 }
 
 /// Candidato que o modelo apontou pelo ID mostrado, com ou sem a pasta.
@@ -1172,10 +1197,17 @@ pub struct Transcript {
     pub path: String,
     #[serde(default)]
     pub sid: Option<String>,
+    /// Leituras do fim que falharam seguidas.
+    #[serde(default)]
+    pub attempts: u32,
 }
 
 /// Arquivos guardados por vida; numa sequência maior de trocas, o fim dos mais antigos se perde.
 pub const TRANSCRIPTS: usize = 8;
+
+/// Falhas seguidas na leitura do fim de um arquivo anterior até ele sair da lista, para um arquivo
+/// que não se deixa ler não segurar a captura da vida para sempre.
+pub const TRANSCRIPT_ATTEMPTS: u32 = 3;
 
 fn transcripts_path(hangar_dir: &Path, key: &str) -> Result<std::path::PathBuf, Error> {
     let folder = hangar_dir.join("memory/transcripts");
@@ -1188,7 +1220,9 @@ fn transcripts_path(hangar_dir: &Path, key: &str) -> Result<std::path::PathBuf, 
 
 fn read_transcripts(hangar_dir: &Path, key: &str) -> Result<Vec<Transcript>, Error> {
     match std::fs::read(transcripts_path(hangar_dir, key)?) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Error::Conflict),
+        // Registro estragado não tem conserto e travaria toda leitura da vida: vale como vazio, e a
+        // próxima gravação o substitui.
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(err) => Err(err.into()),
     }
@@ -1196,6 +1230,12 @@ fn read_transcripts(hangar_dir: &Path, key: &str) -> Result<Vec<Transcript>, Err
 
 fn write_transcripts(hangar_dir: &Path, key: &str, list: &[Transcript]) -> Result<(), Error> {
     let path = transcripts_path(hangar_dir, key)?;
+    if list.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
+            _ => Ok(()),
+        };
+    }
     std::fs::create_dir_all(hangar_dir.join("memory/transcripts"))?;
     atomic_write(&path, &serde_json::to_vec(list).map_err(|_| Error::Invalid)?)?;
     Ok(())
@@ -1239,6 +1279,25 @@ pub fn finish_transcript(hangar_dir: &Path, key: &str, path: &str) -> Result<(),
         return Ok(());
     }
     write_transcripts(hangar_dir, key, &list)
+}
+
+/// A leitura do fim do arquivo falhou mais uma vez; na `TRANSCRIPT_ATTEMPTS`-ésima ele sai da lista.
+/// `true` quando saiu.
+///
+/// # Errors
+/// Propaga falhas de persistência.
+pub fn fail_transcript(hangar_dir: &Path, key: &str, path: &str) -> Result<bool, Error> {
+    let mut list = read_transcripts(hangar_dir, key)?;
+    let Some(at) = list.iter().position(|transcript| transcript.path == path) else {
+        return Ok(false);
+    };
+    list[at].attempts += 1;
+    let dropped = list[at].attempts >= TRANSCRIPT_ATTEMPTS;
+    if dropped {
+        list.remove(at);
+    }
+    write_transcripts(hangar_dir, key, &list)?;
+    Ok(dropped)
 }
 
 fn normalize_topic(raw: &str) -> String {

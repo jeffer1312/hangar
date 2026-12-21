@@ -822,6 +822,7 @@ fn memory_summary_transcripts_stay_until_their_end_is_read() {
     let file = |name: &str| Transcript {
         path: format!("/t/{name}.jsonl"),
         sid: Some(name.into()),
+        attempts: 0,
     };
     for name in ["a", "b", "c"] {
         follow_transcript(dir.path(), "life", file(name)).unwrap();
@@ -846,25 +847,47 @@ fn memory_summary_transcripts_stay_until_their_end_is_read() {
 }
 
 #[test]
+fn memory_summary_transcript_that_keeps_failing_leaves_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a", "b"] {
+        let file = Transcript { path: format!("/t/{name}.jsonl"), sid: None, attempts: 0 };
+        follow_transcript(dir.path(), "life", file).unwrap();
+    }
+    let earlier = || earlier_transcript(dir.path(), "life", "/t/b.jsonl").unwrap();
+    for _ in 1..TRANSCRIPT_ATTEMPTS {
+        assert!(!fail_transcript(dir.path(), "life", "/t/a.jsonl").unwrap());
+    }
+    assert_eq!(earlier().map(|t| t.attempts), Some(TRANSCRIPT_ATTEMPTS - 1));
+    assert!(fail_transcript(dir.path(), "life", "/t/a.jsonl").unwrap());
+    assert_eq!(earlier(), None);
+    // Lista vazia não deixa arquivo para trás.
+    finish_transcript(dir.path(), "life", "/t/b.jsonl").unwrap();
+    assert_eq!(std::fs::read_dir(dir.path().join("memory/transcripts")).unwrap().count(), 0);
+    // Registro estragado vale como vazio, sem travar a vida.
+    std::fs::write(transcripts_path(dir.path(), "life").unwrap(), b"{").unwrap();
+    assert_eq!(earlier_transcript(dir.path(), "life", "/t/c.jsonl").unwrap(), None);
+}
+
+#[test]
 fn memory_summary_review_appends_when_the_shown_note_changed_after_being_shown() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
-    let draft = |revision: u64, body: &str| Draft {
+    let draft = |revision: u64, title: &str, body: &str| Draft {
         id: Some("notes/deploy".into()),
         expected_revision: revision,
-        title: "Deploy do worker".into(),
+        title: title.into(),
         body: body.into(),
         kind: Kind::Note,
         ..Default::default()
     };
-    store.save(draft(0, "Subir com 2 réplicas.")).unwrap();
+    store.save(draft(0, "Deploy do worker", "Subir com 2 réplicas.")).unwrap();
     let mut batch = Capture::begin(&store, "life", "deploy").unwrap();
     batch.observe("m1", Role::User, "O deploy do worker precisa de 3 réplicas agora.");
     let review = review_of(&store, &batch, "Deploy do worker.");
     assert!(review.input().contains("notes/deploy"));
     // O dono edita a nota enquanto o modelo trabalha.
     store
-        .save(draft(1, "Subir com 2 réplicas e conferir o health check."))
+        .save(draft(1, "Deploy do worker revisado", "Subir com 2 réplicas e conferir o health check."))
         .unwrap();
     let reply = json!({"entries": [
         {"kind":"note","topic":"notes/deploy","title":"Deploy do worker",
@@ -876,6 +899,7 @@ fn memory_summary_review_appends_when_the_shown_note_changed_after_being_shown()
     assert_eq!(note.revision, 3);
     assert!(note.body.starts_with("Subir com 2 réplicas e conferir o health check."));
     assert!(note.body.ends_with("Subir com 3 réplicas."));
+    assert_eq!(note.title, "Deploy do worker revisado");
 }
 
 #[test]
@@ -935,6 +959,14 @@ fn memory_summary_review_appends_only_the_missing_sentences() {
     assert_eq!(
         missing("A regra vale sempre aqui.", "Nova regra para o deploy.\n\nRelacionado: [B](b.md)"),
         Some("Nova regra para o deploy.\n\nRelacionado: [B](b.md)".into())
+    );
+    // Versão, caminho e recuo saem como o modelo escreveu.
+    assert_eq!(
+        missing(
+            "Usar 90s no probe do chart.\n\nOutra coisa qualquer aqui.",
+            "Resumo do deploy novo.\n  Usar 90s no probe do chart. Subir para v2.0.1 depois do teste.\n\nOutra coisa qualquer aqui.\n\n  - conferir src/a.rs antes"
+        ),
+        Some("Resumo do deploy novo.\n  Subir para v2.0.1 depois do teste.\n\n  - conferir src/a.rs antes".into())
     );
 }
 

@@ -442,6 +442,21 @@ async fn finish(st: &AppState, key: &str, path: &str) -> Result<(), Error> {
         .map_err(|_| Error::Unavailable)?
 }
 
+/// Mais uma falha ao ler o fim do arquivo anterior; a última o tira da lista.
+async fn give_up(st: &AppState, key: &str, path: &str) -> Result<(), Error> {
+    let (directory, key, path) = (st.hangar_dir.clone(), key.to_owned(), path.to_owned());
+    let dropped = tokio::task::spawn_blocking(move || summary::fail_transcript(&directory, &key, &path))
+        .await
+        .map_err(|_| Error::Unavailable)??;
+    if dropped {
+        tracing::warn!(
+            attempts = summary::TRANSCRIPT_ATTEMPTS,
+            "fim de um transcript anterior não pôde ser lido; a captura segue sem ele"
+        );
+    }
+    Ok(())
+}
+
 // A leitura do transcript e a inferência rodam sem as travas da memória.
 // Com `tail`, lê o fim de um arquivo anterior da vida, a partir da posição guardada.
 async fn read(
@@ -513,7 +528,7 @@ async fn read(
         _ => {}
     }
     let earlier = tail.cloned();
-    let (authorized, project, batch, flush, boundary, switched) = tokio::task::spawn_blocking(move || {
+    let gathered = tokio::task::spawn_blocking(move || {
         let created = match closed_start {
             Some(created) => created,
             None => creation(&home, &key, &initial.provider, since)?,
@@ -537,7 +552,18 @@ async fn read(
         Ok::<_, Error>((authorized, project, batch, flush || boundary, boundary, switched))
     })
     .await
-    .map_err(|_| Error::Unavailable)??;
+    .map_err(|_| Error::Unavailable)?;
+    let (authorized, project, batch, flush, boundary, switched) = match gathered {
+        Ok(gathered) => gathered,
+        Err(error) => {
+            if let Some(old) = tail
+                && !matches!(error, Error::UnknownProject | Error::Disabled | Error::NotFound)
+            {
+                give_up(st, &life_key, &old.path).await?;
+            }
+            return Err(error);
+        }
+    };
     revalidate(st, row, &authorized, pending).await?;
     // A conversa termina no fechamento, na compactação e no fim do arquivo anterior; a troca vista
     // só agora é tratada antes do lote.
@@ -664,6 +690,7 @@ fn gather(
         let current = summary::Transcript {
             path: path.clone(),
             sid: authorized.sid.clone(),
+            attempts: 0,
         };
         summary::follow_transcript(directory, key, current)?;
     }
@@ -1917,6 +1944,7 @@ mod tests {
         let transcript = |path: &Path, sid: &str| summary::Transcript {
             path: path.to_string_lossy().into_owned(),
             sid: Some(sid.into()),
+            attempts: 0,
         };
         let read = |sid: &str, path: &Path, reading: &Path, tail: Option<&summary::Transcript>| {
             let row: SessionRow =
