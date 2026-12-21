@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::{
     detect,
     install::{Busy, Installer},
+    update,
 };
 use crate::{routes::AppState, session_write::json_response};
 
@@ -24,7 +25,12 @@ fn error_response(status: StatusCode, code: &str, msg: &str) -> Response {
 }
 
 /// Uma máquina, uma instalação do Ardia por vez: o estado sobrevive a sair e voltar da página Beta.
-static INSTALLER: LazyLock<Arc<Installer>> = LazyLock::new(|| Arc::new(Installer::default()));
+static INSTALLER: LazyLock<Installer> = LazyLock::new(Installer::default);
+
+/// Tarefa de fundo que mantém o Ardia atualizado, na mesma vez das instalações desta página.
+pub async fn keep_updated(home: std::path::PathBuf, hangar_dir: std::path::PathBuf) {
+    update::run(&INSTALLER, home, hangar_dir).await;
+}
 
 pub fn matches(method: &Method, path: &str) -> bool {
     (matches!(*method, Method::GET | Method::PUT) && path == "/api/ardia")
@@ -51,8 +57,18 @@ async fn status_payload(st: &AppState) -> Result<Value, Response> {
             ));
         }
     };
+    // Sem `update` a tela não mostra a opção: instalação que o Hangar não sabe atualizar.
+    let update = match update::source(&det.state).await {
+        Ok(source) => source.map(|_| update::status()),
+        Err(failure) => {
+            tracing::warn!(code = failure.code, detail = %failure.detail, "ardia: não consegui ver como o Ardia foi instalado");
+            Some(update::status())
+        }
+    };
     Ok(json!({
         "enabled": config.enabled,
+        "auto_update": config.auto_update,
+        "update": update,
         "state": det.state.kind(),
         "version": det.state.version(),
         "browser_path": det.state.path().map(|p| p.display().to_string()),
@@ -67,7 +83,8 @@ async fn status_payload(st: &AppState) -> Result<Value, Response> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UpdateBody {
-    enabled: bool,
+    enabled: Option<bool>,
+    auto_update: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -108,25 +125,36 @@ pub async fn handle(
         Err(_) => return error_response(StatusCode::BAD_REQUEST, "ardia_invalid_body", "corpo inválido"),
     };
     let parsed = match serde_json::from_slice::<UpdateBody>(&body) {
-        Ok(value) => value,
-        Err(_) => return error_response(StatusCode::BAD_REQUEST, "ardia_invalid_body", "informe {\"enabled\": true|false}"),
+        Ok(value) if value.enabled.is_some() || value.auto_update.is_some() => value,
+        _ => return error_response(StatusCode::BAD_REQUEST, "ardia_invalid_body", "informe {\"enabled\": true|false} ou {\"auto_update\": true|false}"),
     };
     let hangar_dir = st.hangar_dir.clone();
     let home = st.accounts.env.home.clone();
-    let enabled = parsed.enabled;
-    let saved = tokio::task::spawn_blocking(move || -> std::io::Result<detect::Detection> {
-        INSTALLER.save_enabled_explicit(&hangar_dir, enabled)?;
+    let enabled = parsed.enabled == Some(true);
+    let saved = tokio::task::spawn_blocking(move || -> std::io::Result<(detect::Detection, Option<bool>)> {
+        let mut choice = None;
+        if let Some(on) = parsed.enabled {
+            choice = INSTALLER.save_enabled_explicit(&hangar_dir, on)?.then_some(true);
+        }
+        if let Some(on) = parsed.auto_update {
+            INSTALLER.save_auto_update(&hangar_dir, on)?;
+            choice = Some(on);
+        }
         if enabled {
             detect::sync_agent_skills(&home);
         }
-        Ok(detect::detect(&home, &hangar_dir))
+        Ok((detect::detect(&home, &hangar_dir), choice))
     })
     .await;
     match saved {
-        Ok(Ok(det)) => {
+        Ok(Ok((det, choice))) => {
             // Se o navegador já está instalado mas falta a CLI ou a skill (ou a última tentativa parou nelas), dispara a instalação complementar em background.
             if enabled && det.state.installed() && (det.cli_path.is_none() || !det.skill_installed || INSTALLER.skills_failed()) && !INSTALLER.busy() {
                 let _ = INSTALLER.start_cli_only(st.accounts.env.home.clone(), st.hangar_dir.clone());
+            }
+            // Depois da instalação da CLI: as duas usam a mesma vez, e a atualização sabe esperar.
+            if let Some(on) = choice {
+                update::choice_changed(on);
             }
             match status_payload(&st).await {
                 Ok(payload) => json_response(StatusCode::OK, payload),

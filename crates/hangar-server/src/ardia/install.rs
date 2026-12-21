@@ -45,12 +45,14 @@ pub enum Step {
     Extract,
     Cli,
     Skills,
+    Update,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Installed,
     CliInstalled,
+    Updated,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +62,7 @@ pub struct Failure {
 }
 
 impl Failure {
-    fn new(code: &'static str, detail: impl Into<String>) -> Self {
+    pub(super) fn new(code: &'static str, detail: impl Into<String>) -> Self {
         Self { code, detail: detail.into() }
     }
 }
@@ -72,6 +74,7 @@ impl jobs::Step for Step {
             Self::Extract => "extract",
             Self::Cli => "cli",
             Self::Skills => "skills",
+            Self::Update => "update",
         }
     }
 }
@@ -81,6 +84,7 @@ impl jobs::Outcome for Outcome {
         match self {
             Self::Installed => "installed",
             Self::CliInstalled => "cli_installed",
+            Self::Updated => "updated",
         }
     }
 }
@@ -121,11 +125,48 @@ impl Installer {
     }
 
     /// Grava `enabled` sob a trava de geração para que uma instalação em andamento não sobrescreva um `PUT` posterior.
-    pub fn save_enabled_explicit(&self, hangar_dir: &Path, enabled: bool) -> std::io::Result<()> {
+    pub fn save_enabled_explicit(&self, hangar_dir: &Path, enabled: bool) -> std::io::Result<bool> {
         let mut epoch = self.enabled_guard.lock().unwrap_or_else(|e| e.into_inner());
         *epoch = epoch.wrapping_add(1);
-        super::save_enabled(hangar_dir, enabled)?;
-        Ok(())
+        save_enabled(hangar_dir, enabled)
+    }
+
+    pub fn save_auto_update(&self, hangar_dir: &Path, auto_update: bool) -> std::io::Result<()> {
+        let _guard = self.enabled_guard.lock().unwrap_or_else(|e| e.into_inner());
+        super::save_auto_update(hangar_dir, auto_update).map(drop)
+    }
+
+    /// Leva o Ardia instalado pelo Hangar até a versão fixada.
+    pub(super) async fn update_managed(&self, home: PathBuf, hangar_dir: PathBuf) -> Result<Result<(), Failure>, Busy> {
+        self.update_with(async move {
+            let progress: Progress<Step> = Arc::new(|_| {});
+            fetch_browser(&home, &hangar_dir, &progress).await?;
+            refresh_cli(&home, &hangar_dir).await;
+            let root = detect::managed_root(&hangar_dir);
+            let _ = tokio::task::spawn_blocking(move || prune_versions(&root)).await;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Roda a atualização na mesma vez das instalações. O resultado volta a quem chamou e sai da tarefa: a linha
+    /// da instalação não mostra a falha da atualização.
+    pub(super) async fn update_with<W>(&self, work: W) -> Result<Result<(), Failure>, Busy>
+    where
+        W: Future<Output = Result<(), Failure>> + Send + 'static,
+    {
+        let result = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&result);
+        self.jobs
+            .start("update", Step::Update, move |_| async move {
+                let outcome = work.await;
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome.clone());
+                outcome.map(|()| Outcome::Updated)
+            })?
+            .await;
+        self.jobs.forget();
+        let finished = result.lock().unwrap_or_else(|e| e.into_inner()).take();
+        Ok(finished.unwrap_or_else(|| Err(Failure::new("ardia_task_crashed", "a atualização parou no meio"))))
     }
 
     /// Instala o navegador Ardia (se ausente), a CLI `ardia` e as skills dos agentes.
@@ -171,21 +212,7 @@ async fn run_install(
     let outcome = if current.installed() {
         Outcome::CliInstalled
     } else {
-        progress(Step::Download);
-        let client = http_client()?;
-        let asset_name = browser_asset_name(std::env::consts::OS, std::env::consts::ARCH, PINNED_VERSION)?;
-        let (url, expected_sha) = pinned_asset(&asset_name)?;
-        let tmp_dir = detect::managed_root(hangar_dir).join("tmp");
-        tokio::fs::create_dir_all(&tmp_dir)
-            .await
-            .map_err(|e| Failure::new("ardia_write_failed", format!("não criei pasta temporária: {e}")))?;
-        let archive_path = tmp_dir.join(&asset_name);
-        download_verified(&client, &url, &archive_path, expected_sha).await?;
-
-        progress(Step::Extract);
-        let extract_result = install_browser_archive(home, hangar_dir, PINNED_VERSION, &archive_path).await;
-        let _ = tokio::fs::remove_file(&archive_path).await;
-        extract_result?;
+        fetch_browser(home, hangar_dir, &progress).await?;
         Outcome::Installed
     };
 
@@ -196,7 +223,9 @@ async fn run_install(
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             let epoch = enabled_guard.lock().unwrap_or_else(|e| e.into_inner());
             if *epoch == epoch_at_start {
-                super::save_enabled(&dir, true)?;
+                if save_enabled(&dir, true)? {
+                    super::update::choice_changed(true);
+                }
             }
             Ok(())
         })
@@ -205,6 +234,59 @@ async fn run_install(
         .map_err(|e| Failure::new("ardia_save_failed", format!("instalei o Ardia, mas não consegui ativá-lo: {e}")))?;
     }
     Ok(outcome)
+}
+
+/// `true` quando ligar o Ardia ligou junto a atualização automática: quem chama a acorda depois de começar o resto.
+fn save_enabled(hangar_dir: &Path, enabled: bool) -> std::io::Result<bool> {
+    let before = super::read_config(hangar_dir).auto_update;
+    Ok(super::save_enabled(hangar_dir, enabled)?.auto_update && !before)
+}
+
+/// Baixa, confere e extrai a versão fixada, e aponta `current` para ela.
+async fn fetch_browser(home: &Path, hangar_dir: &Path, progress: &Progress<Step>) -> Result<(), Failure> {
+    progress(Step::Download);
+    let client = http_client()?;
+    let asset_name = browser_asset_name(std::env::consts::OS, std::env::consts::ARCH, PINNED_VERSION)?;
+    let (url, expected_sha) = pinned_asset(&asset_name)?;
+    let tmp_dir = detect::managed_root(hangar_dir).join("tmp");
+    tokio::fs::create_dir_all(&tmp_dir)
+        .await
+        .map_err(|e| Failure::new("ardia_write_failed", format!("não criei pasta temporária: {e}")))?;
+    let archive_path = tmp_dir.join(&asset_name);
+    download_verified(&client, &url, &archive_path, expected_sha).await?;
+
+    progress(Step::Extract);
+    let extract_result = install_browser_archive(home, hangar_dir, PINNED_VERSION, &archive_path).await;
+    let _ = tokio::fs::remove_file(&archive_path).await;
+    extract_result?;
+    Ok(())
+}
+
+/// A CLI que veio do pacote do Ardia acompanha o navegador; a que a pessoa instalou por fora fica como está.
+pub(super) async fn refresh_cli(home: &Path, hangar_dir: &Path) {
+    let own = home.join(".local/share/ardia/cli");
+    let from_package = detect::find_cli(home, None).and_then(|cli| cli.canonicalize().ok())
+        .zip(own.canonicalize().ok()).is_some_and(|(cli, own)| cli.starts_with(own));
+    if !from_package { return; }
+    let browser = detect::detect_browser(home, hangar_dir);
+    let Some(cli_dir) = browser.path().and_then(detect::find_bundled_cli_dir) else { return };
+    if let Err(failure) = install_bundled_cli(home, &cli_dir).await {
+        tracing::warn!(code = failure.code, detail = %failure.detail, "ardia: navegador atualizado, mas a CLI ficou na versão anterior");
+    }
+}
+
+/// Apaga as versões antigas, menos a atual e as que ainda têm processo (o painel embutido aberto).
+fn prune_versions(root: &Path) {
+    let Ok(current) = root.join("current").canonicalize() else { return };
+    let running: Vec<PathBuf> = fs::read_dir("/proc").into_iter().flatten().filter_map(Result::ok)
+        .filter_map(|entry| fs::read_link(entry.path().join("exe")).ok()).collect();
+    for dir in fs::read_dir(root.join("versions")).into_iter().flatten().filter_map(Result::ok).map(|entry| entry.path()) {
+        let Ok(real) = dir.canonicalize() else { continue };
+        if real == current || running.iter().any(|exe| exe.starts_with(&real)) { continue; }
+        if let Err(error) = fs::remove_dir_all(&dir) {
+            tracing::warn!(%error, path = %dir.display(), "ardia: não consegui apagar a versão antiga");
+        }
+    }
 }
 
 async fn run_cli_and_skills(
@@ -647,7 +729,7 @@ fn pinned_asset(name: &str) -> Result<(String, &'static str), Failure> {
     Ok((format!("{DOWNLOAD_BASE}/v{PINNED_VERSION}/{name}"), sha))
 }
 
-fn http_client() -> Result<Client, Failure> {
+pub(super) fn http_client() -> Result<Client, Failure> {
     hangar_core::net::http_client()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(20))

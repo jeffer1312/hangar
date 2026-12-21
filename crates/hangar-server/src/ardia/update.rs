@@ -1,0 +1,477 @@
+//! Atualização automática do Ardia já instalado no Linux (Beta; liga junto com o Ardia e pode ser desligada à parte).
+//!
+//! Instalado pelo pacman: só o pacote do Ardia, da versão estável do repositório dele. Instalado pelo Hangar:
+//! até a versão fixada. No Windows e no macOS o Ardia tem atualizador próprio, e o Hangar não mexe.
+use std::{
+    path::{Path, PathBuf},
+    process::Output,
+    sync::{LazyLock, Mutex, PoisonError},
+    time::{Duration, SystemTime},
+};
+
+use serde::Serialize;
+use tokio::sync::Notify;
+
+use super::{
+    detect::{self, InstallState},
+    install::{self, Failure, Installer},
+};
+
+const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+const RETRY_AFTER_ERROR: Duration = Duration::from_secs(60 * 60);
+/// Com versão esperando o Ardia fechar: só olha os processos, sem rede.
+const POLL_PENDING: Duration = Duration::from_secs(60);
+const POLL_IDLE: Duration = Duration::from_secs(10 * 60);
+const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+const PACMAN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const MAX_DB_BYTES: usize = 8 * 1024 * 1024;
+const PACMAN_REPO: &str = "ardia";
+pub(super) const NO_PERMISSION: &str = "ardia_update_no_permission";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Status {
+    #[default]
+    Idle,
+    Checking,
+    Current,
+    Updating { latest: String },
+    WaitingClose { latest: String },
+    NoPermission { latest: String, command: String },
+    Failed { detail: String },
+}
+
+static STATUS: Mutex<Status> = Mutex::new(Status::Idle);
+static WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
+
+pub fn status() -> Status {
+    STATUS.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+fn set_status(next: Status) {
+    *STATUS.lock().unwrap_or_else(PoisonError::into_inner) = next;
+}
+
+/// A escolha mudou: confere já, sem esperar o próximo dia.
+pub fn choice_changed(enabled: bool) {
+    set_status(if enabled { Status::Checking } else { Status::Idle });
+    WAKE.notify_one();
+}
+
+/// De onde vem a versão nova desta instalação.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    Managed,
+    Pacman { package: String, server: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Candidate {
+    Managed,
+    Pacman { package: String, version: String, url: String },
+}
+
+impl Candidate {
+    fn latest(&self) -> String {
+        match self {
+            Self::Managed => install::PINNED_VERSION.to_owned(),
+            // Sem o número do empacotamento (`-1`), que não é versão do Ardia.
+            Self::Pacman { version, .. } => version.rsplit_once('-').map_or(version.as_str(), |(v, _)| v).to_owned(),
+        }
+    }
+}
+
+/// `None` quando o Hangar não sabe atualizar esta instalação; a tela então não mostra a opção.
+pub async fn source(state: &InstallState) -> Result<Option<Source>, Failure> {
+    if !cfg!(target_os = "linux") {
+        return Ok(None);
+    }
+    let path = match state {
+        InstallState::Absent => return Ok(None),
+        InstallState::Managed { .. } => return Ok(Some(Source::Managed)),
+        InstallState::External { path, .. } => path.to_string_lossy(),
+    };
+    let Some(package) = ask("pacman", &["-Qqo", "--", &path]).await? else { return Ok(None) };
+    let Some(servers) = ask("pacman-conf", &["--repo", PACMAN_REPO, "Server"]).await? else { return Ok(None) };
+    let server = servers.lines().map(str::trim).find(|s| s.starts_with("https://"));
+    Ok(package.lines().next().zip(server).map(|(package, server)| Source::Pacman {
+        package: package.trim().to_owned(),
+        server: server.trim_end_matches('/').to_owned(),
+    }))
+}
+
+/// Confere uma vez por dia e atualiza com o Ardia fechado, enquanto a opção estiver ligada.
+pub async fn run(installer: &'static Installer, home: PathBuf, hangar_dir: PathBuf) {
+    let mut next_check = SystemTime::UNIX_EPOCH;
+    let mut pending: Option<Candidate> = None;
+    let mut denied: Option<Candidate> = None;
+    loop {
+        if super::read_config(&hangar_dir).auto_update {
+            // Relógio do sistema: o monotônico para enquanto o notebook dorme. A versão que espera também é
+            // conferida de novo: o repositório pode já ter trocado o pacote.
+            if SystemTime::now() >= next_check {
+                set_status(Status::Checking);
+                (pending, denied) = (None, None);
+                next_check = SystemTime::now() + CHECK_EVERY;
+                match find(&home, &hangar_dir).await {
+                    Ok(Found::Unsupported) => set_status(Status::Idle),
+                    Ok(Found::Current) => set_status(Status::Current),
+                    Ok(Found::Newer(candidate)) => pending = Some(candidate),
+                    Err(failure) => {
+                        fail("não consegui conferir a versão nova", failure);
+                        next_check = SystemTime::now() + RETRY_AFTER_ERROR;
+                    }
+                }
+            }
+            // A pessoa rodou o comando que a tela mostrou: o aviso sai sem esperar o próximo dia.
+            if let Some(candidate) = &denied
+                && matches!(is_newer(&home, &hangar_dir, candidate).await, Ok(false))
+            {
+                denied = None;
+                set_status(Status::Current);
+            }
+            if let Some(candidate) = pending.take() {
+                match apply(installer, &home, &hangar_dir, candidate).await {
+                    Applied::Done => {}
+                    Applied::Waiting(candidate) => pending = Some(candidate),
+                    Applied::Denied(candidate) => denied = Some(candidate),
+                    Applied::Failed => next_check = SystemTime::now() + RETRY_AFTER_ERROR,
+                }
+            }
+        } else {
+            (pending, denied) = (None, None);
+            next_check = SystemTime::UNIX_EPOCH;
+            set_status(Status::Idle);
+        }
+        let wait = if pending.is_some() { POLL_PENDING } else { POLL_IDLE };
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            () = WAKE.notified() => next_check = SystemTime::UNIX_EPOCH,
+        }
+    }
+}
+
+fn fail(what: &'static str, failure: Failure) {
+    tracing::warn!(code = failure.code, detail = %failure.detail, "ardia: {what}");
+    set_status(Status::Failed { detail: failure.detail });
+}
+
+enum Applied {
+    Done,
+    /// Janela aberta ou outra instalação em curso.
+    Waiting(Candidate),
+    Denied(Candidate),
+    Failed,
+}
+
+enum Found {
+    Unsupported,
+    Current,
+    Newer(Candidate),
+}
+
+async fn find(home: &Path, hangar_dir: &Path) -> Result<Found, Failure> {
+    let Some(source) = source(&detect::detect_browser(home, hangar_dir)).await? else { return Ok(Found::Unsupported) };
+    let candidate = match source {
+        Source::Managed => Candidate::Managed,
+        Source::Pacman { package, server } => {
+            let db = download_db(&format!("{server}/{PACMAN_REPO}.db")).await?;
+            let (version, filename) = newest_in_db(&db, &package)
+                .ok_or_else(|| Failure::new("ardia_update_check_failed", format!("o repositório do Ardia não traz o pacote {package}")))?;
+            Candidate::Pacman { package, version, url: format!("{server}/{filename}") }
+        }
+    };
+    Ok(if is_newer(home, hangar_dir, &candidate).await? { Found::Newer(candidate) } else { Found::Current })
+}
+
+/// Compara com o que está instalado agora: a pessoa pode ter atualizado por fora enquanto a versão esperava.
+async fn is_newer(home: &Path, hangar_dir: &Path, candidate: &Candidate) -> Result<bool, Failure> {
+    match candidate {
+        Candidate::Managed => {
+            let state = detect::detect_browser(home, hangar_dir);
+            Ok(matches!(state, InstallState::Managed { .. })
+                && state.version().is_some_and(|installed| version_newer(install::PINNED_VERSION, installed)))
+        }
+        Candidate::Pacman { package, version, .. } => {
+            let installed = query("pacman", &["-Q", "--", package]).await?;
+            let installed = installed.split_whitespace().nth(1).unwrap_or_default().to_owned();
+            Ok(query("vercmp", &[version, &installed]).await?.trim() == "1")
+        }
+    }
+}
+
+async fn apply(installer: &'static Installer, home: &Path, hangar_dir: &Path, candidate: Candidate) -> Applied {
+    match is_newer(home, hangar_dir, &candidate).await {
+        Ok(true) => {}
+        Ok(false) => {
+            set_status(Status::Current);
+            return Applied::Done;
+        }
+        Err(failure) => {
+            fail("não consegui comparar com a versão instalada", failure);
+            return Applied::Failed;
+        }
+    }
+    let latest = candidate.latest();
+    let Some(browser) = detect::detect_browser(home, hangar_dir).path().map(Path::to_path_buf) else {
+        set_status(Status::Idle);
+        return Applied::Done;
+    };
+    if tokio::task::spawn_blocking(move || browser_open(&browser)).await.unwrap_or(true) {
+        set_status(Status::WaitingClose { latest });
+        return Applied::Waiting(candidate);
+    }
+    // Desligada enquanto conferia: não instala.
+    if !super::read_config(hangar_dir).auto_update {
+        return Applied::Done;
+    }
+    set_status(Status::Updating { latest: latest.clone() });
+    let (home_dir, dir) = (home.to_path_buf(), hangar_dir.to_path_buf());
+    let result = match &candidate {
+        Candidate::Managed => installer.update_managed(home_dir, dir).await,
+        Candidate::Pacman { url, .. } => {
+            let url = url.clone();
+            installer
+                .update_with(async move {
+                    pacman_install(url).await?;
+                    install::refresh_cli(&home_dir, &dir).await;
+                    Ok(())
+                })
+                .await
+        }
+    };
+    // Outra instalação em curso: tenta de novo na próxima volta.
+    let Ok(result) = result else {
+        set_status(Status::Checking);
+        return Applied::Waiting(candidate);
+    };
+    if let Err(failure) = result {
+        if failure.code != NO_PERMISSION {
+            fail("a atualização falhou", failure);
+            return Applied::Failed;
+        }
+        let command = match &candidate {
+            Candidate::Pacman { url, .. } => format!("sudo pacman -U {url}"),
+            Candidate::Managed => String::new(),
+        };
+        tracing::warn!(version = %latest, detail = %failure.detail, "ardia: sem permissão para atualizar");
+        set_status(Status::NoPermission { latest, command });
+        return Applied::Denied(candidate);
+    }
+    // O instalador disse que terminou; vale o que ficou instalado.
+    match is_newer(home, hangar_dir, &candidate).await {
+        Ok(false) => {
+            tracing::info!(version = %latest, "ardia: atualizado");
+            set_status(Status::Current);
+            Applied::Done
+        }
+        Ok(true) => {
+            fail("a atualização falhou", Failure::new("ardia_update_failed", "a versão instalada não mudou"));
+            Applied::Failed
+        }
+        Err(failure) => {
+            fail("não consegui conferir a versão depois de atualizar", failure);
+            Applied::Failed
+        }
+    }
+}
+
+/// `pacman -U` com o endereço: confere a assinatura do pacote e não sincroniza os outros repositórios, o que
+/// deixaria o sistema atualizado pela metade.
+async fn pacman_install(url: String) -> Result<(), Failure> {
+    require_signatures().await?;
+    let mut command = tokio::process::Command::new("sudo");
+    command.args(["-n", "pacman", "-U", "--noconfirm", "--needed", "--", &url]).env("LC_ALL", "C").stdin(std::process::Stdio::null());
+    // Em tarefa própria: passado o prazo ninguém mata o pacman nem fecha a saída dele, o que pararia a transação
+    // no meio, com o pacote quebrado e o banco travado.
+    let running = tokio::spawn(async move { command.output().await });
+    let output = match tokio::time::timeout(PACMAN_TIMEOUT, running).await {
+        Ok(Ok(Ok(output))) => output,
+        Ok(Ok(Err(error))) if error.kind() == std::io::ErrorKind::NotFound => return Err(Failure::new(NO_PERMISSION, "sudo não encontrado")),
+        Ok(Ok(Err(error))) => return Err(Failure::new("ardia_update_failed", format!("não consegui rodar o pacman: {error}"))),
+        Ok(Err(error)) => return Err(Failure::new("ardia_update_failed", format!("a chamada ao pacman caiu: {error}"))),
+        Err(_) => return Err(Failure::new("ardia_update_failed", "o pacman passou do prazo")),
+    };
+    if output.status.success() { Ok(()) } else { Err(pacman_failure(&output)) }
+}
+
+/// A atualização sem a pessoa olhando só vale com pacote assinado por chave de confiança.
+async fn require_signatures() -> Result<(), Failure> {
+    let mut level = query("pacman-conf", &["RemoteFileSigLevel"]).await?;
+    if level.trim().is_empty() {
+        level = query("pacman-conf", &["SigLevel"]).await?;
+    }
+    if signatures_required(&level) {
+        Ok(())
+    } else {
+        Err(Failure::new("ardia_update_unsigned", "o pacman desta máquina não exige pacote assinado; atualize o Ardia pelo pacman"))
+    }
+}
+
+fn signatures_required(level: &str) -> bool {
+    let has = |name: &str| level.split_whitespace().any(|word| word == name);
+    has("PackageRequired") && !has("PackageTrustAll")
+}
+
+fn pacman_failure(output: &Output) -> Failure {
+    let text = format!("{}\n{}", String::from_utf8_lossy(&output.stderr), String::from_utf8_lossy(&output.stdout));
+    let line = |prefix: &str| text.lines().map(str::trim).find(|l| l.starts_with(prefix)).map(str::to_owned);
+    let refused = line("error:");
+    // Com erro do próprio pacman o sudo deixou passar: a linha dele é só aviso.
+    if let (None, Some(denied)) = (&refused, line("sudo:")) {
+        return Failure::new(NO_PERMISSION, denied);
+    }
+    let detail = refused.unwrap_or_else(|| format!("o pacman terminou com código {:?}", output.status.code()));
+    Failure::new("ardia_update_failed", detail)
+}
+
+async fn download_db(url: &str) -> Result<String, Failure> {
+    let failed = |detail: String| Failure::new("ardia_update_check_failed", detail);
+    let response = install::http_client()?.get(url).timeout(QUERY_TIMEOUT).send().await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| failed(format!("não consegui consultar o repositório do Ardia: {e}")))?;
+    let bytes = response.bytes().await.map_err(|e| failed(format!("a consulta ao repositório do Ardia caiu: {e}")))?;
+    if bytes.len() > MAX_DB_BYTES {
+        return Err(failed("o índice do repositório do Ardia veio maior que o esperado".into()));
+    }
+    let dir = tempfile::tempdir().map_err(|e| failed(format!("não criei pasta temporária: {e}")))?;
+    let db = dir.path().join("ardia.db");
+    tokio::fs::write(&db, &bytes).await.map_err(|e| failed(format!("não gravei o índice do repositório: {e}")))?;
+    // O `bsdtar` vem com o próprio pacman (libarchive) e reconhece a compressão sozinho.
+    query("bsdtar", &["-xOf", &db.to_string_lossy(), "*/desc"]).await
+}
+
+/// Versão e arquivo do pacote no índice do repositório (os `desc` em sequência).
+fn newest_in_db(descs: &str, package: &str) -> Option<(String, String)> {
+    let mut lines = descs.lines().map(str::trim);
+    let (mut filename, mut name, mut version) = (None, None, None);
+    while let Some(line) = lines.next() {
+        match line {
+            "%FILENAME%" => (filename, name, version) = (lines.next(), None, None),
+            "%NAME%" => name = lines.next(),
+            "%VERSION%" => version = lines.next(),
+            _ => {}
+        }
+        if let (Some(file), Some(found), Some(version)) = (filename, name, version)
+            && found == package
+        {
+            return safe_filename(file, package).then(|| (version.to_owned(), file.to_owned()));
+        }
+    }
+    None
+}
+
+/// O nome vai num endereço entregue ao pacman como root: nada de barra, espaço ou outro pacote.
+fn safe_filename(file: &str, package: &str) -> bool {
+    file.strip_prefix(package).is_some_and(|rest| rest.starts_with('-'))
+        && file.contains(".pkg.tar")
+        && file.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+:-".contains(&b))
+}
+
+fn version_newer(candidate: &str, installed: &str) -> bool {
+    let parts = |v: &str| v.split('.').map(|p| p.parse::<u64>().ok()).collect::<Option<Vec<_>>>();
+    // Versão que não é só número (nightly) foi escolha da pessoa: não troca.
+    parts(candidate).zip(parts(installed)).is_some_and(|(new, old)| new > old)
+}
+
+/// Há janela do Ardia aberta. O headless do painel embutido não conta: ele passa à versão nova na próxima abertura.
+fn browser_open(browser: &Path) -> bool {
+    let Some(dir) = browser.canonicalize().ok().and_then(|p| p.parent().map(Path::to_path_buf)) else { return false };
+    let Ok(processes) = std::fs::read_dir("/proc") else { return false };
+    processes.filter_map(Result::ok).any(|entry| {
+        std::fs::read_link(entry.path().join("exe")).is_ok_and(|exe| exe == dir.join("ardia"))
+            && std::fs::read(entry.path().join("cmdline")).is_ok_and(|cmdline| is_window_process(&cmdline))
+    })
+}
+
+/// O processo principal do navegador com janela: sem `--type=` (filho) e sem `--headless`.
+fn is_window_process(cmdline: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(cmdline);
+    !text.is_empty()
+        && !text.split(['\0', ' ']).any(|a| a.starts_with("--type=") || a == "--headless" || a.starts_with("--headless="))
+}
+
+async fn query(program: &str, args: &[&str]) -> Result<String, Failure> {
+    let output = run_query(program, args).await?.ok_or_else(|| check_failed(format!("`{program}` não encontrado")))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(check_failed(format!("`{program}` falhou: {}", String::from_utf8_lossy(&output.stderr).trim())))
+    }
+}
+
+/// `None` quando o programa não existe ou responde que não; prazo estourado continua erro, não vira "não".
+async fn ask(program: &str, args: &[&str]) -> Result<Option<String>, Failure> {
+    let Some(output) = run_query(program, args).await? else { return Ok(None) };
+    Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned()))
+}
+
+/// `None` quando o programa não está instalado.
+async fn run_query(program: &str, args: &[&str]) -> Result<Option<Output>, Failure> {
+    let mut command = tokio::process::Command::new(program);
+    command.args(args).env("LC_ALL", "C").stdin(std::process::Stdio::null()).kill_on_drop(true);
+    match tokio::time::timeout(QUERY_TIMEOUT, command.output()).await {
+        Ok(Ok(output)) => Ok(Some(output)),
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(Err(error)) => Err(check_failed(format!("não consegui rodar `{program}`: {error}"))),
+        Err(_) => Err(check_failed(format!("`{program}` passou do prazo"))),
+    }
+}
+
+fn check_failed(detail: String) -> Failure {
+    Failure::new("ardia_update_check_failed", detail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DESC: &str = "%FILENAME%\noutro-9-1-x86_64.pkg.tar.zst\n\n%NAME%\noutro\n\n%VERSION%\n9-1\n\n%FILENAME%\nardia-bin-0.2.53-1-x86_64.pkg.tar.zst\n\n%NAME%\nardia-bin\n\n%BASE%\nardia-bin\n\n%VERSION%\n0.2.53-1\n";
+
+    #[test]
+    fn reads_the_package_from_the_repository_index() {
+        assert_eq!(newest_in_db(DESC, "ardia-bin"), Some(("0.2.53-1".into(), "ardia-bin-0.2.53-1-x86_64.pkg.tar.zst".into())));
+        assert_eq!(newest_in_db(DESC, "ardia"), None);
+    }
+
+    #[test]
+    fn refuses_a_file_name_that_leaves_the_repository() {
+        assert!(safe_filename("ardia-bin-0.2.53-1-x86_64.pkg.tar.zst", "ardia-bin"));
+        for name in ["ardia-bin-/../x.pkg.tar.zst", "outro-1.pkg.tar.zst", "ardia-bin-1 --config x.pkg.tar.zst"] {
+            assert!(!safe_filename(name, "ardia-bin"), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_a_window_of_the_person_holds_the_update() {
+        assert!(is_window_process(b"/usr/lib/ardia/ardia\0--ozone-platform=wayland\0"));
+        assert!(!is_window_process(b"/usr/lib/ardia/ardia\0--headless\0--remote-debugging-pipe\0"));
+        assert!(!is_window_process(b"/usr/lib/ardia/ardia --type=renderer --lang=pt-BR"));
+        assert!(!is_window_process(b""));
+    }
+
+    #[test]
+    fn compares_versions_by_number_and_leaves_nightly_alone() {
+        assert!(version_newer("0.2.100", "0.2.52"));
+        assert!(!version_newer("0.2.52", "0.2.52"));
+        assert!(!version_newer("0.2.52", "0.3.0"));
+        assert!(!version_newer("0.2.53", "0.2.53-nightly.3"));
+    }
+
+    #[test]
+    fn unsigned_packages_are_refused() {
+        assert!(signatures_required("PackageRequired\nPackageTrustedOnly\nDatabaseOptional"));
+        assert!(!signatures_required("PackageOptional\nPackageTrustedOnly"));
+        assert!(!signatures_required("PackageRequired\nPackageTrustAll"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sudo_refusal_is_missing_permission_not_a_failed_update() {
+        use std::os::unix::process::ExitStatusExt;
+        let output = |stderr: &str| Output { status: std::process::ExitStatus::from_raw(256), stdout: Vec::new(), stderr: stderr.into() };
+        assert_eq!(pacman_failure(&output("sudo: a password is required\n")).code, NO_PERMISSION);
+        let failed = pacman_failure(&output("sudo: unable to resolve host x\nerror: failed retrieving file\n"));
+        assert_eq!((failed.code, failed.detail.as_str()), ("ardia_update_failed", "error: failed retrieving file"));
+    }
+}

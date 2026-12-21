@@ -179,6 +179,7 @@ const BETA_ROWS: &[(&str, Option<&str>)] = &[
     ("settings_conversation_beta", Some("settings_conversation_beta_hint")),
     ("settings_code_mode", Some("settings_code_mode_hint")),
     ("settings_ardia_beta", Some("settings_ardia_beta_hint")),
+    ("settings_ardia_update", Some("settings_ardia_update_hint")),
     ("settings_coordination_beta", Some("settings_coordination_beta_hint")),
     ("settings_auto_browser_login", Some("settings_auto_browser_login_desc")),
 ];
@@ -189,6 +190,7 @@ const BETA_ROWS: &[(&str, Option<&str>)] = &[
     ("settings_conversation_beta", Some("settings_conversation_beta_hint")),
     ("settings_code_mode", Some("settings_code_mode_hint")),
     ("settings_ardia_beta", Some("settings_ardia_beta_hint")),
+    ("settings_ardia_update", Some("settings_ardia_update_hint")),
     ("settings_coordination_beta", Some("settings_coordination_beta_hint")),
 ];
 
