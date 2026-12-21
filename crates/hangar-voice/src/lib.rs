@@ -6,6 +6,7 @@ pub mod call;
 pub mod computer;
 pub mod controller;
 pub mod jev;
+pub mod line;
 pub mod machines;
 pub mod memory;
 pub mod observe;

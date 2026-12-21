@@ -8,6 +8,7 @@
 param([string]$Destino = '')
 $ErrorActionPreference = 'Stop'
 $raiz = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'install-download.ps1')
 if (-not $Destino) { $Destino = Join-Path $env:LOCALAPPDATA 'Programs\Hangar' }
 
 # Mudar a versao e mudar os tres juntos, e o aviso de licenca tambem.
@@ -67,7 +68,7 @@ try {
     $ProgressPreference = 'SilentlyContinue'
     $pacote = Join-Path $tmp 'mpv-dev.7z'
     Write-Host 'video do app nativo: baixando a libmpv (cerca de 30 MB)'
-    try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -Uri $url -OutFile $pacote | Out-Null }
+    try { Get-Download $url $pacote 900 }
     catch { Aviso "o download da libmpv falhou ($($_.Exception.Message))"; exit 0 }
     if ((Sha $pacote) -ne $shaPacote) { Aviso 'o sha256 do pacote da libmpv nao confere; nada foi instalado'; exit 0 }
 

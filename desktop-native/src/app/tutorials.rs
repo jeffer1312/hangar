@@ -78,6 +78,30 @@ thread_local! {
 pub(super) fn install() -> Button { INSTALL.shortcut() }
 pub(super) fn connect() -> Button { CONNECT.shortcut() }
 
+/// O carrossel da instalação, na ordem do desenho: primeira conversa, Connect, instalação.
+const SETUP_VIDEOS: [&Tutorial; 3] = [&CHAT, &CONNECT, &INSTALL];
+
+/// Só a capa 16:9 com a pílula de duração no canto inferior esquerdo (mock `.vid .cv` / `.carousel .cv`).
+pub(super) fn setup_video_cover(n: usize) -> Button {
+    let tutorial = SETUP_VIDEOS[n % SETUP_VIDEOS.len()];
+    let title = tutorial.label();
+    let cover = Arc::clone(&tutorial.cover);
+    let pill = div().absolute().left_3().bottom_3().flex().items_center().gap(px(7.))
+        .rounded_full().bg(gpui::black().opacity(0.67)).pl(px(7.)).pr(px(11.)).py(px(5.))
+        .child(div().size(px(20.)).rounded_full().bg(gpui::white()).flex().items_center().justify_center().pl(px(1.))
+            .child(chrome::small_icon(IconName::Play, 10., gpui::black())))
+        .child(div().text_xs().text_color(gpui::white()).child(tutorial.duration));
+    let picture = div().relative().w_full().aspect_ratio(16. / 9.).overflow_hidden()
+        .child(img(cover).absolute().size_full().object_fit(ObjectFit::Cover))
+        .child(pill);
+    Button::new(SharedString::from(format!("setup-cover-{}-{}", n, tutorial.anchor))).ghost().w_full().min_w_0().h_auto().p_0()
+        .accessibility_label(format!("{title} · {}", tutorial.duration)).child(picture)
+        .on_click(move |_, window, cx| tutorial.play(window, cx))
+}
+
+/// O "Veja em 36 segundos" de "Tudo pronto": a primeira conversa direto no player.
+pub(super) fn play_first_chat(window: &mut Window, cx: &mut App) { CHAT.play(window, cx) }
+
 impl Hangar {
     pub(super) fn first_chat_tutorial(&self) -> Option<Div> {
         (self.session_count() == 0).then(|| {

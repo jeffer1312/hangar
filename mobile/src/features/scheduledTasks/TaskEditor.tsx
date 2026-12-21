@@ -6,7 +6,7 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { fetchSessionsForServer, getCodexAccountsForServer, getProvidersForServer, listClaudeConfigsForServer,
   getSessionDefaultsForServer, modelOptionsForServer, providerName, CREATE_SESSION_PROVIDERS, taskDateParts, taskDateToInstant, validateScheduledTask,
   type ConfigDirInfo, type CodexAccount, type ModelOption, type Provider, type ScheduledTask, type ScheduledTaskInput,
-  type Server, type SessionInfo, type TaskLaunch, type TaskTarget, type TaskValidation } from '@hangar/core';
+  type Server, type SessionInfo, type TaskLaunch, type TaskTarget, type TaskValidation, type TaskVisibility } from '@hangar/core';
 import { Pagina } from '../config/Pagina';
 import { Segmented } from '../config/Segmented';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
@@ -34,6 +34,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
   const [name, setName] = useState(task?.name ?? '');
   const [prompt, setPrompt] = useState(task?.prompt ?? '');
   const [enabled, setEnabled] = useState(task?.enabled ?? true);
+  const [visibility, setVisibility] = useState<TaskVisibility>(task?.visibility ?? 'visible');
   const [kind, setKind] = useState(task?.schedule.kind ?? 'weekly');
   const [days, setDays] = useState(task?.schedule.kind === 'weekly' ? task.schedule.weekdays : [1, 2, 3, 4, 5]);
   const [once] = useState(() => taskDateParts(task?.schedule.kind === 'once' ? task.schedule.at : new Date(Date.now() + clockOffset + 3600000).toISOString(), timezone));
@@ -108,6 +109,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
       : { kind: 'once' as const, at: task?.schedule.kind === 'once' && date === once.date && time === once.time
         ? task.schedule.at : taskDateToInstant(date, time, timezone) ?? '' };
     const input: ScheduledTaskInput = { name: name.trim(), prompt: prompt.trim(), enabled, schedule,
+      ...(visibility !== 'visible' || (task?.visibility && task.visibility !== 'visible') ? { visibility } : {}),
       target: target.kind === 'new' ? { kind: 'new', launch, worktree, ...(base.trim() && worktree ? { base: base.trim() } : {}) } : target };
     const invalid = validateScheduledTask(input, Date.now() + clockOffset, task);
     if (invalid) { setError(validations[invalid]()); return; }
@@ -190,6 +192,13 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
     </>}
     {catalogLoading ? <MachineHelp>{target.kind === 'session' ? m.scheduled_loading_sessions() : m.scheduled_loading()}</MachineHelp> : null}
     {catalogError ? <><Notice error text={catalogError} /><MachineGroup><MachineRow title={m.scheduled_retry()} action disabled={busy} onPress={() => setRetry((n) => n + 1)} /></MachineGroup></> : null}
+    <MachineHelp>{m.scheduled_visibility()}</MachineHelp>
+    <Segmented label={m.scheduled_visibility()} value={visibility} disabled={busy} onChange={change(setVisibility)} minHeight={44} options={[
+      { v: 'visible', label: m.scheduled_visibility_visible() },
+      { v: 'hidden', label: m.scheduled_visibility_hidden() },
+      { v: 'hidden_notify', label: m.scheduled_visibility_hidden_notify() },
+    ]} />
+    <MachineHelp>{visibility === 'hidden' ? m.scheduled_visibility_hidden_hint() : visibility === 'hidden_notify' ? m.scheduled_visibility_hidden_notify_hint() : m.scheduled_visibility_visible_hint()}</MachineHelp>
     <MachineGroup><MachineRow title={m.scheduled_enabled_on_save()} checked={enabled} disabled={busy} onPress={() => change(setEnabled)(!enabled)} /></MachineGroup>
     {error ? <Notice text={error} error /> : null}
     {conflict ? <MachineGroup><MachineRow title={m.scheduled_reload_draft()} disabled={busy} onPress={reload} /></MachineGroup> : null}

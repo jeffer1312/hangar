@@ -6,8 +6,9 @@ export type TaskSchedule = { kind: 'once'; at: string } | { kind: 'weekly'; time
 export const SCHEDULED_LAUNCH_FIELDS = ['cwd', 'provider', 'config_dir', 'codex_account', 'engine', 'engine_account', 'model', 'effort', 'service_tier',
   'permission_mode', 'subagent_model', 'claude_customizations', 'jev', 'code_mode', 'omp_profile', 'read_only', 'headless'] as const;
 export type TaskLaunch = Pick<CreateSessionBody, Exclude<(typeof SCHEDULED_LAUNCH_FIELDS)[number], 'code_mode' | 'read_only'>> & { code_mode?: boolean; read_only?: boolean };
+export type TaskVisibility = 'visible' | 'hidden' | 'hidden_notify';
 export type TaskTarget = { kind: 'new'; launch: TaskLaunch; worktree: boolean; base?: string } | { kind: 'session'; name: string; session_key?: string; conversation?: string };
-export interface ScheduledTaskInput { name: string; prompt: string; enabled: boolean; schedule: TaskSchedule; target: TaskTarget }
+export interface ScheduledTaskInput { name: string; prompt: string; enabled: boolean; schedule: TaskSchedule; target: TaskTarget; visibility?: TaskVisibility }
 export interface ScheduledTask extends ScheduledTaskInput {
   id: string; revision: number; next_run_at: string | null; last_run_at: string | null;
   last_status: 'never' | 'dispatching' | 'sent' | 'failed' | 'uncertain' | 'skipped';

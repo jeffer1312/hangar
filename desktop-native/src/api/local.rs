@@ -11,4 +11,8 @@ impl Api {
             None => false,
         }
     }
+
+    pub fn loopback_port(&self) -> Option<u16> {
+        self.is_loopback().then(|| self.base.port_or_known_default()).flatten()
+    }
 }

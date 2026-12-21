@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { MOBILE_TIPS } from '@hangar/core';
 import {
   GROUP_SEAL_PAGE,
   availablePages,
@@ -15,7 +16,7 @@ import {
 
 describe('settingsCatalog', () => {
   it('resolve todos os 7 grupos com selo e subtítulo das páginas disponíveis', () => {
-    const available = availablePages(true);
+    const available = availablePages(true, true);
     expect(groupIds).toHaveLength(7);
     for (const id of groupIds) {
       expect(isGroupId(id)).toBe(true);
@@ -32,7 +33,7 @@ describe('settingsCatalog', () => {
   });
 
   it('reflete o escopo real de sessões, assistente, Connect e servidores', () => {
-    const available = availablePages(true);
+    const available = availablePages(true, true);
     expect(pageScopeSubtitle(available.get('sessions')!.scope, 'srv')).toBe(m.native_settings_scope_own_machines());
     expect(pageScopeSubtitle(available.get('assistant')!.scope, 'srv')).toBe(m.native_settings_scope_assistant_server());
     expect(pageScopeSubtitle(available.get('connect')!.scope, 'srv')).toBe(m.native_settings_scope_connect_account());
@@ -42,10 +43,29 @@ describe('settingsCatalog', () => {
   });
 
   it('oculta Atualizações e Manual quando docsVisible é falso', () => {
-    const withoutDocs = availablePages(false);
+    const withoutDocs = availablePages(false, true);
     expect(withoutDocs.has('updates')).toBe(false);
     expect(withoutDocs.has('manual')).toBe(false);
     expect(withoutDocs.has('about')).toBe(true);
+  });
+
+  it('mostra a Bancada, a busca e a dica dela só no servidor que já usa a bancada', () => {
+    const without = availablePages(true, false);
+    const withBench = availablePages(true, true);
+    expect(without.has('bench')).toBe(false);
+    expect(withBench.has('bench')).toBe(true);
+    expect(without.size).toBe(withBench.size - 1);
+    const agents = groupPages('agents', without);
+    expect(agents.map((p) => p.page)).not.toContain('bench');
+    expect(groupPages('agents', withBench)).toHaveLength(agents.length + 1);
+    expect(groupSubtitle(agents)).not.toContain(m.native_settings_page_bench());
+    const query = m.native_settings_page_bench();
+    expect(searchSettings(query, without).some((h) => h.destination.page === 'bench')).toBe(false);
+    expect(searchSettings(query, withBench).some((h) => h.destination.page === 'bench')).toBe(true);
+    // A dica aparece quando a peça surge: sem a linha, nenhuma página desenha a peça dela.
+    const tip = MOBILE_TIPS.find((t) => t.id === 'bench')!;
+    expect([...without.values()].some((p) => p.anchor === tip.anchor)).toBe(false);
+    expect(withBench.get('bench')?.anchor).toBe(tip.anchor);
   });
 
   it('devolve o grupo Sistema como fallback para Sobre', () => {
@@ -54,7 +74,7 @@ describe('settingsCatalog', () => {
   });
 
   it('busca sem acento por título, sub-item, nome do grupo e alias de tutoriais', () => {
-    const available = availablePages(true);
+    const available = availablePages(true, true);
 
     const memoryHits = searchSettings(m.dream_title().toLowerCase(), available);
     expect(memoryHits.some((h) => h.destination.page === 'memory' && h.groupTitle === headings.agents())).toBe(true);

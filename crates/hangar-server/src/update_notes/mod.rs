@@ -21,9 +21,10 @@ pub async fn route(State(state): State<Arc<AppState>>, ConnectInfo(peer): Connec
         return json_response(StatusCode::FORBIDDEN, detail_body("update_notes_owner_only", "só o dono pode ler as novidades da atualização", json!({})));
     }
     let home = state.accounts.env.home.clone();
+    let bench = crate::bench_service::available(&state).await;
     if let crate::update::http::Mode::Package(_) = crate::update::http::mode(&home) {
         return match package(&state).await {
-            Ok(notes) => json_response(StatusCode::OK, with_acceptance(notes, &home)),
+            Ok(notes) => json_response(StatusCode::OK, with_acceptance(only_used(notes, bench), &home)),
             Err(why) => {
                 tracing::warn!("leitura dos avisos da atualização falhou no índice do pacote: {why}");
                 // O aviso da migração pendente é só de arquivos locais: sem o índice ele ainda sai, senão o
@@ -43,7 +44,7 @@ pub async fn route(State(state): State<Arc<AppState>>, ConnectInfo(peer): Connec
     let saved = match env_file { Some(path) => tokio::fs::read_to_string(path).await.ok(), None => None };
     let branch = update_branch(std::env::var("CP_UPDATE_BRANCH").ok(), saved.as_deref());
     match collect(&cwd, &format!("origin/{branch}"), &crate::update::state_dir(&base)).await {
-        Ok(notes) => json_response(StatusCode::OK, with_acceptance(notes, &home)),
+        Ok(notes) => json_response(StatusCode::OK, with_acceptance(only_used(notes, bench), &home)),
         Err(()) => { tracing::warn!(branch = %branch, cwd = %cwd.display(), "leitura dos avisos da atualização falhou no git"); unavailable() }
     }
 }
@@ -186,6 +187,17 @@ fn package_warning(name: &str, text: &str, windows: bool) -> Option<(String, Val
     let step = crate::update::steps::step(&fields, name.strip_suffix(".md").unwrap_or(name), windows)?;
     (step.machine && step.destructive && !step.command.is_empty())
         .then(|| (step.id.clone(), json!({"id": step.id, "title": step.title, "text": body})))
+}
+
+/// Tira a novidade de recurso de uso específico que este servidor não usa (`requires`); hoje só a bancada.
+pub(crate) fn drop_unused(news: &mut Vec<Value>, bench: bool) {
+    news.retain(|item| bench || item["requires"] != "bench");
+}
+
+/// O `drop_unused` na lista `news` de uma resposta.
+fn only_used(mut notes: Value, bench: bool) -> Value {
+    if let Some(news) = notes.get_mut("news").and_then(Value::as_array_mut) { drop_unused(news, bench); }
+    notes
 }
 
 /// Na ordem da tela: novo, melhoria, correção; dentro de cada, pelo id.

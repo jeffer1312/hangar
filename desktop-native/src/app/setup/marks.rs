@@ -2,8 +2,11 @@
 //! marca é saída crua, guardada para "Ver detalhes".
 use std::collections::VecDeque;
 
-/// Versão do contrato que este app entende; `##HANGAR-PROTOCOLO##` diferente pára com `versao-diferente`.
-pub(crate) const PROTOCOL: u32 = 1;
+/// Versão do contrato que este app entende; `##HANGAR-PROTOCOLO##` fora de `OLDEST_PROTOCOL..=PROTOCOL` pára com
+/// `versao-diferente`.
+pub(crate) const PROTOCOL: u32 = 2;
+/// O `install.sh`/`install.ps1` vem do pacote publicado, não do commit do app: quem já tem pacote roda o antigo.
+const OLDEST_PROTOCOL: u32 = 1;
 /// Linhas cruas guardadas por execução: "Ver detalhes" e o relatório do plano 3.
 pub(crate) const KEEP_LINES: usize = 2000;
 
@@ -46,6 +49,8 @@ pub(crate) enum Mark {
     End(End),
     Failure(String),
     Warning(String),
+    /// `##HANGAR-VIVO## <item>`: o item segue trabalhando (protocolo 2, a cada 15 s nos comandos longos).
+    Alive(String),
 }
 
 pub(crate) fn parse_line(line: &str) -> Option<Mark> {
@@ -76,6 +81,7 @@ pub(crate) fn parse_line(line: &str) -> Option<Mark> {
             "falhou" => Some(Mark::End(End::Failed)), _ => None },
         "##HANGAR-FALHA##" => Some(Mark::Failure(rest.to_owned())),
         "##HANGAR-AVISO##" => Some(Mark::Warning(rest.to_owned())),
+        "##HANGAR-VIVO##" => words.next().filter(|w| !w.is_empty()).map(|item| Mark::Alive(item.to_owned())),
         _ => None,
     }
 }
@@ -91,6 +97,8 @@ pub(crate) struct Progress {
     pub failure: Option<String>,
     pub pendings: Vec<(String, String)>,
     pub end: Option<End>,
+    /// Último item que deu sinal de vida; a hora do sinal fica com quem lê as linhas.
+    pub alive: Option<String>,
     steps: Vec<(Step, State)>,
     items: Vec<ItemRow>,
     links: Vec<(String, String)>,
@@ -123,6 +131,7 @@ impl Progress {
             Some(Mark::End(end)) => self.end = Some(end),
             Some(Mark::Failure(text)) => { self.push_line(text.clone()); self.failure = Some(text); }
             Some(Mark::Warning(text)) => self.push_line(text),
+            Some(Mark::Alive(item)) => self.alive = Some(item),
             None => self.push_line(line.trim_end().to_owned()),
         }
     }
@@ -136,7 +145,9 @@ impl Progress {
     pub(crate) fn items(&self, step: Step) -> impl Iterator<Item = &ItemRow> { self.items.iter().filter(move |i| i.step == Some(step)) }
     pub(crate) fn link(&self, kind: &str) -> Option<&str> { self.links.iter().find(|(k, _)| k == kind).map(|(_, u)| u.as_str()) }
     pub(crate) fn lines(&self) -> impl Iterator<Item = &String> { self.lines.iter() }
-    pub(crate) fn mismatch(&self) -> bool { self.protocol.is_some_and(|n| n != PROTOCOL) }
+    /// O código chegou como pendência ou como o erro da execução.
+    pub(crate) fn flags(&self, code: &str) -> bool { self.pendings.iter().any(|(c, _)| c == code) || self.error.as_deref() == Some(code) }
+    pub(crate) fn mismatch(&self) -> bool { self.protocol.is_some_and(|n| !(OLDEST_PROTOCOL..=PROTOCOL).contains(&n)) }
     /// O item que está andando agora: título da barra da tela 3 e motivo da janela de senha.
     pub(crate) fn doing_item(&self) -> Option<&ItemRow> { self.items.iter().rev().find(|i| i.state == State::Doing) }
 }
@@ -148,6 +159,10 @@ mod tests {
     #[test]
     fn every_mark_parses() {
         assert_eq!(parse_line("##HANGAR-PROTOCOLO## 1"), Some(Mark::Protocol(1)));
+        assert_eq!(parse_line("##HANGAR-PROTOCOLO## 2"), Some(Mark::Protocol(2)));
+        assert_eq!(parse_line("##HANGAR-VIVO## claude\r"), Some(Mark::Alive("claude".into())));
+        assert_eq!(parse_line("##HANGAR-LINK## tailscale-https https://login.tailscale.com/f/serve?node=abc"),
+            Some(Mark::Link { kind: "tailscale-https".into(), url: "https://login.tailscale.com/f/serve?node=abc".into() }));
         assert_eq!(parse_line("##HANGAR-PASSO## instalar fazendo"), Some(Mark::Step(Step::Install, State::Doing)));
         assert_eq!(parse_line("##HANGAR-LINK## tailscale-login https://login.tailscale.com/a/abc"),
             Some(Mark::Link { kind: "tailscale-login".into(), url: "https://login.tailscale.com/a/abc".into() }));
@@ -172,6 +187,7 @@ mod tests {
         assert_eq!(parse_line("##HANGAR-PASSO## outra ok"), None);
         assert_eq!(parse_line("##HANGAR-FIM## quase"), None);
         assert_eq!(parse_line("##HANGAR-PROTOCOLO## um"), None);
+        assert_eq!(parse_line("##HANGAR-VIVO##"), None);
         // Link fora de https nunca vira URL aberta no navegador.
         assert_eq!(parse_line("##HANGAR-LINK## tailscale-login file:///etc/passwd"), None);
         assert_eq!(parse_line("$ curl -fsSL https://claude.ai/install.sh | bash"), None);
@@ -198,7 +214,7 @@ mod tests {
     #[test]
     fn end_errors_pendings_and_protocol_are_kept() {
         let mut p = Progress::default();
-        for line in ["##HANGAR-PROTOCOLO## 2", "##HANGAR-ERRO## sem-systemd", "##HANGAR-FALHA## este Linux não tem systemd",
+        for line in ["##HANGAR-PROTOCOLO## 3", "##HANGAR-ERRO## sem-systemd", "##HANGAR-FALHA## este Linux não tem systemd",
             "##HANGAR-PENDENCIA## tailscale-https desligado", "##HANGAR-PENDENCIA## tailscale-https desligado na conta",
             "##HANGAR-LINK## tailscale-login https://a", "##HANGAR-LINK## tailscale-login https://b", "##HANGAR-FIM## falhou"] { p.feed(line); }
         assert!(p.mismatch());
@@ -206,9 +222,29 @@ mod tests {
         assert_eq!(p.failure.as_deref(), Some("este Linux não tem systemd"));
         assert_eq!(p.pendings, vec![("tailscale-https".to_owned(), "desligado na conta".to_owned())]);
         assert_eq!(p.link("tailscale-login"), Some("https://b"));
+        assert!(p.flags("tailscale-https") && p.flags("sem-systemd") && !p.flags("tailscale-login"));
         assert_eq!(p.end, Some(End::Failed));
         // A frase da falha também aparece em "Ver detalhes".
         assert!(p.lines().any(|l| l == "este Linux não tem systemd"));
+    }
+
+    #[test]
+    fn protocols_one_and_two_are_accepted() {
+        for (n, mismatch) in [(0, true), (1, false), (2, false), (3, true)] {
+            let mut p = Progress::default();
+            p.feed(&format!("##HANGAR-PROTOCOLO## {n}"));
+            assert_eq!(p.mismatch(), mismatch, "protocolo {n}");
+        }
+        // Sem a marca (script antigo antes da primeira linha) ainda não há o que comparar.
+        assert!(!Progress::default().mismatch());
+    }
+
+    #[test]
+    fn alive_keeps_the_last_item_out_of_details() {
+        let mut p = Progress::default();
+        for line in ["##HANGAR-PROTOCOLO## 2", "##HANGAR-VIVO## claude", "##HANGAR-VIVO## servidor"] { p.feed(line); }
+        assert_eq!(p.alive.as_deref(), Some("servidor"));
+        assert_eq!(p.lines().count(), 0);
     }
 
     #[test]

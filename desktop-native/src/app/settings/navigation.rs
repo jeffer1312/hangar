@@ -1,7 +1,7 @@
 use super::*;
 
 const PROJECTS: (&str, &[Page]) = ("settings_group_projects", &[Page::Sessions, Page::Placement, Page::Worktrees, Page::Attachments]);
-const AGENTS: (&str, &[Page]) = ("settings_group_agents", &[Page::Assistant, Page::Memory, Page::Harnesses, Page::Scheduled, Page::Orchestration, Page::Windows, Page::Jev]);
+const AGENTS: (&str, &[Page]) = ("settings_group_agents", &[Page::Assistant, Page::Memory, Page::Harnesses, Page::Scheduled, Page::Orchestration, Page::Windows, Page::Jev, Page::Bench]);
 const GROUPS: &[(&str, &[Page])] = &[
     ("settings_group_preferences", &[Page::General, Page::Appearance, Page::Notifications, Page::Shortcuts, Page::Voice]),
     PROJECTS,
@@ -32,6 +32,31 @@ pub(super) fn group_seal_page(key: &str) -> Page {
         "settings_group_machines" => Page::Servers,
         _ => Page::Advanced,
     }
+}
+
+/// Páginas que dependem do servidor: Atualizações e Manual (`guides`) e a Bancada, só onde ela já tem uso.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Shown { pub(super) guides: bool, pub(super) bench: bool }
+
+impl Shown {
+    pub(super) fn keeps(self, page: Page) -> bool {
+        (self.guides || !matches!(page, Page::Updates | Page::Manual)) && (self.bench || page != Page::Bench)
+    }
+}
+
+/// A peça do tour presa à linha da página na barra lateral: linha escondida, dica sem peça.
+pub(super) fn nav_anchor(page: Page) -> Option<&'static str> {
+    use crate::tour::anchors;
+    Some(match page {
+        Page::Scheduled => anchors::SCHEDULED_TASKS,
+        Page::ResourceCatalog => anchors::RESOURCE_CATALOG,
+        Page::LimitSwitch => anchors::LIMIT_SWITCH,
+        Page::ApiKeys => anchors::API_KEYS,
+        Page::Company => anchors::COMPANY,
+        Page::Webhooks => anchors::WEBHOOKS,
+        Page::Bench => anchors::BENCH,
+        _ => return None,
+    })
 }
 
 #[derive(Default)]
@@ -80,19 +105,19 @@ impl Navigation {
 
     /// Fecha os grupos abertos mais antigos quando a lista ultrapassa a altura útil da barra lateral,
     /// mantendo sempre o grupo aberto mais recentemente.
-    pub(super) fn trim_to_height(&mut self, viewport_height: f32, guides: bool) {
+    pub(super) fn trim_to_height(&mut self, viewport_height: f32, shown: Shown) {
         if viewport_height <= 0. { return; }
         let budget = (viewport_height - NAV_CHROME_RESERVE).max(0.);
-        while self.expanded.len() > 1 && self.estimated_height(guides) > budget {
+        while self.expanded.len() > 1 && self.estimated_height(shown) > budget {
             self.expanded.remove(0);
         }
     }
 
-    fn estimated_height(&self, guides: bool) -> f32 {
+    fn estimated_height(&self, shown: Shown) -> f32 {
         let mut total = GROUPS.len() as f32 * GROUP_HEADER_HEIGHT + SECTION_DIVIDER_HEIGHT;
         for &(key, pages) in GROUPS {
             if !self.expanded.contains(&key) { continue; }
-            let visible: Vec<Page> = pages.iter().copied().filter(|p| guides || !matches!(p, Page::Updates | Page::Manual)).collect();
+            let visible: Vec<Page> = pages.iter().copied().filter(|p| shown.keeps(*p)).collect();
             let mixed = visible.iter().any(|p| p.scope() != PageScope::Server) && visible.iter().any(|p| p.scope() == PageScope::Server);
             total += GROUP_DRAWER_CHROME + visible.len() as f32 * PAGE_ROW_HEIGHT;
             if mixed { total += 2. * SCOPE_LABEL_HEIGHT; }
@@ -100,13 +125,13 @@ impl Navigation {
         total
     }
 
-    pub(super) fn blocks(&mut self, page: Page, guides: bool, viewport_height: f32) -> Vec<GroupBlock> {
-        self.trim_to_height(viewport_height, guides);
+    pub(super) fn blocks(&mut self, page: Page, shown: Shown, viewport_height: f32) -> Vec<GroupBlock> {
+        self.trim_to_height(viewport_height, shown);
         let mut out = Vec::with_capacity(GROUPS.len());
         let reveal_target = self.reveal.get();
         let mut reveal_visible = false;
         for &(key, pages) in GROUPS {
-            let visible: Vec<Page> = pages.iter().copied().filter(|p| guides || !matches!(p, Page::Updates | Page::Manual)).collect();
+            let visible: Vec<Page> = pages.iter().copied().filter(|p| shown.keeps(*p)).collect();
             let open = self.expanded.contains(&key);
             let active = visible.contains(&page);
             if open && reveal_target.is_some_and(|target| visible.contains(&target)) {
@@ -284,7 +309,9 @@ pub(crate) fn settings_groups_preview(open: bool) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{GROUPS, Navigation, Page};
+    use super::{GROUPS, Navigation, Page, Shown};
+
+    const ALL: Shown = Shown { guides: true, bench: true };
 
     #[test]
     fn navigation_matches_the_shared_groups_and_keeps_about_separate() {
@@ -306,13 +333,13 @@ mod tests {
         nav.toggle("settings_group_accounts", true);
 
         // Numa janela alta, ambos permanecem abertos.
-        let wide = nav.blocks(Page::Appearance, true, 1200.);
+        let wide = nav.blocks(Page::Appearance, ALL, 1200.);
         assert!(wide.iter().any(|b| b.key == "settings_group_preferences" && b.open));
         assert!(wide.iter().any(|b| b.key == "settings_group_accounts" && b.open));
 
         // Ao abrir um grupo grande numa janela menor, o grupo mais antigo (Preferências) fecha primeiro.
         nav.toggle("settings_group_agents", true);
-        let tight = nav.blocks(Page::Appearance, true, 760.);
+        let tight = nav.blocks(Page::Appearance, ALL, 760.);
         assert!(!tight.iter().any(|b| b.key == "settings_group_preferences" && b.open));
         assert!(tight.iter().any(|b| b.key == "settings_group_agents" && b.open));
     }
@@ -321,12 +348,31 @@ mod tests {
     fn hidden_guides_stay_out_of_system_group_when_disabled() {
         let mut nav = Navigation::default();
         nav.select(Page::Status);
-        let blocks = nav.blocks(Page::Status, false, 1000.);
+        let blocks = nav.blocks(Page::Status, Shown { guides: false, bench: true }, 1000.);
         let system = blocks.iter().find(|b| b.key == "settings_group_system").unwrap();
         assert!(system.open);
         assert!(system.pages.contains(&Page::Status));
         assert!(!system.pages.contains(&Page::Updates));
         assert!(!system.pages.contains(&Page::Manual));
+    }
+
+    /// A Bancada só aparece no servidor que já a usa; sem a linha, a dica dela não tem peça para aparecer.
+    #[test]
+    fn the_bench_row_and_its_tip_need_a_server_that_uses_it() {
+        let mut nav = Navigation::default();
+        nav.select(Page::Assistant);
+        let mut agents = |bench| nav.blocks(Page::Assistant, Shown { guides: true, bench }, 1200.)
+            .into_iter().find(|b| b.key == "settings_group_agents").unwrap().pages;
+        let without = agents(false);
+        let with = agents(true);
+        assert!(!without.contains(&Page::Bench), "sem bancada, sem a linha");
+        assert_eq!(with.len(), without.len() + 1, "a contagem do grupo acompanha");
+        assert_eq!(with.last(), Some(&Page::Bench));
+        let anchors = |pages: &[Page]| pages.iter().filter_map(|&p| super::nav_anchor(p)).collect::<Vec<_>>();
+        assert!(!anchors(&without).contains(&crate::tour::anchors::BENCH));
+        assert!(anchors(&with).contains(&crate::tour::anchors::BENCH));
+        assert!(crate::tour::steps::TIPS.iter().any(|tip| tip.step.anchor == crate::tour::anchors::BENCH && tip.on_sight),
+            "a dica da bancada aparece só com a peça na tela");
     }
 
     #[test]

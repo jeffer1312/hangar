@@ -15,6 +15,9 @@ pub const COALESCE_TAG: &str = "cp-awaiting-coalesced";
 const ASSISTANT_SESSION: &str = "assistant";
 /// Tag própria: o aviso do Assistente troca o anterior dele, nunca o de uma sessão chamada "assistant".
 const ASSISTANT_TAG: &str = "cp-assistant";
+const BENCH_SESSION: &str = "bench";
+/// O fim da rodada seguinte troca o aviso da anterior.
+const BENCH_TAG: &str = "cp-bench";
 
 /// As frases do `push._MSG`; idioma desconhecido cai no pt (inscrição antiga).
 pub fn msg(locale: &str, key: &str) -> &'static str {
@@ -109,8 +112,68 @@ pub fn msg(locale: &str, key: &str) -> &'static str {
         "whatsapp" => "WhatsApp",
         "whatsapp_draft" => if en { "WhatsApp draft awaiting approval" } else { "Rascunho de WhatsApp aguardando aprovação" },
         "assistente" => if en { "Assistant" } else { "Assistente" },
+        "bancada" => if en { "Agent bench" } else { "Bancada" },
+        "bancada_terminou" => if en { "Bench finished." } else { "Bancada terminou." },
+        "bancada_parada" => if en { "Bench stopped." } else { "Bancada parada." },
+        "bancada_interrompida" => if en { "Bench interrupted" } else { "Bancada interrompida" },
+        "bancada_sem_motivo" => if en { "unknown reason" } else { "motivo desconhecido" },
+        "bancada_venceu" => if en { "{a} beat {b} by {points} points in {n} cases" } else { "{a} venceu {b} por {points} pontos em {n} casos" },
+        "bancada_empate_exato" => if en { "Exact tie between {a} and {b} in the {n} cases" } else { "Empate exato entre {a} e {b} nos {n} casos" },
+        "bancada_empate" => if en { "Tie between {a} and {b}: the {points}-point difference is within the {margin} margin" } else { "Empate entre {a} e {b}: a diferença de {points} pontos cabe na margem de {margin}" },
+        "bancada_empate_um_caso" => if en { "Tie between {a} and {b}: a single case does not decide" } else { "Empate entre {a} e {b}: um caso só não decide" },
+        "bancada_sem_comparacao" => if en { "No comparison: no case has a score from two competitors" } else { "Sem comparação: falta nota de dois competidores no mesmo caso" },
+        "tarefa_aviso" => if en { "Scheduled task needs your attention" } else { "Tarefa agendada precisa da sua atenção" },
         _ => "",
     }
+}
+
+/// O fim da bancada no idioma da inscrição; nomes e motivo vêm do servidor como estão.
+fn bench_body(locale: &str, end: &hangar_bench::Finished) -> String {
+    use hangar_bench::{Headline, Phase};
+    match end.state {
+        Phase::Done => {
+            let Some(headline) = &end.headline else { return msg(locale, "bancada_terminou").to_owned() };
+            let sentence = match headline {
+                Headline::Win { winner, loser, points, cases } => fill_template(
+                    msg(locale, "bancada_venceu"),
+                    &[("a", winner.as_str()), ("b", loser.as_str()), ("points", format!("{points:.1}").as_str()), ("n", cases.to_string().as_str())],
+                ),
+                Headline::Exact { a, b, cases } => fill_template(msg(locale, "bancada_empate_exato"), &[("a", a.as_str()), ("b", b.as_str()), ("n", cases.to_string().as_str())]),
+                Headline::Tie { a, b, points, margin: Some(margin) } => fill_template(
+                    msg(locale, "bancada_empate"),
+                    &[("a", a.as_str()), ("b", b.as_str()), ("points", format!("{points:.1}").as_str()), ("margin", format!("{margin:.1}").as_str())],
+                ),
+                Headline::Tie { a, b, margin: None, .. } => fill_template(msg(locale, "bancada_empate_um_caso"), &[("a", a.as_str()), ("b", b.as_str())]),
+                Headline::NoComparison => msg(locale, "bancada_sem_comparacao").to_owned(),
+            };
+            format!("{} {sentence}", msg(locale, "bancada_terminou"))
+        }
+        Phase::Stopped => msg(locale, "bancada_parada").to_owned(),
+        _ => format!("{}: {}", msg(locale, "bancada_interrompida"), end.error.as_deref().unwrap_or_else(|| msg(locale, "bancada_sem_motivo"))),
+    }
+}
+
+/// Troca só os `{nome}` do modelo, numa passada: nome de competidor com `{b}` dentro fica como veio.
+fn fill_template(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start + 1..];
+        let hit = values.iter().find_map(|&(key, value)| tail.strip_prefix(key)?.strip_prefix('}').map(|after| (value, after)));
+        match hit {
+            Some((value, after)) => {
+                out.push_str(value);
+                rest = after;
+            }
+            None => {
+                out.push('{');
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Pergunta longa estoura o payload do Web Push (~4 KB) e o aviso some: corta como o `summary`.
@@ -137,6 +200,8 @@ pub enum Notice {
     VaultRequest { server_id: String, request_id: String, origin: String, label: String },
     /// A frase do Assistente ao fim da rodada.
     Assistant(String),
+    /// Aviso de uma tarefa agendada oculta que pediu atenção do dono.
+    Scheduled(Option<String>),
 }
 
 impl Notice {
@@ -160,6 +225,8 @@ impl Notice {
             },
             Self::VaultRequest { origin, label, .. } => clip(&msg(locale, "cofre_pedido").replace("{origin}", origin).replace("{label}", label)),
             Self::Assistant(text) => clip(&plain(text)),
+            Self::Scheduled(Some(reason)) => clip(reason),
+            Self::Scheduled(None) => msg(locale, "tarefa_aviso").to_owned(),
         }
     }
 }
@@ -190,6 +257,8 @@ pub enum Opens {
     Vault { server_id: String, request_id: String },
     WhatsAppDraft { server_id: String, draft_id: String },
     Assistant { server_id: String, message_id: String },
+    /// O fim de uma rodada da bancada: o app abre a página da bancada da máquina.
+    Bench { server_id: String, run_id: String },
 }
 
 impl Opens {
@@ -199,18 +268,25 @@ impl Opens {
             Self::Vault { .. } => "request_id",
             Self::WhatsAppDraft { .. } => "whatsapp_draft_id",
             Self::Assistant { .. } => "assistant_message_id",
+            Self::Bench { .. } => "bench_run_id",
         }
     }
 
     pub fn id(&self) -> &str {
         match self {
-            Self::Vault { request_id: id, .. } | Self::WhatsAppDraft { draft_id: id, .. } | Self::Assistant { message_id: id, .. } => id,
+            Self::Vault { request_id: id, .. }
+            | Self::WhatsAppDraft { draft_id: id, .. }
+            | Self::Assistant { message_id: id, .. }
+            | Self::Bench { run_id: id, .. } => id,
         }
     }
 
     fn server_id(&self) -> &str {
         match self {
-            Self::Vault { server_id, .. } | Self::WhatsAppDraft { server_id, .. } | Self::Assistant { server_id, .. } => server_id,
+            Self::Vault { server_id, .. }
+            | Self::WhatsAppDraft { server_id, .. }
+            | Self::Assistant { server_id, .. }
+            | Self::Bench { server_id, .. } => server_id,
         }
     }
 }
@@ -258,6 +334,13 @@ impl Outgoing {
         Self { session: ASSISTANT_SESSION.to_owned(), body: Box::new(move |l| notice.body(l)),
             title: Some(Box::new(|l| msg(l, "assistente").to_owned())), tag: Some(ASSISTANT_TAG), url: Some("/".to_owned()),
             opens: Some(Opens::Assistant { server_id, message_id }) }
+    }
+
+    /// Fim da rodada da bancada, sem sessão; o app abre a página da bancada pelo `bench_run_id`.
+    pub fn bench(server_id: String, end: hangar_bench::Finished) -> Self {
+        let run_id = end.run_id.clone();
+        Self { session: BENCH_SESSION.to_owned(), body: Box::new(move |l| clip(&bench_body(l, &end))), title: Some(Box::new(|l| msg(l, "bancada").to_owned())),
+            tag: Some(BENCH_TAG), url: Some("/".to_owned()), opens: Some(Opens::Bench { server_id, run_id }) }
     }
 
     /// Várias sessões no mesmo ciclo: "N sessões aguardando: a, b", abre a lista.
@@ -474,18 +557,30 @@ impl Sender {
 
     /// Pedido do cofre esperando o dono.
     pub fn vault_request(self: &Arc<Self>, session: &str, server_id: String, request_id: String, origin: String, label: String) {
+        self.st.scheduled_tasks.reveal_if_tracked(&self.st, session);
         self.urgent(session, Outgoing::vault_request(session, server_id, request_id, origin, label), "preferências incompatíveis; aviso do cofre segurado");
     }
 
     /// Rascunho de WhatsApp esperando o dono.
     pub fn whatsapp_draft(self: &Arc<Self>, session: &str, server_id: String, draft_id: String) {
+        self.st.scheduled_tasks.reveal_if_tracked(&self.st, session);
         self.urgent(session, Outgoing::whatsapp_draft(session, server_id, draft_id), "preferências incompatíveis; aviso do rascunho de WhatsApp segurado");
+    }
+
+    /// Tarefa agendada oculta que precisou falar com o dono: respeita o horário de silêncio e abre a conversa no app.
+    pub fn scheduled_notice(self: &Arc<Self>, session: &str, reason: Option<String>) {
+        self.urgent(session, Outgoing::single(session, Notice::Scheduled(reason)), "preferências incompatíveis; aviso da tarefa agendada segurado");
     }
 
     /// Mensagem do Assistente ao fim da rodada.
     pub fn assistant(self: &Arc<Self>, server_id: &str, message_id: &str, text: &str) {
         let out = Outgoing::assistant(server_id.to_owned(), message_id.to_owned(), text.to_owned());
         self.urgent(ASSISTANT_SESSION, out, "preferências incompatíveis; aviso do Assistente segurado");
+    }
+
+    /// Fim da rodada da bancada.
+    pub fn bench(self: &Arc<Self>, server_id: &str, end: hangar_bench::Finished) {
+        self.urgent(BENCH_SESSION, Outgoing::bench(server_id.to_owned(), end), "preferências incompatíveis; aviso da bancada segurado");
     }
 
     /// Aviso de quem está parado esperando o dono: só o horário de silêncio segura; o mudo da sessão que pediu, não.

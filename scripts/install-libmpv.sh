@@ -120,7 +120,9 @@ case "$(uname -s)" in
     [ "${HANGAR_LIBMPV_SEM_INSTALAR:-}" = 1 ] && aviso "a libmpv 2 não está instalada" "brew install mpv"
     echo "vídeo do app nativo: instalando o mpv pelo Homebrew"
     # brew nunca com sudo. Sem a atualização automática ele não para minutos baixando o índice inteiro antes.
-    HOMEBREW_NO_AUTO_UPDATE=1 "$BREW" install mpv; rc=$?
+    # O macOS não tem `timeout`: o perl é o prazo, para um brew parado não segurar o instalador. O mesmo do
+    # PRAZO do install.sh: o grupo inteiro do brew morre no prazo (TERM, KILL 10 s depois), não só o processo direto.
+    HOMEBREW_NO_AUTO_UPDATE=1 perl -e '$s=shift;$p=fork;defined($p)||exit(127);if(!$p){setpgrp;exec(@ARGV);exit(127)}$SIG{ALRM}=sub{kill(-15,$p);for(1..10){waitpid($p,1)>0&&last;sleep(1)}kill(-9,$p);exit(124)};alarm($s);waitpid($p,0);$c=${^CHILD_ERROR_NATIVE};exit(($c&127)&&128+($c&127)||$c>>8)' 900 "$BREW" install mpv </dev/null; rc=$?
     mac_tem && { marca "instalada: brew install mpv"; echo "vídeo do app nativo: libmpv 2 instalada"; exit 0; }
     aviso "o brew install mpv não terminou (código $rc)" "brew install mpv"
     ;;

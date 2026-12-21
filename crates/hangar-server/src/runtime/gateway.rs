@@ -5702,7 +5702,6 @@ pub(crate) mod tests {
     }
 
     /// Diário real em pasta temporária para os testes do ciclo de vida.
-    #[cfg(target_os="linux")]
     pub(crate) async fn diag_sink() -> (crate::diag::DiagClient,Arc<tempfile::TempDir>) {
         let reports = Arc::new(tempfile::tempdir().unwrap());
         let diag = crate::diag::DiagClient::new().with_diary(Some(reports.path().to_owned()));

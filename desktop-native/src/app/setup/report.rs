@@ -1,6 +1,6 @@
 //! Relatório da falha (spec "Falha e relatório"): o log da instalação, o doctor, etapa e código, sistema e versão do app,
 //! limpo de senha, nome do usuário, nomes da tailnet e IPs. A pessoa vê exatamente o texto que sai.
-use std::{sync::{Arc, Mutex, mpsc}, path::{Path, PathBuf}, process::{Command, Stdio}, time::Duration};
+use std::{path::{Path, PathBuf}, process::Command, time::Duration};
 use serde::Serialize;
 use crate::i18n::tr;
 use super::flow::Screen;
@@ -276,8 +276,8 @@ pub(crate) struct Facts {
 
 pub(crate) fn screen_slug(screen: Screen) -> &'static str {
     match screen {
-        Screen::Welcome => "bem-vindo", Screen::Prepare => "preparar", Screen::Install => "instalar",
-        Screen::Tailscale => "tailscale", Screen::Phone => "celular", Screen::Done => "final",
+        Screen::Choices(_) => "escolhas", Screen::Install => "instalar", Screen::Outside => "acesso-de-fora",
+        Screen::Phone => "celular", Screen::Done => "final",
     }
 }
 
@@ -358,61 +358,27 @@ pub(crate) fn doctor(mode: Mode, dest: &Path) -> Option<String> {
         }
     }
     if !binary.is_file() { return None; }
-    let mut command = Command::new(binary);
-    hidden(&mut command).args(["doctor", "--backend"]).arg(&backend).current_dir(backend)
-        .env("PATH", refreshed_path());
-    Some(run_with_timeout(command, DOCTOR_TIMEOUT))
+    Some(run_with_timeout(doctor_command(binary, &backend), DOCTOR_TIMEOUT))
 }
 
-/// Saída (stdout + stderr) do comando; passou de `limit`, ele é morto e o relatório diz isso, em vez de travar o envio.
+/// O pacote não tem `backend/`: pasta de trabalho que não existe faz o Windows recusar o processo (os error 267) e o
+/// relatório sair sem o diagnóstico.
+fn doctor_command(binary: PathBuf, backend: &Path) -> Command {
+    let mut command = Command::new(binary);
+    hidden(&mut command).args(["doctor", "--backend"]).arg(backend).env("PATH", refreshed_path());
+    if backend.is_dir() { command.current_dir(backend); }
+    command
+}
+
+/// Saída (stdout + stderr) do comando; passou de `limit`, a árvore dele morre e o relatório diz isso, em vez de travar o envio.
 fn run_with_timeout(mut command: Command, limit: Duration) -> String {
-    use std::io::Read;
-    let mut child = match command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
-        Ok(child) => child,
+    let ran = match super::system::bounded_output(&mut command, limit) {
+        Ok(ran) => ran,
         Err(error) => return format!("doctor: {error}"),
     };
-    // Um fio por cano: encher um deles sem ninguém ler travaria o filho antes do prazo. O texto vai para um buffer
-    // compartilhado e o fim da leitura é avisado por canal: um neto que herdou o cano não prende o relatório.
-    fn drain(pipe: Option<impl Read + Send + 'static>) -> (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>) {
-        let (buf, (tx, rx)) = (Arc::new(Mutex::new(Vec::new())), mpsc::channel());
-        let shared = Arc::clone(&buf);
-        std::thread::spawn(move || {
-            if let Some(mut pipe) = pipe {
-                let mut chunk = [0u8; 4096];
-                while let Ok(n) = pipe.read(&mut chunk) {
-                    if n == 0 { break; }
-                    shared.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&chunk[..n]);
-                }
-            }
-            let _ = tx.send(());
-        });
-        (buf, rx)
-    }
-    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
-    let deadline = std::time::Instant::now() + limit;
-    let mut timed_out = false;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) | Err(_) => break,
-            Ok(None) if std::time::Instant::now() >= deadline => {
-                timed_out = true;
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-        }
-    }
-    let mut cut = false;
-    let mut collect = |(buf, done): (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>)| {
-        cut |= done.recv_timeout(Duration::from_secs(2)).is_err();
-        let bytes = buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
-    let (out, err) = (collect(out), collect(err));
-    let mut text = format!("{out}{err}");
-    if cut { text.push_str("\ndoctor: output cut (a child process kept the pipe open)\n"); }
-    if timed_out { text.push_str(&format!("\ndoctor: timeout after {}s, stopped\n", limit.as_secs_f32().ceil())); }
+    let mut text = format!("{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+    if ran.cut { text.push_str("\ndoctor: output cut (a child process kept the pipe open)\n"); }
+    if ran.status.is_none() { text.push_str(&format!("\ndoctor: timeout after {}s, stopped\n", limit.as_secs_f32().ceil())); }
     text
 }
 
@@ -559,6 +525,14 @@ mod tests {
         let hangar = Path::new("/home/dev/.hangar");
         assert_eq!(doctor_paths(Mode::Package, hangar, false), (hangar.join("current/bin/hangar-server"), hangar.join("current/backend")));
         assert_eq!(doctor_paths(Mode::Package, hangar, true), (hangar.join("current/bin/hangar-server.exe"), hangar.join("current/backend")));
+    }
+
+    #[test]
+    fn doctor_never_runs_inside_a_missing_backend() {
+        let missing = std::env::temp_dir().join(format!("hangar-doctor-sem-backend-{}", std::process::id()));
+        assert_eq!(doctor_command("hangar-server".into(), &missing).get_current_dir(), None);
+        let present = std::env::temp_dir();
+        assert_eq!(doctor_command("hangar-server".into(), &present).get_current_dir(), Some(present.as_path()));
     }
 
     fn facts(log: String) -> Facts {

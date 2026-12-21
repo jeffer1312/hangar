@@ -14,6 +14,7 @@ vi.mock('react-native', async (original) => ({
   Pressable: ({ onLongPress, children }: { onLongPress?: () => void; children: ReactNode }) =>
     createElement('button', { onClick: onLongPress }, children),
 }));
+vi.mock('expo-router', () => ({ router: { push: vi.fn() } }));
 vi.mock('../stores/servers', () => ({ useServers: (select: (state: unknown) => unknown) => select({ servers: [
   { id: 'route', baseUrl: 'http://route.test', token: 'fixture' },
 ] }) }));

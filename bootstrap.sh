@@ -62,17 +62,21 @@ unset HANGAR_FRESH_PACKAGE
 say()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
 ok()   { printf '  \033[32mok\033[0m  %s\n' "$*"; }
 nota() { printf '      \033[2m%s\033[0m\n' "$*"; }
-fail() {
+FAIL_SHOWN=0
+# O código vem logo antes da falha, também no terminal: o app troca o texto pela frase e pelo botão.
+# Sem código sai `inesperado`: sem código a tela não tem frase nem botão.
+fail_with() { # fail_with <código ou vazio> <mensagem>
+  echo "##HANGAR-ERRO## ${1:-inesperado}"
+  shift
   printf '  \033[31mX\033[0m   %s\n' "$*" >&2
+  # A frase vai para a tela do assistente e do Atualizar, que só leem as marcas.
+  echo "##HANGAR-FALHA## $*"
+  FAIL_SHOWN=1
   # No --app a última linha diz ao assistente que parou aqui, antes do install.sh.
   [ "$APP" = 1 ] && echo "##HANGAR-FIM## falhou"
   exit 1
 }
-# O código vem logo antes da falha, também no terminal: o app troca o texto pela frase e pelo botão.
-fail_with() { # fail_with <código ou vazio> <mensagem>
-  [ -n "$1" ] && echo "##HANGAR-ERRO## $1"
-  shift; fail "$*"
-}
+fail() { fail_with "" "$@"; }
 # Vazio quando a internet responde: aí a falha é de outra coisa.
 net_code() {
   command -v curl >/dev/null || return 0
@@ -144,9 +148,35 @@ mesma_origem() {
   return 1
 }
 
+# git sem esperar teclado nem senha (o repositório é público) e sem ficar parado numa conexão que não
+# anda: menos de 1 KB/s por 60 s desiste. Pelo ambiente, como o bootstrap.ps1, só nesta chamada.
+# O lowSpeed não limita a duração: o prazo total (1 h, um clone lento ainda cabe) mata o git com os filhos.
+# Mesmo prazo do install.sh, repetido porque aqui o repositório ainda não existe: no macOS, sem `timeout`,
+# o perl roda o comando num grupo próprio e sai 124 no prazo.
+# No terminal, --foreground deixa o Ctrl+C chegar ao git (fora do grupo do terminal ele seguiria baixando).
+if command -v timeout >/dev/null; then
+  if [ -t 0 ]; then PRAZO_GIT='timeout --foreground -k 10 3600'; else PRAZO_GIT='timeout -k 10 3600'; fi
+else PRAZO_GIT='perl -e$s=shift;$p=fork;defined($p)||exit(127);if(!$p){setpgrp;exec(@ARGV);exit(127)}$SIG{ALRM}=sub{kill(-15,$p);for(1..10){waitpid($p,1)>0&&last;sleep(1)}kill(-9,$p);exit(124)};$SIG{INT}=$SIG{TERM}=sub{kill(-15,$p);exit(130)};alarm($s);waitpid($p,0);$c=${^CHILD_ERROR_NATIVE};exit(($c&127)&&128+($c&127)||$c>>8) 3600'; fi
+git_net() {
+  # shellcheck disable=SC2086  # de propósito: o prazo são palavras fixas
+  GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=3 \
+    GIT_CONFIG_KEY_0=http.lowSpeedLimit GIT_CONFIG_VALUE_0=1000 \
+    GIT_CONFIG_KEY_1=http.lowSpeedTime GIT_CONFIG_VALUE_1=60 \
+    GIT_CONFIG_KEY_2=credential.interactive GIT_CONFIG_VALUE_2=never \
+    $PRAZO_GIT git "$@"
+}
+# Código da falha de rede do git: sem internet, ou o prazo total que estourou (124; 137 = o KILL depois do TERM).
+git_code() { # git_code <rc do git_net>
+  local c; c=$(net_code)
+  if [ -z "$c" ]; then case $1 in 124|137) c=download-parado ;; esac; fi
+  printf '%s' "$c"
+}
+
 clona() {
   say "Clonando em $DEST"
-  git clone --branch "$RAMO" "$REPO_URL" "$DEST" || fail_with "$(net_code)" "git clone falhou"
+  local rc=0
+  git_net clone --branch "$RAMO" "$REPO_URL" "$DEST" || rc=$?
+  [ "$rc" = 0 ] || fail_with "$(git_code "$rc")" "git clone falhou"
   ok "clonado"
 }
 
@@ -170,16 +200,20 @@ pelo_git() {
     fail "$DEST existe e não é uma pasta — escolha outro destino"
   elif mesma_origem "$DEST"; then
     ok "$DEST já é este repositório — atualizando em vez de clonar"
-    # No --app o pull não roda o hook post-merge: ele faria um --update inteiro, sem marcas, antes do
+    # No --app o merge não roda o hook post-merge: ele faria um --update inteiro, sem marcas, antes do
     # ##HANGAR-PROTOCOLO##; o install.sh --app logo abaixo já faz o mesmo trabalho.
     sem_hooks=''; [ "$APP" = 1 ] && sem_hooks='-c core.hooksPath=/dev/null'
+    # O pull em duas partes: só a rede (fetch) tem o prazo do git; o merge é local e o hook dele é o
+    # install.sh --update, cujos comandos já têm prazo próprio.
+    local rc=0
+    git_net -C "$DEST" fetch origin "$RAMO" || rc=$?
     # shellcheck disable=SC2086  # de propósito: vazio some, cheio vira dois argumentos
-    if ! git $sem_hooks -C "$DEST" pull --ff-only origin "$RAMO"; then
-      # Mudança local é o caso comum, e tem frase e botão próprios no app.
-      if [ -n "$(git -C "$DEST" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+    if [ "$rc" != 0 ] || ! git $sem_hooks -C "$DEST" merge --ff-only FETCH_HEAD; then
+      # Mudança local é o caso comum, e tem frase e botão próprios no app; só quando a rede respondeu.
+      if [ "$rc" = 0 ] && [ -n "$(git -C "$DEST" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
         fail_with checkout-sujo "git pull falhou em $DEST: há mudança local — resolva na mão e rode de novo"
       fi
-      fail_with "$(net_code)" "git pull falhou em $DEST — resolva na mão e rode de novo"
+      fail_with "$(git_code "$rc")" "git pull falhou em $DEST — resolva na mão e rode de novo"
     fi
     ok "atualizado"
   elif [ -n "$(ls -A "$DEST" 2>/dev/null)" ]; then
@@ -217,6 +251,25 @@ JA_INSTALADO="já há uma instalação do Hangar nesta máquina: para atualizar,
 
 TMP=''
 limpa_tmp() { [ -z "$TMP" ] || rm -rf "$TMP"; TMP=''; }
+# Saída pelo `set -e` não passa pelo fail: o ERR anota o comando e a saída o explica. O `exec` do
+# install.sh troca o processo e não passa por aqui.
+ERR_LINE=''; ERR_CMD=''
+set -E
+trap 'ERR_LINE=$LINENO; ERR_CMD=$BASH_COMMAND' ERR
+on_exit() {
+  local rc=$?
+  # Sob o `set -e`, um rm que falha aqui encerraria a saída antes das marcas.
+  limpa_tmp || true
+  [ "$rc" != 0 ] && [ "$FAIL_SHOWN" = 0 ] || return 0
+  echo "##HANGAR-ERRO## inesperado"
+  if [ -n "$ERR_LINE" ]; then
+    echo "##HANGAR-FALHA## erro inesperado: $(printf '%s' "$ERR_CMD" | tr '\n' ' ' | cut -c1-200) falhou na linha $ERR_LINE do bootstrap (código $rc)"
+  else
+    echo "##HANGAR-FALHA## erro inesperado: o bootstrap parou sem dizer o motivo (código $rc)"
+  fi
+  [ "$APP" = 1 ] && echo "##HANGAR-FIM## falhou"
+}
+trap on_exit EXIT
 
 # O caminho pelo pacote. Não volta.
 pelo_pacote() {
@@ -232,7 +285,7 @@ pelo_pacote() {
     roda_instalador_do_pacote "$@"
   fi
   # Checkout instalado e nunca iniciado (--no-services) não deixa unit nem anotação para o install-package ver.
-  if [ -d "$DEST" ] && mesma_origem "$DEST"; then fail "o Hangar está em $DEST, pelo git; $JA_INSTALADO"; fi
+  if [ -d "$DEST" ] && mesma_origem "$DEST"; then fail_with "ja-instalado" "o Hangar está em $DEST, pelo git; $JA_INSTALADO"; fi
   plat=$(plataforma)
   [ -n "$plat" ] || sem_pacote "sem pacote para $(uname -s) $(uname -m)" "$@"
   command -v curl >/dev/null || fail "curl é obrigatório para baixar o pacote"
@@ -267,7 +320,6 @@ pelo_pacote() {
   # Em ~/.hangar e não no /tmp: o /tmp montado com noexec não roda o binário.
   mkdir -p "$HOME/.hangar/cache"
   TMP=$(mktemp -d "$HOME/.hangar/cache/bootstrap.XXXXXX")
-  trap limpa_tmp EXIT
   # shellcheck disable=SC2086
   curl $PROTO -fsSL --max-time 600 -o "$TMP/hangar-server" "$url/$nome" || fail_with "$(net_code)" "o download de $nome falhou"
   recebido=$(sha256_de "$TMP/hangar-server")
@@ -284,7 +336,12 @@ pelo_pacote() {
     0) ;;
     # 3 = o índice não tem pacote para este sistema; a última linha é o motivo.
     3) local motivo; motivo=$(tail -n 1 "$TMP/saida"); limpa_tmp; sem_pacote "$motivo" "$@" ;;
-    4) fail "$JA_INSTALADO" ;;
+    4)
+      local motivo; motivo=$(tail -n 1 "$TMP/saida" | tr -d '\r')
+      limpa_tmp
+      nota "$JA_INSTALADO"
+      fail_with "ja-instalado" "${motivo:-$JA_INSTALADO}"
+      ;;
     *) fail "a instalação do pacote parou (motivo acima)" ;;
   esac
   limpa_tmp

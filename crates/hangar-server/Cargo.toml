@@ -26,6 +26,10 @@ path = "tests/fixtures/codex_cli.rs"
 test = false
 bench = false
 
+[features]
+# Bancada de demonstração: sessões simuladas e `hangar-server bench demo-suite`, sem agente real; fora do release.
+bench-demo = []
+
 [dependencies]
 hangar-connect-client.workspace = true
 hangar-costs.workspace = true
@@ -76,6 +80,8 @@ hangar-open-cli.workspace = true
 hangar-install-setup.workspace = true
 hangar-cliproxy-setup.workspace = true
 hangar-whatsapp.workspace = true
+hangar-zap.workspace = true
+hangar-agy-mic.workspace = true
 hangar-projects.workspace = true
 hangar-auth = { path = "../hangar-auth" }
 hangar-browser-host = { path = "../hangar-browser-host" }
@@ -230,6 +236,8 @@ portable-pty.workspace = true
 
 [dev-dependencies]
 hangar-speech = { workspace = true, features = ["test-support"] }
+# `CallLine::standalone`: os motores da ligação do agente testados sem a ponte.
+hangar-zap = { workspace = true, features = ["test-support"] }
 hangar-pane-list = { workspace = true, features = ["test-support"] }
 hangar-terminal-launch = { workspace = true, features = ["test-support"] }
 hangar-core = { workspace = true, features = ["test-support"] }

@@ -201,6 +201,15 @@ fn non_claude_creator_does_not_inherit_config_dir_into_claude_family() {
         assert_eq!(resolved.spec.account_source, crate::AccountSource::Default);
     }
 
+    // Criadora Antigravity em conta adicional pedindo `config_dir: "default"` abre a padrão, sem herdar a adicional.
+    let explicit_default = json!({"name": "filha-padrao", "cwd": "/fixture", "provider": "antigravity", "config_dir": "default", "creator": "coord-agy"});
+    let request = SessionOpenRequest::parse(&serde_json::to_vec(&explicit_default).unwrap()).unwrap();
+    let resolved = resolve_open(&request, &OpenCaller::Owner, &agy_facts).unwrap();
+    assert_eq!(resolved.spec.account, crate::Account::Antigravity { gemini_home: None });
+    assert_eq!(resolved.spec.account.gemini_home(), None);
+    assert_eq!(resolved.spec.account_source, crate::AccountSource::Explicit);
+    assert_eq!(resolved.spec.surface, crate::Surface::Headless, "herda a superfície da criadora");
+
     // Criadora Kimi com erro ao ler config_dir não deve barrar abertura Claude com erro_conta_criadora.
     let kimi_err_facts = StubFacts {
         creator: CreatorFacts {

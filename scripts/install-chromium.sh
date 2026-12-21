@@ -14,7 +14,8 @@ DESTINO="$MARCA_DIR/chromium"
 VERSOES=https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json
 BAIXAR=https://storage.googleapis.com/chrome-for-testing-public
 # Nunca cair para http num redirecionamento: o que vem daqui é um navegador que vai abrir qualquer site.
-CURL=(curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15)
+# Transferência parada por um minuto desiste: sem isto um download preso segurava a instalação inteira.
+CURL=(curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --speed-limit 1024 --speed-time 60)
 
 marca() { mkdir -p "$MARCA_DIR"; printf '%s\n' "$1" > "$MARCA_DIR/chromium-ok"; }
 

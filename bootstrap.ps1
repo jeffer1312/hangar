@@ -80,12 +80,72 @@ function Erro($m)   { Write-Host "  X   $m" -ForegroundColor Red }
 function Tem($cmd)  { return [bool](Get-Command $cmd -ErrorAction SilentlyContinue) }
 
 # O codigo vem antes da mensagem (o app troca o texto pela frase e pelo botao dele), e no -App a
-# ultima linha diz ao assistente que parou aqui, antes do install.ps1.
+# ultima linha diz ao assistente que parou aqui, antes do install.ps1. Sem codigo conhecido vale
+# 'inesperado', e a FALHA leva a frase: sem as duas a tela dizia "falha nao prevista".
 function Stop-Bootstrap($mensagem, $codigo) {
-    if ($codigo) { Write-Host "##HANGAR-ERRO## $codigo" }
+    if (-not $codigo) { $codigo = 'inesperado' }
+    Write-Host "##HANGAR-ERRO## $codigo"
     Erro $mensagem
+    Write-Host "##HANGAR-FALHA## $mensagem"
     if ($App) { Write-Host '##HANGAR-FIM## falhou' }
     exit 1
+}
+# Programa nativo com teto: devolve o codigo de saida, ou $null quando passou do prazo e a arvore dele
+# foi morta (um MSI do winget pode abrir UAC escondido e esperar para sempre). A saida aparece no fim.
+function Invoke-WithDeadline([int]$segundos, [string]$programa, [string]$argumentos) {
+    $exe = Get-Command $programa -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $exe) { return -1 }
+    $info = New-Object Diagnostics.ProcessStartInfo $exe.Source, $argumentos
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $p = [Diagnostics.Process]::Start($info)
+    $lerSaida = $p.StandardOutput.ReadToEndAsync()
+    $lerErro = $p.StandardError.ReadToEndAsync()
+    $rc = $null
+    if ($p.WaitForExit($segundos * 1000)) { $rc = $p.ExitCode }
+    else {
+        $eap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { & taskkill /PID $p.Id /T /F 2>&1 | Out-Null } finally { $ErrorActionPreference = $eap }
+        Nota "$programa passou de $segundos s e foi parado"
+    }
+    foreach ($leitura in $lerSaida, $lerErro) {
+        if (-not $leitura.Wait(2000)) { continue }
+        # Sem a barra de progresso (blocos) e o giro: so as linhas com texto.
+        $leitura.Result -split '\r?\n' | Where-Object { $_ -match '[A-Za-z]' -and $_ -notmatch '[\u2580-\u259F]' } | ForEach-Object { Nota $_.Trim() }
+    }
+    return $rc
+}
+# git sem esperar teclado nem janela de credencial (o repositorio e publico) e sem ficar parado numa
+# conexao que nao anda: menos de 1 KB/s por 60 s desiste. Pelo ambiente (GIT_CONFIG_*), so nesta
+# chamada: sob irm | iex o ambiente e o do terminal de quem rodou. O lowSpeed nao limita a duracao: o
+# prazo total (1 h, um clone lento ainda cabe) mata a arvore do git. Devolve o codigo, $null no prazo.
+function Invoke-GitNetwork([string[]]$gitArgs) {
+    $vars = [ordered]@{
+        GIT_TERMINAL_PROMPT = '0'; GIT_CONFIG_COUNT = '3'
+        GIT_CONFIG_KEY_0 = 'http.lowSpeedLimit'; GIT_CONFIG_VALUE_0 = '1000'
+        GIT_CONFIG_KEY_1 = 'http.lowSpeedTime'; GIT_CONFIG_VALUE_1 = '60'
+        GIT_CONFIG_KEY_2 = 'credential.interactive'; GIT_CONFIG_VALUE_2 = 'never'
+    }
+    $antes = @{}
+    foreach ($nome in $vars.Keys) {
+        $antes[$nome] = [Environment]::GetEnvironmentVariable($nome)
+        [Environment]::SetEnvironmentVariable($nome, $vars[$nome])
+    }
+    # Uma linha de comando so: caminho com espaco ou aspas vai entre aspas, como o argv do Windows espera.
+    $linha = (@($gitArgs) | ForEach-Object {
+        if ($_ -and $_ -notmatch '[\s"]') { $_ }
+        else { '"' + (($_ -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"' }
+    }) -join ' '
+    try { return Invoke-WithDeadline 3600 git $linha }
+    finally { foreach ($nome in $vars.Keys) { [Environment]::SetEnvironmentVariable($nome, $antes[$nome]) } }
+}
+# Codigo da falha de rede do git: sem internet, ou o prazo total que estourou ($null).
+function Get-GitCode($rc) {
+    $codigo = Get-NetworkCode
+    if (-not $codigo -and $null -eq $rc) { $codigo = 'download-parado' }
+    return $codigo
 }
 # 'sem-internet' quando o github.com nao responde; vazio = a falha e de outra coisa. Mesma conta do
 # install.ps1, repetida porque aqui o repositorio ainda nao existe.
@@ -131,8 +191,8 @@ function EhEsteRepo($pasta) {
 
 function Clona {
     Titulo "Clonando em $destino"
-    & git clone --branch $ramo $repoUrl $destino
-    if ($LASTEXITCODE -ne 0) { Stop-Bootstrap 'git clone falhou' (Get-NetworkCode) }
+    $rc = Invoke-GitNetwork @('clone', '--branch', $ramo, $repoUrl, $destino)
+    if ($rc -ne 0) { Stop-Bootstrap 'git clone falhou' (Get-GitCode $rc) }
     Ok 'clonado'
 }
 
@@ -188,10 +248,13 @@ function Install-FromGit {
             Stop-Bootstrap 'sem git e sem winget - instale o "App Installer" pela Microsoft Store, ou o Git' 'sem-winget'
         }
         Write-Host '  .. instalando Git (Git.Git)'
-        winget install --id Git.Git --exact --silent `
-            --accept-package-agreements --accept-source-agreements 2>&1 | Out-Null
+        $rcGit = Invoke-WithDeadline 900 winget 'install --id Git.Git --exact --silent --accept-package-agreements --accept-source-agreements'
         Atualiza-Path
-        if (-not (Tem 'git')) { Stop-Bootstrap 'o Git nao instalou - instale na mao e rode de novo' (Get-NetworkCode) }
+        if (-not (Tem 'git')) {
+            $codigoGit = Get-NetworkCode
+            if (-not $codigoGit) { $codigoGit = if ($null -eq $rcGit) { 'download-parado' } else { 'winget-falhou' } }
+            Stop-Bootstrap 'o Git nao instalou - instale na mao e rode de novo' $codigoGit
+        }
         Ok 'Git instalado'
     }
 
@@ -199,16 +262,21 @@ function Install-FromGit {
         Clona
     } elseif (EhEsteRepo $destino) {
         Ok "$destino ja e este repositorio - atualizando em vez de clonar"
-        # No -App o pull nao roda o hook post-merge: ele faria um -Update inteiro, sem marcas, antes do
+        # No -App o merge nao roda o hook post-merge: ele faria um -Update inteiro, sem marcas, antes do
         # ##HANGAR-PROTOCOLO##; o install.ps1 -App logo abaixo ja faz o mesmo trabalho.
         $semHooks = @()
         if ($App) { $semHooks = @('-c', ('core.hooksPath=' + (Join-Path $env:TEMP 'hangar-sem-hooks'))) }
-        & git @semHooks -C $destino pull --ff-only origin $ramo
-        if ($LASTEXITCODE -ne 0) {
+        # O pull em duas partes: so a rede (fetch) tem o prazo do git; o merge e local e o hook dele e o
+        # install.ps1 -Update, cujos comandos ja tem prazo proprio.
+        $rcFetch = Invoke-GitNetwork @('-C', $destino, 'fetch', 'origin', $ramo)
+        $rcMerge = $null
+        if ($rcFetch -eq 0) { & git @semHooks -C $destino merge --ff-only FETCH_HEAD; $rcMerge = $LASTEXITCODE }
+        if ($rcMerge -ne 0) {
             # Mudanca local e o caso comum, e tem frase e botao proprios no app.
-            $mudancas = & git -C $destino status --porcelain --untracked-files=no 2>$null
+            $mudancas = $null
+            if ($rcFetch -eq 0) { $mudancas = & git -C $destino status --porcelain --untracked-files=no 2>$null }
             if ($mudancas) { Stop-Bootstrap "git pull falhou em $destino (ha mudanca local) - resolva na mao e rode de novo" 'checkout-sujo' }
-            Stop-Bootstrap "git pull falhou em $destino - resolva na mao e rode de novo" (Get-NetworkCode)
+            Stop-Bootstrap "git pull falhou em $destino - resolva na mao e rode de novo" (Get-GitCode $rcFetch)
         }
         Ok 'atualizado'
     } elseif (Get-ChildItem -Force -LiteralPath $destino -ErrorAction SilentlyContinue) {
@@ -288,7 +356,7 @@ function Install-FromPackage {
         Invoke-PackageInstaller
     }
     # Checkout instalado e nunca iniciado nao deixa tarefa nem anotacao para o install-package ver.
-    if (EhEsteRepo $destino) { Stop-Bootstrap "o Hangar esta em $destino, pelo git; $jaInstalado" }
+    if (EhEsteRepo $destino) { Stop-Bootstrap "o Hangar esta em $destino, pelo git; $jaInstalado" 'ja-instalado' }
     if ("$env:PROCESSOR_ARCHITEW6432$env:PROCESSOR_ARCHITECTURE" -notmatch 'AMD64') {
         Install-WithoutPackage "sem pacote para Windows $env:PROCESSOR_ARCHITECTURE"
     }
@@ -347,7 +415,12 @@ function Install-FromPackage {
         0 { }
         # 3 = o indice nao tem pacote para este sistema; a ultima linha e o motivo.
         3 { Install-WithoutPackage (@($linhas | Where-Object { "$_".Trim() }) | Select-Object -Last 1) }
-        4 { Stop-Bootstrap $jaInstalado }
+        4 {
+            $motivo = (@($linhas | Where-Object { "$_".Trim() }) | Select-Object -Last 1)
+            Nota $jaInstalado
+            if ($motivo) { Stop-Bootstrap $motivo 'ja-instalado' }
+            Stop-Bootstrap $jaInstalado 'ja-instalado'
+        }
         default { Stop-Bootstrap 'a instalacao do pacote parou (motivo acima)' }
     }
     # Instalacao criada agora: o marcador fica ate o install.ps1 marcar os passos como ja aplicados.
@@ -355,9 +428,15 @@ function Install-FromPackage {
     Invoke-PackageInstaller
 }
 
-Titulo 'hangar - instalacao em uma linha'
-if ($dev -or $pelaPasta) {
-    Install-FromGit
-} else {
-    Install-FromPackage
+# Erro nao previsto (excecao com o Stop) tambem sai com codigo, frase e FIM: sem isto o app via o
+# processo sumir sem motivo. As saidas previstas passam pelo Stop-Bootstrap, que nao volta.
+try {
+    Titulo 'hangar - instalacao em uma linha'
+    if ($dev -or $pelaPasta) {
+        Install-FromGit
+    } else {
+        Install-FromPackage
+    }
+} catch {
+    Stop-Bootstrap "erro inesperado: $($_.Exception.Message) (linha $($_.InvocationInfo.ScriptLineNumber))" 'inesperado'
 }

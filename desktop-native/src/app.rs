@@ -147,8 +147,11 @@ pub(crate) use rename_suggest::{Strip as RenameStrip, beta_rename_strip, rename_
 pub(crate) use session_description::{LINE_HEIGHT as DESCRIPTION_LINE_HEIGHT, description_button, description_edit_line, description_line};
 pub(crate) use controls::{SPEED_TIERS, speed_label, speed_texts};
 pub(crate) use settings::{segments_preview, settings_groups_preview};
+pub(crate) use settings::{bench_pill_view, bench_verdict_card_view};
 pub(crate) use whatsapp::{ConnectedFacts as WhatsAppConnected, connected_summary as whatsapp_connected_summary, pair_card as whatsapp_pair_card,
-    qr_row as whatsapp_qr_row, risk_box as whatsapp_risk_box, usage_box as whatsapp_usage_box};
+    qr_row as whatsapp_qr_row, risk_box as whatsapp_risk_box, usage_box as whatsapp_usage_box, agent_stat_tiles as whatsapp_agent_stat_tiles,
+    agent_status_card as whatsapp_agent_status_card, call_account_button as whatsapp_call_account_button, call_card as whatsapp_call_card,
+    call_gemini_note as whatsapp_call_gemini_note, number_picker as whatsapp_number_picker};
 pub(crate) use vault_requests::{approve_body, approve_title, request_button, request_card, request_command, request_heading, request_pair};
 pub(crate) use whatsapp_outbox::{Draft as WhatsAppDraft, TextBlock as WhatsAppTextBlock, avatar_image as whatsapp_avatar_image,
     countdown_label as whatsapp_countdown_label, draft_card as whatsapp_draft_card, edit_button as whatsapp_edit_button,
@@ -652,6 +655,7 @@ enum HistoryKind { Initial, Revalidate, Expand, Manual }
 
 enum Payload {
     Sessions(Result<Vec<SessionInfo>, Failure>),
+    LocalTokenRecovered { address: String, token: String, sessions: Vec<SessionInfo> },
     Stream(Update),
     History(u64, u64, usize, HistoryKind, Result<api::History, Failure>),
     // Mensagem entregue e o texto do campo que a originou (com anexo os dois diferem).
@@ -664,8 +668,8 @@ enum Payload {
     UploadStep(SessionKey, u64, Option<Result<Uploaded, Failure>>),
     /// A legenda e as referências do Enter vão com os uploads até a mensagem sair.
     UploadsDone(SessionKey, String, String, Vec<crate::context_refs::ContextRef>, SendTiming, HashSet<String>, Option<Vec<String>>),
-    /// O lote do compositor do Assistente fechou: a máquina dona e o texto do Enter vão com ele até a mensagem sair.
-    AssistantUploadsDone(Api, String),
+    /// O lote do compositor do Assistente fechou: a máquina dona, o texto e as menções do Enter vão com ele até a mensagem sair.
+    AssistantUploadsDone(Api, String, Vec<(hangar_api::assistant::SessionMention, Option<String>)>, bool, Option<String>),
     QueueJev(String, u64, Result<bool, String>),
     Commands(String, u64, Result<Vec<CommandInfo>, Failure>),
     Recent(SessionKey, Result<Vec<UploadFile>, Failure>),
@@ -1424,6 +1428,7 @@ pub struct Hangar {
     slash_open: bool,
     suggest_dismissed: Option<String>,
     mention: mention::Mention,
+    mention_peek: Option<mention::MentionPeek>,
     command_panel: bool,
     /// Cartão aberto pelo anel de contexto do compositor.
     context_card: bool,
@@ -1889,7 +1894,13 @@ impl Hangar {
                         n if n.starts_with("status-page") || n.starts_with("health-popover") => this.status_preview(n, window, cx),
                         "tour" | "tour-new" => this.tour_preview(&name, cx),
                         "assistant-suggestion" => this.assistant_suggestion_preview(window, cx),
+                        n if n.starts_with("assistant-cards") => this.assistant_cards_preview(n, window, cx),
                         "assistant-done" => this.assistant_done_preview(window, cx),
+                        "assistant-mention-popup" => this.assistant_mention_preview(false, window, cx),
+                        "assistant-mention-chips" => this.assistant_mention_preview(true, window, cx),
+                        "assistant-mention-peek" => this.assistant_mention_peek_preview(window, cx),
+                        "assistant-mention-demo" => this.assistant_mention_demo_preview(window, cx),
+                        "session-mention-popup" => this.session_mention_preview(window, cx),
                         _ => crate::news::open_preview(name, window, cx),
                     }
                 });
@@ -1957,6 +1968,7 @@ impl Hangar {
             plugin_question_seen: None,
             suggest_pick: 0, new_chat_commands_seen: None, slash_open: false, suggest_dismissed: None, command_panel: false, context_card: false, command_search, confirm: None, confirm_no_ask: false,
             mention: Default::default(),
+            mention_peek: None,
             terminal_suggestion: String::new(), plugin_band: Value::Null, plugin_tasks: Vec::new(), plugin_context_cards: Vec::new(), plugin_expanded: None, plugin_pane_trees: HashMap::new(), plugin_panes: Vec::new(), plugin_shown: None, plugin_columns: None, plugin_source: None, plugin_caps: Vec::new(), plugin_local_tab: None, plugin_external_tab: None, plugin_presentations: HashMap::new(), footer_drawer: HashMap::new(), footer_drawer_preview: footer_bar::FooterDrawer::None, footer_dock_hash: 0, tasks_in_footer: true, linked_children_open: HashSet::new(), plugin_body_scrolls: HashMap::new(), plugin_question_focus: cx.focus_handle(), plugin_tabs_scroll: ScrollHandle::new(), plugin_tabs_seen: None, plugin_tabs_waits: 0, plugin_hovered: HashSet::new(), plugin_open_steps: HashSet::new(), plugin_fields: HashMap::new(), plugin_draws: 0, plugin_toasts_seen: Default::default(), plugin_toasts_shown: Default::default(), recent: None, media: MediaCache::new(), media_fetches: Arc::new(tokio::sync::Semaphore::new(6)), display_scale: 1., media_reveal: HashMap::new(), pages: page_card::Pages::new(window.window_handle()), full_images: viewer::full_images(), stats: None,
             side: side::Side::default(), ports: Default::default(),
             #[cfg(not(target_os = "macos"))]
@@ -2009,7 +2021,14 @@ impl Hangar {
             cx.notify();
         }).detach();
         chrome::set_window_active(window.is_window_active());
-        chrome::set_software_gpu(window.gpu_specs().is_some_and(|gpu| gpu.is_software_emulated));
+        let software_gpu = window.gpu_specs().is_some_and(|gpu| gpu.is_software_emulated);
+        chrome::set_software_gpu(software_gpu);
+        // VM Windows com renderizador por software (WARP) costuma herdar ClientAreaAnimation=0 de sessões RDP anteriores.
+        #[cfg(target_os = "windows")]
+        if software_gpu && cx.reduce_motion() && std::env::var_os("HANGAR_NATIVE_REDUCE_MOTION").is_none() {
+            crate::log_line("windows: VM/WARP com reduce_motion do sistema; animações reativadas");
+            gpui_kit::base::set_reduce_motion_preference(gpui_kit::base::ReduceMotionPreference::Allow, cx);
+        }
         cx.observe_window_activation(window, |this, window, cx| {
             let active = window.is_window_active();
             chrome::set_window_active(active);
@@ -2292,7 +2311,7 @@ impl Hangar {
             }
         };
         // Como o `cp_active` do web: a máquina que abriu vira a da próxima abertura.
-        self.unsaved_connection = Some((address, token.clone()));
+        self.unsaved_connection = Some((address.clone(), token.clone()));
         self.keep_draft(cx);
         let reopen = self.selected.clone().zip(self.session_server().map(|s| servers::norm(&s)));
         // A lista da máquina que sai fica na barra até o SSE dela chegar, sem piscar vazia.
@@ -2306,7 +2325,7 @@ impl Hangar {
             integration_requests::drop_requests(&mut self.integrations, &servers::norm(&api.identity()), cx);
         }
         if let Some(connect) = connect { self.connect = connect; }
-        self.active_token = token;
+        self.active_token = token.clone();
         self.api = Some(api.clone());
         self.server = Some(api.identity());
         if let Some((key, sessions, online, error, live_terms)) = previous {
@@ -2317,9 +2336,20 @@ impl Hangar {
         let tx = self.tx.clone();
         let connection = self.connection;
         let ready_sessions = self.ready_sessions.take();
+        let invite = self.active_invite();
         self.list_task = Some(self.runtime.spawn(async move {
             api::route::ensure(&api).await;
             let result = match ready_sessions { Some(sessions) => Ok(sessions), None => api.sessions().await };
+            if let Err(error) = &result
+                && let Some((fresh_token, sessions)) = try_local_token_recovery(&api, &address, &token, invite, error, setup::local_install_token).await
+            {
+                let _ = tx.send(Envelope {
+                    connection,
+                    selection: None,
+                    payload: Payload::LocalTokenRecovered { address, token: fresh_token, sessions },
+                }).await;
+                return;
+            }
             let fatal = result.as_ref().err().is_some_and(|e| matches!(e.status, Some(401 | 403 | 410)));
             if tx.send(Envelope { connection, selection: None, payload: Payload::Sessions(result) }).await.is_err() || fatal { return; }
             forward_stream(api, None, connection, None, tx).await;
@@ -2520,6 +2550,7 @@ impl Hangar {
 
     fn open_session(&mut self, open_api: Option<Api>, session: SessionInfo, window: &mut Window, cx: &mut Context<Self>) {
         api::open_trace_start(&session.name);
+        self.mention_peek = None;
         self.forget_notice_actions();
         // Outra conversa escolhida no meio da criação: a mensagem segue sendo enviada, mas a bolha é da tela que ficou.
         self.opening = None;
@@ -3015,7 +3046,7 @@ impl Hangar {
                 cx.notify();
                 return;
             }
-            Payload::AssistantUploadsDone(api, text) => { self.finish_assistant_uploads(api, text, window, cx); cx.notify(); return; }
+            Payload::AssistantUploadsDone(api, text, mentions, supports_mentions, origin_owner) => { self.finish_assistant_uploads(api, text, mentions, supports_mentions, origin_owner, window, cx); cx.notify(); return; }
             Payload::UploadProgress(key, id, sent, total) => {
                 let key = self.delivery.current(key);
                 if let Some(attachment) = self.attachments.get_mut(&key).and_then(|list| list.iter_mut().find(|a| a.id == id))
@@ -3338,6 +3369,14 @@ impl Hangar {
                     self.select(session, window, cx);
                 }
             }
+            Payload::LocalTokenRecovered { address, token, sessions } => {
+                crate::log_line("token salvo recusado no servidor local; reconectando com o token da instalação local");
+                self.address.update(cx, |input, cx| input.set_value(address, window, cx));
+                self.token.update(cx, |input, cx| input.set_value(token, window, cx));
+                self.ready_sessions = Some(sessions);
+                self.connect(window, cx);
+                notify_areas = None;
+            }
             Payload::Sessions(Err(error)) => {
                 notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::TOP);
                 // Recusada, a conexão termina sem stream (nem a queda que limparia): o aviso velho ficaria sem quem o atualize.
@@ -3605,6 +3644,14 @@ impl Hangar {
                     visible = stored == Some(true);
                     if visible { self.notice_ignores_changed(&server, cx); }
                     stored.is_some()
+                }
+                // A pílula da Bancada na barra de cima, a página dela aberta e o aviso do fim da rodada.
+                else if frame.event == "bench" {
+                    notify_areas = Some(panes::AreaSet::TOP);
+                    let server = self.active_key();
+                    let read = self.bench_event(&server, &frame.data, cx);
+                    visible = read == Some(true);
+                    read.is_some()
                 }
                 // Chip das linhas e releitura da revisão da sessão aberta (no desenho do painel lateral, pedido aqui).
                 else if frame.event == "work_reviews" {
@@ -8356,7 +8403,7 @@ impl Hangar {
         // botão moram na camada da raiz (`popup.rs`), presos ao botão.
         let floating: Vec<AnyElement> = confirm.map(|el| chrome::popover(el, false)).into_iter()
             .chain((!suggestions.is_empty()).then(|| chrome::popover(self.render_suggestions(&suggestions, cx), false)))
-            .chain(self.render_mentions(cx).map(|el| chrome::popover(el, false)))
+            .chain(self.render_mentions(window, cx))
             .collect();
         let status = self.status();
         let repo = status.as_ref().and_then(|s| s.repo.clone()).filter(|_| readable);
@@ -8565,7 +8612,7 @@ impl Hangar {
                 .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.read_paths(paths.paths().to_vec(), cx))))
             .child(popup::anchor(frame.relative().flex().flex_col(), crate::tour::anchors::COMPOSER)
                 .when(!floating.is_empty(), |el| {
-                    let layer = div().absolute().left_0().right_0().flex().flex_col().gap_2().occlude().children(floating);
+                    let layer = div().absolute().left_0().right_0().flex().flex_col().items_start().gap_2().occlude().children(floating);
                     // Na Central a caixa fica no topo da tela: as sugestões descem, por cima das faixas de baixo.
                     el.child(if central { deferred(layer.top(relative(1.)).pt_2()).into_any_element() }
                         else { layer.bottom(relative(1.)).pb_2().into_any_element() })
@@ -10693,6 +10740,44 @@ fn saved_connection_path() -> Option<PathBuf> {
     Some(appearance::dir()?.join("connection.json"))
 }
 
+/// Depois de trocar a instalação local, o token salvo pode ficar velho: antes de mostrar "Token recusado",
+/// tenta uma vez o token do `.env` local quando o destino bate com a porta loopback da instalação descoberta e não é convite.
+async fn try_local_token_recovery(
+    api: &Api,
+    address: &str,
+    refused_token: &str,
+    invite: bool,
+    error: &Failure,
+    read_local_install: impl FnOnce() -> Option<(u16, String)> + Send + 'static,
+) -> Option<(String, Vec<SessionInfo>)> {
+    let port = api.loopback_port()?;
+    if invite || !matches!(error.status, Some(401 | 403)) {
+        return None;
+    }
+    let (install_port, fresh) = match tokio::task::spawn_blocking(read_local_install).await {
+        Ok(found) => found?,
+        Err(e) => {
+            crate::log_line(&format!("token local: a leitura da instalação local falhou: {e}"));
+            return None;
+        }
+    };
+    if install_port != port {
+        crate::log_line(&format!("token local: servidor recusado na porta {port}, instalação local na {install_port}; sem troca"));
+        return None;
+    }
+    if fresh.trim().is_empty() || fresh.trim() == refused_token.trim() {
+        return None;
+    }
+    let candidate = Api::new(address, &fresh).ok()?;
+    match candidate.sessions().await {
+        Ok(sessions) => Some((fresh, sessions)),
+        Err(e) => {
+            crate::log_line(&format!("token local: o token da instalação local também foi recusado ({:?})", e.status));
+            None
+        }
+    }
+}
+
 use crate::browser::downloads::downloads_dir as downloads_folder;
 
 fn load_connection() -> Option<(String, String)> {
@@ -12137,6 +12222,8 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::COMPANY { self.open_settings(settings::Page::Company, window, cx); }
         if note.anchor == crate::tour::anchors::WEBHOOKS { self.open_settings(settings::Page::Webhooks, window, cx); }
         if note.anchor == crate::tour::anchors::API_KEYS { self.open_settings(settings::Page::ApiKeys, window, cx); }
+        if note.anchor == crate::tour::anchors::WHATSAPP_NUMBERS { self.open_settings(settings::Page::WhatsApp, window, cx); }
+        if note.anchor == crate::tour::anchors::BENCH { self.open_settings(settings::Page::Bench, window, cx); }
         if note.anchor == crate::tour::anchors::INTEGRATIONS_FOUND { self.open_settings(settings::Page::Integrations, window, cx); }
         if note.anchor == crate::tour::anchors::SLACK_APP || note.anchor == crate::tour::anchors::GOOGLE_APP {
             self.open_settings(settings::Page::Integrations, window, cx);
@@ -12400,7 +12487,7 @@ impl Render for Hangar {
         // O assistente ocupa a janela: nada da conversa por baixo recebe tecla nem clique.
         if let Some(setup) = self.setup.clone() {
             // Sem a camada de fundo, Imagem e Desktop deixavam a raiz transparente e o texto ficava sobre o papel de parede cru.
-            return div().id("hangar-root").relative().size_full().bg(theme::window_fill()).text_color(theme::text()).text_base()
+            return div().id("hangar-root").relative().size_full().overflow_hidden().bg(theme::window_fill()).text_color(theme::text()).text_base()
                 .font_family(theme::ui_font()).children(self.render_backdrop(window)).child(setup).into_any_element();
         }
         // A cortina em tela cheia cobre a janela inteira; Esc ou recolher a devolvem ao diálogo. O cartão de conexão
@@ -12824,8 +12911,9 @@ impl Render for Hangar {
                 if this.reviews.view.is_some() { this.close_reviews(window, cx); cx.stop_propagation(); return; }
                 if this.mission.open { this.close_mission(window, cx); cx.stop_propagation(); return; }
                 if this.assistant.open {
-                    // O menu da frase de um cartão fecha antes da página.
-                    if !this.close_suggestion_menu(window, cx) { this.close_assistant(window, cx); }
+                    // O Peek de menção e o menu da frase de um cartão fecham antes da página.
+                    if this.mention_peek.take().is_some() { cx.notify(); }
+                    else if !this.close_suggestion_menu(window, cx) { this.close_assistant(window, cx); }
                     cx.stop_propagation();
                     return;
                 }
@@ -13866,5 +13954,57 @@ mod tests {
         assert!(should_redraw_bottom_on_change(false, false, false, false, true, false, false));
         assert!(should_redraw_bottom_on_change(false, false, false, false, false, true, false));
         assert!(should_redraw_bottom_on_change(false, false, false, false, false, false, true));
+    }
+
+    #[tokio::test]
+    async fn local_token_recovery_uses_local_env_token_after_401_on_loopback() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let ok = req.contains("Bearer fresh-local-token");
+                let resp = if ok {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]"
+                } else {
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let port = addr.port();
+        let url = format!("http://{addr}");
+        let stale = crate::api::Api::new(&url, "old-token").unwrap();
+        let err_401 = crate::api::Failure { status: Some(401), detail: "unauthorized".into(), code: None, retry_after: None, uncertain: false };
+        let err_500 = crate::api::Failure { status: Some(500), detail: "boom".into(), code: None, retry_after: None, uncertain: false };
+
+        // Token local novo aceito na mesma porta da instalação local: recupera sem mostrar erro.
+        let recovered = super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, move || Some((port, "fresh-local-token".into()))).await;
+        assert_eq!(recovered.as_ref().map(|(t, s)| (t.as_str(), s.len())), Some(("fresh-local-token", 0)));
+
+        // Outra porta loopback (ex.: túnel SSH para outro servidor) nunca recebe o token da instalação local.
+        let other_port = port.wrapping_add(1);
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, move || Some((other_port, "fresh-local-token".into()))).await.is_none());
+
+        // Token local igual ao recusado não tenta de novo nem entra em loop.
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, move || Some((port, " old-token ".into()))).await.is_none());
+
+        // Token local também recusado devolve None para cair na tela de erro.
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_401, move || Some((port, "still-wrong".into()))).await.is_none());
+
+        // Convite, erro não-auth e endereço não-loopback nunca leem nem enviam o token local.
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", true, &err_401, || panic!("convite não lê token local")).await.is_none());
+        assert!(super::try_local_token_recovery(&stale, &url, "old-token", false, &err_500, || panic!("500 não lê token local")).await.is_none());
+        let remote_url = format!("http://0.0.0.0:{port}");
+        let remote = crate::api::Api::new(&remote_url, "old-token").unwrap();
+        assert!(super::try_local_token_recovery(&remote, &remote_url, "old-token", false, &err_401, || panic!("remoto não lê token local")).await.is_none());
+
+        server.abort();
     }
 }

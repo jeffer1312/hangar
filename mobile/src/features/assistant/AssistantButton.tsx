@@ -7,7 +7,7 @@ import { haptic } from '../../ui/haptics';
 import { useTourAnchor } from '../tour/TourAnchor';
 import { AssistantMark, usePopStyle } from './AssistantMark';
 import { useServers } from '../../stores/servers';
-import { ownerOpenCards, refreshAssistantBeta, useAssistantBeta, useAssistantLive } from './model';
+import { ownerUnseenCards, refreshAssistantBeta, useAssistantBeta, useAssistantLive } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Marca viva da barra da inicial, ao lado do ícone do Status: abre o Assistente com a contagem de cartões abertos. Só
@@ -17,7 +17,7 @@ export function AssistantButton() {
   // Coberta por outra tela, a inicial não anima.
   const focused = useIsFocused();
   const owner = useAssistantBeta((s) => s.owner);
-  const open = useAssistantLive((s) => ownerOpenCards(s.byServer, owner));
+  const open = useAssistantLive((s) => ownerUnseenCards(s.byServer, owner));
   // Só o que muda a descoberta: trocar o array por outro igual não pergunta às máquinas de novo.
   const machines = useServers((s) => s.servers.map((x) => [x.id, x.disabled, x.invite, x.ephemeral, x.removed].join(':')).join('|'));
   const activeId = useServers((s) => s.activeId);

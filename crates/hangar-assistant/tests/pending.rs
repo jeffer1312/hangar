@@ -3,7 +3,7 @@ use chrono::{DateTime, Duration, Utc};
 use hangar_api::assistant::{
     CardBody, CardState, DismissReason, Filtered, FilteredReason, MessageKind, Opened, PendingKind, PendingState, Settings,
 };
-use hangar_assistant::{Change, Store, Track};
+use hangar_assistant::{Change, OwnerCallGate, Store, Track};
 
 fn at(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
@@ -29,6 +29,7 @@ fn track(key: &str, when: &str) -> Track {
         session: None,
         reply_card: None,
         task_card: None,
+        urgent: false,
     }
 }
 
@@ -456,4 +457,19 @@ fn the_task_prompt_is_title_context_and_links() {
         machine: None, model: None, effort: None, account: None, send_to: None, reasons: Default::default() };
     assert_eq!(body(Vec::new()).task_prompt().as_deref(), Some("Revisar\n\nPR 12"));
     assert_eq!(body(vec!["https://a".into(), "https://b".into()]).task_prompt().as_deref(), Some("Revisar\n\nPR 12\n\nhttps://a\nhttps://b"));
+}
+
+/// A marca de urgente vale o que o último track disse, e só a pendência aberta liga para o dono.
+#[test]
+fn pending_urgent_mark_follows_the_last_track_and_only_an_open_one_can_call() {
+    let (_dir, store) = open();
+    let now = at("2026-12-15T09:00:00Z");
+    store.save_settings(Settings { call_owner_urgent: true, ..Settings::default() }, now).unwrap();
+    let urgent = || Track { urgent: true, ..track("slack:C1:1", "2026-12-15T08:00:00Z") };
+    let (pending, _) = store.track_pending(urgent(), now).unwrap();
+    store.track_pending(track("slack:C1:1", "2026-12-15T08:00:00Z"), now).unwrap();
+    assert_eq!(store.reserve_owner_call(&pending.id, now).unwrap(), OwnerCallGate::NotUrgent, "o track sem urgent tira a marca");
+    store.track_pending(urgent(), now).unwrap();
+    store.resolve_pending(&pending.id, now).unwrap();
+    assert_eq!(store.reserve_owner_call(&pending.id, now).unwrap(), OwnerCallGate::NotOpen, "a resolvida não liga");
 }

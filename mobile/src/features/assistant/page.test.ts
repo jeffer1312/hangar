@@ -3,7 +3,8 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 vi.mock('../scheduledTasks/TaskRow', () => ({ taskWeekdays: () => ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'] }));
 
-import { activityTime, pendingWhen, relativeDayTime } from './page';
+import type { AssistantSettings } from '@hangar/core';
+import { activityTime, carriedSettings, pendingWhen, relativeDayTime } from './page';
 
 const now = new Date('2026-12-16T10:00:00');
 
@@ -23,4 +24,13 @@ it('a atividade diz a hora hoje, "ontem" e o dia da semana; a pendência leva a 
   expect(pendingWhen('2026-12-14T14:12:00', now)).toBe('seg 14:12');
   expect(pendingWhen('2026-12-23T09:00:00', now)).not.toContain('09:00');
   expect(pendingWhen('torto', now)).toBe('');
+});
+
+it('a troca de máquina deixa na dona o que é dela: motores, voz da ligação e o número de agente', () => {
+  const target = { instructions: '', engines: [], call_voice: 'gemini', whatsapp_notify: false, call_owner_urgent: false,
+    watched_contacts: [] } as unknown as AssistantSettings;
+  const owner = { ...target, instructions: 'seja breve', engines: [{ provider: 'codex', account: 'trabalho', model: '' }],
+    call_voice: 'codex', call_voice_account: 'trabalho', whatsapp_notify: true, call_owner_urgent: true,
+    watched_contacts: [{ number: 'agent', jid: '5511999990011@s.whatsapp.net', name: 'Ana', mode: 'notify' }] } as unknown as AssistantSettings;
+  expect(carriedSettings(owner, target)).toEqual({ instructions: 'seja breve' });
 });

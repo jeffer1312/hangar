@@ -55,7 +55,7 @@ mod markdown_streaming_tests;
 use gpui_kit::{component::{Root, Theme, ThemeMode}, *};
 use std::{borrow::Cow, sync::{Arc, LazyLock}, time::Instant};
 
-gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, GitBranch, GitPullRequest, ShieldCheck, Video, RotateCcwClock, Paperclip, Plug, SquareSlash,
+gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, Dices, Flag, X, Mail, QrCode, GitBranch, GitPullRequest, ShieldCheck, Video, RotateCcwClock, Paperclip, Plug, SquareSlash,
     Activity, Contrast, Droplet, Image, Keyboard, Layers, Lightbulb, List, Mic, Monitor, RefreshCw, Server, SlidersHorizontal, Type, Users,
     SquarePen, FilePlus, Wrench, Circle, CircleDashed, ChartColumn, Table, ListChecks, Download, Clock, Languages, Banknote,
     Zap, Rocket, MessageCircle, Key, Pencil, GripVertical, AudioLines, Volume2, VolumeX, Hash, LogOut, Smartphone, FolderTree, ChevronsDownUp, FileCode,
@@ -65,7 +65,7 @@ gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, GitBranch, GitPullRequest, 
     CreditCard, House, Laptop, Briefcase, Cloud, KeyRound, Wallet, UserRound, CircleUser, Contact, BadgeCheck, AtSign, Ticket, IdCard,
     Recycle, ChartLine, ChartBar, PiggyBank, Gauge, Database, Coins, Boxes, TrendingUp, TrendingDown, Package, Puzzle, FlaskConical, UserPlus, Lock, MapPin,
     CircleQuestionMark, Pin, MessagesSquare, CircleArrowDown, NotebookPen, RadioTower, Webhook, Share2, Repeat, CalendarClock, LockKeyhole,
-    AppWindow, PanelsTopLeft, SquareX, BookMarked, Ticket]);
+    AppWindow, PanelsTopLeft, SquareX, BookMarked, Ticket, ArrowLeftRight, Terminal]);
 
 pub const HANGAR_MARK: &str = "brand/hangar-mark.svg";
 /// O ícone colorido do app (`assets/brand/icon.svg` da raiz), desenhado por `img`.
@@ -343,6 +343,13 @@ impl Global for AppLinks {}
 /// O início do processo, para o `app.pronto`.
 static STARTED: LazyLock<Instant> = LazyLock::new(Instant::now);
 
+#[cfg(target_os = "windows")]
+fn is_remote_session() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+    // SAFETY: GetSystemMetrics não recebe ponteiros e só consulta uma métrica de sessão do Windows.
+    unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+}
+
 fn main() {
     LazyLock::force(&STARTED);
     // Antes da instância única: senão esta execução viraria um repasse para a janela e sairia sem imprimir a senha.
@@ -368,8 +375,16 @@ fn main() {
     app.run(move |cx| {
         gpui_kit::init(cx);
         cx.set_global(browser_links);
+        // Em sessão RDP do Windows o sistema desliga SPI_GETCLIENTAREAANIMATION por padrão, apagando toda animação do app.
+        #[cfg(target_os = "windows")]
+        if is_remote_session() && std::env::var_os("HANGAR_NATIVE_REDUCE_MOTION").is_none() {
+            if cx.reduce_motion() { log_line("windows: sessão RDP detectada; animações reativadas (SPI_GETCLIENTAREAANIMATION estava desligado)"); }
+            gpui_kit::base::set_reduce_motion_preference(gpui_kit::base::ReduceMotionPreference::Allow, cx);
+        }
         // Só para provar: HANGAR_NATIVE_REDUCE_MOTION=1 liga o movimento reduzido onde o sistema não informa.
-        if std::env::var_os("HANGAR_NATIVE_REDUCE_MOTION").is_some() { cx.set_reduce_motion(true); }
+        if std::env::var_os("HANGAR_NATIVE_REDUCE_MOTION").is_some() {
+            gpui_kit::base::set_reduce_motion_preference(gpui_kit::base::ReduceMotionPreference::Reduce, cx);
+        }
         Theme::change(ThemeMode::Dark, None, cx);
         if let Err(error) = cx.text_system().add_fonts(FONTS.iter().map(|bytes| Cow::Borrowed(*bytes)).collect()) {
             eprintln!("fonte embutida recusada: {error}");

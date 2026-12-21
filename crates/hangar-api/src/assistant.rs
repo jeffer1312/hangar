@@ -4,6 +4,27 @@ use serde_json::Value;
 
 /// Anexos por mensagem do dono: o servidor recusa acima disso e os clientes não deixam passar.
 pub const MAX_ATTACHMENTS: usize = 10;
+/// Menções de sessão (`@`) por mensagem do dono.
+pub const MAX_MENTIONS: usize = 10;
+/// Teto do rótulo amigável de máquina em `SessionMention`.
+pub const MENTION_LABEL_MAX: usize = 128;
+
+/// Uma sessão referenciada com `@` numa mensagem do dono, ligada ao alvo canônico dela.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMention {
+    /// O texto exato que aparece na mensagem do dono (ex.: `@hangar` ou `@delphi-02::hangar`).
+    pub token: String,
+    /// O alvo canônico que as tools do Hangar aceitam, relativo à máquina dona (`nome` ou `servidor::nome`).
+    pub target: String,
+    /// Nome da sessão, sem prefixo de máquina.
+    pub name: String,
+    /// Id da máquina (peer); `None` = máquina dona do Assistente.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// Rótulo amigável da máquina no momento do envio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_label: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Message {
@@ -23,6 +44,9 @@ pub struct Message {
     /// `GET /api/assistant/uploads/{nome}`.
     #[serde(default)]
     pub attachments: Vec<String>,
+    /// Sessões referenciadas com `@` na mensagem do dono, com o alvo exato (`nome` ou `servidor::nome`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<SessionMention>,
     /// As pendências que a mensagem mostra (`Pending::id`): no resumo, agrupadas por `PendingKind`; nas outras, em lista.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pendings: Vec<String>,
@@ -249,6 +273,43 @@ pub struct Card {
     /// reabre um descarte posterior do mesmo cartão.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismissal: Option<String>,
+    /// Chave estável de assunto do cartão: um cartão novo com a mesma chave substitui o anterior, e concluir o
+    /// assunto por outro caminho fecha o cartão aberto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_key: Option<String>,
+    /// Prazo de vencimento (UTC, RFC 3339) para cartões de ação novos; `None` em tarefas e cartões criados antes da regra.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// Instante em que o cartão venceu sem aprovação (`state` fica `hidden` por compatibilidade com versões anteriores).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expired_at: Option<String>,
+    /// Id do cartão mais novo (ou `"direct"` quando concluído por outro caminho) que substituiu este cartão
+    /// (`state` fica `hidden` por compatibilidade com versões anteriores).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+}
+
+impl Card {
+    /// O cartão venceu sem aprovação.
+    #[must_use]
+    pub fn is_expired(&self) -> bool {
+        self.expired_at.is_some()
+    }
+
+    /// O cartão foi substituído por outro mais recente ou concluído por outro caminho.
+    #[must_use]
+    pub fn is_superseded(&self) -> bool {
+        self.superseded_by.is_some()
+    }
+}
+
+/// Um cartão aberto na lista centralizada (`GET /api/assistant/cards?state=open`), com a mensagem e a data dele.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OpenCardItem {
+    pub message_id: String,
+    /// UTC, RFC 3339.
+    pub at: String,
+    pub card: Card,
 }
 
 /// O que o Iniciar do cartão de tarefa abriu de fato. `account` como a lista de contas do agente a identifica.
@@ -404,6 +465,49 @@ pub struct Round {
     /// Rodada antiga: vazio, e o app mostra só as chamadas cruas.
     #[serde(default)]
     pub steps: Vec<RoundStep>,
+    /// O lote que a rodada atende além do gatilho; ausente na rodada sem lote e na gravada antes dele.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<RoundOrigin>,
+    /// A rodada parou a pedido (o Assistente foi desligado no meio dela): `failed` sem culpa do motor.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
+}
+
+/// De onde veio o lote da rodada. O gatilho continua um de `RoundTrigger`: variante nova ali quebraria quem lê a
+/// rodada gravada.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum RoundOrigin {
+    Whatsapp { messages: Vec<AgentMessage> },
+    /// Origem que esta versão não conhece: a rodada ainda se lê.
+    #[serde(other)]
+    Other,
+}
+
+/// Uma mensagem que chegou ao número de agente do WhatsApp; `seq` é o da fila do zap.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentMessage {
+    pub seq: i64,
+    /// O id da mensagem no zap: com o `seq`, separa o pedido novo que herdou o `seq` de uma mensagem apagada. A rodada
+    /// gravada antes do campo lê vazio.
+    #[serde(default)]
+    pub id: String,
+    pub contact: String,
+    pub text: String,
+    /// Quem mandou é o dono do número, conferido pelo servidor no `/conta` do zap; a rodada gravada antes do campo
+    /// lê como não sendo.
+    #[serde(default)]
+    pub owner: bool,
+    /// Veio de um grupo: a resposta chega ao grupo inteiro, mesmo quando quem pediu é o dono.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub group: bool,
+    /// O tipo do zap quando a mensagem não é texto (`audio`, `imagem`...): o conteúdo não vem, só o texto que veio junto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// A conversa está entre os contatos vigiados do número de agente: o modo limita a resposta. Ausente é o atendimento
+    /// de sempre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<WatchMode>,
 }
 
 /// Uma linha de "O que ele conferiu": o título é texto pronto do servidor (pt-BR), não chave de tradução.
@@ -480,6 +584,10 @@ pub struct Settings {
     pub weekdays: Vec<u32>,
     /// O modelo do Claude na ordem automática (`engines` vazia), e o único que a máquina anterior a `ENGINES_API` lê.
     pub model: String,
+    /// Esforço de raciocínio nas rodadas (`None` = padrão do motor; `"low"`, `"medium"`, `"high"` ou `"max"`).
+    /// Aplicado a Claude (`--effort`) e Codex (`model_reasoning_effort`).
+    #[serde(default)]
+    pub effort: Option<String>,
     /// Os motores em que a rodada roda, na ordem em que tenta; vazia é a ordem automática (as contas Claude, depois
     /// as Codex, depois as Antigravity). Até `ENGINES_MAX`.
     pub engines: Vec<EngineSlot>,
@@ -508,6 +616,100 @@ pub struct Settings {
     pub pending_after_hours: u32,
     /// Canais, pessoas ou e-mails que ele não lê ("#alertas", "@bot alerta", "news@x.com"), como o dono escreveu.
     pub ignored: Vec<String>,
+    /// Quem fala na ligação do número de agente no WhatsApp.
+    pub call_voice: CallVoice,
+    /// A conta Codex da ligação quando `call_voice` é `codex`: o `id` do catálogo, como o `codex_account` da voz ao vivo
+    /// (`default` é a padrão).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub call_voice_account: Option<String>,
+    /// O `assistant_post` com aviso também vai ao dono pelo número de agente do WhatsApp, fora do horário de silêncio.
+    pub whatsapp_notify: bool,
+    /// O Assistente liga para o dono pelo número de agente numa pendência marcada como urgente. O `PUT` sem o campo mantém
+    /// o valor gravado.
+    pub call_owner_urgent: bool,
+    /// Os contatos vigiados de cada número do WhatsApp (Configurações › WhatsApp), até `WATCHED_CONTACTS_MAX` por número.
+    pub watched_contacts: Vec<WatchedContact>,
+}
+
+/// Um número do WhatsApp do dono.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WhatsappNumber {
+    /// O número de agente, do zap: o do Assistente.
+    Agent,
+    /// O número pessoal do dono (`hangar-whatsapp`).
+    Personal,
+}
+
+/// O que o Assistente faz com a mensagem de um contato vigiado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WatchMode {
+    /// Só avisa o dono; não responde.
+    Notify,
+    /// A resposta vira cartão que o dono aprova.
+    Draft,
+    /// Responde direto; só no número de agente.
+    Reply,
+}
+
+/// Um contato vigiado num número do WhatsApp.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchedContact {
+    pub number: WhatsappNumber,
+    /// A conversa: `<número>@s.whatsapp.net` ou o grupo `<id>@g.us`.
+    pub jid: String,
+    /// O nome que a tela mostra.
+    #[serde(default)]
+    pub name: String,
+    pub mode: WatchMode,
+}
+
+impl WatchedContact {
+    /// A conversa é um grupo.
+    #[must_use]
+    pub fn is_group(&self) -> bool {
+        self.jid.ends_with("@g.us")
+    }
+}
+
+/// Teto de `Settings::watched_contacts` em cada número: cada mensagem de vigiado acorda uma rodada.
+pub const WATCHED_CONTACTS_MAX: usize = 10;
+
+/// `GET /api/assistant/whatsapp`: os números da semana do número de agente, os contatos vigiados e quem o dono recusou.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WhatsappOverview {
+    /// Pedidos que chegaram ao número de agente nos últimos 7 dias.
+    pub requests_week: u32,
+    /// Cartões que o dono decidiu pelo código no WhatsApp (aprovar ou recusar) nos últimos 7 dias.
+    pub text_decisions_week: u32,
+    /// Ligações atendidas pelo número de agente nos últimos 7 dias, as que ele fez e as que recebeu.
+    pub calls_week: u32,
+    pub watched_contacts: Vec<WatchedContact>,
+    /// Quem escreveu ao número de agente sem estar na lista e o dono recusou: não pergunta de novo.
+    pub ignored: Vec<IgnoredContact>,
+}
+
+/// Uma pessoa que o dono recusou no número de agente.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IgnoredContact {
+    pub jid: String,
+    #[serde(default)]
+    pub name: String,
+    /// Quando o dono recusou (UTC, RFC 3339).
+    pub at: String,
+}
+
+/// O fornecedor da voz da ligação do número de agente.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CallVoice {
+    /// O agy com `/voice live`, na conta Google padrão.
+    #[default]
+    Gemini,
+    /// O realtime do `codex app-server`, na conta de `Settings::call_voice_account`.
+    Codex,
 }
 
 /// Um motor da lista do Assistente.
@@ -541,6 +743,15 @@ impl EngineProvider {
     }
 }
 
+/// A API do servidor em que a configuração ganhou `effort` (esforço de raciocínio do Assistente).
+pub const EFFORT_API: u32 = 60;
+/// Níveis válidos para `Settings::effort` (`None` = padrão do motor).
+pub const EFFORT_LEVELS: [&str; 4] = ["low", "medium", "high", "max"];
+/// A API do servidor em que o Assistente ganhou badge de novidades (`unseen_cards`), lista/ignorar em lote de cartões,
+/// substituição por assunto e vencimento de cartões de ação.
+pub const CARDS_INBOX_API: u32 = 59;
+/// A API do servidor em que `POST /api/assistant/messages` ganhou `mentions`.
+pub const MENTIONS_API: u32 = 58;
 /// A API do servidor em que a configuração ganhou `engines`: antes dela a rodada só roda no Claude.
 pub const ENGINES_API: u32 = 57;
 /// Teto de `Settings::engines`.
@@ -738,6 +949,10 @@ pub struct ListEvent {
     /// Houve gravação: a tela pede as mensagens depois da última que conhece (`after`). A primeira publicação só conta.
     pub messages_changed: bool,
     pub open_cards: usize,
+    /// Cartões abertos ainda não vistos pelo dono desde a última abertura do Assistente (`POST /api/assistant/seen`).
+    /// `None` em servidores anteriores a `CARDS_INBOX_API` (clientes usam `open_cards`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unseen_cards: Option<usize>,
     /// Há rodada em curso; o evento sai também quando ela começa.
     pub running: bool,
     /// Pendências abertas (`Open`, ou `Snoozed` vencida). Mudou sem mensagem nova: a tela relê as pendências que mostra.
@@ -779,6 +994,7 @@ impl Default for Settings {
                 .to_vec(),
             weekdays: vec![1, 2, 3, 4, 5],
             model: "sonnet".into(),
+            effort: None,
             engines: Vec::new(),
             quota_ceiling_pct: 90,
             budget_usd: None,
@@ -791,6 +1007,11 @@ impl Default for Settings {
             watch_hangar: true,
             pending_after_hours: 4,
             ignored: Vec::new(),
+            call_voice: CallVoice::Gemini,
+            call_voice_account: None,
+            whatsapp_notify: false,
+            call_owner_urgent: false,
+            watched_contacts: Vec::new(),
         }
     }
 }

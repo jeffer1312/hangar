@@ -35,6 +35,7 @@ fn checked_item(id: &str, f: &HashMap<String, String>, body: String, os: &str) -
     let mut item = json!({"id": id, "title": title, "kind": kind, "text": body, "platforms": platforms, "try_it": opt("experimente"), "animation": animation});
     // Ausente sai sem a chave: o JSON de quem não usa o campo continua o de antes.
     if let Some(anchor) = opt("ancora") { item["anchor"] = Value::String(anchor); }
+    if let Some(feature) = opt("requer") { item["requires"] = requires(&feature).ok_or("requer invalido")?.into(); }
     let video = if kind == "fix" { None } else { video(&opt) };
     let app = match opt("app") { Some(level) => app_level(&level).ok_or("app invalido")?, None => 0 };
     // App sem o player mostraria o cartão sem o vídeo e marcaria visto.
@@ -42,6 +43,12 @@ fn checked_item(id: &str, f: &HashMap<String, String>, body: String, os: &str) -
     if let Some(video) = video { item["video"] = video; }
     if app > 0 { item["app"] = json!(app); }
     Ok(Some((rank, item)))
+}
+
+/// O recurso de uso específico sem o qual o servidor tira a novidade da lista; a mesma regra do `_requires` do
+/// `scripts/montar-pacote.py`.
+fn requires(text: &str) -> Option<&'static str> {
+    match text { "bancada" => Some("bench"), _ => None }
 }
 
 /// De 1 a 99, a mesma regra do `_app` do `scripts/montar-pacote.py`.

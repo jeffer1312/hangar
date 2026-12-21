@@ -1,4 +1,5 @@
 pub mod dto;
+pub mod bench;
 pub mod download;
 pub mod diary;
 pub mod orgs;

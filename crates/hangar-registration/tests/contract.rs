@@ -134,7 +134,12 @@ fn adjust(group: &str, case: &mut Case, block: Option<&str>) {
             step.stderr = "erro: $T/home/.codex/config.toml: MCP hangar não registrado: [Errno 13] Permission denied: \
                            '$T/home/.codex/config.toml.hangar-novo'\nerro: alguma conta do Codex ficou sem o MCP hangar (veja acima)\n".into();
         }
-        ("registrar-mcp", "claude-account-dir-not-writable") => case.needs_permissions = true,
+        // A trava do Claude Code nasce ao lado do arquivo: a pasta sem escrita recusa ela antes do temporário.
+        ("registrar-mcp", "claude-account-dir-not-writable") => {
+            case.needs_permissions = true;
+            step.stderr = "erro: $T/home/.claude-ro/.claude.json: MCP hangar não registrado: [Errno 13] Permission denied: \
+                           '$T/home/.claude-ro/.claude.json.lock'\nerro: alguma conta do Claude ficou sem o MCP hangar (veja acima)\n".into();
+        }
         // `.codex-*.lock` e conta adicional vazia não recebem config.toml.
         ("registrar-mcp", "codex-homes-glob") => {
             step.stdout = step.stdout.replace("ok: MCP hangar em $T/home/.codex-b/config.toml\n", "")
@@ -308,6 +313,7 @@ fn replay(group: &str, run: Runner) {
         }
         let dir = tempfile::tempdir().unwrap();
         let t = dir.path().to_string_lossy().into_owned();
+        let canonical_t = std::fs::canonicalize(dir.path()).unwrap().to_string_lossy().into_owned();
         let env: BTreeMap<String, String> = case.env.iter().map(|(k, v)| (k.clone(), sub(v, &t, None))).collect();
         let home = PathBuf::from(&env["HOME"]);
         std::fs::create_dir_all(&home).unwrap();
@@ -347,7 +353,8 @@ fn replay(group: &str, run: Runner) {
                 tree.remove(rel);
             }
             let label = format!("{group}/{}#{index}", case.name);
-            let shown = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).replace(&t, "$T");
+            // O caminho da trava sai resolvido (no macOS, `/private/var/...`): os dois viram `$T`.
+            let shown = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).replace(&canonical_t, "$T").replace(&t, "$T");
             let (out, err) = (shown(out), shown(err));
             // O Python listava as homes do Codex na ordem do disco; aqui elas saem em ordem alfabética.
             let same_out = if group == "instalar-agentes" { sorted(&out) == sorted(&step.stdout) } else { out == step.stdout };

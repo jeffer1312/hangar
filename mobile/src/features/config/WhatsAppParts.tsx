@@ -213,8 +213,9 @@ export function Pair({ state, view, busy, qrWanted, asked, phone, phoneError, aw
   </>;
 }
 
-/** `version`: o cartão da versão, logo abaixo dos números; a miniatura da novidade não o desenha. */
-export function Connected({ state, version }: { state: WhatsAppState; version?: ReactNode }) {
+/** `version`: o cartão da versão, logo abaixo dos números; a miniatura da novidade não o desenha. `watched`: os contatos
+ *  vigiados deste número, logo abaixo da versão. */
+export function Connected({ state, version, watched }: { state: WhatsAppState; version?: ReactNode; watched?: ReactNode }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const status = state.status;
@@ -245,6 +246,7 @@ export function Connected({ state, version }: { state: WhatsAppState; version?: 
       <Stat value={grouped(t.media_saved)} label={m.native_whatsapp_total_media()} />
     </View>
     {version}
+    {watched}
     <BlockHead title={m.native_whatsapp_media_title()} help={m.native_whatsapp_media_desc()} />
     <Card>
       <View style={[styles.bar, { backgroundColor: c.inset }]} accessible={false}>

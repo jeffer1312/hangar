@@ -86,7 +86,8 @@ export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | 
     <Notice text={notice} error />
     <MachineHelp>{m.connect_login_help()}</MachineHelp>
     <MachineGroup>
-      <MachineField label={m.connect_account_name()} value={name} onChangeText={setName} editable={!action.busy}
+      <MachineField label={creating ? m.connect_account_name() : m.login_account_or_user()}
+        placeholder={creating ? undefined : m.login_account_or_user_hint()} value={name} onChangeText={setName} editable={!action.busy}
         textContentType="username" autoComplete="username" returnKeyType="next" stacked />
       {creating ? <MachineField label={m.connect_email()} value={email} onChangeText={setEmail} editable={!action.busy} keyboardType="email-address"
         textContentType="emailAddress" autoComplete="email" returnKeyType="next" stacked /> : null}

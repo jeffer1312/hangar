@@ -1,13 +1,15 @@
 # Como usar o hangar
 
-Guia de uso ponta-a-ponta: instalar, conectar o celular (LAN ou Tailscale), instalar
+Guia de uso ponta-a-ponta: instalar, conectar o celular (LAN, Hangar Connect ou Tailscale), instalar
 como PWA e operar o chat. Site: [hangar.dev.br](https://hangar.dev.br). Pra arquitetura ver o
 [README](../README.md).
 
 > **Modelo:** ferramenta pessoal, single-user, **LAN/VPN-only**. Roda o `claude` **como
 > você** (bypass) → um host exposto é execução-remota-como-você. A trava é o **token**.
 > A porta principal (8765) NUNCA vai pra internet pública: nada de port-forward nem túnel
-> público. Fora de casa = **VPN (Tailscale)**. A única porta que vai à internet é a do
+> público. Fora de casa = **Hangar Connect** (o padrão: entra por uma porta própria, que recusa o
+> token do dono e só aceita aparelho aprovado nesta máquina) ou **VPN (Tailscale)**. Fora o Connect,
+> a única porta que vai à internet é a do
 > convidado (8766, publicada pelo Tailscale Funnel em 8443) quando você compartilha uma sessão
 > ou aceita um par externo: ela recusa o token do dono e só alcança o que foi compartilhado.
 
@@ -18,12 +20,13 @@ como PWA e operar o chat. Site: [hangar.dev.br](https://hangar.dev.br). Pra arqu
 - `tmux`, Python 3.14 + [`uv`](https://docs.astral.sh/uv/), Node 20+ (o instalador põe o que
   faltar).
 - Pelo menos um agente de código: Claude Code (o padrão), Codex, Pi, omp, Kimi Code ou Antigravity CLI.
-- Celular na **mesma rede** do PC (Wi-Fi) **ou** ambos no **mesmo tailnet** (Tailscale).
+- Celular na **mesma rede** do PC (Wi-Fi), **ou** na mesma conta do **Hangar Connect** (de
+  qualquer rede), **ou** ambos no **mesmo tailnet** (Tailscale).
 
 **Pelo app (Linux e Windows):** baixe o app de desktop na
 [release `native-latest`](https://github.com/jeffer1312/hangar/releases/tag/native-latest) e abra.
 Numa máquina sem Hangar ele oferece instalar o servidor em poucas telas, sem terminal. Detalhes
-em [App de desktop](#app-de-desktop-nativo).
+em [App de desktop](#app-de-desktop-nativo) e em [O assistente de instalação](#o-assistente-de-instalação).
 
 **Pelo terminal, é uma linha só.** No Linux e no Windows ela instala o **pacote pronto** do Hangar
 (código, Python próprio e servidor Rust do mesmo commit) em `~/.hangar`, sem `git`, `uv` nem build
@@ -78,7 +81,7 @@ pasta, e numa share esses dois são da máquina de ORIGEM — medido, o venv apo
 partir de uma segunda máquina quebra a instalação da primeira.
 
 **No Windows** o instalador põe tudo de pé (multiplexador, Claude Code, Python, Node, `uv`), pede
-o token, libera o firewall, oferece Tailscale e registra o backend pra subir no logon — terminando
+o token, libera o firewall, pergunta como usar fora de casa e registra o backend pra subir no logon — terminando
 com uma checagem que prova que o backend sobe de verdade.
 
 Lá o multiplexador é o [psmux](https://github.com/psmux/psmux) (tmux nativo de Windows, sobre
@@ -86,9 +89,19 @@ ConPTY) — não existe `tmux` no Windows, e o WSL não é necessário. O `hanga
 entre sessões) e o `claude-conta` vão junto, via o bash do Git for Windows. O que **não** vai
 está listado em "O que o Windows ainda não tem", mais abaixo.
 
-O instalador faz duas perguntas no começo (a senha do celular e se você vai usar fora de
-casa) e depois segue sozinho; só pede a senha de administrador avisando antes. No fim ele
-mostra um QR: leia com a câmera do celular.
+O instalador faz duas perguntas no começo (a senha do celular e como o celular fala com o PC fora
+de casa) e depois segue sozinho; só pede a senha de administrador avisando antes. No fim ele
+mostra um QR: leia com a câmera do celular. A pergunta de fora de casa tem três respostas:
+**1) Hangar Connect** (o padrão; nada é instalado agora, você liga no app depois, em
+**Configurações › Máquinas e acesso › Connect**), **2) Tailscale** (instala e publica a
+Tailscale; é o padrão quando ela já está no computador) e **3) Só no Wi-Fi**. Sem terminal, a
+Tailscale só entra se já estiver instalada ou com `--tailscale=sim` / `-Tailscale sim`.
+
+Nada no instalador espera sem fim: todo comando de fora (downloads, winget, Tailscale, instalador
+dos agentes) tem prazo, e o que estoura é parado com tudo o que ele abriu. O que depende de você,
+como ligar o HTTPS da Tailscale, vira pendência com o link na tela e no terminal, e a instalação
+segue; no fim, a lista diz o que ficou e como resolver.
+
 O instalador baixa também o app de desktop nativo da sua plataforma (release `native-latest`);
 no Windows ele cria o atalho **Hangar** (para o `Hangar.exe`) no Menu Iniciar e na Área de
 Trabalho, e no Linux o lançador "Hangar". Sem app para a máquina, ou se o download falhar, a
@@ -110,6 +123,34 @@ quando não acha nenhum. Para escolher: `./install.sh --agentes=codex,pi` /
 `antigravity`, cujo comando é `agy`); o `--avancado` também pergunta. Os outros se instalam
 depois pelo painel Harnesses do app.
 Algo não abriu? `hangar-doctor` diz o que falta e como consertar.
+
+### O assistente de instalação
+
+O assistente do app de desktop roda o mesmo instalador, sem terminal, em cinco etapas:
+
+1. **Escolhas**, uma pergunta por vez: quais assistentes de código usar (cada cartão diz se ele
+   já está no computador ou se a gente instala), como usar fora de casa (**Hangar Connect**, o padrão, ou
+   Tailscale no lugar, ou só no Wi-Fi) e um resumo com **Mudar** em cada item. A senha do celular
+   vem gerada; **Escolher a minha** troca. A conferência do computador (no Windows: modo de
+   desenvolvedor, política de scripts e winget) aparece no resumo, com **Conferir de novo**.
+2. **Instalação**, em quatro fases: preparando o computador, instalando o Hangar, instalando os
+   assistentes e deixando pronto, com a porcentagem e o tempo que falta. **Ver o que está rodando**
+   mostra os detalhes. Se uma etapa passa de alguns minutos sem novidade, a tela avisa e oferece
+   **Esperar mais**, **Parar** e, quando a etapa é a Tailscale ou um assistente de código,
+   **Pular por agora**. **Parar** encerra a instalação e devolve as escolhas.
+3. **Acesso de fora**: com o Connect, você cria a conta ou entra numa que já tem (qualquer e-mail
+   serve) e o app liga o Connect desta máquina quando o servidor está de pé; **Fazer depois** deixa
+   uma pendência com o atalho para **Configurações › Máquinas e acesso › Connect**. Com a
+   Tailscale, qualquer conta dela serve (Google, Microsoft, GitHub); se o HTTPS do tailnet estiver
+   desligado, o link para ligar aparece na tela, com **Abrir o link** e **Já fiz**, e
+   **Usar o Connect no lugar** resolve sem rodar a Tailscale de novo.
+4. **Celular**: com o Connect, o celular entra pela conta e você aprova o pedido de acesso no
+   computador; o QR fica para quando o celular está no mesmo Wi-Fi.
+5. **Tudo pronto**, com os próximos passos e o que ficou pendente, uma linha cada.
+
+Pode fechar o app quando quiser: ao reabrir, ele oferece **Continuar acompanhando** a instalação
+que ainda roda ou **Parar e recomeçar** com as escolhas livres. Erro vem com a explicação em
+português comum, o que fazer e o envio do relatório; o código técnico fica no canto.
 
 ### hangar-doctor
 
@@ -223,7 +264,14 @@ ou em `backend/.env`):
 2. Escaneie o **QR** do terminal (ou abra `http://<ip-da-lan>:8765`).
 3. URL + token preenchem sozinhos → conectado.
 
-### Opção B — Tailscale (de qualquer lugar, com HTTPS)
+### Opção B — Hangar Connect (de qualquer lugar, pela conta)
+
+É o padrão do instalador para fora de casa e não instala nada a mais no celular. No computador,
+ligue em **Configurações › Máquinas e acesso › Connect** (o assistente de instalação já
+oferece isso); no celular, entre com a mesma conta e aprove o pedido no computador. Passo a passo
+no manual: [Conectar o celular](manual/conectar-celular.md).
+
+### Opção C — Tailscale (de qualquer lugar, com HTTPS)
 
 VPN de volta pra sua rede — funciona em qualquer lugar (4G/outra Wi-Fi), sem expor nada à internet.
 
@@ -796,7 +844,7 @@ navegador por baixo). O instalador já o baixa; para baixar à mão, use a
   Executar assim mesmo**. No macOS, clique com o botão direito → **Abrir** na primeira vez.
 - **Instala o servidor se faltar (Linux e Windows).** Aberto numa máquina onde não acha o Hangar,
   o app oferece um assistente que instala o servidor em poucas telas, sem terminal; se achar, só
-  conecta.
+  conecta. Ver [O assistente de instalação](#o-assistente-de-instalação).
 - **Atualiza sozinho.** Quando há versão nova do app, a barra de cima oferece **Atualizar**: ele
   baixa, confere o sha256 da release e reinicia; se a versão nova não abrir, a anterior volta.
 

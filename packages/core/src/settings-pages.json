@@ -50,7 +50,7 @@
   "groups": {
     "preferences": ["general", "appearance", "notifications", "shortcuts", "voice"],
     "projects": ["sessions", "placement", "worktrees", "attachments"],
-    "agents": ["assistant", "memory", "harnesses", "scheduled", "orchestration", "orchestration_history", "windows", "jev"],
+    "agents": ["assistant", "memory", "harnesses", "scheduled", "orchestration", "orchestration_history", "windows", "jev", "bench"],
     "accounts": ["accounts", "limit_switch", "api_keys", "vault"],
     "integrations": ["integrations", "whatsapp", "webhooks", "plugins", "resource_catalog"],
     "machines": ["servers", "connect", "devices", "sync", "shared_config", "guests", "company"],
@@ -184,6 +184,10 @@
     "jev": {
       "area": "violet",
       "icon": "zap"
+    },
+    "bench": {
+      "area": "violet",
+      "icon": "flask-conical"
     },
     "windows": {
       "area": "sky",

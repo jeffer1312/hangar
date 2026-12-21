@@ -28,6 +28,8 @@ pub(in crate::app) struct Editor {
     kind: &'static str,
     weekdays: Vec<usize>,
     enabled: bool,
+    visibility: &'static str,
+    loaded_visibility: &'static str,
     pub(in crate::app) target: Value,
     /// O destino como veio da tarefa: sem mudança da pessoa ele não vai no corpo, e vale o que o servidor seguiu.
     loaded_target: Option<Value>,
@@ -129,6 +131,11 @@ impl Editor {
             );
             state
         });
+        let visibility = match task.as_ref().map(|t| t.visibility.as_str()) {
+            Some("hidden") => "hidden",
+            Some("hidden_notify") => "hidden_notify",
+            _ => "visible",
+        };
         Self {
             api,
             runtime,
@@ -153,6 +160,8 @@ impl Editor {
             kind,
             weekdays,
             enabled: task.as_ref().is_none_or(|t| t.enabled),
+            visibility,
+            loaded_visibility: visibility,
             loaded_target: task.as_ref().map(|t| t.target.clone()),
             target: task
                 .map(|t| t.target)
@@ -234,6 +243,10 @@ impl Editor {
             }
         };
         let mut body = json!({"name":name, "prompt":prompt, "enabled":self.enabled,"schedule":schedule});
+        // Servidor antigo recusa campo desconhecido: só envia `visibility` quando sai do padrão ou volta dele.
+        if self.visibility != "visible" || self.loaded_visibility != "visible" {
+            body["visibility"] = json!(self.visibility);
+        }
         if self.loaded_target.as_ref() != Some(&self.target) {
             body["target"] = self.target.clone();
         }
@@ -677,6 +690,46 @@ impl Render for Editor {
                 .child(muted(t("scheduled_session_queue_hint")))
                 .into_any_element()
         };
+        let visibility_hint = match self.visibility {
+            "hidden" => "scheduled_visibility_hidden_hint",
+            "hidden_notify" => "scheduled_visibility_hidden_notify_hint",
+            _ => "scheduled_visibility_visible_hint",
+        };
+        let visibility = div()
+            .pt_4()
+            .border_t_1()
+            .border_color(theme::border())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(field(
+                "scheduled_visibility",
+                div()
+                    .flex()
+                    .gap_2()
+                    .children(
+                        [
+                            ("visible", "scheduled_visibility_visible"),
+                            ("hidden", "scheduled_visibility_hidden"),
+                            ("hidden_notify", "scheduled_visibility_hidden_notify"),
+                        ]
+                        .map(|(value, key)| {
+                            Button::new(key)
+                                .outline()
+                                .small()
+                                .flex_1()
+                                .label(t(key))
+                                .selected(self.visibility == value)
+                                .disabled(off)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.visibility = value;
+                                    cx.notify();
+                                }))
+                        }),
+                    )
+                    .into_any_element(),
+            ))
+            .child(muted(t(visibility_hint)));
         let content = div()
             .id("scheduled-editor-content")
             .max_h(px(580.))
@@ -706,6 +759,7 @@ impl Render for Editor {
                     .child(field("scheduled_where", where_to.into_any_element()))
                     .child(destination),
             )
+            .child(visibility)
             .child(
                 Checkbox::new("scheduled-enabled")
                     .label(t("scheduled_enabled_on_save"))

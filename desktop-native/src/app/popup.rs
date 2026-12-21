@@ -228,13 +228,16 @@ impl<T: Clone> Presence<T> {
 #[derive(Clone)]
 enum Floating { Controls(super::controls::Open), Commands, Recent(Recent), NewChat(super::create::Menu), Usage, Context, Hangar, Health, Voice, Machines, Artifacts, WorktreeCleanup,
     /// O menu de uma parte da frase do cartão de sugestão do Assistente.
-    Suggestion }
+    Suggestion,
+    /// Mini-cartão Peek aberto ao clicar numa pílula de menção de sessão na conversa.
+    MentionPeek(super::mention::MentionPeek) }
 
 impl Hangar {
     fn floating(&self) -> Option<Floating> {
         if self.worktrees.cleanup_open { return Some(Floating::WorktreeCleanup); }
         // O menu da frase do Assistente: a página dele cobre a conversa, e sem a peça na tela o painel não se desenha.
         if self.assistant.open && self.assistant.suggest.menu.is_some() { return Some(Floating::Suggestion); }
+        if let Some(peek) = &self.mention_peek { return Some(Floating::MentionPeek(peek.clone())); }
         // Sem o compositor na tela, o gatilho não foi desenhado e o painel não tem onde se prender.
         let page = self.settings.is_some() && !self.settings_ui.live;
         // O cartão aberto pela pílula da barra do topo existe em qualquer tela, com ou sem sessão.
@@ -271,8 +274,9 @@ impl Hangar {
         if self.popup_open() { self.popup_tip_closed(); }
         let folders = self.new_chat_folders.replace(None).is_some();
         let suggestion = self.assistant.suggest.menu.take().is_some();
+        let mention_peek = self.mention_peek.take().is_some();
         let picker = self.pair_access.close();
-        let open = folders || suggestion || self.controls_open() || self.command_panel || self.recent.is_some() || self.accounts.card || self.context_card
+        let open = folders || suggestion || mention_peek || self.controls_open() || self.command_panel || self.recent.is_some() || self.accounts.card || self.context_card
             || self.hangar_open || self.health_open || self.voice.open || self.machines_tray.open || self.artifacts.open || self.worktrees.cleanup_open
             || picker;
         self.worktrees.cleanup_open = false;
@@ -307,8 +311,8 @@ impl Hangar {
         let mut placement = Placement::Bottom;
         // O de saúde ganha a largura do trilho das máquinas quando há mais de uma.
         let health_wide = matches!(shown, Floating::Health) && self.health_wide();
-        // O menu da frase do Assistente tem a largura dele.
-        let own_width = matches!(shown, Floating::Suggestion);
+        // O menu da frase do Assistente e o Peek de menção têm a largura própria.
+        let own_width = matches!(shown, Floating::Suggestion | Floating::MentionPeek(_));
         let viewport = window.viewport_size().height;
         let (anchor, align, narrow, content) = match shown {
             Floating::WorktreeCleanup => ("topbar-worktree-cleanup".to_owned(), Align::End, true, self.render_worktree_cleanup_panel(cx)),
@@ -332,6 +336,11 @@ impl Hangar {
                 let anchor = self.assistant.suggest.menu.as_ref().map(|m| m.anchor.clone())?;
                 if vertical_room(anchor_bounds(&anchor), viewport, false).0 { placement = Placement::Top; }
                 (anchor, Align::Start, false, self.render_suggestion_menu(cx))
+            }
+            Floating::MentionPeek(peek) => {
+                if vertical_room(anchor_bounds(&peek.anchor), viewport, false).0 { placement = Placement::Top; }
+                let anchor = peek.anchor.clone();
+                (anchor, Align::End, false, Some(self.render_mention_peek_panel(&peek, cx)))
             }
             Floating::Recent(recent) => {
                 let live = self.recent.replace(recent);

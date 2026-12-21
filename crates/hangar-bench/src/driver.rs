@@ -145,7 +145,7 @@ pub(crate) fn open_body(spec: &OpenSpec<'_>) -> Value {
 }
 
 /// `~/x` com a pasta do usuário: o servidor recebe caminho absoluto.
-fn expand_home(path: &str) -> String {
+pub(crate) fn expand_home(path: &str) -> String {
     match std::env::home_dir() {
         Some(home) => hangar_core::account_env::expand(path, &home).to_string_lossy().into_owned(),
         None => path.to_owned(),

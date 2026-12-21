@@ -46,7 +46,7 @@ vi.mock('@hangar/core', async (original) => ({
 vi.mock('../net/uploadFromDisk', () => ({ sendFromDisk: (uri: string) => ({ fromDisk: uri }), diskFileSize: async () => 4096 }));
 
 import { useServers } from './servers';
-import { readDraft, writeDraft } from './drafts';
+import { readDraft, readRecoverableDraft, writeDraft } from './drafts';
 import * as m from '@hangar/core/src/paraglide/messages';
 import {
   _resetNewConversationForTests, abandonUnknownAttempt, adoptCandidate, beginAttempt, discardAttempt, recoverAttempt,
@@ -442,6 +442,26 @@ describe('primeiro input', () => {
       { name: 'pacote.zip', type: 'application/zip', size: 4096 }, { fromDisk: 'file:///docs/draft-attachments/1-1.zip' });
     expect(calls.send).toHaveBeenCalledExactlyOnceWith(serverA, created.sessionName, expect.stringContaining('/up/pacote.zip'));
     expect(calls.media).not.toHaveBeenCalled();
+  });
+
+  it('nome reaproveitado: o rascunho que ficou da sessão antiga não tira o anexo da primeira mensagem', async () => {
+    calls.create.mockImplementation(async () => ({ name: 'hangar-2', state: 'idle' }));
+    writeDraft('server-a', 'hangar-2', { version: 1, text: 'texto velho', revision: 3, transcript: '/antiga.jsonl', attachments: [], submission: null });
+    calls.upload.mockResolvedValue({ path: '/up/pacote.zip' });
+    const attachment = { uri: 'file:///docs/draft-attachments/1-1.zip', name: 'pacote.zip', mime: 'application/zip', kind: 'file' as const };
+    await beginAttempt('server-a', { ...input, attachments: [attachment] });
+    const created = attempt()!;
+    await sendFirstInput('server-a', created.id);
+    expect(calls.send).toHaveBeenCalledExactlyOnceWith(serverA, 'hangar-2', expect.stringContaining('/up/pacote.zip'));
+    expect(readRecoverableDraft('server-a', 'hangar-2')).toMatchObject({ text: 'texto velho' });
+  });
+
+  it('nome reaproveitado: o envio incerto que ficou da sessão antiga vira rascunho anterior, não some', async () => {
+    calls.create.mockImplementation(async () => ({ name: 'hangar-2', state: 'idle' }));
+    writeDraft('server-a', 'hangar-2', { version: 1, text: '', revision: 2, transcript: '/antiga.jsonl', attachments: [],
+      submission: { text: 'faz o deploy', draftRevision: 1, status: 'unknown', startedAt: 1 } });
+    await beginAttempt('server-a', input);
+    expect(readRecoverableDraft('server-a', 'hangar-2')).toMatchObject({ text: 'faz o deploy', submission: null });
   });
 
   it('vídeo escolhido antes da sessão espera a mídia e a primeira mensagem leva os quadros e a fala', async () => {

@@ -38,7 +38,7 @@ echo "git $*" >> "$FAKE_LOG"
 [ -z "${HANGAR_TOKEN-}${HANGAR_ASKPASS-}" ] || echo "git viu o segredo" >> "$FAKE_LOG"
 case "$*" in
   *"remote get-url origin"*) echo https://github.com/jeffer1312/hangar.git ;;
-  *"pull --ff-only"*) exit "$FAKE_PULL_RC" ;;
+  *"merge --ff-only"*) exit "$FAKE_PULL_RC" ;;
   *"status --porcelain"*) [ "$FAKE_DIRTY" = 1 ] && echo " M install.sh"; exit 0 ;;
   --version) echo "git version 2.50.0" ;;
   clone*)
@@ -98,13 +98,14 @@ D="$S/hangar"; repo_existente "$D"
 run_boot "$S/out" "$D" --app --tailscale=nao --sem-nativo --agentes=codex,pi
 expect_eq "repasse: opções chegam intactas" "$(paste -sd' ' "$D/args")" '--app --tailscale=nao --sem-nativo --agentes=codex,pi'
 expect_eq "repasse: install.sh rodou com stdin vazio" "$(cat "$D/stdin")" notty
-expect_line "repasse: atualizou em vez de clonar" "$S/git.log" 'pull --ff-only origin main'
+expect_line "repasse: atualizou em vez de clonar" "$S/git.log" 'fetch origin main'
+expect_line "repasse: o merge é só avançar" "$S/git.log" 'merge --ff-only FETCH_HEAD'
 
 # --- Caso: no --app o pull não roda o hook; a senha chega ao install.sh e não ao git ---
 new_box hook-app
 D="$S/hangar"; repo_existente "$D"
 TEST_TOKEN='segredo-123' run_boot "$S/out" "$D" --app
-expect_line "hook: --app puxa sem hooks" "$S/git.log" 'core.hooksPath=/dev/null .*pull --ff-only'
+expect_line "hook: --app puxa sem hooks" "$S/git.log" 'core.hooksPath=/dev/null .*merge --ff-only'
 expect_no "hook: git não vê a senha" "$S/git.log" 'git viu o segredo'
 expect_eq "hook: install.sh recebe a senha" "$(cat "$D/tok")" 'segredo-123'
 new_box hook-terminal

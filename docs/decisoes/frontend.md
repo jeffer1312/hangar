@@ -22,6 +22,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Markdown NUNCA aparece cru.** Todo `.md` exibido passa por `renderMarkdown`. Um `<pre>` com
   `**` e `##` à mostra é bug, não estilo.
 - **Tela ou lista nova trata os quatro estados: carregando, vazio, erro e sucesso.**
+- **Recurso de uso específico aparece só para quem usa: a página, a busca, a dica e a novidade seguem um campo de
+  disponibilidade do servidor.** Hoje a Bancada de agentes: o `available` do evento `bench` e do overview (alguma
+  rodada, o arquivo de competidores ou o rascunho com uma suíte) esconde a página na navegação e na busca dos dois apps,
+  e com ela a peça da dica; a novidade com `requer: bancada` sai das listas do servidor. Aberta por link, a página
+  abre, no estado vazio. [Motivo](#recurso-de-uso-específico-aparece-só-para-quem-usa-20122026).
 - **Configurações: começou, continua; saiu e voltou, a tela mostra como está ou como terminou.** Ação em voo,
   resultado, erro e texto digitado moram fora do ciclo de abrir e sair da página: no nativo, num campo do `Hangar` ou
   numa entidade guardada pela conexão (`Hangar::kept_page`); no Expo, num store zustand pela chave do servidor, como
@@ -125,6 +130,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   janela). Sem ícone de pé ou sem hospedeiro de bandeja, fechar encerra: o app nunca fica vivo e
   invisível. No Wayland esconder troca os objetos xdg na mesma superfície; só desmapear com
   buffer nulo não volta no Hyprland.
+- **Mock de tela nativa é a folha da galeria (`desktop-native/tools/galeria.sh`), não HTML.**
+  HTML só entra na primeira rodada de direção visual; a partir da implementação, a referência
+  aprovada são os prints reais do app em `desktop-native/mocks/<tela>/<estado>.png`, gerados pela
+  galeria com dados falsos, PNG + vídeo curto por estado (em `libx264rgb` lossless → `yuv420p`
+  BT.709, num monitor sem foco) e folhas lado a lado. PR que muda uma tela com mock aprovado traz
+  a folha mock × app na descrição e atualiza os prints aprovados quando a mudança for intencional.
+  [Decisão](#mock-de-tela-nativa-é-a-folha-da-galeria-19122026) · [Como usar e adicionar tela](../../desktop-native/tools/galeria.md).
 
 ### App Expo
 
@@ -280,6 +292,46 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Recurso de uso específico aparece só para quem usa (20/12/2026)
+
+O dono não quer a Bancada de agentes para todo mundo: ela compara agentes gastando dinheiro e horas em tarefas
+montadas à mão, e quem nunca montou uma suíte só veria mais uma página, uma dica e uma novidade sobre algo que não vai
+usar. Ela aparece para quem já usa, e "já usa" é o que fica no disco do servidor: uma rodada, o arquivo de competidores
+ou o rascunho apontando uma suíte. A leitura só olha arquivos, sem montar o placar, para caber no evento que a lista
+manda na conexão. O campo é do servidor, não do aparelho: a bancada mora no servidor, e o mesmo dono vê o mesmo nos dois
+apps. Servidor sem o campo (versão anterior) conta como sem bancada. A novidade sai no servidor, e não no app, para o
+app antigo também não mostrar. A página aberta por link ou por `HANGAR_NATIVE_OPEN` continua abrindo, porque quem
+chega por lá foi buscá-la; no nativo ela fica na barra enquanto aberta. O servidor relê o uso a cada 30 s, porque a
+rodada pelo terminal e o `competitors.toml` escrito à mão não passam por ele. A novidade que chegou quando o servidor
+ainda não usava a bancada não volta como chegada depois: quem passa a usar já achou a página, e ela fica no histórico.
+
+## Mock de tela nativa é a folha da galeria (19/12/2026)
+
+Na implementação do assistente de instalação (PR #1096), o mock aprovado estava só em HTML
+(`mock-autocontido.html`). A primeira entrega compilou e passou nos 175 testes unitários, mas ao
+abrir na DELPHI-02 faltavam layout, ícones, linha contínua, botões em pílula e animações — e uma
+regra silenciosa do `ButtonCustomVariant` no `gpui-component` diluía botões primários a 20% de
+opacidade (e `.hover(...)` duplicado em `Button` só deu panic rodando a tela real).
+
+Por isso o fluxo de tela nativa mudou: HTML serve só para a primeira rodada de direção visual;
+a referência viva de toda tela aprovada é a folha da galeria (`desktop-native/tools/galeria.sh`),
+com os prints aprovados versionados em `desktop-native/mocks/<tela>/<estado>.png` e vídeo curto
+compilado por rodada.
+
+Duas armadilhas da captura medidas na mesma rodada e travadas no script:
+- **Foco e mouse:** chamar `focusmonitor`/`focus workspace` puxava o cursor do dono. O script agora
+  escolhe um monitor sem foco (preferindo `sdrSaturation == 1`) e abre a janela com
+  `silent; noinitialfocus; nodim`.
+- **Cor do vídeo:** o `wf-recorder` padrão gravava em `yuvj420p` (`color_range=pc`,
+  `color_space=unknown`), deslocando o preto real `srgb(18,16,19)` (medido no PNG e na janela real)
+  para cinza lavado `srgb(32,29,32)`. Gravando em `libx264rgb` (`crf=0`) e convertendo uma vez com
+  `ffmpeg` (`scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p` e tags BT.709),
+  o quadro decodificado voltou a medir `srgb(16,13,17)` (diferença de 0 a 2 canais contra o PNG).
+
+Medição da rodada completa com 15 estados (PNG + vídeo + folhas): `1m 45s` editando 1 arquivo de
+tela (`54.2s` build incremental + `41.4s` captura + `9.3s` folhas) e `2m 17s` editando vários
+arquivos + mensagens (`82.4s` build + `47.0s` captura + `7.3s` folhas).
 
 ## Configurações: começou, continua; saiu e voltou, a tela mostra (17/12/2026)
 

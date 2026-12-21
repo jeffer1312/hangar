@@ -31,6 +31,7 @@ vi.mock('./MachineMoveAnimation', () => ({ MachineMoveAnimation: () => null }));
 vi.mock('./MachineRailAnimation', () => ({ MachineRailAnimation: () => null }));
 vi.mock('./AgentMcpsAnimation', () => ({ AgentMcpsAnimation: () => null }));
 vi.mock('./ScheduledSessionAnimation', () => ({ ScheduledSessionAnimation: () => null }));
+vi.mock('./ScheduledHiddenAnimation', () => ({ ScheduledHiddenAnimation: () => null }));
 vi.mock('./ScheduledMachinesAnimation', () => ({ ScheduledMachinesAnimation: () => null }));
 vi.mock('./RowLayoutAnimation', () => ({ RowLayoutAnimation: () => null }));
 vi.mock('./GroupTagsAnimation', () => ({ GroupTagsAnimation: () => null }));
@@ -40,6 +41,7 @@ vi.mock('./PendingQuestionPillAnimation', () => ({ PendingQuestionPillAnimation:
 vi.mock('./LimitSwitchAnimation', () => ({ LimitSwitchAnimation: () => null }));
 vi.mock('./AntigravityExtraAccountAnimation', () => ({ AntigravityExtraAccountAnimation: () => null }));
 vi.mock('./AssistantAnimation', () => ({ AssistantAnimation: () => null }));
+vi.mock('./AgentNumberAnimation', () => ({ AgentNumberAnimation: () => null, AgentCallAnimation: () => null }));
 vi.mock('./RenameSuggestionAnimation', () => ({ RenameSuggestionAnimation: () => null }));
 vi.mock('./CodexActivityAnimation', () => ({ CodexActivityAnimation: () => null }));
 vi.mock('./CompactIdleAnimation', () => ({ CompactIdleAnimation: () => null }));

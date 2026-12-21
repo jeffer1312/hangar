@@ -112,6 +112,9 @@ struct Published {
     /// `{messages_changed, open_cards}` do Assistente desta máquina; só o dono recebe.
     assistant: Option<Bytes>,
     assistant_seq: u64,
+    /// `{active, finished}` da bancada; só o dono recebe.
+    bench: Option<Bytes>,
+    bench_seq: u64,
 }
 
 /// `clients`: listas do dono (o que o Python conta como app aberto); `guests`, as da 8766 e a
@@ -132,6 +135,8 @@ pub struct ListHub {
     connect: std::sync::OnceLock<Arc<Supervisor>>,
     /// O Assistente e a pasta do banco dele; ligado na primeira lista do dono (`events`).
     assistant: std::sync::OnceLock<(Arc<crate::assistant::Assistant>, PathBuf)>,
+    /// O andamento da bancada; ligado com o estado do servidor.
+    bench: std::sync::OnceLock<watch::Receiver<hangar_bench::Feed>>,
 }
 
 impl Default for ListHub {
@@ -144,6 +149,7 @@ impl Default for ListHub {
             whatsapp: std::sync::OnceLock::new(),
             connect: std::sync::OnceLock::new(),
             assistant: std::sync::OnceLock::new(),
+            bench: std::sync::OnceLock::new(),
         }
     }
 }
@@ -176,6 +182,9 @@ impl ListHub {
 
     /// A primeira ligação vale: o Connect do servidor é um só.
     pub fn bind_connect(&self, supervisor: &Arc<Supervisor>) { let _ = self.connect.set(supervisor.clone()); }
+
+    /// A primeira ligação vale: a bancada do servidor é uma só.
+    pub fn bind_bench(&self, feed: watch::Receiver<hangar_bench::Feed>) { let _ = self.bench.set(feed); }
 
     /// A primeira ligação vale: o Assistente do servidor é um só.
     pub fn bind_assistant(&self, assistant: &Arc<crate::assistant::Assistant>, hangar_dir: &Path) {
@@ -260,6 +269,7 @@ struct Last { sig: Option<String>, nav: Vec<(String, crate::nav_requests::Marker
     connect: Option<Option<String>>,
     /// Já saiu um `assistant`; com a última leitura em falha, quando tentar de novo.
     assistant_published: bool, assistant_retry: Option<tokio::time::Instant>,
+    bench: Option<Value>,
     notice_ignores: Option<Arc<str>>, notice_ignores_failed: bool, work_reviews: Option<Value>, floats: Option<Arc<str>>,
     /// Versão do motor e linhas da última leitura dos resumos: iguais, o corpo não mudou.
     work_reviews_read: Option<(u64, Arc<Vec<SessionRow>>, Arc<crate::list::facts::ListFacts>)> }
@@ -306,6 +316,7 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
     let (login_tx, mut login_rx) = mpsc::unbounded_channel::<(Vec<Value>, Vec<String>)>();
     let login_reading = Arc::new(AtomicBool::new(false));
     let mut assistant = None;
+    let mut bench = hub.bench.get().cloned();
     loop {
         bind_outbox(&hub, &mut outbox);
         bind_connect(&hub, &mut connect);
@@ -344,6 +355,7 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
         publish_whatsapp_outbox(&hub.tx, &mut last, current_outbox(&mut outbox));
         // Sem o supervisor ligado o produtor não sabe do Connect: um `null` aqui seria falso para a lista que chega já.
         if let Some(host) = connect_host(&mut connect) { publish_connect(&hub.tx, &mut last, host); }
+        publish_bench(&hub.tx, &mut last, current_bench(&mut bench));
         // Só a lista do dono recebe: sem ela (convidado, assinatura interna) nada é lido.
         if clients > 0 {
             publish_tags(&hub.tx, &mut last, list.tags.read().await, &diag);
@@ -398,6 +410,10 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                 }
                 () = outbox_changed(&mut outbox) => {
                     publish_whatsapp_outbox(&hub.tx, &mut last, current_outbox(&mut outbox));
+                    continue;
+                }
+                () = bench_changed(&mut bench) => {
+                    publish_bench(&hub.tx, &mut last, current_bench(&mut bench));
                     continue;
                 }
                 () = connect_changed(&mut connect) => {
@@ -866,6 +882,28 @@ fn publish_connect(tx: &watch::Sender<Arc<Published>>, last: &mut Last, host: Op
     tx.send_replace(Arc::new(next));
 }
 
+/// O último `{active, finished}` da bancada; sem bancada ligada, nada.
+fn current_bench(feed: &mut Option<watch::Receiver<hangar_bench::Feed>>) -> Option<Value> {
+    feed.as_mut().map(|feed| feed.borrow_and_update().event.clone())
+}
+
+/// A bancada publicou; sem bancada ligada, nunca.
+async fn bench_changed(feed: &mut Option<watch::Receiver<hangar_bench::Feed>>) {
+    if let Some(feed) = feed.as_mut() && feed.changed().await.is_ok() { return; }
+    std::future::pending::<()>().await;
+}
+
+/// Fora da rodada; sai na primeira volta e quando o andamento ou o último fim mudam.
+fn publish_bench(tx: &watch::Sender<Arc<Published>>, last: &mut Last, event: Option<Value>) {
+    let Some(event) = event else { return };
+    if last.bench.as_ref() == Some(&event) { return; }
+    let mut next = (**tx.borrow()).clone();
+    next.bench = Some(sse_frame("bench", &event.to_string(), None));
+    next.bench_seq += 1;
+    last.bench = Some(event);
+    tx.send_replace(Arc::new(next));
+}
+
 /// O Assistente e os avisos de mudança dele (`Assistant::changed`, `pendings_changed` e `reading_changed`).
 struct AssistantFeed { assistant: Arc<crate::assistant::Assistant>, dir: PathBuf, changed: watch::Receiver<u64>, pendings: watch::Receiver<u64>,
     reading: watch::Receiver<u64> }
@@ -906,12 +944,12 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     let read = tokio::task::spawn_blocking(move || {
         // Sem banco o Assistente nunca rodou aqui: a lista não o cria só para contar zero.
         if !hangar_assistant::store_path(&dir).exists() {
-            return Ok((0, false, 0, 0));
+            return Ok((0, 0, false, 0, 0, 0));
         }
         assistant.store(&dir).and_then(|store| assistant_counts(&store))
     })
     .await;
-    let (open_cards, running, open_pendings, pendings_rev) = match read {
+    let (open_cards, unseen_cards, running, open_pendings, pendings_rev, expired_cards) = match read {
         Ok(Ok(read)) => read,
         failed => {
             let code = match failed { Ok(Err(error)) => error.code, _ => "assistant_task_failed" };
@@ -924,24 +962,34 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     last.assistant_retry = None;
     let mut next = (**tx.borrow()).clone();
     let reading = running.then(|| feed.assistant.reading()).flatten();
-    let event = hangar_api::assistant::ListEvent { messages_changed, open_cards, running, open_pendings, pendings_rev, reading };
+    let event = hangar_api::assistant::ListEvent {
+        messages_changed: messages_changed || expired_cards > 0,
+        open_cards,
+        unseen_cards: Some(unseen_cards),
+        running,
+        open_pendings,
+        pendings_rev,
+        reading,
+    };
     next.assistant = Some(sse_frame("assistant", &serde_json::to_string(&event).unwrap_or_default(), None));
     next.assistant_seq += 1;
     last.assistant_published = true;
     tx.send_replace(Arc::new(next));
 }
 
-/// Os cartões abertos, a rodada em curso, as pendências abertas e o contador das gravações delas. Fora de
-/// `Settings::active` as telas escondem o Assistente: o selo da lista não conta cartão que ninguém vê.
-fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, bool, usize, u64), hangar_assistant::Error> {
+/// Os cartões abertos, os ainda não vistos pelo dono, a rodada em curso, as pendências abertas, o contador das gravações
+/// delas e quantos cartões venceram nesta leitura. Fora de `Settings::active` as telas escondem o Assistente.
+fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, usize, bool, usize, u64, usize), hangar_assistant::Error> {
+    let now = chrono::Utc::now();
     let running = store.last_round()?.is_some_and(|round| round.status == hangar_api::assistant::RoundStatus::Running);
-    // Antes do contador: o adiamento que vence agora já sai neste evento.
-    store.expire_due(chrono::Utc::now())?;
+    // Antes do contador: adiamentos e cartões de ação vencidos já saem neste evento.
+    store.expire_due(now)?;
+    let expired_cards = store.expire_due_cards(now)?;
     let rev = store.pendings_rev()?;
     if !store.settings()?.active() {
-        return Ok((0, running, 0, rev));
+        return Ok((0, 0, running, 0, rev, expired_cards));
     }
-    Ok((store.open_card_count()?, running, store.open_pending_count(chrono::Utc::now())?, rev))
+    Ok((store.open_card_count()?, store.unseen_open_card_count()?, running, store.open_pending_count(now)?, rev, expired_cards))
 }
 
 /// O host que os apps podem usar: conferido de fora e com túnel e Caddy de pé agora (o passo fica em `ready` quando o
@@ -994,7 +1042,7 @@ fn nav_entries(nav: &[(String, crate::nav_requests::Marker)]) -> Vec<(String, f6
 
 /// O que uma conexão já entregou.
 #[derive(Default)]
-struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, login_expiring: u64, tags: u64, notice_ignores: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, assistant: u64, nav: HashMap<String, f64> }
+struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, login_expiring: u64, tags: u64, notice_ignores: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, connect: u64, assistant: u64, bench: u64, nav: HashMap<String, f64> }
 
 /// Quadros que esta conexão ainda não mandou do que está publicado.
 fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
@@ -1059,6 +1107,10 @@ fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
     if let Some(a) = p.assistant.as_ref().filter(|_| sent.assistant != p.assistant_seq) {
         sent.assistant = p.assistant_seq;
         out.push(a.clone());
+    }
+    if let Some(b) = p.bench.as_ref().filter(|_| sent.bench != p.bench_seq) {
+        sent.bench = p.bench_seq;
+        out.push(b.clone());
     }
     for (name, ts, frame) in p.nav.iter() {
         if sent.nav.get(name) != Some(ts) {
@@ -1356,9 +1408,11 @@ mod tests {
         store.add_message(MessageKind::Assistant, "", None, Some(task), now).unwrap();
         // Ligado, mas fora do Beta.
         store.save_settings(Settings { enabled: true, ..Settings::default() }, now).unwrap();
-        assert_eq!(assistant_counts(&store).unwrap(), (0, false, 0, 0));
+        assert_eq!(assistant_counts(&store).unwrap(), (0, 0, false, 0, 0, 0));
         store.save_settings(Settings { enabled: true, beta: true, ..Settings::default() }, now).unwrap();
-        assert_eq!(assistant_counts(&store).unwrap(), (1, false, 0, 0));
+        assert_eq!(assistant_counts(&store).unwrap(), (1, 1, false, 0, 0, 0));
+        store.mark_cards_seen(None).unwrap();
+        assert_eq!(assistant_counts(&store).unwrap(), (1, 0, false, 0, 0, 0));
     }
 
     fn published(sessions: &str, seq: u64) -> Published {
@@ -1555,6 +1609,23 @@ mod tests {
         let mut out = Vec::new();
         while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await { out.push(frame); }
         out
+    }
+
+    #[test]
+    fn the_bench_event_goes_out_on_change_and_is_owner_only() {
+        assert!(crate::side::owner_only(b"event: bench\r\ndata: {}\r\n\r\n"), "no chat também é só do dono");
+        let (tx, _rx) = watch::channel(Arc::new(Published::default()));
+        let mut last = Last::default();
+        publish_bench(&tx, &mut last, None);
+        assert!(tx.borrow().bench.is_none(), "sem bancada ligada, nada");
+        let event = json!({"active": null, "finished": {"run_id": "r1", "state": "done"}});
+        publish_bench(&tx, &mut last, Some(event.clone()));
+        let seq = tx.borrow().bench_seq;
+        publish_bench(&tx, &mut last, Some(event));
+        assert_eq!(tx.borrow().bench_seq, seq, "igual não republica");
+        let p = tx.borrow().clone();
+        let f = frames(&p, &mut Sent::default());
+        assert!(f.iter().any(|f| f.starts_with(b"event: bench\r\n") && String::from_utf8_lossy(f).contains("\"run_id\":\"r1\"")), "quem abre a lista recebe o último");
     }
 
     #[tokio::test]
@@ -1804,7 +1875,9 @@ mod tests {
         let (tx, _rx) = watch::channel(Arc::new(Published::default()));
         let (mut last, diag, t0) = (Last::default(), DiagClient::new(), tokio::time::Instant::now());
         let published = |changed: bool| {
-            let frame = format!("event: assistant\r\ndata: {{\"messages_changed\":{changed},\"open_cards\":0,\"running\":false");
+            let frame = format!(
+                "event: assistant\r\ndata: {{\"messages_changed\":{changed},\"open_cards\":0,\"unseen_cards\":0,\"running\":false"
+            );
             tx.borrow().assistant.as_ref().is_some_and(|f| f.starts_with(frame.as_bytes()))
         };
         publish_assistant(&tx, &mut last, Some(&feed), false, t0, &diag).await;

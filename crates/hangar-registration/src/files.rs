@@ -48,8 +48,9 @@ pub(crate) fn through_links(path: &Path) -> PathBuf {
     current
 }
 
-/// Temporário ao lado, nascido 0600, no modo pedido e então no lugar do alvo. O erro sai com o
-/// caminho que falhou, no texto do Python.
+/// Temporário ao lado, nascido 0600, no modo pedido e então no lugar do alvo. A troca espera, no
+/// Windows, o processo que segura o alvo (o servidor subindo grava os mesmos arquivos). O erro sai com
+/// o caminho que falhou, no texto do Python.
 pub(crate) fn replace(target: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
     let name = target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let tmp = target.with_file_name(format!("{name}.hangar-novo"));
@@ -68,7 +69,7 @@ pub(crate) fn replace(target: &Path, bytes: &[u8], mode: u32) -> Result<(), Stri
         let _ = std::fs::remove_file(&tmp);
         return Err(os_error(&error, &tmp));
     }
-    std::fs::rename(&tmp, target).map_err(|error| {
+    hangar_core::fs::replace(&tmp, target).map_err(|error| {
         let _ = std::fs::remove_file(&tmp);
         os_error(&error, target)
     })

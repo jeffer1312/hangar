@@ -3,6 +3,7 @@ import { KimiPermissionsAnimation } from './kimi-permissions-animation';
 import { AssistantEnginesAnimation } from './AssistantEnginesAnimation';
 import { VisualPageAnimation } from './VisualPageAnimation';
 import { ScheduledTasksAnimation } from './ScheduledTasksAnimation';
+import { ScheduledHiddenAnimation } from './ScheduledHiddenAnimation';
 import { ScheduledSessionAnimation } from './ScheduledSessionAnimation';
 import { ScheduledMachinesAnimation } from './ScheduledMachinesAnimation';
 import { ReviewsAnimation } from './reviews-animation';
@@ -82,11 +83,15 @@ import { PendingQuestionPillAnimation } from './PendingQuestionPillAnimation';
 import { ApiKeysAnimation } from './ApiKeysAnimation';
 import { LoginExpiringAnimation } from './LoginExpiringAnimation';
 import { AssistantAnimation } from './AssistantAnimation';
+import { AgentCallAnimation, AgentNumberAnimation } from './AgentNumberAnimation';
+import { BenchAnimation } from './BenchAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
   'api-keys': ApiKeysAnimation,
   assistente: AssistantAnimation,
+  'numero-de-agente': AgentNumberAnimation,
+  'ligacao-do-assistente': AgentCallAnimation,
   'kimi-permissions': KimiPermissionsAnimation,
   'limite-semanal': WeekLimitAnimation,
   'assistente-motores': AssistantEnginesAnimation,
@@ -97,6 +102,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'provedores-do-claude': ClaudeProvidersAnimation,
   'revisoes-mobile': ReviewsAnimation,
   'scheduled-tasks': ScheduledTasksAnimation,
+  'tarefas-agendadas-ocultas': ScheduledHiddenAnimation,
   'sessao-da-tarefa-agendada': ScheduledSessionAnimation,
   'tarefas-de-todas-as-maquinas': ScheduledMachinesAnimation,
   'adormecer-ocultas': SleepHiddenAnimation,
@@ -172,6 +178,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'nova-pasta-raiz': NewFolderRootAnimation,
   'pergunta-na-pilula': PendingQuestionPillAnimation,
   'aviso-login-vencendo': LoginExpiringAnimation,
+  'bancada-de-agentes': BenchAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

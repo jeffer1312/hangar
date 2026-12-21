@@ -1325,6 +1325,25 @@ pub(crate) fn paint_ring_on(bounds: Bounds<Pixels>, diameter: f32, stroke: f32, 
     }
 }
 
+/// O check que se desenha (tour do assistente e "Tudo pronto"): `a → b → c` em pontos do desenho, `unit` px por ponto a
+/// partir de `origin`, traçado até `drawn` (0 a 1) com pontas e quina redondas.
+pub(crate) fn paint_drawn_check(origin: Point<Pixels>, unit: f32, [a, b, c]: [(f32, f32); 3], width: f32, drawn: f32, color: Hsla, window: &mut Window) {
+    if drawn <= 0. { return; }
+    let at = |x: f32, y: f32| point(origin.x + px(x * unit), origin.y + px(y * unit));
+    let (first, second) = ((b.0 - a.0).hypot(b.1 - a.1), (c.0 - b.0).hypot(c.1 - b.1));
+    let len = drawn * (first + second);
+    let options = StrokeOptions { line_width: width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Default::default() };
+    let mut path = PathBuilder::stroke(px(width)).with_style(PathStyle::Stroke(options));
+    path.move_to(at(a.0, a.1));
+    let f = (len / first).min(1.);
+    path.line_to(at(a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f));
+    if len > first {
+        let g = ((len - first) / second).min(1.);
+        path.line_to(at(b.0 + (c.0 - b.0) * g, b.1 + (c.1 - b.1) * g));
+    }
+    if let Ok(path) = path.build() { window.paint_path(path, color); }
+}
+
 fn meter_color(pct: f64) -> Hsla {
     if pct >= 90. { theme::danger() } else if pct >= 70. { theme::warning() } else { theme::accent() }
 }

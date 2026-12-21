@@ -4,6 +4,8 @@ mod video;
 pub(crate) use video::{ICON_PLAY, NewsVideo, hosted_media, slot as video_slot};
 
 mod account_tags;
+mod agent_call;
+mod agent_number;
 mod api_keys;
 mod assistant;
 mod agy_account;
@@ -13,6 +15,7 @@ mod agy_terms;
 mod antigravity;
 mod auto_continue;
 mod auto_report;
+mod bench;
 mod browser_downloads;
 mod browser_popout;
 mod visual_page;
@@ -67,6 +70,7 @@ mod resource_catalog;
 mod proxy_update;
 mod adopt_cliproxy;
 mod scheduled_tasks;
+mod scheduled_hidden;
 mod scheduled_machines;
 mod scheduled_session;
 mod hide_from_list;
@@ -171,6 +175,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "revisoes-pr-mr" => Some(reviews::render),
         "tickets-board" => Some(tickets::render),
         "scheduled-tasks" => Some(scheduled_tasks::render),
+        "tarefas-agendadas-ocultas" => Some(scheduled_hidden::render),
         "sessao-da-tarefa-agendada" => Some(scheduled_session::render),
         "tarefas-de-todas-as-maquinas" => Some(scheduled_machines::render),
         "settings-groups" => Some(settings_groups::render),
@@ -249,7 +254,10 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "api-keys" => Some(api_keys::render),
         "aviso-login-vencendo" => Some(login_expiring::render),
         "assistente" => Some(assistant::render),
+        "numero-de-agente" => Some(agent_number::render),
+        "ligacao-do-assistente" => Some(agent_call::render),
         "usage-card-by-harness" => Some(usage_card_harnesses::render),
+        "bancada-de-agentes" => Some(bench::render),
         _ => None,
     }
 }

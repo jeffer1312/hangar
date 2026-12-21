@@ -98,6 +98,7 @@ pub fn run(invocation: &Invocation, host: &dyn Host, out: &mut dyn Write, err: &
         Some("--group") => group::group(&cx, &args[1..], out, err),
         Some("--responder") => answer::run(&cx, &args[1..], out, err),
         Some("--tasks") => tasks::run(&cx, &args[1..], out, err),
+        Some("--avisar" | "--notify") => notify::run(&cx, &args[1..], out, err),
         Some("--memory") => memory::run(&cx, &args[1..], out, err),
         Some("--descricao") => description::run(&cx, &args[1..], out, err),
         Some("--rename") => rename::run(&cx, &args[1..], out, err),
@@ -122,6 +123,7 @@ mod list;
 mod memory;
 mod message;
 mod new;
+mod notify;
 mod orgs;
 mod peer_reach;
 mod rename;
