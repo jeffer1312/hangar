@@ -504,6 +504,10 @@ pub struct AgentMessage {
     /// O tipo do zap quando a mensagem não é texto (`audio`, `imagem`...): o conteúdo não vem, só o texto que veio junto.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// A conversa está entre os contatos vigiados do número de agente: o modo limita a resposta. Ausente é o atendimento
+    /// de sempre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<WatchMode>,
 }
 
 /// Uma linha de "O que ele conferiu": o título é texto pronto do servidor (pt-BR), não chave de tradução.
@@ -616,6 +620,78 @@ pub struct Settings {
     pub call_voice_account: Option<String>,
     /// O `assistant_post` com aviso também vai ao dono pelo número de agente do WhatsApp, fora do horário de silêncio.
     pub whatsapp_notify: bool,
+    /// Os contatos vigiados de cada número do WhatsApp (Configurações › WhatsApp), até `WATCHED_CONTACTS_MAX` por número.
+    pub watched_contacts: Vec<WatchedContact>,
+}
+
+/// Um número do WhatsApp do dono.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WhatsappNumber {
+    /// O número de agente, do zap: o do Assistente.
+    Agent,
+    /// O número pessoal do dono (`hangar-whatsapp`).
+    Personal,
+}
+
+/// O que o Assistente faz com a mensagem de um contato vigiado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WatchMode {
+    /// Só avisa o dono; não responde.
+    Notify,
+    /// A resposta vira cartão que o dono aprova.
+    Draft,
+    /// Responde direto; só no número de agente.
+    Reply,
+}
+
+/// Um contato vigiado num número do WhatsApp.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchedContact {
+    pub number: WhatsappNumber,
+    /// A conversa: `<número>@s.whatsapp.net` ou o grupo `<id>@g.us`.
+    pub jid: String,
+    /// O nome que a tela mostra.
+    #[serde(default)]
+    pub name: String,
+    pub mode: WatchMode,
+}
+
+impl WatchedContact {
+    /// A conversa é um grupo.
+    #[must_use]
+    pub fn is_group(&self) -> bool {
+        self.jid.ends_with("@g.us")
+    }
+}
+
+/// Teto de `Settings::watched_contacts` em cada número: cada mensagem de vigiado acorda uma rodada.
+pub const WATCHED_CONTACTS_MAX: usize = 10;
+
+/// `GET /api/assistant/whatsapp`: os números da semana do número de agente, os contatos vigiados e quem o dono recusou.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WhatsappOverview {
+    /// Pedidos que chegaram ao número de agente nos últimos 7 dias.
+    pub requests_week: u32,
+    /// Cartões que o dono decidiu pelo código no WhatsApp (aprovar ou recusar) nos últimos 7 dias.
+    pub text_decisions_week: u32,
+    /// Ligações do número de agente nos últimos 7 dias; zero enquanto a ligação não é contada.
+    pub calls_week: u32,
+    pub watched_contacts: Vec<WatchedContact>,
+    /// Quem escreveu ao número de agente sem estar na lista e o dono recusou: não pergunta de novo.
+    pub ignored: Vec<IgnoredContact>,
+}
+
+/// Uma pessoa que o dono recusou no número de agente.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IgnoredContact {
+    pub jid: String,
+    #[serde(default)]
+    pub name: String,
+    /// Quando o dono recusou (UTC, RFC 3339).
+    pub at: String,
 }
 
 /// O fornecedor da voz da ligação do número de agente.
@@ -922,6 +998,7 @@ impl Default for Settings {
             call_voice: CallVoice::Gemini,
             call_voice_account: None,
             whatsapp_notify: false,
+            watched_contacts: Vec::new(),
         }
     }
 }

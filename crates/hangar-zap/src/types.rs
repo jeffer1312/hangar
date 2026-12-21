@@ -85,6 +85,25 @@ pub struct AgentAccount {
     pub groups: Vec<String>,
 }
 
+impl AgentAccount {
+    /// A conversa direta `chat` já pode pedir: é o dono ou está nos autorizados, como o zap confere.
+    pub fn allows(&self, chat: &str) -> bool {
+        self.owner == chat || self.allowed.iter().any(|allowed| allowed == chat)
+    }
+
+    /// A lista com `jid` entre os autorizados, para gravar no `/conta`; `None` quando ele já pode pedir ou não é
+    /// conversa direta de telefone.
+    pub fn with_allowed(&self, jid: &str) -> Option<Self> {
+        let number = jid.strip_suffix("@s.whatsapp.net")?;
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) || self.allows(jid) {
+            return None;
+        }
+        let mut next = self.clone();
+        next.allowed.push(jid.to_owned());
+        Some(next)
+    }
+}
+
 /// Um pedido de `GET /agente/pendentes`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -205,10 +224,16 @@ pub struct ChatMessage {
     pub author: String,
     #[serde(rename = "deMim")]
     pub from_me: bool,
+    /// Segundos Unix: a hora da mensagem, que a edição e a reação não mudam.
+    #[serde(rename = "em")]
+    pub at: i64,
     #[serde(rename = "tipo")]
     pub kind: String,
     #[serde(rename = "texto")]
     pub text: String,
+    /// Das mensagens da própria conta: `enviada`, `entregue`, `lida`.
+    #[serde(rename = "estado")]
+    pub state: String,
     #[serde(rename = "editada")]
     pub edited: bool,
     #[serde(rename = "apagada")]
@@ -217,6 +242,22 @@ pub struct ChatMessage {
     pub reactions: Vec<Reaction>,
     #[serde(rename = "votos")]
     pub votes: Vec<Vote>,
+}
+
+impl ChatMessage {
+    /// Texto novo de outra pessoa numa conversa direta de telefone: o que pode ser de quem ainda não está na lista. O
+    /// evento repete a mensagem a cada edição, reação, voto e recibo, e manda também as da própria conta.
+    pub fn is_new_direct_text(&self) -> bool {
+        !self.from_me
+            && self.chat.ends_with("@s.whatsapp.net")
+            && self.kind == "texto"
+            && !self.text.trim().is_empty()
+            && !self.edited
+            && !self.deleted
+            && self.reactions.is_empty()
+            && self.votes.is_empty()
+            && self.state.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

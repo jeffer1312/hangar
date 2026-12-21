@@ -1,7 +1,8 @@
 //! Rotas `/api/assistant/*` das telas: conversa, cartões, rodadas, configuração e notas. Só o dono; o
 //! convidado recebe 403 `assistant_owner_only`. O Aprovar de um cartão de ação é a aprovação da escrita: envia
 //! pela mesma admissão da `integration_call` (`mcp::integrations::admit_and_send`), sem outro pedido. O cartão de uma
-//! tool do Hangar (`mcp::HANGAR`) roda a tool como o Assistente.
+//! tool do Hangar (`mcp::HANGAR`) roda a tool como o Assistente. `/whatsapp` traz os números da semana do WhatsApp do
+//! agente, grava os contatos vigiados de cada número e tira alguém dos recusados.
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +16,7 @@ use axum::routing::any;
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{
     Card, CardBody, CardState, DismissReason, Integration, Opened, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, MAX_MENTIONS, Round, RoundStatus,
-    RoundTrigger, SessionMention, Settings, Status,
+    RoundTrigger, SessionMention, Settings, Status, WatchedContact, WhatsappNumber,
 };
 use hangar_assistant::{Error, Next, Store, next_round, stamp};
 use hangar_integrations::{DiscoveredTool, IntegrationConfig, IntegrationStatus, Transport, brand_for, config_fingerprint};
@@ -353,6 +354,37 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             .await?;
             st.assistant.mark_pendings_changed();
             Ok(json!(pending))
+        }
+        ("GET", ["whatsapp"]) => with_store(st, |store| store.whatsapp_overview(Utc::now())).await.map(|overview| json!(overview)),
+        ("PUT", ["whatsapp", "watched"]) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Watched {
+                number: WhatsappNumber,
+                contacts: Vec<WatchedContact>,
+            }
+            let Watched { number, contacts } = body(req).await?;
+            let overview = with_store(st, move |store| {
+                let now = Utc::now();
+                store.set_watched_contacts(number, contacts, now)?;
+                store.whatsapp_overview(now)
+            })
+            .await?;
+            Ok(json!(overview))
+        }
+        ("POST", ["whatsapp", "unignore"]) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Unignore {
+                jid: String,
+            }
+            let Unignore { jid } = body(req).await?;
+            let overview = with_store(st, move |store| {
+                store.unignore_contact(&jid)?;
+                store.whatsapp_overview(Utc::now())
+            })
+            .await?;
+            Ok(json!(overview))
         }
         ("GET", ["rounds", id]) => {
             let id = (*id).to_owned();
@@ -887,6 +919,9 @@ async fn approve_hangar(routes: &Routes, id: String, tool: String, arguments: Va
     if tool == hangar_assistant::zap::ZAP_REPLY {
         return Ok(json!(run_zap_reply(routes, card, raw).await));
     }
+    if tool == hangar_assistant::zap::NEWCOMER {
+        return Ok(json!(run_zap_allow(routes, card, raw).await));
+    }
     let dropped = "A ação caiu no meio. Confira no Hangar antes de repetir.";
     Ok(json!(run_approved(routes, card, tool, raw, "a tool recusou", dropped).await))
 }
@@ -928,6 +963,33 @@ async fn run_help(routes: &Routes, approved: Card, tool: String, raw: serde_json
         Err(error) => {
             tracing::warn!(code = "assistant_send_failed", card = %approved.id, %error, "o cartão do Help caiu no meio");
             let reason = "O pedido ao Help caiu no meio. Confira no Help antes de repetir.".to_owned();
+            finish_card(&routes.st, &approved, CardState::Uncertain, Some(reason)).await.unwrap_or_else(|card| card)
+        }
+    }
+}
+
+/// A pessoa nova que o dono aprovou entra na lista do número de agente (`/conta` do zap): só o `jid` do cartão, que é
+/// quem escreveu.
+async fn run_zap_allow(routes: &Routes, approved: Card, raw: serde_json::Map<String, Value>) -> Card {
+    let (st, card) = (routes.st.clone(), approved.clone());
+    let ran = tokio::spawn(async move {
+        let jid = raw.get("jid").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let allowed = match st.assistant.zap() {
+            Some(bridge) => bridge.allow_contact(&jid).await,
+            None => Err(super::zap::ReplyFailure::NotSent(super::zap::ZAP_OFF.to_owned())),
+        };
+        let (state, reason) = match allowed {
+            Ok(()) => (CardState::Sent, None),
+            Err(failure) => (if failure.uncertain() { CardState::Uncertain } else { CardState::Failed }, Some(failure.reason().to_owned())),
+        };
+        finish_card(&st, &card, state, reason).await
+    })
+    .await;
+    match ran {
+        Ok(Ok(card) | Err(card)) => card,
+        Err(error) => {
+            tracing::warn!(code = "assistant_send_failed", card = %approved.id, %error, "a lista do WhatsApp do agente caiu no meio");
+            let reason = "A gravação da lista caiu no meio. Confira em Configurações › WhatsApp antes de repetir.".to_owned();
             finish_card(&routes.st, &approved, CardState::Uncertain, Some(reason)).await.unwrap_or_else(|card| card)
         }
     }

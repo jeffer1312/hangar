@@ -7,7 +7,7 @@ use hangar_assistant::zap::{
 };
 
 fn message(owner: bool, group: bool) -> AgentMessage {
-    AgentMessage { seq: 18, id: "H1".into(), contact: "5511999990012@s.whatsapp.net".into(), text: "oi".into(), owner, group, kind: None }
+    AgentMessage { seq: 18, id: "H1".into(), contact: "5511999990012@s.whatsapp.net".into(), text: "oi".into(), owner, group, kind: None, watch: None }
 }
 
 /// D1 e D6: ao dono na conversa direta a resposta sai sempre; a quem não é o dono, e a qualquer um no grupo, sai direto

@@ -198,7 +198,7 @@ fn message(seq: i64, text: &str) -> AgentMessage {
 }
 
 fn message_id(seq: i64, id: &str, text: &str) -> AgentMessage {
-    AgentMessage { seq, id: id.into(), contact: "5511999990012@s.whatsapp.net".into(), text: text.into(), owner: false, group: false, kind: None }
+    AgentMessage { seq, id: id.into(), contact: "5511999990012@s.whatsapp.net".into(), text: text.into(), owner: false, group: false, kind: None, watch: None }
 }
 
 fn whatsapp(messages: Vec<AgentMessage>) -> Option<RoundOrigin> {

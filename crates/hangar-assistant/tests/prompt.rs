@@ -444,7 +444,7 @@ fn with_origin(origin: Option<&RoundOrigin>) -> String {
 }
 
 fn agent_message() -> AgentMessage {
-    AgentMessage { seq: 0, id: String::new(), contact: String::new(), text: String::new(), owner: false, group: false, kind: None }
+    AgentMessage { seq: 0, id: String::new(), contact: String::new(), text: String::new(), owner: false, group: false, kind: None, watch: None }
 }
 
 /// As regras do bloco do lote e o lote em JSON.

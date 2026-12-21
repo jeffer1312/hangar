@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
@@ -9,7 +9,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use hangar_api::assistant::{
     CARD_SESSION_MAX, Card, CardBody, CardState, DismissReason, DoneAction, Filtered, IGNORED_ITEM_MAX, editable_field, IGNORED_MAX, MAX_ATTACHMENTS,
     MAX_INSTRUCTIONS, MAX_MENTIONS, MENTION_LABEL_MAX, Message, MessageKind, Note, OpenCardItem, Opened, PENDING_AFTER_HOURS, Round, RoundCall, RoundOrigin, RoundStatus, RoundTrigger,
-    SessionMention, Settings, TASK_MODEL_MAX, TASK_REASON_MAX, TaskReasons,
+    SessionMention, Settings, TASK_MODEL_MAX, TASK_REASON_MAX, TaskReasons, IgnoredContact, WATCHED_CONTACTS_MAX, WatchMode,
+    WatchedContact, WhatsappNumber, WhatsappOverview,
 };
 
 mod journal;
@@ -36,6 +37,10 @@ pub const OWNER_REQUEST_WINDOW_LIMIT: usize = 10;
 pub const OWNER_REQUEST_MAX_AGE_SECS: i64 = 3600;
 /// Prazo de vencimento dos cartões de ação novos. Cartões de tarefa e cartões criados antes da regra não vencem.
 pub const ACTION_CARD_TTL_SECS: i64 = 48 * 3600;
+/// Mensagem de pessoa nova mais velha que isso não pergunta: o zap repete a mensagem antiga ao favoritar ou fixar.
+pub const NEWCOMER_FRESH_SECS: i64 = 15 * 60;
+/// A janela dos números do número de agente, e o que os pedidos guardados cobrem.
+const WHATSAPP_WEEK_DAYS: i64 = 7;
 /// Teto de cartões aceitos numa única operação de ignorar/desfazer em lote.
 pub const BATCH_CARD_MAX: usize = 200;
 /// Marca na tabela `marks` com o maior `seq` de mensagem já visto pelo dono ao abrir o Assistente.
@@ -109,6 +114,8 @@ impl Store {
                 CREATE TABLE IF NOT EXISTS pendings (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, key TEXT NOT NULL UNIQUE, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS consumed_owner_orders (message_id TEXT NOT NULL, action TEXT NOT NULL, used_at TEXT NOT NULL, PRIMARY KEY (message_id, action));
                 CREATE TABLE IF NOT EXISTS approval_codes (seq INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT NOT NULL UNIQUE, asked INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS zap_ignored (jid TEXT PRIMARY KEY, name TEXT NOT NULL, at TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS zap_requests (seq INTEGER NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (seq, id));
                 CREATE INDEX IF NOT EXISTS pendings_state ON pendings(json_extract(body, '$.state'));
                 CREATE INDEX IF NOT EXISTS pendings_reply_card ON pendings(json_extract(body, '$.reply_card'));
                 CREATE INDEX IF NOT EXISTS pendings_task_card ON pendings(json_extract(body, '$.task_card'));
@@ -121,6 +128,10 @@ impl Store {
         // A tabela criada antes da marca de avisado ganha a coluna.
         if connection.prepare("SELECT asked FROM approval_codes LIMIT 0").is_err() {
             connection.execute("ALTER TABLE approval_codes ADD COLUMN asked INTEGER NOT NULL DEFAULT 0", [])?;
+        }
+        // E a hora da decisão pelo código, para os números do número de agente.
+        if connection.prepare("SELECT decided_at FROM approval_codes LIMIT 0").is_err() {
+            connection.execute("ALTER TABLE approval_codes ADD COLUMN decided_at INTEGER", [])?;
         }
         // O -wal e o -shm já existem depois do CREATE; o SQLite copia o modo do banco, e aqui ele fica explícito.
         #[cfg(unix)]
@@ -502,6 +513,144 @@ impl Store {
             connection.query_row("SELECT card_id FROM approval_codes WHERE seq=?1", [seq], |row| row.get(0)).optional()?;
         let Some(card) = card else { return Ok(None) };
         Ok(card_message(&connection, &card)?.card.filter(|card| card.state == CardState::Open))
+    }
+
+    /// O dono decidiu o cartão pelo código no WhatsApp do agente: conta nos números da semana, uma vez por cartão.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn mark_decided_by_text(&self, card: &str, now: DateTime<Utc>) -> Result<(), Error> {
+        self.lock()?.execute(
+            "UPDATE approval_codes SET decided_at = ?2 WHERE card_id = ?1 AND decided_at IS NULL",
+            params![card, now.timestamp()],
+        )?;
+        Ok(())
+    }
+
+    /// Um pedido entregue pelo zap, contado uma vez por `(seq, id)` mesmo quando volta depois de uma falha. Os de antes
+    /// da janela saem.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn count_zap_request(&self, seq: i64, id: &str, now: DateTime<Utc>) -> Result<(), Error> {
+        self.transaction(|tx| {
+            let oldest = (now - Duration::days(WHATSAPP_WEEK_DAYS + 1)).timestamp();
+            tx.execute("DELETE FROM zap_requests WHERE at < ?1", [oldest])?;
+            tx.execute("INSERT OR IGNORE INTO zap_requests(seq, id, at) VALUES(?1, ?2, ?3)", params![seq, id, now.timestamp()])?;
+            Ok(())
+        })
+    }
+
+    /// Pergunta ao dono se `jid` (que escreveu `text` em `sent_at`, segundos Unix) pode falar com o número de agente:
+    /// um cartão de ação `zap::NEWCOMER` aberto, que o código curto decide pelo WhatsApp. Nada sai com o Assistente
+    /// parado, com a mensagem velha, com a pessoa recusada antes ou com a pergunta dela ainda aberta.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha; `assistant_invalid` para o cartão fora dos limites.
+    pub fn ask_newcomer(&self, jid: &str, name: &str, text: &str, sent_at: i64, now: DateTime<Utc>) -> Result<Option<Card>, Error> {
+        if now.timestamp().saturating_sub(sent_at) > NEWCOMER_FRESH_SECS {
+            return Ok(None);
+        }
+        // A pergunta vencida não segura a próxima.
+        self.expire_due_cards(now)?;
+        // Sem campo editável (`editable_field`): o que a pessoa escreveu não se edita no cartão.
+        let arguments = serde_json::json!({"jid": jid, "name": name.trim(), "said": text.trim()});
+        let preview = crate::zap::newcomer_preview(name, jid, text);
+        let body = CardBody::Action {
+            integration: HANGAR_INTEGRATION.to_owned(),
+            tool: crate::zap::NEWCOMER.to_owned(),
+            arguments,
+            preview,
+            config_fingerprint: HANGAR_INTEGRATION.to_owned(),
+        };
+        let message = new_message(MessageKind::Assistant, "", None, Some(body), false, now);
+        check_message(&message)?;
+        let topic = newcomer_topic_key(jid);
+        let inserted = self.transaction(|tx| {
+            if !read_settings(tx)?.active() {
+                return Ok(false);
+            }
+            let ignored = tx.query_row("SELECT 1 FROM zap_ignored WHERE jid = ?1", [jid], |_| Ok(())).optional()?.is_some();
+            let open = tx
+                .query_row(
+                    "SELECT 1 FROM messages WHERE card_id IS NOT NULL AND json_extract(body, '$.card.state') = 'open' \
+                     AND json_extract(body, '$.card.topic_key') = ?1 LIMIT 1",
+                    [&topic],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if ignored || open {
+                return Ok(false);
+            }
+            insert_row(tx, &message)?;
+            Ok(true)
+        })?;
+        Ok(if inserted { message.card } else { None })
+    }
+
+    /// Quem o dono recusou no número de agente, o mais recente primeiro.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn ignored_contacts(&self) -> Result<Vec<IgnoredContact>, Error> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare("SELECT jid, name, at FROM zap_ignored ORDER BY at DESC, jid")?;
+        let rows = statement.query_map([], |row| Ok(IgnoredContact { jid: row.get(0)?, name: row.get(1)?, at: row.get(2)? }))?;
+        let contacts = rows.collect::<Result<Vec<_>, _>>()?;
+        Ok(contacts)
+    }
+
+    /// Tira `jid` dos recusados: a próxima mensagem dele pergunta de novo. Diz se ele estava lá.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn unignore_contact(&self, jid: &str) -> Result<bool, Error> {
+        Ok(self.lock()?.execute("DELETE FROM zap_ignored WHERE jid = ?1", [jid])? > 0)
+    }
+
+    /// Troca os contatos vigiados do número `number` por `contacts`; os do outro número ficam.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_invalid` para contato fora das regras de `Settings::watched_contacts`.
+    pub fn set_watched_contacts(&self, number: WhatsappNumber, contacts: Vec<WatchedContact>, now: DateTime<Utc>) -> Result<Settings, Error> {
+        self.transaction(|tx| {
+            let mut settings = read_settings(tx)?;
+            settings.watched_contacts.retain(|contact| contact.number != number);
+            settings.watched_contacts.extend(contacts.into_iter().map(|contact| WatchedContact { number, ..contact }));
+            validate_settings(&mut settings, now)?;
+            write_settings(tx, &settings)?;
+            Ok(settings)
+        })
+    }
+
+    /// Os números da semana do número de agente, os contatos vigiados e os recusados (`GET /api/assistant/whatsapp`).
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn whatsapp_overview(&self, now: DateTime<Utc>) -> Result<WhatsappOverview, Error> {
+        let since = (now - Duration::days(WHATSAPP_WEEK_DAYS)).timestamp();
+        let (requests, decisions, watched_contacts) = {
+            let connection = self.lock()?;
+            let count = |sql: &str| connection.query_row(sql, [since], |row| row.get::<_, i64>(0));
+            let requests = count("SELECT COUNT(*) FROM zap_requests WHERE at >= ?1")?;
+            let decisions = count("SELECT COUNT(*) FROM approval_codes WHERE decided_at >= ?1")?;
+            (requests, decisions, read_settings(&connection)?.watched_contacts)
+        };
+        Ok(WhatsappOverview {
+            requests_week: u32::try_from(requests).unwrap_or(u32::MAX),
+            text_decisions_week: u32::try_from(decisions).unwrap_or(u32::MAX),
+            calls_week: 0,
+            watched_contacts,
+            ignored: self.ignored_contacts()?,
+        })
     }
 
     /// # Errors
@@ -1517,6 +1666,7 @@ pub fn hangar_action_topic_key(tool: &str, arguments: &serde_json::Value) -> Opt
             let target = field("id").or_else(|| field("name"))?;
             Some(format!("hangar:scheduled_tasks:{}:{}", action.to_lowercase(), normalize_topic(target)))
         }
+        crate::zap::NEWCOMER => field("jid").map(newcomer_topic_key),
         "assistant_memory_save" => {
             let title = field("title")?;
             let layer = field("layer").unwrap_or("pessoal").to_lowercase();
@@ -1525,6 +1675,14 @@ pub fn hangar_action_topic_key(tool: &str, arguments: &serde_json::Value) -> Opt
         }
         _ => None,
     }
+}
+
+/// A integração das ações do próprio Hangar nos cartões.
+const HANGAR_INTEGRATION: &str = "Hangar";
+
+/// O assunto da pergunta sobre a pessoa nova `jid`: uma aberta por pessoa.
+fn newcomer_topic_key(jid: &str) -> String {
+    format!("hangar:{}:{}", crate::zap::NEWCOMER, jid.trim().to_lowercase())
 }
 
 /// Chave estável de assunto para uma ação de integração externa; exige identificador de conversa/assunto
@@ -1605,7 +1763,31 @@ fn mark_superseded(card: &mut Card, by: &str) {
 
 fn notify_card_changed(tx: &Transaction<'_>, card: &Card, now: DateTime<Utc>) -> Result<(), Error> {
     pending::card_changed(tx, card, now)?;
+    newcomer_changed(tx, card, now)?;
     run_journal_best_effort(tx, "journal_card_sync", |tx| journal::card_changed(tx, card, now));
+    Ok(())
+}
+
+/// A pergunta sobre a pessoa nova decidida: recusada pelo dono (não vencida nem substituída), a pessoa entra nos recusados;
+/// aprovada e gravada no zap, ou reaberta pelo Desfazer, sai deles.
+fn newcomer_changed(tx: &Transaction<'_>, card: &Card, now: DateTime<Utc>) -> Result<(), Error> {
+    let CardBody::Action { tool, arguments, .. } = &card.body else { return Ok(()) };
+    let field = |key: &str| arguments.get(key).and_then(serde_json::Value::as_str).unwrap_or_default();
+    if tool != crate::zap::NEWCOMER || field("jid").is_empty() {
+        return Ok(());
+    }
+    match card.state {
+        CardState::Hidden if card.expired_at.is_none() && card.superseded_by.is_none() => {
+            tx.execute(
+                "INSERT OR REPLACE INTO zap_ignored(jid, name, at) VALUES(?1, ?2, ?3)",
+                params![field("jid"), field("name"), stamp(now)],
+            )?;
+        }
+        CardState::Open | CardState::Sent => {
+            tx.execute("DELETE FROM zap_ignored WHERE jid = ?1", [field("jid")])?;
+        }
+        _ => {}
+    }
     Ok(())
 }
 
@@ -1961,6 +2143,7 @@ fn validate_settings(settings: &mut Settings, now: DateTime<Utc>) -> Result<(), 
     }
     validate_engines(&mut settings.engines)?;
     validate_call_voice(settings)?;
+    validate_watched_contacts(&mut settings.watched_contacts)?;
     if !(hangar_api::assistant::QUOTA_CEILING_MIN..=100).contains(&settings.quota_ceiling_pct) {
         return Err(Error::invalid(format!(
             "O teto de uso da conta precisa ficar entre {}% e 100%.",
@@ -2015,6 +2198,45 @@ fn validate_engines(engines: &mut [hangar_api::assistant::EngineSlot]) -> Result
         }
     }
     Ok(())
+}
+
+/// Os contatos vigiados: conversa de telefone ou grupo, sem repetir no mesmo número, até `WATCHED_CONTACTS_MAX` por
+/// número, e "Responder" só no número de agente (o pessoal só manda rascunho que o dono aprova).
+fn validate_watched_contacts(contacts: &mut [WatchedContact]) -> Result<(), Error> {
+    let mut seen = BTreeSet::new();
+    let mut per_number: BTreeMap<WhatsappNumber, usize> = BTreeMap::new();
+    for contact in contacts.iter_mut() {
+        contact.jid = contact.jid.trim().to_owned();
+        contact.name = contact.name.trim().to_owned();
+        if !watched_jid(&contact.jid) {
+            return Err(Error::invalid(format!("Contato vigiado inválido: '{}'.", contact.jid)));
+        }
+        if contact.name.chars().count() > 80 || contact.name.chars().any(char::is_control) {
+            return Err(Error::invalid(format!("Nome de contato vigiado inválido: '{}'.", contact.name)));
+        }
+        if contact.number == WhatsappNumber::Personal && contact.mode == WatchMode::Reply {
+            return Err(Error::invalid("No número pessoal o contato vigiado só avisa ou prepara rascunho."));
+        }
+        if !seen.insert((contact.number, contact.jid.clone())) {
+            return Err(Error::invalid(format!("O contato '{}' aparece duas vezes no mesmo número.", contact.jid)));
+        }
+        let count = per_number.entry(contact.number).or_default();
+        *count += 1;
+        if *count > WATCHED_CONTACTS_MAX {
+            return Err(Error::invalid(format!("Dá para vigiar até {WATCHED_CONTACTS_MAX} contatos em cada número.")));
+        }
+    }
+    Ok(())
+}
+
+/// `<número>@s.whatsapp.net` ou `<id>@g.us`.
+fn watched_jid(jid: &str) -> bool {
+    let Some((user, server)) = jid.split_once('@') else { return false };
+    match server {
+        "s.whatsapp.net" => (8..=15).contains(&user.len()) && user.bytes().all(|b| b.is_ascii_digit()),
+        "g.us" => (1..=64).contains(&user.len()) && user.bytes().all(|b| b.is_ascii_digit() || b == b'-'),
+        _ => false,
+    }
 }
 
 /// O id curto de conta do Codex e do Antigravity.

@@ -15,13 +15,17 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use hangar_api::assistant::{AgentMessage, Card, CardBody, CardState, MessageKind, Round, RoundOrigin, RoundStatus, RoundTrigger};
+use hangar_api::assistant::{
+    AgentMessage, Card, CardBody, CardState, MessageKind, Round, RoundOrigin, RoundStatus, RoundTrigger, WatchMode, WhatsappNumber,
+};
 use hangar_assistant::zap::{self as rules, Decision};
 use hangar_assistant::{DispatchHandle, Error, Host, HostFuture, Refused};
 use hangar_zap::{
-    AgentOccurrence, AgentRequest, ListenerOptions, Outcome, Pause, SentMessage, ZapClient, ZapError, ZapListener, new_gateway,
+    AgentOccurrence, AgentRequest, ChatMessage, ListenerOptions, Outcome, Pause, SentMessage, ZapClient, ZapError, ZapEvent, ZapListener,
+    new_gateway,
 };
 use serde_json::Value;
+use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
 use super::with_store;
@@ -77,6 +81,17 @@ pub trait OwnerAsks: Send + Sync {
     fn quiet(&self) -> HostFuture<'_, bool>;
     fn unasked(&self) -> HostFuture<'_, Vec<PendingAsk>>;
     fn mark_asked<'a>(&'a self, card: &'a str) -> HostFuture<'a, ()>;
+}
+
+/// O que a ponte grava e lê no banco do Assistente (no servidor, o `Store`): os pedidos da semana, o modo dos contatos
+/// vigiados e a pergunta ao dono sobre quem escreve sem estar na lista.
+pub trait AgentLedger: Send + Sync {
+    /// Conta o pedido entregue; o mesmo `(seq, id)` conta uma vez.
+    fn count_request(&self, seq: i64, id: &str);
+    /// O modo da conversa `chat` entre os vigiados do número de agente.
+    fn watch_mode<'a>(&'a self, chat: &'a str) -> HostFuture<'a, Option<WatchMode>>;
+    /// Pergunta ao dono sobre o texto novo de quem não está na lista, se a pergunta dele não está aberta nem foi recusada.
+    fn ask_newcomer<'a>(&'a self, message: &'a ChatMessage) -> HostFuture<'a, ()>;
 }
 
 /// A cada quanto o pedido de decisão segurado pelo silêncio reconfere se pode sair.
@@ -182,6 +197,7 @@ pub fn message_for(request: &AgentRequest, owner: bool) -> AgentMessage {
         owner,
         group: request.is_group(),
         kind,
+        watch: None,
     }
 }
 
@@ -228,6 +244,10 @@ pub struct ZapBridge {
     asks: OnceLock<Arc<dyn OwnerAsks>>,
     /// Um envio dos pedidos de decisão por vez: os outros esperam e releem o que ainda falta.
     asking: tokio::sync::Mutex<()>,
+    /// Sem ele, pedido não conta, vigiado não tem modo e pessoa nova não vira pergunta.
+    ledger: OnceLock<Arc<dyn AgentLedger>>,
+    /// Uma gravação da lista de quem pode falar por vez: ela é lida e gravada inteira.
+    allowing: tokio::sync::Mutex<()>,
     pause: Pause,
 }
 
@@ -242,8 +262,15 @@ impl ZapBridge {
             desk: OnceLock::new(),
             asks: OnceLock::new(),
             asking: tokio::sync::Mutex::new(()),
+            ledger: OnceLock::new(),
+            allowing: tokio::sync::Mutex::new(()),
             pause,
         })
+    }
+
+    /// O banco dos pedidos, dos vigiados e das pessoas novas; o primeiro vale.
+    pub fn set_ledger(&self, ledger: Arc<dyn AgentLedger>) {
+        let _ = self.ledger.set(ledger);
     }
 
     /// Quem decide o cartão pela resposta do dono com o código; a primeira vale.
@@ -351,7 +378,23 @@ impl ZapBridge {
                 }
             }
         });
-        lock(&live.tasks).extend([consumer, uncertain]);
+        let newcomers = tokio::spawn({
+            let (bridge, live) = (self.clone(), live.clone());
+            let mut events = live.listener.subscribe();
+            async move {
+                loop {
+                    match events.recv().await {
+                        Ok(ZapEvent::Message(message)) => bridge.newcomer(&live, &message).await,
+                        Ok(_) => {}
+                        Err(broadcast::error::RecvError::Lagged(lost)) => {
+                            tracing::warn!(code = "assistant_zap_events_lagged", lost, "eventos do zap perdidos; pessoa nova desses fica sem pergunta");
+                        }
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    }
+                }
+            }
+        });
+        lock(&live.tasks).extend([consumer, uncertain, newcomers]);
         *lock(&self.live) = Some(live.clone());
         // Na subida e a cada religação: o pedido de decisão que o silêncio, o zap fora ou o reinício seguraram.
         if let Some(asks) = self.asks.get().cloned() {
@@ -416,7 +459,52 @@ impl ZapBridge {
         lock(&self.live).clone()
     }
 
+    /// O texto novo de quem não está na lista do número de agente vira pergunta ao dono. O grupo não pergunta: entra só pela
+    /// lista de grupos da tela.
+    async fn newcomer(&self, live: &Live, message: &ChatMessage) {
+        if !message.is_new_direct_text() {
+            return;
+        }
+        let Some(ledger) = self.ledger.get() else { return };
+        let account = match live.client.account().await {
+            Ok(account) => account,
+            Err(error) => {
+                tracing::warn!(code = "assistant_zap_owner_unread", %error, "lista do número de agente ilegível; a pessoa nova fica sem pergunta");
+                return;
+            }
+        };
+        // Sem dono, ninguém decide a pergunta.
+        if account.owner.trim().is_empty() || account.allows(&message.chat) {
+            return;
+        }
+        ledger.ask_newcomer(message).await;
+    }
+
+    /// Põe `jid` na lista de quem pode falar com o número de agente: a pergunta da pessoa nova aprovada pelo dono.
+    ///
+    /// # Errors
+    ///
+    /// `ReplyFailure` com o motivo de a lista não ter sido gravada, ou de não se saber.
+    pub async fn allow_contact(&self, jid: &str) -> Result<(), ReplyFailure> {
+        let live = self.current().ok_or_else(|| ReplyFailure::NotSent(ZAP_OFF.to_owned()))?;
+        let _turn = self.allowing.lock().await;
+        let account = self.with_retries(|| live.client.account()).await
+            .map_err(|error| ReplyFailure::NotSent(format!("a lista do número não se leu ({error})")))?;
+        let Some(next) = account.with_allowed(jid) else {
+            return if account.allows(jid) {
+                Ok(())
+            } else {
+                Err(ReplyFailure::NotSent("só conversa direta de telefone entra na lista".to_owned()))
+            };
+        };
+        self.with_retries(|| live.client.save_account(&next)).await.map(drop).map_err(|error| send_failure(&error))
+    }
+
     async fn receive(self: &Arc<Self>, live: &Arc<Live>, inbox: &DispatchHandle, request: AgentRequest) {
+        let ledger = self.ledger.get().cloned();
+        if let Some(ledger) = &ledger {
+            ledger.count_request(request.seq, &request.id);
+        }
         let owner = match live.client.account().await {
             Ok(account) => is_owner(&request, &account.owner),
             Err(error) => {
@@ -438,7 +526,10 @@ impl ZapBridge {
             return;
         }
         let seq = request.seq;
-        let message = message_for(&request, owner);
+        let mut message = message_for(&request, owner);
+        if let Some(ledger) = &ledger {
+            message.watch = ledger.watch_mode(&request.chat).await;
+        }
         {
             let mut tracked = lock(&self.tracked);
             if tracked.get(&seq).is_none_or(|t| t.id != request.id) {
@@ -883,13 +974,66 @@ impl ApprovalDesk for ServerDesk {
 
     fn decide<'a>(&'a self, card: &'a str, decision: Decision) -> HostFuture<'a, String> {
         Box::pin(async move {
-            let desk = self.st.upgrade().and_then(|st| st.assistant.cards());
-            let Some(desk) = desk else { return "Não deu para decidir o cartão agora: o Hangar está parando. Decida pelo app.".to_owned() };
+            let stopping = || "Não deu para decidir o cartão agora: o Hangar está parando. Decida pelo app.".to_owned();
+            let Some(st) = self.st.upgrade() else { return stopping() };
+            let Some(desk) = st.assistant.cards() else { return stopping() };
             let decided = match decision {
                 Decision::Approve => desk.approve(card).await,
                 Decision::Dismiss => desk.dismiss(card).await,
             };
+            if decided.is_ok() {
+                let id = card.to_owned();
+                if let Err(error) = with_store(&st, move |store| store.mark_decided_by_text(&id, Utc::now())).await {
+                    tracing::warn!(code = error.code, detail = ?error.detail, %card, "decisão pelo código fora dos números da semana");
+                }
+            }
             decided_text(decision, decided)
+        })
+    }
+}
+
+/// Os pedidos, os vigiados e as pessoas novas no banco do Assistente.
+pub(crate) struct ServerLedger {
+    pub(crate) st: Weak<AppState>,
+}
+
+impl AgentLedger for ServerLedger {
+    fn count_request(&self, seq: i64, id: &str) {
+        let Some(st) = self.st.upgrade() else { return };
+        let id = id.to_owned();
+        tokio::spawn(async move {
+            if let Err(error) = with_store(&st, move |store| store.count_zap_request(seq, &id, Utc::now())).await {
+                tracing::warn!(code = error.code, detail = ?error.detail, seq, "pedido do WhatsApp do agente fora dos números da semana");
+            }
+        });
+    }
+
+    fn watch_mode<'a>(&'a self, chat: &'a str) -> HostFuture<'a, Option<WatchMode>> {
+        Box::pin(async move {
+            let st = self.st.upgrade()?;
+            match with_store(&st, |store| store.settings()).await {
+                Ok(settings) => rules::watched_mode(&settings.watched_contacts, WhatsappNumber::Agent, chat),
+                Err(error) => {
+                    // Sem o modo, o pedido segue no atendimento de sempre, que ainda passa pelas travas da resposta.
+                    tracing::warn!(code = error.code, detail = ?error.detail, "contatos vigiados ilegíveis; o pedido segue sem o modo");
+                    None
+                }
+            }
+        })
+    }
+
+    fn ask_newcomer<'a>(&'a self, message: &'a ChatMessage) -> HostFuture<'a, ()> {
+        Box::pin(async move {
+            let Some(st) = self.st.upgrade() else { return };
+            let (jid, name, text, at) = (message.chat.clone(), message.author.clone(), message.text.clone(), message.at);
+            match with_store(&st, move |store| store.ask_newcomer(&jid, &name, &text, at, Utc::now())).await {
+                Ok(Some(card)) => {
+                    st.assistant.mark_changed();
+                    ask_owner_later(&st, &card.id);
+                }
+                Ok(None) => {}
+                Err(error) => tracing::warn!(code = error.code, detail = ?error.detail, "pessoa nova no WhatsApp do agente sem pergunta ao dono"),
+            }
         })
     }
 }

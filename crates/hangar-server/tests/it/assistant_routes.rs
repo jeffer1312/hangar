@@ -732,6 +732,32 @@ async fn assistant_settings_keep_what_the_put_left_out_and_overview_has_the_week
     scene.shutdown().await;
 }
 
+/// A tela do WhatsApp lê os números da semana e grava os vigiados de um número sem mexer no outro; o convidado não chega.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_whatsapp_routes_keep_each_number_s_watched_contacts() {
+    let scene = Scene::new().await;
+    let ana = json!({"jid": "5511999990012@s.whatsapp.net", "name": "Ana", "mode": "reply"});
+    let (status, saved) = scene.call(Method::PUT, "/api/assistant/whatsapp/watched", Some(json!({"number": "agent", "contacts": [ana]}))).await;
+    assert_eq!(status, 200, "{saved}");
+    let mae = json!({"jid": "5511999990013@s.whatsapp.net", "name": "Mãe", "mode": "notify"});
+    let (_, saved) = scene.call(Method::PUT, "/api/assistant/whatsapp/watched", Some(json!({"number": "personal", "contacts": [mae]}))).await;
+    let numbers: Vec<(&Value, &Value)> = saved["watched_contacts"].as_array().unwrap().iter().map(|c| (&c["number"], &c["jid"])).collect();
+    assert_eq!(numbers, [(&json!("agent"), &ana["jid"]), (&json!("personal"), &mae["jid"])], "{saved}");
+    assert_eq!((&saved["requests_week"], &saved["text_decisions_week"], &saved["calls_week"]), (&json!(0), &json!(0), &json!(0)));
+    let reply = json!({"jid": "5511999990013@s.whatsapp.net", "name": "Mãe", "mode": "reply"});
+    let (status, refused) = scene.call(Method::PUT, "/api/assistant/whatsapp/watched", Some(json!({"number": "personal", "contacts": [reply]}))).await;
+    assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")), "o pessoal não responde");
+    let (status, read) = scene.call(Method::GET, "/api/assistant/whatsapp", None).await;
+    assert_eq!((status, &read["watched_contacts"]), (200, &saved["watched_contacts"]));
+    let (status, unignored) = scene.call(Method::POST, "/api/assistant/whatsapp/unignore", Some(json!({"jid": "5511999990077@s.whatsapp.net"}))).await;
+    assert_eq!((status, &unignored["ignored"]), (200, &json!([])));
+    for (method, path) in [(Method::GET, "/api/assistant/whatsapp"), (Method::PUT, "/api/assistant/whatsapp/watched")] {
+        let (status, body) = scene.send(method.clone(), path, Some(json!({"number": "agent", "contacts": []})), true).await;
+        assert_eq!((status, code(&body)), (403, &json!("assistant_owner_only")), "{method} {path}");
+    }
+    scene.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn assistant_routes_serve_and_change_pendings() {
     let scene = Scene::new().await;

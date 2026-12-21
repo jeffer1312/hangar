@@ -25,18 +25,18 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
 use futures_util::stream::{self, StreamExt as _};
-use hangar_api::assistant::{AgentMessage, EngineProvider, EngineSlot, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings};
+use hangar_api::assistant::{AgentMessage, EngineProvider, EngineSlot, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings, WatchMode};
 use hangar_assistant::zap::Decision;
 use hangar_assistant::{DispatchHandle, Dispatcher, Error, Host, HostFuture, MESSAGES_MAX, RoundOutcome, Store};
 use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round_from};
 use hangar_server::assistant::zap::{
-    ApprovalDesk, FAILED_ROUND_RETRY, INBOX_RETRY, OwnerAsks, OwnerNotice, PendingAsk, QUIET_RECHECK, ROUND_FAILURES_MAX, ReplyFailure,
+    AgentLedger, ApprovalDesk, FAILED_ROUND_RETRY, INBOX_RETRY, OwnerAsks, OwnerNotice, PendingAsk, QUIET_RECHECK, ROUND_FAILURES_MAX, ReplyFailure,
     TEXT_MAX, WithZap, ZapBridge, forward_post,
 };
 use hangar_server::claude_p::Output;
 use hangar_server::dream::cli::Failure;
 use hangar_server::routes::AppState;
-use hangar_zap::{Backoff, Endpoint, ListenerOptions, Pause, ZapClient};
+use hangar_zap::{Backoff, ChatMessage, Endpoint, ListenerOptions, Pause, ZapClient};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio::task::JoinHandle;
@@ -55,6 +55,7 @@ fn fixture(name: &str) -> Value {
         "agente-configuracao.json" => include_str!("../../../hangar-zap/tests/fixtures/agente-configuracao.json"),
         "agente-erro-conflito.json" => include_str!("../../../hangar-zap/tests/fixtures/agente-erro-conflito.json"),
         "agente-erro-destino.json" => include_str!("../../../hangar-zap/tests/fixtures/agente-erro-destino.json"),
+        "sse-mensagem.json" => include_str!("../../../hangar-zap/tests/fixtures/sse-mensagem.json"),
         other => panic!("fixture desconhecida: {other}"),
     };
     serde_json::from_str(text).expect("fixture em JSON")
@@ -659,7 +660,7 @@ async fn settled(bridge: &ZapBridge) {
 
 
 fn other_message(seq: i64, id: &str) -> AgentMessage {
-    AgentMessage { seq, id: id.into(), contact: OTHER.into(), text: "Hermes, resuma o dia.".into(), owner: false, group: false, kind: None }
+    AgentMessage { seq, id: id.into(), contact: OTHER.into(), text: "Hermes, resuma o dia.".into(), owner: false, group: false, kind: None, watch: None }
 }
 
 /// O pedido direto do dono (`agente-pendentes-grupo.json`, seq 22) com outro `seq`, `id` e texto.
@@ -1105,5 +1106,132 @@ async fn zap_antigravity_round_turns_the_reply_to_someone_else_into_a_card() {
     let sends = fake.calls_to("/agente/enviar");
     assert!(!sends.iter().any(|c| c.body["para"] == OTHER), "nada sai para a pessoa sem o dono aprovar: {sends:?}");
     server.abort();
+    s.bridge.disconnect().await;
+}
+
+
+/// Quem escreveu ao número de agente sem estar na lista.
+const STRANGER: &str = "5511999990077@s.whatsapp.net";
+
+/// O banco do Assistente da ponte: guarda o que ela conta e pergunta, e devolve os modos dados.
+#[derive(Default)]
+struct FakeLedger {
+    asks: Mutex<Option<mpsc::UnboundedSender<String>>>,
+    counted: Mutex<Vec<(i64, String)>>,
+    watched: HashMap<String, WatchMode>,
+}
+
+impl AgentLedger for FakeLedger {
+    fn count_request(&self, seq: i64, id: &str) {
+        self.counted.lock().unwrap().push((seq, id.to_owned()));
+    }
+
+    fn watch_mode<'a>(&'a self, chat: &'a str) -> HostFuture<'a, Option<WatchMode>> {
+        Box::pin(async move { self.watched.get(chat).copied() })
+    }
+
+    fn ask_newcomer<'a>(&'a self, message: &'a ChatMessage) -> HostFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some(asks) = self.asks.lock().unwrap().as_ref() {
+                let _ = asks.send(message.chat.clone());
+            }
+        })
+    }
+}
+
+/// A ponte já ouve os eventos do zap.
+async fn wait_live(bridge: &ZapBridge, fake: &FakeZap) {
+    fake.wait_until("a conexão dos eventos", |calls| calls.iter().any(|c| c.path == "/eventos")).await;
+    tokio::time::timeout(CEILING, async {
+        while !bridge.is_live() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("ponte ligada");
+}
+
+/// O evento `mensagem` da fixture do zap na conversa `chat`, com `change` aplicado.
+fn message_event(chat: &str, change: impl FnOnce(&mut Value)) -> Bytes {
+    let mut message = fixture("sse-mensagem.json");
+    message["conversa"] = json!(chat);
+    message["remetente"] = json!(chat);
+    message["autor"] = json!("Fulano");
+    message["deMim"] = json!(false);
+    message["estado"] = json!("");
+    message.as_object_mut().unwrap().remove("reacoes");
+    change(&mut message);
+    Bytes::from(format!("event: mensagem\ndata: {message}\n\n"))
+}
+
+#[tokio::test]
+async fn zap_newcomer_text_asks_the_owner_and_edits_reactions_own_and_known_do_not() {
+    let fake = FakeZap::start(Vec::new()).await;
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let s = setup(on(), RoundStatus::Done, pause);
+    let (asked, mut asks) = mpsc::unbounded_channel();
+    let ledger = Arc::new(FakeLedger { asks: Mutex::new(Some(asked)), ..FakeLedger::default() });
+    s.bridge.set_ledger(ledger);
+    s.connect(&fake).await;
+    wait_live(&s.bridge, &fake).await;
+
+    let sse = fake.shared.sse.lock().unwrap().clone().expect("eventos abertos");
+    let ignored = [
+        message_event(STRANGER, |m| m["deMim"] = json!(true)),
+        message_event(STRANGER, |m| m["editada"] = json!(true)),
+        message_event(STRANGER, |m| m["reacoes"] = json!([{"remetente": STRANGER, "emoji": "👍", "em": 1}])),
+        message_event(STRANGER, |m| m["votos"] = json!([{"votante": STRANGER, "opcoes": ["a"], "em": 1}])),
+        message_event(OTHER, |_| {}),
+        message_event(OWNER, |_| {}),
+        message_event("120363000000000099@g.us", |_| {}),
+    ];
+    for event in ignored {
+        sse.send(event).unwrap();
+    }
+    sse.send(message_event(STRANGER, |_| {})).unwrap();
+    // Os eventos são atendidos em ordem: a primeira pergunta é a do texto novo, e nenhum dos de antes perguntou.
+    let first = tokio::time::timeout(CEILING, asks.recv()).await.expect("pergunta a tempo").unwrap();
+    assert_eq!(first, STRANGER);
+    assert!(asks.try_recv().is_err(), "só o texto novo de quem não está na lista pergunta");
+    s.bridge.disconnect().await;
+}
+
+#[tokio::test]
+async fn zap_request_counts_once_and_carries_the_watch_mode_of_its_chat() {
+    let fake = FakeZap::start(vec![direct(18)]).await;
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let mut s = setup(on(), RoundStatus::Done, pause);
+    let ledger = Arc::new(FakeLedger { watched: HashMap::from([(OTHER.to_owned(), WatchMode::Draft)]), ..FakeLedger::default() });
+    s.bridge.set_ledger(ledger.clone());
+    s.connect(&fake).await;
+    let dispatcher = s.run();
+
+    let round = s.next_round().await;
+    assert_eq!(round.iter().map(|m| (m.seq, m.watch)).collect::<Vec<_>>(), [(18, Some(WatchMode::Draft))]);
+    assert_eq!(*ledger.counted.lock().unwrap(), [(18, "H1".to_owned())]);
+    s.stop(dispatcher).await;
+}
+
+#[tokio::test]
+async fn zap_allowing_a_newcomer_adds_only_that_person_to_the_list() {
+    let fake = FakeZap::start(Vec::new()).await;
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    wait_live(&s.bridge, &fake).await;
+
+    s.bridge.allow_contact(STRANGER).await.expect("lista gravada");
+    let saved: Vec<Value> = fake.calls_to("/conta").into_iter().map(|c| c.body).filter(|body| !body.is_null()).collect();
+    let before = fixture("agente-configuracao.json");
+    let mut allowed = before["autorizados"].as_array().unwrap().clone();
+    allowed.push(json!(STRANGER));
+    assert_eq!(saved, [json!({"dono": before["dono"], "autorizados": allowed, "grupos": before["grupos"]})], "só quem pediu entra");
+
+    s.bridge.allow_contact(OTHER).await.expect("já estava");
+    assert_eq!(fake.calls_to("/conta").iter().filter(|c| !c.body.is_null()).count(), 1, "quem já está não regrava a lista");
+    assert!(s.bridge.allow_contact("120363000000000077@g.us").await.is_err(), "grupo não entra pelo aceite");
     s.bridge.disconnect().await;
 }

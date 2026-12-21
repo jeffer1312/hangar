@@ -1,6 +1,6 @@
 //! O número de agente do WhatsApp: quando a resposta sai direto e quando vira cartão, o que conta como leitura de dado
 //! do dono e o código curto com que o dono decide um cartão pela conversa.
-use hangar_api::assistant::AgentMessage;
+use hangar_api::assistant::{AgentMessage, WatchMode, WatchedContact, WhatsappNumber};
 use serde_json::Value;
 
 use crate::tools::{HangarToolKind, hangar_tool_kind};
@@ -10,19 +10,57 @@ pub const ZAP_REPLY: &str = "zap_reply";
 /// O aviso ao dono pelo número de agente.
 pub const ZAP_NOTIFY: &str = "zap_notify";
 
+/// O cartão que pergunta ao dono se quem escreveu ao número de agente sem estar na lista pode falar com ele; aprovado,
+/// grava a pessoa no `/conta` do zap.
+pub const NEWCOMER: &str = "zap_allow_contact";
+
 /// Por onde sai a resposta de `zap_reply`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplyRoute {
     Direct,
     /// O dono aprova antes de sair.
     Card,
+    /// Contato vigiado em "Só avisar": nada sai para ele.
+    NotifyOnly,
 }
 
-/// Ao dono na conversa direta, sempre direto. No grupo a resposta chega a todos, então vale a regra de quem não é o dono:
+/// Ao dono na conversa direta, sempre direto. O contato vigiado manda pelo modo dele: "Só avisar" não recebe resposta e
+/// "Rascunho" recebe só o que o dono aprovar. No grupo a resposta chega a todos, então vale a regra de quem não é o dono:
 /// depois de a rodada ler dado do dono, nada sai sem ele aprovar.
 #[must_use]
 pub fn reply_route(message: &AgentMessage, owner_data_read: bool) -> ReplyRoute {
-    if (message.owner && !message.group) || !owner_data_read { ReplyRoute::Direct } else { ReplyRoute::Card }
+    if message.owner && !message.group {
+        return ReplyRoute::Direct;
+    }
+    match message.watch {
+        Some(WatchMode::Notify) => ReplyRoute::NotifyOnly,
+        Some(WatchMode::Draft) => ReplyRoute::Card,
+        _ if owner_data_read => ReplyRoute::Card,
+        _ => ReplyRoute::Direct,
+    }
+}
+
+/// O modo da conversa `chat` entre os vigiados do número `number`.
+#[must_use]
+pub fn watched_mode(contacts: &[WatchedContact], number: WhatsappNumber, chat: &str) -> Option<WatchMode> {
+    contacts.iter().find(|contact| contact.number == number && contact.jid == chat).map(|contact| contact.mode)
+}
+
+/// A frase do cartão de quem escreveu ao número de agente sem estar na lista, com o começo do que ele mandou.
+#[must_use]
+pub fn newcomer_preview(name: &str, jid: &str, text: &str) -> String {
+    const EXCERPT_MAX: usize = 200;
+    let number = jid.split('@').next().unwrap_or(jid);
+    let name = name.trim();
+    let who = if name.is_empty() || name == number { number.to_owned() } else { format!("{name} ({number})") };
+    let mut excerpt: String = text.trim().chars().take(EXCERPT_MAX).collect();
+    if text.trim().chars().count() > EXCERPT_MAX {
+        excerpt.push('\u{2026}');
+    }
+    format!(
+        "{who} quer falar com o Assistente pelo WhatsApp do agente e não está na lista: \u{201c}{excerpt}\u{201d}. Aprovar põe na lista \
+         de quem pode falar; recusar não pergunta de novo."
+    )
 }
 
 /// A mensagem é de quem não é o dono, ou de um grupo, onde a resposta chega a todos.

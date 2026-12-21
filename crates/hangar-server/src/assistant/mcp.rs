@@ -13,7 +13,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use hangar_api::assistant::{Card, CardBody, DoneAction, Filtered, IntegrationLogo, Message, MessageKind, RoundCall, RoundTrigger};
-use hangar_assistant::zap::{ReplyRoute, ZAP_NOTIFY, ZAP_REPLY};
+use hangar_assistant::zap::{NEWCOMER, ReplyRoute, ZAP_NOTIFY, ZAP_REPLY};
 use hangar_assistant::{
     Change, HangarToolKind as Kind, JOURNAL_SEARCH_MAX, JournalKind, JournalPatch, JournalRecord, JournalStatus,
     OWNER_REQUEST_MAX_AGE_SECS, OWNER_REQUEST_WINDOW_LIMIT, Store, Track, hangar_tool_kind,
@@ -232,13 +232,16 @@ enum OwnerOrderCheck {
 /// A tool que um cartão `HANGAR` pode rodar ao ser aprovado: só as que agem, da lista da rodada.
 /// Ferramenta do Hangar que o cartão aprovado pode executar diretamente (`approve_hangar`).
 pub(crate) fn hangar_action(name: &str) -> bool {
-    name == "assistant_memory_save" || name == ZAP_REPLY || hangar_tool_kind(name, None) == Some(Kind::Act)
+    name == "assistant_memory_save" || name == ZAP_REPLY || name == NEWCOMER || hangar_tool_kind(name, None) == Some(Kind::Act)
 }
 
 /// Teto do texto de `zap_reply` e `zap_notify`.
 const ZAP_TEXT_MAX: usize = 4000;
 const REASON_ZAP_OWNER_DATA: &str = "não respondeu direto: esta rodada leu dados do dono (e-mail, Memória, diário, sessões) e a \
 resposta vai a quem não é o dono, ou a um grupo; virou um cartão que o dono aprova antes de sair. Não diga a quem mandou o que leu.";
+const REASON_ZAP_DRAFT: &str = "não respondeu direto: o dono vigia este contato em Rascunho; a resposta virou um cartão que ele aprova antes de sair.";
+const ZAP_WATCH_NOTIFY: &str = "zap_reply_watch_notify: o dono vigia este contato em Só avisar; não responda a ele. Conte ao dono o que \
+chegou com zap_notify.";
 const ZAP_QUIET: &str = "não avisou: é o horário de silêncio do dono; o aviso fica no assistant_post";
 
 /// As ferramentas do número de agente, só com o zap ligado. Próprias do Assistente: não passam pela trava das integrações
@@ -948,6 +951,7 @@ impl Handler {
             .ok_or_else(|| format!("zap_reply_unknown: o seq {} não é de uma mensagem do WhatsApp desta rodada", args.seq))?;
         let bridge = self.st.assistant.zap().filter(|bridge| bridge.is_live()).ok_or_else(|| format!("zap_unavailable: {}", super::zap::ZAP_OFF))?;
         match hangar_assistant::zap::reply_route(&message, round.read_owner_data()) {
+            ReplyRoute::NotifyOnly => Err(ZAP_WATCH_NOTIFY.to_owned()),
             ReplyRoute::Direct => {
                 // Conta como gravação antes de sair: a rodada que bate no limite depois não responde de novo noutra conta.
                 self.st.assistant.mark_acting(&round.id);
@@ -972,7 +976,8 @@ impl Handler {
                 raw.insert("author".into(), json!(request.author));
                 raw.insert("group".into(), json!(message.group));
                 raw.insert("text".into(), json!(text));
-                let proposed = self.propose_hangar(round, ZAP_REPLY, raw, REASON_ZAP_OWNER_DATA).await;
+                let reason = if message.watch == Some(hangar_api::assistant::WatchMode::Draft) { REASON_ZAP_DRAFT } else { REASON_ZAP_OWNER_DATA };
+                let proposed = self.propose_hangar(round, ZAP_REPLY, raw, reason).await;
                 if proposed.is_err() && message.group {
                     bridge.release(message.seq, "a resposta não virou cartão").await;
                 }

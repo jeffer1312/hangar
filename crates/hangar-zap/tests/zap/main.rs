@@ -4,4 +4,5 @@
 mod client;
 mod fake;
 mod listener;
+mod newcomer;
 mod ponte;
