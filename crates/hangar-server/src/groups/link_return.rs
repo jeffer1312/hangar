@@ -1240,7 +1240,7 @@ fn decide<'a>(c: &Check, turn: &'a Turn) -> Result<(&'a str, String), Refusal> {
     };
     if c.continues && api_error(answer) { return Err(Refusal::ApiError); }
     if c.coordination_beta
-        && hangar_delegation::coord_marker::is_internal_reply(answer.text.as_deref().unwrap_or_default())
+        && hangar_delegation::coord_marker::is_coord_only_reply(answer.text.as_deref().unwrap_or_default())
     {
         return Err(Refusal::InternalTurn);
     }

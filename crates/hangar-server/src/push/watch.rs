@@ -345,7 +345,7 @@ pub fn undelivered(claude: &Path, name: &str) -> bool {
 pub fn awaits_choice(row: &hangar_api::session::SessionRow, scanned: Option<Option<&str>>, orq: &[String]) -> bool {
     match scanned {
         Some(reply) => reply.is_some_and(|text| {
-            !hangar_delegation::coord_marker::is_internal_reply(text) && hangar_api::lettered::awaits_reply(text)
+            !hangar_delegation::coord_marker::is_coord_only_reply(text) && hangar_api::lettered::awaits_reply(text)
         }) && crate::list::reply::may_await(row, orq),
         None => row.awaiting_reply,
     }
@@ -496,11 +496,11 @@ impl Watch {
                 _ => tracing::warn!(code = "push_finished_scan_failed", "terminou: transcript ilegível; aviso sai mesmo assim"),
             }
         }
-        // Resposta interna da coordenadora (`[coord-interno]`): suprime ANTES de consumir a série, para que
-        // o turno final posterior não caia no tempo mínimo de término nem perca a série após `SERIES_GAP`.
+        // Resposta interna ou boletim de andamento (`[coord-interno]` / `[coord-update]`): suprime ANTES de
+        // consumir a série, para que o turno final posterior não caia no tempo mínimo nem perca a série.
         let settled_reply = reply.as_deref().or_else(|| row.as_ref().and_then(|r| r.last_reply.as_deref()));
         if crate::coordination_beta::enabled(&self.st)
-            && settled_reply.is_some_and(hangar_delegation::coord_marker::is_internal_reply)
+            && settled_reply.is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)
         {
             {
                 let mut m = self.memory.lock().unwrap_or_else(|e| e.into_inner());

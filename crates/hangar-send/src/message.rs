@@ -232,7 +232,28 @@ fn read_tail(body: &[u8], sent: &str, home: &str, started: f64) -> Tail {
     if untimed { Tail::Doubtful } else { Tail::Absent }
 }
 
-/// O mesmo recado, inclusive com o remetente escrito com ou sem o `home::` do servidor que o recebeu.
+/// Normaliza acréscimos da Nova coordenação (`[filha]`/`[filha-recado]` no início e
+/// `[regras de coordenação]`/`[coord: ...]` no fim) para `check_arrival` reconhecer recados promovidos.
+fn strip_coord_enrichment(body: &str) -> &str {
+    let mut out = body.trim();
+    for tag in ["[filha-recado]", "[filha]"] {
+        if let Some(after) = out.strip_prefix(tag)
+            && (after.is_empty() || after.starts_with(char::is_whitespace))
+        {
+            out = after.trim_start();
+            break;
+        }
+    }
+    for marker in ["\n\n[regras de coordenação]", "\n\n[coord: ", "\n[coord: "] {
+        if let Some((head, _)) = out.split_once(marker) {
+            out = head;
+        }
+    }
+    out.trim()
+}
+
+/// O mesmo recado, inclusive com o remetente escrito com ou sem o `home::` do servidor que o recebeu,
+/// e tolerando o enriquecimento da Nova coordenação no lado do pai.
 /// Outro remetente é outro recado, mesmo com o texto igual.
 fn same_message(event_text: &str, sent: &str, home: &str) -> bool {
     let (said, sent) = (event_text.trim(), sent.trim());
@@ -240,7 +261,10 @@ fn same_message(event_text: &str, sent: &str, home: &str) -> bool {
         return true;
     }
     match (split_sender(said), split_sender(sent)) {
-        (Some((a, said_body)), Some((b, sent_body))) => said_body == sent_body && local_name(a, home) == local_name(b, home),
+        (Some((a, said_body)), Some((b, sent_body))) => {
+            strip_coord_enrichment(said_body) == strip_coord_enrichment(sent_body)
+                && local_name(a, home) == local_name(b, home)
+        }
         _ => false,
     }
 }
@@ -305,4 +329,18 @@ pub(crate) fn report_delivery(response: &[u8], target: &str, out: &mut dyn Write
     };
     let _ = writeln!(out, "{line}");
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_message;
+
+    #[test]
+    fn same_message_matches_promoted_child_direct_and_coord_footer() {
+        let sent = "[de: web] ANDAMENTO W1 entregue no commit 6057c794e";
+        let enriched = "[de: web] [filha-recado] ANDAMENTO W1 entregue no commit 6057c794e\n\n[regras de coordenação]\n- Regra\n[coord: nenhuma outra filha ativa aqui]";
+        assert!(same_message(enriched, sent, "casa"));
+        assert!(same_message("[de: casa::web] [filha-recado] ANDAMENTO W1 entregue no commit 6057c794e\n\n[coord: nenhuma outra filha ativa aqui]", sent, "casa"));
+        assert!(!same_message("[de: outra] [filha-recado] ANDAMENTO W1 entregue no commit 6057c794e", sent, "casa"));
+    }
 }

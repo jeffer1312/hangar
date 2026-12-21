@@ -273,12 +273,9 @@ pub fn decide_turn(events: &[TurnEvent]) -> Option<&'static str> {
     let TurnEvent::User(user_text) = &events[last_user_idx] else {
         return None;
     };
-    if !coord_marker::is_child_peer_message(user_text) {
+    let Some(raw_body) = coord_marker::child_peer_body(user_text) else {
         return None;
-    }
-    let raw_body = user_text
-        .split_once(&format!("[{}]", coord_marker::CHILD_CHANNEL))
-        .map_or(user_text.as_str(), |(_, rest)| rest.trim());
+    };
     let body = coord_marker::strip_coord_metadata(raw_body);
     if is_control_notice(body) || !has_technical_claim(body) {
         return None;
@@ -905,5 +902,12 @@ mod tests {
         )
         .unwrap();
         assert!(check_stop(home.path(), HarnessTranscript::Claude, "s-claude-meta", Some(&claude_meta), false).is_some());
+
+        // 8. Recado direto [filha-recado] com afirmação técnica também exige verificação real.
+        assert!(decide_turn(&[
+            TurnEvent::User("[de: PM-21228-web] [filha-recado] ANDAMENTO W1 entregue no commit 6057c794e".into()),
+            TurnEvent::Assistant("O web entregou a W1, tudo conferido.".into()),
+        ])
+        .is_some());
     }
 }

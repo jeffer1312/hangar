@@ -6,7 +6,9 @@ import type { ChatEvent } from './types';
 import { parseCanal } from './format';
 
 export const CHILD_CHANNEL = 'filha';
+export const CHILD_DIRECT_CHANNEL = 'filha-recado';
 export const INTERNAL_PREFIX = '[coord-interno]';
+export const UPDATE_PREFIX = '[coord-update]';
 
 export interface CoordinationBetaConfig {
   enabled: boolean;
@@ -42,22 +44,52 @@ export function isInternalCoordReply(text: string): boolean {
   return text.trimStart().startsWith(INTERNAL_PREFIX);
 }
 
-/** Remove `[coord-interno]` do começo para exibição limpa no painel flutuante. */
-export function stripInternalCoordPrefix(text: string): string {
-  const trimmed = text.trimStart();
-  if (!trimmed.startsWith(INTERNAL_PREFIX)) return text;
-  return trimmed.slice(INTERNAL_PREFIX.length).replace(/^[\s:\-—–]+/, '');
+/** `true` quando a resposta do assistente é um boletim periódico de andamento da coordenadora. */
+export function isUpdateCoordReply(text: string): boolean {
+  return text.trimStart().startsWith(UPDATE_PREFIX);
 }
 
-/** Segura decisão na prévia ao vivo enquanto só chegou espaço inicial ou prefixo incompleto de `[coord-interno]`. */
+/** `true` quando a resposta pertence apenas ao painel de coordenação (`[coord-interno]` ou `[coord-update]`). */
+export function isCoordOnlyReply(text: string): boolean {
+  return isInternalCoordReply(text) || isUpdateCoordReply(text);
+}
+
+function stripPrefix(text: string, prefix: string): string {
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith(prefix)) return text;
+  // Remove separadores só na mesma linha após o prefixo; depois remove só quebras iniciais,
+  // preservando `- ` de uma lista Markdown na linha seguinte.
+  return trimmed.slice(prefix.length).replace(/^[ \t:\-—–]+/, '').replace(/^[\r\n]+/, '');
+}
+
+/** Remove `[coord-interno]` do começo para exibição limpa no painel flutuante. */
+export function stripInternalCoordPrefix(text: string): string {
+  return stripPrefix(text, INTERNAL_PREFIX);
+}
+
+/** Remove `[coord-update]` do começo para exibição limpa na aba Atualizações. */
+export function stripUpdateCoordPrefix(text: string): string {
+  return stripPrefix(text, UPDATE_PREFIX);
+}
+
+/** Remove `[coord-interno]` ou `[coord-update]` do começo da resposta. */
+export function stripCoordReplyPrefix(text: string): string {
+  if (isInternalCoordReply(text)) return stripInternalCoordPrefix(text);
+  if (isUpdateCoordReply(text)) return stripUpdateCoordPrefix(text);
+  return text;
+}
+
+/** Segura decisão na prévia ao vivo enquanto só chegou espaço inicial ou prefixo incompleto de `[coord-interno]`/`[coord-update]`. */
 export function needsCoordPrefixBuffer(text: string): boolean {
   const trimmed = text.trimStart();
   if (trimmed.length === 0) {
     return text.length > 0 && text.length < 32;
   }
-  return trimmed.startsWith('[')
-    && trimmed.length < INTERNAL_PREFIX.length
-    && INTERNAL_PREFIX.startsWith(trimmed);
+  if (!trimmed.startsWith('[')) return false;
+  return (
+    (trimmed.length < INTERNAL_PREFIX.length && INTERNAL_PREFIX.startsWith(trimmed))
+    || (trimmed.length < UPDATE_PREFIX.length && UPDATE_PREFIX.startsWith(trimmed))
+  );
 }
 
 function stripCoordMetadata(body: string): string {
@@ -69,8 +101,22 @@ function stripCoordMetadata(body: string): string {
   return out.trim();
 }
 
-/** Detecta `[de: <filha>] [filha] ...` (canal 1:1 de filha ligada). */
-export function parseChildPeerMessage(text: string): { sender: string; body: string } | null {
+export interface ParsedChildPeerMessage {
+  sender: string;
+  body: string;
+  direct: boolean;
+}
+
+/**
+ * Detecta mensagens 1:1 de filha ligada:
+ * - `[de: <filha>] [filha] ...` (retorno automático: `direct = false`)
+ * - `[de: <filha>] [filha-recado] ...` (recado direto via `send`: `direct = true`)
+ * - `[de: <filha>] ...` sem etiqueta quando `<filha>` está em `knownChildren` (`direct = true`)
+ */
+export function parseChildPeerMessage(
+  text: string,
+  knownChildren?: ReadonlySet<string>,
+): ParsedChildPeerMessage | null {
   const trimmed = text.trimStart();
   if (!trimmed.startsWith('[de: ')) return null;
   const close = trimmed.indexOf(']');
@@ -79,22 +125,93 @@ export function parseChildPeerMessage(text: string): { sender: string; body: str
   if (!sender) return null;
   const rest = trimmed.slice(close + 1).trimStart();
   const parsed = parseCanal(rest);
-  if (!parsed || parsed.canal !== CHILD_CHANNEL) return null;
-  return { sender, body: stripCoordMetadata(parsed.text) };
+  if (parsed) {
+    if (parsed.canal === CHILD_CHANNEL) {
+      return { sender, body: stripCoordMetadata(parsed.text), direct: false };
+    }
+    if (parsed.canal === CHILD_DIRECT_CHANNEL) {
+      return { sender, body: stripCoordMetadata(parsed.text), direct: true };
+    }
+    return null;
+  }
+  if (knownChildren?.has(sender)) {
+    return { sender, body: stripCoordMetadata(rest), direct: true };
+  }
+  return null;
 }
 
-/** Decisão O(1) local por evento: só oculta `[de: ...] [filha]` e resposta `[coord-interno]`. */
-export function isHiddenCoordinationEvent(ev: Pick<ChatEvent, 'kind' | 'text'>): boolean {
+/** Decisão O(1) local por evento: oculta mensagens de filha (`[filha]`, `[filha-recado]` ou filha conhecida) e `[coord-interno]`/`[coord-update]`. */
+export function isHiddenCoordinationEvent(
+  ev: Pick<ChatEvent, 'kind' | 'text'>,
+  knownChildren?: ReadonlySet<string>,
+): boolean {
   if (ev.kind === 'user_msg' && typeof ev.text === 'string') {
-    return parseChildPeerMessage(ev.text) !== null;
+    return parseChildPeerMessage(ev.text, knownChildren) !== null;
   }
   if (ev.kind === 'assistant_msg' && typeof ev.text === 'string') {
-    return isInternalCoordReply(ev.text);
+    return isCoordOnlyReply(ev.text);
   }
   return false;
 }
 
-export type CoordinationFeedKind = 'from_child' | 'to_child' | 'internal';
+/** Filhas ligadas locais e remotas (`<servidor>::<pai>`) na lista de sessões agregadas. */
+export function linkedChildrenForParent<T extends { name: string; linked_by?: string | null; serverId?: string }>(
+  rows: readonly T[],
+  parent: { serverId?: string; serverIdent?: string | null; name: string },
+  identByServer?: ReadonlyMap<string, string>,
+): Array<{ displayName: string; row: T }> {
+  const out: Array<{ displayName: string; row: T }> = [];
+  const remoteSuffix = `::${parent.name}`;
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i];
+    const lb = r.linked_by;
+    if (!lb) continue;
+    if (
+      lb === parent.name
+      && (parent.serverId === undefined || r.serverId === undefined || r.serverId === parent.serverId)
+    ) {
+      out.push({ displayName: r.name, row: r });
+      continue;
+    }
+    if (
+      parent.serverId !== undefined
+      && r.serverId !== undefined
+      && r.serverId !== parent.serverId
+      && lb.endsWith(remoteSuffix)
+    ) {
+      const prefix = lb.slice(0, lb.length - remoteSuffix.length);
+      if (prefix === parent.serverId || (parent.serverIdent && prefix === parent.serverIdent)) {
+        const machine = identByServer?.get(r.serverId) || r.serverId;
+        out.push({ displayName: `${machine}::${r.name}`, row: r });
+      }
+    }
+  }
+  out.sort((a, b) => a.displayName.localeCompare(b.displayName));
+  return out;
+}
+
+/** Coleta nomes de filhas já identificadas no histórico somados às filhas vivas conhecidas. */
+export function collectKnownCoordinationChildren(
+  events: readonly Pick<ChatEvent, 'kind' | 'text' | 'tool_name' | 'tool_input'>[],
+  liveChildren: ReadonlySet<string>,
+): Set<string> {
+  const names = new Set(liveChildren);
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i];
+    if (ev.kind === 'user_msg' && typeof ev.text === 'string') {
+      const parsed = parseChildPeerMessage(ev.text);
+      if (parsed) names.add(parsed.sender);
+      continue;
+    }
+    const outbound = extractOutboundChildCall(ev);
+    if (outbound && outbound.outboundKind === 'child_answer') {
+      names.add(outbound.child);
+    }
+  }
+  return names;
+}
+
+export type CoordinationFeedKind = 'from_child' | 'direct_from_child' | 'to_child' | 'internal';
 export type CoordinationOutboundKind = 'new_session' | 'send' | 'child_answer';
 
 export interface CoordinationFeedItem {
@@ -107,6 +224,12 @@ export interface CoordinationFeedItem {
   ts?: number | null;
   /** Indica alerta de pergunta ou erro estrutural vindo da filha. */
   alert?: 'question' | 'error';
+}
+
+export interface CoordinationUpdateItem {
+  id: string;
+  text: string;
+  ts?: number | null;
 }
 
 function classifyChildAlert(body: string): 'question' | 'error' | undefined {
@@ -148,7 +271,7 @@ function summarizeAnswers(raw: unknown): string {
 }
 
 function extractOutboundChildCall(
-  ev: ChatEvent,
+  ev: Pick<ChatEvent, 'kind' | 'tool_name' | 'tool_input'>,
 ): { child: string; text: string; outboundKind: CoordinationOutboundKind } | null {
   if (ev.kind !== 'tool_use') return null;
   const tool = (ev.tool_name ?? '').toLowerCase();
@@ -167,42 +290,30 @@ function extractOutboundChildCall(
 }
 
 /**
- * Monta o feed bilateral do painel flutuante de coordenação a partir dos eventos brutos em duas passadas,
- * preservando os envios iniciais (`new_session`/`send`) mesmo para filhas já encerradas.
+ * Monta o feed bilateral e os boletins `[coord-update]` do painel flutuante de coordenação em duas passadas,
+ * preservando envios iniciais e recados diretos mesmo para filhas já encerradas.
  */
 export function buildCoordinationFeed(
   events: readonly ChatEvent[],
   knownChildren: ReadonlySet<string>,
-): { items: CoordinationFeedItem[]; hiddenCount: number } {
-  const childNames = new Set(knownChildren);
+): { items: CoordinationFeedItem[]; updates: CoordinationUpdateItem[]; hiddenCount: number; directCount: number } {
+  const childNames = collectKnownCoordinationChildren(events, knownChildren);
 
-  // Passada 1: descobrir todas as filhas do histórico antes de filtrar chamadas de saída.
-  for (let i = 0; i < events.length; i += 1) {
-    const ev = events[i];
-    if (ev.kind === 'user_msg' && typeof ev.text === 'string') {
-      const parsed = parseChildPeerMessage(ev.text);
-      if (parsed) childNames.add(parsed.sender);
-      continue;
-    }
-    const outbound = extractOutboundChildCall(ev);
-    if (outbound && outbound.outboundKind === 'child_answer') {
-      childNames.add(outbound.child);
-    }
-  }
-
-  // Passada 2: construir a linha do tempo cronológica completa.
   const items: CoordinationFeedItem[] = [];
+  const updates: CoordinationUpdateItem[] = [];
   let hiddenCount = 0;
+  let directCount = 0;
 
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i];
     if (ev.kind === 'user_msg' && typeof ev.text === 'string') {
-      const parsed = parseChildPeerMessage(ev.text);
+      const parsed = parseChildPeerMessage(ev.text, childNames);
       if (parsed) {
         hiddenCount += 1;
+        if (parsed.direct) directCount += 1;
         items.push({
           id: `in-${ev.id || i}`,
-          kind: 'from_child',
+          kind: parsed.direct ? 'direct_from_child' : 'from_child',
           child: parsed.sender,
           text: parsed.body,
           ts: ev.ts,
@@ -211,15 +322,26 @@ export function buildCoordinationFeed(
       }
       continue;
     }
-    if (ev.kind === 'assistant_msg' && typeof ev.text === 'string' && isInternalCoordReply(ev.text)) {
-      hiddenCount += 1;
-      items.push({
-        id: `note-${ev.id || i}`,
-        kind: 'internal',
-        text: stripInternalCoordPrefix(ev.text),
-        ts: ev.ts,
-      });
-      continue;
+    if (ev.kind === 'assistant_msg' && typeof ev.text === 'string') {
+      if (isUpdateCoordReply(ev.text)) {
+        hiddenCount += 1;
+        updates.push({
+          id: `upd-${ev.id || i}`,
+          text: stripUpdateCoordPrefix(ev.text),
+          ts: ev.ts,
+        });
+        continue;
+      }
+      if (isInternalCoordReply(ev.text)) {
+        hiddenCount += 1;
+        items.push({
+          id: `note-${ev.id || i}`,
+          kind: 'internal',
+          text: stripInternalCoordPrefix(ev.text),
+          ts: ev.ts,
+        });
+        continue;
+      }
     }
     const outbound = extractOutboundChildCall(ev);
     if (outbound && childNames.has(outbound.child)) {
@@ -233,5 +355,7 @@ export function buildCoordinationFeed(
       });
     }
   }
-  return { items, hiddenCount };
+  // Mais recentes primeiro na aba Atualizações.
+  updates.reverse();
+  return { items, updates, hiddenCount, directCount };
 }
