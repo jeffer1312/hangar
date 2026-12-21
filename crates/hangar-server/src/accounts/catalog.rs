@@ -172,6 +172,11 @@ impl AccountService {
             .map_err(|_| AccountError::codex(500, "codex_account_marker_failed", Some(name)))?;
             Self::persist(&self.result_path(&key)?, &idle_sync())?;
         }
+        // Pasta apagada por fora do Hangar: a conta nova de mesmo nome não herda o email da antiga.
+        match fs::remove_file(self.email_file(&key)?) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(AccountError::io()),
+            _ => {}
+        }
         seed(&path)?;
         let marker = if provider == Provider::Codex {
             storage::CODEX_MARKER
@@ -186,19 +191,9 @@ impl AccountService {
         directory
             .publish(marker, body.as_bytes())
             .map_err(|_| AccountError::io())?;
-        let home = resolved(&path);
-        // Pasta apagada por fora do Hangar: a conta nova de mesmo nome não herda o email da antiga.
-        if provider == Provider::Claude
-            && let Ok(key) = AccountKey::new(provider, &home)
-            && let Ok(file) = self.email_file(&key)
-            && let Err(error) = fs::remove_file(file)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(code = "claude_last_email_kept", %error, "email de uma conta apagada continuou guardado");
-        }
         Ok(Account {
             id: name.into(),
-            home,
+            home: resolved(&path),
             is_default: false,
         })
     }

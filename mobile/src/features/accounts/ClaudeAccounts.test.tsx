@@ -236,6 +236,15 @@ describe('ClaudeAccountActions', () => {
 });
 
 describe('ClaudeAccountCreate', () => {
+  it('entrar na conta base desconectada mostra o e-mail dela', async () => {
+    const base = { ...credential, id: 'claude:/home/user/.claude', login: { estado: 'ok', loggedIn: false, email: 'base@example.test' } } as Credencial;
+    const { root, container } = mount();
+    await act(async () => root.render(createElement(ClaudeAccountCreate, { server, credentials: [base], onChanged: vi.fn(), onClose: vi.fn() })));
+    await click(container, m.novacred_entrar_base({ nome: base.nome }));
+    expect(container.textContent).toContain('base@example.test');
+    await click(container, m.comum_cancelar());
+  });
+
   describe('releitura da criação', () => {
     it('atualiza antes de concluir login e cancelar não perde a conta criada', async () => {
       calls.create.mockResolvedValue({ path: '/home/user/.claude-work', label: 'Returned', active: false });

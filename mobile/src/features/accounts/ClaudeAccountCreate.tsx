@@ -24,13 +24,15 @@ export function ClaudeAccountCreate({ server, credentials, onChanged, onClose }:
   const creating = useRef(false);
   const [name, setName] = useState('');
   const [label, setLabel] = useState<string | null>(null);
+  // Só quando a pessoa escolheu a conta base: uma conta nova pode ter o mesmo nome dela.
+  const [baseEmail, setBaseEmail] = useState<string | null>(null);
   const loginLabel = useRef(label); loginLabel.current = label;
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
     ++generation.current; attempted.current = false; creating.current = false;
-    setName(''); setLabel(null); setBusy(false); setUncertain(false); setError('');
+    setName(''); setLabel(null); setBaseEmail(null); setBusy(false); setUncertain(false); setError('');
     return () => { ++generation.current; };
   }, [key]);
 
@@ -63,7 +65,7 @@ export function ClaudeAccountCreate({ server, credentials, onChanged, onClose }:
   const close = () => { if (!creating.current && !loginLabel.current) onClose(); };
 
   if (label) return <ClaudeAccountLogin server={server} label={label}
-    email={base && base.nome_natural === label ? base.login?.email : null} onComplete={onChanged} onClose={onClose} />;
+    email={baseEmail} onComplete={onChanged} onClose={onClose} />;
   return <Sheet open dismissible={!busy} onDismiss={close}>
     <View style={styles.root}>
       <Text accessibilityRole="header" style={styles.title}>{m.novacred_claude_nome()}</Text>
@@ -71,7 +73,7 @@ export function ClaudeAccountCreate({ server, credentials, onChanged, onClose }:
       {base ? <SectionCard><SettingsRow title={m.novacred_base_deslogada({ nome: base.nome })}>
         <Pill label={m.novacred_entrar_base({ nome: base.nome })} disabled={busy || uncertain} onPress={() => {
           if (attempted.current) return;
-          loginLabel.current = base.nome_natural; setLabel(base.nome_natural);
+          loginLabel.current = base.nome_natural; setLabel(base.nome_natural); setBaseEmail(base.login?.email ?? null);
         }} />
       </SettingsRow></SectionCard> : null}
       <SectionCard><SettingsRow title={m.novacred_nome_conta()}>

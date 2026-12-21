@@ -291,6 +291,10 @@ impl AccountService {
                 return value;
             }
             let state = service.claude_auth_guarded(&account).await;
+            // Com a guarda da conta: gravado depois dela, o email poderia cair numa conta recriada com o mesmo nome.
+            if state["loggedIn"] == true && let Some(email) = state["email"].as_str().filter(|email| !email.is_empty()) {
+                service.remember_email(&account, email);
+            }
             let generations = service.claude_auth.generations.lock().unwrap();
             if *generations.get(&key).unwrap_or(&0) == generation {
                 service.claude_auth.entries.lock().unwrap().insert(
@@ -437,8 +441,6 @@ impl AccountService {
                 let mut login = self.read_claude_auth(&account).await;
                 if login["loggedIn"] != true {
                     login["email"] = json!(self.last_email(&account));
-                } else if let Some(email) = login["email"].as_str().filter(|email| !email.is_empty()) {
-                    self.remember_email(&account, email);
                 }
                 row["login"] = login;
                 row
