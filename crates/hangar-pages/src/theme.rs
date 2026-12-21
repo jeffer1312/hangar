@@ -3,20 +3,21 @@ use super::store::PageMeta;
 use regex::Regex;
 use std::sync::LazyLock;
 
-const DARK: &str = "--background:transparent;--foreground:#d2cbcd;--muted-foreground:#8d8489;--surface:#1a171a;\
+const DARK: &str = "--background:#100e11;--foreground:#d2cbcd;--muted-foreground:#8d8489;--surface:#1a171a;\
 --border:rgba(255,248,244,0.12);--accent:#7c87e8;--accent-foreground:#ffffff;--danger:#ff453a;--warning:#ff9f0a;\
 --success:#34c759;--info:#5b9cf5;--code-background:#100e11;--chart-1:#7c87e8;--chart-2:#2dd4bf;--chart-3:#fbbf24;\
 --chart-4:#c084fc;--chart-5:#fb7185;--chart-6:#a3e635;--destructive-foreground:#100e11;--warning-foreground:#100e11;\
 --success-foreground:#100e11;--info-foreground:#100e11;";
-const LIGHT: &str = "--background:transparent;--foreground:#221d1b;--muted-foreground:#6f6660;--surface:#fffdfa;\
+const LIGHT: &str = "--background:#f8f6f2;--foreground:#221d1b;--muted-foreground:#6f6660;--surface:#fffdfa;\
 --border:rgba(50,40,35,0.14);--accent:#5b6ad0;--accent-foreground:#ffffff;--danger:#b3251c;--warning:#7a5408;\
 --success:#146c30;--info:#2f6fd6;--code-background:#f8f6f2;--chart-1:#5b6ad0;--chart-2:#0d9488;--chart-3:#d97706;\
 --chart-4:#9333ea;--chart-5:#e11d48;--chart-6:#65a30d;--destructive-foreground:#ffffff;--warning-foreground:#ffffff;\
 --success-foreground:#ffffff;--info-foreground:#ffffff;";
 const COMMON: &str = "--radius:10px;--font-sans:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",system-ui,sans-serif;\
 --font-mono:\"JetBrains Mono\",ui-monospace,\"SF Mono\",monospace;";
+/// Sem cor de fundo: a conversa aparece atrás, e o `--background` fica sendo cor de verdade, que a página usa em texto.
 /// Os 8 px do `html` são folga para sombra, contorno de foco e canto de cartão não saírem cortados na borda da moldura.
-const BASE: &str = "html{background:var(--background);color:var(--foreground);font:14px/1.5 var(--font-sans);\
+const BASE: &str = "html{color:var(--foreground);font:14px/1.5 var(--font-sans);\
 padding:8px;box-sizing:border-box;-webkit-font-smoothing:antialiased;scrollbar-width:none}html::-webkit-scrollbar{display:none}body{margin:0}";
 /// Nomes comuns de tema de componente, derivados das cores-base: seguem o tema do app e a troca dele. Especificidade
 /// zero: a página e o cliente sobrescrevem. O `-foreground` de cada cor de estado é o texto sobre ela e mora nos
@@ -131,21 +132,17 @@ pub fn source(stored: String, meta: &PageMeta) -> String {
 /// Sem doctype o navegador cai em modo quirks: o `body` enche a janela, a página nunca encolhe abaixo da altura inicial
 /// e sobra um vão no fim do cartão. O agente manda fragmento com frequência, e o bloco entra depois do doctype.
 pub fn inject(html: &str, follow_app_theme: bool) -> String {
-    if !DOCTYPE.is_match(html) { return format!("<!doctype html>{}", inject_block(html, follow_app_theme)); }
-    inject_block(html, follow_app_theme)
-}
-
-fn inject_block(html: &str, follow_app_theme: bool) -> String {
+    let doctype = if DOCTYPE.is_match(html) { "" } else { "<!doctype html>" };
     let inert = inert_ranges(html);
     let ours = block(follow_app_theme);
     if let Some(at) = first_live(&HEAD, html, &inert) {
-        return format!("{}{ours}{}", &html[..at], &html[at..]);
+        return format!("{doctype}{}{ours}{}", &html[..at], &html[at..]);
     }
     if let Some(at) = first_live(&HTML, html, &inert) {
-        return format!("{}<head>{ours}</head>{}", &html[..at], &html[at..]);
+        return format!("{doctype}{}<head>{ours}</head>{}", &html[..at], &html[at..]);
     }
     let at = DOCTYPE.find(html).map_or(0, |m| m.end());
-    format!("{}<head>{ours}</head>{}", &html[..at], &html[at..])
+    format!("{doctype}{}<head>{ours}</head>{}", &html[..at], &html[at..])
 }
 
 #[cfg(test)]
@@ -307,9 +304,9 @@ mod tests {
     #[test]
     fn page_saved_with_the_block_in_the_file_is_served_as_is_and_its_source_drops_it() {
         let m = meta(false, false);
-        let stored = inject("<html><head></head><body>x</body></html>", true);
+        let stored = inject("<!doctype html><html><head></head><body>x</body></html>", true);
         assert_eq!(served(stored.clone(), &m), stored);
-        assert_eq!(source(stored, &m), "<html><head></head><body>x</body></html>");
+        assert_eq!(source(stored, &m), "<!doctype html><html><head></head><body>x</body></html>");
     }
 
     #[test]
@@ -322,11 +319,12 @@ mod tests {
     }
 
     #[test]
-    fn background_is_transparent_in_both_schemes() {
-        let out = inject("<p></p>", true);
-        let css = &out[out.find("\">").unwrap()..out.find("</style>").unwrap()];
-        assert_eq!(css.matches("--background:transparent").count(), 2, "escuro e claro no CSS");
-        assert!(DARK.contains("--background:transparent") && LIGHT.contains("--background:transparent"), "e na troca ao vivo");
+    fn background_is_a_real_color_and_the_page_does_not_paint_it() {
+        for (theme, colors) in [(super::super::Theme::Dark, DARK), (super::super::Theme::Light, LIGHT)] {
+            let (r, g, b) = theme.backdrop();
+            assert!(colors.contains(&format!("--background:#{r:02x}{g:02x}{b:02x};")), "{theme:?}");
+        }
+        assert!(!BASE.contains("background"), "a conversa aparece atrás");
     }
 
     #[test]

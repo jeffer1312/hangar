@@ -2020,7 +2020,7 @@ linhas e refazia a conversa na frente da pessoa, sem ganho de memória medido.
 
 ## Página da conversa sobre imagem ou desktop: fundo liso e a fonte da conversa (12/11/2026)
 
-(Desde 21/12/2026 o nativo manda a cor real em `--background`: ver "Página da conversa faz parte da resposta".)
+(Desde 21/12/2026 `--background` é a cor real da conversa: ver "Página da conversa faz parte da resposta".)
 A página do `html_render` é transparente por contrato (`--background: transparent`). Com imagem ou
 desktop atrás, o texto dela ficava ilegível no cartão e nítido na tela cheia. Recortes ampliados
 4× da mesma frase nos dois lugares, no app nativo em escala 1,25, deram letras praticamente
@@ -2055,14 +2055,16 @@ em cima, corte com rolagem por dentro e moldura azul ao clicar. No nativo:
   `color-scheme: dark` e a página transparente, o Chromium pinta o cinza dele por cima da cor pedida em
   `setDefaultBackgroundColorOverride`. Com fundo liso, o `PAGE_CONTRAST` pinta o `html` transparente com a cor da conversa.
 - **`--background` é sempre a cor real, nunca `transparent`.** A página também a usa em texto: na Textura, os números
-  escritos com `color:var(--background)` dentro das barras de um gráfico sumiam. Sobre Folha, Textura e Luz, quem fica
-  transparente é só o `html`/`body` que se pinta com essa cor.
+  escritos com `color:var(--background)` dentro das barras de um gráfico sumiam. Vale no servidor (padrões e print do
+  rascunho), no nativo, no Expo e na PWA; quem deixa a conversa aparecer atrás é o CSS base, que não pinta o `html`. No
+  nativo, sobre Folha, Textura e Luz, o `html`/`body` que se pinta com essa cor também fica transparente.
 - **Sem título nem barra.** Tela cheia e recolher ficam sobre o canto e aparecem com o ponteiro na página ou o foco
   do teclado neles. O site (modo `url`) mantém a faixa, que diz o endereço. A moldura de foco só aparece pelo teclado.
 - **A página cresce com o conteúdo, até 4000 px; só o site segue os 75% da coluna.** Medido no Linux, escala 1, com
   animação contínua ocupando a página: 60 quadros/s até 1200 px de altura, 47 em 2000 e 23 em 4000. Página parada custa
   um quadro. O lado do quadro fica em até 6000 px (`FRAME_MAX`), o que encurta o teto em escala alta; no Windows, em fator
-  inteiro, a taxa não foi medida.
+  inteiro, a taxa não foi medida. No Expo e na PWA o teto também é 4000; no Expo, o que passar dele rola por dentro, em
+  vez de ficar cortado. O servidor continua medindo e tirando o print até 2000.
 - **`--surface` é a caixa da conversa (`theme::boxed`)**, não a cor da barra lateral, que no tema de contraste é preta e
   apagava os cartões da página.
 - **Falha seguida de página publicada no mesmo turno não vira aviso**: o agente já corrigiu, e a chamada recusada fica

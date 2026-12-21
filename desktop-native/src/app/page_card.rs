@@ -122,13 +122,14 @@ pub fn page_failure(tool_name: &str, result: &str) -> Option<String> {
 }
 
 /// O agente corrigiu a chamada no mesmo turno e a página saiu: a recusa anterior não vira aviso, segue como chamada comum.
+/// Casa pela chamada, porque o resultado nem sempre repete o nome da ferramenta.
 fn retried(after: &[ChatEvent]) -> bool {
-    after.iter().skip(1).take_while(|e| e.kind != "user_msg").any(|e| e.kind == "tool_result"
-        && e.result.as_deref().is_some_and(|r| r.contains("hangar_page") && page_from_result(e.tool_name.as_deref().unwrap_or(PAGE_CALL), r).is_some()))
+    let turn = || after.iter().take_while(|e| e.kind != "user_msg" || e.queued());
+    turn().filter(|call| call.kind == "tool_use" && call.tool_use_id.is_some() && conversation::is_page_call(call.tool_name.as_deref())).any(|call| {
+        turn().find(|e| e.kind == "tool_result" && e.tool_use_id == call.tool_use_id)
+            .and_then(|e| page_from_result(call.tool_name.as_deref()?, e.result.as_deref()?)).is_some()
+    })
 }
-
-/// O resultado nem sempre repete o nome da ferramenta; o `hangar_page` dentro dele é que diz que é página.
-const PAGE_CALL: &str = "mcp__hangar__html_render";
 
 fn natural(page: &PageRef, width: f32, reported: Option<f32>) -> f32 {
     reported.unwrap_or_else(|| {
@@ -144,13 +145,11 @@ pub fn viewport_cap(column_height: f32) -> f32 {
     (raw / 16.).round() * 16.
 }
 
-/// A página cresce com o conteúdo, como um trecho da resposta; só o site segue a coluna. `scale` é a da janela: no
-/// Windows o quadro sai em fator inteiro, o dobro dela arredondado para cima.
+/// A página cresce com o conteúdo, como um trecho da resposta; só o site segue a coluna. `scale` é a da janela.
 fn card_height_cap(live: bool, site: bool, column_height: f32, scale: f32) -> f32 {
     if site { return viewport_cap(column_height); }
     if !live { return STATIC_MAX; }
-    let frame = if cfg!(target_os = "windows") { (scale * 2.).ceil() } else { scale };
-    (FRAME_MAX / frame.max(1.)).floor().min(MAX as f32)
+    (FRAME_MAX / crate::browser::frame_scale(scale).max(1.)).floor().min(MAX as f32)
 }
 
 pub fn frame_height_capped(page: &PageRef, width: f32, reported: Option<f32>, max_height: f32) -> f32 {
@@ -424,7 +423,6 @@ struct PageView {
     shot: Option<(bool, u32, Arc<RenderImage>)>,
     no_image: bool,
     focus: FocusHandle,
-    tools_focus: FocusHandle,
     gesture: Option<Instant>,
     origin: Rc<Cell<Point<Pixels>>>,
     /// O botão desceu nesta página: só ela recebe a soltura de fora.
@@ -774,7 +772,7 @@ impl Hangar {
         let call = &self.chat.events[tool.call];
         let result = self.chat.events[tool.result?].result.clone().unwrap_or_default();
         let received = page_failure(call.tool_name.as_deref()?, &result)?;
-        if retried(&self.chat.events[tool.result?..]) { return None; }
+        if retried(&self.chat.events[tool.call + 1..]) { return None; }
         let title = call.tool_input.as_ref().and_then(|i| i.get("title")).and_then(Value::as_str).unwrap_or_default().to_owned();
         Some(v_flex().id(SharedString::from(format!("page-failed-{}", call.id))).py(px(12.)).gap_1().role(Role::Alert)
             .child(div().text_size(px(13.)).text_color(theme::warning()).whitespace_normal().child(tr_shared("page_error", &[("title", &title)])))
@@ -965,9 +963,11 @@ impl Hangar {
             // Página escondida que não responde não segura o motor fora do orçamento: cai sem o último quadro.
             let timer = cx.background_executor().timer(PARK_SHOT);
             let reply = match select(std::pin::pin!(shot), std::pin::pin!(timer)).await { Either::Left((reply, _)) => reply.ok(), Either::Right(_) => None };
-            let frame = reply
-                .and_then(|v| base64::engine::general_purpose::STANDARD.decode(v["data"].as_str().unwrap_or("")).ok())
-                .and_then(|bytes| media::decode(&bytes, 4096, 8192, None));
+            // Página alta passa de 20 MB decodificada: fora da linha da interface.
+            let frame = cx.background_executor().spawn(async move {
+                let bytes = base64::engine::general_purpose::STANDARD.decode(reply?["data"].as_str().unwrap_or("")).ok()?;
+                media::decode(&bytes, 4096, 8192, None)
+            }).await;
             drop(running);
             let _ = this.update(cx, |this, cx| {
                 if let Some(view) = this.pages.views.get_mut(&id) && let Some(old) = std::mem::replace(&mut view.last_frame, frame) {
@@ -986,6 +986,8 @@ impl Hangar {
                 let Some(running) = &mut view.running else { return };
                 let first = !std::mem::replace(&mut running.framed, true);
                 let replaced = running.engine.texture_replaced();
+                // A página voltou a desenhar: a capa guardada ao estacionar não serve mais.
+                if first && let Some(cover) = view.last_frame.take() { cx.drop_image(cover, None); }
                 // Visto só quando a janela desenhar: quadro que chega antes espera, e só o último é decodificado.
                 let engine = Rc::downgrade(&running.engine);
                 let _ = cx.update_window(self.pages.window, move |_, window, _| {
@@ -1185,7 +1187,7 @@ impl Hangar {
             page: page.clone(), row: String::new(), state: ViewState::Loading, live, busy: false, html: None, reported: None,
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             running: None,
-            parked: false, last_frame: None, shot: None, no_image: false, focus: cx.focus_handle(), tools_focus: cx.focus_handle(), gesture: None, origin: Rc::default(), pressed: false, collapsed: false,
+            parked: false, last_frame: None, shot: None, no_image: false, focus: cx.focus_handle(), gesture: None, origin: Rc::default(), pressed: false, collapsed: false,
             tunnel: None, error: None,
         }).row = row;
         if let Some(view) = self.pages.views.get(&id).filter(|v| v.collapsed) {
@@ -1247,7 +1249,7 @@ impl Hangar {
             // A imagem e a altura estimada vêm da largura real da coluna, não só da página viva.
             let measure = canvas(|_, _, _| {}, move |bounds, _, window, _| record_width(&width_cell, bounds, window)).absolute().inset_0();
             let outside = tr_shared("page_open_browser", &[]);
-            let tools = page_tools(&id, view.tools_focus.clone(), h_flex()
+            let tools = page_tools(&id, h_flex()
                 .child(Button::new(SharedString::from(format!("page-open-{id}"))).ghost().xsmall().icon(IconName::ExternalLink)
                     .tooltip(outside.clone()).accessibility_label(outside)
                     .on_click(cx.listener(move |this, _, _, cx| this.open_page_in_browser(open.clone(), cx))))
@@ -1337,11 +1339,10 @@ impl Hangar {
                     cx.stop_propagation();
                     if let Some(engine) = this.page_engine(&key_up) { engine.key(false, &event.keystroke); }
                 }));
-            let buttons = |cx: &mut Context<Self>| h_flex().children(full.then(|| fullscreen_button(&id, cx))).child(toggle_button(&id, false, cx));
+            let buttons = h_flex().children(full.then(|| fullscreen_button(&id, cx))).child(toggle_button(&id, false, cx));
             // O site mostra onde está; a página faz parte da resposta e não ganha título nem barra.
             let Some(at) = site else {
-                let tools = page_tools(&id, view.tools_focus.clone(), buttons(cx));
-                return backed(div().relative().w_full().group(PAGE_GROUP).child(card).child(tools)).into_any_element();
+                return backed(div().relative().w_full().group(PAGE_GROUP).child(card).child(page_tools(&id, buttons))).into_any_element();
             };
             let panel = panel.unwrap_or_else(|| at.clone());
             let strip = h_flex().gap_2()
@@ -1349,7 +1350,7 @@ impl Hangar {
                 .child(Button::new(SharedString::from(format!("page-panel-{id}"))).ghost().xsmall().icon(IconName::PanelRight)
                     .label(tr("page_open_panel"))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_port_page(panel.clone(), window, cx))))
-                .child(buttons(cx));
+                .child(buttons);
             return v_flex().w_full().gap_1().child(strip).child(backed(card)).into_any_element();
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -1367,8 +1368,8 @@ fn backed(page: impl IntoElement) -> Div {
 const PAGE_GROUP: &str = "page-card";
 
 /// Botões da página sobre o canto dela: aparecem com o ponteiro na página ou o foco do teclado neles.
-fn page_tools(id: &str, focus: FocusHandle, buttons: Div) -> impl IntoElement {
-    div().id(SharedString::from(format!("page-tools-{id}"))).absolute().top(px(6.)).right(px(6.)).track_focus(&focus).occlude()
+fn page_tools(id: &str, buttons: Div) -> impl IntoElement {
+    div().id(SharedString::from(format!("page-tools-{id}"))).absolute().top(px(6.)).right(px(6.)).focusable().occlude()
         .p(px(2.)).rounded(px(8.)).border_1().border_color(theme::border()).bg(theme::elevated())
         .opacity(0.).group_hover(PAGE_GROUP, |s| s.opacity(1.)).hover(|s| s.opacity(1.)).in_focus(|s| s.opacity(1.))
         .child(buttons)
@@ -1394,8 +1395,25 @@ fn toggle_button(id: &str, collapsed: bool, cx: &mut Context<Hangar>) -> Button 
 #[cfg(test)]
 mod tests {
     // Sem `super::*`: o glob da gpui_kit traz um `test` próprio que sombreia o `#[test]` da std.
-    use super::{Budget, HostMsg, MAX, Miss, PageRef, ViewState, card_height_cap, exceptions_line, expandable, frame_height, frame_height_capped, miss, page_failure, page_from_event, page_from_result,
-        parse_host, scrolls_inside, wheel_latched};
+    use super::{Budget, FRAME_MAX, HostMsg, Miss, PageRef, ViewState, card_height_cap, exceptions_line, expandable, frame_height, frame_height_capped, miss, page_failure, page_from_event, page_from_result,
+        parse_host, retried, scrolls_inside, wheel_latched};
+
+    #[test]
+    fn a_refused_page_published_in_the_same_turn_is_not_a_failure() {
+        use crate::chat::ChatEvent;
+        let ev = |kind: &str, id: &str, name: Option<&str>, result: Option<&str>| ChatEvent {
+            kind: kind.into(), tool_use_id: Some(id.into()), tool_name: name.map(Into::into), result: result.map(Into::into), ..Default::default()
+        };
+        let page = r#"{"hangar_page":{"id":"p2","title":"T","height":null,"heights":{}}}"#;
+        let call = || ev("tool_use", "b", Some("mcp__hangar__html_render"), None);
+        // O resultado do Claude vem sem o nome da ferramenta.
+        let fixed = [ev("tool_result", "a", None, Some("erro_pagina_invalida")), call(), ev("tool_result", "b", None, Some(page))];
+        assert!(retried(&fixed));
+        assert!(!retried(&fixed[..2]), "ainda sem resposta");
+        assert!(!retried(&[call(), ev("tool_result", "b", None, Some("erro_pagina_invalida"))]));
+        assert!(!retried(&[ev("user_msg", "u", None, None), call(), ev("tool_result", "b", None, Some(page))]), "outro turno");
+        assert!(!retried(&[ev("tool_use", "b", Some("Bash"), None), ev("tool_result", "b", None, Some(page))]), "outra ferramenta");
+    }
 
     #[test]
     fn a_wheel_gesture_started_on_the_conversation_stays_with_it() {

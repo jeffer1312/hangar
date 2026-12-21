@@ -16,7 +16,7 @@ export type ThemeParams = { theme: 'dark' | 'light'; styles: { variables: Record
 // no código, a mono do tema do app.
 const tokenVars = (t: ThemeTokens, fontMono: string): Record<string, string> => ({
   '--font-sans': 'system-ui, -apple-system, sans-serif', '--font-mono': `${fontMono}, ui-monospace, monospace`,
-  '--foreground': t.text.primary, '--muted-foreground': t.text.muted, '--surface': t.bg.surface,
+  '--background': t.bg.base, '--foreground': t.text.primary, '--muted-foreground': t.text.muted, '--surface': t.bg.surface,
   '--border': t.border.default, '--accent': t.accent.base, '--accent-foreground': t.text.inverse,
   '--danger': t.status.error, '--warning': t.status.warning, '--success': t.status.success,
   '--code-background': t.bg.base, '--chart-1': t.chart[0], '--chart-2': t.chart[1], '--chart-3': t.chart[2],

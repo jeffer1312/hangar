@@ -204,7 +204,7 @@ impl Hangar {
         }, |_, _, _, _| {}).absolute().inset_0()
     }
 
-    /// Mede a altura da coluna da conversa: avisa a faixa de baixo e, quando o teto das páginas vivas muda, remede esses cartões.
+    /// Mede a altura da coluna da conversa: avisa a faixa de baixo e, quando o teto dos sites vivos muda, remede esses cartões.
     pub(super) fn column_measure(&self, cx: &Context<Self>) -> impl IntoElement {
         let height = self.panes.column_height.clone();
         let bottom = self.panes.bottom.entity_id();
