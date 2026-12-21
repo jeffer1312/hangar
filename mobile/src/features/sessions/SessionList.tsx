@@ -32,6 +32,7 @@ import {
 } from '@hangar/core';
 import { ownServers, useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
+import { useCoordinationBeta } from '../../stores/coordinationBeta';
 import { useAparencia } from '../../stores/aparencia';
 import { beginVisualRename } from '../visual/entries';
 import { HangarMark } from '../../ui/HangarMark';
@@ -108,6 +109,11 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     [ready, savedTodos, byServer],
   );
   const liveServers = useMemo(() => ownServers(savedTodos), [savedTodos]);
+  // O resumo da coordenadora na lista depende do Beta de cada servidor; os do snapshot de boot não têm token.
+  useEffect(() => {
+    if (!ready) return;
+    for (const server of liveServers) if (!server.invite) useCoordinationBeta.getState().ensureLoaded(server);
+  }, [ready, liveServers]);
   // A entrada do par de fora não é máquina desta pessoa: não conta nem aparece como servidor.
   const servers = useMemo(() => ownServers(todos), [todos]);
   const agrupar = useAparencia((s) => s.agrupar);

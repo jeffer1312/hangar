@@ -12,12 +12,18 @@ const kept = new Map<string, KeptRowSummary>();
 // Espelho puro da preferência `current_tool`, atualizado por `stores/rowOptions` para não acoplar
 // `stores/sessions` ao módulo nativo `prefs` (MMKV).
 let currentToolEnabled = false;
-// Filhas ligadas ativas por coordenadora (`servidor::nome`), recontadas a cada publicação da lista.
-const waitingChildren = new Map<string, number>();
 
 function summaryOptions(session: Pick<AggSession, 'serverId' | 'name'>, options: { current_tool: boolean }): RowSummaryOptions {
-  if (useCoordinationBeta.getState().enabledByServer[session.serverId] !== true) return options;
-  return { ...options, coordination: true, waitingChildren: waitingChildren.get(`${session.serverId}::${session.name}`) ?? 0 };
+  const beta = useCoordinationBeta.getState();
+  if (beta.enabledByServer[session.serverId] !== true) return options;
+  return { ...options, coordination: true, waitingChildren: beta.waitingByParent[`${session.serverId}::${session.name}`] ?? 0 };
+}
+
+/** A linha é memoizada: assina o Beta e as filhas ativas da coordenadora para redesenhar quando mudam. */
+export function useCoordinationSummary(session: Pick<AggSession, 'serverId' | 'name'>): number {
+  return useCoordinationBeta((st) => (st.enabledByServer[session.serverId] === true
+    ? st.waitingByParent[`${session.serverId}::${session.name}`] ?? 0
+    : -1));
 }
 
 export function setKeptSummaryCurrentTool(enabled: boolean): void {
@@ -67,13 +73,14 @@ export function trackSessionSummaries(
 ): void {
   const live = rows.filter((row) => row.state !== 'dead' && !isFallenSession(row));
   pruneRowSummaries(kept, live, answeredServerIds, knownServerIds);
-  waitingChildren.clear();
+  const waiting: Record<string, number> = {};
   for (const row of live) {
     const state = shownState(row);
     if (!row.linked_by || (state !== 'working' && state !== 'awaiting_input')) continue;
     const parent = `${row.serverId}::${row.linked_by}`;
-    waitingChildren.set(parent, (waitingChildren.get(parent) ?? 0) + 1);
+    waiting[parent] = (waiting[parent] ?? 0) + 1;
   }
+  useCoordinationBeta.getState().setWaitingChildren(waiting);
   for (const row of live) {
     keepSessionSummary(row, options);
   }
