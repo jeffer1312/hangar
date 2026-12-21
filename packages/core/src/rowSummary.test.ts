@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import * as m from './paraglide/messages';
 import { freshRowSummary, keepRowSummary, pruneRowSummaries, readRowSummary, rowSummaryKey, type KeptRowSummary, type RowSummary } from './rowSummary';
 import type { SessionInfo } from './types';
 
@@ -33,6 +34,18 @@ describe('freshRowSummary', () => {
 
     expect(freshRowSummary(session({ state: 'idle', last_reply: 'Pronto.' }), { current_tool: true }))
       .toEqual({ text: 'Pronto.', kind: 'reply' });
+  });
+
+  it('com a Nova coordenação, limpa o marcador interno e mostra as filhas que a coordenadora espera', () => {
+    const internal = session({ state: 'idle', last_reply: '[coord-interno] Conferindo a rota antes de responder.' });
+    expect(freshRowSummary(internal, { current_tool: false, coordination: true }))
+      .toEqual({ text: 'Conferindo a rota antes de responder.', kind: 'reply' });
+    expect(freshRowSummary(internal, { current_tool: false })?.text).toBe('[coord-interno] Conferindo a rota antes de responder.');
+
+    expect(freshRowSummary(internal, { current_tool: false, coordination: true, waitingChildren: 2 }))
+      .toEqual({ text: m.coord_row_waiting_many({ n: 2 }), kind: 'working' });
+    expect(freshRowSummary(internal, { current_tool: false, coordination: true, waitingChildren: 1 })?.text).toBe(m.coord_row_waiting_one());
+    expect(freshRowSummary(internal, { current_tool: false, waitingChildren: 2 })?.kind).toBe('reply');
   });
 
   it('ignora textos vazios ou só espaços e não usa last_reply fora de idle', () => {

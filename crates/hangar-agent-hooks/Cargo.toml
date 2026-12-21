@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 chrono.workspace = true
 hangar-core.workspace = true
+hangar-delegation.workspace = true
 regex.workspace = true
 reqwest = { workspace = true, features = ["rustls", "multipart"] }
 serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }

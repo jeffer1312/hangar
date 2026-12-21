@@ -138,8 +138,9 @@ pub(super) fn detached_window_title(key: &str) -> String {
 }
 
 impl Hangar {
-    /// Abre `url` no navegador do sistema. Se a sessão `key` pertencer a outra máquina e a URL apontar para
-    /// `localhost`/`127.0.0.1`/`[::1]`, abre (ou reutiliza) o túnel de porta antes e preserva caminho e query.
+    /// Abre `url` no navegador preferido (Ardia quando o Beta está ligado, senão navegador padrão do sistema). Se a
+    /// sessão `key` pertencer a outra máquina e a URL apontar para `localhost`/`127.0.0.1`/`[::1]`, abre (ou reutiliza)
+    /// o túnel de porta antes e preserva caminho e query.
     pub(super) fn open_browser_url_outside(
         &mut self,
         key: &str,
@@ -148,15 +149,36 @@ impl Hangar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_browser_url_outside_inner(key, url, from_remote_view, false, window, cx);
+    }
+
+    fn open_browser_url_outside_inner(
+        &mut self,
+        key: &str,
+        url: String,
+        from_remote_view: bool,
+        cowatch_ardia: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open_now = |this: &mut Self, target: &str, cx: &mut Context<Self>| {
+            if cowatch_ardia {
+                if (target.starts_with("http://") || target.starts_with("https://")) && launch_ardia_gui(Some(target)) {
+                    this.send_ardia_cowatch_prompt(key, cx);
+                }
+            } else {
+                open_in_preferred_browser(target, cx);
+            }
+        };
         let Some((server, _)) = key.rsplit_once("::") else {
-            return cx.open_url(&url);
+            return open_now(self, &url, cx);
         };
         let remote_api = owner_server(&self.servers, server)
             .then(|| self.machine_api(server))
             .flatten()
             .filter(|api| !api.is_loopback());
         let (Some(api), Some(target)) = (remote_api, loopback_open_target(&url)) else {
-            return cx.open_url(&url);
+            return open_now(self, &url, cx);
         };
         // Se o clique saiu de uma janela destacada, mostra eventual erro lá (caindo para a principal se fechou).
         let notify_handle = self.side.detached_browsers
@@ -173,14 +195,15 @@ impl Hangar {
         // No Windows/macOS o navegador embutido local já navega na porta local encaminhada; o remoto mostra a porta de lá.
         let server_id = api.identity();
         if !from_remote_view && cfg!(not(target_os = "linux")) && already_forwarded_local(&self.ports.forwards.list(&server_id), port) {
-            return cx.open_url(&url);
+            return open_now(self, &url, cx);
         }
         let existed = self.ports.forwards.local_for_host(&server_id, port, host).is_some();
         let Some(opening) = self.forward_port_for(server, port, host, Some(key.to_owned()), false, cx) else {
-            return cx.open_url(&url);
+            return open_now(self, &url, cx);
         };
         let token = self.server_token(server);
         let runtime = self.runtime.handle().clone();
+        let cowatch_key = key.to_owned();
         cx.spawn_in(window, async move |this, cx| {
             match opening.wait().await {
                 Some(Ok(local)) => {
@@ -194,7 +217,13 @@ impl Hangar {
                             }).unwrap_or(false);
                             if still_active {
                                 let target = replace_port(parsed, local);
-                                let _ = cx.update(|_, cx| cx.open_url(&target));
+                                if cowatch_ardia {
+                                    if launch_ardia_gui(Some(&target)) {
+                                        let _ = this.update(cx, |this, cx| this.send_ardia_cowatch_prompt(&cowatch_key, cx));
+                                    }
+                                } else {
+                                    let _ = cx.update(|_, cx| open_in_preferred_browser(&target, cx));
+                                }
                             }
                         }
                         Ok(Err(error)) => {
@@ -223,7 +252,13 @@ impl Hangar {
                 }
                 // Servidor é esta mesma máquina acessada por outro endereço (ex.: Tailscale): abre direto.
                 Some(Err(OpenError::SameMachine)) => {
-                    let _ = cx.update(|_, cx| cx.open_url(&url));
+                    if cowatch_ardia {
+                        if launch_ardia_gui(Some(&url)) {
+                            let _ = this.update(cx, |this, cx| this.send_ardia_cowatch_prompt(&cowatch_key, cx));
+                        }
+                    } else {
+                        let _ = cx.update(|_, cx| open_in_preferred_browser(&url, cx));
+                    }
                 }
                 Some(Err(error)) => {
                     let msg = tr("browser_open_out_failed").replace("{error}", &open_text(error));
@@ -232,6 +267,28 @@ impl Hangar {
                 None => {}
             }
         }).detach();
+    }
+
+    /// Botão "Ver junto no Ardia": abre a URL atual (ou a janela do Ardia) e só envia o pedido de acompanhamento ao
+    /// agente depois de confirmar que o Ardia abriu (incluindo conclusão do túnel em URL local remota).
+    pub(super) fn start_ardia_cowatch(&mut self, key: &str, url: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        match url {
+            Some(url) => self.open_browser_url_outside_inner(key, url, false, true, window, cx),
+            None => {
+                if launch_ardia_gui(None) {
+                    self.send_ardia_cowatch_prompt(key, cx);
+                }
+            }
+        }
+    }
+
+    fn send_ardia_cowatch_prompt(&mut self, key: &str, cx: &mut Context<Self>) {
+        if self.browser_key().as_deref() != Some(key) || !self.can_send() { return; }
+        let Some(session_key) = self.selected_key() else { return };
+        let text = tr("browser_ardia_cowatch_prompt");
+        let timing = self.queue_timing(false, true, &text);
+        let known = self.known_event_ids();
+        self.deliver(session_key, text.clone(), text, timing, known, None, cx);
     }
 
     pub(super) fn toggle_browser_popout(&mut self, key: &str, remote: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -467,6 +524,132 @@ impl Hangar {
     }
 }
 
+/// Abre `url` no Ardia quando o Ardia Beta está ligado e instalado neste computador; caso contrário, no navegador
+/// padrão do sistema.
+pub(super) fn open_in_preferred_browser(url: &str, cx: &mut App) {
+    if crate::appearance::get().ardia_browser
+        && (url.starts_with("http://") || url.starts_with("https://"))
+        && launch_ardia_gui(Some(url))
+    {
+        return;
+    }
+    cx.open_url(url);
+}
+
+/// Abre a janela do navegador Ardia (opcionalmente em `url`), sem herdar os descritores de pipe CDP do Chromium
+/// embutido. Nunca chama a CLI `~/.local/bin/ardia`.
+pub(super) fn launch_ardia_gui(url: Option<&str>) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+        let Some(bin) = find_ardia_gui_in(&home) else { return false };
+        let mut cmd = Command::new(&bin);
+        if let Some(url) = url { cmd.arg(url); }
+        cmd.process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // Fecha apenas fds herdados sem FD_CLOEXEC, preservando o pipe interno de erro de `exec` do Rust.
+        // SAFETY: `fcntl(F_GETFD)` e `close` são async-signal-safe entre `fork` e `exec`.
+        unsafe {
+            cmd.pre_exec(|| {
+                for fd in 3..1024 {
+                    let flags = libc::fcntl(fd, libc::F_GETFD);
+                    if flags >= 0 && (flags & libc::FD_CLOEXEC) == 0 {
+                        libc::close(fd);
+                    }
+                }
+                Ok(())
+            });
+        }
+        match cmd.spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || { let _ = child.wait(); });
+                true
+            }
+            Err(e) => {
+                eprintln!("[nav] Ardia nao abriu ({}): {e}", bin.display());
+                false
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::{Command, Stdio};
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+        let Some(app) = find_ardia_macos_app(&home) else { return false };
+        let mut cmd = Command::new("open");
+        cmd.arg("-a").arg(&app);
+        if let Some(url) = url { cmd.arg(url); }
+        match cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || { let _ = child.wait(); });
+                true
+            }
+            Err(e) => {
+                eprintln!("[nav] Ardia nao abriu ({}): {e}", app.display());
+                false
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::process::{Command, Stdio};
+        let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_default();
+        let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Local"));
+        let Some(bin) = [
+            local.join("Programs").join("Ardia").join("Ardia.exe"),
+            local.join("Ardia").join("Application").join("Ardia.exe"),
+            local.join("Ardia").join("Application").join("ardia.exe"),
+        ].into_iter().find(|p| p.is_file()) else { return false };
+        let mut cmd = Command::new(&bin);
+        if let Some(url) = url { cmd.arg(url); }
+        match cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || { let _ = child.wait(); });
+                true
+            }
+            Err(e) => {
+                eprintln!("[nav] Ardia nao abriu ({}): {e}", bin.display());
+                false
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = url;
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn find_ardia_macos_app(home: &std::path::Path) -> Option<std::path::PathBuf> {
+    [
+        home.join(".hangar/ardia/Ardia.app"),
+        home.join("Applications/Ardia.app"),
+        std::path::PathBuf::from("/Applications/Ardia.app"),
+    ]
+    .into_iter()
+    .find(|app| app.join("Contents/MacOS/Ardia").is_file())
+}
+
+#[cfg(target_os = "linux")]
+fn find_ardia_gui_in(home: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let is_exec = |p: &std::path::Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0));
+    [
+        home.join(".hangar/ardia/current/ardia-launch"),
+        home.join(".hangar/ardia/current/ardia"),
+        std::path::PathBuf::from("/usr/bin/ardia"),
+        std::path::PathBuf::from("/usr/lib/ardia/ardia-launch"),
+        std::path::PathBuf::from("/opt/ardia/ardia"),
+        home.join(".local/lib/ardia/ardia"),
+        home.join(".local/share/ardia/ardia"),
+    ]
+    .into_iter()
+    .find(|p| is_exec(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,5 +694,18 @@ mod tests {
         assert_eq!(detached_window_title("http://pc:8765::meu-projeto"), "Hangar · meu-projeto");
         assert_eq!(detached_window_title("sessao"), "Hangar · sessao");
         assert_eq!(detached_window_title("*"), format!("Hangar · {}", tr("browser")));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn ardia_gui_finder_never_picks_cli_path() {
+        let dir = std::env::temp_dir().join(format!("hangar-ardia-gui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".local/bin")).unwrap();
+        std::fs::write(dir.join(".local/bin/ardia"), "#!/bin/sh\n").unwrap();
+        if let Some(found) = find_ardia_gui_in(&dir) {
+            assert!(!found.ends_with(".local/bin/ardia"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

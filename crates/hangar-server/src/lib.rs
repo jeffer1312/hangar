@@ -79,6 +79,7 @@ pub mod session_open;
 pub mod session_description;
 pub mod session_rename;
 pub mod session_defaults;
+pub mod coordination_beta;
 pub mod placement;
 pub mod session_sleep;
 pub mod session_visibility;
@@ -632,5 +633,6 @@ pub mod login_guests;
 pub mod shortcuts;
 pub mod shortcut_transfer;
 
+pub mod ardia;
 pub mod engines;
 pub use hangar_core::http_body_input;

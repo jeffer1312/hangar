@@ -214,7 +214,7 @@ impl Incremental {
                 continue;
             }
             flush_run(&mut run, &mut items);
-            if !super::hidden_message(event) {
+            if !super::hidden_message(event, view.filter_child_chatter) {
                 items.push((i, if event.kind == "tool_result" { Item::Orphan(i) } else { Item::Event(i) }));
             }
         }

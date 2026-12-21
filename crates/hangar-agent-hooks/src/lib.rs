@@ -5,6 +5,7 @@
 #![deny(unsafe_code)]
 
 pub mod askq;
+pub mod coord_stop;
 mod input;
 mod integrations;
 pub mod log;
@@ -26,7 +27,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// Os subcomandos deste crate, na forma gravada nos `settings.json`/`hooks.json`.
-pub const MODES: &[&str] = &["state-hook", "preview-hook", "nav-hook", "askq-capture"];
+pub const MODES: &[&str] = &["state-hook", "preview-hook", "nav-hook", "askq-capture", "coord-stop-hook"];
 /// `~/.hangar/<ROSTER>/<session_id>.json`: a lista de sessões que cada conversa Claude já recebeu. Fica fora
 /// da pasta da conta porque a conversa muda de conta no limite e volta.
 pub const ROSTER: &str = "roster";
@@ -89,6 +90,7 @@ pub fn handle(mode: &str, stdin: &[u8], context: &Context) -> Option<Outcome> {
         "preview-hook" => preview::handle(stdin, context),
         "nav-hook" => nav_hook(stdin, context),
         "askq-capture" => askq::handle(stdin, context),
+        "coord-stop-hook" => coord_stop::handle_codex(stdin, context),
         _ => return None,
     })
 }

@@ -2,6 +2,7 @@
 pub mod bridge;
 pub mod context_cmd;
 pub mod convert;
+pub mod coord_parent;
 pub mod exit;
 pub mod fed_exit;
 pub mod fed_notice;

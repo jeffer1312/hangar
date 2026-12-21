@@ -83,6 +83,7 @@ import { NewFolderRootAnimation } from './NewFolderRootAnimation';
 import { PendingQuestionPillAnimation } from './PendingQuestionPillAnimation';
 import { ApiKeysAnimation } from './ApiKeysAnimation';
 import { LoginExpiringAnimation } from './LoginExpiringAnimation';
+import { NewCoordinationAnimation } from './NewCoordinationAnimation';
 import { AssistantAnimation } from './AssistantAnimation';
 import { AgentCallAnimation, AgentNumberAnimation } from './AgentNumberAnimation';
 import { BenchAnimation } from './BenchAnimation';
@@ -181,6 +182,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'pergunta-na-pilula': PendingQuestionPillAnimation,
   'aviso-login-vencendo': LoginExpiringAnimation,
   'bancada-de-agentes': BenchAnimation,
+  'nova-coordenacao': NewCoordinationAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

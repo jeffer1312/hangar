@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useShallow } from 'zustand/shallow';
 import { linkedChildren, linkedChildrenDone, providerName, rotuloEstado, rotuloModelo } from '@hangar/core';
 import { useSessions } from '../stores/sessions';
+import { useCoordinationBeta } from '../stores/coordinationBeta';
 import { Icon } from '../ui/Icon';
 import { StateDot } from '../ui/StateDot';
 import { haptic } from '../ui/haptics';
@@ -15,10 +16,11 @@ import * as m from '@hangar/core/src/paraglide/messages';
 export const LinkedChildren = memo(function LinkedChildren({ serverId, name }: { serverId: string; name: string }) {
   const { theme } = useUnistyles();
   const router = useRouter();
+  const betaEnabled = useCoordinationBeta((s) => Boolean(s.enabledByServer[serverId]));
   // Linha que não mudou mantém o objeto: a comparação rasa só redesenha quando uma filha muda.
   const children = useSessions(useShallow(s => linkedChildren(s.rows, { serverId, name })));
   const [open, setOpen] = useState(false);
-  if (children.length === 0) return null;
+  if (betaEnabled || children.length === 0) return null;
   const done = linkedChildrenDone(children);
   const toggle = () => { haptic.selection(); setOpen(v => !v); };
   return <View style={styles.wrap}>

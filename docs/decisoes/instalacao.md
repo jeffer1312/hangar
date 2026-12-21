@@ -486,13 +486,16 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   decoding response body` no meio do download segurou a atualização automática de uma máquina Windows por 24 h.
 - **Reinício que o WMI do Windows não deixou começar (`update_restart_wmi_unavailable`) também não
   segura nem sai como relatório, e a volta não reinicia nada.** O `windows-tasks.ps1` não lê os
-  processos do backend, imprime `hangar-reinicio: recusado antes de parar` e sai sem parar processo
+  processos do backend, ou acha ocupada a trava `Local\HangarInstall` (instalação ou recuperação em
+  andamento) ou a `Local\HangarRestart-hangar-backend`, imprime `hangar-reinicio: recusado antes de parar` e sai sem parar processo
   algum. Com essa linha, a volta só devolve o `current` e confere que a versão anterior, que nunca
   caiu (o mesmo processo), responde; a rodada seguinte tenta de novo e a telemetria o conta. Se ela
   não responder, a volta reinicia como sempre e a falha é `update_restart_failed`, que segura e
   relata. A 3ª recusa seguida (`recusas_wmi` no estado) também vira `update_restart_failed`, ainda
   sem reiniciar: sem o teto, o WMI parado de vez baixaria e trocaria a versão toda hora sem aviso.
-  Origem: relatório `ayg26f6m` (14/12/2026), o WMI parado na máquina segurou a atualização por 24 h.
+  Origem: relatório `ayg26f6m` (14/12/2026), o WMI parado na máquina segurou a atualização por 24 h;
+  a trava ocupada, relatório `3n5hmoju` (18/12/2026), com o instalador ainda rodando uma hora depois
+  de o servidor subir.
 - **Passo de máquina tem de funcionar com a versão anterior**: a volta não o desfaz. Script,
   skill, hook e atalho chegam com o pacote e deixam de ser passo.
 - **Integração de tipo novo não sobrevive à volta de versão.** A versão anterior recusa o

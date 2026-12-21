@@ -438,7 +438,8 @@ impl Hangar {
         let line = session.question.as_deref().filter(|_| state == "awaiting_input")
             .map(|q| (format!("? {}", crate::conversation::one_line(q, 200)), theme::warning()))
             .or_else(|| doing.map(|text| (text, theme::muted())))
-            .or_else(|| session.last_reply.as_deref().map(|r| (crate::conversation::one_line(r, 200), theme::muted())))
+            .or_else(|| self.coord_waiting_subtitle(key, &session.name, state).map(|text| (text, theme::muted())))
+            .or_else(|| session.last_reply.as_deref().map(|r| (self.clean_session_reply(r, 200), theme::muted())))
             .filter(|(text, _)| !text.trim().is_empty() && !compact);
         // A fase da mudança de máquina no lugar da última linha, também na bandeja compacta.
         let move_line = self.move_phase(session).map(|p| self.move_phase_line(&target, p, 11.5, cx));

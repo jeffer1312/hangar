@@ -1,5 +1,49 @@
 //! Página Beta: os recursos em teste ficam juntos aqui, cada um desligado até a pessoa ligar.
 use super::*;
+use serde::Deserialize;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArdiaOp {
+    Read,
+    Poll,
+    Save,
+    Reconcile,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(super) struct ArdiaJob {
+    pub kind: String,
+    pub step: String,
+    pub done: bool,
+    pub error: Option<ArdiaJobError>,
+    pub outcome: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(super) struct ArdiaJobError {
+    pub code: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(super) struct ArdiaStatus {
+    #[serde(default)]
+    pub enabled: bool,
+    pub state: String,
+    pub version: Option<String>,
+    #[serde(default)]
+    pub cli_installed: bool,
+    #[serde(default)]
+    pub skill_installed: bool,
+    #[serde(default)]
+    pub platform_supported: bool,
+    pub job: Option<ArdiaJob>,
+}
+
+impl ArdiaStatus {
+    fn installed(&self) -> bool { self.state != "absent" }
+    fn running(&self) -> bool { self.job.as_ref().is_some_and(|job| !job.done) }
+}
 
 impl Hangar {
     pub(in crate::app) fn render_beta(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
@@ -7,10 +51,16 @@ impl Hangar {
         // O Code Mode já ligado pelo settings.json do Claude vale em toda sessão: a opção aparece marcada e travada.
         self.ask_code_mode_settings(cx);
         self.ask_session_options(cx);
+        self.ask_coordination_beta(cx);
+        self.ask_ardia_status(cx);
         let from_settings = self.settings_ui.code_mode_settings.is_some_and(|(_, on)| on);
         let server = self.settings_ui.session_options.and_then(|(_, options)| options);
         // Sem a leitura do servidor, ou com uma gravação no ar, o Code Mode fica travado.
         let busy = server.is_none() || self.settings_ui.session_options_saving == Some(self.connection);
+        let coord_server = self.settings_ui.coordination_beta
+            .filter(|(connection, _)| *connection == self.connection)
+            .and_then(|(_, on)| on);
+        let coord_busy = coord_server.is_none() || self.settings_ui.coordination_beta_saving == Some(self.connection);
         // O desenho da conversa é deste computador e muda mesmo com o servidor fora; o servidor recebe a escolha
         // quando puder.
         let conversation = segments("conversation-beta", &[tr("settings_conversation_beta_off"), tr("settings_conversation_beta_on")],
@@ -30,13 +80,284 @@ impl Hangar {
                 next.central_beta = index == 1;
                 this.apply_appearance(next, true, cx);
             }, cx);
+        let coordination = segments("coordination-beta", &[tr("settings_coordination_beta_off"), tr("settings_coordination_beta_on")],
+            coord_server.unwrap_or(false) as usize, 2, coord_busy, tr("settings_next_version"),
+            |this: &mut Hangar, index, _: &mut Window, cx| this.change_coordination_beta(index == 1, cx), cx);
         let hint = self.settings_ui.session_options_error.clone()
             .unwrap_or_else(|| tr(if from_settings { "settings_code_mode_settings" } else { "settings_code_mode_hint" }));
-        let rows = settings_box()
+        let (ardia_hint, ardia_enabled, ardia_control) = self.ardia_beta_row(cx);
+        let auto_login = segments("auto-browser-login-beta", &[tr("settings_code_mode_off"), tr("settings_code_mode_on")],
+            a.auto_browser_login as usize, 2, false, tr("settings_next_version"),
+            |this: &mut Hangar, index, _: &mut Window, cx| {
+                let mut next = appearance::get();
+                next.auto_browser_login = index == 1;
+                this.apply_appearance(next, true, cx);
+            }, cx);
+        let coord_hint = self.settings_ui.coordination_beta_error.clone()
+            .unwrap_or_else(|| tr("settings_coordination_beta_hint"));
+        let mut rows = settings_box()
             .child(self.row(IconName::LayoutDashboard, "settings_central_beta", Some(tr("settings_central_beta_hint")), true, central))
             .child(self.row(IconName::MessageSquare, "settings_conversation_beta", Some(tr("settings_conversation_beta_hint")), true, conversation))
-            .child(self.row(IconName::Code, "settings_code_mode", Some(hint), server_beta, code_mode));
+            .child(self.row(IconName::Code, "settings_code_mode", Some(hint), server_beta, code_mode))
+            .child(self.row(IconName::Globe, "settings_ardia_beta", Some(ardia_hint), ardia_enabled, ardia_control))
+            .child(self.row(IconName::Users, "settings_coordination_beta", Some(coord_hint), true, coordination));
+        #[cfg(not(target_os = "macos"))]
+        {
+            rows = rows.child(self.row(IconName::Key, "settings_auto_browser_login", Some(tr("settings_auto_browser_login_desc")), true, auto_login));
+        }
+        #[cfg(target_os = "macos")]
+        let _ = auto_login;
         SettingsPage::new(self.page_top("settings_page_beta", tr("settings_beta_lead")), div().flex().flex_col().gap_3().child(rows))
+    }
+
+    fn ardia_beta_row(&self, cx: &mut Context<Self>) -> (String, bool, AnyElement) {
+        let status = self.settings_ui.ardia_status.as_ref()
+            .filter(|(connection, _)| *connection == self.connection)
+            .and_then(|(_, status)| status.as_ref());
+        let error = self.settings_ui.ardia_error.as_ref()
+            .filter(|(connection, _)| *connection == self.connection)
+            .map(|(_, text)| text.clone());
+        let saving = self.settings_ui.ardia_saving == Some(self.connection);
+        let Some(status) = status else {
+            let hint = error.unwrap_or_else(|| tr("settings_ardia_beta_loading"));
+            let control = Button::new("ardia-loading").outline().xsmall().label(tr("settings_ardia_beta_checking")).disabled(true).into_any_element();
+            return (hint, false, control);
+        };
+        if status.running() {
+            let step = status.job.as_ref().map(|j| j.step.as_str()).unwrap_or("download");
+            let hint = error.unwrap_or_else(|| ardia_step_text(step));
+            let control = Button::new("ardia-installing").primary().xsmall().label(tr("settings_ardia_beta_installing")).disabled(true).into_any_element();
+            return (hint, true, control);
+        }
+        let job_error = status.job.as_ref().and_then(|j| j.error.as_ref()).map(|e| e.detail.clone());
+        if !status.installed() {
+            let hint = error.or(job_error).unwrap_or_else(|| {
+                if status.platform_supported { tr("settings_ardia_beta_absent") } else { tr("settings_ardia_beta_unsupported") }
+            });
+            let can_install = status.platform_supported && !saving;
+            let control = Button::new("ardia-install").primary().xsmall().icon(IconName::Download)
+                .label(tr("settings_ardia_beta_install")).disabled(!can_install)
+                .on_click(cx.listener(|this, _, _, cx| this.install_ardia(cx)))
+                .into_any_element();
+            return (hint, status.platform_supported, control);
+        }
+        let hint = error.or(job_error).unwrap_or_else(|| {
+            let ver = status.version.as_deref().unwrap_or("Ardia");
+            if status.cli_installed {
+                tr("settings_ardia_beta_ready").replace("{version}", ver)
+            } else {
+                tr("settings_ardia_beta_no_cli").replace("{version}", ver)
+            }
+        });
+        let toggle = segments("ardia-beta", &[tr("settings_code_mode_off"), tr("settings_code_mode_on")],
+            status.enabled as usize, 2, saving, tr("settings_next_version"),
+            |this: &mut Hangar, index, _: &mut Window, cx| this.toggle_ardia(index == 1, cx), cx);
+        (hint, true, toggle)
+    }
+
+    /// Lê o estado do Ardia no servidor conectado (uma vez por conexão, e a cada 1 s durante uma instalação).
+    pub(in crate::app) fn ask_ardia_status(&mut self, cx: &mut Context<Self>) {
+        if self.settings_ui.ardia_status.as_ref().is_some_and(|(connection, _)| *connection == self.connection) { return; }
+        self.fetch_ardia_status(ArdiaOp::Read, cx);
+    }
+
+    /// Revalida o estado do Ardia sem apagar o último valor conhecido (reconexão ou reabertura do Beta).
+    pub(in crate::app) fn refresh_ardia_status(&mut self, cx: &mut Context<Self>) {
+        if self.settings_ui.ardia_saving == Some(self.connection) { return; }
+        self.fetch_ardia_status(ArdiaOp::Read, cx);
+    }
+
+    fn next_ardia_seq(&mut self) -> u64 {
+        self.settings_ui.ardia_seq = self.settings_ui.ardia_seq.wrapping_add(1);
+        self.settings_ui.ardia_seq
+    }
+
+    fn fetch_ardia_status(&mut self, op: ArdiaOp, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        let connection = self.connection;
+        let seq = self.next_ardia_seq();
+        if self.settings_ui.ardia_status.as_ref().is_none_or(|(owner, _)| *owner != connection) {
+            self.settings_ui.ardia_status = Some((connection, None));
+        }
+        let task = self.runtime.spawn(async move { api.server_read(&["ardia"], &[], 10).await });
+        self.handle_ardia_reply(connection, seq, task, op, cx);
+    }
+
+    fn toggle_ardia(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.settings_ui.ardia_saving == Some(self.connection) { return; }
+        let Some(api) = self.api.clone() else { return };
+        let connection = self.connection;
+        let seq = self.next_ardia_seq();
+        self.settings_ui.ardia_poll = None;
+        self.settings_ui.ardia_saving = Some(connection);
+        self.settings_ui.ardia_error = None;
+        cx.notify();
+        let task = self.runtime.spawn(async move {
+            api.server_send(reqwest::Method::PUT, &["ardia"], Some(serde_json::json!({"enabled": on})), 15).await
+        });
+        self.handle_ardia_reply(connection, seq, task, ArdiaOp::Save, cx);
+    }
+
+    fn install_ardia(&mut self, cx: &mut Context<Self>) {
+        if self.settings_ui.ardia_saving == Some(self.connection) { return; }
+        let Some(api) = self.api.clone() else { return };
+        let connection = self.connection;
+        let seq = self.next_ardia_seq();
+        self.settings_ui.ardia_poll = None;
+        self.settings_ui.ardia_saving = Some(connection);
+        self.settings_ui.ardia_error = None;
+        cx.notify();
+        let task = self.runtime.spawn(async move {
+            api.server_send(reqwest::Method::POST, &["ardia", "install"], Some(serde_json::json!({"enable": true})), 15).await
+        });
+        self.handle_ardia_reply(connection, seq, task, ArdiaOp::Save, cx);
+    }
+
+    fn handle_ardia_reply(&self, connection: u64, seq: u64, task: tokio::task::JoinHandle<Result<serde_json::Value, crate::api::Failure>>, op: ArdiaOp, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = task.await.unwrap_or_else(|error| Err(crate::api::Failure::local(error.to_string())));
+            let _ = this.update(cx, |this, cx| {
+                if this.connection != connection || this.settings_ui.ardia_seq != seq { return; }
+                let save = matches!(op, ArdiaOp::Save);
+                if save && this.settings_ui.ardia_saving == Some(connection) { this.settings_ui.ardia_saving = None; }
+                match result.and_then(|value| serde_json::from_value::<ArdiaStatus>(value).map_err(|e| crate::api::Failure::local(format!("invalid_response: {e}")))) {
+                    Ok(status) => {
+                        let running = status.running();
+                        let enabled = status.enabled;
+                        let changed = this.settings_ui.ardia_status.as_ref()
+                            .and_then(|(c, prev)| (*c == connection).then_some(prev.as_ref()).flatten())
+                            .is_none_or(|prev| prev.enabled != status.enabled || prev.state != status.state || prev.running() != running);
+                        this.settings_ui.ardia_status = Some((connection, Some(status)));
+                        if !matches!(op, ArdiaOp::Reconcile) || running || changed {
+                            this.settings_ui.ardia_error = None;
+                        }
+                        // Só sincroniza a escolha local do app desktop com o servidor desta mesma máquina.
+                        if this.api.as_ref().is_some_and(Api::is_loopback) {
+                            let mut next = appearance::get();
+                            if next.ardia_browser != enabled {
+                                next.ardia_browser = enabled;
+                                this.apply_appearance(next, true, cx);
+                            }
+                        }
+                        if running {
+                            this.schedule_ardia_poll(connection, Duration::from_secs(1), cx);
+                        } else {
+                            this.settings_ui.ardia_poll = None;
+                        }
+                    }
+                    Err(error) => {
+                        this.settings_ui.ardia_poll = None;
+                        let msg = if error.status == Some(404) { tr("settings_ardia_beta_server_old") } else { Hangar::fetch_failure(&error) };
+                        let still_running = this.settings_ui.ardia_status.as_ref()
+                            .is_some_and(|(c, s)| *c == connection && s.as_ref().is_some_and(ArdiaStatus::running));
+                        let known = this.settings_ui.ardia_status.as_ref().is_some_and(|(c, s)| *c == connection && s.is_some());
+                        if matches!(op, ArdiaOp::Poll | ArdiaOp::Read) && error.status != Some(404) && (still_running || known) {
+                            // Falha de acompanhamento com estado já na tela: ele fica, e a falha vai ao diário e ao log.
+                            let line = format!("[ardia] acompanhamento do Ardia falhou: {msg}");
+                            eprintln!("{line}");
+                            crate::log_line(&line);
+                            if still_running { this.schedule_ardia_poll(connection, Duration::from_secs(3), cx); }
+                        } else {
+                            if !matches!(op, ArdiaOp::Reconcile) {
+                                this.settings_ui.ardia_error = Some((connection, msg));
+                            }
+                            if save && error.status != Some(404) {
+                                // Resultado incerto de PUT/POST (ex.: resposta perdida após iniciar instalação): reconcilia via GET.
+                                this.fetch_ardia_status(ArdiaOp::Reconcile, cx);
+                            } else if error.status != Some(404) && still_running {
+                                this.schedule_ardia_poll(connection, Duration::from_secs(3), cx);
+                            } else if error.status != Some(404) && this.settings_ui.ardia_status.as_ref().is_some_and(|(c, s)| *c == connection && s.is_none()) {
+                                cx.spawn(async move |this, cx| {
+                                    cx.background_executor().timer(Duration::from_secs(30)).await;
+                                    this.update(cx, |this, cx| if this.settings_ui.ardia_status.as_ref().is_some_and(|(c, s)| *c == connection && s.is_none()) {
+                                        this.settings_ui.ardia_status = None;
+                                        cx.notify();
+                                    }).ok();
+                                }).detach();
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    /// Estado atual da Nova coordenação no servidor conectado (`false` até confirmar ou em falha).
+    pub(in crate::app) fn coordination_beta_enabled(&self) -> bool {
+        self.settings_ui.coordination_beta
+            .filter(|(connection, _)| *connection == self.connection)
+            .and_then(|(_, on)| on)
+            .unwrap_or(false)
+    }
+
+    /// Uma leitura por conexão da flag Beta "Nova coordenação" (`/api/coordination/beta`).
+    pub(in crate::app) fn ask_coordination_beta(&mut self, cx: &mut Context<Self>) {
+        if self.settings_ui.coordination_beta.is_some_and(|(connection, _)| connection == self.connection) { return; }
+        let Some(api) = self.api.clone() else { return };
+        let connection = self.connection;
+        self.settings_ui.coordination_beta = Some((connection, None));
+        let task = self.runtime.spawn(async move { api.read_coordination_beta().await });
+        self.coordination_beta_reply(connection, task, false, cx);
+    }
+
+    fn change_coordination_beta(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.settings_ui.coordination_beta_saving == Some(self.connection) { return; }
+        let Some(api) = self.api.clone() else { return };
+        let connection = self.connection;
+        self.settings_ui.coordination_beta_saving = Some(connection);
+        cx.notify();
+        let task = self.runtime.spawn(async move { api.save_coordination_beta(enabled).await });
+        self.coordination_beta_reply(connection, task, true, cx);
+    }
+
+    fn coordination_beta_reply(
+        &self,
+        connection: u64,
+        task: tokio::task::JoinHandle<Result<bool, crate::api::Failure>>,
+        save: bool,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let result = task.await.unwrap_or_else(|error| Err(crate::api::Failure::local(error.to_string())));
+            let _ = this.update(cx, |this, cx| {
+                if save && this.settings_ui.coordination_beta_saving == Some(connection) {
+                    this.settings_ui.coordination_beta_saving = None;
+                }
+                if this.connection != connection { cx.notify(); return; }
+                match result {
+                    Ok(enabled) => {
+                        this.settings_ui.coordination_beta = Some((connection, Some(enabled)));
+                        this.settings_ui.coordination_beta_error = None;
+                        this.sync_rows(cx);
+                    }
+                    Err(error) => {
+                        this.settings_ui.coordination_beta_error = Some(Hangar::fetch_failure(&error));
+                        if this.settings_ui.coordination_beta == Some((connection, None)) {
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(Duration::from_secs(30)).await;
+                                this.update(cx, |this, cx| if this.connection == connection && this.settings_ui.coordination_beta == Some((connection, None)) {
+                                    this.settings_ui.coordination_beta = None;
+                                    this.ask_coordination_beta(cx);
+                                    cx.notify();
+                                }).ok();
+                            }).detach();
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    fn schedule_ardia_poll(&mut self, connection: u64, delay: Duration, cx: &mut Context<Self>) {
+        self.settings_ui.ardia_poll = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.connection != connection { return; }
+                this.fetch_ardia_status(ArdiaOp::Poll, cx);
+            });
+        }));
     }
 
     /// Uma leitura por conexão das opções que o servidor aplica a toda abertura.
@@ -153,6 +474,16 @@ impl Hangar {
 
 #[derive(Clone, Copy)]
 enum BetaChange { Conversation(bool), CodeMode(bool) }
+
+fn ardia_step_text(step: &str) -> String {
+    match step {
+        "download" => tr("settings_ardia_step_download"),
+        "extract" => tr("settings_ardia_step_extract"),
+        "cli" => tr("settings_ardia_step_cli"),
+        "skills" => tr("settings_ardia_step_skills"),
+        _ => tr("settings_ardia_beta_installing"),
+    }
+}
 
 /// A gravação manda o objeto inteiro: só parte do que o servidor confirmou, nunca de uma leitura pendente
 /// nem por cima de outra gravação ainda sem resposta.

@@ -157,6 +157,7 @@ beforeEach(() => {
       '/api/model-options': { models: [], reduced: false }, '/api/fs/roots': [], '/api/worktrees': { repos: [] },
       '/api/session-defaults': { configured: false, defaults: null },
       '/api/me': { role: 'owner', name: null },
+      '/api/coordination/beta': { enabled: false },
       // Balanceamento desligado: a conversa nova não pergunta a máquina a ninguém além do ativo.
       '/api/placement/config': { ui_mode: 'off' },
       '/api/placement/suggest': { server: 'healthy', reason: { code: 'not_balanced', why: 'mode_off' }, clone: null, warnings: [] },

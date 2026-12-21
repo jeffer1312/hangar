@@ -398,6 +398,11 @@ pub struct Appearance {
     pub chrome_autofill: bool,
     /// Geral, só Linux: o navegador embutido usa o Chrome completo do sistema em vez do `chrome-headless-shell`.
     pub full_chrome: bool,
+    /// Beta, só Linux no painel: usa o Ardia como motor do navegador embutido (trazendo PDF inline) e acompanha a opção do servidor.
+    pub ardia_browser: bool,
+    /// Beta: compartilha os logins do navegador (inclusive do Ardia) nas sessões remotas das máquinas do dono e
+    /// aprova pedidos de login sem exibir a barra de confirmação. Nasce desligado.
+    pub auto_browser_login: bool,
     /// Configurações › Integrações: a faixa "Como funciona" escondida neste aparelho ("Entendi, esconder").
     pub integrations_how_hidden: bool,
     /// Configurações › Memória: a faixa "Como funciona" escondida neste aparelho ("Entendi, esconder").
@@ -416,7 +421,7 @@ const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeM
     side_width: 300., side_browser_width: None, terminal_height: 260.,
     tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, central_beta: false, central_widgets: CENTRAL_WIDGETS_DEFAULT, central_motion_paused: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent, composer_pills: ComposerPills::Bordered, composer_button: ComposerButton::Auto,
     language: Language::System, currency: Currency::Usd, hands_free: false, skip_chat_confirmations: false, delivery: None, steer_while_working: false, jev_delivery: false, accounts_compact: false, machines_tray_compact: false, sidebar_group: SidebarGroup::None, side_tab: SideTab::Context,
-    terminal_font: CodeFont::JetBrainsMono, terminal_size: 12, code_font: CodeFont::JetBrainsMono, code_size: 25, keep_in_tray: false, chrome_autofill: false, full_chrome: false, integrations_how_hidden: false, memory_how_hidden: false, memory_video_seen: false, assistant_video_seen: false };
+    terminal_font: CodeFont::JetBrainsMono, terminal_size: 12, code_font: CodeFont::JetBrainsMono, code_size: 25, keep_in_tray: false, chrome_autofill: false, full_chrome: false, ardia_browser: false, auto_browser_login: false, integrations_how_hidden: false, memory_how_hidden: false, memory_video_seen: false, assistant_video_seen: false };
 
 thread_local! {
     /// A miniatura da novidade desenha um lado ou o outro, qualquer que seja a escolha guardada.
@@ -455,7 +460,7 @@ impl Appearance {
             side_width: self.side_width, side_browser_width: self.side_browser_width, terminal_height: self.terminal_height,
             language: self.language, currency: self.currency, hands_free: self.hands_free, skip_chat_confirmations: self.skip_chat_confirmations,
             delivery: self.delivery, steer_while_working: self.steer_while_working, jev_delivery: self.jev_delivery, accounts_compact: self.accounts_compact, machines_tray_compact: self.machines_tray_compact, sidebar_group: self.sidebar_group, side_tab: self.side_tab,
-            code_font: self.code_font, terminal_font: self.terminal_font, keep_in_tray: self.keep_in_tray, chrome_autofill: self.chrome_autofill, full_chrome: self.full_chrome,
+            code_font: self.code_font, terminal_font: self.terminal_font, keep_in_tray: self.keep_in_tray, chrome_autofill: self.chrome_autofill, full_chrome: self.full_chrome, ardia_browser: self.ardia_browser, auto_browser_login: self.auto_browser_login,
             integrations_how_hidden: self.integrations_how_hidden,
             memory_how_hidden: self.memory_how_hidden, memory_video_seen: self.memory_video_seen, assistant_video_seen: self.assistant_video_seen,
             ..Self::default() }
@@ -630,6 +635,15 @@ pub fn last_root() -> Option<String> { std::fs::read_to_string(dir()?.join("last
 
 pub fn remember_root(path: &str) {
     if let Some(dir) = dir() { let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("last-root"), path)); }
+}
+
+/// Último perfil de navegador escolhido ao importar cookies do disco (Chrome, Ardia, Firefox…); falha só faz esquecer.
+pub fn cookie_source() -> Option<String> {
+    std::fs::read_to_string(dir()?.join("cookie-source")).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+pub fn remember_cookie_source(label: &str) {
+    if let Some(dir) = dir() { let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("cookie-source"), label)); }
 }
 
 /// Ordem escolhida na lista de Contas, no formato do `cp_accounts_sort` do web; ilegível volta à ordem padrão. Bloqueantes.

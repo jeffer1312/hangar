@@ -5,7 +5,7 @@ onde: todos
 experimente: Em Custos, no limite semanal, toque em "Ver o que gastou desde a renovação" numa conta.
 animacao: custos-desde-renovacao
 ancora: costs-week-renewal
-app: 8
+app: 9
 ---
 
 Cada conta do limite semanal ganhou um botão que mostra a página de Custos só com o uso dela, a partir do minuto em que a semana renovou, somado entre as suas máquinas.

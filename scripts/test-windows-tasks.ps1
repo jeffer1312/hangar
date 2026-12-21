@@ -503,25 +503,34 @@ try {
         Assert ('start' -notin $script:events) "Duplicou processo: $scenario"
         Assert ($script:task.Settings.RestartCount -eq 3) "Perdeu recuperacao automatica: $scenario"
     }
-    $lockJob = Start-Job {
-        $mutex = New-Object Threading.Mutex($false, 'Local\HangarInstall')
-        try {
+    # Trava ocupada por outro dono recusa antes de parar algo, com a linha fixa para a volta nao reiniciar.
+    # O dono e outra thread: o Mutex e da thread, e evento com nome nao existe no PowerShell do Linux.
+    foreach ($trava in @('HangarInstall', 'HangarRestart-hangar-backend')) {
+        $travou = New-Object Threading.ManualResetEventSlim($false)
+        $solta = New-Object Threading.ManualResetEventSlim($false)
+        $dono = [powershell]::Create().AddScript({
+            param($trava, $travou, $solta)
+            $mutex = New-Object Threading.Mutex($false, "Local\$trava")
             [void]$mutex.WaitOne()
-            Write-Output 'locked'
-            Start-Sleep -Seconds 20
-        } finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
-    }
-    try {
-        foreach ($attempt in 1..100) {
-            if ('locked' -in @(Receive-Job $lockJob -Keep)) { break }
-            [Threading.Thread]::Sleep(50)
+            try { $travou.Set(); [void]$solta.Wait(60000) }
+            finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
+        }).AddArgument($trava).AddArgument($travou).AddArgument($solta)
+        $donoRodando = $dono.BeginInvoke()
+        try {
+            Assert ($travou.Wait(30000)) "Dono de teste nao adquiriu a exclusao $trava"
+            Reset-State
+            $failed = $null
+            $linhas = @()
+            try { Restart-HangarTasks 'C:\repo' 8765 0 | ForEach-Object { $linhas += "$_" } } catch { $failed = "$_" }
+            Assert ($failed -match 'em andamento' -and -not $script:events.Count) "Reinicio do atualizador interferiu com $trava em outro processo: $failed"
+            Assert ('hangar-reinicio: recusado antes de parar' -in $linhas) "Trava $trava ocupada sem a linha fixa da recusa"
+        } finally {
+            $solta.Set()
+            $soltou = $donoRodando.AsyncWaitHandle.WaitOne(30000)
+            $dono.Dispose(); $travou.Dispose(); $solta.Dispose()
+            Assert $soltou "Dono de teste nao soltou a exclusao $trava"
         }
-        Assert ('locked' -in @(Receive-Job $lockJob -Keep)) 'Processo de teste nao adquiriu a exclusao'
-        Reset-State
-        $failed = $null
-        try { Restart-HangarTasks 'C:\repo' 8765 0 } catch { $failed = "$_" }
-        Assert ($failed -match 'em andamento' -and -not $script:events.Count) "Reinicio do atualizador interferiu com instalacao em outro processo: $failed"
-    } finally { Remove-Job $lockJob -Force }
+    }
     # Com -Retry (antes da parada) a leitura que estoura o prazo tenta de novo uma vez; sem ele, nao.
     $table = @((Row 1 0 'System' ''))
     function Read-HangarProcessJob([int]$seconds) {

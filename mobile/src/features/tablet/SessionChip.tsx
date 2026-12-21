@@ -19,7 +19,7 @@ import { StateDot } from '../../ui/StateDot';
 import { accountChip } from '../sessions/accountChip';
 import { AccountGlyph } from '../sessions/SessionPlate';
 import { Flash, lookOf, moreParts, nodeOf, RowLines, type Part, type Parts } from '../sessions/rowParts';
-import { readSessionSummary } from '../sessions/keptSummary';
+import { readSessionSummary, useCoordinationSummary } from '../sessions/keptSummary';
 import { useRowLayoutNow, type RowFlash } from '../../stores/rowLayout';
 import { Sheet } from '../../ui/Sheet';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
@@ -98,6 +98,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const meta = doing ?? (full ? [folder && folder !== session.name ? folder : null, branch, ahead > 0 || behind > 0 ? m.git_sync_titulo({ ahead, behind }) : null].filter(Boolean).join(', ') : '');
   const aria = `${session.name}, ${description(session)}${label ? `, ${label.trim()}` : ''}${meta ? `, ${meta}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${subagentsLabel ? `, ${subagentsLabel}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${full && session.headless ? `, ${m.criar_modo_exec_headless()}` : ''}`;
   const chosen = useRowLayoutNow();
+  useCoordinationSummary(session);
   // O Completo/Compacto da barra manda na faixa sob o nome, como sempre mandou.
   const view = useMemo(() => layout ?? alignTabs(chosen, full).tabs, [layout, chosen, full]);
   const stateApart = view.state === 'end' || view.state === 'text';

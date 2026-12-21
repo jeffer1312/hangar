@@ -78,7 +78,16 @@ impl Hangar {
         };
         let relations: Vec<String> = members.iter().map(|(t, s)| relation(t, s)).collect();
         // A conversa aberta já está na tela: o painel mostra só os outros membros.
-        let mut others: Vec<usize> = (0..members.len()).filter(|&i| members[i].0 != current).collect();
+        // Com a Nova coordenação (Beta) ligada, as filhas ligadas a esta conversa migram para a pílula flutuante;
+        // a faixa fica apenas para pares horizontais e demais participantes de grupos mistos.
+        let coord_beta = self.coordination_beta_enabled();
+        let mut others: Vec<usize> = (0..members.len())
+            .filter(|&i| {
+                let (t, s) = &members[i];
+                *t != current && !(coord_beta && t.server == current.server && s.linked_by.as_deref() == Some(current.name.as_str()))
+            })
+            .collect();
+        if others.is_empty() && away.is_empty() { return None; }
         // Com rolagem, quem pede resposta e quem trabalha vem primeiro; o nome desempata.
         if others.len() > LIST_ROWS { others.sort_by_key(|&i| rank(tone(members[i].1.shown_state()))); }
         let expanded = self.linked_children_open.contains(&current);
