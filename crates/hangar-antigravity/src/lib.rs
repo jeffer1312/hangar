@@ -3,6 +3,7 @@
 //! Nada aqui lê o token do `agy` nem fala com o Google por conta própria: quem autentica é sempre o binário oficial.
 
 pub mod acp;
+pub mod call;
 pub mod env;
 pub mod form;
 pub mod hooks;

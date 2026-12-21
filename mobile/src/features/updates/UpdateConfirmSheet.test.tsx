@@ -41,6 +41,7 @@ vi.mock('./PendingQuestionPillAnimation', () => ({ PendingQuestionPillAnimation:
 vi.mock('./LimitSwitchAnimation', () => ({ LimitSwitchAnimation: () => null }));
 vi.mock('./AntigravityExtraAccountAnimation', () => ({ AntigravityExtraAccountAnimation: () => null }));
 vi.mock('./AssistantAnimation', () => ({ AssistantAnimation: () => null }));
+vi.mock('./AgentNumberAnimation', () => ({ AgentNumberAnimation: () => null, AgentCallAnimation: () => null }));
 vi.mock('./RenameSuggestionAnimation', () => ({ RenameSuggestionAnimation: () => null }));
 vi.mock('./CodexActivityAnimation', () => ({ CodexActivityAnimation: () => null }));
 vi.mock('./CompactIdleAnimation', () => ({ CompactIdleAnimation: () => null }));

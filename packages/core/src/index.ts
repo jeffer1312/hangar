@@ -109,6 +109,7 @@ export * from './bench';
 export * from './dream';
 export * from './dreamProjects';
 export * from './assistant';
+export * from './zap';
 export * from './assistantPending';
 export * from './assistantSuggestion';
 export * from './sessionMentions';

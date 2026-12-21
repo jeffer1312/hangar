@@ -680,6 +680,11 @@ impl Hangar {
         self.assistant.machines.iter().find(|m| &m.key == key)
     }
 
+    /// A máquina dona (chave, nome e API), para a tela do WhatsApp, que grava a configuração do Assistente fora desta página.
+    pub(super) fn assistant_owner_api(&self) -> Option<(String, String, Api)> {
+        self.assistant_owner().map(|m| (m.key.clone(), m.label.clone(), m.api.clone()))
+    }
+
     fn assistant_view(&self) -> View<'_> {
         let a = &self.assistant;
         if a.machines.is_empty() { return View::NoMachine; }
@@ -988,7 +993,7 @@ impl Hangar {
         self.assistant.input.clone().map(AnyInputState::Textarea)
     }
 
-    fn assistant_failure(error: &Failure) -> String {
+    pub(super) fn assistant_failure(error: &Failure) -> String {
         match error.code.as_deref() {
             Some("assistant_disabled") => tr("assistant_err_disabled"),
             Some("assistant_card_stale") => tr("assistant_err_stale"),

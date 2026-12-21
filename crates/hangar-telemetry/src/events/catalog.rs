@@ -433,6 +433,13 @@ pub const WARN_CODES: &[&str] = &[
     "assistant_owner_request_already_used", "assistant_owner_request_consume_failed", "assistant_owner_request_no_message", "assistant_owner_request_unmatched", "assistant_owner_request_unread", "assistant_send_uncertain", "assistant_slack_channel_unreadable", "assistant_watched_rename_failed",
     "assistant_round_failed", "assistant_round_panicked", "assistant_snooze_wake_failed", "assistant_card_expiry_wake_failed", "assistant_supersede_failed", "assistant_journal_write_failed", "assistant_pending_notify_twice", "assistant_snooze_unreadable", "assistant_send_failed", "assistant_tools_unreadable",
     "assistant_unavailable",
+    "assistant_call_transcript_missing", "assistant_call_voice_unsaved", "assistant_call_replaced", "assistant_call_fallback_unsent",
+    "assistant_call_voice_read_panicked", "assistant_call_voice_unreadable", "assistant_zap_finish_later", "assistant_zap_hold_lost",
+    "assistant_call_transcript_unsaved", "assistant_messages_refused", "assistant_zap_ask_uncertain", "assistant_zap_ask_failed",
+    "assistant_zap_state_unread", "assistant_zap_events_lagged", "assistant_zap_owner_unread", "assistant_zap_inbox_full",
+    "assistant_zap_claim_failed", "assistant_zap_decision_reply_failed", "assistant_zap_gone", "assistant_zap_unknown_request",
+    "assistant_zap_off_reply_failed", "assistant_zap_finish_failed", "assistant_zap_notify_failed", "agent_call_stop_failed",
+    "agent_call_file_left",
 ];
 
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.
@@ -468,7 +475,7 @@ pub const WARN_MODULES: &[&str] = &[
     "watchdog", "whatsapp", "whatsapp_outbox", "whatsapp_update", "work_review", "work_review_watch", "workflows",
     "workspace", "workspace_http", "workspace_routes", "worktree_context", "worktree_fetch", "worktree_policy",
     "worktree_routes", "telemetry_log", "telemetry_names", "telemetry_scrub", "orgs", "org", "webhooks",
-    "assistant",
+    "assistant", "agent_call", "agy_mic", "webrtc", "zap", "zap_update",
 ];
 
 /// Rotas que os apps chamam e que não têm nome próprio em `FEATURE_ROUTES`/`CLIENT_READS`: o modelo (`{}` é um
@@ -684,4 +691,10 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/assistant/pendings", "assistant.pendings"), ("/api/assistant/pendings/{}/resolve", "assistant.pendings.resolve"),
     ("/api/assistant/pendings/{}/snooze", "assistant.pendings.snooze"), ("/api/assistant/pendings/{}/mute", "assistant.pendings.mute"),
     ("/api/assistant/uploads", "assistant.uploads"), ("/api/assistant/uploads/{}", "assistant.uploads.item"), ("/api/assistant/overview", "assistant.overview"),
+    ("/api/assistant/whatsapp", "assistant.whatsapp"), ("/api/assistant/whatsapp/watched", "assistant.whatsapp.watched"),
+    ("/api/assistant/whatsapp/unignore", "assistant.whatsapp.unignore"),
+    ("/api/zap", "zap"), ("/api/zap/install", "zap.install"), ("/api/zap/account", "zap.account"), ("/api/zap/update", "zap.update"),
+    ("/api/zap/pair", "zap.pair"), ("/api/zap/disconnect", "zap.disconnect"), ("/api/zap/pause", "zap.pause"),
+    ("/api/zap/resume", "zap.resume"), ("/api/zap/uninstall", "zap.uninstall"), ("/api/zap/allowed", "zap.allowed"),
+    ("/api/zap/chats", "zap.chats"),
 ];

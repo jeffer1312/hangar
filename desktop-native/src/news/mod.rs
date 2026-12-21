@@ -4,6 +4,8 @@ mod video;
 pub(crate) use video::{ICON_PLAY, NewsVideo, hosted_media, slot as video_slot};
 
 mod account_tags;
+mod agent_call;
+mod agent_number;
 mod api_keys;
 mod assistant;
 mod agy_account;
@@ -252,6 +254,8 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "api-keys" => Some(api_keys::render),
         "aviso-login-vencendo" => Some(login_expiring::render),
         "assistente" => Some(assistant::render),
+        "numero-de-agente" => Some(agent_number::render),
+        "ligacao-do-assistente" => Some(agent_call::render),
         "usage-card-by-harness" => Some(usage_card_harnesses::render),
         "bancada-de-agentes" => Some(bench::render),
         _ => None,
