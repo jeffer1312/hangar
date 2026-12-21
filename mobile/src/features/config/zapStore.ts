@@ -176,9 +176,9 @@ export const useZapStore = create<ZapStore>((set, get) => {
   return {
     ...blank({ id: '', label: '', baseUrl: '', token: '' } as Server),
     serverKey: '',
-    reset: (s) => { if (!same(s)) set(blank(s)); },
+    reset: (s) => { if (!same(s)) { pollMisses = 0; set(blank(s)); } },
     select: (s, number) => {
-      if (!same(s)) set(blank(s));
+      if (!same(s)) { pollMisses = 0; set(blank(s)); }
       set({ number });
     },
     loadZap,
