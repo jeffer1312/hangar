@@ -2056,10 +2056,12 @@ em cima, corte com rolagem por dentro e moldura azul ao clicar. No nativo:
   `setDefaultBackgroundColorOverride`. Com fundo liso, o `PAGE_CONTRAST` pinta o `html` transparente com a cor da conversa.
 - **`--background` é sempre a cor real, nunca `transparent`.** A página também a usa em texto: na Textura, os números
   escritos com `color:var(--background)` dentro das barras de um gráfico sumiam. Vale no servidor (padrões e print do
-  rascunho), no nativo, no Expo e na PWA; quem deixa a conversa aparecer atrás é o CSS base, que não pinta o `html`. No
-  nativo, sobre Folha, Textura e Luz, o `html`/`body` que se pinta com essa cor também fica transparente.
-- **Sem título nem barra.** Tela cheia e recolher ficam sobre o canto e aparecem com o ponteiro na página ou o foco
-  do teclado neles. O site (modo `url`) mantém a faixa, que diz o endereço. A moldura de foco só aparece pelo teclado.
+  rascunho), no nativo, no Expo e na PWA; quem deixa a conversa aparecer atrás é o CSS base, que não pinta o `html`. O
+  `html`/`body` que se pinta com essa cor é marcado pela ponte (`data-hangar-bare`) e também fica transparente.
+- **A folga de 8 px do `html` é só nos lados.** Em cima e embaixo, somava a um `body` de `100vh`: a página pedia mais
+  altura a cada resize e a moldura crescia até o teto.
+- **Sem título nem barra.** Tela cheia e recolher ficam numa faixa vazia acima da página e aparecem com o ponteiro na
+  página ou o foco do teclado neles; sobre a página, tapavam o botão que ela tivesse no canto. O site (modo `url`) mantém a faixa, que diz o endereço. A moldura de foco só aparece pelo teclado.
 - **A página cresce com o conteúdo, até 4000 px; só o site segue os 75% da coluna.** Medido no Linux, escala 1, com
   animação contínua ocupando a página: 60 quadros/s até 1200 px de altura, 47 em 2000 e 23 em 4000. Página parada custa
   um quadro. O lado do quadro fica em até 6000 px (`FRAME_MAX`), o que encurta o teto em escala alta; no Windows, em fator
@@ -2067,7 +2069,7 @@ em cima, corte com rolagem por dentro e moldura azul ao clicar. No nativo:
   vez de ficar cortado. O servidor continua medindo e tirando o print até 2000.
 - **`--surface` é a caixa da conversa (`theme::boxed`)**, não a cor da barra lateral, que no tema de contraste é preta e
   apagava os cartões da página.
-- **Falha seguida de página publicada no mesmo turno não vira aviso**: o agente já corrigiu, e a chamada recusada fica
+- **Falha seguida da página de mesmo título no mesmo turno não vira aviso**: o agente já corrigiu, e a chamada recusada fica
   como linha comum.
 - Com imagem ou área de trabalho no fundo continua o fundo liso com margem da decisão de 12/11/2026.
 

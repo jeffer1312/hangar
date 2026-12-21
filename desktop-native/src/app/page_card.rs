@@ -121,11 +121,15 @@ pub fn page_failure(tool_name: &str, result: &str) -> Option<String> {
     Some(if cut { format!("{text}…") } else { text.to_owned() })
 }
 
-/// O agente corrigiu a chamada no mesmo turno e a página saiu: a recusa anterior não vira aviso, segue como chamada comum.
-/// Casa pela chamada, porque o resultado nem sempre repete o nome da ferramenta.
-fn retried(after: &[ChatEvent]) -> bool {
+fn call_title(call: &ChatEvent) -> &str {
+    call.tool_input.as_ref().and_then(|i| i.get("title")).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// O agente corrigiu a chamada no mesmo turno e a página de mesmo título saiu: a recusa anterior não vira aviso, segue
+/// como chamada comum. Casa pela chamada, porque o resultado nem sempre repete o nome da ferramenta.
+fn retried(title: &str, after: &[ChatEvent]) -> bool {
     let turn = || after.iter().take_while(|e| e.kind != "user_msg" || e.queued());
-    turn().filter(|call| call.kind == "tool_use" && call.tool_use_id.is_some() && conversation::is_page_call(call.tool_name.as_deref())).any(|call| {
+    turn().filter(|call| call.kind == "tool_use" && call.tool_use_id.is_some() && conversation::is_page_call(call.tool_name.as_deref()) && call_title(call) == title).any(|call| {
         turn().find(|e| e.kind == "tool_result" && e.tool_use_id == call.tool_use_id)
             .and_then(|e| page_from_result(call.tool_name.as_deref()?, e.result.as_deref()?)).is_some()
     })
@@ -699,9 +703,14 @@ const PAGE_CONTRAST: &str = r#"(()=>{
         return s.backgroundImage!=="none"||!/(?:^rgba\(.+,|\/)\s*0\)$/.test(s.backgroundColor);
     };
     const root=document.documentElement;
+    delete root.dataset.hangarSolid;
     // Página que se declara transparente: com `color-scheme: dark` o Chromium pinta o cinza dele, não a cor da conversa.
-    if(solid&&!painted(root)&&!painted(body))sheet.insertRule("html{background-color:"+plain+"!important}",sheet.cssRules.length);
-    // Sobre a Folha, a Textura ou a imagem, a página que se pinta com o nosso `--background` deixa a conversa aparecer.
+    // Sem `!important`: a página que troca o próprio fundo depois continua vencendo.
+    if(solid&&!painted(root)&&!painted(body)){
+        root.dataset.hangarSolid="";
+        sheet.insertRule("html[data-hangar-solid]{background-color:"+plain+"}",sheet.cssRules.length);
+    }
+    // Servidor antigo pinta o `html` com o nosso `--background`: sobre a Folha ou a Textura, a conversa tem de aparecer.
     if(!solid)for(const [el,name] of [[root,"html"],[body,"html body"]]){
         if(getComputedStyle(el).backgroundColor===plain)sheet.insertRule(name+"{background-color:transparent!important}",sheet.cssRules.length);
     }
@@ -772,8 +781,8 @@ impl Hangar {
         let call = &self.chat.events[tool.call];
         let result = self.chat.events[tool.result?].result.clone().unwrap_or_default();
         let received = page_failure(call.tool_name.as_deref()?, &result)?;
-        if retried(&self.chat.events[tool.call + 1..]) { return None; }
-        let title = call.tool_input.as_ref().and_then(|i| i.get("title")).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let title = call_title(call).to_owned();
+        if retried(&title, &self.chat.events[tool.call + 1..]) { return None; }
         Some(v_flex().id(SharedString::from(format!("page-failed-{}", call.id))).py(px(12.)).gap_1().role(Role::Alert)
             .child(div().text_size(px(13.)).text_color(theme::warning()).whitespace_normal().child(tr_shared("page_error", &[("title", &title)])))
             .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(received))
@@ -1249,19 +1258,19 @@ impl Hangar {
             // A imagem e a altura estimada vêm da largura real da coluna, não só da página viva.
             let measure = canvas(|_, _, _| {}, move |bounds, _, window, _| record_width(&width_cell, bounds, window)).absolute().inset_0();
             let outside = tr_shared("page_open_browser", &[]);
-            let tools = page_tools(&id, h_flex()
+            let buttons = h_flex()
                 .child(Button::new(SharedString::from(format!("page-open-{id}"))).ghost().xsmall().icon(IconName::ExternalLink)
                     .tooltip(outside.clone()).accessibility_label(outside)
                     .on_click(cx.listener(move |this, _, _, cx| this.open_page_in_browser(open.clone(), cx))))
                 .children(full.then(|| fullscreen_button(&id, cx)))
-                .child(toggle_button(&id, false, cx)));
+                .child(toggle_button(&id, false, cx));
             let picture = match (view.state, image, view.no_image) {
                 (_, _, true) => note(tr_shared("page_no_image", &[])),
                 (_, Some(image), _) => div().w_full().h(height).child(img(image).size_full().object_fit(ObjectFit::Contain)),
                 _ => div().w_full().h(height).child(loading()),
             };
             // Medida dentro do fundo liso, como a da página viva: as duas gravam a mesma largura.
-            return backed(div().relative().w_full().group(PAGE_GROUP).child(measure).child(picture).child(tools)).into_any_element();
+            return page_frame(&id, buttons, backed(div().relative().w_full().child(measure).child(picture)));
         }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
@@ -1342,7 +1351,7 @@ impl Hangar {
             let buttons = h_flex().children(full.then(|| fullscreen_button(&id, cx))).child(toggle_button(&id, false, cx));
             // O site mostra onde está; a página faz parte da resposta e não ganha título nem barra.
             let Some(at) = site else {
-                return backed(div().relative().w_full().group(PAGE_GROUP).child(card).child(page_tools(&id, buttons))).into_any_element();
+                return page_frame(&id, buttons, backed(card));
             };
             let panel = panel.unwrap_or_else(|| at.clone());
             let strip = h_flex().gap_2()
@@ -1367,12 +1376,22 @@ fn backed(page: impl IntoElement) -> Div {
 
 const PAGE_GROUP: &str = "page-card";
 
-/// Botões da página sobre o canto dela: aparecem com o ponteiro na página ou o foco do teclado neles.
-fn page_tools(id: &str, buttons: Div) -> impl IntoElement {
-    div().id(SharedString::from(format!("page-tools-{id}"))).absolute().top(px(6.)).right(px(6.)).focusable().occlude()
-        .p(px(2.)).rounded(px(8.)).border_1().border_color(theme::border()).bg(theme::elevated())
-        .opacity(0.).group_hover(PAGE_GROUP, |s| s.opacity(1.)).hover(|s| s.opacity(1.)).in_focus(|s| s.opacity(1.))
-        .child(buttons)
+/// A página com os botões dela numa faixa vazia por cima: sobre a página eles tapariam o que ela tem no canto.
+fn page_frame(id: &str, buttons: Div, page: Div) -> AnyElement {
+    v_flex().w_full().group(PAGE_GROUP).child(PageTools { id: SharedString::from(format!("page-tools-{id}")), buttons }).child(page).into_any_element()
+}
+
+/// Aparecem com o ponteiro na página ou o foco do teclado num deles.
+#[derive(IntoElement)]
+struct PageTools { id: SharedString, buttons: Div }
+
+impl RenderOnce for PageTools {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle()).read(cx).clone();
+        let focused = focus.contains_focused(window, cx);
+        h_flex().id(self.id).track_focus(&focus).w_full().justify_end().opacity(if focused { 1. } else { 0. })
+            .group_hover(PAGE_GROUP, |s| s.opacity(1.)).child(self.buttons)
+    }
 }
 
 fn fullscreen_button(id: &str, cx: &mut Context<Hangar>) -> Button {
@@ -1400,19 +1419,20 @@ mod tests {
 
     #[test]
     fn a_refused_page_published_in_the_same_turn_is_not_a_failure() {
-        use crate::chat::ChatEvent;
+        use crate::api::dto::ChatEvent;
         let ev = |kind: &str, id: &str, name: Option<&str>, result: Option<&str>| ChatEvent {
-            kind: kind.into(), tool_use_id: Some(id.into()), tool_name: name.map(Into::into), result: result.map(Into::into), ..Default::default()
+            tool_input: Some(serde_json::json!({ "title": "Custos" })), kind: kind.into(), tool_use_id: Some(id.into()), tool_name: name.map(Into::into), result: result.map(Into::into), ..Default::default()
         };
         let page = r#"{"hangar_page":{"id":"p2","title":"T","height":null,"heights":{}}}"#;
         let call = || ev("tool_use", "b", Some("mcp__hangar__html_render"), None);
         // O resultado do Claude vem sem o nome da ferramenta.
         let fixed = [ev("tool_result", "a", None, Some("erro_pagina_invalida")), call(), ev("tool_result", "b", None, Some(page))];
-        assert!(retried(&fixed));
-        assert!(!retried(&fixed[..2]), "ainda sem resposta");
-        assert!(!retried(&[call(), ev("tool_result", "b", None, Some("erro_pagina_invalida"))]));
-        assert!(!retried(&[ev("user_msg", "u", None, None), call(), ev("tool_result", "b", None, Some(page))]), "outro turno");
-        assert!(!retried(&[ev("tool_use", "b", Some("Bash"), None), ev("tool_result", "b", None, Some(page))]), "outra ferramenta");
+        assert!(retried("Custos", &fixed));
+        assert!(!retried("Prazos", &fixed), "outra página");
+        assert!(!retried("Custos", &fixed[..2]), "ainda sem resposta");
+        assert!(!retried("Custos", &[call(), ev("tool_result", "b", None, Some("erro_pagina_invalida"))]));
+        assert!(!retried("Custos", &[ev("user_msg", "u", None, None), call(), ev("tool_result", "b", None, Some(page))]), "outro turno");
+        assert!(!retried("Custos", &[ev("tool_use", "b", Some("Bash"), None), ev("tool_result", "b", None, Some(page))]), "outra ferramenta");
     }
 
     #[test]

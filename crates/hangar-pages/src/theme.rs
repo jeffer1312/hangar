@@ -16,9 +16,12 @@ const LIGHT: &str = "--background:#f8f6f2;--foreground:#221d1b;--muted-foregroun
 const COMMON: &str = "--radius:10px;--font-sans:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",system-ui,sans-serif;\
 --font-mono:\"JetBrains Mono\",ui-monospace,\"SF Mono\",monospace;";
 /// Sem cor de fundo: a conversa aparece atrás, e o `--background` fica sendo cor de verdade, que a página usa em texto.
-/// Os 8 px do `html` são folga para sombra, contorno de foco e canto de cartão não saírem cortados na borda da moldura.
+/// A página que pinta o `html`/`body` com ele ganha a marca `data-hangar-bare` da ponte e também deixa a conversa aparecer.
+/// Os 8 px dos lados são folga para sombra, contorno de foco e canto de cartão não saírem cortados. Só dos lados: em
+/// cima e embaixo eles somavam a um `body` de `100vh`, e a moldura crescia sozinha até o teto.
 const BASE: &str = "html{color:var(--foreground);font:14px/1.5 var(--font-sans);\
-padding:8px;box-sizing:border-box;-webkit-font-smoothing:antialiased;scrollbar-width:none}html::-webkit-scrollbar{display:none}body{margin:0}";
+padding:0 8px;box-sizing:border-box;-webkit-font-smoothing:antialiased;scrollbar-width:none}html::-webkit-scrollbar{display:none}body{margin:0}\
+html[data-hangar-bare],body[data-hangar-bare]{background-color:transparent}";
 /// Nomes comuns de tema de componente, derivados das cores-base: seguem o tema do app e a troca dele. Especificidade
 /// zero: a página e o cliente sobrescrevem. O `-foreground` de cada cor de estado é o texto sobre ela e mora nos
 /// esquemas (escuro sobre as cores claras do tema escuro, branco sobre as escuras do claro); sobre a superfície suave o
@@ -71,7 +74,13 @@ const u=a.href;if(!/^https?:/i.test(u))return;e.preventDefault();
 send({jsonrpc:"2.0",method:"ui/open-link",params:{url:u,ctrlKey:e.ctrlKey,metaKey:e.metaKey}})},true);
 const apply=p=>{const v=(p&&p.styles&&p.styles.variables)||{};const t=p&&p.theme==="light"?"light":"dark";
 const css=Object.entries(v).filter(([k])=>/^--[a-z0-9-]+$/.test(k)).map(([k,x])=>k+":"+String(x).replace(/[;{}<]/g,"")).join(";");
-const el=document.getElementById("hangar-theme");if(el)el.textContent=":root{color-scheme:"+t+";"+(el.dataset[t]||"")+css+"}"+el.dataset.base};
+const el=document.getElementById("hangar-theme");if(el)el.textContent=":root{color-scheme:"+t+";"+(el.dataset[t]||"")+css+"}"+el.dataset.base;bare()};
+const bare=()=>{const s=document.getElementById("hangar-theme"),d=document.documentElement,b=document.body;if(!s||!b)return;
+for(const e of[d,b])delete e.dataset.hangarBare;const v=getComputedStyle(d).getPropertyValue("--background").trim();
+if(![...s.textContent.matchAll(/--background:([^;}]+)/g)].some(m=>m[1].trim()===v))return;
+const p=document.createElement("i");p.style.color=v;d.append(p);const c=getComputedStyle(p).color;p.remove();
+for(const e of[d,b]){const g=getComputedStyle(e);if(g.backgroundImage==="none"&&g.backgroundColor===c)e.dataset.hangarBare=""}};
+document.readyState==="loading"?document.addEventListener("DOMContentLoaded",bare):bare();
 window.__hangarApply=apply;addEventListener("message",e=>{const d=e.data;if(d&&d.method==="ui/notifications/host-context-changed")apply(d.params)})})();"#;
 
 /// Página de tema próprio sem fundo pintado e com texto claro: no branco do navegador ela some. Ganha o fundo do tema
@@ -324,7 +333,7 @@ mod tests {
             let (r, g, b) = theme.backdrop();
             assert!(colors.contains(&format!("--background:#{r:02x}{g:02x}{b:02x};")), "{theme:?}");
         }
-        assert!(!BASE.contains("background"), "a conversa aparece atrás");
+        assert!(!BASE.contains("var(--background)"), "a conversa aparece atrás");
     }
 
     #[test]
