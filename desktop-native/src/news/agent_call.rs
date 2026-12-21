@@ -38,7 +38,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     } else {
         (CallVoice::Gemini, app::whatsapp_call_gemini_note())
     };
-    let card = app::whatsapp_call_card(Some(voice), false, detail, f.urgent, |option, _| option.tab_stop(false), |_, _, _| {}, window, cx);
+    let card = app::whatsapp_call_card(Some(voice), false, None, detail, f.urgent, |option, _| option.tab_stop(false), |_, _, _| {}, window, cx);
     let stage = div().id("news-agent-call").relative().w(width).rounded(px(12.)).overflow_hidden();
     // Miniatura só leitura: nada responde ao mouse.
     let shield = div().absolute().top_0().left_0().size_full().block_mouse_except_scroll();

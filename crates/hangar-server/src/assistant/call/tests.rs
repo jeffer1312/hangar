@@ -10,12 +10,12 @@ use std::time::Duration;
 use chrono::{DateTime, TimeZone, Utc};
 use hangar_api::assistant::{CallVoice, PendingKind, Settings};
 use hangar_assistant::{JOURNAL_INDEX_MAX, JournalEntry, JournalStatus, Store, Track};
-use hangar_zap::{CallDirection, CallEnd, CallLine, CallMode, CallStart, OwnerCallResult, Speaker, TranscriptLine, VoiceEngine, ZapClient};
+use hangar_zap::{CallDirection, CallEnd, CallLine, CallMode, CallStart, LiveVoice, OwnerCallResult, Speaker, TranscriptLine, VoiceEngine, ZapClient};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 use super::context::{self, MESSAGE, Prepared};
-use super::{AssistantVoice, Job, MESSAGE_FALLBACK, QUOTE_CUT, Talk, Transcript, call_owner, codex, finish, gemini};
+use super::{AssistantVoice, Job, MESSAGE_FALLBACK, OnAir, QUOTE_CUT, Talk, Transcript, call_owner, codex, finish, gemini};
 use crate::assistant::zap::OwnerNotice;
 use crate::routes::AppState;
 
@@ -102,7 +102,8 @@ struct Seen {
     unbridged: AtomicUsize,
 }
 
-/// O `zap serve` da conta de agente nas rotas da ligação: `/agente/ligar` atende e a transcrição grava.
+/// O `zap serve` da conta de agente nas rotas da ligação: `/agente/ligar` atende, a transcrição grava e a agenda conhece
+/// quem não é o dono.
 struct FakeZap {
     _dir: tempfile::TempDir,
     socket: PathBuf,
@@ -151,6 +152,10 @@ async fn zap_route(axum::extract::State(seen): axum::extract::State<Arc<Seen>>, 
         "/agente/ligar" => (StatusCode::OK, json!({"resultado": "atendida", "id": "C9"})),
         "/agente/chamadas/transcricao" => (StatusCode::OK, json!({"ok": true})),
         "/agente/enviar" => (StatusCode::OK, json!({"id": "3EB0HERMES01", "em": "2026-12-20T12:00:00-03:00"})),
+        "/contatos" => (StatusCode::OK, json!({"contatos": [
+            {"jid": "190000000000012@lid", "nome": "  ", "numero": "5511999990012"},
+            {"jid": "190000000000012@lid", "nome": "Bruno Fictício", "numero": "5511999990012"},
+        ]})),
         _ => (StatusCode::NOT_FOUND, json!({"erro": "rota desconhecida"})),
     };
     axum::response::Response::builder().status(status).header("content-type", "application/json")
@@ -236,7 +241,8 @@ async fn call_message_goes_through_the_gemini_voice_even_with_codex_chosen() {
     let (line, _heard, speech) = CallLine::standalone();
     let (_end, ended) = watch::channel(None);
 
-    tokio::time::timeout(CEILING, job.run(call_from(OTHER, CallMode::Message), line, ended)).await.expect("a ligação terminou");
+    let run = job.run(call_from(OTHER, CallMode::Message), line, ended, Arc::default(), Arc::default());
+    tokio::time::timeout(CEILING, run).await.expect("a ligação terminou");
 
     assert_eq!(opened.load(Ordering::SeqCst), 0, "o recado não sobe o app-server do Codex");
     assert!(speech.hang_up_requested(), "sem a voz, a ligação desliga");
@@ -557,4 +563,71 @@ async fn call_started_and_ended_return_before_the_call_work() {
     drop(held);
     let told = tokio::time::timeout(CEILING, notices.recv()).await.expect("a ligação não terminou").expect("aviso ao dono");
     assert!(told.contains("5511999990012"), "{told}");
+    assert!(crate::zap_update::manager(st).live_call().is_none(), "a ligação que acabou antes da vez não fica na tela");
+}
+
+/// A ligação no ar aparece na tela do número de agente com a voz que atende, o modo e o nome da agenda do zap (o `@lid`
+/// com o número vale), e soltar o anúncio a tira.
+#[tokio::test]
+async fn call_on_air_shows_on_the_agent_screen_with_the_contact_name() {
+    let scene = scene();
+    let st = &scene.st;
+    let zap = FakeZap::start().await;
+    let screen = crate::zap_update::manager(st);
+
+    let on_air = OnAir::announce(st, &zap.client(), &call_from(OTHER, CallMode::Message), CallVoice::Gemini, now());
+    let live = screen.live_call().expect("a ligação no ar aparece");
+    assert_eq!((live.contact.as_str(), live.started_at, live.voice, live.mode), (OTHER, now(), LiveVoice::Gemini, CallMode::Message));
+    let named = async {
+        while screen.live_call().is_some_and(|call| call.name.is_empty()) {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(CEILING, named).await.expect("o nome da agenda chegou");
+    assert_eq!(screen.live_call().map(|call| call.name).as_deref(), Some("Bruno Fictício"));
+    drop(on_air);
+    assert!(screen.live_call().is_none(), "soltar o anúncio tira a ligação da tela");
+}
+
+/// Até uma ligação aparecer na tela do número de agente.
+async fn on_screen(screen: &hangar_zap::ZapManager) {
+    while screen.live_call().is_none() {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// A ligação que espera a vez (a anterior ainda salva a transcrição) já aparece na tela, e o desligar a acha. Depois de a
+/// voz parar e pedir o desligar, que ainda toca a fala que sobrou, a tira fica até o `ended` da ponte; sem ele, o motor
+/// solto (a ponte parou) a tira.
+#[tokio::test]
+async fn call_on_air_shows_while_it_waits_its_turn_and_stays_until_the_bridge_ends_it() {
+    // Sem `agy` no PATH: a voz do recado para logo e pede o desligar.
+    let scene = scene_with(|st| {
+        st.accounts.env.base.insert("PATH".to_owned(), String::new());
+    });
+    let st = &scene.st;
+    store(st).save_settings(Settings { watch_waiting: true, ..Settings::default() }, now()).unwrap();
+    let zap = FakeZap::start().await;
+    let screen = crate::zap_update::manager(st);
+    let (notice, mut notices) = notices();
+    let voice = AssistantVoice::new(st, zap.client(), notice);
+
+    let held = voice.turn.clone().lock_owned().await;
+    let (line, _heard, speech) = CallLine::standalone();
+    voice.started(call_from(OTHER, CallMode::Message), line);
+    tokio::time::timeout(CEILING, on_screen(&screen)).await.expect("a ligação que espera a vez aparece na tela");
+    drop(held);
+    let told = tokio::time::timeout(CEILING, notices.recv()).await.expect("a voz parou").expect("aviso ao dono");
+    assert!(told.contains("agent_call_no_agy"), "{told}");
+    assert!(speech.hang_up_requested(), "a voz que parou pede o desligar");
+    assert!(screen.live_call().is_some(), "a tira fica enquanto o desligar toca a fala que sobrou");
+    voice.ended("C1", CallEnd::ByEngine);
+    assert!(screen.live_call().is_none(), "o ended da ponte a tira");
+
+    let (line, _heard, _speech) = CallLine::standalone();
+    voice.started(CallStart { id: "C2".into(), ..call_from(OTHER, CallMode::Message) }, line);
+    tokio::time::timeout(CEILING, on_screen(&screen)).await.expect("a ligação seguinte aparece na tela");
+    tokio::time::timeout(CEILING, notices.recv()).await.expect("a voz parou").expect("aviso ao dono");
+    drop(voice);
+    assert!(screen.live_call().is_none(), "o motor solto sem o ended tira a ligação da tela");
 }

@@ -10,6 +10,7 @@ use axum::Router;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::Response;
+use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::future::BoxFuture;
 use hangar_core::edge::Edge;
 use hangar_core::guest::Caller;
@@ -20,6 +21,7 @@ use tokio::sync::Notify;
 use crate::client::{ZapClient, ZapError};
 use crate::install::{self, Context, Installer, Mode, Step};
 use crate::types::{AgentAccount as Allowed, Contact};
+use crate::voice::CallMode;
 
 const MAX_BODY: usize = 64 * 1024;
 const OWNER_ONLY: (&str, &str) = ("zap_owner_only", "só o dono usa o WhatsApp do agente");
@@ -35,6 +37,26 @@ pub type AssistantHere = Arc<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>
 /// Algo em andamento no zap que religar derrubaria (pedido do Assistente, ligação): a atualização automática espera.
 pub type InUse = Arc<dyn Fn() -> bool + Send + Sync>;
 
+/// A voz que atende a ligação no ar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveVoice {
+    Gemini,
+    Codex,
+}
+
+/// A ligação do número de agente no ar, que o motor de voz do servidor anuncia para a tela (`call` do `GET /api/zap`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveCall {
+    pub id: String,
+    /// O JID de quem está do outro lado.
+    pub contact: String,
+    /// O nome pela agenda do zap; vazio até a busca achar, e a tela mostra o número.
+    pub name: String,
+    pub started_at: DateTime<Utc>,
+    pub voice: LiveVoice,
+    pub mode: CallMode,
+}
+
 /// O zap de uma máquina: instalação, conta de agente e o cliente do socket dela.
 pub struct ZapManager {
     ctx: Context,
@@ -45,6 +67,7 @@ pub struct ZapManager {
     changed: Notify,
     /// O último texto do QR e o desenho dele: o estado relido com o mesmo QR não o desenha de novo.
     qr: Mutex<Option<(String, Option<String>)>>,
+    call: Mutex<Option<LiveCall>>,
 }
 
 struct Http {
@@ -58,7 +81,8 @@ impl ZapManager {
     }
 
     pub fn with_context(ctx: Context, assistant_here: AssistantHere) -> Arc<Self> {
-        Arc::new(Self { ctx, installer: Installer::default(), assistant_here, in_use: Mutex::default(), changed: Notify::new(), qr: Mutex::default() })
+        Arc::new(Self { ctx, installer: Installer::default(), assistant_here, in_use: Mutex::default(), changed: Notify::new(), qr: Mutex::default(),
+            call: Mutex::default() })
     }
 
     pub fn context(&self) -> &Context {
@@ -83,6 +107,28 @@ impl ZapManager {
     /// Mais um sinal de "em uso" para a atualização automática.
     pub fn add_in_use(&self, hook: InUse) {
         self.in_use.lock().unwrap_or_else(PoisonError::into_inner).push(hook);
+    }
+
+    /// A ligação `call` entrou no ar; a anterior, se o fim dela não chegou, sai.
+    pub fn call_started(&self, call: LiveCall) {
+        *self.call.lock().unwrap_or_else(PoisonError::into_inner) = Some(call);
+    }
+
+    /// O nome de quem está na ligação `id`, achado depois do anúncio.
+    pub fn call_named(&self, id: &str, name: String) {
+        if let Some(call) = self.call.lock().unwrap_or_else(PoisonError::into_inner).as_mut().filter(|call| call.id == id) {
+            call.name = name;
+        }
+    }
+
+    /// A ligação `id` acabou; a que já a substituiu fica.
+    pub fn call_ended(&self, id: &str) {
+        self.call.lock().unwrap_or_else(PoisonError::into_inner).take_if(|call| call.id == id);
+    }
+
+    #[must_use]
+    pub fn live_call(&self) -> Option<LiveCall> {
+        self.call.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Termina no próximo pausar, religar ou remover (ou já, se um aconteceu desde a última espera).
@@ -184,6 +230,10 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
         (Method::POST, "/pause") => pause(zap).await,
         (Method::POST, "/resume") => resume(zap).await,
         (Method::POST, "/uninstall") => uninstall(zap).await,
+        (Method::POST, "/call/hangup") => match body(request).await {
+            Ok(body) => hang_up(zap, &body).await,
+            Err(response) => response,
+        },
         (Method::GET, "/allowed") => match zap.client() {
             Some(client) => answer(client.account().await.map(allowed_json)),
             None => no_account(),
@@ -201,8 +251,8 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
 }
 
 /// `GET /api/zap`: plataforma, instalação, aceite, conta, serviço, pausa, onde está o Assistente, conexão, número,
-/// pareamento, tarefa e versão. `reachable`, só com a conta: o zap respondeu ao `/status`; `false` com o serviço
-/// `running` é o zap que aceita a conexão e não responde.
+/// pareamento, tarefa, versão e a ligação no ar (`call`). `reachable`, só com a conta: o zap respondeu ao `/status`; `false`
+/// com o serviço `running` é o zap que aceita a conexão e não responde.
 async fn overview(zap: &ZapManager) -> Response {
     let paths = &zap.ctx.paths;
     let current = install::current(paths);
@@ -219,6 +269,7 @@ async fn overview(zap: &ZapManager) -> Response {
         "reachable": null, "connected": false, "number": null, "pairing": null,
         "job": zap.installer.job(),
         "update": available_update(current.as_ref(), install::read_update_check(paths)),
+        "call": zap.live_call().as_ref().map(call_json),
     });
     if let Some(account) = account {
         let client = ZapClient::new(account.endpoint).with_timeout(OVERVIEW_TIMEOUT);
@@ -251,6 +302,15 @@ async fn overview(zap: &ZapManager) -> Response {
         }
     }
     json_response(StatusCode::OK, state)
+}
+
+/// `{id, contact, name, started_at, voice, mode}` da ligação no ar.
+fn call_json(call: &LiveCall) -> Value {
+    json!({
+        "id": call.id, "contact": call.contact, "name": call.name, "started_at": call.started_at.to_rfc3339_opts(SecondsFormat::Secs, true),
+        "voice": match call.voice { LiveVoice::Gemini => "gemini", LiveVoice::Codex => "codex" },
+        "mode": match call.mode { CallMode::Owner => "owner", CallMode::Message => "message" },
+    })
 }
 
 /// O número de um JID de telefone, sem o aparelho; vazio sem sessão.
@@ -384,6 +444,22 @@ async fn uninstall(zap: &ZapManager) -> Response {
     ok_or_refused(removed, "remoção falhou", "não consegui remover o zap")
 }
 
+/// `POST /api/zap/call/hangup {"id"}`: desliga a ligação `id` pelo `/chamadas/desligar` do zap, que avisa o fim pela ponte
+/// de áudio. O zap desliga a que estiver no ar: com outra no lugar da que a tela mostrava, sem ligação, ou com a que acabou
+/// no caminho (409 do zap), é 409 `zap_no_call`.
+async fn hang_up(zap: &ZapManager, body: &Value) -> Response {
+    let shown = body.get("id").and_then(Value::as_str);
+    if zap.live_call().is_none_or(|call| shown != Some(call.id.as_str())) {
+        return no_call();
+    }
+    let Some(client) = zap.client() else { return no_account() };
+    match client.hang_up().await {
+        Ok(()) => json_response(StatusCode::OK, json!({"ok": true})),
+        Err(ZapError::Status { status: 409, .. }) => no_call(),
+        Err(error) => answer(Err(error)),
+    }
+}
+
 /// O `{"ok":true}` da operação do zap que deu certo, ou o 500 com o código da falha.
 fn ok_or_refused(done: Result<(), install::Failure>, log: &str, msg: &str) -> Response {
     match done {
@@ -475,6 +551,10 @@ fn not_installed() -> Response {
 
 fn no_account() -> Response {
     refused(StatusCode::CONFLICT, "zap_no_account", "a conta de agente do zap ainda não foi criada")
+}
+
+fn no_call() -> Response {
+    refused(StatusCode::CONFLICT, "zap_no_call", "nenhuma ligação do número de agente em andamento")
 }
 
 fn busy() -> Response {

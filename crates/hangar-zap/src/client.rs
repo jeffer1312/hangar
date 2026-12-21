@@ -29,6 +29,8 @@ const CALL_OWNER_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_BODY: usize = 8 << 20;
 /// O zap manda `: ping` a cada 25 s: sem nenhum byte do `/eventos` por mais que isto, a conexão está morta.
 const EVENTS_IDLE: Duration = Duration::from_secs(90);
+/// O que fica como está no JID dentro do caminho, como o próprio zap codifica: letras, dígitos e `-_.~`.
+const PATH_SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
 
 /// Os eventos de uma conexão com `GET /eventos`, até ela cair.
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<ZapEvent, ZapError>> + Send>>;
@@ -192,6 +194,21 @@ impl ZapClient {
         self.post("/agente/enviar", &json!({"chave": key, "para": to, "texto": text}), &[]).await
     }
 
+    /// `POST /api/conversas/{jid}/lida`: marca a conversa `chat` como lida.
+    pub async fn mark_read(&self, chat: &str) -> Result<(), ZapError> {
+        self.post::<Ignored>(&chat_path(chat, "lida"), &json!({}), &[]).await.map(drop)
+    }
+
+    /// `POST /api/conversas/{jid}/digitando`: liga (`on`) ou desliga o "digitando…" na conversa `chat`.
+    pub async fn set_typing(&self, chat: &str, on: bool) -> Result<(), ZapError> {
+        self.post::<Ignored>(&chat_path(chat, "digitando"), &json!({"sim": on}), &[]).await.map(drop)
+    }
+
+    /// `POST /chamadas/desligar`: desliga a ligação em andamento na conta; sem nenhuma, 409.
+    pub async fn hang_up(&self) -> Result<(), ZapError> {
+        self.post::<Ignored>("/chamadas/desligar", &json!({}), &[]).await.map(drop)
+    }
+
     /// `POST /agente/ligar`: liga para o dono, com o `reason` que vai à ponte de áudio no texto `chamada`. Sem a ponte
     /// ligada, o zap responde 503 `agente_desconectado`; com outra ligação, 409 `ocupado`.
     pub async fn call_owner(&self, reason: &str) -> Result<OwnerCall, ZapError> {
@@ -291,6 +308,11 @@ where
             Err(_) => Some((Err(ZapError::Timeout(idle)), None)),
         }
     })
+}
+
+/// `/api/conversas/{jid}/{action}`, com o JID codificado.
+fn chat_path(chat: &str, action: &str) -> String {
+    format!("/api/conversas/{}/{action}", percent_encoding::utf8_percent_encode(chat, PATH_SEGMENT))
 }
 
 /// Corpo que só confirma (`{"ok": true}`).
