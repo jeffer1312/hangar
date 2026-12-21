@@ -4,7 +4,8 @@
 use super::call::{Spawn, VoiceFailure, rpc_failure, sdp_answer};
 use super::rpc::{Incoming, Rpc, handshake};
 use hangar_api::assistant::{CallVoice, Settings};
-use hangar_webrtc::{Offer, PcmPort, RtcError, RtcEvent};
+use hangar_webrtc::{Offer, PcmPort, RtcError};
+pub use hangar_webrtc::RtcEvent;
 use serde_json::{Map, Value, json};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::thread::JoinHandle;
@@ -59,8 +60,8 @@ pub async fn start(spawn: Spawn, options: LineOptions, heard: mpsc::Receiver<Vec
 async fn start_with(spawn: Spawn, options: LineOptions, heard: mpsc::Receiver<Vec<i16>>, speak: impl FnMut(&[i16]) + Send + 'static,
     make_offer: fn() -> Result<Offer, RtcError>) -> Result<LineCall, VoiceFailure> {
     let (rpc, incoming) = spawn().await.map_err(rpc_failure)?;
-    handshake(&rpc).await.map_err(rpc_failure)?;
-    let started = rpc.request("thread/start", options.thread).await.map_err(rpc_failure)?;
+    let config = handshake(&rpc).await.map_err(rpc_failure)?;
+    let started = rpc.request("thread/start", extensions_off(options.thread, &config)).await.map_err(rpc_failure)?;
     let thread = started["thread"]["id"].as_str().unwrap_or_default().to_owned();
     let offer = tokio::task::spawn_blocking(make_offer).await.map_err(|_| VoiceFailure::Network)?.map_err(|_| VoiceFailure::Network)?;
     let mut realtime = options.realtime;
@@ -81,6 +82,21 @@ async fn start_with(spawn: Spawn, options: LineOptions, heard: mpsc::Receiver<Ve
         }
     });
     Ok(LineCall { rpc, incoming, thread, events, stop, peer: Some(peer) })
+}
+
+/// O `thread/start` com os MCP e os plugins da conta desligados pelo nome (`mcp_servers: {}` não desliga nenhum): a ligação
+/// fala com quem a voz do Codex atende, e as ferramentas do dono não vão a ela.
+fn extensions_off(mut thread: Value, config: &Value) -> Value {
+    for key in ["mcp_servers", "plugins"] {
+        let Some(names) = config[key].as_object().filter(|names| !names.is_empty()) else { continue };
+        if !thread["config"].is_object() {
+            thread["config"] = json!({});
+        }
+        for name in names.keys() {
+            thread["config"][key][name] = json!({"enabled": false});
+        }
+    }
+    thread
 }
 
 #[cfg(test)]
@@ -138,6 +154,17 @@ mod tests {
         let event = tokio::time::timeout(Duration::from_secs(10), call.events.recv()).await.expect("o par respondeu a tempo");
         assert!(matches!(event, Ok(RtcEvent::Failed(RtcError::Answer))), "a resposta do app-server foi ao par");
         call.stop().await;
+    }
+
+    #[test]
+    fn the_line_thread_turns_off_every_mcp_and_plugin_of_the_account() {
+        let config = json!({"mcp_servers": {"hangar": {"command": "hangar-mcp"}, "github": {"url": "https://x"}}, "plugins": {"gmail": {}}});
+        let thread = extensions_off(json!({"ephemeral": true, "config": {"features.shell_tool": false}}), &config);
+        assert_eq!(thread["config"]["mcp_servers"]["hangar"], json!({"enabled": false}));
+        assert_eq!(thread["config"]["mcp_servers"]["github"], json!({"enabled": false}));
+        assert_eq!(thread["config"]["plugins"]["gmail"], json!({"enabled": false}));
+        assert_eq!(thread["config"]["features.shell_tool"], false, "o resto do config de quem chama fica");
+        assert_eq!(extensions_off(json!({"ephemeral": true}), &json!({})), json!({"ephemeral": true}), "sem extensão na conta, nada muda");
     }
 
     #[test]

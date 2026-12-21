@@ -4,8 +4,8 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  WATCHED_CONTACTS_MAX, formatPhone, getPersonalChats, getZapChats, isGroupJid, jidDigits, phoneJid, watchModes, zapPhoneDigits, zapPhoneValid,
-  type Server, type WatchMode, type WatchedContact, type WhatsappNumber,
+  WATCHED_CONTACTS_MAX, formatPhone, getPersonalChats, getZapChats, isGroupJid, jidDigits, phoneJid, watchModes, zapGroupPeople, zapPhoneDigits,
+  zapPhoneValid, type Server, type WatchMode, type WatchedContact, type WhatsappNumber,
 } from '@hangar/core';
 import { Segmented } from './Segmented';
 import { useInputStyle } from './ServerConfigParts';
@@ -138,7 +138,8 @@ export function ContactSheet({ open, title, source, notice, allowGroups, allowPe
     }
     return (chats.list ?? []).map((chat): ContactOption => ({
       jid: chat.jid, name: chat.name.trim() || (chat.number ? formatPhone(chat.number) : chat.jid), group: chat.group,
-      sub: chat.group ? m.whatsapp_watched_kind_group() : chat.number ? formatPhone(chat.number) : '', taken: source.taken.has(chat.jid),
+      sub: chat.group ? zapGroupPeople(chat.participants) ?? m.whatsapp_watched_kind_group() : chat.number ? formatPhone(chat.number) : '',
+      taken: source.taken.has(chat.jid),
     }));
   }, [source, chats.list, query]);
   const people = allowPeople ? options.filter((o) => !o.group) : [];
@@ -198,8 +199,9 @@ export function ContactSheet({ open, title, source, notice, allowGroups, allowPe
   </Sheet>;
 }
 
-/** Uma conversa achada no servidor: `number` só com os algarismos, vazio no grupo. */
-interface Found { jid: string; name: string; number: string; group: boolean }
+/** Uma conversa achada no servidor: `number` só com os algarismos, vazio no grupo; `participants` só no grupo do número de
+ *  agente de tamanho conhecido. */
+interface Found { jid: string; name: string; number: string; group: boolean; participants?: number }
 
 /** As conversas do pessoal ou os contatos e grupos do número de agente que casam com a busca; a busca espera a pessoa
  *  parar de digitar. */

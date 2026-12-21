@@ -24,8 +24,8 @@ pub use install::{LocalAgent, local_agent};
 pub use listener::{Backoff, ListenerOptions, Pause, ZapListener, new_gateway};
 pub use transport::Endpoint;
 pub use types::{
-    AgentAccount, AgentOccurrence, AgentRequest, AgentState, ChatMessage, Connection, Contact, Outcome, PairingCode, PairingState, Profile, Reaction,
-    SentMessage, Status, Vote, ZapEvent,
+    AgentAccount, AgentOccurrence, AgentRequest, AgentState, ChatMessage, Connection, Contact, Outcome, OwnerCall, OwnerCallResult, PairingCode,
+    PairingState, Profile, Reaction, SentMessage, Speaker, Status, TranscriptLine, Vote, ZapEvent,
 };
 pub use voice::{
     CallDirection, CallEnd, CallLine, CallMode, CallStart, FRAME_SAMPLES, MAX_QUEUED_FRAMES, SAMPLE_RATE, Speech, VoiceEngine,

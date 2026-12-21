@@ -70,6 +70,7 @@ hangar-cliproxy-setup = { path = "hangar-cliproxy-setup" }
 hangar-managed-binary = { path = "hangar-managed-binary" }
 hangar-whatsapp = { path = "hangar-whatsapp" }
 hangar-zap = { path = "hangar-zap" }
+hangar-agy-mic = { path = "hangar-agy-mic" }
 hangar-webrtc = { path = "hangar-webrtc" }
 hangar-status = { path = "hangar-status" }
 hangar-local-server = { path = "hangar-local-server" }

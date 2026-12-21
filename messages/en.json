@@ -16970,6 +16970,8 @@
   "whatsapp_contact_list_empty": "No chats found.",
   "whatsapp_contact_add_group": "+ group",
   "whatsapp_contact_section_agent": "Agent number contacts",
+  "whatsapp_contact_people": "{n} people",
+  "whatsapp_contact_people_one": "1 person",
   "native_assistant_page_whatsapp_line": "Agent WhatsApp: {estado}",
   "native_zap_tab_agent": "Assistant agent",
   "native_zap_tab_unavailable": "unavailable",

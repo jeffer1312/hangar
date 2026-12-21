@@ -66,10 +66,23 @@ struct ZapState {
     update: Option<ZapUpdate>,
 }
 
-/// Um contato ou grupo do número de agente em `GET /api/zap/chats`: `jid` como a lista de quem pode falar guarda.
+/// Um contato ou grupo do número de agente em `GET /api/zap/chats`: `jid` como a lista de quem pode falar guarda;
+/// `participants` só vem no grupo de tamanho conhecido.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
-struct ZapChat { jid: String, name: String, number: String, group: bool }
+struct ZapChat { jid: String, name: String, number: String, group: bool, participants: u32 }
+
+/// A linha de baixo de uma conversa na escolha: o telefone, ou quantas pessoas o grupo tem; sem o tamanho, só "grupo",
+/// nunca "0 pessoas".
+fn chat_sub(chat: &ZapChat) -> String {
+    match (chat.group, chat.participants) {
+        (true, 0) => tr("zap_kind_group"),
+        (true, 1) => tr_shared("whatsapp_contact_people_one", &[]),
+        (true, n) => tr_shared("whatsapp_contact_people", &[("n", &n.to_string())]),
+        (false, _) if chat.number.is_empty() => String::new(),
+        (false, _) => phone_text(&chat.number),
+    }
+}
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -1181,7 +1194,7 @@ impl Hangar {
         let row = |chat: ZapChat, n: usize, cx: &mut Context<Self>| {
             let on_list = taken(&chat.jid);
             let name = if chat.name.trim().is_empty() { jid_label(&chat.jid, &[]) } else { chat.name.trim().to_owned() };
-            let sub = if chat.group { tr("zap_kind_group") } else if chat.number.is_empty() { String::new() } else { phone_text(&chat.number) };
+            let sub = chat_sub(&chat);
             let right = if on_list {
                 div().text_xs().text_color(theme::accent_text()).child(tr_shared("whatsapp_contact_taken", &[]))
             } else {
@@ -1411,7 +1424,7 @@ fn render_zap_working(state: &ZapState) -> Stateful<Div> {
 mod tests {
     use super::{AddWatched, AgentView, Allowed, WhatsappNumber, WatchMode, WatchedContact, ZapAct, ZapState, agent_tab, agent_view, allowed_adding,
         allowed_removing, direct_jid, failed_zap_job, group_jid, jid_label, logout_unconfirmed, masked_phone, minutes_left, modes_for, phone_text,
-        should_poll_agent, watched_adding, watched_jid, Tone, ZapChats, remember_names};
+        should_poll_agent, watched_adding, watched_jid, Tone, ZapChats, chat_sub, remember_names};
     use core::prelude::v1::test;
     use serde_json::json;
 
@@ -1583,6 +1596,19 @@ mod tests {
         remember_names(&mut names, &list.chats);
         assert_eq!(names.get("5521900000001@s.whatsapp.net").map(String::as_str), Some("Ana"));
         assert!(!names.contains_key("120363000000000012@g.us"), "sem nome, o chip mostra o id");
+    }
+
+    /// Na escolha, o grupo mostra quantas pessoas tem como no mock ("Família · 12 pessoas"); sem o tamanho, só "grupo".
+    #[test]
+    fn a_group_shows_how_many_people_only_when_the_size_is_known() {
+        crate::i18n::english_in_this_thread(false);
+        let list: ZapChats = serde_json::from_value(json!({"chats": [
+            {"jid": "120363000000000012@g.us", "name": "Família", "number": "", "group": true, "participants": 12},
+            {"jid": "120363000000000013@g.us", "name": "Só eu", "number": "", "group": true, "participants": 1},
+            {"jid": "120363000000000011@g.us", "name": "Avisos", "number": "", "group": true},
+            {"jid": "5521900000001@s.whatsapp.net", "name": "Ana", "number": "5521900000001", "group": false}]})).expect("lista do servidor");
+        let subs: Vec<String> = list.chats.iter().map(chat_sub).collect();
+        assert_eq!(subs, ["12 pessoas", "1 pessoa", "grupo", "+55 21 90000-0001"]);
     }
 
     #[test]

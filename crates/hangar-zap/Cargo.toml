@@ -25,6 +25,10 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-
 tokio-tungstenite = { workspace = true }
 tracing = { workspace = true }
 
+[features]
+# `CallLine::standalone`: a linha de um motor de voz sem a ponte, para os testes dos motores.
+test-support = []
+
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc.workspace = true
 

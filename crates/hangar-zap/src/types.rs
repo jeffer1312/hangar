@@ -115,6 +115,10 @@ pub struct Contact {
     pub name: String,
     #[serde(rename = "numero", alias = "Numero")]
     pub number: String,
+    /// Quantas pessoas o grupo tem, contando a conta; 0 no contato e no grupo de tamanho que o zap ainda não sabe, que
+    /// o zap manda sem o campo.
+    #[serde(rename = "participantes")]
+    pub participants: u32,
 }
 
 impl Contact {
@@ -216,6 +220,48 @@ pub struct SentMessage {
     /// RFC 3339.
     #[serde(rename = "em")]
     pub at: String,
+}
+
+/// Como acabou o `POST /agente/ligar`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum OwnerCallResult {
+    #[serde(rename = "atendida")]
+    Answered,
+    #[serde(rename = "nao_atendida")]
+    NotAnswered,
+    #[serde(rename = "recusada")]
+    Refused,
+}
+
+/// Resposta de `POST /agente/ligar`: o desfecho e o id da ligação.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OwnerCall {
+    #[serde(rename = "resultado")]
+    pub result: OwnerCallResult,
+    #[serde(default)]
+    pub id: String,
+}
+
+/// Quem falou numa linha da transcrição.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Speaker {
+    /// A pessoa do outro lado.
+    #[serde(rename = "pessoa")]
+    Person,
+    /// A voz do agente.
+    #[serde(rename = "agente")]
+    Agent,
+}
+
+/// Uma fala da transcrição de `POST /agente/chamadas/transcricao`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TranscriptLine {
+    #[serde(rename = "quem")]
+    pub who: Speaker,
+    #[serde(rename = "texto")]
+    pub text: String,
+    /// Milissegundos desde o começo da ligação.
+    pub em_ms: i64,
 }
 
 /// Como um pedido assumido termina, em `POST /agente/concluir`.

@@ -16,10 +16,15 @@ use serde_json::json;
 
 use crate::events::decode;
 use crate::transport::Endpoint;
-use crate::types::{AgentAccount, AgentRequest, AgentState, Connection, Contact, Outcome, PairingCode, Profile, SentMessage, Status, ZapEvent};
+use crate::types::{
+    AgentAccount, AgentRequest, AgentState, Connection, Contact, Outcome, OwnerCall, PairingCode, Profile, SentMessage, Status, TranscriptLine,
+    ZapEvent,
+};
 
 /// Prazo padrão de um pedido; o código de pareamento espera o WhatsApp gerá-lo.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Prazo do `/agente/ligar`: o zap responde no atendimento, na recusa ou nos 30 s que o dono tem para atender.
+const CALL_OWNER_TIMEOUT: Duration = Duration::from_secs(120);
 /// Teto de um corpo JSON lido inteiro.
 const MAX_BODY: usize = 8 << 20;
 
@@ -183,6 +188,17 @@ impl ZapClient {
     /// Envia `text` à conversa direta `to` (do dono ou de um autorizado), fora de um pedido.
     pub async fn send(&self, key: &str, to: &str, text: &str) -> Result<SentMessage, ZapError> {
         self.post("/agente/enviar", &json!({"chave": key, "para": to, "texto": text}), &[]).await
+    }
+
+    /// `POST /agente/ligar`: liga para o dono, com o `reason` que vai à ponte de áudio no texto `chamada`. Sem a ponte
+    /// ligada, o zap responde 503 `agente_desconectado`; com outra ligação, 409 `ocupado`.
+    pub async fn call_owner(&self, reason: &str) -> Result<OwnerCall, ZapError> {
+        self.clone().with_timeout(CALL_OWNER_TIMEOUT).post("/agente/ligar", &json!({"motivo": reason}), &[]).await
+    }
+
+    /// `POST /agente/chamadas/transcricao`: troca a transcrição da ligação `id`; 404 quando o zap não a conhece.
+    pub async fn save_transcript(&self, id: &str, lines: &[TranscriptLine]) -> Result<(), ZapError> {
+        self.post::<Ignored>("/agente/chamadas/transcricao", &json!({"id": id, "itens": lines}), &[]).await.map(drop)
     }
 
     /// `GET /eventos`: o fluxo até a conexão cair. Só a abertura tem prazo.

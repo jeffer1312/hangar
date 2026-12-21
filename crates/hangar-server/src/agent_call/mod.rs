@@ -160,6 +160,13 @@ impl AgentCalls {
                 return Err(CallError::Io(error.to_string()));
             }
         };
+        // Sem ela o agy para no "Do you trust the contents of this project?" e nunca abre o MCP. Só a pasta da ligação
+        // entra na lista da conta padrão; o resto do arquivo é do dono.
+        let settings = hangar_antigravity::Account::default().settings_path(&st.accounts.env.home);
+        if let Err(error) = hangar_antigravity::settings::trust_workspace(&settings, &prepared.workspace) {
+            self.revoke(&prepared.root);
+            return Err(CallError::Io(format!("a pasta da ligação não ficou confiável no agy ({error})")));
+        }
         *live = Some(self.launch(prepared, call.mode, call.round_token, self.tmux_for(port)).await?);
         Ok(())
     }

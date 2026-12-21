@@ -13,7 +13,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
 use hangar_api::assistant::{Card, CardBody, DoneAction, Filtered, IntegrationLogo, Message, MessageKind, RoundCall, RoundTrigger};
-use hangar_assistant::zap::{NEWCOMER, ReplyRoute, ZAP_NOTIFY, ZAP_REPLY};
+use hangar_assistant::zap::{NEWCOMER, ReplyRoute, ZAP_CALL_OWNER, ZAP_NOTIFY, ZAP_REPLY};
 use hangar_assistant::{
     Change, HangarToolKind as Kind, JOURNAL_SEARCH_MAX, JournalKind, JournalPatch, JournalRecord, JournalStatus,
     OWNER_REQUEST_MAX_AGE_SECS, OWNER_REQUEST_WINDOW_LIMIT, Store, Track, hangar_tool_kind,
@@ -255,6 +255,10 @@ disso vira cartão que o dono aprova (o card_id volta, cite no assistant_post)."
             json!({"seq": {"type": "integer"}, "text": text}), &["seq", "text"]),
         tool(ZAP_NOTIFY, "Aviso curto ao dono pelo WhatsApp do agente, fora de uma resposta a uma mensagem do lote. O mesmo texto \
 na mesma rodada sai uma vez; no horário de silêncio dele não sai.", false, json!({"text": text}), &["text"]),
+        tool(ZAP_CALL_OWNER, "Liga para o dono pelo WhatsApp do agente por uma pendência que não pode esperar ele abrir o app: só a \
+marcada urgent: true no assistant_pending_track, e só com a opção \"Ligar quando urgente\" dele ligada. Uma ligação por pendência, nem \
+em outra rodada. reason: uma frase curta do porquê, que a voz diz ao atender. Devolve result (atendida, nao_atendida, recusada).", false,
+            json!({"pending_id": text, "reason": text}), &["pending_id", "reason"]),
     ]
 });
 
@@ -280,10 +284,11 @@ filtered: o que a rodada deixou de fora, com o motivo.", false,
             &["text"]),
         tool("assistant_pending_track", "Registra uma pendência do dono pela key estável do assunto. Devolve pending_id, state e \
 change: new e reopened se avisam; updated e unchanged já foram avisadas. Dispensada nunca volta; resolvida ou adiada só volta com at \
-mais novo. session = a sessão que já trabalha no assunto (fica em andamento).", false,
+mais novo. session = a sessão que já trabalha no assunto (fica em andamento). urgent: true só no que não pode esperar o dono \
+abrir o app (o zap_call_owner liga por ela); cada track diz de novo, e sem ele a marca sai.", false,
             json!({"key": text, "kind": {"type": "string", "enum": ["waiting", "promised", "hangar"]}, "source": text, "who": text,
                 "title": text, "why": text, "quote": text, "link": text, "at": text, "session": text, "reply_card": text,
-                "task_card": text}),
+                "task_card": text, "urgent": {"type": "boolean"}}),
             &["key", "kind", "source", "title", "why", "at"]),
         tool("assistant_pending_resolve", "Fecha uma pendência pela key, com a prova em reason (o dono respondeu, a sessão entregou).",
             false, json!({"key": text, "reason": text}), &["key", "reason"]),
@@ -447,6 +452,12 @@ struct ZapReplyArgs {
 #[derive(Deserialize)]
 struct ZapNotifyArgs {
     text: String,
+}
+
+#[derive(Deserialize)]
+struct ZapCallOwnerArgs {
+    pending_id: String,
+    reason: String,
 }
 
 #[derive(Deserialize)]
@@ -939,6 +950,10 @@ impl Handler {
                 let a: ZapNotifyArgs = parse(raw)?;
                 self.zap_notify(round, &a.text).await
             }
+            "zap_call_owner" => {
+                let a: ZapCallOwnerArgs = parse(raw)?;
+                self.zap_call_owner(round, a).await
+            }
             _ => Err(format!("Unknown tool: {name}")),
         }
     }
@@ -998,6 +1013,22 @@ impl Handler {
         bridge.notify_owner(&key, &text).await.map_err(|failure| format!("zap_notify_failed: {failure}"))?;
         self.st.assistant.record_action(&round.id, RoundCall { tool: ZAP_NOTIFY.to_owned(), arguments: json!({}), failed: false, unread: false, file: None });
         Ok(dict(json!({"sent": true})))
+    }
+
+    /// A ligação ao dono numa pendência urgente. Sai direto: só liga para o dono, e a pendência, a opção dele e a vaga de uma
+    /// ligação por pendência são conferidas no banco.
+    async fn zap_call_owner(&self, round: &ActiveRound, args: ZapCallOwnerArgs) -> Result<CallToolResult, String> {
+        let client = self.st.assistant.zap().and_then(|bridge| bridge.client())
+            .ok_or_else(|| format!("zap_unavailable: {}", super::zap::ZAP_OFF))?;
+        let call = super::call::call_owner(&self.st, &client, &args.pending_id, &args.reason).await?;
+        let result = match call.result {
+            hangar_zap::OwnerCallResult::Answered => "atendida",
+            hangar_zap::OwnerCallResult::NotAnswered => "nao_atendida",
+            hangar_zap::OwnerCallResult::Refused => "recusada",
+        };
+        let arguments = json!({"pending_id": args.pending_id, "result": result});
+        self.st.assistant.record_action(&round.id, RoundCall { tool: ZAP_CALL_OWNER.to_owned(), arguments, failed: false, unread: false, file: None });
+        Ok(dict(json!({"result": result, "call_id": call.id})))
     }
 
     /// A tool do Hangar como o Assistente. O que age só sai direto na rodada pedida pelo dono e sem texto de terceiros

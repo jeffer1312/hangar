@@ -9,6 +9,8 @@ use crate::tools::{HangarToolKind, hangar_tool_kind};
 pub const ZAP_REPLY: &str = "zap_reply";
 /// O aviso ao dono pelo número de agente.
 pub const ZAP_NOTIFY: &str = "zap_notify";
+/// A ligação ao dono pelo número de agente, numa pendência urgente.
+pub const ZAP_CALL_OWNER: &str = "zap_call_owner";
 
 /// O cartão que pergunta ao dono se quem escreveu ao número de agente sem estar na lista pode falar com ele; aprovado,
 /// grava a pessoa no `/conta` do zap.
@@ -72,10 +74,10 @@ pub fn from_third_party(message: &AgentMessage) -> bool {
 /// As ferramentas do Assistente que só escrevem, preparam ou leem o que não é do dono.
 /// O `assistant_suggest_task` e o `integrations_list` ficam fora: o erro de um diz pastas, máquinas e sessões do dono, e o
 /// outro lista as integrações dele.
-const WITHOUT_OWNER_DATA: [&str; 11] = [
+const WITHOUT_OWNER_DATA: [&str; 12] = [
     "assistant_post", "assistant_pending_track", "assistant_pending_resolve", "assistant_propose_action",
     "assistant_remember", "assistant_memory_save", "assistant_journal_update", "integration_tools", "assistant_web_read",
-    ZAP_REPLY, ZAP_NOTIFY,
+    ZAP_REPLY, ZAP_NOTIFY, ZAP_CALL_OWNER,
 ];
 
 /// A chamada traz dado do dono (e-mail, agenda, Memória, diário, sessões, máquinas, tarefas, o WhatsApp pessoal). A tool

@@ -804,7 +804,7 @@ async fn assistant_routes_serve_and_change_pendings() {
     let track = |key: &str| hangar_assistant::Track {
         key: key.into(), kind: hangar_api::assistant::PendingKind::Waiting, source: "slack".into(), who: None,
         title: format!("Assunto {key}"), why: "DM há 5 h".into(), quote: None, link: None, at: "2026-12-15T08:00:00Z".into(),
-        session: None, reply_card: None, task_card: None,
+        session: None, reply_card: None, task_card: None, urgent: false,
     };
     let (first, _) = store.track_pending(track("a"), at()).unwrap();
     let (second, _) = store.track_pending(track("b"), at()).unwrap();

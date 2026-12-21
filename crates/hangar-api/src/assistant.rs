@@ -680,7 +680,7 @@ pub struct WhatsappOverview {
     pub requests_week: u32,
     /// Cartões que o dono decidiu pelo código no WhatsApp (aprovar ou recusar) nos últimos 7 dias.
     pub text_decisions_week: u32,
-    /// Ligações do número de agente nos últimos 7 dias; zero enquanto a ligação não é contada.
+    /// Ligações atendidas pelo número de agente nos últimos 7 dias, as que ele fez e as que recebeu.
     pub calls_week: u32,
     pub watched_contacts: Vec<WatchedContact>,
     /// Quem escreveu ao número de agente sem estar na lista e o dono recusou: não pergunta de novo.

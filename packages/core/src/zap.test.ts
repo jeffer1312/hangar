@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
+import * as m from './paraglide/messages';
 import type { Server } from './servers';
 import {
   WATCHED_CONTACTS_MAX, addWatched, addZapAllowed, disconnectZap, formatPhone, getZapChats, jidDigits, maskPhone, putAssistantWatched, putZapAllowed,
-  removeWatched, removeZapAllowed, setWatchedMode, withWatched, zapAllowedBody, zapCodeMinutesLeft, zapFailedJob, zapStepIndex, zapView,
+  removeWatched, removeZapAllowed, setWatchedMode, withWatched, zapAllowedBody, zapCodeMinutesLeft, zapFailedJob, zapGroupPeople, zapStepIndex, zapView,
   type WatchedContact, type ZapState,
 } from './zap';
 
@@ -128,6 +129,14 @@ describe('quem pode falar', () => {
     expect(first.searchParams.get('q')).toBe('jo ão');
     expect(all.pathname).toBe('/api/zap/chats');
     expect(all.searchParams.has('q')).toBe(false);
+  });
+
+  it('o grupo mostra quantas pessoas tem só quando o zap sabe', () => {
+    expect(zapGroupPeople(12)).toBe(m.whatsapp_contact_people({ n: 12 }));
+    expect(zapGroupPeople(12)).toContain('12');
+    expect(zapGroupPeople(1)).toBe(m.whatsapp_contact_people_one());
+    expect(zapGroupPeople(0)).toBeNull();
+    expect(zapGroupPeople(undefined)).toBeNull();
   });
 
   it('grupo entra em groups; quem já fala não entra de novo', () => {

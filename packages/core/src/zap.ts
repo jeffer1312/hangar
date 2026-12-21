@@ -1,6 +1,7 @@
 // Contrato do número de agente do WhatsApp (o zap): espelha `crates/hangar-zap/src/http.rs` e, do lado do Assistente,
 // `WhatsappOverview`/`WatchedContact` de `crates/hangar-api/src/assistant.rs` (nomes e valores do serde).
 import { apiFetchForServer } from './api';
+import * as m from './paraglide/messages';
 import type { Server } from './servers';
 
 export type ZapService = 'running' | 'stopped' | 'absent';
@@ -42,8 +43,8 @@ export interface WhatsappOverview {
   watched_contacts: WatchedContact[]; ignored: IgnoredContact[];
 }
 /** Um contato ou grupo do número de agente (`GET /api/zap/chats`): `jid` como a lista de quem pode falar guarda; `number`,
- *  só os algarismos, vazio no grupo. */
-export interface ZapChat { jid: string; name: string; number: string; group: boolean }
+ *  só os algarismos, vazio no grupo; `participants` só no grupo de tamanho conhecido. */
+export interface ZapChat { jid: string; name: string; number: string; group: boolean; participants?: number }
 /** Uma conversa do número pessoal (`GET /api/whatsapp/chats`); `chat` é o JID. */
 export interface WhatsAppChat { chat: string; name: string; is_group: boolean; messages?: number; last_at?: string }
 
@@ -157,6 +158,12 @@ export function formatPhone(digits: string): string {
   if (!brazil(digits)) return `+${digits}`;
   const local = digits.slice(4);
   return `+55 ${digits.slice(2, 4)} ${local.slice(0, local.length - 4)}-${local.slice(-4)}`;
+}
+
+/** "12 pessoas" de um grupo; `null` sem o tamanho, para a tela não mostrar "0 pessoas". */
+export function zapGroupPeople(participants: number | undefined): string | null {
+  if (!participants || participants < 1) return null;
+  return participants === 1 ? m.whatsapp_contact_people_one() : m.whatsapp_contact_people({ n: participants });
 }
 
 /** O número com o meio escondido, como o pessoal aparece ("+55 21 9876••4321"). */

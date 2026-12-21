@@ -21,8 +21,8 @@ use hangar_api::assistant::{
 use hangar_assistant::zap::{self as rules, Decision};
 use hangar_assistant::{DispatchHandle, Error, Host, HostFuture, Refused};
 use hangar_zap::{
-    AgentOccurrence, AgentRequest, ChatMessage, ListenerOptions, Outcome, Pause, SentMessage, ZapClient, ZapError, ZapEvent, ZapListener,
-    new_gateway,
+    AgentOccurrence, AgentRequest, CallBridgeOptions, ChatMessage, ListenerOptions, Outcome, Pause, SentMessage, ZapCallBridge, ZapClient,
+    ZapError, ZapEvent, ZapListener, new_gateway,
 };
 use serde_json::Value;
 use tokio::sync::broadcast;
@@ -316,6 +316,11 @@ impl ZapBridge {
     /// O zap da conta de agente está ligado a esta ponte: as ferramentas `zap_*` aparecem na rodada.
     pub fn is_live(&self) -> bool {
         self.current().is_some()
+    }
+
+    /// O cliente do zap ligado, para o que não passa pela fila (a ligação ao dono).
+    pub(crate) fn client(&self) -> Option<ZapClient> {
+        self.current().map(|live| live.client.clone())
     }
 
     /// O pedido `seq` (mensagem `id`) entregue ao despachante e ainda sem desfecho.
@@ -1184,14 +1189,22 @@ pub(crate) async fn supervise(st: Arc<AppState>, bridge: Arc<ZapBridge>, inbox: 
     let gateway = new_gateway();
     let zap = crate::zap_update::manager(&st);
     let mut serving: Option<String> = None;
+    // A ponte de áudio da ligação vive com o ouvinte: o zap só atende ligação com ela ligada.
+    let mut calls: Option<ZapCallBridge> = None;
     loop {
         let wanted = zap.serves_assistant().await.map(|agent| agent.name);
         if wanted != serving {
             bridge.disconnect().await;
+            if let Some(calls) = calls.take() {
+                calls.stop().await;
+            }
             match &wanted {
                 Some(account) => {
                     tracing::info!(%account, "WhatsApp do agente ligado ao Assistente");
                     let client = ZapClient::for_account(&zap.context().paths.data, account);
+                    let notice = Arc::new(ServerNotice { st: Arc::downgrade(&st) });
+                    let voice = Arc::new(super::call::AssistantVoice::new(&st, client.clone(), notice));
+                    calls = Some(ZapCallBridge::spawn(client.clone(), voice, CallBridgeOptions::default()));
                     bridge.connect(client, gateway.clone(), inbox.clone(), ListenerOptions::default()).await;
                 }
                 None => tracing::info!("WhatsApp do agente desligado do Assistente"),

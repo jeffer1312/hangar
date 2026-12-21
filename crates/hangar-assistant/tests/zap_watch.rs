@@ -150,3 +150,14 @@ fn zap_week_counts_each_request_once_and_each_text_decision_once() {
     let week = store.whatsapp_overview(now()).unwrap();
     assert_eq!((week.requests_week, week.text_decisions_week, week.calls_week), (2, 1, 0));
 }
+
+/// Cada ligação atendida conta uma vez pelo id dela; a de mais de 7 dias fica fora da semana.
+#[test]
+fn zap_week_counts_each_answered_call_once() {
+    let (_dir, store) = store();
+    store.count_zap_call("C1", now()).unwrap();
+    store.count_zap_call("C1", now()).unwrap();
+    store.count_zap_call("C2", now()).unwrap();
+    store.count_zap_call("OLD", now() - Duration::days(8)).unwrap();
+    assert_eq!(store.whatsapp_overview(now()).unwrap().calls_week, 2);
+}

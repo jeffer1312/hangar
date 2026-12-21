@@ -129,7 +129,8 @@ fn contacts(query: &str) -> Value {
     let q = percent_encoding::percent_decode_str(q).decode_utf8_lossy().to_lowercase();
     let all = [
         json!({"jid": "120363000000000099@newsletter", "nome": "Canal de Notícias Fictício", "numero": ""}),
-        json!({"jid": "120363000000000012@g.us", "nome": "Trilhas Fictícias", "numero": ""}),
+        json!({"jid": "120363000000000012@g.us", "nome": "Trilhas Fictícias", "numero": "", "participantes": 12}),
+        json!({"jid": "120363000000000011@g.us", "nome": "Avisos da Comunidade", "numero": ""}),
         json!({"jid": "5511999990011@s.whatsapp.net", "nome": "Ana Fictícia", "numero": "5511999990011"}),
         json!({"jid": "190000000000011@lid", "nome": "Ana Fictícia", "numero": "5511999990011"}),
         json!({"jid": "190000000000012@lid", "nome": "Sem Número", "numero": ""}),
@@ -267,7 +268,8 @@ async fn the_allowed_list_is_read_and_saved_in_the_zap() {
 }
 
 /// "Escolher contato" lista os contatos e grupos do número de agente pela busca do zap: sem canal nem `@lid` sem número,
-/// o `@lid` de número conhecido como a conversa do telefone e a mesma pessoa uma vez só.
+/// o `@lid` de número conhecido como a conversa do telefone e a mesma pessoa uma vez só. O grupo de tamanho conhecido
+/// traz quantas pessoas tem; o de tamanho desconhecido vem sem o campo, para a tela não mostrar "0 pessoas".
 #[cfg(unix)]
 #[tokio::test]
 async fn the_chats_come_from_the_zap_search_as_people_and_groups() {
@@ -279,7 +281,8 @@ async fn the_chats_come_from_the_zap_search_as_people_and_groups() {
     let (status, list) = s.call(Method::GET, "/api/zap/chats", true, None).await;
     assert_eq!(status, 200, "{list}");
     assert_eq!(list, json!({"chats": [
-        {"jid": "120363000000000012@g.us", "name": "Trilhas Fictícias", "number": "", "group": true},
+        {"jid": "120363000000000012@g.us", "name": "Trilhas Fictícias", "number": "", "group": true, "participants": 12},
+        {"jid": "120363000000000011@g.us", "name": "Avisos da Comunidade", "number": "", "group": true},
         {"jid": "5511999990011@s.whatsapp.net", "name": "Ana Fictícia", "number": "5511999990011", "group": false},
         {"jid": "5511999990014@s.whatsapp.net", "name": "Davi Exemplo", "number": "5511999990014", "group": false},
     ]}));

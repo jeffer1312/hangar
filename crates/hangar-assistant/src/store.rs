@@ -20,7 +20,7 @@ pub use journal::{
     JOURNAL_INDEX_MAX, JOURNAL_SEARCH_MAX, JournalEntry, JournalIndexItem, JournalKind, JournalPatch, JournalRecord,
     JournalStatus,
 };
-pub use pending::{Change, Track};
+pub use pending::{Change, OwnerCallGate, Track};
 
 /// O que só o fim da rodada sabe: as tools do Hangar que agiram direto, o gasto informado pelo `claude -p` e se ela
 /// parou a pedido.
@@ -116,6 +116,9 @@ impl Store {
                 CREATE TABLE IF NOT EXISTS approval_codes (seq INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT NOT NULL UNIQUE, asked INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS zap_ignored (jid TEXT PRIMARY KEY, name TEXT NOT NULL, at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS zap_requests (seq INTEGER NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (seq, id));
+                CREATE TABLE IF NOT EXISTS zap_calls (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS zap_owner_calls (pending TEXT PRIMARY KEY, at INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS urgent_pendings (id TEXT PRIMARY KEY);
                 CREATE INDEX IF NOT EXISTS pendings_state ON pendings(json_extract(body, '$.state'));
                 CREATE INDEX IF NOT EXISTS pendings_reply_card ON pendings(json_extract(body, '$.reply_card'));
                 CREATE INDEX IF NOT EXISTS pendings_task_card ON pendings(json_extract(body, '$.task_card'));
@@ -543,6 +546,20 @@ impl Store {
         })
     }
 
+    /// Uma ligação atendida pelo número de agente, contada uma vez pelo id dela. As de antes da janela saem.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn count_zap_call(&self, id: &str, now: DateTime<Utc>) -> Result<(), Error> {
+        self.transaction(|tx| {
+            let oldest = (now - Duration::days(WHATSAPP_WEEK_DAYS + 1)).timestamp();
+            tx.execute("DELETE FROM zap_calls WHERE at < ?1", [oldest])?;
+            tx.execute("INSERT OR IGNORE INTO zap_calls(id, at) VALUES(?1, ?2)", params![id, now.timestamp()])?;
+            Ok(())
+        })
+    }
+
     /// Pergunta ao dono se `jid` (que escreveu `text` em `sent_at`, segundos Unix) pode falar com o número de agente:
     /// um cartão de ação `zap::NEWCOMER` aberto, que o código curto decide pelo WhatsApp. Nada sai com o Assistente
     /// parado, com a mensagem velha, com a pessoa recusada antes ou com a pergunta dela ainda aberta.
@@ -637,17 +654,18 @@ impl Store {
     /// `assistant_unavailable` quando o banco falha.
     pub fn whatsapp_overview(&self, now: DateTime<Utc>) -> Result<WhatsappOverview, Error> {
         let since = (now - Duration::days(WHATSAPP_WEEK_DAYS)).timestamp();
-        let (requests, decisions, watched_contacts) = {
+        let (requests, decisions, calls, watched_contacts) = {
             let connection = self.lock()?;
             let count = |sql: &str| connection.query_row(sql, [since], |row| row.get::<_, i64>(0));
             let requests = count("SELECT COUNT(*) FROM zap_requests WHERE at >= ?1")?;
             let decisions = count("SELECT COUNT(*) FROM approval_codes WHERE decided_at >= ?1")?;
-            (requests, decisions, read_settings(&connection)?.watched_contacts)
+            let calls = count("SELECT COUNT(*) FROM zap_calls WHERE at >= ?1")?;
+            (requests, decisions, calls, read_settings(&connection)?.watched_contacts)
         };
         Ok(WhatsappOverview {
             requests_week: u32::try_from(requests).unwrap_or(u32::MAX),
             text_decisions_week: u32::try_from(decisions).unwrap_or(u32::MAX),
-            calls_week: 0,
+            calls_week: u32::try_from(calls).unwrap_or(u32::MAX),
             watched_contacts,
             ignored: self.ignored_contacts()?,
         })

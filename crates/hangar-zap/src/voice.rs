@@ -86,6 +86,18 @@ pub struct CallLine {
     pub speech: Speech,
 }
 
+#[cfg(feature = "test-support")]
+impl CallLine {
+    /// Uma linha fora da ponte, para testar um motor: o `Sender` faz o papel do WhatsApp e a `Speech` devolvida é a mesma
+    /// fila da linha.
+    #[must_use]
+    pub fn standalone() -> (Self, mpsc::Sender<Vec<i16>>, Speech) {
+        let (heard_tx, heard) = mpsc::channel(16);
+        let speech = Speech::new();
+        (Self { heard, speech: speech.clone() }, heard_tx, speech)
+    }
+}
+
 /// A fala do motor numa ligação. Clonar compartilha a mesma fila.
 #[derive(Clone)]
 pub struct Speech {
@@ -170,6 +182,20 @@ impl Speech {
         if matches!(queue.hang_up, HangUp::No) {
             queue.hang_up = HangUp::Asked { since: 0, quiet: 0 };
         }
+    }
+
+    /// O motor pediu para desligar ([`Speech::hang_up`]).
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn hang_up_requested(&self) -> bool {
+        !matches!(self.queue().hang_up, HangUp::No)
+    }
+
+    /// As amostras na fila que ainda não saíram.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn queued(&self) -> usize {
+        self.queue().samples.len()
     }
 
     /// Passaram \`periods\` períodos de 60 ms: os quadros que o zap já tocou voltam, até ele ter o da

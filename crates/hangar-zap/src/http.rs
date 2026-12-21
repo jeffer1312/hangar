@@ -404,8 +404,8 @@ async fn save_allowed(zap: &ZapManager, body: &Value) -> Response {
     answer(client.save_account(&wanted).await.map(allowed_json))
 }
 
-/// `GET /api/zap/chats?q=`: `{"chats": [{jid, name, number, group}]}`, só o que pode entrar na lista, sem repetir conversa,
-/// na ordem do zap.
+/// `GET /api/zap/chats?q=`: `{"chats": [{jid, name, number, group, participants?}]}`, só o que pode entrar na lista, sem
+/// repetir conversa, na ordem do zap. `participants` só no grupo de tamanho conhecido: sem ele, a tela não mostra número.
 fn chats_json(contacts: Vec<Contact>) -> Value {
     let mut seen = std::collections::HashSet::new();
     let chats: Vec<Value> = contacts
@@ -413,7 +413,13 @@ fn chats_json(contacts: Vec<Contact>) -> Value {
         .filter_map(|contact| {
             let (jid, group) = contact.chat()?;
             let number = if group { String::new() } else { jid.trim_end_matches("@s.whatsapp.net").to_owned() };
-            seen.insert(jid.clone()).then(|| json!({"jid": jid, "name": contact.name.trim(), "number": number, "group": group}))
+            seen.insert(jid.clone()).then(|| {
+                let mut chat = json!({"jid": jid, "name": contact.name.trim(), "number": number, "group": group});
+                if group && contact.participants > 0 {
+                    chat["participants"] = json!(contact.participants);
+                }
+                chat
+            })
         })
         .collect();
     json!({"chats": chats})

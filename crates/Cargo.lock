@@ -2568,6 +2568,7 @@ dependencies = [
  "hangar-account-catalog",
  "hangar-agent-hooks",
  "hangar-agy-live",
+ "hangar-agy-mic",
  "hangar-antigravity",
  "hangar-api",
  "hangar-archive-resume",
