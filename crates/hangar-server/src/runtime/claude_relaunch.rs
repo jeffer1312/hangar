@@ -159,7 +159,12 @@ impl Recipe {
             if drive && !separator(raw.get(2)) || separator(raw.first()) && !separator(raw.get(1)) {return Err(failure("relaunch_settings_drive_relative"));}
             if drive || raw.starts_with(b"\\\\") {return Ok(PathBuf::from(value));}
         }
-        let path=Path::new(value);Ok(if path.is_absolute() {path.to_owned()} else {self.agent.cwd.join(path)})
+        let path=self.agent.cwd.join(value);
+        // O /tmp do envelope da bancada é outro: o arquivo que o hangar-engine gravou lá só aparece pela raiz do processo.
+        if self.envelope.as_ref().is_some_and(|bwrap|hangar_bench_isolation::is_bwrap_envelope(&bwrap.argv)) {
+            return Ok(Path::new("/proc").join(self.agent.pid.to_string()).join("root").join(path.strip_prefix("/").unwrap_or(&path)));
+        }
+        Ok(path)
     }
     /// Copia antes do kill do pai do hangar-engine; o original nunca é removido por este código.
     pub fn preserve_settings(&mut self,dir:&Path)->Result<(),RuntimeError> {
@@ -650,6 +655,8 @@ mod tests {
         };
         let (agent,_)=super::super::lifecycle::launched_agent(&tree(&bwrap),10,"sid").unwrap();
         assert_eq!(agent,13);
+        let recipe=Recipe::capture(&tree(&bwrap),10,13,1000.0,"sid",false).unwrap();
+        assert_eq!(recipe.settings_path(OsStr::new("/tmp/hangar-engine-a.json"),false).unwrap(),Path::new("/proc/13/root/tmp/hangar-engine-a.json"));
         let other=tree(&["/usr/bin/bwrap","--ro-bind","/","/","--","/bin/claude","--session-id","sid"]);
         assert_eq!(Recipe::capture(&other,10,13,1000.0,"sid",false).err().unwrap().code,"relaunch_read_only");
     }

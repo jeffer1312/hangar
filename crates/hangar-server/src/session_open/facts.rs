@@ -549,7 +549,11 @@ impl OpenFacts for LocalFacts {
         // O app-server responde com a lista embutida, sem os modelos novos, quando não alcança a rede, e ela fica em cache.
         let Err(first) = check(&read(false)?.0) else { return Ok(()) };
         tracing::info!(detail = %first, "escolha recusada pela lista de modelos do Codex; relendo a lista");
-        check(&read(true)?.0).map_err(CodexCatalogError::Invalid)
+        match read(true) {
+            Ok((models, _)) => check(&models).map_err(CodexCatalogError::Invalid),
+            // Sem a releitura vale a recusa da primeira lista: catálogo fora do ar deixaria abrir a escolha recusada.
+            Err(_) => Err(CodexCatalogError::Invalid(first)),
+        }
     }
 
     fn account_mode(&self, config_dir: Option<&str>) -> Result<Option<String>, String> {
