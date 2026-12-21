@@ -43,6 +43,11 @@ export function useBenchAvailable(serverId: string | null | undefined): boolean 
   return useSyncExternalStore(subscribe, () => (serverId ? all[serverId]?.available === true : false));
 }
 
+/** O stream da máquina caiu com um evento guardado: a tela relê pela HTTP, que passa a valer. */
+export function useBenchFeedStale(serverId: string | null | undefined): boolean {
+  return useSyncExternalStore(subscribe, () => (serverId ? stale.has(serverId) : false));
+}
+
 export function useBenchFeed(serverId: string | null | undefined): BenchEvent | null {
   return useSyncExternalStore(subscribe, () => (serverId && !stale.has(serverId) ? all[serverId] ?? null : null));
 }

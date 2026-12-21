@@ -16,7 +16,7 @@ import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
-import { useBenchFeed } from './benchFeed';
+import { useBenchFeed, useBenchFeedStale } from './benchFeed';
 import { GroupTitle, LastRunRow, LiveCard, type Load } from './BenchParts';
 
 // O celular só acompanha a bancada: começar rodada e escrever caso ficam no desktop.
@@ -88,10 +88,12 @@ function Status<T>({ load, retry, children }: { load: Load<T>; retry: () => void
 export function BenchHome({ server }: { server: Server }) {
   const router = useRouter();
   const feed = useBenchFeed(server.id);
+  // A queda do stream relê: o andamento volta a vir da leitura, não do último evento.
+  const stale = useBenchFeedStale(server.id);
   // O fim de uma rodada troca a última rodada e os casos para revisar: relê tudo.
   const finishedKey = feed?.finished ? `${feed.finished.run_id}:${feed.finished.state}` : '';
   const key = `${server.id}|${server.baseUrl}`;
-  const refresh = `${finishedKey}|${feed && !feed.active ? 'idle' : 'busy'}`;
+  const refresh = `${finishedKey}|${feed && !feed.active ? 'idle' : 'busy'}|${stale ? 'stale' : 'live'}`;
   const [overview, reload] = useLoad<BenchOverview>(() => getBenchOverview(server), key, { refresh, failure: overviewFailure });
   const data = overview.kind === 'ok' ? overview.data : null;
   // O evento é mais novo que a leitura: quando chegou, é ele quem diz a rodada ativa.

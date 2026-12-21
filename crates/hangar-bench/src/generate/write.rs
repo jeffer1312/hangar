@@ -213,7 +213,10 @@ pub(crate) fn plan(check_id: String, request: CaseRequest, remembered: Option<Pa
     if !valid_id(&id) {
         return Err(format!("id {id:?}: até {MAX_ID} letras, números, ponto, hífen ou _, sem \"__\""));
     }
-    if let Some(taken) = taken(&suite, &id) {
+    // O id padrão só fica certo depois de resolver o SHA; a colisão dele é conferida ali.
+    if !default_id(request.id.as_deref())
+        && let Some(taken) = taken(&suite, &id)
+    {
         return Err(format!("{} já existe; escolha outro id", taken.display()));
     }
     let clone = request.clone.clone().filter(|clone| !clone.as_os_str().is_empty()).or(remembered)

@@ -160,7 +160,7 @@ describe('placar e casos', () => {
     expect([a.execs, a.graded, a.cost]).toEqual([3, 2, 5 / 3]);
     expect(b.mean).toBe((50 + 60 + 100) / 3);
     const c1 = benchCaseRows(d, ['a', 'b']).find((r) => r.info.case === 'c1')!;
-    expect([c1.cells[0]?.pct, c1.cells[0]?.cost_usd, c1.cells[1]?.pct, c1.differs]).toEqual([100 / 3, 3, 100, true]);
+    expect([c1.cells[0]?.pct, c1.cells[0]?.cost_usd, c1.cells[1]?.pct, c1.differs]).toEqual([33.3, 3, 100, true]);
   });
 
   it('os que diferem vêm primeiro, depois os sem nota, por fim os iguais', () => {

@@ -790,6 +790,19 @@ mod tests {
         }
     }
 
+    /// A leitura que falha depois de a gravação confirmar não apaga a versão confirmada: o Começar segue com ela.
+    #[test]
+    fn a_failed_read_after_a_save_keeps_the_saved_draft() {
+        let mut page = NewRunUi::default();
+        let seq = page.draft.start();
+        page.receive_draft(seq, Ok(draft(3, "req-1", None)));
+        let saving = page.edit(Some(&overview()), |c| c.repeat = 3).unwrap();
+        let reread = page.draft.start();
+        page.saved(saving, draft(4, "req-1", None));
+        assert!(!page.receive_draft(reread, Err("caiu".into())));
+        assert_eq!(page.draft.ok().map(|d| (d.revision, d.request_id.as_str())), Some((4, "req-1")));
+    }
+
     /// Rodar só parte: os casos escolhidos vão na estimativa e no Começar; sem escolha, a suíte inteira.
     #[test]
     fn the_chosen_cases_go_in_the_estimate_and_read_in_words() {

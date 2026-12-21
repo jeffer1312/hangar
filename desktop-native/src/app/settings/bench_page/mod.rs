@@ -194,9 +194,15 @@ fn failure(error: &Failure) -> String {
     if error.status == Some(404) { tr("bench_old_server") } else { Hangar::fetch_failure(error) }
 }
 
-/// A leitura do rascunho que saiu antes de uma gravação pode voltar com a versão de antes dela: a mostrada fica.
+/// A leitura do rascunho que saiu antes de uma gravação pode voltar com a versão de antes dela, ou com erro: a
+/// mostrada fica.
 pub(super) fn older_draft(draft: &mut Remote<Draft>, seq: u64, result: &Result<Draft, String>) -> bool {
-    let older = result.as_ref().is_ok_and(|got| draft.ok().is_some_and(|shown| shown.revision > got.revision));
+    let shown = draft.ok().map(|shown| shown.revision);
+    let older = match result {
+        Ok(got) => shown.is_some_and(|revision| revision > got.revision),
+        // A gravação confirmou a mostrada no meio desta leitura (`install_draft` tirou a espera sem trocar o número).
+        Err(_) => shown.is_some() && !draft.loading && seq == draft.seq,
+    };
     if older && seq == draft.seq { draft.loading = false; }
     older
 }
@@ -205,7 +211,7 @@ pub(super) fn older_draft(draft: &mut Remote<Draft>, seq: u64, result: &Result<D
 /// Começar traria o `request_id` já usado), e a leitura em voo, que pode trazer uma mais nova, segue valendo.
 pub(super) fn install_draft(draft: &mut Remote<Draft>, got: Draft) {
     if draft.ok().is_some_and(|shown| shown.revision > got.revision) { return; }
-    if draft.loading { draft.value = Some(Ok(got)); } else { draft.set(Ok(got)); }
+    if draft.loading { (draft.loading, draft.value) = (false, Some(Ok(got))); } else { draft.set(Ok(got)); }
 }
 
 /// A pílula da rodada ativa, sem o clique: a barra de cima e a animação da novidade desenham a mesma.

@@ -272,6 +272,12 @@ export function benchVerdictLine(v: BenchVerdict, name: (id: string) => string):
 /** A nota da execução que terminou com nota; a que caiu não tem. */
 const graded = (e: BenchExec) => (e.state === 'done' ? e.pct : null);
 const mean = (values: number[]) => (values.length ? values.reduce((s, v) => s + v, 0) / values.length : null);
+/** A nota das repetições como o servidor: somada em décimos inteiros e arredondada a uma casa, para o caso que ele dá
+ * por igual não aparecer em "Diferenças". */
+const meanTenths = (values: number[]) => {
+  const tenths = mean(values.map((v) => Math.round(v * 10)));
+  return tenths === null ? null : Math.round(tenths) / 10;
+};
 
 /** Os competidores da rodada na ordem dela; sem a lista, na ordem em que aparecem nas execuções. */
 export function benchCompetitorIds(detail: BenchRunDetail): string[] {
@@ -289,7 +295,7 @@ export function benchMergedExec(detail: BenchRunDetail, kase: string, competitor
   const costs = runs.flatMap((e) => (e.cost_usd === null ? [] : [e.cost_usd]));
   return {
     ...(withGrade[0] ?? runs[0]),
-    pct: mean(withGrade.map((e) => graded(e)!)), ok: null, total: null,
+    pct: meanTenths(withGrade.map((e) => graded(e)!)), ok: null, total: null,
     regressions: withGrade.reduce((worst, e) => Math.max(worst, e.regressions), 0),
     cost_usd: costs.length ? costs.reduce((s, c) => s + c, 0) : null,
     agent_s: mean(withGrade.flatMap((e) => (e.agent_s === null ? [] : [e.agent_s]))),

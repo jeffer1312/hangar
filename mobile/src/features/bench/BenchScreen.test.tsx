@@ -126,6 +126,15 @@ it('com o stream fora, o evento guardado não esconde a rodada que a leitura tra
   expect(text()).toContain(m.native_bench_run_now());
 });
 
+it('o stream que cai com a rodada andando relê o andamento', async () => {
+  await render();
+  await act(async () => setBenchFeed('casa', { active: { ...activeRun(4), done: 6, total: 8, failed: 0, competitors, running: [], estimate_usd: 9, error: null, cases: 4,
+    created_ts: now() - 50 * 60, run_id: 'r2', suite_name: 'Loja de brinquedo', suite_path: '/suites/toy', state: 'running', cost_usd: 4, env: 'clean' }, finished: null, available: true }));
+  const overviews = calls('/api/bench/overview');
+  await act(async () => staleBenchFeed('casa'));
+  expect(calls('/api/bench/overview')).toBeGreaterThan(overviews);
+});
+
 it('a rodada interrompida não aparece como andando: vai para a última rodada com o motivo e o aviso do desktop', async () => {
   const stuck = { ...activeRun(5), state: 'interrupted', error: 'teto de US$ 5.00 atingido (US$ 5.20 gastos até aqui)' };
   routes['/api/bench/overview'] = json({ active: null, interrupted: stuck, runs: [stuck, lastRun], suites: [] });

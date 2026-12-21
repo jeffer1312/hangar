@@ -161,6 +161,12 @@ fn mean(values: impl Iterator<Item = f64>) -> Option<f64> {
     (n > 0).then(|| sum / n as f64)
 }
 
+/// A nota das repetições como o servidor: somada em décimos inteiros e arredondada a uma casa, para o caso que ele
+/// dá por igual não aparecer como diferente.
+fn mean_tenths(values: impl Iterator<Item = f64>) -> Option<f64> {
+    mean(values.map(|v| (v * 10.).round())).map(|tenths| tenths.round() / 10.)
+}
+
 #[derive(Debug, PartialEq)]
 pub(super) struct BoardRow {
     pub id: String,
@@ -185,7 +191,7 @@ pub(super) fn merged(detail: &RunDetail, case: &str, competitor: &str) -> Option
     let graded: Vec<&Exec> = runs.iter().copied().filter(|e| e.graded().is_some()).collect();
     let sum = |values: Vec<f64>| (!values.is_empty()).then(|| values.iter().sum::<f64>());
     Some(Exec {
-        pct: mean(graded.iter().filter_map(|e| e.graded())),
+        pct: mean_tenths(graded.iter().filter_map(|e| e.graded())),
         ok: None,
         total: None,
         regressions: graded.iter().map(|e| e.regressions).max().unwrap_or(0),
@@ -752,7 +758,7 @@ mod tests {
         let c1 = rows.iter().find(|r| r.info.case == "c1").unwrap();
         let a = c1.cells[0].as_ref().unwrap();
         assert_eq!((a.graded().map(|p| p.round()), a.regressions, a.cost_usd), (Some(33.), 2, Some(3.)));
-        assert_eq!(c1.gap, Gap::Ahead("b".into(), 100. - 100. / 3.), "a média das três, não a primeira");
+        assert_eq!(c1.gap, Gap::Ahead("b".into(), 100. - 33.3), "a média das três, com uma casa como o servidor");
         let all = board(&d, &ids, Category::All);
         assert_eq!((all[0].execs, all[0].graded, all[0].cost), (3, 2, Some(1. + 1. + 3.).map(|t| t / 3.)), "três casos, custo do repetido somado");
         assert_eq!(all[1].mean, Some((100. + 50. + 60.) / 3.), "uma nota por caso");

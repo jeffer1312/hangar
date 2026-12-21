@@ -130,19 +130,20 @@ pub fn msg(locale: &str, key: &str) -> &'static str {
 /// O fim da bancada no idioma da inscrição; nomes e motivo vêm do servidor como estão.
 fn bench_body(locale: &str, end: &hangar_bench::Finished) -> String {
     use hangar_bench::{Headline, Phase};
-    let fill = |key: &str, a: &str, b: &str| msg(locale, key).replace("{a}", a).replace("{b}", b);
     match end.state {
         Phase::Done => {
             let Some(headline) = &end.headline else { return msg(locale, "bancada_terminou").to_owned() };
             let sentence = match headline {
-                Headline::Win { winner, loser, points, cases } => {
-                    fill("bancada_venceu", winner, loser).replace("{points}", &format!("{points:.1}")).replace("{n}", &cases.to_string())
-                }
-                Headline::Exact { a, b, cases } => fill("bancada_empate_exato", a, b).replace("{n}", &cases.to_string()),
-                Headline::Tie { a, b, points, margin: Some(margin) } => {
-                    fill("bancada_empate", a, b).replace("{points}", &format!("{points:.1}")).replace("{margin}", &format!("{margin:.1}"))
-                }
-                Headline::Tie { a, b, margin: None, .. } => fill("bancada_empate_um_caso", a, b),
+                Headline::Win { winner, loser, points, cases } => fill_template(
+                    msg(locale, "bancada_venceu"),
+                    &[("a", winner.as_str()), ("b", loser.as_str()), ("points", format!("{points:.1}").as_str()), ("n", cases.to_string().as_str())],
+                ),
+                Headline::Exact { a, b, cases } => fill_template(msg(locale, "bancada_empate_exato"), &[("a", a.as_str()), ("b", b.as_str()), ("n", cases.to_string().as_str())]),
+                Headline::Tie { a, b, points, margin: Some(margin) } => fill_template(
+                    msg(locale, "bancada_empate"),
+                    &[("a", a.as_str()), ("b", b.as_str()), ("points", format!("{points:.1}").as_str()), ("margin", format!("{margin:.1}").as_str())],
+                ),
+                Headline::Tie { a, b, margin: None, .. } => fill_template(msg(locale, "bancada_empate_um_caso"), &[("a", a.as_str()), ("b", b.as_str())]),
                 Headline::NoComparison => msg(locale, "bancada_sem_comparacao").to_owned(),
             };
             format!("{} {sentence}", msg(locale, "bancada_terminou"))
@@ -150,6 +151,29 @@ fn bench_body(locale: &str, end: &hangar_bench::Finished) -> String {
         Phase::Stopped => msg(locale, "bancada_parada").to_owned(),
         _ => format!("{}: {}", msg(locale, "bancada_interrompida"), end.error.as_deref().unwrap_or_else(|| msg(locale, "bancada_sem_motivo"))),
     }
+}
+
+/// Troca só os `{nome}` do modelo, numa passada: nome de competidor com `{b}` dentro fica como veio.
+fn fill_template(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start + 1..];
+        let hit = values.iter().find_map(|&(key, value)| tail.strip_prefix(key)?.strip_prefix('}').map(|after| (value, after)));
+        match hit {
+            Some((value, after)) => {
+                out.push_str(value);
+                rest = after;
+            }
+            None => {
+                out.push('{');
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Pergunta longa estoura o payload do Web Push (~4 KB) e o aviso some: corta como o `summary`.

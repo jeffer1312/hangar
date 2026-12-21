@@ -1179,10 +1179,16 @@ impl Service {
     ///
     /// Caso ou teste que não existe, último teste novo do caso, rodada da suíte por terminar ou arquivo que não grava.
     pub async fn drop_test(self: &Arc<Self>, request: &ReviewRequest, now: cases::Now) -> Result<Value, ServiceError> {
-        // Sob a trava do Começar e do Continuar: nenhuma rodada da suíte começa entre a conferência e a gravação.
-        let _gate = self.gate.lock().await;
+        // Numa tarefa solta: o cliente que cai no meio soltaria a trava com a remoção ainda gravando.
         let (me, request) = (self.clone(), request.clone());
-        tokio::task::spawn_blocking(move || me.drop_test_now(&request, now)).await.map_err(|error| ServiceError::Io(error.to_string()))?
+        tokio::spawn(async move {
+            // Sob a trava do Começar e do Continuar: nenhuma rodada da suíte começa entre a conferência e a gravação.
+            let _gate = me.gate.lock().await;
+            let blocking = me.clone();
+            tokio::task::spawn_blocking(move || blocking.drop_test_now(&request, now)).await.unwrap_or_else(|error| Err(ServiceError::Io(error.to_string())))
+        })
+        .await
+        .map_err(|error| ServiceError::Io(error.to_string()))?
     }
 
     fn drop_test_now(&self, request: &ReviewRequest, now: cases::Now) -> Result<Value, ServiceError> {
