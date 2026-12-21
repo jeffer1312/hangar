@@ -28,6 +28,23 @@ jobs:
         run: |
           set -euo pipefail
           pinned=$(grep -oP 'const PINNED_VERSION: &str = "\K[^"]+' crates/hangar-server/src/ardia/install.rs)
+          pinned_table=$(sed -n '/^const PINNED_SHA256/,/^];/p' crates/hangar-server/src/ardia/install.rs | grep -oP '^\s*\("\K[^"]+", "[0-9a-f]+' | sed 's/", "/ /')
+
+          # O Ardia pode trocar um arquivo da versão fixada sem mudar o nome: a instalação passaria a falhar no SHA-256.
+          pinned_release=$(gh api "repos/ardia-browser/ardia/releases/tags/v$pinned")
+          changed=()
+          while read -r name sha; do
+            served=$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .digest // empty' <<<"$pinned_release")
+            [ "$served" = "sha256:$sha" ] || changed+=("$name: fixado $sha, a release serve ${served:-nada}")
+          done <<<"$pinned_table"
+          if [ ${#changed[@]} -gt 0 ]; then
+            {
+              echo "## A release $pinned do Ardia mudou: a instalação do Hangar falha na conferência"
+              printf -- '- %s\n' "${changed[@]}"
+            } | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
           release=$(gh api repos/ardia-browser/ardia/releases/latest)
           latest=$(jq -r '.tag_name | ltrimstr("v")' <<<"$release")
           if [ "$latest" = "$pinned" ]; then
@@ -49,7 +66,7 @@ jobs:
             else
               pinned_lines+=("    (\"$name\", \"${digest#sha256:}\"),")
             fi
-          done < <(sed -n '/^const PINNED_SHA256/,/^];/p' crates/hangar-server/src/ardia/install.rs | grep -oP '^\s*\("\K[^"]+')
+          done < <(cut -d' ' -f1 <<<"$pinned_table")
 
           # O pacote Linux x64 extraído tem de ter o que `find_ardia_payload_dir` e `find_bundled_cli_dir` procuram.
           check_linux_package() {

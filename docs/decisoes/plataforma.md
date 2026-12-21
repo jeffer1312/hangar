@@ -9789,7 +9789,7 @@ pasta abaixo, apagava o download com "executável ardia não encontrado dentro d
 Ardia deixou de conseguir instalar no dia em que a versão saiu, sem mudança no Hangar.
 
 Agora o Hangar instala a versão fixada, com o `digest` que o GitHub publica em cada pacote (inclusive os .zip
-do macOS, que antes não tinham conferência). O workflow diário `ardia-release.yml` compara a release mais nova
-com a fixada, baixa o pacote Linux x64 e confere se o executável, o `VERSION` e o `cli/ardia-cli-install.sh`
-estão onde o instalador procura; no resumo do run saem as linhas de `PINNED_SHA256` da versão nova. Os pacotes
+do macOS, que antes não tinham conferência). O workflow diário `ardia-release.yml` falha se a release fixada passar a servir outro arquivo com
+o mesmo nome (a instalação cairia na conferência do SHA-256) e compara a release mais nova com a fixada: baixa o pacote Linux x64 e confere se o executável, o `VERSION` e o `cli/ardia-cli-install.sh`
+estão onde o instalador procura. No resumo do run saem as linhas de `PINNED_SHA256` da versão nova. Os pacotes
 de macOS e Windows só têm o nome e o SHA-256 conferidos, não o conteúdo.
