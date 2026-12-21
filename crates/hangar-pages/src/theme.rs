@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn own_theme_gets_only_the_bridge_and_the_background_fallback() {
         let out = inject("<!doctype html><html><head><style>p{}</style></head><body></body></html>", false);
-        assert!(!out.contains("<style id=\"hangar-theme\"") && !out.contains("--background"));
+        assert!(!out.contains("<style id=\"hangar-theme\"") && !out.contains("--background:#"), "sem as cores do app");
         assert!(out.contains("<head><script id=\"hangar-host\">"));
         assert!(out.find("hangar-own-fallback").unwrap() < out.find("<style>p{}").unwrap());
         assert!(out.find("hangar-host").unwrap() < out.find("<style>p{}").unwrap());
