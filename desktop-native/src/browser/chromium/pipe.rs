@@ -104,32 +104,36 @@ impl Wire {
         Some(id)
     }
 
-    /// Envia já; o futuro só espera a resposta. O Ardia deixa sem resposta um `Page.captureScreenshot` a cada dois na
-    /// página do perfil, que nele nasce oculta, e um segundo pedido solta o primeiro (ardia-browser/ardia#8219): o print
-    /// sem resposta é reenviado, e vale a primeira que chegar.
+    /// Envia já; o futuro só espera a resposta. O Ardia deixa prints de página parada sem resposta, e um novo pedido
+    /// solta o anterior: o print é reenviado, e vale a primeira resposta.
     fn request(self: &Arc<Self>, session: Option<&str>, method: &str, params: Value) -> impl Future<Output = Reply> + Send + use<> {
         let (tx, mut replies) = futures::channel::mpsc::unbounded();
         let done = move || -> Done { let tx = tx.clone(); Box::new(move |reply| { let _ = tx.unbounded_send(reply); }) };
         let first = done();
         let mut resend = self.resend.as_ref().filter(|_| method == SHOT)
-            .map(|clock| (clock.clone(), Shots { wire: Arc::downgrade(self), ids: Vec::new() }, session.map(str::to_owned), params.clone(), done));
+            .map(|clock| (clock.clone(), Shots { wire: Arc::downgrade(self), ids: Vec::new() }, session.map(str::to_owned), session.is_some_and(|s| self.tapped(s)), params.clone(), done));
         let id = self.send(session, method, params, Some(first));
         if let Some((_, shots, ..)) = &mut resend { shots.ids.extend(id); }
         async move {
             // Vive até o fim da espera: solta os pedidos que ficaram sem resposta.
             let mut shots = None;
-            if let Some((clock, sent, session, params, done)) = resend {
+            if let Some((clock, sent, session, client, params, done)) = resend {
                 let shots = shots.insert(sent);
                 for n in 0..SHOT_RESENDS {
                     let timer = clock.timer(SHOT_RESEND * 2u32.pow(n));
                     if let Either::Left((Some(reply), _)) = select(replies.next(), timer).await { return reply; }
                     let Some(wire) = shots.wire.upgrade() else { break };
+                    // O cliente de fora desconectou: nada novo sai na sessão que era dele.
+                    if client && !session.as_deref().is_some_and(|s| wire.tapped(s)) { break; }
                     shots.ids.extend(wire.send(session.as_deref(), SHOT, params.clone(), Some(done())));
                 }
             }
             replies.next().await.unwrap_or_else(|| Err("o Chromium fechou".into()))
         }
     }
+
+    /// A sessão é de um cliente CDP de fora.
+    fn tapped(&self, session: &str) -> bool { lock(&self.taps).values().any(|t| t.scope.contains(session)) }
 
     /// Sessão que caiu não responde o que já estava em curso: quem espera por ela recebe o erro agora.
     fn fail(&self, session: &str) {
@@ -1375,6 +1379,23 @@ mod tests {
         assert_eq!(ids(&wire), [2], "respondido, não sai mais e solta o pedido sem resposta");
         route(json!({"id": 1, "result": {"data": "tarde"}}), &wire, &events);
         drop(other);
+    }
+
+    #[::gpui::test]
+    fn a_client_that_left_gets_no_new_screenshot(cx: &mut ::gpui::TestAppContext) {
+        let (wire, _reader) = ardia_wire(cx);
+        let port = Port(wire.clone());
+        let tap = port.tap(async_channel::unbounded().0);
+        port.adopt(tap, "S");
+        let _shot = cx.executor().spawn(port.call(Some("S"), SHOT, json!({})));
+        cx.run_until_parked();
+        cx.executor().advance_clock(SHOT_RESEND);
+        cx.run_until_parked();
+        assert_eq!(ids(&wire), [1, 2], "ligado, o print é reenviado");
+        port.untap(tap);
+        cx.executor().advance_clock(SHOT_RESEND * 2);
+        cx.run_until_parked();
+        assert!(!ids(&wire).contains(&3));
     }
 
     #[::gpui::test]
