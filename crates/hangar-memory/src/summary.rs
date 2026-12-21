@@ -17,7 +17,7 @@ const MAX_BYTES: usize = 16_000;
 const CANDIDATES: usize = 20;
 /// Recentes que completam os candidatos quando a busca acha poucos.
 const RECENT: usize = 8;
-const EXCERPT_BYTES: usize = 300;
+const EXCERPT_BYTES: usize = 1200;
 /// Termos do lote na busca dos candidatos; a consulta do Store usa até 12 depois das palavras vazias.
 const QUERY_TERMS: usize = 16;
 // Abaixo do teto do corpo no Store (64 KiB): a junção ao fim de uma nota longa não pode recusar o lote.
@@ -72,8 +72,8 @@ struct Evidence {
     sources: Vec<String>,
 }
 
+// Sem `deny_unknown_fields`: um campo a mais do modelo não deve custar a revisão inteira.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ExtractedEntry {
     kind: String,
     #[serde(default)]
@@ -84,8 +84,19 @@ struct ExtractedEntry {
     sources: Vec<usize>,
     #[serde(default)]
     related: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "confidence")]
     confidence: Option<f64>,
+}
+
+/// Confiança em número ou em texto numérico; outro valor conta como ausente.
+fn confidence<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value {
+        Some(serde_json::Value::Number(number)) => number.as_f64(),
+        Some(serde_json::Value::String(text)) => text.trim().parse().ok(),
+        _ => None,
+    }
+    .filter(|value: &f64| value.is_finite()))
 }
 
 #[derive(Deserialize)]
@@ -666,11 +677,38 @@ impl Capture {
     }
 }
 
+/// O que a revisão gravou e, por motivo, quantas entradas ficaram de fora, para o chamador
+/// registrar sem copiar texto da conversa.
+#[derive(Debug, Default)]
+pub struct Written {
+    pub saved: usize,
+    pub skipped: std::collections::BTreeMap<&'static str, usize>,
+}
+
+impl Written {
+    fn skip(&mut self, reason: &'static str) {
+        *self.skipped.entry(reason).or_default() += 1;
+    }
+}
+
+struct Prepared {
+    id: String,
+    kind: Kind,
+    shown: bool,
+    /// Só a nota mostrada inteira ao modelo pode ter o corpo reescrito.
+    overwrite: bool,
+    title: String,
+    body: String,
+    origin: String,
+    related: Vec<String>,
+}
+
 /// Grava as entradas da revisão durável: atualiza a nota apontada pelo ID ou cria a do tema.
 /// Sem fonte nos eventos, a entrada só vale com a evidência do resumo (`fallback`).
 ///
 /// # Errors
-/// Propaga exclusão ilegível, conflito de revisão e falhas de armazenamento.
+/// Propaga exclusão ilegível e falhas de armazenamento; a gravação recusada de uma entrada só a
+/// deixa de fora.
 fn write_entries(
     store: &Store,
     hints: &[ExistingHint],
@@ -679,12 +717,14 @@ fn write_entries(
     conversation: &str,
     fallback: Option<&str>,
     entries: &[&ExtractedEntry],
-) -> Result<usize, Error> {
+) -> Result<Written, Error> {
+    let mut written = Written::default();
     let mut prepared_entries = Vec::new();
     let mut batch_topics: std::collections::HashMap<String, (String, String)> =
         std::collections::HashMap::new();
     for entry in entries {
         let Some(asked) = parse_entry_kind(&entry.kind) else {
+            written.skip("kind");
             continue;
         };
         let title = scrub(entry.title.trim())
@@ -701,12 +741,14 @@ fn write_entries(
             || injected(&title)
             || injected(&entry_body)
         {
+            written.skip("text");
             continue;
         }
         let topic = entry.topic.trim();
         let shown = target(hints, topic);
         let slug = normalize_topic(strip_category(if topic.is_empty() { title.as_str() } else { topic }));
         if slug.is_empty() && shown.is_none() {
+            written.skip("text");
             continue;
         }
         let src_refs: Vec<String> = entry
@@ -721,11 +763,14 @@ fn write_entries(
             // Entrada tirada só do resumo leva a evidência dele.
             Some(summary) if entry.sources.is_empty() => summary.to_owned(),
             // Fonte citada que não existe no lote: a entrada não tem evidência própria.
-            _ => continue,
+            _ => {
+                written.skip("source");
+                continue;
+            }
         };
-        let (entry_id, kind, cut) = match shown {
+        let (mut entry_id, kind, overwrite) = match shown {
             // O tipo da nota existente fica: outro tipo mudaria a pasta e criaria outra nota.
-            Some(hint) => (hint.id.clone(), hint.kind, hint.cut),
+            Some(hint) => (hint.id.clone(), hint.kind, !hint.cut),
             // O slug do ID corta em 48 caracteres; o hash do tema inteiro separa os temas longos.
             None if slug.len() > 48 => (
                 slug_id(asked, &slug, Some(&fingerprint(slug.as_bytes())[..8])),
@@ -734,24 +779,43 @@ fn write_entries(
             ),
             None => (slug_id(asked, &slug, None), asked, false),
         };
+        // Tema de nota aposentada ou superada ganha ID próprio: a antiga só volta por transição explícita.
+        if shown.is_none()
+            && let Ok(existing) = store.get(&entry_id)
+            && existing.validity != Validity::Current
+        {
+            let suffix = fingerprint(format!("{entry_id}:{}", existing.revision).as_bytes());
+            entry_id = slug_id(asked, &slug, Some(&suffix[..8]));
+        }
         if store.is_deleted(&entry_id)? {
+            written.skip("deleted");
             continue;
         }
         if !slug.is_empty() {
             batch_topics.insert(slug.clone(), (entry_id.clone(), title.clone()));
         }
-        prepared_entries.push((
-            entry_id,
+        prepared_entries.push(Prepared {
+            id: entry_id,
             kind,
-            cut,
+            shown: shown.is_some(),
+            overwrite,
             title,
-            entry_body,
+            body: entry_body,
             origin,
-            entry.related.clone(),
-        ));
+            related: entry.related.clone(),
+        });
     }
-    let mut written = 0;
-    for (entry_id, kind, cut, title, mut entry_body, origin, related) in prepared_entries {
+    for Prepared {
+        id: entry_id,
+        kind,
+        shown,
+        overwrite,
+        title,
+        body: mut entry_body,
+        origin,
+        related,
+    } in prepared_entries
+    {
         for target_raw in related.iter().take(6) {
             let target_clean = target_raw.trim();
             if target_clean.is_empty() {
@@ -788,56 +852,87 @@ fn write_entries(
                 }
             }
         }
-        match store.get(&entry_id) {
-            Err(Error::NotFound) => {
-                store.save(Draft {
-                    id: Some(entry_id.clone()),
-                    title: title.clone(),
-                    body: entry_body,
-                    kind,
-                    evidence: Some(origin),
-                    ..Default::default()
-                })?;
-                written += 1;
-            }
+        let draft = match store.get(&entry_id) {
+            Err(Error::NotFound) => Draft {
+                id: Some(entry_id.clone()),
+                title: title.clone(),
+                body: entry_body,
+                kind,
+                evidence: Some(origin),
+                ..Default::default()
+            },
             Ok(existing) if existing.kind != Kind::Summary => {
                 // Superada ou inválida só volta a valer por transição explícita.
                 if existing.validity != Validity::Current {
+                    written.skip("not_current");
                     continue;
                 }
-                // O modelo viu só o começo da nota cortada: o texto dele entra no fim, sem
-                // apagar o resto.
-                let body = if !cut {
+                // Nota cortada ou fora dos candidatos: o modelo não viu o corpo inteiro, e o texto
+                // dele entra no fim, sem apagar o resto.
+                let body = if overwrite {
                     entry_body
-                } else if existing.body.contains(entry_body.trim())
-                    || existing.body.len() + entry_body.len() > MERGED_BODY_BYTES
-                {
-                    existing.body.clone()
+                } else if repeated(&existing.body, &entry_body) {
+                    written.skip("repeated");
+                    continue;
+                } else if existing.body.len() + entry_body.len() + 2 > MERGED_BODY_BYTES {
+                    // Cheia: juntar o que se repete nela fica para a faxina do Sonho.
+                    written.skip("full");
+                    continue;
                 } else {
                     format!("{}\n\n{entry_body}", existing.body.trim_end())
                 };
+                // Título de nota que o modelo nem viu continua o dela.
+                let title = if shown { title } else { existing.title.clone() };
+                if existing.title == title && existing.body == body && existing.kind == kind {
+                    continue;
+                }
                 // Nota fixada é conteúdo revisado pelo dono e fica como está.
-                if !existing.pinned
-                    && (existing.title != title || existing.body != body || existing.kind != kind)
-                {
-                    store.save(Draft {
-                        id: Some(entry_id.clone()),
-                        expected_revision: existing.revision,
-                        title: title.clone(),
-                        body,
-                        pinned: existing.pinned,
-                        kind,
-                        evidence: Some(origin),
-                        ..Default::default()
-                    })?;
-                    written += 1;
+                if existing.pinned {
+                    written.skip("pinned");
+                    continue;
+                }
+                Draft {
+                    id: Some(entry_id.clone()),
+                    expected_revision: existing.revision,
+                    title: title.clone(),
+                    body,
+                    pinned: existing.pinned,
+                    kind,
+                    evidence: Some(origin),
+                    ..Default::default()
                 }
             }
-            Ok(_) => {}
+            Ok(_) => {
+                written.skip("summary");
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        match store.save(draft) {
+            Ok(_) => written.saved += 1,
+            // Uma nota recusada pelo acervo não leva as outras entradas junto.
+            Err(Error::Invalid | Error::Conflict) => written.skip("refused"),
             Err(error) => return Err(error),
         }
     }
     Ok(written)
+}
+
+/// O texto novo já está na nota: contido como veio ou com cada frase relevante já escrita nela,
+/// sem diferença de maiúsculas, acentos e pontuação.
+fn repeated(existing: &str, addition: &str) -> bool {
+    if existing.contains(addition.trim()) {
+        return true;
+    }
+    let plain = |text: &str| format!(" {} ", normalize_topic(text).replace('-', " "));
+    let known = plain(existing);
+    let mut sentences = addition
+        .split(['.', '!', '?', ';', '\n'])
+        .map(plain)
+        // Pedaço de menos de três palavras (número, rótulo) não prova repetição.
+        .filter(|sentence| sentence.split_whitespace().count() >= 3)
+        .peekable();
+    sentences.peek().is_some() && sentences.all(|sentence| known.contains(&sentence))
 }
 
 /// Candidato que o modelo apontou pelo ID mostrado, com ou sem a pasta.

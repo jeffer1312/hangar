@@ -336,6 +336,8 @@ struct Project {
 pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut seen: HashMap<String, Stamp> = HashMap::new();
+        // Arquivo anterior de cada vida cujo fim ainda não foi resumido depois da troca.
+        let mut previous: HashMap<String, String> = HashMap::new();
         let mut retry: HashMap<String, Instant> = HashMap::new();
         loop {
             tokio::time::sleep(TICK).await;
@@ -344,6 +346,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             };
             if !active(&settings) {
                 seen.clear();
+                previous.clear();
                 retry.clear();
                 continue;
             }
@@ -358,6 +361,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             pending::drain(&st, &settings, &mut retry).await;
             let now = SystemTime::now();
             seen.retain(|life, _| rows.iter().any(|r| r.lifecycle_id.as_ref() == Some(life)));
+            previous.retain(|life, _| rows.iter().any(|r| r.lifecycle_id.as_ref() == Some(life)));
             retry.retain(|_, until| *until > Instant::now());
             for row in rows.iter() {
                 let (Some(life), Some(path)) = (&row.lifecycle_id, &row.jsonl) else {
@@ -372,6 +376,22 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 let Ok(modified) = metadata.modified() else {
                     continue;
                 };
+                if let Some(old) = seen.get(life).filter(|old| old.path != *path) {
+                    previous.entry(life.clone()).or_insert_with(|| old.path.clone());
+                }
+                if let Some(old) = previous.get(life).cloned() {
+                    match process(&st, row, &settings, true, None, Some(old.as_str())).await {
+                        Ok(true) | Err(Error::UnknownProject | Error::Disabled | Error::NotFound) => {
+                            previous.remove(life);
+                        }
+                        // Ainda há lotes no arquivo anterior: o novo espera a próxima volta.
+                        Ok(false) => continue,
+                        Err(_) => {
+                            retry.insert(life.clone(), Instant::now() + RETRY);
+                            continue;
+                        }
+                    }
+                }
                 // A descoberta crua ainda não tem os fatos de atividade da lista.
                 let flush = row.asleep
                     || idle(modified, now)
@@ -386,7 +406,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 if seen.get(life) == Some(&stamp) {
                     continue;
                 }
-                match process(&st, row, &settings, flush, None).await {
+                match process(&st, row, &settings, flush, None, None).await {
                     Ok(true) => {
                         seen.insert(life.clone(), stamp);
                     }
@@ -404,12 +424,15 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
 }
 
 // A leitura do transcript e a inferência rodam sem as travas da memória.
+// Com `tail`, lê o fim do arquivo anterior da vida (depois de um /clear ou troca de arquivo),
+// resume e revisa a conversa que terminou antes de o arquivo novo ser lido.
 async fn process(
     st: &Arc<AppState>,
     row: &SessionRow,
     settings: &Settings,
     flush: bool,
     pending: Option<&pending::Job>,
+    tail: Option<&str>,
 ) -> Result<bool, Error> {
     if row.owner.is_some()
         || row.guest_kind.is_some()
@@ -430,6 +453,10 @@ async fn process(
     {
         return Err(Error::UnknownProject);
     }
+    // A transferência lê o histórico composto, não o arquivo anterior.
+    if tail.is_some() && authorized.transfer.is_some() {
+        return Ok(true);
+    }
     let key = authorized.key.clone().ok_or(Error::UnknownProject)?;
     if let Some(job) = pending {
         job.check(st).await?;
@@ -443,6 +470,12 @@ async fn process(
     let closed_start = pending.map(|job| job.created);
     let mut initial = row.clone();
     initial.transfer_id.clone_from(&authorized.transfer);
+    if let Some(old) = tail {
+        initial.jsonl = Some(old.to_owned());
+    }
+    let reading = initial.jsonl.clone().ok_or(Error::UnknownProject)?;
+    let conversation = crate::locate::session_key(&reading);
+    let following = tail.is_none();
     let (authorized, project, batch, flush, boundary, switched) = tokio::task::spawn_blocking(move || {
         let created = match closed_start {
             Some(created) => created,
@@ -453,31 +486,25 @@ async fn process(
         }
         // Sessões que já estavam abertas quando a captura foi ligada fixam a origem no primeiro contato.
         remember_project(&directory, &key, &authorized.cwd);
-        let (project, mut batch) = in_scope(&directory, &authorized, None, |store| {
-            Capture::begin(store, &key, &initial.name)
-        })?;
-        let mut switched = false;
-        if authorized.transfer.is_none()
-            && let Some(sid) = authorized.sid.as_deref()
-        {
-            switched = batch.follow_conversation(&initial.provider, sid);
-        }
-        batch.resume_skipped(&directory, since)?;
-        let boundary = read_events(
-            &mut batch,
+        let (project, batch, boundary, switched) = gather(
+            &directory,
+            &authorized,
+            &key,
             &initial,
             &home,
             &claude,
             created,
-            project.resumed,
+            since,
+            following,
         )?;
         Ok::<_, Error>((authorized, project, batch, flush || boundary, boundary, switched))
     })
     .await
     .map_err(|_| Error::Unavailable)??;
     revalidate(st, row, &authorized, pending).await?;
-    // A conversa termina no fechamento e na compactação; a troca de arquivo é tratada antes do lote.
-    let closing = pending.is_some() || boundary;
+    // A conversa termina no fechamento, na compactação e no fim do arquivo anterior; a troca vista
+    // só agora é tratada antes do lote.
+    let closing = pending.is_some() || boundary || tail.is_some();
     let now = unix_now();
     let directory = st.hangar_dir.clone();
     let (authorized, project, batch, rejected, early) = tokio::task::spawn_blocking(move || {
@@ -501,7 +528,7 @@ async fn process(
     .await
     .map_err(|_| Error::Unavailable)??;
     if let Some(review) = early {
-        durable(st, row, settings, &authorized, &project, pending, review, now).await?;
+        durable(st, row, settings, &authorized, &project, pending, review, &conversation, now).await?;
     }
     if rejected || !batch.ready(flush)? {
         return Ok(true);
@@ -520,9 +547,9 @@ async fn process(
     revalidate(st, row, &authorized, pending).await?;
     let directory = st.hangar_dir.clone();
     let provider = row.provider.clone();
-    let conversation =
-        crate::locate::session_key(row.jsonl.as_deref().ok_or(Error::UnknownProject)?);
+    let committed = conversation.clone();
     let (authorized, project, (finished, review)) = tokio::task::spawn_blocking(move || {
+        let conversation = committed;
         let (_, outcome) = in_scope(&directory, &authorized, Some(&project), |store| {
             let (finished, saved) = match output
                 .and_then(|text| batch.commit_outcome(store, &provider, &conversation, &text))
@@ -554,13 +581,43 @@ async fn process(
     .await
     .map_err(|_| Error::Unavailable)??;
     if let Some(review) = review {
-        durable(st, row, settings, &authorized, &project, pending, review, now).await?;
+        durable(st, row, settings, &authorized, &project, pending, review, &conversation, now).await?;
     }
     Ok(finished)
 }
 
+/// Abre o lote e lê os eventos de `reading`. Sem `following`, `reading` é o arquivo anterior da
+/// vida: a posição guardada continua a da conversa que terminou, sem seguir a troca.
+#[allow(clippy::too_many_arguments)]
+fn gather(
+    directory: &Path,
+    authorized: &Scope,
+    key: &str,
+    reading: &SessionRow,
+    home: &Path,
+    claude: &Path,
+    created: f64,
+    since: u64,
+    following: bool,
+) -> Result<(Project, Capture, bool, bool), Error> {
+    let (project, mut batch) = in_scope(directory, authorized, None, |store| {
+        Capture::begin(store, key, &reading.name)
+    })?;
+    let mut switched = false;
+    if following
+        && authorized.transfer.is_none()
+        && let Some(sid) = authorized.sid.as_deref()
+    {
+        switched = batch.follow_conversation(&reading.provider, sid);
+    }
+    batch.resume_skipped(directory, since)?;
+    let boundary = read_events(&mut batch, reading, home, claude, created, project.resumed)?;
+    Ok((project, batch, boundary, switched))
+}
+
 /// Revisão durável: o que a sessão deixa de conhecimento sai daqui, nunca do lote da pausa.
-/// Resposta inválida também fecha a revisão, para não pagar a mesma chamada de novo.
+/// Resposta recusada tem nova tentativa limitada; a última fecha a revisão para não pagar a mesma
+/// chamada sem fim.
 #[allow(clippy::too_many_arguments)]
 async fn durable(
     st: &Arc<AppState>,
@@ -570,6 +627,7 @@ async fn durable(
     project: &Project,
     pending: Option<&pending::Job>,
     review: summary::Review,
+    conversation: &str,
     now: u64,
 ) -> Result<(), Error> {
     let output = generate(
@@ -586,20 +644,46 @@ async fn durable(
     revalidate(st, row, authorized, pending).await?;
     let directory = st.hangar_dir.clone();
     let provider = row.provider.clone();
-    let conversation =
-        crate::locate::session_key(row.jsonl.as_deref().ok_or(Error::UnknownProject)?);
+    let conversation = conversation.to_owned();
     let (authorized, project) = (authorized.clone(), project.clone());
-    tokio::task::spawn_blocking(move || {
+    let reason = if output.is_err() { "provider" } else { "reply" };
+    let again = tokio::task::spawn_blocking(move || {
         in_scope(&directory, &authorized, Some(&project), |store| {
             match output.and_then(|text| review.commit(store, &provider, &conversation, &text)) {
-                Ok(_) | Err(Error::Invalid) => review.done(&directory, now),
+                Ok(written) => {
+                    for (skipped, count) in &written.skipped {
+                        tracing::info!(
+                            code = "memory_review_skipped",
+                            reason = *skipped,
+                            count = *count,
+                            "entradas da revisão durável ficaram de fora"
+                        );
+                    }
+                    review.done(&directory, now)?;
+                    Ok(false)
+                }
+                Err(Error::Invalid) => {
+                    let again = review.failed(&directory, now)?;
+                    tracing::warn!(
+                        code = "memory_review_invalid",
+                        reason,
+                        again,
+                        "resposta da revisão durável recusada"
+                    );
+                    Ok(again)
+                }
                 Err(error) => Err(error),
             }
         })
-        .map(|_| ())
+        .map(|(_, again)| again)
     })
     .await
-    .map_err(|_| Error::Unavailable)?
+    .map_err(|_| Error::Unavailable)??;
+    // A nova tentativa sai pela espera de falha do ciclo, não na mesma volta.
+    if again {
+        return Err(Error::Unavailable);
+    }
+    Ok(())
 }
 
 fn in_scope<T>(
@@ -1739,6 +1823,74 @@ mod tests {
         config.llm_model = "modelo".into();
         config.llm_base_url = "https://api.example/v2".into();
         assert_ne!(destination(&config).unwrap().0, first);
+    }
+
+    #[test]
+    fn memory_summary_reads_the_end_of_the_previous_file_before_following_the_switch() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let cwd = dir.join("src");
+        std::fs::create_dir(&cwd).unwrap();
+        settings::set(dir, true).unwrap();
+        let current = settings::configure(dir, true, Some(SummaryMode::Session)).unwrap();
+        remember_project(dir, "life", &cwd);
+        let project = project::resolve(&dir.join("memory"), &cwd).unwrap();
+        let line = |id: &str, minute: u32, text: &str| {
+            let time = format!("2026-01-01T00:{minute:02}:00Z");
+            json!({"type":"user","uuid":id,"timestamp":time,"message":{"role":"user","content":text}})
+                .to_string()
+        };
+        let old = dir.join("antiga.jsonl");
+        let new = dir.join("nova.jsonl");
+        let authorized = |sid: &str, path: &Path| Scope {
+            provider: "claude".into(),
+            name: "tema".into(),
+            key: Some("life".into()),
+            sid: Some(sid.into()),
+            project: project.clone(),
+            transcript: Some(path.to_string_lossy().into_owned()),
+            transfer: None,
+            claude_terminal: false,
+            public_life: "k:life".into(),
+            cwd: cwd.clone(),
+            life: "k:life".into(),
+            generation: current.generation,
+        };
+        let read = |sid: &str, path: &Path, reading: &Path, following: bool| {
+            let row: SessionRow =
+                serde_json::from_value(json!({"name":"tema","provider":"claude","jsonl":reading}))
+                    .unwrap();
+            let (_, batch, _, switched) =
+                gather(dir, &authorized(sid, path), "life", &row, dir, dir, 1.0, 0, following)
+                    .unwrap();
+            (batch, switched)
+        };
+        let commit = |sid: &str, path: &Path, batch: &Capture| {
+            in_scope(dir, &authorized(sid, path), None, |store| {
+                batch.commit(store, "claude", sid, r#"{"summary":"Resumo","sources":[1]}"#)
+            })
+            .unwrap();
+        };
+        std::fs::write(&old, format!("{}\n", line("a", 1, "pedido antigo"))).unwrap();
+        let (first, _) = read("antiga", &old, &old, true);
+        commit("antiga", &old, &first);
+        // Uma fala a mais na conversa antiga e o /clear para a nova.
+        std::fs::write(
+            &old,
+            format!("{}\n{}\n", line("a", 1, "pedido antigo"), line("b", 2, "pedido depois")),
+        )
+        .unwrap();
+        std::fs::write(&new, format!("{}\n", line("c", 3, "pedido novo"))).unwrap();
+        let (tail, switched) = read("nova", &new, &old, false);
+        assert!(!switched);
+        let input = tail.input();
+        assert!(input.contains("pedido depois"));
+        assert!(!input.contains("pedido antigo") && !input.contains("pedido novo"));
+        commit("antiga", &new, &tail);
+        // Só depois o arquivo novo segue a troca.
+        let (next, switched) = read("nova", &new, &new, true);
+        assert!(switched);
+        assert!(next.input().contains("pedido novo"));
     }
 
     #[test]

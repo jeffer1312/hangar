@@ -311,7 +311,7 @@ fn memory_summary_extracts_categorized_entries_deduplicates_topics_and_skips_tri
   ]
 }
 ```"#;
-    assert_eq!(review.commit(&store, "claude", "conv-real", reply).unwrap(), 2);
+    assert_eq!(review.commit(&store, "claude", "conv-real", reply).unwrap().saved, 2);
     let notes = store.current_notes().unwrap();
     assert_eq!(notes.len(), 3);
     let sol_first = notes
@@ -504,6 +504,10 @@ fn memory_summary_entries_keep_pinned_and_superseded_notes_and_need_a_source() {
     assert_eq!(old.revision, 1);
     assert_eq!(old.validity, Validity::Superseded);
     let notes = store.current_notes().unwrap();
+    // O tema da nota superada volta numa nota nova, com ID próprio.
+    let revived = notes.iter().find(|n| n.title == "Antiga").unwrap();
+    assert!(revived.id.starts_with("notes/antiga-"));
+    assert!(revived.body.contains("reativada"));
     assert!(!notes.iter().any(|n| n.title == "Sem fonte"));
     assert!(notes.iter().any(|n| n.title == "Longa um"));
     assert!(notes.iter().any(|n| n.title == "Longa dois"));
@@ -580,7 +584,7 @@ fn memory_summary_updates_the_shown_id_with_its_folder_and_keeps_its_kind() {
 fn memory_summary_appends_to_a_cut_candidate_instead_of_erasing_its_body() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
-    let long = format!("Regra do índice git. {}", "Detalhe antigo que precisa ficar. ".repeat(20));
+    let long = format!("Regra do índice git. {}", "Detalhe antigo que precisa ficar. ".repeat(40));
     store
         .save(Draft {
             id: Some("decisions/index-lock".into()),
@@ -594,6 +598,8 @@ fn memory_summary_appends_to_a_cut_candidate_instead_of_erasing_its_body() {
     batch.observe("m1", Role::User, "O index lock do git apareceu de novo; avisar em vez de apagar.");
     let review = review_of(&store, &batch, "Index lock do git.");
     assert!(review.input().contains(r#""cut":true"#));
+    // O trecho mostrado vai além dos primeiros 300 bytes.
+    assert!(review.input().contains(&long[..1000]));
     let reply = json!({
         "entries": [
             {"kind":"decision","topic":"index-lock","title":"Index lock do git",
@@ -675,7 +681,7 @@ fn memory_summary_review_runs_when_the_conversation_ends() {
         {"kind":"decision","topic":"worker-em-session","title":"Worker conecta em modo session",
          "body":"O worker não usa o modo transaction.","sources":[],"confidence":0.8}
     ]});
-    assert_eq!(review.commit(&store, "claude", "conv", &reply.to_string()).unwrap(), 2);
+    assert_eq!(review.commit(&store, "claude", "conv", &reply.to_string()).unwrap().saved, 2);
     let cited = store.get("solutions/pgbouncer-transaction").unwrap();
     assert!(cited.evidence.as_deref().unwrap().contains("e1#0"));
     // Sem evento citado, a entrada leva a evidência do resumo.
@@ -728,15 +734,170 @@ fn memory_summary_review_discards_entries_below_the_confidence_floor() {
         entry("sem-confianca", None),
         entry("no-limite", Some(0.75))
     ]});
-    assert_eq!(review.commit(&store, "claude", "conv", &reply.to_string()).unwrap(), 1);
+    let written = review.commit(&store, "claude", "conv", &reply.to_string()).unwrap();
+    assert_eq!(written.saved, 1);
+    assert_eq!(written.skipped.get("confidence"), Some(&2));
     assert!(store.get("notes/no-limite").is_ok());
     assert!(matches!(store.get("notes/abaixo"), Err(Error::NotFound)));
     assert!(matches!(store.get("notes/sem-confianca"), Err(Error::NotFound)));
-    let many: Vec<_> = (0..7).map(|n| entry(&format!("tema-{n}"), Some(0.9))).collect();
+}
+
+#[test]
+fn memory_summary_review_keeps_the_six_most_confident_and_tolerates_loose_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let review = paused(&store, "life", 0, 8, 20.0)
+        .review(&store, true)
+        .unwrap()
+        .unwrap();
+    let entry = |topic: &str, confidence: serde_json::Value| {
+        json!({"kind":"note","topic":topic,"title":topic,"body":"Convenção do projeto.",
+               "sources":[1],"confidence":confidence})
+    };
+    let mut entries: Vec<_> = (0..6_u8)
+        .map(|n| entry(&format!("tema-{n}"), json!(0.9 + f64::from(n) / 100.0)))
+        .collect();
+    // A de menor confiança vem no meio e é a que sobra.
+    entries.insert(3, entry("menos-certa", json!(0.8)));
+    // Confiança em texto e campo a mais não derrubam a resposta.
+    let mut loose = entry("em-texto", json!("0.99"));
+    loose["why"] = json!("campo que o prompt não pede");
+    entries.push(loose);
+    // Entrada malformada sai sozinha.
+    entries.push(json!({"kind":"note","topic":"sem-titulo","body":"x","sources":[1],"confidence":0.95}));
+    let written = review
+        .commit(&store, "claude", "conv", &json!({"entries": entries}).to_string())
+        .unwrap();
+    assert_eq!(written.saved, 6);
+    assert_eq!(written.skipped.get("limit"), Some(&2));
+    assert_eq!(written.skipped.get("format"), Some(&1));
+    assert!(store.get("notes/em-texto").is_ok());
+    assert!(matches!(store.get("notes/menos-certa"), Err(Error::NotFound)));
+    assert!(matches!(store.get("notes/tema-0"), Err(Error::NotFound)));
+    for n in 1..6 {
+        assert!(store.get(&format!("notes/tema-{n}")).is_ok());
+    }
+}
+
+#[test]
+fn memory_summary_review_retries_a_refused_reply_once_and_then_gives_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(&dir.path().join("store"));
+    let batch = paused(&store, "life", 0, 8, 20.0);
+    batch.record_activity(dir.path(), 1_000).unwrap();
+    let review = batch.review(&store, true).unwrap().unwrap();
     assert!(matches!(
-        review.commit(&store, "claude", "conv", &json!({"entries": many}).to_string()),
+        review.commit(&store, "claude", "conv", "não é json"),
         Err(Error::Invalid)
     ));
+    // Primeira recusa: a atividade fica para outra tentativa.
+    assert!(review.failed(dir.path(), 1_060).unwrap());
+    assert!(batch.review_due(dir.path(), 1_060, true).unwrap());
+    // Segunda: dá por revista, sem cobrar o modelo outra vez pela mesma conversa.
+    assert!(!review.failed(dir.path(), 1_070).unwrap());
+    assert!(!batch.review_due(dir.path(), 1_080, true).unwrap());
+}
+
+#[test]
+fn memory_summary_review_appends_to_an_existing_note_it_did_not_show() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(Draft {
+            id: Some("notes/index-lock".into()),
+            title: "Index lock do git".into(),
+            body: "Avisar o dono antes de apagar o lock.".into(),
+            kind: Kind::Note,
+            ..Default::default()
+        })
+        .unwrap();
+    // Notas mais novas tiram a antiga das recentes.
+    for n in 0..RECENT + 2 {
+        store
+            .save(Draft {
+                id: Some(format!("notes/fila-{n}")),
+                title: format!("Fila de mensagens {n}"),
+                body: format!("Convenção {n} da fila de mensagens."),
+                kind: Kind::Note,
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let review = paused(&store, "life", 0, 8, 20.0)
+        .review(&store, true)
+        .unwrap()
+        .unwrap();
+    assert!(!review.input().contains("notes/index-lock"));
+    let reply = json!({"entries": [
+        {"kind":"note","topic":"index-lock","title":"Outro título",
+         "body":"Conferir se há processo do git vivo.","sources":[1],"confidence":0.9}
+    ]});
+    let written = review.commit(&store, "claude", "conv", &reply.to_string()).unwrap();
+    assert_eq!(written.saved, 1);
+    let note = store.get("notes/index-lock").unwrap();
+    assert_eq!(note.revision, 2);
+    assert_eq!(note.title, "Index lock do git");
+    assert!(note.body.starts_with("Avisar o dono antes de apagar o lock."));
+    assert!(note.body.ends_with("Conferir se há processo do git vivo."));
+}
+
+#[test]
+fn memory_summary_review_skips_repeated_text_a_full_note_and_a_refused_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let save = |id: &str, title: &str, body: String| {
+        store
+            .save(Draft {
+                id: Some(id.into()),
+                title: title.into(),
+                body,
+                kind: Kind::Note,
+                ..Default::default()
+            })
+            .unwrap()
+    };
+    save(
+        "notes/index-lock",
+        "Index lock do git",
+        format!("O lock do git deve ser avisado ao dono antes de apagar. {}", "Detalhe. ".repeat(200)),
+    );
+    save("notes/cheia", "Nota cheia", "palavra ".repeat(7_499));
+    // Importação desfeita: o histórico fica e o acervo recusa recriar a nota por fora da importação.
+    let imported = store
+        .import_batch(
+            "lote-desfeito",
+            vec![Draft {
+                id: Some("notes/desfeita".into()),
+                title: "Nota desfeita".into(),
+                body: "Texto da nota importada.".into(),
+                evidence: Some("Importação lote-desfeito".into()),
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+    let versions: Vec<(String, u64)> = imported.into_iter().map(|n| (n.id, n.revision)).collect();
+    store.undo_import("lote-desfeito", &versions).unwrap();
+    let review = paused(&store, "life", 0, 8, 20.0)
+        .review(&store, true)
+        .unwrap()
+        .unwrap();
+    let entry = |topic: &str, body: &str| {
+        json!({"kind":"note","topic":topic,"title":topic,"body":body,"sources":[1],"confidence":0.9})
+    };
+    let reply = json!({"entries": [
+        entry("index-lock", "o LOCK do Git deve ser avisado ao dono, antes de apagar!"),
+        entry("cheia", "Texto novo que não cabe mais na nota cheia."),
+        entry("desfeita", "Texto novo da nota desfeita."),
+        entry("nova", "Convenção nova do projeto.")
+    ]});
+    let written = review.commit(&store, "claude", "conv", &reply.to_string()).unwrap();
+    assert_eq!(written.saved, 1);
+    assert_eq!(written.skipped.get("repeated"), Some(&1));
+    assert_eq!(written.skipped.get("full"), Some(&1));
+    assert_eq!(written.skipped.get("refused"), Some(&1));
+    assert_eq!(store.get("notes/index-lock").unwrap().revision, 1);
+    assert_eq!(store.get("notes/cheia").unwrap().revision, 1);
+    assert!(store.get("notes/nova").is_ok());
 }
 
 #[test]

@@ -143,7 +143,7 @@ pub(super) async fn drain(
         let Ok(job) = serde_json::from_slice::<Job>(&bytes) else {
             continue;
         };
-        let result = super::process(st, &job.row, settings, true, Some(&job)).await;
+        let result = super::process(st, &job.row, settings, true, Some(&job), None).await;
         match result {
             Ok(true) | Err(Error::Disabled | Error::UnknownProject | Error::NotFound) => {
                 if fs::read(&path).ok().as_ref() == Some(&bytes) && fs::remove_file(&path).is_err()
