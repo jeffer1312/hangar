@@ -13,7 +13,7 @@ import { chatStore, filaCount as filaCountOf, submitConversationDraft, isSubmitt
 import { recoverLetteredPicks } from '../stores/letteredPicks';
 import { abandonUnknownAttempt, attachInsert, confirmFirstInput, firstInputMessage, readFirstInput, sendFirstInput, useNewConversation, withAttach } from '../stores/newConversation';
 import { useSessions } from '../stores/sessions';
-import { clearDraft, clearRecoverableDraft, draftOfAnotherSession, sameLifeOwner, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, pendingMediaUpload, reusableUploadPath, withoutUpload, writeDraft, writeRecoverableDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
+import { clearDraft, clearRecoverableDraft, draftOfAnotherSession, joinDrafts, keepRecoverable, mergeAttachments, mergeRecordings, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, pendingMediaUpload, reusableUploadPath, withoutUpload, writeDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
 import { useServers } from '../stores/servers';
 import { useHandsFree } from '../stores/handsFree';
 import { revealOnSend } from '../features/sessions/revealOnSend';
@@ -87,13 +87,9 @@ function composeForSend(typed: string, refs: readonly DraftContextRef[], attachm
 
 // O tamanho é só da prévia: fora do disco, para a comparação com o guardado não ver diferença.
 const toDraftAttachments = (list: readonly PendingAttach[]): DraftAttachment[] => list.map(({ size: _size, ...a }) => a);
-const mergeAttachments = (a: readonly DraftAttachment[], b: readonly DraftAttachment[]) =>
-  [...a, ...b.filter((x) => !a.some((y) => y.uri === x.uri))];
 // O caminho que o upload em segundo plano grava não é mudança da pessoa nos anexos.
 const sameAttachments = (a: readonly DraftAttachment[], b: readonly DraftAttachment[]) =>
   JSON.stringify(a.map(withoutUpload)) === JSON.stringify(b.map(withoutUpload));
-const mergeRecordings = (a: ConversationDraft['recordings'] = [], b: ConversationDraft['recordings'] = []) =>
-  [...a, ...b.filter((recording) => !a.some((existing) => existing.id === recording.id))];
 
 // O campo é só um `/nome` sendo digitado (nem argumento nem outro texto): é ele que o comando
 // escolhido substitui por inteiro. Espaço no fim não conta: a lista abre com o cursor antes dele.
@@ -129,20 +125,6 @@ function loadDraft(serverId: string, name: string, transcript: string | null, li
     // Com o antigo ainda só na chave principal, gravar o texto novo o apagaria.
     return { draft: resolved.draft, recoverable: null, dictation: null, issue: e instanceof Error ? e.message : m.draft_read_error(), blocked: true };
   }
-}
-
-const joinDrafts = (before: string, after: string) => (before.trim() && after.trim() ? `${before}\n${after}` : before.trim() ? before : after);
-
-// Guarda o antigo antes de a sessão recriada gravar; um pendente de outra recriação é somado, nunca trocado.
-function keepRecoverable(serverId: string, name: string, old: ConversationDraft): ConversationDraft {
-  const pending = readRecoverableDraft(serverId, name);
-  // Sem transcript, duas sessões podem ter a mesma revisão: só a vida separa o pendente desta do da outra.
-  if (pending && pending.transcript === old.transcript && pending.revision === old.revision
-    && (old.transcript !== null || sameLifeOwner(pending.life, old.life))) return pending;
-  const value = pending ? { ...old, text: joinDrafts(pending.text, old.text), attachments: mergeAttachments(pending.attachments, old.attachments),
-    recordings: mergeRecordings(pending.recordings, old.recordings) } : old;
-  writeRecoverableDraft(serverId, name, value);
-  return value;
 }
 
 const VERSION_KEYS = ['cru', 'limpar', 'prosa', 'briefing'];
@@ -1486,6 +1468,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     }
     return true;
   };
+  const showSubmissionCard = !!submission && submission.status !== 'sending' && !sending && !isSubmitting(origin.serverId, origin.name) && !editing;
   const canSend = (hasContent || voiceActive) && !micStarting && !waitingVoiceSend && !sending && !uploading && !readBlocked && !submissionBlocksSend;
   const showTextSteer = state === 'working' && (isCodex || isAgy || (isClaude && headless))
     && (!!text.trim() || voiceActive) && !text.trimStart().startsWith('/') && !editing && !(sendToPair && pairPeers?.length);
@@ -2016,7 +1999,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         </View>
       ) : null}
 
-      {error && (!dictation || busyVoice || editing || error !== dictationMessage) ? (
+      {error && (!dictation || busyVoice || editing || error !== dictationMessage) && !(showSubmissionCard && error === m.chat_envio_incerto()) ? (
         <View style={styles.errorRow}>
           <Text style={[styles.error, { color: theme.tokens.status.error }]} accessibilityRole="alert" accessibilityLiveRegion="assertive">{error}</Text>
           {failed ? (
@@ -2039,24 +2022,24 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       ) : null}
 
       {/* Em voo a mensagem já aparece no painel "Na fila": aqui só o resultado que pede ação. */}
-      {submission && submission.status !== 'sending' && !sending && !isSubmitting(origin.serverId, origin.name) && !editing ? (
-        <View style={styles.undoRow}>
-          <Text style={[styles.hint, styles.recoverText, { color: theme.tokens.text.muted }]} accessibilityLiveRegion="polite">
+      {showSubmissionCard && submission ? (
+        <View style={styles.submissionCard}>
+          <Text style={[styles.hint, { color: theme.tokens.text.muted }]} accessibilityLiveRegion="polite">
             {submission.status === 'rejected' ? m.composer_submission_rejected() : m.chat_envio_incerto()}
           </Text>
-          <Pressable onPress={handleRecoverSubmission} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-            <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_draft_recover()}</Text>
-          </Pressable>
-          {submission.status === 'unknown' ? (
-            <Pressable onPress={chat.retry} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-              <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_submission_check()}</Text>
+          <View style={styles.submissionActions}>
+            <Pressable onPress={handleRecoverSubmission} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+              <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_draft_recover()}</Text>
             </Pressable>
-          ) : null}
-          {submission.status === 'unknown' ? (
-            <Pressable onPress={handleSubmissionArrived} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-              <Text style={[styles.undoText, { color: theme.tokens.text.secondary }]}>{m.composer_submission_arrived()}</Text>
-            </Pressable>
-          ) : null}
+            {submission.status === 'unknown' ? (<>
+              <Pressable onPress={chat.retry} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+                <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_submission_check()}</Text>
+              </Pressable>
+              <Pressable onPress={handleSubmissionArrived} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+                <Text style={[styles.undoText, { color: theme.tokens.text.secondary }]}>{m.composer_submission_arrived()}</Text>
+              </Pressable>
+            </>) : null}
+          </View>
         </View>
       ) : null}
 
@@ -2290,6 +2273,14 @@ const styles = StyleSheet.create((theme) => ({
   },
   recoverText: {
     flex: 1,
+  },
+  submissionCard: {
+    gap: theme.base.space[2],
+  },
+  submissionActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: theme.base.space[2],
   },
   undoBtn: {
     minWidth: 44,
