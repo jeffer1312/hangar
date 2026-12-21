@@ -633,6 +633,8 @@ run_costs() {
         if [[ -n $mock_dir && -f "$mock_dir/$st.png" ]]; then
             cp "$mock_dir/$st.png" "$OUT_DIR/mock-$st.png"
             paired+=("$OUT_DIR/mock-$st.png" "$OUT_DIR/$st.png")
+        elif [[ -n $mock_dir ]]; then
+            echo "galeria: sem mock para '$st' em $mock_dir; fica só na folha do app" >&2
         fi
     done
     t1=$(date +%s%3N)
