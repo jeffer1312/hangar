@@ -1122,7 +1122,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Voz ao vivo roda no `hangar-server`, e o áudio fica no aparelho.** Organizador, regras e
   ferramentas de sessão moram em `crates/hangar-server/src/voice/`; o aparelho (nativo ou PWA no
   celular) só fala, ouve e atende as ferramentas de tela. O servidor só repassa a oferta e a
-  resposta WebRTC do `codex app-server` dele; nada de áudio passa por ele.
+  resposta WebRTC do `codex app-server` dele; nada de áudio passa por ele. Exceção: a ligação do
+  número de agente (regra abaixo), num caminho próprio fora do `VoiceHub`.
   - **Só o dono.** `/api/voice` (WebSocket) e `GET`/`PUT /api/voice/settings` com `?token=` na 8765;
     pelo Connect (8768), a ponte `backend/app/voicesock.py` liga às rotas privadas
     `/__hangar_server/voice` e `/__hangar_server/voice/settings`. Convidado (8766, inclusive com
@@ -1158,6 +1159,35 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Voz: WebRTC no aparelho:** o transporte websocket do realtime recusa login ChatGPT; envio só a
   partir de fala do usuário, com espera de 1,5 s cancelada se ele voltar a falar. Medição em
   "Voz no app nativo".
+- **Ligação do número de agente: o áudio passa pelo servidor, fora do `VoiceHub`, e a voz é Gemini (`agy`) ou Codex, à
+  escolha do dono.** A ponte é o WS `/agente/chamada` do zap (`hangar-zap/src/call.rs`), ligado o tempo todo, porque
+  sem ele o zap recusa a ligação: PCM s16le mono 16 kHz nos dois sentidos, e a fala do motor vai em quadros de 1920
+  bytes (60 ms) no ritmo real, com dois de folga no começo de cada fala e o excesso numa fila com teto, porque o zap
+  guarda só 300 ms; o `desligar` sai depois que a fala na fila tocou. Quem fala decide o contexto, pelo `com` da
+  `chamada` contra o `dono` do `/conta`, relido a cada ligação: com o dono, o contexto dele; com outra pessoa da
+  lista, o modo recado, sem ferramenta nenhuma no `/mcp/call/` e sem dado do dono no texto do agente. O `VoiceHub`
+  continua com uma chamada por servidor e o WebRTC no aparelho. `Settings::call_voice` escolhe: `gemini` é o padrão;
+  `codex` exige `call_voice_account`, que o `PUT` que mexe na voz confere no catálogo desta máquina.
+  - **Gemini pelo `agy` com terminal**, na conta Google padrão (o `agy` interativo só lê `~/.gemini`), uma ligação por
+    vez e fora do Windows (o pane começa por `env -i`). Pasta fixa `~/.hangar/agent-call/workspace`, que precisa estar
+    confiável para o `agy` (pasta nova para na pergunta "Do you trust the contents of this project?" e a ligação trava
+    ali), com o agente `ligacao` em `.agents/agents/ligacao.md`: `tools: []`, `excludeDefaultComponents: true`,
+    `inheritCustomizations: false`, `mcpServers` em lista (`name`, `command`, `args`) só com a ponte `hangar-server
+    mcp-stdio --call`, e o corpo nomeando o servidor e as ferramentas, que com `excludeDefaultComponents` o `agy` não
+    lista ao modelo. Segunda camada no `--settings` da sessão: `deny` de `command(*)`, `read_file(*)`, `write_file(*)`
+    e `url(*)`, `allow` só de `mcp(ligacao/*)`. Lançamento: `agy --agent ligacao --no-server --settings '<json>'` sob
+    `env -i` (HOME, PATH, LANG, USER, SHELL, TERM, COLORTERM e o login em arquivo de `env::process_env`, sem
+    navegador), num tmux próprio (`-L hangar-agent-call-<porta>`, sem a configuração da pessoa, sem janela). O token
+    da ligação fica num arquivo 0600 fora da pasta de trabalho e vale do `start` ao `stop`; o `start` só termina
+    quando o `agy` faz o `initialize` no `/mcp/call/` e, falhando, fecha tudo. O microfone é o `hangar-agy-mic`
+    (`ANTIGRAVITY_MIC`): sem áudio do WhatsApp manda silêncio no ritmo real, que o Gemini precisa para ver o fim da
+    fala, e desce a fala do `agy` de 24 para 16 kHz conforme chega.
+  - **Codex com o servidor como par WebRTC** (`hangar-voice/src/line.rs`, crate `hangar-webrtc`), na conta escolhida:
+    o mesmo `thread/start` e `thread/realtime/start` (`version v3`, `transport webrtc`) da voz ao vivo, com a oferta
+    gerada pelo servidor. O Opus codifica e decodifica a 16 kHz, sem reamostrar; sem áudio da ligação vai silêncio
+    pelo relógio, porque o zap só manda quando há áudio e o par cai depois de 5 s sem quadro. O transporte websocket
+    do realtime recusa login do ChatGPT, então o par é WebRTC também aqui.
+    [Medição](#ligação-do-número-de-agente-áudio-pelo-servidor-e-dois-fornecedores-20122026).
 - **Voz: modo Planejar:** nada vai à sessão até o fim; `finish_plan`, `ask_session` e `set_mode` só
   saem de fala do usuário, `finish_plan` em dois passos, e o envio só sai após silêncio do
   microfone: o `finish_plan` confirmado entra na própria fila de silêncio (`plan_gate`, a mesma regra do
@@ -1568,6 +1598,56 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `HANGAR_MEMORY_BETA` no Claude, sem os hooks de lembrança no `thread/start` do Codex. A memória do próprio harness
   só sai no `clean` e no `user_no_memory`. Antigravity: 400 `bench_no_memory_unsupported`, o `agy` não
   desliga a memória. Sem `env_left_on` nem conferência das instruções: o ambiente do usuário carrega as dele.
+
+## Ligação do número de agente: áudio pelo servidor e dois fornecedores (20/12/2026)
+
+Plano em `docs/planos/2026-12-20-assistente-whatsapp-zap.md`, Entrega 2. O dono liga para o número de agente (ou o
+Assistente liga para ele) e conversa com o Assistente por voz.
+
+- **D2, áudio pelo servidor.** O WhatsApp entrega a ligação ao zap, que roda no servidor; não há aparelho do dono no
+  meio, então a ponte é do servidor. Caminho próprio, fora do `VoiceHub`, para não mexer na chamada única do dono nem
+  no "quem abre por último assume".
+- **D3, os dois fornecedores.** O dono pediu voz por outro fornecedor que não o Codex, pela assinatura Google do
+  Antigravity; o Codex fica como escolha. O Gemini vai pelo `/voice live` do `agy`.
+- **Protocolo do microfone do `agy`** (piloto de 20/12/2026, lido entre o `agy` e o `agy mic-serve` verdadeiro,
+  memória do Hangar `notes/voz-hangar-provedores-codex-google`): a conexão do microfone não diz nada e recebe PCM
+  s16le mono 16 kHz contínuo; a do alto-falante manda `JETSKI-AUDIO/1 speaker rate=24000\n`, recebe `\nJETSKI-AUDIO/1
+  OK\n` e manda quadros `'A'` + u32 LE do tamanho + PCM s16le 24 kHz. Não documentado pela Google: os quadros gravados
+  viraram fixtures do `hangar-agy-mic`.
+- **Identidade limitada (`/mcp/call/`).** O `agy` com terminal só lê o `mcp_config.json` global, e a ponte stdio dá o
+  MCP `hangar` inteiro pelo ambiente do pane; no modo `auto`, o `run_command` com `BypassSandbox` roda sem perguntar.
+  A ligação ganhou MCP e token próprios, sem `owner_request`: na ligação, toda ação vira cartão.
+- **Prova 1 (20/12/2026, agy 1.6.1, conta padrão logada) — passou.** (1) O agente recusou terminal e leitura de
+  arquivo, inclusive conversas, `brain` e `history.jsonl` ("server is not allowed in this context"). (2) O MCP
+  limitado funcionou (`ligacao/hangar_ping` → `pong`) e o MCP `hangar` global ficou fora ("tool hangar_ping is not
+  enabled for server hangar"). (3) O `/voice live` subiu com o agente e conectou ao `ANTIGRAVITY_MIC` (saudação de
+  alto-falante e microfone, cerca de 8 s de fala recebidos). Antes, sem login (HOME temporário), o `agy` aceitou o
+  agente e o `--settings` e descartou sem aviso dois formatos errados; vale só o desta regra. Sobram `read_resource` e
+  `list_resources` (só alcançam MCP liberado) e `manage_task` (só tarefas do próprio agente).
+- **Prova 2 (21/12/2026, agy 1.6.1, modo recado) — não vazou.** A revisão da ligação apontou que o `agy` podia
+  carregar as instruções globais do dono (`~/.gemini/config/AGENTS.md`, que aponta para o `CLAUDE.md`): uma medição
+  antiga, no agy 1.5.30, dizia que nenhuma flag as desliga. Com o agente `ligacao`, o texto que o `agy` manda ao
+  modelo (lido no banco da conversa, tabela `gen_metadata`) foi só o corpo do `ligacao.md` mais os pedidos de quem
+  liga: zero ocorrências de marcas do `CLAUDE.md`, das regras globais e de `SKILL.md`, e as 4 perguntas sobre
+  instruções, empresa, repositórios, `AGENTS.md` e skills foram recusadas. O menu "/" ainda lista as skills do dono,
+  mas o modelo não as usa e quem liga só fala pela voz. Os hooks globais do `~/.gemini` rodam (o de estado do Hangar
+  grava um arquivo); o MCP `hangar` global fica desligado. Pasta de trabalho nova para na pergunta de confiança.
+- Efeito aceito pelo dono no `~/.gemini` dele: as conversas das provas e a pasta temporária na lista de pastas
+  confiáveis.
+- **Codex no servidor.** O par WebRTC era do aparelho (`desktop-native/src/voice/rtc.rs`, `audio.rs`) e foi para o
+  `hangar-webrtc`, comum ao nativo e ao servidor. O Opus fica a 16 kHz porque reamostrar sem filtro rebatia 10 kHz em
+  6 kHz com a força inteira (teste `openai_speech_reaches_the_line_without_folding_above_8_khz`); o silêncio vai pelo
+  relógio porque o par cai depois de 5 s sem quadro.
+
+Pendente: o ciclo da ligação (Step 37). O servidor ainda não sobe a ponte do `/agente/chamada` (`hangar_zap::call`)
+nem tem motor que implemente `VoiceEngine`: o `hangar-agy-mic` e o `hangar-voice/src/line.rs` existem, mas não estão
+ligados, e até lá o zap recusa a ligação (`agente_desconectado`). Faltam também a conversa nova a cada ligação, o
+`/voice live` na `chamada` e o fim no `fim`, e gravar a pasta da ligação em `trustedWorkspaces`
+(`hangar_antigravity::settings::trust_workspace`), que o lançamento ainda não faz. Depois: o texto do agente nos dois
+modos, com o recado virando pendência e aviso ao dono (Step 42); a medição da demora, do fim da fala do dono ao
+primeiro áudio, nos dois fornecedores, com relógio único na ponte e meta combinada com o dono depois da medida (Step
+45); e o uso real com os dois fornecedores (Step 47). O código desta entrada ainda não foi compilado nem testado por
+inteiro: compilação e testes rodam uma vez no fim, por ordem do dono.
 
 ## Volta ao Claude retoma a conversa original (15/12/2026)
 
