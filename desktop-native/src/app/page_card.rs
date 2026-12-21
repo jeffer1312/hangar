@@ -1421,7 +1421,7 @@ mod tests {
     fn a_refused_page_published_in_the_same_turn_is_not_a_failure() {
         use crate::api::dto::ChatEvent;
         let ev = |kind: &str, id: &str, name: Option<&str>, result: Option<&str>| ChatEvent {
-            tool_input: Some(serde_json::json!({ "title": "Custos" })), kind: kind.into(), tool_use_id: Some(id.into()), tool_name: name.map(Into::into), result: result.map(Into::into), ..Default::default()
+            tool_input: Some(serde_json::Map::from_iter([("title".to_owned(), "Custos".into())])), kind: kind.into(), tool_use_id: Some(id.into()), tool_name: name.map(Into::into), result: result.map(Into::into), ..Default::default()
         };
         let page = r#"{"hangar_page":{"id":"p2","title":"T","height":null,"heights":{}}}"#;
         let call = || ev("tool_use", "b", Some("mcp__hangar__html_render"), None);
