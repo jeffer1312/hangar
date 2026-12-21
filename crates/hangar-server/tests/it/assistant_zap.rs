@@ -1235,3 +1235,98 @@ async fn zap_allowing_a_newcomer_adds_only_that_person_to_the_list() {
     assert!(s.bridge.allow_contact("120363000000000077@g.us").await.is_err(), "grupo não entra pelo aceite");
     s.bridge.disconnect().await;
 }
+
+/// O pedido de grupo do dono (`agente-pendentes-grupo.json`, seq 21) com outro `seq` e `id`.
+fn group_request(seq: i64, id: &str) -> Value {
+    let mut entry = fixture("agente-pendentes-grupo.json")[0].clone();
+    entry["seq"] = Value::from(seq);
+    entry["id"] = Value::from(id);
+    entry
+}
+
+fn group_message(seq: i64, id: &str) -> AgentMessage {
+    AgentMessage { seq, id: id.into(), contact: OWNER.into(), text: "@Hermes resuma a mesa fictícia.".into(), owner: true, group: true, kind: None,
+        watch: None }
+}
+
+/// O zap com os pedidos de grupo entregues, o servidor de teste com a ponte e a rodada `rg` aberta com eles, que já leu
+/// dado do dono: a resposta a eles vira cartão.
+struct GroupRound {
+    fake: FakeZap,
+    s: Setup,
+    _dir: tempfile::TempDir,
+    state: Arc<AppState>,
+    server: JoinHandle<()>,
+    round: RoundMcp,
+}
+
+async fn group_round(requests: &[(i64, &str)]) -> GroupRound {
+    let fake = FakeZap::start(requests.iter().map(|(seq, id)| group_request(*seq, id)).collect()).await;
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    for (seq, id) in requests {
+        delivered(&s.bridge, *seq, id).await;
+    }
+    let (dir, state, addr, server) = served_state().await;
+    state.assistant.set_zap(&s.bridge);
+    let token = state.assistant.begin_round("rg", RoundTrigger::Manual);
+    state.assistant.attach_whatsapp("rg", requests.iter().map(|(seq, id)| group_message(*seq, id)).collect());
+    let mut round = RoundMcp::open(addr, &token).await;
+    round.call("assistant_journal_search", json!({})).await;
+    GroupRound { fake, s, _dir: dir, state, server, round }
+}
+
+impl GroupRound {
+    async fn close(self) {
+        assert!(self.state.assistant.end_round("rg").is_some());
+        self.server.abort();
+        self.s.bridge.disconnect().await;
+    }
+}
+
+/// O id do cartão em que a resposta virou.
+fn card_of(reply: &Value) -> String {
+    reply["structuredContent"]["card_id"].as_str().unwrap_or_else(|| panic!("virou cartão: {reply}")).to_owned()
+}
+
+/// O pedido de grupo seguro pelo cartão da resposta é solto quando o cartão fecha por qualquer caminho, não só pelo
+/// descartar dele: no descarte em lote e no vencimento, o pedido conclui no zap com o motivo.
+#[tokio::test(flavor = "multi_thread")]
+async fn zap_group_request_held_by_a_card_is_released_when_the_card_closes_any_way() {
+    let mut g = group_round(&[(21, "HG1"), (23, "HG3")]).await;
+    let dismissed = card_of(&g.round.call("zap_reply", json!({"seq": 21, "text": "A mesa fecha às 18h."})).await);
+    card_of(&g.round.call("zap_reply", json!({"seq": 23, "text": "A mesa abre às 9h."})).await);
+    assert!(g.fake.calls_to("/agente/concluir").is_empty(), "o cartão aberto segura os pedidos");
+    let store = g.state.assistant.store(&g.state.hangar_dir).unwrap();
+
+    // Datas fixas dos dois lados do prazo do cartão: antes dele o descarte vale; depois, o cartão vence.
+    let before = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").unwrap().with_timezone(&Utc);
+    let after = DateTime::parse_from_rfc3339("2100-01-01T00:00:00Z").unwrap().with_timezone(&Utc);
+    store.dismiss_cards_batch(&[dismissed], None, None, before).unwrap();
+    g.state.assistant.mark_changed();
+    g.fake.wait_until("o pedido do cartão descartado em lote", |calls| finished(calls, "concluida").contains(&21)).await;
+    store.expire_due_cards(after).unwrap();
+    g.state.assistant.mark_changed();
+    g.fake.wait_until("o pedido do cartão vencido", |calls| finished(calls, "concluida").contains(&23)).await;
+    let expired = g.fake.calls_to("/agente/concluir").into_iter().find(|c| c.body["seq"] == 23).unwrap();
+    assert!(expired.body["erro"].as_str().is_some_and(|why| why.contains("venceu")), "{:?}", expired.body);
+    g.close().await;
+}
+
+/// A resposta de grupo que vira cartão e não cabe nele volta ao modelo com o limite, sem segurar nem concluir o pedido,
+/// que segue aberto: a mais curta vira cartão.
+#[tokio::test(flavor = "multi_thread")]
+async fn zap_group_reply_too_long_for_the_card_goes_back_to_the_model_and_keeps_the_request() {
+    let mut g = group_round(&[(21, "HG1")]).await;
+    let refused = g.round.call("zap_reply", json!({"seq": 21, "text": "A mesa fictícia ".repeat(200)})).await;
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(refused.to_string().contains("zap_reply_card_too_long"), "{refused}");
+    assert!(g.fake.calls_to("/agente/assumir").is_empty(), "o pedido não foi seguro");
+    assert!(g.fake.calls_to("/agente/concluir").is_empty(), "o pedido segue aberto para a nova tentativa");
+
+    card_of(&g.round.call("zap_reply", json!({"seq": 21, "text": "A mesa fecha às 18h."})).await);
+    assert_eq!(g.fake.calls_to("/agente/assumir").iter().filter(|c| c.body["seq"] == 21).count(), 1, "a mais curta segura o pedido");
+    g.close().await;
+}

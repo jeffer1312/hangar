@@ -10,6 +10,7 @@
 //! decide o cartão antes de virar rodada (`ApprovalDesk`).
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -1166,15 +1167,48 @@ impl OwnerAsks for ServerAsks {
     }
 }
 
-/// O cartão de resposta de grupo fechado sem aprovação solta o pedido que segurava.
-pub(crate) fn card_closed(st: &Arc<AppState>, card: &Card) {
-    let CardBody::Action { integration, tool, arguments, .. } = &card.body else { return };
-    let group = arguments.get("group").and_then(Value::as_bool) == Some(true);
-    let (Some(seq), Some(bridge)) = (arguments.get("seq").and_then(Value::as_i64), st.assistant.zap()) else { return };
-    if integration != super::mcp::HANGAR || tool != rules::ZAP_REPLY || !group || card.state != CardState::Hidden {
-        return;
+/// Segue o cartão `card` da resposta de grupo que segura o pedido `seq` (`ZapBridge::hold`): fechado sem aprovação
+/// (descartado sozinho ou em lote, vencido, trocado por outro do mesmo assunto, apagado) solta o pedido, que senão ficaria
+/// preso no zap. Acorda a cada mudança do Assistente, que todo fechamento de cartão avisa; enviado ou com o envio falho,
+/// o envio do cartão já deu o desfecho.
+pub(crate) fn watch_hold(st: &Arc<AppState>, bridge: Arc<ZapBridge>, seq: i64, card: String) {
+    let (weak, mut changed) = (Arc::downgrade(st), st.assistant.changed());
+    tokio::spawn(async move {
+        loop {
+            let Some(st) = weak.upgrade() else { return };
+            let id = card.clone();
+            match with_store(&st, move |store| store.card(&id)).await {
+                Ok(found) if found.state == CardState::Hidden => {
+                    bridge.release(seq, closed_reason(&found)).await;
+                    return;
+                }
+                Ok(found) if matches!(found.state, CardState::Open | CardState::Approved) => {}
+                Ok(_) => return,
+                Err(error) if error.code == "assistant_not_found" => {
+                    bridge.release(seq, "o cartão da resposta sumiu").await;
+                    return;
+                }
+                Err(error) => {
+                    tracing::warn!(code = error.code, detail = ?error.detail, %card, "cartão da resposta do grupo ilegível; o pedido espera a próxima mudança");
+                }
+            }
+            drop(st);
+            if changed.changed().await.is_err() {
+                return;
+            }
+        }
+    });
+}
+
+/// Por que o cartão da resposta fechou sem sair, no `erro` do concluir.
+fn closed_reason(card: &Card) -> &'static str {
+    if card.expired_at.is_some() {
+        "o cartão da resposta venceu sem aprovação"
+    } else if card.superseded_by.is_some() {
+        "o cartão da resposta foi trocado por outro do mesmo assunto"
+    } else {
+        "o dono recusou a resposta"
     }
-    tokio::spawn(async move { bridge.release(seq, "o dono recusou a resposta").await });
 }
 
 /// Liga o zap da conta de agente desta máquina ao despachante e reconfere a cada `ACCOUNT_RECHECK` e a cada pausar,
@@ -1186,6 +1220,12 @@ pub(crate) async fn supervise(st: Arc<AppState>, bridge: Arc<ZapBridge>, inbox: 
     let mut serving: Option<String> = None;
     // A ponte de áudio da ligação vive com o ouvinte: o zap só atende ligação com ela ligada.
     let mut calls: Option<ZapCallBridge> = None;
+    // A ligação no ar, de qualquer ponte desta vida, segura a atualização automática do zap.
+    let on_air = Arc::new(AtomicBool::new(false));
+    zap.add_in_use(Arc::new({
+        let on_air = Arc::clone(&on_air);
+        move || on_air.load(Ordering::SeqCst)
+    }));
     loop {
         let wanted = zap.serves_assistant().await.map(|agent| agent.name);
         if wanted != serving {
@@ -1199,7 +1239,8 @@ pub(crate) async fn supervise(st: Arc<AppState>, bridge: Arc<ZapBridge>, inbox: 
                     let client = ZapClient::for_account(&zap.context().paths.data, account);
                     let notice = Arc::new(ServerNotice { st: Arc::downgrade(&st) });
                     let voice = Arc::new(super::call::AssistantVoice::new(&st, client.clone(), notice));
-                    calls = Some(ZapCallBridge::spawn(client.clone(), voice, CallBridgeOptions::default()));
+                    let options = CallBridgeOptions { on_air: Arc::clone(&on_air), ..CallBridgeOptions::default() };
+                    calls = Some(ZapCallBridge::spawn(client.clone(), voice, options));
                     bridge.connect(client, gateway.clone(), inbox.clone(), ListenerOptions::default()).await;
                 }
                 None => tracing::info!("WhatsApp do agente desligado do Assistente"),

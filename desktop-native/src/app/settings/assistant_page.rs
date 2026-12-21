@@ -150,8 +150,9 @@ impl PageUi {
 }
 
 /// Campos que cada servidor controla por si: a troca de máquina nunca os leva.
-// `engines` cita contas desta máquina: na outra elas não existem.
-const SERVER_FIELDS: [&str; 6] = ["beta", "notes", "enabled", "enabled_at", "configured", "engines"];
+// `engines` e a voz da ligação citam contas desta máquina: na outra elas não existem, e o PUT da voz com a conta que
+// falta é recusado.
+const SERVER_FIELDS: [&str; 8] = ["beta", "notes", "enabled", "enabled_at", "configured", "engines", "call_voice", "call_voice_account"];
 
 /// O que a troca de máquina leva da dona para a escolhida, ligada: toda escolha do dono que a configuração lida da
 /// escolhida também tem, menos o que o servidor controla. Campo novo vai junto sem mexer aqui.
@@ -2088,7 +2089,7 @@ mod tests {
     use super::{Activity, After, Failure, Field, IGNORED_ITEM_MAX, IGNORED_MAX, MoveFailure, PageUi, Refresh, RoundStatus, RoundTrigger, Settings, VecDeque, Write,
         activity_line, apply_patch, carried_settings, days_hint, hours_label, move_callout_cap, next_round, off_outcome, reading_list, refresh, restored,
         settings_body, tr, with_ignored, with_pending, arrival_order, channels_shown, not_listed, merge_channels, with_channel};
-    use hangar_api::assistant::{SlackChannel, WATCHED_MAX, WatchedChannel};
+    use hangar_api::assistant::{CallVoice, SlackChannel, WATCHED_MAX, WatchedChannel};
     use hangar_api::assistant::RoundCall;
     use chrono::{Local, TimeZone};
     use serde_json::json;
@@ -2162,6 +2163,14 @@ mod tests {
         assert_eq!(moved.quota_ceiling_pct, 80);
         assert!(carried.get("enabled").is_none() && carried.get("notes").is_none(), "ligar é de quem liga; notas não vão pelo PUT");
         assert!(["beta", "enabled_at", "configured"].iter().all(|key| carried.get(key).is_none()), "o que o servidor controla fica");
+    }
+
+    /// A voz da ligação cita uma conta Codex desta máquina: fica nela, como os motores, e a escolhida não recusa a troca.
+    #[test]
+    fn moving_leaves_the_call_voice_on_its_machine() {
+        let settings = Settings { call_voice: CallVoice::Codex, call_voice_account: Some("trabalho".into()), ..Settings::default() };
+        let carried = carried_settings(&settings, &Settings::default());
+        assert!(carried.get("call_voice").is_none() && carried.get("call_voice_account").is_none(), "{carried}");
     }
 
     #[test]

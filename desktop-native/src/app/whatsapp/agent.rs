@@ -104,11 +104,14 @@ struct Allowed { owner: String, allowed: Vec<String>, groups: Vec<String> }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AgentView { Unsupported, Elsewhere, Working, Off, NoAccount, Paused, Stopped, Pairing, Connected }
 
+/// A tarefa da passada do relógio do servidor: atualiza sem trocar a tela, como no core (`zapJobRunning`).
+const AUTO_UPDATE: &str = "auto_update";
+
 /// Sem pacote vem antes de tudo: nada roda aqui. Pausado vem antes de parado: os dois têm o serviço fora.
 fn agent_view(s: &ZapState) -> AgentView {
     if !s.supported { return AgentView::Unsupported; }
     if s.assistant_elsewhere { return AgentView::Elsewhere; }
-    if s.job.as_ref().is_some_and(|job| !job.done) { return AgentView::Working; }
+    if s.job.as_ref().is_some_and(|job| !job.done && job.kind != AUTO_UPDATE) { return AgentView::Working; }
     if !s.installed { return AgentView::Off; }
     if s.account.is_none() { return AgentView::NoAccount; }
     if s.paused { return AgentView::Paused; }
@@ -193,6 +196,26 @@ fn allowed_removing(current: &Allowed, jid: &str) -> Allowed {
     if jid != current.owner { next.allowed.retain(|j| j != jid); }
     next.groups.retain(|j| j != jid);
     next
+}
+
+/// Quem o número de agente pode vigiar: quem pode falar com ele, sem o dono, e os grupos dele. De outro número a mensagem
+/// nem chega à fila do agente, e o vigia não teria efeito.
+fn agent_watch_options(allowed: &Allowed) -> Vec<String> {
+    allowed.allowed.iter().filter(|jid| **jid != allowed.owner).chain(&allowed.groups).cloned().collect()
+}
+
+/// Uma conta Codex da máquina do Assistente: o `id` que a configuração grava, o nome e se é a padrão.
+#[derive(Clone, Debug, PartialEq)]
+struct CodexChoice { id: String, name: String, default: bool }
+
+/// O corpo que troca a voz da ligação. A do Codex vai com a conta, a escolhida ou a padrão da lista: sem ela o servidor
+/// recusa a troca.
+fn call_voice_patch(voice: &str, chosen: Option<&str>, accounts: &[CodexChoice]) -> Value {
+    if voice != "codex" { return json!({"call_voice": voice}); }
+    let account = chosen.map(str::to_owned)
+        .or_else(|| accounts.iter().find(|account| account.default).map(|account| account.id.clone()))
+        .unwrap_or_else(|| "default".to_owned());
+    json!({"call_voice": voice, "call_voice_account": account})
 }
 
 /// Os modos de cada número: "Responder" sai só pelo número de agente.
@@ -301,8 +324,10 @@ pub(in crate::app) struct AgentUi {
     allowed: Remote<Allowed>,
     overview: Remote<WhatsappOverview>,
     settings: Remote<AssistantSettings>,
-    /// As contas Codex da máquina do Assistente: id e nome.
-    codex: Remote<Vec<(String, String)>>,
+    /// As contas Codex da máquina do Assistente.
+    codex: Remote<Vec<CodexChoice>>,
+    /// A máquina (`Api::identity`) de onde vieram a configuração, os vigiados e os números lidos.
+    assistant_from: Option<String>,
     /// Uma ação do zap por vez.
     busy: Option<ZapAct>,
     /// Uma gravação por vez (quem pode falar, vigiados, configuração): duas soltas podiam chegar trocadas.
@@ -407,7 +432,7 @@ pub(crate) fn call_card(voice: Option<CallVoice>, off: bool, detail: AnyElement,
     let switch = toggle("zap-call-urgent".into(), urgent, off, urgent_title.clone(), window, cx, change_urgent);
     settings_box().id("zap-call").p_4().gap_2()
         .child(card_title(tr_shared("whatsapp_agent_call_title", &[])))
-        .child(card_text(tr("zap_call_body")))
+        .child(card_text(tr_shared("whatsapp_agent_call_body", &[])))
         .child(div().pt_2().flex().flex_wrap().items_center().gap_3()
             .child(div().w(px(56.)).text_sm().text_color(theme::faint()).child(tr_shared("whatsapp_agent_call_voice", &[])))
             .child(seg(options))
@@ -463,6 +488,16 @@ impl Hangar {
     /// A máquina do Assistente guarda os avisos, a ligação e os vigiados; sem ela conhecida, a escolhida em "Em".
     fn zap_assistant_api(&self) -> Option<Api> {
         self.assistant_owner_api().map(|(_, _, api)| api).or_else(|| self.api.clone())
+    }
+
+    /// A máquina do Assistente para gravar, se o que a tela mostra veio dela. Descoberta depois da leitura, a tela relê
+    /// dela em vez de gravar por cima a lista lida de outra máquina.
+    fn zap_assistant_write(&mut self, cx: &mut Context<Self>) -> Option<Api> {
+        let api = self.zap_assistant_api()?;
+        if self.whatsapp.agent.assistant_from.as_deref() == Some(api.identity().as_str()) { return Some(api); }
+        self.zap_read_assistant(cx);
+        cx.notify();
+        None
     }
 
     /// A linha da página do Assistente abre a tela já na aba do número de agente.
@@ -560,6 +595,7 @@ impl Hangar {
     fn zap_read_assistant(&mut self, cx: &mut Context<Self>) {
         let Some(api) = self.zap_assistant_api() else { return };
         let a = &mut self.whatsapp.agent;
+        a.assistant_from = Some(api.identity());
         let (overview, settings, codex) = (a.overview.start(), a.settings.start(), a.codex.start());
         let read = api.clone();
         run_no_window(&self.runtime, async move { read.server_read(&["assistant", "whatsapp"], &[], 15).await }, cx, move |this: &mut Self, result, _| {
@@ -578,7 +614,7 @@ impl Hangar {
                 .filter_map(|account| {
                     let id = account["id"].as_str()?.to_owned();
                     let name = account["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(&id).to_owned();
-                    Some((id, name))
+                    Some(CodexChoice { id, name, default: account["is_default"].as_bool() == Some(true) })
                 }).collect());
             this.whatsapp.agent.codex.finish(codex, value);
         });
@@ -730,9 +766,24 @@ impl Hangar {
         cx.notify();
     }
 
+    /// Alguém de quem pode falar entra nos vigiados do número de agente, em "Só avisar".
+    fn zap_pick_watched(&mut self, jid: String, name: String, cx: &mut Context<Self>) {
+        let Some(overview) = self.whatsapp.agent.overview.ok() else { return };
+        match watched_adding(&overview.watched_contacts, WhatsappNumber::Agent, jid, name) {
+            AddWatched::Added(next) => {
+                (self.whatsapp.agent.adding, self.whatsapp.agent.add_error) = (None, None);
+                self.zap_save_watched(WhatsappNumber::Agent, next, cx);
+            }
+            AddWatched::Already => self.whatsapp.agent.add_error = Some(tr("zap_add_already")),
+            AddWatched::Full => self.whatsapp.agent.add_error = Some(tr("zap_watched_full").replace("{n}", &WATCHED_CONTACTS_MAX.to_string())),
+        }
+        cx.notify();
+    }
+
     /// Tira alguém dos recusados: a próxima mensagem dele volta a virar pergunta ao dono.
     fn zap_unignore(&mut self, jid: String, cx: &mut Context<Self>) {
-        let Some(api) = self.zap_assistant_api() else { return };
+        if self.whatsapp.agent.saving { return; }
+        let Some(api) = self.zap_assistant_write(cx) else { return };
         let a = &mut self.whatsapp.agent;
         if a.saving { return; }
         (a.saving, a.error) = (true, None);
@@ -811,7 +862,8 @@ impl Hangar {
     }
 
     fn zap_save_watched(&mut self, number: WhatsappNumber, contacts: Vec<WatchedContact>, cx: &mut Context<Self>) {
-        let Some(api) = self.zap_assistant_api() else { return };
+        if self.whatsapp.agent.saving { return; }
+        let Some(api) = self.zap_assistant_write(cx) else { return };
         let a = &mut self.whatsapp.agent;
         if a.saving { return; }
         (a.saving, a.error) = (true, None);
@@ -837,7 +889,8 @@ impl Hangar {
 
     /// Grava só o campo que mudou na configuração do Assistente; a tela muda já e a resposta é o que fica.
     fn zap_patch_settings(&mut self, patch: Value, cx: &mut Context<Self>) {
-        let Some(api) = self.zap_assistant_api() else { return };
+        if self.whatsapp.agent.saving { return; }
+        let Some(api) = self.zap_assistant_write(cx) else { return };
         let a = &mut self.whatsapp.agent;
         if a.saving { return; }
         (a.saving, a.error) = (true, None);
@@ -933,6 +986,9 @@ impl Hangar {
 
     pub(super) fn render_whatsapp_agent(&mut self, mut header: PageHeader, mut page: Div, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         if let Some(error) = self.whatsapp.agent.error.clone() { header = header.note(alert_banner("zap-write-error", error)); }
+        // A máquina do Assistente achada depois da leitura: a configuração, os vigiados e os números vêm dela.
+        if let Some(from) = self.whatsapp.agent.assistant_from.clone()
+            && self.zap_assistant_api().is_some_and(|api| api.identity() != from) { self.zap_read_assistant(cx); }
         let a = &self.whatsapp.agent;
         let asked = a.qr_wanted || a.by_phone || a.awaiting_pair.is_some_and(|until| Instant::now() < until);
         if !a.reading && a.busy.is_none() && a.state.ok().is_some_and(|s| should_poll_agent(agent_view(s), asked)) { self.zap_read(true, cx); }
@@ -1382,8 +1438,41 @@ impl Hangar {
                 .child(seg(options))
                 .child(remove));
         }
-        if a.adding == Some(Adding::Watched(number)) { card = card.child(self.render_zap_add(Adding::Watched(number), cx)); }
+        if a.adding == Some(Adding::Watched(number)) {
+            card = card.child(if number == WhatsappNumber::Agent { self.render_zap_watch_pick(cx) } else { self.render_zap_add(Adding::Watched(number), cx) });
+        }
         card
+    }
+
+    /// O "+ contato" dos vigiados do número de agente: a escolha entre quem pode falar com ele (`agent_watch_options`).
+    fn render_zap_watch_pick(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let a = &self.whatsapp.agent;
+        let watched = a.overview.ok().map(|o| o.watched_contacts.clone()).unwrap_or_default();
+        let options = a.allowed.ok().map(agent_watch_options).unwrap_or_default();
+        let mut list = div().flex().flex_col().gap(px(1.));
+        for (n, jid) in options.iter().enumerate() {
+            let name = a.chat_names.get(jid).cloned().unwrap_or_else(|| jid_label(jid, &watched));
+            let taken = watched.iter().any(|c| c.number == WhatsappNumber::Agent && c.jid == *jid);
+            let right = if taken {
+                div().text_xs().text_color(theme::accent_text()).child(tr_shared("whatsapp_contact_taken", &[]))
+            } else {
+                div().text_size(px(12.5)).child(tr_shared("whatsapp_contact_add", &[]))
+            };
+            let (jid, label) = (jid.clone(), name.clone());
+            list = list.child(press(SharedString::from(format!("zap-watch-pick-{n}")), Look::Ghost).w_full().justify_between().px_2().py(px(6.))
+                .disabled(taken || a.saving)
+                .child(div().flex_1().min_w_0().flex().items_center().gap(px(10.))
+                    .child(avatar(&name, jid.ends_with(GROUP), 26.))
+                    .child(div().text_sm().truncate().child(name)))
+                .child(right)
+                .on_click(cx.listener(move |this, _, _, cx| this.zap_pick_watched(jid.clone(), label.clone(), cx))));
+        }
+        let empty = options.is_empty().then(|| div().text_sm().text_color(theme::muted()).child(tr_shared("whatsapp_contact_list_empty", &[])));
+        div().id("zap-watch-pick").pt_3().border_t_1().border_color(theme::border()).flex().flex_col().gap_2()
+            .child(list)
+            .children(empty)
+            .child(div().flex().child(press("zap-add-cancel", Look::Ghost).child(tr("cancel")).on_click(cx.listener(|this, _, _, cx| this.zap_close_add(cx)))))
+            .children(a.add_error.clone().map(|error| field_error("zap-add-error", error)))
     }
 
     fn render_zap_call(&self, locked: bool, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1395,16 +1484,16 @@ impl Hangar {
             Some(CallVoice::Codex) => {
                 let accounts = a.codex.ok().cloned().unwrap_or_default();
                 let chosen = settings.and_then(|s| s.call_voice_account.clone());
-                let current = chosen.as_ref().and_then(|id| accounts.iter().find(|(account, _)| account == id)).map(|(_, name)| name.clone())
+                let current = chosen.as_ref().and_then(|id| accounts.iter().find(|account| account.id == *id)).map(|account| account.name.clone())
                     .or(chosen.clone()).unwrap_or_else(|| tr("assistant_engines_default"));
                 let weak = cx.entity().downgrade();
                 let loading = a.codex.loading;
                 let failed = a.codex.value.as_ref().and_then(|v| v.as_ref().err()).cloned();
                 call_account_button(&current, off)
                     .dropdown_menu(move |menu, _, _| {
-                        let menu = accounts.iter().fold(menu, |menu, (id, name)| {
-                            let (weak, id) = (weak.clone(), id.clone());
-                            menu.item(PopupMenuItem::new(name.clone()).checked(chosen.as_deref() == Some(id.as_str()))
+                        let menu = accounts.iter().fold(menu, |menu, account| {
+                            let (weak, id) = (weak.clone(), account.id.clone());
+                            menu.item(PopupMenuItem::new(account.name.clone()).checked(chosen.as_deref() == Some(id.as_str()))
                                 .on_click(move |_, _, cx| { let _ = weak.update(cx, |this, cx| this.zap_patch_settings(json!({"call_voice_account": id}), cx)); }))
                         });
                         match (&failed, loading) {
@@ -1419,7 +1508,12 @@ impl Hangar {
         let urgent = settings.is_some_and(|s| s.call_owner_urgent);
         let weak = cx.entity().downgrade();
         call_card(voice, off, detail, urgent,
-            |option, value| option.on_click(cx.listener(move |this, _, _, cx| this.zap_patch_settings(json!({"call_voice": value}), cx))),
+            |option, value| option.on_click(cx.listener(move |this, _, _, cx| {
+                let a = &this.whatsapp.agent;
+                let chosen = a.settings.ok().and_then(|s| s.call_voice_account.clone());
+                let patch = call_voice_patch(value, chosen.as_deref(), a.codex.ok().map_or(&[][..], Vec::as_slice));
+                this.zap_patch_settings(patch, cx);
+            })),
             move |next, _, cx| { let _ = weak.update(cx, |this, cx| this.zap_patch_settings(json!({"call_owner_urgent": next}), cx)); },
             window, cx)
             .children(self.zap_settings_problem("zap-call-error", cx))
@@ -1462,7 +1556,8 @@ fn render_zap_working(state: &ZapState) -> Stateful<Div> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AddWatched, AgentView, Allowed, WhatsappNumber, WatchMode, WatchedContact, ZapAct, ZapState, agent_tab, agent_view, allowed_adding,
+    use super::{AddWatched, AgentView, Allowed, CodexChoice, WhatsappNumber, WatchMode, WatchedContact, ZapAct, ZapState, agent_tab, agent_view,
+        agent_watch_options, allowed_adding, call_voice_patch,
         allowed_removing, direct_jid, failed_zap_job, group_jid, jid_label, logout_unconfirmed, masked_phone, minutes_left, modes_for, phone_text,
         should_poll_agent, watched_adding, watched_jid, Tone, ZapChats, chat_sub, remember_names};
     use core::prelude::v1::test;
@@ -1488,6 +1583,34 @@ mod tests {
         assert_eq!(agent_view(&zap(with(running(), "installed", json!(false)))), AgentView::Off);
         let job = json!({"kind": "install", "step": "download", "done": false, "error": null, "outcome": null});
         assert_eq!(agent_view(&zap(with(with(running(), "installed", json!(false)), "job", job))), AgentView::Working);
+    }
+
+    /// A passada do relógio do servidor atualiza sem trocar a tela, como o `zapView` do core; a do dono troca.
+    #[test]
+    fn the_clock_update_keeps_the_screen() {
+        let job = |kind: &str| json!({"kind": kind, "step": "download", "done": false, "error": null, "outcome": null});
+        assert_eq!(agent_view(&zap(with(running(), "job", job("auto_update")))), AgentView::Connected);
+        assert_eq!(agent_view(&zap(with(running(), "job", job("update")))), AgentView::Working);
+    }
+
+    /// Trocar para a voz do Codex leva a conta, a escolhida ou a padrão da lista: o servidor recusa Codex sem conta.
+    #[test]
+    fn choosing_the_codex_voice_sends_an_account() {
+        let accounts = [CodexChoice { id: "work".into(), name: "Work".into(), default: false },
+            CodexChoice { id: "main".into(), name: "Main".into(), default: true }];
+        assert_eq!(call_voice_patch("codex", None, &accounts), json!({"call_voice": "codex", "call_voice_account": "main"}));
+        assert_eq!(call_voice_patch("codex", Some("work"), &accounts), json!({"call_voice": "codex", "call_voice_account": "work"}));
+        assert_eq!(call_voice_patch("codex", None, &[]), json!({"call_voice": "codex", "call_voice_account": "default"}), "a lista ainda não lida");
+        assert_eq!(call_voice_patch("gemini", Some("work"), &accounts), json!({"call_voice": "gemini"}));
+    }
+
+    /// O número de agente só vigia quem pode falar com ele (sem o dono) e os grupos dele.
+    #[test]
+    fn the_agent_number_watches_only_who_can_talk() {
+        let owner = "5511999990002@s.whatsapp.net".to_owned();
+        let allowed = Allowed { owner: owner.clone(), allowed: vec![owner, "5511999990012@s.whatsapp.net".into()],
+            groups: vec!["120363000000000012@g.us".into()] };
+        assert_eq!(agent_watch_options(&allowed), ["5511999990012@s.whatsapp.net", "120363000000000012@g.us"]);
     }
 
     /// Pausado tem o serviço parado: a tela é a de pausado (religar), não a de parado.

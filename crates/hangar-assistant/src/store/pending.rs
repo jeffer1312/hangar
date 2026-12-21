@@ -82,12 +82,26 @@ impl Store {
     /// - `assistant_pending_unwatched` (409) para tipo que o dono desligou (`Settings::watch_*`).
     /// - `assistant_not_found` para cartão que não existe.
     pub fn track_pending(&self, track: Track, now: DateTime<Utc>) -> Result<(Pending, Change), Error> {
+        self.track(track, now, true)
+    }
+
+    /// O recado de uma ligação do número de agente: vira pendência mesmo com o acompanhamento do tipo desligado, porque
+    /// é tudo o que a ligação de outra pessoa deixa ao dono (D5).
+    ///
+    /// # Errors
+    ///
+    /// Os de `track_pending`, menos o `assistant_pending_unwatched`.
+    pub fn track_call_message(&self, track: Track, now: DateTime<Utc>) -> Result<(Pending, Change), Error> {
+        self.track(track, now, false)
+    }
+
+    fn track(&self, track: Track, now: DateTime<Utc>, watch_gate: bool) -> Result<(Pending, Change), Error> {
         check_track(&track)?;
         let at = parse_stamp(&track.at).ok_or_else(|| Error::invalid("`at` precisa ser uma data RFC 3339."))?;
         let urgent = track.urgent;
         self.transaction(|tx| {
             let tracked = (|| -> Result<(Pending, Change), Error> {
-                if !watched(&read_settings(tx)?, track.kind) {
+                if watch_gate && !watched(&read_settings(tx)?, track.kind) {
                     return Err(Error::new(409, "assistant_pending_unwatched", "O dono desligou o acompanhamento deste tipo de pendência."));
                 }
                 check_card(tx, track.reply_card.as_deref(), false)?;

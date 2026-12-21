@@ -1,8 +1,8 @@
 //! A ligação do número de agente com o Assistente como cérebro: o motor de voz que a ponte do zap
-//! (`hangar_zap::ZapCallBridge`) chama a cada ligação. A voz é a que o dono escolheu, relida a cada ligação
+//! (`hangar_zap::ZapCallBridge`) chama a cada ligação. Com o dono, a voz é a que ele escolheu, relida a cada ligação
 //! (`Settings::call_voice`): o Gemini pelo `agy` da ligação (`gemini`) ou o realtime do Codex na conta escolhida
-//! (`codex`). Com o dono, a voz leva as instruções dele, as pendências e a memória, e as ações viram cartão numa rodada
-//! aberta só para a ligação; com outra pessoa, só anota o recado, sem nada do dono (`context`). No fim, a transcrição vai
+//! (`codex`); o recado de outra pessoa vai sempre pelo Gemini (`voice_for`). Com o dono, a voz leva as instruções dele,
+//! as pendências e a memória, e as ações viram cartão numa rodada aberta só para a ligação; com outra pessoa, só anota o recado, sem nada do dono (`context`). No fim, a transcrição vai
 //! ao zap e ao diário, e o recado vira pendência e aviso ao dono.
 mod codex;
 mod context;
@@ -15,8 +15,8 @@ mod tests;
 use std::sync::{Arc, Mutex, Weak};
 
 use chrono::{DateTime, Utc};
-use hangar_api::assistant::{CallVoice, PendingKind};
-use hangar_assistant::{JournalKind, JournalRecord, JournalStatus, Track, stamp};
+use hangar_api::assistant::{CallVoice, PendingKind, Settings};
+use hangar_assistant::{JournalKind, JournalRecord, JournalStatus, PENDING_QUOTE_MAX, Track, stamp};
 use hangar_zap::{CallEnd, CallLine, CallMode, CallStart, Speaker, TranscriptLine, VoiceEngine, ZapClient};
 use tokio::sync::watch;
 
@@ -33,6 +33,10 @@ type EndSignal = watch::Receiver<Option<CallEnd>>;
 const TRANSCRIPT_LINES_MAX: usize = 2000;
 /// O começo do recado que vai no aviso ao dono.
 const NOTICE_EXCERPT: usize = 300;
+/// O que quem ligou para deixar recado recebe por mensagem quando a voz não atendeu: a mensagem de texto segue pela fila.
+const MESSAGE_FALLBACK: &str = "O Assistente não conseguiu atender a ligação agora. Mande o recado por mensagem aqui que ele chega.";
+/// A marca do recado que passou do teto da pendência: o resto fica na transcrição.
+const QUOTE_CUT: &str = "\n[\u{2026} o recado continua na transcrição da ligação]";
 
 /// O motor de voz da ponte do zap. Uma ligação por vez: a seguinte espera a anterior fechar o motor dela.
 pub(crate) struct AssistantVoice {
@@ -110,7 +114,7 @@ impl Job {
             finish(&st, &self.client, &*self.notice, &call, None, Talk::default(), started).await;
             return;
         }
-        let voice = settings.call_voice;
+        let voice = voice_for(call.mode, &settings);
         let prepared = context::prepare(&st, &call, &settings, started).await;
         let talk = match voice {
             CallVoice::Gemini => gemini::talk(&st, &call, &prepared, line, &mut end).await,
@@ -118,6 +122,15 @@ impl Job {
         };
         prepared.close(&st);
         finish(&st, &self.client, &*self.notice, &call, prepared.round_id(), talk, started).await;
+    }
+}
+
+/// A voz da ligação. A escolha do dono vale só com ele: o app-server do Codex carrega as instruções globais da conta
+/// (`AGENTS.override.md`), que nenhum ajuste da thread desliga, e o recado não pode levar nada do dono.
+fn voice_for(mode: CallMode, settings: &Settings) -> CallVoice {
+    match mode {
+        CallMode::Owner => settings.call_voice,
+        CallMode::Message => CallVoice::Gemini,
     }
 }
 
@@ -190,6 +203,18 @@ fn transcript_text(lines: &[TranscriptLine]) -> String {
         .join("\n")
 }
 
+/// O recado na pendência: inteiro até o teto dela, cortado com a marca acima dele.
+fn quote_of(text: &str) -> String {
+    if text.len() <= PENDING_QUOTE_MAX {
+        return text.to_owned();
+    }
+    let mut end = PENDING_QUOTE_MAX - QUOTE_CUT.len();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{QUOTE_CUT}", &text[..end])
+}
+
 /// O começo do texto, numa linha só.
 fn excerpt(text: &str, max: usize) -> String {
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -202,12 +227,17 @@ fn excerpt(text: &str, max: usize) -> String {
 }
 
 /// O fim da ligação: a transcrição vai ao zap e ao diário; o recado de quem não é o dono vira pendência e aviso; a voz
-/// que não abriu vira aviso.
+/// que não abriu vira aviso, e quem ligou para deixar recado recebe `MESSAGE_FALLBACK` por mensagem.
 async fn finish(st: &Arc<AppState>, client: &ZapClient, notice: &dyn OwnerNotice, call: &CallStart, round: Option<&str>, talk: Talk,
     started: DateTime<Utc>) {
     let who = number(&call.with).to_owned();
     if let Some(reason) = &talk.failure {
         notice.notify(format!("A ligação de {who} pelo WhatsApp do agente ficou sem a voz do Assistente: {reason}."));
+        if call.mode == CallMode::Message
+            && let Err(error) = client.send(&format!("hangar-call-{}", call.id), &call.with, MESSAGE_FALLBACK).await
+        {
+            tracing::warn!(code = "assistant_call_fallback_unsent", call = %call.id, %error, "a frase a quem ligou sem a voz não saiu");
+        }
     }
     if !talk.transcript.is_empty()
         && let Err(error) = client.save_transcript(&call.id, &talk.transcript).await
@@ -238,7 +268,7 @@ async fn finish(st: &Arc<AppState>, client: &ZapClient, notice: &dyn OwnerNotice
     if call.mode != CallMode::Message || talk.failure.is_some() {
         return;
     }
-    let said = if text.is_empty() { None } else { Some(text.clone()) };
+    let said = if text.is_empty() { None } else { Some(quote_of(&text)) };
     let why = if said.is_some() {
         format!("Ligou para o WhatsApp do agente e deixou recado ({}).", started.format("%d/%m %H:%M UTC"))
     } else {
@@ -259,7 +289,7 @@ async fn finish(st: &Arc<AppState>, client: &ZapClient, notice: &dyn OwnerNotice
         task_card: None,
         urgent: false,
     };
-    match with_store(st, move |store| store.track_pending(track, Utc::now())).await {
+    match with_store(st, move |store| store.track_call_message(track, Utc::now())).await {
         Ok(_) => st.assistant.mark_pendings_changed(),
         Err(error) => tracing::warn!(code = error.code, detail = ?error.detail, call = %call.id, "recado da ligação sem pendência"),
     }

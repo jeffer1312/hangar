@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
 use super::context::{self, MESSAGE, Prepared};
-use super::{AssistantVoice, Talk, Transcript, call_owner, codex, finish, gemini};
+use super::{AssistantVoice, Job, MESSAGE_FALLBACK, QUOTE_CUT, Talk, Transcript, call_owner, codex, finish, gemini};
 use crate::assistant::zap::OwnerNotice;
 use crate::routes::AppState;
 
@@ -150,6 +150,7 @@ async fn zap_route(axum::extract::State(seen): axum::extract::State<Arc<Seen>>, 
         }
         "/agente/ligar" => (StatusCode::OK, json!({"resultado": "atendida", "id": "C9"})),
         "/agente/chamadas/transcricao" => (StatusCode::OK, json!({"ok": true})),
+        "/agente/enviar" => (StatusCode::OK, json!({"id": "3EB0HERMES01", "em": "2026-12-20T12:00:00-03:00"})),
         _ => (StatusCode::NOT_FOUND, json!({"erro": "rota desconhecida"})),
     };
     axum::response::Response::builder().status(status).header("content-type", "application/json")
@@ -197,6 +198,77 @@ async fn call_from_someone_else_opens_the_voice_with_the_message_text_and_nothin
     }
     assert_eq!(message.instructions, MESSAGE);
     assert!(message.round_token().is_none(), "o recado não abre rodada nem ferramenta");
+}
+
+/// O app-server que não sobe, contando quantas vezes alguém tentou, na máquina com a conta Codex `default`.
+fn counted_voice(st: &mut AppState, opened: Arc<AtomicUsize>) {
+    let factory: crate::voice::hub::SpawnFactory = Arc::new(move || {
+        opened.fetch_add(1, Ordering::SeqCst);
+        failing_spawn()
+    });
+    st.voice = Arc::new(crate::voice::hub::VoiceHub::with_parts(crate::voice::hub::TestParts {
+        home: st.hangar_dir.clone(),
+        claude_dir: st.hangar_dir.join("claude"),
+        grace: Duration::from_secs(1),
+        spawn: Some(factory),
+        accounts: Some(vec!["default".to_owned()]),
+    }));
+}
+
+/// D5: o recado vai sempre pela voz do Gemini, mesmo com a do Codex escolhida, porque o app-server do Codex leva as
+/// instruções globais do dono. Sem o `agy`, a ligação desliga, quem ligou recebe a frase fixa por mensagem e o dono, o
+/// aviso; nenhum app-server sobe.
+#[tokio::test]
+async fn call_message_goes_through_the_gemini_voice_even_with_codex_chosen() {
+    let opened = Arc::new(AtomicUsize::new(0));
+    let counter = opened.clone();
+    let scene = scene_with(move |st| {
+        // Sem `agy` no PATH desta cena: o Gemini para antes de abrir terminal.
+        st.accounts.env.base.insert("PATH".to_owned(), String::new());
+        counted_voice(st, counter);
+    });
+    let st = &scene.st;
+    let settings = Settings { watch_waiting: true, call_voice: CallVoice::Codex, call_voice_account: Some("default".into()), ..Settings::default() };
+    store(st).save_settings(settings, now()).unwrap();
+    let zap = FakeZap::start().await;
+    let (notice, mut notices) = notices();
+    let job = Job { st: Arc::downgrade(st), client: zap.client(), notice };
+    let (line, _heard, speech) = CallLine::standalone();
+    let (_end, ended) = watch::channel(None);
+
+    tokio::time::timeout(CEILING, job.run(call_from(OTHER, CallMode::Message), line, ended)).await.expect("a ligação terminou");
+
+    assert_eq!(opened.load(Ordering::SeqCst), 0, "o recado não sobe o app-server do Codex");
+    assert!(speech.hang_up_requested(), "sem a voz, a ligação desliga");
+    let told = notices.try_recv().expect("o dono soube que a voz não abriu");
+    assert!(told.contains("agent_call_no_agy"), "a voz tentada foi a do Gemini: {told}");
+    let sent = zap.bodies("/agente/enviar");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!((sent[0]["para"].as_str(), sent[0]["texto"].as_str()), (Some(OTHER), Some(MESSAGE_FALLBACK)));
+}
+
+/// D5: o recado vira pendência mesmo com "Acompanha quem espera" desligado, e o que passa do teto da pendência entra
+/// cortado, com a marca, em vez de sumir.
+#[tokio::test]
+async fn call_message_becomes_a_pending_even_unwatched_and_above_the_ceiling() {
+    let scene = scene();
+    let st = &scene.st;
+    let store = store(st);
+    store.save_settings(Settings { watch_waiting: false, ..Settings::default() }, now()).unwrap();
+    let zap = FakeZap::start().await;
+    let (notice, mut notices) = notices();
+    let long = "o servidor da loja caiu ".repeat(2000);
+    let talk = Talk { transcript: vec![said(Speaker::Person, &long, 0)], failure: None };
+
+    finish(st, &zap.client(), &*notice, &call_from(OTHER, CallMode::Message), None, talk, now()).await;
+
+    let pending = store.tracked_pendings(now()).unwrap().into_iter().find(|pending| pending.key == "zap-call:C1")
+        .expect("o recado virou pendência com o acompanhamento desligado");
+    let quote = pending.quote.expect("o recado vai na pendência");
+    assert!(quote.len() <= hangar_assistant::PENDING_QUOTE_MAX, "{} bytes", quote.len());
+    assert!(quote.starts_with("Pessoa: o servidor da loja caiu"), "{}", &quote[..80]);
+    assert!(quote.ends_with(QUOTE_CUT), "o corte tem a marca");
+    assert!(notices.try_recv().is_ok_and(|told| told.contains("o servidor da loja caiu")), "o dono soube do recado");
 }
 
 /// A voz do Codex sem a conta escolhida, ou com uma que a máquina não tem, desliga com o motivo e não sobe app-server

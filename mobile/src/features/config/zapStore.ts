@@ -51,7 +51,6 @@ interface ZapStore {
   /** Servidor sem as rotas `/api/zap` (404): a página fica como era, só com o pessoal. */
   zapMissing: boolean;
   overview: WhatsappOverview | null;
-  overviewMissing: boolean;
   overviewError: string;
   allowed: ZapAllowed | null;
   allowedError: string;
@@ -86,7 +85,7 @@ interface ZapStore {
 
 const blank = (s: Server) => ({
   serverKey: serverScope(s), number: 'personal' as WhatsappNumber, zap: null, zapError: '', zapMissing: false, overview: null,
-  overviewMissing: false, overviewError: '', allowed: null, allowedError: '', names: {} as Record<string, string>, settings: null, settingsError: '', busy: null, actionError: '', unconfirmed: false, saveError: '',
+  overviewError: '', allowed: null, allowedError: '', names: {} as Record<string, string>, settings: null, settingsError: '', busy: null, actionError: '', unconfirmed: false, saveError: '',
   accepted: false, ownerDraft: '', pairPhone: '', pairMode: 'qr' as const, pairCode: null,
 });
 
@@ -153,10 +152,9 @@ export const useZapStore = create<ZapStore>((set, get) => {
     loadZap,
     load: async (s) => {
       get().reset(s);
-      const overview = getAssistantWhatsapp(s).then((o) => { if (same(s)) set({ overview: o, overviewMissing: false, overviewError: '' }); }, (e: unknown) => {
-        if (!same(s)) return;
-        if (statusOf(e) === 404 && !codeOf(e)) set({ overviewMissing: true });
-        else set({ overviewError: zapErrorText(e) });
+      const overview = getAssistantWhatsapp(s).then((o) => { if (same(s)) set({ overview: o, overviewError: '' }); }, (e: unknown) => {
+        // Servidor anterior à rota (404 sem código): a página fica sem o cartão dos vigiados, sem erro.
+        if (same(s) && !(statusOf(e) === 404 && !codeOf(e))) set({ overviewError: zapErrorText(e) });
       });
       const settings = getAssistant(s).then((st) => { if (same(s)) set({ settings: st.settings, settingsError: '' }); }, (e: unknown) => {
         if (same(s)) set({ settingsError: zapErrorText(e) });

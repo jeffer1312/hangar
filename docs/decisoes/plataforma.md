@@ -1171,8 +1171,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Pausar (`/pause`) para o zap e guarda a sessão do WhatsApp até o religar; desconectar (`/disconnect`) é o logout do
   zap, e sem a confirmação do WhatsApp a sessão daqui saiu do mesmo jeito (a tela pede conferir no celular); remover
   tira serviço e programa e mantém os dados e o aceite. Atualiza sozinho com os portões do hcu, 2 min após a subida e
-  de hora em hora, esperando não haver pedido entregue sem desfecho, e não tenta de novo sozinho a tag que falhou
-  depois de começar a troca.
+  de hora em hora, esperando não haver pedido entregue sem desfecho nem ligação no ar (`ZapCallBridge::in_call`), e
+  não tenta de novo sozinho a tag que falhou depois de começar a troca.
   - **Fila.** O SSE `GET /eventos` só acorda; o que atender vem sempre de `/agente/pendentes`, relido desde o começo,
     com um `gateway` novo por vida do servidor. O pedido é `(seq, id)`: o zap dá o `seq` da mensagem apagada à
     seguinte. Ele entra na rodada como lote (`Round::origin` `whatsapp`, sem variante nova em `RoundTrigger`) e sempre
@@ -1188,7 +1188,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     tarefas, WhatsApp pessoal, a ação direta do Hangar e a ferramenta que a lista fechada não conhece), e daí a
     resposta vira cartão. A rodada no Antigravity liga a marca desde o início. Contato vigiado em "Só avisar" não
     recebe resposta; em "Rascunho", ela vira cartão. Resposta em grupo só sai com o pedido assumido por este gateway
-    (`X-Zap-Seq`, `X-Zap-Gateway`).
+    (`X-Zap-Seq`, `X-Zap-Gateway`): a que vira cartão segura o pedido (`ZapBridge::hold`) só depois de caber na
+    prévia do cartão (o texto maior volta ao modelo, com o pedido aberto), e o cartão fechado sem aprovação por qualquer
+    caminho (descarte sozinho ou em lote, vencimento, troca por assunto) solta o pedido (`zap::watch_hold`, que acorda a
+    cada `mark_changed`).
   - **Aprovação por código.** Cartão de ação aberto em rodada com lote do WhatsApp ganha código curto de
     `approval_codes` (sequência `AUTOINCREMENT`, sem I, O, 0 e 1), que nunca volta, para um "1 A7" atrasado não
     aprovar outro cartão. O pedido de decisão sai ao dono fora do horário de silêncio do push, espera o fim dele e

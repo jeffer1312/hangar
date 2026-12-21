@@ -227,7 +227,6 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             match result {
                 Ok(card) => {
                     st.assistant.mark_changed();
-                    super::zap::card_closed(st, &card);
                     Ok(json!(card))
                 }
                 Err(err) => {
@@ -461,7 +460,6 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
 async fn dismiss_card(st: &Arc<AppState>, id: String, reason: DismissReason, dismissal: Option<String>) -> Result<Value, Error> {
     let card = with_store(st, move |store| store.dismiss_card(&id, reason, dismissal.as_deref(), Utc::now())).await?;
     st.assistant.mark_changed();
-    super::zap::card_closed(st, &card);
     Ok(json!(card))
 }
 

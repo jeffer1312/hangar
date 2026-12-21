@@ -10,6 +10,7 @@
 //! - O contexto vem do `com` do texto `chamada` contra o `dono` de `/conta`, relido a cada ligação.
 
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -64,6 +65,8 @@ pub struct CallBridgeOptions {
     pub clock: FrameClock,
     /// A espera que desiste de `/conta` no começo da ligação.
     pub account_wait: Pause,
+    /// Ligado enquanto uma ligação passa pela ponte (`ZapCallBridge::in_call`): religar o zap a derrubaria.
+    pub on_air: Arc<AtomicBool>,
 }
 
 impl Default for CallBridgeOptions {
@@ -73,6 +76,7 @@ impl Default for CallBridgeOptions {
             pause: real_pause(),
             clock: real_time_clock(),
             account_wait: real_pause(),
+            on_air: Arc::default(),
         }
     }
 }
@@ -80,13 +84,21 @@ impl Default for CallBridgeOptions {
 /// A ponte rodando. Soltar ou [`ZapCallBridge::stop`] encerra a tarefa e a ligação em andamento.
 pub struct ZapCallBridge {
     task: Mutex<Option<JoinHandle<()>>>,
+    on_air: Arc<AtomicBool>,
 }
 
 impl ZapCallBridge {
     /// Liga o WebSocket do zap de `client` e o mantém ligado, entregando cada ligação a `engine`.
     pub fn spawn(client: ZapClient, engine: Arc<dyn VoiceEngine>, options: CallBridgeOptions) -> Self {
+        let on_air = Arc::clone(&options.on_air);
         let task = tokio::spawn(run(client, engine, options));
-        Self { task: Mutex::new(Some(task)) }
+        Self { task: Mutex::new(Some(task)), on_air }
+    }
+
+    /// Uma ligação passa pela ponte agora: do texto `chamada` até o fim dela, inclusive pela queda do WebSocket.
+    #[must_use]
+    pub fn in_call(&self) -> bool {
+        self.on_air.load(Ordering::SeqCst)
     }
 
     /// Para a ponte e espera a tarefa terminar; a ligação em andamento acaba como
@@ -176,10 +188,13 @@ struct Active {
     engine: Arc<dyn VoiceEngine>,
     /// Quadros do WhatsApp que o motor não leu a tempo.
     heard_dropped: usize,
+    /// O `CallBridgeOptions::on_air` da ponte: desliga com a ligação.
+    on_air: Arc<AtomicBool>,
 }
 
 impl Drop for Active {
     fn drop(&mut self) {
+        self.on_air.store(false, Ordering::SeqCst);
         let speech_dropped = self.speech.close();
         self.heard.take();
         // Um aviso por ligação, com o total: por quadro inundaria o log.
@@ -299,7 +314,9 @@ impl<'a> Session<'a> {
             end: CallEnd::Disconnected,
             engine: Arc::clone(self.engine),
             heard_dropped: 0,
+            on_air: Arc::clone(&self.options.on_air),
         });
+        self.options.on_air.store(true, Ordering::SeqCst);
         let call = CallStart { id: id.clone(), with, direction, reason: reason.filter(|r| !r.is_empty()), mode };
         let line = CallLine { heard: heard_rx, speech: speech.clone() };
         // O motor que quebra não derruba a ponte: a ligação sem ninguém do lado de cá se desliga.

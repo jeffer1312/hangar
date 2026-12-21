@@ -1166,8 +1166,14 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   guarda só 300 ms; o `desligar` sai depois que a fala na fila tocou. Quem fala decide o contexto, pelo `com` da
   `chamada` contra o `dono` do `/conta`, relido a cada ligação: com o dono, o contexto dele; com outra pessoa da
   lista, o modo recado, sem ferramenta nenhuma no `/mcp/call/` e sem dado do dono no texto do agente. O `VoiceHub`
-  continua com uma chamada por servidor e o WebRTC no aparelho. `Settings::call_voice` escolhe: `gemini` é o padrão;
-  `codex` exige `call_voice_account`, que o `PUT` que mexe na voz confere no catálogo desta máquina.
+  continua com uma chamada por servidor e o WebRTC no aparelho. `Settings::call_voice` escolhe a voz da ligação com o
+  dono: `gemini` é o padrão; `codex` exige `call_voice_account`, que o `PUT` que mexe na voz confere no catálogo desta
+  máquina. O recado de outra pessoa vai sempre pelo Gemini, qualquer que seja a escolha (`assistant::call::voice_for`):
+  o app-server do Codex carrega as instruções globais da conta (`AGENTS.override.md`), que nenhum ajuste da thread
+  desliga (ver "Instruções globais do Codex não saem"). Sem o `agy`, a ligação de recado desliga, quem ligou recebe por
+  mensagem uma frase fixa pedindo o recado em texto e o dono recebe o aviso. O recado vira pendência sempre, mesmo com
+  "Acompanha quem espera" desligado (`Store::track_call_message`), e o que passa do teto da citação
+  (`PENDING_QUOTE_MAX`) entra cortado, com a marca.
   - **Gemini pelo `agy` com terminal**, na conta Google padrão (o `agy` interativo só lê `~/.gemini`), uma ligação por
     vez e fora do Windows (o pane começa por `env -i`). Pasta fixa `~/.hangar/agent-call/workspace`, que o `start` grava
     em `trustedWorkspaces` da conta padrão (`hangar_antigravity::settings::trust_workspace`) antes de abrir o `agy`,
@@ -1196,7 +1202,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
     `hangar-server mcp-stdio --call` com o arquivo do token, e com `default_tools_approval_mode: "approve"`, porque
     com `approvalPolicy: "never"` toda ferramenta que não se declara só leitura é negada. Os MCP e plugins da conta
     saem pelo nome (`enabled: false`), menos o que o motor pôs no `thread/start`. A voz v3 não tem ferramenta própria
-    e delega à thread, que chama o MCP; o pedido de ação vira cartão. O recado não ganha MCP nem token. A transcrição
+    e delega à thread, que chama o MCP; o pedido de ação vira cartão. O recado nunca chega a esta voz. A transcrição
     são os `thread/realtime/transcript/done` dos dois lados; o `delta` fica fora.
     [Medição](#ligação-do-número-de-agente-áudio-pelo-servidor-e-dois-fornecedores-20122026).
 - **Voz: modo Planejar:** nada vai à sessão até o fim; `finish_plan`, `ask_session` e `set_mode` só
@@ -1662,6 +1668,11 @@ Assistente liga para ele) e conversa com o Assistente por voz.
 - **MCP na voz do Codex.** A voz v3 não aceita ferramenta própria e toda delegação vira turno da thread (regra do Jev
   acima), que usa os MCP dela; a voz ao vivo já usa o MCP `hangar` assim. A ligação põe na thread só a entrada
   `ligacao`, na identidade limitada.
+- **Recado sempre pelo Gemini.** A revisão final apontou que o recado pela voz do Codex levava as instruções globais do
+  dono: o app-server lê o `AGENTS.override.md` do `CODEX_HOME` e não tem como pular esse nível ("Instruções globais do
+  Codex não saem", acima), contra a D5. Só o Gemini foi medido no modo recado sem vazamento (Prova 2), então
+  `call_voice` passou a valer só para a ligação com o dono. Sem o `agy`, não há voz para o recado: a ligação desliga com
+  a frase fixa por mensagem a quem ligou e o aviso ao dono.
 
 Feito depois (ainda sem uso real): a ponte do `/agente/chamada` sobe com o ouvinte do zap (`assistant/zap.rs`) e o
 motor do Assistente (`assistant/call/`) atende as duas vozes, com conversa nova a cada ligação, o `/voice live` na

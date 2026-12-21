@@ -58,6 +58,8 @@ use crate::{Error, stamp};
 const ROUND_DAYS: i64 = 30;
 const PAGE_MAX: usize = 200;
 const TEXT_MAX: usize = 32 * 1024;
+/// Teto da citação de uma pendência (`Track::quote`), em bytes.
+pub const PENDING_QUOTE_MAX: usize = TEXT_MAX;
 const NOTE_MAX: usize = 2000;
 const NOTES_MAX: usize = 100;
 /// Teto do id de um descarte (`Card::dismissal`).

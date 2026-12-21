@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
-use hangar_api::assistant::{Card, CardBody, DoneAction, Filtered, IntegrationLogo, Message, MessageKind, RoundCall, RoundTrigger};
+use hangar_api::assistant::{AgentMessage, Card, CardBody, DoneAction, Filtered, IntegrationLogo, Message, MessageKind, RoundCall, RoundTrigger};
 use hangar_assistant::zap::{NEWCOMER, ReplyRoute, ZAP_CALL_OWNER, ZAP_NOTIFY, ZAP_REPLY};
 use hangar_assistant::{
     Change, HangarToolKind as Kind, JOURNAL_SEARCH_MAX, JournalKind, JournalPatch, JournalRecord, JournalStatus,
@@ -976,25 +976,30 @@ impl Handler {
                 Ok(dict(json!({"sent": true, "id": sent.id})))
             }
             ReplyRoute::Card => {
-                let request = if message.group {
-                    bridge.hold(&message).await
-                } else {
-                    bridge.request(message.seq, &message.id)
-                        .ok_or_else(|| super::zap::ReplyFailure::NotSent("o pedido não está mais com o Hangar".to_owned()))
+                let request = bridge.request(message.seq, &message.id)
+                    .ok_or_else(|| super::zap::ReplyFailure::NotSent("o pedido não está mais com o Hangar".to_owned()).to_string())?;
+                let raw = zap_card_arguments(&message, &request.chat, &request.author, &text);
+                // O cartão mostra os argumentos inteiros: o texto que não cabe volta ao modelo antes de o pedido do grupo
+                // ser seguro, porque o pedido solto por isso fecharia sem resposta.
+                if checked_preview(&Value::Object(raw.clone())).is_err() {
+                    let empty = zap_card_arguments(&message, &request.chat, &request.author, "");
+                    let used = serde_json::to_string_pretty(&empty).map_or(0, |full| full.chars().count());
+                    let room = MAX_ARGUMENTS_PREVIEW_CHARS.saturating_sub(used);
+                    return Err(format!("zap_reply_card_too_long: a resposta virou cartão para o dono aprovar, e no cartão cabem só \
+                        cerca de {room} caracteres de texto; nada saiu e o pedido segue aberto: mande de novo mais curta"));
                 }
-                .map_err(|failure| failure.to_string())?;
-                let mut raw = JsonObject::new();
-                raw.insert("seq".into(), json!(message.seq));
-                raw.insert("id".into(), json!(message.id));
-                raw.insert("chat".into(), json!(request.chat));
-                raw.insert("contact".into(), json!(message.contact));
-                raw.insert("author".into(), json!(request.author));
-                raw.insert("group".into(), json!(message.group));
-                raw.insert("text".into(), json!(text));
+                if message.group {
+                    bridge.hold(&message).await.map_err(|failure| failure.to_string())?;
+                }
                 let reason = if message.watch == Some(hangar_api::assistant::WatchMode::Draft) { REASON_ZAP_DRAFT } else { REASON_ZAP_OWNER_DATA };
                 let proposed = self.propose_hangar(round, ZAP_REPLY, raw, reason).await;
-                if proposed.is_err() && message.group {
-                    bridge.release(message.seq, "a resposta não virou cartão").await;
+                if message.group {
+                    let card = proposed.as_ref().ok().and_then(|result| result.structured_content.as_ref())
+                        .and_then(|reply| reply["card_id"].as_str()).map(str::to_owned);
+                    match card {
+                        Some(card) => super::zap::watch_hold(&self.st, bridge.clone(), message.seq, card),
+                        None => bridge.release(message.seq, "a resposta não virou cartão").await,
+                    }
                 }
                 proposed
             }
@@ -1545,6 +1550,19 @@ pub(crate) fn current_task_name(tasks: Option<&[hangar_scheduled_tasks::Task]>, 
         tracing::info!(code = "assistant_task_name_unresolved", id, published = tasks.is_some(), "a prévia não achou a tarefa agendada pelo id");
     }
     name
+}
+
+/// Os argumentos do cartão da resposta pelo número de agente, que o `send_approved` lê ao aprovar.
+fn zap_card_arguments(message: &AgentMessage, chat: &str, author: &str, text: &str) -> JsonObject {
+    let mut raw = JsonObject::new();
+    raw.insert("seq".into(), json!(message.seq));
+    raw.insert("id".into(), json!(message.id));
+    raw.insert("chat".into(), json!(chat));
+    raw.insert("contact".into(), json!(message.contact));
+    raw.insert("author".into(), json!(author));
+    raw.insert("group".into(), json!(message.group));
+    raw.insert("text".into(), json!(text));
+    raw
 }
 
 /// A prévia do cartão de ação, também a do rascunho editado pelo dono. `Err` = os argumentos não cabem inteiros nela.

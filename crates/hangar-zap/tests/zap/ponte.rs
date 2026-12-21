@@ -539,6 +539,25 @@ async fn ponte_end_from_the_zap_ends_the_engine_with_the_reason() {
     b.stop().await;
 }
 
+/// A ligação no ar segura a atualização automática do zap (`in_call`), do texto `chamada` até o fim dela.
+#[tokio::test]
+async fn ponte_call_on_air_is_in_use_until_it_ends() {
+    let mut b = Bridge::start().await;
+    let mut ws = b.zap.next_connection().await;
+    assert!(!b.bridge.in_call(), "sem ligação, nada em uso");
+
+    let (_call, _line) = b.call(&mut ws, "C1", OWNER, "entrada", Value::Null).await;
+    assert!(b.bridge.in_call(), "a ligação no ar está em uso");
+    let end = json!({"tipo": "fim", "id": "C1", "motivo": "desligou"});
+    ws.send(Message::Text(end.to_string().into())).await.expect("fim ao agente");
+    match b.seen().await {
+        Seen::Ended(id, _) => assert_eq!(id, "C1"),
+        other => panic!("esperava o fim: {other:?}"),
+    }
+    assert!(!b.bridge.in_call(), "a ligação que acabou solta o zap");
+    b.stop().await;
+}
+
 #[tokio::test]
 async fn ponte_new_call_without_the_end_of_the_previous_drops_it() {
     let mut b = Bridge::start().await;
