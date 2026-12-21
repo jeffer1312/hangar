@@ -1,6 +1,6 @@
 //! Rotas `/api/zap*`, só do dono: estado, instalar com aceite de risco, criar a conta de agente, parear, desconectar,
-//! atualizar, pausar e religar, remover e a lista de quem pode falar com o número. Convidado leva 403 antes de qualquer
-//! leitura, e a porta do convidado não monta este roteador.
+//! atualizar, pausar e religar, remover, a lista de quem pode falar com o número e os contatos e grupos para escolher.
+//! Convidado leva 403 antes de qualquer leitura, e a porta do convidado não monta este roteador.
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,7 +19,7 @@ use tokio::sync::Notify;
 
 use crate::client::{ZapClient, ZapError};
 use crate::install::{self, Context, Installer, Mode, Step};
-use crate::types::AgentAccount as Allowed;
+use crate::types::{AgentAccount as Allowed, Contact};
 
 const MAX_BODY: usize = 64 * 1024;
 const OWNER_ONLY: (&str, &str) = ("zap_owner_only", "só o dono usa o WhatsApp do agente");
@@ -191,6 +191,10 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
         (Method::PUT, "/allowed") => match body(request).await {
             Ok(body) => save_allowed(zap, &body).await,
             Err(response) => response,
+        },
+        (Method::GET, "/chats") => match zap.client() {
+            Some(client) => answer(client.contacts(&query_value(&request, "q")).await.map(chats_json)),
+            None => no_account(),
         },
         _ => refused(StatusCode::NOT_FOUND, "zap_not_found", "rota do zap desconhecida"),
     }
@@ -398,6 +402,32 @@ async fn save_allowed(zap: &ZapManager, body: &Value) -> Response {
     };
     let wanted = Allowed { owner: owner.to_owned(), allowed, groups };
     answer(client.save_account(&wanted).await.map(allowed_json))
+}
+
+/// `GET /api/zap/chats?q=`: `{"chats": [{jid, name, number, group}]}`, só o que pode entrar na lista, sem repetir conversa,
+/// na ordem do zap.
+fn chats_json(contacts: Vec<Contact>) -> Value {
+    let mut seen = std::collections::HashSet::new();
+    let chats: Vec<Value> = contacts
+        .iter()
+        .filter_map(|contact| {
+            let (jid, group) = contact.chat()?;
+            let number = if group { String::new() } else { jid.trim_end_matches("@s.whatsapp.net").to_owned() };
+            seen.insert(jid.clone()).then(|| json!({"jid": jid, "name": contact.name.trim(), "number": number, "group": group}))
+        })
+        .collect();
+    json!({"chats": chats})
+}
+
+/// O valor de `name` na query do pedido; ausente é vazio.
+fn query_value(request: &Request, name: &str) -> String {
+    let query = request.uri().query().unwrap_or_default();
+    query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| percent_encoding::percent_decode_str(&value.replace('+', " ")).decode_utf8_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 fn allowed_json(account: Allowed) -> Value {

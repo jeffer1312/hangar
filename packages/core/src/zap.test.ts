@@ -3,7 +3,7 @@ import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
 import type { Server } from './servers';
 import {
-  WATCHED_CONTACTS_MAX, addWatched, addZapAllowed, disconnectZap, formatPhone, jidDigits, maskPhone, putAssistantWatched, putZapAllowed,
+  WATCHED_CONTACTS_MAX, addWatched, addZapAllowed, disconnectZap, formatPhone, getZapChats, jidDigits, maskPhone, putAssistantWatched, putZapAllowed,
   removeWatched, removeZapAllowed, setWatchedMode, withWatched, zapAllowedBody, zapCodeMinutesLeft, zapFailedJob, zapStepIndex, zapView,
   type WatchedContact, type ZapState,
 } from './zap';
@@ -116,6 +116,18 @@ describe('quem pode falar', () => {
     const [url, init] = fetchMock.mock.calls[0];
     expect(urlOf(url)).toBe('https://a.test/api/zap/allowed');
     expect(JSON.parse(String(init?.body))).toEqual({ owner, allowed: [ana], groups: ['1203@g.us'] });
+  });
+
+  it('escolher contato busca no zap pela rota do número de agente, com a busca em q', async () => {
+    const chats = [{ jid: ana, name: 'Ana', number: '5521900000001', group: false }];
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ chats })));
+    await expect(getZapChats(server, ' jo ão ')).resolves.toEqual({ chats });
+    await getZapChats(server);
+    const [first, all] = fetchMock.mock.calls.map(([url]) => new URL(urlOf(url)));
+    expect(first.pathname).toBe('/api/zap/chats');
+    expect(first.searchParams.get('q')).toBe('jo ão');
+    expect(all.pathname).toBe('/api/zap/chats');
+    expect(all.searchParams.has('q')).toBe(false);
   });
 
   it('grupo entra em groups; quem já fala não entra de novo', () => {

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import {
-  assistantSettingsBody, formataErro, getAssistant, getAssistantWhatsapp, getZap, getZapAllowed, putAssistantSettings, putAssistantWatched,
+  assistantSettingsBody, formataErro, getAssistant, getAssistantWhatsapp, getZap, getZapAllowed, getZapChats, putAssistantSettings, putAssistantWatched,
   putZapAllowed, unignoreAssistantContact, withWatched, zapView,
   type AssistantSettings, type AssistantSettingsInput, type Server, type WatchedContact, type WhatsappNumber, type WhatsappOverview,
   type ZapAllowed, type ZapDisconnect, type ZapPairingCode, type ZapState,
@@ -55,6 +55,8 @@ interface ZapStore {
   overviewError: string;
   allowed: ZapAllowed | null;
   allowedError: string;
+  /** Nomes de contatos e grupos do número de agente vistos nesta visita, por JID: a lista de quem pode falar guarda só o JID. */
+  names: Record<string, string>;
   settings: AssistantSettings | null;
   settingsError: string;
   busy: ZapAct | null;
@@ -78,12 +80,13 @@ interface ZapStore {
   saveWatched: (s: Server, number: WhatsappNumber, mine: WatchedContact[]) => Promise<void>;
   unignore: (s: Server, jid: string) => Promise<void>;
   saveSettings: (s: Server, patch: AssistantSettingsInput) => Promise<void>;
+  rememberNames: (found: readonly { jid: string; name: string }[]) => void;
   patch: (fields: Partial<Pick<ZapStore, 'accepted' | 'ownerDraft' | 'pairPhone' | 'pairMode' | 'pairCode' | 'actionError'>>) => void;
 }
 
 const blank = (s: Server) => ({
   serverKey: serverScope(s), number: 'personal' as WhatsappNumber, zap: null, zapError: '', zapMissing: false, overview: null,
-  overviewMissing: false, overviewError: '', allowed: null, allowedError: '', settings: null, settingsError: '', busy: null, actionError: '', unconfirmed: false, saveError: '',
+  overviewMissing: false, overviewError: '', allowed: null, allowedError: '', names: {} as Record<string, string>, settings: null, settingsError: '', busy: null, actionError: '', unconfirmed: false, saveError: '',
   accepted: false, ownerDraft: '', pairPhone: '', pairMode: 'qr' as const, pairCode: null,
 });
 
@@ -115,6 +118,11 @@ export const useZapStore = create<ZapStore>((set, get) => {
     }
   };
 
+  // Só o nome nos chips: sem a lista, o chip mostra o número, e a folha de escolher mostra a falha ao abrir.
+  const loadNames = (s: Server) => {
+    void getZapChats(s).then((r) => { if (same(s)) get().rememberNames(r.chats); }, () => undefined);
+  };
+
   const loadZap = async (s: Server) => {
     const n = ++zapSeq;
     try {
@@ -122,7 +130,7 @@ export const useZapStore = create<ZapStore>((set, get) => {
       if (!same(s) || n !== zapSeq) return;
       set({ zap, zapError: '', zapMissing: false });
       const view = zapView(zap);
-      if (view === 'connected' && !get().allowed) void loadAllowed(s);
+      if (view === 'connected' && !get().allowed) { loadNames(s); void loadAllowed(s); }
       if (view === 'connected') set({ unconfirmed: false });
     } catch (e) {
       if (!same(s) || n !== zapSeq) return;
@@ -152,7 +160,10 @@ export const useZapStore = create<ZapStore>((set, get) => {
       });
       await Promise.all([loadZap(s), overview, settings]);
       const view = get().zap ? zapView(get().zap as ZapState) : null;
-      if (view === 'connected') await loadAllowed(s);
+      if (view === 'connected') {
+        loadNames(s);
+        await loadAllowed(s);
+      }
     },
     act: async (s, kind, run) => {
       if (get().busy) return null;
@@ -235,6 +246,10 @@ export const useZapStore = create<ZapStore>((set, get) => {
         saveFailed(e);
       }
     }),
+    rememberNames: (found) => {
+      const named = found.filter((c) => c.name.trim()).map((c) => [c.jid, c.name.trim()] as const);
+      if (named.length) set({ names: { ...get().names, ...Object.fromEntries(named) } });
+    },
     patch: (fields) => set(fields),
   };
 });

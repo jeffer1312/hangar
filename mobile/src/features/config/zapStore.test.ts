@@ -81,6 +81,26 @@ describe('número de agente', () => {
   });
 });
 
+describe('quem pode falar', () => {
+  it('os chips ganham o nome que o zap dá ao contato e ao grupo', async () => {
+    const ana = '5521900000001@s.whatsapp.net';
+    const grupo = '120363000000000012@g.us';
+    serve({
+      'GET /api/zap': () => json(zap()),
+      'GET /api/zap/allowed': () => json({ owner: '5521991234567@s.whatsapp.net', allowed: [ana], groups: [grupo] }),
+      'GET /api/assistant/whatsapp': () => json(overview()),
+      'GET /api/assistant': () => json({ settings: { enabled: true, configured: true, enabled_at: null, times: [], weekdays: [], model: '', notes: [], instructions: '' },
+        machine: 'casa', running: false, next_run_at: null, integrations: [] }),
+      'GET /api/zap/chats': () => json({ chats: [
+        { jid: ana, name: 'Ana Souza', number: '5521900000001', group: false },
+        { jid: grupo, name: 'Família', number: '', group: true },
+      ] }),
+    });
+    await useZapStore.getState().load(server);
+    await vi.waitFor(() => expect(useZapStore.getState().names).toEqual({ [ana]: 'Ana Souza', [grupo]: 'Família' }), { timeout: 5_000 });
+  });
+});
+
 describe('contatos vigiados', () => {
   it('a gravação recusada volta a lista de antes e mostra a falha', async () => {
     const before = overview({ watched_contacts: [{ number: 'personal', jid: '5564999990001@s.whatsapp.net', name: 'Mãe', mode: 'notify' }] });
@@ -91,6 +111,7 @@ describe('contatos vigiados', () => {
       'GET /api/assistant': () => json({ settings: { enabled: true, configured: true, enabled_at: null, times: [], weekdays: [], model: '', notes: [], instructions: '' },
         machine: 'casa', running: false, next_run_at: null, integrations: [] }),
       'PUT /api/assistant/whatsapp/watched': () => refusal('assistant_invalid', 400),
+      'GET /api/zap/chats': () => json({ chats: [] }),
     });
     await useZapStore.getState().load(server);
     await useZapStore.getState().saveWatched(server, 'personal', [

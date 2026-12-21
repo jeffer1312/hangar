@@ -3165,6 +3165,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "percent-encoding",
  "serde",
  "serde_json",
  "tempfile",

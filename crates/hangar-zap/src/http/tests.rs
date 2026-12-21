@@ -102,6 +102,7 @@ impl Scene {
 #[cfg(unix)]
 async fn fake_zap(request: Request, seen: Arc<Mutex<Vec<(String, Value)>>>, logout: Arc<Mutex<(u16, Value)>>) -> Response {
     let (method, path) = (request.method().to_string(), request.uri().path().to_owned());
+    let query = request.uri().query().unwrap_or_default().to_owned();
     let raw = axum::body::to_bytes(request.into_body(), 1 << 20).await.unwrap();
     let body: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
     seen.lock().unwrap().push((format!("{method} {path}"), body.clone()));
@@ -115,9 +116,27 @@ async fn fake_zap(request: Request, seen: Arc<Mutex<Vec<(String, Value)>>>, logo
         ("POST", "/conta") if body["dono"] == "x" => (400, json!({"erro": "dono inválido: x"})),
         ("POST", "/conta") => (200, body),
         ("POST", "/api/desconectar") => logout.lock().unwrap().clone(),
+        ("GET", "/contatos") => (200, contacts(&query)),
         _ => (404, json!({"erro": "rota desconhecida"})),
     };
     json_response(StatusCode::from_u16(status).unwrap(), reply)
+}
+
+/// A busca de `GET /contatos?q=` do zap sobre canal, grupo, telefone, o mesmo contato em `@lid` e `@lid` com e sem número.
+#[cfg(unix)]
+fn contacts(query: &str) -> Value {
+    let q = query.split('&').filter_map(|pair| pair.split_once('=')).find(|(key, _)| *key == "q").map(|(_, value)| value).unwrap_or_default();
+    let q = percent_encoding::percent_decode_str(q).decode_utf8_lossy().to_lowercase();
+    let all = [
+        json!({"jid": "120363000000000099@newsletter", "nome": "Canal de Notícias Fictício", "numero": ""}),
+        json!({"jid": "120363000000000012@g.us", "nome": "Trilhas Fictícias", "numero": ""}),
+        json!({"jid": "5511999990011@s.whatsapp.net", "nome": "Ana Fictícia", "numero": "5511999990011"}),
+        json!({"jid": "190000000000011@lid", "nome": "Ana Fictícia", "numero": "5511999990011"}),
+        json!({"jid": "190000000000012@lid", "nome": "Sem Número", "numero": ""}),
+        json!({"jid": "190000000000014@lid", "nome": "Davi Exemplo", "numero": "5511999990014"}),
+    ];
+    let found: Vec<Value> = all.into_iter().filter(|c| c["nome"].as_str().unwrap_or_default().to_lowercase().contains(&q)).collect();
+    json!({"contatos": found})
 }
 
 impl Drop for Scene {
@@ -137,7 +156,7 @@ async fn a_guest_is_refused_and_a_stranger_needs_the_token() {
     let s = Scene::linux();
     let guest = Caller::Guest(Arc::new(GuestGrant {
         token: "convidado".into(), token_hash: String::new(), sessions: Default::default(), pair_roots: vec![], invite: true }));
-    for (method, uri, body) in [(Method::GET, "/api/zap", None), (Method::GET, "/api/zap/allowed", None),
+    for (method, uri, body) in [(Method::GET, "/api/zap", None), (Method::GET, "/api/zap/allowed", None), (Method::GET, "/api/zap/chats", None),
         (Method::POST, "/api/zap/install", Some(r#"{"accept":true}"#)), (Method::PUT, "/api/zap/allowed", Some(r#"{"owner":"1"}"#))] {
         let (status, reply) = s.send(method.clone(), uri, true, Some(guest.clone()), body).await;
         assert_eq!((status, code(&reply)), (403, "zap_owner_only"), "{method} {uri}");
@@ -245,6 +264,29 @@ async fn the_allowed_list_is_read_and_saved_in_the_zap() {
     assert_eq!((status, code(&reply), reply["detail"]["msg"].as_str()), (400, "zap_refused", Some("dono inválido: x")));
     let (status, reply) = s.call(Method::PUT, "/api/zap/allowed", true, Some(r#"{"owner":"1","allowed":"todos"}"#)).await;
     assert_eq!((status, code(&reply)), (400, "zap_bad_request"));
+}
+
+/// "Escolher contato" lista os contatos e grupos do número de agente pela busca do zap: sem canal nem `@lid` sem número,
+/// o `@lid` de número conhecido como a conversa do telefone e a mesma pessoa uma vez só.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_chats_come_from_the_zap_search_as_people_and_groups() {
+    let mut s = Scene::linux();
+    s.install();
+    let (status, reply) = s.call(Method::GET, "/api/zap/chats", true, None).await;
+    assert_eq!((status, code(&reply)), (409, "zap_no_account"));
+    s.serve_agent().await;
+    let (status, list) = s.call(Method::GET, "/api/zap/chats", true, None).await;
+    assert_eq!(status, 200, "{list}");
+    assert_eq!(list, json!({"chats": [
+        {"jid": "120363000000000012@g.us", "name": "Trilhas Fictícias", "number": "", "group": true},
+        {"jid": "5511999990011@s.whatsapp.net", "name": "Ana Fictícia", "number": "5511999990011", "group": false},
+        {"jid": "5511999990014@s.whatsapp.net", "name": "Davi Exemplo", "number": "5511999990014", "group": false},
+    ]}));
+    let (status, list) = s.call(Method::GET, "/api/zap/chats?q=ana%20f", true, None).await;
+    assert_eq!(status, 200, "{list}");
+    let names: Vec<&str> = list["chats"].as_array().unwrap().iter().filter_map(|c| c["name"].as_str()).collect();
+    assert_eq!(names, ["Ana Fictícia"], "a busca chega ao zap como foi digitada");
 }
 
 #[tokio::test]

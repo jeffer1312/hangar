@@ -1,0 +1,34 @@
+{
+  "contatos": [
+    {
+      "JID": "120363000000000099@newsletter",
+      "Nome": "Canal de Notícias Fictício",
+      "Numero": ""
+    },
+    {
+      "JID": "120363000000000012@g.us",
+      "Nome": "Trilhas Fictícias",
+      "Numero": ""
+    },
+    {
+      "JID": "120363000000000011@g.us",
+      "Nome": "Avisos da Comunidade",
+      "Numero": ""
+    },
+    {
+      "JID": "5511999990011@s.whatsapp.net",
+      "Nome": "Ana Fictícia",
+      "Numero": "5511999990011"
+    },
+    {
+      "JID": "5511999990013@s.whatsapp.net",
+      "Nome": "Carla Teste",
+      "Numero": "5511999990013"
+    },
+    {
+      "JID": "120363000000000010@g.us",
+      "Nome": "Comunidade Fictícia",
+      "Numero": ""
+    }
+  ]
+}

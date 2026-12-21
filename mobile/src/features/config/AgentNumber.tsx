@@ -107,7 +107,8 @@ export function NumberPicker({ value, onChange, personal, agent }: {
 }
 
 type Confirm = 'disconnect' | 'remove';
-type Picking = 'allowed' | 'watched';
+/** "+ contato" e "+ grupo" de quem pode falar buscam no zap; o vigiado escolhe entre quem já pode falar. */
+type Picking = 'allowed' | 'group' | 'watched';
 
 /** O perfil do número de agente, em todos os estados do `GET /api/zap`. */
 export function AgentNumber({ server }: { server: Server }) {
@@ -228,7 +229,7 @@ export function AgentNumber({ server }: { server: Server }) {
       body = <>
         <StatusCard state={zap} machine={server.label} paused={paused} onUpdate={update} />
         <View style={paused ? styles.dim : styles.stack} pointerEvents={paused ? 'none' : 'auto'}>
-          <WhoCard server={server} watched={watched} paused={paused} onAdd={() => setPicking('allowed')} />
+          <WhoCard server={server} watched={watched} paused={paused} onAdd={() => setPicking('allowed')} onAddGroup={() => setPicking('group')} />
           <NotifyCard server={server} />
           {st.overview ? <WatchedCard number="agent" contacts={watched} disabled={paused}
             onSave={(mine) => { void st.saveWatched(server, 'agent', mine); }} onAdd={() => setPicking('watched')} />
@@ -250,20 +251,17 @@ export function AgentNumber({ server }: { server: Server }) {
       body = null;
   }
 
-  const allowedOptions = (): ContactOption[] => {
-    // Sem a lista de contatos do zap no Hangar, oferece quem a tela já conhece: os vigiados.
-    const taken = new Set([...(st.allowed?.allowed ?? []), ...(st.allowed?.groups ?? []), st.allowed?.owner ?? '']);
-    return watched.filter((w) => !isGroupJid(w.jid)).map((w) => ({ jid: w.jid, name: contactName(w.jid, [w]), group: false,
-      sub: formatPhone(jidDigits(w.jid)), taken: taken.has(w.jid) }));
-  };
+  const allowedTaken = new Set([...(st.allowed?.allowed ?? []), ...(st.allowed?.groups ?? []), st.allowed?.owner ?? '']);
   const watchedOptions = (): ContactOption[] => {
     const taken = new Set(watched.map((w) => w.jid));
     const people = st.allowed ? zapAllowedPeople(st.allowed) : [];
-    return [...people, ...(st.allowed?.groups ?? [])].map((jid) => ({ jid, name: contactName(jid, watched), group: isGroupJid(jid),
+    const known = [...Object.entries(st.names).map(([jid, name]) => ({ jid, name })), ...watched];
+    return [...people, ...(st.allowed?.groups ?? [])].map((jid) => ({ jid, name: contactName(jid, known), group: isGroupJid(jid),
       sub: isGroupJid(jid) ? m.whatsapp_watched_kind_group() : formatPhone(jidDigits(jid)), taken: taken.has(jid) }));
   };
   const pick = (contact: { jid: string; name: string }) => {
-    if (picking === 'allowed' && st.allowed) {
+    if ((picking === 'allowed' || picking === 'group') && st.allowed) {
+      st.rememberNames([contact]);
       const next = addZapAllowed(st.allowed, contact.jid);
       if (next) void st.saveAllowed(server, next);
     } else if (picking === 'watched' && st.overview) {
@@ -285,10 +283,9 @@ export function AgentNumber({ server }: { server: Server }) {
       action={m.native_server_retry()} busy={!!st.busy || (failed.kind === 'install' && !st.accepted && !zap.accepted_at)}
       onPress={failed.kind === 'update' ? update : failed.kind === 'account' ? createAccount : install} /> : null}
     {body}
-    {picking ? <ContactSheet open onClose={() => setPicking(null)} allowGroups={picking === 'watched'}
-      title={picking === 'allowed' ? m.whatsapp_agent_who_title() : m.whatsapp_watched_title()}
-      notice={m.whatsapp_contact_no_list()}
-      source={{ kind: 'list', options: picking === 'allowed' ? allowedOptions() : watchedOptions() }}
+    {picking ? <ContactSheet open onClose={() => setPicking(null)} allowGroups allowPeople={picking !== 'group'}
+      title={picking === 'watched' ? m.whatsapp_watched_title() : m.whatsapp_agent_who_title()}
+      source={picking === 'watched' ? { kind: 'list', options: watchedOptions() } : { kind: 'agent', server, taken: allowedTaken }}
       onPick={pick} /> : null}
     {confirm ? <ConfirmSheet kind={confirm} onClose={() => setConfirm(null)} onConfirm={() => {
       setConfirm(null);
@@ -506,15 +503,19 @@ function StatusCard({ state, machine, paused, onUpdate }: { state: ZapState; mac
   </Card>;
 }
 
-function WhoCard({ server, watched, paused, onAdd }: { server: Server; watched: WatchedContact[]; paused: boolean; onAdd: () => void }) {
+function WhoCard({ server, watched, paused, onAdd, onAddGroup }: {
+  server: Server; watched: WatchedContact[]; paused: boolean; onAdd: () => void; onAddGroup: () => void;
+}) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const st = useZapStore();
   const allowed = st.allowed;
   const ignored = st.overview?.ignored ?? [];
   const remove = (jid: string) => { if (allowed) { haptic.selection(); void st.saveAllowed(server, removeZapAllowed(allowed, jid)); } };
+  // O nome que o zap deu nesta visita, senão o do vigiado, senão o número.
+  const known = [...Object.entries(st.names).map(([jid, name]) => ({ jid, name })), ...watched];
   const chip = (jid: string, group: boolean) => {
-    const name = contactName(jid, watched);
+    const name = contactName(jid, known);
     return <View key={jid} style={[styles.chip, { borderColor: c.borderStrong }]}>
       <Text style={[styles.small, { color: group ? theme.tokens.status.success : c.muted }]}>{name.replace(/^\+/, '').charAt(0).toUpperCase() || '#'}</Text>
       <Text style={[styles.chipText, { color: c.text }]} numberOfLines={1}>{name}</Text>
@@ -534,10 +535,13 @@ function WhoCard({ server, watched, paused, onAdd }: { server: Server; watched: 
         {zapAllowedPeople(allowed).map((jid) => chip(jid, false))}
         <SmallButton label={m.whatsapp_contact_add_contact()} onPress={onAdd} />
       </View>
-      {allowed.groups.length ? <View style={styles.groupRow}>
+      <View style={styles.groupRow}>
         <Text style={[styles.small, { color: c.faint }]}>{m.whatsapp_agent_groups()}</Text>
-        <View style={styles.chips}>{allowed.groups.map((jid) => chip(jid, true))}</View>
-      </View> : null}
+        <View style={styles.chips}>
+          {allowed.groups.map((jid) => chip(jid, true))}
+          <SmallButton label={m.whatsapp_contact_add_group()} onPress={onAddGroup} />
+        </View>
+      </View>
     </> : st.allowedError ? <Problem tone="error" icon="CircleAlert" text={st.allowedError} action={m.native_server_retry()}
       onPress={() => { void useZapStore.getState().load(server); }} /> : paused ? null : <ActivityIndicator size="small" color={c.accent} />}
     {ignored.length ? <View style={[styles.ignored, { borderTopColor: c.border }]}>

@@ -4,8 +4,8 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  WATCHED_CONTACTS_MAX, formatPhone, getPersonalChats, isGroupJid, jidDigits, phoneJid, watchModes, zapPhoneDigits, zapPhoneValid,
-  type Server, type WatchMode, type WatchedContact, type WhatsAppChat, type WhatsappNumber,
+  WATCHED_CONTACTS_MAX, formatPhone, getPersonalChats, getZapChats, isGroupJid, jidDigits, phoneJid, watchModes, zapPhoneDigits, zapPhoneValid,
+  type Server, type WatchMode, type WatchedContact, type WhatsappNumber,
 } from '@hangar/core';
 import { Segmented } from './Segmented';
 import { useInputStyle } from './ServerConfigParts';
@@ -109,12 +109,15 @@ export function SmallButton({ label, onPress, disabled, tone = 'plain' }: {
   </Pressable>;
 }
 
-/** De onde vêm as conversas da folha: a lista pronta (agente) ou as conversas do pessoal, buscadas no servidor. */
-export type ContactSource = { kind: 'list'; options: ContactOption[] } | { kind: 'personal'; server: Server; taken: ReadonlySet<string> };
+/** De onde vêm as conversas da folha: uma lista pronta, ou as conversas do pessoal ou os contatos e grupos do número de
+ *  agente, buscados no servidor. */
+export type ContactSource = { kind: 'list'; options: ContactOption[] }
+  | { kind: 'personal' | 'agent'; server: Server; taken: ReadonlySet<string> };
 
-/** "Escolher contato": busca, a lista (quando o número tem) e o campo de digitar um número. */
-export function ContactSheet({ open, title, source, notice, allowGroups, onPick, onClose }: {
-  open: boolean; title: string; source: ContactSource; notice?: string; allowGroups: boolean;
+/** "Escolher contato": busca, a lista (quando o número tem) e o campo de digitar um número. Sem `allowPeople`, só grupos e
+ *  sem o campo de número. */
+export function ContactSheet({ open, title, source, notice, allowGroups, allowPeople = true, onPick, onClose }: {
+  open: boolean; title: string; source: ContactSource; notice?: string; allowGroups: boolean; allowPeople?: boolean;
   onPick: (contact: { jid: string; name: string }) => void; onClose: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -124,7 +127,8 @@ export function ContactSheet({ open, title, source, notice, allowGroups, onPick,
   const [query, setQuery] = useState('');
   const [typed, setTyped] = useState('');
   const [typedError, setTypedError] = useState('');
-  const chats = usePersonalChats(open && source.kind === 'personal' ? source.server : null, query);
+  const remote = source.kind === 'list' ? null : source;
+  const chats = useChatSearch(open && remote ? remote.server : null, remote?.kind ?? 'personal', query);
   useEffect(() => { if (!open) { setQuery(''); setTyped(''); setTypedError(''); } }, [open]);
 
   const options: ContactOption[] = useMemo(() => {
@@ -132,13 +136,12 @@ export function ContactSheet({ open, title, source, notice, allowGroups, onPick,
       const q = query.trim().toLowerCase();
       return source.options.filter((o) => !q || o.name.toLowerCase().includes(q) || o.jid.includes(q.replace(/\D/g, '') || q));
     }
-    return (chats.list ?? []).map((chat): ContactOption => {
-      const digits = jidDigits(chat.chat);
-      return { jid: chat.chat, name: chat.name.trim() || (digits ? formatPhone(digits) : chat.chat), group: chat.is_group,
-        sub: chat.is_group ? m.whatsapp_watched_kind_group() : digits ? formatPhone(digits) : '', taken: source.taken.has(chat.chat) };
-    });
+    return (chats.list ?? []).map((chat): ContactOption => ({
+      jid: chat.jid, name: chat.name.trim() || (chat.number ? formatPhone(chat.number) : chat.jid), group: chat.group,
+      sub: chat.group ? m.whatsapp_watched_kind_group() : chat.number ? formatPhone(chat.number) : '', taken: source.taken.has(chat.jid),
+    }));
   }, [source, chats.list, query]);
-  const people = options.filter((o) => !o.group);
+  const people = allowPeople ? options.filter((o) => !o.group) : [];
   const groups = allowGroups ? options.filter((o) => o.group) : [];
 
   const addTyped = () => {
@@ -161,50 +164,61 @@ export function ContactSheet({ open, title, source, notice, allowGroups, onPick,
       <ScrollView contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + 24 }]} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
         <Text accessibilityRole="header" style={[styles.sheetTitle, { color: c.text }]}>{title}</Text>
         {notice ? <Text style={[styles.body, { color: c.muted }]}>{notice}</Text> : null}
-        {source.kind === 'personal' || source.options.length > 0 ? <TextInput {...input} value={query} onChangeText={setQuery}
+        {source.kind !== 'list' || source.options.length > 0 ? <TextInput {...input} value={query} onChangeText={setQuery}
           placeholder={m.whatsapp_contact_search()} accessibilityLabel={m.whatsapp_contact_search()} autoCorrect={false} autoCapitalize="none"
           returnKeyType="search" /> : null}
-        {source.kind === 'personal' && chats.loading && !chats.list ? <View style={styles.option}>
+        {source.kind !== 'list' && chats.loading && !chats.list ? <View style={styles.option}>
           <ActivityIndicator size="small" color={c.accent} />
           <Text style={[styles.body, { color: c.muted }]}>{m.native_server_loading()}</Text>
         </View> : null}
-        {source.kind === 'personal' && chats.error ? <Text accessibilityRole="alert" style={[styles.body, { color: theme.tokens.status.error }]}>
+        {source.kind !== 'list' && chats.error ? <Text accessibilityRole="alert" style={[styles.body, { color: theme.tokens.status.error }]}>
           {m.whatsapp_contact_list_error({ error: chats.error })}
         </Text> : null}
-        {source.kind === 'personal' && chats.list && options.length === 0 ? <Text style={[styles.small, { color: c.faint }]}>{m.whatsapp_contact_list_empty()}</Text> : null}
-        {people.length ? <Text style={[styles.section, { color: c.faint }]}>{m.whatsapp_contact_section_people()}</Text> : null}
+        {source.kind !== 'list' && chats.list && people.length + groups.length === 0 ? <Text style={[styles.small, { color: c.faint }]}>{m.whatsapp_contact_list_empty()}</Text> : null}
+        {people.length ? <Text style={[styles.section, { color: c.faint }]}>
+          {source.kind === 'agent' ? m.whatsapp_contact_section_agent() : m.whatsapp_contact_section_people()}
+        </Text> : null}
         {people.map(row)}
         {groups.length ? <Text style={[styles.section, { color: c.faint }]}>{m.whatsapp_contact_section_groups()}</Text> : null}
         {groups.map(row)}
-        <Text style={[styles.section, { color: c.faint }]}>{m.whatsapp_contact_section_typed()}</Text>
-        <View style={styles.typed}>
-          <TextInput {...input} style={[input.style, styles.flex]} value={typed} onChangeText={(t) => { setTyped(t); setTypedError(''); }}
-            placeholder={m.whatsapp_contact_typed_placeholder()} accessibilityLabel={m.whatsapp_contact_typed_placeholder()}
-            keyboardType="phone-pad" textContentType="telephoneNumber" autoComplete="tel" autoCorrect={false} returnKeyType="done"
-            onSubmitEditing={addTyped} />
-          <SmallButton label={m.whatsapp_contact_add()} onPress={addTyped} disabled={!zapPhoneDigits(typed)} />
-        </View>
-        {typedError ? <Text accessibilityRole="alert" style={[styles.small, { color: theme.tokens.status.error }]}>{typedError}</Text> : null}
+        {allowPeople ? <>
+          <Text style={[styles.section, { color: c.faint }]}>{m.whatsapp_contact_section_typed()}</Text>
+          <View style={styles.typed}>
+            <TextInput {...input} style={[input.style, styles.flex]} value={typed} onChangeText={(t) => { setTyped(t); setTypedError(''); }}
+              placeholder={m.whatsapp_contact_typed_placeholder()} accessibilityLabel={m.whatsapp_contact_typed_placeholder()}
+              keyboardType="phone-pad" textContentType="telephoneNumber" autoComplete="tel" autoCorrect={false} returnKeyType="done"
+              onSubmitEditing={addTyped} />
+            <SmallButton label={m.whatsapp_contact_add()} onPress={addTyped} disabled={!zapPhoneDigits(typed)} />
+          </View>
+          {typedError ? <Text accessibilityRole="alert" style={[styles.small, { color: theme.tokens.status.error }]}>{typedError}</Text> : null}
+        </> : null}
         <Button kind="ghost" label={m.native_cancel()} onPress={onClose} />
       </ScrollView>
     </KeyboardAvoidingView>
   </Sheet>;
 }
 
-/** As conversas do pessoal que casam com a busca; a busca espera a pessoa parar de digitar. */
-function usePersonalChats(server: Server | null, query: string) {
-  const [state, setState] = useState<{ list: WhatsAppChat[] | null; loading: boolean; error: string }>({ list: null, loading: false, error: '' });
+/** Uma conversa achada no servidor: `number` só com os algarismos, vazio no grupo. */
+interface Found { jid: string; name: string; number: string; group: boolean }
+
+/** As conversas do pessoal ou os contatos e grupos do número de agente que casam com a busca; a busca espera a pessoa
+ *  parar de digitar. */
+function useChatSearch(server: Server | null, kind: 'personal' | 'agent', query: string) {
+  const [state, setState] = useState<{ list: Found[] | null; loading: boolean; error: string }>({ list: null, loading: false, error: '' });
   useEffect(() => {
     if (!server) { setState({ list: null, loading: false, error: '' }); return; }
     let live = true;
     setState((s) => ({ ...s, loading: true, error: '' }));
     const t = setTimeout(() => {
-      getPersonalChats(server, query)
-        .then((r) => { if (live) setState({ list: r.chats, loading: false, error: '' }); })
+      const search: Promise<Found[]> = kind === 'agent'
+        ? getZapChats(server, query).then((r) => r.chats)
+        : getPersonalChats(server, query).then((r) => r.chats.map((chat) => ({ jid: chat.chat, name: chat.name, number: jidDigits(chat.chat), group: chat.is_group })));
+      search
+        .then((list) => { if (live) setState({ list, loading: false, error: '' }); })
         .catch((e: unknown) => { if (live) setState((s) => ({ ...s, loading: false, error: zapErrorText(e) })); });
     }, query ? SEARCH_DEBOUNCE_MS : 0);
     return () => { live = false; clearTimeout(t); };
-  }, [server, query]);
+  }, [server, kind, query]);
   return state;
 }
 

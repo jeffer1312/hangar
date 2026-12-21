@@ -16,7 +16,7 @@ use axum::routing::any;
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{
     Card, CardBody, CardState, DismissReason, Integration, Opened, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, MAX_MENTIONS, Round, RoundStatus,
-    RoundTrigger, SessionMention, Settings, Status, WatchedContact, WhatsappNumber,
+    RoundTrigger, SessionMention, Settings, Status, WatchMode, WatchedContact, WhatsappNumber,
 };
 use hangar_assistant::{Error, Next, Store, next_round, stamp};
 use hangar_integrations::{DiscoveredTool, IntegrationConfig, IntegrationStatus, Transport, brand_for, config_fingerprint};
@@ -357,13 +357,28 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
         }
         ("GET", ["whatsapp"]) => with_store(st, |store| store.whatsapp_overview(Utc::now())).await.map(|overview| json!(overview)),
         ("PUT", ["whatsapp", "watched"]) => {
+            // O número do topo vale para todos: o do contato é opcional e, vindo, tem de ser o mesmo.
+            #[derive(Deserialize)]
+            struct Contact {
+                #[serde(default)]
+                number: Option<WhatsappNumber>,
+                jid: String,
+                #[serde(default)]
+                name: String,
+                mode: WatchMode,
+            }
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Watched {
                 number: WhatsappNumber,
-                contacts: Vec<WatchedContact>,
+                contacts: Vec<Contact>,
             }
             let Watched { number, contacts } = body(req).await?;
+            if contacts.iter().any(|contact| contact.number.is_some_and(|own| own != number)) {
+                return Err(Error::invalid("Os contatos vigiados vão no número do pedido."));
+            }
+            let contacts: Vec<WatchedContact> =
+                contacts.into_iter().map(|contact| WatchedContact { number, jid: contact.jid, name: contact.name, mode: contact.mode }).collect();
             let overview = with_store(st, move |store| {
                 let now = Utc::now();
                 store.set_watched_contacts(number, contacts, now)?;

@@ -167,6 +167,18 @@ fn zap_whatsapp_notify_starts_off_and_is_saved() {
     assert!(store.settings().unwrap().whatsapp_notify);
 }
 
+/// Ligar para o dono no urgente começa desligado, inclusive na configuração gravada antes do campo, e fica gravado ligado.
+#[test]
+fn zap_call_owner_urgent_starts_off_and_is_saved() {
+    let old: Settings = serde_json::from_value(serde_json::json!({"enabled": true, "whatsapp_notify": true})).unwrap();
+    assert!(!old.call_owner_urgent);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("assistant.sqlite3")).unwrap();
+    assert!(!store.settings().unwrap().call_owner_urgent);
+    store.save_settings(Settings { call_owner_urgent: true, ..Settings::default() }, now()).unwrap();
+    assert!(store.settings().unwrap().call_owner_urgent);
+}
+
 /// O cartão de resposta do WhatsApp se lê como frase também na prévia do Hangar (a do cartão e a da tela depois do Editar).
 #[test]
 fn zap_reply_card_preview_is_the_reply_sentence() {

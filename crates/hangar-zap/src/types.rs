@@ -104,6 +104,34 @@ impl AgentAccount {
     }
 }
 
+/// Um contato ou grupo de `GET /contatos?q=`: a agenda e as conversas da conta, as mais recentes primeiro. O zap grava
+/// as chaves em minúsculas e lê também `JID`, `Nome` e `Numero`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Contact {
+    #[serde(alias = "JID")]
+    pub jid: String,
+    #[serde(rename = "nome", alias = "Nome")]
+    pub name: String,
+    #[serde(rename = "numero", alias = "Numero")]
+    pub number: String,
+}
+
+impl Contact {
+    /// A conversa que a lista de quem pode falar aceita e se é grupo: o `/conta` do zap guarda o JID de telefone, então o
+    /// `@lid` com número vira o do telefone. Canal, transmissão e `@lid` sem número ficam fora.
+    pub fn chat(&self) -> Option<(String, bool)> {
+        let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        if self.jid.ends_with("@g.us") {
+            return Some((self.jid.clone(), true));
+        }
+        if self.jid.strip_suffix("@s.whatsapp.net").is_some_and(digits) {
+            return Some((self.jid.clone(), false));
+        }
+        (self.jid.ends_with("@lid") && digits(&self.number)).then(|| (format!("{}@s.whatsapp.net", self.number), false))
+    }
+}
+
 /// Um pedido de `GET /agente/pendentes`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]

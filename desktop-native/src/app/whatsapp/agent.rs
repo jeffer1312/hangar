@@ -4,11 +4,14 @@
 use super::*;
 use super::super::settings::page_kit::{Look, press, seg, seg_option, toggle};
 use gpui_kit::base::Button as Press;
+use gpui_kit::component::popover::Popover;
 use hangar_api::assistant::{CallVoice, Settings as AssistantSettings, Status as AssistantStatus, WATCHED_CONTACTS_MAX, WatchMode, WatchedContact,
     WhatsappNumber, WhatsappOverview};
 
 const DIRECT: &str = "@s.whatsapp.net";
 const GROUP: &str = "@g.us";
+/// A busca no zap espera a pessoa parar de digitar.
+const SEARCH_DELAY: Duration = Duration::from_millis(250);
 /// As etapas de cada tarefa do zap, na ordem do `step` do servidor.
 const INSTALL_STEPS: [(&str, &str); 3] = [("download", "zap_step_download"), ("service", "zap_step_service"), ("start", "zap_step_start")];
 const ACCOUNT_STEPS: [(&str, &str); 3] = [("account", "zap_step_account"), ("service", "zap_step_service"), ("start", "zap_step_start")];
@@ -59,6 +62,22 @@ struct ZapState {
     job: Option<Job>,
     #[serde(default)]
     update: Option<ZapUpdate>,
+}
+
+/// Um contato ou grupo do número de agente em `GET /api/zap/chats`: `jid` como a lista de quem pode falar guarda.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+struct ZapChat { jid: String, name: String, number: String, group: bool }
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+struct ZapChats { chats: Vec<ZapChat> }
+
+/// Guarda o nome de cada conversa achada no zap: a lista de quem pode falar só tem o JID.
+fn remember_names(names: &mut HashMap<String, String>, chats: &[ZapChat]) {
+    for chat in chats.iter().filter(|c| !c.name.trim().is_empty()) {
+        names.insert(chat.jid.clone(), chat.name.trim().to_owned());
+    }
 }
 
 /// `GET /api/zap/allowed`: JIDs completos; `allowed` já traz o dono.
@@ -259,7 +278,7 @@ impl ZapAct {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Adding { Allowed, Group, Watched(WhatsappNumber) }
 
-struct Inputs { owner: Entity<InputState>, phone: Entity<InputState>, add: Entity<InputState>, _subscriptions: Vec<Subscription> }
+struct Inputs { owner: Entity<InputState>, phone: Entity<InputState>, add: Entity<InputState>, search: Entity<InputState>, _subscriptions: Vec<Subscription> }
 
 #[derive(Default)]
 pub(in crate::app) struct AgentUi {
@@ -291,6 +310,10 @@ pub(in crate::app) struct AgentUi {
     reading: bool,
     adding: Option<Adding>,
     add_error: Option<String>,
+    /// Os contatos e grupos do número de agente da busca aberta em "+ contato" ou "+ grupo".
+    chats: Remote<Vec<ZapChat>>,
+    /// O nome de cada conversa já vista no zap nesta visita, para os chips de quem pode falar.
+    chat_names: HashMap<String, String>,
     inputs: Option<Inputs>,
 }
 
@@ -331,10 +354,6 @@ fn person_chip(name: String, group: bool, owner: bool, remove: Option<Press>) ->
         .text_size(px(13.)).text_color(theme::text())
         .child(avatar(&name, group, 18.)).child(name)
         .children(remove)
-}
-
-fn add_chip(id: &'static str, label: String) -> Press {
-    press(id, Look::Ghost).px(px(11.)).py(px(4.)).rounded_full().border_1().border_color(theme::border_strong()).text_size(px(13.)).child(label)
 }
 
 impl Hangar {
@@ -416,7 +435,10 @@ impl Hangar {
         let asked = a.qr_wanted || a.by_phone || a.awaiting_pair.is_some_and(|until| Instant::now() < until);
         let poll = result.as_ref().is_ok_and(|state| should_poll_agent(agent_view(state), asked));
         a.state.finish(seq, result);
-        if read_allowed { self.zap_read_allowed(cx); }
+        if read_allowed {
+            self.zap_read_allowed(cx);
+            self.zap_search_chats(String::new(), false, cx);
+        }
         if poll && self.settings == Some(Page::WhatsApp) && self.whatsapp.tab == NumberTab::Agent && !self.window_tray.hidden { self.zap_read(true, cx); }
         cx.notify();
     }
@@ -553,6 +575,79 @@ impl Hangar {
         cx.notify();
     }
 
+    /// Abre ou fecha o popover de "+ contato" ou "+ grupo": aberto, a busca e o número começam vazios e a lista vem do zap.
+    fn zap_open_chooser(&mut self, adding: Adding, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let a = &mut self.whatsapp.agent;
+        if !open {
+            if a.adding == Some(adding) { (a.adding, a.add_error) = (None, None); }
+            cx.notify();
+            return;
+        }
+        (a.adding, a.add_error) = (Some(adding), None);
+        a.chats.reset();
+        if let Some(inputs) = a.inputs.as_ref() {
+            let (search, add) = (inputs.search.clone(), inputs.add.clone());
+            window.defer(cx, move |window, cx| {
+                add.update(cx, |input, cx| input.set_value("", window, cx));
+                search.update(cx, |input, cx| { input.set_value("", window, cx); input.focus(window, cx); });
+            });
+        }
+        self.zap_search_chats(String::new(), false, cx);
+        cx.notify();
+    }
+
+    /// `GET /api/zap/chats?q=`: só a última busca pinta; os nomes achados ficam para os chips.
+    fn zap_search_chats(&mut self, query: String, delay: bool, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        let seq = self.whatsapp.agent.chats.start();
+        run_no_window(&self.runtime, async move {
+            if delay { tokio::time::sleep(SEARCH_DELAY).await; }
+            api.server_read(&["zap", "chats"], &[("q", query.trim())], 15).await
+        }, cx, move |this: &mut Self, result, _| {
+            let value = result.map_err(|error| zap_failure(&error))
+                .and_then(|value| serde_json::from_value::<ZapChats>(value).map(|list| list.chats).map_err(|_| tr("invalid_response")));
+            let a = &mut this.whatsapp.agent;
+            if let Ok(chats) = &value { remember_names(&mut a.chat_names, chats); }
+            a.chats.finish(seq, value);
+        });
+    }
+
+    /// Um contato ou grupo escolhido na lista do zap entra em quem pode falar.
+    fn zap_pick_chat(&mut self, chat: ZapChat, cx: &mut Context<Self>) {
+        let Some(current) = self.whatsapp.agent.allowed.ok().cloned() else { return };
+        if self.whatsapp.agent.saving { return; }
+        remember_names(&mut self.whatsapp.agent.chat_names, std::slice::from_ref(&chat));
+        match allowed_adding(&current, chat.jid, chat.group) {
+            Some(next) => {
+                (self.whatsapp.agent.adding, self.whatsapp.agent.add_error) = (None, None);
+                self.zap_save_allowed(next, cx);
+            }
+            None => self.whatsapp.agent.add_error = Some(tr("zap_add_already")),
+        }
+        cx.notify();
+    }
+
+    /// Tira alguém dos recusados: a próxima mensagem dele volta a virar pergunta ao dono.
+    fn zap_unignore(&mut self, jid: String, cx: &mut Context<Self>) {
+        let Some(api) = self.zap_assistant_api() else { return };
+        let a = &mut self.whatsapp.agent;
+        if a.saving { return; }
+        (a.saving, a.error) = (true, None);
+        let body = json!({"jid": jid});
+        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["assistant", "whatsapp", "unignore"], Some(body), 15).await }, cx,
+            move |this: &mut Self, result, cx| {
+                let a = &mut this.whatsapp.agent;
+                a.saving = false;
+                let saved = result.map_err(|error| Self::assistant_failure(&error))
+                    .and_then(|v| serde_json::from_value::<WhatsappOverview>(v).map_err(|_| tr("invalid_response")));
+                match saved {
+                    Ok(overview) => a.overview.set(Ok(overview)),
+                    Err(error) => { a.error = Some(tr("zap_save_failed").replace("{reason}", &error)); this.zap_read_assistant(cx); }
+                }
+            });
+        cx.notify();
+    }
+
     fn zap_submit_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let a = &mut self.whatsapp.agent;
         let (Some(adding), Some(input)) = (a.adding, a.inputs.as_ref().map(|i| i.add.clone())) else { return };
@@ -664,13 +759,14 @@ impl Hangar {
 
     fn confirm_zap_disconnect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        chrome::confirm_alert(window, cx, tr("zap_disconnect_title"), tr("zap_disconnect_body"), tr("zap_disconnect"), ButtonVariant::Danger,
+        chrome::confirm_alert(window, cx, tr_shared("whatsapp_agent_disconnect_title", &[]), tr_shared("whatsapp_agent_disconnect_body", &[]),
+            tr_shared("whatsapp_agent_disconnect", &[]), ButtonVariant::Danger,
             move |_, cx| { let _ = this.update(cx, |this, cx| this.zap_act(ZapAct::Disconnect, None, cx)); true });
     }
 
     fn confirm_zap_uninstall(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
-        chrome::confirm_alert(window, cx, tr("zap_remove_title"), tr("zap_remove_body"), tr("zap_remove_ok"), ButtonVariant::Danger,
+        chrome::confirm_alert(window, cx, tr("zap_remove_title"), tr("zap_remove_body"), tr_shared("whatsapp_agent_remove_ok", &[]), ButtonVariant::Danger,
             move |_, cx| { let _ = this.update(cx, |this, cx| this.zap_act(ZapAct::Uninstall, None, cx)); true });
     }
 
@@ -679,7 +775,8 @@ impl Hangar {
         if self.whatsapp.agent.inputs.is_some() { return; }
         let owner = cx.new(|cx| InputState::new(window, cx).placeholder(tr("zap_owner_placeholder")));
         let phone = cx.new(|cx| InputState::new(window, cx).placeholder(tr("whatsapp_pair_phone_placeholder")));
-        let add = cx.new(|cx| InputState::new(window, cx).placeholder(tr("zap_add_placeholder")));
+        let add = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("whatsapp_contact_typed_placeholder", &[])));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("whatsapp_contact_search", &[])));
         let subscriptions = vec![
             cx.subscribe_in(&owner, window, |this: &mut Hangar, _, event: &InputEvent, _, cx| match event {
                 InputEvent::Change => { this.whatsapp.agent.owner_error = None; cx.notify(); }
@@ -696,8 +793,14 @@ impl Hangar {
                 InputEvent::PressEnter { .. } => this.zap_submit_add(window, cx),
                 _ => {}
             }),
+            cx.subscribe_in(&search, window, |this: &mut Hangar, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) && this.whatsapp.agent.adding.is_some() {
+                    let query = input.read(cx).value().to_string();
+                    this.zap_search_chats(query, true, cx);
+                }
+            }),
         ];
-        self.whatsapp.agent.inputs = Some(Inputs { owner, phone, add, _subscriptions: subscriptions });
+        self.whatsapp.agent.inputs = Some(Inputs { owner, phone, add, search, _subscriptions: subscriptions });
     }
 
     /// O seletor "Número", no desenho da faixa "Em" logo acima.
@@ -724,7 +827,7 @@ impl Hangar {
         };
         let device = personal.and_then(|s| s.status.as_ref()).and_then(|s| s.device.clone()).filter(|d| !d.is_empty());
         let on = tab == NumberTab::Personal;
-        let personal = div().flex().items_center().gap(px(7.)).child(dot(personal_tone)).child(label(tr("zap_tab_personal"), on))
+        let personal = div().flex().items_center().gap(px(7.)).child(dot(personal_tone)).child(label(tr_shared("whatsapp_number_personal", &[]), on))
             .children(device.map(note));
         let on = tab == NumberTab::Agent;
         let owner = self.assistant_owner_api().map(|(_, label, _)| label);
@@ -736,15 +839,15 @@ impl Hangar {
         let agent = match agent {
             Some((tone, text)) => div().flex().items_center().gap(px(7.)).child(dot(tone)).child(label(tr("zap_tab_agent"), on))
                 .when(!text.is_empty(), |el| el.child(note(text))),
-            None => div().text_color(theme::accent_text()).child(label(tr("zap_tab_add"), on)),
+            None => div().text_color(theme::accent_text()).child(label(tr_shared("whatsapp_number_agent_add", &[]), on)),
         };
-        let tray = div().id("whatsapp-number-tabs").role(Role::TabList).aria_label(tr("zap_number"))
+        let tray = div().id("whatsapp-number-tabs").role(Role::TabList).aria_label(tr_shared("whatsapp_number_label", &[]))
             .flex().flex_wrap().items_center().gap(px(3.)).p(px(3.)).rounded(px(8.)).border_1().border_color(theme::border()).bg(theme::inset())
             .child(item("whatsapp-number-personal", tab == NumberTab::Personal, personal, NumberTab::Personal, cx))
             .child(item("whatsapp-number-agent", tab == NumberTab::Agent, agent, NumberTab::Agent, cx));
         div().w_full().flex().flex_wrap().items_center().gap(px(10.)).pl(px(12.)).pr(px(10.)).py(px(6.)).rounded(px(11.))
             .border_1().border_color(theme::border()).bg(theme::settings_section_head_bg())
-            .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(tr("zap_number")))
+            .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(tr_shared("whatsapp_number_label", &[])))
             .child(tray)
     }
 
@@ -821,9 +924,9 @@ impl Hangar {
             let here = self.server_label(cx);
             out.push(settings_box().id("zap-left-here").p_4().flex_row().items_center().gap_3()
                 .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
-                    .child(card_title(tr("zap_left_here_title").replace("{machine}", &here)))
-                    .child(card_text(tr("zap_left_here_body"))))
-                .child(Button::new("zap-remove-here").small().label(tr("zap_remove_here"))
+                    .child(card_title(tr_shared("whatsapp_agent_leftover_title", &[]).replace("{machine}", &here)))
+                    .child(card_text(tr_shared("whatsapp_agent_leftover_body", &[]))))
+                .child(Button::new("zap-remove-here").small().label(tr_shared("whatsapp_agent_leftover_remove", &[]))
                     .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::danger()).hover(theme::hover()).active(theme::hover()))
                     .border_1().border_color(theme::border()).loading(busy == Some(ZapAct::Uninstall)).disabled(busy.is_some())
                     .on_click(cx.listener(|this, _, window, cx| this.confirm_zap_uninstall(window, cx))))
@@ -834,7 +937,7 @@ impl Hangar {
 
     fn render_zap_off(&self, cx: &mut Context<Self>) -> Vec<Div> {
         let a = &self.whatsapp.agent;
-        let intro = settings_box().p_4().gap_2().child(card_title(tr("zap_intro_title"))).child(card_text(tr("zap_intro")));
+        let intro = settings_box().p_4().gap_2().child(card_title(tr_shared("whatsapp_agent_intro_title", &[]))).child(card_text(tr("zap_intro")));
         let risks = RISKS.into_iter().map(|(lead, body)| {
             let lead = tr(lead);
             let text = format!("{lead} {}", tr(body));
@@ -842,11 +945,11 @@ impl Hangar {
                 .child(StyledText::new(text).with_highlights([(0..lead.len(),
                     HighlightStyle { color: Some(theme::text()), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })]))
         });
-        let accept = Checkbox::new("zap-accept").checked(a.accepted).disabled(a.busy.is_some()).label(tr("zap_accept"))
+        let accept = Checkbox::new("zap-accept").checked(a.accepted).disabled(a.busy.is_some()).label(tr_shared("whatsapp_agent_accept", &[]))
             .on_click(cx.listener(|this, checked: &bool, _, cx| { this.whatsapp.agent.accepted = *checked; cx.notify(); }));
-        let install = Button::new("zap-install").primary().small().label(tr("zap_install")).loading(a.busy == Some(ZapAct::Install))
+        let install = Button::new("zap-install").primary().small().label(tr_shared("whatsapp_agent_install", &[])).loading(a.busy == Some(ZapAct::Install))
             .disabled(a.busy.is_some() || !a.accepted).on_click(cx.listener(|this, _, _, cx| this.zap_install(cx)));
-        let risk = settings_box().id("zap-risk").p_4().gap_3().child(card_title(tr("zap_risk_title"))).children(risks)
+        let risk = settings_box().id("zap-risk").p_4().gap_3().child(card_title(tr_shared("whatsapp_agent_risk_title", &[]))).children(risks)
             .child(div().pt_3().border_t_1().border_color(theme::border()).child(accept))
             .child(div().flex().child(install));
         vec![intro, div().child(risk)]
@@ -857,11 +960,11 @@ impl Hangar {
         let busy = a.busy.is_some();
         let input = a.inputs.as_ref().map(|i| i.owner.clone());
         settings_box().id("zap-account").p_4().gap_3()
-            .child(card_title(tr("zap_account_title")))
+            .child(card_title(tr_shared("whatsapp_agent_account_title", &[])))
             .child(card_text(tr("zap_account_body")))
             .child(div().flex().flex_wrap().items_center().gap_2()
-                .children(input.map(|input| div().w(px(260.)).child(Input::new(&input).small().disabled(busy).aria_label(tr("zap_account_title")))))
-                .child(Button::new("zap-create-account").primary().small().label(tr("zap_account_create")).loading(a.busy == Some(ZapAct::Account))
+                .children(input.map(|input| div().w(px(260.)).child(Input::new(&input).small().disabled(busy).aria_label(tr_shared("whatsapp_agent_account_title", &[])))))
+                .child(Button::new("zap-create-account").primary().small().label(tr_shared("whatsapp_agent_account_create", &[])).loading(a.busy == Some(ZapAct::Account))
                     .disabled(busy).on_click(cx.listener(|this, _, _, cx| this.zap_submit_owner(cx)))))
             .children(a.owner_error.clone().map(|error| field_error("zap-owner-error", error)))
     }
@@ -871,7 +974,7 @@ impl Hangar {
         let busy = a.busy.is_some();
         let pairing = state.pairing.clone().unwrap_or_default();
         let link = |id: &'static str, label: String| Button::new(id).ghost().small().label(label).disabled(busy);
-        let title = if a.unconfirmed_logout { tr("zap_pair_again") } else { tr("zap_pair_title") };
+        let title = if a.unconfirmed_logout { tr_shared("whatsapp_agent_pair_again_title", &[]) } else { tr_shared("whatsapp_agent_pair_title", &[]) };
         let mut card = settings_box().id("zap-pair").p_4().gap_3();
         if !pairing.error.trim().is_empty() {
             card = card.child(alert_row("zap-pair-error", tr("zap_pair_error").replace("{reason}", pairing.error.trim()),
@@ -891,13 +994,13 @@ impl Hangar {
                         .child(c.to_string())
                 });
                 let minutes = minutes_left(code.valid_until, chrono::Utc::now().timestamp());
-                card.child(card_title(tr("zap_code_title")))
+                card.child(card_title(tr_shared("whatsapp_agent_code_title", &[])))
                     .child(card_text(tr("zap_code_path")))
                     .child(div().id("zap-pair-code").flex().items_center().gap(px(6.)).children(boxes))
                     .child(div().flex().flex_wrap().items_center().gap_3()
-                        .child(div().text_xs().text_color(theme::muted()).child(tr("zap_code_for").replace("{phone}", &phone_text(&code.phone))
+                        .child(div().text_xs().text_color(theme::muted()).child(tr_shared("whatsapp_agent_code_for", &[]).replace("{phone}", &phone_text(&code.phone))
                             .replace("{n}", &minutes.to_string())))
-                        .child(link("zap-change-phone", tr("zap_code_change")).on_click(cx.listener(|this, _, _, cx| this.zap_change_phone(cx))))
+                        .child(link("zap-change-phone", tr_shared("whatsapp_agent_code_change", &[])).on_click(cx.listener(|this, _, _, cx| this.zap_change_phone(cx))))
                         .child(link("zap-back-qr", tr("whatsapp_pair_back_qr")).on_click(cx.listener(|this, _, _, cx| this.zap_by_qr(cx)))))
             }
             (true, None) => {
@@ -920,7 +1023,7 @@ impl Hangar {
                     });
                 let side = div().flex_1().min_w(px(240.)).flex().flex_col().gap_2()
                     .child(card_title(title))
-                    .child(card_text(tr("zap_pair_qr_path")))
+                    .child(card_text(tr_shared("whatsapp_agent_pair_steps", &[])))
                     .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("zap_pair_qr_note")))
                     .when(pairing.qr_expired, |el| el.child(div().flex().flex_wrap().items_center().gap_2()
                         .child(div().text_sm().text_color(theme::warning_text()).child(tr("zap_pair_qr_expired")))
@@ -937,7 +1040,7 @@ impl Hangar {
                         .disabled(busy).on_click(cx.listener(|this, _, _, cx| this.zap_by_qr(cx))))
                     .child(link("zap-by-phone", tr("zap_pair_by_phone")).on_click(cx.listener(|this, _, window, cx| this.zap_by_phone(window, cx))))),
         };
-        if a.unconfirmed_logout { card = card.child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("zap_kept"))); }
+        if a.unconfirmed_logout { card = card.child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr_shared("whatsapp_agent_pair_keep", &[]))); }
         if a.qr_wanted || a.by_phone {
             card = card.child(div().flex().child(Button::new("zap-cancel-pair").outline().small().label(tr("cancel")).disabled(busy)
                 .on_click(cx.listener(|this, _, _, cx| { this.whatsapp.agent.reset_pairing(); cx.notify(); }))));
@@ -950,17 +1053,17 @@ impl Hangar {
         let a = &self.whatsapp.agent;
         let number = state.number.as_deref().filter(|n| !n.is_empty()).or(a.last_number.as_deref()).map(masked_phone);
         let headline = match (paused, number) {
-            (false, Some(number)) => tr("zap_connected").replace("{number}", &number),
-            (true, Some(number)) => tr("zap_paused").replace("{number}", &number),
+            (false, Some(number)) => tr_shared("whatsapp_agent_connected", &[]).replace("{number}", &number),
+            (true, Some(number)) => tr_shared("whatsapp_agent_paused", &[]).replace("{number}", &number),
             (false, None) => tr("zap_state_connected"),
             (true, None) => tr("zap_state_paused"),
         };
-        let body = if paused { tr("zap_paused_body") } else { tr("zap_connected_body").replace("{machine}", &self.server_label(cx)) };
+        let body = if paused { tr("zap_paused_body") } else { tr_shared("whatsapp_agent_serving", &[]).replace("{machine}", &self.server_label(cx)) };
         let tiles: Option<AnyElement> = match &a.overview.value {
             Some(Ok(o)) => Some(div().pt_2().flex().flex_wrap().gap(px(10.))
-                .child(tile(grouped_number(u64::from(o.requests_week)), tr("zap_requests_week")))
-                .child(tile(grouped_number(u64::from(o.text_decisions_week)), tr("zap_text_decisions_week")))
-                .child(tile(grouped_number(u64::from(o.calls_week)), tr("zap_calls_week"))).into_any_element()),
+                .child(tile(grouped_number(u64::from(o.requests_week)), tr_shared("whatsapp_agent_stat_requests", &[])))
+                .child(tile(grouped_number(u64::from(o.text_decisions_week)), tr_shared("whatsapp_agent_stat_approvals", &[])))
+                .child(tile(grouped_number(u64::from(o.calls_week)), tr_shared("whatsapp_agent_stat_calls", &[]))).into_any_element()),
             Some(Err(error)) => Some(alert_row("zap-overview-error", error.clone(), Button::new("zap-overview-retry").outline().small()
                 .label(tr("server_retry")).on_click(cx.listener(|this, _, _, cx| this.zap_read_assistant(cx)))).into_any_element()),
             None => Some(div().text_sm().text_color(theme::muted()).child(tr("loading")).into_any_element()),
@@ -969,7 +1072,7 @@ impl Hangar {
         let version = state.version.clone().map(|version| {
             let (note, color) = match &state.update {
                 Some(update) => (tr("zap_update_available").replace("{tag}", &update.latest), theme::success()),
-                None => (tr("zap_version_current"), theme::muted()),
+                None => (tr_shared("whatsapp_agent_up_to_date", &[]), theme::muted()),
             };
             let button = match state.update {
                 Some(_) => Button::new("zap-update").primary().small().label(tr("whatsapp_update")),
@@ -991,7 +1094,7 @@ impl Hangar {
 
     fn render_zap_who(&self, locked: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let a = &self.whatsapp.agent;
-        let mut card = settings_box().id("zap-who").p_4().gap_3().child(card_title(tr("zap_who_title"))).child(card_text(tr("zap_who_body")));
+        let mut card = settings_box().id("zap-who").p_4().gap_3().child(card_title(tr_shared("whatsapp_agent_who_title", &[]))).child(card_text(tr("zap_who_body")));
         let allowed = match &a.allowed.value {
             Some(Ok(allowed)) => allowed.clone(),
             Some(Err(error)) => return card.child(alert_row("zap-who-error", error.clone(), Button::new("zap-who-retry").outline().small()
@@ -999,41 +1102,123 @@ impl Hangar {
             None => return card.child(div().text_sm().text_color(theme::muted()).child(tr(if locked { "zap_who_paused" } else { "loading" }))),
         };
         let known = a.overview.ok().map(|o| o.watched_contacts.clone()).unwrap_or_default();
+        let label = |jid: &str| a.chat_names.get(jid).cloned().unwrap_or_else(|| jid_label(jid, &known));
         let off = locked || a.saving;
         let remove = |jid: &str, name: &str, cx: &mut Context<Self>| {
             let jid = jid.to_owned();
             press(SharedString::from(format!("zap-who-x-{jid}")), Look::Ghost).px(px(4.)).py_0().rounded_full().border_0().disabled(off)
-                .text_color(theme::faint()).accessibility_label(tr("zap_remove_person").replace("{name}", name)).child("×")
+                .text_color(theme::faint()).accessibility_label(tr_shared("whatsapp_contact_remove", &[]).replace("{name}", name)).child("×")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let Some(current) = this.whatsapp.agent.allowed.ok().cloned() else { return };
                     this.zap_save_allowed(allowed_removing(&current, &jid), cx);
                 }))
         };
-        let owner = person_chip(tr("zap_owner_chip").replace("{number}", &jid_label(&allowed.owner, &[])), false, true, None);
+        let owner = person_chip(tr_shared("whatsapp_agent_owner_chip", &[]).replace("{number}", &jid_label(&allowed.owner, &[])), false, true, None);
         let mut people = vec![owner];
         for jid in allowed.allowed.iter().filter(|jid| **jid != allowed.owner) {
-            let name = jid_label(jid, &known);
+            let name = label(jid);
             let x = remove(jid.as_str(), &name, cx);
             people.push(person_chip(name, false, false, Some(x)));
         }
         let mut groups = Vec::new();
         for jid in &allowed.groups {
-            let name = jid_label(jid, &known);
+            let name = label(jid);
             let x = remove(jid.as_str(), &name, cx);
             groups.push(person_chip(name, true, false, Some(x)));
         }
         card = card.child(div().flex().flex_wrap().items_center().gap_2().children(people)
-                .child(add_chip("zap-who-add", tr("zap_add_contact")).disabled(off)
-                    .on_click(cx.listener(|this, _, window, cx| this.zap_open_add(Adding::Allowed, window, cx)))))
+                .child(self.zap_chooser(Adding::Allowed, off, cx)))
             .child(div().flex().flex_wrap().items_center().gap_2()
-                .child(div().w(px(56.)).text_sm().text_color(theme::faint()).child(tr("zap_groups")))
+                .child(div().w(px(56.)).text_sm().text_color(theme::faint()).child(tr_shared("whatsapp_agent_groups", &[])))
                 .children(groups)
-                .child(add_chip("zap-who-add-group", tr("zap_add_group")).disabled(off)
-                    .on_click(cx.listener(|this, _, window, cx| this.zap_open_add(Adding::Group, window, cx)))));
-        match a.adding {
-            Some(adding @ (Adding::Allowed | Adding::Group)) => card.child(self.render_zap_add(adding, cx)),
-            _ => card,
-        }
+                .child(self.zap_chooser(Adding::Group, off, cx)));
+        let ignored = a.overview.ok().map(|o| o.ignored.clone()).unwrap_or_default();
+        if ignored.is_empty() { return card; }
+        let rows: Vec<Div> = ignored.into_iter().enumerate().map(|(n, person)| {
+            let name = if person.name.trim().is_empty() { jid_label(&person.jid, &[]) } else { person.name.clone() };
+            let jid = person.jid;
+            div().flex().items_center().gap_3().py(px(4.))
+                .child(avatar(&name, false, 22.))
+                .child(div().flex_1().min_w_0().text_sm().truncate().child(name))
+                .child(press(SharedString::from(format!("zap-unignore-{n}")), Look::Plain).px(px(10.)).py(px(4.)).text_size(px(12.5)).disabled(off)
+                    .child(tr_shared("whatsapp_agent_unignore", &[]))
+                    .on_click(cx.listener(move |this, _, _, cx| this.zap_unignore(jid.clone(), cx))))
+        }).collect();
+        card.child(div().id("zap-ignored").pt_3().border_t_1().border_color(theme::border()).flex().flex_col().gap_1()
+            .child(div().text_xs().text_color(theme::faint()).child(tr_shared("whatsapp_agent_ignored_title", &[])))
+            .children(rows))
+    }
+
+    /// "+ contato" e "+ grupo" de quem pode falar: o popover com a busca nos contatos e grupos do número de agente e o campo
+    /// de digitar o número (ou o id do grupo).
+    fn zap_chooser(&self, adding: Adding, off: bool, cx: &mut Context<Self>) -> Popover {
+        let (id, trigger_id, label) = match adding {
+            Adding::Group => ("zap-who-group-chooser", "zap-who-add-group", tr_shared("whatsapp_contact_add_group", &[])),
+            _ => ("zap-who-contact-chooser", "zap-who-add", tr_shared("whatsapp_contact_add_contact", &[])),
+        };
+        let view = cx.entity();
+        let trigger = Button::new(trigger_id).ghost().small().rounded_full().border_1().border_color(theme::border_strong()).disabled(off).label(label);
+        Popover::new(id).anchor(Anchor::TopLeft).open(self.whatsapp.agent.adding == Some(adding))
+            .on_open_change({ let view = view.clone(); move |open, window, cx| view.update(cx, |this, cx| this.zap_open_chooser(adding, *open, window, cx)) })
+            .trigger(trigger)
+            .content(move |_, _, cx| view.update(cx, |this, cx| this.render_zap_chooser(adding, cx)))
+    }
+
+    /// A busca, os contatos e os grupos que o zap achou (quem já pode falar aparece sem o Adicionar) e o campo de digitar.
+    fn render_zap_chooser(&self, adding: Adding, cx: &mut Context<Self>) -> AnyElement {
+        let a = &self.whatsapp.agent;
+        let Some((search, add)) = a.inputs.as_ref().map(|i| (i.search.clone(), i.add.clone())) else { return div().into_any_element() };
+        let groups_only = adding == Adding::Group;
+        let current = a.allowed.ok().cloned().unwrap_or_default();
+        let taken = |jid: &str| jid == current.owner || current.allowed.iter().any(|j| j == jid) || current.groups.iter().any(|j| j == jid);
+        let found = a.chats.ok().cloned().unwrap_or_default();
+        let people: Vec<ZapChat> = found.iter().filter(|c| !c.group && !groups_only).cloned().collect();
+        let groups: Vec<ZapChat> = found.iter().filter(|c| c.group).cloned().collect();
+        let section = |text: String| div().px_2().pt_2().pb_1().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint()).child(text);
+        let mut list = div().id("zap-chooser-list").max_h(px(300.)).overflow_y_scroll().flex().flex_col().gap(px(1.));
+        let row = |chat: ZapChat, n: usize, cx: &mut Context<Self>| {
+            let on_list = taken(&chat.jid);
+            let name = if chat.name.trim().is_empty() { jid_label(&chat.jid, &[]) } else { chat.name.trim().to_owned() };
+            let sub = if chat.group { tr("zap_kind_group") } else if chat.number.is_empty() { String::new() } else { phone_text(&chat.number) };
+            let right = if on_list {
+                div().text_xs().text_color(theme::accent_text()).child(tr_shared("whatsapp_contact_taken", &[]))
+            } else {
+                div().px(px(9.)).py(px(3.)).rounded(px(7.)).border_1().border_color(theme::border_strong()).text_size(px(12.5)).child(tr_shared("whatsapp_contact_add", &[]))
+            };
+            let group = chat.group;
+            press(SharedString::from(format!("zap-chooser-{n}")), Look::Ghost).w_full().justify_between().px_2().py(px(6.)).disabled(on_list || a.saving)
+                .child(div().flex_1().min_w_0().flex().items_center().gap(px(10.))
+                    .child(avatar(&name, group, 26.))
+                    .child(div().min_w_0().flex().flex_col()
+                        .child(div().text_sm().text_color(theme::text()).truncate().child(name))
+                        .when(!sub.is_empty(), |el| el.child(div().text_xs().text_color(theme::faint()).child(sub)))))
+                .child(right)
+                .on_click(cx.listener(move |this, _, _, cx| this.zap_pick_chat(chat.clone(), cx)))
+        };
+        let mut n = 0;
+        if !people.is_empty() { list = list.child(section(tr_shared("whatsapp_contact_section_agent", &[]))); }
+        for chat in people { list = list.child(row(chat, n, cx)); n += 1; }
+        if !groups.is_empty() { list = list.child(section(tr_shared("whatsapp_contact_section_groups", &[]))); }
+        for chat in groups { list = list.child(row(chat, n, cx)); n += 1; }
+        let status = match &a.chats.value {
+            Some(Err(error)) => Some(div().px_2().py_1().text_sm().text_color(theme::danger()).whitespace_normal()
+                .child(tr_shared("whatsapp_contact_list_error", &[("error", error.as_str())]))),
+            Some(Ok(_)) if n == 0 => Some(div().px_2().py_1().text_sm().text_color(theme::muted()).child(tr_shared("whatsapp_contact_list_empty", &[]))),
+            None if a.chats.loading => Some(div().px_2().py_1().text_sm().text_color(theme::muted()).child(tr("loading"))),
+            _ => None,
+        };
+        let hint = groups_only.then(|| div().px_1().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("zap_add_group_hint")));
+        div().w(px(340.)).p(px(6.)).flex().flex_col().gap_1()
+            .child(div().p_1().child(Input::new(&search).small().cleanable(true).aria_label(tr_shared("whatsapp_contact_search", &[]))))
+            .children(status)
+            .when(n > 0, |el| el.child(list))
+            .child(div().mt_1().pt_2().px_1().border_t_1().border_color(theme::border()).flex().items_center().gap_2()
+                .child(div().flex_1().min_w_0().child(Input::new(&add).small().disabled(a.saving).aria_label(tr_shared("whatsapp_contact_typed_placeholder", &[]))))
+                .child(press("zap-add-ok", Look::Plain).px(px(10.)).py(px(4.)).disabled(a.saving).child(tr_shared("whatsapp_contact_add", &[]))
+                    .on_click(cx.listener(|this, _, window, cx| this.zap_submit_add(window, cx)))))
+            .children(hint)
+            .children(a.add_error.clone().map(|error| field_error("zap-add-error", error)))
+            .into_any_element()
     }
 
     /// O campo de adicionar aberto embaixo da lista: número digitado (ou id do grupo).
@@ -1043,8 +1228,8 @@ impl Hangar {
         let hint = match adding { Adding::Allowed => None, Adding::Group => Some(tr("zap_add_group_hint")), Adding::Watched(_) => Some(tr("zap_add_watched_hint")) };
         div().id("zap-add").pt_3().border_t_1().border_color(theme::border()).flex().flex_col().gap_2()
             .child(div().flex().flex_wrap().items_center().gap_2()
-                .children(input.map(|input| div().flex_1().min_w(px(220.)).child(Input::new(&input).small().disabled(a.saving).aria_label(tr("zap_add_placeholder")))))
-                .child(press("zap-add-ok", Look::Plain).disabled(a.saving).child(tr("zap_add"))
+                .children(input.map(|input| div().flex_1().min_w(px(220.)).child(Input::new(&input).small().disabled(a.saving).aria_label(tr_shared("whatsapp_contact_typed_placeholder", &[])))))
+                .child(press("zap-add-ok", Look::Plain).disabled(a.saving).child(tr_shared("whatsapp_contact_add", &[]))
                     .on_click(cx.listener(|this, _, window, cx| this.zap_submit_add(window, cx))))
                 .child(press("zap-add-cancel", Look::Ghost).child(tr("cancel")).on_click(cx.listener(|this, _, _, cx| this.zap_close_add(cx)))))
             .children(hint.map(|hint| div().text_xs().text_color(theme::muted()).whitespace_normal().child(hint)))
@@ -1079,12 +1264,12 @@ impl Hangar {
         let a = &self.whatsapp.agent;
         let (id, add_id, body) = match number {
             WhatsappNumber::Agent => ("zap-watched-agent", "zap-watched-agent-add", tr("zap_watched_agent_body")),
-            WhatsappNumber::Personal => ("zap-watched-personal", "zap-watched-personal-add", tr("zap_watched_personal_body")),
+            WhatsappNumber::Personal => ("zap-watched-personal", "zap-watched-personal-add", tr_shared("whatsapp_watched_body_personal", &[])),
         };
         let off = locked || a.saving;
         let head = div().flex().items_start().gap_3()
-            .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(card_title(tr("zap_watched_title"))).child(card_text(body)))
-            .child(press(add_id, Look::Plain).px(px(10.)).py(px(4.)).disabled(off || a.overview.ok().is_none()).child(tr("zap_add_contact"))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(card_title(tr_shared("whatsapp_watched_title", &[]))).child(card_text(body)))
+            .child(press(add_id, Look::Plain).px(px(10.)).py(px(4.)).disabled(off || a.overview.ok().is_none()).child(tr_shared("whatsapp_contact_add_contact", &[]))
                 .on_click(cx.listener(move |this, _, window, cx| this.zap_open_add(Adding::Watched(number), window, cx))));
         let mut card = settings_box().id(id).p_4().gap_2().child(head);
         let all = match &a.overview.value {
@@ -1108,7 +1293,7 @@ impl Hangar {
             }).collect();
             let (base, jid) = (mine.clone(), contact.jid.clone());
             let remove = press(SharedString::from(format!("{id}-x-{n}")), Look::Ghost).px(px(6.)).py_0().border_0().disabled(off)
-                .text_color(theme::faint()).accessibility_label(tr("zap_remove_person").replace("{name}", &name)).child("×")
+                .text_color(theme::faint()).accessibility_label(tr_shared("whatsapp_contact_remove", &[]).replace("{name}", &name)).child("×")
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let next = base.iter().filter(|c| c.jid != jid).cloned().collect();
                     this.zap_save_watched(number, next, cx);
@@ -1147,7 +1332,7 @@ impl Hangar {
                 let failed = a.codex.value.as_ref().and_then(|v| v.as_ref().err()).cloned();
                 Button::new("zap-voice-account").outline().small().rounded(px(8.)).disabled(off)
                     .child(div().flex().items_center().gap(px(6.)).max_w(px(220.))
-                        .child(div().truncate().child(tr("zap_voice_account").replace("{name}", &current)))
+                        .child(div().truncate().child(tr_shared("whatsapp_agent_call_codex_account", &[]).replace("{name}", &current)))
                         .child(chrome::small_icon(IconName::ChevronDown, 13., theme::muted())))
                     .dropdown_menu(move |menu, _, _| {
                         let menu = accounts.iter().fold(menu, |menu, (id, name)| {
@@ -1162,15 +1347,25 @@ impl Hangar {
                         }
                     }).into_any_element()
             }
-            _ => div().text_xs().text_color(theme::faint()).child(tr("zap_voice_gemini_hint")).into_any_element(),
+            _ => div().text_xs().text_color(theme::faint()).child(tr_shared("whatsapp_agent_call_gemini_note", &[])).into_any_element(),
         };
+        let urgent = settings.is_some_and(|s| s.call_owner_urgent);
+        let weak = cx.entity().downgrade();
+        let urgent_title = tr_shared("whatsapp_agent_call_urgent", &[]);
+        let switch = toggle("zap-call-urgent".into(), urgent, off, urgent_title.clone(), window, cx,
+            move |next, _, cx| { let _ = weak.update(cx, |this, cx| this.zap_patch_settings(json!({"call_owner_urgent": next}), cx)); });
         settings_box().id("zap-call").p_4().gap_2()
-            .child(card_title(tr("zap_call_title")))
+            .child(card_title(tr_shared("whatsapp_agent_call_title", &[])))
             .child(card_text(tr("zap_call_body")))
             .child(div().pt_2().flex().flex_wrap().items_center().gap_3()
-                .child(div().w(px(56.)).text_sm().text_color(theme::faint()).child(tr("zap_voice")))
+                .child(div().w(px(56.)).text_sm().text_color(theme::faint()).child(tr_shared("whatsapp_agent_call_voice", &[])))
                 .child(seg(options))
                 .child(detail))
+            .child(div().mt_2().pt_3().border_t_1().border_color(theme::border()).flex().items_center().gap_3()
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+                    .child(div().text_sm().child(urgent_title))
+                    .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr_shared("whatsapp_agent_call_urgent_hint", &[]))))
+                .child(switch))
             .children(self.zap_settings_problem("zap-call-error", cx))
     }
 
@@ -1178,15 +1373,15 @@ impl Hangar {
         let a = &self.whatsapp.agent;
         let busy = a.busy.is_some();
         let toggle_run = if paused {
-            Button::new("zap-resume").primary().small().label(tr("zap_resume")).loading(a.busy == Some(ZapAct::Resume))
+            Button::new("zap-resume").primary().small().label(tr_shared("whatsapp_agent_resume", &[])).loading(a.busy == Some(ZapAct::Resume))
                 .on_click(cx.listener(|this, _, _, cx| this.zap_act(ZapAct::Resume, None, cx)))
         } else {
-            Button::new("zap-pause").outline().small().label(tr("zap_pause")).loading(a.busy == Some(ZapAct::Pause))
+            Button::new("zap-pause").outline().small().label(tr_shared("whatsapp_agent_pause", &[])).loading(a.busy == Some(ZapAct::Pause))
                 .on_click(cx.listener(|this, _, _, cx| this.zap_act(ZapAct::Pause, None, cx)))
         }.disabled(busy);
         div().flex().flex_wrap().items_center().gap_2()
             .child(toggle_run)
-            .child(Button::new("zap-disconnect").outline().small().label(tr("zap_disconnect")).loading(a.busy == Some(ZapAct::Disconnect))
+            .child(Button::new("zap-disconnect").outline().small().label(tr_shared("whatsapp_agent_disconnect", &[])).loading(a.busy == Some(ZapAct::Disconnect))
                 .disabled(busy || paused).on_click(cx.listener(|this, _, window, cx| this.confirm_zap_disconnect(window, cx))))
             .child(Button::new("zap-remove").ghost().small().label(tr("zap_remove")).loading(a.busy == Some(ZapAct::Uninstall))
                 .disabled(busy).on_click(cx.listener(|this, _, window, cx| this.confirm_zap_uninstall(window, cx))))
@@ -1213,7 +1408,7 @@ fn render_zap_working(state: &ZapState) -> Stateful<Div> {
 mod tests {
     use super::{AddWatched, AgentView, Allowed, WhatsappNumber, WatchMode, WatchedContact, ZapAct, ZapState, agent_tab, agent_view, allowed_adding,
         allowed_removing, direct_jid, failed_zap_job, group_jid, jid_label, logout_unconfirmed, masked_phone, minutes_left, modes_for, phone_text,
-        should_poll_agent, watched_adding, watched_jid, Tone};
+        should_poll_agent, watched_adding, watched_jid, Tone, ZapChats, remember_names};
     use core::prelude::v1::test;
     use serde_json::json;
 
@@ -1373,6 +1568,18 @@ mod tests {
         assert_eq!(agent_tab(&zap(paused), None, Some("5521987654321")), Some((Tone::Amber, "+55 21 9876••4321".into())), "pausado mostra o último número");
         let elsewhere = with(running(), "assistant_elsewhere", json!(true));
         assert_eq!(agent_tab(&zap(elsewhere), Some("Notebook"), None).map(|(tone, text)| (tone, text.contains("Notebook"))), Some((Tone::Grey, true)));
+    }
+
+    /// Os chips de quem pode falar ganham o nome que o zap deu; sem nome, fica o número ou o id.
+    #[test]
+    fn chats_from_the_zap_keep_only_named_contacts_for_the_chips() {
+        let list: ZapChats = serde_json::from_value(json!({"chats": [
+            {"jid": "5521900000001@s.whatsapp.net", "name": " Ana ", "number": "5521900000001", "group": false},
+            {"jid": "120363000000000012@g.us", "name": "", "number": "", "group": true}]})).expect("lista do servidor");
+        let mut names = std::collections::HashMap::new();
+        remember_names(&mut names, &list.chats);
+        assert_eq!(names.get("5521900000001@s.whatsapp.net").map(String::as_str), Some("Ana"));
+        assert!(!names.contains_key("120363000000000012@g.us"), "sem nome, o chip mostra o id");
     }
 
     #[test]

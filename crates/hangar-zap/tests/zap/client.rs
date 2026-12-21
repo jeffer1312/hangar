@@ -58,6 +58,21 @@ async fn saving_the_account_sends_only_owner_allowed_and_groups() {
     );
 }
 
+/// A busca vai codificada na query, e as chaves do zap (`JID`, `Nome`, `Numero` da fixture do socket) chegam lidas.
+#[tokio::test]
+async fn contacts_search_goes_encoded_and_reads_the_zap_keys() {
+    let fake = FakeZap::start().await;
+
+    let contacts = client(&fake).contacts(" João & Ana ").await.expect("contatos");
+
+    assert_eq!(fake.calls_to("/contatos")[0].query, "q=Jo%C3%A3o%20%26%20Ana");
+    let ana = contacts.iter().find(|c| c.jid == "5511999990011@s.whatsapp.net").expect("contato de telefone");
+    assert_eq!((ana.name.as_str(), ana.number.as_str()), ("Ana Fictícia", "5511999990011"));
+    let groups: Vec<_> = contacts.iter().filter_map(|c| c.chat()).filter(|(_, group)| *group).map(|(jid, _)| jid).collect();
+    assert!(groups.contains(&"120363000000000012@g.us".to_owned()), "{groups:?}");
+    assert!(contacts.iter().any(|c| c.jid.ends_with("@newsletter") && c.chat().is_none()), "canal não entra na lista");
+}
+
 #[tokio::test]
 async fn pairing_asks_for_qr_and_for_a_code_by_phone() {
     let fake = FakeZap::start().await;

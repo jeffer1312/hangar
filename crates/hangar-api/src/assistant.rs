@@ -620,6 +620,9 @@ pub struct Settings {
     pub call_voice_account: Option<String>,
     /// O `assistant_post` com aviso também vai ao dono pelo número de agente do WhatsApp, fora do horário de silêncio.
     pub whatsapp_notify: bool,
+    /// O Assistente liga para o dono pelo número de agente numa pendência marcada como urgente. O `PUT` sem o campo mantém
+    /// o valor gravado.
+    pub call_owner_urgent: bool,
     /// Os contatos vigiados de cada número do WhatsApp (Configurações › WhatsApp), até `WATCHED_CONTACTS_MAX` por número.
     pub watched_contacts: Vec<WatchedContact>,
 }
@@ -998,6 +1001,7 @@ impl Default for Settings {
             call_voice: CallVoice::Gemini,
             call_voice_account: None,
             whatsapp_notify: false,
+            call_owner_urgent: false,
             watched_contacts: Vec::new(),
         }
     }

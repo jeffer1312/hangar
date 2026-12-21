@@ -41,6 +41,9 @@ export interface WhatsappOverview {
   requests_week: number; text_decisions_week: number; calls_week: number;
   watched_contacts: WatchedContact[]; ignored: IgnoredContact[];
 }
+/** Um contato ou grupo do número de agente (`GET /api/zap/chats`): `jid` como a lista de quem pode falar guarda; `number`,
+ *  só os algarismos, vazio no grupo. */
+export interface ZapChat { jid: string; name: string; number: string; group: boolean }
 /** Uma conversa do número pessoal (`GET /api/whatsapp/chats`); `chat` é o JID. */
 export interface WhatsAppChat { chat: string; name: string; is_group: boolean; messages?: number; last_at?: string }
 
@@ -70,6 +73,12 @@ export const resumeZap = (s: Server) => apiFetchForServer<{ ok: boolean }>(s, '/
 export const disconnectZap = (s: Server) => apiFetchForServer<ZapDisconnect>(s, '/api/zap/disconnect', json('POST'), 45_000);
 export const uninstallZap = (s: Server) => apiFetchForServer<{ ok: boolean }>(s, '/api/zap/uninstall', json('POST'), 90_000);
 export const getZapAllowed = (s: Server) => apiFetchForServer<ZapAllowed>(s, '/api/zap/allowed');
+/** Os contatos e grupos do número de agente cujo nome tem `q` (ou o número, a partir de três algarismos), até 50; sem `q`, os
+ *  mais recentes. O servidor pergunta ao zap: zap parado é 409 `zap_off`. */
+export function getZapChats(s: Server, q = ''): Promise<{ chats: ZapChat[] }> {
+  const query = q.trim() ? `?${new URLSearchParams({ q: q.trim() }).toString()}` : '';
+  return apiFetchForServer(s, `/api/zap/chats${query}`);
+}
 export const putZapAllowed = (s: Server, allowed: ZapAllowed) =>
   apiFetchForServer<ZapAllowed>(s, '/api/zap/allowed', json('PUT', zapAllowedBody(allowed)));
 

@@ -37,6 +37,7 @@ pub fn fixture(name: &str) -> Value {
         "api-estado.json" => include_str!("../fixtures/api-estado.json"),
         "sse-mensagem.json" => include_str!("../fixtures/sse-mensagem.json"),
         "sock-automacao.json" => include_str!("../fixtures/sock-automacao.json"),
+        "sock-contatos.json" => include_str!("../fixtures/sock-contatos.json"),
         other => panic!("fixture desconhecida: {other}"),
     };
     serde_json::from_str(text).expect("fixture em JSON")
@@ -207,6 +208,7 @@ fn respond(shared: &Shared, call: &Call) -> Response {
         ("GET", "/api/perfil") => json(StatusCode::OK, fixture("api-perfil.json")),
         ("GET", "/api/estado") => json(StatusCode::OK, fixture("api-estado.json")),
         ("GET", "/conta") => json(StatusCode::OK, fixture("agente-configuracao.json")),
+        ("GET", "/contatos") => json(StatusCode::OK, fixture("sock-contatos.json")),
         ("POST", "/conta") => json(StatusCode::OK, call.body.clone()),
         ("POST", "/api/pareamento/qr") => json(StatusCode::OK, fixture("agente-ok.json")),
         ("POST", "/api/desconectar") => {

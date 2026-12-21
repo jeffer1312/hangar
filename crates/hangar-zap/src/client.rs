@@ -16,7 +16,7 @@ use serde_json::json;
 
 use crate::events::decode;
 use crate::transport::Endpoint;
-use crate::types::{AgentAccount, AgentRequest, AgentState, Connection, Outcome, PairingCode, Profile, SentMessage, Status, ZapEvent};
+use crate::types::{AgentAccount, AgentRequest, AgentState, Connection, Contact, Outcome, PairingCode, Profile, SentMessage, Status, ZapEvent};
 
 /// Prazo padrão de um pedido; o código de pareamento espera o WhatsApp gerá-lo.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -105,6 +105,19 @@ impl ZapClient {
     /// `POST /conta`: grava e devolve o que ficou gravado.
     pub async fn save_account(&self, account: &AgentAccount) -> Result<AgentAccount, ZapError> {
         self.post("/conta", account, &[]).await
+    }
+
+    /// `GET /contatos?q=`: os contatos e grupos da conta de agente cujo nome tem `query` (ou cujo número tem os algarismos
+    /// dela, a partir de três), até 50; vazia, os primeiros.
+    pub async fn contacts(&self, query: &str) -> Result<Vec<Contact>, ZapError> {
+        #[derive(Deserialize)]
+        struct List {
+            #[serde(default, rename = "contatos")]
+            contacts: Vec<Contact>,
+        }
+        let query = percent_encoding::utf8_percent_encode(query.trim(), percent_encoding::NON_ALPHANUMERIC);
+        let list: List = self.get(&format!("/contatos?q={query}")).await?;
+        Ok(list.contacts)
     }
 
     /// `POST /api/pareamento/qr`: o QR code chega depois, pelo evento `pareamento`.

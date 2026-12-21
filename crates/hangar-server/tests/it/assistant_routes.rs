@@ -732,7 +732,25 @@ async fn assistant_settings_keep_what_the_put_left_out_and_overview_has_the_week
     scene.shutdown().await;
 }
 
+/// Ligar para o dono no urgente começa desligado, grava só como verdadeiro ou falso e fica quando o `PUT` não o traz.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_settings_keep_call_owner_urgent_and_refuse_a_non_bool() {
+    let scene = Scene::new().await;
+    let (_, body) = scene.call(Method::GET, "/api/assistant", None).await;
+    assert_eq!(body["settings"]["call_owner_urgent"], json!(false), "{body}");
+    let (status, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(json!({"call_owner_urgent": true}))).await;
+    assert_eq!((status, &saved["call_owner_urgent"]), (200, &json!(true)), "{saved}");
+    let (_, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(json!({"whatsapp_notify": true}))).await;
+    assert_eq!(saved["call_owner_urgent"], json!(true), "o PUT sem o campo não o desliga: {saved}");
+    let (status, refused) = scene.call(Method::PUT, "/api/assistant/settings", Some(json!({"call_owner_urgent": "sim"}))).await;
+    assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")), "{refused}");
+    let (_, body) = scene.call(Method::GET, "/api/assistant", None).await;
+    assert_eq!(body["settings"]["call_owner_urgent"], json!(true), "a recusa não grava");
+    scene.shutdown().await;
+}
+
 /// A tela do WhatsApp lê os números da semana e grava os vigiados de um número sem mexer no outro; o convidado não chega.
+/// O `number` do topo vale para os contatos: sem ele no contato, o servidor preenche; com outro, recusa.
 #[tokio::test(flavor = "multi_thread")]
 async fn assistant_whatsapp_routes_keep_each_number_s_watched_contacts() {
     let scene = Scene::new().await;
@@ -747,6 +765,13 @@ async fn assistant_whatsapp_routes_keep_each_number_s_watched_contacts() {
     let reply = json!({"jid": "5511999990013@s.whatsapp.net", "name": "Mãe", "mode": "reply"});
     let (status, refused) = scene.call(Method::PUT, "/api/assistant/whatsapp/watched", Some(json!({"number": "personal", "contacts": [reply]}))).await;
     assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")), "o pessoal não responde");
+    let other = json!({"number": "agent", "jid": "5511999990013@s.whatsapp.net", "name": "Mãe", "mode": "notify"});
+    let (status, refused) = scene.call(Method::PUT, "/api/assistant/whatsapp/watched", Some(json!({"number": "personal", "contacts": [other]}))).await;
+    assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")), "contato de outro número não entra: {refused}");
+    let same = json!({"number": "personal", "jid": "5511999990013@s.whatsapp.net", "name": "Mãe", "mode": "draft"});
+    let (status, saved) = scene.call(Method::PUT, "/api/assistant/whatsapp/watched", Some(json!({"number": "personal", "contacts": [same]}))).await;
+    let personal: Vec<&Value> = saved["watched_contacts"].as_array().unwrap().iter().filter(|c| c["number"] == "personal").collect();
+    assert_eq!((status, personal.len(), &personal[0]["mode"]), (200, 1, &json!("draft")), "o contato como as telas mandam: {saved}");
     let (status, read) = scene.call(Method::GET, "/api/assistant/whatsapp", None).await;
     assert_eq!((status, &read["watched_contacts"]), (200, &saved["watched_contacts"]));
     let (status, unignored) = scene.call(Method::POST, "/api/assistant/whatsapp/unignore", Some(json!({"jid": "5511999990077@s.whatsapp.net"}))).await;
