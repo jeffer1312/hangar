@@ -2655,6 +2655,9 @@ impl BrowserPanel {
         if let Some((_, old)) = self.login_reply.replace((site.clone(), reply)) {
             let _ = old.send(crate::browser::control::Reply::Error("login_not_finished", "erro: outro pedido de login foi aprovado no lugar".into()));
         }
+        // A leitura em curso de um pedido anterior não responde a este.
+        self.import_seq += 1;
+        self.importing = false;
         self.import_site = site;
         self.login_hint = None;
         self.import_chrome_login(window, cx);
