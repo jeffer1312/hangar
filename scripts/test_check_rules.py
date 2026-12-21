@@ -218,6 +218,8 @@ class CheckRules(unittest.TestCase):
     def test_the_launcher_and_its_tests_pass(self):
         self.passes("crates/hangar-server/src/session_open/terminal.rs", 'args = vec!["new-session", "-d"];\n')
         self.passes("crates/hangar-terminal-launch/src/lib.rs", 'args = vec!["new-session", "-d"];\n')
+        self.passes("crates/hangar-antigravity/src/call.rs", 'args(["new-session", "-d"])\n')
+        self.refused("crates/hangar-antigravity/src/other.rs", 'args(["new-session", "-d"])\n', "LANCADOR")
         self.passes("crates/hangar-server/src/accounts/tests.rs", 'assert_eq!(args[0], "new-session");\n')
 
     def test_the_mark_copied_from_the_help_does_not_authorize(self):
