@@ -4153,6 +4153,19 @@ sai da lista.
     aviso, sucesso e fundo de código. O que o app não tem (`--info`, `--chart-5/6`) fica com o padrão
     do esquema.
   - O app do celular passa as fontes que usa: a do sistema e a mono do tema dele.
+- **Ajustes de 21/12/2026.**
+  - O nativo manda também `--info` e `--chart-1` (o destaque do tema). `--chart-2` a `--chart-6` ficam com o padrão do
+    esquema, agora em matizes distintos.
+  - `--muted` e `--secondary` saem de `color-mix` do texto sobre `--surface`: iguais à superfície, os quadros
+    dentro de um cartão ficavam invisíveis (`#111` sobre `#111`).
+  - `inject` põe `<!doctype html>` no fragmento que vem sem ele: no modo de compatibilidade a altura medida sobrava e o
+    cartão terminava num vão.
+  - `width` e `theme` sem `draft` são ignorados, em vez de recusar a chamada.
+- **O agente mostra a página sem o dono pedir.** O gatilho está nos textos que ele lê sempre (descrição da tool, índice do
+  MCP e bloco das instruções), com os casos: tendência ou comparação de dados, propostas, fluxo e mock. Comparados o
+  texto antigo e o novo num MCP de mentira, com o mesmo modelo e uma rodada por caso: propostas passaram de só texto a
+  página; gráfico e fluxo já saíam como página nos dois; a pergunta simples seguiu em texto nos dois. A descrição do
+  `html_render` tem teto próprio de 1.800 caracteres, porque leva o guia de layout e de cores.
 
 ## Motores, convidados e peers no Rust
 

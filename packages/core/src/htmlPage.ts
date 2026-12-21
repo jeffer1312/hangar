@@ -9,7 +9,7 @@ export type HtmlPageRef = { id: string; title: string; height: number | null; he
 export type PageFetchState = 'loading' | 'ready' | 'error' | 'expired';
 
 const MIN = 80;
-const MAX = 2000;
+const MAX = 4000;
 const FALLBACK = 240;
 // Mesma regra do `is_page_call` do nativo.
 export function isHtmlRenderTool(name: string | null | undefined): boolean {
@@ -122,13 +122,13 @@ export function pageUrls(base: string, session: string, id: string) {
 
 // As cores-base que o cliente tira do próprio tema; as derivadas (`--card`, `--primary`, `--ring`…) a página calcula
 // delas, e a que o cliente não tem (`--info`, `--chart-5/6`) fica com o padrão do esquema guardado na página.
-const VARS = ['--foreground', '--muted-foreground', '--surface', '--border', '--accent', '--accent-foreground',
+const VARS = ['--background', '--foreground', '--muted-foreground', '--surface', '--border', '--accent', '--accent-foreground',
   '--danger', '--warning', '--success', '--code-background', '--chart-1', '--chart-2', '--chart-3', '--chart-4',
   '--font-sans', '--font-mono'];
 
 // Lê do app (por nome da variável da página) o valor real do tema; vazio fica com o padrão injetado.
 export function themeVariables(get: (name: string) => string): Record<string, string> {
-  const out: Record<string, string> = { '--background': 'transparent' };
+  const out: Record<string, string> = {};
   for (const v of VARS) { const x = get(v).trim(); if (x) out[v] = x; }
   return out;
 }

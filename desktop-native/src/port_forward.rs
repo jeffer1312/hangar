@@ -565,13 +565,16 @@ mod tests {
 
     /// Porta remota livre aqui, para a local sair igual a ela. Fora da faixa efêmera e uma por chamada: a porta solta
     /// por um `bind(0)` podia voltar no `bind(0)` de outro teste em paralelo antes da escuta local pegá-la.
+    /// O passo pula a busca inteira de `bind_from`: a segunda escuta da mesma porta sobe para as vizinhas, que não
+    /// podem ser a porta de outro teste.
     fn free_port() -> u16 {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         const FIRST: u32 = 20_000;
         const SPAN: u32 = 12_000;
+        const STEP: u32 = SEARCH as u32 + 1;
         let start = std::process::id() % SPAN;
         (0..SPAN).find_map(|_| {
-            let offset = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let offset = NEXT.fetch_add(STEP, std::sync::atomic::Ordering::Relaxed);
             let port = u16::try_from(FIRST + (start + offset) % SPAN).expect("cabe em u16");
             std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok().then_some(port)
         }).expect("uma porta livre fora da faixa efêmera")
@@ -617,10 +620,10 @@ mod tests {
 
     #[test]
     fn a_server_here_on_ipv6_loopback_moves_the_forward_to_another_port() {
+        // `free_port` já garante o 127.0.0.1 livre: só o servidor em ::1 pode tirar a porta da escuta local.
+        let port = free_port();
         // Máquina sem IPv6 não tem o que tapar.
-        let Ok(busy) = std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) else { return };
-        let port = busy.local_addr().unwrap().port();
-        drop(std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).expect("o 127.0.0.1 dessa porta está livre"));
+        let Ok(_busy) = std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, port)) else { return };
         let local = bind_from(port).unwrap().local_addr().unwrap();
         assert_ne!(local.port(), port);
     }

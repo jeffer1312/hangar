@@ -186,6 +186,11 @@ pub fn unzoom(p: gpui_kit::Point<gpui_kit::Pixels>, zoom: f32) -> gpui_kit::Poin
     gpui_kit::point(gpui_kit::px(f32::from(p.x) / z), gpui_kit::px(f32::from(p.y) / z))
 }
 
+/// Pixels do quadro da página por px lógico, na escala da janela. No Windows a página sai no dobro da tela e a GPU a
+/// reduz: em 1x o texto dela sai borrado ao lado do texto do app. Arredondado para cima, porque em fator inteiro a
+/// WebView2 desenha as letras mais nítidas do que no dobro exato (2,5 numa tela a 125%), mesmo com a redução quebrada.
+pub fn frame_scale(scale: f32) -> f32 { if cfg!(target_os = "windows") { (scale * 2.).ceil() } else { scale } }
+
 /// Retângulo em pixels inteiros da tela onde o quadro do screencast é pintado, em `size` px lógicos: posição ou
 /// largura fracionada faz a GPU reamostrar a textura e o texto perde a nitidez. Sempre no tamanho do próprio quadro, a
 /// partir do canto do cartão, que recorta o que sobra: o quadro de antes de um resize esticado até a moldura nova

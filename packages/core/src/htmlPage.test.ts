@@ -110,7 +110,7 @@ describe('htmlPage', () => {
   it('altura informada pela página vence, com teto do agente e limites', () => {
     expect(frameHeight(ref, 728, 420)).toBe(420);
     expect(frameHeight({ ...ref, height: 300 }, 728, 420)).toBe(300);
-    expect(frameHeight(ref, 728, 5000)).toBe(2000);
+    expect(frameHeight(ref, 728, 5000)).toBe(4000);
     expect(frameHeight(ref, 728, 10)).toBe(80);
     expect(frameHeight(ref, 728, null)).toBe(380);
   });

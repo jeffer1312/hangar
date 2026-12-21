@@ -263,7 +263,9 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
     for (rust, python) in listed.iter().zip(&python) {
         let name = python["name"].as_str().unwrap();
         let desc = rust["description"].as_str().unwrap_or_default();
-        assert!(!desc.is_empty() && desc.chars().count() <= 500, "{name}: descrição enxuta esperada, mas tem {} chars", desc.chars().count());
+        // O guia de layout e de tema vai na descrição do `html_render`: o modelo não abria o `hangar_help` antes de publicar.
+        let limit = if name == "html_render" { 1_800 } else { 500 };
+        assert!(!desc.is_empty() && desc.chars().count() <= limit, "{name}: descrição enxuta esperada, mas tem {} chars", desc.chars().count());
         // `sessions` ganhou filtros opcionais `all_machines` e `machine` para listar a frota do dono.
         if name == "sessions" {
             assert_eq!(rust["outputSchema"], python["outputSchema"]);
