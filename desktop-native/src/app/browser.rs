@@ -440,6 +440,15 @@ impl PageTab {
     fn engine(&self) -> Option<Rc<Engine>> { self.engine.as_ref()?.as_ref().ok().cloned() }
 }
 
+/// O site (host sem `www.`) da página, só em http/https.
+#[cfg(not(target_os = "macos"))]
+fn site_of(page: &model::PageState) -> Option<String> {
+    let url = url::Url::parse(page.url.as_deref()?).ok()?;
+    if !matches!(url.scheme(), "http" | "https") { return None; }
+    let host = url.host_str()?;
+    Some(host.strip_prefix("www.").unwrap_or(host).to_owned())
+}
+
 /// Um download da sessão, da aba que o pediu, com a hora (segundos desde 1970) em que começou.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 struct DownloadEntry {
@@ -1014,6 +1023,13 @@ impl BrowserPanel {
         }
         let Ok(closed) = self.tabs.close(id) else { return false };
         self.tabs_changed();
+        // A aba que esperava o motor para importar o login saiu: o pedido acaba aqui, não fica preso.
+        #[cfg(not(target_os = "macos"))]
+        if self.import_tab == Some(id) && std::mem::take(&mut self.import_pending) {
+            self.import_tab = None;
+            self.finish_login(Err("a aba que pediu o login fechou antes de o navegador subir".into()));
+            self.cookies_status = None;
+        }
         // A ativa leva embora os campos do painel; o vazio dela fica no painel até a próxima entrar.
         if was_active { self.swap(&mut closed.tab.borrow_mut()); }
         // Motor solto: o alvo (Linux) ou a WebView (Windows) da aba fecha. Verbo em voo segura só o controlador.
@@ -2504,12 +2520,7 @@ impl BrowserPanel {
 
     /// Site da página aberta (http/https), sem o `www.`: o que o diálogo oferece.
     #[cfg(not(target_os = "macos"))]
-    fn page_site(&self) -> Option<String> {
-        let url = url::Url::parse(self.page.url.as_deref()?).ok()?;
-        if !matches!(url.scheme(), "http" | "https") { return None; }
-        let host = url.host_str()?;
-        Some(host.strip_prefix("www.").unwrap_or(host).to_owned())
-    }
+    fn page_site(&self) -> Option<String> { site_of(&self.page) }
 
     /// Diálogo "Usar meu login do Chrome em <site>": o perfil do navegador embutido é um só para todas as sessões e
     /// agentes, então a pessoa escolhe o alcance antes de qualquer cookie sair do Chrome.
@@ -2833,12 +2844,21 @@ impl BrowserPanel {
                         let skipped = total - count + locked;
                         if skipped > 0 { done = format!("{done} {}", tr("browser_cookies_partial").replace("{n}", &skipped.to_string())); }
                         this.cookies_status = Some(done.clone());
-                        // Só recarrega a aba que recebeu os cookies: a pessoa pode ter trocado de aba no meio.
-                        if let Some(engine) = this.engine().filter(|_| this.cdp.as_ref().is_some_and(|c| Rc::ptr_eq(c, &cdp))) {
+                        // Recarrega a aba que recebeu os cookies, ativa ou escondida: a pessoa pode ter trocado de aba no meio.
+                        let receiver = if this.cdp.as_ref().is_some_and(|c| Rc::ptr_eq(c, &cdp)) {
+                            this.engine().cloned().map(|engine| (engine, this.page_site()))
+                        } else {
+                            this.tabs.list().find_map(|(_, slot)| {
+                                let tab = slot.borrow();
+                                let engine = tab.engine().filter(|_| tab.cdp.as_ref().is_some_and(|c| Rc::ptr_eq(c, &cdp)))?;
+                                Some((engine, site_of(&tab.page)))
+                            })
+                        };
+                        if let Some((engine, current)) = receiver {
                             // Se a página já tinha redirecionado para outro host (ex.: mail.google.com → accounts.google.com)
                             // e o login trouxe os cookies de `site`, volta direto para `https://<site>` em vez de recarregar
                             // a tela de login.
-                            match (&site, this.page_site()) {
+                            match (&site, current) {
                                 (Some(target), Some(current)) if current != *target => engine.load(&format!("https://{target}")),
                                 _ => engine.reload(),
                             }
