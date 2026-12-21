@@ -1567,7 +1567,7 @@ impl Hangar {
             #[cfg(debug_assertions)]
             if this.costs.renewal.is_none() && std::env::var("HANGAR_NATIVE_OPEN").as_deref() == Ok("costs-renewal") {
                 let first = this.costs.week.as_ref().and_then(|w| w.as_ref().ok()).and_then(|v| v["contas"].get(0).cloned());
-                if let Some(a) = first { this.show_renewal(week::renewal_of(&a, chrono::Utc::now().timestamp() as f64), cx); }
+                if let Some(a) = first { this.show_renewal(week::renewal_of(&a), cx); }
             }
             cx.notify();
         });

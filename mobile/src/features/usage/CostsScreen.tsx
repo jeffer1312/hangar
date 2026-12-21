@@ -139,7 +139,9 @@ export function CostsScreen() {
   const noCache = view.cross ? custoSemCacheDe(view.rows, rates) : activeFilter ? null : report.custo_sem_cache;
   const equivalent = view.cross ? equivalenteDe(view.rows, rates) : activeFilter ? null : report.equivalente_cobrado;
   const periodDays = ({ '1d': 1, '7d': 7, '30d': 30, '90d': 90 } as Record<string, number>)[period] ?? Math.max(1, report.by_day.length);
-  const periodLabel = ({ '1d': m.custos_periodo_1d(), '7d': m.custos_periodo_7d(), '30d': m.custos_periodo_30d(), '90d': m.custos_periodo_90d(), all: m.custos_periodo_tudo(), [PERIODO_RENOVACAO]: m.custos_periodo_renovacao() } as Record<string, string>)[period];
+  const periodOptions = [['1d', m.custos_periodo_1d()], ['7d', m.custos_periodo_7d()], ['30d', m.custos_periodo_30d()], ['90d', m.custos_periodo_90d()], ['all', m.custos_periodo_tudo()],
+    ...(renewal ? [[PERIODO_RENOVACAO, m.custos_periodo_renovacao()]] : [])].map(([key, label]) => ({ key, label }));
+  const periodLabel = periodOptions.find((option) => option.key === period)?.label ?? period;
   const savingsKnown = noCache !== null && (noCache > 0 || freeOnly) && !unknownCost(total);
   // Servidor antigo não manda o custo por tipo da sessão: fica só o volume.
   const withCost = (text: string, value: number | undefined) => value === undefined ? text : `${text} · ${money(value)}`;
@@ -327,8 +329,6 @@ export function CostsScreen() {
   }
 
   const dayBucket = day ? view.days.find((item) => item.key === day) ?? { ...sumCombos([]), key: day } : undefined;
-  const periodOptions = [['1d', m.custos_periodo_1d()], ['7d', m.custos_periodo_7d()], ['30d', m.custos_periodo_30d()], ['90d', m.custos_periodo_90d()], ['all', m.custos_periodo_tudo()],
-    ...(renewal ? [[PERIODO_RENOVACAO, m.custos_periodo_renovacao()]] : [])].map(([key, label]) => ({ key, label }));
   return <ReportFrame compact title={m.nav_custos()} back={back} sibling={m.uso_painel_titulo()} onSibling={openStats} scrollRef={scrollRef}>
     <Copy muted>{`${periodLabel} · ${m.custos_somando_maquinas({ n: selected.length, m: own.length })}`}</Copy>
     <PeriodChips options={periodOptions} value={period} onChange={choosePeriod} />

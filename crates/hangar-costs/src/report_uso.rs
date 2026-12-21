@@ -264,7 +264,7 @@ impl<'a> UsoBuilder<'a> {
         let cutoff = report_costs::PERIODS.iter().find(|(p, _)| *p == period)
             .map(|(_, n)| LocalTs(now.0 - (n - 1) * 86_400_000_000).day())
             .or_else(|| from.map(|from| LocalTs(from).day()));
-        let in_period = |r: &&UsageRow| cutoff.as_ref().is_none_or(|c| r.ts.day() >= *c) && from.is_none_or(|from| r.ts.0 >= from);
+        let in_period = |r: &&UsageRow| match from { Some(from) => r.ts.0 >= from, None => cutoff.as_ref().is_none_or(|c| r.ts.day() >= *c) };
         let all_agents = agent_costs(tokens.iter().filter(in_period), pricing);
         let filtered_agents = if accounts.is_empty() && projects.is_empty() { None } else {
             Some(agent_costs(tokens.iter().filter(in_period).filter(|r|

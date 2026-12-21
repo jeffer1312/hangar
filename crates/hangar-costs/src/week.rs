@@ -125,14 +125,16 @@ pub fn from_micros(start: f64) -> i64 {
 /// limite da conta.
 pub fn since(rows: Vec<UsageRow>, keys: &[String], start: f64) -> Vec<UsageRow> {
     let from = from_micros(start);
-    rows.into_iter().filter(|r| r.ts.0 >= from && keys.contains(&r.provider)).collect()
+    rows.into_iter().filter(|r| counts(r, keys, from)).collect()
 }
+
+fn counts(row: &UsageRow, keys: &[String], from: i64) -> bool { row.ts.0 >= from && keys.contains(&row.provider) }
 
 /// O que as linhas das `keys` gastaram a partir de `start` (segundos).
 pub fn spent(rows: &[UsageRow], keys: &[String], start: f64, pricing: &Pricing) -> Spent {
     let from = from_micros(start);
     let mut total = Spent::default();
-    for row in rows.iter().filter(|r| r.ts.0 >= from && keys.contains(&r.provider)) {
+    for row in rows.iter().filter(|r| counts(r, keys, from)) {
         let tokens = row.input + row.output + row.cache_write + row.cache_read;
         let (cost, unpriced) = match row_cost(row, pricing) { Some(cost) => (cost, 0), None => (Default::default(), tokens) };
         total.add(&Spent { input: row.input, output: row.output, cache_write: row.cache_write, cache_read: row.cache_read,

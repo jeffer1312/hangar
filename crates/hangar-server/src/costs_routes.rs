@@ -194,6 +194,15 @@ fn renewal(query: Option<&str>) -> Option<(f64, String)> {
     Some((start, crate::auth::query_param(query, "identidade").filter(|id| !id.is_empty())?))
 }
 
+/// O período pedido; um desconhecido (ou nenhum) é o relatório inteiro.
+fn period_of(query: Option<&str>) -> (String, Option<(f64, String)>) {
+    if let Some(renewal) = renewal(query) { return (RENEWAL.into(), Some(renewal)); }
+    let period = crate::auth::query_param(query, "period")
+        .filter(|p| p == "all" || report_costs::PERIODS.iter().any(|(key, _)| p == key))
+        .unwrap_or_else(|| "all".into());
+    (period, None)
+}
+
 fn renewal_applied(start: f64, identity: &str) -> report_costs::Applied {
     report_costs::Applied { period: RENEWAL.into(), inicio: Some(start), identidade: Some(identity.into()) }
 }
@@ -228,12 +237,7 @@ pub async fn costs(
             return *response;
         }
     };
-    let renewal = renewal(request.uri().query());
-    let period = if renewal.is_some() { RENEWAL.into() } else {
-        crate::auth::query_param(request.uri().query(), "period")
-            .filter(|p| p == "all" || report_costs::PERIODS.iter().any(|(key, _)| p == key))
-            .unwrap_or_else(|| "all".into())
-    };
+    let (period, renewal) = period_of(request.uri().query());
     // Outro valor (ou nenhum) é o relatório inteiro: cliente antigo e servidor antigo seguem iguais.
     let summary = crate::auth::query_param(request.uri().query(), "view").as_deref() == Some("summary");
     let worker = state.clone();
@@ -581,12 +585,7 @@ pub async fn usage(
             return *response;
         }
     };
-    let renewal = renewal(request.uri().query());
-    let period = if renewal.is_some() { RENEWAL.into() } else {
-        crate::auth::query_param(request.uri().query(), "period")
-            .filter(|p| p == "all" || report_costs::PERIODS.iter().any(|(key, _)| p == key))
-            .unwrap_or_else(|| "all".into())
-    };
+    let (period, renewal) = period_of(request.uri().query());
     let mut filters = usage_filters(request.uri().query());
     let worker = state.clone();
     let result = blocking(move || {

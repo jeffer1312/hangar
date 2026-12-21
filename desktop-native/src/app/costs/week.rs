@@ -40,7 +40,7 @@ impl Hangar {
         let now = chrono::Utc::now().timestamp() as f64;
         let list = div().flex().flex_col().gap(px(16.))
             .children(accounts.iter().enumerate().map(|(i, a)| {
-                let renewal = renewal_of(a, now);
+                let renewal = renewal_of(a);
                 let since = renewal_button(i).on_click(cx.listener(move |this, _, _, cx| this.show_renewal(renewal.clone(), cx)));
                 let since = if i == 0 { popup::anchor(div().child(since), crate::tour::anchors::COSTS_WEEK_RENEWAL).into_any_element() }
                     else { since.into_any_element() };
@@ -75,8 +75,8 @@ pub(crate) fn renewal_button(i: usize) -> Button {
     Button::new(SharedString::from(format!("costs-week-renewal-{i}"))).outline().small().icon(IconName::Search).label(web("custos_limite_ver_desde"))
 }
 
-pub(super) fn renewal_of(a: &Value, now: f64) -> Renewal {
-    Renewal { identity: a["id"].as_str().unwrap_or_default().to_owned(), label: account_name(a), start: Week::of(a, now).start }
+pub(super) fn renewal_of(a: &Value) -> Renewal {
+    Renewal { identity: a["id"].as_str().unwrap_or_default().to_owned(), label: account_name(a), start: a["inicio_ts"].as_f64().unwrap_or(0.) }
 }
 
 /// Uma conta já lida do JSON.
