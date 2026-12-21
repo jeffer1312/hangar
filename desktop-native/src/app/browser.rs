@@ -574,6 +574,9 @@ pub(super) struct BrowserPanel {
     /// A aba que pediu a importação pendente: ela segue quando essa aba nascer, mesmo escondida. `None` = a ativa.
     #[cfg(not(target_os = "macos"))]
     import_tab: Option<TabId>,
+    /// Sobe a cada leitura de cookies iniciada: o resultado de uma leitura substituída não responde ao pedido novo.
+    #[cfg(not(target_os = "macos"))]
+    import_seq: u64,
     /// Cookies sendo buscados (disco ou depuração) até `apply_cookies`: a linha de status não pode sumir no meio.
     #[cfg(not(target_os = "macos"))]
     importing: bool,
@@ -745,7 +748,7 @@ impl BrowserPanel {
             downloads: Vec::new(), download_line: None, downloads_open: false, downloads_unseen: false,
             visual_marked: None, visual_note: None, visual_busy: false,
             #[cfg(not(target_os = "macos"))] controller: None, #[cfg(not(target_os = "macos"))] cdp: None,
-            #[cfg(not(target_os = "macos"))] relay: Default::default(), #[cfg(not(target_os = "macos"))] viewer: Rc::default(), #[cfg(target_os = "linux")] frames: Default::default(), #[cfg(not(target_os = "macos"))] import_pending: false, #[cfg(not(target_os = "macos"))] import_tab: None, #[cfg(not(target_os = "macos"))] importing: false, #[cfg(not(target_os = "macos"))] import_site: None, #[cfg(not(target_os = "macos"))] login_hint: None, #[cfg(not(target_os = "macos"))] hint_checked: None, #[cfg(not(target_os = "macos"))] login_request: None, #[cfg(not(target_os = "macos"))] login_reply: None, #[cfg(target_os = "linux")] cookie_sources: Vec::new(), engine: None, #[cfg(target_os = "linux")] popup: None, starting: None, #[cfg(target_os = "linux")] proxy: None, #[cfg(target_os = "linux")] agent_proxy: None, #[cfg(target_os = "linux")] engine_agent: false, #[cfg(target_os = "linux")] proxy_reread: false, _start: None, address, dialog_input, page: model::PageState::default(), invalid: None, #[cfg(not(target_os = "macos"))] cookies_status: None, #[cfg(target_os = "linux")] last_fill: None, focus,
+            #[cfg(not(target_os = "macos"))] relay: Default::default(), #[cfg(not(target_os = "macos"))] viewer: Rc::default(), #[cfg(target_os = "linux")] frames: Default::default(), #[cfg(not(target_os = "macos"))] import_pending: false, #[cfg(not(target_os = "macos"))] import_tab: None, #[cfg(not(target_os = "macos"))] import_seq: 0, #[cfg(not(target_os = "macos"))] importing: false, #[cfg(not(target_os = "macos"))] import_site: None, #[cfg(not(target_os = "macos"))] login_hint: None, #[cfg(not(target_os = "macos"))] hint_checked: None, #[cfg(not(target_os = "macos"))] login_request: None, #[cfg(not(target_os = "macos"))] login_reply: None, #[cfg(target_os = "linux")] cookie_sources: Vec::new(), engine: None, #[cfg(target_os = "linux")] popup: None, starting: None, #[cfg(target_os = "linux")] proxy: None, #[cfg(target_os = "linux")] agent_proxy: None, #[cfg(target_os = "linux")] engine_agent: false, #[cfg(target_os = "linux")] proxy_reread: false, _start: None, address, dialog_input, page: model::PageState::default(), invalid: None, #[cfg(not(target_os = "macos"))] cookies_status: None, #[cfg(target_os = "linux")] last_fill: None, focus,
             origin: Rc::default(), #[cfg(target_os = "linux")] emulated: None, page_scale: Rc::new(Cell::new(1.)), #[cfg(target_os = "windows")] still: None, #[cfg(target_os = "windows")] released: Vec::new(), #[cfg(target_os = "windows")] cover_gen: 0, #[cfg(target_os = "linux")] page_zoom: (1., 0., 0.), shown: false, detached: false, local_notice: None, #[cfg(target_os = "linux")] cursor: CursorStyle::Arrow, #[cfg(target_os = "linux")] cursor_probe: (false, None), page_errors: Default::default(), error_count: 0, errors_open: false, shooting: false, #[cfg(not(target_os = "macos"))] pick: Default::default(), copied: false, dismissed_notice: 0, address_stale: false, #[cfg(not(target_os = "macos"))] agent: None, #[cfg(not(target_os = "macos"))] agent_running: 0,
             #[cfg(not(target_os = "macos"))] agent_seq: 0, #[cfg(not(target_os = "macos"))] paused: None, #[cfg(not(target_os = "macos"))] session_working: false, #[cfg(target_os = "windows")] agent_finished_at: None, #[cfg(not(target_os = "macos"))] _activity: None, #[cfg(target_os = "linux")] cdp_clients: Default::default(), #[cfg(not(target_os = "macos"))] idle: Cell::new(0), #[cfg(not(target_os = "macos"))] sidecar: Default::default(), #[cfg(target_os = "linux")] scale: Rc::default(), _drain: None, _subscriptions: subscriptions }
     }
@@ -2588,9 +2591,11 @@ impl BrowserPanel {
                 if let Some((_, old)) = self.login_reply.replace((site.clone(), reply)) {
                     let _ = old.send(crate::browser::control::Reply::Error("login_not_finished", "erro: outro pedido de login foi aprovado no lugar".into()));
                 }
-                // O pedido antigo que esperava outra aba nascer saiu junto com a resposta dele.
+                // O pedido antigo (esperando outra aba nascer ou com leitura em curso) saiu junto com a resposta dele.
                 self.import_pending = false;
                 self.import_tab = None;
+                self.import_seq += 1;
+                self.importing = false;
                 self.import_site = site;
                 self.login_hint = None;
                 self.import_chrome_login_with(cdp, cx);
@@ -2602,6 +2607,8 @@ impl BrowserPanel {
                 }
                 self.import_site = site;
                 self.login_hint = None;
+                self.import_seq += 1;
+                self.importing = false;
                 self.import_pending = true;
                 self.import_tab = self.tabs.active();
                 self.cookies_status = Some(tr("browser_cookies_starting"));
@@ -2723,6 +2730,8 @@ impl BrowserPanel {
         // Plano B pra Chromium/Brave antigos: porta fixa por variável de ambiente.
         let port = std::env::var("HANGAR_CHROME_CDP_PORT").ok().and_then(|v| v.trim().parse().ok());
         self.importing = true;
+        self.import_seq += 1;
+        let seq = self.import_seq;
         let fetch = cx.background_executor().spawn(async move {
             chrome_import::fetch_cookies(port).map_err(|e| match e {
                 chrome_import::ImportError::ChromeClosed => None,
@@ -2731,7 +2740,7 @@ impl BrowserPanel {
         });
         cx.spawn(async move |this, cx| {
             let result = fetch.await;
-            let _ = this.update(cx, |this, cx| this.apply_cookies(result, cdp, cx));
+            let _ = this.update(cx, |this, cx| this.apply_cookies(result, cdp, seq, cx));
         }).detach();
     }
 
@@ -2753,20 +2762,23 @@ impl BrowserPanel {
         self.cookies_status = Some(tr("browser_cookies_reading").replace("{source}", &source.label));
         cx.notify();
         self.importing = true;
+        self.import_seq += 1;
+        let seq = self.import_seq;
         let fetch = cx.background_executor().spawn(async move {
             crate::browser::chrome_import::disk::read(&source)
                 .map_err(|e| Some(tr(e.status_key()).replace("{e}", e.detail())))
         });
         cx.spawn(async move |this, cx| {
             let result = fetch.await;
-            let _ = this.update(cx, |this, cx| this.apply_cookies(result, cdp, cx));
+            let _ = this.update(cx, |this, cx| this.apply_cookies(result, cdp, seq, cx));
         }).detach();
     }
 
     /// `Err(None)` é o Chrome sem depuração ligada; `Err(Some)`, a frase do erro.
     #[cfg(not(target_os = "macos"))]
     fn apply_cookies(&mut self, result: Result<Vec<serde_json::Value>, Option<String>>,
-        cdp: Rc<crate::browser::cdp::Cdp>, cx: &mut Context<Self>) {
+        cdp: Rc<crate::browser::cdp::Cdp>, seq: u64, cx: &mut Context<Self>) {
+        if self.import_seq != seq { return; }
         self.importing = false;
         let cookies = match result {
             Ok(cookies) => cookies,
@@ -2837,6 +2849,7 @@ impl BrowserPanel {
                 cdp.browser().mirror_cookies(&cookies).await;
             }
             let _ = this.update(cx, |this, cx| {
+                if this.import_seq != seq { return; }
                 match reply {
                     Ok(count) => {
                         this.finish_login(Ok((count, total - count + locked)));

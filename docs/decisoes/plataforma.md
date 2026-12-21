@@ -2374,8 +2374,8 @@ dele foi lido (github.com/pingdotgg/t3code, `main` em `99041246`); a comparaçã
   no `spawn` para evitar corrida de `SingletonLock`, código 21). **Atualização 20/12/2026 (decisão do
   dono):** como o canal do navegador nunca atende convidados nem pares externos (só máquinas do
   próprio dono), os contextos remotos no Linux (`proxied_context`, tanto do usuário quanto do agente)
-  herdam os cookies externos (tudo exceto `localhost`/`127.0.0.1`/`::1`, que continuam isolados por
-  servidor) do perfil principal (incluindo os sincronizados do Ardia quando o Beta está ligado). Ao
+  herdam os cookies externos (tudo exceto `localhost` e `*.localhost`, a faixa `127.0.0.0/8`, `::1` e o
+  IPv4 de loopback dentro de IPv6 mapeado, como `::ffff:127.0.0.1`, que continuam isolados por servidor) do perfil principal (incluindo os sincronizados do Ardia quando o Beta está ligado). Ao
   trazer cookies manualmente ou via `browser login`, a gravação usa `Network.setCookies` (para cair
   no `BrowserContext` da aba remota, não no perfil padrão como fazia `Storage.setCookies`) e espelha
   os cookies externos no perfil em disco e nos contextos remotos ativos; o perfil escolhido no seletor
