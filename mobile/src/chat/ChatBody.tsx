@@ -82,7 +82,7 @@ function LiveMessageList({ chat, ...rest }: LiveListProps) {
     return kept.length ? kept : NO_VISUAL_PAIRS;
   }, [visual.listing?.pairs, visual.dismissed]);
   return <MessageList {...rest} preview={preview} previewMd={previewMd} previewFull={previewFull} pensamento={pensamento} ferramenta={ferramenta} livePages={livePages}
-    visualPairs={visiblePairs} />;
+    visualPairs={visiblePairs} coordinationEnabled />;
 }
 const MemoChatHeader = memo(ChatHeader);
 const MemoComposer = memo(Composer);

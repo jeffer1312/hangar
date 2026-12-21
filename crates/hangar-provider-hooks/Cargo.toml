@@ -8,6 +8,7 @@ publish = false
 hangar-agent-hooks.workspace = true
 hangar-antigravity.workspace = true
 hangar-core.workspace = true
+hangar-delegation.workspace = true
 chrono.workspace = true
 # A guarda conserva lookaround e grupos nomeados aceitos pelo re.search anterior.
 fancy-regex = "=0.20.0"

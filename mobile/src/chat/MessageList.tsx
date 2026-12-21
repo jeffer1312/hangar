@@ -30,7 +30,10 @@ import { flashQuoteSource } from '../stores/quoteFlash';
 import { chatJumpRoute, consumeChatJump, JUMP_TTL_MS, useChatJump } from '../stores/chatJump';
 import { ConversationGallery, type ConversationGalleryHandle } from './ConversationGallery';
 import { GalleryContext } from './galleryContext';
-import { echoInQueuePanel, hexParaRgb, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
+import { echoInQueuePanel, hexParaRgb, isHiddenCoordinationEvent, isInternalCoordReply, needsCoordPrefixBuffer, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
+import { useServers } from '../stores/servers';
+import { useCoordinationBeta } from '../stores/coordinationBeta';
+import { CoordinationFloat } from './CoordinationFloat';
 import { VisualTurnCard } from '../features/visual/VisualCard';
 import { dismissVisualPairs } from '../features/visual/store';
 import { LazyVisualCompareSheet } from '../features/visual/LazyCompareSheet';
@@ -117,6 +120,8 @@ interface Props {
   // A tela tem campo de mensagem: só então o menu da seleção oferece "Citar" (sem campo, a citação
   // iria para uma bandeja que ninguém envia).
   canQuote?: boolean;
+  /** Ativa o filtro e a pílula flutuante da Nova coordenação (somente no chat principal, nunca em arquivo/subagente). */
+  coordinationEnabled?: boolean;
 }
 
 const SEM_AGENTES: AgentRun[] = [];
@@ -157,9 +162,26 @@ export function MessageList({
   livePages = SEM_PAGINAS,
   visualPairs = SEM_PARES,
   canQuote = false,
+  coordinationEnabled = false,
 }: Props) {
   const codex = session?.provider === 'codex';
-  const visiblePreview = codex ? planDisplayText(preview) : preview;
+  const rawPreview = codex ? planDisplayText(preview) : preview;
+  const ensureCoordBeta = useCoordinationBeta((s) => s.ensureLoaded);
+  useEffect(() => {
+    if (!coordinationEnabled || !serverId) return;
+    const srv = useServers.getState().servers.find((x) => x.id === serverId);
+    ensureCoordBeta(srv);
+  }, [coordinationEnabled, serverId, ensureCoordBeta]);
+  const coordBeta = useCoordinationBeta((s) => (coordinationEnabled && serverId ? Boolean(s.enabledByServer[serverId]) : false));
+  const coordShowAll = useCoordinationBeta((s) => (coordinationEnabled && serverId && sessionName ? Boolean(s.showAllBySession[`${serverId}::${sessionName}`]) : false));
+  const filterChildChatter = coordinationEnabled && coordBeta && !coordShowAll;
+  const visiblePreview = filterChildChatter && rawPreview && (isInternalCoordReply(rawPreview) || needsCoordPrefixBuffer(rawPreview))
+    ? ''
+    : rawPreview;
+  const filteredEvents = useMemo(
+    () => (filterChildChatter ? events.filter((ev) => !isHiddenCoordinationEvent(ev)) : events),
+    [events, eventsRevision, filterChildChatter],
+  );
   const detail = useRef<ToolDetailHandle>(null);
   const pref = useAparencia((s) => s.pensamentoTools);
   const look = useAparencia((s) => s.ferramentas);
@@ -187,7 +209,9 @@ export function MessageList({
   const fixTrack = useRef(fixTracker());
   const fixes = useMemo(() => fixTrack.current(events, eventsRevision), [events, eventsRevision]);
   const projection = projectConversation(previous.current, {
-    events, eventsRevision, pref, merge: look === 'tree', everyRun, tasksEnabled: tarefasLigadas,
+    events: filteredEvents,
+    eventsRevision: eventsRevision !== undefined && filterChildChatter ? -eventsRevision - 1 : eventsRevision,
+    pref, merge: look === 'tree', everyRun, tasksEnabled: tarefasLigadas,
     pagesEnabled: !!sessionName, running: new Set(agentesRodando.map((a) => a.id)), queuePanel: hiddenQueue,
   });
   // Quando o tool_result da página entra no transcript, o cartão real toma o lugar do que esperava aqui.
@@ -327,14 +351,14 @@ export function MessageList({
   // Letras clicáveis só na última resposta, com o turno encerrado e campo para receber a escolha: é ela que espera.
   const letteredId = useMemo(() => {
     if (!canQuote || working) return null;
-    for (let i = events.length - 1; i >= 0; i--) {
-      const ev = events[i];
+    for (let i = filteredEvents.length - 1; i >= 0; i--) {
+      const ev = filteredEvents[i];
       if (ev.kind === 'assistant_msg') return isNoticeLine(ev) ? null : ev.id;
       if (ev.kind === 'user_msg' && !ev.id.startsWith('queued-') && !ev.id.startsWith('held:')) return null;
     }
     return null;
     // `eventsRevision`: o store pode trocar o conteúdo sem trocar a lista.
-  }, [events, eventsRevision, canQuote, working]);
+  }, [filteredEvents, eventsRevision, canQuote, working]);
   const problem = stateEvent?.problema;
   const headless = stateEvent?.headless ?? session?.headless;
   const rowLive = useMemo(() => ({ letteredId, working, canQuote, problem, headless, fixes }), [letteredId, working, canQuote, problem, headless, fixes]);
@@ -408,11 +432,11 @@ export function MessageList({
   // "Ir pro fim" (como o web): aparece com mais de uma tela entre o que se vê e o fim. Mensagem que
   // chega nesse meio-tempo muda o botão pra aviso, senão a conversa anda sem a pessoa saber.
   const [longeDoFim, setLongeDoFim] = useState(false);
-  const vistoAte = useRef(events.length);
+  const vistoAte = useRef(filteredEvents.length);
   useEffect(() => {
-    if (!longeDoFim) vistoAte.current = events.length;
-  }, [longeDoFim, events.length]);
-  const temNovas = longeDoFim && events.length > vistoAte.current;
+    if (!longeDoFim) vistoAte.current = filteredEvents.length;
+  }, [longeDoFim, filteredEvents.length]);
+  const temNovas = longeDoFim && filteredEvents.length > vistoAte.current;
   const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     let y = contentOffset.y;
@@ -622,6 +646,16 @@ export function MessageList({
       }
       accessibilityLabel={m.msg_aria_mensagens()}
     />
+    {coordinationEnabled && coordBeta && serverId && sessionName ? (
+      <CoordinationFloat
+        serverId={serverId}
+        sessionName={sessionName}
+        events={events}
+        preview={rawPreview}
+        bottomInset={bottomInset}
+        hasRightFloating={longeDoFim || Boolean(floating)}
+      />
+    ) : null}
     {longeDoFim || floating ? (
       <View style={[styles.corner, { bottom: bottomInset + theme.base.space[3] }]} pointerEvents="box-none">
       {floating}

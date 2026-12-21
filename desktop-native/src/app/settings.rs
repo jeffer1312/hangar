@@ -179,6 +179,7 @@ const BETA_ROWS: &[(&str, Option<&str>)] = &[
     ("settings_conversation_beta", Some("settings_conversation_beta_hint")),
     ("settings_code_mode", Some("settings_code_mode_hint")),
     ("settings_ardia_beta", Some("settings_ardia_beta_hint")),
+    ("settings_coordination_beta", Some("settings_coordination_beta_hint")),
     ("settings_auto_browser_login", Some("settings_auto_browser_login_desc")),
 ];
 
@@ -188,6 +189,7 @@ const BETA_ROWS: &[(&str, Option<&str>)] = &[
     ("settings_conversation_beta", Some("settings_conversation_beta_hint")),
     ("settings_code_mode", Some("settings_code_mode_hint")),
     ("settings_ardia_beta", Some("settings_ardia_beta_hint")),
+    ("settings_coordination_beta", Some("settings_coordination_beta_hint")),
 ];
 
 /// Linhas das outras páginas prontas, no mesmo formato.
@@ -534,6 +536,12 @@ pub(super) struct SettingsUi {
     session_options_saving: Option<u64>,
     /// Conversa nova escolhida aqui que o servidor daquela conexão ainda não recebeu.
     conversation_pending: Option<(u64, bool)>,
+    /// Flag Beta "Nova coordenação" no servidor (`/api/coordination/beta`), por conexão; `None` dentro = ainda lendo.
+    coordination_beta: Option<(u64, Option<bool>)>,
+    /// Falha na leitura ou gravação da Nova coordenação, mostrada na linha dela na página Beta.
+    pub(super) coordination_beta_error: Option<String>,
+    /// Conexão com gravação da Nova coordenação em voo.
+    coordination_beta_saving: Option<u64>,
     /// Estado do Ardia (Beta) no servidor (`GET /api/ardia`), por conexão; `None` dentro = carregando.
     ardia_status: Option<(u64, Option<beta_page::ArdiaStatus>)>,
     /// Erro da última consulta, gravação ou instalação do Ardia, mostrado na linha do Beta.
@@ -699,7 +707,7 @@ impl SettingsUi {
         }));
         Self { navigation: Default::default(), sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
             accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
-            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), bench: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, ardia_status: None, ardia_error: None, ardia_saving: None, ardia_poll: None, ardia_seq: 0, _subscriptions: subscriptions,
+            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), bench: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, ardia_status: None, ardia_error: None, ardia_saving: None, ardia_poll: None, ardia_seq: 0, coordination_beta: None, coordination_beta_error: None, coordination_beta_saving: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }
 

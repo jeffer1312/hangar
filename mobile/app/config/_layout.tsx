@@ -22,6 +22,7 @@ export default function ConfigLayout() {
       <Stack.Screen name="voice" options={{ title: m.native_settings_page_voice() }} />
       <Stack.Screen name="api-keys" options={{ title: m.api_keys_title() }} />
       <Stack.Screen name="cofre" options={{ title: m.vault_app_title() }} />
+      <Stack.Screen name="beta" options={{ title: m.native_settings_page_beta() }} />
     </Stack>
   );
 }

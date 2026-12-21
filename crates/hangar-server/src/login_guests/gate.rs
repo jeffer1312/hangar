@@ -24,6 +24,7 @@ const GLOBAL: &[(&str, &str)] = &[
     ("GET", "/api/providers"),
     ("GET", "/api/session-defaults"),
     ("GET", "/api/session-options"),
+    ("GET", "/api/coordination/beta"),
     ("GET", "/api/news"),
     ("GET", "/api/manual"),
     ("GET", "/api/update/notes"),

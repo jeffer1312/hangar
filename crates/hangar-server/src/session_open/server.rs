@@ -684,7 +684,8 @@ async fn decide_adopting(st: &Arc<AppState>, host: &ServerHost, request: &Sessio
     if !super::open::opens_here(&resolved.spec) { return Decision::NotOurs; }
     let message = initial_message(MessageContext::current(), caller, resolved.initial_prompt.as_deref(), false);
     let (provider, terminal) = (resolved.spec.provider.name(), resolved.spec.surface == super::Surface::Terminal);
-    let child_line = child_of.is_some_and(|parent| super::prefix_child_line(&mut resolved, parent));
+    let verified_coord = crate::coordination_beta::enabled(st);
+    let child_line = child_of.is_some_and(|parent| super::prefix_child_line_for(&mut resolved, parent, verified_coord));
     if let super::Account::Codex { account_id } = &resolved.spec.account {
         match codex_preparation(st,account_id).await {
             Ok(warning) => resolved.warnings.extend(warning),

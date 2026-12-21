@@ -9761,5 +9761,16 @@ Decisão aprovada pelo dono:
 - **Insistir antes de desistir (`RULES` e `OWNER_ACTS`):** continuar evitando leituras de integrações externas à toa antes de agir em pedidos diretos, mas antes de responder "não consigo", "não sei" ou devolver dúvida técnica, consultar `hangar_help`, `accounts`/`machines`/`sessions`, o diário e código/sessões (`remote_list`/`remote_read`/`fleet_search`/`session_read`), sempre informando o que tentou, onde consultou e o motivo concreto quando houver bloqueio real.
 - **Esforço único nas configurações (`Settings::effort`, `EFFORT_API = 60`, `CLIENT_API = 60`):** valores `None` (padrão do motor), `"low"`, `"medium"`, `"high"` e `"max"`; repassado para Claude via `--effort` (`dream::cli::Spec::effort`) e para Codex via `-c model_reasoning_effort=...` (`"max"` mapeado para `"xhigh"`); ignorado sem erro no Antigravity ACP. Controle segmentado em Configurações › Assistente no desktop nativo (`assistant_page.rs`) e no app Expo (`AssistantPage.tsx`), exibido apenas em servidores `>= EFFORT_API`.
 
+## Nova coordenação (Beta): verificação pela coordenadora, supressão de push e gate no Stop (20/12/2026)
+
+Antes, a sessão coordenadora recebia retornos das filhas ligadas como mensagens comuns na timeline principal, frequentemente repetia afirmações técnicas sem verificar em fonte real, e disparava push de "Terminou" no celular a cada retorno intermediário.
+
+Decisão aprovada pelo dono (revisada em 2 rodadas adversariais):
+- **Flag de Beta em arquivo próprio (`~/.hangar/coordination-beta.json`, `GET`/`PUT /api/coordination/beta`):** fora do `session-options.json` (que usa `deny_unknown_fields`), mantendo compatibilidade de rollback com versões anteriores do servidor; desligado por padrão.
+- **Protocolo e enriquecimento na máquina do pai (`hangar-delegation::coord_marker`, `groups::coord_parent`):** retornos da filha levam canal `[filha]` (`[de: <filha>] [filha]`); na chegada ao pai (local em `write_input_entry` e remoto em `POST /api/sessions/{name}/input`), injeta-se uma vez por vida a regra curta de verificação/anti-eco (fora de grupos `orq`) e o rodapé honesto das filhas ainda ativas localmente (`ativas aqui`). Coordenadora aninhada devolve `Refusal::InternalTurn` sem gravar `returned_key` quando o turno termina em `[coord-interno]`.
+- **Supressão de push sem matar o "Terminou" final (`push/watch.rs` e `push/watch/finished.rs`):** suprime apenas quando a última resposta começa com `[coord-interno]` (nunca só porque há filhas ativas, preservando respostas diretas ao dono), **antes** de consumir a série, e grava `coord_suppressed` em `push-watch.json` para liberar o piso de 45 s na entrega final seguinte mesmo após `SERIES_GAP` ou reinício.
+- **Gate mecânico no hook `Stop` (`hangar-delegation::verification`):** cobre Claude Code (`state-hook`), Codex (`coord-stop-hook` em `codex_hooks.rs`) e Antigravity (`agy-state-hook`). Só bloqueia uma vez por turno (com trava anti-loop + `stop_hook_active`) quando há afirmação técnica no retorno `[filha]` e a coordenadora encerra sem `[coord-interno]`, sem corrigir a filha, sem perguntar ao dono e sem nenhuma verificação local real (excluindo `session_read`, `child_status`, `sessions` e `Bash` rodando `hangar-send`).
+
+
 
 

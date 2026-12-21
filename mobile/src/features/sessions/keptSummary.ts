@@ -1,7 +1,8 @@
 import {
-  freshRowSummary, isFallenSession, keepRowSummary, pruneRowSummaries, readRowSummary, rowSummaryKey,
-  type AggSession, type KeptRowSummary, type RowSummary,
+  freshRowSummary, isFallenSession, keepRowSummary, pruneRowSummaries, readRowSummary, rowSummaryKey, shownState,
+  type AggSession, type KeptRowSummary, type RowSummary, type RowSummaryOptions,
 } from '@hangar/core';
+import { useCoordinationBeta } from '../../stores/coordinationBeta';
 
 // Última segunda linha exibida de cada sessão viva: evita que o card encolha e volte a crescer quando
 // atividade/rótulo/resposta some entre uma etapa e outra, inclusive quando a linha desmonta no scroll.
@@ -11,6 +12,24 @@ const kept = new Map<string, KeptRowSummary>();
 // Espelho puro da preferência `current_tool`, atualizado por `stores/rowOptions` para não acoplar
 // `stores/sessions` ao módulo nativo `prefs` (MMKV).
 let currentToolEnabled = false;
+
+function summaryOptions(session: Pick<AggSession, 'serverId' | 'name'>, options: { current_tool: boolean }): RowSummaryOptions {
+  const beta = useCoordinationBeta.getState();
+  if (beta.enabledByServer[session.serverId] !== true) return options;
+  return { ...options, coordination: true, waitingChildren: beta.waitingByParent[`${session.serverId}::${session.name}`] ?? 0 };
+}
+
+// "Aguardando N filhas" é estado vivo: não vira a linha guardada, que segue sendo a última resposta real.
+function waitingNow(session: Pick<AggSession, 'state' | 'awaiting_reply'>, options: RowSummaryOptions): boolean {
+  return !!options.coordination && (options.waitingChildren ?? 0) > 0 && shownState(session) === 'idle';
+}
+
+/** A linha é memoizada: assina o Beta e as filhas ativas da coordenadora para redesenhar quando mudam. */
+export function useCoordinationSummary(session: Pick<AggSession, 'serverId' | 'name'>): number {
+  return useCoordinationBeta((st) => (st.enabledByServer[session.serverId] === true
+    ? st.waitingByParent[`${session.serverId}::${session.name}`] ?? 0
+    : -1));
+}
 
 export function setKeptSummaryCurrentTool(enabled: boolean): void {
   if (!enabled && currentToolEnabled) {
@@ -26,7 +45,10 @@ export function setKeptSummaryCurrentTool(enabled: boolean): void {
  */
 export function readSessionSummary(session: AggSession, options: { current_tool: boolean }): RowSummary | null {
   if (session.state === 'dead' || isFallenSession(session)) return null;
-  return readRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, options), clearSignal(session));
+  const summaryOpts = summaryOptions(session, options);
+  const fresh = freshRowSummary(session, summaryOpts);
+  if (waitingNow(session, summaryOpts)) return fresh;
+  return readRowSummary(kept, rowSummaryKey(session), session.jsonl, fresh, clearSignal(session));
 }
 
 // Só o Antigravity volta a `jsonl: null` com `tracked: false` num `/clear`; nos outros é um vão passageiro.
@@ -37,13 +59,17 @@ function clearSignal(session: Pick<AggSession, 'provider' | 'tracked'>): boolean
 export type TrackedSummarySession = Pick<
   AggSession,
   'serverId' | 'name' | 'state' | 'problema' | 'question' | 'label' | 'last_reply' | 'current_tool' | 'jsonl' | 'tracked' | 'provider'
+  | 'linked_by' | 'awaiting_reply'
 > & { outside?: unknown };
 
 /**
  * Atualiza o cache para uma sessão viva e devolve a segunda linha resultante.
  */
 export function keepSessionSummary(session: TrackedSummarySession, options: { current_tool: boolean }): RowSummary | null {
-  return keepRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, options), clearSignal(session));
+  const summaryOpts = summaryOptions(session, options);
+  const fresh = freshRowSummary(session, summaryOpts);
+  if (waitingNow(session, summaryOpts)) return fresh;
+  return keepRowSummary(kept, rowSummaryKey(session), session.jsonl, fresh, clearSignal(session));
 }
 
 /**
@@ -58,6 +84,14 @@ export function trackSessionSummaries(
 ): void {
   const live = rows.filter((row) => row.state !== 'dead' && !isFallenSession(row));
   pruneRowSummaries(kept, live, answeredServerIds, knownServerIds);
+  const waiting: Record<string, number> = {};
+  for (const row of live) {
+    const state = shownState(row);
+    if (!row.linked_by || (state !== 'working' && state !== 'awaiting_input')) continue;
+    const parent = `${row.serverId}::${row.linked_by}`;
+    waiting[parent] = (waiting[parent] ?? 0) + 1;
+  }
+  useCoordinationBeta.getState().setWaitingChildren(waiting);
   for (const row of live) {
     keepSessionSummary(row, options);
   }

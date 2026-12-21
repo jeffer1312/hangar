@@ -145,6 +145,8 @@ export const SERVER_PAGES: SettingsPageEntry[] = [
   { route: '/config/placement', page: 'placement', scope: 'server', title: m.native_settings_page_placement,
     rows: [m.native_placement_when, m.native_placement_limits, m.native_placement_projects, m.native_placement_schedules, m.native_placement_clone] },
   { route: '/config/advanced', page: 'advanced', scope: 'server', title: m.native_settings_page_advanced, rows: [] },
+  { route: '/config/beta', page: 'beta', scope: 'server', title: m.native_settings_page_beta,
+    rows: [m.native_settings_coordination_beta] },
 ];
 
 /** `benchAvailable`: a Bancada é de uso específico e só aparece no servidor que já a usa (o `available` do evento `bench`). */

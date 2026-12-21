@@ -30,7 +30,7 @@ import { AskFill } from '../../ui/AskFill';
 import { accountChip } from './accountChip';
 import { useRowView, type RowFlash } from '../../stores/rowLayout';
 import { lookOf, moreParts, RowLines, type Parts } from './rowParts';
-import { readSessionSummary } from './keptSummary';
+import { readSessionSummary, useCoordinationSummary } from './keptSummary';
 import { MachineMovePhase } from '../machineMove/MachineMovePhase';
 import { machineNameOf, moveBackHere } from '../machineMove/machines';
 
@@ -129,6 +129,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const foraNome = fora ? pairShownName(fora) : '';
   const pares = useMemo(() => (fora ? [] : pairExternals(s)), [s, fora]);
   const reviewSummary = useWorkReviewSummary(s.serverId, s.name);
+  useCoordinationSummary(s);
   const reviewBadge = fora ? null : rowReviewBadge(reviewSummary);
   const subagentsCount = fora ? 0 : subagents?.count ?? 0;
   const subagentsLabel = subagentsCount > 0 ? subagentsCountLabel(subagentsCount) : null;

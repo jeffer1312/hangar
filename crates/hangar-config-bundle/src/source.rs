@@ -47,6 +47,7 @@ pub const OWN_HOOKS: &[&str] = &[
     "preview-hook",
     "nav-hook",
     "askq-capture",
+    "coord-stop-hook",
     "pair-context",
     "guard-tmux",
     "kimi-state-hook",

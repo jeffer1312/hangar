@@ -114,6 +114,9 @@ pub struct Memory {
     #[serde(default)] pub last_idle: BTreeMap<String, f64>,
     #[serde(default)] pub stalled: BTreeSet<String>,
     #[serde(default)] pub limited: BTreeSet<String>,
+    /// Sessões com push de término suprimido por resposta `[coord-interno]`: na próxima entrega final
+    /// real, libera o piso `finish_min_seconds` mesmo após `SERIES_GAP` ou reinício do servidor.
+    #[serde(default)] pub coord_suppressed: BTreeSet<String>,
     /// Vivas na varredura anterior desta execução: nome → chave da conversa. Fica fora do disco: quem
     /// não voltou depois do reinício (reboot, restauração em curso) não vira "caiu" em massa.
     #[serde(skip)] pub seen: BTreeMap<String, Option<String>>,
@@ -145,7 +148,11 @@ impl Memory {
     }
 
     /// A sessão morreu: a série dela acaba.
-    pub fn forget(&mut self, sid: &str) { self.started.remove(sid); self.last_idle.remove(sid); }
+    pub fn forget(&mut self, sid: &str) {
+        self.started.remove(sid);
+        self.last_idle.remove(sid);
+        self.coord_suppressed.remove(sid);
+    }
 
     /// Uma varredura da lista: o que avisar (nome, aviso) e o que liberar.
     pub fn sweep(&mut self, rows: &[SweepRow], notify_dead: bool) -> Vec<(String, Notice)> {
@@ -337,7 +344,9 @@ pub fn undelivered(claude: &Path, name: &str) -> bool {
 /// de `list::reply::orq_groups`.
 pub fn awaits_choice(row: &hangar_api::session::SessionRow, scanned: Option<Option<&str>>, orq: &[String]) -> bool {
     match scanned {
-        Some(reply) => reply.is_some_and(hangar_api::lettered::awaits_reply) && crate::list::reply::may_await(row, orq),
+        Some(reply) => reply.is_some_and(|text| {
+            !hangar_delegation::coord_marker::is_internal_reply(text) && hangar_api::lettered::awaits_reply(text)
+        }) && crate::list::reply::may_await(row, orq),
         None => row.awaiting_reply,
     }
 }
@@ -487,11 +496,26 @@ impl Watch {
                 _ => tracing::warn!(code = "push_finished_scan_failed", "terminou: transcript ilegível; aviso sai mesmo assim"),
             }
         }
+        // Resposta interna da coordenadora (`[coord-interno]`): suprime ANTES de consumir a série, para que
+        // o turno final posterior não caia no tempo mínimo de término nem perca a série após `SERIES_GAP`.
+        let settled_reply = reply.as_deref().or_else(|| row.as_ref().and_then(|r| r.last_reply.as_deref()));
+        if crate::coordination_beta::enabled(&self.st)
+            && settled_reply.is_some_and(hangar_delegation::coord_marker::is_internal_reply)
         {
+            {
+                let mut m = self.memory.lock().unwrap_or_else(|e| e.into_inner());
+                if m.started.get(&sid) != Some(&started) { return; }
+                m.coord_suppressed.insert(sid.clone());
+            }
+            self.persist();
+            return;
+        }
+        let bypass_min = {
             let mut m = self.memory.lock().unwrap_or_else(|e| e.into_inner());
             if m.started.get(&sid) != Some(&started) { return; }
             m.started.remove(&sid);
-        }
+            m.coord_suppressed.remove(&sid)
+        };
         self.persist();
         let Some(row) = row else {
             tracing::warn!(code = "push_finished_row_missing", "terminou: sessão fora da lista; aviso não saiu");
@@ -509,7 +533,11 @@ impl Watch {
             Ok(values) => values,
             Err(code) => {source.failure(&sid, &code); return;}
         };
-        let allowed = finished::permitted(&enabled, &minimum, idle_ts - started);
+        let allowed = match finished::permitted(&enabled, &minimum, idle_ts - started) {
+            Ok(true) => Ok(true),
+            Ok(false) if bypass_min => finished::permitted(&enabled, &serde_json::json!(0), idle_ts - started),
+            other => other,
+        };
         crate::orchestration::codec::discard(enabled);
         crate::orchestration::codec::discard(minimum);
         match allowed {
