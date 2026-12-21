@@ -350,6 +350,14 @@ impl Assistant {
         }
     }
 
+    /// A rodada lê dado do dono que o MCP não vê (a pasta interna do motor): a resposta do WhatsApp a quem não é o dono vira
+    /// cartão.
+    pub(crate) fn mark_owner_data_read(&self, round_id: &str) {
+        if let Some(grant) = self.rounds().get(round_id) {
+            grant.guards.owner_data_read.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// Liga ou desliga, para a tentativa em curso, a regra de que toda ação vira cartão.
     pub(crate) fn set_cards_only(&self, round_id: &str, on: bool) {
         if let Some(grant) = self.rounds().get(round_id) {

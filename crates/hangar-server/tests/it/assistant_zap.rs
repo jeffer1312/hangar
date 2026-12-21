@@ -23,14 +23,18 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
+use futures_util::future::BoxFuture;
 use futures_util::stream::{self, StreamExt as _};
-use hangar_api::assistant::{AgentMessage, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings};
+use hangar_api::assistant::{AgentMessage, EngineProvider, EngineSlot, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings};
 use hangar_assistant::zap::Decision;
 use hangar_assistant::{DispatchHandle, Dispatcher, Error, Host, HostFuture, MESSAGES_MAX, RoundOutcome, Store};
+use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round_from};
 use hangar_server::assistant::zap::{
-    ApprovalDesk, FAILED_ROUND_RETRY, INBOX_RETRY, OwnerNotice, ROUND_FAILURES_MAX, ReplyFailure, TEXT_MAX, WithZap, ZapBridge,
-    forward_post,
+    ApprovalDesk, FAILED_ROUND_RETRY, INBOX_RETRY, OwnerAsks, OwnerNotice, PendingAsk, QUIET_RECHECK, ROUND_FAILURES_MAX, ReplyFailure,
+    TEXT_MAX, WithZap, ZapBridge, forward_post,
 };
+use hangar_server::claude_p::Output;
+use hangar_server::dream::cli::Failure;
 use hangar_server::routes::AppState;
 use hangar_zap::{Backoff, Endpoint, ListenerOptions, Pause, ZapClient};
 use serde_json::{Value, json};
@@ -77,8 +81,10 @@ struct Shared {
     sse: Mutex<Option<mpsc::UnboundedSender<Bytes>>>,
     /// Quantos `/agente/enviar` seguidos respondem 503 antes do primeiro que passa.
     failing_sends: AtomicUsize,
-    /// Quantos `/agente/enviar` seguidos o WhatsApp recusa (502).
+    /// Quantos `/agente/enviar` seguidos respondem 502 (o zap dá 502 também quando a mensagem pode ter saído).
     refusing_sends: AtomicUsize,
+    /// Quantos `/agente/assumir` seguidos assumem o pedido e respondem 503, como a resposta que se perdeu no prazo.
+    lost_claims: AtomicUsize,
     /// Quantos `GET /automacao` seguidos respondem 503.
     failing_states: AtomicUsize,
     /// Quantos `/agente/assumir` seguidos respondem 503.
@@ -203,7 +209,9 @@ fn respond(shared: &Shared, call: &Call, query: &str, headers: &HeaderMap) -> Re
             let mut pending = shared.pending.lock().unwrap();
             let before = pending.len();
             pending.retain(|e| e["seq"].as_i64() != seq);
-            if pending.len() < before {
+            if pending.len() < before && fail_once(&shared.lost_claims) {
+                json(StatusCode::SERVICE_UNAVAILABLE, serde_json::json!({"erro": "prazo"}))
+            } else if pending.len() < before {
                 json(StatusCode::OK, fixture("agente-ok.json"))
             } else {
                 json(StatusCode::CONFLICT, fixture("agente-erro-conflito.json"))
@@ -763,9 +771,10 @@ async fn zap_reply_sent_again_after_a_dropped_send_keeps_the_key() {
     s.bridge.disconnect().await;
 }
 
-/// O WhatsApp recusou a resposta (502): ela não sai de novo com a mesma chave, o pedido conclui com falha e o dono sabe.
+/// O zap respondeu 502 ao envio, que ele dá também quando a mensagem pode ter saído: ela não sai de novo (nem com outra
+/// chave), o pedido conclui como incerto e o dono é avisado para conferir na conversa.
 #[tokio::test]
-async fn zap_reply_refused_by_whatsapp_is_not_sent_again_and_tells_the_owner() {
+async fn zap_reply_with_a_502_may_have_left_is_not_sent_again_and_tells_the_owner_to_check() {
     let fake = FakeZap::start(vec![direct(18)]).await;
     fake.shared.refusing_sends.store(1, Ordering::SeqCst);
     let (pause, _waited, release) = gated_pause();
@@ -775,11 +784,13 @@ async fn zap_reply_refused_by_whatsapp_is_not_sent_again_and_tells_the_owner() {
     delivered(&s.bridge, 18, "H1").await;
 
     let sent = s.bridge.reply("r1", &other_message(18, "H1"), "Já te respondo.").await;
-    assert!(matches!(sent, Err(ReplyFailure::NotSent(_))), "{sent:?}");
-    assert_eq!(fake.calls_to("/agente/enviar").len(), 1, "a recusa do WhatsApp não sai de novo");
-    assert_eq!(finished(&fake.calls_to("/agente/concluir"), "falha"), BTreeSet::from([18]));
+    assert!(matches!(sent, Err(ReplyFailure::Uncertain(_))), "o 502 não prova que nada saiu: {sent:?}");
+    assert_eq!(fake.calls_to("/agente/enviar").len(), 1, "o que pode ter saído não sai de novo");
+    let finishes = fake.calls_to("/agente/concluir");
+    assert_eq!(finished(&finishes, "incerto"), BTreeSet::from([18]));
+    assert!(finished(&finishes, "falha").is_empty(), "{finishes:?}");
     let notice = tokio::time::timeout(CEILING, s.notices.recv()).await.expect("aviso ao dono").unwrap();
-    assert!(notice.contains(OTHER), "{notice}");
+    assert!(notice.contains(OTHER) && notice.contains("pode ter saído") && notice.contains("confira na conversa"), "{notice}");
     s.bridge.disconnect().await;
 }
 
@@ -922,6 +933,177 @@ async fn zap_post_with_notify_goes_to_the_owner_only_with_the_option_on() {
     assert_eq!(sends.len(), 1, "{sends:?}");
     assert_eq!((&sends[0].body["chave"], &sends[0].body["para"], &sends[0].body["texto"]),
         (&Value::from("hangar-post-m2"), &Value::from(OWNER), &Value::from("PR aprovado")));
+    server.abort();
+    s.bridge.disconnect().await;
+}
+
+/// O primeiro assumir chegou ao zap e a resposta se perdeu (503): o 409 da nova tentativa é o mesmo gateway que já o tem, e
+/// a resposta sai e conclui uma vez.
+#[tokio::test]
+async fn zap_claim_whose_answer_was_lost_counts_as_claimed_on_the_retry() {
+    let fake = FakeZap::start(vec![direct(18)]).await;
+    fake.shared.lost_claims.store(1, Ordering::SeqCst);
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    delivered(&s.bridge, 18, "H1").await;
+
+    let sent = s.bridge.reply("r1", &other_message(18, "H1"), "Já te respondo.").await;
+    assert!(sent.is_ok(), "{sent:?}");
+    assert_eq!(fake.calls_to("/agente/assumir").len(), 2, "uma nova tentativa");
+    assert_eq!(fake.calls_to("/agente/enviar").len(), 1);
+    assert_eq!(finished(&fake.calls_to("/agente/concluir"), "concluida"), BTreeSet::from([18]));
+    s.bridge.disconnect().await;
+}
+
+/// Os pedidos de decisão no lugar do banco, com o horário de silêncio das 22:00 às 07:00 no relógio do teste.
+struct FakeAsks {
+    clock: Arc<Mutex<DateTime<Utc>>>,
+    open: Mutex<Vec<PendingAsk>>,
+    asked: Mutex<Vec<String>>,
+    marked: Notify,
+}
+
+impl OwnerAsks for FakeAsks {
+    fn quiet(&self) -> HostFuture<'_, bool> {
+        let hour = chrono::Timelike::hour(&*self.clock.lock().unwrap());
+        Box::pin(async move { !(7..22).contains(&hour) })
+    }
+
+    fn unasked(&self) -> HostFuture<'_, Vec<PendingAsk>> {
+        let asked = self.asked.lock().unwrap().clone();
+        let open: Vec<PendingAsk> = self.open.lock().unwrap().iter().filter(|ask| !asked.contains(&ask.card)).cloned().collect();
+        Box::pin(async move { open })
+    }
+
+    fn mark_asked<'a>(&'a self, card: &'a str) -> HostFuture<'a, ()> {
+        self.asked.lock().unwrap().push(card.to_owned());
+        self.marked.notify_waiters();
+        Box::pin(async {})
+    }
+}
+
+impl FakeAsks {
+    async fn wait_asked(&self, cards: &[&str]) {
+        let wait = async {
+            loop {
+                let marked = self.marked.notified();
+                tokio::pin!(marked);
+                marked.as_mut().enable();
+                if *self.asked.lock().unwrap() == cards {
+                    return;
+                }
+                marked.await;
+            }
+        };
+        tokio::time::timeout(CEILING, wait).await.unwrap_or_else(|_| panic!("avisados {:?}", self.asked.lock().unwrap()));
+    }
+}
+
+fn ask(card: &str, code: &str) -> PendingAsk {
+    PendingAsk { card: card.into(), code: code.into(), preview: format!("Responder ao pedido do cartão {card}") }
+}
+
+/// A espera do teste que anda o relógio do teste: cada pedido de espera é contado, soma no relógio e só solta com `release`.
+fn clock_pause(clock: Arc<Mutex<DateTime<Utc>>>) -> (Pause, mpsc::UnboundedReceiver<Duration>, Arc<Semaphore>) {
+    let (waits, waited) = mpsc::unbounded_channel();
+    let release = Arc::new(Semaphore::new(0));
+    let gate = release.clone();
+    let pause: Pause = Arc::new(move |wait| {
+        let (waits, gate, clock) = (waits.clone(), gate.clone(), clock.clone());
+        Box::pin(async move {
+            let _ = waits.send(wait);
+            gate.acquire().await.expect("teste vivo").forget();
+            *clock.lock().unwrap() += chrono::Duration::from_std(wait).unwrap();
+        })
+    });
+    (pause, waited, release)
+}
+
+/// No horário de silêncio o pedido de decisão espera e sai quando ele acaba, só para o cartão que continua aberto; a ligação
+/// seguinte ao zap (a subida do servidor) manda o que ainda não foi avisado, e o avisado não sai de novo.
+#[tokio::test]
+async fn zap_approval_ask_waits_for_the_quiet_hours_and_survives_a_reconnect() {
+    let fake = FakeZap::start(Vec::new()).await;
+    let clock = Arc::new(Mutex::new(DateTime::parse_from_rfc3339("2026-12-15T06:58:00Z").unwrap().with_timezone(&Utc)));
+    let asks = Arc::new(FakeAsks { clock: clock.clone(), open: Mutex::new(vec![ask("c1", "A2"), ask("c2", "B2")]), asked: Mutex::default(),
+        marked: Notify::new() });
+    let (pause, mut waited, release) = clock_pause(clock);
+    let s = setup(on(), RoundStatus::Done, pause);
+    s.bridge.set_asks(asks.clone());
+    s.connect(&fake).await;
+
+    let wait = tokio::time::timeout(CEILING, waited.recv()).await.expect("o silêncio segura o pedido");
+    assert_eq!(wait, Some(QUIET_RECHECK));
+    assert!(fake.calls_to("/agente/enviar").is_empty(), "nada sai no silêncio");
+    // O dono decidiu o c2 pelo app enquanto o silêncio segurava o pedido.
+    asks.open.lock().unwrap().retain(|ask| ask.card != "c2");
+    release.add_permits(1000);
+    asks.wait_asked(&["c1"]).await;
+    let sends = fake.calls_to("/agente/enviar");
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert_eq!((&sends[0].body["chave"], &sends[0].body["para"]), (&Value::from("hangar-ask-c1"), &Value::from(OWNER)));
+    assert!(sends[0].body["texto"].as_str().unwrap().contains("1 A2"), "{sends:?}");
+
+    s.bridge.disconnect().await;
+    asks.open.lock().unwrap().push(ask("c3", "C2"));
+    s.connect(&fake).await;
+    asks.wait_asked(&["c1", "c3"]).await;
+    let keys: Vec<Value> = fake.calls_to("/agente/enviar").iter().map(|c| c.body["chave"].clone()).collect();
+    assert_eq!(keys, [Value::from("hangar-ask-c1"), Value::from("hangar-ask-c3")], "o avisado não sai de novo");
+    s.bridge.disconnect().await;
+}
+
+/// Motor Antigravity que, como o `agy`, chama o `zap_reply` antes de qualquer linha chegar ao servidor.
+struct AgyReplier {
+    addr: SocketAddr,
+    answer: Mutex<Option<Value>>,
+}
+
+impl Executor for AgyReplier {
+    fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
+        Box::pin(async move {
+            assert_eq!(attempt.engine.provider, EngineProvider::Antigravity);
+            let mut round = RoundMcp::open(self.addr, attempt.mcp.token).await;
+            let answer = round.call("zap_reply", json!({"seq": 18, "text": "Sua reunião é às 15h."})).await;
+            *self.answer.lock().unwrap() = Some(answer);
+            Ok(Output { code: 0, stdout: String::new(), stderr: String::new() })
+        })
+    }
+
+    fn quotas(&self, _fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn machine(&self) -> BoxFuture<'_, Machine> {
+        Box::pin(async { Machine::default() })
+    }
+}
+
+/// O `agy` lê a pasta interna dele sem o servidor ver: na rodada Antigravity, a resposta a quem não é o dono vira cartão
+/// mesmo sem nenhuma leitura pelo MCP, e nada sai para a pessoa.
+#[tokio::test(flavor = "multi_thread")]
+async fn zap_antigravity_round_turns_the_reply_to_someone_else_into_a_card() {
+    let fake = FakeZap::start(vec![direct(18)]).await;
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    delivered(&s.bridge, 18, "H1").await;
+    let (_dir, state, addr, server) = served_state().await;
+    state.assistant.set_zap(&s.bridge);
+    let now = DateTime::parse_from_rfc3339("2026-12-15T09:00:00-03:00").unwrap().with_timezone(&Utc);
+    let agy = Settings { engines: vec![EngineSlot { provider: EngineProvider::Antigravity, account: None, model: String::new() }], ..on() };
+    state.assistant.store(&state.hangar_dir).unwrap().save_settings(agy, now).unwrap();
+    let executor = AgyReplier { addr, answer: Mutex::default() };
+
+    let origin = RoundOrigin::Whatsapp { messages: vec![other_message(18, "H1")] };
+    run_round_from(&state, &executor, RoundTrigger::Manual, None, Some(origin), now).await.unwrap();
+    let answer = executor.answer.lock().unwrap().clone().expect("o motor chamou o zap_reply");
+    assert!(answer["structuredContent"]["card_id"].is_string(), "virou cartão: {answer}");
+    let sends = fake.calls_to("/agente/enviar");
+    assert!(!sends.iter().any(|c| c.body["para"] == OTHER), "nada sai para a pessoa sem o dono aprovar: {sends:?}");
     server.abort();
     s.bridge.disconnect().await;
 }

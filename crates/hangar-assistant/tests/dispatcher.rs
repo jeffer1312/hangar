@@ -337,3 +337,46 @@ async fn dispatcher_new_request_on_a_seq_in_the_round_is_refused() {
     s.gate.add_permits(10);
     no_more_calls(&mut s.calls).await;
 }
+
+fn owner_message(seq: i64, text: &str) -> AgentMessage {
+    AgentMessage { owner: true, contact: "5511999990002@s.whatsapp.net".into(), ..message(seq, text) }
+}
+
+/// Decisão 3: a mensagem de quem não é o dono, ou de grupo, tem rodada só dela, sem o pedido do dono; o dono, na conversa
+/// direta, tem a dele. Nenhuma mensagem se perde.
+#[tokio::test(start_paused = true)]
+async fn dispatcher_third_party_messages_run_in_a_round_of_their_own() {
+    let now = at("2026-12-15T09:00:00-03:00");
+    let mut s = setup(now);
+    let (handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
+    let group = AgentMessage { group: true, ..owner_message(20, "resuma a mesa") };
+    for item in [owner_message(18, "e a agenda?"), message(19, "resuma o dia"), group.clone()] {
+        handle.enqueue_message(item).unwrap();
+    }
+    s.gate.add_permits(10);
+    tokio::spawn(dispatcher.run());
+
+    assert_eq!(next_call(&mut s.calls).await, Some((RoundTrigger::Manual, None, whatsapp(vec![owner_message(18, "e a agenda?")]))));
+    let third = next_call(&mut s.calls).await.expect("a rodada de terceiros");
+    assert_eq!(third.2, whatsapp(vec![message(19, "resuma o dia"), group]));
+    no_more_calls(&mut s.calls).await;
+}
+
+/// A agendada leva o contexto do dono: a mensagem de terceiro espera a rodada só dela, logo depois.
+#[tokio::test(start_paused = true)]
+async fn dispatcher_scheduled_round_leaves_third_party_messages_for_their_own_round() {
+    let mut s = setup(at("2026-12-15T11:00:20-03:00"));
+    let scheduled = s.store.start_round(RoundTrigger::Schedule, None, at("2026-12-15T08:00:00-03:00")).unwrap();
+    s.store.finish_round(&scheduled.id, RoundStatus::Done, None, Vec::new(), at("2026-12-15T08:05:00-03:00")).unwrap();
+    let (handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
+    handle.enqueue_message(message(19, "resuma o dia")).unwrap();
+    handle.enqueue_message(owner_message(18, "e a agenda?")).unwrap();
+    s.gate.add_permits(10);
+    tokio::spawn(dispatcher.run());
+
+    let first = next_call(&mut s.calls).await.expect("a agendada");
+    assert_eq!((first.0, first.2), (RoundTrigger::Schedule, whatsapp(vec![owner_message(18, "e a agenda?")])));
+    let second = next_call(&mut s.calls).await.expect("a de terceiros");
+    assert_eq!((second.0, second.2), (RoundTrigger::Manual, whatsapp(vec![message(19, "resuma o dia")])));
+    no_more_calls(&mut s.calls).await;
+}

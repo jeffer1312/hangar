@@ -990,7 +990,7 @@ impl Handler {
         }
         self.st.assistant.mark_acting(&round.id);
         let key = hangar_assistant::zap::notify_key(&round.id, &text);
-        bridge.notify_owner(&key, &text).await.map_err(|reason| format!("zap_notify_failed: {reason}"))?;
+        bridge.notify_owner(&key, &text).await.map_err(|failure| format!("zap_notify_failed: {failure}"))?;
         self.st.assistant.record_action(&round.id, RoundCall { tool: ZAP_NOTIFY.to_owned(), arguments: json!({}), failed: false, unread: false, file: None });
         Ok(dict(json!({"sent": true})))
     }
@@ -1458,9 +1458,9 @@ impl Handler {
         self.st.assistant.mark_changed();
         // O cartão de uma rodada com pedido do WhatsApp também pede a decisão ao dono por lá, com o código dele.
         if round.has_whatsapp()
-            && let Some(Card { id, body: CardBody::Action { preview, .. }, .. }) = &message.card
+            && let Some(Card { id, body: CardBody::Action { .. }, .. }) = &message.card
         {
-            super::zap::ask_owner_later(&self.st, id, preview);
+            super::zap::ask_owner_later(&self.st, id);
         }
         Ok(message)
     }

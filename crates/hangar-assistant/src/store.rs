@@ -108,7 +108,7 @@ impl Store {
                 CREATE TABLE IF NOT EXISTS marks (name TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS pendings (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, key TEXT NOT NULL UNIQUE, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS consumed_owner_orders (message_id TEXT NOT NULL, action TEXT NOT NULL, used_at TEXT NOT NULL, PRIMARY KEY (message_id, action));
-                CREATE TABLE IF NOT EXISTS approval_codes (seq INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT NOT NULL UNIQUE);
+                CREATE TABLE IF NOT EXISTS approval_codes (seq INTEGER PRIMARY KEY AUTOINCREMENT, card_id TEXT NOT NULL UNIQUE, asked INTEGER NOT NULL DEFAULT 0);
                 CREATE INDEX IF NOT EXISTS pendings_state ON pendings(json_extract(body, '$.state'));
                 CREATE INDEX IF NOT EXISTS pendings_reply_card ON pendings(json_extract(body, '$.reply_card'));
                 CREATE INDEX IF NOT EXISTS pendings_task_card ON pendings(json_extract(body, '$.task_card'));
@@ -118,6 +118,10 @@ impl Store {
                 CREATE INDEX IF NOT EXISTS messages_later ON messages(seq) WHERE json_extract(body, '$.card.dismissed') = 'later';",
             )?;
         journal::init(&connection)?;
+        // A tabela criada antes da marca de avisado ganha a coluna.
+        if connection.prepare("SELECT asked FROM approval_codes LIMIT 0").is_err() {
+            connection.execute("ALTER TABLE approval_codes ADD COLUMN asked INTEGER NOT NULL DEFAULT 0", [])?;
+        }
         // O -wal e o -shm já existem depois do CREATE; o SQLite copia o modo do banco, e aqui ele fica explícito.
         #[cfg(unix)]
         for suffix in ["-wal", "-shm"] {
@@ -446,6 +450,40 @@ impl Store {
         };
         let index = u64::try_from(seq - 1).map_err(|_| Error::unavailable())?;
         Ok(crate::zap::approval_code(index))
+    }
+
+    /// Os cartões ainda abertos, com o código, cujo pedido de decisão ainda não chegou ao dono pelo WhatsApp, na ordem dos
+    /// códigos: o silêncio e o reinício do servidor não perdem o pedido.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn unasked_approvals(&self, now: DateTime<Utc>) -> Result<Vec<(String, Card)>, Error> {
+        self.expire_due_cards(now)?;
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT a.seq, m.body FROM approval_codes a JOIN messages m ON m.card_id = a.card_id \
+             WHERE a.asked = 0 AND json_extract(m.body, '$.card.state') = 'open' ORDER BY a.seq",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+        let mut out = Vec::new();
+        for (seq, body) in rows {
+            let index = u64::try_from(seq - 1).map_err(|_| Error::unavailable())?;
+            if let Some(card) = parse::<Message>(&body)?.card {
+                out.push((crate::zap::approval_code(index), card));
+            }
+        }
+        Ok(out)
+    }
+
+    /// O pedido de decisão do cartão chegou ao dono: não sai de novo.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn mark_approval_asked(&self, card: &str) -> Result<(), Error> {
+        self.lock()?.execute("UPDATE approval_codes SET asked = 1 WHERE card_id = ?1", [card])?;
+        Ok(())
     }
 
     /// O cartão ainda aberto do código (em qualquer caixa), depois de vencer os vencidos; `None` para código que nenhum

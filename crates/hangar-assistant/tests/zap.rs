@@ -2,8 +2,8 @@ use chrono::{DateTime, Utc};
 use hangar_api::assistant::{AgentMessage, CardBody, CardState, MessageKind, RoundCall, Settings};
 use hangar_assistant::{Store, proposal_preview, round_steps};
 use hangar_assistant::zap::{
-    Decision, ReplyRoute, approval_code, approval_index, approval_prompt, approval_reply, notify_key, reads_owner_data, reply_key, reply_preview,
-    reply_route, ZAP_NOTIFY, ZAP_REPLY,
+    Decision, ReplyRoute, approval_code, approval_index, approval_prompt, approval_reply, from_third_party, notify_key, reads_owner_data, reply_key,
+    reply_preview, reply_route, ZAP_NOTIFY, ZAP_REPLY,
 };
 
 fn message(owner: bool, group: bool) -> AgentMessage {
@@ -37,16 +37,15 @@ fn zap_owner_data_reads_are_the_tools_that_bring_the_owner_s_data_back() {
         ("assistant_journal_search", None), ("assistant_journal_read", None), ("assistant_media", None),
         ("sessions", None), ("machines", None), ("accounts", None), ("session_read", None), ("fleet_search", None),
         ("remote_read", None), ("whatsapp_read", None), ("help_get", None), ("scheduled_tasks", Some("list")),
-        ("ferramenta_nova", None),
+        ("ferramenta_nova", None), ("assistant_suggest_task", None), ("integrations_list", None),
     ];
     for (tool, action) in reads {
         assert!(reads_owner_data(tool, action), "{tool} lê dado do dono");
     }
     let quiet = [
         ("assistant_post", None), ("assistant_pending_track", None), ("assistant_pending_resolve", None),
-        ("assistant_propose_action", None), ("assistant_suggest_task", None), ("assistant_remember", None),
-        ("assistant_memory_save", None), ("assistant_journal_update", None), ("integrations_list", None),
-        ("integration_tools", None), ("hangar_help", None), ("assistant_web_read", None), ("zap_reply", None),
+        ("assistant_propose_action", None), ("assistant_remember", None),
+        ("assistant_memory_save", None), ("assistant_journal_update", None), ("integration_tools", None), ("hangar_help", None), ("assistant_web_read", None), ("zap_reply", None),
         ("zap_notify", None), ("new_session", None), ("send", None), ("scheduled_tasks", Some("create")),
     ];
     for (tool, action) in quiet {
@@ -183,4 +182,44 @@ fn zap_round_steps_tell_the_whatsapp_replies_and_notices() {
     let actions = [action(ZAP_REPLY), action(ZAP_REPLY), action(ZAP_NOTIFY)];
     let titles: Vec<String> = round_steps(&[], &actions, chrono_tz::Tz::UTC, &std::collections::HashMap::new()).into_iter().map(|s| s.title).collect();
     assert_eq!(titles, ["Respondeu no WhatsApp do agente (2 vezes)", "Avisou você pelo WhatsApp do agente"]);
+}
+
+/// O cartão de resposta num grupo diz qual grupo: o pedido não traz o nome dele, então vai o id.
+#[test]
+fn zap_group_reply_card_says_which_group() {
+    let group = serde_json::json!({"seq": 21, "id": "HG1", "chat": "120363000000000077@g.us", "contact": "5511999990002@s.whatsapp.net",
+        "author": "Bruno Exemplo", "group": true, "text": "Resumo enviado."});
+    let preview = reply_preview(&group).expect("frase do cartão");
+    assert!(preview.contains("grupo 120363000000000077"), "{preview}");
+}
+
+/// Decisão 3: é de terceiro a mensagem de quem não é o dono e a de grupo, mesmo do dono.
+#[test]
+fn zap_third_party_message_is_anyone_else_or_any_group() {
+    assert!(!from_third_party(&message(true, false)));
+    assert!(from_third_party(&message(false, false)));
+    assert!(from_third_party(&message(true, true)));
+    assert!(from_third_party(&message(false, true)));
+}
+
+/// O pedido de decisão que ainda não chegou ao dono (horário de silêncio, zap fora) fica no banco até sair: lista só os
+/// cartões abertos com código e sem a marca de avisado, e a marca sobrevive a reabrir o banco.
+#[test]
+fn zap_unasked_approvals_are_the_open_cards_not_yet_told_to_the_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("assistant.sqlite3");
+    let store = Store::open(&path).unwrap();
+    let (first, second, third) = (open_card(&store, "send"), open_card(&store, "close_session"), open_card(&store, "session_rename"));
+    assert!(first != third, "cartões diferentes");
+    let (first_code, second_code) = (store.approval_code(&first).unwrap(), store.approval_code(&second).unwrap());
+    store.approval_code(&third).unwrap();
+    store.set_card_state(&third, CardState::Hidden, None).unwrap();
+    let unasked = |store: &Store| -> Vec<(String, String)> {
+        store.unasked_approvals(now()).unwrap().into_iter().map(|(code, card)| (code, card.id)).collect()
+    };
+    assert_eq!(unasked(&store), [(first_code, first.clone()), (second_code.clone(), second.clone())], "o fechado não pede decisão");
+    store.mark_approval_asked(&first).unwrap();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(unasked(&store), [(second_code, second)], "o avisado não volta depois de reabrir");
 }

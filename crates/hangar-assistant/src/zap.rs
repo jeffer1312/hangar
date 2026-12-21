@@ -25,11 +25,19 @@ pub fn reply_route(message: &AgentMessage, owner_data_read: bool) -> ReplyRoute 
     if (message.owner && !message.group) || !owner_data_read { ReplyRoute::Direct } else { ReplyRoute::Card }
 }
 
+/// A mensagem é de quem não é o dono, ou de um grupo, onde a resposta chega a todos.
+#[must_use]
+pub fn from_third_party(message: &AgentMessage) -> bool {
+    !message.owner || message.group
+}
+
 /// As ferramentas do Assistente que só escrevem, preparam ou leem o que não é do dono.
-const WITHOUT_OWNER_DATA: [&str; 13] = [
+/// O `assistant_suggest_task` e o `integrations_list` ficam fora: o erro de um diz pastas, máquinas e sessões do dono, e o
+/// outro lista as integrações dele.
+const WITHOUT_OWNER_DATA: [&str; 11] = [
     "assistant_post", "assistant_pending_track", "assistant_pending_resolve", "assistant_propose_action",
-    "assistant_suggest_task", "assistant_remember", "assistant_memory_save", "assistant_journal_update",
-    "integrations_list", "integration_tools", "assistant_web_read", ZAP_REPLY, ZAP_NOTIFY,
+    "assistant_remember", "assistant_memory_save", "assistant_journal_update", "integration_tools", "assistant_web_read",
+    ZAP_REPLY, ZAP_NOTIFY,
 ];
 
 /// A chamada traz dado do dono (e-mail, agenda, Memória, diário, sessões, máquinas, tarefas, o WhatsApp pessoal). A tool
@@ -136,7 +144,7 @@ pub fn notify_key(round: &str, text: &str) -> String {
     capped_key(format!("hangar-notify-{round}-{}", &digest[..digest.len().min(32)]))
 }
 
-/// A frase do cartão de resposta que o dono aprova: para quem vai e o texto inteiro.
+/// A frase do cartão de resposta que o dono aprova: para quem vai, o grupo (pelo id: o pedido não traz o nome) e o texto inteiro.
 #[must_use]
 pub fn reply_preview(arguments: &Value) -> Option<String> {
     let field = |key: &str| arguments.get(key).and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty());
@@ -149,7 +157,8 @@ pub fn reply_preview(arguments: &Value) -> Option<String> {
         (None, None) => "quem mandou".to_owned(),
     };
     Some(if arguments.get("group").and_then(Value::as_bool) == Some(true) {
-        format!("Responder no grupo do WhatsApp do agente, ao pedido de {who}: {text}")
+        let group = field("chat").map(|jid| jid.split('@').next().unwrap_or(jid)).unwrap_or("sem id");
+        format!("Responder no grupo {group} do WhatsApp do agente, ao pedido de {who}: {text}")
     } else {
         format!("Responder a {who} no WhatsApp do agente: {text}")
     })

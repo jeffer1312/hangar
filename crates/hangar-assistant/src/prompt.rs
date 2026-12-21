@@ -119,6 +119,11 @@ rodada leu dados do dono (Gmail, Slack, memória, sessões), a resposta a quem n
 servidor decide isso no zap_reply.
 - Aviso ao dono que não responde a uma destas mensagens vai por zap_notify.";
 
+/// A rodada de terceiros (Decisão 3) atende só o lote: nada do dono vai no pedido.
+const THIRD_PARTY: &str = "\n\nEsta rodada atende só as mensagens do WhatsApp do agente abaixo, porque alguma é de quem não é o dono ou de \
+um grupo: ela não traz a conversa com o dono, as notas, as pendências, os cartões nem o diário. Não faça o resto da rodada (pendências, \
+Slack, Gmail, Hangar, resumo): responda só estas mensagens.";
+
 #[must_use]
 pub fn prompt(c: &Context<'_>) -> String {
     let mut out = String::from(RULES);
@@ -151,6 +156,15 @@ pub fn prompt(c: &Context<'_>) -> String {
         }
     }
     out.push_str(&format!("\nAgora: {} ({}, UTC{}).", c.now.format("%Y-%m-%d %H:%M"), c.now.timezone().name(), c.now.format("%:z")));
+    // Lote misto também: a resposta a outra pessoa não pode citar o que só o dono tem. O despachante já separa o dono.
+    if let Some(RoundOrigin::Whatsapp { messages }) = c.origin
+        && messages.iter().any(crate::zap::from_third_party)
+    {
+        out.push_str(THIRD_PARTY);
+        out.push_str(WHATSAPP);
+        out.push_str(&format!("\n{}", json!(messages)));
+        return out;
+    }
     // Sem aspas no nome: ele vai entre aspas na busca.
     if let Some(name) = c.owner.map(|name| name.replace('"', "")).filter(|name| name.trim().contains(' ')) {
         out.push_str(&format!(

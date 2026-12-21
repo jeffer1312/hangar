@@ -628,6 +628,11 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
                 *total = Some(total.unwrap_or_default() + spent);
             }
         };
+        // O `agy` lê a pasta interna dele (conversas, memória, histórico) sem pedir e sem o servidor ver: desde antes da
+        // primeira chamada ao MCP, a rodada conta como tendo lido dado do dono, e a resposta a outra pessoa vira cartão.
+        if provider == EngineProvider::Antigravity {
+            st.assistant.mark_owner_data_read(&round.id);
+        }
         let result = executor.run(Attempt { engine: &current, prompt, mcp: &mcp, on_line: &on_line, stop: stop.clone() }).await;
         st.assistant.set_cards_only(&round.id, false);
         let hit_limit = match classify(provider, result) {
@@ -911,6 +916,7 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(wake_due_cards(st.clone(), store.clone()));
         let bridge = super::zap::ZapBridge::new(Arc::new(super::zap::ServerNotice { st: Arc::downgrade(&st) }), super::zap::real_pause());
         bridge.set_desk(Arc::new(super::zap::ServerDesk { st: Arc::downgrade(&st) }));
+        bridge.set_asks(Arc::new(super::zap::ServerAsks { st: Arc::downgrade(&st) }));
         st.assistant.set_zap(&bridge);
         let host = Arc::new(super::zap::WithZap { inner: ServerHost { st: st.clone(), executor: Cli { st: st.clone() } }, bridge: bridge.clone() });
         // Pedido entregue esperando desfecho segura a atualização automática do zap; fraco, para o zap guardado no

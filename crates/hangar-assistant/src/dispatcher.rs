@@ -89,6 +89,11 @@ fn put_back(shared: &Shared, messages: Vec<AgentMessage>) {
     }
 }
 
+/// As mensagens do dono na conversa direta e as de terceiros (`zap::from_third_party`), cada grupo na ordem de chegada.
+fn split_third_party(messages: Vec<AgentMessage>) -> (Vec<AgentMessage>, Vec<AgentMessage>) {
+    messages.into_iter().partition(|message| !crate::zap::from_third_party(message))
+}
+
 /// O lote saiu do despachante (rodou ou foi recusado).
 fn release_messages(shared: &Shared) {
     inbox(shared).taken.clear();
@@ -173,6 +178,8 @@ pub struct Dispatcher {
 
 enum Step {
     Run(RoundTrigger, Option<DateTime<Utc>>),
+    /// Só as mensagens do WhatsApp à espera, numa rodada `manual`.
+    Messages(Option<DateTime<Utc>>),
     Sleep(Duration),
     /// Desligado ou fora do Beta.
     Off,
@@ -209,30 +216,27 @@ impl Dispatcher {
             };
             match step {
                 Step::Run(trigger, since) => {
-                    // A rodada do dono age direto pela ordem dele: texto de terceiros fica para a seguinte.
+                    // A rodada do dono age direto pela ordem dele: nenhuma mensagem vai junto. As outras levam o contexto
+                    // do dono, então só a dele na conversa direta; a de terceiros fica para uma rodada só dela.
                     if trigger == RoundTrigger::Owner {
                         put_back(&self.shared, std::mem::take(&mut messages));
+                    } else {
+                        let (own, others) = split_third_party(std::mem::take(&mut messages));
+                        put_back(&self.shared, others);
+                        messages = own;
                     }
-                    let origin = (!messages.is_empty()).then(|| RoundOrigin::Whatsapp { messages: messages.clone() });
-                    let host = self.host.clone();
-                    // Tarefa própria: um pânico no Host derruba só a rodada, não o despachante.
-                    let result = match tokio::spawn(async move { host.run_round(trigger, since, origin).await }).await {
-                        Ok(result) => result,
-                        Err(_) => {
-                            tracing::warn!(code = "assistant_round_panicked", "rodada do Assistente interrompida");
-                            Err(Error::unavailable())
-                        }
+                    self.run_batch(trigger, since, messages).await;
+                }
+                Step::Messages(since) => {
+                    // As do dono primeiro, com o contexto dele; a rodada de terceiros nasce sem ele e sem o texto do dono.
+                    let (own, others) = split_third_party(std::mem::take(&mut messages));
+                    let batch = if own.is_empty() {
+                        others
+                    } else {
+                        put_back(&self.shared, others);
+                        own
                     };
-                    match result {
-                        Ok(_) => release_messages(&self.shared),
-                        Err(error) => {
-                            tracing::warn!(code = error.code, detail = ?error.detail, "rodada do Assistente não gravada");
-                            // Sem registro, nada garante que a rodada viu o lote: ele volta para a próxima tentativa.
-                            put_back(&self.shared, messages);
-                            self.fail_running().await;
-                            self.sleep(RETRY_AFTER_FAILURE).await;
-                        }
-                    }
+                    self.run_batch(RoundTrigger::Manual, since, batch).await;
                 }
                 Step::Off => {
                     release_messages(&self.shared);
@@ -268,9 +272,33 @@ impl Dispatcher {
         match next_round(settings, last_scheduled, now, &self.host.timezone()) {
             // O horário vencido leva o lote junto: mensagens seguidas não adiam a rodada agendada.
             Some(Next::Now { trigger, since }) => Step::Run(trigger, since_floor(settings, since)),
-            _ if has_messages => Step::Run(RoundTrigger::Manual, since_floor(settings, last.and_then(round_end))),
+            _ if has_messages => Step::Messages(since_floor(settings, last.and_then(round_end))),
             Some(Next::At(at)) => Step::Sleep((at - now).to_std().unwrap_or(Duration::ZERO).min(MAX_SLEEP)),
             None => Step::Sleep(MAX_SLEEP),
+        }
+    }
+
+    /// Roda a rodada com o lote `messages`; sem registro dela, o lote volta à fila.
+    async fn run_batch(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>, messages: Vec<AgentMessage>) {
+        let origin = (!messages.is_empty()).then(|| RoundOrigin::Whatsapp { messages: messages.clone() });
+        let host = self.host.clone();
+        // Tarefa própria: um pânico no Host derruba só a rodada, não o despachante.
+        let result = match tokio::spawn(async move { host.run_round(trigger, since, origin).await }).await {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::warn!(code = "assistant_round_panicked", "rodada do Assistente interrompida");
+                Err(Error::unavailable())
+            }
+        };
+        match result {
+            Ok(_) => release_messages(&self.shared),
+            Err(error) => {
+                tracing::warn!(code = error.code, detail = ?error.detail, "rodada do Assistente não gravada");
+                // Sem registro, nada garante que a rodada viu o lote: ele volta para a próxima tentativa.
+                put_back(&self.shared, messages);
+                self.fail_running().await;
+                self.sleep(RETRY_AFTER_FAILURE).await;
+            }
         }
     }
 

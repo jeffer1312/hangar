@@ -63,6 +63,25 @@ pub trait ApprovalDesk: Send + Sync {
     fn decide<'a>(&'a self, card: &'a str, decision: Decision) -> HostFuture<'a, String>;
 }
 
+/// Um cartão aberto cujo pedido de decisão ainda não chegou ao dono pelo WhatsApp.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingAsk {
+    pub card: String,
+    pub code: String,
+    pub preview: String,
+}
+
+/// Onde ficam os pedidos de decisão ao dono até saírem (no servidor, o banco do Assistente) e o horário de silêncio dele.
+pub trait OwnerAsks: Send + Sync {
+    /// O dono está no horário de silêncio: os pedidos esperam.
+    fn quiet(&self) -> HostFuture<'_, bool>;
+    fn unasked(&self) -> HostFuture<'_, Vec<PendingAsk>>;
+    fn mark_asked<'a>(&'a self, card: &'a str) -> HostFuture<'a, ()>;
+}
+
+/// A cada quanto o pedido de decisão segurado pelo silêncio reconfere se pode sair.
+pub const QUIET_RECHECK: Duration = Duration::from_secs(5 * 60);
+
 /// A resposta pelo número de agente que não saiu certa.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplyFailure {
@@ -97,19 +116,20 @@ impl std::fmt::Display for ReplyFailure {
     }
 }
 
-/// O envio que falhou pelo que o zap diz. O 502 é a recusa do WhatsApp, que o zap grava: a mesma chave não sai de novo.
-/// O 409 é a chave já tentada sem confirmação; o 5xx e o prazo, uma resposta que pode ter saído.
+/// O envio que falhou pelo que o zap diz. O 502 vem também quando a mensagem pode ter saído (falha do motor depois do
+/// pedido, prazo), e o 409 é a chave já tentada sem confirmação: os dois, como o 5xx e o prazo, podem ter saído.
 fn send_failure(error: &ZapError) -> ReplyFailure {
     let reason = error.to_string();
     match error {
-        ZapError::Status { status: 502, .. } | ZapError::Unavailable { .. } => ReplyFailure::NotSent(reason),
+        ZapError::Unavailable { .. } => ReplyFailure::NotSent(reason),
         ZapError::Status { status, .. } if *status == 409 || *status >= 500 => ReplyFailure::Uncertain(reason),
         ZapError::Status { .. } => ReplyFailure::NotSent(reason),
         ZapError::Timeout(_) | ZapError::Protocol(_) => ReplyFailure::Uncertain(reason),
     }
 }
 
-/// O que se tenta de novo: o zap fora do ar, o prazo e o 5xx; o 502 não, que é a recusa do WhatsApp já gravada.
+/// O que se tenta de novo: o zap fora do ar, o prazo e o 5xx; o 502 não, que o zap já gravou com a chave (a mesma não sai de
+/// novo, e outra chave mandaria duas vezes o que pode ter saído).
 fn retryable(error: &ZapError) -> bool {
     error.status().is_none_or(|status| status >= 500 && status != 502)
 }
@@ -204,6 +224,10 @@ pub struct ZapBridge {
     notice: Arc<dyn OwnerNotice>,
     /// Sem ela, nenhuma resposta do dono decide cartão: tudo vira rodada.
     desk: OnceLock<Arc<dyn ApprovalDesk>>,
+    /// Os pedidos de decisão que esperam: cada ligação ao zap manda os que ficaram.
+    asks: OnceLock<Arc<dyn OwnerAsks>>,
+    /// Um envio dos pedidos de decisão por vez: os outros esperam e releem o que ainda falta.
+    asking: tokio::sync::Mutex<()>,
     pause: Pause,
 }
 
@@ -216,6 +240,8 @@ impl ZapBridge {
             uncertain: Mutex::default(),
             notice,
             desk: OnceLock::new(),
+            asks: OnceLock::new(),
+            asking: tokio::sync::Mutex::new(()),
             pause,
         })
     }
@@ -223,6 +249,41 @@ impl ZapBridge {
     /// Quem decide o cartão pela resposta do dono com o código; a primeira vale.
     pub fn set_desk(&self, desk: Arc<dyn ApprovalDesk>) {
         let _ = self.desk.set(desk);
+    }
+
+    /// Onde ficam os pedidos de decisão ao dono; o primeiro vale.
+    pub fn set_asks(&self, asks: Arc<dyn OwnerAsks>) {
+        let _ = self.asks.set(asks);
+    }
+
+    /// Manda ao dono os pedidos de decisão que ainda não chegaram. No horário de silêncio espera ele acabar e manda só os
+    /// cartões ainda abertos; o que não saiu (zap fora) fica para a próxima ligação ou o próximo cartão.
+    pub async fn deliver_asks(&self, asks: &dyn OwnerAsks) {
+        let _turn = self.asking.lock().await;
+        loop {
+            let pending = asks.unasked().await;
+            if pending.is_empty() {
+                return;
+            }
+            if asks.quiet().await {
+                (self.pause)(QUIET_RECHECK).await;
+                continue;
+            }
+            for ask in pending {
+                match self.ask_owner(&ask.card, &ask.code, &ask.preview).await {
+                    Ok(_) => asks.mark_asked(&ask.card).await,
+                    // Pode ter saído: a mesma chave não sai de novo, então não há o que repetir.
+                    Err(failure) if failure.uncertain() => {
+                        tracing::warn!(code = "assistant_zap_ask_uncertain", %failure, card = %ask.card, "pedido de decisão sem confirmação de envio");
+                        asks.mark_asked(&ask.card).await;
+                    }
+                    Err(failure) => {
+                        tracing::warn!(code = "assistant_zap_ask_failed", %failure, card = %ask.card, "pedido de decisão pelo WhatsApp do agente não saiu; o dono decide pelo app");
+                    }
+                }
+            }
+            return;
+        }
     }
 
     /// O zap da conta de agente está ligado a esta ponte: as ferramentas `zap_*` aparecem na rodada.
@@ -291,7 +352,12 @@ impl ZapBridge {
             }
         });
         lock(&live.tasks).extend([consumer, uncertain]);
-        *lock(&self.live) = Some(live);
+        *lock(&self.live) = Some(live.clone());
+        // Na subida e a cada religação: o pedido de decisão que o silêncio, o zap fora ou o reinício seguraram.
+        if let Some(asks) = self.asks.get().cloned() {
+            let bridge = self.clone();
+            lock(&live.tasks).push(tokio::spawn(async move { bridge.deliver_asks(&*asks).await }));
+        }
     }
 
     /// Para o ouvinte e espera as tarefas dele.
@@ -396,7 +462,7 @@ impl ZapBridge {
     /// Assume o pedido do dono, decide o cartão, responde a ele com o desfecho e conclui o pedido sem rodada.
     async fn decide_by_text(&self, live: &Arc<Live>, desk: &dyn ApprovalDesk, request: AgentRequest, card: &str, decision: Decision) {
         let seq = request.seq;
-        match self.with_retries(|| live.client.claim(&live.gateway, seq)).await {
+        match self.claim(live, seq).await {
             Ok(()) => {}
             Err(error) if error.status() == Some(409) => {
                 tracing::debug!(seq, %error, "resposta do dono já atendida; o cartão não é decidido de novo");
@@ -441,7 +507,7 @@ impl ZapBridge {
             Err(error) => {
                 let failure = send_failure(&error);
                 self.finish(&live, message.seq, failure.outcome(), &error.to_string()).await;
-                let how = if failure.uncertain() { "ficou sem confirmação de que saiu" } else { "não saiu" };
+                let how = if failure.uncertain() { "pode ter saído; confira na conversa antes de repetir" } else { "não saiu" };
                 self.notice.notify(format!(
                     "A resposta a {} no WhatsApp do agente {how} ({error}). A mensagem: \u{201c}{}\u{201d}",
                     message.contact,
@@ -503,14 +569,15 @@ impl ZapBridge {
     ///
     /// # Errors
     ///
-    /// O motivo de não ter saído, ou de não se saber.
-    pub async fn notify_owner(&self, key: &str, text: &str) -> Result<SentMessage, String> {
-        let live = self.current().ok_or_else(|| ZAP_OFF.to_owned())?;
-        let account = self.with_retries(|| live.client.account()).await.map_err(|error| format!("o dono do número não se leu ({error})"))?;
+    /// `ReplyFailure` com o motivo de não ter saído, ou de não se saber.
+    pub async fn notify_owner(&self, key: &str, text: &str) -> Result<SentMessage, ReplyFailure> {
+        let live = self.current().ok_or_else(|| ReplyFailure::NotSent(ZAP_OFF.to_owned()))?;
+        let account = self.with_retries(|| live.client.account()).await
+            .map_err(|error| ReplyFailure::NotSent(format!("o dono do número não se leu ({error})")))?;
         if account.owner.trim().is_empty() {
-            return Err("o número de agente ainda não tem dono".to_owned());
+            return Err(ReplyFailure::NotSent("o número de agente ainda não tem dono".to_owned()));
         }
-        self.with_retries(|| live.client.send(key, &account.owner, text)).await.map_err(|error| send_failure(&error).to_string())
+        self.with_retries(|| live.client.send(key, &account.owner, text)).await.map_err(|error| send_failure(&error))
     }
 
     /// Pede ao dono a decisão do cartão `card` que veio de um pedido do WhatsApp, com o código dele.
@@ -518,7 +585,7 @@ impl ZapBridge {
     /// # Errors
     ///
     /// Os de `notify_owner`.
-    pub async fn ask_owner(&self, card: &str, code: &str, preview: &str) -> Result<SentMessage, String> {
+    pub async fn ask_owner(&self, card: &str, code: &str, preview: &str) -> Result<SentMessage, ReplyFailure> {
         self.notify_owner(&format!("hangar-ask-{card}"), &rules::approval_prompt(preview, code)).await
     }
 
@@ -532,7 +599,7 @@ impl ZapBridge {
 
     /// Assume o pedido da resposta e marca que o fim da rodada não o conclui.
     async fn claim_for_reply(&self, live: &Live, message: &AgentMessage) -> Result<(), ReplyFailure> {
-        match self.with_retries(|| live.client.claim(&live.gateway, message.seq)).await {
+        match self.claim(live, message.seq).await {
             Ok(()) => {
                 self.concluded(message.seq, &message.id);
                 Ok(())
@@ -636,7 +703,7 @@ impl ZapBridge {
             tracing::warn!(code = "assistant_zap_unknown_request", seq, "pedido recusado que o zap não entregou nesta ligação");
             return;
         };
-        match self.with_retries(|| live.client.claim(&live.gateway, seq)).await {
+        match self.claim(&live, seq).await {
             Ok(()) => {}
             Err(error) if error.status() == Some(409) => {
                 tracing::debug!(seq, %error, "pedido já atendido ou sem autorização; sem resposta de desligado");
@@ -657,8 +724,8 @@ impl ZapBridge {
         let outcome = match self.with_retries(|| live.client.reply(&live.gateway, &request, &key, OFF_TEXT)).await {
             Ok(_) => (Outcome::Done, String::new()),
             Err(error) => {
-                tracing::warn!(code = "assistant_zap_off_reply_failed", seq, %error, "resposta de desligado não saiu");
-                (Outcome::Failed, error.to_string())
+                tracing::warn!(code = "assistant_zap_off_reply_failed", seq, %error, "resposta de desligado sem confirmação de envio");
+                (send_failure(&error).outcome(), error.to_string())
             }
         };
         self.finish(&live, seq, outcome.0, &outcome.1).await;
@@ -668,12 +735,32 @@ impl ZapBridge {
     /// de novo depois.
     async fn conclude(&self, live: &Arc<Live>, seq: i64, outcome: Outcome, error: &str) {
         lock(&live.requests).remove(&seq);
-        match self.with_retries(|| live.client.claim(&live.gateway, seq)).await {
+        match self.claim(live, seq).await {
             Ok(()) => self.finish(live, seq, outcome, error).await,
             Err(claim) if claim.status() == Some(409) => tracing::debug!(seq, %claim, "pedido já concluído no zap"),
             Err(claim) => {
                 tracing::warn!(code = "assistant_zap_claim_failed", seq, %claim, "pedido não assumido; volta depois");
                 self.redeliver_later(live, seq, INBOX_RETRY);
+            }
+        }
+    }
+
+    /// Assume `seq` com as novas tentativas de `with_retries`. O 409 depois de uma tentativa que chegou ao zap sem a resposta
+    /// voltar (prazo, 5xx) é ela que assumiu: o pedido já é deste gateway, e o concluir do zap só aceita ele.
+    async fn claim(&self, live: &Live, seq: i64) -> Result<(), ZapError> {
+        let (mut tries, mut maybe_claimed) = (1, false);
+        loop {
+            match live.client.claim(&live.gateway, seq).await {
+                Err(error) if maybe_claimed && error.status() == Some(409) => {
+                    tracing::debug!(seq, %error, "o assumir anterior já valeu");
+                    return Ok(());
+                }
+                Err(error) if tries < ZAP_TRIES && retryable(&error) => {
+                    maybe_claimed |= !matches!(error, ZapError::Unavailable { .. });
+                    tries += 1;
+                    (self.pause)(ZAP_RETRY).await;
+                }
+                result => return result,
             }
         }
     }
@@ -866,29 +953,68 @@ pub fn forward_post(st: &Arc<AppState>, message_id: &str, text: &str) -> JoinHan
             tracing::debug!("aviso pelo WhatsApp do agente no horário de silêncio");
             return;
         }
-        if let Err(reason) = bridge.notify_owner(&key, &text).await {
-            tracing::warn!(code = "assistant_zap_notify_failed", %reason, "aviso da rodada pelo WhatsApp do agente não saiu");
+        if let Err(failure) = bridge.notify_owner(&key, &text).await {
+            tracing::warn!(code = "assistant_zap_notify_failed", %failure, "aviso da rodada pelo WhatsApp do agente não saiu");
         }
     })
 }
 
-/// O cartão novo de uma rodada com pedido do WhatsApp: o código dele e a mensagem ao dono, fora da chamada do MCP.
-pub(crate) fn ask_owner_later(st: &Arc<AppState>, card: &str, preview: &str) {
+/// O cartão novo de uma rodada com pedido do WhatsApp: o código dele, guardado até o pedido de decisão chegar ao dono, e o
+/// envio, fora da chamada do MCP.
+pub(crate) fn ask_owner_later(st: &Arc<AppState>, card: &str) {
     let Some(bridge) = st.assistant.zap() else { return };
-    let (st, card, preview) = (st.clone(), card.to_owned(), preview.to_owned());
+    let (st, card) = (st.clone(), card.to_owned());
     tokio::spawn(async move {
         let id = card.clone();
-        let code = match with_store(&st, move |store| store.approval_code(&id)).await {
-            Ok(code) => code,
-            Err(error) => {
-                tracing::warn!(code = error.code, detail = ?error.detail, %card, "cartão sem código; o dono decide pelo app");
-                return;
-            }
-        };
-        if let Err(reason) = bridge.ask_owner(&card, &code, &preview).await {
-            tracing::warn!(code = "assistant_zap_ask_failed", %reason, %card, "pedido de aprovação pelo WhatsApp do agente não saiu; o dono decide pelo app");
+        if let Err(error) = with_store(&st, move |store| store.approval_code(&id)).await {
+            tracing::warn!(code = error.code, detail = ?error.detail, %card, "cartão sem código; o dono decide pelo app");
+            return;
         }
+        bridge.deliver_asks(&ServerAsks { st: Arc::downgrade(&st) }).await;
     });
+}
+
+/// Os pedidos de decisão no banco do Assistente e o horário de silêncio do push.
+pub(crate) struct ServerAsks {
+    pub(crate) st: Weak<AppState>,
+}
+
+impl OwnerAsks for ServerAsks {
+    fn quiet(&self) -> HostFuture<'_, bool> {
+        Box::pin(async move {
+            match self.st.upgrade() {
+                Some(st) => owner_quiet(&st).await,
+                None => true,
+            }
+        })
+    }
+
+    fn unasked(&self) -> HostFuture<'_, Vec<PendingAsk>> {
+        Box::pin(async move {
+            let Some(st) = self.st.upgrade() else { return Vec::new() };
+            match with_store(&st, |store| store.unasked_approvals(Utc::now())).await {
+                Ok(cards) => cards.into_iter().filter_map(|(code, card)| match card.body {
+                    CardBody::Action { preview, .. } => Some(PendingAsk { card: card.id, code, preview }),
+                    CardBody::Task { .. } => None,
+                }).collect(),
+                Err(error) => {
+                    tracing::warn!(code = error.code, detail = ?error.detail, "pedidos de decisão ilegíveis; o dono decide pelo app");
+                    Vec::new()
+                }
+            }
+        })
+    }
+
+    fn mark_asked<'a>(&'a self, card: &'a str) -> HostFuture<'a, ()> {
+        Box::pin(async move {
+            let Some(st) = self.st.upgrade() else { return };
+            let id = card.to_owned();
+            if let Err(error) = with_store(&st, move |store| store.mark_approval_asked(&id)).await {
+                // O pedido pode sair de novo; a chave é a mesma e o zap não manda duas vezes.
+                tracing::warn!(code = error.code, detail = ?error.detail, %card, "pedido de decisão sem a marca de avisado");
+            }
+        })
+    }
 }
 
 /// O cartão de resposta de grupo fechado sem aprovação solta o pedido que segurava.
