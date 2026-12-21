@@ -26,6 +26,10 @@ path = "tests/fixtures/codex_cli.rs"
 test = false
 bench = false
 
+[features]
+# Bancada de demonstração: sessões simuladas e `hangar-server bench demo-suite`, sem agente real; fora do release.
+bench-demo = []
+
 [dependencies]
 hangar-connect-client.workspace = true
 hangar-costs.workspace = true

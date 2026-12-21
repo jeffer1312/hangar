@@ -77,7 +77,11 @@ pub fn manual(root: &Path, os: &str) -> io::Result<Value> {
 fn article_json(article: &Article, news: &[Value]) -> Value {
     let (intro, sections) = split_sections(&article.body);
     let news: Vec<Value> = news.iter().filter(|n| n["manual"] == article.id.as_str())
-        .map(|n| json!({"id": n["id"], "date": n["date"], "title": n["title"], "platforms": n["platforms"]}))
+        .map(|n| {
+            let mut item = json!({"id": n["id"], "date": n["date"], "title": n["title"], "platforms": n["platforms"]});
+            if let Some(feature) = n.get("requires") { item["requires"] = feature.clone(); }
+            item
+        })
         .collect();
     // Dois títulos iguais não podem dar o mesmo id: "Nesta página" rolaria sempre para o primeiro.
     let mut seen: Vec<String> = Vec::new();

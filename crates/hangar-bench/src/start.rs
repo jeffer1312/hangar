@@ -1,0 +1,382 @@
+//! Começo e retomada de uma rodada sem runtime próprio nem sinal do processo: a CLI e o servidor passam
+//! pelo mesmo caminho, cada um com o driver e o cancelamento dele.
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use hangar_costs::pricing::Pricing;
+use serde_json::json;
+
+use crate::cli::{canonical, pick_competitors};
+use crate::driver::{self, BenchEnv, Closed, Driver};
+use crate::error::ExecError;
+use crate::estimate::{self, Estimate};
+use crate::record::{self, EventLog, EventSummary, RunFile, RunLock, RunPaths, SuiteInfo};
+use crate::runner::{self, Leftovers, Plan, RunIsolation, Timing};
+use crate::suite::{Case, Category, Competitor, FORMAT, Suite};
+
+/// O pedido de uma rodada nova, já lido (flags da CLI ou corpo do `POST /api/bench/runs`).
+#[derive(Debug, Clone)]
+pub(crate) struct NewRun {
+    pub suite: PathBuf,
+    pub cases: Vec<String>,
+    pub category: Option<Category>,
+    pub competitors: Vec<String>,
+    pub competitors_file: Option<PathBuf>,
+    pub env: BenchEnv,
+    pub repos: Vec<(String, PathBuf)>,
+    pub parallel: usize,
+    pub repeat: u32,
+    pub max_usd: Option<f64>,
+    pub allow_unestimated: bool,
+    pub keep_copies: bool,
+    /// Um terço dos casos vira a prova final escondida.
+    pub holdout: bool,
+}
+
+/// Suíte, casos, competidores e clones conferidos, antes de qualquer cópia.
+#[derive(Debug, Clone)]
+pub(crate) struct Selection {
+    pub suite: Suite,
+    pub cases: Vec<Case>,
+    pub competitors: Vec<Competitor>,
+    pub repos: Vec<(String, PathBuf)>,
+}
+
+/// Como a rodada roda: ritmo da espera, tabela de preços e se a máquina é conferida (versões dos CLIs e envelope
+/// de leitura). Sem conferência, a rodada grava `isolation: "none"` e versões vazias.
+#[derive(Clone)]
+pub(crate) struct Setup {
+    pub root: PathBuf,
+    pub timing: Timing,
+    pub pricing: Arc<Pricing>,
+    pub probe: bool,
+}
+
+/// Os casos de `<suíte>/cases`, na ordem do nome; `wanted` vazio = todos.
+pub(crate) fn load_cases(suite: &Suite, wanted: &[String]) -> Result<Vec<Case>, String> {
+    let dir = suite.dir.join("cases");
+    let mut ids: Vec<String> = std::fs::read_dir(&dir)
+        .map_err(|error| format!("{}: {error}", dir.display()))?
+        .flatten()
+        .filter(|entry| entry.path().join("case.toml").is_file())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    ids.sort();
+    if let Some(missing) = wanted.iter().find(|id| !ids.contains(id)) {
+        return Err(format!("caso {missing:?} não está em {} (há: {})", dir.display(), ids.join(", ")));
+    }
+    let chosen: Vec<&String> = if wanted.is_empty() { ids.iter().collect() } else { wanted.iter().collect() };
+    chosen.into_iter().map(|id| Case::load(&dir.join(id), suite).map_err(|error| error.to_string())).collect()
+}
+
+/// Os casos da categoria pedida; sem categoria pedida, todos.
+pub(crate) fn by_category(cases: Vec<Case>, category: Option<Category>) -> Result<Vec<Case>, String> {
+    let Some(category) = category else { return Ok(cases) };
+    let chosen: Vec<Case> = cases.into_iter().filter(|case| case.category == Some(category)).collect();
+    if chosen.is_empty() {
+        return Err(format!("nenhum caso selecionado é da categoria {}", category.as_str()));
+    }
+    Ok(chosen)
+}
+
+fn repeated(ids: &[String]) -> Option<&String> {
+    ids.iter().enumerate().find(|(at, id)| ids[..*at].contains(id)).map(|(_, id)| id)
+}
+
+/// Suíte, casos e competidores do `run` e do `estimate`. `env`: o ambiente do `run`; o competidor cujo harness
+/// não o tem é recusado aqui, antes de qualquer cópia ou `setup`.
+pub(crate) fn load_selection(
+    root: &Path,
+    suite_dir: Option<&Path>,
+    wanted_cases: &[String],
+    category: Option<Category>,
+    wanted_competitors: &[String],
+    competitors_file: Option<&Path>,
+    env: Option<BenchEnv>,
+) -> Result<(Suite, Vec<Case>, Vec<Competitor>), String> {
+    let suite_dir = suite_dir.ok_or("falta --suite <dir>")?;
+    // O mesmo id duas vezes vira a mesma execução, e a segunda apagaria a primeira; repetir é com `repeat`.
+    for (field, wanted) in [("caso", wanted_cases), ("competidor", wanted_competitors)] {
+        if let Some(twice) = repeated(wanted) {
+            return Err(format!("{field} {twice:?} escolhido duas vezes; para repetir, use repeat"));
+        }
+    }
+    let suite = Suite::load(&canonical(suite_dir)?).map_err(|error| error.to_string())?;
+    let cases = by_category(load_cases(&suite, wanted_cases)?, category)?;
+    let file = competitors_file.map_or_else(|| root.join("competitors.toml"), Path::to_owned);
+    let competitors = pick_competitors(&file, wanted_competitors)?;
+    if let Some(env) = env
+        && let Some(refusal) = competitors.iter().find_map(|competitor| driver::env_unsupported(env, competitor))
+    {
+        return Err(refusal);
+    }
+    Ok((suite, cases, competitors))
+}
+
+/// Clones de `--repo`, absolutos; todo repositório dos casos precisa de um.
+pub(crate) fn resolve_repos(given: &[(String, PathBuf)], cases: &[Case]) -> Result<Vec<(String, PathBuf)>, String> {
+    let repos: Vec<(String, PathBuf)> = given.iter().map(|(name, clone)| Ok((name.clone(), canonical(clone)?))).collect::<Result<_, String>>()?;
+    for case in cases {
+        if !repos.iter().any(|(name, _)| *name == case.repo) {
+            return Err(ExecError::MissingRepo { repo: case.repo.clone() }.to_string());
+        }
+    }
+    Ok(repos)
+}
+
+pub(crate) fn pairs(cases: &[Case], competitors: &[Competitor]) -> Vec<(String, Competitor)> {
+    cases.iter().flat_map(|case| competitors.iter().map(|competitor| (case.id.clone(), competitor.clone()))).collect()
+}
+
+/// A seleção inteira do pedido, com os clones.
+pub(crate) fn select(root: &Path, run: &NewRun) -> Result<Selection, String> {
+    let (suite, cases, competitors) =
+        load_selection(root, Some(&run.suite), &run.cases, run.category, &run.competitors, run.competitors_file.as_deref(), Some(run.env))?;
+    let repos = resolve_repos(&run.repos, &cases)?;
+    Ok(Selection { suite, cases, competitors, repos })
+}
+
+/// O custo previsto pela história da bancada.
+pub(crate) fn estimate_of(root: &Path, selection: &Selection, repeat: u32, pricing: &Pricing) -> Estimate {
+    estimate::estimate(&pairs(&selection.cases, &selection.competitors), &estimate::load_history(root, None), pricing, repeat)
+}
+
+/// A rodada reservada: id, trava e um `run.json` já em disco (sem versões nem envelope, que [`prepare`] confere).
+pub(crate) struct Allocated {
+    pub paths: RunPaths,
+    pub lock: RunLock,
+    pub run_file: RunFile,
+}
+
+/// Reserva a rodada sem esperar nada de fora: quem pede recebe o id na hora, e a queda logo depois já deixa um
+/// `run.json` que a retomada lê.
+pub(crate) fn allocate(root: &Path, work_root: &Path, run: &NewRun, selection: &Selection, estimate: &Estimate) -> Result<Allocated, String> {
+    let mut run_id = record::new_run_id();
+    while root.join("runs").join(&run_id).exists() {
+        run_id = record::new_run_id();
+    }
+    let paths = RunPaths { root: root.to_owned(), run_id: run_id.clone(), work_root: work_root.to_owned() };
+    let lock = RunLock::acquire(&paths.run_dir())?;
+    let run_file = RunFile {
+        format: FORMAT,
+        run_id,
+        created_ts: record::now_ts(),
+        suite: SuiteInfo { path: selection.suite.dir.to_string_lossy().into_owned(), commit: None, dirty: false },
+        cases: selection.cases.iter().map(|case| case.id.clone()).collect(),
+        competitors: selection.competitors.iter().map(record::competitor_snapshot).collect(),
+        env: run.env.name(),
+        category: run.category,
+        repos: selection.repos.iter().map(|(name, clone)| (name.clone(), clone.to_string_lossy().into_owned())).collect(),
+        parallel: run.parallel,
+        repeat: run.repeat,
+        keep_copies: run.keep_copies,
+        work_root: work_root.to_string_lossy().into_owned(),
+        versions: BTreeMap::new(),
+        estimate: estimate::to_json(estimate, run.max_usd, run.allow_unestimated),
+        isolation: "none".to_owned(),
+        isolation_reason: None,
+        holdout: run.holdout.then(|| crate::holdout::to_json(crate::holdout::new_seed(), &selection.cases.iter().map(|case| case.id.clone()).collect::<Vec<_>>())),
+        prepared: false,
+    };
+    run_file.write(&paths.run_file()).map_err(|error| format!("{}: {error}", paths.run_file().display()))?;
+    Ok(Allocated { paths, lock, run_file })
+}
+
+/// O envelope quando a máquina não é conferida.
+fn unprobed() -> RunIsolation {
+    RunIsolation { name: "none".to_owned(), reason: Some("a máquina não foi conferida nesta rodada".to_owned()), hide: None }
+}
+
+/// Confere a suíte e a máquina, completa o `run.json` e monta o plano.
+pub(crate) async fn prepare(setup: &Setup, allocated: Allocated, selection: Selection, run: &NewRun) -> Result<(Arc<Plan>, RunLock), String> {
+    let Allocated { paths, lock, mut run_file } = allocated;
+    let (commit, dirty) = runner::suite_commit(&selection.suite.dir).await;
+    match (&commit, dirty) {
+        (None, _) => eprintln!("hangar-server bench: aviso: a suíte não está num repositório git; o run.json fica sem o commit dela"),
+        (Some(_), true) => eprintln!("hangar-server bench: aviso: a suíte tem mudança fora do commit; o run.json marca dirty"),
+        _ => {}
+    }
+    let (versions, isolation) = if setup.probe {
+        (runner::cli_versions(&runner::harnesses(&selection.competitors)).await, runner::isolation(&paths, &selection.suite.dir, &selection.repos).await)
+    } else {
+        (BTreeMap::new(), unprobed())
+    };
+    run_file.suite.commit = commit;
+    run_file.suite.dirty = dirty;
+    run_file.versions.clone_from(&versions);
+    run_file.isolation.clone_from(&isolation.name);
+    run_file.isolation_reason.clone_from(&isolation.reason);
+    run_file.prepared = true;
+    run_file.write(&paths.run_file()).map_err(|error| format!("{}: {error}", paths.run_file().display()))?;
+    let plan = Arc::new(Plan {
+        paths,
+        suite: selection.suite,
+        cases: selection.cases,
+        competitors: selection.competitors,
+        env: run.env,
+        repos: selection.repos,
+        parallel: run.parallel,
+        repeat: run.repeat,
+        keep_copies: run.keep_copies,
+        versions,
+        timing: setup.timing,
+        pricing: setup.pricing.clone(),
+        isolation,
+    });
+    Ok((plan, lock))
+}
+
+/// A retomada pronta para rodar: as sobras fechadas e o que pular.
+pub(crate) struct Resumed {
+    pub plan: Arc<Plan>,
+    pub lock: RunLock,
+    pub events: EventSummary,
+    pub leftovers: Leftovers,
+    /// Execuções com registro e as presas (sessão que não fechou).
+    pub skip: BTreeSet<String>,
+}
+
+/// O caminho do `--resume`: relê o `run.json`, trava a rodada, fecha as sessões que sobraram da tentativa anterior e
+/// diz o que já tem registro. `extra_repos` vence o gravado (clone que mudou de lugar).
+pub(crate) async fn resume<D: Driver>(
+    driver: &D,
+    setup: &Setup,
+    run_id: &str,
+    extra_repos: &[(String, PathBuf)],
+    parallel: Option<usize>,
+) -> Result<Resumed, String> {
+    let root = setup.root.clone();
+    let saved = record::read_run(&root.join("runs").join(run_id).join("run.json"))?;
+    // A rodada continua na raiz em que começou; a gravada antes do campo ganha a de agora.
+    let work_root = saved.work_root.clone().map_or_else(|| record::work_root(&root), Ok).map_err(|message| format!("raiz das cópias: {message}"))?;
+    let paths = RunPaths { root, run_id: run_id.to_owned(), work_root };
+    let suite = Suite::load(&saved.suite_path).map_err(|error| error.to_string())?;
+    let cases = load_cases(&suite, &saved.cases)?;
+    let mut given: BTreeMap<String, PathBuf> = saved.repos.iter().cloned().collect();
+    given.extend(extra_repos.iter().cloned());
+    let repos = resolve_repos(&given.into_iter().collect::<Vec<_>>(), &cases)?;
+    let env = driver::parse_env(&saved.env).ok_or_else(|| format!("run.json: env {:?} desconhecido", saved.env))?;
+    // Antes de ler os eventos e de fechar qualquer sessão: outro processo na mesma rodada é recusado.
+    let lock = RunLock::acquire(&paths.run_dir())?;
+    let events = record::read_events(&paths.events_file()).map_err(|error| format!("{}: {error}", paths.events_file().display()))?;
+    let (commit, dirty) = runner::suite_commit(&suite.dir).await;
+    if saved.prepared && commit != saved.suite_commit {
+        eprintln!("hangar-server bench: aviso: a suíte mudou de commit desde o começo da rodada ({:?} → {commit:?})", saved.suite_commit);
+    }
+    let isolation = if setup.probe { runner::isolation(&paths, &suite.dir, &repos).await } else { unprobed() };
+    let versions = if saved.prepared {
+        saved.versions
+    } else {
+        // A queda pegou a rodada antes do `prepare`: sem completar, cada registro sairia sem as versões dos CLIs e a
+        // rodada ficaria marcada sem envelope.
+        let versions = if setup.probe { runner::cli_versions(&runner::harnesses(&saved.competitors)).await } else { BTreeMap::new() };
+        complete_run_file(&paths.run_file(), commit, dirty, &versions, &isolation)?;
+        versions
+    };
+    let plan = Arc::new(Plan {
+        paths,
+        suite,
+        cases,
+        competitors: saved.competitors,
+        env,
+        repos,
+        parallel: parallel.unwrap_or(saved.parallel),
+        repeat: saved.repeat,
+        keep_copies: saved.keep_copies,
+        versions,
+        timing: setup.timing,
+        pricing: setup.pricing.clone(),
+        isolation,
+    });
+    let leftovers = runner::close_leftovers(driver, &plan, &events).await;
+    let mut skip = events.recorded.clone();
+    skip.extend(leftovers.blocked.iter().cloned());
+    Ok(Resumed { plan, lock, events, leftovers, skip })
+}
+
+/// O que o `prepare` gravaria, no `run.json` de uma rodada que caiu antes dele.
+fn complete_run_file(path: &Path, commit: Option<String>, dirty: bool, versions: &BTreeMap<String, Option<String>>, isolation: &RunIsolation) -> Result<(), String> {
+    let mut run = record::read_run_value(path)?;
+    run["suite"]["commit"] = json!(commit);
+    run["suite"]["dirty"] = json!(dirty);
+    run["versions"] = json!(versions);
+    run["isolation"] = json!(isolation.name);
+    run["isolation_reason"] = json!(isolation.reason);
+    run["prepared"] = json!(true);
+    let bytes = serde_json::to_vec_pretty(&run).map_err(|error| error.to_string())?;
+    hangar_core::fs::atomic_write(path, &bytes).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Fecha pelo nome, sem suíte nem clone, as sessões que sobraram da tentativa anterior: a retomada que falhou e a
+/// queda repetida deixariam o agente trabalhando e gastando até alguém tocar em Continuar. Volta as que não fecharam.
+///
+/// # Errors
+///
+/// Trava de outro processo vivo (as sessões são da rodada dele) ou `events.jsonl` que não abre.
+pub(crate) async fn close_orphans<D: Driver>(driver: &D, root: &Path, run_id: &str) -> Result<Vec<String>, String> {
+    let dir = root.join("runs").join(run_id);
+    let _lock = RunLock::acquire(&dir)?;
+    let events_file = dir.join("events.jsonl");
+    let at = |error: std::io::Error| format!("{}: {error}", events_file.display());
+    let summary = record::read_events(&events_file).map_err(at)?;
+    let mut names: BTreeMap<String, String> = summary.unclosed.iter().map(|(exec, name)| (name.clone(), exec.clone())).collect();
+    names.extend(summary.sessions.iter().filter(|(exec, _)| !summary.recorded.contains(*exec)).map(|(exec, name)| (name.clone(), exec.clone())));
+    // A queda entre abrir a sessão e gravar `session_opened` deixa só o nome planejado.
+    let planned = record::read_run_value(&dir.join("run.json")).map(|run| crate::view::planned(&run)).unwrap_or_default();
+    for exec in planned.into_iter().filter(|exec| !summary.recorded.contains(&exec.id)) {
+        names.entry(exec.session).or_insert(exec.id);
+    }
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let listed: Option<BTreeSet<String>> = driver.list().await.ok().map(|rows| rows.into_iter().map(|row| row.name).collect());
+    let events = EventLog::open(&events_file).map_err(at)?;
+    let mut open = Vec::new();
+    for (name, exec) in names {
+        let closed = if listed.as_ref().is_some_and(|listed| !listed.contains(&name)) { Closed::Gone } else { driver.close(&name).await };
+        // Sem evento na execução registrada: a retomada ainda a vê sem fechar e apaga a cópia que ela guardou.
+        if !summary.recorded.contains(&exec) {
+            events.emit("session_closed", &exec, json!({"session": name, "result": runner::closed_label(&closed), "phase": "resume"}));
+        }
+        if matches!(closed, Closed::KillUnconfirmed | Closed::Failed(_)) {
+            open.push(name);
+        }
+    }
+    Ok(open)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_id_twice_is_refused_before_loading_anything() {
+        let ids = |list: &[&str]| list.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        assert_eq!(repeated(&ids(&["A", "B", "A"])).map(String::as_str), Some("A"));
+        assert_eq!(repeated(&ids(&["A", "B"])), None);
+        let dir = tempfile::tempdir().unwrap();
+        let refused = load_selection(dir.path(), Some(dir.path()), &ids(&["A", "A"]), None, &ids(&["c"]), None, None).unwrap_err();
+        assert!(refused.contains("duas vezes"), "{refused}");
+        let refused = load_selection(dir.path(), Some(dir.path()), &[], None, &ids(&["c", "c"]), None, None).unwrap_err();
+        assert!(refused.contains("competidor"), "{refused}");
+    }
+
+    /// A queda entre abrir a sessão e gravar `session_opened`: só o `run.json` sabe o nome, e a sessão fecha.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn orphans_without_session_opened_close_by_the_planned_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let run_dir = dir.path().join("runs").join("r1abcdef");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        let run = json!({"run_id": "r1abcdef", "cases": ["A", "B"], "competitors": [{"id": "c"}], "repeat": 1});
+        std::fs::write(run_dir.join("run.json"), run.to_string()).unwrap();
+        std::fs::write(run_dir.join("events.jsonl"), format!("{}\n", json!({"event": "recorded", "exec_id": "B__c", "ts": 1.0}))).unwrap();
+        let driver = crate::runner::tests::FakeDriver::new(dir.path().join("transcripts"));
+        let name = record::session_name("r1abcdef", "A", "c", None);
+        driver.open(json!({"name": name, "model": "stalled", "cwd": dir.path()})).await.unwrap();
+        assert_eq!(close_orphans(&driver, dir.path(), "r1abcdef").await, Ok(Vec::new()));
+        assert_eq!(driver.closed(), [name], "a execução registrada não é sobra");
+        assert_eq!(driver.live(), 0);
+    }
+}

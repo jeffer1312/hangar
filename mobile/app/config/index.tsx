@@ -13,6 +13,7 @@ import { haptic } from '../../src/ui/haptics';
 import { useServers } from '../../src/stores/servers';
 import { useSessions } from '../../src/stores/sessions';
 import { useDocsEntry } from '../../src/features/updates/docs';
+import { useBenchAvailable } from '../../src/features/bench/benchFeed';
 import { useWhatsAppSeen } from '../../src/features/config/whatsappSeen';
 import { TourAnchor, TourHidden } from '../../src/features/tour/TourAnchor';
 import {
@@ -71,8 +72,10 @@ export default function ConfigIndex() {
     },
   });
 
-  const docs = useDocsEntry(useServers((s) => s.active()));
-  const available = useMemo(() => availablePages(docs.visible), [docs.visible]);
+  const activeServer = useServers((s) => s.active());
+  const docs = useDocsEntry(activeServer);
+  const bench = useBenchAvailable(activeServer?.id);
+  const available = useMemo(() => availablePages(docs.visible, bench), [bench, docs.visible]);
   const about = available.get('about');
 
   const whatsappSeen = useWhatsAppSeen((s) => s.seen);

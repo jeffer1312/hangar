@@ -216,10 +216,17 @@ pub const SERVER_CODES: &[&str] = &[
     "machine_move_spec_missing", "machine_move_summary_failed", "machine_move_task_failed", "machine_move_undone",
     "machine_move_unknown", "machine_move_unknown_machine", "machine_move_worktree_location",
     "session_machine_move_busy", "session_moved",
+    "bench_case_check_active", "bench_case_exists", "bench_case_last_test", "bench_case_not_checked",
+    "bench_case_run_unfinished", "bench_competitor_exists", "bench_competitor_ran", "bench_draft_conflict",
+    "bench_env_conflict", "bench_estimate_refused", "bench_holdout_hidden", "bench_invalid_request", "bench_io_error",
+    "bench_isolation_invalid", "bench_isolation_io", "bench_isolation_unavailable", "bench_not_found",
+    "bench_owner_only", "bench_run_active", "bench_run_finished", "bench_run_not_active", "bench_run_not_found",
+    "bench_unavailable",
 ];
 
 /// Os `code = "…"` dos `tracing::warn!`/`error!` dos crates: só eles saem em `server_warn`, nunca a mensagem.
 pub const WARN_CODES: &[&str] = &[
+    "bench_available_failed", "bench_bind_failed", "bench_restoration_timeout",
     "access_line_body_unreadable", "account_reconcile_warning", "account_release_kill_failed",
     "account_release_moved", "account_release_mux", "account_unlock_failed", "account_usage_task_failed",
     "agy_account_check_failed", "agy_cli_home_failed", "agy_cli_home_not_removed", "agy_footer_unreadable", "agy_hooks_after_login_failed", "agy_live_task_failed",
@@ -431,7 +438,7 @@ pub const WARN_CODES: &[&str] = &[
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.
 pub const WARN_MODULES: &[&str] = &[
     "account_catalog", "accounts", "agent_hooks", "agy_live", "antigravity", "api", "api_keys", "archive_history",
-    "archive_list", "archive_resume", "ardia", "artifacts", "auth", "auto_continue", "auxiliary", "bench", "bench_isolation", "boot", "boot_version",
+    "archive_list", "archive_resume", "ardia", "artifacts", "auth", "auto_continue", "auxiliary", "bench", "bench_isolation", "bench_service", "boot", "boot_version",
     "browser_host", "cano", "central", "claude_customizations", "claude_defaults", "claude_engine", "claude_p", "claude_statusline", "cli_probe",
     "cliproxy_config", "cliproxy_setup", "codex", "codex_account_sync", "codex_instructions", "codex_setup",
     "codex_transfer", "codex_tui", "command_capture", "commands", "computer_control", "computer_control_install",
@@ -659,6 +666,14 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/machine-moves/incoming/{}/abort", "machine_moves.incoming.abort"),
     ("/api/sessions/{}/move", "sessions.move"), ("/api/sessions/{}/move/preview", "sessions.move.preview"),
     ("/api/machine-moves/{}", "machine_moves.item"), ("/api/machine-moves/{}/back", "machine_moves.back"),
+    ("/api/bench", "bench"), ("/api/bench/overview", "bench.overview"), ("/api/bench/runs", "bench.runs"),
+    ("/api/bench/runs/{}", "bench.runs.item"), ("/api/bench/runs/{}/execs/{}", "bench.runs.exec"),
+    ("/api/bench/runs/{}/stop", "bench.runs.stop"), ("/api/bench/runs/{}/continue", "bench.runs.continue"),
+    ("/api/bench/competitors", "bench.competitors"), ("/api/bench/competitors/{}", "bench.competitors.item"),
+    ("/api/bench/estimate", "bench.estimate"), ("/api/bench/draft", "bench.draft"),
+    ("/api/bench/suites/cases", "bench.suites.cases"), ("/api/bench/suites/case", "bench.suites.case"),
+    ("/api/bench/suites/cases/{}", "bench.suites.cases.action"), ("/api/bench/cases", "bench.cases"),
+    ("/api/bench/cases/check", "bench.cases.check"), ("/api/bench/cases/check/{}", "bench.cases.check.item"),
     ("/api/assistant", "assistant"), ("/api/assistant/messages", "assistant.messages"),
     ("/api/assistant/settings", "assistant.settings"), ("/api/assistant/beta", "assistant.beta"), ("/api/assistant/run", "assistant.run"),
     ("/api/assistant/rounds/{}", "assistant.rounds.item"), ("/api/assistant/notes/{}", "assistant.notes.item"),

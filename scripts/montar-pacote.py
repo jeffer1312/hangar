@@ -189,6 +189,15 @@ def _app(f: dict):
     return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 2 and int(raw) >= 1 else None
 
 
+REQUIRES = {"bancada": "bench"}
+
+
+def _requires(f: dict):
+    """O `requires` do crates/hangar-docs: ausente é "", nome desconhecido ignora o arquivo (None)."""
+    raw = f.get("requer") or ""
+    return REQUIRES.get(raw) if raw else ""
+
+
 def notes(root: Path, os_name: str) -> dict:
     """Avisos e novidades da versão, no formato do `GET /api/update/notes`. As regras são as do
     crates/hangar-server/src/update_notes e, nas novidades, do `news_item` do crates/hangar-docs
@@ -210,14 +219,16 @@ def notes(root: Path, os_name: str) -> dict:
     for name, text in _note_files(root / "docs/novidades"):
         f, body = frontmatter(text)
         kind, platforms = kinds.get(f.get("tipo")), places.get(f.get("onde"))
-        app = _app(f)
-        if not (f.get("titulo") and kind and platforms and app is not None and _for_system(f.get("sistema", ""), os_name.split("-")[0])):
+        app, requires = _app(f), _requires(f)
+        if not (f.get("titulo") and kind and platforms and app is not None and requires is not None and _for_system(f.get("sistema", ""), os_name.split("-")[0])):
             continue
         item = {"id": _stem(name), "title": f["titulo"], "kind": kind, "text": body, "platforms": platforms,
                 "try_it": f.get("experimente") or None,
                 "animation": None if kind == "fix" else f.get("animacao") or None}
         if f.get("ancora"):
             item["anchor"] = f["ancora"]  # ausente sai sem a chave, como no news_item do hangar-docs
+        if requires:
+            item["requires"] = requires
         video = None if kind == "fix" else _video(f)
         if video:
             item["video"] = video

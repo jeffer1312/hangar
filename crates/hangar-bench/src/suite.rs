@@ -351,7 +351,7 @@ impl Harness {
         }
     }
 
-    fn parse(value: &str) -> Option<Self> {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
         [Self::Claude, Self::Codex, Self::Antigravity].into_iter().find(|harness| harness.as_str() == value)
     }
 

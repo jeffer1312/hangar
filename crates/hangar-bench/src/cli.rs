@@ -1,5 +1,5 @@
 //! Argumentos do `hangar-server bench`, lidos à mão como nos outros subcomandos.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,10 +13,11 @@ use crate::error::ExecError;
 use crate::estimate;
 use crate::grade::{self, Grading, Lists};
 use crate::junit::Results;
-use crate::record::{self, RunFile, RunPaths, SuiteInfo};
+use crate::record;
 use crate::report;
 use crate::runner::{self, Plan, Summary, Timing};
-use crate::suite::{Case, Category, Competitor, FORMAT, Suite, load_case, load_case_unvalidated};
+use crate::start::{self, NewRun, Resumed, Setup};
+use crate::suite::{Case, Category, Competitor, Suite, load_case, load_case_unvalidated};
 
 const USAGE: &str = "hangar-server bench gen …  (gerador de casos: hangar-server bench gen --help)\n\
 hangar-server bench case check <caso> [--validate [--write] --repo <nome>=<clone>]\n\
@@ -292,26 +293,18 @@ pub(crate) fn case_validate(dir: &Path, repos: &[(String, PathBuf)], write: bool
         let case = &case;
         async move {
             let clone = clone_for(case, repos)?;
-            let (start, solution) = grade::validate(&clone, case, &work).await?;
-            let (scored_start, warnings) = grade::start_with_tests_before_task(case, &start, &solution, &work).await;
-            Ok((start, scored_start, solution, warnings))
+            discover(&clone, case, &work, unstable).await
         }
     });
-    let (start, scored_start, solution, warnings) = match outcome {
-        Ok(results) => results,
+    let Discovered { start, solution, lists, warnings } = match outcome {
+        Ok(found) => found,
         Err(failure) => {
             eprintln!("hangar-server bench: {}: {}", failure.status, failure.message);
             return ExitCode::from(failure.exit);
         }
     };
-    let known = case.tests.new.iter().chain(&case.tests.passing).filter(|entry| grade::wildcard_parts(entry).is_some()).cloned().collect();
-    let rule = grade::FamilyRule { known, name_pattern: None };
     for warning in &warnings {
         println!("aviso: {warning}");
-    }
-    let mut lists = grade::group_families(&scored_start, &solution, &rule);
-    for list in [&mut lists.new, &mut lists.passing] {
-        list.retain(|entry| !unstable.iter().any(|id| grade::entry_matches(entry, id)));
     }
     print!("{}", validation_text(&start, &solution, &lists));
     if lists.new.is_empty() {
@@ -339,6 +332,28 @@ pub(crate) fn case_validate(dir: &Path, repos: &[(String, PathBuf)], write: bool
         print!("listas gravadas diferem (--write grava as descobertas):\n{differences}");
         ExitCode::from(1)
     }
+}
+
+/// O que a conferência descobre: as notas da partida e da solução e as listas que saem delas.
+pub(crate) struct Discovered {
+    pub start: Results,
+    pub solution: Results,
+    pub lists: Lists,
+    pub warnings: Vec<String>,
+}
+
+/// A conferência do `case check --validate`: nota na partida e com o `solution.patch`, sob `work`. `unstable` fica fora
+/// das listas.
+pub(crate) async fn discover(clone: &Path, case: &Case, work: &Path, unstable: &[String]) -> Result<Discovered, ExecError> {
+    let (start, solution) = grade::validate(clone, case, work).await?;
+    let (scored_start, warnings) = grade::start_with_tests_before_task(case, &start, &solution, work).await;
+    let known = case.tests.new.iter().chain(&case.tests.passing).filter(|entry| grade::wildcard_parts(entry).is_some()).cloned().collect();
+    let rule = grade::FamilyRule { known, name_pattern: None };
+    let mut lists = grade::group_families(&scored_start, &solution, &rule);
+    for list in [&mut lists.new, &mut lists.passing] {
+        list.retain(|entry| !unstable.iter().any(|id| grade::entry_matches(entry, id)));
+    }
+    Ok(Discovered { start, solution, lists, warnings })
 }
 
 /// Falha de nota pronta para imprimir: o status do registro e a mensagem, com onde ficaram os arquivos.
@@ -410,33 +425,6 @@ pub(crate) fn canonical(path: &Path) -> Result<PathBuf, String> {
     std::fs::canonicalize(path).map(hangar_core::fs::without_verbatim).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Os casos de `<suíte>/cases`, na ordem do nome; `wanted` vazio = todos.
-fn load_cases(suite: &Suite, wanted: &[String]) -> Result<Vec<Case>, String> {
-    let dir = suite.dir.join("cases");
-    let mut ids: Vec<String> = std::fs::read_dir(&dir)
-        .map_err(|error| format!("{}: {error}", dir.display()))?
-        .flatten()
-        .filter(|entry| entry.path().join("case.toml").is_file())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
-    ids.sort();
-    if let Some(missing) = wanted.iter().find(|id| !ids.contains(id)) {
-        return Err(format!("caso {missing:?} não está em {} (há: {})", dir.display(), ids.join(", ")));
-    }
-    let chosen: Vec<&String> = if wanted.is_empty() { ids.iter().collect() } else { wanted.iter().collect() };
-    chosen.into_iter().map(|id| Case::load(&dir.join(id), suite).map_err(|error| error.to_string())).collect()
-}
-
-/// Os casos da categoria pedida; sem categoria pedida, todos.
-fn by_category(cases: Vec<Case>, category: Option<Category>) -> Result<Vec<Case>, String> {
-    let Some(category) = category else { return Ok(cases) };
-    let chosen: Vec<Case> = cases.into_iter().filter(|case| case.category == Some(category)).collect();
-    if chosen.is_empty() {
-        return Err(format!("nenhum caso selecionado é da categoria {}", category.as_str()));
-    }
-    Ok(chosen)
-}
-
 /// Os competidores pedidos, na ordem pedida.
 pub(crate) fn pick_competitors(file: &Path, wanted: &[String]) -> Result<Vec<Competitor>, String> {
     if wanted.is_empty() {
@@ -454,22 +442,6 @@ pub(crate) fn pick_competitors(file: &Path, wanted: &[String]) -> Result<Vec<Com
         .collect()
 }
 
-/// Suíte, casos e competidores do `run` e do `estimate`. `env`: o ambiente do `run`; o competidor cujo harness
-/// não o tem é recusado aqui, antes de qualquer cópia ou `setup`.
-fn load_selection(parsed: &Args, root: &Path, env: Option<BenchEnv>) -> Result<(Suite, Vec<Case>, Vec<Competitor>), String> {
-    let suite_dir = parsed.suite.as_deref().ok_or("falta --suite <dir>")?;
-    let suite = Suite::load(&canonical(suite_dir)?).map_err(|error| error.to_string())?;
-    let cases = by_category(load_cases(&suite, &parsed.cases)?, parsed.category)?;
-    let file = parsed.competitors_file.clone().unwrap_or_else(|| root.join("competitors.toml"));
-    let competitors = pick_competitors(&file, &parsed.competitors)?;
-    if let Some(env) = env
-        && let Some(refusal) = competitors.iter().find_map(|competitor| driver::env_unsupported(env, competitor))
-    {
-        return Err(refusal);
-    }
-    Ok((suite, cases, competitors))
-}
-
 pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|error| format!("runtime do tokio: {error}"))
 }
@@ -479,10 +451,6 @@ pub(crate) fn connect(server: impl FnOnce() -> Result<(String, String), String>)
     server().and_then(|(base, token)| HttpDriver::new(&base, token)).map(Arc::new).map_err(|message| format!("servidor do Hangar: {message}"))
 }
 
-fn pairs(cases: &[Case], competitors: &[Competitor]) -> Vec<(String, Competitor)> {
-    cases.iter().flat_map(|case| competitors.iter().map(|competitor| (case.id.clone(), competitor.clone()))).collect()
-}
-
 fn fail(message: &str) -> ExitCode {
     eprintln!("hangar-server bench: {message}");
     ExitCode::from(2)
@@ -490,9 +458,9 @@ fn fail(message: &str) -> ExitCode {
 
 fn estimate_only(parsed: &Args) -> ExitCode {
     let result = bench_root().and_then(|root| {
-        let (_suite, cases, competitors) = load_selection(parsed, &root, None)?;
+        let (_suite, cases, competitors) = selection_of(parsed, &root, None)?;
         let history = estimate::load_history(&root, None);
-        Ok(estimate::estimate(&pairs(&cases, &competitors), &history, &Pricing::load(&default_dir()), parsed.repeat.unwrap_or(1)))
+        Ok(estimate::estimate(&start::pairs(&cases, &competitors), &history, &Pricing::load(&default_dir()), parsed.repeat.unwrap_or(1)))
     });
     match result {
         Ok(estimate) => {
@@ -524,15 +492,9 @@ fn show_report(run_id: &str, json: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Clones de `--repo`, absolutos; todo repositório dos casos precisa de um.
-fn resolve_repos(given: &[(String, PathBuf)], cases: &[Case]) -> Result<Vec<(String, PathBuf)>, String> {
-    let repos: Vec<(String, PathBuf)> = given.iter().map(|(name, clone)| Ok((name.clone(), canonical(clone)?))).collect::<Result<_, String>>()?;
-    for case in cases {
-        if !repos.iter().any(|(name, _)| *name == case.repo) {
-            return Err(ExecError::MissingRepo { repo: case.repo.clone() }.to_string());
-        }
-    }
-    Ok(repos)
+/// Seleção das flags do `run` e do `estimate`.
+fn selection_of(parsed: &Args, root: &Path, env: Option<BenchEnv>) -> Result<(Suite, Vec<Case>, Vec<Competitor>), String> {
+    start::load_selection(root, parsed.suite.as_deref(), &parsed.cases, parsed.category, &parsed.competitors, parsed.competitors_file.as_deref(), env)
 }
 
 fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), String>) -> ExitCode {
@@ -544,20 +506,32 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
         Ok(work_root) => work_root,
         Err(message) => return fail(&format!("raiz das cópias: {message}")),
     };
-    let env = parsed.env.unwrap_or(BenchEnv::Clean);
-    let (suite, cases, competitors) = match load_selection(parsed, &root, Some(env)) {
+    let run = NewRun {
+        suite: parsed.suite.clone().unwrap_or_default(),
+        cases: parsed.cases.clone(),
+        category: parsed.category,
+        competitors: parsed.competitors.clone(),
+        competitors_file: parsed.competitors_file.clone(),
+        env: parsed.env.unwrap_or(BenchEnv::Clean),
+        repos: parsed.repos.clone(),
+        parallel: parsed.parallel.unwrap_or(1),
+        repeat: parsed.repeat.unwrap_or(1),
+        max_usd: parsed.max_usd,
+        allow_unestimated: parsed.allow_unestimated,
+        keep_copies: parsed.keep_copies,
+        holdout: false,
+    };
+    if parsed.suite.is_none() {
+        return fail("falta --suite <dir>");
+    }
+    let selection = match start::select(&root, &run) {
         Ok(selection) => selection,
         Err(message) => return fail(&message),
     };
-    let repos = match resolve_repos(&parsed.repos, &cases) {
-        Ok(repos) => repos,
-        Err(message) => return fail(&message),
-    };
-    let pricing = Arc::new(Pricing::load(&default_dir()));
-    let repeat = parsed.repeat.unwrap_or(1);
-    let estimate = estimate::estimate(&pairs(&cases, &competitors), &estimate::load_history(&root, None), &pricing, repeat);
+    let setup = Setup { root: root.clone(), timing: Timing::REAL, pricing: Arc::new(Pricing::load(&default_dir())), probe: true };
+    let estimate = start::estimate_of(&root, &selection, run.repeat, &setup.pricing);
     print!("{}", estimate::text(&estimate));
-    if let Some(reason) = estimate::refusal(&estimate, parsed.max_usd, parsed.allow_unestimated) {
+    if let Some(reason) = estimate::refusal(&estimate, run.max_usd, run.allow_unestimated) {
         eprintln!("hangar-server bench: {reason}");
         return ExitCode::from(1);
     }
@@ -566,63 +540,18 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
         Err(message) => return fail(&message),
     };
     runtime.block_on(async move {
-        let mut run_id = record::new_run_id();
-        while root.join("runs").join(&run_id).exists() {
-            run_id = record::new_run_id();
-        }
-        let paths = RunPaths { root: root.clone(), run_id: run_id.clone(), work_root: work_root.clone() };
-        let _lock = match record::RunLock::acquire(&paths.run_dir()) {
-            Ok(lock) => lock,
+        let allocated = match start::allocate(&root, &work_root, &run, &selection, &estimate) {
+            Ok(allocated) => allocated,
             Err(message) => return fail(&message),
         };
-        let (commit, dirty) = runner::suite_commit(&suite.dir).await;
-        match (&commit, dirty) {
-            (None, _) => eprintln!("hangar-server bench: aviso: a suíte não está num repositório git; o run.json fica sem o commit dela"),
-            (Some(_), true) => eprintln!("hangar-server bench: aviso: a suíte tem mudança fora do commit; o run.json marca dirty"),
-            _ => {}
-        }
-        let versions = runner::cli_versions(&runner::harnesses(&competitors)).await;
-        let parallel = parsed.parallel.unwrap_or(1);
-        let isolation = runner::isolation(&paths, &suite.dir, &repos).await;
-        let run_file = RunFile {
-            format: FORMAT,
-            run_id: run_id.clone(),
-            created_ts: record::now_ts(),
-            suite: SuiteInfo { path: suite.dir.to_string_lossy().into_owned(), commit, dirty },
-            cases: cases.iter().map(|case| case.id.clone()).collect(),
-            competitors: competitors.iter().map(record::competitor_snapshot).collect(),
-            env: env.name(),
-            category: parsed.category,
-            repos: repos.iter().map(|(name, clone)| (name.clone(), clone.to_string_lossy().into_owned())).collect(),
-            parallel,
-            repeat,
-            keep_copies: parsed.keep_copies,
-            work_root: work_root.to_string_lossy().into_owned(),
-            versions: versions.clone(),
-            estimate: estimate::to_json(&estimate, parsed.max_usd),
-            isolation: isolation.name.clone(),
-            isolation_reason: isolation.reason.clone(),
+        let run_id = allocated.paths.run_id.clone();
+        let (plan, _lock) = match start::prepare(&setup, allocated, selection, &run).await {
+            Ok(prepared) => prepared,
+            Err(message) => return fail(&message),
         };
-        if let Err(error) = run_file.write(&paths.run_file()) {
-            return fail(&format!("{}: {error}", paths.run_file().display()));
-        }
-        eprintln!("hangar-server bench: rodada {run_id} ({} execuções)", cases.len() * competitors.len() * repeat as usize);
-        let plan = Arc::new(Plan {
-            paths,
-            suite,
-            cases,
-            competitors,
-            env,
-            repos,
-            parallel,
-            repeat,
-            keep_copies: parsed.keep_copies,
-            versions,
-            timing: Timing::REAL,
-            pricing,
-            isolation,
-        });
-        finish_run(&plan, runner::run(driver, plan.clone(), &BTreeSet::new(), runner::interrupted()).await)
+        eprintln!("hangar-server bench: rodada {run_id} ({} execuções)", plan.cases.len() * plan.competitors.len() * plan.repeat as usize);
+        let cap = cap_of(&plan, Vec::new());
+        finish_run(&plan, runner::run_capped(driver, plan.clone(), &BTreeSet::new(), runner::interrupted(), cap).await)
     })
 }
 
@@ -631,78 +560,28 @@ fn resume(run_id: &str, parsed: &Args, server: impl FnOnce() -> Result<(String, 
         Ok(root) => root,
         Err(message) => return fail(&message),
     };
-    let saved = match record::read_run(&root.join("runs").join(run_id).join("run.json")) {
-        Ok(saved) => saved,
-        Err(message) => return fail(&message),
-    };
-    // A rodada continua na raiz em que começou; a gravada antes do campo ganha a de agora.
-    let work_root = match saved.work_root.clone().map_or_else(|| record::work_root(&root), Ok) {
-        Ok(work_root) => work_root,
-        Err(message) => return fail(&format!("raiz das cópias: {message}")),
-    };
-    let paths = RunPaths { root, run_id: run_id.to_owned(), work_root };
-    let loaded = Suite::load(&saved.suite_path).map_err(|error| error.to_string()).and_then(|suite| {
-        let cases = load_cases(&suite, &saved.cases)?;
-        Ok((suite, cases))
-    });
-    let (suite, cases) = match loaded {
-        Ok(loaded) => loaded,
-        Err(message) => return fail(&message),
-    };
-    // `--repo` da retomada vence o gravado (clone que mudou de lugar).
-    let mut given: BTreeMap<String, PathBuf> = saved.repos.iter().cloned().collect();
-    given.extend(parsed.repos.iter().cloned());
-    let repos = match resolve_repos(&given.into_iter().collect::<Vec<_>>(), &cases) {
-        Ok(repos) => repos,
-        Err(message) => return fail(&message),
-    };
-    let Some(env) = driver::parse_env(&saved.env) else { return fail(&format!("run.json: env {:?} desconhecido", saved.env)) };
     let (driver, runtime) = match connect(server).and_then(|driver| Ok((driver, runtime()?))) {
         Ok(pair) => pair,
         Err(message) => return fail(&message),
     };
+    let setup = Setup { root, timing: Timing::REAL, pricing: Arc::new(Pricing::load(&default_dir())), probe: true };
     runtime.block_on(async move {
-        // Antes de ler os eventos e de fechar qualquer sessão: outro processo na mesma rodada é recusado.
-        let _lock = match record::RunLock::acquire(&paths.run_dir()) {
-            Ok(lock) => lock,
+        let resumed = match start::resume(driver.as_ref(), &setup, run_id, &parsed.repos, parsed.parallel).await {
+            Ok(resumed) => resumed,
             Err(message) => return fail(&message),
         };
-        let events = match record::read_events(&paths.events_file()) {
-            Ok(events) => events,
-            Err(error) => return fail(&format!("{}: {error}", paths.events_file().display())),
-        };
-        let (commit, _) = runner::suite_commit(&suite.dir).await;
-        if commit != saved.suite_commit {
-            eprintln!("hangar-server bench: aviso: a suíte mudou de commit desde o começo da rodada ({:?} → {commit:?})", saved.suite_commit);
-        }
-        let isolation = runner::isolation(&paths, &suite.dir, &repos).await;
-        let plan = Arc::new(Plan {
-            paths,
-            suite,
-            cases,
-            competitors: saved.competitors,
-            env,
-            repos,
-            parallel: parsed.parallel.unwrap_or(saved.parallel),
-            repeat: saved.repeat,
-            keep_copies: saved.keep_copies,
-            versions: saved.versions,
-            timing: Timing::REAL,
-            pricing: Arc::new(Pricing::load(&default_dir())),
-            isolation,
-        });
-        let leftovers = runner::close_leftovers(driver.as_ref(), &plan, &events).await;
+        let Resumed { plan, lock: _lock, events, leftovers, skip } = resumed;
         for name in &leftovers.closed_late {
             eprintln!("hangar-server bench: a sessão {name}, que tinha ficado aberta, fechou; a cópia dela saiu");
         }
         for name in &leftovers.still_open {
             eprintln!("hangar-server bench: a sessão {name} continua sem fechar; a cópia fica (feche pelo app e rode --resume de novo)");
         }
-        let mut skip = events.recorded.clone();
-        skip.extend(leftovers.blocked.iter().cloned());
         let missing = runner::plan_execs(&plan).iter().filter(|exec| !skip.contains(&exec.id)).count();
         eprintln!("hangar-server bench: retomando {run_id}: {} com registro, {} a refazer, {} presas", events.recorded.len(), missing, leftovers.blocked.len());
-        let outcome = runner::run(driver, plan.clone(), &skip, runner::interrupted()).await;
+        // Antes da nova tentativa: o gasto da que caiu sem registro também conta no teto.
+        let lost = crate::service::unaccounted_lost(&plan.paths.root, run_id, &plan);
+        let outcome = runner::run_capped(driver, plan.clone(), &skip, runner::interrupted(), cap_of(&plan, lost)).await;
         warn_lost_events(leftovers.events_lost, &plan.paths.run_id);
         let code = finish_run(&plan, outcome);
         if leftovers.still_open.is_empty() && leftovers.events_lost == 0 { code } else { ExitCode::from(1) }
@@ -732,7 +611,15 @@ fn finish_run(plan: &Plan, outcome: std::io::Result<Summary>) -> ExitCode {
     if summary.interrupted {
         eprintln!("hangar-server bench: interrompido; continue com: hangar-server bench run --resume {}", plan.paths.run_id);
     }
+    if let Some(reason) = &summary.capped {
+        eprintln!("hangar-server bench: {reason}; continue pela Bancada do app, que pede um teto maior");
+    }
     summary.exit_code()
+}
+
+/// O teto da rodada conferido antes de cada execução, como no servidor; `lost`, as tentativas cortadas de antes.
+fn cap_of(plan: &Plan, lost: Vec<crate::service::LostCost>) -> crate::service::Cap {
+    crate::service::cap_of(plan.paths.root.clone(), plan.paths.run_id.clone(), plan.pricing.clone(), lost)
 }
 
 /// A retomada se guia pelo `events.jsonl`: sem `recorded` ela refaz a execução, e sem `session_closed` não sabe que
@@ -982,9 +869,9 @@ mod tests {
         };
         let cases = vec![case("A", Some(Category::Back)), case("B", Some(Category::Front)), case("C", None)];
         let ids_of = |cases: Vec<Case>| cases.into_iter().map(|case| case.id).collect::<Vec<_>>();
-        assert_eq!(ids_of(by_category(cases.clone(), None).unwrap()), ["A", "B", "C"]);
-        assert_eq!(ids_of(by_category(cases, Some(Category::Back)).unwrap()), ["A"]);
-        let error = by_category(vec![case("C", None)], Some(Category::Front)).unwrap_err();
+        assert_eq!(ids_of(crate::start::by_category(cases.clone(), None).unwrap()), ["A", "B", "C"]);
+        assert_eq!(ids_of(crate::start::by_category(cases, Some(Category::Back)).unwrap()), ["A"]);
+        let error = crate::start::by_category(vec![case("C", None)], Some(Category::Front)).unwrap_err();
         assert!(error.contains("nenhum caso") && error.contains("front"), "{error}");
         assert_eq!(cli(&ids(&["run", "--resume", "r1", "--category", "back"]), || Err("sem servidor".into())), ExitCode::from(2));
         assert_eq!(cli(&ids(&["report", "r1", "--category", "back"]), || Err("sem servidor".into())), ExitCode::from(2));
