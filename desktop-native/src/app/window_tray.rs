@@ -252,7 +252,8 @@ impl Hangar {
         if std::mem::take(&mut self.window_tray.remote_paused) {
             self.start_remote_lists(cx);
         }
-        if std::mem::take(&mut self.window_tray.list_dirty) {
+        let had_list_dirty = std::mem::take(&mut self.window_tray.list_dirty);
+        if had_list_dirty {
             let list = self.sessions.clone();
             let mut gone = std::mem::take(&mut self.window_tray.closed_sessions);
             let had_closed = !gone.is_empty();
@@ -289,8 +290,9 @@ impl Hangar {
             self.tour_dirty = true;
         }
         let remote_dirty = std::mem::take(&mut self.window_tray.remote_dirty);
+        let had_remote_dirty = !remote_dirty.is_empty();
         let mut remote_closed = std::mem::take(&mut self.window_tray.remote_closed);
-        if !remote_dirty.is_empty() {
+        if had_remote_dirty {
             self.sync_updater_offline(cx);
             for key in remote_dirty {
                 self.remote_changed(&key, window, cx);
@@ -303,12 +305,13 @@ impl Hangar {
                     self.forget_closed(&key, &gone, cx);
                 }
             }
-            // Filhas remotas recebidas com a janela oculta precisam atualizar o filtro antes da primeira pintura.
-            if self.should_filter_child_chatter()
-                && self.coord_known_children() != *self.conversation.known_children()
-            {
-                self.sync_rows(cx);
-            }
+        }
+        // Filhas locais ou remotas recebidas com a janela oculta precisam atualizar o filtro antes da primeira pintura.
+        if (had_list_dirty || had_remote_dirty)
+            && self.should_filter_child_chatter()
+            && self.coord_known_children() != *self.conversation.known_children()
+        {
+            self.sync_rows(cx);
         }
         for (key, mut gone) in remote_closed {
             if let Some(list) = self.remote.get(&key) {

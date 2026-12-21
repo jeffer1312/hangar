@@ -256,9 +256,11 @@ fn body_matches_with_coord_enrichment(said_body: &str, sent_body: &str) -> bool 
     if suffix.is_empty() {
         return true;
     }
-    let Some(tail) = suffix.strip_prefix("\n\n") else {
+    let tail = suffix.trim_start();
+    let sep = &suffix[..suffix.len() - tail.len()];
+    if !sep.contains("\n\n") {
         return false;
-    };
+    }
     is_single_line_coord_footer(tail)
         || tail
             .strip_prefix("[regras de coordenação]\n")
@@ -367,5 +369,17 @@ mod tests {
         assert!(!same_message(msg_a, msg_b, "casa"));
         assert!(!same_message("[de: web] [filha-recado] Resumo\n[coord: caso A]\n\n[coord: nenhuma outra filha ativa aqui]", msg_b, "casa"));
         assert!(same_message("[de: web] [filha-recado] Resumo\n[coord: caso A]\n\n[coord: nenhuma outra filha ativa aqui]", msg_a, "casa"));
+
+        // Recado enviado com espaço ou quebra de linha no fim continua sendo reconhecido após o enriquecimento.
+        assert!(same_message(
+            "[de: web] [filha-recado] ANDAMENTO W1 \n\n[coord: nenhuma outra filha ativa aqui]",
+            "[de: web] ANDAMENTO W1 ",
+            "casa",
+        ));
+        assert!(same_message(
+            "[de: web] [filha-recado] ANDAMENTO W1\n\n\n[coord: nenhuma outra filha ativa aqui]",
+            "[de: web] ANDAMENTO W1\n",
+            "casa",
+        ));
     }
 }

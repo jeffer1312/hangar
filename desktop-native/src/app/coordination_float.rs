@@ -408,10 +408,10 @@ impl Hangar {
     }
 
     /// Coleta nomes de filhas comprovadas no histórico: mensagens marcadas com `[filha]`/`[filha-recado]`
-    /// e chamadas `child_answer` com `tool_result` confirmado sem erro (evita promover tentativa recusada).
+    /// e chamadas `child_answer` com `tool_result` confirmado sem erro (pareadas sob demanda numa passada).
     fn collect_history_children(events: &[ChatEvent], names: &mut HashSet<String>) {
-        let (paired, _) = crate::conversation::pair_results(events);
-        for (ev_idx, ev) in events.iter().enumerate() {
+        let mut pending_answers: HashMap<&str, std::collections::VecDeque<String>> = HashMap::new();
+        for ev in events {
             if ev.kind == "user_msg"
                 && let Some(text) = ev.text.as_deref()
                 && let Some(peer) = crate::cards::peer_message(text)
@@ -420,13 +420,18 @@ impl Hangar {
             {
                 names.insert(peer.from.to_owned());
             } else if let Some((child, _, OutboundKind::Answer)) = outbound_child_call(ev)
-                && let Some(&res_idx) = paired.get(&ev_idx)
-                && let Some(res) = events.get(res_idx)
-                && res.is_error != Some(true)
-                && !res
+                && let Some(id) = ev.tool_use_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            {
+                pending_answers.entry(id).or_default().push_back(child);
+            } else if !pending_answers.is_empty()
+                && ev.kind == "tool_result"
+                && let Some(id) = ev.tool_use_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                && let Some(child) = pending_answers.get_mut(id).and_then(|q| q.pop_front())
+                && ev.is_error != Some(true)
+                && !ev
                     .result
                     .as_deref()
-                    .or(res.text.as_deref())
+                    .or(ev.text.as_deref())
                     .is_some_and(|t| t.contains("erro_nao_ligada"))
             {
                 names.insert(child);

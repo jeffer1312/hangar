@@ -177,14 +177,26 @@ export function MessageList({
   const coordBeta = useCoordinationBeta((s) => (coordinationEnabled && serverId ? Boolean(s.enabledByServer[serverId]) : false));
   const coordShowAll = useCoordinationBeta((s) => (coordinationEnabled && serverId && sessionName ? Boolean(s.showAllBySession[`${serverId}::${sessionName}`]) : false));
   const filterChildChatter = coordinationEnabled && coordBeta && !coordShowAll;
+  const serverIdentEntries = useServers(
+    useShallow((s) =>
+      filterChildChatter
+        ? s.servers.map(
+            (srv) => `${srv.id}\0${srv.lan?.id || srv.remote?.id || srv.connect?.id || srv.label || srv.id}`,
+          )
+        : [],
+    ),
+  );
+  const identByServer = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const entry of serverIdentEntries) {
+      const [id, ident] = entry.split('\0');
+      if (id) map.set(id, ident || id);
+    }
+    return map;
+  }, [serverIdentEntries]);
   const liveChildNames = useSessions(
     useShallow((s) => {
       if (!filterChildChatter || !serverId || !sessionName) return [];
-      const servers = useServers.getState().servers;
-      const identByServer = new Map<string, string>();
-      for (const srv of servers) {
-        identByServer.set(srv.id, srv.lan?.id || srv.remote?.id || srv.connect?.id || srv.label || srv.id);
-      }
       return linkedChildrenForParent(
         s.rows,
         { serverId, serverIdent: identByServer.get(serverId) ?? null, name: sessionName },
