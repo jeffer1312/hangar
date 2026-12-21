@@ -283,7 +283,13 @@ fn require_origin(root: &Path, key: &str, project: &str) -> Result<(), Error> {
 
 fn idle(modified: SystemTime, now: SystemTime) -> bool {
     now.duration_since(modified)
-        .is_ok_and(|elapsed| elapsed >= Duration::from_secs(120))
+        .is_ok_and(|elapsed| elapsed >= Duration::from_secs(600))
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 /// Melhor esforço enquanto o servidor ainda consegue provar a identidade da sessão.
@@ -321,7 +327,7 @@ pub(crate) async fn before_close(st: &Arc<AppState>, name: &str) {
     let _ = tokio::time::timeout(Duration::from_secs(2), Box::pin(attempt)).await;
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Project {
     id: String,
     resumed: u64,
@@ -437,7 +443,7 @@ async fn process(
     let closed_start = pending.map(|job| job.created);
     let mut initial = row.clone();
     initial.transfer_id.clone_from(&authorized.transfer);
-    let (authorized, project, mut batch, flush) = tokio::task::spawn_blocking(move || {
+    let (authorized, project, batch, flush, boundary, switched) = tokio::task::spawn_blocking(move || {
         let created = match closed_start {
             Some(created) => created,
             None => creation(&home, &key, &initial.provider, since)?,
@@ -450,10 +456,11 @@ async fn process(
         let (project, mut batch) = in_scope(&directory, &authorized, None, |store| {
             Capture::begin(store, &key, &initial.name)
         })?;
+        let mut switched = false;
         if authorized.transfer.is_none()
             && let Some(sid) = authorized.sid.as_deref()
         {
-            batch.follow_conversation(&initial.provider, sid);
+            switched = batch.follow_conversation(&initial.provider, sid);
         }
         batch.resume_skipped(&directory, since)?;
         let boundary = read_events(
@@ -464,25 +471,38 @@ async fn process(
             created,
             project.resumed,
         )?;
-        Ok::<_, Error>((authorized, project, batch, flush || boundary))
+        Ok::<_, Error>((authorized, project, batch, flush || boundary, boundary, switched))
     })
     .await
     .map_err(|_| Error::Unavailable)??;
     revalidate(st, row, &authorized, pending).await?;
+    // A conversa termina no fechamento e na compactação; a troca de arquivo é tratada antes do lote.
+    let closing = pending.is_some() || boundary;
+    let now = unix_now();
     let directory = st.hangar_dir.clone();
-    let (authorized, project, batch, rejected) = tokio::task::spawn_blocking(move || {
-        let (_, rejected) = in_scope(&directory, &authorized, Some(&project), |store| {
+    let (authorized, project, batch, rejected, early) = tokio::task::spawn_blocking(move || {
+        let (_, (rejected, early)) = in_scope(&directory, &authorized, Some(&project), |store| {
             batch.checkpoint(&directory)?;
-            // Os candidatos dependem dos eventos, lidos depois do início da captura.
-            if batch.ready(flush).unwrap_or(false) {
-                batch.relate(store);
-            }
-            batch.rejected(&directory)
+            let rejected = batch.rejected(&directory)?;
+            let commits = !rejected && matches!(batch.ready(flush), Ok(true));
+            // Depois de um /clear o resumo guardado ainda é o da conversa anterior, e o lote novo
+            // vai substituí-lo; sem lote a gravar, o fim da conversa revisa o resumo que já existe.
+            let early = if (switched || (closing && !commits))
+                && batch.review_due(&directory, now, true)?
+            {
+                batch.review(store, false)?
+            } else {
+                None
+            };
+            Ok((rejected, early))
         })?;
-        Ok::<_, Error>((authorized, project, batch, rejected))
+        Ok::<_, Error>((authorized, project, batch, rejected, early))
     })
     .await
     .map_err(|_| Error::Unavailable)??;
+    if let Some(review) = early {
+        durable(st, row, settings, &authorized, &project, pending, review, now).await?;
+    }
     if rejected || !batch.ready(flush)? {
         return Ok(true);
     }
@@ -492,6 +512,7 @@ async fn process(
         settings,
         &authorized,
         &project,
+        summary::PROMPT,
         &batch.input(),
         pending,
     )
@@ -501,28 +522,81 @@ async fn process(
     let provider = row.provider.clone();
     let conversation =
         crate::locate::session_key(row.jsonl.as_deref().ok_or(Error::UnknownProject)?);
-    tokio::task::spawn_blocking(move || {
-        let (_, finished) = in_scope(
-            &directory,
-            &authorized,
-            Some(&project),
-            |store| match output
+    let (authorized, project, (finished, review)) = tokio::task::spawn_blocking(move || {
+        let (_, outcome) = in_scope(&directory, &authorized, Some(&project), |store| {
+            let (finished, saved) = match output
                 .and_then(|text| batch.commit_outcome(store, &provider, &conversation, &text))
             {
-                Ok(CommitOutcome::Saved) => Ok(false),
+                Ok(CommitOutcome::Saved) => {
+                    batch.record_activity(&directory, now)?;
+                    (false, true)
+                }
                 // O próximo ciclo segue depois do lote trivial em vez de oferecê-lo de novo.
                 Ok(CommitOutcome::Skipped) => {
                     batch.skip(&directory, since, &provider, &conversation)?;
-                    Ok(false)
+                    (false, false)
                 }
                 Err(Error::Invalid) => {
                     batch.reject(&directory)?;
-                    Ok(true)
+                    (true, false)
                 }
+                Err(error) => return Err(error),
+            };
+            let review = if batch.review_due(&directory, now, closing)? {
+                batch.review(store, saved)?
+            } else {
+                None
+            };
+            Ok((finished, review))
+        })?;
+        Ok::<_, Error>((authorized, project, outcome))
+    })
+    .await
+    .map_err(|_| Error::Unavailable)??;
+    if let Some(review) = review {
+        durable(st, row, settings, &authorized, &project, pending, review, now).await?;
+    }
+    Ok(finished)
+}
+
+/// Revisão durável: o que a sessão deixa de conhecimento sai daqui, nunca do lote da pausa.
+/// Resposta inválida também fecha a revisão, para não pagar a mesma chamada de novo.
+#[allow(clippy::too_many_arguments)]
+async fn durable(
+    st: &Arc<AppState>,
+    row: &SessionRow,
+    settings: &Settings,
+    authorized: &Scope,
+    project: &Project,
+    pending: Option<&pending::Job>,
+    review: summary::Review,
+    now: u64,
+) -> Result<(), Error> {
+    let output = generate(
+        st,
+        row,
+        settings,
+        authorized,
+        project,
+        summary::REVIEW_PROMPT,
+        &review.input(),
+        pending,
+    )
+    .await;
+    revalidate(st, row, authorized, pending).await?;
+    let directory = st.hangar_dir.clone();
+    let provider = row.provider.clone();
+    let conversation =
+        crate::locate::session_key(row.jsonl.as_deref().ok_or(Error::UnknownProject)?);
+    let (authorized, project) = (authorized.clone(), project.clone());
+    tokio::task::spawn_blocking(move || {
+        in_scope(&directory, &authorized, Some(&project), |store| {
+            match output.and_then(|text| review.commit(store, &provider, &conversation, &text)) {
+                Ok(_) | Err(Error::Invalid) => review.done(&directory, now),
                 Err(error) => Err(error),
-            },
-        )?;
-        Ok::<_, Error>(finished)
+            }
+        })
+        .map(|_| ())
     })
     .await
     .map_err(|_| Error::Unavailable)?
@@ -603,12 +677,14 @@ async fn revalidate(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn generate(
     st: &Arc<AppState>,
     row: &SessionRow,
     settings: &Settings,
     authorized: &Scope,
     project: &Project,
+    prompt: &str,
     input: &str,
     pending: Option<&pending::Job>,
 ) -> Result<String, Error> {
@@ -629,6 +705,7 @@ async fn generate(
                 authorized,
                 project,
                 &config,
+                prompt,
                 input,
                 pending,
             )
@@ -651,6 +728,7 @@ async fn generate(
                         &config,
                         &fb.provider,
                         fb.model.as_deref(),
+                        prompt,
                         input,
                         pending,
                     )
@@ -668,6 +746,7 @@ async fn generate(
                 &config,
                 provider,
                 settings.summary_model.as_deref(),
+                prompt,
                 input,
                 pending,
             )
@@ -714,7 +793,7 @@ async fn generate(
     if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed {
         return Err(Error::Disabled);
     }
-    dictation::harness::run_prompt(st, &context, &model, summary::PROMPT, input, TIMEOUT)
+    dictation::harness::run_prompt(st, &context, &model, prompt, input, TIMEOUT)
         .await
         .map_err(provider_error)
 }
@@ -727,6 +806,7 @@ async fn generate_via_api(
     authorized: &Scope,
     project: &Project,
     config: &dictation::model::OrganizationConfig,
+    prompt: &str,
     input: &str,
     pending: Option<&pending::Job>,
 ) -> Result<String, Error> {
@@ -750,7 +830,7 @@ async fn generate_via_api(
                 .map(str::trim)
                 .filter(|m| !m.is_empty())
                 .unwrap_or(DEFAULT_ANTHROPIC_MODEL);
-            run_anthropic_messages(&api_key, model, summary::PROMPT, input, TIMEOUT).await
+            run_anthropic_messages(&api_key, model, prompt, input, TIMEOUT).await
         }
         SummaryMode::OpenRouter => {
             let state = st.clone();
@@ -770,7 +850,7 @@ async fn generate_via_api(
                 .map(str::trim)
                 .filter(|m| !m.is_empty())
                 .unwrap_or(DEFAULT_OPENROUTER_MODEL);
-            run_openrouter_chat(&api_key, model, summary::PROMPT, input, TIMEOUT).await
+            run_openrouter_chat(&api_key, model, prompt, input, TIMEOUT).await
         }
         SummaryMode::Api => {
             if settings.api_destination.is_none()
@@ -792,7 +872,7 @@ async fn generate_via_api(
             {
                 api_cfg.llm_model = custom.to_owned();
             }
-            dictation::service::run_external_prompt(st, &api_cfg, summary::PROMPT, input, TIMEOUT)
+            dictation::service::run_external_prompt(st, &api_cfg, prompt, input, TIMEOUT)
                 .await
                 .map_err(provider_error)
         }
@@ -949,6 +1029,7 @@ async fn run_best_harness_account(
     config: &dictation::model::OrganizationConfig,
     provider: &str,
     preferred_model: Option<&str>,
+    prompt: &str,
     input: &str,
     pending: Option<&pending::Job>,
 ) -> Result<String, Error> {
@@ -971,7 +1052,7 @@ async fn run_best_harness_account(
         if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed {
             return Err(Error::Disabled);
         }
-        match dictation::harness::run_prompt(st, &context, &model, summary::PROMPT, input, TIMEOUT)
+        match dictation::harness::run_prompt(st, &context, &model, prompt, input, TIMEOUT)
             .await
         {
             Ok(text) => return Ok(text),
@@ -1552,7 +1633,7 @@ impl Reading {
             self.internal = true;
             return;
         }
-        batch.observe(&event.id, role, text);
+        batch.observe_at(&event.id, role, text, ts);
     }
 }
 
@@ -1679,10 +1760,10 @@ mod tests {
     }
 
     #[test]
-    fn memory_summary_flushes_short_conversations_after_two_minutes() {
+    fn memory_summary_flushes_short_conversations_after_ten_minutes() {
         let written = SystemTime::UNIX_EPOCH;
-        assert!(!idle(written, written + Duration::from_secs(119)));
-        assert!(idle(written, written + Duration::from_secs(120)));
+        assert!(!idle(written, written + Duration::from_secs(599)));
+        assert!(idle(written, written + Duration::from_secs(600)));
     }
 
     #[test]

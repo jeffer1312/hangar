@@ -270,7 +270,8 @@ fn memory_summary_extracts_categorized_entries_deduplicates_topics_and_skips_tri
     assert_eq!(outcome, CommitOutcome::Skipped);
     assert!(store.current_notes().unwrap().is_empty());
 
-    // 2) Conversa real gera resumo + notas categorizadas (decision, solution, note) sem precisar de "Decidi ".
+    // 2) A revisão da conversa real gera as notas categorizadas (decision, solution, note) sem
+    // precisar de "Decidi ".
     let mut real = Capture::begin(&store, "real-life", "deploy").unwrap();
     real.observe(
         "m1",
@@ -282,11 +283,13 @@ fn memory_summary_extracts_categorized_entries_deduplicates_topics_and_skips_tri
         Role::Assistant,
         "Anotado! Ajustei o chart e confirmei que nunca mexemos em prod sem pedido.",
     );
+    let review = review_of(
+        &store,
+        &real,
+        "Ajustado startupProbe do chart e reforçada regra de produção.",
+    );
     let reply = r#"```json
 {
-  "skip": false,
-  "summary": "Ajustado startupProbe do chart e reforçada regra de produção.",
-  "sources": [1, 2],
   "entries": [
     {
       "kind": "solution",
@@ -294,23 +297,21 @@ fn memory_summary_extracts_categorized_entries_deduplicates_topics_and_skips_tri
       "title": "startupProbe curto derruba pod antes de subir",
       "body": "Aumentar o startupProbe do chart para 60s evita reinício prematuro.",
       "sources": [1],
-      "related": ["producao-so-com-pedido"]
+      "related": ["producao-so-com-pedido"],
+      "confidence": 0.9
     },
     {
       "kind": "decision",
       "topic": "producao-so-com-pedido",
       "title": "Nunca alterar cluster de produção sem pedido",
       "body": "Mudanças no cluster de produção exigem pedido explícito antes de aplicar.",
-      "sources": [2]
+      "sources": [2],
+      "confidence": 0.95
     }
   ]
 }
 ```"#;
-    assert_eq!(
-        real.commit_outcome(&store, "claude", "conv-real", reply)
-            .unwrap(),
-        CommitOutcome::Saved
-    );
+    assert_eq!(review.commit(&store, "claude", "conv-real", reply).unwrap(), 2);
     let notes = store.current_notes().unwrap();
     assert_eq!(notes.len(), 3);
     let sol_first = notes
@@ -329,31 +330,25 @@ fn memory_summary_extracts_categorized_entries_deduplicates_topics_and_skips_tri
     )));
     let dec_hit = store.read_hit(&dec_first.id).unwrap();
     assert!(dec_hit.note.backlinks.contains(&sol_first.id));
-    let summary_note = notes.iter().find(|n| n.kind == Kind::Summary).unwrap();
-    assert!(summary_note.body.contains("startupProbe curto"));
-    assert!(summary_note.body.contains("Nunca alterar cluster"));
 
     // 3) Outra sessão sobre o mesmo tópico atualiza a nota existente (revisão 2) em vez de duplicar!
     let mut second = Capture::begin(&store, "second-life", "deploy-2").unwrap();
-    assert!(second.input().contains("existing_notes"));
     second.observe("n1", Role::User, "Na verdade 90s ficou ainda melhor pro startupProbe.");
+    let review = review_of(&store, &second, "Ajuste fino do startupProbe para 90s.");
+    assert!(review.input().contains(&sol_first.id));
     let reply2 = r#"{
-      "skip": false,
-      "summary": "Ajuste fino do startupProbe para 90s.",
-      "sources": [1],
       "entries": [
         {
           "kind": "solution",
           "topic": "k8s-startup-probe",
           "title": "startupProbe curto derruba pod antes de subir",
           "body": "Aumentar o startupProbe do chart para 90s evita reinício prematuro.",
-          "sources": [1]
+          "sources": [1],
+          "confidence": 0.9
         }
       ]
     }"#;
-    second
-        .commit_outcome(&store, "claude", "conv-real-2", reply2)
-        .unwrap();
+    review.commit(&store, "claude", "conv-real-2", reply2).unwrap();
     let updated = store.current_notes().unwrap();
     // 2 resumos (real-life e second-life) + 2 notas categorizadas (não 3!).
     assert_eq!(updated.len(), 4);
@@ -490,19 +485,18 @@ fn memory_summary_entries_keep_pinned_and_superseded_notes_and_need_a_source() {
     let long = "a".repeat(90);
     let mut batch = Capture::begin(&store, "life", "tema").unwrap();
     batch.observe("m1", Role::User, "contexto do lote");
+    let review = review_of(&store, &batch, "Resumo do lote");
     let reply = serde_json::json!({
-        "summary": "Resumo do lote",
-        "sources": [1],
         "entries": [
-            {"kind":"solution","topic":"probe","title":"Probe","body":"novo texto","sources":[1]},
-            {"kind":"note","topic":"antiga","title":"Antiga","body":"reativada","sources":[1]},
-            {"kind":"note","topic":"sem-fonte","title":"Sem fonte","body":"x","sources":[9]},
-            {"kind":"note","topic":format!("{long}-um"),"title":"Longa um","body":"um","sources":[1]},
-            {"kind":"note","topic":format!("{long}-dois"),"title":"Longa dois","body":"dois","sources":[1]}
+            {"kind":"solution","topic":"probe","title":"Probe","body":"novo texto","sources":[1],"confidence":0.9},
+            {"kind":"note","topic":"antiga","title":"Antiga","body":"reativada","sources":[1],"confidence":0.9},
+            {"kind":"note","topic":"sem-fonte","title":"Sem fonte","body":"x","sources":[9],"confidence":0.9},
+            {"kind":"note","topic":format!("{long}-um"),"title":"Longa um","body":"um","sources":[1],"confidence":0.9},
+            {"kind":"note","topic":format!("{long}-dois"),"title":"Longa dois","body":"dois","sources":[1],"confidence":0.9}
         ]
     });
-    batch
-        .commit_outcome(&store, "claude", "conv", &reply.to_string())
+    review
+        .commit(&store, "claude", "conv", &reply.to_string())
         .unwrap();
     let pinned = store.get("solutions/probe").unwrap();
     assert_eq!((pinned.revision, pinned.body.as_str()), (1, "texto revisado"));
@@ -513,8 +507,6 @@ fn memory_summary_entries_keep_pinned_and_superseded_notes_and_need_a_source() {
     assert!(!notes.iter().any(|n| n.title == "Sem fonte"));
     assert!(notes.iter().any(|n| n.title == "Longa um"));
     assert!(notes.iter().any(|n| n.title == "Longa dois"));
-    let summary = notes.iter().find(|n| n.kind == Kind::Summary).unwrap();
-    assert!(summary.body.contains("solutions/probe"));
 }
 
 #[test]
@@ -544,13 +536,11 @@ fn memory_summary_candidates_follow_the_batch_subject_not_only_the_newest_notes(
     let mut batch = Capture::begin(&store, "life", "tema").unwrap();
     batch.observe("m1", Role::User, "O pgbouncer voltou a derrubar conexões longas do worker.");
     batch.observe("m2", Role::Assistant, "As conexões longas caem porque o pgbouncer está em transaction.");
-    // Só as recentes antes de conhecer o assunto do lote.
+    // A pausa só resume: as notas do projeto vão para a revisão.
     assert!(!batch.input().contains(&old.id));
-    batch.relate(&store);
-    let input = batch.input();
+    let input = review_of(&store, &batch, "Pgbouncer derrubando conexões longas do worker.").input();
     assert!(input.contains(&old.id));
     assert!(input.contains("usar modo session"));
-    assert!(input.contains("existing_notes"));
 }
 
 #[test]
@@ -568,17 +558,15 @@ fn memory_summary_updates_the_shown_id_with_its_folder_and_keeps_its_kind() {
         .unwrap();
     let mut batch = Capture::begin(&store, "life", "deploy").unwrap();
     batch.observe("m1", Role::User, "O startupProbe de 60s ainda derruba o pod; 90s resolveu.");
-    batch.relate(&store);
+    let review = review_of(&store, &batch, "Ajuste do startupProbe.");
     let reply = json!({
-        "summary": "Ajuste do startupProbe.",
-        "sources": [1],
         "entries": [
             {"kind":"note","topic":"solutions/k8s-startup-probe","title":"startupProbe curto derruba pod",
-             "body":"Aumentar o startupProbe para 90s.","sources":[1]}
+             "body":"Aumentar o startupProbe para 90s.","sources":[1],"confidence":0.9}
         ]
     });
-    batch
-        .commit_outcome(&store, "claude", "conv", &reply.to_string())
+    review
+        .commit(&store, "claude", "conv", &reply.to_string())
         .unwrap();
     let note = store.get("solutions/k8s-startup-probe").unwrap();
     assert_eq!((note.revision, note.kind), (2, Kind::Solution));
@@ -604,21 +592,170 @@ fn memory_summary_appends_to_a_cut_candidate_instead_of_erasing_its_body() {
         .unwrap();
     let mut batch = Capture::begin(&store, "life", "git").unwrap();
     batch.observe("m1", Role::User, "O index lock do git apareceu de novo; avisar em vez de apagar.");
-    batch.relate(&store);
-    assert!(batch.input().contains(r#""cut":true"#));
+    let review = review_of(&store, &batch, "Index lock do git.");
+    assert!(review.input().contains(r#""cut":true"#));
     let reply = json!({
-        "summary": "Index lock.",
-        "sources": [1],
         "entries": [
             {"kind":"decision","topic":"index-lock","title":"Index lock do git",
-             "body":"Avisar o dono em vez de apagar o lock.","sources":[1]}
+             "body":"Avisar o dono em vez de apagar o lock.","sources":[1],"confidence":0.9}
         ]
     });
-    batch
-        .commit_outcome(&store, "claude", "conv", &reply.to_string())
+    review
+        .commit(&store, "claude", "conv", &reply.to_string())
         .unwrap();
     let note = store.get("decisions/index-lock").unwrap();
     assert_eq!(note.revision, 2);
     assert!(note.body.starts_with(long.trim_end()));
     assert!(note.body.ends_with("Avisar o dono em vez de apagar o lock."));
+}
+
+/// Grava o lote como resumo da sessão e devolve a revisão dele.
+fn review_of(store: &Store, batch: &Capture, summary: &str) -> Review {
+    let reply = json!({"summary": summary, "sources": [1]}).to_string();
+    assert_eq!(
+        batch.commit_outcome(store, "claude", "conv", &reply).unwrap(),
+        CommitOutcome::Saved
+    );
+    batch.review(store, true).unwrap().unwrap()
+}
+
+/// Lote da pausa com `count` eventos a partir de `e{first}`, um a cada `step` segundos da conversa.
+fn paused(store: &Store, life: &str, first: usize, count: usize, step: f64) -> Capture {
+    let mut batch = Capture::begin(store, life, "tema").unwrap();
+    if first > 0 {
+        // A posição já resumida aparece antes dos eventos novos.
+        batch.observe_at(&format!("e{}", first - 1), Role::User, "já resumido", 0.0);
+    }
+    for n in first..first + count {
+        let role = if n % 2 == 0 { Role::User } else { Role::Assistant };
+        batch.observe_at(&format!("e{n}"), role, &format!("evento {n} do pgbouncer"), step * n as f64);
+    }
+    review_of(store, &batch, "Pgbouncer em transaction derruba o worker.");
+    batch
+}
+
+#[test]
+fn memory_summary_pause_batch_only_updates_the_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let mut batch = Capture::begin(&store, "life", "deploy").unwrap();
+    batch.observe("m1", Role::User, "No cluster de produção, o startupProbe precisa de 60s.");
+    let reply = json!({
+        "summary": "Ajuste do startupProbe.",
+        "sources": [1],
+        "entries": [{"kind":"solution","topic":"k8s-startup-probe","title":"startupProbe curto",
+                     "body":"Usar 60s.","sources":[1],"confidence":0.95}]
+    });
+    assert_eq!(
+        batch
+            .commit_outcome(&store, "claude", "conv", &reply.to_string())
+            .unwrap(),
+        CommitOutcome::Saved
+    );
+    let notes = store.current_notes().unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].kind, Kind::Summary);
+}
+
+#[test]
+fn memory_summary_review_runs_when_the_conversation_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(&dir.path().join("store"));
+    let batch = paused(&store, "life", 0, 8, 20.0);
+    batch.record_activity(dir.path(), 1_000).unwrap();
+    // Aberta e dentro da hora, só o fim da conversa revisa.
+    assert!(!batch.review_due(dir.path(), 1_060, false).unwrap());
+    assert!(batch.review_due(dir.path(), 1_060, true).unwrap());
+    let review = batch.review(&store, true).unwrap().unwrap();
+    let input = review.input();
+    assert!(input.contains("Pgbouncer em transaction") && input.contains("evento 7"));
+    let reply = json!({"entries": [
+        {"kind":"solution","topic":"pgbouncer-transaction","title":"Pgbouncer em transaction corta conexões longas",
+         "body":"Usar modo session no worker.","sources":[2],"confidence":0.9},
+        {"kind":"decision","topic":"worker-em-session","title":"Worker conecta em modo session",
+         "body":"O worker não usa o modo transaction.","sources":[],"confidence":0.8}
+    ]});
+    assert_eq!(review.commit(&store, "claude", "conv", &reply.to_string()).unwrap(), 2);
+    let cited = store.get("solutions/pgbouncer-transaction").unwrap();
+    assert!(cited.evidence.as_deref().unwrap().contains("e1#0"));
+    // Sem evento citado, a entrada leva a evidência do resumo.
+    let from_summary = store.get("decisions/worker-em-session").unwrap();
+    assert!(from_summary.evidence.as_deref().unwrap().contains("e0#0"));
+    review.done(dir.path(), 1_060).unwrap();
+    assert!(!batch.review_due(dir.path(), 1_070, true).unwrap());
+}
+
+#[test]
+fn memory_summary_open_session_gets_a_new_review_only_an_hour_after_the_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(&dir.path().join("store"));
+    let first = paused(&store, "life", 0, 8, 20.0);
+    first.record_activity(dir.path(), 1_000).unwrap();
+    // Sem revisão anterior, a hora conta da primeira atividade.
+    assert!(!first.review_due(dir.path(), 4_599, false).unwrap());
+    assert!(first.review_due(dir.path(), 4_600, false).unwrap());
+    first
+        .review(&store, true)
+        .unwrap()
+        .unwrap()
+        .done(dir.path(), 4_600)
+        .unwrap();
+    // Outra captura relê a marca gravada, como depois de um reinício.
+    let second = paused(&store, "life", 8, 8, 20.0);
+    second.record_activity(dir.path(), 5_000).unwrap();
+    assert!(!second.review_due(dir.path(), 8_199, false).unwrap());
+    assert!(second.review_due(dir.path(), 8_200, false).unwrap());
+}
+
+#[test]
+fn memory_summary_review_discards_entries_below_the_confidence_floor() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let review = paused(&store, "life", 0, 8, 20.0)
+        .review(&store, true)
+        .unwrap()
+        .unwrap();
+    let entry = |topic: &str, confidence: Option<f64>| {
+        let mut value = json!({"kind":"note","topic":topic,"title":topic,
+                               "body":"Convenção do projeto.","sources":[1]});
+        if let Some(confidence) = confidence {
+            value["confidence"] = json!(confidence);
+        }
+        value
+    };
+    let reply = json!({"entries": [
+        entry("abaixo", Some(0.74)),
+        entry("sem-confianca", None),
+        entry("no-limite", Some(0.75))
+    ]});
+    assert_eq!(review.commit(&store, "claude", "conv", &reply.to_string()).unwrap(), 1);
+    assert!(store.get("notes/no-limite").is_ok());
+    assert!(matches!(store.get("notes/abaixo"), Err(Error::NotFound)));
+    assert!(matches!(store.get("notes/sem-confianca"), Err(Error::NotFound)));
+    let many: Vec<_> = (0..7).map(|n| entry(&format!("tema-{n}"), Some(0.9))).collect();
+    assert!(matches!(
+        review.commit(&store, "claude", "conv", &json!({"entries": many}).to_string()),
+        Err(Error::Invalid)
+    ));
+}
+
+#[test]
+fn memory_summary_review_needs_real_activity_before_calling_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(&dir.path().join("store"));
+    // 7 eventos em 150 s: falta evento.
+    let few = paused(&store, "a", 0, 7, 25.0);
+    few.record_activity(dir.path(), 1_000).unwrap();
+    assert!(!few.review_due(dir.path(), 9_000, true).unwrap());
+    // O mesmo lote confirmado de novo não conta duas vezes.
+    few.record_activity(dir.path(), 1_000).unwrap();
+    assert!(!few.review_due(dir.path(), 9_000, true).unwrap());
+    // 8 eventos em 70 s: falta conversa.
+    let quick = paused(&store, "b", 0, 8, 10.0);
+    quick.record_activity(dir.path(), 1_000).unwrap();
+    assert!(!quick.review_due(dir.path(), 9_000, true).unwrap());
+    // O lote seguinte soma ao que já havia desde a última revisão.
+    let more = paused(&store, "a", 7, 1, 25.0);
+    more.record_activity(dir.path(), 1_100).unwrap();
+    assert!(more.review_due(dir.path(), 1_100, true).unwrap());
 }

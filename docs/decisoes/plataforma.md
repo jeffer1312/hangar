@@ -984,12 +984,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   status, `path` é a pasta que o registro da memória lembra, ou `null`.
   [Motivo](#projetos-novos-e-mudança-em-lote-no-sonho-17122026).
 - **A captura guarda conhecimento, não andamento; o Sonho junta as parecidas, aposenta o andamento e
-  varre o acervo antigo.** O andamento (PR, commit, tarefa concluída, espera, checkout, CI, pedido
-  enviado, rodada de revisão) fica só no resumo da sessão; `entries` é vazio por padrão (até 6) e só
-  recebe regra do dono, causa raiz e correção, gotcha de ambiente ou convenção durável. O modelo da
-  captura recebe até 20 notas ligadas ao lote (busca de texto pelos termos dos eventos, completada por
-  recentes), com o começo do corpo; `topic` igual ao ID de uma delas, com ou sem a pasta, atualiza
-  essa nota no tipo dela, e a nota que veio cortada recebe o texto novo no fim. No Sonho de projeto,
+  varre o acervo antigo.** O lote da pausa (10 min sem escrita no transcript, 16 KB ou 96 eventos)
+  só atualiza o resumo da sessão. O conhecimento durável sai de uma revisão à parte, no fim da conversa
+  (fechamento, `/clear` ou troca de arquivo, compactação) e, com a sessão aberta, no máximo uma vez
+  por hora desde a anterior; `memory/reviewed/<chave>` guarda a hora e a contagem, nunca texto. Ela só
+  chama o modelo com 8 eventos e 120 s de conversa desde a anterior e recebe o resumo, os eventos do
+  lote que acabou de ser resumido (o texto dos lotes anteriores não fica guardado: chega pelo resumo) e
+  até 20 notas ligadas ao assunto (busca de texto pelos termos, completada por recentes), com o começo
+  do corpo. Sem entradas é o normal (até 6); cada uma traz `confidence`, e abaixo de 0,75 o código a
+  descarta. Andamento (PR, commit, release, tarefa, espera, checkout, CI, estado de validação), falha
+  passageira de ambiente, teste de fumaça e narrativa de tarefa única ficam fora; correção ou
+  preferência do dono vira regra. `topic` igual ao ID de uma nota mostrada, com ou sem a pasta,
+  atualiza essa nota no tipo dela, a nota que veio cortada recebe o texto novo no fim, e a entrada sem
+  evento citado leva a evidência do resumo. No Sonho de projeto,
   cada pendente (mais novas primeiro) entra com as parecidas pelo título e, com o índice por
   significado completo, pelos vetores já gravados, sem chamada nova; 32 notas e 48 KB da rodada ficam
   para a faxina, que anda por `ProjectState.sweep` na ordem dos IDs e só começa uma passada numa
@@ -1396,11 +1403,21 @@ substituísse. O `elevate` levava à Pessoal até relato de incidente de um proj
 
 Decisões: as da regra vigente. O teto de 6 entradas ficou, porque o problema é o que entra, não o
 número. A nota candidata cortada em 300 bytes recebe o texto novo no fim, em vez de ser reescrita, para
-o modelo não apagar o que não viu. A faxina reserva parte da rodada porque, com as pendentes do dia, a
+o modelo não apagar o que não viu. A revisão saiu do lote da pausa, no modelo do ai-memory: cada lote
+via no máximo 16 KB da conversa e decidia o que era durável sem o resto, então a pausa passou a só
+resumir e a revisão olha o resumo da sessão inteira, em poucas chamadas. A pausa subiu de 120 s para
+10 min porque cada pausa é uma chamada paga e o resumo de uma sessão em andamento não precisa estar em
+dia a cada dois minutos; o fechamento e o tamanho do lote continuam disparando. A confiança é cortada
+no código, e não só pedida no prompt, porque o modelo barato segue mal a instrução de não enviar. A faxina reserva parte da rodada porque, com as pendentes do dia, a
 sobra seria zero. Com a reserva, uma rodada com pendentes varre ao menos 11 notas antigas (grupos de
 até 3) e uma sem pendentes, até 128.
 
-Limites: o Desfazer não volta o cursor da faxina, e as notas daquela parte só voltam na passada
+Limites: a revisão vê os eventos só do último lote; os anteriores chegam pelo resumo. Sessão com
+menos de 8 eventos ou 120 s de conversa desde a revisão anterior não é revista. Falha ao chamar o modelo
+da revisão deixa a atividade contada, e ela roda no próximo lote gravado ou no fechamento; uma sessão
+aberta e parada há mais de uma hora espera o próximo lote ou o fechamento. O caminho antigo de
+`decisions` (fala do dono começando por "Decidi") continua no lote da pausa, mas o prompt não o pede.
+O Desfazer não volta o cursor da faxina, e as notas daquela parte só voltam na passada
 seguinte; nota equivalente já na Pessoal recebe `supersede` da nota do projeto, sem o Sonho reescrever
 a da camada; os vizinhos por vetor não têm teste automatizado (o teste da seleção cobre a busca de
 texto).
