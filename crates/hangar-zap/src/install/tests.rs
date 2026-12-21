@@ -84,6 +84,8 @@ async fn an_unsupported_platform_does_not_download() {
 }
 
 /// O serviço roda o `zap serve` da conta de agente com os dados do Hangar.
+// A unidade do systemd é só do Linux; no Windows o caminho de dados sairia com `\`.
+#[cfg(unix)]
 #[test]
 fn the_service_serves_the_agent_account_with_the_hangar_data() {
     let home = Path::new("/casa");
