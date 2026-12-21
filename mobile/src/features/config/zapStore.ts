@@ -75,6 +75,7 @@ interface ZapStore {
   select: (s: Server, number: WhatsappNumber) => void;
   load: (s: Server) => Promise<void>;
   loadZap: (s: Server) => Promise<void>;
+  pollZap: (s: Server) => Promise<void>;
   act: <T>(s: Server, kind: ZapAct, run: (s: Server) => Promise<T>) => Promise<T | null>;
   saveAllowed: (s: Server, next: ZapAllowed) => Promise<void>;
   saveWatched: (s: Server, number: WhatsappNumber, mine: WatchedContact[]) => Promise<void>;
@@ -141,6 +142,8 @@ export const useZapStore = create<ZapStore>((set, get) => {
   };
 
   const loadZap = (s: Server) => fetchZap(s, true);
+  // A releitura de fundo não insiste na lista de permitidos que falhou: quem tenta de novo é a pessoa.
+  const pollZap = (s: Server) => fetchZap(s, false);
 
   return {
     ...blank({ id: '', label: '', baseUrl: '', token: '' } as Server),
@@ -151,6 +154,7 @@ export const useZapStore = create<ZapStore>((set, get) => {
       set({ number });
     },
     loadZap,
+    pollZap,
     load: async (s) => {
       get().reset(s);
       const overview = getAssistantWhatsapp(s).then((o) => { if (same(s)) set({ overview: o, overviewError: '' }); }, (e: unknown) => {

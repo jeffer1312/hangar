@@ -138,8 +138,9 @@ export function AgentNumber({ server }: { server: Server }) {
     if (!zap || !focused || !appActive || st.busy) return;
     if (!(zapJobRunning(zap) || view === 'pairing' || view === 'connected')) return;
     const wait = view === 'connected' && !zap.call ? ZAP_CALL_WATCH_MS : ZAP_POLL_MS;
-    const t = setTimeout(() => { void useZapStore.getState().loadZap(server); }, wait);
-    return () => clearTimeout(t);
+    // Intervalo, não disparo único: a leitura que falha não troca o zap e não reagendaria.
+    const t = setInterval(() => { void useZapStore.getState().pollZap(server); }, wait);
+    return () => clearInterval(t);
   }, [zap, view, focused, appActive, st.busy, server]);
 
   useEffect(() => {
