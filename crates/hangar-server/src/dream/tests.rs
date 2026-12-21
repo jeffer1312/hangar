@@ -141,6 +141,7 @@ async fn private_undo_checks_the_round_inside_the_restore() {
         cursors_before: Default::default(),
         last_dream_before: None,
         deferred_before: Default::default(),
+        swept: Vec::new(),
     };
     save_record(&super::Paths::of(&st), &record).unwrap();
     let uri = format!("/api/dream/runs/{run_id}/undo");
@@ -254,6 +255,7 @@ fn records_of_projects_with_the_same_clean_name_do_not_overwrite_each_other() {
             cursors_before: Default::default(),
             last_dream_before: None,
             deferred_before: Default::default(),
+            swept: Vec::new(),
         };
         save_record(&paths, &record).unwrap();
     }
