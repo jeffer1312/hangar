@@ -30,6 +30,11 @@ pub const OWNER_TOOLS: [&str; 16] = [
 /// cartão.
 const OWNER_REQUEST: &str = "owner_request";
 
+/// A descrição, na ligação, das ferramentas cuja descrição do Assistente promete a ação direta com `owner_request`.
+const CALL_DESCRIPTIONS: [(&str, &str); 1] = [
+    ("assistant_propose_action", "Cartão de ação numa ferramenta access=propose; nada sai sem o dono aprovar. Devolve o card_id."),
+];
+
 /// As ferramentas da ligação neste modo.
 #[must_use]
 pub fn tools(mode: Mode) -> &'static [&'static str] {
@@ -55,6 +60,8 @@ pub enum Screened {
     Forward(Vec<u8>),
     /// A resposta que volta ao motor no lugar do Assistente.
     Refused(Value),
+    /// Recusado sem resposta: notificação (sem `id`) não leva resposta no JSON-RPC.
+    Unanswered,
 }
 
 /// Confere as chamadas de ferramenta do corpo (mensagem ou lote). Corpo que não é JSON não segue: o Assistente leria
@@ -71,12 +78,15 @@ pub fn screen(mode: Mode, body: &[u8]) -> Screened {
     let refused: Vec<Option<String>> = messages.iter_mut().map(|message| check(mode, message)).collect();
     if refused.iter().any(Option::is_some) {
         // Um lote com uma ferramenta de fora não segue em parte: tudo nele volta recusado.
-        let answers: Vec<Value> = messages.iter().zip(&refused).filter_map(|(message, reason)| {
+        let mut answers: Vec<Value> = messages.iter().zip(&refused).filter_map(|(message, reason)| {
             let id = message.get("id").filter(|id| !id.is_null() && message.get("method").is_some())?;
             let text = reason.clone().unwrap_or_else(|| "agent_call_batch_refused: o lote levava uma ferramenta fora da ligação".into());
             Some(json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": text}], "isError": true}}))
         }).collect();
-        return Screened::Refused(if batch { Value::Array(answers) } else { answers.into_iter().next().unwrap_or(Value::Null) });
+        if answers.is_empty() {
+            return Screened::Unanswered;
+        }
+        return Screened::Refused(if batch { Value::Array(answers) } else { answers.swap_remove(0) });
     }
     let out = if batch { Value::Array(messages) } else { messages.swap_remove(0) };
     Screened::Forward(out.to_string().into_bytes())
@@ -107,43 +117,86 @@ fn check(mode: Mode, message: &mut Value) -> Option<String> {
     None
 }
 
-/// O corpo tem um pedido de `tools/list`: a resposta dele passa por [`filter_listing`].
-#[must_use]
-pub fn lists_tools(body: &[u8]) -> bool {
-    let listing = |message: &Value| message.get("method").and_then(Value::as_str) == Some("tools/list");
+/// O corpo tem um pedido do método `method` (mensagem ou lote).
+fn has_method(body: &[u8], method: &str) -> bool {
+    let asks = |message: &Value| message.get("method").and_then(Value::as_str) == Some(method);
     match serde_json::from_slice::<Value>(body) {
-        Ok(Value::Array(items)) => items.iter().any(listing),
-        Ok(message) => listing(&message),
+        Ok(Value::Array(items)) => items.iter().any(asks),
+        Ok(message) => asks(&message),
         Err(_) => false,
     }
 }
 
-/// A resposta do MCP do Assistente (JSON ou SSE) com a lista de ferramentas cortada à da ligação.
+/// O corpo tem um pedido de `tools/list`: a resposta dele passa por [`filter_listing`].
 #[must_use]
-pub fn filter_listing(mode: Mode, body: &str) -> String {
-    let cut = |text: &str| -> Option<String> {
-        let mut value: Value = serde_json::from_str(text).ok()?;
-        let messages = match &mut value {
-            Value::Array(items) => items.iter_mut().collect::<Vec<_>>(),
-            one => vec![one],
-        };
-        for message in messages {
-            if let Some(list) = message.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
-                list.retain(|tool| tool.get("name").and_then(Value::as_str).is_some_and(|name| tools(mode).contains(&name)));
-            }
-        }
-        Some(value.to_string())
-    };
-    if let Some(json) = cut(body) {
-        return json;
+pub fn lists_tools(body: &[u8]) -> bool {
+    has_method(body, "tools/list")
+}
+
+/// O corpo abre a sessão MCP (`initialize`): o motor subiu e chegou ao MCP da ligação.
+#[must_use]
+pub fn initializes(body: &[u8]) -> bool {
+    has_method(body, "initialize")
+}
+
+/// A resposta do MCP do Assistente (JSON ou SSE) com a lista de ferramentas cortada à da ligação. `None` quando
+/// uma parte não se lê: passada adiante, ela levaria a lista inteira.
+#[must_use]
+pub fn filter_listing(mode: Mode, body: &str) -> Option<String> {
+    if let Ok(mut value) = serde_json::from_str::<Value>(body) {
+        cut_listing(mode, &mut value);
+        return Some(value.to_string());
     }
-    body.split('\n').map(|line| {
+    let mut lines = Vec::new();
+    for line in body.split('\n') {
         let (line, cr) = line.strip_suffix('\r').map_or((line, ""), |line| (line, "\r"));
-        match line.strip_prefix("data:").and_then(|data| cut(data.trim_start())) {
-            Some(data) => format!("data: {data}{cr}"),
-            None => format!("{line}{cr}"),
+        let kept = match line.strip_prefix("data:") {
+            Some(data) if data.trim().is_empty() => line.to_owned(),
+            Some(data) => {
+                let mut value: Value = serde_json::from_str(data.trim_start()).ok()?;
+                cut_listing(mode, &mut value);
+                format!("data: {value}")
+            }
+            None if sse_field(line) => line.to_owned(),
+            None => return None,
+        };
+        lines.push(format!("{kept}{cr}"));
+    }
+    Some(lines.join("\n"))
+}
+
+/// Linha de SSE sem dados: em branco, comentário, `id:`, `event:` ou `retry:`.
+fn sse_field(line: &str) -> bool {
+    line.is_empty() || line.starts_with(':') || ["id:", "event:", "retry:"].iter().any(|field| line.starts_with(field))
+}
+
+fn cut_listing(mode: Mode, value: &mut Value) {
+    let messages = match value {
+        Value::Array(items) => items.iter_mut().collect::<Vec<_>>(),
+        one => vec![one],
+    };
+    for message in messages {
+        let Some(list) = message.pointer_mut("/result/tools").and_then(Value::as_array_mut) else { continue };
+        list.retain(|tool| tool.get("name").and_then(Value::as_str).is_some_and(|name| tools(mode).contains(&name)));
+        list.iter_mut().for_each(without_owner_request);
+    }
+}
+
+/// O `check` tira o `owner_request` de toda chamada: o esquema e a descrição da ferramenta não o oferecem.
+fn without_owner_request(tool: &mut Value) {
+    if let Some(schema) = tool.get_mut("inputSchema") {
+        if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+            properties.remove(OWNER_REQUEST);
         }
-    }).collect::<Vec<_>>().join("\n")
+        if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+            required.retain(|name| name.as_str() != Some(OWNER_REQUEST));
+        }
+    }
+    let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
+    let description = CALL_DESCRIPTIONS.iter().find(|(listed, _)| *listed == name).map(|(_, description)| *description);
+    if let Some(description) = description {
+        tool["description"] = Value::from(description);
+    }
 }
 
 /// O arquivo da ligação: o endereço do `/mcp/call/` e o token dela.

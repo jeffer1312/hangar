@@ -6,6 +6,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -15,6 +16,12 @@ pub const AGENT: &str = "ligacao";
 pub const SOCKET: &str = "hangar-agent-call";
 /// O que o ambiente limpo leva do ambiente de quem lança.
 const KEPT: [&str; 5] = ["HOME", "PATH", "LANG", "USER", "SHELL"];
+/// Quanto o agy tem para sair depois do SIGTERM, antes do SIGKILL.
+const GRACE: Duration = Duration::from_secs(3);
+/// Quanto se espera o agy sair depois do SIGKILL.
+const KILL_WAIT: Duration = Duration::from_secs(5);
+/// Intervalo entre as consultas ao processo enquanto ele sai: não é filho do servidor, e sem `pidfd` não há aviso.
+const POLL: Duration = Duration::from_millis(50);
 
 /// O programa e os argumentos que o `agy` roda para falar com o MCP da ligação.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,12 +89,84 @@ pub struct CallTmux {
     pub program: PathBuf,
     pub socket: String,
     pub env: Vec<(String, String)>,
+    /// Quanto o agy tem para sair depois do SIGTERM do `stop`, antes do SIGKILL.
+    pub grace: Duration,
 }
 
 impl Default for CallTmux {
     fn default() -> Self {
-        Self { program: PathBuf::from("tmux"), socket: SOCKET.to_owned(), env: Vec::new() }
+        Self { program: PathBuf::from("tmux"), socket: SOCKET.to_owned(), env: Vec::new(), grace: GRACE }
     }
+}
+
+/// O processo do pane, guardado na abertura: o `kill-server` só manda SIGHUP, que o agy pode ignorar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pane {
+    pub pid: u32,
+    /// O começo do processo (Linux): pid reaproveitado por outro processo não recebe sinal.
+    start: Option<u64>,
+}
+
+impl Pane {
+    fn of(pid: u32) -> Self {
+        Self { pid, start: proc_stat(pid).and_then(|(_, start)| start) }
+    }
+
+    /// O mesmo processo segue vivo; o zumbi já saiu, só falta quem o recolha.
+    fn running(&self) -> bool {
+        if cfg!(target_os = "linux") {
+            return proc_stat(self.pid).is_some_and(|(state, start)| {
+                !matches!(state, 'Z' | 'X') && self.start.is_none_or(|expected| start == Some(expected))
+            });
+        }
+        Command::new("kill").args(["-0", &self.pid.to_string()]).output().is_ok_and(|out| out.status.success())
+    }
+
+    /// SIGTERM ao grupo do pane e, se ele não sair em `grace`, SIGKILL.
+    fn end(&self, grace: Duration) -> io::Result<()> {
+        if !self.running() {
+            return Ok(());
+        }
+        // O tmux faz do pane o líder de um grupo: o sinal ao grupo alcança o agy e os filhos dele.
+        signal_group(self.pid, "TERM")?;
+        if self.exited_within(grace) {
+            return Ok(());
+        }
+        signal_group(self.pid, "KILL")?;
+        if self.exited_within(KILL_WAIT) {
+            return Ok(());
+        }
+        Err(io::Error::other(format!("o agy da ligação (pid {}) não saiu nem com SIGKILL", self.pid)))
+    }
+
+    fn exited_within(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        loop {
+            if !self.running() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+}
+
+/// O estado e o começo do processo em `/proc/<pid>/stat`; `None` sem o processo ou fora do Linux.
+fn proc_stat(pid: u32) -> Option<(char, Option<u64>)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // O nome do programa (entre parênteses) pode ter espaço: os campos contam depois do último ')'.
+    let (_, rest) = stat.rsplit_once(')')?;
+    let mut fields = rest.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    // O campo 22 (`starttime`), contado a partir do estado, que é o 3.
+    Some((state, fields.nth(18).and_then(|start| start.parse().ok())))
+}
+
+/// O sinal ao grupo inteiro; o grupo que já acabou não é erro.
+fn signal_group(pgid: u32, signal: &str) -> io::Result<()> {
+    Command::new("kill").args(["-s", signal, "--", &format!("-{pgid}")]).output().map(drop)
 }
 
 impl CallTmux {
@@ -100,15 +179,18 @@ impl CallTmux {
         command
     }
 
-    /// Abre o pane, sem janela, na pasta da ligação; um tmux da ligação que sobrou de antes cai primeiro.
+    /// Abre o pane, sem janela, na pasta da ligação; um tmux da ligação que sobrou de antes cai primeiro. Devolve o
+    /// processo do pane para o `stop`, se o tmux o informou.
     ///
     /// # Errors
     ///
     /// O tmux que não roda ou recusa a sessão.
-    pub fn start(&self, dir: &Path, command: &[String]) -> io::Result<()> {
-        self.stop()?;
+    pub fn start(&self, dir: &Path, command: &[String]) -> io::Result<Option<Pane>> {
+        self.stop(None)?;
         let dir = dir.to_string_lossy();
-        run(self.tmux().args(["new-session", "-d", "-s", AGENT, "-x", "200", "-y", "50", "-c", &dir]).args(command))
+        let printed = output(self.tmux().args(["new-session", "-d", "-P", "-F", "#{pane_pid}", "-s", AGENT, "-x", "200", "-y", "50",
+            "-c", &dir]).args(command))?;
+        Ok(String::from_utf8_lossy(&printed).trim().parse().ok().map(Pane::of))
     }
 
     /// Digita `text` e Enter no `agy`.
@@ -127,24 +209,30 @@ impl CallTmux {
         self.tmux().args(["has-session", "-t", AGENT]).output().is_ok_and(|out| out.status.success())
     }
 
-    /// Fecha o tmux da ligação, e o `agy` com ele; sem tmux vivo não há o que fechar.
+    /// Fecha o tmux da ligação e, com `pane`, o grupo do `agy` que sobreviveu ao SIGHUP; sem tmux vivo não há o que
+    /// fechar.
     ///
     /// # Errors
     ///
-    /// O tmux que não roda.
-    pub fn stop(&self) -> io::Result<()> {
+    /// O tmux que não roda, ou o `agy` que não sai nem com SIGKILL.
+    pub fn stop(&self, pane: Option<&Pane>) -> io::Result<()> {
         let out = self.tmux().arg("kill-server").output()?;
-        if out.status.success() || !self.alive() {
-            return Ok(());
+        if !out.status.success() && self.alive() {
+            return Err(io::Error::other(format!("tmux kill-server saiu com {}: {}", out.status,
+                String::from_utf8_lossy(&out.stderr).trim())));
         }
-        Err(io::Error::other(format!("tmux kill-server saiu com {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim())))
+        pane.map_or(Ok(()), |pane| pane.end(self.grace))
     }
 }
 
 fn run(command: &mut Command) -> io::Result<()> {
+    output(command).map(drop)
+}
+
+fn output(command: &mut Command) -> io::Result<Vec<u8>> {
     let out = command.output()?;
     if out.status.success() {
-        return Ok(());
+        return Ok(out.stdout);
     }
     Err(io::Error::other(format!("tmux saiu com {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim())))
 }

@@ -2556,7 +2556,9 @@ mod tests {
         assert!(!waits_on_purpose(&Method::GET, "/api/plugin/pull") && !waits_on_purpose(&Method::POST, "/api/plugin/pullx"));
         assert!(!waits_on_purpose(&Method::POST, "/api/sessions"));
         assert!(waits_on_purpose(&Method::POST, "/api/jev/aux/proxy/chat/completions"), "o provedor do auxiliar leva segundos de propósito");
+        assert!(waits_on_purpose(&Method::POST, "/mcp/call/"), "a tool da ligação espera o Assistente como a do /mcp/");
         assert_eq!(masked_route("/mcp/"), "/mcp/", "a rota do diário é a mesma que o filtro casa");
+        assert_eq!(masked_route("/mcp/call/"), "/mcp/call/");
     }
 
     /// A linha `api.servidor` nunca leva nome ou id escolhido por alguém (I-14).

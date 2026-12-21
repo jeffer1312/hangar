@@ -107,7 +107,7 @@ fn call_tmux_runs_the_pane_in_its_own_server_and_stop_closes_it() {
     let tmux = CallTmux { socket: format!("hangar-call-test-{}", std::process::id()),
         env: vec![("TMUX_TMPDIR".into(), tmp.path().to_string_lossy().into_owned())], ..CallTmux::default() };
     struct Down(CallTmux);
-    impl Drop for Down { fn drop(&mut self) { let _ = self.0.stop(); } }
+    impl Drop for Down { fn drop(&mut self) { let _ = self.0.stop(None); } }
     let down = Down(tmux.clone());
 
     let (seen, report) = std::sync::mpsc::channel();
@@ -118,7 +118,7 @@ fn call_tmux_runs_the_pane_in_its_own_server_and_stop_closes_it() {
         let _ = seen.send(text);
     });
     let inherited = |name: &str| (name == "PATH").then(|| "/usr/bin:/bin".to_owned()).or_else(|| Some(format!("herdado-{name}")));
-    tmux.start(&dir, &pane_command(&fake, &inherited, "127.0.0.1:4100")).unwrap();
+    let pane = tmux.start(&dir, &pane_command(&fake, &inherited, "127.0.0.1:4100")).unwrap();
     let text = report.recv_timeout(Duration::from_secs(20)).expect("o agy falso não rodou no pane");
     reader.join().unwrap();
     let (head, env) = text.split_once("---\n").unwrap();
@@ -129,9 +129,63 @@ fn call_tmux_runs_the_pane_in_its_own_server_and_stop_closes_it() {
     assert!(!env.lines().any(|line| line.starts_with("TMUX=") || line.starts_with("TMUX_PANE=")), "o tmux vazou ao agy: {env}");
     assert!(tmux.alive());
 
-    tmux.stop().unwrap();
+    tmux.stop(pane.as_ref()).unwrap();
     assert!(!tmux.alive(), "o stop deixou o tmux da ligação vivo");
     // Parar o que já parou não é erro: o fim da ligação pode chegar depois de o agy cair.
-    tmux.stop().unwrap();
+    tmux.stop(pane.as_ref()).unwrap();
+    drop(down);
+}
+
+/// O processo saiu ou é zumbi esperando quem o recolha.
+#[cfg(target_os = "linux")]
+fn gone(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map_or(true, |stat| stat.rsplit_once(')').is_some_and(|(_, rest)| matches!(rest.split_whitespace().next(), Some("Z" | "X"))))
+}
+
+/// O `kill-server` só manda SIGHUP: um agy que o ignora (e ao SIGTERM) sobrevivia ao fim da ligação.
+#[cfg(target_os = "linux")]
+#[test]
+fn call_stop_ends_an_agy_that_ignores_the_hangup() {
+    use std::io::Read as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let fake = tmp.path().join("agy");
+    let staged = tmp.path().join("agy.tmp");
+    // Sem ler o terminal: o fim do pane não o derruba, só o sinal.
+    std::fs::write(&staged, format!("#!/bin/bash\ntrap '' HUP TERM\necho $$ > /dev/tcp/127.0.0.1/{port}\nexec tail -f /dev/null\n")).unwrap();
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(&staged, &fake).unwrap();
+    let dir = tmp.path().join("ligacao");
+    std::fs::create_dir(&dir).unwrap();
+
+    // Sem espera depois do SIGTERM, que o agy falso ignora: o SIGKILL vem logo.
+    let tmux = CallTmux { socket: format!("hangar-call-hup-{}", std::process::id()),
+        env: vec![("TMUX_TMPDIR".into(), tmp.path().to_string_lossy().into_owned())], grace: Duration::ZERO, ..CallTmux::default() };
+    struct Down(CallTmux, Option<hangar_antigravity::call::Pane>);
+    impl Drop for Down { fn drop(&mut self) { let _ = self.0.stop(self.1.as_ref()); } }
+    let mut down = Down(tmux.clone(), None);
+
+    let (seen, report) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).unwrap();
+        let _ = seen.send(text);
+    });
+    // Mais de um argumento: o tmux roda o comando sem shell no meio, e o pid do pane é o do agy.
+    let pane = tmux.start(&dir, &["env".to_owned(), fake.to_string_lossy().into_owned()]).unwrap().expect("o tmux não deu o pid do pane");
+    down.1 = Some(pane);
+    let pid: u32 = report.recv_timeout(Duration::from_secs(20)).expect("o agy falso não rodou no pane").trim().parse().unwrap();
+    reader.join().unwrap();
+    assert_eq!(pid, pane.pid, "o pid guardado não é o do agy");
+    assert!(!gone(pid));
+
+    tmux.stop(Some(&pane)).unwrap();
+    assert!(gone(pid), "o agy que ignora o SIGHUP sobreviveu ao stop");
     drop(down);
 }
