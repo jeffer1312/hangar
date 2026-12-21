@@ -114,6 +114,11 @@ impl ActiveRound {
         !lock(&self.guards.whatsapp).is_empty()
     }
 
+    /// O lote do WhatsApp desta rodada tem mensagem de quem não é o dono, ou de grupo.
+    pub(crate) fn serves_third_party(&self) -> bool {
+        lock(&self.guards.whatsapp).iter().any(hangar_assistant::zap::from_third_party)
+    }
+
     /// Toda ação vira cartão, com ou sem ordem citada.
     pub(crate) fn cards_only(&self) -> bool {
         self.guards.cards_only.load(Ordering::SeqCst)

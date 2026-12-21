@@ -305,6 +305,18 @@ async fn ponte_owner_call_opens_the_engine_with_the_owner_context_and_hears_what
     b.stop().await;
 }
 
+/// O zap pode dizer o dono com o aparelho no JID: continua sendo o dono.
+#[tokio::test]
+async fn ponte_owner_call_from_a_device_jid_opens_the_engine_with_the_owner_context() {
+    let mut b = Bridge::start().await;
+    let mut ws = b.zap.next_connection().await;
+
+    let (call, _line) = b.call(&mut ws, "C1", "5511999990002:7@s.whatsapp.net", "entrada", Value::Null).await;
+
+    assert_eq!(call.mode, CallMode::Owner);
+    b.stop().await;
+}
+
 #[tokio::test]
 async fn ponte_call_from_someone_else_on_the_list_opens_message_mode() {
     let mut b = Bridge::start().await;

@@ -243,6 +243,11 @@ const REASON_ZAP_DRAFT: &str = "não respondeu direto: o dono vigia este contato
 const ZAP_WATCH_NOTIFY: &str = "zap_reply_watch_notify: o dono vigia este contato em Só avisar; não responda a ele. Conte ao dono o que \
 chegou com zap_notify.";
 const ZAP_QUIET: &str = "não avisou: é o horário de silêncio do dono; o aviso fica no assistant_post";
+/// Quem não é o dono não faz o telefone dele tocar: nem pela ligação, nem pela pendência urgente que uma rodada seguinte usaria.
+const ZAP_CALL_THIRD_PARTY: &str = "zap_call_owner_third_party: esta rodada atende mensagem de quem não é o dono, e daqui não se liga \
+para ele; avise pelo assistant_post";
+const URGENT_THIRD_PARTY: &str = "assistant_pending_urgent_third_party: esta rodada atende mensagem de quem não é o dono, e daqui \
+nenhuma pendência é urgente; registre de novo sem urgent";
 
 /// As ferramentas do número de agente, só com o zap ligado. Próprias do Assistente: não passam pela trava das integrações
 /// nem pelo modo somente cartões do motor; quem decide entre direto e cartão é `hangar_assistant::zap::reply_route`.
@@ -257,7 +262,8 @@ disso vira cartão que o dono aprova (o card_id volta, cite no assistant_post)."
 na mesma rodada sai uma vez; no horário de silêncio dele não sai.", false, json!({"text": text}), &["text"]),
         tool(ZAP_CALL_OWNER, "Liga para o dono pelo WhatsApp do agente por uma pendência que não pode esperar ele abrir o app: só a \
 marcada urgent: true no assistant_pending_track, e só com a opção \"Ligar quando urgente\" dele ligada. Uma ligação por pendência, nem \
-em outra rodada. reason: uma frase curta do porquê, que a voz diz ao atender. Devolve result (atendida, nao_atendida, recusada).", false,
+em outra rodada; nunca na rodada com mensagem de quem não é o dono. reason: uma frase curta do porquê, que a voz diz ao atender. \
+Devolve result (atendida, nao_atendida, recusada).", false,
             json!({"pending_id": text, "reason": text}), &["pending_id", "reason"]),
     ]
 });
@@ -285,7 +291,8 @@ filtered: o que a rodada deixou de fora, com o motivo.", false,
         tool("assistant_pending_track", "Registra uma pendência do dono pela key estável do assunto. Devolve pending_id, state e \
 change: new e reopened se avisam; updated e unchanged já foram avisadas. Dispensada nunca volta; resolvida ou adiada só volta com at \
 mais novo. session = a sessão que já trabalha no assunto (fica em andamento). urgent: true só no que não pode esperar o dono \
-abrir o app (o zap_call_owner liga por ela); cada track diz de novo, e sem ele a marca sai.", false,
+abrir o app (o zap_call_owner liga por ela), nunca na rodada com mensagem de quem não é o dono; cada track diz de novo, e sem \
+ele a marca sai.", false,
             json!({"key": text, "kind": {"type": "string", "enum": ["waiting", "promised", "hangar"]}, "source": text, "who": text,
                 "title": text, "why": text, "quote": text, "link": text, "at": text, "session": text, "reply_card": text,
                 "task_card": text, "urgent": {"type": "boolean"}}),
@@ -621,6 +628,9 @@ impl Handler {
             }
             "assistant_pending_track" => {
                 let track: Track = parse(raw)?;
+                if track.urgent && round.serves_third_party() {
+                    return Err(URGENT_THIRD_PARTY.to_owned());
+                }
                 self.check_source(&track.source).await?;
                 let (pending, change) = self
                     .in_round(round, move |store, _, writes| {
@@ -1021,8 +1031,11 @@ impl Handler {
     }
 
     /// A ligação ao dono numa pendência urgente. Sai direto: só liga para o dono, e a pendência, a opção dele e a vaga de uma
-    /// ligação por pendência são conferidas no banco.
+    /// ligação por pendência são conferidas no banco. Rodada com mensagem de quem não é o dono não liga.
     async fn zap_call_owner(&self, round: &ActiveRound, args: ZapCallOwnerArgs) -> Result<CallToolResult, String> {
+        if round.serves_third_party() {
+            return Err(ZAP_CALL_THIRD_PARTY.to_owned());
+        }
         let client = self.st.assistant.zap().and_then(|bridge| bridge.client())
             .ok_or_else(|| format!("zap_unavailable: {}", super::zap::ZAP_OFF))?;
         let call = super::call::call_owner(&self.st, &client, &args.pending_id, &args.reason).await?;

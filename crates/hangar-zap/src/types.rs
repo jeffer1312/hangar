@@ -71,6 +71,18 @@ pub struct PairingCode {
     pub valid_until: i64,
 }
 
+/// O número de um JID de telefone, limpo como o zap limpa o dono (`normalizar_destino`), sem o aparelho (`:12`);
+/// `None` para o que não é número de telefone (grupo, `@lid`).
+fn phone_number(jid: &str) -> Option<String> {
+    let jid = jid.trim();
+    let user = jid.strip_suffix("@s.whatsapp.net").unwrap_or(jid);
+    let user = user.split(':').next().unwrap_or_default();
+    let cleaned: String = user.chars().filter(|c| !matches!(c, ' ' | '-' | '(' | ')' | '.')).collect();
+    let digits = cleaned.strip_prefix('+').unwrap_or(&cleaned);
+    let valid = (10..=15).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) && !digits.starts_with('0');
+    valid.then(|| digits.to_owned())
+}
+
 /// `GET` e `POST /conta`: quem pode pedir ao agente, em JIDs completos. O zap recusa campo a
 /// mais no corpo, então só estes três vão.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +98,11 @@ pub struct AgentAccount {
 }
 
 impl AgentAccount {
+    /// `jid` é o dono, pelo número: sem o aparelho (`:7`) e com ou sem `@s.whatsapp.net`.
+    pub fn is_owner(&self, jid: &str) -> bool {
+        matches!((phone_number(jid), phone_number(&self.owner)), (Some(who), Some(owner)) if who == owner)
+    }
+
     /// A conversa direta `chat` já pode pedir: é o dono ou está nos autorizados, como o zap confere.
     pub fn allows(&self, chat: &str) -> bool {
         self.owner == chat || self.allowed.iter().any(|allowed| allowed == chat)

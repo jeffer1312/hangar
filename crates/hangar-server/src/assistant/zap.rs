@@ -22,7 +22,7 @@ use hangar_api::assistant::{
 use hangar_assistant::zap::{self as rules, Decision};
 use hangar_assistant::{DispatchHandle, Error, Host, HostFuture, Refused};
 use hangar_zap::{
-    AgentOccurrence, AgentRequest, CallBridgeOptions, ChatMessage, ListenerOptions, Outcome, Pause, SentMessage, ZapCallBridge, ZapClient,
+    AgentAccount, AgentOccurrence, AgentRequest, CallBridgeOptions, ChatMessage, ListenerOptions, Outcome, Pause, SentMessage, ZapCallBridge, ZapClient,
     ZapError, ZapEvent, ZapListener, new_gateway,
 };
 use serde_json::Value;
@@ -52,6 +52,9 @@ const ACCOUNT_RECHECK: Duration = Duration::from_secs(60);
 pub const OFF_TEXT: &str = "O Assistente do Hangar está desligado agora e não vai responder por aqui. Quando ele for religado, mande de novo.";
 /// O motivo de nada sair com o zap fora.
 pub const ZAP_OFF: &str = "o WhatsApp do agente está desligado";
+/// O motivo de a resposta de grupo aprovada não sair: o pedido dela não é mais deste servidor.
+pub const HOLD_LOST: &str = "a resposta não saiu: o Hangar reiniciou depois do cartão e o pedido do grupo deixou de ser dele (o zap o \
+marcou como incerto e o aviso já chegou); se ainda quiser, responda no grupo pelo celular";
 /// A sessão do push do Assistente (`push::send`): o horário de silêncio dela vale para o aviso pelo WhatsApp.
 const PUSH_SESSION: &str = "assistant";
 
@@ -159,26 +162,14 @@ pub fn data_dir(hangar_dir: &Path) -> PathBuf {
     hangar_dir.join("zap")
 }
 
-/// O número de um JID de telefone, limpo como o zap limpa o dono (`normalizar_destino`), sem o aparelho
-/// (`:12`); `None` para o que não é número de telefone (grupo, `@lid`).
-fn phone(jid: &str) -> Option<String> {
-    let jid = jid.trim();
-    let user = jid.strip_suffix("@s.whatsapp.net").unwrap_or(jid);
-    let user = user.split(':').next().unwrap_or_default();
-    let cleaned: String = user.chars().filter(|c| !matches!(c, ' ' | '-' | '(' | ')' | '.')).collect();
-    let digits = cleaned.strip_prefix('+').unwrap_or(&cleaned);
-    let valid = (10..=15).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) && !digits.starts_with('0');
-    valid.then(|| digits.to_owned())
-}
-
 /// Quem pediu: no grupo, o autor da menção; na conversa direta, ela mesma.
 fn requester(request: &AgentRequest) -> &str {
     if request.requester.is_empty() { &request.sender } else { &request.requester }
 }
 
-/// Quem pediu é o dono do número (`owner`, o `dono` do `/conta`).
-pub fn is_owner(request: &AgentRequest, owner: &str) -> bool {
-    matches!((phone(requester(request)), phone(owner)), (Some(who), Some(owner)) if who == owner)
+/// Quem pediu é o dono do número (`account`, o `/conta`).
+pub fn is_owner(request: &AgentRequest, account: &AgentAccount) -> bool {
+    account.is_owner(requester(request))
 }
 
 /// O texto com no máximo `TEXT_MAX` caracteres, cortado em limite de caractere e marcado.
@@ -227,6 +218,13 @@ struct Tracked {
     concluded: bool,
 }
 
+/// O desfecho que ainda não chegou ao zap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Unfinished {
+    outcome: Outcome,
+    error: String,
+}
+
 /// A ocorrência de pedido incerto: o `seq` em texto e a hora da mensagem, que separa o `seq` reaproveitado.
 type OccurrenceKey = (String, i64);
 
@@ -241,6 +239,9 @@ pub struct ZapBridge {
     uncertain: Mutex<HashSet<OccurrenceKey>>,
     /// Os pedidos de grupo seguros por `hold` até o cartão da resposta fechar, como o zap os entregou.
     held: Mutex<HashMap<i64, AgentRequest>>,
+    /// Os concluir que o zap não atendeu (fora do ar, prazo, 5xx): o pedido segue assumido por este gateway, e o próximo
+    /// iniciar os repete.
+    unfinished: Mutex<HashMap<i64, Unfinished>>,
     notice: Arc<dyn OwnerNotice>,
     /// Sem ela, nenhuma resposta do dono decide cartão: tudo vira rodada.
     desk: OnceLock<Arc<dyn ApprovalDesk>>,
@@ -263,6 +264,7 @@ impl ZapBridge {
             tracked: Mutex::default(),
             uncertain: Mutex::default(),
             held: Mutex::default(),
+            unfinished: Mutex::default(),
             notice,
             desk: OnceLock::new(),
             asks: OnceLock::new(),
@@ -389,6 +391,7 @@ impl ZapBridge {
             async move {
                 let mut starts = live.listener.starts();
                 while starts.changed().await.is_ok() {
+                    bridge.finish_unfinished(&live).await;
                     bridge.tell_uncertain(&live).await;
                 }
             }
@@ -445,9 +448,9 @@ impl ZapBridge {
         }
     }
 
-    /// Há pedido entregue esperando desfecho: religar o zap agora o derrubaria.
+    /// Há pedido entregue esperando desfecho, ou desfecho esperando o zap: religar o zap agora o derrubaria.
     pub fn in_use(&self) -> bool {
-        self.current().is_some_and(|live| !lock(&live.requests).is_empty())
+        !lock(&self.unfinished).is_empty() || self.current().is_some_and(|live| !lock(&live.requests).is_empty())
     }
 
     /// Avisa o dono, uma vez cada, dos pedidos que o último iniciar marcou como incertos.
@@ -525,7 +528,7 @@ impl ZapBridge {
             ledger.count_request(request.seq, &request.id);
         }
         let owner = match live.client.account().await {
-            Ok(account) => is_owner(&request, &account.owner),
+            Ok(account) => is_owner(&request, &account),
             Err(error) => {
                 // Sem o dono lido, ninguém passa por ele.
                 tracing::warn!(code = "assistant_zap_owner_unread", seq = request.seq, %error, "dono do número de agente ilegível");
@@ -555,6 +558,8 @@ impl ZapBridge {
                 tracked.insert(seq, Tracked { id: request.id.clone(), ..Tracked::default() });
             }
         }
+        // O zap só entrega pendente: o pedido antigo deste `seq`, cujo concluir esperava, não existe mais lá.
+        lock(&self.unfinished).remove(&seq);
         lock(&live.requests).insert(seq, request);
         match inbox.enqueue_message(message) {
             Ok(()) => {}
@@ -644,13 +649,12 @@ impl ZapBridge {
     /// Conclui o pedido de grupo seguro por `hold` cujo cartão o dono recusou ou que não chegou a virar cartão.
     pub async fn release(&self, seq: i64, reason: &str) {
         lock(&self.held).remove(&seq);
-        if let Some(live) = self.current() {
-            self.finish(&live, seq, Outcome::Done, reason).await;
-        }
+        self.settle(seq, Outcome::Done, reason).await;
     }
 
     /// Manda a resposta do cartão `card` aprovado pelo dono: no grupo, dentro do pedido seguro por `hold`; na conversa
     /// direta, como mensagem nova (o pedido já teve desfecho no fim da rodada). A chave é a do cartão, que só se aprova uma vez.
+    /// O pedido seguro que não sai (zap fora, cartão sem destino) conclui com falha, agora ou no próximo iniciar.
     ///
     /// # Errors
     ///
@@ -660,19 +664,33 @@ impl ZapBridge {
         let (chat, text, id) = (field("chat"), field("text"), field("id"));
         let seq = arguments.get("seq").and_then(Value::as_i64);
         let group = arguments.get("group").and_then(Value::as_bool) == Some(true);
-        if chat.is_empty() || text.trim().is_empty() || (group && seq.is_none()) {
-            return Err(ReplyFailure::NotSent("o cartão não diz para quem nem o quê".to_owned()));
-        }
-        let live = self.live_or_off()?;
-        let key = format!("hangar-card-{card}");
-        let Some(seq) = seq.filter(|_| group) else {
-            return self.with_retries(|| live.client.send(&key, &chat, &text)).await.map(drop).map_err(|error| send_failure(&error));
-        };
-        let held = {
+        let seq = seq.filter(|_| group);
+        // Tirado já: todo caminho daqui dá o desfecho do pedido do grupo, que senão ficaria assumido no zap.
+        let held = seq.and_then(|seq| {
             let mut held = lock(&self.held);
             if held.get(&seq).is_some_and(|request| request.id == id) { held.remove(&seq) } else { None }
+        });
+        let invalid = chat.is_empty() || text.trim().is_empty() || (group && seq.is_none());
+        let live = match self.current() {
+            Some(live) if !invalid => live,
+            _ => {
+                let reason = if invalid { "o cartão não diz para quem nem o quê" } else { ZAP_OFF };
+                if let Some(request) = &held {
+                    self.settle(request.seq, Outcome::Failed, reason).await;
+                }
+                return Err(ReplyFailure::NotSent(reason.to_owned()));
+            }
         };
-        let request = held.unwrap_or_else(|| AgentRequest { seq, id, chat, ..AgentRequest::default() });
+        let key = format!("hangar-card-{card}");
+        let Some(seq) = seq else {
+            return self.with_retries(|| live.client.send(&key, &chat, &text)).await.map(drop).map_err(|error| send_failure(&error));
+        };
+        // O pedido seguro vivia só na memória da vida que o assumiu: o iniciar desta já o deixou incerto no zap, e o dono
+        // foi avisado. Mandar agora sairia sem posse do pedido.
+        let Some(request) = held else {
+            tracing::warn!(code = "assistant_zap_hold_lost", seq, %card, "resposta de grupo aprovada sem o pedido seguro; não sai");
+            return Err(ReplyFailure::NotSent(HOLD_LOST.to_owned()));
+        };
         let sent = self.with_retries(|| live.client.reply(&live.gateway, &request, &key, &text)).await;
         match &sent {
             Ok(_) => self.finish(&live, seq, Outcome::Done, "").await,
@@ -892,8 +910,44 @@ impl ZapBridge {
     }
 
     async fn finish(&self, live: &Live, seq: i64, outcome: Outcome, error: &str) {
-        if let Err(finish) = self.with_retries(|| live.client.finish(&live.gateway, seq, outcome, error)).await {
-            tracing::warn!(code = "assistant_zap_finish_failed", seq, %finish, "pedido assumido sem conclusão no zap");
+        match self.with_retries(|| live.client.finish(&live.gateway, seq, outcome, error)).await {
+            Ok(_) => {}
+            Err(finish) if retryable(&finish) => {
+                tracing::warn!(code = "assistant_zap_finish_later", seq, %finish, "zap sem atender o concluir; repete no próximo iniciar");
+                lock(&self.unfinished).insert(seq, Unfinished { outcome, error: error.to_owned() });
+            }
+            Err(finish) => tracing::warn!(code = "assistant_zap_finish_failed", seq, %finish, "pedido assumido sem conclusão no zap"),
+        }
+    }
+
+    /// Conclui `seq` no zap ligado; com ele fora, no próximo iniciar.
+    async fn settle(&self, seq: i64, outcome: Outcome, error: &str) {
+        match self.current() {
+            Some(live) => self.finish(&live, seq, outcome, error).await,
+            None => {
+                tracing::info!(seq, "zap desligado; o desfecho do pedido sai no próximo iniciar");
+                lock(&self.unfinished).insert(seq, Unfinished { outcome, error: error.to_owned() });
+            }
+        }
+    }
+
+    /// Repete os concluir que o zap não atendeu. O que ele recusa (o pedido não é mais deste gateway, já teve desfecho) sai
+    /// da fila; o que ele ainda não atende fica para o próximo iniciar.
+    async fn finish_unfinished(&self, live: &Live) {
+        let waiting: Vec<(i64, Unfinished)> = lock(&self.unfinished).iter().map(|(seq, item)| (*seq, item.clone())).collect();
+        for (seq, item) in waiting {
+            match live.client.finish(&live.gateway, seq, item.outcome, &item.error).await {
+                Ok(_) => {}
+                Err(error) if retryable(&error) => {
+                    tracing::debug!(seq, %error, "concluir ainda sem resposta do zap");
+                    continue;
+                }
+                Err(error) => tracing::warn!(code = "assistant_zap_finish_failed", seq, %error, "concluir repetido recusado pelo zap"),
+            }
+            let mut unfinished = lock(&self.unfinished);
+            if unfinished.get(&seq) == Some(&item) {
+                unfinished.remove(&seq);
+            }
         }
     }
 

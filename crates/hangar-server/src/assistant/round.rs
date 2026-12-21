@@ -630,9 +630,9 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
                 *total = Some(total.unwrap_or_default() + spent);
             }
         };
-        // O `agy` lê a pasta interna dele (conversas, memória, histórico) sem pedir e sem o servidor ver: desde antes da
-        // primeira chamada ao MCP, a rodada conta como tendo lido dado do dono, e a resposta a outra pessoa vira cartão.
-        if provider == EngineProvider::Antigravity {
+        // Desde antes da primeira chamada ao MCP: o motor que carrega dado do dono sem o servidor ver já o leu, e a
+        // resposta a outra pessoa vira cartão.
+        if engine::carries_owner_data(provider) {
             st.assistant.mark_owner_data_read(&round.id);
         }
         let result = executor.run(Attempt { engine: &current, effort: settings.effort.as_deref(), prompt, mcp: &mcp, on_line: &on_line, stop: stop.clone() }).await;

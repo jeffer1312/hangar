@@ -359,7 +359,7 @@ async fn mode(client: &ZapClient, with: &str, wait: &Pause) -> CallMode {
     tokio::select! {
         biased;
         account = client.account() => match account {
-            Ok(account) if !account.owner.is_empty() && account.owner == with => CallMode::Owner,
+            Ok(account) if account.is_owner(with) => CallMode::Owner,
             Ok(_) => CallMode::Message,
             Err(error) => {
                 tracing::warn!("ligação de {with} em modo recado: /conta ilegível: {error}");

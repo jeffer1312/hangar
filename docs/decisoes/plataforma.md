@@ -997,7 +997,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     apagado ao fim.
   - Codex: `codex exec --ignore-user-config --ephemeral --sandbox read-only` com o mínimo do ditado (sem shell, pesquisa,
     imagem, skills, plugins e apps), o MCP por `-c` e o token em `bearer_token_env_var`, nunca na linha de comando. Fica o
-    `AGENTS.md` global do `CODEX_HOME` (parcial aceito pelo dono, como a D7 da bancada).
+    `AGENTS.md` global do `CODEX_HOME` (parcial aceito pelo dono, como a D7 da bancada), e por isso a rodada dele conta
+    como leitura de dado do dono desde o início (a resposta do número de agente a quem não é o dono vira cartão).
   - Antigravity: `agy acp` sem navegador, com o MCP do Assistente no `session/new`. O Hangar é o cliente ACP: libera só
     a permissão do servidor `assistant`, recusa o resto e cancela o turno no `schedule`. Leitura na pasta da rodada,
     escrita em `/tmp` e a pesquisa na web rodam sem pedir, então a rodada dele conta como lida de terceiros desde o
@@ -1209,12 +1210,19 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     `zap_reply` sai direto ao dono e, aos outros, até a rodada ler dado do dono: a marca `owner_data_read` liga antes
     da chamada (até o erro traz o dado) por `zap::reads_owner_data` (e-mail, Memória, diário, sessões, máquinas,
     tarefas, WhatsApp pessoal, a ação direta do Hangar e a ferramenta que a lista fechada não conhece), e daí a
-    resposta vira cartão. A rodada no Antigravity liga a marca desde o início. Contato vigiado em "Só avisar" não
+    resposta vira cartão. A rodada no motor que leva ao modelo o que é do dono sem jeito suportado de tirar
+    (`engine::carries_owner_data`: Codex, pelo `AGENTS.md` do `CODEX_HOME`; Antigravity, pela pasta interna e o
+    `~/.gemini`) liga a marca desde o início; só o Claude (`--setting-sources ""`) roda sem as instruções globais e
+    responde direto. Na rodada de terceiro, `zap_call_owner` e o `urgent: true` do `assistant_pending_track` são
+    recusados: quem não é o dono não faz o telefone dele tocar. Contato vigiado em "Só avisar" não
     recebe resposta; em "Rascunho", ela vira cartão. Resposta em grupo só sai com o pedido assumido por este gateway
     (`X-Zap-Seq`, `X-Zap-Gateway`): a que vira cartão segura o pedido (`ZapBridge::hold`) só depois de caber na
     prévia do cartão (o texto maior volta ao modelo, com o pedido aberto), e o cartão fechado sem aprovação por qualquer
     caminho (descarte sozinho ou em lote, vencimento, troca por assunto) solta o pedido (`zap::watch_hold`, que acorda a
-    cada `mark_changed`).
+    cada `mark_changed`). O pedido seguro só vive na memória da vida que o assumiu: aprovado depois de um reinício, o
+    cartão fecha como falha "não saiu" sem mandar nada (`HOLD_LOST`), porque o iniciar da vida nova já o deixou incerto
+    e avisou o dono. O concluir que o zap não atendeu (fora do ar, prazo, 5xx), e o do pedido seguro que fecha com o zap
+    desligado, fica guardado e se repete a cada iniciar; até sair, conta como pedido sem desfecho na atualização.
   - **Aprovação por código.** Cartão de ação aberto em rodada com lote do WhatsApp ganha código curto de
     `approval_codes` (sequência `AUTOINCREMENT`, sem I, O, 0 e 1), que nunca volta, para um "1 A7" atrasado não
     aprovar outro cartão. O pedido de decisão sai ao dono fora do horário de silêncio do push, espera o fim dele e
@@ -1389,6 +1397,17 @@ Plano em `docs/planos/2026-12-20-assistente-whatsapp-zap.md`. O Assistente atend
 - **Antigravity conta como leitura do dono.** O `agy acp` lê sem pedir a pasta da rodada e a pasta interna dele
   (conversas, memória, histórico), e o servidor não vê; sem a marca desde o início, a resposta a outra pessoa sairia
   com o que ele leu.
+- **Codex também, e o Claude não (revisão final, 21/12/2026).** A revisão apontou que a rodada de terceiro no Codex
+  respondia direto com o `AGENTS.md`/`AGENTS.override.md` do `CODEX_HOME` no contexto, que nenhuma flag do `codex
+  exec` pula ([Ambiente limpo da bancada](harnesses.md#ambiente-limpo-da-bancada-14122026); outro `CODEX_HOME` exigiria
+  copiar o `auth.json`). Sem jeito comprovado de tirar, a rodada Codex nasce com a marca. O Claude roda com
+  `--setting-sources ""`, medido sem o `CLAUDE.md` do usuário ([rodada enxuta](#assistente-proativo-15122026)),
+  na pasta temporária da rodada: segue respondendo direto. Na mesma revisão, a rodada de terceiro deixou de poder ligar
+  para o dono (`zap_call_owner`) e de marcar pendência urgente, que uma rodada seguinte usaria para ligar.
+- **Desfecho que não se perde (revisão final).** O concluir que achou o zap fora ficava só no log, e o pedido seguia
+  assumido no zap até o próximo reinício do Hangar; o pedido de grupo seguro por um cartão aprovado ou fechado com o zap
+  desligado também. E o cartão de grupo aprovado depois de um reinício mandava sem a posse do pedido: o 409 virava
+  "pode ter saído" do que não saiu.
 - **Grupo é público.** A resposta chega ao grupo inteiro, então vale a regra de quem não é o dono mesmo quando o dono
   pediu, e o código de aprovação só vale na conversa direta.
 - **Código que nunca volta.** Uma letra e algarismos, sem I, O, 0 e 1 (que se confundem no celular), da sequência

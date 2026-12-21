@@ -6,7 +6,8 @@
 //! conversa direta, decide o cartão sem rodada; a resposta da rodada repete a chave na nova tentativa e não repete o 502
 //! nem o 400 (a recusa, que conclui com falha), e o incerto que o próprio Hangar concluiu não volta como aviso de reinício;
 //! a resposta a quem não é o dono depois de a rodada ler dado do dono vira cartão que pede a decisão ao dono; o aviso da
-//! rodada vai pelo WhatsApp só com a opção ligada.
+//! rodada vai pelo WhatsApp só com a opção ligada. O concluir que achou o zap fora se repete no iniciar seguinte, e o
+//! cartão de grupo aprovado depois de um reinício não sai.
 #![cfg(unix)]
 
 use std::collections::{BTreeSet, HashMap};
@@ -93,6 +94,8 @@ struct Shared {
     lost_claims: AtomicUsize,
     /// Quantos `GET /automacao` seguidos respondem 503.
     failing_states: AtomicUsize,
+    /// Quantos `/agente/concluir` seguidos respondem 503, como o zap fora do ar.
+    failing_finishes: AtomicUsize,
     /// Quantos `/agente/assumir` seguidos respondem 503.
     failing_claims: AtomicUsize,
     starts: AtomicUsize,
@@ -194,6 +197,7 @@ fn respond(shared: &Shared, call: &Call, query: &str, headers: &HeaderMap) -> Re
             shared.starts.fetch_add(1, Ordering::SeqCst);
             json(StatusCode::OK, fixture("agente-ok.json"))
         }
+        "/agente/concluir" if fail_once(&shared.failing_finishes) => json(StatusCode::SERVICE_UNAVAILABLE, serde_json::json!({"erro": "zap fora do ar"})),
         "/agente/concluir" => {
             // O zap mostra o concluído como incerto entre as ocorrências, igual ao que o iniciar de outro gateway marca.
             if call.body["estado"] == "incerto"
@@ -662,8 +666,45 @@ async fn zap_new_request_on_a_seq_in_the_round_gets_its_own_round() {
     s.stop(dispatcher).await;
 }
 
+/// O zap caiu no concluir do fim da rodada: o pedido assumido não fica preso, o próximo iniciar repete o concluir, e até
+/// lá ele segura a atualização do zap.
+#[tokio::test]
+async fn zap_finish_that_found_the_zap_down_is_repeated_on_the_next_start() {
+    let fake = FakeZap::start(vec![direct(18)]).await;
+    // As três tentativas do concluir caem.
+    fake.shared.failing_finishes.store(3, Ordering::SeqCst);
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let mut s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    // A leitura da subida e a do primeiro iniciar: o concluir guardado só pode sair no iniciar seguinte.
+    fake.wait_until("a leitura do primeiro iniciar", |calls| calls.iter().filter(|c| c.path == "/automacao").count() >= 2).await;
+    let dispatcher = s.run();
+
+    assert_eq!(s.next_round().await.iter().map(|m| m.seq).collect::<Vec<_>>(), [18]);
+    let finishes = |calls: &[Call]| calls.iter().filter(|c| c.path == "/agente/concluir").count();
+    fake.wait_until("as três tentativas do concluir", |calls| finishes(calls) >= 3).await;
+    until("o concluir guardado segurar a atualização", || s.bridge.in_use()).await;
+    fake.shared.sse.lock().unwrap().take();
+    fake.wait_until("o concluir repetido no iniciar", |calls| finishes(calls) == 4).await;
+    settled(&s.bridge).await;
+    let last = fake.calls_to("/agente/concluir").pop().unwrap();
+    assert_eq!((last.body["seq"].as_i64(), last.body["estado"].as_str()), (Some(18), Some("concluida")));
+    s.stop(dispatcher).await;
+}
+
 fn ids(messages: &[AgentMessage]) -> Vec<(i64, String)> {
     messages.iter().map(|m| (m.seq, m.id.clone())).collect()
+}
+
+/// Espera `done` valer.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let wait = async {
+        while !done() {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(CEILING, wait).await.unwrap_or_else(|_| panic!("esperando {what}"));
 }
 
 /// Espera a ponte ficar sem pedido à espera de desfecho.
@@ -982,6 +1023,41 @@ async fn zap_reply_to_someone_else_after_reading_owner_data_becomes_a_card_that_
     s.bridge.disconnect().await;
 }
 
+/// Mensagem de quem não é o dono não faz o telefone do dono tocar: na rodada dela, o `zap_call_owner` e a pendência urgente
+/// são recusados; na rodada só do dono, os dois passam dessa trava.
+#[tokio::test(flavor = "multi_thread")]
+async fn zap_third_party_round_cannot_ring_the_owner_nor_mark_a_pending_urgent() {
+    let fake = FakeZap::start(Vec::new()).await;
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    live(&s.bridge).await;
+    let (_dir, state, addr, server) = served_state().await;
+    state.assistant.set_zap(&s.bridge);
+    let urgent = json!({"key": "hangar:servidor", "kind": "hangar", "source": "hangar", "title": "Servidor fora do ar",
+        "why": "parou há 10 min", "at": "2026-12-15T12:00:00Z", "urgent": true});
+    let owner = AgentMessage { owner: true, contact: OWNER.into(), ..other_message(22, "HD1") };
+
+    for (round_id, message, refused) in [("rt", other_message(18, "H1"), true), ("rd", owner, false)] {
+        let token = state.assistant.begin_round(round_id, RoundTrigger::Manual);
+        state.assistant.attach_whatsapp(round_id, vec![message]);
+        let mut round = RoundMcp::open(addr, &token).await;
+        let tracked = round.call("assistant_pending_track", urgent.clone()).await;
+        let call = round.call("zap_call_owner", json!({"pending_id": "nao-existe", "reason": "o servidor caiu"})).await;
+        if refused {
+            assert!(tracked.to_string().contains("assistant_pending_urgent_third_party"), "{tracked}");
+            assert!(call.to_string().contains("zap_call_owner_third_party"), "{call}");
+        } else {
+            assert_ne!(tracked["isError"], true, "a rodada do dono marca urgente: {tracked}");
+            assert!(!call.to_string().contains("zap_call_owner_third_party"), "{call}");
+        }
+        assert!(state.assistant.end_round(round_id).is_some());
+    }
+    server.abort();
+    s.bridge.disconnect().await;
+}
+
 /// O aviso da rodada (`assistant_post` com `notify`) vai ao dono pelo número de agente só com a opção ligada, com a chave
 /// da mensagem.
 #[tokio::test(flavor = "multi_thread")]
@@ -1146,16 +1222,17 @@ async fn zap_approval_ask_refused_with_a_400_counts_as_asked() {
     s.bridge.disconnect().await;
 }
 
-/// Motor Antigravity que, como o `agy`, chama o `zap_reply` antes de qualquer linha chegar ao servidor.
-struct AgyReplier {
+/// Motor que, como o `agy` e o `codex exec`, chama o `zap_reply` antes de qualquer linha chegar ao servidor.
+struct Replier {
     addr: SocketAddr,
+    provider: EngineProvider,
     answer: Mutex<Option<Value>>,
 }
 
-impl Executor for AgyReplier {
+impl Executor for Replier {
     fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
         Box::pin(async move {
-            assert_eq!(attempt.engine.provider, EngineProvider::Antigravity);
+            assert_eq!(attempt.engine.provider, self.provider);
             let mut round = RoundMcp::open(self.addr, attempt.mcp.token).await;
             let answer = round.call("zap_reply", json!({"seq": 18, "text": "Sua reunião é às 15h."})).await;
             *self.answer.lock().unwrap() = Some(answer);
@@ -1172,31 +1249,39 @@ impl Executor for AgyReplier {
     }
 }
 
-/// O `agy` lê a pasta interna dele sem o servidor ver: na rodada Antigravity, a resposta a quem não é o dono vira cartão
-/// mesmo sem nenhuma leitura pelo MCP, e nada sai para a pessoa.
+/// A rodada de terceiro só responde direto no motor que roda sem as instruções globais do dono: o Claude
+/// (`--setting-sources ""`) responde; no Codex (o `AGENTS.md` do `CODEX_HOME`) e no Antigravity (a pasta interna e o
+/// `~/.gemini`) a rodada nasce como tendo lido dado do dono, e a resposta vira cartão mesmo sem leitura pelo MCP.
 #[tokio::test(flavor = "multi_thread")]
-async fn zap_antigravity_round_turns_the_reply_to_someone_else_into_a_card() {
-    let fake = FakeZap::start(vec![direct(18)]).await;
-    let (pause, _waited, release) = gated_pause();
-    release.add_permits(1000);
-    let s = setup(on(), RoundStatus::Done, pause);
-    s.connect(&fake).await;
-    delivered(&s.bridge, 18, "H1").await;
-    let (_dir, state, addr, server) = served_state().await;
-    state.assistant.set_zap(&s.bridge);
-    let now = DateTime::parse_from_rfc3339("2026-12-15T09:00:00-03:00").unwrap().with_timezone(&Utc);
-    let agy = Settings { engines: vec![EngineSlot { provider: EngineProvider::Antigravity, account: None, model: String::new() }], ..on() };
-    state.assistant.store(&state.hangar_dir).unwrap().save_settings(agy, now).unwrap();
-    let executor = AgyReplier { addr, answer: Mutex::default() };
+async fn zap_third_party_round_replies_directly_only_on_an_engine_without_the_owner_instructions() {
+    for (provider, carded) in [(EngineProvider::Claude, false), (EngineProvider::Codex, true), (EngineProvider::Antigravity, true)] {
+        let fake = FakeZap::start(vec![direct(18)]).await;
+        let (pause, _waited, release) = gated_pause();
+        release.add_permits(1000);
+        let s = setup(on(), RoundStatus::Done, pause);
+        s.connect(&fake).await;
+        delivered(&s.bridge, 18, "H1").await;
+        let (_dir, state, addr, server) = served_state().await;
+        state.assistant.set_zap(&s.bridge);
+        let now = DateTime::parse_from_rfc3339("2026-12-15T09:00:00-03:00").unwrap().with_timezone(&Utc);
+        let engine = Settings { engines: vec![EngineSlot { provider, account: None, model: String::new() }], ..on() };
+        state.assistant.store(&state.hangar_dir).unwrap().save_settings(engine, now).unwrap();
+        let executor = Replier { addr, provider, answer: Mutex::default() };
 
-    let origin = RoundOrigin::Whatsapp { messages: vec![other_message(18, "H1")] };
-    run_round_from(&state, &executor, RoundTrigger::Manual, None, Some(origin), now).await.unwrap();
-    let answer = executor.answer.lock().unwrap().clone().expect("o motor chamou o zap_reply");
-    assert!(answer["structuredContent"]["card_id"].is_string(), "virou cartão: {answer}");
-    let sends = fake.calls_to("/agente/enviar");
-    assert!(!sends.iter().any(|c| c.body["para"] == OTHER), "nada sai para a pessoa sem o dono aprovar: {sends:?}");
-    server.abort();
-    s.bridge.disconnect().await;
+        let origin = RoundOrigin::Whatsapp { messages: vec![other_message(18, "H1")] };
+        run_round_from(&state, &executor, RoundTrigger::Manual, None, Some(origin), now).await.unwrap();
+        let answer = executor.answer.lock().unwrap().clone().expect("o motor chamou o zap_reply");
+        let to_other = fake.calls_to("/agente/enviar").into_iter().filter(|c| c.body["para"] == OTHER).count();
+        if carded {
+            assert!(answer["structuredContent"]["card_id"].is_string(), "{provider:?} virou cartão: {answer}");
+            assert_eq!(to_other, 0, "{provider:?}: nada sai para a pessoa sem o dono aprovar");
+        } else {
+            assert_eq!(answer["structuredContent"]["sent"], true, "{provider:?} responde direto: {answer}");
+            assert_eq!(to_other, 1, "{provider:?}");
+        }
+        server.abort();
+        s.bridge.disconnect().await;
+    }
 }
 
 
@@ -1419,4 +1504,57 @@ async fn zap_group_reply_too_long_for_the_card_goes_back_to_the_model_and_keeps_
     card_of(&g.round.call("zap_reply", json!({"seq": 21, "text": "A mesa fecha às 18h."})).await);
     assert_eq!(g.fake.calls_to("/agente/assumir").iter().filter(|c| c.body["seq"] == 21).count(), 1, "a mais curta segura o pedido");
     g.close().await;
+}
+
+/// O grupo dos pedidos de `agente-pendentes-grupo.json`.
+const GROUP: &str = "120363000000000077@g.us";
+
+/// Com o zap desligado, a resposta de grupo aprovada não sai e o pedido solto pelo cartão fechado não conclui na hora: os
+/// dois concluem no próximo iniciar (o aprovado com falha), e até lá seguram a atualização do zap.
+#[tokio::test]
+async fn zap_group_requests_closed_with_the_zap_off_finish_on_the_next_start() {
+    let fake = FakeZap::start(vec![group_request(21, "HG1"), group_request(23, "HG3")]).await;
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    for (seq, id) in [(21, "HG1"), (23, "HG3")] {
+        delivered(&s.bridge, seq, id).await;
+        s.bridge.hold(&group_message(seq, id)).await.expect("pedido seguro");
+    }
+    s.bridge.disconnect().await;
+
+    let approved = json!({"seq": 21, "id": "HG1", "chat": GROUP, "text": "A mesa fecha às 18h.", "group": true});
+    let sent = s.bridge.send_approved("c1", &approved).await;
+    assert!(matches!(sent, Err(ReplyFailure::NotSent(_))), "{sent:?}");
+    s.bridge.release(23, "o dono recusou a resposta").await;
+    assert!(fake.calls_to("/agente/concluir").is_empty(), "com o zap fora nada conclui");
+    assert!(s.bridge.in_use(), "o desfecho guardado segura a atualização do zap");
+
+    s.connect(&fake).await;
+    fake.wait_until("os dois concluídos", |calls| finished(calls, "falha").contains(&21) && finished(calls, "concluida").contains(&23)).await;
+    settled(&s.bridge).await;
+    assert!(fake.calls_to("/agente/enviar").is_empty(), "a aprovada não saiu");
+    s.bridge.disconnect().await;
+}
+
+/// O servidor reiniciou com o cartão da resposta de grupo aberto: o pedido seguro vivia na memória da vida anterior, e o
+/// iniciar desta o deixou incerto no zap. Aprovar não manda nada (sairia sem a posse do pedido, e o 409 viraria "pode ter
+/// saído"): o cartão fecha dizendo que não saiu.
+#[tokio::test]
+async fn zap_group_reply_approved_after_a_restart_does_not_leave_and_says_it_did_not() {
+    let fake = FakeZap::start(Vec::new()).await;
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    live(&s.bridge).await;
+
+    let approved = json!({"seq": 21, "id": "HG1", "chat": GROUP, "text": "A mesa fecha às 18h.", "group": true});
+    let sent = s.bridge.send_approved("c1", &approved).await;
+    let Err(ReplyFailure::NotSent(reason)) = &sent else { panic!("não saiu, sem dúvida: {sent:?}") };
+    assert!(reason.contains("não saiu") && !reason.contains("pode ter saído"), "{reason}");
+    assert!(fake.calls_to("/agente/enviar").is_empty(), "nada sai sem a posse do pedido");
+    assert!(fake.calls_to("/agente/concluir").is_empty(), "o pedido não é desta vida");
+    s.bridge.disconnect().await;
 }

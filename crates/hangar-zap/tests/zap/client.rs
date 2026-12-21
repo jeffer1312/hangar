@@ -38,6 +38,19 @@ async fn client_reads_status_profile_connection_and_account() {
     assert_eq!(account.groups, ["120363000000000077@g.us"]);
 }
 
+/// O dono se reconhece pelo número: o JID com o aparelho e o número sem o sufixo são o mesmo; outro número, grupo e
+/// `@lid` não.
+#[test]
+fn account_owner_is_matched_by_the_number_without_device_or_suffix() {
+    let account = AgentAccount { owner: "5521999990011".to_owned(), ..AgentAccount::default() };
+    assert!(account.is_owner("5521999990011:7@s.whatsapp.net"));
+    assert!(account.is_owner("5521999990011@s.whatsapp.net"));
+    for other in ["5521999990012@s.whatsapp.net", "120363000000000077@g.us", "5521999990011@lid", ""] {
+        assert!(!account.is_owner(other), "{other}");
+    }
+    assert!(!AgentAccount::default().is_owner(""), "sem dono ninguém é o dono");
+}
+
 #[tokio::test]
 async fn saving_the_account_sends_only_owner_allowed_and_groups() {
     let fake = FakeZap::start().await;
