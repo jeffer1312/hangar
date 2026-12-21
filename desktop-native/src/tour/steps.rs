@@ -221,6 +221,7 @@ pub const TIPS: [Tip; 74] = [
     sighted(step("add-root", anchors::ADD_ROOT, "tour_tip_add_root_title", "tour_tip_add_root_body")),
     sighted(step("settings-groups", anchors::SETTINGS_GROUPS, "tour_tip_settings_groups_title", "tour_tip_settings_groups_body")),
     sighted(step("api-keys", anchors::API_KEYS, "tour_tip_api_keys_title", "tour_tip_api_keys_body")),
+    sighted(step("whatsapp-numbers", anchors::WHATSAPP_NUMBERS, "tour_tip_whatsapp_numbers_title", "tour_tip_whatsapp_numbers_body")),
     sighted(step("bench", anchors::BENCH, "tour_tip_bench_title", "tour_tip_bench_body")),
     sighted(step("topbar-bench", anchors::TOPBAR_BENCH, "tour_tip_topbar_bench_title", "tour_tip_topbar_bench_body")),
     sighted(step("coord-float", anchors::COORD_FLOAT, "tour_tip_coord_float_title", "tour_tip_coord_float_body")),

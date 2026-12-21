@@ -871,6 +871,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   é um MCP à parte, só da rodada do Assistente: entra pelo token da rodada, não tem CLI de reserva e as
   ferramentas `assistant_*` gravam pelo `hangar-assistant`, não por rota; as do Hangar que ela recebe passam
   pelas mesmas tools do `/mcp/`, chamadas como o Assistente.
+  Outra exceção: o `/mcp/call/` é a identidade limitada da ligação do número de agente (`agent_call/mcp.rs`,
+  conferência em `hangar_mcp_stdio::call`). Só de loopback e só com o token da ligação aberta, que nasce no `start`
+  (Gemini) ou no `grant_line` (Codex, sem `agy`) e cai no `stop` ou no `release_line`; as duas vozes chegam a ele pela
+  mesma ponte `hangar-server mcp-stdio --call`, com o arquivo do token. O bearer do dono e o da rodada não valem ali, e o da ligação não vale no `/mcp/` nem no
+  `/mcp/assistant/`. A ligação com o dono segue ao `/mcp/assistant/` com o token da rodada dela, que nunca sai do
+  servidor, e alcança só `OWNER_TOOLS` (leitura, mais `assistant_propose_action` e `assistant_suggest_task`, que viram
+  cartão; `scheduled_tasks` só com `action=list`), sem `owner_request` no pedido nem no esquema listado: na
+  ligação, toda ação vira cartão. O recado vai a um MCP sem ferramentas. Lote com uma ferramenta de fora volta recusado inteiro, e o
+  fim da ligação corta o pedido em voo.
+  [Motivo](harnesses.md#ligação-do-número-de-agente-áudio-pelo-servidor-e-dois-fornecedores-20122026).
 - **As instruções do MCP `hangar` são um índice por gatilho, com teto de 3.500 caracteres com tudo ligado.**
   `hangar_help(topic)` na primeira linha, uma linha de "quando usar" por recurso e as assinaturas no fim,
   para o corte do cliente levar assinatura, nunca gatilho. Detalhe e regra longa vão para um tópico do
@@ -987,11 +997,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     apagado ao fim.
   - Codex: `codex exec --ignore-user-config --ephemeral --sandbox read-only` com o mínimo do ditado (sem shell, pesquisa,
     imagem, skills, plugins e apps), o MCP por `-c` e o token em `bearer_token_env_var`, nunca na linha de comando. Fica o
-    `AGENTS.md` global do `CODEX_HOME` (parcial aceito pelo dono, como a D7 da bancada).
+    `AGENTS.md` global do `CODEX_HOME` (parcial aceito pelo dono, como a D7 da bancada), e por isso a rodada dele conta
+    como leitura de dado do dono desde o início (a resposta do número de agente a quem não é o dono vira cartão).
   - Antigravity: `agy acp` sem navegador, com o MCP do Assistente no `session/new`. O Hangar é o cliente ACP: libera só
     a permissão do servidor `assistant`, recusa o resto e cancela o turno no `schedule`. Leitura na pasta da rodada,
     escrita em `/tmp` e a pesquisa na web rodam sem pedir, então a rodada dele conta como lida de terceiros desde o
-    início e toda ação vira cartão.
+    início, toda ação vira cartão e ela conta como leitura de dado do dono (a resposta do número de agente a quem não
+    é o dono vira cartão).
   O dono não configura teto em dólar: o freio de US$ 5 (`ROUND_SAFETY_USD`) só existe no Claude, o único que informa
   gasto, e o prazo vale para todos. [Motivo](#assistente-usa-teto-de-uso-da-conta-não-teto-em-dólar-17122026),
   [medição dos motores](harnesses.md#antigravity-como-motor-da-rodada-do-assistente-17122026). Fala com o servidor só pelo
@@ -999,7 +1011,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   que manda a identidade do pane e faria o servidor tomar a rodada por uma sessão.
   Integração só se lê (`read_only_hint == Some(true)`); escrita vira cartão que o dono aprova, com a prévia
   montada pelo servidor (`format_arguments_preview`), nunca pelo modelo, e o Aprovar reconfere a
-  configuração, a política e a ferramenta. `assistant_remember` só em rodada pedida pelo dono. A ordem escrita pelo próprio dono passa da trava: com `owner_request` (o trecho dele que pede a ação), conferido no servidor contra as últimas 10 mensagens do dono em até 1 hora (`Store::recent_owner_messages`, `OWNER_REQUEST_WINDOW_LIMIT = 10`, `OWNER_REQUEST_MAX_AGE_SECS = 3600`, `hangar_assistant::owner_asked`, caixa e espaço ignorados, 8 caracteres no mínimo), e com uso único por `(message_id, action)` (`consumed_owner_orders` / `Store::consume_owner_order`), a tool do Hangar que age e a escrita de integração saem direto mesmo depois de ler terceiros, menos integração de WhatsApp (id, preset, nome, endereço ou ferramenta com "whatsapp", "wpp" ou "zap"), que sempre vira cartão. O trecho precisa mandar fazer a ação, com o verbo dela como palavra inteira (`order_words`: "salva", "anota" para a Memória; "manda", "responde", "avisa" para `send`; "abre", "cria" para `new_session`; "agende", "me lembra" para a agenda), e a escrita numa integração também precisa do nome dela (`mentions`, "e-mail" no Gmail); falar do assunto ("qual sessão travou no slack?") não basta, e cada ordem consumida não libera a mesma ação uma segunda vez. `assistant_memory_save` na camada Pessoal só grava com ele; na camada Conhecimento (`conhecimento:hangar/<slug>`) pode gravar fatos técnicos duráveis conferidos no próprio Hangar sem `owner_request` quando `!round.cards_only()` e `!round.read_third_party()` (até 2 gravações autônomas por rodada; após leitura de terceiros, em `cards_only` ou acima do limite vira cartão de aprovação), e ler a Memória marca leitura de terceiros. A escrita direta numa integração fica na rodada como `integration_send` ("Fez em Slack: …"), não como proposta. A rodada leva `--max-budget-usd` de US$ 5 como freio de segurança (conta sem leitura de cota passa pelo teto de uso), e o `budget_usd` que a configuração ainda devolve é esse freio, para o app antigo. [Motivo](#ordem-do-dono-passa-da-trava-do-assistente-17122026), [revisão da janela e permissão](#assistente-abre-antigravity-sem-terminal-honra-padrão-salvo-com-owner_request-e-usa-janela-de-10-mensagens--1-hora-19122026). A rodada tem as tools do Hangar que não pedem
+  configuração, a política e a ferramenta. `assistant_remember` só em rodada pedida pelo dono. A ordem escrita pelo próprio dono passa da trava: com `owner_request` (o trecho dele que pede a ação), conferido no servidor contra as últimas 10 mensagens do dono em até 1 hora (`Store::recent_owner_messages`, `OWNER_REQUEST_WINDOW_LIMIT = 10`, `OWNER_REQUEST_MAX_AGE_SECS = 3600`, `hangar_assistant::owner_asked`, caixa e espaço ignorados, 8 caracteres no mínimo), e com uso único por `(message_id, action)` (`consumed_owner_orders` / `Store::consume_owner_order`), a tool do Hangar que age e a escrita de integração saem direto mesmo depois de ler terceiros, menos integração de WhatsApp (id, preset, nome, endereço ou ferramenta com "whatsapp", "wpp" ou "zap"), que sempre vira cartão. O trecho precisa mandar fazer a ação, com o verbo dela como palavra inteira (`order_words`: "salva", "anota" para a Memória; "manda", "responde", "avisa" para `send`; "abre", "cria" para `new_session`; "agende", "me lembra" para a agenda), e a escrita numa integração também precisa do nome dela (`mentions`, "e-mail" no Gmail); falar do assunto ("qual sessão travou no slack?") não basta, e cada ordem consumida não libera a mesma ação uma segunda vez. O número de agente fica fora desta trava (regra dele abaixo): a rodada responde ao lote dela por `zap_reply`, ao dono na conversa direta sempre direto; a quem não é o dono e em grupo, numa rodada só deles que nasce sem o contexto do dono, direto até ela ler dado do dono, e depois cartão. Ela avisa o dono por `zap_notify` fora do horário de silêncio; ação pedida pelo WhatsApp continua cartão, e o texto de lá nunca serve de `owner_request`. Cartão de rodada com lote do WhatsApp pede a decisão ao dono pelo número, com código curto; só `1 <código>` ou `2 <código>` do dono, na conversa direta, decide. `assistant_memory_save` na camada Pessoal só grava com ele; na camada Conhecimento (`conhecimento:hangar/<slug>`) pode gravar fatos técnicos duráveis conferidos no próprio Hangar sem `owner_request` quando `!round.cards_only()` e `!round.read_third_party()` (até 2 gravações autônomas por rodada; após leitura de terceiros, em `cards_only` ou acima do limite vira cartão de aprovação), e ler a Memória marca leitura de terceiros. A escrita direta numa integração fica na rodada como `integration_send` ("Fez em Slack: …"), não como proposta. A rodada leva `--max-budget-usd` de US$ 5 como freio de segurança (conta sem leitura de cota passa pelo teto de uso), e o `budget_usd` que a configuração ainda devolve é esse freio, para o app antigo. [Motivo](#ordem-do-dono-passa-da-trava-do-assistente-17122026), [revisão da janela e permissão](#assistente-abre-antigravity-sem-terminal-honra-padrão-salvo-com-owner_request-e-usa-janela-de-10-mensagens--1-hora-19122026). A rodada tem as tools do Hangar que não pedem
   uma sessão que chama (`HANGAR_TOOLS` em `hangar-assistant/src/tools.rs`: sessões, máquinas, `accounts`, leitura remota, `new_session`, `send`,
   `close_session`, `scheduled_tasks`, WhatsApp de leitura), chamadas por dentro do processo como o Assistente
   (`identity::as_assistant`, origem `assistente`, sem cabeçalho), em todas as máquinas do dono. A que age só executa direto
@@ -1151,7 +1163,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   só, no crate. Evidência em
   [plataforma.md](#computer-use-e-transferência-de-atalhos-são-do-rust-13112026).
 - **WhatsApp lê tudo e envia só rascunho que o dono aprovou, por um binário de fora
-  (`jeffer1312/hangar-whatsapp`), só do dono.** O modelo só cria rascunho (`whatsapp_draft`); a
+  (`jeffer1312/hangar-whatsapp`), só do dono.** É o número pessoal; o número de agente tem regra própria, abaixo.
+  O modelo só cria rascunho (`whatsapp_draft`); a
   mensagem sai pelo "Enviar" do cartão no desktop nativo ou no Expo, nunca por outro caminho. Tetos
   (3/min, 20/dia, rascunhos abertos), expiração em 10 min, recusa a contato novo, filtro de anexo e
   trava 463/475 sem reenvio ficam no binário. O dono pode editar só o texto no cartão (`send-edited`, binário api 3;
@@ -1167,6 +1180,76 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [envio](#whatsapp-envio-por-rascunho-aprovado-24112026) e
   [edição](#whatsapp-foto-conversa-e-edição-no-cartão-26112026) e
   [atualização](#whatsapp-atualiza-sozinho-26112026).
+- **O número de agente do WhatsApp é do Assistente, pelo `zap serve` (`WSjunior/zap`, crate `hangar-zap`), e só atende
+  na máquina do Assistente.** Do zap só o servidor; tela e configuração são do Hangar (`/api/zap*`, só do dono, fora
+  da 8766). Uma conta de agente por servidor, serviço do usuário pelo `hangar-managed-binary` (`zap serve --conta
+  <nome> --data ~/.hangar/zap`, programa em `~/.hangar/zap-service`), instalado só com aceite de risco. Pacote só para
+  Linux x86_64 com glibc 2.39 ou mais nova (`release::MIN_GLIBC`) e Windows x86_64; fora disso o estado traz
+  `supported: false`, o recurso some da tela e instalar é 409 `zap_unsupported`. Onde o Assistente roda é uma regra
+  só, `hangar_assistant::assistant_here` (a `owner_key` da conferência das máquinas; desligado em toda parte, qualquer
+  máquina conta, e quem escreve ouve que ele está desligado): noutra máquina, instalar e criar a conta é 409
+  `zap_assistant_elsewhere`, o estado traz `assistant_elsewhere` e o ouvinte não sobe; remover vale em qualquer uma.
+  Pausar (`/pause`) para o zap e guarda a sessão do WhatsApp até o religar; desconectar (`/disconnect`) é o logout do
+  zap, e sem a confirmação do WhatsApp a sessão daqui saiu do mesmo jeito (a tela pede conferir no celular); remover
+  tira serviço e programa e mantém os dados e o aceite. Atualiza sozinho com os portões do hcu, 2 min após a subida e
+  de hora em hora, esperando não haver pedido entregue sem desfecho nem ligação no ar (`ZapCallBridge::in_call`), e
+  não tenta de novo sozinho a tag que falhou depois de começar a troca.
+  - **Fila.** O SSE `GET /eventos` só acorda; o que atender vem sempre de `/agente/pendentes`, relido desde o começo,
+    com um `gateway` novo por vida do servidor. Qualquer byte do corpo conta como sinal de vida, inclusive o `: ping`
+    (comentário SSE, que não vira evento): só 90 s sem nenhum byte reconectam (`ZapClient::events`). O pedido é
+    `(seq, id)`: o zap dá o `seq` da mensagem apagada à seguinte. Ele entra na rodada como lote (`Round::origin`
+    `whatsapp`, sem variante nova em `RoundTrigger`) e sempre termina com desfecho no zap: rodada que falhou ou bateu
+    na cota tenta de novo e, na terceira, conclui com falha e avisa o dono; o incerto do `/agente/iniciar` (lido pelo
+    campo `estado` da ocorrência, nunca pelo texto do motivo) vira aviso ao dono, e o que o próprio Hangar concluiu
+    como incerto entra entre os já avisados pela chave `(seq, em)` da ocorrência, porque o `/automacao` o mostra igual
+    e o aviso dele já saiu; com o Assistente desligado, quem mandou recebe `OFF_TEXT`. Quem é o dono diz o servidor,
+    pelo `dono` do `/conta` (`AgentMessage::owner`), nunca o texto.
+  - **Rodada de terceiro.** Mensagem do dono na conversa direta vai na rodada com o contexto dele. Mensagem de quem
+    não é o dono ou de grupo (`zap::from_third_party`; grupo é público, a resposta chega a todos, mesmo pedida pelo
+    dono) vai numa rodada só dela, que nasce sem a conversa, as notas, as pendências, os cartões e o diário do dono.
+    `zap_reply` sai direto ao dono e, aos outros, até a rodada ler dado do dono: a marca `owner_data_read` liga antes
+    da chamada (até o erro traz o dado) por `zap::reads_owner_data` (e-mail, Memória, diário, sessões, máquinas,
+    tarefas, WhatsApp pessoal, a ação direta do Hangar e a ferramenta que a lista fechada não conhece), e daí a
+    resposta vira cartão. A rodada no motor que leva ao modelo o que é do dono sem jeito suportado de tirar
+    (`engine::carries_owner_data`: Codex, pelo `AGENTS.md` do `CODEX_HOME`; Antigravity, pela pasta interna e o
+    `~/.gemini`) liga a marca desde o início; só o Claude (`--setting-sources ""`) roda sem as instruções globais e
+    responde direto. Na rodada de terceiro, `zap_call_owner` e o `urgent: true` do `assistant_pending_track` são
+    recusados: quem não é o dono não faz o telefone dele tocar. Contato vigiado em "Só avisar" não
+    recebe resposta; em "Rascunho", ela vira cartão. Resposta em grupo só sai com o pedido assumido por este gateway
+    (`X-Zap-Seq`, `X-Zap-Gateway`): a que vira cartão segura o pedido (`ZapBridge::hold`) só depois de caber na
+    prévia do cartão (o texto maior volta ao modelo, com o pedido aberto), e o cartão fechado sem aprovação por qualquer
+    caminho (descarte sozinho ou em lote, vencimento, troca por assunto) solta o pedido (`zap::watch_hold`, que acorda a
+    cada `mark_changed`). O pedido seguro só vive na memória da vida que o assumiu: aprovado depois de um reinício, o
+    cartão fecha como falha "não saiu" sem mandar nada (`HOLD_LOST`), porque o iniciar da vida nova já o deixou incerto
+    e avisou o dono. O concluir que o zap não atendeu (fora do ar, prazo, 5xx), e o do pedido seguro que fecha com o zap
+    desligado, fica guardado e se repete a cada iniciar; até sair, conta como pedido sem desfecho na atualização.
+  - **Aprovação por código.** Cartão de ação aberto em rodada com lote do WhatsApp ganha código curto de
+    `approval_codes` (sequência `AUTOINCREMENT`, sem I, O, 0 e 1), que nunca volta, para um "1 A7" atrasado não
+    aprovar outro cartão. O pedido de decisão sai ao dono fora do horário de silêncio do push, espera o fim dele e
+    sobrevive ao reinício. Só `1 <código>` ou `2 <código>` sozinhos, do dono, na conversa direta, decidem, antes da
+    rodada e pelo caminho do Aprovar e do Descartar; o resto segue para a rodada como mensagem comum. Mensagem de
+    lista (menu) não entra.
+  - **Pessoa nova.** Texto direto de quem não está na lista (até 15 min de idade, sem edição, reação, voto, estado ou
+    `deMim`) vira cartão ao dono, um aberto por pessoa: aprovado grava no `/conta`; recusado vai a `zap_ignored` e não
+    pergunta de novo até o dono tirar. Grupo não pergunta: entra pela lista de grupos da tela.
+  - **Contatos vigiados** (`Settings::watched_contacts`, até 10 por número): "Só avisar", "Rascunho" e "Responder",
+    este só no número de agente. No número pessoal é só configuração: o `hangar-whatsapp` não entrega evento de
+    mensagem nova, e o vigia de lá não age.
+  - **Envio.** Cada resposta, aviso e cartão tem chave própria no `/agente/enviar` (`hangar-<rodada>-<seq>-<id>`, a do
+    aviso e a do cartão): a reconexão repete a chave e o zap não manda duas vezes. 502 do zap, 409 da chave já
+    tentada, outro 5xx e prazo querem dizer "pode ter saído" (`zap_reply_uncertain`): a nova tentativa sozinha usa a
+    mesma chave e cobre só zap fora, prazo e 5xx que não seja 502. 400 (e outro 4xx) é a recusa do WhatsApp ou do zap:
+    nada saiu (`ReplyFailure::Refused`), o pedido conclui com falha, o aviso diz que não saiu, o cartão aprovado fecha
+    como falho e nada se repete com a mesma chave, que o zap já gravou como falha (o pedido de decisão recusado conta
+    como avisado, e o dono decide pelo app). Por isso o Hangar pede a API 2 do zap (`release::MIN_API`), a que separa a
+    recusa (400) do envio que pode ter saído (502). `zap_notify` e o `assistant_post` com aviso
+    (`Settings::whatsapp_notify`, desligado por padrão) respeitam o horário de silêncio do push.
+    [Medição e motivo](#número-de-agente-do-whatsapp-pelo-zap-20122026).
+  - **Ligar para o dono.** `zap_call_owner` (`assistant/call/owner.rs`, `POST /agente/ligar`) só liga com
+    `Settings::call_owner_urgent` ligado e por pendência aberta marcada urgente, uma vez por pendência: a vaga
+    (`Store::reserve_owner_call`, tabela `zap_owner_calls`) fica gravada antes de tocar e só volta quando o zap diz que
+    a ligação nem saiu (zap fora, 400, 409 ou 503, como `agente_desconectado`). 502 e prazo mantêm a vaga
+    (`zap_call_owner_uncertain`), porque a ligação pode ter tocado.
 - **Tarefas agendadas (`hangar-scheduled-tasks`): o despachante dorme até a próxima ocorrência, o
   SQLite roda fora das threads do servidor e a execução não sobe a revisão.** Intervalo com conversa
   nova não abre outra com a anterior aberta (`skipped`); falha comprovada se repete em 1, 5 e 15 min,
@@ -1216,8 +1299,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   depender do `hangar-core` ([motivo](#entrar-pelo-connect-e-convidados-pelo-connect-22112026));
   `hangar-local-server` e `hangar-quota-priority` (compartilhados com o `desktop-native`);
   `hangar-terminal-shadow`, crate folha que encapsula apenas o modelo VT100 puro sobre `alacritty_terminal`;
-  `hangar-themes`, crate folha do formato de tema compartilhado com o `desktop-native`; e
-  `hangar-history-cli`, comando de diagnóstico que só fala HTTP com o servidor e recebe dele endereço e senha.
+  `hangar-themes`, crate folha do formato de tema compartilhado com o `desktop-native`;
+  `hangar-history-cli`, comando de diagnóstico que só fala HTTP com o servidor e recebe dele endereço e senha;
+  `hangar-webrtc`, crate folha do par WebRTC e do Opus compartilhado com o `desktop-native`, nas versões fixadas dele;
+  e `hangar-agy-mic`, crate folha só com o protocolo do microfone falso do `agy`
+  ([motivo](#crates-do-número-de-agente-20122026)).
 - **Migrar do Python para o Rust é migrar o caminho inteiro.** Antes de dar a migração por feita,
   procure nos dois lados todo chamador da responsabilidade (rotas `/internal/*`, `*_bridge`,
   `to_thread` que esperam o Rust) e apague o que ficou no Python. O Rust nunca pergunta ao Python o
@@ -1277,6 +1363,102 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Número de agente do WhatsApp pelo zap (20/12/2026)
+
+Plano em `docs/planos/2026-12-20-assistente-whatsapp-zap.md`. O Assistente atende um número de WhatsApp próprio (o
+"número de agente", hoje o da Claro) só pelo servidor do zap; o número pessoal e o `hangar-whatsapp` não mudam.
+
+**Piloto de 20/12/2026**, antes de qualquer código no Hangar (scripts e capturas em
+`~/.hangar/pilotos/zap-2026-12-20/`, fora do repositório), no número da Claro:
+
+- Pareamento pela API do zap: o QR chega no evento `pareamento` do SSE e o Hangar desenha o SVG.
+- Aviso ao dono e fila do agente (`/agente/pendentes`, `assumir`, `concluir`, `enviar`) funcionaram.
+- Tempo real: menos de 1 s do envio da mensagem ao evento no SSE (`latencia.log`: o evento chegou 0,5 s depois do
+  segundo do carimbo da mensagem).
+- Ligação com a voz do Gemini pelo `agy` e o microfone falso: cerca de 2 min 10 s de conversa nos dois sentidos
+  (`ponte.log`: 4,3 MB recebidos do WhatsApp, 1,85 MB mandados).
+- O menu de aprovação falhou: o WhatsApp devolveu nack 405 à mensagem de lista e o zap registrou "envio ok". Por isso
+  a aprovação é por código em texto, e a mensagem de lista não entra.
+
+**Decisões do dono (20/12/2026)**, cada uma contra uma regra que valia:
+
+- **D1, responder sozinho.** A resposta em texto ao dono e às pessoas autorizadas sai direto, só pelo número de agente
+  e só a quem pediu: não fala em nome do dono. A ação continua cartão, porque o pedido pode ser de outra pessoa; por
+  isso o número de agente ficou fora da trava que manda todo envio de WhatsApp para cartão (`assistant/mcp.rs`,
+  `whatsapp`), e as ferramentas `zap_*` são do Assistente, não integração.
+- **D6 e a Decisão 3, rodada de terceiro.** A D6 virou cartão a resposta a quem não é o dono depois de a rodada ler
+  dado do dono, marcado pelas ferramentas. A Decisão 3 (opção A) fechou o que escapava: o pedido da rodada já nascia
+  com dado do dono antes de qualquer ferramenta (conversa recente, pendências, índice do diário), e uma pessoa
+  autorizada que perguntasse "o que o dono tem pendente?" só teria a regra do prompt contra. A rodada de terceiro
+  nasce sem esse contexto e atende só o lote. A marca `owner_data_read` ficou separada da `third_party_read`, que toda
+  rodada com lote liga (o texto do WhatsApp é de terceiros também quando é do dono). A lista do que não traz dado do
+  dono é fechada: ferramenta nova conta como leitura, para não abrir a resposta a terceiros por esquecimento.
+- **Antigravity conta como leitura do dono.** O `agy acp` lê sem pedir a pasta da rodada e a pasta interna dele
+  (conversas, memória, histórico), e o servidor não vê; sem a marca desde o início, a resposta a outra pessoa sairia
+  com o que ele leu.
+- **Codex também, e o Claude não (revisão final, 21/12/2026).** A revisão apontou que a rodada de terceiro no Codex
+  respondia direto com o `AGENTS.md`/`AGENTS.override.md` do `CODEX_HOME` no contexto, que nenhuma flag do `codex
+  exec` pula ([Ambiente limpo da bancada](harnesses.md#ambiente-limpo-da-bancada-14122026); outro `CODEX_HOME` exigiria
+  copiar o `auth.json`). Sem jeito comprovado de tirar, a rodada Codex nasce com a marca. O Claude roda com
+  `--setting-sources ""`, medido sem o `CLAUDE.md` do usuário ([rodada enxuta](#assistente-proativo-15122026)),
+  na pasta temporária da rodada: segue respondendo direto. Na mesma revisão, a rodada de terceiro deixou de poder ligar
+  para o dono (`zap_call_owner`) e de marcar pendência urgente, que uma rodada seguinte usaria para ligar.
+- **Desfecho que não se perde (revisão final).** O concluir que achou o zap fora ficava só no log, e o pedido seguia
+  assumido no zap até o próximo reinício do Hangar; o pedido de grupo seguro por um cartão aprovado ou fechado com o zap
+  desligado também. E o cartão de grupo aprovado depois de um reinício mandava sem a posse do pedido: o 409 virava
+  "pode ter saído" do que não saiu.
+- **Grupo é público.** A resposta chega ao grupo inteiro, então vale a regra de quem não é o dono mesmo quando o dono
+  pediu, e o código de aprovação só vale na conversa direta.
+- **Código que nunca volta.** Uma letra e algarismos, sem I, O, 0 e 1 (que se confundem no celular), da sequência
+  `AUTOINCREMENT` de `approval_codes`: o "1 A7" que chega atrasado não aprova o cartão que herdaria o código. O pedido
+  de decisão é aviso, então segue o horário de silêncio do push.
+- **Pessoa nova pede aprovação.** O zap não põe na fila quem não está na lista; o Hangar vê pelo evento `mensagem`.
+  Mensagem com mais de 15 min não pergunta, porque o zap repete a mensagem antiga ao favoritar ou fixar.
+- **Contatos vigiados por número; o pessoal só configuração (Decisão 8).** O `hangar-whatsapp` não tem evento por
+  mensagem nova (status, conversas, mensagens, busca, mídia e fila de envio, sem SSE nem webhook), e mudar o binário
+  contraria o "número pessoal fica para depois". "Responder" vale só no número de agente: no pessoal o Assistente só
+  manda rascunho que o dono aprova.
+- **D4, plataformas** (suposição sem objeção do dono): o zap só publica Linux x86_64 (glibc 2.39 ou mais nova) e
+  Windows x86_64. Mac e ARM ficam fora até haver pacote.
+- **Uma regra só de "o Assistente roda aqui".** Instalar, criar a conta e atender seguem
+  `hangar_assistant::assistant_here`, a mesma `owner_key` da conferência das máquinas: com duas regras, o número podia
+  ser atendido numa máquina e o Assistente rodar noutra.
+- **Desconectar (Decisão 2, opção B, com a A junto).** O zap não tinha logout: só `zap contas remover --forcar`, que
+  apaga sessão e histórico. O logout entrou no zap (contrato C1) e virou `/api/zap/disconnect`; pausar para o serviço
+  e guarda a sessão.
+- **Pedido incerto pelo campo `estado` (Contrato 1).** Antes, o Hangar separava falha de incerto comparando o motivo
+  com o texto que o `iniciar_agente` grava; mudado o texto, o aviso pararia sem erro. O zap passou a mandar `estado`
+  em cada ocorrência de `GET /automacao`.
+- **502 do zap quer dizer "pode ter saído"; 400, "nada saiu".** O zap devolve 502 quando o WhatsApp pode ter recebido
+  (falha do motor depois do pedido, prazo) e já gravou a chave: repetir com outra chave mandaria duas vezes, e com a mesma
+  não adianta. O 409 da chave já tentada sem confirmação conta igual. Até a API 1 ele dava 502 também à recusa do
+  WhatsApp, e o Hangar avisava "pode ter saído" do que não saiu; a API 2 responde 400 à recusa no `/agente/enviar` e no
+  `/agente/aprovacoes`, e o Hangar recusa zap com API menor.
+- **Revisão cruzada, rodada 2.** O `: ping` de 25 s do zap é comentário SSE e o `eventsource-stream` o descarta: com o
+  prazo de silêncio medido em eventos, o número quieto reconectava a cada 90 s; o prazo passou a contar bytes do corpo.
+  O pedido que o próprio Hangar fechou como incerto no `/agente/concluir` aparecia no `/automacao` como o do reinício
+  e ganhava, na reconexão, um segundo aviso com a causa errada.
+
+- **Ligar para o dono uma vez por pendência.** Com 502 ou prazo a ligação pode ter tocado, como no envio: devolver a
+  vaga deixaria a rodada seguinte ligar de novo pela mesma pendência. Só a recusa antes de tocar devolve.
+
+Pendente: a prova manual de atualização e volta da Task 3 (Step 13) e o uso real da Entrega 1 no número da Claro (Step
+28). A ligação para o dono em pendência urgente saiu depois (`zap_call_owner`, regra acima) e fica para o uso real da
+Entrega 2 (Step 47, em `harnesses.md`). O código desta entrada ainda não foi compilado nem testado: compilação e
+testes rodam uma vez no fim, por ordem do dono.
+
+## Crates do número de agente (20/12/2026)
+
+- `hangar-zap` (cliente, ouvinte, instalação, rotas `/api/zap*` e ponte de áudio) nasce sobre o `hangar-core` e o
+  `hangar-managed-binary`; o servidor só liga as rotas e o ouvinte ao despachante (`assistant/zap.rs`,
+  `zap_update.rs`).
+- `hangar-agy-mic` é folha só com `tokio`: o protocolo `JETSKI-AUDIO/1` do microfone falso do `agy`, que a Google não
+  documenta, testado com os quadros gravados no piloto (`tests/fixtures/`).
+- `hangar-webrtc` é o par WebRTC (`str0m`) e o Opus (`opus-rs`) que moravam em `desktop-native/src/voice/rtc.rs` e
+  `audio.rs`, agora comuns ao nativo e à ligação do Codex no servidor (`hangar-voice`). O `desktop-native` o compila
+  com as versões fixadas dele, fora do workspace de `crates/`, então o crate fica sem `hangar-core` e sem dependência
+  `workspace = true`, como o `hangar-themes`.
 
 ## A rodada da bancada é do servidor (20/12/2026)
 
@@ -2188,11 +2370,19 @@ dele foi lido (github.com/pingdotgg/t3code, `main` em `99041246`); a comparaçã
   - esquema fora de `http`/`https` no `open`/`goto`.
 
   Pessoa e agente nunca dividem a página: o agente não lê nem dirige a que a pessoa abriu, e abrir a
-  dele troca o motor. O `login` (a pessoa aprova no app) traz os cookies daquele site para o
-  contexto do agente. Limite conhecido: WebRTC e outros UDP não passam por SOCKS e podem sair pela
-  rede do notebook. Windows e macOS seguem com a conferência antiga: só o URL do `open`/`goto` e um
-  DNS antes, e o que ela não pega (redirect, `fetch`, rebinding) continua aceito ali, com a barreira
-  de servir só as máquinas do dono.
+  dele troca o motor (segurando o processo Chromium por 15 s e aguardando o `chromium-exit` anterior
+  no `spawn` para evitar corrida de `SingletonLock`, código 21). **Atualização 20/12/2026 (decisão do
+  dono):** como o canal do navegador nunca atende convidados nem pares externos (só máquinas do
+  próprio dono), os contextos remotos no Linux (`proxied_context`, tanto do usuário quanto do agente)
+  herdam os cookies externos (tudo exceto `localhost` e `*.localhost`, a faixa `127.0.0.0/8`, `::1` e o
+  IPv4 de loopback dentro de IPv6 mapeado, como `::ffff:127.0.0.1`, que continuam isolados por servidor) do perfil principal (incluindo os sincronizados do Ardia quando o Beta está ligado). Ao
+  trazer cookies manualmente ou via `browser login`, a gravação usa `Network.setCookies` (para cair
+  no `BrowserContext` da aba remota, não no perfil padrão como fazia `Storage.setCookies`) e espelha
+  os cookies externos no perfil em disco e nos contextos remotos ativos; o perfil escolhido no seletor
+  de cookies (`Chrome`, `Ardia`, `Firefox`…) fica salvo em `cookie-source`. Limite conhecido: WebRTC e
+  outros UDP não passam por SOCKS e podem sair pela rede do notebook. Windows e macOS seguem com a
+  conferência antiga: só o URL do `open`/`goto` e um DNS antes, e o que ela não pega (redirect,
+  `fetch`, rebinding) continua aceito ali, com a barreira de servir só as máquinas do dono.
 - **Aceito: caminho `.png` absoluto no `browser-cmd`.** O `shot` aceita um `.png` absoluto do CLI e
   o servidor grava ali, em qualquer pasta que o usuário do sistema escreve. Só o dono, pelo token,
   chega à rota, e o agente dele já escreve nessas pastas.

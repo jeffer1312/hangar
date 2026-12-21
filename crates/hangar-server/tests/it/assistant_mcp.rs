@@ -525,6 +525,8 @@ async fn assistant_mcp_tracks_pendings_and_posts_them() {
 async fn assistant_mcp_journal_tools_and_third_party_isolation() {
     let scene = Scene::new().await;
     scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
+    // A pasta da tarefa precisa existir na máquina; `/tmp` não existe no Windows.
+    let cwd = scene._dir.path().to_str().unwrap().to_owned();
 
     // Rodada 1: lê integração (marca terceiros) e propõe tarefa -> diário registra com contains_third_party = true.
     let t1 = scene.state.assistant.begin_round("r-third", RoundTrigger::Schedule);
@@ -537,7 +539,7 @@ async fn assistant_mcp_journal_tools_and_third_party_isolation() {
     let _ = success(&r1.call("assistant_suggest_task", json!({
         "title": "Revisar issue do GitHub",
         "context": "Pedido vindo de terceiro na issue #42",
-        "cwd": "/tmp"
+        "cwd": &cwd
     })).await);
     scene.state.assistant.end_round("r-third");
 
@@ -547,7 +549,7 @@ async fn assistant_mcp_journal_tools_and_third_party_isolation() {
     let _ = success(&r2.call("assistant_suggest_task", json!({
         "title": "Ajustar painel limpo",
         "context": "Tarefa pedida direto pelo dono",
-        "cwd": "/tmp"
+        "cwd": &cwd
     })).await);
 
     let found_third = success(&r2.call("assistant_journal_search", json!({"query": "GitHub"})).await);

@@ -262,7 +262,9 @@ impl Hangar {
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    fn open_port_page(&mut self, url: String, _window: &mut Window, cx: &mut Context<Self>) { cx.open_url(&url); }
+    fn open_port_page(&mut self, url: String, _window: &mut Window, cx: &mut Context<Self>) {
+        super::browser_window::open_in_preferred_browser(&url, cx);
+    }
 
     fn forward_other(&mut self, cx: &mut Context<Self>) {
         let Some((input, _)) = &self.ports.other else { return };
@@ -611,7 +613,7 @@ impl Hangar {
                         let (copy, open) = port_link_buttons(port, cx);
                         el.child(port_link_view(url,
                             copy.on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))),
-                            open.on_click(move |_, _, cx| cx.open_url(&opened))))
+                            open.on_click(move |_, _, cx| super::browser_window::open_in_preferred_browser(&opened, cx))))
                     })
                     .into_any_element()
             }));

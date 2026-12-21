@@ -4156,6 +4156,7 @@ dependencies = [
  "hangar-session-open-fields",
  "hangar-themes",
  "hangar-video",
+ "hangar-webrtc",
  "hangar-workspace",
  "image",
  "jiff 1.0.1",
@@ -4163,7 +4164,6 @@ dependencies = [
  "libc",
  "notify 7.0.0",
  "notify-rust",
- "opus-rs",
  "proptest",
  "qrcode",
  "reqwest 0.13.4",
@@ -4173,7 +4173,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sonora",
- "str0m",
  "symphonia",
  "sysinfo 0.39.6",
  "tempfile",
@@ -4217,6 +4216,17 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "libloading",
+]
+
+[[package]]
+name = "hangar-webrtc"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "opus-rs",
+ "serde_json",
+ "str0m",
+ "tokio",
 ]
 
 [[package]]

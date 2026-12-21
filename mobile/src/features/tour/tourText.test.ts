@@ -122,6 +122,13 @@ describe('texto das dicas do celular', () => {
     expect(tourText('assistant')).toEqual({ title: m.mobile_tour_tip_assistant_title(), body: m.mobile_tour_tip_assistant_body() });
   });
 
+  it('a dos números aponta o seletor "Número" do WhatsApp e fala do número de agente', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'whatsapp-numbers', anchor: 'settings-whatsapp-numbers', need: 'none', screen: 'settings' });
+    expect(tourText('whatsapp-numbers')).toEqual({
+      title: m.mobile_tour_tip_whatsapp_numbers_title(), body: m.mobile_tour_tip_whatsapp_numbers_body(),
+    });
+  });
+
   it('a da bancada aponta a linha da Bancada de agentes nas Configurações', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'bench', anchor: 'settings-bench', need: 'none', screen: 'settings' });
     expect(tourText('bench')).toEqual({ title: m.native_tour_tip_bench_title(), body: m.mobile_tour_tip_bench_body() });

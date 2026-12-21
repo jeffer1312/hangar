@@ -36,7 +36,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if crate::ui::matches(method, path) || crate::dictation::http::matches(method, path)
         || crate::speech::http::matches(method, path) { return true; }
     // O serviço MCP responde também aos métodos recusados, sem repasse ao Python.
-    if matches!(path, "/mcp" | "/mcp/" | "/mcp/assistant" | "/mcp/assistant/") { return true; }
+    if matches!(path, "/mcp" | "/mcp/" | "/mcp/assistant" | "/mcp/assistant/" | "/mcp/call" | "/mcp/call/") { return true; }
     if *method == Method::GET && matches!(path, "/api/whoami" | "/api/resource-catalog") { return true; }
     if matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/auto-report" | "/api/session-defaults" | "/api/session-options" | "/api/coordination/beta" | "/api/tags" | "/api/notice-ignores" | "/api/tour-progress" | "/api/web-ui" | "/api/session-auto-hide" | "/api/telemetry") { return true; }
     if (*method == Method::GET && path == "/api/telemetry/owner") || (*method == Method::POST && path == "/api/telemetry") { return true; }
@@ -65,6 +65,8 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if crate::vault::http::matches(method, path) { return true; }
     // Integrações MCP (`integrations::http`): nunca repassado.
     if crate::integrations::http::matches(method, path) { return true; }
+    // Navegador Ardia (Beta): detecção, preferência e instalação automática.
+    if crate::ardia::routes::matches(method, path) { return true; }
     // Relatório de diagnóstico (`diag_report::report_route`): só o dono, nunca repassado.
     if *method == Method::POST && path == "/api/diag/report" { return true; }
     if *method == Method::POST && matches!(path, "/api/update/accept" | "/api/update/arrived/seen") { return true; }

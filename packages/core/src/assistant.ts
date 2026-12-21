@@ -3,6 +3,7 @@ import { apiFetchForServer, postUpload, uploadUrlNativeAt } from './api';
 import { validDreamHour } from './dream';
 import type { Server } from './servers';
 import { ownUpdatableServers } from './updateAll';
+import type { WatchedContact } from './zap';
 
 export type AssistantMessageKind = 'assistant' | 'owner' | 'quiet' | 'system';
 export type AssistantCardState = 'open' | 'started' | 'approved' | 'sent' | 'uncertain' | 'failed' | 'hidden';
@@ -178,6 +179,16 @@ export interface AssistantSettings {
   ignored?: string[];
   /** Canais do Slack que ele lê por inteiro (até `WATCHED_MAX`); servidor antigo não manda. */
   watched_channels?: AssistantWatchedChannel[];
+  /** Quem fala na ligação do número de agente no WhatsApp; servidor antigo não manda (vale `gemini`). */
+  call_voice?: 'gemini' | 'codex';
+  /** A conta Codex da ligação (o `id` do catálogo, `default` = padrão), obrigatória com `call_voice: 'codex'`. */
+  call_voice_account?: string;
+  /** Os avisos do Assistente também saem pelo número de agente, fora do horário de silêncio; servidor antigo não manda. */
+  whatsapp_notify?: boolean;
+  /** O Assistente liga para o dono em pendência urgente; servidor sem o recurso não manda, e a tela esconde a opção. */
+  call_owner_urgent?: boolean;
+  /** Só leitura aqui: quem grava é `putAssistantWatched` (Configurações › WhatsApp). */
+  watched_contacts?: WatchedContact[];
 }
 /** Espelha `hangar_api::assistant::EngineSlot`. `account`: pasta de config no Claude, id no Codex, nome no Antigravity; `null` = padrão.
  * `model` vazio = o padrão do motor. */
@@ -205,7 +216,7 @@ export interface AssistantSlackChannel { id: string; name: string; is_private?: 
 export const WATCHED_MAX = 10;
 /** O servidor marca `configured` e `enabled_at` e ignora `notes` e `beta` (o Beta só muda por `putAssistantBeta`);
  * campo ausente fica como está gravado. */
-export type AssistantSettingsInput = Partial<Omit<AssistantSettings, 'configured' | 'enabled_at' | 'notes'>>;
+export type AssistantSettingsInput = Partial<Omit<AssistantSettings, 'configured' | 'enabled_at' | 'notes' | 'watched_contacts'>>;
 /** O servidor recusa `instructions` maior que isso (`hangar_api::assistant::MAX_INSTRUCTIONS`). */
 export const MAX_INSTRUCTIONS = 2000;
 export type AssistantIntegrationLogo = 'gmail' | 'googlecalendar' | 'slack';

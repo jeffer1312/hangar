@@ -124,6 +124,9 @@ pub fn done_action(call: &RoundCall, result: Option<&Value>, failed: Option<&str
 /// `None` com `id` diz que ela não foi encontrada.
 #[must_use]
 pub fn proposal_preview(tool: &str, args: &Value, current_task: Option<&str>) -> Option<String> {
+    if tool == crate::zap::ZAP_REPLY {
+        return crate::zap::reply_preview(args);
+    }
     let call = RoundCall { tool: tool.to_owned(), arguments: args.clone(), failed: false, unread: false, file: None };
     let done = done_action(&call, None, None)?;
     let target = done.target.clone().unwrap_or_default();

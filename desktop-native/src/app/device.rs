@@ -366,6 +366,7 @@ impl Hangar {
         self.kept_page_reopened(page, window, cx);
         match page {
             Page::General if !self.device.rate.loading && self.device.rate_value().is_none() => self.load_rate(cx),
+            Page::Beta => self.refresh_ardia_status(cx),
             // O relatório enviado, com o código para passar ao suporte, fica até a pessoa começar outro.
             Page::Diary => self.load_diary(cx),
             Page::About => {

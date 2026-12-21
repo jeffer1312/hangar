@@ -128,13 +128,18 @@ export async function turnOffAssistant(found: AssistantDiscovery): Promise<void>
 }
 
 // Da máquina, não da configuração: o Beta e as notas ficam onde estão, e ligar é a própria troca.
-// `engines` cita contas desta máquina: na outra elas não existem.
-const NOT_CARRIED = new Set(['beta', 'notes', 'enabled', 'enabled_at', 'configured', 'engines']);
+// `engines` e a voz da ligação citam contas desta máquina: na outra elas não existem, e o PUT da voz com a conta que
+// falta é recusado. Os vigiados, os avisos e a ligação ao dono são do número de agente desta máquina, que não vai junto.
+const NOT_CARRIED = new Set(['beta', 'notes', 'enabled', 'enabled_at', 'configured', 'engines', 'call_voice', 'call_voice_account',
+  'watched_contacts', 'whatsapp_notify', 'call_owner_urgent']);
+/** O que a troca de máquina leva da dona: o que a escolhida também conhece (campo que ela não tem seria recusado), menos
+ *  o que é da máquina. */
+export const carriedSettings = (settings: AssistantSettings, target: AssistantSettings): AssistantSettingsInput =>
+  Object.fromEntries(Object.entries(settings)
+    .filter(([k, v]) => v !== undefined && !NOT_CARRIED.has(k) && k in target)) as AssistantSettingsInput;
 /** Troca de máquina: Beta ligado na escolhida se preciso, desliga a dona e liga a escolhida com a configuração dela. */
 export async function moveAssistant(from: AssistantPlace, settings: AssistantSettings, to: AssistantPlace): Promise<void> {
-  // Leva o que a escolhida também conhece: campo que ela não tem seria recusado.
-  const carry = Object.fromEntries(Object.entries(settings)
-    .filter(([k, v]) => v !== undefined && !NOT_CARRIED.has(k) && k in to.status.settings)) as AssistantSettingsInput;
+  const carry = carriedSettings(settings, to.status.settings);
   // Fora do Beta a escolhida não roda: liga antes, e a falha aqui ainda não mexeu em nada.
   if (to.status.settings.beta !== true) await putAssistantBeta(to.server, true);
   // Desliga a dona primeiro; senão ela, ligada antes, continuaria vencendo.

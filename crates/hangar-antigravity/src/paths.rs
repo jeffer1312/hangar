@@ -65,6 +65,11 @@ impl Account {
 
     /// Os servidores MCP do usuário (`agy mcp add` grava aqui).
     pub fn mcp_config_path(&self, home: &Path) -> PathBuf { self.gemini_dir(home).join("config").join("mcp_config.json") }
+
+    /// As conversas faladas (`/voice live`) da conversa, com as falas transcritas; `None` para id que não é UUID.
+    pub fn voice_chat_path(&self, home: &Path, conversation: &str) -> Option<PathBuf> {
+        valid_conversation_id(conversation).then(|| self.data_dir(home).join("voice_chats").join(format!("{conversation}.json")))
+    }
 }
 
 /// UUID em minúsculas (`8-4-4-4-12`), o formato que o `agy` usa para conversa.
@@ -94,6 +99,20 @@ pub fn workspace_of(account: &Account, home: &Path, conversation: &str) -> Optio
     text.lines().rev().find_map(|line| {
         let value: serde_json::Value = serde_json::from_str(line).ok()?;
         (value["conversationId"] == conversation).then(|| value["workspace"].as_str().map(str::to_owned)).flatten()
+    })
+}
+
+/// A conversa em que alguém digitou na pasta `workspace` desde `since_ms` (ms desde 1970), pelo mesmo `history.jsonl` do
+/// `workspace_of`: a última vale. A pasta confere como o `agy` a gravou ou já resolvida (atalho no caminho).
+pub fn conversation_in_workspace(account: &Account, home: &Path, workspace: &Path, since_ms: u64) -> Option<String> {
+    let text = std::fs::read_to_string(account.data_dir(home).join("history.jsonl")).ok()?;
+    let resolved = std::fs::canonicalize(workspace).ok();
+    let same = |path: &str| Path::new(path) == workspace || resolved.as_deref().is_some_and(|resolved| Path::new(path) == resolved);
+    text.lines().rev().find_map(|line| {
+        let value: serde_json::Value = serde_json::from_str(line).ok()?;
+        let recent = value["timestamp"].as_u64().is_some_and(|at| at >= since_ms);
+        let id = value["conversationId"].as_str().filter(|id| valid_conversation_id(id))?;
+        (recent && value["workspace"].as_str().is_some_and(&same)).then(|| id.to_owned())
     })
 }
 
@@ -239,6 +258,26 @@ mod tests {
              {{\"display\":\"c\",\"workspace\":\"/w/new\",\"conversationId\":\"{ID}\"}}\n")).unwrap();
         assert_eq!(workspace_of(&Account::default(), home.path(), ID).as_deref(), Some("/w/new"));
         assert_eq!(workspace_of(&Account::default(), home.path(), "11111111-1111-1111-1111-111111111111"), None);
+    }
+
+    /// A conversa da pasta é a digitada nela depois do começo pedido; a mesma pasta antes dele e outra pasta não contam.
+    #[test]
+    fn the_conversation_of_a_workspace_is_the_last_one_typed_there_since_the_start() {
+        const OLD: &str = "11111111-1111-1111-1111-111111111111";
+        const ELSEWHERE: &str = "22222222-2222-2222-2222-222222222222";
+        let home = tempfile::tempdir().unwrap();
+        let workspace = home.path().join("ligacao");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let data = Account::default().data_dir(home.path());
+        std::fs::create_dir_all(&data).unwrap();
+        let at = |ms: u64, dir: &Path, id: &str| format!("{{\"display\":\"/voice live\",\"timestamp\":{ms},\"workspace\":{},\"conversationId\":\"{id}\"}}\n",
+            serde_json::Value::from(dir.to_string_lossy().into_owned()));
+        std::fs::write(data.join("history.jsonl"), [at(1_000, &workspace, OLD), at(2_500, &workspace, ID), at(3_000, Path::new("/w/outra"), ELSEWHERE)].concat())
+            .unwrap();
+        assert_eq!(conversation_in_workspace(&Account::default(), home.path(), &workspace, 2_000).as_deref(), Some(ID));
+        assert_eq!(conversation_in_workspace(&Account::default(), home.path(), &workspace, 2_600), None, "a da ligação anterior não vale");
+        assert_eq!(Account::default().voice_chat_path(home.path(), ID), Some(data.join("voice_chats").join(format!("{ID}.json"))));
+        assert_eq!(Account::default().voice_chat_path(home.path(), "../x"), None);
     }
 
     #[test]

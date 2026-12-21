@@ -17,6 +17,13 @@ pub struct Source {
     firefox: bool,
 }
 
+impl Source {
+    /// Identidade única e estável do perfil em disco (caminho do banco), distinguindo nativo e Flatpak.
+    pub fn id(&self) -> String {
+        self.file.to_string_lossy().into_owned()
+    }
+}
+
 pub enum DiskError {
     /// Sem o programa `sqlite3`, que lê o banco.
     NoSqlite,
