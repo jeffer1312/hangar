@@ -124,7 +124,7 @@ impl Wire {
                     if let Either::Left((Some(reply), _)) = select(replies.next(), timer).await { return reply; }
                     let Some(wire) = shots.wire.upgrade() else { break };
                     // O cliente de fora desconectou: nada novo sai na sessão que era dele.
-                    if client && !session.as_deref().is_some_and(|s| wire.tapped(s)) { break; }
+                    if client && !session.as_deref().is_some_and(|s| wire.tapped(s)) { return Err("o cliente saiu".into()); }
                     shots.ids.extend(wire.send(session.as_deref(), SHOT, params.clone(), Some(done())));
                 }
             }
@@ -1395,7 +1395,7 @@ mod tests {
         port.untap(tap);
         cx.executor().advance_clock(SHOT_RESEND * 2);
         cx.run_until_parked();
-        assert!(!ids(&wire).contains(&3));
+        assert!(ids(&wire).is_empty(), "sem reenvio e sem pedido preso");
     }
 
     #[::gpui::test]
