@@ -20,7 +20,10 @@ function writeText(cache, clip, engine, log) {
     writeFileSync(partial, JSON.stringify({ text: clip.text, style: clip.style, engine }));
     renameSync(partial, join(cache, clip.id + '.json'));
   } catch (error) {
-    rmSync(partial, { force: true });
+    // O aviso abaixo já conta a falha; um .tmp que sobrar não atrapalha o render.
+    try {
+      rmSync(partial, { force: true });
+    } catch {}
     log(`Aviso: não gravei o texto da fala ${clip.id} (${error.code ?? 'erro'})`);
   }
 }
