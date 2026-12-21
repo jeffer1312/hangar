@@ -849,7 +849,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   de cada pacote ficam em `crates/hangar-server/src/ardia/install.rs`; a troca de versão é um PR depois de
   testar a instalação. O workflow `ardia-release.yml` falha quando sai versão nova e diz se o pacote ainda
   tem o formato esperado. [Motivo](#ardia-instala-uma-versão-fixada-21122026).
-- **A atualização automática do Ardia é opção do Beta, só no Linux, e liga junto com o Ardia.** Quem a desliga depois continua com ela desligada. Instalado pelo
+- **A atualização automática do Ardia é opção do Beta, só no Linux, e liga junto com o Ardia.** Dá para desligá-la à parte; ligar o Ardia
+  de novo volta a marcá-la. Instalado pelo
   Hangar, vai até `PINNED_VERSION`; instalado pelo pacman, segue o repositório `ardia` com `pacman -U <endereço>`,
   nunca `pacman -Sy`. Só roda sem janela do Ardia aberta, com `sudo -n`, e nunca pede senha.
   [Motivo](#ardia-atualizado-pelo-hangar-21122026).
@@ -9900,7 +9901,10 @@ usa o Sparkle: por isso a opção é só do Linux, e a linha não aparece onde o
 
 - **`pacman -U` com o endereço do pacote**, e não `-Sy ardia-bin`: sincronizar os repositórios sem atualizar o
   resto deixa o Arch atualizado pela metade. A versão sai do `ardia.db`, baixado à parte. A assinatura continua
-  conferida pelo pacman; sem `PackageRequired` na configuração da máquina, o Hangar não atualiza.
+  conferida pelo pacman; sem `PackageRequired` na configuração da máquina, o Hangar não atualiza. Pacote em
+  `IgnorePkg` fica como está, porque o `pacman -U` passaria por cima dele.
+- **Primeiro baixa (`--downloadonly`), depois instala do cache**, com a janela conferida de novo no meio. O pacman roda
+  num escopo próprio do systemd e escreve em arquivo: reiniciar o Hangar não o para no meio da transação.
 - **O headless do painel embutido não segura a atualização**; janela aberta segura, e a conferência volta a cada minuto.
 - **Ligar o Ardia no Beta marca a opção** (pedido do dono do trabalho, em vez de desligada por padrão). Só a passagem de
   desligado para ligado marca: quem já tinha o Ardia ligado escolhe a opção uma vez.

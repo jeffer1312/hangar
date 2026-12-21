@@ -8303,6 +8303,7 @@
   "native_settings_ardia_update_waiting": "Version {latest} will be installed as soon as you close Ardia.",
   "native_settings_ardia_update_no_permission": "A new version ({latest}) is available, but Hangar lacks permission to update it. Run on the server machine: {command}",
   "native_settings_ardia_update_failed": "Couldn't update Ardia ({detail}). Hangar will try again later.",
+  "native_settings_ardia_update_held": "Pacman on the server machine holds the Ardia version (IgnorePkg), so Hangar leaves it as is.",
   "native_settings_auto_browser_login": "Automatic browser login (without asking)",
   "native_settings_auto_browser_login_desc": "Shares browser logins (including Ardia) with remote sessions on your own machines and approves login requests without showing the confirmation bar.",
   "native_news_conversation_waiting_tab": "Waiting for you",

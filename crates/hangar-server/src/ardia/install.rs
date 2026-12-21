@@ -3,7 +3,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     time::Duration,
 };
 
@@ -108,15 +108,13 @@ impl jobs::Failure for Failure {
 pub struct Installer {
     jobs: Jobs<Step, Outcome, Failure>,
     enabled_guard: Arc<Mutex<u64>>,
+    /// CLI e skills que ficaram para depois da atualização, que usa a mesma vez.
+    cli_deferred: AtomicBool,
 }
 
 impl Installer {
     pub fn job(&self) -> serde_json::Value {
         self.jobs.job()
-    }
-
-    pub fn busy(&self) -> bool {
-        self.jobs.busy()
     }
 
     /// A última instalação parou nas skills: uma skill já em disco pode ser só parte do que `ardia skills install` cria.
@@ -155,6 +153,7 @@ impl Installer {
     where
         W: Future<Output = Result<(), Failure>> + Send + 'static,
     {
+        let skills_failed = self.skills_failed();
         let result = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&result);
         self.jobs
@@ -165,8 +164,38 @@ impl Installer {
             })?
             .await;
         self.jobs.forget();
+        // A falha das skills morava na vaga que a atualização usou: elas são tentadas de novo.
+        if skills_failed {
+            self.cli_deferred.store(true, Ordering::SeqCst);
+        }
         let finished = result.lock().unwrap_or_else(|e| e.into_inner()).take();
         Ok(finished.unwrap_or_else(|| Err(Failure::new("ardia_task_crashed", "a atualização parou no meio"))))
+    }
+
+    /// Completa a CLI e as skills; com uma atualização em curso, fica para o fim dela.
+    pub fn complete_cli(&self, home: &Path, hangar_dir: &Path) {
+        if self.start_cli_only(home.to_path_buf(), hangar_dir.to_path_buf()).is_err() && self.jobs.job()["kind"] == "update" {
+            self.cli_deferred.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub(super) fn start_deferred_cli(&self, home: &Path, hangar_dir: &Path) {
+        if self.cli_deferred.swap(false, Ordering::SeqCst) && super::is_enabled(hangar_dir) {
+            self.complete_cli(home, hangar_dir);
+        }
+    }
+
+    /// Leva a CLI do pacote à versão do navegador, quando ficou para trás.
+    pub(super) async fn sync_cli(&self, home: &Path, hangar_dir: &Path) {
+        if stale_cli(home, hangar_dir).is_none() { return; }
+        let (home, dir) = (home.to_path_buf(), hangar_dir.to_path_buf());
+        let synced = self.update_with(async move {
+            refresh_cli(&home, &dir).await;
+            Ok(())
+        });
+        if synced.await.is_err() {
+            tracing::info!("ardia: outra instalação em curso; a CLI espera a próxima conferência");
+        }
     }
 
     /// Instala o navegador Ardia (se ausente), a CLI `ardia` e as skills dos agentes.
@@ -222,10 +251,8 @@ async fn run_install(
         let dir = hangar_dir.to_path_buf();
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             let epoch = enabled_guard.lock().unwrap_or_else(|e| e.into_inner());
-            if *epoch == epoch_at_start {
-                if save_enabled(&dir, true)? {
-                    super::update::choice_changed(true);
-                }
+            if *epoch == epoch_at_start && save_enabled(&dir, true)? {
+                super::update::choice_changed(true);
             }
             Ok(())
         })
@@ -262,14 +289,22 @@ async fn fetch_browser(home: &Path, hangar_dir: &Path, progress: &Progress<Step>
     Ok(())
 }
 
-/// A CLI que veio do pacote do Ardia acompanha o navegador; a que a pessoa instalou por fora fica como está.
-pub(super) async fn refresh_cli(home: &Path, hangar_dir: &Path) {
+/// A pasta `cli/` do navegador quando a CLI instalada a partir dela está noutra versão. A que a pessoa instalou por
+/// fora fica como está.
+fn stale_cli(home: &Path, hangar_dir: &Path) -> Option<PathBuf> {
     let own = home.join(".local/share/ardia/cli");
     let from_package = detect::find_cli(home, None).and_then(|cli| cli.canonicalize().ok())
         .zip(own.canonicalize().ok()).is_some_and(|(cli, own)| cli.starts_with(own));
-    if !from_package { return; }
-    let browser = detect::detect_browser(home, hangar_dir);
-    let Some(cli_dir) = browser.path().and_then(detect::find_bundled_cli_dir) else { return };
+    if !from_package { return None; }
+    let installed = own.join("current").canonicalize().ok()?.file_name()?.to_string_lossy().into_owned();
+    let cli_dir = detect::detect_browser(home, hangar_dir).path().and_then(detect::find_bundled_cli_dir)?;
+    let same = fs::read_dir(&cli_dir).ok()?.filter_map(Result::ok)
+        .any(|entry| entry.file_name().to_string_lossy().starts_with(&format!("ardia-cli-{installed}-")));
+    (!same).then_some(cli_dir)
+}
+
+pub(super) async fn refresh_cli(home: &Path, hangar_dir: &Path) {
+    let Some(cli_dir) = stale_cli(home, hangar_dir) else { return };
     if let Err(failure) = install_bundled_cli(home, &cli_dir).await {
         tracing::warn!(code = failure.code, detail = %failure.detail, "ardia: navegador atualizado, mas a CLI ficou na versão anterior");
     }

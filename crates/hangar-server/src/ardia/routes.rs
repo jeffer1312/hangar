@@ -149,8 +149,8 @@ pub async fn handle(
     match saved {
         Ok(Ok((det, choice))) => {
             // Se o navegador já está instalado mas falta a CLI ou a skill (ou a última tentativa parou nelas), dispara a instalação complementar em background.
-            if enabled && det.state.installed() && (det.cli_path.is_none() || !det.skill_installed || INSTALLER.skills_failed()) && !INSTALLER.busy() {
-                let _ = INSTALLER.start_cli_only(st.accounts.env.home.clone(), st.hangar_dir.clone());
+            if enabled && det.state.installed() && (det.cli_path.is_none() || !det.skill_installed || INSTALLER.skills_failed()) {
+                INSTALLER.complete_cli(&st.accounts.env.home, &st.hangar_dir);
             }
             // Depois da instalação da CLI: as duas usam a mesma vez, e a atualização sabe esperar.
             if let Some(on) = choice {
