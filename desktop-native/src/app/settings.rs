@@ -173,6 +173,23 @@ const APPEARANCE_ROWS: [(&str, Option<&str>); 45] = [
     ("settings_session_order", Some("settings_session_order_hint")),
 ];
 
+#[cfg(not(target_os = "macos"))]
+const BETA_ROWS: &[(&str, Option<&str>)] = &[
+    ("settings_central_beta", Some("settings_central_beta_hint")),
+    ("settings_conversation_beta", Some("settings_conversation_beta_hint")),
+    ("settings_code_mode", Some("settings_code_mode_hint")),
+    ("settings_ardia_beta", Some("settings_ardia_beta_hint")),
+    ("settings_auto_browser_login", Some("settings_auto_browser_login_desc")),
+];
+
+#[cfg(target_os = "macos")]
+const BETA_ROWS: &[(&str, Option<&str>)] = &[
+    ("settings_central_beta", Some("settings_central_beta_hint")),
+    ("settings_conversation_beta", Some("settings_conversation_beta_hint")),
+    ("settings_code_mode", Some("settings_code_mode_hint")),
+    ("settings_ardia_beta", Some("settings_ardia_beta_hint")),
+];
+
 /// Linhas das outras páginas prontas, no mesmo formato.
 const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
     // As entradas de Máquinas do web (`BuscaConfig.svelte`); a busca só abre a página, sem abrir o detalhe.
@@ -194,7 +211,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("settings_delivery_mode", Some("settings_delivery_mode_search")),
         ("settings_tray", Some("settings_tray_desc")), ("settings_chrome_autofill", Some("settings_chrome_autofill_desc")),
         ("settings_full_chrome", Some("settings_full_chrome_desc"))]),
-    (Page::Beta, &[("settings_central_beta", Some("settings_central_beta_hint")), ("settings_conversation_beta", Some("settings_conversation_beta_hint")), ("settings_code_mode", Some("settings_code_mode_hint"))]),
+    (Page::Beta, BETA_ROWS),
     (Page::Assistant, &[("assistant_page_instructions_title", Some("assistant_page_instructions_sub")), ("assistant_page_where_title", Some("assistant_page_where_sub")),
         ("assistant_page_apps_title", None), ("assistant_page_when_title", None), ("assistant_page_model_title", None), ("assistant_engines_title", Some("assistant_engines_sub")), ("assistant_page_activity_title", None)]),
     (Page::Sessions, &[("settings_auto_hide_label", None), ("settings_sleep_title", Some("settings_sleep_hint"))]),
@@ -517,6 +534,16 @@ pub(super) struct SettingsUi {
     session_options_saving: Option<u64>,
     /// Conversa nova escolhida aqui que o servidor daquela conexão ainda não recebeu.
     conversation_pending: Option<(u64, bool)>,
+    /// Estado do Ardia (Beta) no servidor (`GET /api/ardia`), por conexão; `None` dentro = carregando.
+    ardia_status: Option<(u64, Option<beta_page::ArdiaStatus>)>,
+    /// Erro da última consulta, gravação ou instalação do Ardia, mostrado na linha do Beta.
+    ardia_error: Option<(u64, String)>,
+    /// Gravação ou pedido de instalação do Ardia em voo nesta conexão.
+    ardia_saving: Option<u64>,
+    /// Polling de 1 s enquanto uma instalação do Ardia está em andamento no servidor.
+    ardia_poll: Option<Task<()>>,
+    /// Sequência monotônica das consultas/gravações do Ardia para descartar respostas fora de ordem.
+    ardia_seq: u64,
     _subscriptions: Vec<Subscription>,
     _disk_watch: Task<()>,
 }
@@ -672,7 +699,7 @@ impl SettingsUi {
         }));
         Self { navigation: Default::default(), sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
             accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
-            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), bench: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
+            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), bench: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, ardia_status: None, ardia_error: None, ardia_saving: None, ardia_poll: None, ardia_seq: 0, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }
 

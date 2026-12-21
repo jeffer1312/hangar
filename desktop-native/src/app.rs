@@ -2262,6 +2262,7 @@ impl Hangar {
         self.worktrees_reconnected(cx);
         self.reviews_reconnected(cx);
         self.search_reconnected(cx);
+        self.ask_ardia_status(cx);
         let open_server = self.open_server();
         if self.system_notifications.loaded_for.as_ref() != Some(&(connection, open_server)) {
             self.load_notification_preferences();
@@ -2395,6 +2396,7 @@ impl Hangar {
     /// A lista do servidor voltou: o que foi lido uma vez só e falhou na queda (atalhos, nova conversa) é lido de novo.
     fn server_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.active_invite() && self.side.shortcuts_failed() { self.load_notification_preferences(); }
+        if !self.active_invite() { self.refresh_ardia_status(cx); }
         for view in self.new_session_views() {
             view.update(cx, |view, cx| view.server_back(window, cx));
         }

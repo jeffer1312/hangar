@@ -95,6 +95,9 @@ pub fn sync_agy(home: &Path) {
         return;
     }
     sync_agy_rule(&agy.gemini_dir(home).join("config"), &source);
+    if crate::ardia::is_enabled(&home.join(".hangar")) {
+        crate::ardia::detect::sync_agent_skills(home);
+    }
     let dir = agy.gemini_dir(home).join("config");
     match fs::create_dir_all(&dir).and_then(|()| link(&dir.join("AGENTS.md"), &source, false)) {
         Ok(true) => {}
