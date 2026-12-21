@@ -606,7 +606,7 @@ async fn slack_channels(routes: &Routes) -> Result<Value, Error> {
 
 fn listed_channels(listed: &[Value], channels: &mut Vec<hangar_api::assistant::SlackChannel>) -> usize {
     let mut unreadable = 0usize;
-    // Só o falso explícito sai: sem o campo, o canal fica.
+    // Só o falso explícito sai: integração de Slack que não manda `is_member` não pode esvaziar a lista.
     for channel in listed.iter().filter(|channel| channel["is_archived"] != true && channel["is_member"] != false) {
         match hangar_api::assistant::SlackChannel::deserialize(channel) {
             Ok(channel) => channels.push(channel),

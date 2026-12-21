@@ -1077,7 +1077,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   está em "Não leia" fica de fora. Resposta do `list_channels` fora do formato é 503, não lista vazia; Slack tirado do
   Assistente é 409 `assistant_slack_excluded`. O dono marca os canais com um toque em Configurações ›
   Assistente, pela lista de `GET /api/assistant/slack/channels` (o `list_channels` da integração do Slack que o Assistente
-  usa, sem arquivados; 404 `assistant_slack_missing` sem Slack). `CLIENT_API` e `WATCHED_API` 54.
+  usa, só os canais em que o dono está e sem arquivados; 404 `assistant_slack_missing` sem Slack). `CLIENT_API` e `WATCHED_API` 54.
   [Motivo](#assistente-vê-conversa-de-grupo-no-slack-17122026).
 - **O Assistente mantém as pendências do dono entre as rodadas** (tabela `pendings` do `hangar-assistant`, uma por
   `key` estável do assunto). A rodada as registra por `assistant_pending_track` (só assunto novo ou que mudou; a origem é
@@ -9661,6 +9661,12 @@ a conversa. O pedido agora diz. Na mesma conversa o dono pediu também o que a r
 dele) e as respostas nas conversas em que ele falou, automático, e acompanhar por inteiro os canais que ele marca com um
 toque. O `channel_history` segue fora da varredura (o Slack dá cerca de 1 chamada por minuto ao app fora do Marketplace):
 o canal acompanhado é lido pela busca `in:#canal`.
+
+Em 21/12/2026 o dono viu na lista canais públicos em que não está: o `conversations.list` traz todos os públicos do
+espaço. A lista da tela passou a tirar o canal com `is_member` falso, que o `list_channels` agora repassa; os agentes
+seguem vendo todos, para achar canal e buscar nele. O `users.conversations`, que já filtra, ficou de fora porque não
+traz `num_members`, que a tela mostra. Canal sem o campo fica, para uma integração de Slack que não o mande não esvaziar
+a lista.
 
 ## Cartão de leitura das ferramentas (17/12/2026)
 
