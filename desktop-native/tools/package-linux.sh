@@ -14,7 +14,7 @@ install -Dm644 -t "$pkg/usr/share/doc/hangar/fonts" "$here"/assets/fonts/LICENSE
 # O License do .rpm: a do Hangar, a das fontes e a linha "Licenses:" do rust-crates.txt (as dos crates, já em SPDX).
 crate_licenses=$(sed -n 's/^Licenses: //p' "$here/licenses/rust-crates.txt")
 [[ -n "$crate_licenses" ]] || { echo 'licenses/rust-crates.txt sem a linha "Licenses:"' >&2; exit 1; }
-licenses=$(printf 'MIT AND OFL-1.1 AND %s' "$crate_licenses" | sed 's/ AND /\n/g' | sort -u | sed ':a;N;$!ba;s/\n/ AND /g')
+licenses=$(printf 'AGPL-3.0-only AND OFL-1.1 AND %s' "$crate_licenses" | sed 's/ AND /\n/g' | sort -u | sed ':a;N;$!ba;s/\n/ AND /g')
 mkdir -p "$pkg/usr/share/applications"
 # O mesmo .desktop do install-linux.sh, com o caminho do pacote.
 printf '[Desktop Entry]\nType=Application\nName=Hangar\nExec=/usr/bin/hangar-native %%u\nIcon=com.hangar.native\nTerminal=false\nCategories=Development;\nMimeType=x-scheme-handler/hangar;\nStartupWMClass=com.hangar.native\n' \
