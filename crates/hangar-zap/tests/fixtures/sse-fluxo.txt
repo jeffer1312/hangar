@@ -1,0 +1,43 @@
+# Fluxo SSE real de GET /eventos (sock.Servir + eventos.Hub), na ordem publicada.
+# Content-Type: text/event-stream; Cache-Control: no-store; X-Accel-Buffering: no
+: conectado
+
+event: mensagem
+data: {"seq":2,"conversa":"5511999990011@s.whatsapp.net","id":"A2","remetente":"5511999990001@s.whatsapp.net","autor":"Você","deMim":true,"em":1796655660,"tipo":"texto","texto":"Tudo certo, levo o bolo.","estado":"lida","editada":false,"apagada":false,"favorita":false,"cita":{"id":"A1","autor":"Ana Fictícia","texto":"Oi! Tudo certo para sábado?","tipo":"texto","deMim":false},"reacoes":[{"remetente":"5511999990011@s.whatsapp.net","emoji":"👍","em":1796655690}]}
+
+event: conversa
+data: {"jid":"5511999990011@s.whatsapp.net"}
+
+event: conversa
+data: {"jid":""}
+
+event: recibo
+data: {"conversa":"120363000000000001@g.us","ids":["G3"],"estado":"lida"}
+
+event: presenca
+data: {"jid":"120363000000000001@g.us","autor":"5511999990012@s.whatsapp.net","estado":"digitando"}
+
+event: presenca
+data: {"jid":"5511999990011@s.whatsapp.net","estado":"offline","visto":1796655300}
+
+event: recarregar
+data: {}
+
+event: antigas
+data: {"jid":"5511999990011@s.whatsapp.net"}
+
+event: automacao
+data: null
+
+event: politica
+data: null
+
+event: anonimo
+data: {"ligado":true}
+
+event: abrir
+data: {"jid":"5511999990011@s.whatsapp.net"}
+
+event: foco
+data: {"conversa":"5511999990011@s.whatsapp.net","focada":true}
+

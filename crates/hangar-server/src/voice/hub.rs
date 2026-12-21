@@ -306,7 +306,7 @@ impl VoiceHub {
     }
 
     /// O app-server da conta escolhida. Conta que sumiu recusa, nunca cai na padrão.
-    async fn spawn_for(&self, st: &AppState, account_id: &str) -> Result<Spawn, &'static str> {
+    pub(crate) async fn spawn_for(&self, st: &AppState, account_id: &str) -> Result<Spawn, &'static str> {
         if let Some(ids) = &self.accounts && !ids.iter().any(|id| id == account_id) { return Err("account_missing"); }
         if let Some(factory) = &self.spawn { return Ok(factory()); }
         let (accounts, id) = (st.accounts.clone(), account_id.to_owned());

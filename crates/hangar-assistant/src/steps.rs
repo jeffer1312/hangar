@@ -435,6 +435,8 @@ fn action_title(action: &RoundCall, n: usize) -> Option<String> {
             text(args, "tool").map_or_else(|| "uma ação".to_owned(), |tool| humanize(tool).to_lowercase()))),
         "session_rename" => named("Renomeou a sessão para", "new_name"),
         "session_description" => times("Atualizou a descrição de uma sessão".to_owned()),
+        crate::zap::ZAP_REPLY => times("Respondeu no WhatsApp do agente".to_owned()),
+        crate::zap::ZAP_NOTIFY => times("Avisou você pelo WhatsApp do agente".to_owned()),
         "scheduled_tasks" => match (action_arg(args), n) {
             (Some("create"), 1) => "Agendou uma tarefa".to_owned(),
             (Some("create"), n) => format!("Agendou {n} tarefas"),

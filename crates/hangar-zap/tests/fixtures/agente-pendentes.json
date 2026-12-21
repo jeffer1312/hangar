@@ -1,0 +1,18 @@
+[
+  {
+    "seq": 18,
+    "conversa": "5511999990012@s.whatsapp.net",
+    "id": "H1",
+    "remetente": "5511999990012@s.whatsapp.net",
+    "autor": "Bruno Exemplo",
+    "deMim": false,
+    "em": 1796656600,
+    "tipo": "texto",
+    "texto": "Hermes, resuma o dia.",
+    "estado": "",
+    "editada": false,
+    "apagada": false,
+    "favorita": false,
+    "solicitante": "5511999990012@s.whatsapp.net"
+  }
+]

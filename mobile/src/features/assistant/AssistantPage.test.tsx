@@ -22,6 +22,11 @@ vi.mock('@react-native-menu/menu', () => ({
       onClick: () => onPressAction({ nativeEvent: { event: a.id } }) }, a.title))),
 }));
 vi.mock('expo-linear-gradient', async () => ({ LinearGradient: (await import('react-native')).View }));
+// A linha do número de agente traz a folha de contatos, que carrega estes módulos nativos.
+vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: () => null }));
+vi.mock('expo-glass-effect', async () => ({ GlassView: (await import('react-native')).View, isLiquidGlassAvailable: () => false }));
+vi.mock('expo-blur', async () => ({ BlurView: (await import('react-native')).View }));
+vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
 vi.mock('../../stores/sessions', () => ({
   useSessions: Object.assign((pick: (s: { rows: unknown[] }) => unknown) => pick({ rows: [] }), { getState: () => ({ retain: () => () => {} }) }),
 }));
@@ -83,6 +88,8 @@ beforeEach(() => {
     if (routes[key]) return routes[key](init);
     const state = states[target.host];
     if (target.pathname.startsWith('/api/diag')) return new Response(null, { status: 204 });
+    // Servidor sem o zap: a linha do número de agente não aparece.
+    if (method === 'GET' && target.pathname === '/api/zap') return json({ detail: 'Not Found' }, 404);
     if (!state) throw new Error(`Rota inesperada: ${key}`);
     if (method === 'GET' && target.pathname === '/api/assistant') return json(state);
     if (method === 'GET' && target.pathname === '/api/assistant/overview') return json(overview);

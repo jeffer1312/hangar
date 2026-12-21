@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
-use hangar_api::assistant::{EngineProvider, MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
+use hangar_api::assistant::{AgentMessage, EngineProvider, MessageKind, Round, RoundCall, RoundOrigin, RoundStatus, RoundTrigger};
 use hangar_assistant::prompt::{Context, is_morning, prompt};
 use hangar_assistant::{Dispatcher, Error, Host, HostFuture, RoundOutcome, Store, parse_stamp};
 use serde_json::{Value, json};
@@ -341,13 +341,36 @@ pub async fn run_round(
     since: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Result<Round, Error> {
+    run_round_from(st, executor, trigger, since, None, now).await
+}
+
+/// `run_round` atendendo também o lote de `origin`, que vai gravado na rodada e entra no pedido.
+///
+/// # Errors
+///
+/// Os mesmos de `run_round`.
+pub async fn run_round_from(
+    st: &Arc<AppState>,
+    executor: &dyn Executor,
+    trigger: RoundTrigger,
+    since: Option<DateTime<Utc>>,
+    origin: Option<RoundOrigin>,
+    now: DateTime<Utc>,
+) -> Result<Round, Error> {
     let clock = Instant::now();
     // O relógio pode ter voltado depois da última rodada.
     let since = since.map(|since| since.min(now));
     // Antes de abrir: um `stop_round` daqui em diante já para esta rodada.
     let stop = st.assistant.stop_signal();
-    let (store, round) = with_store(st, move |store| Ok((store.clone(), store.start_round(trigger, since, now)?))).await?;
+    let (store, round) = with_store(st, move |store| Ok((store.clone(), store.start_round_from(trigger, since, origin, now)?))).await?;
     let token = st.assistant.begin_round(&round.id, trigger);
+    // O lote vai no pedido: a rodada já começa tendo lido texto de terceiros.
+    if let Some(RoundOrigin::Whatsapp { messages }) = &round.origin
+        && !messages.is_empty()
+    {
+        st.assistant.mark_third_party_read(&round.id);
+        st.assistant.attach_whatsapp(&round.id, messages.clone());
+    }
     // A lista avisa que a rodada começou (`ListEvent::running`).
     st.assistant.mark_changed();
     let _grant = EndRound { assistant: &st.assistant, round_id: &round.id };
@@ -389,7 +412,11 @@ pub async fn run_round(
             call
         })
         .collect();
-    let recorded = RoundOutcome { actions: std::mem::take(&mut writes.actions), cost_usd: cost.into_inner().unwrap_or_else(PoisonError::into_inner) };
+    let recorded = RoundOutcome {
+        actions: std::mem::take(&mut writes.actions),
+        cost_usd: cost.into_inner().unwrap_or_else(PoisonError::into_inner),
+        stopped,
+    };
     let round_id = round.id.clone();
     let finished = blocking(move || {
         let note = match quiet.map(|quiet| (store.round_wrote(&round_id), quiet)) {
@@ -424,6 +451,7 @@ pub async fn run_round(
             Ok(sender) => sender.assistant(&st.current_server_id(), id, text),
             Err(code) => tracing::warn!(code, "push do Assistente sem configuração"),
         }
+        drop(super::zap::forward_post(st, id, text));
     }
     finished
 }
@@ -543,6 +571,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         later_suggest: &later_suggest,
         slack: &slack,
         journal: &journal,
+        origin: round.origin.as_ref(),
     });
     let dir = match tempfile::Builder::new().prefix("hangar-assistant-").tempdir() {
         Ok(dir) => dir,
@@ -601,6 +630,11 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
                 *total = Some(total.unwrap_or_default() + spent);
             }
         };
+        // Desde antes da primeira chamada ao MCP: o motor que carrega dado do dono sem o servidor ver já o leu, e a
+        // resposta a outra pessoa vira cartão.
+        if engine::carries_owner_data(provider) {
+            st.assistant.mark_owner_data_read(&round.id);
+        }
         let result = executor.run(Attempt { engine: &current, effort: settings.effort.as_deref(), prompt, mcp: &mcp, on_line: &on_line, stop: stop.clone() }).await;
         st.assistant.set_cards_only(&round.id, false);
         let hit_limit = match classify(provider, result) {
@@ -792,8 +826,13 @@ impl Host for ServerHost {
         local_zone()
     }
 
-    fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>) -> HostFuture<'_, Result<Round, Error>> {
-        Box::pin(async move { run_round(&self.st, &self.executor, trigger, since, self.now()).await })
+    fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>, origin: Option<RoundOrigin>) -> HostFuture<'_, Result<Round, Error>> {
+        Box::pin(async move { run_round_from(&self.st, &self.executor, trigger, since, origin, self.now()).await })
+    }
+
+    fn refuse_messages(&self, messages: Vec<AgentMessage>) {
+        let seqs: Vec<i64> = messages.iter().map(|message| message.seq).collect();
+        tracing::warn!(code = "assistant_messages_refused", ?seqs, "Assistente desligado: mensagens do WhatsApp do agente sem rodada");
     }
 }
 
@@ -877,9 +916,19 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
         };
         tokio::spawn(wake_snoozed(st.clone(), store.clone()));
         tokio::spawn(wake_due_cards(st.clone(), store.clone()));
-        let host = Arc::new(ServerHost { st: st.clone(), executor: Cli { st: st.clone() } });
+        let bridge = super::zap::ZapBridge::new(Arc::new(super::zap::ServerNotice { st: Arc::downgrade(&st) }), hangar_zap::real_pause());
+        bridge.set_desk(Arc::new(super::zap::ServerDesk { st: Arc::downgrade(&st) }));
+        bridge.set_asks(Arc::new(super::zap::ServerAsks { st: Arc::downgrade(&st) }));
+        bridge.set_ledger(Arc::new(super::zap::ServerLedger { st: Arc::downgrade(&st) }));
+        st.assistant.set_zap(&bridge);
+        let host = Arc::new(super::zap::WithZap { inner: ServerHost { st: st.clone(), executor: Cli { st: st.clone() } }, bridge: bridge.clone() });
+        // Pedido entregue esperando desfecho segura a atualização automática do zap; fraco, para o zap guardado no
+        // estado não prender a ponte.
+        let weak = Arc::downgrade(&bridge);
+        crate::zap_update::manager(&st).add_in_use(Arc::new(move || weak.upgrade().is_some_and(|bridge| bridge.in_use())));
         let (handle, dispatcher) = Dispatcher::new(store, host);
-        let _ = st.assistant.dispatch.set(handle);
+        let _ = st.assistant.dispatch.set(handle.clone());
+        tokio::spawn(super::zap::supervise(st.clone(), bridge, handle));
         dispatcher.run().await;
     })
 }

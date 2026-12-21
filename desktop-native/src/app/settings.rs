@@ -1315,7 +1315,7 @@ impl Hangar {
             Page::ApiKeys => self.render_api_keys(window, cx),
             Page::Vault => self.render_vault(window, cx),
             Page::Integrations => self.render_integrations(window, cx),
-            Page::WhatsApp => self.render_whatsapp(cx),
+            Page::WhatsApp => self.render_whatsapp(window, cx),
             Page::Plugins => self.render_plugins(window, cx),
             Page::Scheduled => self.render_scheduled(window, cx),
             Page::Memory => self.render_memory_page(window, cx),

@@ -101,7 +101,7 @@ mod tests {
 
     fn round(id: &str, at: &str, status: RoundStatus, calls: Vec<RoundCall>, actions: Vec<RoundCall>, cost: f64) -> Round {
         Round { id: id.into(), trigger: RoundTrigger::Schedule, since: None, started_at: at.into(), finished_at: Some(at.into()), status,
-            account: None, calls, actions, cost_usd: Some(cost), last_owner_message: None, steps: Vec::new() }
+            account: None, calls, actions, cost_usd: Some(cost), last_owner_message: None, steps: Vec::new(), origin: None, stopped: false }
     }
 
     fn message(round: &str, at: &str, text: &str, card: Option<CardState>) -> Message {

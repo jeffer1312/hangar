@@ -83,12 +83,15 @@ import { PendingQuestionPillAnimation } from './PendingQuestionPillAnimation';
 import { ApiKeysAnimation } from './ApiKeysAnimation';
 import { LoginExpiringAnimation } from './LoginExpiringAnimation';
 import { AssistantAnimation } from './AssistantAnimation';
+import { AgentCallAnimation, AgentNumberAnimation } from './AgentNumberAnimation';
 import { BenchAnimation } from './BenchAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
   'api-keys': ApiKeysAnimation,
   assistente: AssistantAnimation,
+  'numero-de-agente': AgentNumberAnimation,
+  'ligacao-do-assistente': AgentCallAnimation,
   'kimi-permissions': KimiPermissionsAnimation,
   'limite-semanal': WeekLimitAnimation,
   'assistente-motores': AssistantEnginesAnimation,

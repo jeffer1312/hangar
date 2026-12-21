@@ -1,0 +1,39 @@
+[
+  {
+    "seq": 21,
+    "conversa": "120363000000000077@g.us",
+    "id": "HG1",
+    "remetente": "5511999990002@s.whatsapp.net",
+    "autor": "5511999990002",
+    "deMim": false,
+    "em": 1796656900,
+    "tipo": "texto",
+    "texto": "@Hermes resuma a mesa fictícia.",
+    "estado": "",
+    "editada": false,
+    "apagada": false,
+    "favorita": false,
+    "solicitante": "5511999990002@s.whatsapp.net",
+    "mencaoDireta": true
+  },
+  {
+    "aprovacao": {
+      "id": "aprovar-1",
+      "resposta_a": "3EB0HERMES03"
+    },
+    "seq": 22,
+    "conversa": "5511999990002@s.whatsapp.net",
+    "id": "HD1",
+    "remetente": "5511999990002@s.whatsapp.net",
+    "autor": "5511999990002",
+    "deMim": false,
+    "em": 1796656910,
+    "tipo": "texto",
+    "texto": "Aprovar",
+    "estado": "",
+    "editada": false,
+    "apagada": false,
+    "favorita": false,
+    "solicitante": "5511999990002@s.whatsapp.net"
+  }
+]

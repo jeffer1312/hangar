@@ -47,9 +47,8 @@ alacritty_terminal = { version = "=0.26.0", default-features = false }
 rusty-leveldb = "=4.0.1"
 notify = "=7.0.0"
 cpal = "=0.18.2"
-# Voz: WebRTC sans-IO (cripto aws-lc-rs, a mesma do rustls), Opus e cancelamento de eco, todos em Rust puro.
-str0m = "=0.24.1"
-opus-rs = "=0.1.37"
+# Voz: o par WebRTC e o Opus são os do servidor (hangar-webrtc); aqui fica o cancelamento de eco, em Rust puro.
+hangar-webrtc = { path = "../crates/hangar-webrtc" }
 sonora = { version = "=0.2.0", default-features = false }
 notify-rust = "=4.18.0"
 symphonia = { version = "=0.5.4", features = ["mp3", "aac", "isomp4"] }
