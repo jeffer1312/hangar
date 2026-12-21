@@ -538,20 +538,18 @@ impl OpenFacts for LocalFacts {
 
     fn codex_choice(&self, home: Option<&str>, model: Option<&str>, effort: Option<&str>, tier: Option<ServiceTier>)
         -> Result<(), CodexCatalogError> {
-        let models = match model {
-            None => Vec::new(),
-            Some(_) => {
-                let home = home.map(PathBuf::from).unwrap_or_else(|| self.env().codex_default.clone());
-                match self.runtime.block_on(self.models.get(&self.accounts, &self.slots, "codex", &home, false)) {
-                    Ok((models, _)) => models,
-                    Err(code) => {
-                        let detail = format!("Não foi possível consultar o catálogo da conta selecionada ({code}).");
-                        return Err(if code == "dictation_catalog_refused" { CodexCatalogError::Refused(detail) } else { CodexCatalogError::Unavailable(detail) });
-                    }
-                }
-            }
-        };
-        crate::dictation::catalog::validate(&models, model, effort, tier.map(ServiceTier::name)).map_err(CodexCatalogError::Invalid)
+        let tier = tier.map(ServiceTier::name);
+        let check = |models: &[Value]| crate::dictation::catalog::validate(models, model, effort, tier);
+        if model.is_none() { return check(&[]).map_err(CodexCatalogError::Invalid); }
+        let home = home.map(PathBuf::from).unwrap_or_else(|| self.env().codex_default.clone());
+        let read = |fresh| self.runtime.block_on(self.models.get(&self.accounts, &self.slots, "codex", &home, fresh)).map_err(|code| {
+            let detail = format!("Não foi possível consultar o catálogo da conta selecionada ({code}).");
+            if code == "dictation_catalog_refused" { CodexCatalogError::Refused(detail) } else { CodexCatalogError::Unavailable(detail) }
+        });
+        // O app-server responde com a lista embutida, sem os modelos novos, quando não alcança a rede, e ela fica em cache.
+        let Err(first) = check(&read(false)?.0) else { return Ok(()) };
+        tracing::info!(detail = %first, "escolha recusada pela lista de modelos do Codex; relendo a lista");
+        check(&read(true)?.0).map_err(CodexCatalogError::Invalid)
     }
 
     fn account_mode(&self, config_dir: Option<&str>) -> Result<Option<String>, String> {
