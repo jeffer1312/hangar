@@ -434,6 +434,7 @@ pub const WARN_CODES: &[&str] = &[
     "assistant_round_failed", "assistant_round_panicked", "assistant_snooze_wake_failed", "assistant_card_expiry_wake_failed", "assistant_supersede_failed", "assistant_journal_write_failed", "assistant_pending_notify_twice", "assistant_snooze_unreadable", "assistant_send_failed", "assistant_tools_unreadable",
     "assistant_unavailable",
     "assistant_call_transcript_missing", "assistant_call_voice_unsaved", "assistant_call_replaced", "assistant_call_fallback_unsent",
+    "assistant_call_voice_read_panicked", "assistant_call_voice_unreadable", "assistant_zap_finish_later", "assistant_zap_hold_lost",
     "assistant_call_transcript_unsaved", "assistant_messages_refused", "assistant_zap_ask_uncertain", "assistant_zap_ask_failed",
     "assistant_zap_state_unread", "assistant_zap_events_lagged", "assistant_zap_owner_unread", "assistant_zap_inbox_full",
     "assistant_zap_claim_failed", "assistant_zap_decision_reply_failed", "assistant_zap_gone", "assistant_zap_unknown_request",
