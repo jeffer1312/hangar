@@ -987,6 +987,39 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   estado; ID fora do acervo ativo é 409 `dream_memory_changed`, como no `PUT /api/dream/project`. No
   status, `path` é a pasta que o registro da memória lembra, ou `null`.
   [Motivo](#projetos-novos-e-mudança-em-lote-no-sonho-17122026).
+- **A captura guarda conhecimento, não andamento; o Sonho junta as parecidas, aposenta o andamento e
+  varre o acervo antigo.** O lote da pausa (10 min sem escrita no transcript, 16 KB ou 96 eventos)
+  só atualiza o resumo da sessão. O conhecimento durável sai de uma revisão à parte, no fim da conversa
+  (fechamento, `/clear` ou troca de arquivo, compactação) e, com a sessão aberta, no máximo uma vez
+  por hora desde a anterior; `memory/reviewed/<chave>` guarda a hora e a contagem, nunca texto. Ela só
+  chama o modelo com 8 eventos e 120 s de conversa desde a anterior e recebe o resumo, os eventos do
+  lote que acabou de ser resumido (o texto dos lotes anteriores não fica guardado: chega pelo resumo) e
+  até 20 notas ligadas ao assunto (busca de texto pelos termos, completada por recentes), com o começo
+  do corpo (até 1200 bytes). Sem entradas é o normal (até 6; com mais, ficam as de maior confiança); cada
+  uma traz `confidence`, em número ou texto numérico, e fora de 0,75 a 1 o código a descarta. Entrada
+  malformada ou recusada pelo acervo sai sozinha, e o servidor registra só o motivo e a contagem.
+  Resposta recusada inteira tem mais uma tentativa sobre a mesma atividade; na segunda a atividade é
+  dada por revista. Os arquivos que a vida seguiu ficam em `memory/transcripts/<chave>` (até 8, só
+  caminho e conversa), e o fim de cada anterior é resumido e revisto antes do atual, também depois de
+  um reinício; arquivo apagado sai da lista. Andamento (PR, commit, release, tarefa, espera, checkout, CI, estado de validação), falha
+  passageira de ambiente, teste de fumaça e narrativa de tarefa única ficam fora; correção ou
+  preferência do dono vira regra. `topic` igual ao ID de uma nota mostrada, com ou sem a pasta,
+  atualiza essa nota no tipo dela. A nota que veio cortada, que mudou depois de mostrada ou que existe
+  e não foi mostrada recebe no fim só as frases que ainda não tem (comparadas sem caixa, acento,
+  pontuação nem as linhas `Relacionado:`), com o título dela, e nota cheia fica para a faxina. Tema de
+  nota superada ou aposentada ganha ID novo, com outro sufixo enquanto o ID também for de nota não
+  vigente (até 4 tentativas). A entrada sem evento citado leva a evidência do resumo. No Sonho de projeto,
+  cada pendente (mais novas primeiro) entra com as parecidas pelo título e, com o índice por
+  significado completo, pelos vetores já gravados, sem chamada nova; 32 notas e 48 KB da rodada ficam
+  para a faxina, que anda por `ProjectState.sweep` na ordem dos IDs, pula a nota que não mudou desde
+  a última varredura (`State.swept`, revisão por nota) e só começa uma passada numa rodada com
+  pendentes. Resumo de sessão pendente entra inteiro ou espera outra rodada sem avançar o cursor, e não
+  é mesclado, absorvido nem substituído. Da resposta com mais de 32 ações valem as 32 primeiras, e a
+  nota citada só nas descartadas não avança cursor nem marca de faxina. O Desfazer tira as marcas de
+  faxina da rodada, e a de nota que saiu do acervo é podada. A op `retire`
+  aposenta como superada, com o motivo no corpo, e o Desfazer da rodada a devolve; nota fixada e
+  resumo de sessão viram sugestão. `elevate` para a Pessoal só leva regra do dono escrita como regra
+  curta. [Medição](#captura-enxuta-e-faxina-do-sonho-21122026).
 - **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada no motor da vez, enxuto, e só lê
   as integrações.** Os motores são a lista em ordem de `Settings::engines` (provedor, conta, modelo; modelo vazio é o
   padrão do motor) ou, sem lista, a ordem automática: as contas Claude de `claude_p::order`, depois as Codex e as
@@ -1367,6 +1400,53 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Captura enxuta e faxina do Sonho (21/12/2026)
+
+Medido nos dados do dono em 20 e 21/12: a captura automática (a cada pausa de 120 s) criava cerca de
+195 notas por dia, 33% delas andamento ("PR #1120 mesclado", "Tarefa 12 commitada (1d3fa37)",
+"Checkout local não foi atualizado", "Pedido de merge enviado ao Junior"), e repetia o mesmo título em
+nota, solução e decisão (a regra de não compilar no meio estava em 4 decisões). Das 1084 notas do
+projeto hangar nenhuma estava superada, e só 79 de cerca de 2300 notas foram lidas por agentes em 6
+dias. Causas no código: o prompt aceitava "progresso relevante" e sugeria de 0 a 6 entradas; as notas
+mostradas ao modelo eram as fixadas e as mais recentes (`search("", 40)`), sem relação com a conversa,
+sem corpo e com resumos ocupando vagas; o ID mostrado devolvido como `topic` virava
+`solutions/solutions-x`, e trocar o tipo mudava a pasta, criando outra nota; no Sonho, as pendentes
+mais antigas ocupavam as 128 notas e os 192 KB da rodada, sem busca por parecidas, então a duplicata
+antiga quase nunca entrava junto da nova, e não havia como aposentar andamento sem uma nota que o
+substituísse. O `elevate` levava à Pessoal até relato de incidente de um projeto (a nota sobre
+`index.lock`, com histórico e datas).
+
+Decisões: as da regra vigente. O teto de 6 entradas ficou, porque o problema é o que entra, não o
+número. A nota candidata cortada em 300 bytes recebe o texto novo no fim, em vez de ser reescrita, para
+o modelo não apagar o que não viu. A revisão saiu do lote da pausa, no modelo do ai-memory: cada lote
+via no máximo 16 KB da conversa e decidia o que era durável sem o resto, então a pausa passou a só
+resumir e a revisão olha o resumo da sessão inteira, em poucas chamadas. A pausa subiu de 120 s para
+10 min porque cada pausa é uma chamada paga e o resumo de uma sessão em andamento não precisa estar em
+dia a cada dois minutos; o fechamento e o tamanho do lote continuam disparando. A confiança é cortada
+no código, e não só pedida no prompt, porque o modelo barato segue mal a instrução de não enviar. A faxina reserva parte da rodada porque, com as pendentes do dia, a
+sobra seria zero. Com a reserva, uma rodada com pendentes varre ao menos 11 notas antigas (grupos de
+até 3) e uma sem pendentes, até 128.
+
+Limites: a revisão vê os eventos só do último lote; os anteriores chegam pelo resumo. Sessão com
+menos de 8 eventos ou 120 s de conversa desde a revisão anterior não é revista. Falha ao chamar o modelo
+da revisão deixa a atividade contada, e ela roda no próximo lote gravado ou no fechamento; uma sessão
+aberta e parada há mais de uma hora espera o próximo lote ou o fechamento. O caminho antigo de
+`decisions` (fala do dono começando por "Decidi") continua no lote da pausa, mas o prompt não o pede.
+O Desfazer não volta o cursor da faxina, e as notas daquela parte só voltam na passada
+seguinte; nota equivalente já na Pessoal recebe `supersede` da nota do projeto, sem o Sonho reescrever
+a da camada; os vizinhos por vetor não têm teste automatizado (o teste da seleção cobre a busca de
+texto). Numa sequência de mais de 8 trocas de arquivo sem ler, o fim dos mais antigos se perde, e
+arquivo que a vida não seguiu enquanto o servidor rodava não entra na lista.
+
+Ajustes da revisão de código (21/12/2026): uma resposta da revisão com um campo a mais, a confiança em
+texto ou uma sétima entrada era recusada inteira, e a atividade era zerada mesmo assim; agora sai só a
+entrada ruim, e a resposta inválida tem uma nova tentativa contada no disco. A nota existente que não
+estava entre as candidatas tinha o corpo trocado sem o modelo tê-lo visto, e o trecho de 300 bytes
+escondia a maior parte das cortadas. A faxina relia as mesmas notas antigas a cada passada. O resumo
+pendente cortado em 4 KB avançava o cursor como lido inteiro. O tema de uma nota aposentada ficava
+preso a ela para sempre. Resposta do Sonho com mais de 32 ações era recusada inteira, e a mesclagem ou
+substituição podia apagar um resumo de sessão.
 
 ## Número de agente do WhatsApp pelo zap (20/12/2026)
 

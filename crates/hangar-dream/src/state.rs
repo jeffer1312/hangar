@@ -40,6 +40,10 @@ pub struct ProjectState {
     /// mudar desde o último sonho e entram no inventário mesmo fora da janela.
     #[serde(default)]
     pub deferred: BTreeMap<String, DateTime<Utc>>,
+    /// Última nota que a faxina do acervo privado alcançou, na ordem dos IDs; `None` começa uma
+    /// passada nova na próxima rodada com pendentes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sweep: Option<String>,
 }
 
 impl Default for ProjectState {
@@ -53,6 +57,7 @@ impl Default for ProjectState {
             last_error: None,
             usd_per_char: None,
             deferred: BTreeMap::new(),
+            sweep: None,
         }
     }
 }
@@ -95,6 +100,10 @@ pub struct State {
     /// `máquina/caminho do transcript` → eventos já lidos.
     #[serde(default)]
     pub cursors: BTreeMap<String, usize>,
+    /// `memory:<projeto>/<nota>` → revisão que a faxina do acervo privado já leu: a passada
+    /// seguinte pula a nota que não mudou desde então.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub swept: BTreeMap<String, usize>,
     /// `máquina/cwd` → raiz e projeto, gravado na primeira vez: a worktree apagada continua sendo
     /// do mesmo projeto.
     #[serde(default)]
