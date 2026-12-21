@@ -5,7 +5,7 @@ onde: todos
 sistema: linux, windows
 experimente: Com o número de agente conectado, ligue para ele pelo WhatsApp do seu celular e pergunte "o que ficou pendente hoje?".
 animacao: ligacao-do-assistente
-app: 6
+app: 7
 ---
 
 Com o número de agente conectado, você pode ligar para o Assistente pelo WhatsApp e conversar por voz: ele consulta o Hangar, e o que você mandar fazer vira um cartão para aprovar.
