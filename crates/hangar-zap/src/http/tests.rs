@@ -424,7 +424,8 @@ async fn disconnecting_logs_out_and_passes_on_the_refusal_and_the_unconfirmed_lo
 }
 
 /// A ligação que o motor anunciou aparece no estado, com o nome achado depois, até o fim dela; o fim de outra ligação não
-/// a tira. Desligar vai ao zap só com ela no ar, e a que acabou no caminho (409 do zap) é a mesma recusa de sem ligação.
+/// a tira. Desligar vai ao zap só com ela no ar e com o id dela; outra no lugar, ou a que acabou no caminho (409 do zap), é a
+/// mesma recusa de sem ligação.
 #[cfg(unix)]
 #[tokio::test]
 async fn the_live_call_shows_in_the_state_and_hangs_up_in_the_zap() {
@@ -434,7 +435,7 @@ async fn the_live_call_shows_in_the_state_and_hangs_up_in_the_zap() {
     let (_, state) = s.call(Method::GET, "/api/zap", true, None).await;
     assert_eq!(state["call"], Value::Null, "sem ligação, {state}");
     let hangups = || s.seen.lock().unwrap().iter().filter(|(call, _)| call == "POST /chamadas/desligar").count();
-    let (status, reply) = s.call(Method::POST, "/api/zap/call/hangup", true, None).await;
+    let (status, reply) = s.call(Method::POST, "/api/zap/call/hangup", true, Some(r#"{"id":"C1"}"#)).await;
     assert_eq!((status, code(&reply)), (409, "zap_no_call"));
     assert_eq!(hangups(), 0, "sem ligação, nada vai ao zap");
 
@@ -444,14 +445,17 @@ async fn the_live_call_shows_in_the_state_and_hangs_up_in_the_zap() {
     s.zap.call_named("C0", "Outra Pessoa".into());
     s.zap.call_named("C1", "Ana Fictícia".into());
     let (_, state) = s.call(Method::GET, "/api/zap", true, None).await;
-    assert_eq!(state["call"], json!({"contact": "5511999990011@s.whatsapp.net", "name": "Ana Fictícia",
+    assert_eq!(state["call"], json!({"id": "C1", "contact": "5511999990011@s.whatsapp.net", "name": "Ana Fictícia",
         "started_at": "2026-12-21T14:03:00Z", "voice": "gemini", "mode": "message"}));
 
-    let (status, reply) = s.call(Method::POST, "/api/zap/call/hangup", true, None).await;
+    let (status, reply) = s.call(Method::POST, "/api/zap/call/hangup", true, Some(r#"{"id":"C0"}"#)).await;
+    assert_eq!((status, code(&reply)), (409, "zap_no_call"), "a tela mostrava outra ligação");
+    assert_eq!(hangups(), 0, "a ligação que ninguém pediu para desligar fica");
+    let (status, reply) = s.call(Method::POST, "/api/zap/call/hangup", true, Some(r#"{"id":"C1"}"#)).await;
     assert_eq!((status, &reply), (200, &json!({"ok": true})));
     assert_eq!(hangups(), 1);
     *s.hangup.lock().unwrap() = (409, json!({"erro": "nenhuma chamada em andamento"}));
-    let (status, reply) = s.call(Method::POST, "/api/zap/call/hangup", true, None).await;
+    let (status, reply) = s.call(Method::POST, "/api/zap/call/hangup", true, Some(r#"{"id":"C1"}"#)).await;
     assert_eq!((status, code(&reply)), (409, "zap_no_call"), "a ligação que acabou no caminho");
 
     s.zap.call_ended("C0");

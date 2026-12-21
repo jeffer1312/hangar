@@ -608,7 +608,7 @@ function CallCard({ server }: { server: Server }) {
     void st.saveSettings(server, v === 'codex' ? { call_voice: v, call_voice_account: account } : { call_voice: v });
   };
   const live = <LiveCallStrip call={st.zap?.call} busy={st.busy === 'hang_up'}
-    onHangUp={() => { void st.act(server, 'hang_up', hangUpZapCall); }} />;
+    onHangUp={() => { const id = st.zap?.call?.id; if (id) void st.act(server, 'hang_up', (s) => hangUpZapCall(s, id)); }} />;
   return <CallCardView voice={voice} accountName={accountName} accountError={accounts?.error} urgent={settings.call_owner_urgent} live={live}
     onVoice={setVoice} onUrgent={(v) => { haptic.selection(); void st.saveSettings(server, { call_owner_urgent: v }); }}
     menu={(select) => <MenuView title={m.whatsapp_agent_call_codex_pick()}

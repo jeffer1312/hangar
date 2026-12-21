@@ -168,7 +168,7 @@ describe('desconectar', () => {
 describe('ligação no ar', () => {
   const start = '2026-12-21T14:00:00Z';
   const at = (secs: number) => Date.parse(start) + secs * 1000;
-  const call = { contact: '5521991234567@s.whatsapp.net', name: 'Piterson', started_at: start, voice: 'gemini', mode: 'message' } as const;
+  const call = { id: 'C1', contact: '5521991234567@s.whatsapp.net', name: 'Piterson', started_at: start, voice: 'gemini', mode: 'message' } as const;
 
   it('a faixa diz com quem, há quanto tempo, a voz e o que ela faz', () => {
     expect(zapCallStrip(call, at(133))).toEqual({
@@ -190,9 +190,10 @@ describe('ligação no ar', () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
       detail: { code: 'zap_no_call', params: {}, msg: 'nenhuma ligação do número de agente em andamento' },
     }), { status: 409 }));
-    await expect(hangUpZapCall(server)).rejects.toMatchObject({ status: 409, code: 'zap_no_call' });
+    await expect(hangUpZapCall(server, 'C1')).rejects.toMatchObject({ status: 409, code: 'zap_no_call' });
     const [url, init] = fetchMock.mock.calls[0];
     expect(urlOf(url)).toBe('https://a.test/api/zap/call/hangup');
     expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual({ id: 'C1' });
   });
 });

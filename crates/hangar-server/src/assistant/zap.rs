@@ -624,7 +624,8 @@ impl ZapBridge {
     }
 
     /// Responde, na rodada `round`, a mensagem do lote dela: assume o pedido, envia com a chave da rodada e conclui. A
-    /// falha conclui o pedido com ela e avisa o dono; o fim da rodada não o conclui de novo.
+    /// falha conclui o pedido com ela e avisa o dono; o fim da rodada não o conclui de novo. A espera do "digitando…" vem
+    /// antes de assumir: a resposta solta no meio dela deixa o pedido com o fim da rodada, não preso no zap.
     ///
     /// # Errors
     ///
@@ -634,8 +635,11 @@ impl ZapBridge {
         if lock(&self.tracked).get(&message.seq).is_some_and(|tracked| tracked.id == message.id && tracked.concluded) {
             return Err(ReplyFailure::NotSent("esta mensagem já teve resposta".to_owned()));
         }
-        self.claim_for_reply(&live, message).await?;
         self.before_reply(&live, &request.chat, text).await;
+        if let Err(failure) = self.claim_for_reply(&live, message).await {
+            self.stop_typing(&live, &request.chat).await;
+            return Err(failure);
+        }
         let key = rules::reply_key(round, message.seq, &message.id);
         match self.with_retries(|| live.client.reply(&live.gateway, &request, &key, text)).await {
             Ok(sent) => {
@@ -768,7 +772,7 @@ impl ZapBridge {
         (self.pause)(typing_delay(text)).await;
     }
 
-    /// O envio depois do `before_reply` falhou: o "digitando…" que ele ligou não fica na conversa.
+    /// O assumir ou o envio depois do `before_reply` falhou: o "digitando…" que ele ligou não fica na conversa.
     async fn stop_typing(&self, live: &Live, chat: &str) {
         if let Err(error) = around_reply(live.client.set_typing(chat, false)).await {
             tracing::warn!(code = "assistant_zap_typing_off_failed", %error, "digitando não desligou depois do envio que falhou");

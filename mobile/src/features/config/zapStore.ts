@@ -108,6 +108,9 @@ export const useZapStore = create<ZapStore>((set, get) => {
   // Só a leitura mais nova pinta: o poll, a volta do app e a releitura do fim da ação se sobrepõem.
   let zapSeq = 0;
   let allowedSeq = 0;
+  // Releituras de fundo seguidas que falharam com o zap na tela: uma é soluço; repetidas, a falha aparece.
+  let pollMisses = 0;
+  const POLL_MISSES = 3;
   // Gravações em fila: a resposta de uma não desfaz a que veio depois.
   let queue: Promise<unknown> = Promise.resolve();
   const enqueue = (run: () => Promise<void>) => {
@@ -146,7 +149,8 @@ export const useZapStore = create<ZapStore>((set, get) => {
       if (!same(s) || n !== zapSeq) return;
       const before = get().zap;
       // O /status calado com a ligação no ar é soluço, não zap parado: a releitura mantém a faixa e segue.
-      if (read === 'poll' && before && zap.reachable === false && zap.call) return;
+      if (read === 'poll' && before && zap.reachable === false && zap.call && ++pollMisses < POLL_MISSES) return;
+      pollMisses = 0;
       const wasConnected = !!before && zapView(before) === 'connected';
       set({ zap, zapError: '', zapMissing: false });
       const view = zapView(zap);
@@ -155,7 +159,11 @@ export const useZapStore = create<ZapStore>((set, get) => {
       if (view === 'connected') set({ unconfirmed: false });
     } catch (e) {
       if (!same(s) || n !== zapSeq) return;
-      if (read === 'poll' && get().zap) return;
+      const shown = get().zap;
+      if (read === 'poll' && shown && ++pollMisses < POLL_MISSES) return;
+      pollMisses = 0;
+      // A faixa da ligação não fica com o relógio andando sem servidor; a releitura segue e a tira do aviso quando ele volta.
+      if (read === 'poll' && shown) { set({ zap: shown.call ? { ...shown, call: null } : shown, zapError: zapErrorText(e) }); return; }
       if (statusOf(e) === 404 && !codeOf(e)) set({ zapMissing: true, zapError: '' });
       else set({ zapError: zapErrorText(e), zapMissing: false });
     }

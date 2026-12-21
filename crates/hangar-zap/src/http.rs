@@ -230,7 +230,10 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
         (Method::POST, "/pause") => pause(zap).await,
         (Method::POST, "/resume") => resume(zap).await,
         (Method::POST, "/uninstall") => uninstall(zap).await,
-        (Method::POST, "/call/hangup") => hang_up(zap).await,
+        (Method::POST, "/call/hangup") => match body(request).await {
+            Ok(body) => hang_up(zap, &body).await,
+            Err(response) => response,
+        },
         (Method::GET, "/allowed") => match zap.client() {
             Some(client) => answer(client.account().await.map(allowed_json)),
             None => no_account(),
@@ -301,10 +304,10 @@ async fn overview(zap: &ZapManager) -> Response {
     json_response(StatusCode::OK, state)
 }
 
-/// `{contact, name, started_at, voice, mode}` da ligação no ar.
+/// `{id, contact, name, started_at, voice, mode}` da ligação no ar.
 fn call_json(call: &LiveCall) -> Value {
     json!({
-        "contact": call.contact, "name": call.name, "started_at": call.started_at.to_rfc3339_opts(SecondsFormat::Secs, true),
+        "id": call.id, "contact": call.contact, "name": call.name, "started_at": call.started_at.to_rfc3339_opts(SecondsFormat::Secs, true),
         "voice": match call.voice { LiveVoice::Gemini => "gemini", LiveVoice::Codex => "codex" },
         "mode": match call.mode { CallMode::Owner => "owner", CallMode::Message => "message" },
     })
@@ -441,10 +444,12 @@ async fn uninstall(zap: &ZapManager) -> Response {
     ok_or_refused(removed, "remoção falhou", "não consegui remover o zap")
 }
 
-/// `POST /api/zap/call/hangup`: desliga a ligação no ar pelo `/chamadas/desligar` do zap, que avisa o fim pela ponte de
-/// áudio. Sem ligação, ou com a que acabou no caminho (409 do zap), é 409 `zap_no_call`.
-async fn hang_up(zap: &ZapManager) -> Response {
-    if zap.live_call().is_none() {
+/// `POST /api/zap/call/hangup {"id"}`: desliga a ligação `id` pelo `/chamadas/desligar` do zap, que avisa o fim pela ponte
+/// de áudio. O zap desliga a que estiver no ar: com outra no lugar da que a tela mostrava, sem ligação, ou com a que acabou
+/// no caminho (409 do zap), é 409 `zap_no_call`.
+async fn hang_up(zap: &ZapManager, body: &Value) -> Response {
+    let shown = body.get("id").and_then(Value::as_str);
+    if zap.live_call().is_none_or(|call| shown != Some(call.id.as_str())) {
         return no_call();
     }
     let Some(client) = zap.client() else { return no_account() };

@@ -21,7 +21,7 @@ export interface ZapPairing {
   qr_svg: string | null; qr_expired: boolean; code: ZapPairingCode | null; confirmed: boolean; disconnected: boolean; error: string;
 }
 /** A ligação do número de agente no ar; `name` fica vazio até o zap achar o contato. `started_at` em RFC 3339, UTC. */
-export interface ZapCall { contact: string; name: string; started_at: string; voice: 'gemini' | 'codex'; mode: 'owner' | 'message' }
+export interface ZapCall { id: string; contact: string; name: string; started_at: string; voice: 'gemini' | 'codex'; mode: 'owner' | 'message' }
 /** `GET /api/zap`. `number`: só algarismos, com o DDI. `reachable: false` com o serviço `running`: o zap aceita a conexão e
  *  não responde; sem conta (ou servidor sem o campo), não vem. `call`: servidor anterior à ligação na tela não manda. */
 export interface ZapState {
@@ -79,7 +79,8 @@ export const resumeZap = (s: Server) => apiFetchForServer<{ ok: boolean }>(s, '/
 /** A recusa do zap é 409 `zap_disconnect_refused` com a frase dele em `detail.msg`. */
 export const disconnectZap = (s: Server) => apiFetchForServer<ZapDisconnect>(s, '/api/zap/disconnect', json('POST'), 45_000);
 /** Sem ligação em curso é 409 `zap_no_call`. */
-export const hangUpZapCall = (s: Server) => apiFetchForServer<{ ok: boolean }>(s, '/api/zap/call/hangup', json('POST'));
+/** Desliga a ligação `id` que a tela mostra; outra no lugar dela é 409 `zap_no_call`. */
+export const hangUpZapCall = (s: Server, id: string) => apiFetchForServer<{ ok: boolean }>(s, '/api/zap/call/hangup', json('POST', { id }));
 export const uninstallZap = (s: Server) => apiFetchForServer<{ ok: boolean }>(s, '/api/zap/uninstall', json('POST'), 90_000);
 export const getZapAllowed = (s: Server) => apiFetchForServer<ZapAllowed>(s, '/api/zap/allowed');
 /** Os contatos e grupos do número de agente cujo nome tem `q` (ou o número, a partir de três algarismos), até 50; sem `q`, os

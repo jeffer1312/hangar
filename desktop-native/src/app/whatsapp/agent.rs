@@ -75,7 +75,7 @@ struct ZapState {
 /// A ligação no ar em `GET /api/zap`: `started_at` em RFC 3339, `voice` `gemini` ou `codex`, `mode` `owner` ou `message`.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
-struct ZapCall { contact: String, name: String, started_at: String, voice: String, mode: String }
+struct ZapCall { id: String, contact: String, name: String, started_at: String, voice: String, mode: String }
 
 /// Os segundos de ligação desde `started_at` até `now` (Unix); o relógio daqui atrás do servidor não dá negativo.
 fn call_elapsed(started_at: &str, now: i64) -> i64 {
@@ -145,6 +145,8 @@ enum AgentView { Unsupported, Elsewhere, Working, Off, NoAccount, Paused, Stoppe
 const AUTO_UPDATE: &str = "auto_update";
 /// O ritmo da releitura com o número conectado e sem ligação.
 const CALL_WATCH_EVERY: Duration = Duration::from_secs(3);
+/// Releituras de fundo seguidas que falham antes de a falha ir para a tela: uma só é soluço, várias são servidor ou zap fora.
+const FOLLOW_MISSES: u32 = 3;
 /// Uma volta do pulso da bolinha da ligação no ar.
 const CALL_PULSE: Duration = Duration::from_millis(1600);
 
@@ -408,6 +410,8 @@ pub(in crate::app) struct AgentUi {
     last_number: Option<String>,
     /// Uma leitura do estado em voo (a releitura do ritmo inclusive): o desenho não pede outra por cima.
     reading: bool,
+    /// Releituras de fundo seguidas que falharam com o estado na tela.
+    follow_misses: u32,
     adding: Option<Adding>,
     add_error: Option<String>,
     /// Os contatos e grupos do número de agente da busca aberta em "+ contato" ou "+ grupo".
@@ -636,8 +640,11 @@ impl Hangar {
         // Servidor anterior ao número de agente: sem a rota, a aba diz que falta atualizar.
         let result = result.map_err(|error| if error.status == Some(404) { tr("zap_old_server") } else { zap_failure(&error) })
             .and_then(|value| serde_json::from_value::<ZapState>(value).map_err(|_| tr("invalid_response")));
-        // Falha de acompanhamento: o estado da tela fica, a falha vai ao log, sem aviso, e a releitura segue.
-        if follow && a.state.ok().is_some() && (result.is_err() || result.as_ref().is_ok_and(call_stalled)) {
+        // Falha de acompanhamento: o estado da tela fica, a falha vai ao log, sem aviso, e a releitura segue. Repetida, vai
+        // para a tela como qualquer falha, e a faixa da ligação não fica com o relógio andando sem servidor.
+        let missed = follow && a.state.ok().is_some() && (result.is_err() || result.as_ref().is_ok_and(call_stalled));
+        a.follow_misses = if missed { a.follow_misses + 1 } else { 0 };
+        if missed && a.follow_misses < FOLLOW_MISSES {
             let why = match &result { Err(error) => format!("{error}"), Ok(_) => "o zap não respondeu ao status com a ligação no ar".to_owned() };
             crate::log_line(&format!("[zap] releitura do número de agente falhou: {why}"));
             let asked = a.qr_wanted || a.by_phone || a.awaiting_pair.is_some_and(|until| Instant::now() < until);
@@ -1608,9 +1615,10 @@ impl Hangar {
         };
         let urgent = settings.is_some_and(|s| s.call_owner_urgent);
         let live = a.state.ok().and_then(|state| state.call.as_ref()).map(|call| {
+            let id = call.id.clone();
             let hang_up = Button::new("zap-call-hang-up").danger().outline().small().label(tr_shared("whatsapp_agent_call_hang_up", &[]))
                 .loading(a.busy == Some(ZapAct::HangUp)).disabled(a.busy.is_some())
-                .on_click(cx.listener(|this, _, _, cx| this.zap_act(ZapAct::HangUp, None, cx)));
+                .on_click(cx.listener(move |this, _, _, cx| this.zap_act(ZapAct::HangUp, Some(json!({"id": id})), cx)));
             let pulse = !cx.reduce_motion() && chrome::window_active();
             live_call_strip(call, chrono::Utc::now().timestamp(), pulse, hang_up).into_any_element()
         });
@@ -1899,7 +1907,7 @@ mod tests {
     #[test]
     fn the_live_call_strip_reads_like_the_mock() {
         crate::i18n::english_in_this_thread(false);
-        let call = |name: &str, voice: &str, mode: &str| ZapCall { contact: "5521991234567@s.whatsapp.net".into(), name: name.into(),
+        let call = |name: &str, voice: &str, mode: &str| ZapCall { id: "C1".into(), contact: "5521991234567@s.whatsapp.net".into(), name: name.into(),
             started_at: "2026-12-21T14:00:00Z".into(), voice: voice.into(), mode: mode.into() };
         let start = 1_797_861_600;
         assert_eq!(call_strip_text(&call("Piterson", "gemini", "message"), start + 133),

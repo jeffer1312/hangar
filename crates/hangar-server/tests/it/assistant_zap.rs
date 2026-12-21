@@ -862,6 +862,7 @@ async fn zap_reply_marks_the_chat_read_and_types_before_sending() {
         .map(|c| c.path.clone())
         .collect();
     assert_eq!(seen, [format!("{chat}/lida"), format!("{chat}/digitando")], "nada sai antes da espera");
+    assert!(fake.calls_to("/agente/assumir").is_empty(), "o pedido só se assume depois da espera");
     assert_eq!(fake.calls_to(&format!("{chat}/digitando"))[0].body, json!({"sim": true}));
 
     release.add_permits(1000);

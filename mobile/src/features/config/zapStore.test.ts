@@ -122,7 +122,7 @@ describe('releitura de fundo', () => {
   });
 
   it('o status calado com a ligação no ar não tira a faixa; sem ligação, o zap calado aparece', async () => {
-    const call = { contact: '5564999990000', name: 'Piterson', started_at: '2026-12-21T10:00:00Z', voice: 'gemini', mode: 'message' } as ZapState['call'];
+    const call = { id: 'C1', contact: '5564999990000', name: 'Piterson', started_at: '2026-12-21T10:00:00Z', voice: 'gemini', mode: 'message' } as ZapState['call'];
     let state = zap({ call });
     serve({
       'GET /api/zap': () => json(state),
@@ -140,6 +140,30 @@ describe('releitura de fundo', () => {
     state = zap({ reachable: false, call: null });
     await store().pollZap(server);
     expect(store().zap?.reachable).toBe(false);
+  });
+
+  it('releituras que falham em seguida tiram a faixa da ligação e mostram a falha; a volta do servidor tira o aviso', async () => {
+    const call = { id: 'C1', contact: '5564999990000', name: 'Piterson', started_at: '2026-12-21T10:00:00Z', voice: 'gemini', mode: 'message' } as ZapState['call'];
+    let down = false;
+    serve({
+      'GET /api/zap': () => (down ? refusal('zap_unreachable', 502) : json(zap({ call }))),
+      'GET /api/zap/allowed': () => json({ owner: '5521991234567@s.whatsapp.net', allowed: [], groups: [] }),
+      'GET /api/zap/chats': () => json({ chats: [] }),
+    });
+    const store = () => useZapStore.getState();
+    store().reset(server);
+    await store().pollZap(server);
+    down = true;
+    await store().pollZap(server);
+    await store().pollZap(server);
+    expect(store()).toMatchObject({ zapError: '', zap: { call: { name: 'Piterson' } } });
+    await store().pollZap(server);
+    expect(store().zap?.call).toBeNull();
+    expect(store().zapError).not.toBe('');
+
+    down = false;
+    await store().pollZap(server);
+    expect(store()).toMatchObject({ zapError: '', zap: { call: { name: 'Piterson' } } });
   });
 
   it('na passagem do pareamento para conectado traz a lista uma vez, sem insistir na que falhou', async () => {

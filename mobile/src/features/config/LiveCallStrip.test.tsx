@@ -12,7 +12,7 @@ vi.mock('./Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => 
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {}, deleteItemAsync: async () => {} }));
 
 const start = '2026-12-21T14:00:00Z';
-const call: ZapCall = { contact: '5521991234567@s.whatsapp.net', name: 'Piterson', started_at: start, voice: 'gemini', mode: 'message' };
+const call: ZapCall = { id: 'C1', contact: '5521991234567@s.whatsapp.net', name: 'Piterson', started_at: start, voice: 'gemini', mode: 'message' };
 const detail = (time: string) =>
   m.whatsapp_agent_call_live_detail({ time, voice: m.whatsapp_agent_call_gemini(), mode: m.whatsapp_agent_call_live_message() });
 
