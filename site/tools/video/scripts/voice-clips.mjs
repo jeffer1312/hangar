@@ -13,10 +13,16 @@ export function voiceCacheDir(env = process.env) {
 export const cacheDir = voiceCacheDir();
 
 // O texto ao lado do áudio deixa o histórico de falas legível sem refazer a síntese.
-function writeText(cache, clip, engine) {
+// É só consulta: falhar aqui não pode derrubar um render com a fala já paga.
+function writeText(cache, clip, engine, log) {
   const partial = join(cache, `${clip.id}.json.${process.pid}.tmp`);
-  writeFileSync(partial, JSON.stringify({ text: clip.text, style: clip.style, engine }));
-  renameSync(partial, join(cache, clip.id + '.json'));
+  try {
+    writeFileSync(partial, JSON.stringify({ text: clip.text, style: clip.style, engine }));
+    renameSync(partial, join(cache, clip.id + '.json'));
+  } catch (error) {
+    rmSync(partial, { force: true });
+    log(`Aviso: não gravei o texto da fala ${clip.id} (${error.code ?? 'erro'})`);
+  }
 }
 
 async function remote(clips, job, scratch, log, worker, reference) {
@@ -60,7 +66,7 @@ export async function cachedClips(clips, job, {
   const files = clips.map(clip => {
     const file = join(cache, clip.id + '.wav');
     if (!existsSync(file)) missing.set(clip.id, clip);
-    else if (!existsSync(join(cache, clip.id + '.json'))) writeText(cache, clip, engine);
+    else if (!existsSync(join(cache, clip.id + '.json'))) writeText(cache, clip, engine, log);
     return file;
   });
   log(`${engine}: novas falas ${missing.size}, reaproveitadas ${clips.length - missing.size}`);
@@ -88,8 +94,8 @@ export async function cachedClips(clips, job, {
       // Cópia interrompida não pode virar fala válida no cache.
       const partial = join(cache, `${id}.wav.${process.pid}.tmp`);
       copyFileSync(source, partial);
-      writeText(cache, missing.get(id), engine);
       renameSync(partial, join(cache, id + '.wav'));
+      writeText(cache, missing.get(id), engine, log);
     }
     if (failure) throw failure;
   } finally {

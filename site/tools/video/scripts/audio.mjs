@@ -1,5 +1,5 @@
 import { rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import pronunciation from '../pronunciation.json' with { type: 'json' };
 import { asset, ffmpeg, probe } from './media.mjs';
 import { fps } from './story.mjs';
@@ -98,7 +98,7 @@ function joinClips(sources, captions, path) {
   });
   const durations = files.map(file => probe(file, 'a:0').duration);
   const mute = durations.findIndex(seconds => !(seconds > 0));
-  if (mute >= 0) throw new Error(`A fala ${mute + 1} saiu muda; apague-a de ${cacheDir} e gere de novo`);
+  if (mute >= 0) throw new Error(`A fala ${mute + 1} saiu muda; apague ${basename(sources[mute])} de ${cacheDir} e gere de novo`);
   const { starts, end } = cueTimes(captions, durations);
   const args = files.flatMap(file => ['-i', file]);
   const pads = files.map((_, i) => `[${i}:a:0]aresample=48000,aformat=channel_layouts=mono,` +
