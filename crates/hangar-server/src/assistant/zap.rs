@@ -57,6 +57,17 @@ pub const HOLD_LOST: &str = "a resposta não saiu: o Hangar reiniciou depois do 
 marcou como incerto e o aviso já chegou); se ainda quiser, responda no grupo pelo celular";
 /// A sessão do push do Assistente (`push::send`): o horário de silêncio dela vale para o aviso pelo WhatsApp.
 const PUSH_SESSION: &str = "assistant";
+/// O "digitando…" antes da resposta: uma base, mais um tanto por caractere, entre o piso e o teto.
+const TYPING_BASE: Duration = Duration::from_millis(1200);
+const TYPING_PER_CHAR: Duration = Duration::from_millis(45);
+const TYPING_MIN: Duration = Duration::from_secs(2);
+const TYPING_MAX: Duration = Duration::from_secs(8);
+
+/// Quanto o "digitando…" fica ligado antes de a resposta `text` sair: a resposta na hora entrega que é robô.
+pub fn typing_delay(text: &str) -> Duration {
+    let chars = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+    TYPING_BASE.saturating_add(TYPING_PER_CHAR.saturating_mul(chars)).clamp(TYPING_MIN, TYPING_MAX)
+}
 
 /// Quem recebe o aviso ao dono (a conversa do Assistente e o push, no servidor).
 pub trait OwnerNotice: Send + Sync {
@@ -613,6 +624,7 @@ impl ZapBridge {
             return Err(ReplyFailure::NotSent("esta mensagem já teve resposta".to_owned()));
         }
         self.claim_for_reply(&live, message).await?;
+        self.before_reply(&live, &request.chat, text).await;
         let key = rules::reply_key(round, message.seq, &message.id);
         match self.with_retries(|| live.client.reply(&live.gateway, &request, &key, text)).await {
             Ok(sent) => {
@@ -620,6 +632,7 @@ impl ZapBridge {
                 Ok(sent)
             }
             Err(error) => {
+                self.stop_typing(&live, &request.chat).await;
                 let failure = send_failure(&error);
                 self.finish_request(&live, &request, failure.outcome(), &error.to_string()).await;
                 let how = if failure.uncertain() { "pode ter saído; confira na conversa antes de repetir" } else { "não saiu" };
@@ -683,7 +696,12 @@ impl ZapBridge {
         };
         let key = format!("hangar-card-{card}");
         let Some(seq) = seq else {
-            return self.with_retries(|| live.client.send(&key, &chat, &text)).await.map(drop).map_err(|error| send_failure(&error));
+            self.before_reply(&live, &chat, &text).await;
+            let sent = self.with_retries(|| live.client.send(&key, &chat, &text)).await;
+            if sent.is_err() {
+                self.stop_typing(&live, &chat).await;
+            }
+            return sent.map(drop).map_err(|error| send_failure(&error));
         };
         // O pedido seguro vivia só na memória da vida que o assumiu: o iniciar desta já o deixou incerto no zap, e o dono
         // foi avisado. Mandar agora sairia sem posse do pedido.
@@ -691,10 +709,14 @@ impl ZapBridge {
             tracing::warn!(code = "assistant_zap_hold_lost", seq, %card, "resposta de grupo aprovada sem o pedido seguro; não sai");
             return Err(ReplyFailure::NotSent(HOLD_LOST.to_owned()));
         };
+        self.before_reply(&live, &request.chat, &text).await;
         let sent = self.with_retries(|| live.client.reply(&live.gateway, &request, &key, &text)).await;
         match &sent {
             Ok(_) => self.finish(&live, seq, Outcome::Done, "").await,
-            Err(error) => self.finish_request(&live, &request, send_failure(error).outcome(), &error.to_string()).await,
+            Err(error) => {
+                self.stop_typing(&live, &request.chat).await;
+                self.finish_request(&live, &request, send_failure(error).outcome(), &error.to_string()).await;
+            }
         }
         sent.map(drop).map_err(|error| send_failure(&error))
     }
@@ -721,6 +743,25 @@ impl ZapBridge {
     /// Os de `notify_owner`.
     pub async fn ask_owner(&self, card: &str, code: &str, preview: &str) -> Result<SentMessage, ReplyFailure> {
         self.notify_owner(&format!("hangar-ask-{card}"), &rules::approval_prompt(preview, code)).await
+    }
+
+    /// Antes de responder em `chat`: marca a conversa como lida, liga o "digitando…" e espera o tempo de escrever `text`.
+    /// Roda uma vez, fora das novas tentativas do envio. A falha da lida ou do digitando não segura a resposta.
+    async fn before_reply(&self, live: &Live, chat: &str, text: &str) {
+        if let Err(error) = live.client.mark_read(chat).await {
+            tracing::warn!(code = "assistant_zap_mark_read_failed", %error, "conversa não marcada como lida antes da resposta");
+        }
+        if let Err(error) = live.client.set_typing(chat, true).await {
+            tracing::warn!(code = "assistant_zap_typing_failed", %error, "digitando não ligou antes da resposta");
+        }
+        (self.pause)(typing_delay(text)).await;
+    }
+
+    /// O envio depois do `before_reply` falhou: o "digitando…" que ele ligou não fica na conversa.
+    async fn stop_typing(&self, live: &Live, chat: &str) {
+        if let Err(error) = live.client.set_typing(chat, false).await {
+            tracing::warn!(code = "assistant_zap_typing_off_failed", %error, "digitando não desligou depois do envio que falhou");
+        }
     }
 
     /// O zap ligado e o pedido da mensagem, como ele o entregou.
@@ -1334,5 +1375,21 @@ pub(crate) async fn supervise(st: Arc<AppState>, bridge: Arc<ZapBridge>, inbox: 
             () = tokio::time::sleep(ACCOUNT_RECHECK) => {}
             () = zap.changed() => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_delay_grows_with_the_text_between_two_and_eight_seconds() {
+        assert_eq!(typing_delay(""), TYPING_MIN);
+        assert_eq!(typing_delay("Oi!"), TYPING_MIN, "texto curto fica no piso");
+        assert_eq!(typing_delay(&"a".repeat(1000)), TYPING_MAX, "texto longo fica no teto");
+        // 1,2 s + 60 × 45 ms = 3,9 s.
+        assert_eq!(typing_delay(&"a".repeat(60)), Duration::from_millis(3900));
+        // Conta caractere, não byte: 60 "ç" são 120 bytes.
+        assert_eq!(typing_delay(&"ç".repeat(60)), Duration::from_millis(3900));
     }
 }

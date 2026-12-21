@@ -1,6 +1,7 @@
 // Contrato do número de agente do WhatsApp (o zap): espelha `crates/hangar-zap/src/http.rs` e, do lado do Assistente,
 // `WhatsappOverview`/`WatchedContact` de `crates/hangar-api/src/assistant.rs` (nomes e valores do serde).
 import { apiFetchForServer } from './api';
+import { providerName } from './format';
 import * as m from './paraglide/messages';
 import type { Server } from './servers';
 
@@ -19,14 +20,16 @@ export interface ZapPairingCode { code: string; phone: string; valid_until: numb
 export interface ZapPairing {
   qr_svg: string | null; qr_expired: boolean; code: ZapPairingCode | null; confirmed: boolean; disconnected: boolean; error: string;
 }
+/** A ligação do número de agente no ar; `name` fica vazio até o zap achar o contato. `started_at` em RFC 3339, UTC. */
+export interface ZapCall { contact: string; name: string; started_at: string; voice: 'gemini' | 'codex'; mode: 'owner' | 'message' }
 /** `GET /api/zap`. `number`: só algarismos, com o DDI. `reachable: false` com o serviço `running`: o zap aceita a conexão e
- *  não responde; sem conta (ou servidor sem o campo), não vem. */
+ *  não responde; sem conta (ou servidor sem o campo), não vem. `call`: servidor anterior à ligação na tela não manda. */
 export interface ZapState {
   supported: boolean; unsupported_reason: 'platform' | 'glibc_too_old' | null;
   installed: boolean; accepted_at: string | null; paused: boolean; assistant_elsewhere: boolean;
   installed_tag: string | null; version: string | null; account: string | null; service: ZapService; reachable?: boolean | null;
   connected: boolean; number: string | null; pairing: ZapPairing | null; job: ZapJob | null;
-  update: { latest: string; checked_at: string } | null;
+  update: { latest: string; checked_at: string } | null; call?: ZapCall | null;
 }
 /** `GET/PUT /api/zap/allowed`, em JIDs completos; na leitura `allowed` já traz o dono. */
 export interface ZapAllowed { owner: string; allowed: string[]; groups: string[] }
@@ -53,6 +56,8 @@ export interface WhatsAppChat { chat: string; name: string; is_group: boolean; m
 export const WATCHED_CONTACTS_MAX = 10;
 /** A tela relê o estado neste ritmo enquanto instala ou pareia: o QR troca sozinho no zap. */
 export const ZAP_POLL_MS = 1_000;
+/** Com o número conectado, a tela relê neste ritmo para ver a ligação que começa ou acaba. */
+export const ZAP_CALL_WATCH_MS = 3_000;
 
 const json = (method: string, body?: unknown): RequestInit => ({ method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 
@@ -73,6 +78,8 @@ export const pauseZap = (s: Server) => apiFetchForServer<{ ok: boolean }>(s, '/a
 export const resumeZap = (s: Server) => apiFetchForServer<{ ok: boolean }>(s, '/api/zap/resume', json('POST'), 90_000);
 /** A recusa do zap é 409 `zap_disconnect_refused` com a frase dele em `detail.msg`. */
 export const disconnectZap = (s: Server) => apiFetchForServer<ZapDisconnect>(s, '/api/zap/disconnect', json('POST'), 45_000);
+/** Sem ligação em curso é 409 `zap_no_call`. */
+export const hangUpZapCall = (s: Server) => apiFetchForServer<{ ok: boolean }>(s, '/api/zap/call/hangup', json('POST'));
 export const uninstallZap = (s: Server) => apiFetchForServer<{ ok: boolean }>(s, '/api/zap/uninstall', json('POST'), 90_000);
 export const getZapAllowed = (s: Server) => apiFetchForServer<ZapAllowed>(s, '/api/zap/allowed');
 /** Os contatos e grupos do número de agente cujo nome tem `q` (ou o número, a partir de três algarismos), até 50; sem `q`, os
@@ -159,6 +166,34 @@ export function formatPhone(digits: string): string {
   if (!brazil(digits)) return `+${digits}`;
   const local = digits.slice(4);
   return `+55 ${digits.slice(2, 4)} ${local.slice(0, local.length - 4)}-${local.slice(-4)}`;
+}
+
+/** Segundos de ligação até `nowMs`; data que não se lê, ou adiante do relógio, é 0. */
+export function zapCallSeconds(startedAt: string, nowMs: number): number {
+  const start = Date.parse(startedAt);
+  return Number.isNaN(start) ? 0 : Math.max(0, Math.floor((nowMs - start) / 1000));
+}
+
+/** "02:13"; de uma hora em diante, "1:02:05". */
+export function zapCallClock(secs: number): string {
+  const two = (n: number) => String(n).padStart(2, '0');
+  const hours = Math.floor(secs / 3600);
+  const rest = `${two(Math.floor((secs % 3600) / 60))}:${two(secs % 60)}`;
+  return hours ? `${hours}:${rest}` : rest;
+}
+
+/** As duas linhas da faixa da ligação no ar; sem o nome do contato, o telefone (ou o que vem antes do "@"). */
+export function zapCallStrip(call: ZapCall, nowMs: number): { title: string; detail: string } {
+  const user = call.contact.split('@')[0] ?? '';
+  const name = call.name.trim() || (/^\d+$/.test(user) ? formatPhone(user) : user);
+  return {
+    title: m.whatsapp_agent_call_live({ name }),
+    detail: m.whatsapp_agent_call_live_detail({
+      time: zapCallClock(zapCallSeconds(call.started_at, nowMs)),
+      voice: call.voice === 'codex' ? providerName('codex') : m.whatsapp_agent_call_gemini(),
+      mode: call.mode === 'owner' ? m.whatsapp_agent_call_live_owner() : m.whatsapp_agent_call_live_message(),
+    }),
+  };
 }
 
 /** "12 pessoas" de um grupo; `null` sem o tamanho, para a tela não mostrar "0 pessoas". */

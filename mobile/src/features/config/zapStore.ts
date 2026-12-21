@@ -12,7 +12,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 // Configurações › WhatsApp, número de agente: o estado vive fora da tela, pela chave do servidor, como o store de
 // plugins. Sair e voltar mostra a ação em curso, o resultado e o erro; trocar de servidor zera.
 
-export type ZapAct = 'install' | 'account' | 'pair' | 'update' | 'pause' | 'resume' | 'disconnect' | 'uninstall';
+export type ZapAct = 'install' | 'account' | 'pair' | 'update' | 'pause' | 'resume' | 'disconnect' | 'uninstall' | 'hang_up';
 
 const ERR: Record<string, () => string> = {
   zap_off: m.whatsapp_agent_err_off,
@@ -25,6 +25,7 @@ const ERR: Record<string, () => string> = {
   zap_unsupported: m.whatsapp_agent_err_unsupported,
   zap_accept_required: m.whatsapp_agent_err_accept_required,
   zap_owner_only: m.whatsapp_agent_err_owner_only,
+  zap_no_call: m.whatsapp_agent_err_no_call,
 };
 
 const codeOf = (e: unknown) => {

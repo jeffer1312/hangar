@@ -4,8 +4,8 @@ import { _limparEsfriamentoParaTestes } from './esfriamento';
 import * as m from './paraglide/messages';
 import type { Server } from './servers';
 import {
-  WATCHED_CONTACTS_MAX, addWatched, addZapAllowed, disconnectZap, formatPhone, getZapChats, jidDigits, maskPhone, putAssistantWatched, putZapAllowed,
-  removeWatched, removeZapAllowed, setWatchedMode, withWatched, zapAllowedBody, zapCodeMinutesLeft, zapFailedJob, zapGroupPeople, zapStepIndex, zapView,
+  WATCHED_CONTACTS_MAX, addWatched, addZapAllowed, disconnectZap, formatPhone, hangUpZapCall, getZapChats, jidDigits, maskPhone, putAssistantWatched, putZapAllowed,
+  removeWatched, removeZapAllowed, setWatchedMode, withWatched, zapAllowedBody, zapCallSeconds, zapCallStrip, zapCodeMinutesLeft, zapFailedJob, zapGroupPeople, zapStepIndex, zapView,
   type WatchedContact, type ZapState,
 } from './zap';
 
@@ -162,5 +162,37 @@ describe('desconectar', () => {
     await expect(disconnectZap(server)).rejects.toMatchObject({
       status: 409, code: 'zap_disconnect_refused', envelope: { msg: 'sem sessão para sair' },
     });
+  });
+});
+
+describe('ligação no ar', () => {
+  const start = '2026-12-21T14:00:00Z';
+  const at = (secs: number) => Date.parse(start) + secs * 1000;
+  const call = { contact: '5521991234567@s.whatsapp.net', name: 'Piterson', started_at: start, voice: 'gemini', mode: 'message' } as const;
+
+  it('a faixa diz com quem, há quanto tempo, a voz e o que ela faz', () => {
+    expect(zapCallStrip(call, at(133))).toEqual({
+      title: m.whatsapp_agent_call_live({ name: 'Piterson' }),
+      detail: m.whatsapp_agent_call_live_detail({ time: '02:13', voice: m.whatsapp_agent_call_gemini(), mode: m.whatsapp_agent_call_live_message() }),
+    });
+    // Sem o nome do contato, o telefone; de uma hora em diante, as horas entram no relógio.
+    const owner = zapCallStrip({ ...call, name: ' ', voice: 'codex', mode: 'owner' }, at(3725));
+    expect(owner.title).toBe(m.whatsapp_agent_call_live({ name: '+55 21 99123-4567' }));
+    expect(owner.detail).toBe(m.whatsapp_agent_call_live_detail({ time: '1:02:05', voice: 'Codex', mode: m.whatsapp_agent_call_live_owner() }));
+  });
+
+  it('início adiante do relógio ou ilegível conta zero', () => {
+    expect(zapCallSeconds(start, at(-5))).toBe(0);
+    expect(zapCallSeconds('ontem', at(10))).toBe(0);
+  });
+
+  it('desligar sem ligação em curso é erro com o código do servidor', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+      detail: { code: 'zap_no_call', params: {}, msg: 'nenhuma ligação do número de agente em andamento' },
+    }), { status: 409 }));
+    await expect(hangUpZapCall(server)).rejects.toMatchObject({ status: 409, code: 'zap_no_call' });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(urlOf(url)).toBe('https://a.test/api/zap/call/hangup');
+    expect(init?.method).toBe('POST');
   });
 });

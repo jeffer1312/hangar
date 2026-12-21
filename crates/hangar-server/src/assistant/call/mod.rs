@@ -13,11 +13,12 @@ mod owner;
 mod tests;
 
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{CallVoice, PendingKind, Settings};
 use hangar_assistant::{JournalKind, JournalRecord, JournalStatus, PENDING_QUOTE_MAX, Track, stamp};
-use hangar_zap::{CallEnd, CallLine, CallMode, CallStart, Speaker, TranscriptLine, VoiceEngine, ZapClient};
+use hangar_zap::{CallEnd, CallLine, CallMode, CallStart, Contact, LiveCall, LiveVoice, Speaker, TranscriptLine, VoiceEngine, ZapClient, ZapManager};
 use tokio::sync::watch;
 
 use super::zap::OwnerNotice;
@@ -37,6 +38,8 @@ const NOTICE_EXCERPT: usize = 300;
 const MESSAGE_FALLBACK: &str = "O Assistente não conseguiu atender a ligação agora. Mande o recado por mensagem aqui que ele chega.";
 /// A marca do recado que passou do teto da pendência: o resto fica na transcrição.
 const QUOTE_CUT: &str = "\n[\u{2026} o recado continua na transcrição da ligação]";
+/// Prazo da busca do nome de quem está na ligação: até ele chegar, a tela mostra o número.
+const NAME_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// O motor de voz da ponte do zap. Uma ligação por vez: a seguinte espera a anterior fechar o motor dela.
 pub(crate) struct AssistantVoice {
@@ -72,11 +75,17 @@ impl VoiceEngine for AssistantVoice {
     }
 
     fn ended(&self, id: &str, end: CallEnd) {
-        let mut current = lock(&self.current);
-        if current.as_ref().is_some_and(|(current, _)| current == id)
-            && let Some((_, sender)) = current.take()
         {
-            sender.send_replace(Some(end));
+            let mut current = lock(&self.current);
+            if current.as_ref().is_some_and(|(current, _)| current == id)
+                && let Some((_, sender)) = current.take()
+            {
+                sender.send_replace(Some(end));
+            }
+        }
+        // Só depois do fim mandado: o anúncio que ainda não o viu é tirado aqui, e o que o viu se tira sozinho.
+        if let Some(st) = self.st.upgrade() {
+            crate::zap_update::manager(&st).call_ended(id);
         }
     }
 }
@@ -115,14 +124,68 @@ impl Job {
             return;
         }
         let voice = voice_for(call.mode, &settings);
+        let on_air = OnAir::announce(&st, &self.client, &call, voice, started, &end);
         let prepared = context::prepare(&st, &call, &settings, started).await;
         let talk = match voice {
             CallVoice::Gemini => gemini::talk(&st, &call, &prepared, line, &mut end).await,
             CallVoice::Codex => codex::talk(&st, &call, &settings, &prepared, line, &mut end).await,
         };
+        drop(on_air);
         prepared.close(&st);
         finish(&st, &self.client, &*self.notice, &call, prepared.round_id(), talk, started).await;
     }
+}
+
+/// A ligação na tela do número de agente (`call` do `GET /api/zap`) enquanto o trabalho dela roda; soltar a tira.
+struct OnAir {
+    zap: Arc<ZapManager>,
+    id: String,
+}
+
+impl OnAir {
+    /// Anuncia a ligação com a voz que atende e busca na agenda do zap o nome de quem está do outro lado.
+    fn announce(st: &Arc<AppState>, client: &ZapClient, call: &CallStart, voice: CallVoice, started: DateTime<Utc>, end: &EndSignal) -> Self {
+        let zap = crate::zap_update::manager(st);
+        let voice = match voice {
+            CallVoice::Gemini => LiveVoice::Gemini,
+            CallVoice::Codex => LiveVoice::Codex,
+        };
+        zap.call_started(LiveCall { id: call.id.clone(), contact: call.with.clone(), name: String::new(), started_at: started, voice, mode: call.mode });
+        let on_air = Self { zap: Arc::clone(&zap), id: call.id.clone() };
+        // O `ended` manda o fim antes de tirar a ligação da tela: o fim já visto aqui pode ter tirado antes do anúncio.
+        if end.borrow().is_some() {
+            zap.call_ended(&call.id);
+            return on_air;
+        }
+        let (lookup, id, with) = (client.clone().with_timeout(NAME_TIMEOUT), call.id.clone(), call.with.clone());
+        tokio::spawn(async move {
+            match lookup.contacts(number(&with)).await {
+                Ok(contacts) => {
+                    if let Some(name) = contact_name(&contacts, &with) {
+                        zap.call_named(&id, name);
+                    }
+                }
+                Err(error) => tracing::debug!(call = %id, %error, "nome de quem está na ligação sem a agenda do zap; a tela mostra o número"),
+            }
+        });
+        on_air
+    }
+}
+
+impl Drop for OnAir {
+    fn drop(&mut self) {
+        self.zap.call_ended(&self.id);
+    }
+}
+
+/// O nome de `jid` na busca da agenda do zap; o `@lid` com número vale pela conversa do telefone.
+fn contact_name(contacts: &[Contact], jid: &str) -> Option<String> {
+    contacts
+        .iter()
+        .filter(|contact| contact.jid == jid || contact.chat().is_some_and(|(chat, _)| chat == jid))
+        .map(|contact| contact.name.trim())
+        .find(|name| !name.is_empty())
+        .map(str::to_owned)
 }
 
 /// A voz da ligação. A escolha do dono vale só com ele: o app-server do Codex carrega as instruções globais da conta

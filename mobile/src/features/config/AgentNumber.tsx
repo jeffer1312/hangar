@@ -6,7 +6,7 @@ import { useIsFocused } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  ZAP_POLL_MS, addWatched, addZapAllowed, createZapAccount, disconnectZap, discoverAssistant, formatPhone, getCodexAccountsForServer, installZap,
+  ZAP_CALL_WATCH_MS, ZAP_POLL_MS, addWatched, addZapAllowed, createZapAccount, disconnectZap, discoverAssistant, formatPhone, getCodexAccountsForServer, hangUpZapCall, installZap,
   isGroupJid, jidDigits, maskPhone, pairZapCode, pairZapQr, pauseZap, providerName, removeZapAllowed, resumeZap, uninstallZap, updateZap,
   watchedOf, zapAllowedPeople, zapCodeMinutesLeft, zapFailedJob, zapJobRunning, zapPhoneDigits, zapPhoneValid, zapStepIndex, zapSteps, zapView,
   type CodexAccount, type Server, type WatchedContact, type WhatsappNumber, type WhatsappOverview, type ZapState, type ZapStep, type ZapView,
@@ -15,6 +15,7 @@ import { InstallItems } from '../accounts/InstallItems';
 import { Segmented } from './Segmented';
 import { useInputStyle } from './ServerConfigParts';
 import { ContactSheet, SmallButton, WatchedCard, contactName, type ContactOption } from './WatchedContacts';
+import { LiveCallStrip } from './LiveCallStrip';
 import { Button, Card, Check, Problem } from './WhatsAppParts';
 import { useSettingsColors, withAlpha } from './colors';
 import { useZapStore, zapErrorText, type ZapAct } from './zapStore';
@@ -132,11 +133,12 @@ export function AgentNumber({ server }: { server: Server }) {
     return () => sub.remove();
   }, [server]);
 
-  // Tarefa e pareamento mudam sem aviso do servidor: relê enquanto andam e a tela está à vista.
+  // Tarefa, pareamento e ligação mudam sem aviso do servidor: relê enquanto a tela está à vista.
   useEffect(() => {
     if (!zap || !focused || !appActive || st.busy) return;
-    if (!(zapJobRunning(zap) || view === 'pairing')) return;
-    const t = setTimeout(() => { void useZapStore.getState().loadZap(server); }, ZAP_POLL_MS);
+    if (!(zapJobRunning(zap) || view === 'pairing' || view === 'connected')) return;
+    const wait = view === 'connected' && !zap.call ? ZAP_CALL_WATCH_MS : ZAP_POLL_MS;
+    const t = setTimeout(() => { void useZapStore.getState().loadZap(server); }, wait);
     return () => clearTimeout(t);
   }, [zap, view, focused, appActive, st.busy, server]);
 
@@ -605,7 +607,9 @@ function CallCard({ server }: { server: Server }) {
     // A ligação pelo Codex exige a conta: sem escolha, vai a padrão.
     void st.saveSettings(server, v === 'codex' ? { call_voice: v, call_voice_account: account } : { call_voice: v });
   };
-  return <CallCardView voice={voice} accountName={accountName} accountError={accounts?.error} urgent={settings.call_owner_urgent}
+  const live = <LiveCallStrip call={st.zap?.call} busy={st.busy === 'hang_up'}
+    onHangUp={() => { void st.act(server, 'hang_up', hangUpZapCall); }} />;
+  return <CallCardView voice={voice} accountName={accountName} accountError={accounts?.error} urgent={settings.call_owner_urgent} live={live}
     onVoice={setVoice} onUrgent={(v) => { haptic.selection(); void st.saveSettings(server, { call_owner_urgent: v }); }}
     menu={(select) => <MenuView title={m.whatsapp_agent_call_codex_pick()}
       actions={(accounts?.list ?? []).map((a) => ({ id: codexValue(a), title: a.is_default ? m.assistant_engines_default() : a.name,
@@ -618,9 +622,10 @@ function CallCard({ server }: { server: Server }) {
     </MenuView>} />;
 }
 
-/** O cartão "Ligação", da página e da animação da novidade; `menu` embrulha a conta do Codex no menu das contas. */
-export function CallCardView({ voice, accountName, accountError, urgent, onVoice, onUrgent, menu }: {
-  voice: 'gemini' | 'codex'; accountName: string; accountError?: string; urgent: boolean | undefined;
+/** O cartão "Ligação", da página e da animação da novidade; `menu` embrulha a conta do Codex no menu das contas e `live` é
+ *  a faixa da ligação no ar, logo abaixo do título. */
+export function CallCardView({ voice, accountName, accountError, urgent, live, onVoice, onUrgent, menu }: {
+  voice: 'gemini' | 'codex'; accountName: string; accountError?: string; urgent: boolean | undefined; live?: ReactNode;
   onVoice: (v: 'gemini' | 'codex') => void; onUrgent: (v: boolean) => void; menu?: (select: ReactElement) => ReactNode;
 }) {
   const c = useSettingsColors();
@@ -632,6 +637,7 @@ export function CallCardView({ voice, accountName, accountError, urgent, onVoice
   </View>;
   return <Card>
     <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{m.whatsapp_agent_call_title()}</Text>
+    {live}
     <Text style={[styles.body, { color: c.muted }]}>{m.whatsapp_agent_call_body()}</Text>
     <Text style={[styles.small, { color: c.faint }]}>{m.whatsapp_agent_call_voice()}</Text>
     <Segmented options={[{ v: 'gemini', label: m.whatsapp_agent_call_gemini() }, { v: 'codex', label: providerName('codex') }]}
