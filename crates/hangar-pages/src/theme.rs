@@ -5,24 +5,26 @@ use std::sync::LazyLock;
 
 const DARK: &str = "--background:transparent;--foreground:#d2cbcd;--muted-foreground:#8d8489;--surface:#1a171a;\
 --border:rgba(255,248,244,0.12);--accent:#7c87e8;--accent-foreground:#ffffff;--danger:#ff453a;--warning:#ff9f0a;\
---success:#34c759;--info:#5b9cf5;--code-background:#100e11;--chart-1:#7c87e8;--chart-2:#d95926;--chart-3:#199e70;\
---chart-4:#c98500;--chart-5:#b07ce8;--chart-6:#e8607c;--destructive-foreground:#100e11;--warning-foreground:#100e11;\
+--success:#34c759;--info:#5b9cf5;--code-background:#100e11;--chart-1:#7c87e8;--chart-2:#2dd4bf;--chart-3:#fbbf24;\
+--chart-4:#c084fc;--chart-5:#fb7185;--chart-6:#a3e635;--destructive-foreground:#100e11;--warning-foreground:#100e11;\
 --success-foreground:#100e11;--info-foreground:#100e11;";
 const LIGHT: &str = "--background:transparent;--foreground:#221d1b;--muted-foreground:#6f6660;--surface:#fffdfa;\
 --border:rgba(50,40,35,0.14);--accent:#5b6ad0;--accent-foreground:#ffffff;--danger:#b3251c;--warning:#7a5408;\
---success:#146c30;--info:#2f6fd6;--code-background:#f8f6f2;--chart-1:#5b6ad0;--chart-2:#eb6834;--chart-3:#1baf7a;\
---chart-4:#eda100;--chart-5:#8a4fd0;--chart-6:#c93d62;--destructive-foreground:#ffffff;--warning-foreground:#ffffff;\
+--success:#146c30;--info:#2f6fd6;--code-background:#f8f6f2;--chart-1:#5b6ad0;--chart-2:#0d9488;--chart-3:#d97706;\
+--chart-4:#9333ea;--chart-5:#e11d48;--chart-6:#65a30d;--destructive-foreground:#ffffff;--warning-foreground:#ffffff;\
 --success-foreground:#ffffff;--info-foreground:#ffffff;";
 const COMMON: &str = "--radius:10px;--font-sans:-apple-system,BlinkMacSystemFont,\"SF Pro Text\",system-ui,sans-serif;\
 --font-mono:\"JetBrains Mono\",ui-monospace,\"SF Mono\",monospace;";
+/// Os 8 px do `html` são folga para sombra, contorno de foco e canto de cartão não saírem cortados na borda da moldura.
 const BASE: &str = "html{background:var(--background);color:var(--foreground);font:14px/1.5 var(--font-sans);\
-scrollbar-width:none}html::-webkit-scrollbar{display:none}body{margin:0}";
+padding:8px;box-sizing:border-box;-webkit-font-smoothing:antialiased;scrollbar-width:none}html::-webkit-scrollbar{display:none}body{margin:0}";
 /// Nomes comuns de tema de componente, derivados das cores-base: seguem o tema do app e a troca dele. Especificidade
 /// zero: a página e o cliente sobrescrevem. O `-foreground` de cada cor de estado é o texto sobre ela e mora nos
 /// esquemas (escuro sobre as cores claras do tema escuro, branco sobre as escuras do claro); sobre a superfície suave o
-/// texto é a própria cor.
-const DERIVED: &str = ":where(:root){--muted:var(--surface);--card:var(--surface);--card-foreground:var(--foreground);\
---popover:var(--surface);--popover-foreground:var(--foreground);--secondary:var(--surface);\
+/// texto é a própria cor. `--muted` e `--secondary` ficam um tom acima da caixa: iguais a ela, a barra de gráfico e o
+/// quadro dentro de um cartão sumiam.
+const DERIVED: &str = ":where(:root){--muted:color-mix(in srgb,var(--foreground) 7%,var(--surface));--card:var(--surface);--card-foreground:var(--foreground);\
+--popover:var(--surface);--popover-foreground:var(--foreground);--secondary:var(--muted);\
 --secondary-foreground:var(--foreground);--input:var(--border);--ring:var(--accent);--primary:var(--accent);\
 --primary-foreground:var(--accent-foreground);--accent-surface:color-mix(in srgb,var(--accent) 14%,transparent);\
 --accent-surface-foreground:var(--foreground);--destructive:var(--danger);\
@@ -126,7 +128,14 @@ pub fn source(stored: String, meta: &PageMeta) -> String {
     if meta.original { stored } else { INJECTED.replacen(&stored, 2, "").into_owned() }
 }
 
+/// Sem doctype o navegador cai em modo quirks: o `body` enche a janela, a página nunca encolhe abaixo da altura inicial
+/// e sobra um vão no fim do cartão. O agente manda fragmento com frequência, e o bloco entra depois do doctype.
 pub fn inject(html: &str, follow_app_theme: bool) -> String {
+    if !DOCTYPE.is_match(html) { return format!("<!doctype html>{}", inject_block(html, follow_app_theme)); }
+    inject_block(html, follow_app_theme)
+}
+
+fn inject_block(html: &str, follow_app_theme: bool) -> String {
     let inert = inert_ranges(html);
     let ours = block(follow_app_theme);
     if let Some(at) = first_live(&HEAD, html, &inert) {
@@ -135,7 +144,6 @@ pub fn inject(html: &str, follow_app_theme: bool) -> String {
     if let Some(at) = first_live(&HTML, html, &inert) {
         return format!("{}<head>{ours}</head>{}", &html[..at], &html[at..]);
     }
-    // Antes do doctype o navegador cai em modo quirks, e o layout e a altura mudam.
     let at = DOCTYPE.find(html).map_or(0, |m| m.end());
     format!("{}<head>{ours}</head>{}", &html[..at], &html[at..])
 }
@@ -164,7 +172,7 @@ mod tests {
     #[test]
     fn inject_without_head_or_html() {
         let out = inject("<p>oi</p>", true);
-        assert!(out.starts_with("<head>"));
+        assert!(out.starts_with("<!doctype html><head>"), "fragmento sai do modo quirks");
         assert!(out.ends_with("<p>oi</p>"));
     }
 

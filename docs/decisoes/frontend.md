@@ -1902,7 +1902,8 @@ com `chrome-headless-shell` e página real de 2000 px de altura (`column: 100`, 
   - Quando há superfície sólida atrás do cartão (`busy_background()` → `page_backdrop()`, `Backdrop::Plain` sem
     Folha → `background()`, e no palco da tela cheia → `page_backdrop()`), o Chromium recebe essa cor opaca em
     `Emulation.setDefaultBackgroundColorOverride`, evitando o artefato de straight alpha e melhorando a fonte.
-  - A altura do cartão na conversa é limitada a ~75% de `column_height` (quantizada em passos de 16 px; 608 px
+  - (Só para o site da conversa desde 21/12/2026: ver "Página da conversa faz parte da resposta".)
+    A altura do cartão na conversa é limitada a ~75% de `column_height` (quantizada em passos de 16 px; 608 px
     em 800 px de coluna, 752 px em 1000 px), ativando `scrolls_inside` automaticamente — com 1450×800 em
     `1,25×`, o intervalo cai de ~339 ms (3 fps) para ~52 ms (~19 fps) com ~105 MB de RAM.
   - Tema e fontes entram antes do 1º quadro; mudanças discretas de tamanho (`HostMsg::Height`) aplicam na hora
@@ -2019,6 +2020,7 @@ linhas e refazia a conversa na frente da pessoa, sem ganho de memória medido.
 
 ## Página da conversa sobre imagem ou desktop: fundo liso e a fonte da conversa (12/11/2026)
 
+(Desde 21/12/2026 o nativo manda a cor real em `--background`: ver "Página da conversa faz parte da resposta".)
 A página do `html_render` é transparente por contrato (`--background: transparent`). Com imagem ou
 desktop atrás, o texto dela ficava ilegível no cartão e nítido na tela cheia. Recortes ampliados
 4× da mesma frase nos dois lugares, no app nativo em escala 1,25, deram letras praticamente
@@ -2043,6 +2045,32 @@ textura de trás.
   que os TTFs.
 - Trocar a Geist pela Inter não mudaria a legibilidade: a 14 px as duas quase não se distinguem.
   A Inter é opção de Aparência, não a fonte padrão.
+
+## Página da conversa faz parte da resposta (21/12/2026)
+
+O dono achava a página do `html_render` um corpo estranho no meio da conversa: faixa cinza em volta, título e barra
+em cima, corte com rolagem por dentro e moldura azul ao clicar. No nativo:
+
+- **O fundo da página é o da conversa.** Medido em 21/12: conversa em `rgb(0,0,0)` e página em `rgb(18,18,18)`. Com
+  `color-scheme: dark` e a página transparente, o Chromium pinta o cinza dele por cima da cor pedida em
+  `setDefaultBackgroundColorOverride`. Com fundo liso, o `PAGE_CONTRAST` pinta o `html` transparente com a cor da conversa.
+- **`--background` é sempre a cor real, nunca `transparent`.** A página também a usa em texto: na Textura, os números
+  escritos com `color:var(--background)` dentro das barras de um gráfico sumiam. Sobre Folha, Textura e Luz, quem fica
+  transparente é só o `html`/`body` que se pinta com essa cor.
+- **Sem título nem barra.** Tela cheia e recolher ficam sobre o canto e aparecem com o ponteiro na página ou o foco
+  do teclado neles. O site (modo `url`) mantém a faixa, que diz o endereço. A moldura de foco só aparece pelo teclado.
+- **A página cresce com o conteúdo, até 4000 px; só o site segue os 75% da coluna.** Medido no Linux, escala 1, com
+  animação contínua ocupando a página: 60 quadros/s até 1200 px de altura, 47 em 2000 e 23 em 4000. Página parada custa
+  um quadro. O lado do quadro fica em até 6000 px (`FRAME_MAX`), o que encurta o teto em escala alta; no Windows, em fator
+  inteiro, a taxa não foi medida.
+- **`--surface` é a caixa da conversa (`theme::boxed`)**, não a cor da barra lateral, que no tema de contraste é preta e
+  apagava os cartões da página.
+- **Falha seguida de página publicada no mesmo turno não vira aviso**: o agente já corrigiu, e a chamada recusada fica
+  como linha comum.
+- Com imagem ou área de trabalho no fundo continua o fundo liso com margem da decisão de 12/11/2026.
+
+Conferido no app nativo com propostas, diagrama, gráfico e simulação interativa, nos temas escuro de contraste,
+claro e Tokyo Night (Folha sobre Textura), e com imagem no fundo.
 
 ## Envio que não saiu e envio incerto (27/11/2026)
 
