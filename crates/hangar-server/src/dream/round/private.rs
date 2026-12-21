@@ -37,7 +37,6 @@ const NEIGHBORS: usize = 3;
 const SWEEP_NEIGHBORS: usize = 2;
 /// Mesmo piso de cosseno da consulta automática da memória.
 const NEIGHBOR_SCORE: f64 = 0.65;
-const SUMMARY_BYTES: usize = 4 * 1024;
 
 /// O conteúdo de antes fica no histórico da nota: o registro guarda só revisões, e esquecer a nota
 /// não deixa cópia dela no Sonho.
@@ -50,6 +49,8 @@ struct UndoSnapshot {
 struct Inputs {
     notes: Vec<Note>,
     pending: BTreeSet<String>,
+    /// Notas que a faxina já leu nesta revisão: a passada seguinte não paga para relê-las.
+    swept: BTreeSet<String>,
 }
 
 fn is_dream_note(id: &str) -> bool {
@@ -287,15 +288,20 @@ fn inputs(store: &Store, state: &State, pid: &str) -> Result<Inputs, Error> {
         }
     });
     let mut pending = BTreeSet::new();
+    let mut swept = BTreeSet::new();
     for note in &notes {
         let revision = usize::try_from(note.revision).map_err(|_| Error::Unavailable)?;
-        if state.cursors.get(&cursor(pid, &note.id)) != Some(&revision)
+        let key = cursor(pid, &note.id);
+        if state.cursors.get(&key) != Some(&revision)
             && (reviewed.is_empty() || !reviewed.contains(&replica::version_hash(note)?))
         {
             pending.insert(note.id.clone());
         }
+        if state.swept.get(&key) == Some(&revision) {
+            swept.insert(note.id.clone());
+        }
     }
-    Ok(Inputs { notes, pending })
+    Ok(Inputs { notes, pending, swept })
 }
 
 fn cursor(pid: &str, id: &str) -> String {
@@ -324,24 +330,20 @@ fn weight(source: &Source) -> usize {
     source.title.len() + source.body.len() + source.evidence.as_deref().map_or(0, str::len)
 }
 
-/// Resumo de sessão longo entra cortado: sozinho, ele tomaria o lugar de dezenas de notas.
+/// A nota entra inteira: o cursor de uma pendente só avança sobre o que o modelo leu. A que não
+/// cabe na rodada fica para a próxima. A faxina não lê resumos de sessão, então nada entra cortado.
 fn source_of(note: &Note) -> Source {
-    let end = if note.kind == Kind::Summary {
-        note.body.floor_char_boundary(SUMMARY_BYTES)
-    } else {
-        note.body.len()
-    };
     Source {
         revision: note.revision,
         pinned: note.pinned,
         kind: kind_label(note.kind).to_owned(),
         title: note.title.clone(),
-        body: note.body[..end].to_owned(),
+        body: note.body.clone(),
         evidence: note.evidence.clone(),
         updated_at: note.updated_at.to_rfc3339(),
         links: note.links.clone(),
         backlinks: note.backlinks.clone(),
-        truncated: end < note.body.len(),
+        truncated: false,
     }
 }
 
@@ -410,7 +412,7 @@ impl Picker<'_> {
 /// significado completo, os vetores já gravados). O que sobra varre o acervo a partir de `sweep`,
 /// em grupos de parecidas, para rodadas seguidas cobrirem as notas antigas.
 fn select(store: &Store, inputs: Inputs, sweep: Option<&str>) -> Result<Selection, Error> {
-    let Inputs { notes, mut pending } = inputs;
+    let Inputs { notes, mut pending, swept } = inputs;
     // Sem pendentes, só uma faxina já começada continua: o acervo parado não paga rodada toda noite.
     if pending.is_empty() && sweep.is_none() {
         return Ok(Selection::default());
@@ -445,7 +447,10 @@ fn select(store: &Store, inputs: Inputs, sweep: Option<&str>) -> Result<Selectio
     let start = sweep.unwrap_or_default();
     let mut reached: Option<String> = None;
     let mut finished = true;
-    for note in notes.values().filter(|n| n.kind != Kind::Summary && n.id.as_str() > start) {
+    for note in notes
+        .values()
+        .filter(|n| n.kind != Kind::Summary && n.id.as_str() > start && !swept.contains(&n.id))
+    {
         if picker.sources.len() >= REVIEW_SOURCES {
             finished = false;
             break;
@@ -797,12 +802,19 @@ async fn review(
         return Err(code);
     }
 
-    for (id, rev) in updated_revisions {
-        if let Ok(r) = usize::try_from(rev) {
-            cursors.insert(cursor(pid, &id), r);
+    for (id, rev) in &updated_revisions {
+        if let Ok(r) = usize::try_from(*rev) {
+            cursors.insert(cursor(pid, id), r);
         }
     }
     state.cursors.extend(cursors);
+    // Tudo o que a rodada leu ou gravou conta como varrido nessa revisão.
+    let read = sources.iter().map(|(id, read)| (id, read.revision));
+    for (id, revision) in read.chain(updated_revisions.iter().map(|(id, rev)| (id, *rev))) {
+        if let Ok(revision) = usize::try_from(revision) {
+            state.swept.insert(cursor(pid, id), revision);
+        }
+    }
     let entry = entry_for(state, ctx.config, pid);
     entry.last_dream_at = Some(ctx.now);
     entry.sweep = sweep;

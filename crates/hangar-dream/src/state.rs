@@ -100,6 +100,10 @@ pub struct State {
     /// `máquina/caminho do transcript` → eventos já lidos.
     #[serde(default)]
     pub cursors: BTreeMap<String, usize>,
+    /// `memory:<projeto>/<nota>` → revisão que a faxina do acervo privado já leu: a passada
+    /// seguinte pula a nota que não mudou desde então.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub swept: BTreeMap<String, usize>,
     /// `máquina/cwd` → raiz e projeto, gravado na primeira vez: a worktree apagada continua sendo
     /// do mesmo projeto.
     #[serde(default)]

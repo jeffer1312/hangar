@@ -135,6 +135,8 @@ async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
         );
         saved.save(&paths.state()).unwrap();
         assert!(!saved.cursors.is_empty());
+        // O que a rodada leu fica marcado como varrido na revisão lida.
+        assert_eq!(saved.swept.get(&cursor(&project, "origin")), Some(&1));
         let summary = store
             .current_notes()
             .unwrap()
@@ -1632,6 +1634,58 @@ fn dream_private_sweep_covers_the_old_collection_over_consecutive_rounds() {
     // Uma rodada só não cabia o acervo: a passada levou várias e alcançou todas as antigas.
     assert!(rounds > 1);
     assert!(old.is_subset(&seen));
+
+    // A passada seguinte pula as antigas que não mudaram desde que foram varridas.
+    for id in &old {
+        let note = store.get(id).unwrap();
+        state.swept.insert(cursor("p", id), note.revision as usize);
+    }
+    let changed = store.get("notes/antiga-07").unwrap();
+    store
+        .save(Draft {
+            id: Some(changed.id.clone()),
+            expected_revision: changed.revision,
+            title: changed.title.clone(),
+            body: "y".repeat(20 * 1024),
+            kind: Kind::Note,
+            ..Draft::default()
+        })
+        .unwrap();
+    let picked = select(&store, inputs(&store, &state, "p").unwrap(), None).unwrap();
+    assert!(picked.sources.contains_key("notes/antiga-07"));
+    assert_eq!(picked.sweep, None);
+    // Além da pendente, da alterada e das parecidas delas, nenhuma antiga volta a ser paga.
+    assert!(picked.sources.len() <= 2 + 2 * NEIGHBORS);
+}
+
+#[test]
+fn dream_private_pending_session_summary_enters_whole_or_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let summary = |id: &str, bytes: usize| {
+        store
+            .save(Draft {
+                id: Some(id.into()),
+                title: "Resumo da sessão".into(),
+                body: "r".repeat(bytes),
+                kind: Kind::Summary,
+                ..Draft::default()
+            })
+            .unwrap()
+    };
+    let long = summary("sessions/longo", 30 * 1024);
+    let picked = select(&store, inputs(&store, &State::default(), "p").unwrap(), None).unwrap();
+    let read = &picked.sources[&long.id];
+    assert_eq!((read.body.len(), read.truncated), (long.body.len(), false));
+    assert!(picked.pending.contains(&long.id));
+    // Os que não cabem na rodada ficam pendentes para a próxima, sem cursor.
+    for n in 0..5 {
+        summary(&format!("sessions/outro-{n}"), 30 * 1024);
+    }
+    let picked = select(&store, inputs(&store, &State::default(), "p").unwrap(), None).unwrap();
+    assert!(picked.sources.values().map(weight).sum::<usize>() <= INPUT_BYTES - SWEEP_BYTES);
+    assert!(picked.pending.len() < 6);
+    assert!(picked.pending.iter().all(|id| picked.sources[id].body.len() == 30 * 1024));
 }
 
 #[test]
