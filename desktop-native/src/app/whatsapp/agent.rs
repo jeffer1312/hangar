@@ -12,6 +12,8 @@ const DIRECT: &str = "@s.whatsapp.net";
 const GROUP: &str = "@g.us";
 /// A busca no zap espera a pessoa parar de digitar.
 const SEARCH_DELAY: Duration = Duration::from_millis(250);
+/// O "Adicionar" de cada linha da escolha de contato aparece só na linha sob o mouse.
+const CHOOSER_ROW_GROUP: &str = "zap-chooser-row";
 /// As etapas de cada tarefa do zap, na ordem do `step` do servidor.
 const INSTALL_STEPS: [(&str, &str); 3] = [("download", "zap_step_download"), ("service", "zap_step_service"), ("start", "zap_step_start")];
 const ACCOUNT_STEPS: [(&str, &str); 3] = [("account", "zap_step_account"), ("service", "zap_step_service"), ("start", "zap_step_start")];
@@ -1183,10 +1185,11 @@ impl Hangar {
             let right = if on_list {
                 div().text_xs().text_color(theme::accent_text()).child(tr_shared("whatsapp_contact_taken", &[]))
             } else {
-                div().px(px(9.)).py(px(3.)).rounded(px(7.)).border_1().border_color(theme::border_strong()).text_size(px(12.5)).child(tr_shared("whatsapp_contact_add", &[]))
+                div().px(px(9.)).py(px(3.)).rounded(px(7.)).border_1().border_color(theme::border_strong()).text_size(px(12.5))
+                    .opacity(0.).group_hover(CHOOSER_ROW_GROUP, |s| s.opacity(1.)).child(tr_shared("whatsapp_contact_add", &[]))
             };
             let group = chat.group;
-            press(SharedString::from(format!("zap-chooser-{n}")), Look::Ghost).w_full().justify_between().px_2().py(px(6.)).disabled(on_list || a.saving)
+            press(SharedString::from(format!("zap-chooser-{n}")), Look::Ghost).group(CHOOSER_ROW_GROUP).w_full().justify_between().px_2().py(px(6.)).disabled(on_list || a.saving)
                 .child(div().flex_1().min_w_0().flex().items_center().gap(px(10.))
                     .child(avatar(&name, group, 26.))
                     .child(div().min_w_0().flex().flex_col()
