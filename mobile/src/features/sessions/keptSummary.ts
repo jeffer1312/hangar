@@ -19,6 +19,11 @@ function summaryOptions(session: Pick<AggSession, 'serverId' | 'name'>, options:
   return { ...options, coordination: true, waitingChildren: beta.waitingByParent[`${session.serverId}::${session.name}`] ?? 0 };
 }
 
+// "Aguardando N filhas" é estado vivo: não vira a linha guardada, que segue sendo a última resposta real.
+function waitingNow(session: Pick<AggSession, 'state' | 'awaiting_reply'>, options: RowSummaryOptions): boolean {
+  return !!options.coordination && (options.waitingChildren ?? 0) > 0 && shownState(session) === 'idle';
+}
+
 /** A linha é memoizada: assina o Beta e as filhas ativas da coordenadora para redesenhar quando mudam. */
 export function useCoordinationSummary(session: Pick<AggSession, 'serverId' | 'name'>): number {
   return useCoordinationBeta((st) => (st.enabledByServer[session.serverId] === true
@@ -40,7 +45,10 @@ export function setKeptSummaryCurrentTool(enabled: boolean): void {
  */
 export function readSessionSummary(session: AggSession, options: { current_tool: boolean }): RowSummary | null {
   if (session.state === 'dead' || isFallenSession(session)) return null;
-  return readRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, summaryOptions(session, options)), clearSignal(session));
+  const summaryOpts = summaryOptions(session, options);
+  const fresh = freshRowSummary(session, summaryOpts);
+  if (waitingNow(session, summaryOpts)) return fresh;
+  return readRowSummary(kept, rowSummaryKey(session), session.jsonl, fresh, clearSignal(session));
 }
 
 // Só o Antigravity volta a `jsonl: null` com `tracked: false` num `/clear`; nos outros é um vão passageiro.
@@ -58,7 +66,10 @@ export type TrackedSummarySession = Pick<
  * Atualiza o cache para uma sessão viva e devolve a segunda linha resultante.
  */
 export function keepSessionSummary(session: TrackedSummarySession, options: { current_tool: boolean }): RowSummary | null {
-  return keepRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, summaryOptions(session, options)), clearSignal(session));
+  const summaryOpts = summaryOptions(session, options);
+  const fresh = freshRowSummary(session, summaryOpts);
+  if (waitingNow(session, summaryOpts)) return fresh;
+  return keepRowSummary(kept, rowSummaryKey(session), session.jsonl, fresh, clearSignal(session));
 }
 
 /**
