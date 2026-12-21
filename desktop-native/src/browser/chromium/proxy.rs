@@ -345,6 +345,20 @@ mod tests {
         assert!(port.inject(json!({"method": "Runtime.consoleAPICalled", "sessionId": "C1", "params": {}})).is_some(), "cliente saiu: nada mais vai a ele");
     }
 
+    #[tokio::test]
+    async fn a_client_that_left_ends_the_wait_of_its_command() {
+        let (port, _reader) = Port::test();
+        let (answers, out) = async_channel::unbounded();
+        let proxy = Proxy { port, tap: 0, target: "T".into(), answers: answers.clone(), attached: None, contexts: Vec::new(), next_context: 1, closing: false };
+        let idle = answers.sender_count();
+        proxy.forward(json!(1), Some("C1".into()), "Page.captureScreenshot", json!({}));
+        assert_eq!(answers.sender_count(), idle + 1, "a espera segura a fila do cliente");
+        drop(out);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while answers.sender_count() > idle { tokio::task::yield_now().await; }
+        }).await.expect("a espera continuou depois da saida");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn new_page_and_close_reuse_the_visible_page() {
         let (port, reader) = Port::test();

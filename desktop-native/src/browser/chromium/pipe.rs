@@ -1415,6 +1415,16 @@ mod tests {
         assert_eq!(ids(&wire).len(), 1);
         drop(abandoned);
         assert!(ids(&wire).is_empty(), "quem desiste não deixa pedido para trás");
+        let late = cx.executor().spawn(wire.request(Some("S"), SHOT, json!({})));
+        for n in 0..SHOT_RESENDS {
+            cx.run_until_parked();
+            cx.executor().advance_clock(SHOT_RESEND * 2u32.pow(n));
+        }
+        cx.run_until_parked();
+        assert_eq!(ids(&wire).len() as u32, 1 + SHOT_RESENDS);
+        drop(late);
+        cx.run_until_parked();
+        assert!(ids(&wire).is_empty(), "nem depois do último reenvio");
     }
 
     #[test]
