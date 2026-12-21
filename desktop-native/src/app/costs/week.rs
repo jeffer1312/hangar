@@ -39,7 +39,13 @@ impl Hangar {
         let motion = (!cx.reduce_motion()).then_some(self.costs.shown);
         let now = chrono::Utc::now().timestamp() as f64;
         let list = div().flex().flex_col().gap(px(16.))
-            .children(accounts.iter().map(|a| week_account(a, now, rate, summed, &self.costs.week_open, toggle.clone(), motion)))
+            .children(accounts.iter().enumerate().map(|(i, a)| {
+                let renewal = renewal_of(a);
+                let since = renewal_button(i).on_click(cx.listener(move |this, _, _, cx| this.show_renewal(renewal.clone(), cx)));
+                let since = if i == 0 { popup::anchor(div().child(since), crate::tour::anchors::COSTS_WEEK_RENEWAL).into_any_element() }
+                    else { since.into_any_element() };
+                week_account(a, now, rate, summed, &self.costs.week_open, toggle.clone(), motion, since)
+            }))
             .when(!left.is_empty(), |el| el.child(hint_text(web_with("custos_limite_fora", &[("maquinas", left.join(", "))]))));
         popup::anchor(list, crate::tour::anchors::COSTS_WEEK)
     }
@@ -63,6 +69,14 @@ fn pace(pct: f64, start: f64, read: f64, now: f64, reset: f64) -> Option<Pace> {
     // Leitura velha com ritmo alto daria uma data já passada: o mais cedo é agora.
     let full = (read + (100. - pct).max(0.) / per_day * 86400.).max(now);
     Some(Pace { per_day, full: (full < reset).then_some(full), at_reset: (pct + per_day * (reset - read).max(0.) / 86400.).round() })
+}
+
+pub(crate) fn renewal_button(i: usize) -> Button {
+    Button::new(SharedString::from(format!("costs-week-renewal-{i}"))).outline().small().icon(IconName::Search).label(web("custos_limite_ver_desde"))
+}
+
+pub(super) fn renewal_of(a: &Value) -> Renewal {
+    Renewal { identity: a["id"].as_str().unwrap_or_default().to_owned(), label: account_name(a), start: a["inicio_ts"].as_f64().unwrap_or(0.) }
 }
 
 /// Uma conta já lida do JSON.
@@ -145,7 +159,7 @@ fn weekday(at: &chrono::DateTime<chrono::Local>) -> String {
 fn day(ts: f64) -> String { let at = local(ts); format!("{} {}", weekday(&at), at.format("%d/%m")) }
 
 /// Dia da semana, dd/mm e hora.
-fn day_time(ts: f64) -> String { web_with("custos_limite_dia_hora", &[("dia", day(ts)), ("hora", local(ts).format("%H:%M").to_string())]) }
+pub(super) fn day_time(ts: f64) -> String { web_with("custos_limite_dia_hora", &[("dia", day(ts)), ("hora", local(ts).format("%H:%M").to_string())]) }
 
 /// Hoje e amanhã pelo nome. A hora já vem decidida por quem chama: cheia sai sem minutos, fora dela com os minutos.
 fn when(ts: f64, now: f64) -> String {
@@ -187,14 +201,18 @@ fn icon_box(icon: IconName, color: Hsla) -> Div {
 }
 
 /// Uma conta: o resumo da semana, para onde foi o uso e quanto vale a cota.
+#[allow(clippy::too_many_arguments)]
 fn week_account(a: &Value, now: f64, rate: Option<f64>, machines: usize, open: &HashSet<String>, toggle: WeekToggle,
-    motion: Option<u64>) -> Div {
+    motion: Option<u64>, since: AnyElement) -> Div {
     let w = Week::of(a, now);
     div().flex().flex_col().gap(px(16.))
-        .child(overview(&w, a, machines, motion))
+        .child(overview(&w, a, machines, motion).child(div().flex().child(since)))
         .child(breakdown(&w, &a["uso"], rate))
         .children(worth(&w, &a["uso"], rate, Some((open, toggle))))
 }
+
+/// A miniatura da novidade do gasto desde a renovação: só o resumo da conta.
+pub(crate) fn week_overview(a: &Value, now: f64, motion: Option<u64>) -> Div { overview(&Week::of(a, now), a, 2, motion) }
 
 /// A miniatura da novidade: o resumo e quanto vale a cota.
 pub(crate) fn week_news(a: &Value, now: f64, rate: Option<f64>, motion: Option<u64>) -> Div {
@@ -202,10 +220,15 @@ pub(crate) fn week_news(a: &Value, now: f64, rate: Option<f64>, motion: Option<u
     div().flex().flex_col().gap(px(12.)).child(overview(&w, a, 2, motion)).children(worth(&w, &a["uso"], rate, None))
 }
 
+/// O nome da conta no cartão; sem rótulo, o do provedor.
+fn account_name(a: &Value) -> String {
+    let label = a["label"].as_str().unwrap_or_default();
+    if label.is_empty() { source_name(a["provedor"].as_str().unwrap_or_default()) } else { label.to_owned() }
+}
+
 fn overview(w: &Week, a: &Value, machines: usize, motion: Option<u64>) -> Div {
     let source = source_name(a["provedor"].as_str().unwrap_or_default());
-    let label = a["label"].as_str().unwrap_or_default();
-    let name = if label.is_empty() { source.clone() } else { label.to_owned() };
+    let name = account_name(a);
     let summed = if machines <= 1 { web("custos_limite_maquina_uma") } else { web_with("custos_limite_maquinas", &[("n", machines.to_string())]) };
     let head = div().flex().flex_wrap().items_center().justify_between().gap(px(10.))
         .child(div().flex().items_center().gap(px(8.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD)

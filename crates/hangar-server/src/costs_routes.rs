@@ -184,6 +184,39 @@ where
         .map_err(|_| FailureReason::WorkerJoin)?
 }
 
+/// O período "desde a renovação" de uma conta: `period=renovacao` com `inicio` (segundos) e `identidade` (o login,
+/// como no limite semanal). Sem os dois, o pedido vale como qualquer período desconhecido.
+const RENEWAL: &str = "renovacao";
+
+fn renewal(query: Option<&str>) -> Option<(f64, String)> {
+    if crate::auth::query_param(query, "period").as_deref() != Some(RENEWAL) { return None; }
+    let start = crate::auth::query_param(query, "inicio")?.parse::<f64>().ok().filter(|s| (0.0..=4.0e9).contains(s))?;
+    Some((start, crate::auth::query_param(query, "identidade").filter(|id| !id.is_empty())?))
+}
+
+/// O período pedido; um desconhecido (ou nenhum) é o relatório inteiro.
+fn period_of(query: Option<&str>) -> (String, Option<(f64, String)>) {
+    if let Some(renewal) = renewal(query) { return (RENEWAL.into(), Some(renewal)); }
+    let period = crate::auth::query_param(query, "period")
+        .filter(|p| p == "all" || report_costs::PERIODS.iter().any(|(key, _)| p == key))
+        .unwrap_or_else(|| "all".into());
+    (period, None)
+}
+
+fn renewal_applied(start: f64, identity: &str) -> report_costs::Applied {
+    report_costs::Applied { period: RENEWAL.into(), inicio: Some(start), identidade: Some(identity.into()) }
+}
+
+/// A conta é traduzida nesta máquina para as chaves de provedor dela, como no limite semanal.
+fn renewal_keys(state: &AppState, identity: &str) -> Result<Vec<String>, FailureReason> {
+    week::local_keys(identity, &codex_keys(state)?).map_err(|_| FailureReason::Accounts)
+}
+
+/// Um dia antes do instante: o `dia` do índice só serve de pré-filtro, o corte fino é pelo minuto.
+fn renewal_since(start: f64) -> String {
+    LocalTs(week::from_micros(start) - 86_400_000_000).day()
+}
+
 pub async fn costs(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
@@ -204,9 +237,7 @@ pub async fn costs(
             return *response;
         }
     };
-    let period = crate::auth::query_param(request.uri().query(), "period")
-        .filter(|p| p == "all" || report_costs::PERIODS.iter().any(|(key, _)| p == key))
-        .unwrap_or_else(|| "all".into());
+    let (period, renewal) = period_of(request.uri().query());
     // Outro valor (ou nenhum) é o relatório inteiro: cliente antigo e servidor antigo seguem iguais.
     let summary = crate::auth::query_param(request.uri().query(), "view").as_deref() == Some("summary");
     let worker = state.clone();
@@ -217,21 +248,30 @@ pub async fn costs(
         }
         let now = LocalTs(chrono::Utc::now().timestamp_micros());
         let labels = worker.costs.labels_key();
+        // As chaves entram na chave do cache: a pasta do Codex pode trocar de login sem mudar o índice.
+        let keys = renewal.as_ref().map(|(_, identity)| renewal_keys(&worker, identity)).transpose()?;
+        let mut route = vec![if summary { "costs-summary" } else { "costs" }.into(), period.clone(), now.day()];
+        if let (Some((start, identity)), Some(keys)) = (&renewal, &keys) { route.extend([start.to_string(), identity.clone(), keys.join(",")]); }
         let key = CacheKey {
             data_version: worker.costs.data_version(),
             pricing_generation: worker.costs.pricing().generation(),
             area_signature: worker.costs.areas().signature().into(),
             labels: labels.clone(),
-            route: vec![if summary { "costs-summary" } else { "costs" }.into(), period.clone(), now.day()],
+            route,
         };
+        let read = || match (&renewal, &keys) {
+            (Some((start, _)), Some(keys)) => {
+                let rows = worker.costs.read_costs(Some(&renewal_since(*start))).map_err(|error| error_reason(&error))?;
+                Ok(week::since(rows, keys, *start))
+            }
+            _ => worker.costs.read_costs(report_costs::since(&period, now).as_deref()).map_err(|error| error_reason(&error)),
+        };
+        let applied = renewal.as_ref().map(|(start, identity)| renewal_applied(*start, identity));
         if summary {
             let report = match worker.reports.get::<report_costs::SummaryReport>(&key) {
                 Some(report) => report,
                 None => {
-                    let rows = worker
-                        .costs
-                        .read_costs(report_costs::since(&period, now).as_deref())
-                        .map_err(|error| error_reason(&error))?;
+                    let rows = read()?;
                     let report = Arc::new(report_costs::build_summary(rows, &period, now, &worker.costs.pricing()));
                     worker.reports.insert(key, report.clone());
                     report
@@ -239,6 +279,7 @@ pub async fn costs(
             };
             let mut report = (*report).clone();
             report.usd_brl = worker.fx.usd_brl();
+            if applied.is_some() { report.applied = applied; }
             if !summary_finite(&report) {
                 return Err(FailureReason::NonFinite);
             }
@@ -248,10 +289,7 @@ pub async fn costs(
             Some(report) => report,
             None => {
                 // Ler usa Pricing internamente: só adquirir a tarifa depois da leitura.
-                let rows = worker
-                    .costs
-                    .read_costs(report_costs::since(&period, now).as_deref())
-                    .map_err(|error| error_reason(&error))?;
+                let rows = read()?;
                 let report = Arc::new(report_costs::build(rows, &period, now, &worker.costs.pricing(), &|key| {
                     labels.iter().find(|(name, _)| name == key).map(|(_, label)| label.clone())
                 }));
@@ -261,6 +299,7 @@ pub async fn costs(
         };
         let mut report = (*report).clone();
         report.usd_brl = worker.fx.usd_brl();
+        if applied.is_some() { report.applied = applied; }
         if !costs_finite(&report) {
             return Err(FailureReason::NonFinite);
         }
@@ -548,10 +587,8 @@ pub async fn usage(
             return *response;
         }
     };
-    let period = crate::auth::query_param(request.uri().query(), "period")
-        .filter(|p| p == "all" || report_costs::PERIODS.iter().any(|(key, _)| p == key))
-        .unwrap_or_else(|| "all".into());
-    let filters = usage_filters(request.uri().query());
+    let (period, renewal) = period_of(request.uri().query());
+    let mut filters = usage_filters(request.uri().query());
     let worker = state.clone();
     let result = blocking(move || {
         match worker.costs.prepare_blocking(fresh).map_err(|error| error_reason(&error))? {
@@ -564,10 +601,18 @@ pub async fn usage(
         let data_version = worker.costs.data_version();
         let origins = worker.skill_origins(&repo);
         let (origins_generation, origins_map) = origins.recent();
-        let since = report_costs::PERIODS.iter().find(|(p, _)| *p == period)
+        let mut since = report_costs::PERIODS.iter().find(|(p, _)| *p == period)
             .map(|(_, n)| LocalTs(now.0 - (n - 1) * 86_400_000_000).day());
+        if let Some((start, identity)) = &renewal {
+            let keys = renewal_keys(&worker, identity)?;
+            // Sem pasta da conta nesta máquina, a identidade crua não casa com conta nenhuma: relatório vazio, não o
+            // de todas as contas, que um filtro vazio daria.
+            filters.conta = if keys.is_empty() { vec![identity.clone()] } else { keys };
+            filters.desde = Some(week::from_micros(*start));
+            since = Some(renewal_since(*start));
+        }
         let filter_key = serde_json::to_string(&serde_json::json!([
-            ["conta", filters.conta], ["foco", filters.foco], ["modelo", filters.modelo],
+            ["conta", filters.conta], ["desde", filters.desde], ["foco", filters.foco], ["modelo", filters.modelo],
             ["plugin", filters.plugin], ["projeto", filters.projeto],
         ])).map_err(|_| FailureReason::Json)?;
         let route = vec!["uso".into(), period.clone(), now.day(),
@@ -595,6 +640,7 @@ pub async fn usage(
         };
         if worker.costs.repo().as_ref() != Some(&repo) { return Err(FailureReason::NoScopes); }
         let mut report = (*report).clone(); report.usd_brl = worker.fx.usd_brl();
+        if let Some((start, identity)) = &renewal { report.applied = Some(renewal_applied(*start, identity)); }
         if !usage_finite(&report) { return Err(FailureReason::NonFinite); }
         serde_json::to_vec(&report).map(Prepared::Body).map_err(|_| FailureReason::Json)
     })

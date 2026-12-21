@@ -115,6 +115,7 @@ mod work_review;
 mod whatsapp_readonly;
 mod whatsapp_draft;
 mod week_limit;
+mod costs_renewal;
 
 use std::{cell::Cell, time::{Duration, Instant}};
 use gpui_kit::*;
@@ -146,6 +147,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
     match name {
         "kimi-permissions" => Some(kimi_permissions::render),
         "limite-semanal" => Some(week_limit::render),
+        "custos-desde-renovacao" => Some(costs_renewal::render),
         "historico-compositor" => Some(composer_history::render),
         "assistente-motores" => Some(assistant_engines::render),
         "my-messages" => Some(my_messages::render),

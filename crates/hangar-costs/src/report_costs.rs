@@ -104,9 +104,15 @@ pub struct SessaoCusto {
     pub custo_regravado: f64,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Applied {
     pub period: String,
+    /// No período "desde a renovação": o instante (segundos) e a conta que o cliente pediu, ecoados para ele
+    /// descartar a resposta de outro pedido.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inicio: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identidade: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -398,7 +404,7 @@ pub fn build(mut rows: Vec<UsageRow>, period: &str, now: LocalTs, pricing: &Pric
         by_model: group(&rows, &costs, pricing, |row| pricing.canonizar(&row.model), None),
         by_kind: kinds.into(), rates, sem_tarifa: missing_rates, custo_sem_cache: full_cost,
         equivalente_cobrado: charged_equivalent as i64, anterior: previous,
-        applied: Some(Applied { period: period.into() }), usd_brl: None,
+        applied: Some(Applied { period: period.into(), ..Default::default() }), usd_brl: None,
         combos, sessoes: top_sessions(&rows, &costs, pricing),
     }
 }
@@ -446,6 +452,6 @@ pub fn build_summary(mut rows: Vec<UsageRow>, period: &str, now: LocalTs, pricin
         by_project: group(&rows, &costs, pricing, |row| row.project.clone(), None),
         by_model: group(&rows, &costs, pricing, |row| pricing.canonizar(&row.model), None),
         sem_tarifa: missing_rates, anterior: previous,
-        applied: Some(Applied { period: period.into() }), usd_brl: None,
+        applied: Some(Applied { period: period.into(), ..Default::default() }), usd_brl: None,
     }
 }

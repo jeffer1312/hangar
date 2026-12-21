@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useIsFocused, useRouter } from 'expo-router';
-import { custoDesconhecido, custoSemCacheDe, equivalenteDe, fillDayGaps, intlLocale, isFree, mergeReports, mergeUso, partirOcultos, precoParcial, tarifasPorModelo, type DimBucket } from '@hangar/core';
+import { PERIODO_RENOVACAO, custoDesconhecido, custoSemCacheDe, equivalenteDe, fillDayGaps, intlLocale, isFree, mergeReports, mergeUso, partirOcultos, precoParcial, tarifasPorModelo, type CostsWeekAccount, type DimBucket, type Renovacao } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
 import { Action, axisNumber, Bar, Card, Choice, Columns, compactNumber, Composition, Copy, Grid, number, Paged, percent, ReportFrame, ReportStatus, useChartColors, useReportSelection, useUsagePreferences } from './ReportUI';
 import { comparison, compactMoney, costView, dollars, dimensionBuckets, dimensions, filterCombos, groupCombos, monthForecast, outlierDays, rawTokens, setCostFilter, sumCombos, type CostFilter, type Dimension } from './costs-model';
 import { ForecastLine, KpiTile, Panel, RiseNumber, Ring, Segmented, SourceChips, SourceMark } from './CostsVisuals';
 import { useReports } from './useReports';
-import { WeekLimit } from './WeekLimit';
+import { RenewalBanner, WeekLimit, weekAccountName } from './WeekLimit';
+import { haptic } from '../../ui/haptics';
 import { useServers } from '../../stores/servers';
 import { Icon } from '../../ui/Icon';
 import { DEMO_BASE_URL } from '../../net/demo';
@@ -48,12 +49,43 @@ function ProjectRanking({ visible, buckets, cost, labelPrice, money, onSelect }:
   </Panel>;
 }
 
+// Escolha única à vista: a folha de filtros (busca, "limpar", caixas de marcar) não servia a um período só.
+function PeriodChips({ options, value, onChange }: { options: { key: string; label: string }[]; value: string; onChange: (key: string) => void }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  return <View accessibilityRole="radiogroup" accessibilityLabel={m.custos_periodo()} style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACE[2] }}>
+    {options.map((option) => {
+      const selected = option.key === value;
+      return <Pressable key={option.key} accessibilityRole="radio" accessibilityLabel={option.label} accessibilityState={{ checked: selected }}
+        onPress={() => { if (!selected) { haptic.selection(); onChange(option.key); } }}
+        style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: SPACE[3], borderRadius: RADIUS.full, borderWidth: 1,
+          borderColor: selected ? withAlpha(c.accent, 0.5) : c.border, backgroundColor: selected ? c.accentDim : c.inset }}>
+        <Text style={{ color: selected ? c.text : c.muted, fontSize: theme.base.text.xs, fontWeight: selected ? theme.base.weight.semibold : theme.base.weight.normal }}>{option.label}</Text>
+      </Pressable>;
+    })}
+  </View>;
+}
+
 export function CostsScreen() {
   const router = useRouter();
   const back = useCallback(() => router.back(), [router]);
   const openStats = useCallback(() => router.push('/stats' as never), [router]);
   const focused = useIsFocused();
-  const { period, own, selected } = useReportSelection();
+  const { period: chosenPeriod, own, selected } = useReportSelection();
+  // O período "desde a renovação" é desta tela: as Estatísticas seguem com o período escolhido.
+  const [renewal, setRenewal] = useState<(Renovacao & { label: string }) | null>(null);
+  const renewalQuery = renewal && { inicio: renewal.inicio, identidade: renewal.identidade };
+  const period = renewal ? PERIODO_RENOVACAO : chosenPeriod;
+  const scrollRef = useRef<ScrollView | null>(null);
+  const showRenewal = useCallback((account: CostsWeekAccount) => {
+    setRenewal({ inicio: account.inicio_ts, identidade: account.id, label: weekAccountName(account) });
+    scrollRef.current?.scrollTo({ y: 0, animated: true });
+  }, []);
+  const choosePeriod = (key: string) => {
+    if (key === PERIODO_RENOVACAO) return;
+    setRenewal(null);
+    useUsagePreferences.setState({ period: key });
+  };
   const [filter, setFilter] = useState<CostFilter>({});
   const [methodOpen, setMethodOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -71,14 +103,14 @@ export function CostsScreen() {
   const [compareDimension, setCompareDimension] = useState<Dimension>('provider');
   const [compareKeys, setCompareKeys] = useState<string[]>([]);
   const [compareMetric, setCompareMetric] = useState<'tokens' | 'cost'>('tokens');
-  const load = useReports('costs', selected, period, {}, focused);
+  const load = useReports('costs', selected, period, {}, focused, false, renewalQuery);
   const activeId = useServers((s) => s.activeId);
   // A demonstração não tem leitura de cota: o limite vem de um servidor de verdade.
   const real = own.filter((server) => server.baseUrl !== DEMO_BASE_URL);
   const weekServer = real.find((server) => server.id === activeId) ?? real[0];
   const report = mergeReports(load.parts, period).report;
   const areaServers = selected.filter((server) => !filter.servidor?.length || filter.servidor.includes(server.id));
-  const areaLoad = useReports('usage', areaServers, period, { projeto: filter.project ?? [], modelo: filter.model ?? [] }, focused);
+  const areaLoad = useReports('usage', areaServers, period, { projeto: filter.project ?? [], modelo: filter.model ?? [] }, focused, false, renewalQuery);
   const areas = mergeUso(areaLoad.parts, period).report;
   const areaOrder = ['front', 'back', 'banco', 'infra', 'docs', 'outros', 'conversa'];
   const orderedAreas = [...areas.by_area].filter((item) => rawTokens(item) > 0).sort((a, b) => {
@@ -107,7 +139,9 @@ export function CostsScreen() {
   const noCache = view.cross ? custoSemCacheDe(view.rows, rates) : activeFilter ? null : report.custo_sem_cache;
   const equivalent = view.cross ? equivalenteDe(view.rows, rates) : activeFilter ? null : report.equivalente_cobrado;
   const periodDays = ({ '1d': 1, '7d': 7, '30d': 30, '90d': 90 } as Record<string, number>)[period] ?? Math.max(1, report.by_day.length);
-  const periodLabel = ({ '1d': m.custos_periodo_1d(), '7d': m.custos_periodo_7d(), '30d': m.custos_periodo_30d(), '90d': m.custos_periodo_90d(), all: m.custos_periodo_tudo() } as Record<string, string>)[period];
+  const periodOptions = [['1d', m.custos_periodo_1d()], ['7d', m.custos_periodo_7d()], ['30d', m.custos_periodo_30d()], ['90d', m.custos_periodo_90d()], ['all', m.custos_periodo_tudo()],
+    ...(renewal ? [[PERIODO_RENOVACAO, m.custos_periodo_renovacao()]] : [])].map(([key, label]) => ({ key, label }));
+  const periodLabel = periodOptions.find((option) => option.key === period)?.label ?? period;
   const savingsKnown = noCache !== null && (noCache > 0 || freeOnly) && !unknownCost(total);
   // Servidor antigo não manda o custo por tipo da sessão: fica só o volume.
   const withCost = (text: string, value: number | undefined) => value === undefined ? text : `${text} · ${money(value)}`;
@@ -124,7 +158,7 @@ export function CostsScreen() {
   const now = new Date();
   const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   // A previsão precisa do mês até hoje e dos 7 dias da média no período carregado; sem combos, os dias não seguem o recorte.
-  const forecast = !unknownCost(total) && (view.cross || !activeFilter) && (period === 'all' || (periodDays >= 7 && now.getDate() <= periodDays)) ?monthForecast(view.days.map((d) => ({ key: d.key, cost: d.cost })), todayKey, period === '90d' || period === 'all') : null;
+  const forecast = !renewal && !unknownCost(total) && (view.cross || !activeFilter) && (period === 'all' || (periodDays >= 7 && now.getDate() <= periodDays)) ?monthForecast(view.days.map((d) => ({ key: d.key, cost: d.cost })), todayKey, period === '90d' || period === 'all') : null;
   const namesOfServers = new Map(own.map((s) => [s.id, s.label]));
   const labelOf = (dim: Dimension, key: string) => {
     if (dim === 'servidor') return namesOfServers.get(key) ?? key;
@@ -295,10 +329,11 @@ export function CostsScreen() {
   }
 
   const dayBucket = day ? view.days.find((item) => item.key === day) ?? { ...sumCombos([]), key: day } : undefined;
-  return <ReportFrame compact title={m.nav_custos()} back={back} sibling={m.uso_painel_titulo()} onSibling={openStats}>
+  return <ReportFrame compact title={m.nav_custos()} back={back} sibling={m.uso_painel_titulo()} onSibling={openStats} scrollRef={scrollRef}>
     <Copy muted>{`${periodLabel} · ${m.custos_somando_maquinas({ n: selected.length, m: own.length })}`}</Copy>
+    <PeriodChips options={periodOptions} value={period} onChange={choosePeriod} />
+    {renewal && <RenewalBanner label={renewal.label} start={renewal.inicio} onBack={() => choosePeriod('7d')} />}
     <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'space-between', gap: SPACE[2] }}>
-      <View><Choice label={m.custos_periodo()} triggerLabel={periodLabel} options={[['1d', m.custos_periodo_1d()], ['7d', m.custos_periodo_7d()], ['30d', m.custos_periodo_30d()], ['90d', m.custos_periodo_90d()], ['all', m.custos_periodo_tudo()]].map(([key, label]) => ({ key, label }))} values={[period]} max={1} closeOnSelect onChange={(keys) => { if (keys[0]) useUsagePreferences.setState({ period: keys[0] }); }} /></View>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1] }}><Segmented label={m.custos_moeda()} value={brl && validRate ? 'brl' : 'usd'} onChange={(value) => setBrl(value === 'brl')} options={[{ key: 'usd', label: 'USD' }, { key: 'brl', label: 'BRL', disabled: !validRate }]} /><Action label={m.custos_atualizar()} icon="RefreshCw" iconOnly onPress={() => { load.refresh(); areaLoad.refresh(); }} /></View>
     </View>
     <Action label={m.mobile_costs_filters()} accessibilityLabel={m.custos_filtros()} icon={filtersOpen ? 'ChevronDown' : 'ListFilter'} selected={filtersOpen} onPress={() => setFiltersOpen(!filtersOpen)} />
@@ -349,7 +384,7 @@ export function CostsScreen() {
         <KpiTile index={4} icon="Gauge" color={theme.tokens.status.warning} label={m.custos_custo_por_milhao()} value={raw && !unknownCost(total) ? money(total.cost / raw * 1e6) : '—'} caption={m.custos_por_milhao_novos({ valor: newTokens && !unknownCost(total) ? money(total.cost / newTokens * 1e6) : '—' })} />
         <KpiTile index={5} icon="Hourglass" color={theme.tokens.status.error} label={m.custos_cache_perdido()} value={report.cache_detalhado && !unknownCost(total) ? money(total.custo_regravado ?? 0) : '—'} caption={report.cache_detalhado ? m.custos_cache_perdido_pe({ tokens: compactNumber(total.regravado ?? 0) }) : m.custos_cache_sem_dado()} exact={<Copy muted>{m.custos_cache_perdido_ajuda()}</Copy>} />
       </View>
-      <WeekLimit server={weekServer} rate={brl && validRate ? report.usd_brl : null} focused={focused} />
+      <WeekLimit server={weekServer} rate={brl && validRate ? report.usd_brl : null} focused={focused} onRenewal={showRenewal} />
       {raw === 0 && <Copy>{activeFilter ? m.custos_sem_dados_recorte() : m.custos_sem_dados_periodo()}</Copy>}
       {renderDaily()}
       <Panel title={m.custos_para_onde_dolar()} icon="CircleDollarSign"><Copy muted>{m.custos_tipo_token_conta()}</Copy><Composition label={m.custos_para_onde_dolar()} items={costParts(total)} />{renderTypes(total)}{!!labelPrice(total) && <Copy muted>{labelPrice(total)}</Copy>}</Panel>
