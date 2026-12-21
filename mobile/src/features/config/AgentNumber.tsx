@@ -18,7 +18,7 @@ import { ContactSheet, SmallButton, WatchedCard, contactName, type ContactOption
 import { LiveCallStrip } from './LiveCallStrip';
 import { Button, Card, Check, Problem } from './WhatsAppParts';
 import { useSettingsColors, withAlpha } from './colors';
-import { useZapStore, zapErrorText, type ZapAct } from './zapStore';
+import { chainZapReads, useZapStore, zapErrorText, type ZapAct } from './zapStore';
 import { useServers } from '../../stores/servers';
 import { superficie } from '../../theme/superficie';
 import { Icon, type IconName } from '../../ui/Icon';
@@ -138,9 +138,8 @@ export function AgentNumber({ server }: { server: Server }) {
     if (!zap || !focused || !appActive || st.busy) return;
     if (!(zapJobRunning(zap) || view === 'pairing' || view === 'connected')) return;
     const wait = view === 'connected' && !zap.call ? ZAP_CALL_WATCH_MS : ZAP_POLL_MS;
-    // Intervalo, não disparo único: a leitura que falha não troca o zap e não reagendaria.
-    const t = setInterval(() => { void useZapStore.getState().pollZap(server); }, wait);
-    return () => clearInterval(t);
+    // Em cadeia, não disparo único: a leitura que falha não troca o zap, o efeito não reroda e a cadeia segue.
+    return chainZapReads(() => useZapStore.getState().pollZap(server), wait);
   }, [zap, view, focused, appActive, st.busy, server]);
 
   useEffect(() => {

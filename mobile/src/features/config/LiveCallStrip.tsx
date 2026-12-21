@@ -52,12 +52,12 @@ function Strip({ call, busy, onHangUp }: { call: ZapCall; busy: boolean; onHangU
 const styles = StyleSheet.create((theme) => ({
   // O cartão já separa por 8: com estas margens, fica a distância do desenho até o título e o texto.
   strip: {
-    flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingVertical: 10, paddingHorizontal: theme.base.space[3],
-    marginTop: 2, marginBottom: 2, borderRadius: 9, borderWidth: 1,
+    flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], paddingVertical: theme.base.space[2], paddingHorizontal: theme.base.space[3],
+    marginVertical: theme.base.space[0.5], borderRadius: theme.base.radius.sm, borderWidth: 1,
   },
   dot: { width: DOT, height: DOT },
   fill: { position: 'absolute', top: 0, left: 0, width: DOT, height: DOT, borderRadius: theme.base.radius.full },
-  flex: { flex: 1, minWidth: 0, gap: 2 },
+  flex: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
   title: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   detail: { fontSize: theme.base.text.xs, lineHeight: 18 },
 }));

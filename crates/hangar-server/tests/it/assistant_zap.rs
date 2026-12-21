@@ -14,7 +14,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,7 +33,7 @@ use hangar_assistant::{DispatchHandle, Dispatcher, Error, Host, HostFuture, MESS
 use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round_from};
 use hangar_server::assistant::zap::{
     AgentLedger, ApprovalDesk, FAILED_ROUND_RETRY, INBOX_RETRY, OwnerAsks, OwnerNotice, PendingAsk, QUIET_RECHECK, ROUND_FAILURES_MAX, ReplyFailure,
-    TEXT_MAX, WithZap, ZapBridge, forward_post, typing_delay,
+    TEXT_MAX, WithZap, ZapBridge, forward_post, typing_delay, AROUND_REPLY_TIMEOUT,
 };
 use hangar_server::claude_p::Output;
 use hangar_server::dream::cli::Failure;
@@ -103,6 +103,8 @@ struct Shared {
     occurrences: Mutex<Vec<Value>>,
     /// As que o primeiro `/agente/iniciar` acrescenta.
     occurrences_after_start: Mutex<Vec<Value>>,
+    /// A lida e o "digitando…" (`/api/conversas/…`) ficam sem resposta.
+    silent_chats: AtomicBool,
 }
 
 /// O `zap serve` de uma conta de agente: as fixtures do `zap-api` e as regras da fila que a ponte usa.
@@ -183,6 +185,11 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         path: parts.uri.path().to_owned(),
         body: if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).expect("corpo JSON") },
     };
+    if shared.silent_chats.load(Ordering::SeqCst) && call.path.starts_with("/api/conversas/") {
+        shared.calls.lock().unwrap().push(call);
+        shared.changed.notify_waiters();
+        return std::future::pending().await;
+    }
     let response = respond(&shared, &call, parts.uri.query().unwrap_or_default(), &parts.headers);
     shared.calls.lock().unwrap().push(call);
     shared.changed.notify_waiters();
@@ -863,6 +870,34 @@ async fn zap_reply_marks_the_chat_read_and_types_before_sending() {
     let sends = fake.calls_to("/agente/enviar");
     assert_eq!(sends.len(), 1, "{sends:?}");
     assert_eq!((&sends[0].body["para"], &sends[0].body["texto"]), (&Value::from(OTHER), &Value::from(text)));
+    s.bridge.disconnect().await;
+}
+
+/// O zap que não responde à lida nem ao "digitando…" não segura a resposta: cada ação desiste no prazo curto dela, e não
+/// no do envio, e a resposta sai depois da espera de escrever.
+#[tokio::test(start_paused = true)]
+async fn zap_reply_goes_out_when_the_read_and_the_typing_do_not_answer() {
+    let fake = FakeZap::start(vec![direct(18)]).await;
+    fake.shared.silent_chats.store(true, Ordering::SeqCst);
+    let (pause, mut waited, release) = gated_pause();
+    let s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    delivered(&s.bridge, 18, "H1").await;
+
+    let text = "Já te respondo.";
+    let bridge = s.bridge.clone();
+    let asked = tokio::time::Instant::now();
+    let reply = tokio::spawn(async move { bridge.reply("r1", &other_message(18, "H1"), text).await });
+    let wait = tokio::time::timeout(CEILING, waited.recv()).await.expect("a espera do digitando, antes do prazo do envio").expect("ponte viva");
+    assert_eq!(wait, typing_delay(text));
+    assert!(asked.elapsed() >= 2 * AROUND_REPLY_TIMEOUT, "a lida e o digitando esperaram o prazo deles: {:?}", asked.elapsed());
+    let chat = format!("/api/conversas/{}", OTHER.replace('@', "%40"));
+    assert_eq!((fake.calls_to(&format!("{chat}/lida")).len(), fake.calls_to(&format!("{chat}/digitando")).len()), (1, 1));
+
+    release.add_permits(1000);
+    let sent = tokio::time::timeout(CEILING, reply).await.expect("resposta a tempo").expect("tarefa da resposta");
+    assert!(sent.is_ok(), "{sent:?}");
+    assert_eq!(fake.calls_to("/agente/enviar").len(), 1);
     s.bridge.disconnect().await;
 }
 

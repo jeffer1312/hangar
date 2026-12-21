@@ -1,10 +1,15 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react';
+import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ZapCall } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { LiveCallStrip } from './LiveCallStrip';
+
+// O botão vem das partes da página, que puxam a moldura da tela (expo-router, expo-blur) e o cofre do aparelho: fora do
+// vitest, eles carregariam o react-native de verdade, que não passa pelo transformador.
+vi.mock('./Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
+vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {}, deleteItemAsync: async () => {} }));
 
 const start = '2026-12-21T14:00:00Z';
 const call: ZapCall = { contact: '5521991234567@s.whatsapp.net', name: 'Piterson', started_at: start, voice: 'gemini', mode: 'message' };

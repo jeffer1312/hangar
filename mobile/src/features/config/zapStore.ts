@@ -34,6 +34,18 @@ const codeOf = (e: unknown) => {
 };
 const statusOf = (e: unknown) => (e as { status?: unknown } | null)?.status;
 
+/** Relê em cadeia: a próxima leitura sai `wait` ms depois de a anterior terminar, tenha dado certo ou não. A leitura
+ *  lenta não é atropelada pela seguinte, que o `zapSeq` a faria descartar. Devolve o parar. */
+export function chainZapReads(read: () => Promise<unknown>, wait: number): () => void {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = () => {
+    timer = setTimeout(() => { void read().finally(() => { if (!stopped) arm(); }); }, wait);
+  };
+  arm();
+  return () => { stopped = true; clearTimeout(timer); };
+}
+
 /** A frase do código `zap_*` conhecido; a recusa do próprio zap (`zap_refused`, `zap_disconnect_refused`) chega com a
  *  frase dele no envelope; o resto (rede, prazo) fica com a mensagem do pedido. */
 export function zapErrorText(e: unknown): string {
@@ -124,26 +136,32 @@ export const useZapStore = create<ZapStore>((set, get) => {
     void getZapChats(s).then((r) => { if (same(s)) get().rememberNames(r.chats); }, () => undefined);
   };
 
-  // `follow`: com o número conectado e sem a lista, busca os nomes e a lista; o `load` busca os dois sempre.
-  const fetchZap = async (s: Server, follow: boolean) => {
+  // Com o número conectado e sem a lista, `follow` (a pessoa, a volta do app) busca os nomes e a lista; `poll` (a releitura
+  // de fundo) só na passagem para conectado e sem insistir na lista que falhou; `load` deixa os dois para o `load`. A
+  // falha do `poll` com o zap na tela não vira aviso: o pedido já a registrou no diário.
+  const fetchZap = async (s: Server, read: 'follow' | 'poll' | 'load') => {
     const n = ++zapSeq;
     try {
       const zap = await getZap(s);
       if (!same(s) || n !== zapSeq) return;
+      const before = get().zap;
+      const wasConnected = !!before && zapView(before) === 'connected';
       set({ zap, zapError: '', zapMissing: false });
       const view = zapView(zap);
-      if (follow && view === 'connected' && !get().allowed) { loadNames(s); void loadAllowed(s); }
+      const wantsList = read === 'follow' || (read === 'poll' && !wasConnected && !get().allowedError);
+      if (view === 'connected' && !get().allowed && wantsList) { loadNames(s); void loadAllowed(s); }
       if (view === 'connected') set({ unconfirmed: false });
     } catch (e) {
       if (!same(s) || n !== zapSeq) return;
+      if (read === 'poll' && get().zap) return;
       if (statusOf(e) === 404 && !codeOf(e)) set({ zapMissing: true, zapError: '' });
       else set({ zapError: zapErrorText(e), zapMissing: false });
     }
   };
 
-  const loadZap = (s: Server) => fetchZap(s, true);
+  const loadZap = (s: Server) => fetchZap(s, 'follow');
   // A releitura de fundo não insiste na lista de permitidos que falhou: quem tenta de novo é a pessoa.
-  const pollZap = (s: Server) => fetchZap(s, false);
+  const pollZap = (s: Server) => fetchZap(s, 'poll');
 
   return {
     ...blank({ id: '', label: '', baseUrl: '', token: '' } as Server),
@@ -164,7 +182,7 @@ export const useZapStore = create<ZapStore>((set, get) => {
       const settings = getAssistant(s).then((st) => { if (same(s)) set({ settings: st.settings, settingsError: '' }); }, (e: unknown) => {
         if (same(s)) set({ settingsError: zapErrorText(e) });
       });
-      await Promise.all([fetchZap(s, false), overview, settings]);
+      await Promise.all([fetchZap(s, 'load'), overview, settings]);
       const view = get().zap ? zapView(get().zap as ZapState) : null;
       if (view === 'connected') {
         loadNames(s);

@@ -505,8 +505,8 @@ pub(crate) fn call_card(voice: Option<CallVoice>, off: bool, live: Option<AnyEle
 /// A faixa verde da ligação no ar: a bolinha pulsando (`pulse`), com quem, o tempo, a voz e o modo, e o `hang_up`.
 fn live_call_strip(call: &ZapCall, now: i64, pulse: bool, hang_up: Button) -> Stateful<Div> {
     let (title, detail) = call_strip_text(call, now);
-    let green = theme::success();
-    let ring = pulse.then(|| div().absolute().top_0().left_0().size(px(9.)).rounded_full().bg(green)
+    let strip_tint = theme::success();
+    let ring = pulse.then(|| div().absolute().top_0().left_0().size(px(9.)).rounded_full().bg(strip_tint)
         .with_animation("zap-call-pulse", Animation::new(CALL_PULSE).repeat(), |el, t| {
             // O anel cresce e some em 70% da volta, e a bolinha fica parada no meio dele.
             let grow = (t / 0.7).min(1.);
@@ -514,9 +514,9 @@ fn live_call_strip(call: &ZapCall, now: i64, pulse: bool, hang_up: Button) -> St
             el.size(px(size)).top(px((9. - size) / 2.)).left(px((9. - size) / 2.)).opacity(0.55 * (1. - grow))
         }));
     div().id("zap-call-live").role(Role::Status).flex().items_center().gap_3().px_3().py(px(10.)).mb_1().rounded(px(9.))
-        .border_1().border_color(green.opacity(0.35)).bg(green.opacity(0.08))
+        .border_1().border_color(strip_tint.opacity(0.35)).bg(strip_tint.opacity(0.08))
         .child(div().relative().size(px(9.)).flex_shrink_0().children(ring)
-            .child(div().absolute().top_0().left_0().size(px(9.)).rounded_full().bg(green)))
+            .child(div().absolute().top_0().left_0().size(px(9.)).rounded_full().bg(strip_tint)))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).truncate().child(title))
             .child(div().text_xs().text_color(theme::muted()).child(detail)))
@@ -617,16 +617,29 @@ impl Hangar {
         run_no_window(&self.runtime, async move {
             if delay { tokio::time::sleep(wait).await; }
             api.server_read(&["zap"], &[], 15).await
-        }, cx, move |this: &mut Self, result, cx| this.zap_loaded(seq, result, cx));
+        }, cx, move |this: &mut Self, result, cx| this.zap_loaded(seq, delay, result, cx));
     }
 
-    fn zap_loaded(&mut self, seq: u64, result: Result<Value, Failure>, cx: &mut Context<Self>) {
+    /// A tela do número de agente está aberta: só nela a releitura segue.
+    fn zap_watching(&self) -> bool {
+        self.settings == Some(Page::WhatsApp) && self.whatsapp.tab == NumberTab::Agent && !self.window_tray.hidden
+    }
+
+    /// `follow`: a releitura de fundo, que não troca pela falha o estado que já está na tela.
+    fn zap_loaded(&mut self, seq: u64, follow: bool, result: Result<Value, Failure>, cx: &mut Context<Self>) {
         let a = &mut self.whatsapp.agent;
         if seq != a.state.seq { return; }
         a.reading = false;
         // Servidor anterior ao número de agente: sem a rota, a aba diz que falta atualizar.
         let result = result.map_err(|error| if error.status == Some(404) { tr("zap_old_server") } else { zap_failure(&error) })
             .and_then(|value| serde_json::from_value::<ZapState>(value).map_err(|_| tr("invalid_response")));
+        // Falha de acompanhamento: o estado da tela fica, a falha vai ao log, sem aviso, e a releitura segue.
+        if follow && a.state.ok().is_some() && let Err(error) = &result {
+            crate::log_line(&format!("[zap] releitura do número de agente falhou: {error}"));
+            let asked = a.qr_wanted || a.by_phone || a.awaiting_pair.is_some_and(|until| Instant::now() < until);
+            if a.state.ok().is_some_and(|state| should_poll_state(state, asked)) && self.zap_watching() { self.zap_read(true, cx); }
+            return;
+        }
         let was_connected = a.state.ok().map(agent_view) == Some(AgentView::Connected);
         let mut read_allowed = false;
         if let Ok(state) = &result {
@@ -657,7 +670,7 @@ impl Hangar {
             self.zap_read_allowed(cx);
             self.zap_search_chats(String::new(), false, cx);
         }
-        if poll && self.settings == Some(Page::WhatsApp) && self.whatsapp.tab == NumberTab::Agent && !self.window_tray.hidden { self.zap_read(true, cx); }
+        if poll && self.zap_watching() { self.zap_read(true, cx); }
         cx.notify();
     }
 

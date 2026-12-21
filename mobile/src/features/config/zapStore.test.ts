@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _limparEsfriamentoParaTestes, type Server, type WhatsappOverview, type ZapState } from '@hangar/core';
 import { disconnectZap, installZap, pairZapQr } from '@hangar/core';
-import { useZapStore } from './zapStore';
+import { chainZapReads, useZapStore } from './zapStore';
 
 const server: Server = { id: 'a', label: 'Casa', baseUrl: 'https://a.test', token: 'ta' };
 const zap = (extra: Partial<ZapState> = {}): ZapState => ({
@@ -78,6 +78,87 @@ describe('número de agente', () => {
     await vi.waitFor(() => expect(useZapStore.getState().zap?.job?.kind).toBe('install'), { timeout: 5_000 });
     expect(useZapStore.getState().actionError).toBe('');
     expect(useZapStore.getState().busy).toBeNull();
+  });
+});
+
+describe('releitura de fundo', () => {
+  it('a próxima leitura só sai depois de a anterior terminar, e a cadeia segue sem o zap mudar', async () => {
+    vi.useFakeTimers();
+    try {
+      const ends: Array<() => void> = [];
+      const read = vi.fn(() => new Promise<void>((end) => { ends.push(end); }));
+      const stop = chainZapReads(read, 1_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(read).toHaveBeenCalledTimes(1);
+      // A leitura mais lenta que o intervalo: nenhuma sai por cima dela.
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(read).toHaveBeenCalledTimes(1);
+      // Termina sem trocar nada, como a que falhou: a seguinte sai um intervalo depois.
+      ends[0]();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(read).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(read).toHaveBeenCalledTimes(2);
+      stop();
+      ends[1]();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('a falha com o zap na tela não vira aviso; sem zap, vira', async () => {
+    let fails = false;
+    serve({ 'GET /api/zap': () => (fails ? refusal('zap_unreachable', 502) : json(zap({ connected: false, number: null }))) });
+    useZapStore.getState().reset(server);
+    await useZapStore.getState().pollZap(server);
+    fails = true;
+    await useZapStore.getState().pollZap(server);
+    expect(useZapStore.getState()).toMatchObject({ zapError: '', zap: { connected: false } });
+
+    useZapStore.getState().reset({ ...server, id: 'outro' });
+    useZapStore.getState().reset(server);
+    await useZapStore.getState().pollZap(server);
+    expect(useZapStore.getState().zapError).not.toBe('');
+  });
+
+  it('na passagem do pareamento para conectado traz a lista uma vez, sem insistir na que falhou', async () => {
+    let state = zap({ connected: false, number: null });
+    let allowedFails = false;
+    let allowedReads = 0;
+    serve({
+      'GET /api/zap': () => json(state),
+      'GET /api/zap/allowed': () => {
+        allowedReads += 1;
+        return allowedFails ? refusal('zap_unreachable', 502) : json({ owner: '5521991234567@s.whatsapp.net', allowed: [], groups: [] });
+      },
+      'GET /api/zap/chats': () => json({ chats: [] }),
+    });
+    const store = () => useZapStore.getState();
+    store().reset(server);
+    await store().pollZap(server);
+    state = zap();
+    await store().pollZap(server);
+    await vi.waitFor(() => expect(store().allowed).not.toBeNull(), { timeout: 5_000 });
+    expect(allowedReads).toBe(1);
+
+    // A lista que falhou na passagem: nem a leitura seguinte nem outra passagem a repetem; a da pessoa repete.
+    store().reset({ ...server, id: 'outro' });
+    store().reset(server);
+    state = zap({ connected: false, number: null });
+    allowedFails = true;
+    allowedReads = 0;
+    await store().pollZap(server);
+    state = zap();
+    await store().pollZap(server);
+    await vi.waitFor(() => expect(store().allowedError).not.toBe(''), { timeout: 5_000 });
+    await store().pollZap(server);
+    state = zap({ connected: false, number: null });
+    await store().pollZap(server);
+    state = zap();
+    await store().pollZap(server);
+    expect(allowedReads).toBe(1);
+    await store().loadZap(server);
+    await vi.waitFor(() => expect(allowedReads).toBe(2), { timeout: 5_000 });
   });
 });
 

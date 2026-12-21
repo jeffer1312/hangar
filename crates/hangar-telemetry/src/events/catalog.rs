@@ -440,7 +440,7 @@ pub const WARN_CODES: &[&str] = &[
     "assistant_zap_state_unread", "assistant_zap_events_lagged", "assistant_zap_owner_unread", "assistant_zap_inbox_full",
     "assistant_zap_claim_failed", "assistant_zap_decision_reply_failed", "assistant_zap_gone", "assistant_zap_unknown_request",
     "assistant_zap_off_reply_failed", "assistant_zap_finish_failed", "assistant_zap_notify_failed", "agent_call_stop_failed",
-    "agent_call_file_left",
+    "agent_call_file_left", "assistant_zap_mark_read_failed", "assistant_zap_typing_failed", "assistant_zap_typing_off_failed",
 ];
 
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.
@@ -698,5 +698,5 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/zap", "zap"), ("/api/zap/install", "zap.install"), ("/api/zap/account", "zap.account"), ("/api/zap/update", "zap.update"),
     ("/api/zap/pair", "zap.pair"), ("/api/zap/disconnect", "zap.disconnect"), ("/api/zap/pause", "zap.pause"),
     ("/api/zap/resume", "zap.resume"), ("/api/zap/uninstall", "zap.uninstall"), ("/api/zap/allowed", "zap.allowed"),
-    ("/api/zap/chats", "zap.chats"),
+    ("/api/zap/chats", "zap.chats"), ("/api/zap/call/hangup", "zap.call.hangup"),
 ];
