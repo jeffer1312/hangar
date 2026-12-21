@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, Switch, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, Switch, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Stack } from 'expo-router';
 import { getCoordinationBeta, saveCoordinationBeta } from '@hangar/core';
@@ -108,12 +108,16 @@ export default function BetaSettings() {
                 </Pressable>
               ) : null}
             </View>
-            <Switch
-              value={enabled ?? false}
-              disabled={enabled === null || saving}
-              accessibilityLabel={m.native_settings_coordination_beta()}
-              onValueChange={toggle}
-            />
+            {enabled === null ? (
+              error ? null : <ActivityIndicator size="small" color={c.muted} accessibilityLabel={m.native_server_loading()} />
+            ) : (
+              <Switch
+                value={enabled}
+                disabled={saving}
+                accessibilityLabel={m.native_settings_coordination_beta()}
+                onValueChange={toggle}
+              />
+            )}
           </View>
         </View>
       )}

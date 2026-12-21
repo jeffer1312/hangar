@@ -9,6 +9,7 @@ import { parseNoticeIgnores } from '../features/notices/notices';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../features/workReview/summaries';
 import { clearBenchFeed, dropBenchFeed, setBenchFeed, staleBenchFeed } from '../features/bench/benchFeed';
 import { clearKeptRowSummaries, trackSessionSummaries } from '../features/sessions/keptSummary';
+import { useCoordinationBeta } from './coordinationBeta';
 import { applyAssistantEvent } from '../features/assistant/model';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { appStartedAt } from '../net/appStart';
@@ -647,6 +648,7 @@ function recompute(set: (p: Partial<SessionsState>) => void) {
     const slot = slots.get(s.id);
     if (slot?.sessions != null && slot.error !== 'offline') {
       answered.add(s.id);
+      if (!s.invite) useCoordinationBeta.getState().ensureLoaded(s);
       for (const session of slot.sessions) {
         if (hidden.has(`${s.id}::${session.name}`)) continue;
         // Sessão omitida por deduplicação global continua viva no segundo servidor: mantém e atualiza o resumo dela.

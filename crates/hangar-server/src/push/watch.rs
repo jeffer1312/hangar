@@ -497,7 +497,7 @@ impl Watch {
             }
         }
         // Resposta interna da coordenadora (`[coord-interno]`): suprime ANTES de consumir a série, para que
-        // o turno final posterior não caia no piso de 45 s nem perca a série após `SERIES_GAP`.
+        // o turno final posterior não caia no tempo mínimo de término nem perca a série após `SERIES_GAP`.
         let settled_reply = reply.as_deref().or_else(|| row.as_ref().and_then(|r| r.last_reply.as_deref()));
         if crate::coordination_beta::enabled(&self.st)
             && settled_reply.is_some_and(hangar_delegation::coord_marker::is_internal_reply)

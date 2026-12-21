@@ -5,7 +5,7 @@ onde: todos
 experimente: Ligue "Nova coordenação" em Configurações › Beta e abra uma conversa com sessões filhas.
 animacao: nova-coordenacao
 ancora: coord-float
-app: 7
+app: 8
 ---
 
 Quando uma sessão coordena filhas, ela passa a conferir o trabalho antes de responder a você, evitando eco e avisos intermediários no celular.

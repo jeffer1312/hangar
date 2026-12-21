@@ -1,6 +1,6 @@
 //! Pílula flutuante e painel de coordenação no canto inferior esquerdo da conversa (Beta "Nova coordenação").
-//! Segue o mockup aprovado: pílula 30 px / raio 15 px a 16 px da esquerda (54 px com MessageRail) e 10 px do fundo,
-//! expandindo para cima até 420×480 px com abas sublinhadas, barra de estado com "Abrir sessão", linha do tempo
+//! Segue o mockup aprovado: pílula no canto inferior esquerdo, desviando do MessageRail, que expande para cima
+//! com abas sublinhadas, barra de estado com "Abrir sessão", linha do tempo
 //! bilateral conectada por ícones circulares e interruptor "Mostrar tudo na conversa" por sessão.
 use super::*;
 use super::sidebar::Target;
@@ -124,7 +124,7 @@ fn outbound_child_call(event: &ChatEvent) -> Option<(String, String, OutboundKin
         _ => return None,
     };
     let input = event.tool_input.as_ref()?;
-    let raw_child = ["alvo", "nome", "session", "name", "sessao", "child", "filha"]
+    let raw_child = ["alvo", "nome", "session", "name", "child"]
         .iter()
         .find_map(|k| input.get(*k).and_then(|v| v.as_str()))
         .map(str::trim)
@@ -793,7 +793,7 @@ impl Hangar {
                     .child(chrome::small_icon(IconName::ExternalLink, 12., theme::accent_text()))
             }));
 
-        // Linha do tempo bilateral (.feed / .entry) com ícones circulares 21px e trilho vertical 1px.
+        // Linha do tempo bilateral (.feed / .entry): ícones circulares ligados por um trilho vertical contínuo.
         let total_rows = visible_items.len() + usize::from(streaming_body.is_some());
         let role_coord = tr_shared("coord_panel_role_coordinator", &[]);
 
@@ -1014,7 +1014,7 @@ impl Hangar {
                     )
             }));
 
-        // Rodapé (.switchrow): linha inteira clicável com interruptor estilo pílula 31×18px.
+        // Rodapé (.switchrow): linha inteira clicável com interruptor estilo pílula.
         let toggle_key = session_target.clone();
         let footer = div()
             .id("coord-toggle-show-all")
@@ -1109,11 +1109,11 @@ mod tests {
         let (left, bottom, _, _, _) = solve_panel_geometry(1200., 800., true, true, 0.);
         assert_eq!((left, bottom), (54., 56.));
 
-        // Em 728 px com plugin ocupando 520 px, sinaliza oclusão para oferecer "Minimizar plugin e abrir".
+        // Plugin alto numa janela baixa: sinaliza oclusão para oferecer "Minimizar plugin e abrir".
         let (_, _, _, _, occluded) = solve_panel_geometry(900., 728., false, true, 520.);
         assert!(occluded);
 
-        // Com plugin moderado (200 px), recalcula espaço disponível com 8 px de folga sem oclusão.
+        // Plugin moderado: recalcula o espaço disponível, com a folga, sem oclusão.
         let (_, _, _, h, occluded) = solve_panel_geometry(900., 728., false, true, 200.);
         assert!(!occluded);
         assert_eq!(h, 728. - 56. - (12. + 200. + 8.));

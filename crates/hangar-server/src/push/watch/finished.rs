@@ -349,9 +349,9 @@ mod tests {
         settled(&fake, "sid", 1000.0, 1060.0).await;
         assert!(fake.notices.lock().unwrap().is_empty(), "não dispara push em [coord-interno]");
         assert_eq!(fake.series.lock().unwrap().get("sid"), Some(&1000.0), "não consome a série");
-        assert!(fake.suppressed.lock().unwrap().contains("sid"), "marca supressão para liberar piso de 45s");
+        assert!(fake.suppressed.lock().unwrap().contains("sid"), "marca supressão para liberar o tempo mínimo");
 
-        // Simula nova série curta (10s < 45s) após SERIES_GAP > 30min com resposta final real.
+        // Série nova e curta, abaixo do tempo mínimo, depois do `SERIES_GAP`, com a resposta final real.
         fake.series.lock().unwrap().insert("sid".into(), 4000.0);
         *fake.idle_ts.lock().unwrap() = 4010.0;
         *fake.reply.lock().unwrap() = Some("Entrega final verificada.".into());

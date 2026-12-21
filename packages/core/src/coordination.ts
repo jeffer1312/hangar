@@ -156,7 +156,7 @@ function extractOutboundChildCall(
   if (short !== 'send' && short !== 'new_session' && short !== 'child_answer') return null;
   if (!ev.tool_input || typeof ev.tool_input !== 'object') return null;
   const input = ev.tool_input as Record<string, unknown>;
-  const rawChild = pickString(input, ['alvo', 'nome', 'session', 'name', 'sessao', 'child', 'filha']);
+  const rawChild = pickString(input, ['alvo', 'nome', 'session', 'name', 'child']);
   if (!rawChild) return null;
   const machine = short === 'new_session' && !rawChild.includes('::') ? pickString(input, ['machine']) : '';
   const child = machine ? `${machine}::${rawChild}` : rawChild;

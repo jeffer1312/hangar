@@ -28,7 +28,7 @@ mod central_widgets;
 mod claude_notices;
 mod cliproxy_wizard;
 mod notice_actions;
-mod nova_coordenacao;
+mod new_coordination;
 mod codex_activity;
 mod code_comments;
 mod compact_idle;
@@ -259,7 +259,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "ligacao-do-assistente" => Some(agent_call::render),
         "usage-card-by-harness" => Some(usage_card_harnesses::render),
         "bancada-de-agentes" => Some(bench::render),
-        "nova-coordenacao" => Some(nova_coordenacao::render),
+        "nova-coordenacao" => Some(new_coordination::render),
         _ => None,
     }
 }

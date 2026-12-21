@@ -14,7 +14,7 @@ const CLOSE_AT = 5.8;
 const STEPS = [OPEN_AT, CLOSE_AT];
 const STILL = OPEN_AT + 0.1;
 
-export function NovaCoordenacaoAnimation({ width }: { width: number }) {
+export function NewCoordinationAnimation({ width }: { width: number }) {
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
   const paused = useContext(WorkingMarkPaused);

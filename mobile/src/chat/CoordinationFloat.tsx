@@ -36,9 +36,9 @@ function childStateLabel(live: SessionInfo | undefined): string {
 }
 
 /**
- * Pílula flutuante discreta no canto inferior esquerdo (24 pt da borda esquerda, alvo de toque de 44 pt,
- * preservando o gesto de voltar do iOS e os controles inferiores direitos do MessageList) + folha inferior
- * até 82% da altura com abas sublinhadas, barra de estado com "Abrir sessão" e linha do tempo bilateral.
+ * Pílula flutuante discreta no canto inferior esquerdo, afastada da borda para preservar o gesto de voltar do iOS
+ * e longe dos controles inferiores direitos do MessageList, + folha inferior com abas sublinhadas, barra de estado
+ * com "Abrir sessão" e linha do tempo bilateral.
  */
 export const CoordinationFloat = memo(function CoordinationFloat({
   serverId,

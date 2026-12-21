@@ -102,7 +102,7 @@ impl Hangar {
         let max_dx = (vw - width - 2. * MARGIN).max(0.);
         let max_dy = (vh - top_base - 60.).max(0.);
         let (dx, dy) = (dx.clamp(-max_dx, 0.), dy.clamp(-top_base + 4., max_dy));
-        // Só colide com o painel de coordenação (420 px à esquerda) se a borda esquerda do plugin invadir essa faixa.
+        // Só colide com o painel de coordenação se a borda esquerda do plugin invadir a faixa dele.
         let float_left = vw - MARGIN - width + dx;
         if float_left > 480. { return 0.; }
         (top_base + dy + FLOAT_BAR + 200.).min(vh * 0.7)

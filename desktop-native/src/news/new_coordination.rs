@@ -210,7 +210,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         );
 
     div()
-        .id("news-nova-coordenacao")
+        .id("news-new-coordination")
         .relative()
         .w(width)
         .h(stage_h)

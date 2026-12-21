@@ -1,7 +1,8 @@
 import {
-  freshRowSummary, isFallenSession, keepRowSummary, pruneRowSummaries, readRowSummary, rowSummaryKey,
-  type AggSession, type KeptRowSummary, type RowSummary,
+  freshRowSummary, isFallenSession, keepRowSummary, pruneRowSummaries, readRowSummary, rowSummaryKey, shownState,
+  type AggSession, type KeptRowSummary, type RowSummary, type RowSummaryOptions,
 } from '@hangar/core';
+import { useCoordinationBeta } from '../../stores/coordinationBeta';
 
 // Última segunda linha exibida de cada sessão viva: evita que o card encolha e volte a crescer quando
 // atividade/rótulo/resposta some entre uma etapa e outra, inclusive quando a linha desmonta no scroll.
@@ -11,6 +12,13 @@ const kept = new Map<string, KeptRowSummary>();
 // Espelho puro da preferência `current_tool`, atualizado por `stores/rowOptions` para não acoplar
 // `stores/sessions` ao módulo nativo `prefs` (MMKV).
 let currentToolEnabled = false;
+// Filhas ligadas ativas por coordenadora (`servidor::nome`), recontadas a cada publicação da lista.
+const waitingChildren = new Map<string, number>();
+
+function summaryOptions(session: Pick<AggSession, 'serverId' | 'name'>, options: { current_tool: boolean }): RowSummaryOptions {
+  if (useCoordinationBeta.getState().enabledByServer[session.serverId] !== true) return options;
+  return { ...options, coordination: true, waitingChildren: waitingChildren.get(`${session.serverId}::${session.name}`) ?? 0 };
+}
 
 export function setKeptSummaryCurrentTool(enabled: boolean): void {
   if (!enabled && currentToolEnabled) {
@@ -26,7 +34,7 @@ export function setKeptSummaryCurrentTool(enabled: boolean): void {
  */
 export function readSessionSummary(session: AggSession, options: { current_tool: boolean }): RowSummary | null {
   if (session.state === 'dead' || isFallenSession(session)) return null;
-  return readRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, options), clearSignal(session));
+  return readRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, summaryOptions(session, options)), clearSignal(session));
 }
 
 // Só o Antigravity volta a `jsonl: null` com `tracked: false` num `/clear`; nos outros é um vão passageiro.
@@ -37,13 +45,14 @@ function clearSignal(session: Pick<AggSession, 'provider' | 'tracked'>): boolean
 export type TrackedSummarySession = Pick<
   AggSession,
   'serverId' | 'name' | 'state' | 'problema' | 'question' | 'label' | 'last_reply' | 'current_tool' | 'jsonl' | 'tracked' | 'provider'
+  | 'linked_by' | 'awaiting_reply'
 > & { outside?: unknown };
 
 /**
  * Atualiza o cache para uma sessão viva e devolve a segunda linha resultante.
  */
 export function keepSessionSummary(session: TrackedSummarySession, options: { current_tool: boolean }): RowSummary | null {
-  return keepRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, options), clearSignal(session));
+  return keepRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, summaryOptions(session, options)), clearSignal(session));
 }
 
 /**
@@ -58,6 +67,13 @@ export function trackSessionSummaries(
 ): void {
   const live = rows.filter((row) => row.state !== 'dead' && !isFallenSession(row));
   pruneRowSummaries(kept, live, answeredServerIds, knownServerIds);
+  waitingChildren.clear();
+  for (const row of live) {
+    const state = shownState(row);
+    if (!row.linked_by || (state !== 'working' && state !== 'awaiting_input')) continue;
+    const parent = `${row.serverId}::${row.linked_by}`;
+    waitingChildren.set(parent, (waitingChildren.get(parent) ?? 0) + 1);
+  }
   for (const row of live) {
     keepSessionSummary(row, options);
   }
