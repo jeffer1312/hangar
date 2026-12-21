@@ -242,9 +242,10 @@ pub fn is_loopback_cookie(cookie: &Value) -> bool {
 /// Sobe a cada gravação dos cookies do Ardia no perfil: o contexto remoto que leu o perfil antes dela lê de novo.
 pub(super) static ARDIA_WRITES: AtomicU64 = AtomicU64::new(0);
 
-/// Grava `cookies` num contexto do Chromium pelo endpoint do Browser (`None` = perfil padrão em disco).
-async fn set_context_cookies(browser: &Browser, context: Option<&str>, cookies: &[Value]) {
-    if cookies.is_empty() { return; }
+/// Grava `cookies` num contexto do Chromium pelo endpoint do Browser (`None` = perfil padrão em disco); devolve quantos
+/// o Chromium aceitou.
+async fn set_context_cookies(browser: &Browser, context: Option<&str>, cookies: &[Value]) -> usize {
+    if cookies.is_empty() { return 0; }
     let mut batch = json!({"cookies": cookies});
     if let Some(ctx) = context { batch["browserContextId"] = ctx.into(); }
     if let Err(err) = browser.call(None, "Storage.setCookies", batch).await {
@@ -257,7 +258,9 @@ async fn set_context_cookies(browser: &Browser, context: Option<&str>, cookies: 
         if written == 0 {
             eprintln!("[nav] cookies: falha ao gravar {} cookie(s) no contexto ({err})", cookies.len());
         }
+        return written;
     }
+    cookies.len()
 }
 
 /// A pasta Downloads e a de preparo deste processo (`downloads::staging_dirs`). Sem ela, o download é negado.
@@ -617,7 +620,11 @@ impl Browser {
     pub async fn mirror_cookies(self: &Rc<Self>, cookies: &[Value]) {
         let external: Vec<Value> = cookies.iter().filter(|c| !is_loopback_cookie(c)).cloned().collect();
         if external.is_empty() { return; }
-        set_context_cookies(self, None, &external).await;
+        let kept = set_context_cookies(self, None, &external).await;
+        if kept < external.len() {
+            // A aba já tem os cookies; o que o perfil recusou some ao reiniciar o app e não chega aos contextos remotos novos.
+            diary_line(&format!("[nav] cookies: {} de {} trazidos não ficaram no perfil do painel", external.len() - kept, external.len()));
+        }
         let contexts: Vec<_> = self.proxied.borrow().values().cloned().collect();
         for fut in contexts {
             if let Ok(ctx) = fut.await {

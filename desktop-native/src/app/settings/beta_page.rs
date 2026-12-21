@@ -239,12 +239,13 @@ impl Hangar {
                         let msg = if error.status == Some(404) { tr("settings_ardia_beta_server_old") } else { Hangar::fetch_failure(&error) };
                         let still_running = this.settings_ui.ardia_status.as_ref()
                             .is_some_and(|(c, s)| *c == connection && s.as_ref().is_some_and(ArdiaStatus::running));
-                        if matches!(op, ArdiaOp::Poll | ArdiaOp::Read) && error.status != Some(404) && still_running {
-                            // Falha transitória só no acompanhamento: mantém o progresso visível e registra no log.
-                            let line = format!("[ardia] acompanhamento da instalação falhou: {msg}");
+                        let known = this.settings_ui.ardia_status.as_ref().is_some_and(|(c, s)| *c == connection && s.is_some());
+                        if matches!(op, ArdiaOp::Poll | ArdiaOp::Read) && error.status != Some(404) && (still_running || known) {
+                            // Falha de acompanhamento com estado já na tela: ele fica, e a falha vai ao diário e ao log.
+                            let line = format!("[ardia] acompanhamento do Ardia falhou: {msg}");
                             eprintln!("{line}");
                             crate::log_line(&line);
-                            this.schedule_ardia_poll(connection, Duration::from_secs(3), cx);
+                            if still_running { this.schedule_ardia_poll(connection, Duration::from_secs(3), cx); }
                         } else {
                             if !matches!(op, ArdiaOp::Reconcile) {
                                 this.settings_ui.ardia_error = Some((connection, msg));
