@@ -681,6 +681,7 @@ fn dream_private_promotion_reuses_only_a_dream_revision_the_model_read() {
         updated_at: note.updated_at.to_rfc3339(),
         links: note.links.clone(),
         backlinks: note.backlinks.clone(),
+        truncated: false,
     };
     let promote = [ConsolidationAction::Promote {
         source_id: "inbox/ideia".into(),
@@ -1343,6 +1344,7 @@ fn dream_private_promotion_in_the_knowledge_layer_stays_in_the_source_topic() {
         updated_at: entry.updated_at.to_rfc3339(),
         links: Vec::new(),
         backlinks: Vec::new(),
+        truncated: false,
     };
     let sources = BTreeMap::from([(entry.id.clone(), source)]);
     let mut live = BTreeMap::from([(entry.id.clone(), entry)]);
