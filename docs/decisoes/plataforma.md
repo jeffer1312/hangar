@@ -983,6 +983,20 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   estado; ID fora do acervo ativo é 409 `dream_memory_changed`, como no `PUT /api/dream/project`. No
   status, `path` é a pasta que o registro da memória lembra, ou `null`.
   [Motivo](#projetos-novos-e-mudança-em-lote-no-sonho-17122026).
+- **A captura guarda conhecimento, não andamento; o Sonho junta as parecidas, aposenta o andamento e
+  varre o acervo antigo.** O andamento (PR, commit, tarefa concluída, espera, checkout, CI, pedido
+  enviado, rodada de revisão) fica só no resumo da sessão; `entries` é vazio por padrão (até 6) e só
+  recebe regra do dono, causa raiz e correção, gotcha de ambiente ou convenção durável. O modelo da
+  captura recebe até 20 notas ligadas ao lote (busca de texto pelos termos dos eventos, completada por
+  recentes), com o começo do corpo; `topic` igual ao ID de uma delas, com ou sem a pasta, atualiza
+  essa nota no tipo dela, e a nota que veio cortada recebe o texto novo no fim. No Sonho de projeto,
+  cada pendente (mais novas primeiro) entra com as parecidas pelo título e, com o índice por
+  significado completo, pelos vetores já gravados, sem chamada nova; 32 notas e 48 KB da rodada ficam
+  para a faxina, que anda por `ProjectState.sweep` na ordem dos IDs e só começa uma passada numa
+  rodada com pendentes. Resumo de sessão entra cortado em 4 KB e não recebe mesclagem. A op `retire`
+  aposenta como superada, com o motivo no corpo, e o Desfazer da rodada a devolve; nota fixada e
+  resumo de sessão viram sugestão. `elevate` para a Pessoal só leva regra do dono escrita como regra
+  curta. [Medição](#captura-enxuta-e-faxina-do-sonho-21122026).
 - **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada no motor da vez, enxuto, e só lê
   as integrações.** Os motores são a lista em ordem de `Settings::engines` (provedor, conta, modelo; modelo vazio é o
   padrão do motor) ou, sem lista, a ordem automática: as contas Claude de `claude_p::order`, depois as Codex e as
@@ -1363,6 +1377,33 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Captura enxuta e faxina do Sonho (21/12/2026)
+
+Medido nos dados do dono em 20 e 21/12: a captura automática (a cada pausa de 120 s) criava cerca de
+195 notas por dia, 33% delas andamento ("PR #1120 mesclado", "Tarefa 12 commitada (1d3fa37)",
+"Checkout local não foi atualizado", "Pedido de merge enviado ao Junior"), e repetia o mesmo título em
+nota, solução e decisão (a regra de não compilar no meio estava em 4 decisões). Das 1084 notas do
+projeto hangar nenhuma estava superada, e só 79 de cerca de 2300 notas foram lidas por agentes em 6
+dias. Causas no código: o prompt aceitava "progresso relevante" e sugeria de 0 a 6 entradas; as notas
+mostradas ao modelo eram as fixadas e as mais recentes (`search("", 40)`), sem relação com a conversa,
+sem corpo e com resumos ocupando vagas; o ID mostrado devolvido como `topic` virava
+`solutions/solutions-x`, e trocar o tipo mudava a pasta, criando outra nota; no Sonho, as pendentes
+mais antigas ocupavam as 128 notas e os 192 KB da rodada, sem busca por parecidas, então a duplicata
+antiga quase nunca entrava junto da nova, e não havia como aposentar andamento sem uma nota que o
+substituísse. O `elevate` levava à Pessoal até relato de incidente de um projeto (a nota sobre
+`index.lock`, com histórico e datas).
+
+Decisões: as da regra vigente. O teto de 6 entradas ficou, porque o problema é o que entra, não o
+número. A nota candidata cortada em 300 bytes recebe o texto novo no fim, em vez de ser reescrita, para
+o modelo não apagar o que não viu. A faxina reserva parte da rodada porque, com as pendentes do dia, a
+sobra seria zero. Com a reserva, uma rodada com pendentes varre ao menos 11 notas antigas (grupos de
+até 3) e uma sem pendentes, até 128.
+
+Limites: o Desfazer não volta o cursor da faxina, e as notas daquela parte só voltam na passada
+seguinte; nota equivalente já na Pessoal recebe `supersede` da nota do projeto, sem o Sonho reescrever
+a da camada; os vizinhos por vetor não têm teste automatizado (o teste da seleção cobre a busca de
+texto).
 
 ## Número de agente do WhatsApp pelo zap (20/12/2026)
 
