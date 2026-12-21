@@ -647,7 +647,7 @@ impl Hangar {
             return;
         };
         let Some((api, body)) = self.assistant.machines.iter().find(|m| m.key == key)
-            .and_then(|m| Some((m.api.clone(), settings_body(m.api_level, m.status.ready().map(|s| &s.settings), patch)?))) else {
+            .and_then(|m| Some((m.api.clone(), settings_body(m.effective_api_level(), m.status.ready().map(|s| &s.settings), patch)?))) else {
             return self.finish_write(key, Err(tr("assistant_err_settings_unread")), cx);
         };
         run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(body), TIMEOUT).await }, cx,
@@ -723,7 +723,7 @@ impl Hangar {
         if on {
             let Some(machine) = self.page_machine() else { return then(self, Err(tr("assistant_err_no_machine")), window, cx) };
             let Some((beta, body)) = machine.status.ready()
-                .and_then(|s| Some((s.settings.beta, settings_body(machine.api_level, Some(&s.settings), json!({ "enabled": true }))?))) else {
+                .and_then(|s| Some((s.settings.beta, settings_body(machine.effective_api_level(), Some(&s.settings), json!({ "enabled": true }))?))) else {
                 return then(self, Err(tr("assistant_err_settings_unread")), window, cx);
             };
             let api = machine.api.clone();
@@ -736,7 +736,7 @@ impl Hangar {
         } else {
             let targets: Vec<(String, Api, Option<Value>)> = self.assistant.machines.iter()
                 .filter_map(|m| m.status.ready().filter(|s| s.settings.enabled)
-                    .map(|s| (m.label.clone(), m.api.clone(), settings_body(m.api_level, Some(&s.settings), json!({ "enabled": false })))))
+                    .map(|s| (m.label.clone(), m.api.clone(), settings_body(m.effective_api_level(), Some(&s.settings), json!({ "enabled": false })))))
                 .collect();
             // A que não respondeu não dá para desligar nem conferir: lá ele pode continuar ligado.
             let mut unchecked = unreachable_machines(&self.assistant.machines);
@@ -772,14 +772,14 @@ impl Hangar {
         if self.assistant_switching() { return; }
         let Some((owner, owner_label, carried, off, back)) = self.assistant_owner().and_then(|m| {
             let settings = &m.status.ready()?.settings;
-            let body = |patch: Value| settings_body(m.api_level, Some(settings), patch);
+            let body = |patch: Value| settings_body(m.effective_api_level(), Some(settings), patch);
             Some((m.api.clone(), m.label.clone(), settings.clone(), body(json!({ "enabled": false }))?, body(json!({ "enabled": true }))?))
         }) else { return };
         let Some((api, beta, label, on)) = self.assistant.machines.iter().find(|m| m.key == to).and_then(|m| {
             let status = m.status.ready()?;
             let mut patch = carried_settings(&carried, &status.settings);
             patch["enabled"] = json!(true);
-            Some((m.api.clone(), status.settings.beta, m.label.clone(), settings_body(m.api_level, Some(&status.settings), patch)?))
+            Some((m.api.clone(), status.settings.beta, m.label.clone(), settings_body(m.effective_api_level(), Some(&status.settings), patch)?))
         }) else { return };
         self.assistant.busy.insert("move".into());
         self.assistant.page.touch(Field::Move);

@@ -111,6 +111,22 @@ impl Machine {
     fn supports_watched_channels(&self) -> bool {
         self.api_level.map_or(self.capabilities.watched_channels, |level| level >= hangar_api::assistant::WATCHED_API)
     }
+
+    /// Piso mínimo de API comprovado pelos campos presentes no JSON de `GET /api/assistant` quando
+    /// `GET /api/client-api` ainda não respondeu. Todos os campos checados nasceram após `PATCH_API` (48),
+    /// evitando reenvio do corpo inteiro em cache que poderia sobrescrever edições de outro aparelho.
+    fn effective_api_level(&self) -> Option<u32> {
+        if let Some(level) = self.api_level {
+            return Some(level);
+        }
+        let c = self.capabilities;
+        [
+            c.effort.then_some(hangar_api::assistant::EFFORT_API),
+            c.engines.then_some(hangar_api::assistant::ENGINES_API),
+            c.watched_channels.then_some(hangar_api::assistant::WATCHED_API),
+            c.quota_ceiling.then_some(hangar_api::assistant::QUOTA_API),
+        ].into_iter().flatten().max()
+    }
 }
 
 /// Escolhe a dona entre as máquinas prontas. Enquanto outras máquinas ainda respondem:
@@ -786,16 +802,24 @@ impl Hangar {
         let Some(owner) = self.assistant_owner() else { return };
         let (key, api) = (owner.key.clone(), owner.api.clone());
         run_no_window(&self.runtime, async move { api.server_read(&["assistant"], &[], 8).await }, cx, move |this: &mut Self, result, cx| {
-            let Ok(value) = result else { this.assistant.status_stale = true; return };
+            let is_current_owner = this.assistant.owner.as_deref() == Some(key.as_str());
+            let Ok(value) = result else {
+                if is_current_owner { this.assistant.status_stale = true; }
+                return;
+            };
             let caps = SettingsCapabilities::from_status_json(&value);
-            let Ok(status) = serde_json::from_value::<Status>(value) else { this.assistant.status_stale = true; return };
-            this.assistant.status_stale = false;
+            let Ok(status) = serde_json::from_value::<Status>(value) else {
+                if is_current_owner { this.assistant.status_stale = true; }
+                return;
+            };
             let off = !status.settings.active();
             if let Some(m) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
                 m.status = Probe::Ready(status);
                 m.capabilities = caps;
             }
             this.reapply_pending_writes(&key);
+            if !is_current_owner { return; }
+            this.assistant.status_stale = false;
             // Desligada por fora (outra tela, outra máquina): a escolha da dona recomeça.
             if off { this.assistant.owner = None; this.assistant_settle_owner(cx); }
         });
@@ -966,8 +990,11 @@ impl Hangar {
                 match result {
                     Ok(value) => {
                         this.drop_assistant_attachments(&ids, window, cx);
-                        if let Ok(message) = serde_json::from_value::<Message>(value)
-                            && let Some(Ok(list)) = this.assistant.messages.value.as_mut() && !list.iter().any(|m| m.id == message.id) {
+                        if this.assistant.owner == owner
+                            && let Ok(message) = serde_json::from_value::<Message>(value)
+                            && let Some(Ok(list)) = this.assistant.messages.value.as_mut()
+                            && !list.iter().any(|m| m.id == message.id)
+                        {
                             Rc::make_mut(list).push(message);
                             this.assistant.scroll.scroll_to_bottom();
                         }
@@ -2047,11 +2074,17 @@ mod tests {
         assert!(m.supports_effort());
         assert!(m.supports_quota());
         assert!(m.supports_watched_channels());
+        assert_eq!(m.effective_api_level(), Some(hangar_api::assistant::EFFORT_API));
+
+        // Sem `effort`, mas com `engines`: piso inferido continua >= PATCH_API (48).
+        m.capabilities = SettingsCapabilities::from_status_json(&json!({ "settings": { "engines": [] } }));
+        assert_eq!(m.effective_api_level(), Some(hangar_api::assistant::ENGINES_API));
 
         // Com `api_level` conhecido abaixo do limite, a versão explícita prevalece.
         m.api_level = Some(56);
         assert_eq!(m.supports_engines(), Some(false));
         assert!(!m.supports_effort());
+        assert_eq!(m.effective_api_level(), Some(56));
 
         // Servidor antigo sem os campos no JSON e sem `client-api`: não libera recursos inexistentes.
         let mut old = machine("velho", true, true);
@@ -2060,6 +2093,7 @@ mod tests {
         assert!(!old.supports_effort());
         assert!(!old.supports_quota());
         assert!(!old.supports_watched_channels());
+        assert_eq!(old.effective_api_level(), None);
     }
 
     #[test]
