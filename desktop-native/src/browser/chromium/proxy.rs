@@ -113,7 +113,11 @@ impl Proxy {
     /// Repassa sem esperar: a resposta entra na fila quando chegar, e o comando seguinte já pode sair.
     fn forward(&self, id: Value, session: Option<String>, method: &str, params: Value) {
         let (call, answers) = (self.port.call(session.as_deref(), method, params), self.answers.clone());
-        tokio::spawn(async move { let _ = answers.send(reply(&id, session.as_deref(), call.await)).await; });
+        tokio::spawn(async move {
+            // O cliente saiu: largar a espera solta os pedidos de print que ninguém vai ler.
+            let result = tokio::select! { result = call => result, () = answers.closed() => return };
+            let _ = answers.send(reply(&id, session.as_deref(), result)).await;
+        });
     }
 
     async fn command(&mut self, v: Value) {
