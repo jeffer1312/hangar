@@ -35,44 +35,42 @@ jobs:
             exit 0
           fi
 
+          # Os pacotes são os de `PINNED_SHA256`, com a versão trocada pela nova.
+          declare -A digests
+          while read -r name digest; do digests[$name]=$digest; done \
+            < <(jq -r '.assets[] | "\(.name) \(.digest // "")"' <<<"$release")
           problems=()
           pinned_lines=()
-          for name in "Ardia-$latest-linux-x64.tar.xz" "Ardia-$latest-linux-arm64.tar.xz" "Ardia-$latest.zip" \
-            "Ardia-$latest-x86_64.zip" "Ardia-$latest-windows-x64-setup.exe" "Ardia-$latest-windows-arm64-setup.exe" \
-            "ardia-cli-$latest-linux-x64.tar.gz" "ardia-cli-$latest-linux-arm64.tar.gz"; do
-            digest=$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .digest // empty' <<<"$release")
+          while read -r pinned_name; do
+            name=${pinned_name//$pinned/$latest}
+            digest=${digests[$name]:-}
             if [ -z "$digest" ]; then
               problems+=("$name não está na release (ou está sem SHA-256)")
             else
               pinned_lines+=("    (\"$name\", \"${digest#sha256:}\"),")
             fi
-          done
+          done < <(sed -n '/^const PINNED_SHA256/,/^];/p' crates/hangar-server/src/ardia/install.rs | grep -oP '^\s*\("\K[^"]+')
 
           # O pacote Linux x64 extraído tem de ter o que `find_ardia_payload_dir` e `find_bundled_cli_dir` procuram.
-          pkg="Ardia-$latest-linux-x64.tar.xz"
-          digest=$(jq -r --arg n "$pkg" '.assets[] | select(.name == $n) | .digest // empty' <<<"$release")
-          if [ -n "$digest" ]; then
+          check_linux_package() {
+            local pkg="Ardia-$latest-linux-x64.tar.xz" work dir payload=""
+            local digest=${digests[$pkg]:-}
+            [ -n "$digest" ] || return 0
             work=$(mktemp -d)
             mkdir "$work/x"
-            if ! curl -fsSL -o "$work/pkg" "https://github.com/ardia-browser/ardia/releases/download/v$latest/$pkg"; then
-              problems+=("não consegui baixar $pkg")
-            elif [ "sha256:$(sha256sum "$work/pkg" | cut -d' ' -f1)" != "$digest" ]; then
-              problems+=("SHA-256 de $pkg não bate com o da release")
-            elif ! tar -xJf "$work/pkg" -C "$work/x"; then
-              problems+=("não consegui extrair $pkg com tar -xJf")
-            else
-              payload=""
-              for dir in "$work/x" "$work/x/lib/ardia" "$work/x"/*/ "$work/x"/*/lib/ardia; do
-                if [ -f "$dir/ardia" ]; then payload=$dir; break; fi
-              done
-              if [ -z "$payload" ]; then
-                problems+=("o executável ardia saiu das pastas que o instalador procura")
-              else
-                [ -f "$payload/VERSION" ] || problems+=("não há VERSION ao lado do executável")
-                [ -f "$payload/cli/ardia-cli-install.sh" ] || problems+=("não há cli/ardia-cli-install.sh ao lado do executável")
-              fi
-            fi
-          fi
+            curl -fsSL -o "$work/pkg" "https://github.com/ardia-browser/ardia/releases/download/v$latest/$pkg" \
+              || { problems+=("não consegui baixar $pkg"); return; }
+            [ "sha256:$(sha256sum "$work/pkg" | cut -d' ' -f1)" = "$digest" ] \
+              || { problems+=("SHA-256 de $pkg não bate com o da release"); return; }
+            tar -xJf "$work/pkg" -C "$work/x" || { problems+=("não consegui extrair $pkg com tar -xJf"); return; }
+            for dir in "$work/x" "$work/x/lib/ardia" "$work/x"/*/ "$work/x"/*/lib/ardia; do
+              if [ -f "$dir/ardia" ]; then payload=$dir; break; fi
+            done
+            [ -n "$payload" ] || { problems+=("o executável ardia saiu das pastas que o instalador procura"); return; }
+            [ -f "$payload/VERSION" ] || problems+=("não há VERSION ao lado do executável")
+            [ -f "$payload/cli/ardia-cli-install.sh" ] || problems+=("não há cli/ardia-cli-install.sh ao lado do executável")
+          }
+          check_linux_package
 
           {
             echo "## Ardia $latest saiu; o Hangar instala o $pinned"

@@ -49,7 +49,7 @@ pub enum Step {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Installed { tag: String },
+    Installed,
     CliInstalled,
 }
 
@@ -79,7 +79,7 @@ impl jobs::Step for Step {
 impl jobs::Outcome for Outcome {
     fn name(&self) -> &'static str {
         match self {
-            Self::Installed { .. } => "installed",
+            Self::Installed => "installed",
             Self::CliInstalled => "cli_installed",
         }
     }
@@ -186,7 +186,7 @@ async fn run_install(
         let extract_result = install_browser_archive(home, hangar_dir, PINNED_VERSION, &archive_path).await;
         let _ = tokio::fs::remove_file(&archive_path).await;
         extract_result?;
-        Outcome::Installed { tag: format!("v{PINNED_VERSION}") }
+        Outcome::Installed
     };
 
     run_cli_and_skills(home, hangar_dir, &progress).await?;
@@ -332,13 +332,7 @@ async fn install_bundled_cli(home: &Path, cli_dir: &Path) -> Result<(), Failure>
 #[cfg(target_os = "linux")]
 async fn install_cli_from_release(home: &Path, hangar_dir: &Path) -> Result<(), Failure> {
     let client = http_client()?;
-    let version = PINNED_VERSION;
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        other => return Err(Failure::new("ardia_unsupported_platform", format!("arquitetura não suportada: {other}"))),
-    };
-    let asset_name = format!("ardia-cli-{version}-linux-{arch}.tar.gz");
+    let asset_name = cli_asset_name(std::env::consts::ARCH, PINNED_VERSION)?;
     let (url, expected_sha) = pinned_asset(&asset_name)?;
 
     let tmp_dir = detect::managed_root(hangar_dir).join("tmp");
@@ -349,8 +343,8 @@ async fn install_cli_from_release(home: &Path, hangar_dir: &Path) -> Result<(), 
     download_verified(&client, &url, &tar_path, expected_sha).await?;
 
     let cli_home = home.join(".local/share/ardia/cli");
-    let dest = cli_home.join(version);
-    let staging = cli_home.join(format!("{version}.partial"));
+    let dest = cli_home.join(PINNED_VERSION);
+    let staging = cli_home.join(format!("{PINNED_VERSION}.partial"));
     remove_dir_blocking(&staging).await;
     tokio::fs::create_dir_all(&staging)
         .await
@@ -634,6 +628,16 @@ pub(crate) fn browser_asset_name(os: &str, arch: &str, version: &str) -> Result<
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn cli_asset_name(arch: &str, version: &str) -> Result<String, Failure> {
+    let arch = match arch {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => return Err(Failure::new("ardia_unsupported_platform", format!("arquitetura não suportada: {other}"))),
+    };
+    Ok(format!("ardia-cli-{version}-linux-{arch}.tar.gz"))
+}
+
 /// Endereço e SHA-256 de um pacote da versão fixada.
 fn pinned_asset(name: &str) -> Result<(String, &'static str), Failure> {
     let sha = PINNED_SHA256
@@ -706,7 +710,7 @@ async fn download_verified(client: &Client, url: &str, dest: &Path, expected_sha
         return Err(Failure::new("ardia_write_failed", format!("falha ao gravar download: {e}")));
     }
     drop(file);
-    let actual = hex_lower(hasher.finish().as_ref());
+    let actual = hangar_managed_binary::hex::encode(hasher.finish().as_ref());
     if actual != expected_sha {
         let _ = tokio::fs::remove_file(&partial).await;
         return Err(Failure::new("ardia_hash_mismatch", format!("SHA-256 divergente (esperado {expected_sha}, obtido {actual})")));
@@ -737,16 +741,7 @@ fn sha256_file(path: &Path) -> Result<String, Failure> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hex_lower(hasher.finish().as_ref()))
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
+    Ok(hangar_managed_binary::hex::encode(hasher.finish().as_ref()))
 }
 
 /// Estado atual sem iniciar nenhuma tarefa, para checar em testes.
@@ -786,7 +781,7 @@ mod tests {
     fn every_package_of_the_pinned_version_has_a_sha256() {
         let platforms = [("linux", "x86_64"), ("linux", "aarch64"), ("macos", "aarch64"), ("macos", "x86_64"), ("windows", "x86_64"), ("windows", "aarch64")];
         let browsers = platforms.map(|(os, arch)| browser_asset_name(os, arch, PINNED_VERSION).unwrap());
-        let clis = ["x64", "arm64"].map(|arch| format!("ardia-cli-{PINNED_VERSION}-linux-{arch}.tar.gz"));
+        let clis = ["x86_64", "aarch64"].map(|arch| cli_asset_name(arch, PINNED_VERSION).unwrap());
         for name in browsers.iter().chain(&clis) {
             let (url, sha) = pinned_asset(name).unwrap_or_else(|f| panic!("{}", f.detail));
             assert_eq!(url, format!("https://github.com/ardia-browser/ardia/releases/download/v{PINNED_VERSION}/{name}"));
