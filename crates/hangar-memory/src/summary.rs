@@ -974,12 +974,12 @@ fn missing(existing: &str, addition: &str) -> Option<String> {
             let words = plain(piece);
             let count = words.split_whitespace().count();
             let seen = known.contains(&words);
-            // Pedaço de menos de três palavras (número, rótulo) não prova repetição e fica; o que
-            // falta na nota, mesmo curto, torna a entrada nova.
+            // Pedaço de menos de três palavras não prova repetição e fica; curto, só torna a entrada
+            // nova se trouxer número (`Timeout: 30s.`), e um rótulo como `## Contexto` não.
             if count >= 3 && seen {
                 dropped = true;
             } else {
-                fresh |= count > 0 && !seen;
+                fresh |= !seen && (count >= 3 || (count > 0 && piece.chars().any(|c| c.is_ascii_digit())));
                 kept.push_str(piece);
             }
         }

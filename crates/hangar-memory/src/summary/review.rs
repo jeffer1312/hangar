@@ -128,14 +128,22 @@ impl Capture {
         let mut state = Activity::read(dir, &self.key_hash)?;
         // O mesmo lote confirmado de novo depois de um reinício não conta duas vezes. O ID do evento
         // se repete entre conversas da mesma vida (o Antigravity numera `agy:7`), e a conversa entra.
-        let batch = format!("{}#{}", self.conversation.as_deref().unwrap_or_default(), last.id);
+        let conversation = format!("{}#", self.conversation.as_deref().unwrap_or_default());
+        let batch = format!("{conversation}{}", last.id);
         if state.counted.as_deref() == Some(batch.as_str()) {
             return Ok(());
         }
+        // O lote relido depois de uma falha pode ter crescido: só soma o que veio depois do já contado.
+        let start = state
+            .counted
+            .as_deref()
+            .and_then(|counted| counted.strip_prefix(conversation.as_str()))
+            .and_then(|id| self.events.iter().position(|event| event.id == id))
+            .map_or(0, |at| at + 1);
         if state.events == 0 {
             state.since = now;
         }
-        state.events += self.events.len();
+        state.events += self.events.len() - start;
         if let Some(first) = self.first_ts {
             state.first = Some(state.first.map_or(first, |old| old.min(first)));
         }

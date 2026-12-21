@@ -575,6 +575,10 @@ async fn read(
             batch.checkpoint(&directory)?;
             let rejected = batch.rejected(&directory)?;
             let commits = !rejected && matches!(batch.ready(flush), Ok(true));
+            // Marca de atividade ilegível para aqui, antes de pagar um resumo que não teria como contar.
+            if commits {
+                batch.review_due(&directory, now, false)?;
+            }
             // Depois de um /clear o resumo guardado ainda é o da conversa anterior, e o lote novo
             // vai substituí-lo; sem lote a gravar, o fim da conversa revisa o resumo que já existe.
             let early = if (switched || (closing && !commits))

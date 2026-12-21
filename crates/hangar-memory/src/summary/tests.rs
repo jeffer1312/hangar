@@ -668,6 +668,32 @@ fn memory_summary_same_event_id_in_another_conversation_still_counts() {
 }
 
 #[test]
+fn memory_summary_batch_read_again_after_growing_counts_only_the_new_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let count = |events: usize| {
+        let mut batch = Capture::begin(&store, "life", "tema").unwrap();
+        batch.follow_conversation("claude", "a");
+        for n in 0..events {
+            batch.observe_at(&format!("e{n}"), Role::User, &format!("evento {n} do pgbouncer"), 50.0 * n as f64);
+        }
+        batch.record_activity(dir.path(), 1_000).unwrap();
+    };
+    count(4);
+    // O resumo falhou e o lote voltou maior: 4 + 2, não 4 + 6.
+    count(6);
+    let due = |store: &Store| {
+        Capture::begin(store, "life", "tema")
+            .unwrap()
+            .review_due(dir.path(), 1_000, true)
+            .unwrap()
+    };
+    assert!(!due(&store));
+    count(8);
+    assert!(due(&store));
+}
+
+#[test]
 fn memory_summary_pause_batch_only_updates_the_summary() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());

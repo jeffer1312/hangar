@@ -848,7 +848,11 @@ async fn review(
     entry.last_dream_at = Some(ctx.now);
     // Nota antiga que só as ações descartadas citavam ficou sem marca: a passada recomeça do início,
     // e as marcas de varrida pulam o que já foi lido.
-    entry.sweep = if analysis.cut.iter().any(|id| !pending.contains(id)) {
+    entry.sweep = if analysis
+        .cut
+        .iter()
+        .any(|id| sources.contains_key(id) && !pending.contains(id))
+    {
         Some(String::new())
     } else {
         sweep
