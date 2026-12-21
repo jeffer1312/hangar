@@ -239,7 +239,7 @@ impl Hangar {
                         let msg = if error.status == Some(404) { tr("settings_ardia_beta_server_old") } else { Hangar::fetch_failure(&error) };
                         let still_running = this.settings_ui.ardia_status.as_ref()
                             .is_some_and(|(c, s)| *c == connection && s.as_ref().is_some_and(ArdiaStatus::running));
-                        if matches!(op, ArdiaOp::Poll) && error.status != Some(404) && still_running {
+                        if matches!(op, ArdiaOp::Poll | ArdiaOp::Read) && error.status != Some(404) && still_running {
                             // Falha transitória só no acompanhamento: mantém o progresso visível e registra no log.
                             let line = format!("[ardia] acompanhamento da instalação falhou: {msg}");
                             eprintln!("{line}");

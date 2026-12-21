@@ -562,6 +562,9 @@ pub(super) struct BrowserPanel {
     /// Login pedido com o motor ainda nascendo: a importação segue quando o CDP dele existir.
     #[cfg(not(target_os = "macos"))]
     import_pending: bool,
+    /// A aba que pediu a importação pendente: ela segue quando essa aba nascer, mesmo escondida. `None` = a ativa.
+    #[cfg(not(target_os = "macos"))]
+    import_tab: Option<TabId>,
     /// Cookies sendo buscados (disco ou depuração) até `apply_cookies`: a linha de status não pode sumir no meio.
     #[cfg(not(target_os = "macos"))]
     importing: bool,
@@ -733,7 +736,7 @@ impl BrowserPanel {
             downloads: Vec::new(), download_line: None, downloads_open: false, downloads_unseen: false,
             visual_marked: None, visual_note: None, visual_busy: false,
             #[cfg(not(target_os = "macos"))] controller: None, #[cfg(not(target_os = "macos"))] cdp: None,
-            #[cfg(not(target_os = "macos"))] relay: Default::default(), #[cfg(not(target_os = "macos"))] viewer: Rc::default(), #[cfg(target_os = "linux")] frames: Default::default(), #[cfg(not(target_os = "macos"))] import_pending: false, #[cfg(not(target_os = "macos"))] importing: false, #[cfg(not(target_os = "macos"))] import_site: None, #[cfg(not(target_os = "macos"))] login_hint: None, #[cfg(not(target_os = "macos"))] hint_checked: None, #[cfg(not(target_os = "macos"))] login_request: None, #[cfg(not(target_os = "macos"))] login_reply: None, #[cfg(target_os = "linux")] cookie_sources: Vec::new(), engine: None, #[cfg(target_os = "linux")] popup: None, starting: None, #[cfg(target_os = "linux")] proxy: None, #[cfg(target_os = "linux")] agent_proxy: None, #[cfg(target_os = "linux")] engine_agent: false, #[cfg(target_os = "linux")] proxy_reread: false, _start: None, address, dialog_input, page: model::PageState::default(), invalid: None, #[cfg(not(target_os = "macos"))] cookies_status: None, #[cfg(target_os = "linux")] last_fill: None, focus,
+            #[cfg(not(target_os = "macos"))] relay: Default::default(), #[cfg(not(target_os = "macos"))] viewer: Rc::default(), #[cfg(target_os = "linux")] frames: Default::default(), #[cfg(not(target_os = "macos"))] import_pending: false, #[cfg(not(target_os = "macos"))] import_tab: None, #[cfg(not(target_os = "macos"))] importing: false, #[cfg(not(target_os = "macos"))] import_site: None, #[cfg(not(target_os = "macos"))] login_hint: None, #[cfg(not(target_os = "macos"))] hint_checked: None, #[cfg(not(target_os = "macos"))] login_request: None, #[cfg(not(target_os = "macos"))] login_reply: None, #[cfg(target_os = "linux")] cookie_sources: Vec::new(), engine: None, #[cfg(target_os = "linux")] popup: None, starting: None, #[cfg(target_os = "linux")] proxy: None, #[cfg(target_os = "linux")] agent_proxy: None, #[cfg(target_os = "linux")] engine_agent: false, #[cfg(target_os = "linux")] proxy_reread: false, _start: None, address, dialog_input, page: model::PageState::default(), invalid: None, #[cfg(not(target_os = "macos"))] cookies_status: None, #[cfg(target_os = "linux")] last_fill: None, focus,
             origin: Rc::default(), #[cfg(target_os = "linux")] emulated: None, page_scale: Rc::new(Cell::new(1.)), #[cfg(target_os = "windows")] still: None, #[cfg(target_os = "windows")] released: Vec::new(), #[cfg(target_os = "windows")] cover_gen: 0, #[cfg(target_os = "linux")] page_zoom: (1., 0., 0.), shown: false, detached: false, local_notice: None, #[cfg(target_os = "linux")] cursor: CursorStyle::Arrow, #[cfg(target_os = "linux")] cursor_probe: (false, None), page_errors: Default::default(), error_count: 0, errors_open: false, shooting: false, #[cfg(not(target_os = "macos"))] pick: Default::default(), copied: false, dismissed_notice: 0, address_stale: false, #[cfg(not(target_os = "macos"))] agent: None, #[cfg(not(target_os = "macos"))] agent_running: 0,
             #[cfg(not(target_os = "macos"))] agent_seq: 0, #[cfg(not(target_os = "macos"))] paused: None, #[cfg(not(target_os = "macos"))] session_working: false, #[cfg(target_os = "windows")] agent_finished_at: None, #[cfg(not(target_os = "macos"))] _activity: None, #[cfg(target_os = "linux")] cdp_clients: Default::default(), #[cfg(not(target_os = "macos"))] idle: Cell::new(0), #[cfg(not(target_os = "macos"))] sidecar: Default::default(), #[cfg(target_os = "linux")] scale: Rc::default(), _drain: None, _subscriptions: subscriptions }
     }
@@ -1734,8 +1737,13 @@ impl BrowserPanel {
             None => {}
         }
         #[cfg(not(target_os = "macos"))]
-        if active && std::mem::take(&mut self.import_pending) {
-            if self.cdp.is_some() { self.import_chrome_login(window, cx) } else {
+        if self.import_tab.map_or(active, |t| t == tab) && std::mem::take(&mut self.import_pending) {
+            self.import_tab = None;
+            // O agente que desistiu enquanto o motor nascia não recebe mais nada: nem lê o perfil por ele.
+            if self.login_reply.as_ref().is_some_and(|(_, reply)| reply.is_canceled()) {
+                self.login_reply = None;
+                self.cookies_status = None;
+            } else if self.cdp.is_some() { self.import_chrome_login(window, cx) } else {
                 let reason = match &self.engine { Some(Err(e)) => e.clone(), _ => "o navegador nao subiu".into() };
                 self.finish_login(Err(reason.clone()));
                 self.cookies_status = Some(tr("browser_cookies_error").replace("{e}", &reason));
@@ -2581,6 +2589,7 @@ impl BrowserPanel {
                 self.import_site = site;
                 self.login_hint = None;
                 self.import_pending = true;
+                self.import_tab = self.tabs.active();
                 self.cookies_status = Some(tr("browser_cookies_starting"));
                 cx.notify();
                 return;
@@ -2640,6 +2649,7 @@ impl BrowserPanel {
             self.cookies_status = Some(tr("browser_cookies_starting"));
             // `go` refaz o motor que falhou ou caiu.
             if self.starting.is_none() { self.go("about:blank".into(), By::User, window, cx); }
+            self.import_tab = self.tabs.active();
             cx.notify();
             return;
         };
@@ -2763,9 +2773,10 @@ impl BrowserPanel {
             Some(site) => crate::browser::chrome_import::for_site(cookies, site),
             None => cookies,
         };
-        // Aba de outra máquina: o `localhost` dela é o de lá, e o loopback daqui não vai para ele.
+        // Painel de sessão de outra máquina: toda aba dele roda no contexto de lá, cujo `localhost` é o de lá, e o
+        // loopback daqui não vai para ele. Vale para o painel inteiro: a aba nos campos pode não ser a do `cdp`.
         #[cfg(target_os = "linux")]
-        if matches!(if self.engine_agent { &self.agent_proxy } else { &self.proxy }, Some(Ok(_))) {
+        if self.proxy.is_some() || self.agent_proxy.is_some() {
             cookies.retain(|c| !crate::browser::is_loopback_cookie(c));
         }
         // Cookie do disco que a chave do chaveiro não abriu: conta por site, para o login que faltou não virar "nenhum cookie".
@@ -2822,7 +2833,8 @@ impl BrowserPanel {
                         let skipped = total - count + locked;
                         if skipped > 0 { done = format!("{done} {}", tr("browser_cookies_partial").replace("{n}", &skipped.to_string())); }
                         this.cookies_status = Some(done.clone());
-                        if let Some(engine) = this.engine() {
+                        // Só recarrega a aba que recebeu os cookies: a pessoa pode ter trocado de aba no meio.
+                        if let Some(engine) = this.engine().filter(|_| this.cdp.as_ref().is_some_and(|c| Rc::ptr_eq(c, &cdp))) {
                             // Se a página já tinha redirecionado para outro host (ex.: mail.google.com → accounts.google.com)
                             // e o login trouxe os cookies de `site`, volta direto para `https://<site>` em vez de recarregar
                             // a tela de login.

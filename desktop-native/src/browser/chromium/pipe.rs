@@ -9,7 +9,7 @@ use std::{
     process::Child,
     rc::{Rc, Weak},
     sync::{
-        Arc, Mutex, OnceLock, PoisonError,
+        Arc, Condvar, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -311,7 +311,27 @@ const PANEL_SWAP_HOLD: Duration = Duration::from_secs(15);
 
 /// Thread que espera o Chromium anterior soltar o `SingletonLock` do perfil; um `spawn` imediato aguarda ela antes de
 /// abrir outro processo na mesma pasta (evita saída com código 21 `RESULT_CODE_PROFILE_IN_USE`).
-static EXITING: Mutex<[Option<std::thread::JoinHandle<()>>; 2]> = Mutex::new([None, None]);
+static EXITING: Mutex<[Option<Arc<Exit>>; 2]> = Mutex::new([None, None]);
+
+/// A saída de um Chromium que todos os `Starter::browser` do mesmo perfil esperam, não só o primeiro.
+#[derive(Default)]
+struct Exit { done: Mutex<bool>, cv: Condvar }
+
+impl Exit {
+    fn wait(&self) {
+        let mut done = lock(&self.done);
+        while !*done { done = self.cv.wait(done).unwrap_or_else(PoisonError::into_inner); }
+    }
+
+    fn finish(&self) {
+        *lock(&self.done) = true;
+        self.cv.notify_all();
+    }
+}
+
+/// Marca a saída como terminada em qualquer caminho da thread, inclusive pânico.
+struct Finish(Arc<Exit>);
+impl Drop for Finish { fn drop(&mut self) { self.0.finish(); } }
 
 thread_local! {
     static SHARED: RefCell<[Weak<Browser>; 2]> = RefCell::new([Weak::new(), Weak::new()]);
@@ -322,9 +342,9 @@ thread_local! {
 impl Browser {
     /// Aguarda fora da thread da UI um processo anterior do mesmo perfil soltar o `SingletonLock`.
     pub async fn wait_previous_exit(kind: Kind, background: &BackgroundExecutor) {
-        let prev = lock(&EXITING)[kind as usize].take();
-        if let Some(handle) = prev {
-            background.spawn(async move { let _ = handle.join(); }).await;
+        let prev = lock(&EXITING)[kind as usize].clone();
+        if let Some(exit) = prev {
+            background.spawn(async move { exit.wait() }).await;
         }
     }
 
@@ -910,11 +930,14 @@ impl Drop for Browser {
         self.wire.send(None, "Browser.close", json!({}), None);
         let Some(mut child) = lock(&self.wire.child).take() else { return };
         let kind = self.kind;
-        let prev = lock(&EXITING)[kind as usize].take();
-        // A espera (até 2 s) fora da thread da tela; encadeia qualquer `prev` pendente e guarda o handle em `EXITING`
-        // para que o próximo `Starter::browser` aguarde fora da UI antes de subir outro processo no mesmo perfil.
+        let exit = Arc::new(Exit::default());
+        // A espera (até 2 s) fora da thread da tela; encadeia qualquer saída pendente e fica em `EXITING` para que todo
+        // `Starter::browser` seguinte aguarde fora da UI antes de subir outro processo no mesmo perfil.
+        let prev = lock(&EXITING)[kind as usize].replace(exit.clone());
+        let finish = Finish(exit);
         let waited = std::thread::Builder::new().name("chromium-exit".into()).spawn(move || {
-            if let Some(prev) = prev { let _ = prev.join(); }
+            let _finish = finish;
+            if let Some(prev) = prev { prev.wait(); }
             for _ in 0..40 {
                 if !matches!(child.try_wait(), Ok(None)) { return; }
                 std::thread::sleep(Duration::from_millis(50));
@@ -922,10 +945,8 @@ impl Drop for Browser {
             let _ = child.kill();
             let _ = child.wait();
         });
-        match waited {
-            Ok(handle) => { lock(&EXITING)[kind as usize] = Some(handle); }
-            Err(e) => eprintln!("[nav] sem thread para fechar o Chromium: {e}"),
-        }
+        // Sem thread, o fecho cai junto com o `Err`: o `Finish` dentro dele solta quem espera.
+        if let Err(e) = waited { eprintln!("[nav] sem thread para fechar o Chromium: {e}"); }
     }
 }
 
