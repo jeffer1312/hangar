@@ -8281,7 +8281,7 @@
   "native_settings_ardia_beta_ready": "Ardia {version} · CLI ready. New sessions use its CLI in hidden tabs while Ardia is open (without touching your active tab), and on Linux the embedded panel uses headless Ardia with inline PDF on its next launch.",
   "native_settings_ardia_beta_no_cli": "Ardia {version} found · the CLI will be installed automatically when turned on. On Linux, the embedded panel uses headless Ardia with inline PDF on its next launch.",
   "native_settings_ardia_beta_server_old": "Update this machine's server to use Ardia in Beta.",
-  "native_settings_ardia_step_download": "Downloading the latest official Ardia release and verifying SHA-256…",
+  "native_settings_ardia_step_download": "Downloading the official Ardia release tested with Hangar and verifying SHA-256…",
   "native_settings_ardia_step_extract": "Extracting Ardia into Hangar's managed folder…",
   "native_settings_ardia_step_cli": "Installing the Ardia CLI…",
   "native_settings_ardia_step_skills": "Setting up the Ardia skill for agents…",

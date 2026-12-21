@@ -8281,7 +8281,7 @@
   "native_settings_ardia_beta_ready": "Ardia {version} · CLI pronta. Sessões novas usam a CLI em abas ocultas quando o Ardia estiver aberto (sem mexer na sua aba ativa) e, no Linux, o painel embutido usa o Ardia headless com PDF na próxima abertura.",
   "native_settings_ardia_beta_no_cli": "Ardia {version} encontrado · a CLI será instalada automaticamente ao ligar. No Linux, o painel embutido usa o Ardia headless com PDF na próxima abertura.",
   "native_settings_ardia_beta_server_old": "Atualize o servidor desta máquina para usar o Ardia no Beta.",
-  "native_settings_ardia_step_download": "Baixando a versão oficial mais recente do Ardia e conferindo o SHA-256…",
+  "native_settings_ardia_step_download": "Baixando a versão oficial do Ardia testada com o Hangar e conferindo o SHA-256…",
   "native_settings_ardia_step_extract": "Extraindo o Ardia na pasta gerenciada do Hangar…",
   "native_settings_ardia_step_cli": "Instalando a CLI do Ardia…",
   "native_settings_ardia_step_skills": "Configurando a skill do Ardia para os agentes…",

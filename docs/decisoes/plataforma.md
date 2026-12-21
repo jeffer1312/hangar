@@ -845,6 +845,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Integrações e recursos à parte
 
+- **O Ardia instala uma versão fixada e conferida, nunca a "mais nova".** `PINNED_VERSION` e o SHA-256
+  de cada pacote ficam em `crates/hangar-server/src/ardia/install.rs`; a troca de versão é um PR depois de
+  testar a instalação. O workflow `ardia-release.yml` falha quando sai versão nova e diz se o pacote ainda
+  tem o formato esperado. [Motivo](#ardia-instala-uma-versão-fixada-21122026).
 - **O nome antigo (`claude-pocket`) só existe em ponte de compatibilidade.** Escreva com o nome
   novo; nunca leia o antigo em código novo. O que resta é migração, e ela nunca funde duas pastas.
 - **Worktrees mescladas usam a origem e a base publicada.** Base explícita vence; sem ela,
@@ -9790,6 +9794,15 @@ Decisão aprovada pelo dono (revisada em 2 rodadas adversariais):
 - **Supressão de push sem matar o "Terminou" final (`push/watch.rs` e `push/watch/finished.rs`):** suprime apenas quando a última resposta começa com `[coord-interno]` (nunca só porque há filhas ativas, preservando respostas diretas ao dono), **antes** de consumir a série, e grava `coord_suppressed` em `push-watch.json` para liberar o piso de 45 s na entrega final seguinte mesmo após `SERIES_GAP` ou reinício.
 - **Gate mecânico no hook `Stop` (`hangar-delegation::verification`):** cobre Claude Code (`state-hook`), Codex (`coord-stop-hook` em `codex_hooks.rs`) e Antigravity (`agy-state-hook`). Só bloqueia uma vez por turno (com trava anti-loop + `stop_hook_active`) quando há afirmação técnica no retorno `[filha]` e a coordenadora encerra sem `[coord-interno]`, sem corrigir a filha, sem perguntar ao dono e sem nenhuma verificação local real (excluindo `session_read`, `child_status`, `sessions` e `Bash` rodando `hangar-send`).
 
+## Ardia instala uma versão fixada (21/12/2026)
 
+O instalador baixava a release mais nova do `ardia-browser/ardia`. A 0.2.52 passou a trazer o navegador em
+`ardia/lib/ardia/`, com um lançador em `ardia/bin/ardia`, e o instalador, que procurava `ardia` na raiz ou uma
+pasta abaixo, apagava o download com "executável ardia não encontrado dentro do pacote". Toda máquina sem o
+Ardia deixou de conseguir instalar no dia em que a versão saiu, sem mudança no Hangar.
 
-
+Agora o Hangar instala a versão fixada, com o `digest` que o GitHub publica em cada pacote (inclusive os .zip
+do macOS, que antes não tinham conferência). O workflow diário `ardia-release.yml` falha se a release fixada passar a servir outro arquivo com
+o mesmo nome (a instalação cairia na conferência do SHA-256) e compara a release mais nova com a fixada: baixa o pacote Linux x64 e confere se o executável, o `VERSION` e o `cli/ardia-cli-install.sh`
+estão onde o instalador procura. No resumo do run saem as linhas de `PINNED_SHA256` da versão nova. Os pacotes
+de macOS e Windows só têm o nome e o SHA-256 conferidos, não o conteúdo.
