@@ -118,7 +118,8 @@ pub fn windows(quotas: &Value, now: f64, identity: impl Fn(&str) -> std::io::Res
 /// O minuto de `start` (segundos), em microssegundos: o índice soma as linhas por minuto, e o minuto da renovação entra
 /// inteiro.
 pub fn from_micros(start: f64) -> i64 {
-    (start / 60.0).floor() as i64 * 60_000_000
+    // Em float: o `as` satura num início absurdo em vez de estourar a multiplicação inteira.
+    ((start / 60.0).floor() * 60_000_000.0) as i64
 }
 
 /// As linhas das `keys` a partir de `start` (segundos). Linha de motor tem outro provedor e fica fora: não gasta o

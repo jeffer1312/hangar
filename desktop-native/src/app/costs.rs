@@ -1105,6 +1105,11 @@ impl Hangar {
 
     /// O botão de uma conta no limite semanal: a página inteira passa a contar dela a partir da renovação.
     pub(super) fn show_renewal(&mut self, renewal: Renewal, cx: &mut Context<Self>) {
+        // O que está na tela é de outro recorte: não pode aparecer sob a faixa desta conta enquanto carrega.
+        if self.costs.renewal.as_ref().is_none_or(|r| r.identity != renewal.identity || r.start != renewal.start) {
+            self.costs.report.reset();
+            self.costs.areas.reset();
+        }
         self.costs.renewal = Some(renewal);
         self.costs.period = Period::Renewal;
         self.costs.hover_day = None;

@@ -12254,7 +12254,7 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::SLACK_APP || note.anchor == crate::tour::anchors::GOOGLE_APP {
             self.open_settings(settings::Page::Integrations, window, cx);
         }
-        if note.anchor == crate::tour::anchors::COSTS_WEEK { self.open_costs(window, cx); }
+        if note.anchor == crate::tour::anchors::COSTS_WEEK || note.anchor == crate::tour::anchors::COSTS_WEEK_RENEWAL { self.open_costs(window, cx); }
         // "Nova pasta" mora no diálogo da Nova sessão.
         if note.anchor == crate::tour::anchors::NEW_FOLDER && self.new_session.is_none() { self.open_new_session(None, window, cx); }
         // O botão "Central" só aparece na barra do topo quando a Central (Beta) está ligada e fora de convite.
