@@ -585,8 +585,7 @@ async fn slack_channels(routes: &Routes) -> Result<Value, Error> {
         let Some(listed) = page["channels"].as_array() else {
             return Err(Error::new(503, "assistant_slack_unreadable", "o Slack respondeu fora do formato: sem a lista de canais"));
         };
-        let (page_channels, unreadable) = listed_channels(listed);
-        channels.extend(page_channels);
+        let unreadable = listed_channels(listed, &mut channels);
         if unreadable > 0 {
             tracing::warn!(code = "assistant_slack_channel_unreadable", count = unreadable, "canais do Slack sem id ou nome ficaram fora da lista");
         }
@@ -605,17 +604,16 @@ async fn slack_channels(routes: &Routes) -> Result<Value, Error> {
     Ok(json!({"integration": config.id, "channels": channels, "complete": cursor.is_none()}))
 }
 
-fn listed_channels(listed: &[Value]) -> (Vec<hangar_api::assistant::SlackChannel>, usize) {
-    let mut channels = Vec::new();
+fn listed_channels(listed: &[Value], channels: &mut Vec<hangar_api::assistant::SlackChannel>) -> usize {
     let mut unreadable = 0usize;
     // Só o falso explícito sai: sem o campo, o canal fica.
     for channel in listed.iter().filter(|channel| channel["is_archived"] != true && channel["is_member"] != false) {
-        match serde_json::from_value(channel.clone()) {
+        match hangar_api::assistant::SlackChannel::deserialize(channel) {
             Ok(channel) => channels.push(channel),
             Err(_) => unreadable += 1,
         }
     }
-    (channels, unreadable)
+    unreadable
 }
 
 /// Uma página de `list_channels` lida do texto que a chamada devolve, que vem com o aviso de conteúdo externo na frente.
@@ -1382,7 +1380,8 @@ mod tests {
             json!({"id": "G4", "name": "lideres", "is_private": true}),
             json!({"id": "C5", "is_member": true}),
         ];
-        let (channels, unreadable) = listed_channels(&listed);
+        let mut channels = Vec::new();
+        let unreadable = listed_channels(&listed, &mut channels);
         let ids: Vec<&str> = channels.iter().map(|channel| channel.id.as_str()).collect();
         assert_eq!(ids, ["C1", "G4"], "fora: canal em que ele não está e arquivado; privado sem o campo fica");
         assert_eq!(unreadable, 1);
