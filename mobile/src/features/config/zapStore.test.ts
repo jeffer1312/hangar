@@ -121,6 +121,27 @@ describe('releitura de fundo', () => {
     expect(useZapStore.getState().zapError).not.toBe('');
   });
 
+  it('o status calado com a ligação no ar não tira a faixa; sem ligação, o zap calado aparece', async () => {
+    const call = { contact: '5564999990000', name: 'Piterson', started_at: '2026-12-21T10:00:00Z', voice: 'gemini', mode: 'message' } as ZapState['call'];
+    let state = zap({ call });
+    serve({
+      'GET /api/zap': () => json(state),
+      'GET /api/zap/allowed': () => json({ owner: '5521991234567@s.whatsapp.net', allowed: [], groups: [] }),
+      'GET /api/zap/chats': () => json({ chats: [] }),
+    });
+    const store = () => useZapStore.getState();
+    store().reset(server);
+    await store().pollZap(server);
+    state = zap({ reachable: false, call });
+    await store().pollZap(server);
+    expect(store().zap?.reachable).not.toBe(false);
+    expect(store().zap?.call?.name).toBe('Piterson');
+
+    state = zap({ reachable: false, call: null });
+    await store().pollZap(server);
+    expect(store().zap?.reachable).toBe(false);
+  });
+
   it('na passagem do pareamento para conectado traz a lista uma vez, sem insistir na que falhou', async () => {
     let state = zap({ connected: false, number: null });
     let allowedFails = false;

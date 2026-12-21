@@ -145,6 +145,8 @@ export const useZapStore = create<ZapStore>((set, get) => {
       const zap = await getZap(s);
       if (!same(s) || n !== zapSeq) return;
       const before = get().zap;
+      // O /status calado com a ligação no ar é soluço, não zap parado: a releitura mantém a faixa e segue.
+      if (read === 'poll' && before && zap.reachable === false && zap.call) return;
       const wasConnected = !!before && zapView(before) === 'connected';
       set({ zap, zapError: '', zapMissing: false });
       const view = zapView(zap);
