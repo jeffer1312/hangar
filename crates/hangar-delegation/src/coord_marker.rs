@@ -29,11 +29,28 @@ pub fn is_coord_only_reply(text: &str) -> bool {
 }
 
 fn strip_prefix_body<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-    let rest = text.trim_start().strip_prefix(prefix)?;
-    // Remove separadores horizontais só na mesma linha após o prefixo; depois remove só quebras
-    // iniciais para não engolir o marcador `- ` de uma lista Markdown na linha seguinte.
-    let same_line = rest.trim_start_matches(|c: char| matches!(c, ' ' | '\t' | ':' | '-' | '—' | '–'));
-    Some(same_line.trim_start_matches(['\r', '\n']))
+    let mut rest = text.trim_start().strip_prefix(prefix)?;
+    // Remove separadores horizontais só na mesma linha após o prefixo; preserva `-` seguido de
+    // dígito/hífen (`-5%`, `--foo`) e remove quebras iniciais sem engolir listas Markdown (`\n- item`).
+    loop {
+        rest = rest.trim_start_matches([' ', '\t']);
+        if let Some(after) = rest
+            .strip_prefix(':')
+            .or_else(|| rest.strip_prefix('—'))
+            .or_else(|| rest.strip_prefix('–'))
+        {
+            rest = after;
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix('-')
+            && (after.is_empty() || after.starts_with([' ', '\t', '\r', '\n']))
+        {
+            rest = after;
+            continue;
+        }
+        break;
+    }
+    Some(rest.trim_start_matches(['\r', '\n']))
 }
 
 /// Remove `[coord-interno]` do começo para exibição limpa dentro do painel de coordenação.
@@ -123,19 +140,29 @@ pub fn child_peer_body(text: &str) -> Option<&str> {
     Some(body)
 }
 
-/// Promove uma mensagem 1:1 sem canal de filha (`[de: <filha>] <corpo>`) para `[de: <filha>] [filha-recado] <corpo>`.
-/// Retorna `None` se não for `[de: ...]` ou se já tiver `[filha]`/`[filha-recado]`.
-pub fn promote_to_child_direct(text: &str) -> Option<(String, &str)> {
+fn promote_with_channel<'a>(text: &'a str, channel: &str) -> Option<(String, &'a str)> {
     let (sender, after) = parse_peer_header(text)?;
     if strip_child_channel_tag(after).is_some() {
         return None;
     }
     let promoted = if after.is_empty() {
-        format!("[de: {sender}] [{CHILD_DIRECT_CHANNEL}]")
+        format!("[de: {sender}] [{channel}]")
     } else {
-        format!("[de: {sender}] [{CHILD_DIRECT_CHANNEL}] {after}")
+        format!("[de: {sender}] [{channel}] {after}")
     };
     Some((promoted, sender))
+}
+
+/// Promove uma mensagem 1:1 sem canal de filha (`[de: <filha>] <corpo>`) para `[de: <filha>] [filha-recado] <corpo>`.
+/// Retorna `None` se não for `[de: ...]` ou se já tiver `[filha]`/`[filha-recado]`.
+pub fn promote_to_child_direct(text: &str) -> Option<(String, &str)> {
+    promote_with_channel(text, CHILD_DIRECT_CHANNEL)
+}
+
+/// Promove um retorno automático sem canal de filha (`[de: <filha>] <corpo>`, vindo de filha remota
+/// com Beta desligado) para `[de: <filha>] [filha] <corpo>`, preservando a origem automática.
+pub fn promote_to_child_return(text: &str) -> Option<(String, &str)> {
+    promote_with_channel(text, CHILD_CHANNEL)
 }
 
 /// Regra curta injetada uma única vez na sessão coordenadora no primeiro retorno/recado de filha.
@@ -191,6 +218,9 @@ mod tests {
         assert!(is_coord_only_reply("[coord-interno] nota"));
         assert!(!is_coord_only_reply("Entrega final verificada."));
         assert_eq!(strip_update_prefix("[coord-update] — C5 pronto"), Some("C5 pronto"));
+        assert_eq!(strip_update_prefix("[coord-update] - conferindo"), Some("conferindo"));
+        assert_eq!(strip_update_prefix("[coord-update] -5% de memória"), Some("-5% de memória"));
+        assert_eq!(strip_update_prefix("[coord-update] --foo bar"), Some("--foo bar"));
         assert_eq!(strip_update_prefix("[coord-update]\n- C5 conferido\n- C6 rodando"), Some("- C5 conferido\n- C6 rodando"));
         assert_eq!(strip_coord_prefix("[coord-update] ok"), Some("ok"));
         assert_eq!(strip_coord_prefix("[coord-interno] ok"), Some("ok"));
@@ -226,8 +256,11 @@ mod tests {
 
         let promoted = promote_to_child_direct("[de: dev-web] ANDAMENTO W1");
         assert_eq!(promoted, Some(("[de: dev-web] [filha-recado] ANDAMENTO W1".into(), "dev-web")));
+        let promoted_return = promote_to_child_return("[de: casa::dev-web] Concluído.");
+        assert_eq!(promoted_return, Some(("[de: casa::dev-web] [filha] Concluído.".into(), "casa::dev-web")));
         assert_eq!(promote_to_child_direct(&msg), None);
         assert_eq!(promote_to_child_direct(&direct), None);
+        assert_eq!(promote_to_child_return(&msg), None);
         assert_eq!(promote_to_child_direct("[grupo: dev-web] oi"), None);
 
         let remote = "[de: casa::dev-ui] [filha]\nLinha 2";

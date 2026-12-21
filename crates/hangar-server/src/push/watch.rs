@@ -498,7 +498,12 @@ impl Watch {
         }
         // Resposta interna ou boletim de andamento (`[coord-interno]` / `[coord-update]`): suprime ANTES de
         // consumir a série, para que o turno final posterior não caia no tempo mínimo nem perca a série.
-        let settled_reply = reply.as_deref().or_else(|| row.as_ref().and_then(|r| r.last_reply.as_deref()));
+        // Com `scanned`, uma resposta anterior a um novo pedido (`answered == true`) não pertence ao turno atual.
+        let settled_reply = if scanned {
+            reply.as_deref().filter(|_| !answered)
+        } else {
+            row.as_ref().and_then(|r| r.last_reply.as_deref())
+        };
         if crate::coordination_beta::enabled(&self.st)
             && settled_reply.is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)
         {

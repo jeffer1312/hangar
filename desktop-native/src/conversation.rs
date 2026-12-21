@@ -100,9 +100,27 @@ pub fn is_coord_only_reply(text: &str) -> bool {
 }
 
 fn strip_coord_tag<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-    let rest = text.trim_start().strip_prefix(prefix)?;
-    let same_line = rest.trim_start_matches(|c: char| matches!(c, ' ' | '\t' | ':' | '-' | '—' | '–'));
-    Some(same_line.trim_start_matches(['\r', '\n']))
+    let mut rest = text.trim_start().strip_prefix(prefix)?;
+    // Remove separadores na mesma linha após o prefixo; preserva `-` em números negativos ou flags (`-5%`, `--foo`).
+    loop {
+        rest = rest.trim_start_matches([' ', '\t']);
+        if let Some(after) = rest
+            .strip_prefix(':')
+            .or_else(|| rest.strip_prefix('—'))
+            .or_else(|| rest.strip_prefix('–'))
+        {
+            rest = after;
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix('-')
+            && (after.is_empty() || after.starts_with([' ', '\t', '\r', '\n']))
+        {
+            rest = after;
+            continue;
+        }
+        break;
+    }
+    Some(rest.trim_start_matches(['\r', '\n']))
 }
 
 /// Remove `[coord-interno]` do começo para exibição limpa no painel flutuante.

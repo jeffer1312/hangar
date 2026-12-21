@@ -7,7 +7,8 @@
 use crate::routes::AppState;
 use hangar_api::session::SessionRow;
 use hangar_delegation::coord_marker::{
-    child_sender, coordinator_rules_text, parse_peer_header, promote_to_child_direct, siblings_footer,
+    child_sender, coordinator_rules_text, parse_peer_header, promote_to_child_direct,
+    promote_to_child_return, siblings_footer,
 };
 use std::{
     collections::HashMap,
@@ -66,8 +67,8 @@ fn already_enriched(text: &str) -> bool {
 }
 
 /// Função pura para enriquecer um retorno `[de: <filha>] [filha] ...` ou recado direto de filha
-/// ligada (`[de: <filha>] ...`, promovido a `[filha-recado]` tanto para filhas locais via `rows`
-/// quanto para filhas locais/remotas registradas em `linked_children` do sidecar do pai).
+/// ligada (`[de: <filha>] ...`, promovido a `[filha-recado]` — ou `[filha]` quando `automatic_return`
+/// indica retorno automático vindo de filha remota com Beta desligado).
 /// Retorna `(texto_enriquecido, commit_pendente)` — o chamador confirma o commit apenas após entrega OK.
 pub(crate) fn enrich_with_rows(
     beta: bool,
@@ -75,6 +76,7 @@ pub(crate) fn enrich_with_rows(
     text: &str,
     rows: Option<&[SessionRow]>,
     linked_children: &[String],
+    automatic_return: bool,
     should_inject_rules: impl FnOnce(&str) -> bool,
 ) -> (String, Option<RulesCommit>) {
     if !beta || already_enriched(text) {
@@ -102,7 +104,12 @@ pub(crate) fn enrich_with_rows(
             if !is_local_child && !is_sidecar_child {
                 return (text.to_owned(), None);
             }
-            match promote_to_child_direct(text) {
+            let promoted = if automatic_return {
+                promote_to_child_return(text)
+            } else {
+                promote_to_child_direct(text)
+            };
+            match promoted {
                 Some((promoted, s)) => (std::borrow::Cow::Owned(promoted), s),
                 None => return (text.to_owned(), None),
             }
@@ -168,7 +175,12 @@ pub(crate) fn enrich_with_rows(
 }
 
 /// Ponto de entrada usado no `/input` (incl. asleep/opening/unowned) e no `write_input_entry`.
-pub(crate) async fn enrich_child_return(st: &AppState, parent_name: &str, text: &str) -> (String, Option<RulesCommit>) {
+pub(crate) async fn enrich_child_return(
+    st: &AppState,
+    parent_name: &str,
+    text: &str,
+    automatic_return: bool,
+) -> (String, Option<RulesCommit>) {
     let beta = crate::coordination_beta::enabled(st);
     if !beta || already_enriched(text) || parse_peer_header(text).is_none() {
         return (text.to_owned(), None);
@@ -201,7 +213,7 @@ pub(crate) async fn enrich_child_return(st: &AppState, parent_name: &str, text: 
     } else {
         Vec::new()
     };
-    enrich_with_rows(beta, parent_name, text, rows, &linked_children, |life_key| {
+    enrich_with_rows(beta, parent_name, text, rows, &linked_children, automatic_return, |life_key| {
         let seen = INJECTED_RULES
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -230,10 +242,10 @@ mod tests {
     #[test]
     fn skips_when_beta_off_or_not_child_channel_or_rows_missing() {
         let msg = "[de: filha-a] [filha] pronto";
-        assert_eq!(enrich_with_rows(false, "pai", msg, None, &[], |_| true).0, msg);
-        assert_eq!(enrich_with_rows(true, "pai", msg, None, &[], |_| true), (msg.to_owned(), None));
+        assert_eq!(enrich_with_rows(false, "pai", msg, None, &[], false, |_| true).0, msg);
+        assert_eq!(enrich_with_rows(true, "pai", msg, None, &[], false, |_| true), (msg.to_owned(), None));
         let peer = "[de: par] [contrato] oi";
-        assert_eq!(enrich_with_rows(true, "pai", peer, None, &[], |_| true).0, peer);
+        assert_eq!(enrich_with_rows(true, "pai", peer, None, &[], false, |_| true).0, peer);
     }
 
     #[test]
@@ -246,7 +258,7 @@ mod tests {
         ];
         let mut seen = HashMap::new();
         let msg = "[de: casa::api] [filha] citei [coord: exemplo] no diff";
-        let (first, commit) = enrich_with_rows(true, "pai", msg, Some(&rows), &[], |life| {
+        let (first, commit) = enrich_with_rows(true, "pai", msg, Some(&rows), &[], false, |life| {
             needs_injection(&seen, "pai", life)
         });
         assert!(first.contains("[regras de coordenação]"));
@@ -255,7 +267,7 @@ mod tests {
         let commit = commit.expect("commit esperado na primeira entrega");
 
         // Antes de confirmar (simula entrega 503), a segunda tentativa ainda injeta regras.
-        let (retry, retry_commit) = enrich_with_rows(true, "pai", msg, Some(&rows), &[], |life| {
+        let (retry, retry_commit) = enrich_with_rows(true, "pai", msg, Some(&rows), &[], false, |life| {
             needs_injection(&seen, "pai", life)
         });
         assert!(retry.contains("[regras de coordenação]"));
@@ -263,14 +275,14 @@ mod tests {
 
         // Depois de confirmar, a entrega seguinte não repete as regras.
         record_injection(&mut seen, &commit.parent_name, &commit.life_key);
-        let (second, second_commit) = enrich_with_rows(true, "pai", msg, Some(&rows), &[], |life| {
+        let (second, second_commit) = enrich_with_rows(true, "pai", msg, Some(&rows), &[], false, |life| {
             needs_injection(&seen, "pai", life)
         });
         assert!(!second.contains("[regras de coordenação]"));
         assert!(second_commit.is_none());
 
         // Idempotente quando o rodapé já está no fim.
-        assert_eq!(enrich_with_rows(true, "pai", &second, Some(&rows), &[], |_| true).0, second);
+        assert_eq!(enrich_with_rows(true, "pai", &second, Some(&rows), &[], false, |_| true).0, second);
     }
 
     #[test]
@@ -281,7 +293,7 @@ mod tests {
         arb.pair_gid = Some("g-orq".into());
         let rows = vec![exec, arb];
         let msg = "[de: casa::filha-remota] [filha] pronto";
-        let (out, commit) = enrich_with_rows(true, "exec-1", msg, Some(&rows), &[], |_| true);
+        let (out, commit) = enrich_with_rows(true, "exec-1", msg, Some(&rows), &[], false, |_| true);
         assert!(!out.contains("[regras de coordenação]"));
         assert!(commit.is_none());
         assert!(out.contains("confira filhas em outras máquinas se houver"));
@@ -296,7 +308,7 @@ mod tests {
             row("par-horizontal", "idle", None, Some(vec!["pai"]), None),
         ];
         let direct = "[de: web] ANDAMENTO W1 entregue no commit 6057c794e";
-        let (out, commit) = enrich_with_rows(true, "pai", direct, Some(&rows), &[], |_| true);
+        let (out, commit) = enrich_with_rows(true, "pai", direct, Some(&rows), &[], false, |_| true);
         assert!(out.starts_with("[de: web] [filha-recado] ANDAMENTO W1 entregue no commit 6057c794e"));
         assert!(out.contains("[regras de coordenação]"));
         assert!(out.contains("[coord: outras filhas ainda ativas aqui: pss]"));
@@ -305,25 +317,31 @@ mod tests {
         // Filha remota registrada em `linked_children` do sidecar do pai também é promovida no lado do pai.
         let sidecar_children = vec!["casa::ui".to_owned()];
         let remote_direct = "[de: casa::ui] ANDAMENTO tela pronta";
-        let (rem_out, rem_commit) = enrich_with_rows(true, "pai", remote_direct, Some(&rows), &sidecar_children, |_| true);
+        let (rem_out, rem_commit) = enrich_with_rows(true, "pai", remote_direct, Some(&rows), &sidecar_children, false, |_| true);
         assert!(rem_out.starts_with("[de: casa::ui] [filha-recado] ANDAMENTO tela pronta"));
         assert!(rem_out.contains("[regras de coordenação]"));
         assert!(rem_commit.is_some());
 
+        // Retorno automático vindo de filha remota com Beta desligado preserva `[filha]` (Retorno), não `[filha-recado]`.
+        let remote_auto = "[de: casa::ui] Concluí a entrega.";
+        let (auto_out, _) = enrich_with_rows(true, "pai", remote_auto, Some(&rows), &sidecar_children, true, |_| false);
+        assert!(auto_out.starts_with("[de: casa::ui] [filha] Concluí a entrega."));
+        assert!(!auto_out.contains("[filha-recado]"));
+
         // Mesmo sem snapshot `rows` no boot frio, filha reconhecida pelo sidecar ainda recebe `[filha-recado]`.
-        let (cold_out, cold_commit) = enrich_with_rows(true, "pai", remote_direct, None, &sidecar_children, |_| true);
+        let (cold_out, cold_commit) = enrich_with_rows(true, "pai", remote_direct, None, &sidecar_children, false, |_| true);
         assert_eq!(cold_out, "[de: casa::ui] [filha-recado] ANDAMENTO tela pronta");
         assert!(cold_commit.is_none());
 
         // Par horizontal sem `linked_by == pai` nem em `linked_children` não é promovido nem enriquecido.
         let peer_msg = "[de: par-horizontal] contrato pronto";
-        let (peer_out, peer_commit) = enrich_with_rows(true, "pai", peer_msg, Some(&rows), &sidecar_children, |_| true);
+        let (peer_out, peer_commit) = enrich_with_rows(true, "pai", peer_msg, Some(&rows), &sidecar_children, false, |_| true);
         assert_eq!(peer_out, peer_msg);
         assert!(peer_commit.is_none());
 
         // Já marcado como `[filha-recado]` não duplica a tag.
         let already = "[de: casa::ui] [filha-recado] ANDAMENTO pronto";
-        let (dup_out, _) = enrich_with_rows(true, "pai", already, Some(&rows), &sidecar_children, |_| false);
+        let (dup_out, _) = enrich_with_rows(true, "pai", already, Some(&rows), &sidecar_children, false, |_| false);
         assert!(dup_out.starts_with("[de: casa::ui] [filha-recado] ANDAMENTO pronto"));
         assert!(!dup_out.contains("[filha-recado] [filha-recado]"));
     }

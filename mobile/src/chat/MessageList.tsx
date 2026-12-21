@@ -182,7 +182,9 @@ export function MessageList({
       if (!filterChildChatter || !serverId || !sessionName) return [];
       const servers = useServers.getState().servers;
       const identByServer = new Map<string, string>();
-      for (const srv of servers) identByServer.set(srv.id, srv.label || srv.id);
+      for (const srv of servers) {
+        identByServer.set(srv.id, srv.lan?.id || srv.remote?.id || srv.connect?.id || srv.label || srv.id);
+      }
       return linkedChildrenForParent(
         s.rows,
         { serverId, serverIdent: identByServer.get(serverId) ?? null, name: sessionName },
@@ -203,10 +205,10 @@ export function MessageList({
     filter: filterChildChatter,
     childrenKey: knownChildrenKey,
     baseRev: eventsRevision,
-    rev: 0,
+    rev: 1,
   });
-  let projectionRevision = eventsRevision;
-  if (filterChildChatter) {
+  let projectionRevision: number | undefined;
+  if (eventsRevision !== undefined) {
     const cur = coordProjectionRef.current;
     if (cur.filter !== filterChildChatter || cur.childrenKey !== knownChildrenKey || cur.baseRev !== eventsRevision) {
       cur.filter = filterChildChatter;
@@ -215,9 +217,6 @@ export function MessageList({
       cur.rev += 1;
     }
     projectionRevision = cur.rev;
-  } else if (coordProjectionRef.current.filter) {
-    coordProjectionRef.current.filter = false;
-    coordProjectionRef.current.childrenKey = '';
   }
   const visiblePreview = filterChildChatter && rawPreview && (isCoordOnlyReply(rawPreview) || needsCoordPrefixBuffer(rawPreview))
     ? ''

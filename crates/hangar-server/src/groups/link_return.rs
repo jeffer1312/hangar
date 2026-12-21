@@ -1187,7 +1187,7 @@ const SCAN_REACH: u64 = 8;
 /// Com Beta ligado numa coordenadora aninhada (avô → pai → neta), retornos `[de: ...] [filha]` das netas
 /// são pulados ao procurar o pedido que originou o trabalho para o avô.
 fn asked_by_parent(turn: &Turn, parent: &str, server: &str, first_counts: bool, beta: bool) -> bool {
-    let mut users = turn.events.iter().filter(|e| {
+    let mut users = turn.events.iter().enumerate().filter(|(_, e)| {
         if !user_request(e) {
             return false;
         }
@@ -1199,14 +1199,37 @@ fn asked_by_parent(turn: &Turn, parent: &str, server: &str, first_counts: bool, 
         }
         true
     });
-    let Some(last) = users.next_back() else { return false };
+    let Some((last_idx, last)) = users.next_back() else { return false };
     let text = last.text.as_deref().unwrap_or_default().trim_start();
     let from_parent = text.starts_with(&format!("[de: {parent}]"))
         || (!server.is_empty() && text.starts_with(&format!("[de: {server}::{parent}]")))
         // A primeira mensagem da filha, mesmo quando a conversa é longa demais para ser lida inteira.
         || text.starts_with(&hangar_delegation::guidance::child_prefix(parent))
         || text.starts_with(&hangar_delegation::guidance::child_prefix_for(parent, true));
-    from_parent || (first_counts && turn.whole && users.next().is_none())
+    let authorized = from_parent || (first_counts && turn.whole && users.next().is_none());
+    if !authorized {
+        return false;
+    }
+    // Na coordenação aninhada, um recado ou retorno de neta que chega depois que o pedido do pai
+    // já teve resposta final não reabre aquele pedido nem pode devolver resposta nova ao pai.
+    if beta {
+        let mut saw_final_reply = false;
+        for ev in &turn.events[last_idx + 1..] {
+            if ev.kind == ChatKind::AssistantMsg
+                && ev.text.as_deref().is_some_and(|t| {
+                    !t.trim().is_empty() && !hangar_delegation::coord_marker::is_coord_only_reply(t)
+                })
+            {
+                saw_final_reply = true;
+            } else if ev.kind == ChatKind::UserMsg
+                && ev.text.as_deref().is_some_and(hangar_delegation::coord_marker::is_child_peer_message)
+                && saw_final_reply
+            {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Por que a resposta não volta.
@@ -1610,7 +1633,7 @@ async fn deliver(st: &AppState, parent: &str, reply: &Reply) -> Sent {
         return if status.is_success() { Sent::Yes } else { Sent::No(status, answer) };
     };
     let path = format!("/api/sessions/{}/input", super::exit::segment(name));
-    let peers = st.peers.with_message_source(message.wire_source());
+    let peers = st.peers.with_message_source(message.wire_source()).with_child_return();
     remote_sent(peers.call_unsent(server, reqwest::Method::POST, &path, Some(&reply.remote_input())).await)
 }
 
@@ -2849,5 +2872,14 @@ mod tests {
             ev(ChatKind::AssistantMsg, "Conferido em src/a.rs:10"),
         ], false);
         assert!(decide(&beta_check, &verified_done).is_ok());
+
+        // Depois de o pedido do pai já ter recebido resposta final, um recado posterior de neta não devolve nova resposta ao pai.
+        let post_completion_grandchild = turn(vec![
+            ev(ChatKind::UserMsg, &hangar_delegation::guidance::with_child_prefix_for("pai", "faz X", true)),
+            ev(ChatKind::AssistantMsg, "Conferido em src/a.rs:10, tudo pronto."),
+            ev(ChatKind::UserMsg, "[de: neta] [filha-recado] lembrei de um detalhe"),
+            ev(ChatKind::AssistantMsg, "Entendido, vou anotar aqui."),
+        ], true);
+        assert_eq!(decide(&beta_check, &post_completion_grandchild), Err(Refusal::NotAsked));
     }
 }

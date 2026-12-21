@@ -115,8 +115,17 @@ describe('coordination markers and O(1) filter', () => {
         id: '4',
         kind: 'tool_use',
         tool_name: 'mcp__hangar__child_answer',
+        tool_use_id: 'ans-1',
         tool_input: { alvo: 'remota::ui', interaction_id: 'q1', answers: [{ kind: 'choice', labels: ['Omita o campo'] }] },
         ts: 125,
+      },
+      {
+        id: '4r',
+        kind: 'tool_result',
+        tool_use_id: 'ans-1',
+        is_error: false,
+        result: 'ok',
+        ts: 126,
       },
       {
         id: '5',
@@ -165,5 +174,49 @@ describe('coordination markers and O(1) filter', () => {
     const idents = new Map([['s1', 'notebook'], ['s2', 'casa']]);
     const found = linkedChildrenForParent(rows, { serverId: 's1', serverIdent: 'notebook', name: 'pai' }, idents);
     expect(found.map((c) => c.displayName)).toEqual(['casa::rem-ui', 'local-api']);
+  });
+
+  it('preserves negative numbers and CLI flags after coord prefixes', () => {
+    expect(stripUpdateCoordPrefix('[coord-update] -5% de memória')).toBe('-5% de memória');
+    expect(stripUpdateCoordPrefix('[coord-update] --foo bar')).toBe('--foo bar');
+    expect(stripUpdateCoordPrefix('[coord-update] - conferindo')).toBe('conferindo');
+    expect(stripUpdateCoordPrefix('[coord-update] — conferindo')).toBe('conferindo');
+    expect(stripUpdateCoordPrefix('[coord-update]\n- item 1')).toBe('- item 1');
+  });
+
+  it('requires a confirmed non-error tool_result before trusting child_answer as link proof', () => {
+    const events: ChatEvent[] = [
+      {
+        id: '1',
+        kind: 'tool_use',
+        tool_name: 'mcp__hangar__child_answer',
+        tool_use_id: 'call-refused',
+        tool_input: { alvo: 'par-recusado', answers: ['sim'] },
+      },
+      {
+        id: '2',
+        kind: 'tool_result',
+        tool_use_id: 'call-refused',
+        is_error: true,
+        result: 'erro_nao_ligada: par-recusado não é filha ligada',
+      },
+      {
+        id: '3',
+        kind: 'tool_use',
+        tool_name: 'mcp__hangar__child_answer',
+        tool_use_id: 'call-ok',
+        tool_input: { alvo: 'filha-ok', answers: ['sim'] },
+      },
+      {
+        id: '4',
+        kind: 'tool_result',
+        tool_use_id: 'call-ok',
+        is_error: false,
+        result: 'ok',
+      },
+    ];
+    const known = collectKnownCoordinationChildren(events, new Set());
+    expect(known.has('par-recusado')).toBe(false);
+    expect(known.has('filha-ok')).toBe(true);
   });
 });

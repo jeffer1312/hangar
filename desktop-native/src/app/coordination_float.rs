@@ -1,5 +1,5 @@
 //! Pílula flutuante e painel de coordenação no canto inferior esquerdo da conversa (Beta "Nova coordenação").
-//! Segue o layout aprovado (Proposta B): pílula discreta desviando do MessageRail, painel largo (até 860×580 px)
+//! Segue o layout aprovado (Proposta B): pílula discreta desviando do MessageRail, painel largo
 //! com abas sublinhadas (Atualizações, Recados, Todas e cada filha), boletins em Markdown, linha do tempo
 //! bilateral com selos Recado/Retorno, barra de estado com "Abrir sessão" e interruptor "Mostrar tudo na conversa".
 use super::*;
@@ -407,11 +407,11 @@ impl Hangar {
         live_children
     }
 
-    /// Conjunto de nomes de filhas conhecidas (vivas ou já identificadas no histórico) para ocultar
-    /// também recados diretos sem etiqueta (`[de: <filha>] ...`) enviados antes do servidor atualizar.
-    pub(super) fn coord_known_children(&self) -> HashSet<String> {
-        let mut names: HashSet<String> = self.collect_live_children().into_keys().collect();
-        for (ev_idx, ev) in self.chat.events.iter().enumerate() {
+    /// Coleta nomes de filhas comprovadas no histórico: mensagens marcadas com `[filha]`/`[filha-recado]`
+    /// e chamadas `child_answer` com `tool_result` confirmado sem erro (evita promover tentativa recusada).
+    fn collect_history_children(events: &[ChatEvent], names: &mut HashSet<String>) {
+        let (paired, _) = crate::conversation::pair_results(events);
+        for (ev_idx, ev) in events.iter().enumerate() {
             if ev.kind == "user_msg"
                 && let Some(text) = ev.text.as_deref()
                 && let Some(peer) = crate::cards::peer_message(text)
@@ -419,10 +419,26 @@ impl Hangar {
                 && is_coord_child_channel(peer.canal.as_deref())
             {
                 names.insert(peer.from.to_owned());
-            } else if let Some((child, _, OutboundKind::Answer)) = outbound_child_call(ev) {
+            } else if let Some((child, _, OutboundKind::Answer)) = outbound_child_call(ev)
+                && let Some(&res_idx) = paired.get(&ev_idx)
+                && let Some(res) = events.get(res_idx)
+                && res.is_error != Some(true)
+                && !res
+                    .result
+                    .as_deref()
+                    .or(res.text.as_deref())
+                    .is_some_and(|t| t.contains("erro_nao_ligada"))
+            {
                 names.insert(child);
             }
         }
+    }
+
+    /// Conjunto de nomes de filhas conhecidas (vivas ou já identificadas no histórico) para ocultar
+    /// também recados diretos sem etiqueta (`[de: <filha>] ...`) enviados antes do servidor atualizar.
+    pub(super) fn coord_known_children(&self) -> HashSet<String> {
+        let mut names: HashSet<String> = self.collect_live_children().into_keys().collect();
+        Self::collect_history_children(&self.chat.events, &mut names);
         names
     }
 
@@ -434,18 +450,7 @@ impl Hangar {
 
         // Passada 1 sobre o histórico: descobrir TODAS as filhas (inclusive já encerradas).
         let mut known_names: HashSet<String> = live_children.keys().cloned().collect();
-        for (ev_idx, ev) in self.chat.events.iter().enumerate() {
-            if ev.kind == "user_msg"
-                && let Some(text) = ev.text.as_deref()
-                && let Some(peer) = crate::cards::peer_message(text)
-                && peer.scope == crate::cards::PeerScope::Peer
-                && is_coord_child_channel(peer.canal.as_deref())
-            {
-                known_names.insert(peer.from.to_owned());
-            } else if let Some((child, _, OutboundKind::Answer)) = outbound_child_call(ev) {
-                known_names.insert(child);
-            }
-        }
+        Self::collect_history_children(&self.chat.events, &mut known_names);
 
         // Passada 2: montar feed bilateral + boletins em ordem cronológica (ou só contar com painel fechado).
         let mut items = Vec::new();

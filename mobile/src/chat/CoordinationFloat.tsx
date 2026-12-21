@@ -95,25 +95,30 @@ export const CoordinationFloat = memo(function CoordinationFloat({
   const toggleShowAll = useCoordinationBeta((s) => s.toggleShowAll);
 
   const serverIdentEntries = useServers(
-    useShallow((s) => s.servers.map((srv) => `${srv.id}\0${srv.label || srv.id}`)),
+    useShallow((s) =>
+      s.servers.map(
+        (srv) => `${srv.id}\0${srv.lan?.id || srv.remote?.id || srv.connect?.id || srv.label || srv.id}`,
+      ),
+    ),
   );
   const identByServer = useMemo(() => {
     const map = new Map<string, string>();
     for (const entry of serverIdentEntries) {
-      const [id, label] = entry.split('\0');
-      if (id) map.set(id, label || id);
+      const [id, ident] = entry.split('\0');
+      if (id) map.set(id, ident || id);
     }
     return map;
   }, [serverIdentEntries]);
 
-  const liveChildren = useSessions(
-    useShallow((s) =>
+  const rows = useSessions((s) => s.rows);
+  const liveChildren = useMemo(
+    () =>
       linkedChildrenForParent(
-        s.rows,
+        rows,
         { serverId, serverIdent: identByServer.get(serverId) ?? null, name: sessionName },
         identByServer,
       ),
-    ),
+    [rows, serverId, sessionName, identByServer],
   );
 
   const liveNamesKey = liveChildren.map((c) => c.displayName).join('\0');

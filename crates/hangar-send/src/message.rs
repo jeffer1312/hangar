@@ -232,24 +232,42 @@ fn read_tail(body: &[u8], sent: &str, home: &str, started: f64) -> Tail {
     if untimed { Tail::Doubtful } else { Tail::Absent }
 }
 
-/// Normaliza acréscimos da Nova coordenação (`[filha]`/`[filha-recado]` no início e
-/// `[regras de coordenação]`/`[coord: ...]` no fim) para `check_arrival` reconhecer recados promovidos.
-fn strip_coord_enrichment(body: &str) -> &str {
-    let mut out = body.trim();
+/// Verifica se o evento do histórico corresponde exatamente ao corpo enviado ou ao mesmo corpo
+/// envolvido apenas pelos acréscimos de coordenação do servidor (`[filha]`/`[filha-recado]` no início
+/// e bloco `[regras de coordenação]` + rodapé `[coord: ...]` no fim), sem descartar texto do corpo enviado.
+fn body_matches_with_coord_enrichment(said_body: &str, sent_body: &str) -> bool {
+    let said_body = said_body.trim();
+    let sent_body = sent_body.trim();
+    if said_body == sent_body {
+        return true;
+    }
+    let mut candidate = said_body;
     for tag in ["[filha-recado]", "[filha]"] {
-        if let Some(after) = out.strip_prefix(tag)
+        if let Some(after) = candidate.strip_prefix(tag)
             && (after.is_empty() || after.starts_with(char::is_whitespace))
         {
-            out = after.trim_start();
+            candidate = after.trim_start();
             break;
         }
     }
-    for marker in ["\n\n[regras de coordenação]", "\n\n[coord: ", "\n[coord: "] {
-        if let Some((head, _)) = out.split_once(marker) {
-            out = head;
-        }
+    let Some(suffix) = candidate.strip_prefix(sent_body) else {
+        return false;
+    };
+    if suffix.is_empty() {
+        return true;
     }
-    out.trim()
+    let Some(tail) = suffix.strip_prefix("\n\n") else {
+        return false;
+    };
+    is_single_line_coord_footer(tail)
+        || tail
+            .strip_prefix("[regras de coordenação]\n")
+            .and_then(|after_rules| after_rules.rsplit_once('\n'))
+            .is_some_and(|(_, footer)| is_single_line_coord_footer(footer))
+}
+
+fn is_single_line_coord_footer(text: &str) -> bool {
+    text.starts_with("[coord: ") && text.ends_with(']') && !text.contains('\n')
 }
 
 /// O mesmo recado, inclusive com o remetente escrito com ou sem o `home::` do servidor que o recebeu,
@@ -262,7 +280,7 @@ fn same_message(event_text: &str, sent: &str, home: &str) -> bool {
     }
     match (split_sender(said), split_sender(sent)) {
         (Some((a, said_body)), Some((b, sent_body))) => {
-            strip_coord_enrichment(said_body) == strip_coord_enrichment(sent_body)
+            body_matches_with_coord_enrichment(said_body, sent_body)
                 && local_name(a, home) == local_name(b, home)
         }
         _ => false,
@@ -342,5 +360,12 @@ mod tests {
         assert!(same_message(enriched, sent, "casa"));
         assert!(same_message("[de: casa::web] [filha-recado] ANDAMENTO W1 entregue no commit 6057c794e\n\n[coord: nenhuma outra filha ativa aqui]", sent, "casa"));
         assert!(!same_message("[de: outra] [filha-recado] ANDAMENTO W1 entregue no commit 6057c794e", sent, "casa"));
+
+        // Conteúdo original que contém `[coord: ...]` continua distinto entre recados diferentes.
+        let msg_a = "[de: web] Resumo\n[coord: caso A]";
+        let msg_b = "[de: web] Resumo\n[coord: caso B]";
+        assert!(!same_message(msg_a, msg_b, "casa"));
+        assert!(!same_message("[de: web] [filha-recado] Resumo\n[coord: caso A]\n\n[coord: nenhuma outra filha ativa aqui]", msg_b, "casa"));
+        assert!(same_message("[de: web] [filha-recado] Resumo\n[coord: caso A]\n\n[coord: nenhuma outra filha ativa aqui]", msg_a, "casa"));
     }
 }

@@ -303,6 +303,12 @@ impl Hangar {
                     self.forget_closed(&key, &gone, cx);
                 }
             }
+            // Filhas remotas recebidas com a janela oculta precisam atualizar o filtro antes da primeira pintura.
+            if self.should_filter_child_chatter()
+                && self.coord_known_children() != *self.conversation.known_children()
+            {
+                self.sync_rows(cx);
+            }
         }
         for (key, mut gone) in remote_closed {
             if let Some(list) = self.remote.get(&key) {

@@ -57,9 +57,21 @@ export function isCoordOnlyReply(text: string): boolean {
 function stripPrefix(text: string, prefix: string): string {
   const trimmed = text.trimStart();
   if (!trimmed.startsWith(prefix)) return text;
-  // Remove separadores só na mesma linha após o prefixo; depois remove só quebras iniciais,
-  // preservando `- ` de uma lista Markdown na linha seguinte.
-  return trimmed.slice(prefix.length).replace(/^[ \t:\-—–]+/, '').replace(/^[\r\n]+/, '');
+  let rest = trimmed.slice(prefix.length);
+  // Remove separadores horizontais na mesma linha após o prefixo; preserva `-` em números negativos ou flags (`-5%`, `--foo`).
+  for (;;) {
+    rest = rest.replace(/^[ \t]+/, '');
+    if (rest.startsWith(':') || rest.startsWith('—') || rest.startsWith('–')) {
+      rest = rest.slice(1);
+      continue;
+    }
+    if (rest.startsWith('-') && (rest.length === 1 || /^[ \t\r\n]/.test(rest[1]))) {
+      rest = rest.slice(1);
+      continue;
+    }
+    break;
+  }
+  return rest.replace(/^[\r\n]+/, '');
 }
 
 /** Remove `[coord-interno]` do começo para exibição limpa no painel flutuante. */
@@ -192,10 +204,17 @@ export function linkedChildrenForParent<T extends { name: string; linked_by?: st
 
 /** Coleta nomes de filhas já identificadas no histórico somados às filhas vivas conhecidas. */
 export function collectKnownCoordinationChildren(
-  events: readonly Pick<ChatEvent, 'kind' | 'text' | 'tool_name' | 'tool_input'>[],
+  events: readonly Pick<ChatEvent, 'kind' | 'text' | 'tool_name' | 'tool_input' | 'tool_use_id' | 'result' | 'is_error'>[],
   liveChildren: ReadonlySet<string>,
 ): Set<string> {
   const names = new Set(liveChildren);
+  const resultsById = new Map<string, Pick<ChatEvent, 'result' | 'text' | 'is_error'>>();
+  for (let i = 0; i < events.length; i += 1) {
+    const ev = events[i];
+    if (ev.kind === 'tool_result' && typeof ev.tool_use_id === 'string' && ev.tool_use_id.trim()) {
+      resultsById.set(ev.tool_use_id.trim(), ev);
+    }
+  }
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i];
     if (ev.kind === 'user_msg' && typeof ev.text === 'string') {
@@ -205,7 +224,13 @@ export function collectKnownCoordinationChildren(
     }
     const outbound = extractOutboundChildCall(ev);
     if (outbound && outbound.outboundKind === 'child_answer') {
-      names.add(outbound.child);
+      const id = typeof ev.tool_use_id === 'string' ? ev.tool_use_id.trim() : '';
+      const res = id ? resultsById.get(id) : undefined;
+      const resText = typeof res?.result === 'string' ? res.result : (typeof res?.text === 'string' ? res.text : '');
+      // Só trata `child_answer` como evidência de vínculo quando o resultado confirmou sem recusa.
+      if (res && !res.is_error && !resText.includes('erro_nao_ligada')) {
+        names.add(outbound.child);
+      }
     }
   }
   return names;

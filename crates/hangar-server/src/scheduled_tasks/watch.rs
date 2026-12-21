@@ -843,6 +843,12 @@ async fn finish_settled_run(
                 (String::new(), true)
             }
         };
+        if crate::coordination_beta::enabled(st)
+            && !reply.is_empty()
+            && hangar_delegation::coord_marker::is_coord_only_reply(&reply)
+        {
+            return;
+        }
         if run.visibility == Visibility::HiddenNotify {
             if !reply.is_empty() && hangar_api::lettered::awaits_reply(&reply) {
                 if tracker.contains(&run.run_id) {
@@ -1129,6 +1135,14 @@ async fn step_run(
         return;
     }
     if row.state != "idle" || !has_new_reply(run, row) {
+        idle_since.remove(&run.run_id);
+        close_retries.remove(&run.run_id);
+        return;
+    }
+    // Boletim de andamento (`[coord-update]`) ou nota interna (`[coord-interno]`) não conclui a execução agendada.
+    if crate::coordination_beta::enabled(st)
+        && row.last_reply.as_deref().is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)
+    {
         idle_since.remove(&run.run_id);
         close_retries.remove(&run.run_id);
         return;
