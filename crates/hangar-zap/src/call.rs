@@ -24,7 +24,7 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::client::ZapClient;
-use crate::listener::{Backoff, Pause};
+use crate::listener::{Backoff, Pause, real_pause};
 use crate::transport::Stream;
 use crate::voice::{CallDirection, CallEnd, CallLine, CallMode, CallStart, SAMPLE_RATE, Speech, VoiceEngine};
 
@@ -70,9 +70,9 @@ impl Default for CallBridgeOptions {
     fn default() -> Self {
         Self {
             backoff: Backoff::default(),
-            pause: Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
+            pause: real_pause(),
             clock: real_time_clock(),
-            account_wait: Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
+            account_wait: real_pause(),
         }
     }
 }

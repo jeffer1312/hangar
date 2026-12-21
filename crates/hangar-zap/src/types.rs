@@ -223,7 +223,7 @@ pub struct SentMessage {
 }
 
 /// Como acabou o `POST /agente/ligar`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub enum OwnerCallResult {
     #[serde(rename = "atendida")]
     Answered,

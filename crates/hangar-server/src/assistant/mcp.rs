@@ -1021,11 +1021,7 @@ impl Handler {
         let client = self.st.assistant.zap().and_then(|bridge| bridge.client())
             .ok_or_else(|| format!("zap_unavailable: {}", super::zap::ZAP_OFF))?;
         let call = super::call::call_owner(&self.st, &client, &args.pending_id, &args.reason).await?;
-        let result = match call.result {
-            hangar_zap::OwnerCallResult::Answered => "atendida",
-            hangar_zap::OwnerCallResult::NotAnswered => "nao_atendida",
-            hangar_zap::OwnerCallResult::Refused => "recusada",
-        };
+        let result = call.result;
         let arguments = json!({"pending_id": args.pending_id, "result": result});
         self.st.assistant.record_action(&round.id, RoundCall { tool: ZAP_CALL_OWNER.to_owned(), arguments, failed: false, unread: false, file: None });
         Ok(dict(json!({"result": result, "call_id": call.id})))

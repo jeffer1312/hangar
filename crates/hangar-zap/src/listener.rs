@@ -30,6 +30,12 @@ type Delivered = HashSet<(i64, String)>;
 /// A espera antes de tentar de novo; o teste troca pelo relógio dele.
 pub type Pause = Arc<dyn Fn(Duration) -> BoxFuture<'static, ()> + Send + Sync>;
 
+/// A espera de verdade.
+#[must_use]
+pub fn real_pause() -> Pause {
+    Arc::new(|duration| Box::pin(tokio::time::sleep(duration)))
+}
+
 /// Espera de reconexão: começa em `initial`, dobra a cada falha seguida e para em `max`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Backoff {
@@ -55,7 +61,7 @@ impl Default for ListenerOptions {
         Self {
             agent_name: "Hangar".to_owned(),
             backoff: Backoff::default(),
-            pause: Arc::new(|duration| Box::pin(tokio::time::sleep(duration))),
+            pause: real_pause(),
         }
     }
 }

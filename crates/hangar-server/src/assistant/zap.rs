@@ -10,7 +10,7 @@
 //! decide o cartão antes de virar rodada (`ApprovalDesk`).
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -28,7 +28,7 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
-use super::with_store;
+use super::{lock, with_store};
 use crate::routes::AppState;
 
 /// Teto do texto de uma mensagem no pedido da rodada: 50 mensagens cheias ainda cabem nele.
@@ -199,10 +199,6 @@ pub fn message_for(request: &AgentRequest, owner: bool) -> AgentMessage {
         kind,
         watch: None,
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// O zap de uma conta, enquanto ligado.
@@ -464,6 +460,10 @@ impl ZapBridge {
         lock(&self.live).clone()
     }
 
+    fn live_or_off(&self) -> Result<Arc<Live>, ReplyFailure> {
+        self.current().ok_or_else(|| ReplyFailure::NotSent(ZAP_OFF.to_owned()))
+    }
+
     /// O texto novo de quem não está na lista do número de agente vira pergunta ao dono. O grupo não pergunta: entra só pela
     /// lista de grupos da tela.
     async fn newcomer(&self, live: &Live, message: &ChatMessage) {
@@ -491,7 +491,7 @@ impl ZapBridge {
     ///
     /// `ReplyFailure` com o motivo de a lista não ter sido gravada, ou de não se saber.
     pub async fn allow_contact(&self, jid: &str) -> Result<(), ReplyFailure> {
-        let live = self.current().ok_or_else(|| ReplyFailure::NotSent(ZAP_OFF.to_owned()))?;
+        let live = self.live_or_off()?;
         let _turn = self.allowing.lock().await;
         let account = self.with_retries(|| live.client.account()).await
             .map_err(|error| ReplyFailure::NotSent(format!("a lista do número não se leu ({error})")))?;
@@ -647,7 +647,7 @@ impl ZapBridge {
         if chat.is_empty() || text.trim().is_empty() || (group && seq.is_none()) {
             return Err(ReplyFailure::NotSent("o cartão não diz para quem nem o quê".to_owned()));
         }
-        let live = self.current().ok_or_else(|| ReplyFailure::NotSent(ZAP_OFF.to_owned()))?;
+        let live = self.live_or_off()?;
         let key = format!("hangar-card-{card}");
         let Some(seq) = seq.filter(|_| group) else {
             return self.with_retries(|| live.client.send(&key, &chat, &text)).await.map(drop).map_err(|error| send_failure(&error));
@@ -667,7 +667,7 @@ impl ZapBridge {
     ///
     /// `ReplyFailure` com o motivo de não ter saído, ou de não se saber.
     pub async fn notify_owner(&self, key: &str, text: &str) -> Result<SentMessage, ReplyFailure> {
-        let live = self.current().ok_or_else(|| ReplyFailure::NotSent(ZAP_OFF.to_owned()))?;
+        let live = self.live_or_off()?;
         let account = self.with_retries(|| live.client.account()).await
             .map_err(|error| ReplyFailure::NotSent(format!("o dono do número não se leu ({error})")))?;
         if account.owner.trim().is_empty() {
@@ -687,7 +687,7 @@ impl ZapBridge {
 
     /// O zap ligado e o pedido da mensagem, como ele o entregou.
     fn held_request(&self, message: &AgentMessage) -> Result<(Arc<Live>, AgentRequest), ReplyFailure> {
-        let live = self.current().ok_or_else(|| ReplyFailure::NotSent(ZAP_OFF.to_owned()))?;
+        let live = self.live_or_off()?;
         let request = lock(&live.requests).get(&message.seq).filter(|request| request.id == message.id).cloned();
         let request = request.ok_or_else(|| ReplyFailure::NotSent("o pedido não está mais com o Hangar (já teve desfecho ou o zap reconectou)".to_owned()))?;
         Ok((live, request))
@@ -1175,11 +1175,6 @@ pub(crate) fn card_closed(st: &Arc<AppState>, card: &Card) {
         return;
     }
     tokio::spawn(async move { bridge.release(seq, "o dono recusou a resposta").await });
-}
-
-/// A espera de verdade.
-pub(crate) fn real_pause() -> Pause {
-    Arc::new(|wait| Box::pin(tokio::time::sleep(wait)))
 }
 
 /// Liga o zap da conta de agente desta máquina ao despachante e reconfere a cada `ACCOUNT_RECHECK` e a cada pausar,

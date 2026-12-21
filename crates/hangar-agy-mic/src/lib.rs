@@ -271,6 +271,7 @@ async fn microphone(mut reader: OwnedReadHalf, mut writer: OwnedWriteHalf, heard
     let mut ticks = clock();
     let mut ahead = 0_usize;
     let mut scratch = [0_u8; 512];
+    let mut bytes: Vec<u8> = Vec::new();
     // Os primeiros bytes, enquanto ainda podem ser a saudação.
     let mut early = Some(Vec::new());
     loop {
@@ -312,7 +313,8 @@ async fn microphone(mut reader: OwnedReadHalf, mut writer: OwnedWriteHalf, heard
         if pcm.is_empty() {
             continue;
         }
-        let bytes: Vec<u8> = pcm.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+        bytes.clear();
+        bytes.extend(pcm.iter().flat_map(|sample| sample.to_le_bytes()));
         if let Err(error) = writer.write_all(&bytes).await {
             tracing::debug!("microfone do agy: envio falhou: {error}");
             break;
@@ -380,7 +382,10 @@ async fn speak(mut reader: OwnedReadHalf, mut writer: OwnedWriteHalf, mut pendin
         }
         match reader.read(&mut buf).await {
             Ok(0) | Err(_) => break,
-            Ok(n) => data = buf[..n].to_vec(),
+            Ok(n) => {
+                data.clear();
+                data.extend_from_slice(&buf[..n]);
+            }
         }
     }
     tracing::info!("alto-falante do agy fechado");

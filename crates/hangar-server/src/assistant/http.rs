@@ -986,40 +986,37 @@ async fn run_help(routes: &Routes, approved: Card, tool: String, raw: serde_json
 /// A pessoa nova que o dono aprovou entra na lista do número de agente (`/conta` do zap): só o `jid` do cartão, que é
 /// quem escreveu.
 async fn run_zap_allow(routes: &Routes, approved: Card, raw: serde_json::Map<String, Value>) -> Card {
-    let (st, card) = (routes.st.clone(), approved.clone());
-    let ran = tokio::spawn(async move {
-        let jid = raw.get("jid").and_then(Value::as_str).unwrap_or_default().to_owned();
-        let allowed = match st.assistant.zap() {
-            Some(bridge) => bridge.allow_contact(&jid).await,
-            None => Err(super::zap::ReplyFailure::NotSent(super::zap::ZAP_OFF.to_owned())),
-        };
-        let (state, reason) = match allowed {
-            Ok(()) => (CardState::Sent, None),
-            Err(failure) => (if failure.uncertain() { CardState::Uncertain } else { CardState::Failed }, Some(failure.reason().to_owned())),
-        };
-        finish_card(&st, &card, state, reason).await
+    let jid = raw.get("jid").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let dropped = "A gravação da lista caiu no meio. Confira em Configurações › WhatsApp antes de repetir.";
+    run_zap_card(routes, approved, "a lista do WhatsApp do agente caiu no meio", dropped, move |bridge, _| async move {
+        bridge.allow_contact(&jid).await
     })
-    .await;
-    match ran {
-        Ok(Ok(card) | Err(card)) => card,
-        Err(error) => {
-            tracing::warn!(code = "assistant_send_failed", card = %approved.id, %error, "a lista do WhatsApp do agente caiu no meio");
-            let reason = "A gravação da lista caiu no meio. Confira em Configurações › WhatsApp antes de repetir.".to_owned();
-            finish_card(&routes.st, &approved, CardState::Uncertain, Some(reason)).await.unwrap_or_else(|card| card)
-        }
-    }
+    .await
 }
 
 /// A resposta do WhatsApp do agente que o dono aprovou sai pelo número de agente. O que pode ter saído fica incerto, e o
 /// cartão não oferece mandar de novo.
 async fn run_zap_reply(routes: &Routes, approved: Card, raw: serde_json::Map<String, Value>) -> Card {
+    let dropped = "O envio caiu no meio. Confira no WhatsApp antes de repetir.";
+    run_zap_card(routes, approved, "a resposta do WhatsApp do agente caiu no meio", dropped, move |bridge, card| async move {
+        bridge.send_approved(&card, &Value::Object(raw)).await
+    })
+    .await
+}
+
+/// Roda `op` com a ponte do zap e fecha o cartão pelo desfecho: o que pode ter saído fica incerto.
+async fn run_zap_card<F, Fut>(routes: &Routes, approved: Card, dropped_log: &'static str, dropped: &str, op: F) -> Card
+where
+    F: FnOnce(Arc<super::zap::ZapBridge>, String) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), super::zap::ReplyFailure>> + Send + 'static,
+{
     let (st, card) = (routes.st.clone(), approved.clone());
     let ran = tokio::spawn(async move {
-        let sent = match st.assistant.zap() {
-            Some(bridge) => bridge.send_approved(&card.id, &Value::Object(raw)).await,
+        let done = match st.assistant.zap() {
+            Some(bridge) => op(bridge, card.id.clone()).await,
             None => Err(super::zap::ReplyFailure::NotSent(super::zap::ZAP_OFF.to_owned())),
         };
-        let (state, reason) = match sent {
+        let (state, reason) = match done {
             Ok(()) => (CardState::Sent, None),
             Err(failure) => (if failure.uncertain() { CardState::Uncertain } else { CardState::Failed }, Some(failure.reason().to_owned())),
         };
@@ -1029,9 +1026,8 @@ async fn run_zap_reply(routes: &Routes, approved: Card, raw: serde_json::Map<Str
     match ran {
         Ok(Ok(card) | Err(card)) => card,
         Err(error) => {
-            tracing::warn!(code = "assistant_send_failed", card = %approved.id, %error, "a resposta do WhatsApp do agente caiu no meio");
-            let reason = "O envio caiu no meio. Confira no WhatsApp antes de repetir.".to_owned();
-            finish_card(&routes.st, &approved, CardState::Uncertain, Some(reason)).await.unwrap_or_else(|card| card)
+            tracing::warn!(code = "assistant_send_failed", card = %approved.id, %error, "{dropped_log}");
+            finish_card(&routes.st, &approved, CardState::Uncertain, Some(dropped.to_owned())).await.unwrap_or_else(|card| card)
         }
     }
 }

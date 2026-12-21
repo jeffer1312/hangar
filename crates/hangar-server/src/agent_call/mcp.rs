@@ -13,7 +13,7 @@ use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use futures_util::StreamExt as _;
-use hangar_mcp_stdio::call::{Mode, Screened, filter_listing, initializes, lists_tools, screen};
+use hangar_mcp_stdio::call::{Screened, filter_listing, initializes, lists_tools, screen};
 use rmcp::model::{ServerCapabilities, ServerConfig};
 use rmcp::ServerHandler;
 use tokio::sync::watch;
@@ -93,7 +93,7 @@ async fn handle(State((st, upstream)): State<(Arc<AppState>, Arc<Upstream>)>, Co
         body.to_vec()
     };
     // O token da rodada nunca sai do servidor: o motor só tem o da ligação.
-    let (mut target, path) = match grant.round.as_deref().filter(|_| grant.mode == Mode::Owner) {
+    let (mut target, path) = match grant.round.as_deref() {
         Some(round) => match HeaderValue::from_str(&format!("Bearer {round}")) {
             Ok(bearer) => {
                 parts.headers.insert(header::AUTHORIZATION, bearer);

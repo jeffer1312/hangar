@@ -21,7 +21,7 @@ pub use call::{CallBridgeOptions, FRAME_DURATION, FrameClock, ZapCallBridge, rea
 pub use client::{EventStream, ZapClient, ZapError};
 pub use http::{AssistantHere, ZapManager, router};
 pub use install::{LocalAgent, local_agent};
-pub use listener::{Backoff, ListenerOptions, Pause, ZapListener, new_gateway};
+pub use listener::{Backoff, ListenerOptions, Pause, ZapListener, new_gateway, real_pause};
 pub use transport::Endpoint;
 pub use types::{
     AgentAccount, AgentOccurrence, AgentRequest, AgentState, ChatMessage, Connection, Contact, Outcome, OwnerCall, OwnerCallResult, PairingCode,

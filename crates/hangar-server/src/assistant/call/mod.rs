@@ -12,7 +12,7 @@ mod owner;
 #[cfg(all(test, unix))]
 mod tests;
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{CallVoice, PendingKind};
@@ -20,8 +20,8 @@ use hangar_assistant::{JournalKind, JournalRecord, JournalStatus, Track, stamp};
 use hangar_zap::{CallEnd, CallLine, CallMode, CallStart, Speaker, TranscriptLine, VoiceEngine, ZapClient};
 use tokio::sync::watch;
 
-use super::with_store;
 use super::zap::OwnerNotice;
+use super::{lock, with_store};
 use crate::routes::AppState;
 
 pub(crate) use owner::call_owner;
@@ -268,8 +268,4 @@ async fn finish(st: &Arc<AppState>, client: &ZapClient, notice: &dyn OwnerNotice
     } else {
         format!("{who} ligou para o WhatsApp do agente e deixou recado: \u{201c}{}\u{201d}", excerpt(&text, NOTICE_EXCERPT))
     });
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

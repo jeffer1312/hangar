@@ -914,7 +914,7 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
         };
         tokio::spawn(wake_snoozed(st.clone(), store.clone()));
         tokio::spawn(wake_due_cards(st.clone(), store.clone()));
-        let bridge = super::zap::ZapBridge::new(Arc::new(super::zap::ServerNotice { st: Arc::downgrade(&st) }), super::zap::real_pause());
+        let bridge = super::zap::ZapBridge::new(Arc::new(super::zap::ServerNotice { st: Arc::downgrade(&st) }), hangar_zap::real_pause());
         bridge.set_desk(Arc::new(super::zap::ServerDesk { st: Arc::downgrade(&st) }));
         bridge.set_asks(Arc::new(super::zap::ServerAsks { st: Arc::downgrade(&st) }));
         bridge.set_ledger(Arc::new(super::zap::ServerLedger { st: Arc::downgrade(&st) }));

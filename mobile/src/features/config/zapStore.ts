@@ -123,14 +123,15 @@ export const useZapStore = create<ZapStore>((set, get) => {
     void getZapChats(s).then((r) => { if (same(s)) get().rememberNames(r.chats); }, () => undefined);
   };
 
-  const loadZap = async (s: Server) => {
+  // `follow`: com o número conectado e sem a lista, busca os nomes e a lista; o `load` busca os dois sempre.
+  const fetchZap = async (s: Server, follow: boolean) => {
     const n = ++zapSeq;
     try {
       const zap = await getZap(s);
       if (!same(s) || n !== zapSeq) return;
       set({ zap, zapError: '', zapMissing: false });
       const view = zapView(zap);
-      if (view === 'connected' && !get().allowed) { loadNames(s); void loadAllowed(s); }
+      if (follow && view === 'connected' && !get().allowed) { loadNames(s); void loadAllowed(s); }
       if (view === 'connected') set({ unconfirmed: false });
     } catch (e) {
       if (!same(s) || n !== zapSeq) return;
@@ -138,6 +139,8 @@ export const useZapStore = create<ZapStore>((set, get) => {
       else set({ zapError: zapErrorText(e) });
     }
   };
+
+  const loadZap = (s: Server) => fetchZap(s, true);
 
   return {
     ...blank({ id: '', label: '', baseUrl: '', token: '' } as Server),
@@ -158,7 +161,7 @@ export const useZapStore = create<ZapStore>((set, get) => {
       const settings = getAssistant(s).then((st) => { if (same(s)) set({ settings: st.settings, settingsError: '' }); }, (e: unknown) => {
         if (same(s)) set({ settingsError: zapErrorText(e) });
       });
-      await Promise.all([loadZap(s), overview, settings]);
+      await Promise.all([fetchZap(s, false), overview, settings]);
       const view = get().zap ? zapView(get().zap as ZapState) : null;
       if (view === 'connected') {
         loadNames(s);

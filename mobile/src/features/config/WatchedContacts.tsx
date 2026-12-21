@@ -4,8 +4,8 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  WATCHED_CONTACTS_MAX, formatPhone, getPersonalChats, getZapChats, isGroupJid, jidDigits, phoneJid, watchModes, zapGroupPeople, zapPhoneDigits,
-  zapPhoneValid, type Server, type WatchMode, type WatchedContact, type WhatsappNumber,
+  WATCHED_CONTACTS_MAX, formatPhone, getPersonalChats, getZapChats, isGroupJid, jidDigits, phoneJid, removeWatched, setWatchedMode, watchModes,
+  zapGroupPeople, zapPhoneDigits, zapPhoneValid, type Server, type WatchMode, type WatchedContact, type WhatsappNumber,
 } from '@hangar/core';
 import { Segmented } from './Segmented';
 import { useInputStyle } from './ServerConfigParts';
@@ -58,7 +58,7 @@ export function WatchedCard({ number, contacts, disabled, onSave, onAdd }: {
   const full = contacts.length >= WATCHED_CONTACTS_MAX;
   const setMode = (jid: string, mode: WatchMode) => {
     haptic.selection();
-    onSave(contacts.map((w) => (w.jid === jid ? { ...w, mode } : w)));
+    onSave(setWatchedMode(contacts, number, jid, mode));
   };
   return <Card>
     <View style={styles.head}>
@@ -81,7 +81,7 @@ export function WatchedCard({ number, contacts, disabled, onSave, onAdd }: {
             <Text style={[styles.body, { color: c.text }]} numberOfLines={1}>{name}</Text>
             <Text style={[styles.small, { color: c.faint }]}>{group ? m.whatsapp_watched_kind_group() : m.whatsapp_watched_kind_chat()}</Text>
           </View>
-          <Pressable onPress={() => { haptic.selection(); onSave(contacts.filter((x) => x.jid !== w.jid)); }} disabled={disabled}
+          <Pressable onPress={() => { haptic.selection(); onSave(removeWatched(contacts, number, w.jid)); }} disabled={disabled}
             accessibilityRole="button" accessibilityLabel={m.whatsapp_contact_remove({ name })} hitSlop={12} style={styles.remove}>
             <Icon name="X" size={16} color={c.muted} />
           </Pressable>

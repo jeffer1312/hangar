@@ -336,13 +336,7 @@ async fn pause(zap: &ZapManager) -> Response {
     let Ok(_guard) = zap.installer.inline() else { return busy() };
     let paused = install::pause(&zap.ctx).await;
     zap.changed.notify_one();
-    match paused {
-        Ok(()) => json_response(StatusCode::OK, json!({"ok": true})),
-        Err(failure) => {
-            tracing::warn!(code = failure.code, detail = %failure.detail, "zap: pausa falhou");
-            refused(StatusCode::INTERNAL_SERVER_ERROR, failure.code, "não consegui pausar o zap")
-        }
-    }
+    ok_or_refused(paused, "pausa falhou", "não consegui pausar o zap")
 }
 
 /// `POST /api/zap/resume`: religa o zap pausado e responde quando o socket dele atende.
@@ -353,13 +347,7 @@ async fn resume(zap: &ZapManager) -> Response {
     let Ok(_guard) = zap.installer.inline() else { return busy() };
     let resumed = install::resume(&zap.ctx, &|_| {}).await;
     zap.changed.notify_one();
-    match resumed {
-        Ok(()) => json_response(StatusCode::OK, json!({"ok": true})),
-        Err(failure) => {
-            tracing::warn!(code = failure.code, detail = %failure.detail, "zap: religar falhou");
-            refused(StatusCode::INTERNAL_SERVER_ERROR, failure.code, "não consegui religar o zap")
-        }
-    }
+    ok_or_refused(resumed, "religar falhou", "não consegui religar o zap")
 }
 
 /// O 409 de quem pausa ou religa sem o zap instalado ou sem a conta de agente.
@@ -375,14 +363,19 @@ async fn uninstall(zap: &ZapManager) -> Response {
     let Ok(_guard) = zap.installer.inline() else { return busy() };
     let removed = install::uninstall(&zap.ctx).await;
     zap.changed.notify_one();
-    match removed {
-        Ok(()) => {
-            zap.installer.forget();
-            json_response(StatusCode::OK, json!({"ok": true}))
-        }
+    if removed.is_ok() {
+        zap.installer.forget();
+    }
+    ok_or_refused(removed, "remoção falhou", "não consegui remover o zap")
+}
+
+/// O `{"ok":true}` da operação do zap que deu certo, ou o 500 com o código da falha.
+fn ok_or_refused(done: Result<(), install::Failure>, log: &str, msg: &str) -> Response {
+    match done {
+        Ok(()) => json_response(StatusCode::OK, json!({"ok": true})),
         Err(failure) => {
-            tracing::warn!(code = failure.code, detail = %failure.detail, "zap: remoção falhou");
-            refused(StatusCode::INTERNAL_SERVER_ERROR, failure.code, "não consegui remover o zap")
+            tracing::warn!(code = failure.code, detail = %failure.detail, "zap: {log}");
+            refused(StatusCode::INTERNAL_SERVER_ERROR, failure.code, msg)
         }
     }
 }

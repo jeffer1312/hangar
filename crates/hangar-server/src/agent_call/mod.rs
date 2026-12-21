@@ -93,8 +93,9 @@ struct Grant {
 }
 
 impl Grant {
-    /// A permissão e o aviso de que o `agy` abriu o MCP dela.
+    /// A permissão e o aviso de que o `agy` abriu o MCP dela. O token da rodada só vale na ligação com o dono.
     fn new(token: String, mode: Mode, round: Option<String>) -> (Self, watch::Receiver<bool>) {
+        let round = round.filter(|_| mode == Mode::Owner);
         let (end, ended) = watch::channel(());
         let (ready, opened) = watch::channel(false);
         (Self { token, access: CallGrant { mode, round, ended, ready: Arc::new(ready) }, _end: end }, opened)
@@ -174,8 +175,7 @@ impl AgentCalls {
     /// Dá o token, abre o tmux e espera o `initialize` do `agy` no `/mcp/call/`: o tmux de pé não quer dizer que o
     /// `agy` subiu.
     async fn launch(&self, prepared: Prepared, mode: CallMode, round_token: Option<String>, tmux: CallTmux) -> Result<Live, CallError> {
-        let round = (mode == CallMode::Owner).then_some(round_token).flatten();
-        let (grant, mut opened) = Grant::new(prepared.token, grant_mode(mode), round);
+        let (grant, mut opened) = Grant::new(prepared.token, grant_mode(mode), round_token);
         *self.grants() = Some(grant);
         let pending = Pending { calls: self, root: prepared.root, tmux: tmux.clone(), opening: Arc::default(), armed: true };
         let pane = match pending.open(prepared.workspace, prepared.command).await {
@@ -230,8 +230,7 @@ impl AgentCalls {
                 return Err(CallError::Io(format!("o token da ligação não gravou: {error}")));
             }
         };
-        let round = (mode == CallMode::Owner).then_some(round_token).flatten();
-        *self.grants() = Some(Grant::new(token, grant_mode(mode), round).0);
+        *self.grants() = Some(Grant::new(token, grant_mode(mode), round_token).0);
         Ok(mcp)
     }
 
@@ -415,12 +414,7 @@ fn prepare(hangar_dir: &Path, port: u16, server: &Path, agy: &Path, inherited: &
 /// A pasta só do dono (0700), também quando já existia.
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
+    hangar_core::fs::chmod(dir, 0o700)
 }
 
 #[cfg(test)]
