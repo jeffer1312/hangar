@@ -11,19 +11,31 @@ use futures_util::StreamExt;
 use hangar_managed_binary::jobs::{self, Jobs, Progress};
 use reqwest::Client;
 use ring::digest::{Context as DigestContext, SHA256};
-use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 
 use super::detect::{self, InstallState};
 
 pub use hangar_managed_binary::jobs::Busy;
 
-const GITHUB_API: &str = "https://api.github.com/repos/ardia-browser/ardia/releases/latest";
+const DOWNLOAD_BASE: &str = "https://github.com/ardia-browser/ardia/releases/download";
+/// Versão testada que o Hangar instala. Versão nova entra trocando esta e os SHA-256 de `PINNED_SHA256` depois de
+/// conferida: a release mais nova pode mudar o pacote e quebrar a instalação de quem ainda não tem o Ardia.
+pub(crate) const PINNED_VERSION: &str = "0.2.52";
+/// O `digest` que o GitHub publica em cada pacote da versão fixada.
+const PINNED_SHA256: &[(&str, &str)] = &[
+    ("Ardia-0.2.52-linux-x64.tar.xz", "e0cd7236df2c0fb97c758a1a8fb88cbef0be6418cd801cb9b13492346a9b4414"),
+    ("Ardia-0.2.52-linux-arm64.tar.xz", "e83c88092b63328663644018cdcba3995158f919de41d9908394c5fceb95ff13"),
+    ("Ardia-0.2.52.zip", "674719bbb13bb27657a9d3b8028e44bbfc5e063359e13dd4a4ad62a6aec847f0"),
+    ("Ardia-0.2.52-x86_64.zip", "2783a466991705186cb3c9f2867b3130747693c42b0e73f1a737ec76043ee2ec"),
+    ("Ardia-0.2.52-windows-x64-setup.exe", "10e39aff5b8e2c958050e5c8e152e315780adaae6b9bf2975e6ce5d7f1e47111"),
+    ("Ardia-0.2.52-windows-arm64-setup.exe", "f5b87eb71f197609495f2829d1f531310c060f8d69021bc2a383445fd7a97cc0"),
+    ("ardia-cli-0.2.52-linux-x64.tar.gz", "8bd06957192dea3e6ad49b54d886460855a4f9aa0943b0f76e4f4c07071d45b6"),
+    ("ardia-cli-0.2.52-linux-arm64.tar.gz", "e7bf0085447fdb6992dae95c190fa5cf84feda9a07eee41bed2407802e1c8e6a"),
+];
 const USER_AGENT: &str = concat!("Hangar/", env!("CARGO_PKG_VERSION"));
 /// Limite generoso para o tarball oficial do Ardia (~200–300 MB).
 const MAX_ARCHIVE_BYTES: u64 = 700 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
-const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 const SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(300);
 const CLI_STEP_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -126,7 +138,7 @@ impl Installer {
         let enabled_guard = Arc::clone(&self.enabled_guard);
         let epoch_at_start = *enabled_guard.lock().unwrap_or_else(|e| e.into_inner());
         let _ = self.jobs.start("install", first, move |progress| async move {
-            run_install(&home, &hangar_dir, auto_enable, enabled_guard, epoch_at_start, GITHUB_API, progress).await
+            run_install(&home, &hangar_dir, auto_enable, enabled_guard, epoch_at_start, progress).await
         })?;
         Ok(())
     }
@@ -134,23 +146,11 @@ impl Installer {
     /// Instala apenas a CLI `ardia` e as skills quando o navegador já está presente.
     pub fn start_cli_only(&self, home: PathBuf, hangar_dir: PathBuf) -> Result<(), Busy> {
         let _ = self.jobs.start("cli", Step::Cli, move |progress| async move {
-            run_cli_and_skills(&home, &hangar_dir, None, GITHUB_API, &progress).await?;
+            run_cli_and_skills(&home, &hangar_dir, &progress).await?;
             Ok(Outcome::CliInstalled)
         })?;
         Ok(())
     }
-}
-
-#[derive(Deserialize)]
-struct GithubRelease {
-    tag_name: String,
-    assets: Vec<GithubAsset>,
-}
-
-#[derive(Clone, Deserialize)]
-struct GithubAsset {
-    name: String,
-    browser_download_url: String,
 }
 
 async fn run_install(
@@ -159,7 +159,6 @@ async fn run_install(
     auto_enable: bool,
     enabled_guard: Arc<Mutex<u64>>,
     epoch_at_start: u64,
-    release_api: &str,
     progress: Progress<Step>,
 ) -> Result<Outcome, Failure> {
     if !detect::platform_supported() {
@@ -169,42 +168,28 @@ async fn run_install(
         ));
     }
     let current = detect::detect_browser(home, hangar_dir);
-    let mut release_cache: Option<GithubRelease> = None;
     let outcome = if current.installed() {
         Outcome::CliInstalled
     } else {
         progress(Step::Download);
         let client = http_client()?;
-        let release = fetch_release(&client, release_api).await?;
-        let tag = release.tag_name.clone();
-        let version = validate_version(tag.trim_start_matches('v'))?;
-        let (asset_name, needs_sha) = browser_asset_name(std::env::consts::OS, std::env::consts::ARCH, &version)?;
-        let asset = find_asset(&release, &asset_name)?;
-        let sha_name = format!("{asset_name}.sha256");
-        let expected_sha = if needs_sha {
-            let sha_asset = find_asset(&release, &sha_name)?;
-            Some(fetch_sha256(&client, &sha_asset.browser_download_url).await?)
-        } else if let Ok(sha_asset) = find_asset(&release, &sha_name) {
-            Some(fetch_sha256(&client, &sha_asset.browser_download_url).await?)
-        } else {
-            None
-        };
+        let asset_name = browser_asset_name(std::env::consts::OS, std::env::consts::ARCH, PINNED_VERSION)?;
+        let (url, expected_sha) = pinned_asset(&asset_name)?;
         let tmp_dir = detect::managed_root(hangar_dir).join("tmp");
         tokio::fs::create_dir_all(&tmp_dir)
             .await
             .map_err(|e| Failure::new("ardia_write_failed", format!("não criei pasta temporária: {e}")))?;
         let archive_path = tmp_dir.join(&asset_name);
-        download_verified(&client, &asset.browser_download_url, &archive_path, expected_sha.as_deref()).await?;
+        download_verified(&client, &url, &archive_path, expected_sha).await?;
 
         progress(Step::Extract);
-        let extract_result = install_browser_archive(home, hangar_dir, &version, &archive_path).await;
+        let extract_result = install_browser_archive(home, hangar_dir, PINNED_VERSION, &archive_path).await;
         let _ = tokio::fs::remove_file(&archive_path).await;
         extract_result?;
-        release_cache = Some(release);
-        Outcome::Installed { tag }
+        Outcome::Installed { tag: format!("v{PINNED_VERSION}") }
     };
 
-    run_cli_and_skills(home, hangar_dir, release_cache.as_ref(), release_api, &progress).await?;
+    run_cli_and_skills(home, hangar_dir, &progress).await?;
 
     if auto_enable {
         let dir = hangar_dir.to_path_buf();
@@ -225,8 +210,6 @@ async fn run_install(
 async fn run_cli_and_skills(
     home: &Path,
     hangar_dir: &Path,
-    release: Option<&GithubRelease>,
-    release_api: &str,
     progress: &Progress<Step>,
 ) -> Result<(), Failure> {
     progress(Step::Cli);
@@ -237,13 +220,7 @@ async fn run_cli_and_skills(
             install_bundled_cli(home, &cli_dir).await?;
         } else {
             #[cfg(target_os = "linux")]
-            {
-                install_cli_from_release(home, hangar_dir, release, release_api).await?;
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                let _ = (release, release_api);
-            }
+            install_cli_from_release(home, hangar_dir).await?;
         }
     }
     let cli = detect::find_cli(home, std::env::var_os("PATH").as_deref())
@@ -353,41 +330,26 @@ async fn install_bundled_cli(home: &Path, cli_dir: &Path) -> Result<(), Failure>
 
 /// Fallback: baixa `ardia-cli-<ver>-linux-<arch>.tar.gz` da release do GitHub quando não há pasta `cli/` local.
 #[cfg(target_os = "linux")]
-async fn install_cli_from_release(
-    home: &Path,
-    hangar_dir: &Path,
-    release: Option<&GithubRelease>,
-    release_api: &str,
-) -> Result<(), Failure> {
+async fn install_cli_from_release(home: &Path, hangar_dir: &Path) -> Result<(), Failure> {
     let client = http_client()?;
-    let fetched;
-    let release = match release {
-        Some(r) => r,
-        None => {
-            fetched = fetch_release(&client, release_api).await?;
-            &fetched
-        }
-    };
-    let version = validate_version(release.tag_name.trim_start_matches('v'))?;
+    let version = PINNED_VERSION;
     let arch = match std::env::consts::ARCH {
         "x86_64" => "x64",
         "aarch64" => "arm64",
         other => return Err(Failure::new("ardia_unsupported_platform", format!("arquitetura não suportada: {other}"))),
     };
     let asset_name = format!("ardia-cli-{version}-linux-{arch}.tar.gz");
-    let asset = find_asset(release, &asset_name)?;
-    let sha_asset = find_asset(release, &format!("{asset_name}.sha256"))?;
-    let expected_sha = fetch_sha256(&client, &sha_asset.browser_download_url).await?;
+    let (url, expected_sha) = pinned_asset(&asset_name)?;
 
     let tmp_dir = detect::managed_root(hangar_dir).join("tmp");
     tokio::fs::create_dir_all(&tmp_dir)
         .await
         .map_err(|e| Failure::new("ardia_write_failed", format!("não criei pasta temporária: {e}")))?;
     let tar_path = tmp_dir.join(&asset_name);
-    download_verified(&client, &asset.browser_download_url, &tar_path, Some(&expected_sha)).await?;
+    download_verified(&client, &url, &tar_path, expected_sha).await?;
 
     let cli_home = home.join(".local/share/ardia/cli");
-    let dest = cli_home.join(&version);
+    let dest = cli_home.join(version);
     let staging = cli_home.join(format!("{version}.partial"));
     remove_dir_blocking(&staging).await;
     tokio::fs::create_dir_all(&staging)
@@ -595,19 +557,6 @@ async fn remove_dir_blocking(path: &Path) {
 }
 
 /// Garante que a tag de release vinda do GitHub seja segura para compor caminhos (sem `..`, `/` nem `\`).
-pub(crate) fn validate_version(raw: &str) -> Result<String, Failure> {
-    let trimmed = raw.trim();
-    let valid = !trimmed.is_empty()
-        && trimmed.len() <= 64
-        && !trimmed.starts_with('.')
-        && !trimmed.contains("..")
-        && trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
-    if !valid {
-        return Err(Failure::new("ardia_version_invalid", format!("versão inválida na release: {raw}")));
-    }
-    Ok(trimmed.to_owned())
-}
-
 #[cfg(target_os = "linux")]
 fn install_linux_user_shortcut(home: &Path, current: &Path) {
     let launcher = if current.join("ardia-launch").is_file() {
@@ -639,16 +588,12 @@ fn install_linux_user_shortcut(home: &Path, current: &Path) {
 
 #[cfg(any(target_os = "linux", test))]
 fn find_ardia_payload_dir(root: &Path) -> Option<PathBuf> {
-    if root.join("ardia").is_file() {
-        return Some(root.to_path_buf());
+    // O pacote pode trazer o navegador em `ardia/lib/ardia/`; o `ardia/bin/ardia` é só um lançador.
+    let payload = |dir: &Path| [dir.to_path_buf(), dir.join("lib/ardia")].into_iter().find(|d| d.join("ardia").is_file());
+    if let Some(found) = payload(root) {
+        return Some(found);
     }
-    for entry in fs::read_dir(root).ok()?.filter_map(Result::ok) {
-        let p = entry.path();
-        if p.is_dir() && p.join("ardia").is_file() {
-            return Some(p);
-        }
-    }
-    None
+    fs::read_dir(root).ok()?.filter_map(Result::ok).map(|entry| entry.path()).filter(|p| p.is_dir()).find_map(|p| payload(&p))
 }
 
 #[cfg(target_os = "linux")]
@@ -677,24 +622,25 @@ fn find_executable_named(root: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
-pub(crate) fn browser_asset_name(os: &str, arch: &str, version: &str) -> Result<(String, bool), Failure> {
+pub(crate) fn browser_asset_name(os: &str, arch: &str, version: &str) -> Result<String, Failure> {
     match (os, arch) {
-        ("linux", "x86_64") => Ok((format!("Ardia-{version}-linux-x64.tar.xz"), true)),
-        ("linux", "aarch64") => Ok((format!("Ardia-{version}-linux-arm64.tar.xz"), true)),
-        ("macos", "aarch64") => Ok((format!("Ardia-{version}.zip"), false)),
-        ("macos", "x86_64") => Ok((format!("Ardia-{version}-x86_64.zip"), false)),
-        ("windows", "x86_64") => Ok((format!("Ardia-{version}-windows-x64-setup.exe"), true)),
-        ("windows", "aarch64") => Ok((format!("Ardia-{version}-windows-arm64-setup.exe"), true)),
+        ("linux", "x86_64") => Ok(format!("Ardia-{version}-linux-x64.tar.xz")),
+        ("linux", "aarch64") => Ok(format!("Ardia-{version}-linux-arm64.tar.xz")),
+        ("macos", "aarch64") => Ok(format!("Ardia-{version}.zip")),
+        ("macos", "x86_64") => Ok(format!("Ardia-{version}-x86_64.zip")),
+        ("windows", "x86_64") => Ok(format!("Ardia-{version}-windows-x64-setup.exe")),
+        ("windows", "aarch64") => Ok(format!("Ardia-{version}-windows-arm64-setup.exe")),
         _ => Err(Failure::new("ardia_unsupported_platform", format!("plataforma não suportada ({os}/{arch})"))),
     }
 }
 
-fn find_asset<'a>(release: &'a GithubRelease, name: &str) -> Result<&'a GithubAsset, Failure> {
-    release
-        .assets
+/// Endereço e SHA-256 de um pacote da versão fixada.
+fn pinned_asset(name: &str) -> Result<(String, &'static str), Failure> {
+    let sha = PINNED_SHA256
         .iter()
-        .find(|asset| asset.name == name)
-        .ok_or_else(|| Failure::new("ardia_asset_missing", format!("arquivo {name} não encontrado na release {}", release.tag_name)))
+        .find_map(|(asset, sha)| (*asset == name).then_some(*sha))
+        .ok_or_else(|| Failure::new("ardia_asset_missing", format!("sem SHA-256 fixado para {name}")))?;
+    Ok((format!("{DOWNLOAD_BASE}/v{PINNED_VERSION}/{name}"), sha))
 }
 
 fn http_client() -> Result<Client, Failure> {
@@ -714,50 +660,7 @@ fn http_client() -> Result<Client, Failure> {
         .map_err(|e| Failure::new("ardia_download_failed", format!("cliente HTTP indisponível: {e}")))
 }
 
-async fn fetch_release(client: &Client, url: &str) -> Result<GithubRelease, Failure> {
-    let response = client
-        .get(url)
-        .header("Accept", "application/vnd.github+json")
-        .timeout(METADATA_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| Failure::new("ardia_download_failed", format!("não consegui consultar a release do Ardia: {e}")))?;
-    if !response.status().is_success() {
-        return Err(Failure::new("ardia_download_failed", format!("GitHub respondeu HTTP {}", response.status().as_u16())));
-    }
-    response
-        .json::<GithubRelease>()
-        .await
-        .map_err(|e| Failure::new("ardia_download_failed", format!("resposta inválida da release: {e}")))
-}
-
-async fn fetch_sha256(client: &Client, url: &str) -> Result<String, Failure> {
-    let response = client
-        .get(url)
-        .timeout(METADATA_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| Failure::new("ardia_download_failed", format!("não consegui baixar o checksum SHA-256: {e}")))?;
-    if !response.status().is_success() {
-        return Err(Failure::new("ardia_download_failed", format!("checksum retornou HTTP {}", response.status().as_u16())));
-    }
-    let text = response
-        .text()
-        .await
-        .map_err(|e| Failure::new("ardia_download_failed", format!("não li o checksum SHA-256: {e}")))?;
-    parse_sha256(&text).ok_or_else(|| Failure::new("ardia_checksum_invalid", "formato de SHA-256 inválido na release"))
-}
-
-pub(crate) fn parse_sha256(text: &str) -> Option<String> {
-    let token = text.split_whitespace().next()?;
-    if token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Some(token.to_ascii_lowercase())
-    } else {
-        None
-    }
-}
-
-async fn download_verified(client: &Client, url: &str, dest: &Path, expected_sha: Option<&str>) -> Result<(), Failure> {
+async fn download_verified(client: &Client, url: &str, dest: &Path, expected_sha: &str) -> Result<(), Failure> {
     let partial = dest.with_extension("partial");
     let _ = tokio::fs::remove_file(&partial).await;
     let response = client
@@ -804,11 +707,9 @@ async fn download_verified(client: &Client, url: &str, dest: &Path, expected_sha
     }
     drop(file);
     let actual = hex_lower(hasher.finish().as_ref());
-    if let Some(expected) = expected_sha {
-        if actual != expected.to_ascii_lowercase() {
-            let _ = tokio::fs::remove_file(&partial).await;
-            return Err(Failure::new("ardia_hash_mismatch", format!("SHA-256 divergente (esperado {expected}, obtido {actual})")));
-        }
+    if actual != expected_sha {
+        let _ = tokio::fs::remove_file(&partial).await;
+        return Err(Failure::new("ardia_hash_mismatch", format!("SHA-256 divergente (esperado {expected_sha}, obtido {actual})")));
     }
     let from = partial.clone();
     let to = dest.to_path_buf();
@@ -873,21 +774,25 @@ mod tests {
 
     #[test]
     fn browser_asset_names_match_github_release_convention() {
-        assert_eq!(browser_asset_name("linux", "x86_64", "0.2.52").unwrap(), ("Ardia-0.2.52-linux-x64.tar.xz".into(), true));
-        assert_eq!(browser_asset_name("linux", "aarch64", "0.2.52").unwrap(), ("Ardia-0.2.52-linux-arm64.tar.xz".into(), true));
-        assert_eq!(browser_asset_name("macos", "aarch64", "0.2.52").unwrap(), ("Ardia-0.2.52.zip".into(), false));
-        assert_eq!(browser_asset_name("macos", "x86_64", "0.2.52").unwrap(), ("Ardia-0.2.52-x86_64.zip".into(), false));
-        assert_eq!(browser_asset_name("windows", "x86_64", "0.2.52").unwrap(), ("Ardia-0.2.52-windows-x64-setup.exe".into(), true));
+        assert_eq!(browser_asset_name("linux", "x86_64", "0.2.52").unwrap(), "Ardia-0.2.52-linux-x64.tar.xz");
+        assert_eq!(browser_asset_name("linux", "aarch64", "0.2.52").unwrap(), "Ardia-0.2.52-linux-arm64.tar.xz");
+        assert_eq!(browser_asset_name("macos", "aarch64", "0.2.52").unwrap(), "Ardia-0.2.52.zip");
+        assert_eq!(browser_asset_name("macos", "x86_64", "0.2.52").unwrap(), "Ardia-0.2.52-x86_64.zip");
+        assert_eq!(browser_asset_name("windows", "x86_64", "0.2.52").unwrap(), "Ardia-0.2.52-windows-x64-setup.exe");
         assert!(browser_asset_name("freebsd", "x86_64", "0.2.52").is_err());
     }
 
     #[test]
-    fn parses_standard_sha256_file_format() {
-        let digest = "a".repeat(64);
-        assert_eq!(parse_sha256(&format!("{digest}  Ardia-0.2.52-linux-x64.tar.xz\n")), Some(digest.clone()));
-        assert_eq!(parse_sha256(&digest.to_uppercase()), Some(digest));
-        assert_eq!(parse_sha256("curto"), None);
-        assert_eq!(parse_sha256(&"z".repeat(64)), None);
+    fn every_package_of_the_pinned_version_has_a_sha256() {
+        let platforms = [("linux", "x86_64"), ("linux", "aarch64"), ("macos", "aarch64"), ("macos", "x86_64"), ("windows", "x86_64"), ("windows", "aarch64")];
+        let browsers = platforms.map(|(os, arch)| browser_asset_name(os, arch, PINNED_VERSION).unwrap());
+        let clis = ["x64", "arm64"].map(|arch| format!("ardia-cli-{PINNED_VERSION}-linux-{arch}.tar.gz"));
+        for name in browsers.iter().chain(&clis) {
+            let (url, sha) = pinned_asset(name).unwrap_or_else(|f| panic!("{}", f.detail));
+            assert_eq!(url, format!("https://github.com/ardia-browser/ardia/releases/download/v{PINNED_VERSION}/{name}"));
+            assert!(sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{name}: {sha}");
+        }
+        assert_eq!(PINNED_SHA256.len(), browsers.len() + clis.len(), "SHA-256 fixado de pacote que ninguém baixa");
     }
 
     #[test]
@@ -904,13 +809,14 @@ mod tests {
     }
 
     #[test]
-    fn validate_version_rejects_path_traversal_and_accepts_semver() {
-        assert_eq!(validate_version("0.2.52").unwrap(), "0.2.52");
-        assert_eq!(validate_version("0.2.52-rc.1").unwrap(), "0.2.52-rc.1");
-        assert!(validate_version("").is_err());
-        assert!(validate_version("../evil").is_err());
-        assert!(validate_version("0.2/../../x").is_err());
-        assert!(validate_version("0.2\\evil").is_err());
-        assert!(validate_version(".hidden").is_err());
+    fn finds_the_browser_under_lib_ardia_not_the_bin_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("ardia/bin");
+        let lib = dir.path().join("ardia/lib/ardia");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&lib).unwrap();
+        fs::write(bin.join("ardia"), b"#!/bin/sh").unwrap();
+        fs::write(lib.join("ardia"), b"elf").unwrap();
+        assert_eq!(find_ardia_payload_dir(dir.path()), Some(lib));
     }
 }

@@ -1,0 +1,85 @@
+# Confere a release mais nova do Ardia contra a versão que o Hangar instala (`PINNED_VERSION` em
+# `crates/hangar-server/src/ardia/install.rs`). Mesma versão passa calada. Versão nova falha o run, e o GitHub
+# avisa por e-mail; o resumo diz se o pacote novo ainda tem o formato que o instalador espera e traz as
+# linhas de `PINNED_SHA256` para a troca. Não grava nada: a troca de versão é um PR, depois de testada.
+name: Ardia release
+
+on:
+  schedule:
+    - cron: "0 10 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  conferir:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Conferir a release mais nova
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          pinned=$(grep -oP 'const PINNED_VERSION: &str = "\K[^"]+' crates/hangar-server/src/ardia/install.rs)
+          release=$(gh api repos/ardia-browser/ardia/releases/latest)
+          latest=$(jq -r '.tag_name | ltrimstr("v")' <<<"$release")
+          if [ "$latest" = "$pinned" ]; then
+            echo "O Hangar já instala a versão mais nova do Ardia ($pinned)."
+            exit 0
+          fi
+
+          problems=()
+          pinned_lines=()
+          for name in "Ardia-$latest-linux-x64.tar.xz" "Ardia-$latest-linux-arm64.tar.xz" "Ardia-$latest.zip" \
+            "Ardia-$latest-x86_64.zip" "Ardia-$latest-windows-x64-setup.exe" "Ardia-$latest-windows-arm64-setup.exe" \
+            "ardia-cli-$latest-linux-x64.tar.gz" "ardia-cli-$latest-linux-arm64.tar.gz"; do
+            digest=$(jq -r --arg n "$name" '.assets[] | select(.name == $n) | .digest // empty' <<<"$release")
+            if [ -z "$digest" ]; then
+              problems+=("$name não está na release (ou está sem SHA-256)")
+            else
+              pinned_lines+=("    (\"$name\", \"${digest#sha256:}\"),")
+            fi
+          done
+
+          # O pacote Linux x64 extraído tem de ter o que `find_ardia_payload_dir` e `find_bundled_cli_dir` procuram.
+          pkg="Ardia-$latest-linux-x64.tar.xz"
+          digest=$(jq -r --arg n "$pkg" '.assets[] | select(.name == $n) | .digest // empty' <<<"$release")
+          if [ -n "$digest" ]; then
+            work=$(mktemp -d)
+            curl -fsSL -o "$work/pkg" "https://github.com/ardia-browser/ardia/releases/download/v$latest/$pkg"
+            [ "sha256:$(sha256sum "$work/pkg" | cut -d' ' -f1)" = "$digest" ] || problems+=("SHA-256 de $pkg não bate com o da release")
+            mkdir "$work/x"
+            tar -xJf "$work/pkg" -C "$work/x"
+            payload=""
+            for dir in "$work/x" "$work/x/lib/ardia" "$work/x"/*/ "$work/x"/*/lib/ardia; do
+              if [ -f "$dir/ardia" ]; then payload=$dir; break; fi
+            done
+            if [ -z "$payload" ]; then
+              problems+=("o executável ardia saiu das pastas que o instalador procura")
+            else
+              [ -f "$payload/VERSION" ] || problems+=("não há VERSION ao lado do executável")
+              [ -f "$payload/cli/ardia-cli-install.sh" ] || problems+=("não há cli/ardia-cli-install.sh ao lado do executável")
+            fi
+          fi
+
+          {
+            echo "## Ardia $latest saiu; o Hangar instala o $pinned"
+            if [ ${#problems[@]} -eq 0 ]; then
+              echo "O pacote tem o formato que o instalador espera. Para trocar, teste a instalação e ponha em"
+              echo "\`crates/hangar-server/src/ardia/install.rs\` \`PINNED_VERSION = \"$latest\"\` e estas linhas em \`PINNED_SHA256\`:"
+              echo '```rust'
+              printf '%s\n' "${pinned_lines[@]}"
+              echo '```'
+            else
+              echo "O pacote mudou e o instalador precisa de ajuste antes da troca:"
+              printf -- '- %s\n' "${problems[@]}"
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1
