@@ -62,7 +62,8 @@ export function ClaudeAccountCreate({ server, credentials, onChanged, onClose }:
   }
   const close = () => { if (!creating.current && !loginLabel.current) onClose(); };
 
-  if (label) return <ClaudeAccountLogin server={server} label={label} onComplete={onChanged} onClose={onClose} />;
+  if (label) return <ClaudeAccountLogin server={server} label={label}
+    email={base && base.nome_natural === label ? base.login?.email : null} onComplete={onChanged} onClose={onClose} />;
   return <Sheet open dismissible={!busy} onDismiss={close}>
     <View style={styles.root}>
       <Text accessibilityRole="header" style={styles.title}>{m.novacred_claude_nome()}</Text>

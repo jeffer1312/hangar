@@ -571,6 +571,19 @@ describe('ClaudeAccountActions: sair e voltar', () => {
 });
 
 describe('ClaudeAccountLogin', () => {
+  it('diz com qual e-mail entrar na conta desconectada, e avisa quando não há nenhum registrado', async () => {
+    const page = (email: string | null) => createElement(ClaudeAccountActions, { server, onChanged: vi.fn(),
+      credential: { ...credential, login: { estado: 'ok', loggedIn: false, email } } as Credencial });
+    for (const [email, shown] of [['work@example.test', 'work@example.test'], [null, m.contas_login_sem_email()]] as const) {
+      const { root, container } = mount();
+      await act(async () => root.render(page(email)));
+      await click(container, m.contas_entrar());
+      expect(container.textContent).toContain(shown);
+      await click(container, m.comum_cancelar());
+      await unmount(root);
+    }
+  });
+
   it('abre automaticamente, mantém link e código e confirma somente o código enviado sem espaços', async () => {
     const { root, container } = mount(); const complete = vi.fn();
     await act(async () => root.render(createElement(ClaudeAccountLogin, { server, label: 'Alias', onComplete: complete, onClose: vi.fn() })));

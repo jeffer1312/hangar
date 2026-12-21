@@ -19,6 +19,8 @@ import * as m from '@hangar/core/src/paraglide/messages';
 export type ClaudeAccountLoginProps = {
   server: Server;
   label: string;
+  /** Último e-mail conhecido da conta; sem ele, a folha diz que não há nenhum registrado. */
+  email?: string | null;
   onComplete: () => void | Promise<void>;
   onClose: () => void;
 };
@@ -56,7 +58,7 @@ export function useClaudeLoginOpen(server: Server, label: string): boolean {
 const cause = (e: unknown) => e instanceof Error ? e.message : m.contas_login_nao_confirmado();
 const conflict = (e: unknown) => (e as { status?: number } | null)?.status === 409 || (e instanceof Error && /^409\b/.test(e.message));
 
-export function ClaudeAccountLogin({ server, label, onComplete, onClose }: ClaudeAccountLoginProps) {
+export function ClaudeAccountLogin({ server, label, email, onComplete, onClose }: ClaudeAccountLoginProps) {
   const key = JSON.stringify([server.id, server.baseUrl, server.token, label]);
   const writeKey = JSON.stringify([server.id, label]);
   const identity = useRef(key); identity.current = key;
@@ -267,6 +269,7 @@ export function ClaudeAccountLogin({ server, label, onComplete, onClose }: Claud
   return <Sheet ref={sheet} open dismissible={!busy} onDismiss={() => handlers.current?.cancel(false, true)}>
     <View style={styles.root}>
       <Text accessibilityRole="header" style={styles.title}>{m.contas_login_titulo({ nome: label })}</Text>
+      {done ? null : <Text selectable={!!email} style={styles.text}>{email || m.contas_login_sem_email()}</Text>}
       <Text style={styles.text}>{m.contas_login_servidor({ nome: server.label })}</Text>
       {done ? <SectionCard>
         <SettingsRow title={m.contas_login_conectada()} description={m.contas_login_pronta()} />

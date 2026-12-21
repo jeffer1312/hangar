@@ -309,9 +309,13 @@ impl AccountService {
         .unwrap_or_else(|_| unavailable("cli-indisponivel"))
     }
     pub async fn claude_logout_guarded(&self, account: &Account) -> Result<(), AccountError> {
-        let result = self.claude_cli(account, &["auth", "logout"]).await;
         let key =
             AccountKey::new(Provider::Claude, &account.home).map_err(|_| AccountError::io())?;
+        // Login trocado no terminal desde a última lista: o logout apaga o perfil, e o guardado seria o anterior.
+        if let Some(email) = self.last_email(account) {
+            self.remember_email(account, &email);
+        }
+        let result = self.claude_cli(account, &["auth", "logout"]).await;
         self.claude_auth.invalidate(&key);
         self.quick_renewals.clear(&key);
         self.login_needed.clear(&key);
@@ -326,6 +330,46 @@ impl AccountService {
             ));
         }
         Ok(())
+    }
+    /// Último email conhecido da conta sem login, para a tela de conexão dizer qual login ela espera: o do perfil (que
+    /// sobra quando o login vence) ou o guardado enquanto ela estava conectada (o logout da CLI apaga o do perfil).
+    /// Na padrão vale primeiro o perfil que ela lê, que pode ficar fora da pasta.
+    fn last_email(&self, account: &Account) -> Option<String> {
+        // Só o campo: o arquivo tem centenas de KB de estado da CLI.
+        #[derive(serde::Deserialize)]
+        struct Profile {
+            #[serde(rename = "oauthAccount")]
+            account: Option<ProfileAccount>,
+        }
+        #[derive(serde::Deserialize)]
+        struct ProfileAccount {
+            #[serde(rename = "emailAddress")]
+            email: Option<String>,
+        }
+        let saved = || {
+            let key = AccountKey::new(Provider::Claude, &account.home).ok()?;
+            fs::read_to_string(self.email_file(&key).ok()?).ok()
+        };
+        let profile = |path: &Path| {
+            let raw: Profile = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+            raw.account?.email.filter(|email| !email.is_empty())
+        };
+        account.is_default.then(|| profile(&self.env.default_claude_json())).flatten()
+            .or_else(|| profile(&account.home.join(".claude.json")))
+            .or_else(saved)
+    }
+    pub(super) fn email_file(&self, key: &AccountKey) -> Result<std::path::PathBuf, AccountError> {
+        self.sidecar(key, "claude-last-email")
+    }
+    pub(super) fn remember_email(&self, account: &Account, email: &str) {
+        let Ok(key) = AccountKey::new(Provider::Claude, &account.home) else { return };
+        let Ok(file) = self.email_file(&key) else { return };
+        if fs::read_to_string(&file).is_ok_and(|saved| saved == email) {
+            return;
+        }
+        if let Err(error) = crate::runtime::queue::atomic_write(&file, email.as_bytes()) {
+            tracing::warn!(code = "claude_last_email_unsaved", %error, "email da conta não foi guardado");
+        }
     }
     pub fn complete_claude_onboarding(&self, account: &Account) {
         let mut paths = vec![account.home.join(".claude.json")];
@@ -384,13 +428,19 @@ impl AccountService {
     pub async fn claude_states(&self) -> Result<Value, AccountError> {
         Ok(json!(self.claude_states_of(self.claude_listed()?).await))
     }
-    /// Login de cada conta dada, na mesma ordem.
+    /// Login de cada conta dada, na mesma ordem. Sem login confirmado, `email` é o último conhecido.
     pub async fn claude_states_of(&self, accounts: Vec<(Value, Account)>) -> Vec<Value> {
         use futures_util::StreamExt;
         // Cada leitura pode subir a CLI: algumas em paralelo poupam a soma sem subir uma por conta de uma vez.
         futures_util::stream::iter(accounts)
             .map(|(mut row, account)| async move {
-                row["login"] = self.read_claude_auth(&account).await;
+                let mut login = self.read_claude_auth(&account).await;
+                if login["loggedIn"] != true {
+                    login["email"] = json!(self.last_email(&account));
+                } else if let Some(email) = login["email"].as_str().filter(|email| !email.is_empty()) {
+                    self.remember_email(&account, email);
+                }
+                row["login"] = login;
                 row
             })
             .buffered(4)
@@ -466,5 +516,73 @@ mod tests {
 
         fs::write(exe(&global), "echo Error: claude native binary not installed.").unwrap();
         assert_eq!(program(&[&global, &stale]), None, "o aviso não roda nem cede a outro claude");
+    }
+}
+
+#[cfg(test)]
+mod last_email_tests {
+    use super::super::environment::AccountEnvironment;
+    use super::*;
+
+    #[tokio::test]
+    async fn signed_out_account_keeps_its_last_email_until_it_is_created_again() {
+        let root = tempfile::tempdir().unwrap();
+        let native = root.path().join("native");
+        let script = native.join("node_modules/@anthropic-ai/claude-code/cli.js");
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        // Como a CLI: o email só sai com login, e o logout apaga a credencial e o perfil.
+        let source = "const fs=require('fs'),d=process.env.CLAUDE_CONFIG_DIR,c=d+'/.credentials.json';\
+            if(process.argv.includes('logout')){fs.rmSync(c,{force:true});fs.writeFileSync(d+'/.claude.json','{}');}\
+            else process.stdout.write(JSON.stringify(fs.existsSync(c)?{loggedIn:true,email:'work@example.test'}:{loggedIn:false}));";
+        fs::write(script, source).unwrap();
+        #[cfg(unix)]
+        crate::write_test_executable(&native.join("claude"), format!("#!/usr/bin/env node\n{source}"));
+        #[cfg(windows)]
+        fs::write(native.join("claude.cmd"), "@echo off").unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(native.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        ).unwrap().to_string_lossy().into_owned();
+        let home = root.path().to_string_lossy().into_owned();
+        let mut service = AccountService::new(AccountEnvironment::from_map(
+            [("HOME".into(), home.clone()), ("USERPROFILE".into(), home), ("PATH".into(), path)]
+                .into_iter()
+                .chain(std::env::vars().filter(|(key, _)| cfg!(windows) && key.eq_ignore_ascii_case("SystemRoot")))
+                .collect(),
+        ));
+        service.claude_auth.cli_timeout = Some(Duration::from_secs(3600));
+        let account = service.create(Provider::Claude, "work", |_| Ok(())).unwrap();
+        async fn login(service: &AccountService, account: &Account) -> Value {
+            service.claude_states_of(vec![(json!({}), account.clone())]).await.remove(0)["login"].clone()
+        }
+        assert_eq!(login(&service, &account).await["email"], Value::Null, "conta que nunca entrou");
+
+        // Login vencido: a credencial sai e o perfil fica.
+        fs::write(account.home.join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"work@example.test"}}"#).unwrap();
+        let expired = login(&service, &account).await;
+        assert_eq!((&expired["loggedIn"], &expired["email"]), (&json!(false), &json!("work@example.test")));
+
+        fs::write(account.home.join(".credentials.json"), "{}").unwrap();
+        assert_eq!(login(&service, &account).await["loggedIn"], json!(true));
+        // Saída feita no terminal, sem passar pelo Hangar.
+        service.claude_cli(&account, &["auth", "logout"]).await.unwrap();
+        let signed_out = login(&service, &account).await;
+        assert_eq!((&signed_out["loggedIn"], &signed_out["email"]), (&json!(false), &json!("work@example.test")));
+
+        // Outro login feito no terminal, que nenhuma lista leu antes de a pessoa sair pelo Hangar.
+        fs::write(account.home.join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"other@example.test"}}"#).unwrap();
+        fs::write(account.home.join(".credentials.json"), "{}").unwrap();
+        service.claude_logout_guarded(&account).await.unwrap();
+        assert_eq!(login(&service, &account).await["email"], json!("other@example.test"));
+
+        fs::remove_dir_all(&account.home).unwrap();
+        let again = service.create(Provider::Claude, "work", |_| Ok(())).unwrap();
+        assert_eq!(login(&service, &again).await["email"], Value::Null, "conta nova não herda o email da apagada");
+
+        // A padrão lê o perfil ao lado da pasta; o de dentro é de um login antigo.
+        let default = Account { id: "default".into(), home: root.path().join(".claude"), is_default: true };
+        fs::create_dir_all(&default.home).unwrap();
+        fs::write(default.home.join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"old@example.test"}}"#).unwrap();
+        fs::write(root.path().join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"current@example.test"}}"#).unwrap();
+        assert_eq!(service.last_email(&default).as_deref(), Some("current@example.test"));
     }
 }

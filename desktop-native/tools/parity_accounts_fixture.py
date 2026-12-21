@@ -83,7 +83,7 @@ def _accounts(now):
          "cota": {"estado": "lida", "janelas": [{"rotulo": "5h", "pct": 34, "reset_ts": now + 3 * 3600},
                                                   {"rotulo": "7d", "pct": 40, "reset_ts": now + 5 * day}], "idade_s": 40}},
         {"id": "claude:/home/prova/.claude-reserva", "tipo": "claude", "auth_method": "oauth", "nome_natural": "reserva",
-         "path": "/home/prova/.claude-reserva", "usos": [], "login": {"estado": "ok", "loggedIn": False},
+         "path": "/home/prova/.claude-reserva", "usos": [], "login": {"estado": "ok", "loggedIn": False, "email": "reserva@exemplo.test"},
          "cota": {"estado": "sem_credencial", "janelas": []}},
         {"id": "codex:/home/prova/.codex-pessoal", "tipo": "codex", "auth_method": "oauth", "codex_account": "pessoal", "codex_sync": "ready",
          "nome_natural": "codex-pessoal", "path": "/home/prova/.codex-pessoal", "usos": ["codex_cli"],
@@ -175,7 +175,7 @@ def _state(now):
             row["cota"] = {"estado": "lida", "janelas": [{"rotulo": "5h", "pct": 3, "reset_ts": now + 4 * 3600},
                                                          {"rotulo": "7d", "pct": 9, "reset_ts": now + 6 * 86_400}], "idade_s": 0}
         elif logged is False:
-            row["login"], row["cota"] = {"estado": "ok", "loggedIn": False}, {"estado": "sem_credencial", "janelas": []}
+            row["login"], row["cota"] = {"estado": "ok", "loggedIn": False, "email": f"{label}@exemplo.test"}, {"estado": "sem_credencial", "janelas": []}
     return rows
 
 
