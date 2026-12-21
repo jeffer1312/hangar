@@ -1,11 +1,23 @@
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { directory } from './media.mjs';
+import { homedir, tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
 import { runRemote, withGpu } from './colab.mjs';
 
-export const cacheDir = join(directory, 'out/voice-cache');
+// Fora do checkout: apagar uma cópia de trabalho não leva junto as falas já pagas no Colab.
+export function voiceCacheDir(env = process.env) {
+  const base = isAbsolute(env.XDG_CACHE_HOME || '') ? env.XDG_CACHE_HOME : join(homedir(), '.cache');
+  return join(base, 'hangar', 'video', 'voice-cache');
+}
+
+export const cacheDir = voiceCacheDir();
+
+// O texto ao lado do áudio deixa o histórico de falas legível sem refazer a síntese.
+function writeText(cache, clip, engine) {
+  const partial = join(cache, `${clip.id}.json.${process.pid}.tmp`);
+  writeFileSync(partial, JSON.stringify({ text: clip.text, style: clip.style, engine }));
+  renameSync(partial, join(cache, clip.id + '.json'));
+}
 
 async function remote(clips, job, scratch, log, worker, reference) {
   const jobFile = join(scratch, 'job.json');
@@ -48,6 +60,7 @@ export async function cachedClips(clips, job, {
   const files = clips.map(clip => {
     const file = join(cache, clip.id + '.wav');
     if (!existsSync(file)) missing.set(clip.id, clip);
+    else if (!existsSync(join(cache, clip.id + '.json'))) writeText(cache, clip, engine);
     return file;
   });
   log(`${engine}: novas falas ${missing.size}, reaproveitadas ${clips.length - missing.size}`);
@@ -75,6 +88,7 @@ export async function cachedClips(clips, job, {
       // Cópia interrompida não pode virar fala válida no cache.
       const partial = join(cache, `${id}.wav.${process.pid}.tmp`);
       copyFileSync(source, partial);
+      writeText(cache, missing.get(id), engine);
       renameSync(partial, join(cache, id + '.wav'));
     }
     if (failure) throw failure;

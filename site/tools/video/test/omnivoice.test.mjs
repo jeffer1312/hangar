@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { cueTimes, musicLevel, spoken } from '../scripts/audio.mjs';
 import { synthesize } from '../scripts/omnivoice.mjs';
+import { voiceCacheDir } from '../scripts/voice-clips.mjs';
 import { prepare } from '../scripts/story.mjs';
 
 function sandbox() {
@@ -112,4 +113,27 @@ test('o roteiro aceita estilo de voz por cena', () => {
   const probe = () => ({ width: 100, height: 100, duration: 10 });
   assert.equal(prepare([{ ...scene, style: 'animado' }], catalog, probe)[0].style, 'animado');
   assert.throws(() => prepare([{ ...scene, style: '' }], catalog, probe), /estilo/);
+});
+
+test('guarda ao lado de cada fala o texto falado, também nas que já estavam no cache', async () => {
+  const box = sandbox();
+  try {
+    const options = { voice: 'thalia', cache: box.cache, generate: box.generate, log: () => {} };
+    const [wav] = await synthesize([{ text: 'Abra o terminal!', style: 'calmo' }], options);
+    const sidecar = wav.replace(/\.wav$/, '.json');
+    assert.deepEqual(JSON.parse(readFileSync(sidecar, 'utf8')), { text: 'Abra o terminal.', style: 'calmo', engine: 'OmniVoice' });
+
+    rmSync(sidecar);
+    await synthesize([{ text: 'Abra o terminal!', style: 'calmo' }], options);
+    assert.equal(box.jobs.length, 1);
+    assert.equal(JSON.parse(readFileSync(sidecar, 'utf8')).text, 'Abra o terminal.');
+  } finally {
+    box.done();
+  }
+});
+
+test('o cache de falas fica fora do checkout, sob XDG_CACHE_HOME absoluto', () => {
+  const xdg = join(tmpdir(), 'xdg');
+  assert.equal(voiceCacheDir({ XDG_CACHE_HOME: xdg }), join(xdg, 'hangar', 'video', 'voice-cache'));
+  assert.ok(isAbsolute(voiceCacheDir({ XDG_CACHE_HOME: 'relativo' })));
 });
