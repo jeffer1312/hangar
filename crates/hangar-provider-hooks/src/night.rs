@@ -80,7 +80,10 @@ fn classify(tool: &str, input: &Value, cwd: Option<&str>, can_merge: bool) -> Op
         let any = |wanted: &[&str]| words.split(['_', '-']).any(|word| wanted.contains(&word));
         return (any(WRITES) || !any(READS)).then(|| (What::Message, action.to_owned()));
     }
-    command(input["command"].as_str()?, cwd.map(PathBuf::from), can_merge, 0)
+    let text = input["command"].as_str()?;
+    // No PowerShell `\` só separa pasta: lido como escape, `"C:\obra\"; …` esconderia o resto.
+    let text = if tool == "PowerShell" { text.replace('\\', "/") } else { text.to_owned() };
+    command(&text, cwd.map(PathBuf::from), can_merge, 0)
 }
 
 /// `getJiraIssue` vira `get_jira_issue`.
@@ -124,7 +127,7 @@ fn plain(text: &str) -> String {
             }
             '(' => { open.push(')'); out.push(c); }
             ')' => { open.pop(); out.push(c); }
-            '#' if out.chars().last().is_none_or(|before| before.is_whitespace() || ";|&()`".contains(before)) => {
+            '#' if out.chars().last().is_none_or(|before| before.is_whitespace() || ";|&(`".contains(before)) => {
                 while chars.get(i).is_some_and(|c| *c != '\n') { i += 1; }
             }
             '<' if next == Some('<') && chars.get(i + 1) != Some(&'<') => {
@@ -431,11 +434,12 @@ fn git(args: &[String], cwd: Option<&Path>, can_merge: bool) -> Option<What> {
 
 /// O `git checkout` que troca arquivo, não branch.
 fn checkout_discards(args: &[String], dir: Option<&Path>) -> bool {
-    // Só vale para arquivo em conflito: escolher um lado é resolver a mescla.
-    if has(args, &["--ours", "--theirs"]) { return false; }
+    let everything = has(args, &[".", "./", ":/"]);
+    // Escolher um lado de um arquivo em conflito é resolver a mescla.
+    if has(args, &["--ours", "--theirs"]) && !everything { return false; }
     // `--` no fim só diz que o nome é de branch.
-    if short(args, 'f') || has(args, &["--force", ".", "./", ":/"]) || args.iter().rev().skip(1).any(|a| a == "--") { return true; }
-    if args.iter().any(|a| a.starts_with("-b") || a.starts_with("-B") || a == "--orphan") { return false; }
+    if everything || short(args, 'f') || has(args, &["--force"]) || args.iter().rev().skip(1).any(|a| a == "--") { return true; }
+    if short(args, 'b') || short(args, 'B') || has(args, &["--orphan"]) { return false; }
     let mut names = args.iter().filter(|a| !a.starts_with('-'));
     let Some(first) = names.next() else { return false };
     // Dois nomes são sempre versão e arquivo. Um só pode ser a branch com o nome de uma pasta.
@@ -550,9 +554,15 @@ mod tests {
     fn everyday_work_goes_through() {
         for text in ["git push -u origin feat/x", "gh pr create --fill", "gh pr checks 7 --watch", "gh pr view 7", "rm -rf /tmp/rascunho", "rm -f /tmp/a/*.log",
             "git commit -m 'remove rm -rf'", "eas build:list", "systemctl --user status hangar", "systemctl --user restart outro", "chromium --headless --dump-dom x",
-            "git checkout --theirs -- a.rs", "cargo check", "git stash list", "git worktree list", "grep -rn 'gh pr merge' docs"] {
+            "git checkout --theirs -- a.rs", "git checkout -qb feat/y origin/main", "cargo check", "git stash list", "git worktree list", "grep -rn 'gh pr merge' docs"] {
             assert_eq!(seen(text, false), None, "{text}");
         }
+    }
+
+    #[test]
+    fn a_powershell_path_ending_in_a_backslash_does_not_hide_the_next_command() {
+        let found = classify("PowerShell", &json!({"command": "cd \"C:\\obra\\\"; git push --force"}), None, true);
+        assert_eq!(found.map(|(what, _)| what), Some(What::ForcePush));
     }
 
     #[test]
@@ -650,7 +660,7 @@ mod tests {
 
     #[test]
     fn throwing_away_uncommitted_work_waits_and_changing_branch_does_not() {
-        for text in ["git checkout -- .", "git checkout .", "git checkout HEAD -- src/lib.rs", "git checkout -f main", "git restore .",
+        for text in ["git checkout -- .", "git checkout .", "git checkout --theirs .", "git checkout HEAD -- src/lib.rs", "git checkout -f main", "git restore .",
             "git restore --staged --worktree src/lib.rs", "git switch -f main", "git switch --discard-changes main"] {
             assert_eq!(seen(text, true), Some(What::Delete), "{text}");
         }
