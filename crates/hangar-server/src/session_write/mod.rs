@@ -118,13 +118,23 @@ pub(crate) async fn admit(st: &Arc<AppState>, peer: SocketAddr, req: Request, ro
     }
     let (parts, body) = req.into_parts();
     let Ok(bytes) = to_bytes(body, BODY_LIMIT).await else { return Err(too_large(&parts.headers)) };
+    // Aqui passam todas as rotas de texto, também para a sessão que abre ou dorme.
+    let text = match route {
+        WriteRoute::Input | WriteRoute::Steer => input::parse_input(&bytes).map(|body| body.text),
+        WriteRoute::QueueEdit => control::parse_queue_text(&bytes),
+        _ => None,
+    };
+    let noted_at = crate::state::monitor::wall_now();
+    if !owner && let Some(text) = &text { crate::owner_ask::guest_wrote(st, &name, Some(text), noted_at).await; }
     let shaped = table::body_ok(route, &bytes);
     let mut other=runtime.other_info(&name).await.is_some();
     if !other && runtime.asleep(&name).await.is_some(){other=runtime.ensure_other(&name).await.is_some();}
     if !other && let Some(response)=control::asleep_queue(&runtime,&name,route,st.write_gate_wait,&parts,&bytes).await {return Err(response);}
-    match route_write(&runtime, &name, route, st.write_gate_wait).await {
+    let routed = route_write(&runtime, &name, route, st.write_gate_wait).await;
+    if !owner && text.is_some() && matches!(routed, Write::Busy | Write::Failed(_)) { crate::owner_ask::guest_unwrote(st, &name, noted_at).await; }
+    let handled = match routed {
         Write::Rust(_, _) if !shaped => Err(invalid_body(&parts.headers)),
-        Write::Rust(pass_in, target) => Ok((Ctx { st: st.clone(), name, target, message, owner, _pass: pass_in, parts }, bytes)),
+        Write::Rust(pass_in, target) => return Ok((Ctx { st: st.clone(), name, target, message, owner, _pass: pass_in, parts }, bytes)),
         Write::Unowned if route == WriteRoute::Input => Err(message.scope(input::unowned_response(st, &name, peer, &parts.headers, &bytes)).await),
         // O Python não tem a rota de parar: sem agente do Rust no nome, a recusa é a mesma do Codex.
         Write::Unowned if route == WriteRoute::StopTask => Err(control::stop_unowned(&parts.headers)),
@@ -148,7 +158,13 @@ pub(crate) async fn admit(st: &Arc<AppState>, peer: SocketAddr, req: Request, ro
             cors(&parts.headers, response.headers_mut());
             Err(response)
         }
+    };
+    // A sessão que dorme ou abre guarda o texto na fila: a resposta do dono vale já.
+    let taken = route == WriteRoute::Input && handled.as_ref().is_err_and(|response| response.status().is_success());
+    if owner && taken && let Some(text) = text.filter(|text| input::queued(text) && crate::auto_continue::is_person(text)) {
+        crate::owner_ask::answered(st, &name, noted_at).await;
     }
+    handled
 }
 
 pub(crate) async fn orchestration_guard(st: &Arc<AppState>, name: &str, headers: &axum::http::HeaderMap) -> Option<Response> {

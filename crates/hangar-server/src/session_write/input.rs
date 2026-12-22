@@ -49,7 +49,7 @@ pub enum Sent {
     Refused { code: &'static str, msg: String, params: Value },
 }
 
-fn queued(text: &str) -> bool { !text.trim_start().starts_with('/') }
+pub(super) fn queued(text: &str) -> bool { !text.trim_start().starts_with('/') }
 
 fn failed(code: String, msg: String) -> (Sent, Diary) {
     let refused = Sent::Refused { code: "erro_envio_falhou", params: json!({"erro": msg}), msg };
@@ -316,8 +316,8 @@ pub(crate) fn scrub_lone_surrogates(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> 
 }
 
 #[derive(Debug, PartialEq)]
-struct InputBody {
-    text: String,
+pub(super) struct InputBody {
+    pub(super) text: String,
     steer: bool,
     task: Option<(String, String)>,
     /// `"delivery":"conversation"`: com a sessão trabalhando a mensagem fica na conversa e a CLI a lê na próxima
@@ -327,7 +327,7 @@ struct InputBody {
 
 /// `jev_task` e `jev_message` pedem a decisão automática; `delivery` pede a entrega na conversa. Nenhum dos
 /// dois se combina com orientação explícita nem com o outro.
-fn parse_input(bytes: &Bytes) -> Option<InputBody> {
+pub(super) fn parse_input(bytes: &Bytes) -> Option<InputBody> {
     let object = serde_json::from_slice::<Value>(&scrub_lone_surrogates(bytes)).ok()?;
     let object = object.as_object()?;
     if object.keys().any(|k| !matches!(k.as_str(), "text" | "steer" | "jev_task" | "jev_message" | "delivery")) { return None; }
@@ -1098,7 +1098,7 @@ pub async fn deliver_reply_entry(st: &AppState, name: &str, text: &str) -> ((Sta
 
 /// Entregue ou não, ninguém confirmou: o ator saiu depois de receber, o motor não respondeu, ou o `/clear`
 /// do Codex já foi digitado sem a conversa nova aparecer.
-fn unproven(sent: &Result<RuntimeReply, RuntimeError>) -> bool {
+pub(super) fn unproven(sent: &Result<RuntimeReply, RuntimeError>) -> bool {
     match sent {
         Ok(reply) => reply.disposition == Disposition::Unknown,
         Err(error) => error.code == crate::runtime::protocol::REPLY_LOST || error.code == super::codex::CLEAR_UNCONFIRMED,

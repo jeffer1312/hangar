@@ -146,6 +146,7 @@ impl tick::Env for Live {
         Box::pin(async move {
             let message = self.st.counting().and_then(|_| store(&self.st).get(&self.row.name))
                 .map(|d| reprompt_message(&self.st, &d)).unwrap_or_default();
+            crate::owner_ask::guest_wrote(&self.st, &self.row.name, Some(&text), crate::state::monitor::wall_now()).await;
             append_entered(&self.st, &self.row.name, &text, &self.pass).await.map_err(|e| e.code)?;
             message.accepted(&self.st, &self.row.provider, !self.row.headless, false);
             if let Some(runtime) = self.st.state.runtime.get() && let Err(error) = runtime.drain_entered(&self.row.name, &self.pass).await {
