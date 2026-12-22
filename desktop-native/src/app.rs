@@ -6488,7 +6488,8 @@ impl Hangar {
             &self.chat.events,
             stable,
             conversation::View::for_look_with_capsule(a.tool_look, a.thinking_tools, a.task_list, true)
-                .with_child_filter(self.should_filter_child_chatter()),
+                .with_child_filter(self.should_filter_child_chatter())
+                .with_internal_replies(self.shows_internal_replies()),
         );
         reconcile_group_keys(&self.conversation.items, &self.chat.events, &mut self.expanded, &mut self.capsule_filters, &mut self.group_anchors);
         if delta.activity_changed {
@@ -10417,7 +10418,7 @@ impl Hangar {
         // Parada com opções em letras: a segunda linha segue sendo a resposta, que traz as opções.
         // Com a Nova coordenação (Beta) ligada, coordenadora parada com filhas ativas mostra "Aguardando N filhas".
         let coord_waiting = self.coord_waiting_subtitle(&target.server, &session.name, state);
-        let reply = session.last_reply.as_deref().filter(|r| state == "idle" && !r.trim().is_empty());
+        let reply = session.last_reply.as_deref().filter(|r| state == "idle" && !r.trim().is_empty() && !self.hides_session_reply(r));
         let asking = session.waits_for_user();
         let fresh = if let Some(label) = coord_waiting {
             Some((label, sidebar::Sub::Working))

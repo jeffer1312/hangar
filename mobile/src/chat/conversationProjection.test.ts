@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { agruparConversa, entraNoPensamento, htmlPageFromResult, parseVisualPair, type ChatEvent, type VisualPair } from '@hangar/core';
 import { foldConversation, summaryTitle, foldTitle } from './tools/fold';
-import { placeVisualRows, projectConversation, type ConversationProjection, type ProjectionInput } from './conversationProjection';
+import { internalReplyFilter, placeVisualRows, projectConversation, type ConversationProjection, type ProjectionInput } from './conversationProjection';
 
 const tool = (id: string, name = 'Bash', input = {}): ChatEvent => ({ id, kind: 'tool_use', tool_use_id: id, tool_name: name, tool_input: input });
 const result = (id: string, text = 'ok', error = false): ChatEvent => ({ id: `r-${id}`, kind: 'tool_result', tool_use_id: id, result: text, is_error: error });
@@ -35,6 +35,17 @@ describe.each([[true, false], [false, false], [false, true]])('contrato do agrup
       for (const row of state.data) if (row.type === 'fold') expect(summaryTitle(row.summary!)).toBe(foldTitle(row.parts));
     }
   });
+});
+
+it('tira a resposta interna lendo só a cauda e relê tudo quando o meio muda', () => {
+  const internal: ChatEvent = { id: 'internal', kind: 'assistant_msg', text: '[coord-interno] conferido' };
+  const filter = internalReplyFilter();
+  const first = [message('a')];
+  expect(filter(first, 0)).toBe(first);
+  const second = [...first, internal];
+  expect(filter(second, 0)).toEqual(first);
+  expect(filter([...second, message('b')], 0).map((ev) => ev.id)).toEqual(['a', 'b']);
+  expect(filter([message('older'), ...second], 1).map((ev) => ev.id)).toEqual(['older', 'a']);
 });
 
 it('a frase de andamento do Claude fica aberta, fora do trecho recolhido', () => {
