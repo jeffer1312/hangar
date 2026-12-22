@@ -85,6 +85,9 @@ struct SyncLink {
     #[serde(default)]
     pending: u64,
     problem: Option<String>,
+    /// Notas daqui que a outra máquina recusou.
+    #[serde(default)]
+    refused: u64,
 }
 
 impl SyncLink {
@@ -103,6 +106,12 @@ impl SyncLink {
             "approval" => "memory_sync_approval",
             _ => "memory_sync_failure",
         }, &[]))
+    }
+
+    /// As notas que a outra máquina recusou: a ligação confirmada com elas não está em dia.
+    fn left_out(&self) -> Option<String> {
+        let key = match self.refused { 0 => return None, 1 => "memory_sync_left_out_one", _ => "memory_sync_left_out_many" };
+        Some(tr_shared(key, &[("n", &self.refused.to_string())]))
     }
 
     fn retryable(&self) -> bool { self.approved && self.blocked.is_none() }
@@ -923,7 +932,7 @@ impl Hangar {
                 Some(problem) => (problem, false),
                 None if !link.approved => (tr("memory_page_machine_unapproved"), false),
                 None if link.pending > 0 => (tr("memory_page_machine_waiting").replace("{n}", &link.pending.to_string()), false),
-                None => (tr("memory_page_machine_ok"), true),
+                None => link.left_out().map_or_else(|| (tr("memory_page_machine_ok"), true), |text| (text, false)),
             };
             let state = match &link.relay { Some(relay) if !link.approved => format!("{state}, {}", tr("memory_page_machine_via").replace("{maquina}", relay)), _ => state };
             let el = row(link.problem.as_deref() != Some("offline"), link.peer.clone(), false, state, ok);
@@ -1035,7 +1044,7 @@ impl Hangar {
                     Ok(status) => {
                         let mut names: Vec<String> = Vec::new();
                         if !status.machine.is_empty() { names.push(status.machine.clone()); }
-                        names.extend(status.links.iter().filter(|l| l.approved && l.pending == 0 && l.problem().is_none()).map(|l| l.peer.clone()));
+                        names.extend(status.links.iter().filter(|l| l.approved && l.pending == 0 && l.refused == 0 && l.problem().is_none()).map(|l| l.peer.clone()));
                         Some(tr("memory_page_synced").replace("{maquinas}", &crate::app::assistant::and_list(&names)))
                     }
                     Err(error) => Some(error.clone()),

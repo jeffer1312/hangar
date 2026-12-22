@@ -1,6 +1,6 @@
 import { Alert, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { syncProblem, type MemoryLink, type SyncCommand } from '@hangar/core';
+import { syncLeftOut, syncProblem, type MemoryLink, type SyncCommand } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { Sheet } from '../../ui/Sheet';
@@ -92,11 +92,13 @@ function LinkSheet({ link, peers, busy, labelOf, send }: {
   const local = { peer, local_card: card };
   const routes: (string | null)[] = [null, ...peers.filter((machine) => machine !== peer)];
   const problem = syncProblem(link.problem, link.blocked);
+  const leftOut = approved ? syncLeftOut(link) : null;
   return (
     <View style={styles.body}>
       <Text style={[styles.title, { color: p.ink }]} accessibilityRole="header">{labelOf(peer)}</Text>
       {link.problem !== 'approval' ? <Text style={[styles.text, { color: p.sub }]}>{approved ? m.memory_sync_active() : m.memory_sync_waiting()}</Text> : null}
       {problem ? <Text selectable style={[styles.text, { color: p.danger }]} accessibilityRole="alert">{problem}</Text> : null}
+      {leftOut ? <Text selectable style={[styles.text, { color: p.danger }]}>{leftOut}</Text> : null}
       {approved ? <Group>
         <Row title={m.memory_sync_progress(link)} description={m.memory_sync_delivery(link)} />
         {!link.blocked ? <Row icon="RefreshCw" accent title={m.memory_sync_retry()} description={m.memory_sync_retry_hint()} disabled={busy}

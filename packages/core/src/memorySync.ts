@@ -19,6 +19,8 @@ export interface MemoryLink {
   deposited: number;
   received: number;
   problem: string | null;
+  /** Notas daqui que a outra máquina recusou; ausente em servidor antigo. */
+  refused?: number;
 }
 
 export interface MemorySync {
@@ -28,6 +30,12 @@ export interface MemorySync {
   head: number;
   hosting: boolean;
   links: MemoryLink[];
+}
+
+/** "1 nota não entrou na outra máquina"; `null` sem nenhuma ou em servidor antigo. */
+export function syncLeftOut({ refused }: Pick<MemoryLink, 'refused'>): string | null {
+  if (!refused) return null;
+  return refused === 1 ? m.memory_sync_left_out_one() : m.memory_sync_left_out_many({ n: refused });
 }
 
 export function syncProblem(problem: string | null, blocked?: MemoryLink['blocked']) {

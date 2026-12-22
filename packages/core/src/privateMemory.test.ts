@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { syncProblem, type MemorySync } from './memorySync';
-import { claudeModelOf, claudeModelPatch, hasClaudeVersions, memoryCorrection, memorySettings, memorySemanticDescription, memorySemanticFailing, memoryUnreadable, projectMemory } from './privateMemory';
+import { claudeModelOf, claudeModelPatch, hasClaudeVersions, memoryCorrection, memorySettings, memorySemanticDescription, memorySemanticFailing, memoryRefused, memoryUnreadable, projectMemory } from './privateMemory';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import { errorText } from './errosApi';
 import * as m from './paraglide/messages';
@@ -179,6 +179,13 @@ it('diz quais notas não puderam ser lidas, e nada em servidor antigo', () => {
   expect(memoryUnreadable(notes.slice(0, 1))).toBe(m.memory_unreadable_one({ notes: 'notes/a' }));
   expect(memoryUnreadable(notes.slice(0, 2))).toBe(m.memory_unreadable_many({ n: 2, notes: 'notes/a, notes/b' }));
   expect(memoryUnreadable(notes)).toBe(m.memory_unreadable_many({ n: 4, notes: 'notes/a, notes/b, notes/c…' }));
+});
+
+it('diz qual versão de outra máquina não entrou e por quê, e nada em servidor antigo', () => {
+  expect(memoryRefused(undefined)).toBeNull();
+  expect(memoryRefused([{ id: 'notes/a', reason: 'bad_content' }])).toBe(m.memory_refused_one({ notes: `notes/a (${m.memory_refused_bad_content()})` }));
+  const line = memoryRefused([{ id: 'notes/a', reason: 'not_a_file' }, { id: 'notes/b', reason: 'motivo_novo' }]);
+  expect(line).toBe(m.memory_refused_many({ n: 2, notes: `notes/a (${m.memory_refused_folder()}), notes/b (${m.memory_refused_other()})` }));
 });
 
 it('pede o estado da sincronização só no projeto aberto pela busca', async () => {
