@@ -982,15 +982,51 @@ fn rescan_and_new_project_folder_wake_the_producer() {
 }
 
 #[test]
-fn an_unwatchable_subfolder_does_not_take_the_watcher_down() {
+fn only_a_link_loop_below_the_roots_is_harmless() {
     use notify::{Error, ErrorKind, RecursiveMode};
     let root = PathBuf::from("/h/.claude/projects");
     let roots = vec![(root.clone(), RecursiveMode::Recursive)];
-    let denied = || Error::io(std::io::ErrorKind::PermissionDenied.into());
-    assert!(watch::only_subfolder_failed(&denied().add_path(root.join("fechada")), &roots));
-    assert!(!watch::only_subfolder_failed(&denied().add_path(root.clone()), &roots), "a própria raiz");
-    assert!(!watch::only_subfolder_failed(&denied(), &roots), "erro do observador inteiro");
-    assert!(!watch::only_subfolder_failed(&Error::new(ErrorKind::MaxFilesWatch).add_path(root.join("nova")), &roots), "limite do sistema");
+    let below = |kind: ErrorKind| Error::new(kind).add_path(root.join("sub"));
+    let looped = || ErrorKind::Generic("laço".into());
+    assert!(watch::is_link_loop(&below(looped()), &roots));
+    assert!(!watch::is_link_loop(&Error::new(looped()).add_path(root.clone()), &roots), "a própria raiz");
+    assert!(!watch::is_link_loop(&Error::new(looped()), &roots), "erro do observador inteiro");
+    assert!(!watch::is_link_loop(&below(ErrorKind::Io(std::io::ErrorKind::PermissionDenied.into())), &roots), "sem permissão");
+    assert!(!watch::is_link_loop(&below(ErrorKind::MaxFilesWatch), &roots), "limite do sistema");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unreadable_subfolder_hands_the_passes_back_to_the_search() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::small(Timing { first_pass: Duration::ZERO, stale: Duration::ZERO, ..quiet() });
+    let f = env.write(SID, &[line("agulha um", "u1", "user")], false);
+    let closed = f.parent().unwrap().parent().unwrap().join("-fechada");
+    fs::create_dir_all(&closed).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let _producer = env.index.start().unwrap();
+    wait_for("falha no diário", || env.reported("busca.observador_falhou") > 0);
+    append(&f, line("agulha dois", "u2", "user").as_bytes());
+    wait_for("busca dispara a passada", || env.ids("agulha") == ["u1", "u2"]);
+    append(&f, line("agulha tres", "u3", "user").as_bytes());
+    wait_for("e a seguinte", || env.ids("agulha") == ["u1", "u2", "u3"]);
+    assert_eq!(env.reported("busca.observador_falhou"), 1);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_link_loop_keeps_the_watcher_up() {
+    let env = Env::small(Timing { first_pass: Duration::ZERO, ..quiet() });
+    let f = env.write(SID, &[line("agulha um", "u1", "user")], false);
+    let project = f.parent().unwrap();
+    std::os::unix::fs::symlink(project, project.join("laco")).unwrap();
+    let _producer = env.index.start().unwrap();
+    wait_for("observador de pé", || env.watching());
+    wait_for("1ª passada", || env.index.ready());
+    append(&f, line("agulha dois", "u2", "user").as_bytes());
+    wait_for("escrita indexada pelo aviso", || env.ids("agulha") == ["u1", "u2"]);
+    assert_eq!(env.reported("busca.observador_falhou"), 0);
 }
 
 #[test]

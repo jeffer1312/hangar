@@ -288,7 +288,7 @@ impl Watch {
             match self.watcher.watch(d, RecursiveMode::NonRecursive) {
                 Ok(()) => { self.armed.insert(d.clone(), ino); }
                 // Sumiu entre o stat e o watch: o aviso da pasta-mãe rearma.
-                Err(e) if skips_folder(&e.kind) => {}
+                Err(e) if vanished(&e.kind) => {}
                 Err(e) => return Err(e),
             }
         }
@@ -296,12 +296,11 @@ impl Watch {
     }
 }
 
-/// Pasta que sumiu, ou que o Windows não deixa abrir: as outras seguem vigiadas.
-fn skips_folder(kind: &notify::ErrorKind) -> bool {
-    use std::io::ErrorKind::{NotFound, PermissionDenied};
+/// Pasta que sumiu (no Windows chega como `Io`). A que existe e não abre fica de fora: pulada, ninguém a conferiria.
+fn vanished(kind: &notify::ErrorKind) -> bool {
     match kind {
         notify::ErrorKind::PathNotFound => true,
-        notify::ErrorKind::Io(e) => e.kind() == NotFound || (cfg!(windows) && e.kind() == PermissionDenied),
+        notify::ErrorKind::Io(e) => e.kind() == std::io::ErrorKind::NotFound,
         _ => false,
     }
 }
@@ -427,14 +426,13 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_that_vanished_or_windows_keeps_closed_is_skipped() {
-        use std::io::ErrorKind::{NotFound, Other, PermissionDenied};
+    fn only_a_vanished_folder_is_skipped() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
         let io = |kind: std::io::ErrorKind| notify::ErrorKind::Io(kind.into());
-        assert!(skips_folder(&notify::ErrorKind::PathNotFound));
-        assert!(skips_folder(&io(NotFound)));
-        assert_eq!(skips_folder(&io(PermissionDenied)), cfg!(windows));
-        assert!(!skips_folder(&io(Other)));
-        assert!(!skips_folder(&notify::ErrorKind::MaxFilesWatch));
+        assert!(vanished(&notify::ErrorKind::PathNotFound));
+        assert!(vanished(&io(NotFound)));
+        assert!(!vanished(&io(PermissionDenied)), "sem vigia, a assinatura por tique confere a pasta");
+        assert!(!vanished(&notify::ErrorKind::MaxFilesWatch));
     }
 
     #[test]

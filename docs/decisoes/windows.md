@@ -1480,6 +1480,7 @@ passaram a esperar o mesmo arquivo. A 8.2.0 tem o mesmo código. A 9 marca o vig
 cancelar e só fecha o handle depois da espera ([notify #1051](https://github.com/notify-rs/notify/pull/1051)).
 O defeito não é só de teste: o servidor também solta vigias (lista, etiquetas, conversa, busca).
 
-A 9 também relata o que a 7 calava. No Linux, a subpasta que não dá para vigiar (link em laço, sem permissão)
-chega como erro no callback: a busca avisa no log e segue com o resto da árvore. No Windows, a pasta que não
-abre vem como `Io`, não `PathNotFound`: as etiquetas pulam só ela.
+A 9 também muda como as falhas chegam. No Linux, a subpasta que não dá para vigiar vem como erro no callback, com
+`Ok` no `watch`: a busca ignora só o link em laço (a pasta real já é vigiada) e trata as outras como queda do
+observador, para voltar a disparar passada. No Windows, a pasta que sumiu vem como `Io(NotFound)`, e as etiquetas
+a pulam; a que existe e não abre continua levando à assinatura por tique.
