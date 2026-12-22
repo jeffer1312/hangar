@@ -13,14 +13,15 @@ use hangar_memory::{
 use hangar_memory::seal::Card;
 
 use super::{
-    AppState, Attempt, DEPOSIT, EXCHANGE, LINK, Link, Pending,
+    AppState, Attempt, COUNTED_EXCHANGE, DEPOSIT, LINK, Link, Pending,
     depot::{self, Operation, Reply, RequestBox},
-    locked,
+    approved, locked,
     protocol::{self, ticket},
+    warn_due,
 };
 
 /// Intervalo mínimo para repetir o aviso de um mesmo peer ou depósito que continua fora do ar.
-const UNAVAILABLE_REPEAT: Duration = Duration::from_secs(30 * 60);
+pub(super) const UNAVAILABLE_REPEAT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Default)]
 struct UnavailableGate {
@@ -89,15 +90,26 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             if let Err(error) = link_fleet(&st, generation).await {
                 tracing::debug!(?error, "Vínculo automático da memória adiado");
             }
-            let Ok(links) = locked(&st, generation, move |root, book| {
-                if book.hosting {
-                    depot::expire(root, book.generation)?
+            let links = locked(&st, generation, move |root, book| {
+                if book.hosting
+                    && let Err(error) = depot::expire(root, book.generation)
+                    && warn_due("depot/expire".to_owned())
+                {
+                    tracing::warn!(code = "memory_depot_unavailable", ?error, "Limpeza do depósito falhou; a sincronização segue");
                 }
-                Ok(book.links.clone())
+                // Sem ler a aprovação não há troca: o vínculo espera sem ocupar a volta.
+                Ok(book.links.iter().filter(|link| matches!(approved(root, link), Ok(true))).cloned().collect::<Vec<Link>>())
             })
-            .await
-            else {
-                continue;
+            .await;
+            let links = match links {
+                Ok(links) => links,
+                Err(error) => {
+                    // `Disabled`: a memória foi desligada no meio da volta.
+                    if !matches!(error, Error::Disabled) && warn_due("links".to_owned()) {
+                        tracing::warn!(code = "memory_sync_links_unreadable", ?error, "Vínculos da memória ilegíveis; nada sincroniza até voltarem a ser lidos");
+                    }
+                    continue;
+                }
             };
             let machine = st.current_server_id();
             let peers = st.peers.enabled_ids();
@@ -108,6 +120,10 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             let mut failed_codes: HashSet<(String, &'static str)> = HashSet::new();
             for link in links.iter().filter(|v| v.active(&machine, &peers)) {
                 if link.relay.is_none() && offline.contains(link.local.peer()) {
+                    // A recusa de antes não vale mais: agora a máquina nem responde.
+                    if link.problem.as_deref() == Some("refused") {
+                        record_problem(&st, generation, link, None).await;
+                    }
                     continue;
                 }
                 if key.is_none() {
@@ -116,12 +132,14 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 let problem = match key.as_ref() {
                     Some(Ok(identity)) if identity.verify_local(&link.local).is_ok() => {
                         match run(&st, generation, identity, link).await {
-                            Ok(more) => {
-                                ok_peers.insert(link.local.peer().to_owned());
+                            Ok((more, problem)) => {
+                                if problem.is_none() {
+                                    ok_peers.insert(link.local.peer().to_owned());
+                                }
                                 if more {
                                     wait = Duration::from_secs(1)
                                 }
-                                None
+                                problem
                             }
                             Err(reason) => Some(reason),
                         }
@@ -150,28 +168,39 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                         }
                         None
                     }
+                    Some("refused") => {
+                        let (scope, peer) = (link.local.scope(), link.local.peer());
+                        if warn_due(format!("refused/{scope}/{peer}")) {
+                            tracing::warn!(code = "memory_sync_refused", scope, "A outra máquina respondeu e recusou as notas; a tentativa se repete");
+                        }
+                        Some("refused")
+                    }
                     other => other,
                 };
-                // Regravar o mesmo estado relia o livro inteiro uma vez por vínculo a cada volta.
-                if link.problem.as_deref() == problem {
-                    continue;
-                }
-                let outcome = link
-                    .access(&st, generation, move |_, live| {
-                        live.problem = problem.map(str::to_owned);
-                        Ok(())
-                    })
-                    .await;
-                if matches!(outcome, Err(Error::Unavailable)) {
-                    tracing::warn!(
-                        code = "memory_sync_unavailable",
-                        "Falha ao registrar o estado da sincronização"
-                    );
-                }
+                record_problem(&st, generation, link, problem).await;
             }
             unavailable.clear_recovered(&ok_peers, &failed_codes);
         }
     })
+}
+
+async fn record_problem(st: &AppState, generation: u64, link: &Link, problem: Option<&'static str>) {
+    // Regravar o mesmo estado relia o livro inteiro uma vez por vínculo a cada volta.
+    if link.problem.as_deref() == problem {
+        return;
+    }
+    let outcome = link
+        .access(st, generation, move |_, live| {
+            live.problem = problem.map(str::to_owned);
+            Ok(())
+        })
+        .await;
+    if matches!(outcome, Err(Error::Unavailable)) {
+        tracing::warn!(
+            code = "memory_sync_unavailable",
+            "Falha ao registrar o estado da sincronização"
+        );
+    }
 }
 
 /// Liga cada escopo local (projetos e camadas) a cada máquina ativa da frota que ainda não o
@@ -214,48 +243,71 @@ pub(super) async fn link_fleet(st: &Arc<AppState>, generation: u64) -> Result<()
         if offline.contains(&peer) {
             continue;
         }
-        let (offer_key, me, to, id) = (key.clone(), machine.clone(), peer.clone(), scope.clone());
-        let (local, retired) = locked(st, generation, move |root, book| {
-            let (card, created) = book.offer(&offer_key, &me, &to, &id)?;
-            if created {
-                book.save(root)?;
-            }
-            Ok((card, book.take_retired()))
-        })
-        .await?;
-        for old in retired {
-            purge(st.clone(), old);
-        }
-        let offer = protocol::Offer {
-            card: local.encode()?,
-            label: offer_label(&label),
-        };
-        let answer = match protocol::call::<protocol::Answer>(st, &peer, LINK, &offer).await {
-            Ok(answer) => answer,
-            Err(Error::Unavailable) => {
+        match link_scope(st, generation, &key, &machine, &peer, &scope, &label).await {
+            Ok(true) => (),
+            Ok(false) => {
                 offline.insert(peer);
-                continue;
             }
-            Err(_) => continue,
-        };
-        let Ok(remote) = Card::decode(answer.card.trim()) else {
-            continue;
-        };
-        if remote.machine() != peer || remote.peer() != machine || remote.scope() != scope {
-            continue;
-        }
-        let (approve_key, me) = (key.clone(), machine.clone());
-        let retired = locked(st, generation, move |root, book| {
-            book.approve(root, &approve_key, &me, remote)?;
-            book.save(root)?;
-            Ok(book.take_retired())
-        })
-        .await?;
-        for old in retired {
-            purge(st.clone(), old);
+            // A memória foi desligada no meio: nada mais desta volta vale.
+            Err(error @ Error::Disabled) => return Err(error),
+            Err(error) => {
+                if warn_due(format!("link/{scope}/{peer}")) {
+                    tracing::warn!(code = "memory_sync_link_failed", scope = scope.as_str(), ?error, "Vínculo de um projeto adiado; os outros seguem");
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// Oferece um escopo a uma máquina e aprova a resposta dela; `false` quando ela está fora do ar.
+async fn link_scope(
+    st: &Arc<AppState>,
+    generation: u64,
+    key: &Arc<Identity>,
+    machine: &str,
+    peer: &str,
+    scope: &str,
+    label: &str,
+) -> Result<bool, Error> {
+    let (offer_key, me, to, id) = (key.clone(), machine.to_owned(), peer.to_owned(), scope.to_owned());
+    let (local, retired) = locked(st, generation, move |root, book| {
+        let (card, created) = book.offer(&offer_key, &me, &to, &id)?;
+        if created {
+            book.save(root)?;
+        }
+        Ok((card, book.take_retired()))
+    })
+    .await?;
+    for old in retired {
+        purge(st.clone(), old);
+    }
+    let offer = protocol::Offer {
+        card: local.encode()?,
+        label: offer_label(label),
+    };
+    let answer = match protocol::call::<protocol::Answer>(st, peer, LINK, &offer).await {
+        Ok(answer) => answer,
+        Err(Error::Unavailable) => return Ok(false),
+        Err(_) => return Ok(true),
+    };
+    let Ok(remote) = Card::decode(answer.card.trim()) else {
+        return Ok(true);
+    };
+    if remote.machine() != peer || remote.peer() != machine || remote.scope() != scope {
+        return Ok(true);
+    }
+    let (approve_key, me) = (key.clone(), machine.to_owned());
+    let retired = locked(st, generation, move |root, book| {
+        book.approve(root, &approve_key, &me, remote)?;
+        book.save(root)?;
+        Ok(book.take_retired())
+    })
+    .await?;
+    for old in retired {
+        purge(st.clone(), old);
+    }
+    Ok(true)
 }
 
 /// O rótulo como a outra máquina aceita: sem caracteres de controle e com até 256 bytes. O
@@ -271,21 +323,27 @@ fn offer_label(label: &str) -> String {
     clean
 }
 
+/// Se há mais a trocar logo e o problema que ficou apesar do que foi entregue.
 async fn run(
     st: &AppState,
     generation: u64,
     key: &Identity,
     link: &Link,
-) -> Result<bool, &'static str> {
+) -> Result<(bool, Option<&'static str>), &'static str> {
     let (data, end, more) = link
         .prepare(st, generation, key, false)
         .await
         .map_err(|_| "storage")?;
     let id = ticket(&data).map_err(|_| "storage")?;
-    let direct = protocol::call::<Envelope>(st, link.local.peer(), EXCHANGE, &data).await;
-    let unreachable = matches!(direct, Err(Error::Unavailable));
+    let direct = protocol::call::<Envelope>(st, link.local.peer(), COUNTED_EXCHANGE, &data).await;
+    let failure = match &direct {
+        Err(Error::Unavailable) => "unreachable",
+        // Está no ar e respondeu que não: diferente de estar desligada.
+        Err(Error::Disabled | Error::Invalid) => "refused",
+        _ => "offline",
+    };
     if let Ok(ack) = direct {
-        let cursor = link.receipt(key, &id, ack).map_err(|_| "key")?;
+        let (cursor, refused) = link.receipt(key, &id, ack).map_err(|_| "key")?;
         let gap = cursor != end;
         link.access(st, generation, move |store, live| {
             if hangar_memory::replica::is_current(store, &cursor)? {
@@ -298,36 +356,45 @@ async fn run(
                     live.cleanup.push(live.pending.remove(0).ticket);
                 }
             }
-            live.confirmed = cursor;
+            // Gravar a hora em toda volta regravaria o livro sem nada ter mudado.
+            if live.confirmed != cursor {
+                live.probed = chrono::Utc::now().timestamp();
+                live.confirmed = cursor;
+            }
+            live.refused = refused;
             Ok(())
         })
         .await
         .map_err(|_| "storage")?;
-        let mut incoming = false;
-        if link.relay.is_some() {
-            // O caminho de volta pode estar indisponível mesmo quando o envio direto funcionou.
-            incoming = pull(st, generation, link, key).await.map_err(|_| "relay")?;
-            flush(st, generation, link, key)
-                .await
-                .map_err(|_| "relay")?;
+        let more = more || gap;
+        if link.relay.is_none() {
+            return Ok((more, None));
         }
-        return Ok(more || gap || incoming);
+        // O caminho de volta pode estar indisponível mesmo quando o envio direto funcionou.
+        return Ok(match pull(st, generation, link, key).await {
+            Ok(incoming) => {
+                let flushed = flush(st, generation, link, key).await;
+                (more || incoming, flushed.is_err().then_some("relay"))
+            }
+            Err(problem) => (more, Some(problem)),
+        });
     }
     if link.relay.is_none() {
-        return Err(if unreachable {
-            "unreachable"
-        } else {
-            "offline"
-        });
+        return Err(failure);
     }
     // Mesmo sem mudanças locais a caixa pode ter uma remessa do outro lado.
     let received = pull(st, generation, link, key).await;
     let sent = push(st, generation, link, key).await;
-    match (received, sent) {
-        (Ok(incoming), Ok(outgoing)) => Ok(incoming || outgoing),
-        (_, Err(Error::Conflict)) => Err("gap"),
-        _ => Err("relay"),
-    }
+    let more = matches!(received, Ok(true)) || matches!(sent, Ok(true));
+    let problem = match (received, sent) {
+        (Err("apply"), _) => Some("apply"),
+        // O depósito segue entregando, mas quem respondeu que não continua dizendo não.
+        _ if failure == "refused" => Some(failure),
+        (Ok(_), Ok(_)) => None,
+        (_, Err(Error::Conflict)) => Some("gap"),
+        _ => Some("relay"),
+    };
+    Ok((more, problem))
 }
 
 async fn confirm(
@@ -348,6 +415,7 @@ async fn confirm(
             live.retire_pending();
         }
         live.confirmed = cursor;
+        live.probed = chrono::Utc::now().timestamp();
         Ok(())
     })
     .await
@@ -411,16 +479,28 @@ pub(super) fn purge(st: Arc<AppState>, old: Link) {
     });
 }
 
-async fn pull(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Result<bool, Error> {
-    let reply = mailbox(st, generation, link, key, false, Operation::Next).await?;
+/// `relay` quando o depósito falhou e `apply` quando o lote chegou e não pôde ser aplicado.
+async fn pull(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Result<bool, &'static str> {
+    let reply = mailbox(st, generation, link, key, false, Operation::Next).await.map_err(|_| "relay")?;
     let Some(data) = reply.envelope else {
         return Ok(false);
     };
-    let id = ticket(&data)?;
+    let id = ticket(&data).map_err(|_| "relay")?;
     if reply.ticket.as_ref() != Some(&id) {
-        return Err(Error::Invalid);
+        return Err("relay");
     }
-    let ack = protocol::receive(st, data, Some(&link.channel()?)).await?;
+    let channel = link.channel().map_err(|_| "storage")?;
+    let ack = match protocol::receive(st, data, Some(&channel), false).await {
+        Ok(ack) => ack,
+        Err(error) => {
+            let (scope, peer) = (link.local.scope(), link.local.peer());
+            // `Disabled`: a memória ou o projeto foi desligado no meio da volta.
+            if !matches!(error, Error::Disabled) && warn_due(format!("apply/{scope}/{peer}")) {
+                tracing::warn!(code = "memory_sync_apply_failed", scope, ?error, "Lote do depósito não pôde ser aplicado; ele fica lá e a tentativa se repete");
+            }
+            return Err("apply");
+        }
+    };
     mailbox(
         st,
         generation,
@@ -432,7 +512,8 @@ async fn pull(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
             envelope: ack,
         },
     )
-    .await?;
+    .await
+    .map_err(|_| "relay")?;
     Ok(true)
 }
 
@@ -488,13 +569,10 @@ async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
             return Err(Error::Conflict);
         }
         if let Some(ack) = reply.envelope {
-            let cursor = link.receipt(key, &first.ticket, ack)?;
-            let gap = cursor != first.end;
+            let (cursor, _) = link.receipt(key, &first.ticket, ack)?;
+            // A posição menor é um pedido de repetição: a próxima volta já remonta a fila a partir dela.
             confirm(st, generation, link, cursor, first.ticket.clone()).await?;
             flush(st, generation, link, key).await?;
-            if gap {
-                return Err(Error::Conflict);
-            }
             return Ok(true);
         }
     }
@@ -542,7 +620,7 @@ async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
     }
     let (envelope, end, more) = link.prepare(st, generation, key, true).await?;
     let start = queue.last().map_or(&link.confirmed, |v| &v.end);
-    if &end == start {
+    if &end == start && !(queue.is_empty() && link.probe_due()) {
         return Ok(false);
     }
     let attempt = Attempt { envelope, more };
@@ -554,6 +632,7 @@ async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
     // A consulta de recuperação precisa do ticket mesmo se a resposta nunca voltar.
     link.access(st, generation, move |_, live| {
         live.pending.push(pending);
+        live.probed = chrono::Utc::now().timestamp();
         Ok(())
     })
     .await?;

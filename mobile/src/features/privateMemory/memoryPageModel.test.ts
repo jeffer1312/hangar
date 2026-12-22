@@ -47,13 +47,19 @@ it('linha do projeto diz qual nota não pôde ser lida sem esconder a pausa', ()
   expect(projectHint(plain, false)).toBeUndefined();
   expect(projectHint(plain, true)).toBe('/srv/app');
   expect(projectHint(broken, false)).toBe(problem);
+  const refused = { ...plain, refused: [{ id: 'notes/y', reason: 'io' }] };
+  expect(projectHint(refused, false)).toBe(m.memory_refused_one({ notes: `notes/y (${m.memory_refused_io()})` }));
   expect(projectHint({ ...broken, paused: true }, false)).toBe(`${problem} · ${m.mobile_memory_project_paused({ where: '/srv/app' })}`);
 });
 
 it('máquina: aguardando o aceite, notas esperando ou em dia', () => {
   expect(linkState({ approved: false, pending: 0, problem: null })).toEqual({ text: m.mobile_memory_machine_waiting_approval(), tone: 'warn' });
+  expect(linkState({ approved: false, pending: 0, problem: 'approval' })).toEqual({ text: m.mobile_memory_machine_problem(), tone: 'warn' });
   expect(linkState({ approved: true, pending: 4, problem: 'offline' })).toEqual({ text: m.mobile_memory_machine_pending({ n: 4 }), tone: 'warn' });
+  expect(linkState({ approved: true, pending: 4, problem: 'refused' })).toEqual({ text: m.mobile_memory_machine_problem(), tone: 'warn' });
   expect(linkState({ approved: true, pending: 0, problem: null })).toEqual({ text: m.mobile_memory_machine_ok(), tone: 'ok' });
+  // Confirmada, mas com nota recusada lá: não está em dia.
+  expect(linkState({ approved: true, pending: 0, problem: null, refused: 2 })).toEqual({ text: m.mobile_memory_machine_left_out({ n: 2 }), tone: 'warn' });
   // Desligada sem nada pendente está em dia; chave recusada não.
   const links = [{ approved: true, pending: 0, problem: 'offline' }, { approved: true, pending: 0, problem: 'key' }, { approved: false, pending: 0, problem: null }];
   expect(links.map((link) => linkState(link).tone)).toEqual(['ok', 'warn', 'warn']);

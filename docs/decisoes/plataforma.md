@@ -952,8 +952,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **A memória privada se replica sozinha entre as máquinas do dono.** Cada máquina da frota
   liga todos os projetos e as camadas Pessoal e Conhecimento, sem cartão nem aprovação. Edições
   concorrentes terminam na mesma versão nas duas máquinas, com a outra no histórico. As escolhas
-  da memória vão junto; a pasta fica em cada máquina. Só o destinatário confirma a gravação. Um
-  terceiro servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
+  da memória vão junto; a pasta fica em cada máquina. Só o destinatário confirma a gravação. Uma nota
+  ou um vínculo com defeito fica de fora sozinho e é tentado de novo; o texto local que só existe no
+  arquivo é guardado ao lado antes de ser trocado ou apagado. Um terceiro servidor do dono pode
+  guardar lotes cifrados por prazo limitado. A beta começa desligada.
   [Contrato e provas](#sincronização-da-memória-privada-13122026) e
   [máquinas do dono](#máquinas-do-dono-sem-cartão-15122026).
 - **Esquecer um projeto da memória vale para sempre e em toda a frota.** `POST /api/memory/forget`
@@ -8575,6 +8577,50 @@ A tela que troca a busca com a memória já desligada recebe recusa, e o carimbo
 volta como erro. As permissões antigas por projeto que o `semantic.json` ainda traz são apagadas sozinhas,
 e trocar só o envio do primeiro pedido mantém a autorização da indexação em andamento.
 
+### Um item com defeito não para a sincronização (22/12/2026)
+
+Continuam tudo ou nada: assinatura, canal, idade e versão do lote, corrente de hashes, `sync.json` ilegível e lote corrompido no depósito. O resto sai sozinho:
+
+- **Mudança recusada por quem recebe** (texto que não confere, lugar ocupado, pasta ou atalho no lugar do
+  arquivo ou da subpasta): entra só o cabeçalho e as outras do lote entram. Vale também para exclusão e
+  Desfazer: se a nota existe aqui, a remoção espera na mesma lista; se nunca entrou, a remoção é registrada
+  sem tocar em nenhum arquivo. Na exclusão, o ID fica excluído também no Git daqui e não volta em nenhuma
+  máquina: criar com ele é recusado, e título igual ganha outro ID. No Desfazer, criar de novo com o mesmo ID
+  viaja como versão nova. O motivo fica em `held` no `replica.json` e em `places`, no campo `refused`,
+  separado de `unreadable`, porque a nota pode abrir normal na versão de antes. A recusa sai quando uma
+  versão mais nova entra, quando o vínculo não existe mais e quando o remetente refez o histórico e a
+  versão não voltou nele. Referência do Git ilegível de uma nota só segura essa nota, com motivo `io`.
+- **Id inválido:** o cabeçalho não entra no diário nem segue para uma terceira máquina, que na versão
+  anterior recusaria o lote inteiro por causa dele. Cada versão pulada fica em `held` com a posição dela,
+  e a versão do programa que passar a aceitar o id pede todas desde a primeira. Enquanto faltar a anterior,
+  só a nota espera. Limite: a versão anterior do programa apaga essa espera, e na volta nada avisa da nota
+  pulada até chegar outra versão dela ou o dono usar "Tentar de novo agora" em quem envia.
+- **Desfazer que espera não prende a escolha entre versões concorrentes:** o texto que ele cobre fica fora
+  da escolha, e as outras versões seguem, mesmo que ninguém repita o Desfazer.
+- **Nova tentativa:** todo lote aplicado é confirmado, também no depósito. O recibo devolvido leva a posição
+  de antes da recusada quando o arquivo local muda, o servidor reinicia ou passa uma hora; na falha de disco
+  (`io`), logo na primeira vez e depois a cada minuto, durante uma hora. O remetente repete a página dela e
+  volta para onde estava. O pedido fica marcado em `held` até essa página chegar, e o recibo gravado no
+  diário não recua: os lotes que já estavam no depósito continuam entrando mesmo com o remetente desligado.
+  Um pedido novo só sai depois de um lote que não era repetição, para a mudança nova não esperar por ele.
+  Quem só fala pelo depósito manda um lote vazio por hora, para o outro lado poder pedir.
+- **O remetente sabe quantas não entraram, só no contato direto:** o recibo leva `refused` para quem chama
+  a rota com `?refused=1`, porque o recibo da versão anterior recusa campo novo. O do depósito nunca leva, já
+  que quem o lê pode ter voltado de versão: só pelo depósito, quem envia não fica sabendo das recusadas, e
+  quem recebe as mostra. A ligação com recusadas não aparece em dia.
+- **Volta para a versão anterior:** ela apaga `held` e `unread` do diário. Uma vez por partida, o servidor
+  procura cabeçalho de ponta sem texto e remoção não aplicada, pede de novo a quem mandou e republica a
+  nota daqui cujo texto registrado não se lê. Se ninguém tem o texto, só pergunta de novo na partida seguinte.
+- **Texto que não confere com o registrado, em quem envia:** o arquivo legível vira revisão nova e viaja.
+  O ilegível, como a nota que não se lê nem no arquivo nem no Git, vai só com o cabeçalho ou fica fora do
+  diário (`unread`) e entra quando voltar a ser lido. Antes de regravar, o arquivo que não está assim no
+  Git é copiado como `<id>.md.edited-<hex>`: a regravação só leva os campos conhecidos do cabeçalho.
+- **Aprovação ilegível:** o vínculo fica no livro sem poder ser usado, e nada regrava a aprovação. A
+  ausente ou diferente continua tirando o vínculo.
+- **Recusa e máquina fora do ar são problemas diferentes** (`refused` aparece na tela, também com depósito;
+  fora do ar não). Lote do depósito que não pôde ser aplicado é `memory_sync_apply_failed`, não falha do
+  depósito.
+
 ## Decisões da equipe por projeto (13/12/2026)
 
 A beta é opcional. A ação `team` de `POST /api/memory` usa sessão, vida e escopo conferidos
@@ -8757,9 +8803,10 @@ Gravar por cima dela continua recusado; a revisão da conversa deixa de fora só
 resumo, só a decisão dela.
 Exportar o projeto é recusado com o nome da nota (409 `memory_note_unreadable`); a nota publicada cujo
 arquivo sumiu sai na exportação com a versão do Git, e só recusa se essa também não puder ser lida.
-Na sincronização vale a versão publicada no Git, e a versão nova de outra máquina guarda o arquivo ruim
-como `<id>.md.unreadable-<hex>`: todas as notas do lote são conferidas antes de mover qualquer arquivo,
-e os arquivos voltam ao lugar se o lote não for gravado.
+Na sincronização vale a versão publicada no Git. Antes de a versão, a exclusão ou o Desfazer de outra máquina
+mexer no arquivo, o ilegível é guardado como `<id>.md.unreadable-<hex>` e o editado à mão, diferente do Git,
+como `<id>.md.edited-<hex>`. Nenhum arquivo é movido antes de o lote ser registrado. A versão de um lote já
+registrado cujo número foi ocupado por outra fica em `<id>.md.received-r<revisão>`, e o lote termina.
 Falha da pasta, do Git ou do índice segue parando o projeto. Camada que falha sai da abertura e da
 busca com `memory_layer_unavailable`, sem parar o projeto.
 

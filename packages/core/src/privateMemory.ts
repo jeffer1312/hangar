@@ -187,6 +187,21 @@ export function memoryUnreadable(notes?: readonly MemoryUnreadable[]): string | 
   return notes.length === 1 ? m.memory_unreadable_one({ notes: names }) : m.memory_unreadable_many({ n: notes.length, notes: names });
 }
 
+const REFUSED_REASONS: Record<string, () => string> = {
+  bad_content: () => m.memory_refused_bad_content(),
+  bad_id: () => m.memory_refused_bad_id(),
+  taken: () => m.memory_refused_taken(),
+  folder: () => m.memory_refused_folder(),
+  not_a_file: () => m.memory_refused_folder(),
+  io: () => m.memory_refused_io(),
+};
+/** "A versão de outra máquina não entrou: notes/x (motivo)"; a nota pode abrir normal na versão de antes. */
+export function memoryRefused(notes?: readonly MemoryUnreadable[]): string | null {
+  if (!notes?.length) return null;
+  const names = notes.slice(0, 3).map((note) => `${note.id} (${(REFUSED_REASONS[note.reason] ?? m.memory_refused_other)()})`).join(', ') + (notes.length > 3 ? '…' : '');
+  return notes.length === 1 ? m.memory_refused_one({ notes: names }) : m.memory_refused_many({ n: notes.length, notes: names });
+}
+
 export interface MemoryProject {
   id: string;
   label: string;
@@ -197,6 +212,8 @@ export interface MemoryProject {
   paused: boolean;
   last_at: string | null;
   unreadable?: MemoryUnreadable[];
+  /** Versões de outra máquina que esta recusou; ausente em servidor antigo. */
+  refused?: MemoryUnreadable[];
 }
 /** A busca por significado de todos os projetos: o estado da maior parte, as notas somadas e quem está falhando. */
 export interface MemorySemanticOverview {
@@ -221,7 +238,7 @@ export function memorySemanticFailing({ failing, retry_at }: MemorySemanticOverv
 /** Um vínculo com a memória de uma empresa; `org_name` = o identificador quando o Connect não responde. */
 export interface MemoryTeamOrg { org: string; org_name: string; name: string }
 export interface MemoryPlaces {
-  layers: { id: MemoryLayerId; count: number; unreadable?: MemoryUnreadable[] }[];
+  layers: { id: MemoryLayerId; count: number; unreadable?: MemoryUnreadable[]; refused?: MemoryUnreadable[] }[];
   team: { drafts: number; orgs: MemoryTeamOrg[] };
   semantic: MemorySemanticOverview;
   /** Do movimento mais novo para o mais velho. */

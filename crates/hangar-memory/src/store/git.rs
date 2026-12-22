@@ -582,7 +582,17 @@ fn apply_delete(
         &["add", "-A", "--pathspec-from-file=-"],
         add_paths.as_bytes(),
     )?;
-    let message = format!("memory(delete): {id} r{expected_revision}");
+    record_delete(root, id, expected_revision)
+}
+
+/// Registra a exclusão sem mexer em nenhum arquivo.
+pub(crate) fn commit_absent_delete(root: &Path, id: &str) -> Result<(), Error> {
+    ensure_repo(root)?;
+    record_delete(root, id, 0)
+}
+
+fn record_delete(root: &Path, id: &str, revision: u64) -> Result<(), Error> {
+    let message = format!("memory(delete): {id} r{revision}");
     run(
         root,
         &["commit", "--no-verify", "--allow-empty", "-m", &message],
