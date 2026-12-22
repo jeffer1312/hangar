@@ -456,5 +456,6 @@ describe('mudança depois do corte', () => {
     expect([d.add, d.del]).toEqual([1, 1]);
     const small = clipDiff(computeEditDiff(before, after), 100);
     expect(small.ops.map((o) => /velho|novo/.exec(o.text)?.[0])).toEqual(['velho', 'novo']);
+    expect(clipDiff(computeEditDiff('aX', 'aY'), 1).ops.map((o) => o.text)).toEqual(['…X', '…Y']);
   });
 });

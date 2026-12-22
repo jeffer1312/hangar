@@ -347,7 +347,7 @@ function clipStarts(lines: readonly OpLine[], max: number): number[] {
       if (a.length <= max && b.length <= max) continue;
       let same = 0;
       while (same < a.length && same < b.length && a[same] === b[same]) same++;
-      if (same + context > max) starts[dels[k]] = starts[adds[k]] = same - context;
+      if (same + context >= max) starts[dels[k]] = starts[adds[k]] = same - context;
     }
     dels = []; adds = [];
   };
