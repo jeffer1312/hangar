@@ -22,7 +22,11 @@ vi.mock('react-native', async (original) => {
     Modal: ({ visible, children }: { visible?: boolean; children?: React.ReactNode }) => (visible ? React.createElement(React.Fragment, null, children) : null),
   };
 });
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: pushMock }), useNavigation: () => ({ setOptions: vi.fn() }), useFocusEffect: () => {}, useIsFocused: vi.fn(() => true) }));
+vi.mock('expo-router', () => ({
+  useRouter: () => ({ push: pushMock }), useFocusEffect: () => {}, useIsFocused: vi.fn(() => true),
+  Stack: { Screen: ({ options }: { options: { headerTitle?: () => React.ReactNode; headerRight?: () => React.ReactNode } }) =>
+    React.createElement('header', null, options.headerTitle?.(), options.headerRight?.()) },
+}));
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '2.14.0' } } }));
 vi.mock('expo-haptics', () => ({ impactAsync: vi.fn(async () => {}), selectionAsync: vi.fn(async () => {}), notificationAsync: vi.fn(async () => {}), ImpactFeedbackStyle: { Light: 'light' }, NotificationFeedbackType: { Success: 'success', Error: 'error' } }));
@@ -123,17 +127,16 @@ afterEach(async () => {
 });
 
 describe('conexão do servidor nas configurações', () => {
-  it('a dica dos grupos não cobre a busca quando o título sai da área visível', async () => {
+  it('o cabeçalho traz o nome da tela, o servidor e a busca, que abre a camada', async () => {
     await act(async () => root.render(React.createElement(ConfigIndex)));
-    const list = container.querySelector('[aria-label="settings-scroll"]')!;
-    const scroll = (y: number) => act(async () => {
-      list.dispatchEvent(Object.assign(new Event('scroll'), { contentOffset: { y } }));
-    });
-    expect(anchorNode('settings-groups')).not.toBeNull();
-    await scroll(150);
+    const header = container.querySelector('header')!;
+    expect(header.querySelector('[role="header"]')?.textContent).toBe(m.config_modal_titulo());
+    expect(header.textContent).toContain(active.label);
+    expect(container.querySelector('input')).toBeNull();
+    await act(async () => header.querySelector<HTMLButtonElement>(`button[aria-label="${m.native_settings_search()}"]`)!.click());
+    expect(container.querySelector('input')?.getAttribute('aria-label')).toBe(m.native_settings_search());
+    // Com a busca por cima, o tour não aponta a peça coberta.
     expect(anchorNode('settings-groups')).toBeNull();
-    await scroll(0);
-    expect(anchorNode('settings-groups')).not.toBeNull();
   });
 
   it('retira a dica dos grupos ao entrar em outra tela e a registra de novo ao voltar', async () => {

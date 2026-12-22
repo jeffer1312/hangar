@@ -75,9 +75,8 @@ export function TeamPage() {
 
   return (
     <Pagina>
-      <Stack.Screen options={{ title: '' }} />
+      <Stack.Screen options={{ title: m.mobile_memory_team() }} />
       <View style={styles.head}>
-        <Text style={[styles.big, { color: p.ink }]} accessibilityRole="header">{m.mobile_memory_team()}</Text>
         <Text style={[styles.lead, { color: p.sub }]}>{m.mobile_memory_team_lead()}</Text>
       </View>
       <Section title={m.mobile_memory_team_drafts_title()}>
@@ -259,7 +258,6 @@ function DraftFields({ draft, onChange }: { draft: TeamDraft; onChange: (next: T
 
 const styles = StyleSheet.create((theme) => ({
   head: { gap: theme.base.space[1], marginHorizontal: theme.base.space[1.5] },
-  big: { fontSize: theme.base.text.xxl, fontWeight: theme.base.weight.bold, letterSpacing: -0.5 },
   lead: { fontSize: theme.base.text.xs, lineHeight: 18 },
   tagBox: { marginTop: theme.base.space[0.5] },
   binding: { gap: theme.base.space[1.5], marginBottom: theme.base.space[3] },

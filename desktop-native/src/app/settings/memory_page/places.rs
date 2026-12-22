@@ -1,9 +1,8 @@
-//! O painel da esquerda do explorador: as camadas que valem em todo lugar, a empresa com os rascunhos esperando e os
-//! projetos, do mexido por último ao mais velho, com filtro, os 6 primeiros e "Mostrar todos".
+//! O painel da esquerda do explorador: os projetos, do mexido por último ao mais velho, com filtro, os 6 primeiros e
+//! "Mostrar todos", as camadas que valem em todo lugar e a empresa com os rascunhos esperando.
 use super::*;
-use super::super::page_kit::{s2, s3, svg_icon};
+use super::super::page_kit::{s2, s3, thousands};
 use super::explorer::PlaceKey;
-use super::notes::ring;
 
 pub(super) const ICON_USER: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>"#;
 pub(super) const ICON_BULB: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V16h8v-1.3A7 7 0 0 0 12 2z"/></svg>"#;
@@ -45,18 +44,11 @@ fn team_line(orgs: &[super::api::TeamOrg]) -> String {
     }
 }
 
-/// Um lugar da lista: ícone no quadradinho, nome, a linha de baixo e a quantidade (ou o selo dos rascunhos) à direita.
-#[allow(clippy::too_many_arguments)]
-fn place_row(id: SharedString, icon: &'static [u8], name: String, sub: Option<(String, bool)>, right: AnyElement, current: bool) -> Stateful<Div> {
-    let accent = theme::accent();
-    div().id(id).w_full().flex().items_center().gap(px(10.)).px(px(10.)).py(px(8.)).rounded(px(9.)).cursor_pointer()
+/// Um lugar da lista: nome, a linha de baixo e a quantidade (ou o selo dos rascunhos) à direita.
+fn place_row(id: SharedString, name: String, sub: Option<(String, bool)>, right: AnyElement, current: bool) -> Stateful<Div> {
+    div().id(id).w_full().flex().items_center().gap(px(10.)).px(px(10.)).py(px(7.)).rounded(px(9.)).cursor_pointer()
         .text_color(if current { theme::text() } else { theme::body_text() })
-        .map(|el| if current {
-            el.bg(s3()).shadow(vec![ring(theme::border_strong())])
-        } else { el.hover(|s| s.bg(s2())) })
-        .child(div().size(px(26.)).flex_shrink_0().rounded(px(8.)).flex().items_center().justify_center()
-            .bg(if current { s3().blend(accent.opacity(0.14)) } else { s3() })
-            .child(svg_icon(icon, 14., if current { theme::accent_text() } else { theme::muted() })))
+        .map(|el| if current { el.bg(s3()) } else { el.hover(|s| s.bg(s2())) })
         .child(div().flex_1().min_w_0().flex().flex_col()
             .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).line_height(relative(1.25)).truncate().child(name))
             .children(sub.map(|(text, path)| div().mt(px(1.)).text_size(px(if path { 10.5 } else { 11. })).line_height(relative(1.35))
@@ -66,13 +58,13 @@ fn place_row(id: SharedString, icon: &'static [u8], name: String, sub: Option<(S
 
 fn count_label(n: u64) -> AnyElement {
     div().ml_auto().flex_shrink_0().text_size(px(11.5)).text_color(theme::faint())
-        .child(if n == 0 { tr("memory_page_place_empty") } else { n.to_string() }).into_any_element()
+        .child(if n == 0 { tr("memory_page_place_empty") } else { thousands(n) }).into_any_element()
 }
 
-fn group_head(title: String, text: String) -> Div {
-    div().flex().flex_col()
-        .child(div().px(px(10.)).pt(px(10.)).pb(px(2.)).text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint()).child(title))
-        .child(div().px(px(10.)).pb(px(8.)).text_size(px(11.5)).line_height(relative(1.4)).text_color(theme::faint()).whitespace_normal().child(text))
+/// O nome do grupo; o que ele quer dizer fica na dica.
+fn group_head(id: &'static str, title: String, text: String) -> Stateful<Div> {
+    div().id(id).px(px(10.)).pt(px(12.)).pb(px(4.)).text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint()).child(title)
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx))
 }
 
 impl Hangar {
@@ -86,34 +78,7 @@ impl Hangar {
         let mut list = div().flex().flex_col();
         if let Some(places) = ex.places.ok() {
             let pick = |key: PlaceKey| cx.listener(move |this: &mut Hangar, _, window, cx| this.memory_choose_place(key.clone(), window, cx));
-            list = list.child(group_head(tr("memory_page_places_everywhere"), tr("memory_page_places_everywhere_hint")));
-            for (key, id, icon, name, sub) in [
-                (PlaceKey::Personal, "pessoal", ICON_USER, "memory_page_place_personal", "memory_page_place_personal_sub"),
-                (PlaceKey::Knowledge, "conhecimento", ICON_BULB, "memory_page_place_knowledge", "memory_page_place_knowledge_sub"),
-            ] {
-                let count = places.layers.iter().find(|l| l.id == id).map_or(0, |l| l.count);
-                let on = current.as_ref() == Some(&key);
-                list = list.child(place_row(SharedString::from(format!("memory-place-{id}")), icon, tr(name), Some((tr(sub), false)), count_label(count), on)
-                    .on_click(pick(key)));
-            }
-            if places.team_supported {
-                list = list.child(group_head(tr("memory_page_places_team"), tr("memory_page_places_team_hint")));
-                let drafts = places.team.drafts;
-                let right = if drafts > 0 {
-                    div().id("memory-place-team-badge").ml_auto().flex_shrink_0().min_w(px(20.)).h(px(20.)).px(px(6.)).rounded_full().bg(theme::accent())
-                        .flex().items_center().justify_center().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::on_accent())
-                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("memory_page_team_badge_tip")).build(window, cx))
-                        .child(drafts.to_string()).into_any_element()
-                } else {
-                    let count = ex.team.count();
-                    count.map_or_else(|| div().into_any_element(), count_label)
-                };
-                let on = current == Some(PlaceKey::Team);
-                let row = place_row("memory-place-team".into(), ICON_TEAM, tr("memory_page_place_team"), Some((team_line(&places.team.orgs), false)), right, on)
-                    .on_click(pick(PlaceKey::Team));
-                list = list.child(popup::anchor(div().child(row), crate::tour::anchors::MEMORY_TEAM));
-            }
-            list = list.child(group_head(tr("memory_page_places_projects"), tr("memory_page_places_projects_hint")));
+            list = list.child(group_head("memory-places-projects", tr("memory_page_places_projects"), tr("memory_page_places_projects_hint")));
             if let Some(inputs) = &ex.inputs {
                 let focused = inputs.filter.read(cx).focus_handle(cx).contains_focused(window, cx);
                 list = list.child(div().mx(px(6.)).mt(px(2.)).mb(px(6.)).px(px(10.)).py(px(6.)).rounded(px(8.)).bg(theme::page_backdrop())
@@ -126,7 +91,7 @@ impl Hangar {
                 let key = PlaceKey::Project(project.id.clone());
                 let on = current.as_ref() == Some(&key);
                 let sub = project.path.as_deref().map(|p| (home_short(p), true));
-                list = list.child(place_row(SharedString::from(format!("memory-place-{}", project.id)), ICON_FOLDER, project.label.clone(), sub,
+                list = list.child(place_row(SharedString::from(format!("memory-place-{}", project.id)), project.label.clone(), sub,
                     count_label(project.count), on).on_click(pick(key)));
             }
             if hidden > 0 {
@@ -138,12 +103,39 @@ impl Hangar {
             if none {
                 list = list.child(div().px(px(10.)).py(px(6.)).text_size(px(11.5)).text_color(theme::faint()).child(tr("memory_page_places_none")));
             }
+            list = list.child(group_head("memory-places-everywhere", tr("memory_page_places_everywhere"), tr("memory_page_places_everywhere_hint")));
+            for (key, id, name, sub) in [
+                (PlaceKey::Personal, "pessoal", "memory_page_place_personal", "memory_page_place_personal_sub"),
+                (PlaceKey::Knowledge, "conhecimento", "memory_page_place_knowledge", "memory_page_place_knowledge_sub"),
+            ] {
+                let count = places.layers.iter().find(|l| l.id == id).map_or(0, |l| l.count);
+                let on = current.as_ref() == Some(&key);
+                list = list.child(place_row(SharedString::from(format!("memory-place-{id}")), tr(name), Some((tr(sub), false)), count_label(count), on)
+                    .on_click(pick(key)));
+            }
+            if places.team_supported {
+                list = list.child(group_head("memory-places-team", tr("memory_page_places_team"), tr("memory_page_places_team_hint")));
+                let drafts = places.team.drafts;
+                let right = if drafts > 0 {
+                    div().id("memory-place-team-badge").ml_auto().flex_shrink_0().min_w(px(20.)).h(px(20.)).px(px(6.)).rounded_full().bg(theme::accent())
+                        .flex().items_center().justify_center().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::on_accent())
+                        .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("memory_page_team_badge_tip")).build(window, cx))
+                        .child(drafts.to_string()).into_any_element()
+                } else {
+                    let count = ex.team.count();
+                    count.map_or_else(|| div().into_any_element(), count_label)
+                };
+                let on = current == Some(PlaceKey::Team);
+                let row = place_row("memory-place-team".into(), tr("memory_page_place_team"), Some((team_line(&places.team.orgs), false)), right, on)
+                    .on_click(pick(PlaceKey::Team));
+                list = list.child(popup::anchor(div().child(row), crate::tour::anchors::MEMORY_TEAM));
+            }
         } else if let Some(Err(error)) = &ex.places.value {
             let error = error.clone();
             list = list.child(div().p(px(10.)).flex().flex_col().gap(px(8.)).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal()
                 .child(tr("memory_page_places_failed").replace("{erro}", &error))
                 .child(div().flex().child(super::super::page_kit::press("memory-places-retry", super::super::page_kit::Look::Plain)
-                    .px(px(11.)).py(px(5.)).rounded_full().text_size(px(12.5)).child(tr("retry"))
+                    .px(px(11.)).py(px(5.)).text_size(px(12.5)).child(tr("retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_memory_places(cx))))));
         } else {
             list = list.child(div().p(px(10.)).text_size(px(12.5)).text_color(theme::faint()).child(tr("loading")));
@@ -152,9 +144,9 @@ impl Hangar {
         let pane = crate::app::nested_scroll::stop_wheel_when_scrollable(div().id("memory-places").flex().flex_col().px(px(10.)).py(px(14.)).overflow_y_scroll().track_scroll(&places_scroll)
             .bg(theme::page_backdrop().blend(theme::settings_card().opacity(0.55))).child(list), places_scroll.clone());
         let pane = match columns {
-            3 => pane.flex_1().min_h_0().rounded_l(px(16.)),
-            2 => pane.flex_1().min_h_0().rounded_tl(px(16.)),
-            _ => pane.max_h(px(cap)).rounded_t(px(16.)),
+            3 => pane.flex_1().min_h_0().rounded_l(px(12.)),
+            2 => pane.flex_1().min_h_0().rounded_tl(px(12.)),
+            _ => pane.max_h(px(cap)).rounded_t(px(12.)),
         };
         div().relative().flex().flex_col().min_h_0().child(pane)
             .child(div().absolute().inset_0().child(Scrollbar::vertical(&places_scroll).mode(ScrollbarMode::Always)))

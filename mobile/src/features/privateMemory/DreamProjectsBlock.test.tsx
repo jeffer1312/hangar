@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from 'react';
+import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DreamConfig, DreamProject, Server } from '@hangar/core';
@@ -10,6 +10,8 @@ vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(), putDreamProject: api.one, putDreamProjects: api.many, putDreamConfig: api.config,
 }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: api.push }) }));
+vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAvoidingView: (await import('react-native')).View }));
+vi.mock('../../ui/Sheet', () => ({ Sheet: ({ open, children }: { open?: boolean; children: ReactNode }) => (open === false ? null : createElement('aside', null, children)) }));
 vi.mock('../../ui/haptics', () => ({ haptic: { selection: vi.fn(), success: vi.fn(), error: api.refused } }));
 
 import { DreamProjectsBlock } from './DreamProjectsBlock';
@@ -50,6 +52,13 @@ async function reread(d: ReturnType<typeof fakeDream>, projects: DreamProject[])
 }
 const byLabel = (c: HTMLElement, label: string) => [...c.querySelectorAll('[aria-label]')].filter((e) => e.getAttribute('aria-label') === label) as HTMLElement[];
 const press = (el: HTMLElement) => act(async () => el.click());
+/** A pílula de quem paga: a do projeto pelo nome, a de "Todos" sem nome. */
+const pay = (c: HTMLElement, name = '') => [...c.querySelectorAll<HTMLButtonElement>('button')]
+  .find((b) => b.getAttribute('aria-label')?.startsWith(`${name ? `${name}. ` : ''}Quem paga: `))!;
+async function choosePayer(c: HTMLElement, value: string, name = '') {
+  await press(pay(c, name));
+  await press(byLabel(c.querySelector('aside')!, value)[0]);
+}
 async function type(c: HTMLElement, text: string) {
   const input = c.querySelector('textarea')!;
   input.value = text;
@@ -60,6 +69,28 @@ beforeEach(() => { for (const f of Object.values(api)) f.mockReset(); });
 afterEach(async () => { for (const root of roots.splice(0)) await act(async () => root.unmount()); });
 
 describe('bloco Projetos que sonham', () => {
+  it('a lista já está à vista ao montar, sem nada para abrir', async () => {
+    const c = await show(fakeDream([project('a', true), project('b', false)]));
+    for (const name of ['a', 'b']) {
+      const toggle = byLabel(c, name)[0];
+      expect(toggle, name).toBeDefined();
+      for (let el: HTMLElement | null = toggle.parentElement; el && el !== c; el = el.parentElement) {
+        expect(el.style.height, name).toBe('');
+        expect(el.style.opacity, name).toBe('');
+      }
+    }
+  });
+
+  it('com a rodada no ar, os interruptores e quem paga esperam ela terminar', async () => {
+    const d = fakeDream([project('a', true)], { new_projects_enabled: false, new_projects_mode: 'key' });
+    d.status = { ...d.status, running: 'r1' } as never;
+    const c = await show(d);
+    expect(c.textContent).toContain('O Sonho está rodando');
+    for (const control of [byLabel(c, 'a')[0], byLabel(c, 'Sonhar todos')[0], byLabel(c, 'Projetos novos sonham')[0], pay(c), pay(c, 'a')]) {
+      expect((control as HTMLButtonElement).disabled).toBe(true);
+    }
+  });
+
   it('"Sonhar todos" misto liga os visíveis na hora e volta atrás quando o servidor recusa', async () => {
     let fail!: (e: unknown) => void;
     api.many.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
@@ -91,10 +122,9 @@ describe('bloco Projetos que sonham', () => {
     expect(byLabel(c, 'a')[0].getAttribute('aria-checked')).toBe('true');
 
     d.act.mockImplementationOnce(async () => false);
-    const modes = () => [...byLabel(c, 'a: Quem paga')[0].querySelectorAll('[role="radio"]')].map((b) => b.getAttribute('aria-checked'));
-    await press(byLabel(c, 'a: Quem paga')[0].querySelectorAll('[role="radio"]')[1] as HTMLElement);
+    await choosePayer(c, 'Assinatura', 'a');
     expect(api.refused).toHaveBeenCalledTimes(1);
-    expect(modes()).toEqual(['true', 'false']);
+    expect(pay(c, 'a').textContent).toBe('API');
     expect(byLabel(c, 'a')[0].getAttribute('aria-checked')).toBe('true');
 
     await act(async () => { save({ ok: true }); });
@@ -105,16 +135,15 @@ describe('bloco Projetos que sonham', () => {
     const saves: Array<(v: unknown) => void> = [];
     api.one.mockImplementation(() => new Promise((ok) => { saves.push(ok); }));
     const c = await show(fakeDream([project('a', false)]));
-    const modes = () => [...byLabel(c, 'a: Quem paga')[0].querySelectorAll('[role="radio"]')].map((b) => b.getAttribute('aria-checked'));
     await press(byLabel(c, 'a')[0]);
-    await press(byLabel(c, 'a: Quem paga')[0].querySelectorAll('[role="radio"]')[1] as HTMLElement);
-    expect(modes()).toEqual(['false', 'true']);
+    await choosePayer(c, 'Assinatura', 'a');
+    expect(pay(c, 'a').textContent).toBe('Assinatura');
 
     await act(async () => { saves[0]({ ok: true }); });
-    expect(modes()).toEqual(['false', 'true']);
+    expect(pay(c, 'a').textContent).toBe('Assinatura');
     expect(byLabel(c, 'a')[0].getAttribute('aria-checked')).toBe('true');
     await act(async () => { saves[1]({ ok: true }); });
-    expect(modes()).toEqual(['true', 'false']);
+    expect(pay(c, 'a').textContent).toBe('API');
     expect(api.refused).not.toHaveBeenCalled();
   });
 
@@ -123,10 +152,11 @@ describe('bloco Projetos que sonham', () => {
     const c = await show(fakeDream([project('a', true), project('b', false), project('c', false, { mode: 'account' })]));
     await press(byLabel(c, 'Desligados')[0]);
     expect(c.textContent).toContain('Todos os 2 filtrados');
-    // Os dois desligados pagam de jeitos diferentes: nenhum lado do Chave/Conta do "Todos" aceso.
-    const allModes = byLabel(c, 'Quem paga')[0].querySelectorAll('[role="radio"]');
-    expect([...allModes].map((b) => b.getAttribute('aria-checked'))).toEqual(['false', 'false']);
-    await press(allModes[1] as HTMLElement);
+    // Os dois desligados pagam de jeitos diferentes: a pílula do "Todos" diz isso e nenhuma opção vem marcada.
+    expect(pay(c).textContent).toBe('Misto');
+    await press(pay(c));
+    expect([...c.querySelectorAll('aside [role="radio"]')].map((b) => b.getAttribute('aria-checked'))).toEqual(['false', 'false']);
+    await press(byLabel(c.querySelector('aside')!, 'Assinatura')[0]);
     expect(api.many).toHaveBeenCalledWith(server, ['b', 'c'], { mode: 'account' });
 
     await type(c, 'c');
@@ -182,7 +212,7 @@ describe('bloco Projetos que sonham', () => {
     expect(c.textContent).not.toContain('Nenhum projeto');
 
     const old = await show(fakeDream([]));
-    expect(old.textContent).toBe('');
+    expect(old.textContent).toBe('Nenhum projeto ligado ainda');
   });
 
   it('"Projetos novos" grava na configuração e some com servidor que não conhece o campo', async () => {
@@ -191,7 +221,7 @@ describe('bloco Projetos que sonham', () => {
     expect(byLabel(old, 'Projetos novos sonham')).toHaveLength(0);
 
     const c = await show(fakeDream([project('a', false)], { new_projects_enabled: false, new_projects_mode: 'key' } as Partial<DreamConfig>));
-    expect(c.textContent).toContain('Entram desligados');
+    expect(c.textContent).toContain('entram desligados');
     await press(byLabel(c, 'Projetos novos sonham')[0]);
     expect(api.config).toHaveBeenCalledWith(server, { new_projects_enabled: true });
   });

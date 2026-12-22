@@ -1,16 +1,19 @@
-import { memo, useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, Text, View, type ListRenderItemInfo } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { Stack, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useIsFocused, useLocalSearchParams } from 'expo-router';
+import { useHeaderHeight } from 'expo-router/react-navigation';
+import type { Edge } from 'react-native-safe-area-context';
 import { formatElapsed, formataErro, getOrqForServer, retentarAgora, type OrqExecucao, type Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { Screen } from '../../ui/Screen';
 import { Icon } from '../../ui/Icon';
-import { OrchestrationContent, OrchestrationHeader, OrchestrationStatus, orqWhen, useOrchestrationPanel } from './OrchestrationPanel';
+import { OrchestrationContent, OrchestrationStatus, orqWhen, useOrchestrationPanel } from './OrchestrationPanel';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 type HistoryRow = { run: OrqExecucao; key: string };
-const screenOptions = { headerShown: false };
+// O cabeçalho nativo é transparente e já cobre a barra de status: o recuo de cima é a altura dele.
+const EDGES: Edge[] = ['bottom', 'left', 'right'];
 const titleOf = (run: OrqExecucao) => run.metadata?.title.trim() || run.plano.trim() || run.id;
 const keyOf = (item: HistoryRow) => item.key;
 const HistoryRun = memo(function HistoryRun({ run, onSelect }: { run: OrqExecucao; onSelect: (id: string) => void }) {
@@ -45,7 +48,7 @@ export function OrchestrationHistory() {
   useEffect(() => { if (ready && serverId === null) setServerId(useServers.getState().activeId ?? ''); }, [ready, serverId]);
   const server = useServers(state => state.servers.find(item => item.id === serverId && !item.removed) ?? null);
   const focused = useIsFocused();
-  const router = useRouter();
+  const header = useHeaderHeight();
   const { theme } = useUnistyles();
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ server: Server | null; runs: OrqExecucao[] | null; error: string | null }>({ server: null, runs: null, error: null });
@@ -65,9 +68,12 @@ export function OrchestrationHistory() {
   const matches = result.server === server;
   const error = ready && serverId !== null && !server ? m.chat_servidor_removido() : server?.invite ? m.lista_acesso_recusado() : matches ? result.error : null;
   const runs = server && !server.invite && matches ? result.runs : null;
-  return <Screen>
-    <Stack.Screen options={screenOptions} />
-    <OrchestrationHeader title={m.orq_history_title()} serverLabel={server?.label ?? serverId ?? undefined} onClose={() => router.back()} />
+  const options = useMemo(() => ({ title: m.orq_history_title() }), []);
+  const where = server?.label ?? serverId;
+  return <Screen edges={EDGES}>
+    <Stack.Screen options={options} />
+    <View style={[styles.body, { paddingTop: header }]}>
+    {where ? <Text style={[styles.note, styles.where]}>{where}</Text> : null}
     {selected ? <HistoryDetail key={selected} serverId={serverId ?? ''} runId={selected} onBack={() => setSelected(null)} /> : <>
     {server && !server.invite ? <View style={styles.controls}><Pressable onPress={refresh} accessibilityRole="button" accessibilityLabel={m.orq_history_refresh()} style={styles.refresh}>
       <Icon name="RefreshCw" size={theme.base.text.base} color={theme.tokens.accent.base} /><Text style={styles.action}>{m.orq_history_refresh()}</Text>
@@ -75,10 +81,13 @@ export function OrchestrationHistory() {
     {error || !runs ? <OrchestrationStatus error={error} retry={server && !server.invite ? refresh : undefined} /> : null}
     {runs ? <FlatList style={styles.list} data={runs.map((run, index) => ({ run, key: `${run.id}:${index}` }))} keyExtractor={keyOf} renderItem={renderRun} ListEmptyComponent={<Text style={styles.empty}>{m.orq_vazio()}</Text>} contentContainerStyle={styles.content} /> : null}
     </>}
+    </View>
   </Screen>;
 }
 
 const styles = StyleSheet.create(theme => ({
+  body: { flex: 1 },
+  where: { paddingHorizontal: theme.base.space[4], paddingTop: theme.base.space[2] },
   list: { flex: 1, backgroundColor: 'transparent' },
   content: { paddingBottom: theme.base.space[6] },
   controls: { paddingHorizontal: theme.base.space[4], paddingBottom: theme.base.space[3], flexDirection: 'row', gap: theme.base.space[4] },

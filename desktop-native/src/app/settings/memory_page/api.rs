@@ -195,38 +195,19 @@ pub(super) struct TeamRegistry {
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct TeamPreview { pub draft: serde_json::Value, pub token: String }
 
-/// `GET /api/memory/stats?days=7`. Sonho e mês vêm da máquina que sonha: fora do ar, `None`.
+/// `GET /api/memory/stats?days=7`. O Sonho e o mês da resposta ficam de fora: a tela os lê da máquina que sonha.
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Stats {
     pub notes: NoteStats,
     pub uses: UseStats,
-    pub dreams: Option<DreamStats>,
-    pub month: Option<MonthStats>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct NoteStats { pub total: u64, pub new_week: u64, pub daily: Vec<u64> }
+pub(super) struct NoteStats { pub total: u64, pub new_week: u64 }
 
-/// `search` soma a busca do agente e a consulta automática; `daily` conta só as duas.
+/// `search` soma a busca do agente e a consulta automática.
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct UseStats { pub search: u64, pub read: u64, pub empty: u64, pub daily: Vec<u64> }
-
-/// `daily` = notas mexidas por dia.
-#[derive(Clone, Debug, Deserialize)]
-pub(super) struct DreamStats { pub runs: u64, pub notes_changed: u64, pub daily: Vec<u64> }
-
-/// `cap_known: false`: a máquina que sonha é de versão anterior e o teto é desconhecido, não ausente. `daily` = o gasto
-/// de cada dia, do mais velho a hoje.
-#[derive(Clone, Debug, Deserialize)]
-pub(super) struct MonthStats {
-    pub key_usd: f64,
-    #[serde(default)]
-    pub cap_known: bool,
-    #[serde(default)]
-    pub cap_usd: Option<f64>,
-    #[serde(default)]
-    pub daily: Vec<f64>,
-}
+pub(super) struct UseStats { pub search: u64, pub read: u64, pub empty: u64 }
 
 /// `GET /api/memory/activity`.
 #[derive(Clone, Debug, Deserialize)]
@@ -265,14 +246,18 @@ pub(super) struct Runs { pub runs: Vec<Run> }
 
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Run {
+    pub run_id: String,
     /// Segundos Unix.
     pub at: i64,
     pub projects: u64,
     pub cost_usd: f64,
+    #[serde(default)]
+    pub notes: Option<NoteCounts>,
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::memory_dream::RunDetail;
     use super::{Activity, PlaceList, PlaceRead, Places, Runs, Stats, TeamDrafts, TeamPublished, TeamStatus};
     use serde_json::json;
 
@@ -301,9 +286,7 @@ mod tests {
             "uses": {"search": 52, "read": 34, "empty": 9, "daily": [1, 2, 3, 4, 5, 6, 7]},
             "dreams": null, "month": {"key_usd": 3.4, "account_usd": 0.0, "cap_known": true, "cap_usd": 20.0, "daily": [0, 0, 0, 0, 0, 1.2, 2.2]},
         })).unwrap();
-        assert!(stats.dreams.is_none());
-        assert_eq!(stats.month.as_ref().and_then(|m| m.cap_usd), Some(20.0));
-        assert_eq!(stats.month.map(|m| m.daily.len()), Some(7));
+        assert_eq!((stats.notes.total, stats.notes.new_week, stats.uses.search, stats.uses.empty), (414, 23, 52, 9));
 
         let activity: Activity = serde_json::from_value(json!({"items": [{"at": 1, "kind": "dream", "run_id": "r", "projects": 3, "cost_usd": 0.42,
             "notes": {"new": 3, "changed": 5, "removed": 0}},
@@ -313,7 +296,12 @@ mod tests {
 
         let runs: Runs = serde_json::from_value(json!({"runs": [{"run_id": "r", "at": 1797000000, "projects": 3, "cost_usd": 0.42,
             "notes": {"new": 3, "changed": 5, "removed": 0}}], "month": {"month": "2026-12", "key_usd": 3.4, "account_usd": 0.0}, "month_cap_usd": null})).unwrap();
-        assert_eq!(runs.runs[0].projects, 3);
+        assert_eq!((runs.runs[0].run_id.as_str(), runs.runs[0].projects, runs.runs[0].notes.map(|n| n.changed)), ("r", 3, Some(5)));
+
+        let detail: RunDetail = serde_json::from_value(json!({"run_id": "r", "projects": [{"run_id": "r", "project": "memory:p1", "at": "2026-12-16T00:00:00Z",
+            "cost_usd": 0.2, "places": [{"machine": "notebook", "root": "memory:p1", "dir": null, "before": {"a.md": "x"}, "after": {"a.md": "y"},
+            "written": true, "error": null}]}]})).unwrap();
+        assert_eq!((detail.projects[0].project.as_str(), detail.projects[0].places[0].written), ("memory:p1", true));
 
         let drafts: TeamDrafts = serde_json::from_value(json!({"drafts": [{"project": "p1", "label": "hangar",
             "binding": {"name": "Web", "org": "pmedico", "project": "c1", "hosted": true, "card": "x"},

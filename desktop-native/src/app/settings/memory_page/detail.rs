@@ -84,7 +84,7 @@ pub(in crate::app) fn entering(key: SharedString, el: Div, window: &mut Window, 
 
 /// O botão pequeno arredondado das ações.
 pub(super) fn small(id: impl Into<ElementId>, look: Look) -> gpui_kit::base::Button {
-    press(id, look).px(px(11.)).py(px(5.)).rounded_full().text_size(px(12.5))
+    press(id, look).px(px(11.)).py(px(5.)).text_size(px(12.5))
 }
 
 /// A caixa que pergunta antes de agir: título, explicação e os dois botões.

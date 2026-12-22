@@ -92,7 +92,7 @@ export default function Voice() {
   const rows = (keys: string[]) => <Box>{keys.map((k) => <ConfigRow key={k} cfg={cfg} k={k} removable />)}</Box>;
 
   return (
-    <ServerConfigPage title={m.native_settings_page_voice()} cfg={cfg}>
+    <ServerConfigPage cfg={cfg}>
       <BlockHead title={m.native_voice_transcribe()} help={m.native_voice_transcribe_help()} right={<Status text={transcribe} />} />
       {!transcribe ? <Muted>{m.native_voice_transcribe_no_key()}</Muted> : null}
       <Box>

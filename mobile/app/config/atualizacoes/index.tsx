@@ -51,7 +51,7 @@ export default function Updates() {
 
   return (
     <Pagina list={{ data: days, renderItem, keyExtractor: (d) => d.date }}>
-      <PageHeader title={m.updates_history_title()} subtitle={m.updates_history_lead()} />
+      <PageHeader subtitle={m.updates_history_lead()} />
       <ServerTag server={server} />
       <SearchField value={query} onChange={setQuery} placeholder={m.updates_history_search()} />
       <SectionTabs<Filter>

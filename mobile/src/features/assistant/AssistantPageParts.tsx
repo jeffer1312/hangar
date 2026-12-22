@@ -161,10 +161,9 @@ export function SavedIndicator({ state, text }: { state: SaveState; text: string
   );
 }
 
-/** O que abre deslizando (a confirmação da troca): altura e opacidade juntas; o conteúdo sai do ar depois de fechar. */
+/** O que abre e fecha: altura natural, só a opacidade anima. Altura medida prendia o conteúdo em zero quando a medida não vinha. */
 export function Collapse({ open, children, style }: { open: boolean; children: ReactNode; style?: StyleProp<ViewStyle> }) {
   const reduced = useReducedMotion();
-  const height = useSharedValue(0);
   const v = useSharedValue(open ? 1 : 0);
   const [mounted, setMounted] = useState(open);
   useEffect(() => {
@@ -174,14 +173,9 @@ export function Collapse({ open, children, style }: { open: boolean; children: R
     const t = setTimeout(() => setMounted(false), reduced ? 0 : 260);
     return () => clearTimeout(t);
   }, [open, reduced, v]);
-  // Aberto e ainda sem medida, fica na altura natural: o que já nasce aberto não pisca em zero.
-  const anim = useAnimatedStyle(() => ({ height: height.value > 0 ? height.value * v.value : v.value === 1 ? undefined : 0, opacity: v.value }));
-  if (!mounted) return null;
-  return (
-    <Animated.View style={[styles.clip, style, anim]}>
-      <View onLayout={(e: LayoutChangeEvent) => { height.value = e.nativeEvent.layout.height; }}>{children}</View>
-    </Animated.View>
-  );
+  const anim = useAnimatedStyle(() => ({ opacity: v.value }));
+  if (!open && !mounted) return null;
+  return <Animated.View style={[style, anim]}>{children}</Animated.View>;
 }
 
 /** Seta de abrir: aponta para a direita e gira para baixo quando aberto. */
@@ -373,7 +367,6 @@ const styles = StyleSheet.create((theme) => ({
   saved: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
   savedIcon: { width: 12, height: 12 },
   under: { fontSize: theme.base.text.xxs },
-  clip: { overflow: 'hidden' },
   details: { marginTop: theme.base.space[3], borderTopWidth: 1, paddingTop: theme.base.space[3] },
   summary: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], minHeight: 32 },
   summaryText: { flex: 1, fontSize: theme.base.text.xs },
