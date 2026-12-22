@@ -93,7 +93,7 @@ fn signed(n: f64) -> String { format!("{}{}", if n >= 0.5 { "+" } else if n <= -
 impl Hangar {
     /// A conta comparada: a da renovação aberta, a escolhida no cartão ou a primeira que o servidor mandou com histórico.
     fn compared_account<'a>(&self, accounts: &'a [Value]) -> Option<&'a Value> {
-        let renewal = self.costs.renewal.as_ref().filter(|_| self.costs.period == Period::Renewal).map(|r| r.identity.as_str());
+        let renewal = self.costs.renewal.as_ref().map(|r| r.identity.as_str());
         let chosen = renewal.or(self.costs.wk_account.as_deref());
         chosen.and_then(|id| accounts.iter().find(|a| a["id"].as_str() == Some(id)))
             .or_else(|| accounts.iter().find(|a| a["comparar"].is_object()))
@@ -118,7 +118,7 @@ impl Hangar {
     /// Quanto o gasto da conta mudou contra o mesmo ponto da semana passada, em %.
     pub(super) fn week_cost_change(&self, identity: &str) -> Option<f64> {
         let a = self.week_account(identity)?;
-        change(current(&a, chrono::Utc::now().timestamp() as f64).cost, weeks(&a).first()?.cost)
+        change(current(a, chrono::Utc::now().timestamp() as f64).cost, weeks(a).first()?.cost)
     }
 
     pub(super) fn render_week_compare(&self, rate: Option<f64>, cx: &mut Context<Self>) -> Div {
@@ -205,7 +205,7 @@ impl Hangar {
                 .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(sub)))
             .child(units);
 
-        let motion = (!cx.reduce_motion()).then_some(self.costs.shown);
+        let motion = self.costs_motion(cx);
         let key = format!("{}-{pick}-{}", a["id"].as_str().unwrap_or_default(), unit as u8);
         let chart = match unit {
             Unit::Pct => self.week_line(&cur, &other, &label, reset, motion, &key, cx),

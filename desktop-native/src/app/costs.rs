@@ -740,9 +740,8 @@ pub(super) struct Costs {
     areas_key: String,
     compare_dim: Option<Dim>,
     compare_metric: Metric,
-    compared: Vec<String>,
-    /// Sem escolha ainda, o Comparar abre com os dois maiores.
-    compare_touched: bool,
+    /// `None` = sem escolha ainda: o Comparar abre com os dois maiores.
+    compared: Option<Vec<String>>,
     method_closed: bool,
     scroll: ScrollHandle,
     week: Option<Result<Value, String>>,
@@ -1061,7 +1060,7 @@ impl Hangar {
         if !has_combos { filter.sub = None; }
         self.costs.filter = filter;
         let dim = self.compare_dim(report);
-        self.costs.compared.retain(|k| exists(dim, k));
+        if let Some(list) = &mut self.costs.compared { list.retain(|k| exists(dim, k)); }
     }
 
     fn compare_dim(&self, _report: &Report) -> Dim {
@@ -1251,6 +1250,9 @@ impl Hangar {
                 .child(div().w_full().max_w(px(layout::PAGE)).h_full().min_h_0().flex().children(rail).child(scroll))))
     }
 
+    /// A chave das animações da leitura atual, ou nada com movimento reduzido.
+    pub(super) fn costs_motion(&self, cx: &App) -> Option<u64> { (!cx.reduce_motion()).then_some(self.costs.shown) }
+
     /// O que cada item do menu lateral mostra à direita e a linha de baixo dele.
     fn rail_hints(&self) -> (Vec<Hint>, [String; 3]) {
         let report = self.costs.report.ok();
@@ -1258,9 +1260,9 @@ impl Hangar {
         let d = report.map(|r| self.derive(r));
         let muted = theme::muted();
         let text = |s: String| Hint::Text(s, muted);
-        let renewal = self.costs.renewal.clone().filter(|_| self.costs.period == Period::Renewal);
-        let account = renewal.as_ref().and_then(|r| self.week_account(&r.identity))
-            .or_else(|| self.costs.week.as_ref().and_then(|w| w.as_ref().ok()).and_then(|v| v["contas"].get(0).cloned()));
+        let renewal = self.costs.renewal.as_ref();
+        let account = renewal.and_then(|r| self.week_account(&r.identity))
+            .or_else(|| self.costs.week.as_ref().and_then(|w| w.as_ref().ok()).and_then(|v| v["contas"].get(0)));
         let hints = match (report, &d) {
             (Some(report), Some(d)) if report.totals.sessions > 0. => {
                 let f = &d.focus;
@@ -1273,8 +1275,8 @@ impl Hangar {
                         else { web_with("custos_menu_dias_n", &[("n", spent_days.to_string())]) }),
                     if entry > 0. { text(web_with("custos_menu_cache_n", &[("pct", format!("{}%", dec(f.cache_read / entry * 100., 0)))])) } else { Hint::None },
                     text(web_with("custos_menu_projetos_n", &[("n", self.list_of(report, Dim::Project).len().to_string())])),
-                    account.as_ref().and_then(|a| a["pct"].as_f64()).map_or(Hint::None, |p| Hint::Bar((p / 100.) as f32)),
-                    text(self.compared_keys(&self.list_of(report, self.compare_dim(report))).len().to_string()),
+                    account.and_then(|a| a["pct"].as_f64()).map_or(Hint::None, |p| Hint::Bar((p / 100.) as f32)),
+                    text(self.costs.compared.as_ref().map_or_else(|| self.list_of(report, self.compare_dim(report)).len().min(2), Vec::len).to_string()),
                     Hint::None,
                 ]
             }
@@ -1312,7 +1314,7 @@ impl Hangar {
         }
         let marks = self.costs.marks.clone();
         let (seq, animate) = (self.costs.shown, !cx.reduce_motion());
-        let motion = animate.then_some(seq);
+        let motion = self.costs_motion(cx);
         let week = layout::mark(self.render_week_compare(rate, cx), &marks, Section::Week);
         let limit = layout::mark(self.render_week(cx), &marks, Section::Limit);
         if report.totals.sessions == 0. {
@@ -1490,7 +1492,7 @@ impl Hangar {
     }
 
     /// O recorte ativo, uma marca por escolha com o X que a tira.
-    fn render_cut_line(&self, report: &Report, d: &Derived, cx: &mut Context<Self>) -> Div {
+    fn render_cut_line(&self, report: &Report, cx: &mut Context<Self>) -> Div {
         let mut chips: Vec<Div> = Vec::new();
         for dim in Dim::ALL {
             for key in self.costs.filter.get(dim) {
@@ -1507,7 +1509,7 @@ impl Hangar {
             .child(web("custos_recorte_inicio")).children(chips)
             .child(Button::new("costs-cut-clear").ghost().xsmall().label(web("custos_tirar_recorte"))
                 .on_click(cx.listener(|this, _, _, cx| this.clear_cut(false, cx))))
-            .when(!d.has_combos, |el| el.child(hint_text(web("custos_recorte_parcial"))))
+            .when(report.combos.is_empty(), |el| el.child(hint_text(web("custos_recorte_parcial"))))
     }
 
     fn render_source_tabs(&self, report: &Report, cx: &mut Context<Self>) -> AnyElement {
@@ -1737,7 +1739,7 @@ impl Hangar {
             let total = segs.iter().map(|s| s.1).sum();
             DayColumn { day, bucket, segs, total, later }
         }).collect();
-        let renewal = self.costs.renewal.as_ref().filter(|_| self.costs.period == Period::Renewal).map(|r| r.start);
+        let renewal = self.costs.renewal.as_ref().map(|r| r.start);
 
         let symbol = currency_value(1., rate).0.to_owned();
         let metric_seg = pills("costs-daily-metric", &[web("ctx_tokens"), symbol], (metric == Metric::Cost) as usize, 2, String::new(),
@@ -1860,7 +1862,7 @@ impl Hangar {
 
     /// Na semana da renovação, os sete dias dela: o parado entra zerado e o que ainda não chegou vem marcado.
     fn with_renewal_days(&self, series: Vec<DaySeries>) -> Vec<(String, Bucket, HashMap<String, f64>, bool)> {
-        let start = self.costs.renewal.as_ref().filter(|_| self.costs.period == Period::Renewal).map(|r| week::local_date(r.start));
+        let start = self.costs.renewal.as_ref().map(|r| week::local_date(r.start));
         let mut days: BTreeMap<String, (Bucket, HashMap<String, f64>, bool)> = series.into_iter().map(|(day, b, v)| (day, (b, v, false))).collect();
         if days.is_empty() { return Vec::new(); }
         if let Some(start) = start {
@@ -1930,7 +1932,7 @@ impl Hangar {
     /// `hide`: a linha ganha o X que a tira da lista.
     fn rank_rows(&self, report: &Report, dim: Dim, list: &[Bucket], rate: Option<f64>, hide: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let peak = list.iter().map(|b| b.cost).fold(1e-9, f64::max);
-        let motion = (!cx.reduce_motion()).then_some(self.costs.shown);
+        let motion = self.costs_motion(cx);
         let has_combos = !report.combos.is_empty();
         list.iter().enumerate().map(|(i, b)| {
             let key = b.key.clone();
@@ -2010,14 +2012,14 @@ impl Hangar {
         let shown = if long && !all { &visible[..TOP] } else { &visible[..] };
         let rows = self.rank_rows(report, Dim::Project, shown, rate, true, cx);
         let mut body = div().flex().flex_col();
-        if rows.is_empty() { return body.child(empty_state(web("custos_sem_dados_no_periodo"))); }
-        body = body.children(rows);
+        // Com todos escondidos, a lista de baixo é o único caminho para trazê-los de volta.
+        body = if rows.is_empty() { body.child(empty_state(web("custos_sem_dados_no_periodo"))) } else { body.children(rows) };
         if long && !all {
             let rest = &visible[TOP..];
             let peak = visible.iter().map(|b| b.cost).fold(1e-9, f64::max);
             let cost: f64 = rest.iter().map(|b| b.cost).sum();
             let parts = Kind::ALL.iter().map(|k| (rest.iter().map(|b| b.cost_of(*k)).sum(), k.color())).collect();
-            let motion = (!cx.reduce_motion()).then_some(self.costs.shown);
+            let motion = self.costs_motion(cx);
             body = body.child(div().px(px(8.)).py(px(10.)).child(rank_cells(TOP + 1, web_with("custos_quem_outros", &[("n", rest.len().to_string())]), None,
                 rank_bar("costs-rank-in-rest".into(), parts, (cost / peak).min(1.), motion),
                 if rest.iter().all(Bucket::unknown) { "—".into() } else { money2(cost, rate) })));
@@ -2053,7 +2055,7 @@ impl Hangar {
         let days = |s: &Session| if s.inicio == s.fim { day_label(&s.inicio) } else { format!("{}–{}", day_label(&s.inicio), day_label(&s.fim)) };
         let more = self.costs.more_sessions;
         let peak = cut.iter().map(|s| s.cost).fold(1e-9, f64::max);
-        let motion = (!cx.reduce_motion()).then_some(self.costs.shown);
+        let motion = self.costs_motion(cx);
         let rows = cut.iter().take(if more { 30 } else { 10 }).enumerate().map(|(i, s)| {
             let raw = s.input + s.output + s.cache_write + s.cache_read;
             let cost = if s.cost == 0. && raw > 0. && !is_free(&s.model) { "—".into() } else { money2(s.cost, rate) };
@@ -2170,7 +2172,7 @@ impl Hangar {
 
     /// As chaves comparadas: as escolhidas ou, sem escolha ainda, as duas maiores.
     fn compared_keys(&self, all: &[Bucket]) -> Vec<String> {
-        if self.costs.compare_touched { self.costs.compared.clone() } else { all.iter().take(2).map(|b| b.key.clone()).collect() }
+        self.costs.compared.clone().unwrap_or_else(|| all.iter().take(2).map(|b| b.key.clone()).collect())
     }
 
     fn render_compare(&self, report: &Report, d: &Derived, rate: Option<f64>, multi: bool, cx: &mut Context<Self>) -> Div {
@@ -2195,8 +2197,7 @@ impl Hangar {
         let dims = pills("costs-compare-dim", &labels, shown.iter().position(|x| *x == dim).unwrap_or(0), shown.len(), String::new(),
             move |this: &mut Hangar, n, _: &mut Window, cx| {
                 this.costs.compare_dim = Some(shown[n]);
-                this.costs.compared.clear();
-                this.costs.compare_touched = false;
+                this.costs.compared = None;
                 cx.notify();
             }, cx);
         let symbol = currency_value(1., rate).0.to_owned();
@@ -2238,7 +2239,7 @@ impl Hangar {
             let days = if self.costs.period.days() > 0. { self.costs.period.days() } else { report.by_day.len().max(1) as f64 };
             let unknown_cost = |b: &Bucket| metric == Metric::Cost && b.unknown();
             let big = cards.iter().filter(|b| !unknown_cost(b)).max_by(|a, b| a.value(metric).total_cmp(&b.value(metric))).cloned();
-            let motion = (!cx.reduce_motion()).then_some(self.costs.shown);
+            let motion = self.costs_motion(cx);
             body = body.child(div().flex().flex_wrap().gap(px(12.)).children(cards.iter().enumerate().map(|(i, b)| {
                 let share = big.as_ref().filter(|g| g.value(metric) > 0. && !unknown_cost(b)).map(|g| b.value(metric) / g.value(metric));
                 let mut sub = vec![self.sessions_text(d.has_combos, b)];
@@ -2282,8 +2283,7 @@ impl Hangar {
     fn toggle_compared(&mut self, shown: Vec<String>, key: String, cx: &mut Context<Self>) {
         let mut list = shown;
         if let Some(at) = list.iter().position(|k| *k == key) { list.remove(at); } else if list.len() < COMPARE_MAX { list.push(key); }
-        self.costs.compared = list;
-        self.costs.compare_touched = true;
+        self.costs.compared = Some(list);
         cx.notify();
     }
 

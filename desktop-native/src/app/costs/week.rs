@@ -20,8 +20,8 @@ impl Hangar {
         let accounts = value["contas"].as_array().map(Vec::as_slice).unwrap_or_default();
         if accounts.is_empty() { return state(empty_state(web("custos_limite_vazio"))); }
         let (summed, left) = machines(value);
-        let viewing = self.costs.renewal.as_ref().filter(|_| self.costs.period == Period::Renewal).map(|r| r.identity.clone());
-        let motion = (!cx.reduce_motion()).then_some(self.costs.shown);
+        let viewing = self.costs.renewal.as_ref().map(|r| r.identity.clone());
+        let motion = self.costs_motion(cx);
         let now = chrono::Utc::now().timestamp() as f64;
         let list = div().flex().flex_col()
             .children(accounts.iter().enumerate().map(|(i, a)| {

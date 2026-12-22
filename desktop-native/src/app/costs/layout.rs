@@ -182,7 +182,7 @@ impl Hangar {
             .on_click(cx.listener(|this, _, _, cx| { this.costs.filters_open = !this.costs.filters_open; cx.notify(); }));
         let panel = report.as_ref().filter(|_| self.costs.filters_open).map(|r| self.filters_panel(r, window, cx));
         let sources = report.as_ref().filter(|r| !r.by_source.is_empty()).map(|r| self.render_source_tabs(r, cx));
-        let cut = report.as_ref().map(|r| (r, self.derive(r))).filter(|(_, d)| d.filtering).map(|(r, d)| self.render_cut_line(r, &d, cx));
+        let cut = report.as_ref().filter(|_| self.costs.filter.active()).map(|r| self.render_cut_line(r, cx));
         div().flex_shrink_0().border_b_1().border_color(theme::border()).flex().justify_center()
             .child(div().w_full().max_w(px(PAGE)).px(px(24.)).py(px(10.)).flex().flex_col().gap(px(8.))
                 .child(div().flex().flex_wrap().items_center().gap(px(10.)).child(period).child(currency).children(sources).child(div().flex_1())
@@ -233,9 +233,9 @@ impl Hangar {
     }
 
     /// A conta da semana pelo id, como o servidor mandou.
-    pub(super) fn week_account(&self, identity: &str) -> Option<Value> {
+    pub(super) fn week_account(&self, identity: &str) -> Option<&Value> {
         let value = self.costs.week.as_ref()?.as_ref().ok()?;
-        value["contas"].as_array()?.iter().find(|a| a["id"].as_str() == Some(identity)).cloned()
+        value["contas"].as_array()?.iter().find(|a| a["id"].as_str() == Some(identity))
     }
 
     /// O extrato do período: de quem e desde quando, o total contando até o valor, o ritmo, a variação e, na
@@ -244,10 +244,10 @@ impl Hangar {
         let f = &d.focus;
         let dash = d.unknown || d.empty_cut;
         let m2 = |v: f64| if dash { "—".to_owned() } else { money2(v, rate) };
-        let renewal = self.costs.renewal.clone().filter(|_| self.costs.period == Period::Renewal);
-        let account = renewal.as_ref().and_then(|r| self.week_account(&r.identity));
+        let renewal = self.costs.renewal.as_ref();
+        let account = renewal.and_then(|r| self.week_account(&r.identity));
         let now = chrono::Utc::now().timestamp() as f64;
-        let motion = (!cx.reduce_motion()).then_some(self.costs.shown);
+        let motion = self.costs_motion(cx);
         let head = match &renewal {
             Some(r) => div().flex().items_start().gap(px(12.))
                 .child(div().size(px(36.)).flex_shrink_0().rounded_full().flex().items_center().justify_center().bg(track())
@@ -281,6 +281,8 @@ impl Hangar {
         // Na renovação o servidor não manda o período anterior: a variação sai da mesma conta no mesmo ponto da semana passada.
         let delta = match &renewal {
             _ if d.filtering => None,
+            // O limite semanal soma todas as máquinas: com alguma desligada, a variação seria de outro total.
+            Some(_) if self.chosen_machines().len() < self.report_machines().len() => None,
             Some(r) => self.week_cost_change(&r.identity).map(|n| (n, web_with("custos_delta_semana", &[("n", dec(n.abs(), 0))]))),
             None => report.anterior.as_ref().filter(|p| p.cost > 0.).map(|prev| (report.totals.cost - prev.cost) / prev.cost * 100.)
                 .map(|n| (n, web_with("custos_delta_vs", &[("n", dec(n.abs(), 0)), ("rot", self.costs.period.label())]))),
@@ -303,7 +305,7 @@ impl Hangar {
         let left = div().flex_basis(px(0.)).flex_grow(2.).min_w(px(360.)).px(px(24.)).py(px(22.)).flex().flex_col()
             .child(head).child(div().pt(px(18.)).pb(px(6.)).child(value)).child(meta)
             .children(notes.into_iter().map(|n| hint_text(n).pt(px(8.))))
-            .children(account.as_ref().map(|a| div().pt(px(22.)).child(week::meter(a, now, motion))))
+            .children(account.map(|a| div().pt(px(22.)).child(week::meter(a, now, motion))))
             .children(partial);
 
         let fact = |label: String, value: String, foot: Option<String>| div().flex().flex_col()
@@ -315,7 +317,7 @@ impl Hangar {
             facts.push(fact(web("custos_resumo_subagente"), pct(d.sub_cost, f.cost),
                 Some(web_with("custos_resumo_subagente_pe", &[("sub", money2(d.sub_cost, rate)), ("conversa", money2(f.cost - d.sub_cost, rate))]))));
         }
-        if let Some((one, rest)) = account.as_ref().and_then(|a| week::worth_of(a, now)) {
+        if let Some((one, rest)) = account.and_then(|a| week::worth_of(a, now)) {
             facts.push(fact(format!("{} ≈", web("custos_resumo_cota_sobra")), money(rest, rate),
                 Some(web_with("custos_resumo_cota_1", &[("valor", money2(one, rate))]))));
         } else if let Some(fc) = (!d.unknown).then(|| self.forecast(report, d)).flatten() {
