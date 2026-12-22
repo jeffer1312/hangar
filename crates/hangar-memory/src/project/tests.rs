@@ -5,7 +5,7 @@ use super::resolve;
 use crate::Error;
 
 fn folder(base: &Path, relative: &str) -> PathBuf {
-    let path = base.join(relative);
+    let path = base.join(relative.split('/').collect::<PathBuf>());
     fs::create_dir_all(&path).unwrap();
     path
 }
