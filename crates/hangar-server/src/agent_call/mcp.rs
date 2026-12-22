@@ -13,7 +13,7 @@ use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use futures_util::StreamExt as _;
-use hangar_mcp_stdio::call::{Screened, filter_listing, initializes, lists_tools, screen};
+use hangar_mcp_stdio::call::{Screened, called_tools, fit_answers, screen};
 use rmcp::model::{ServerCapabilities, ServerConfig};
 use rmcp::ServerHandler;
 use tokio::sync::watch;
@@ -23,7 +23,7 @@ use crate::routes::AppState;
 
 pub(crate) const PATH: &str = "/mcp/call/";
 const ASSISTANT: &str = "/mcp/assistant/";
-/// Teto do pedido do motor e da lista de ferramentas que volta.
+/// Teto do pedido do motor e da resposta que volta.
 const MAX_BODY: usize = 4 << 20;
 
 /// O MCP da ligação que não alcança o Assistente: responde o handshake e lista nada.
@@ -54,8 +54,8 @@ fn refusal(status: StatusCode) -> Response {
     (status, [("content-type", "application/json")], detail).into_response()
 }
 
-fn unreadable_listing() -> Response {
-    (StatusCode::BAD_GATEWAY, [("content-type", "application/json")], r#"{"detail":"lista de ferramentas ilegível"}"#).into_response()
+fn unreadable_answer() -> Response {
+    (StatusCode::BAD_GATEWAY, [("content-type", "application/json")], r#"{"detail":"resposta das ferramentas ilegível"}"#).into_response()
 }
 
 /// Acorda quando a ligação acaba: ninguém manda valor, só o remetente solto pela revogação fecha o canal.
@@ -81,8 +81,7 @@ async fn handle(State((st, upstream)): State<(Arc<AppState>, Arc<Upstream>)>, Co
         return (StatusCode::PAYLOAD_TOO_LARGE, [("content-type", "application/json")], r#"{"detail":"pedido grande demais"}"#).into_response();
     };
     let post = parts.method == Method::POST;
-    let listing = post && lists_tools(&body);
-    let initialize = post && initializes(&body);
+    let called = if grant.short_answers { called_tools(&body) } else { Vec::new() };
     let body = if post {
         match screen(grant.mode, &body) {
             Screened::Forward(body) => body,
@@ -117,17 +116,14 @@ async fn handle(State((st, upstream)): State<(Arc<AppState>, Arc<Upstream>)>, Co
             response
         }
     };
-    if initialize && response.status().is_success() {
-        grant.mark_ready();
-    }
     let (mut parts, body) = response.into_parts();
     let body = until_ended(body, grant.ended.clone());
-    // Resposta de erro (a sessão que o SDK não conhece, por exemplo) não traz lista e segue igual.
-    if !listing || !parts.status.is_success() {
+    // Resposta de erro (a sessão que o SDK não conhece, por exemplo) não traz lista nem dado e segue igual.
+    if !post || !parts.status.is_success() {
         return Response::from_parts(parts, body);
     }
-    let Ok(body) = to_bytes(body, MAX_BODY).await else { return unreadable_listing() };
-    let Some(listing) = filter_listing(grant.mode, &String::from_utf8_lossy(&body)) else { return unreadable_listing() };
+    let Ok(body) = to_bytes(body, MAX_BODY).await else { return unreadable_answer() };
+    let Some(answer) = fit_answers(grant.mode, &called, &String::from_utf8_lossy(&body)) else { return unreadable_answer() };
     parts.headers.remove(header::CONTENT_LENGTH);
-    Response::from_parts(parts, Body::from(listing))
+    Response::from_parts(parts, Body::from(answer))
 }

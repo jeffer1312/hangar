@@ -218,7 +218,9 @@ fn masked_phone(digits: &str) -> String {
 /// A conversa direta de um número digitado (com ou sem o sufixo).
 fn direct_jid(text: &str) -> Option<String> {
     let text = text.trim();
-    phone_digits(text.strip_suffix(DIRECT).unwrap_or(text)).map(|digits| format!("{digits}{DIRECT}"))
+    // O JID inteiro já traz o código do país.
+    let typed = text.strip_suffix(DIRECT).map_or_else(|| text.to_owned(), |number| format!("+{number}"));
+    phone_digits(&typed).map(|digits| format!("{digits}{DIRECT}"))
 }
 
 /// O grupo pelo id (`120363…` ou `…-…`), com ou sem o sufixo.
@@ -228,9 +230,10 @@ fn group_jid(text: &str) -> Option<String> {
     (id.len() >= 10 && !id.starts_with('-') && id.bytes().all(|b| b.is_ascii_digit() || b == b'-')).then(|| format!("{id}{GROUP}"))
 }
 
-/// O vigiado pode ser uma pessoa ou um grupo: o sufixo decide; sem ele, número de telefone antes do id de grupo.
+/// O vigiado pode ser uma pessoa ou um grupo: o sufixo decide; sem ele, número de telefone antes do id de grupo. O telefone
+/// sem o 55 não vira grupo.
 fn watched_jid(text: &str) -> Option<String> {
-    if text.trim().ends_with(GROUP) { group_jid(text) } else { direct_jid(text).or_else(|| group_jid(text)) }
+    if text.trim().ends_with(GROUP) { group_jid(text) } else { direct_jid(text).or_else(|| group_jid(text).filter(|_| !country_missing(text))) }
 }
 
 /// O nome que a tela mostra para um JID: o que o dono deu ao vigiado, senão o número ou o id do grupo.
@@ -254,6 +257,30 @@ fn allowed_removing(current: &Allowed, jid: &str) -> Allowed {
     if jid != current.owner { next.allowed.retain(|j| j != jid); }
     next.groups.retain(|j| j != jid);
     next
+}
+
+/// O número sem o nono dígito do celular brasileiro: o WhatsApp registra as contas antigas sem ele, e a pessoa digita com.
+fn same_phone(a: &str, b: &str) -> bool {
+    let plain = |number: &str| match number.as_bytes() {
+        [b'5', b'5', _, _, b'9', b'6'..=b'9', ..] if number.len() == 13 => format!("{}{}", &number[..4], &number[5..]),
+        _ => number.to_owned(),
+    };
+    plain(a.trim_end_matches(DIRECT)) == plain(b.trim_end_matches(DIRECT))
+}
+
+/// A lista com `jid` de dono; o dono de antes sai dela.
+fn allowed_with_owner(current: &Allowed, jid: String) -> Allowed {
+    let mut next = current.clone();
+    next.allowed.retain(|j| !same_phone(j, &current.owner) && !same_phone(j, &jid));
+    next.owner = jid;
+    next
+}
+
+/// Por que `jid` não pode virar o dono: já é ele, ou é o próprio número de agente. O dono gravado com o nono dígito trocado se
+/// corrige aqui: o WhatsApp compara o número inteiro.
+fn owner_refusal(current: &Allowed, agent: Option<&str>, jid: &str) -> Option<&'static str> {
+    if current.owner.trim_end_matches(DIRECT) == jid.trim_end_matches(DIRECT) { return Some("whatsapp_agent_owner_already"); }
+    agent.is_some_and(|number| same_phone(number, jid)).then_some("whatsapp_agent_owner_is_agent")
 }
 
 /// Quem o número de agente pode vigiar: quem pode falar com ele, sem o dono, e os grupos dele. De outro número a mensagem
@@ -376,7 +403,7 @@ impl ZapAct {
 
 /// Onde o campo de adicionar está aberto.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Adding { Allowed, Group, Watched(WhatsappNumber) }
+enum Adding { Allowed, Group, Owner, Watched(WhatsappNumber) }
 
 struct Inputs { owner: Entity<InputState>, phone: Entity<InputState>, add: Entity<InputState>, search: Entity<InputState>, _subscriptions: Vec<Subscription> }
 
@@ -414,6 +441,8 @@ pub(in crate::app) struct AgentUi {
     follow_misses: u32,
     adding: Option<Adding>,
     add_error: Option<String>,
+    /// Quem foi escolhido para dono, à espera da confirmação.
+    next_owner: Option<String>,
     /// Os contatos e grupos do número de agente da busca aberta em "+ contato" ou "+ grupo".
     chats: Remote<Vec<ZapChat>>,
     /// O nome de cada conversa já vista no zap nesta visita, para os chips de quem pode falar.
@@ -560,14 +589,19 @@ fn avatar(name: &str, group: bool, size: f32) -> Div {
         .text_size(px(size * 0.42)).font_weight(FontWeight::SEMIBOLD).child(initial)
 }
 
-/// A ficha de uma pessoa ou grupo, com × quando sai.
-fn person_chip(name: String, group: bool, owner: bool, remove: Option<Press>) -> Div {
-    div().flex().items_center().gap(px(7.)).pl(px(6.)).pr(px(if remove.is_some() { 4. } else { 11. })).py(px(4.)).rounded_full().border_1()
+/// O texto da busca no popover: para dono só entra pessoa.
+fn chooser_search_label(adding: Adding) -> String {
+    tr_shared(if adding == Adding::Owner { "whatsapp_agent_owner_search" } else { "whatsapp_contact_search" }, &[])
+}
+
+/// A ficha de uma pessoa ou grupo, com o × de tirar ou o "Trocar" do dono.
+fn person_chip(name: String, group: bool, owner: bool, action: impl IntoElement) -> Div {
+    div().flex().items_center().gap(px(7.)).pl(px(6.)).pr(px(4.)).py(px(4.)).rounded_full().border_1()
         .border_color(if owner { theme::accent().opacity(0.45) } else { theme::border_strong() })
         .bg(if owner { theme::accent().opacity(0.14) } else { theme::hover() })
         .text_size(px(13.)).text_color(theme::text())
         .child(avatar(&name, group, 18.)).child(name)
-        .children(remove)
+        .child(action)
 }
 
 impl Hangar {
@@ -764,9 +798,10 @@ impl Hangar {
 
     fn zap_submit_owner(&mut self, cx: &mut Context<Self>) {
         let Some(input) = self.whatsapp.agent.inputs.as_ref().map(|i| i.owner.clone()) else { return };
-        match phone_digits(&input.read(cx).value()) {
-            Some(owner) => { self.whatsapp.agent.owner_error = None; self.zap_act(ZapAct::Account, Some(json!({"owner": owner})), cx); }
-            None => { self.whatsapp.agent.owner_error = Some(tr("zap_owner_invalid")); cx.notify(); }
+        let typed = input.read(cx).value();
+        match phone_digits(&typed) {
+            Some(owner) => { self.whatsapp.agent.owner_error = None; self.zap_act(ZapAct::Account, Some(json!({"owner": format!("+{owner}")})), cx); }
+            None => { self.whatsapp.agent.owner_error = Some(phone_error(&typed, "zap_owner_invalid")); cx.notify(); }
         }
     }
 
@@ -788,12 +823,13 @@ impl Hangar {
 
     fn zap_submit_phone(&mut self, cx: &mut Context<Self>) {
         let Some(input) = self.whatsapp.agent.inputs.as_ref().map(|i| i.phone.clone()) else { return };
-        match phone_digits(&input.read(cx).value()) {
+        let typed = input.read(cx).value();
+        match phone_digits(&typed) {
             Some(phone) => {
                 self.whatsapp.agent.phone_error = None;
                 self.zap_act(ZapAct::Pair, Some(json!({"method": "code", "phone": phone})), cx);
             }
-            None => { self.whatsapp.agent.phone_error = Some(tr("whatsapp_pair_phone_invalid")); cx.notify(); }
+            None => { self.whatsapp.agent.phone_error = Some(phone_error(&typed, "whatsapp_pair_phone_invalid")); cx.notify(); }
         }
     }
 
@@ -818,9 +854,10 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Abre ou fecha o popover de "+ contato" ou "+ grupo": aberto, a busca e o número começam vazios e a lista vem do zap.
+    /// Abre ou fecha o popover de "+ contato", "+ grupo" ou "Trocar" do dono: aberto, a busca e o número começam vazios e a lista vem do zap.
     fn zap_open_chooser(&mut self, adding: Adding, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         let a = &mut self.whatsapp.agent;
+        a.next_owner = None;
         if !open {
             if a.adding == Some(adding) { (a.adding, a.add_error) = (None, None); }
             cx.notify();
@@ -832,7 +869,11 @@ impl Hangar {
             let (search, add) = (inputs.search.clone(), inputs.add.clone());
             window.defer(cx, move |window, cx| {
                 add.update(cx, |input, cx| input.set_value("", window, cx));
-                search.update(cx, |input, cx| { input.set_value("", window, cx); input.focus(window, cx); });
+                search.update(cx, |input, cx| {
+                    input.set_placeholder(chooser_search_label(adding), window, cx);
+                    input.set_value("", window, cx);
+                    input.focus(window, cx);
+                });
             });
         }
         self.zap_search_chats(String::new(), false, cx);
@@ -860,6 +901,11 @@ impl Hangar {
         let Some(current) = self.whatsapp.agent.allowed.ok().cloned() else { return };
         if self.whatsapp.agent.saving { return; }
         remember_names(&mut self.whatsapp.agent.chat_names, std::slice::from_ref(&chat));
+        if self.whatsapp.agent.adding == Some(Adding::Owner) {
+            self.whatsapp.agent.add_error = self.zap_ask_owner(&current, chat.jid).err();
+            cx.notify();
+            return;
+        }
         match allowed_adding(&current, chat.jid, chat.group) {
             Some(next) => {
                 (self.whatsapp.agent.adding, self.whatsapp.agent.add_error) = (None, None);
@@ -868,6 +914,23 @@ impl Hangar {
             None => self.whatsapp.agent.add_error = Some(tr("zap_add_already")),
         }
         cx.notify();
+    }
+
+    /// Alguém escolhido para dono passa à confirmação, ou volta com o motivo da recusa.
+    fn zap_ask_owner(&mut self, current: &Allowed, jid: String) -> Result<(), String> {
+        let a = &mut self.whatsapp.agent;
+        let agent = a.state.ok().and_then(|s| s.number.as_deref()).filter(|n| !n.is_empty()).or(a.last_number.as_deref());
+        if let Some(key) = owner_refusal(current, agent, &jid) { return Err(tr_shared(key, &[])); }
+        a.next_owner = Some(jid);
+        Ok(())
+    }
+
+    fn zap_confirm_owner(&mut self, cx: &mut Context<Self>) {
+        let a = &mut self.whatsapp.agent;
+        if a.saving { return; }
+        let (Some(current), Some(jid)) = (a.allowed.ok().cloned(), a.next_owner.take()) else { return };
+        (a.adding, a.add_error) = (None, None);
+        self.zap_save_allowed(allowed_with_owner(&current, jid), cx);
     }
 
     /// Alguém de quem pode falar entra nos vigiados do número de agente, em "Só avisar".
@@ -917,17 +980,26 @@ impl Hangar {
                 let Some(current) = a.allowed.ok().cloned() else { return };
                 let jid = if group { group_jid(&text) } else { direct_jid(&text) };
                 match jid {
-                    None => Err(tr(if group { "zap_add_group_invalid" } else { "whatsapp_pair_phone_invalid" })),
+                    None if group => Err(tr("zap_add_group_invalid")),
+                    None => Err(phone_error(&text, "whatsapp_pair_phone_invalid")),
                     Some(jid) => match allowed_adding(&current, jid, group) {
                         None => Err(tr("zap_add_already")),
                         Some(next) => { self.zap_save_allowed(next, cx); Ok(()) }
                     },
                 }
             }
+            Adding::Owner => {
+                let Some(current) = a.allowed.ok().cloned() else { return };
+                let asked = direct_jid(&text).ok_or_else(|| phone_error(&text, "whatsapp_pair_phone_invalid"))
+                    .and_then(|jid| self.zap_ask_owner(&current, jid));
+                self.whatsapp.agent.add_error = asked.err();
+                cx.notify();
+                return;
+            }
             Adding::Watched(number) => {
                 let Some(overview) = a.overview.ok() else { return };
                 match watched_jid(&text) {
-                    None => Err(tr("zap_add_watched_invalid")),
+                    None => Err(phone_error(&text, "zap_add_watched_invalid")),
                     Some(jid) => {
                         let name = jid_label(&jid, &overview.watched_contacts);
                         match watched_adding(&overview.watched_contacts, number, jid, name) {
@@ -1350,18 +1422,19 @@ impl Hangar {
                     this.zap_save_allowed(allowed_removing(&current, &jid), cx);
                 }))
         };
-        let owner = person_chip(tr_shared("whatsapp_agent_owner_chip", &[]).replace("{number}", &jid_label(&allowed.owner, &[])), false, true, None);
+        let owner = person_chip(tr_shared("whatsapp_agent_owner_chip", &[]).replace("{number}", &jid_label(&allowed.owner, &[])), false, true,
+            self.zap_chooser(Adding::Owner, off, cx));
         let mut people = vec![owner];
         for jid in allowed.allowed.iter().filter(|jid| **jid != allowed.owner) {
             let name = label(jid);
             let x = remove(jid.as_str(), &name, cx);
-            people.push(person_chip(name, false, false, Some(x)));
+            people.push(person_chip(name, false, false, x));
         }
         let mut groups = Vec::new();
         for jid in &allowed.groups {
             let name = label(jid);
             let x = remove(jid.as_str(), &name, cx);
-            groups.push(person_chip(name, true, false, Some(x)));
+            groups.push(person_chip(name, true, false, x));
         }
         card = card.child(div().flex().flex_wrap().items_center().gap_2().children(people)
                 .child(self.zap_chooser(Adding::Allowed, off, cx)))
@@ -1386,15 +1459,21 @@ impl Hangar {
             .children(rows))
     }
 
-    /// "+ contato" e "+ grupo" de quem pode falar: o popover com a busca nos contatos e grupos do número de agente e o campo
+    /// "+ contato" e "+ grupo" de quem pode falar, e o "Trocar" do dono: o popover com a busca nos contatos e grupos do número de agente e o campo
     /// de digitar o número (ou o id do grupo).
     fn zap_chooser(&self, adding: Adding, off: bool, cx: &mut Context<Self>) -> Popover {
         let (id, trigger_id, label) = match adding {
             Adding::Group => ("zap-who-group-chooser", "zap-who-add-group", tr_shared("whatsapp_contact_add_group", &[])),
+            Adding::Owner => ("zap-owner-chooser", "zap-owner-change", tr_shared("whatsapp_agent_owner_change", &[])),
             _ => ("zap-who-contact-chooser", "zap-who-add", tr_shared("whatsapp_contact_add_contact", &[])),
         };
         let view = cx.entity();
-        let trigger = Button::new(trigger_id).ghost().small().rounded_full().border_1().border_color(theme::border_strong()).disabled(off).label(label);
+        let trigger = Button::new(trigger_id).ghost().rounded_full().disabled(off).label(label);
+        let trigger = if adding == Adding::Owner {
+            trigger.xsmall().bg(theme::accent().opacity(0.22)).text_color(theme::accent_text())
+        } else {
+            trigger.small().border_1().border_color(theme::border_strong())
+        };
         Popover::new(id).anchor(Anchor::TopLeft).open(self.whatsapp.agent.adding == Some(adding))
             .on_open_change({ let view = view.clone(); move |open, window, cx| view.update(cx, |this, cx| this.zap_open_chooser(adding, *open, window, cx)) })
             .trigger(trigger)
@@ -1405,12 +1484,16 @@ impl Hangar {
     fn render_zap_chooser(&self, adding: Adding, cx: &mut Context<Self>) -> AnyElement {
         let a = &self.whatsapp.agent;
         let Some((search, add)) = a.inputs.as_ref().map(|i| (i.search.clone(), i.add.clone())) else { return div().into_any_element() };
-        let groups_only = adding == Adding::Group;
+        if let Some(jid) = a.next_owner.as_deref().filter(|_| adding == Adding::Owner) { return self.render_zap_next_owner(jid, cx); }
+        let (groups_only, owner) = (adding == Adding::Group, adding == Adding::Owner);
         let current = a.allowed.ok().cloned().unwrap_or_default();
-        let taken = |jid: &str| jid == current.owner || current.allowed.iter().any(|j| j == jid) || current.groups.iter().any(|j| j == jid);
+        let taken = |jid: &str| jid == current.owner
+            || (!owner && (current.allowed.iter().any(|j| j == jid) || current.groups.iter().any(|j| j == jid)));
+        let (taken_label, pick_label) = if owner { ("whatsapp_agent_owner_current", "whatsapp_agent_owner_choose") }
+            else { ("whatsapp_contact_taken", "whatsapp_contact_add") };
         let found = a.chats.ok().cloned().unwrap_or_default();
         let people: Vec<ZapChat> = found.iter().filter(|c| !c.group && !groups_only).cloned().collect();
-        let groups: Vec<ZapChat> = found.iter().filter(|c| c.group).cloned().collect();
+        let groups: Vec<ZapChat> = found.iter().filter(|c| c.group && !owner).cloned().collect();
         let section = |text: String| div().px_2().pt_2().pb_1().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint()).child(text);
         let mut list = div().id("zap-chooser-list").max_h(px(300.)).overflow_y_scroll().flex().flex_col().gap(px(1.));
         let row = |chat: ZapChat, n: usize, cx: &mut Context<Self>| {
@@ -1418,10 +1501,10 @@ impl Hangar {
             let name = if chat.name.trim().is_empty() { jid_label(&chat.jid, &[]) } else { chat.name.trim().to_owned() };
             let sub = chat_sub(&chat);
             let right = if on_list {
-                div().text_xs().text_color(theme::accent_text()).child(tr_shared("whatsapp_contact_taken", &[]))
+                div().text_xs().text_color(theme::accent_text()).child(tr_shared(taken_label, &[]))
             } else {
                 div().px(px(9.)).py(px(3.)).rounded(px(7.)).border_1().border_color(theme::border_strong()).text_size(px(12.5))
-                    .opacity(0.).group_hover(CHOOSER_ROW_GROUP, |s| s.opacity(1.)).child(tr_shared("whatsapp_contact_add", &[]))
+                    .opacity(0.).group_hover(CHOOSER_ROW_GROUP, |s| s.opacity(1.)).child(tr_shared(pick_label, &[]))
             };
             let group = chat.group;
             press(SharedString::from(format!("zap-chooser-{n}")), Look::Ghost).group(CHOOSER_ROW_GROUP).w_full().justify_between().px_2().py(px(6.)).disabled(on_list || a.saving)
@@ -1446,16 +1529,40 @@ impl Hangar {
             _ => None,
         };
         let hint = groups_only.then(|| div().px_1().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("zap_add_group_hint")));
+        let intro = owner.then(|| div().px_1().pt_1().flex().flex_col().gap(px(2.))
+            .child(card_title(tr_shared("whatsapp_agent_owner_pick_title", &[]))).child(card_text(tr_shared("whatsapp_agent_owner_pick_body", &[]))));
         div().w(px(340.)).p(px(6.)).flex().flex_col().gap_1()
-            .child(div().p_1().child(Input::new(&search).small().cleanable(true).aria_label(tr_shared("whatsapp_contact_search", &[]))))
+            .children(intro)
+            .child(div().p_1().child(Input::new(&search).small().cleanable(true).aria_label(chooser_search_label(adding))))
             .children(status)
             .when(n > 0, |el| el.child(list))
             .child(div().mt_1().pt_2().px_1().border_t_1().border_color(theme::border()).flex().items_center().gap_2()
                 .child(div().flex_1().min_w_0().child(Input::new(&add).small().disabled(a.saving).aria_label(tr_shared("whatsapp_contact_typed_placeholder", &[]))))
-                .child(press("zap-add-ok", Look::Plain).px(px(10.)).py(px(4.)).disabled(a.saving).child(tr_shared("whatsapp_contact_add", &[]))
+                .child(press("zap-add-ok", Look::Plain).px(px(10.)).py(px(4.)).disabled(a.saving).child(tr_shared(pick_label, &[]))
                     .on_click(cx.listener(|this, _, window, cx| this.zap_submit_add(window, cx)))))
             .children(hint)
             .children(a.add_error.clone().map(|error| field_error("zap-add-error", error)))
+            .into_any_element()
+    }
+
+    /// O que muda com o dono novo, antes de gravar.
+    fn render_zap_next_owner(&self, jid: &str, cx: &mut Context<Self>) -> AnyElement {
+        let a = &self.whatsapp.agent;
+        let number = jid_label(jid, &[]);
+        let name = a.chat_names.get(jid).cloned().unwrap_or_else(|| number.clone());
+        let old = a.allowed.ok().map(|allowed| jid_label(&allowed.owner, &[])).unwrap_or_default();
+        let point = |text: String| div().flex().gap_2().text_sm().text_color(theme::muted()).child("•").child(div().flex_1().min_w_0().whitespace_normal().child(text));
+        div().id("zap-next-owner").w(px(340.)).p(px(10.)).flex().flex_col().gap_2()
+            .child(card_title(tr_shared("whatsapp_agent_owner_confirm_title", &[("name", &name)])).whitespace_normal())
+            .when(number != name, |el| el.child(card_text(number)))
+            .child(point(tr_shared("whatsapp_agent_owner_confirm_talk", &[])))
+            .child(point(tr_shared("whatsapp_agent_owner_confirm_approve", &[])))
+            .child(point(tr_shared("whatsapp_agent_owner_confirm_old", &[("number", &old)])))
+            .child(div().pt_1().flex().justify_end().gap_2()
+                .child(Button::new("zap-next-owner-back").outline().small().label(tr_shared("whatsapp_agent_owner_confirm_back", &[]))
+                    .on_click(cx.listener(|this, _, _, cx| { this.whatsapp.agent.next_owner = None; cx.notify(); })))
+                .child(Button::new("zap-next-owner-ok").primary().small().disabled(a.saving).label(tr_shared("whatsapp_agent_owner_confirm_ok", &[]))
+                    .on_click(cx.listener(|this, _, _, cx| this.zap_confirm_owner(cx)))))
             .into_any_element()
     }
 
@@ -1463,7 +1570,7 @@ impl Hangar {
     fn render_zap_add(&self, adding: Adding, cx: &mut Context<Self>) -> Stateful<Div> {
         let a = &self.whatsapp.agent;
         let input = a.inputs.as_ref().map(|i| i.add.clone());
-        let hint = match adding { Adding::Allowed => None, Adding::Group => Some(tr("zap_add_group_hint")), Adding::Watched(_) => Some(tr("zap_add_watched_hint")) };
+        let hint = match adding { Adding::Allowed | Adding::Owner => None, Adding::Group => Some(tr("zap_add_group_hint")), Adding::Watched(_) => Some(tr("zap_add_watched_hint")) };
         div().id("zap-add").pt_3().border_t_1().border_color(theme::border()).flex().flex_col().gap_2()
             .child(div().flex().flex_wrap().items_center().gap_2()
                 .children(input.map(|input| div().flex_1().min_w(px(220.)).child(Input::new(&input).small().disabled(a.saving).aria_label(tr_shared("whatsapp_contact_typed_placeholder", &[])))))
@@ -1674,8 +1781,8 @@ fn render_zap_working(state: &ZapState) -> Stateful<Div> {
 mod tests {
     use super::{AddWatched, AgentView, Allowed, CodexChoice, WhatsappNumber, WatchMode, WatchedContact, ZapAct, ZapState, agent_tab, agent_view,
         agent_watch_options, allowed_adding, call_voice_patch,
-        allowed_removing, direct_jid, failed_zap_job, group_jid, jid_label, logout_unconfirmed, masked_phone, minutes_left, modes_for, phone_text,
-        should_poll_agent, watched_adding, watched_jid, Tone, ZapChats, chat_sub, remember_names, ZapCall, CALL_WATCH_EVERY, call_elapsed,
+        allowed_removing, allowed_with_owner, direct_jid, failed_zap_job, group_jid, jid_label, logout_unconfirmed, masked_phone, minutes_left, modes_for, phone_text,
+        owner_refusal, should_poll_agent, watched_adding, watched_jid, Tone, ZapChats, chat_sub, remember_names, ZapCall, CALL_WATCH_EVERY, call_elapsed,
         call_stalled, call_strip_text, poll_wait, should_poll_state};
     use core::prelude::v1::test;
     use serde_json::json;
@@ -1815,6 +1922,7 @@ mod tests {
         assert_eq!(group_jid("12345"), None);
         assert_eq!(watched_jid("+55 21 99123-4567"), Some("5521991234567@s.whatsapp.net".into()));
         assert_eq!(watched_jid("120363012345678901"), Some("120363012345678901@g.us".into()), "longo demais para telefone: grupo");
+        assert_eq!(watched_jid("64999991234"), None, "telefone sem o 55 não é grupo");
     }
 
     #[test]
@@ -1823,6 +1931,17 @@ mod tests {
         assert_eq!(jid_label("5521991234567@s.whatsapp.net", &[named]), "Ana");
         assert_eq!(jid_label("5521991234567@s.whatsapp.net", &[]), "+55 21 99123-4567");
         assert_eq!(jid_label("120363@g.us", &[]), "120363");
+    }
+
+    #[test]
+    fn a_new_owner_takes_the_old_one_off_the_list() {
+        let (old, ana, new) = ("552181112222@s.whatsapp.net", "5521900000001@s.whatsapp.net", "5564999991234@s.whatsapp.net");
+        let current = Allowed { owner: old.into(), allowed: vec![old.into(), ana.into(), "556499991234@s.whatsapp.net".into()], groups: vec!["1@g.us".into()] };
+        assert_eq!(allowed_with_owner(&current, new.into()), Allowed { owner: new.into(), allowed: vec![ana.into()], groups: vec!["1@g.us".into()] });
+        assert_eq!(owner_refusal(&current, None, old), Some("whatsapp_agent_owner_already"));
+        assert_eq!(owner_refusal(&current, None, "5521981112222@s.whatsapp.net"), None, "o nono dígito gravado errado se corrige");
+        assert_eq!(owner_refusal(&current, Some("556499991234"), new), Some("whatsapp_agent_owner_is_agent"));
+        assert_eq!(owner_refusal(&current, Some("552130004000"), ana), None);
     }
 
     #[test]

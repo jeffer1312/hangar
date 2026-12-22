@@ -23,6 +23,9 @@ const KILL_WAIT: Duration = Duration::from_secs(5);
 /// Intervalo entre as consultas ao processo enquanto ele sai: não é filho do servidor, e sem `pidfd` não há aviso.
 const POLL: Duration = Duration::from_millis(50);
 
+/// As teclas que esvaziam a caixa do `agy`: cada `C-u` apaga uma linha ou junta a vazia à de cima.
+const CLEAR_INPUT: [&str; 4] = ["C-u"; 4];
+
 /// O programa e os argumentos que o `agy` roda para falar com o MCP da ligação.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpCommand {
@@ -62,9 +65,10 @@ pub fn settings() -> String {
 }
 
 /// O comando do pane: `env -i` com o mínimo do ambiente de quem lança, o login no arquivo da conta padrão, sem
-/// navegador, e o `agy` no agente da ligação.
+/// navegador, e o `agy` no agente da ligação, já com `opening` como primeira mensagem: a voz não lê o corpo do agente, só
+/// a conversa.
 #[must_use]
-pub fn pane_command(agy: &Path, inherited: &dyn Fn(&str) -> Option<String>, mic: &str) -> Vec<String> {
+pub fn pane_command(agy: &Path, inherited: &dyn Fn(&str) -> Option<String>, mic: &str, opening: &str) -> Vec<String> {
     let mut argv = vec!["env".to_owned(), "-i".to_owned()];
     for key in KEPT {
         if let Some(value) = inherited(key) {
@@ -79,7 +83,8 @@ pub fn pane_command(agy: &Path, inherited: &dyn Fn(&str) -> Option<String>, mic:
     argv.extend(process.set.into_iter().map(|(key, value)| format!("{key}={value}")));
     argv.push(format!("ANTIGRAVITY_MIC={mic}"));
     argv.push(agy.to_string_lossy().into_owned());
-    argv.extend(["--agent".to_owned(), AGENT.to_owned(), "--no-server".to_owned(), "--settings".to_owned(), settings()]);
+    argv.extend(["--agent".to_owned(), AGENT.to_owned(), "--no-server".to_owned(), "--settings".to_owned(), settings(),
+        "--prompt-interactive".to_owned(), opening.to_owned()]);
     argv
 }
 
@@ -193,12 +198,14 @@ impl CallTmux {
         Ok(String::from_utf8_lossy(&printed).trim().parse().ok().map(Pane::of))
     }
 
-    /// Digita `text` e Enter no `agy`.
+    /// Limpa a caixa do `agy` e digita `text` e Enter. O `agy` que ainda sobe pode perder o começo do texto e guardar o
+    /// Enter como quebra de linha: a sobra entraria no envio seguinte.
     ///
     /// # Errors
     ///
     /// O tmux que não roda ou sem a sessão.
     pub fn send_line(&self, text: &str) -> io::Result<()> {
+        run(self.tmux().args(["send-keys", "-t", AGENT]).args(CLEAR_INPUT))?;
         run(self.tmux().args(["send-keys", "-t", AGENT, "-l", text]))?;
         run(self.tmux().args(["send-keys", "-t", AGENT, "Enter"]))
     }

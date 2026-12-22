@@ -5,19 +5,22 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hangar_agy_mic::{AgyMic, MicOptions, SpeechSink};
+use hangar_agy_mic::{AgyMic, Links, MicOptions, SpeechSink};
 use hangar_antigravity::{Account, paths};
 use hangar_transcript::agy_voice::{self, VoiceSpeaker};
 use hangar_zap::{CallLine, CallStart, Speaker, TranscriptLine};
+use tokio::sync::watch;
 
-use super::context::Prepared;
+use super::context::{OPENING_NOTE, Prepared};
 use super::{EndSignal, Ended, TRANSCRIPT_LINES_MAX, Talk, ended};
 use crate::routes::AppState;
 
 /// O que liga a voz no `agy`.
 const VOICE_LIVE: &str = "/voice live";
-/// Quanto o `/voice live` tem para ligar o microfone e o alto-falante depois de digitado.
-const VOICE_LIVE_WAIT: Duration = Duration::from_secs(20);
+/// Quanto o `agy` tem para subir e ligar o microfone e o alto-falante.
+const VOICE_LIVE_WAIT: Duration = Duration::from_secs(40);
+/// De quanto em quanto o `/voice live` é digitado de novo: enquanto sobe, o `agy` o perde ou recusa, sem avisar o Hangar.
+const VOICE_LIVE_RETRY: Duration = Duration::from_millis(1500);
 /// Quanto o `agy` tem para gravar a conversa falada depois de o microfone cair, antes de ele ser fechado.
 const VOICE_SAVE_WAIT: Duration = Duration::from_secs(5);
 /// Intervalo entre as leituras do arquivo enquanto o `agy` grava: ele não avisa.
@@ -146,25 +149,42 @@ fn unix_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// Digita o `/voice live` até o `agy` ligar o microfone e o alto-falante; `false` no fim do prazo.
+pub(super) async fn turn_on<F>(links: &mut watch::Receiver<Links>, mut type_command: impl FnMut() -> F) -> Result<bool, String>
+where
+    F: Future<Output = Result<(), String>>,
+{
+    let deadline = tokio::time::Instant::now() + VOICE_LIVE_WAIT;
+    while tokio::time::Instant::now() < deadline {
+        // Uma das conexões já de pé é a voz abrindo: digitado agora, o comando entraria na conversa.
+        let opening = { let links = links.borrow(); links.microphone || links.speaker };
+        if !opening {
+            type_command().await?;
+        }
+        if let Ok(on) = tokio::time::timeout(VOICE_LIVE_RETRY, links.wait_for(|links| links.microphone && links.speaker)).await {
+            return Ok(on.is_ok());
+        }
+    }
+    Ok(false)
+}
+
 /// Abre o `agy`, liga a voz e espera o fim. `Err` com o motivo quando a voz não chegou a abrir.
 async fn live(st: &Arc<AppState>, call: &CallStart, prepared: &Prepared, mic: &AgyMic, end: &mut EndSignal) -> Result<Ended, String> {
     let start = crate::agent_call::CallStart {
         mode: call.mode,
         round_token: prepared.round_token().map(str::to_owned),
         mic: mic.env_value(),
-        instructions: prepared.instructions.clone(),
+        instructions: format!("{}\n\n{OPENING_NOTE}", prepared.instructions),
+        opening: prepared.opening.clone(),
     };
     // O fim da ligação no meio da subida solta o `start`, que fecha o que abriu.
     tokio::select! {
         started = st.agent_call.start(st, start) => started.map_err(|error| error.to_string())?,
         () = ended(end) => return Ok(Ended::ByZap),
     }
-    st.agent_call.send_line(VOICE_LIVE).await.map_err(|error| error.to_string())?;
     let mut links = mic.links();
     let opened = tokio::select! {
-        opened = tokio::time::timeout(VOICE_LIVE_WAIT, links.wait_for(|links| links.microphone && links.speaker)) => {
-            matches!(opened, Ok(Ok(_)))
-        }
+        opened = turn_on(&mut links, || async { st.agent_call.send_line(VOICE_LIVE).await.map_err(|error| error.to_string()) }) => opened?,
         () = ended(end) => return Ok(Ended::ByZap),
     };
     if !opened {

@@ -6,9 +6,9 @@ import { useIsFocused } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  ZAP_CALL_WATCH_MS, ZAP_POLL_MS, addWatched, addZapAllowed, createZapAccount, disconnectZap, discoverAssistant, formatPhone, getCodexAccountsForServer, hangUpZapCall, installZap,
+  ZAP_CALL_WATCH_MS, ZAP_POLL_MS, addWatched, addZapAllowed, changeZapOwner, createZapAccount, disconnectZap, discoverAssistant, formatPhone, getCodexAccountsForServer, hangUpZapCall, installZap,
   isGroupJid, jidDigits, maskPhone, pairZapCode, pairZapQr, pauseZap, providerName, removeZapAllowed, resumeZap, uninstallZap, updateZap,
-  watchedOf, zapAllowedPeople, zapCodeMinutesLeft, zapFailedJob, zapJobRunning, zapPhoneDigits, zapPhoneValid, zapStepIndex, zapSteps, zapView,
+  watchedOf, zapAllowedPeople, zapCodeMinutesLeft, zapFailedJob, zapJobRunning, zapOwnerRefusal, zapPhoneDigits, zapPhoneError, zapStepIndex, zapSteps, zapView,
   type CodexAccount, type Server, type WatchedContact, type WhatsappNumber, type WhatsappOverview, type ZapState, type ZapStep, type ZapView,
 } from '@hangar/core';
 import { InstallItems } from '../accounts/InstallItems';
@@ -108,8 +108,8 @@ export function NumberPicker({ value, onChange, personal, agent }: {
 }
 
 type Confirm = 'disconnect' | 'remove';
-/** "+ contato" e "+ grupo" de quem pode falar buscam no zap; o vigiado escolhe entre quem já pode falar. */
-type Picking = 'allowed' | 'group' | 'watched';
+/** "+ contato", "+ grupo" e o "Trocar" do dono buscam no zap; o vigiado escolhe entre quem já pode falar. */
+type Picking = 'allowed' | 'group' | 'owner' | 'watched';
 
 /** O perfil do número de agente, em todos os estados do `GET /api/zap`. */
 export function AgentNumber({ server }: { server: Server }) {
@@ -119,6 +119,7 @@ export function AgentNumber({ server }: { server: Server }) {
   const [appActive, setAppActive] = useState(AppState.currentState === 'active');
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [picking, setPicking] = useState<Picking | null>(null);
+  const [nextOwner, setNextOwner] = useState<{ jid: string; name: string } | null>(null);
   const [ownerError, setOwnerError] = useState('');
   // O QR dá acesso ao número: pede um por visita, e de novo só quando a pessoa pede.
   const qrAsked = useRef(false);
@@ -161,10 +162,10 @@ export function AgentNumber({ server }: { server: Server }) {
   const act = <T,>(kind: ZapAct, run: (s: Server) => Promise<T>) => { void st.act(server, kind, run); };
   const install = () => { if (st.accepted || zap.accepted_at) act('install', installZap); };
   const createAccount = () => {
-    const digits = zapPhoneDigits(st.ownerDraft);
-    if (!zapPhoneValid(digits)) { setOwnerError(m.native_whatsapp_pair_phone_invalid()); haptic.error(); return; }
-    setOwnerError('');
-    act('account', (s) => createZapAccount(s, digits));
+    const invalid = zapPhoneError(st.ownerDraft);
+    setOwnerError(invalid);
+    if (invalid) { haptic.error(); return; }
+    act('account', (s) => createZapAccount(s, `+${zapPhoneDigits(st.ownerDraft)}`));
   };
   const update = () => act('update', updateZap);
   const failed = view === 'working' ? null : zapFailedJob(zap);
@@ -232,7 +233,8 @@ export function AgentNumber({ server }: { server: Server }) {
       body = <>
         <StatusCard state={zap} machine={server.label} paused={paused} onUpdate={update} overview={st.overview} busy={st.busy} />
         <View style={paused ? styles.dim : styles.stack} pointerEvents={paused ? 'none' : 'auto'}>
-          <WhoCard server={server} watched={watched} paused={paused} onAdd={() => setPicking('allowed')} onAddGroup={() => setPicking('group')} />
+          <WhoCard server={server} watched={watched} paused={paused} onAdd={() => setPicking('allowed')} onAddGroup={() => setPicking('group')}
+            onOwner={() => setPicking('owner')} />
           <NotifyCard server={server} />
           {st.overview ? <WatchedCard number="agent" contacts={watched} disabled={paused}
             onSave={(mine) => { void st.saveWatched(server, 'agent', mine); }} onAdd={() => setPicking('watched')} />
@@ -262,7 +264,18 @@ export function AgentNumber({ server }: { server: Server }) {
     return [...people, ...(st.allowed?.groups ?? [])].map((jid) => ({ jid, name: contactName(jid, known), group: isGroupJid(jid),
       sub: isGroupJid(jid) ? m.whatsapp_watched_kind_group() : formatPhone(jidDigits(jid)), taken: taken.has(jid) }));
   };
+  const closePicking = () => { setPicking(null); setNextOwner(null); };
+  const refuseOwner = (jid: string): string => {
+    const why = st.allowed ? zapOwnerRefusal(st.allowed, zap.number, jid) : null;
+    return why === 'already' ? m.whatsapp_agent_owner_already() : why === 'agent' ? m.whatsapp_agent_owner_is_agent() : '';
+  };
+  const saveOwner = () => {
+    if (st.allowed && nextOwner) { st.rememberNames([nextOwner]); void st.saveAllowed(server, changeZapOwner(st.allowed, nextOwner.jid)); }
+    haptic.success();
+    closePicking();
+  };
   const pick = (contact: { jid: string; name: string }) => {
+    if (picking === 'owner') { haptic.selection(); setNextOwner(contact); return; }
     if ((picking === 'allowed' || picking === 'group') && st.allowed) {
       st.rememberNames([contact]);
       const next = addZapAllowed(st.allowed, contact.jid);
@@ -272,7 +285,7 @@ export function AgentNumber({ server }: { server: Server }) {
       if (mine) void st.saveWatched(server, 'agent', mine);
     }
     haptic.success();
-    setPicking(null);
+    closePicking();
   };
 
   return <View style={styles.stack}>
@@ -286,10 +299,14 @@ export function AgentNumber({ server }: { server: Server }) {
       action={m.native_server_retry()} busy={!!st.busy || (failed.kind === 'install' && !st.accepted && !zap.accepted_at)}
       onPress={failed.kind === 'update' ? update : failed.kind === 'account' ? createAccount : install} /> : null}
     {body}
-    {picking ? <ContactSheet open onClose={() => setPicking(null)} allowGroups allowPeople={picking !== 'group'}
-      title={picking === 'watched' ? m.whatsapp_watched_title() : m.whatsapp_agent_who_title()}
-      source={picking === 'watched' ? { kind: 'list', options: watchedOptions() } : { kind: 'agent', server, taken: allowedTaken }}
-      onPick={pick} /> : null}
+    {picking === 'owner' ? <ContactSheet open onClose={closePicking} allowGroups={false} title={m.whatsapp_agent_owner_pick_title()}
+      notice={m.whatsapp_agent_owner_pick_body()} source={{ kind: 'agent', server, taken: new Set([st.allowed?.owner ?? '']) }} refuse={refuseOwner} onPick={pick}
+      labels={{ search: m.whatsapp_agent_owner_search(), pick: m.whatsapp_agent_owner_choose(), taken: m.whatsapp_agent_owner_current() }}
+      step={nextOwner && st.allowed ? <NextOwner next={nextOwner} old={st.allowed.owner} onBack={() => setNextOwner(null)} onConfirm={saveOwner} /> : null} />
+      : picking ? <ContactSheet open onClose={closePicking} allowGroups allowPeople={picking !== 'group'}
+        title={picking === 'watched' ? m.whatsapp_watched_title() : m.whatsapp_agent_who_title()}
+        source={picking === 'watched' ? { kind: 'list', options: watchedOptions() } : { kind: 'agent', server, taken: allowedTaken }}
+        onPick={pick} /> : null}
     {confirm ? <ConfirmSheet kind={confirm} onClose={() => setConfirm(null)} onConfirm={() => {
       setConfirm(null);
       if (confirm === 'disconnect') { qrAsked.current = false; act('disconnect', disconnectZap); } else act('uninstall', uninstallZap);
@@ -401,11 +418,11 @@ function Pairing({ state, server, onAskQr }: { state: ZapState; server: Server; 
   const code = pairing?.code ?? st.pairCode;
   const again = st.unconfirmed;
   const requestCode = () => {
-    const digits = zapPhoneDigits(st.pairPhone);
-    if (!zapPhoneValid(digits)) { setPhoneError(m.native_whatsapp_pair_phone_invalid()); haptic.error(); return; }
-    setPhoneError('');
+    const invalid = zapPhoneError(st.pairPhone);
+    setPhoneError(invalid);
+    if (invalid) { haptic.error(); return; }
     setChanging(false);
-    void st.act(server, 'pair', (s) => pairZapCode(s, digits));
+    void st.act(server, 'pair', (s) => pairZapCode(s, zapPhoneDigits(st.pairPhone)));
   };
   const keep = again ? <Text style={[styles.small, { color: c.muted }]}>{m.whatsapp_agent_pair_keep()}</Text> : null;
 
@@ -511,8 +528,23 @@ export function StatusCard({ state, machine, paused, onUpdate, overview, busy }:
   </Card>;
 }
 
-function WhoCard({ server, watched, paused, onAdd, onAddGroup }: {
-  server: Server; watched: WatchedContact[]; paused: boolean; onAdd: () => void; onAddGroup: () => void;
+/** O que muda com o dono novo, antes de gravar. */
+function NextOwner({ next, old, onBack, onConfirm }: { next: { jid: string; name: string }; old: string; onBack: () => void; onConfirm: () => void }) {
+  const c = useSettingsColors();
+  const number = formatPhone(jidDigits(next.jid));
+  const points = [m.whatsapp_agent_owner_confirm_talk(), m.whatsapp_agent_owner_confirm_approve(),
+    m.whatsapp_agent_owner_confirm_old({ number: formatPhone(jidDigits(old)) })];
+  return <>
+    <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{m.whatsapp_agent_owner_confirm_title({ name: next.name })}</Text>
+    {number !== next.name ? <Text style={[styles.body, { color: c.muted }]}>{number}</Text> : null}
+    {points.map((text) => <Text key={text} style={[styles.body, { color: c.muted }]}>{`• ${text}`}</Text>)}
+    <Button label={m.whatsapp_agent_owner_confirm_ok()} onPress={onConfirm} />
+    <Button kind="ghost" label={m.whatsapp_agent_owner_confirm_back()} onPress={onBack} />
+  </>;
+}
+
+function WhoCard({ server, watched, paused, onAdd, onAddGroup, onOwner }: {
+  server: Server; watched: WatchedContact[]; paused: boolean; onAdd: () => void; onAddGroup: () => void; onOwner: () => void;
 }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
@@ -539,6 +571,9 @@ function WhoCard({ server, watched, paused, onAdd, onAddGroup }: {
       <View style={styles.chips}>
         <View style={[styles.chip, { borderColor: c.accent, backgroundColor: c.accentDim }]}>
           <Text style={[styles.chipText, { color: c.accentText }]}>{m.whatsapp_agent_owner_chip({ number: formatPhone(jidDigits(allowed.owner)) })}</Text>
+          <Pressable onPress={onOwner} hitSlop={12} accessibilityRole="button" accessibilityLabel={m.whatsapp_agent_owner_change()}>
+            <Text style={[styles.small, styles.strong, { color: c.accentText }]}>{m.whatsapp_agent_owner_change()}</Text>
+          </Pressable>
         </View>
         {zapAllowedPeople(allowed).map((jid) => chip(jid, false))}
         <SmallButton label={m.whatsapp_contact_add_contact()} onPress={onAdd} />

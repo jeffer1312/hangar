@@ -1164,7 +1164,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   sem ele o zap recusa a ligação: PCM s16le mono 16 kHz nos dois sentidos, e a fala do motor vai em quadros de 1920
   bytes (60 ms) no ritmo real, com dois de folga no começo de cada fala e o excesso numa fila com teto, porque o zap
   guarda só 300 ms; o `desligar` sai depois que a fala na fila tocou. Quem fala decide o contexto, pelo `com` da
-  `chamada` contra o `dono` do `/conta`, relido a cada ligação: com o dono, o contexto dele; com outra pessoa da
+  `chamada` contra o `dono` do `/conta`, com ou sem o nono dígito, relido a cada ligação: com o dono, o contexto dele; com outra pessoa da
   lista, o modo recado, sem ferramenta nenhuma no `/mcp/call/` e sem dado do dono no texto do agente. O `VoiceHub`
   continua com uma chamada por servidor e o WebRTC no aparelho. `Settings::call_voice` escolhe a voz da ligação com o
   dono: `gemini` é o padrão; `codex` exige `call_voice_account`, que o `PUT` que mexe na voz confere no catálogo desta
@@ -1184,8 +1184,20 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
     e `url(*)`, `allow` só de `mcp(ligacao/*)`. Lançamento: `agy --agent ligacao --no-server --settings '<json>'` sob
     `env -i` (HOME, PATH, LANG, USER, SHELL, TERM, COLORTERM e o login em arquivo de `env::process_env`, sem
     navegador), num tmux próprio (`-L hangar-agent-call-<porta>`, sem a configuração da pessoa, sem janela). O token
-    da ligação fica num arquivo 0600 fora da pasta de trabalho e vale do `start` ao `stop`; o `start` só termina
-    quando o `agy` faz o `initialize` no `/mcp/call/` e, falhando, fecha tudo. O microfone é o `hangar-agy-mic`
+    da ligação fica num arquivo 0600 fora da pasta de trabalho e vale do `start` ao `stop`. O `start` termina com o
+    tmux aberto e não espera o `initialize` no `/mcp/call/`: o `agy` só abre o MCP quando usa uma ferramenta. Quem diz
+    que a voz subiu é o microfone: o `/voice live` é digitado de novo até ele e o alto-falante ligarem
+    (`gemini::turn_on`), porque o `agy` que ainda sobe perde ou recusa o comando. O papel, o idioma e o cumprimento vão na
+    primeira mensagem da conversa (`Prepared::opening`, pelo `--prompt-interactive`): a voz do `agy` não lê o corpo do
+    agente e, sem ela, atende em inglês como assistente de programação. Nada se digita depois de a voz ligar, porque ela
+    comenta em voz alta o que se digita. A abertura do recado não leva nada do dono, e o agente responde a ela só com
+    "ok". Nesta voz, toda resposta de ferramenta sai do `/mcp/call/` dentro do `ANSWER_MAX` (`hangar_mcp_stdio::call::fit_answers`):
+    a maior o `agy` guarda num arquivo, que a ligação não pode abrir, e a voz fica sem o dado. Ferramenta de lista longa
+    leva só os campos que a voz usa; lista de mensagens perde itens inteiros, e o aviso de conteúdo de terceiros fica; a de
+    ferramentas de uma integração perde o esquema antes de perder um nome; o corte vem dito na resposta. A voz do Codex recebe a
+    resposta inteira (`CallGrant::short_answers`). O comando também não é digitado de novo com o microfone ou o alto-falante já
+    ligado, e a caixa é limpa antes de cada tentativa, porque a sobra de uma entraria no envio da outra.
+    [Medição](#a-voz-da-ligação-não-lê-o-agente-e-o-mcp-não-abre-sozinho-21122026). O microfone é o `hangar-agy-mic`
     (`ANTIGRAVITY_MIC`): sem áudio do WhatsApp manda silêncio no ritmo real, que o Gemini precisa para ver o fim da
     fala, e desce a fala do `agy` de 24 para 16 kHz conforme chega. Conversa nova a cada ligação: o `/voice live` entra
     na `chamada`; no fim, o microfone cai antes do `agy`, e o servidor espera até 5 s a conversa falada fechar antes de
@@ -1684,6 +1696,39 @@ com o dono depois da medida (Step 45); e o uso real com os dois fornecedores (St
 fecha a conversa falada ao perder o microfone (sem isso, a transcrição depende de ele gravar ao receber o SIGTERM do
 fechamento) e se a voz do Codex delega o pedido de ação à thread com o MCP da ligação. O código desta entrada ainda
 não foi compilado nem testado por inteiro: compilação e testes ficam com o CI do PR, por ordem do dono.
+
+## A voz da ligação não lê o agente, e o MCP não abre sozinho (21/12/2026)
+
+As três primeiras ligações reais ao número de agente (21/12/2026) ficaram mudas até a pessoa desligar, cerca de 20 s, sem
+"voz do Gemini ligada" no log. Medido com o `agy` 1.6.1 e um microfone falso, com o mesmo agente `ligacao`:
+
+- **O MCP não abre na subida.** Em 25 s o `agy` não fez o `initialize`, e o `start` esperava por ele até 60 s antes de
+  digitar o `/voice live`. Ele abre o MCP no primeiro uso de ferramenta.
+- **O `/voice live` cedo se perde** ou volta "Live mode isn't available in this session." nos primeiros segundos.
+  Repetido a cada 1 a 2 s, ligou o microfone entre 3 e 9 s depois da abertura, em todas as rodadas.
+- **A voz não recebe o corpo do agente.** Sem texto digitado, ficou calada até alguém falar e respondeu "I am Antigravity,
+  here to help with your coding". O programa tem um texto de papel próprio para a voz (`persona_instructions`), mas nem o
+  arquivo do agente nem o `--settings` o preenchem. Digitado depois de a voz ligar, o papel era seguido, mas em 5 de 6 ligações
+  de recado ela abria com "Entendi as instruções". Na primeira mensagem da conversa (`--prompt-interactive`), 3 de 3
+  recados saíram só com o cumprimento, o recado anotado e nada do dono. Sem o "ok" do agente, o cumprimento saía duas
+  vezes.
+- **Com o dono, o cumprimento não é garantido.** Em 8 ligações simuladas com o papel na primeira mensagem (dois textos), a
+  voz ligou em todas, mas às vezes abriu com "Entendido, estou à disposição" ou esperou a pessoa falar. Digitado depois
+  de a voz ligar, 4 de 4 abriram comentando as instruções. A fala de teste era sintética e a voz a tomou por espanhol
+  em várias; por isso o texto pede português mesmo que ela entenda outra língua, o que não impediu todas as respostas em
+  espanhol.
+- **O dono sem o 55.** A conta aceitava `6499…` de 11 algarismos, que nunca bate com quem liga: a ligação do dono caía no
+  modo recado. O número digitado com 10 algarismos, ou 11 com o nono dígito, e sem o `+`, passou a ser recusado; o `+`
+  na frente deixa passar o de outro país com o mesmo tamanho.
+- **Ligação real do dono com a correção.** A voz ligou em cerca de 4 s, em português, e delegou a pergunta sobre as sessões,
+  mas não respondeu em 52 s, até a pessoa desligar: `sessions` devolveu 11.956 bytes, o `agy` trocou o texto por "The
+  output was large and was saved to: …/output.txt", e o agente, sem leitura de arquivo, tentou outras ferramentas em
+  círculo. Nas conversas gravadas nesta máquina, a maior resposta de MCP entregue inteira tinha 10.151 bytes e a menor
+  trocada por arquivo, 11.956 (103 respostas); o teto da ligação ficou em 8.000. A ligação real com a resposta encurtada
+  ainda não foi feita.
+- **A sobra do `/voice live` entra na conversa.** O histórico do `agy` guardou uma mensagem "ice live" seguida de quebra de linha
+  e "/voice live": ele perdeu a primeira letra e guardou o Enter como quebra de linha. Na caixa do `agy` 1.6.1, cada `Ctrl+U`
+  apaga uma linha ou junta a vazia à de cima, e na caixa vazia não faz nada.
 
 ## Volta ao Claude retoma a conversa original (15/12/2026)
 

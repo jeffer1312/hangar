@@ -4,8 +4,8 @@ import { _limparEsfriamentoParaTestes } from './esfriamento';
 import * as m from './paraglide/messages';
 import type { Server } from './servers';
 import {
-  WATCHED_CONTACTS_MAX, addWatched, addZapAllowed, disconnectZap, formatPhone, hangUpZapCall, getZapChats, jidDigits, maskPhone, putAssistantWatched, putZapAllowed,
-  removeWatched, removeZapAllowed, setWatchedMode, withWatched, zapAllowedBody, zapCallSeconds, zapCallStrip, zapCodeMinutesLeft, zapFailedJob, zapGroupPeople, zapStepIndex, zapView,
+  WATCHED_CONTACTS_MAX, addWatched, addZapAllowed, changeZapOwner, disconnectZap, formatPhone, hangUpZapCall, getZapChats, jidDigits, maskPhone, putAssistantWatched, putZapAllowed,
+  removeWatched, removeZapAllowed, setWatchedMode, withWatched, zapAllowedBody, zapCallSeconds, zapCallStrip, zapCodeMinutesLeft, zapFailedJob, zapGroupPeople, zapOwnerRefusal, zapPhoneValid, zapStepIndex, zapView,
   type WatchedContact, type ZapState,
 } from './zap';
 
@@ -147,6 +147,18 @@ describe('quem pode falar', () => {
     expect(addZapAllowed(read, ana)).toBeNull();
     expect(removeZapAllowed(read, '1203@g.us').groups).toEqual([]);
   });
+
+  it('o dono novo tira o de antes da lista, com ou sem o nono dígito', () => {
+    const next = '5564999991234@s.whatsapp.net';
+    expect(changeZapOwner({ ...read, allowed: [owner, ana, '556499991234@s.whatsapp.net'] }, next)).toEqual({ ...read, owner: next, allowed: [ana] });
+  });
+
+  it('recusa como dono quem já é e o próprio número de agente', () => {
+    expect(zapOwnerRefusal(read, '556499991234', owner)).toBe('already');
+    expect(zapOwnerRefusal(read, '556499991234', '552191234567@s.whatsapp.net')).toBeNull();
+    expect(zapOwnerRefusal(read, '556499991234', '5564999991234@s.whatsapp.net')).toBe('agent');
+    expect(zapOwnerRefusal(read, null, ana)).toBeNull();
+  });
 });
 
 describe('desconectar', () => {
@@ -195,5 +207,14 @@ describe('ligação no ar', () => {
     expect(urlOf(url)).toBe('https://a.test/api/zap/call/hangup');
     expect(init?.method).toBe('POST');
     expect(JSON.parse(String(init?.body))).toEqual({ id: 'C1' });
+  });
+});
+
+describe('zapPhoneValid', () => {
+  it('recusa o número do Brasil sem o código do país', () => {
+    for (const typed of ['(64) 99999-1234', '64999991234', '6499991234', '64 9999', '1234567890123456']) expect(zapPhoneValid(typed), typed).toBe(false);
+  });
+  it('aceita o número com o código do país', () => {
+    for (const typed of ['+55 (64) 99999-1234', '5564999991234', '+51 987 654 321', '1 212 555 0123']) expect(zapPhoneValid(typed), typed).toBe(true);
   });
 });

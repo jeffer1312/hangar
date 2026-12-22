@@ -83,6 +83,21 @@ fn phone_number(jid: &str) -> Option<String> {
     valid.then(|| digits.to_owned())
 }
 
+/// O número sem o nono dígito do celular brasileiro: o WhatsApp registra as contas antigas sem ele, e a pessoa digita com.
+fn without_ninth_digit(number: &str) -> String {
+    match number.as_bytes() {
+        [b'5', b'5', _, _, b'9', b'6'..=b'9', ..] if number.len() == 13 => format!("{}{}", &number[..4], &number[5..]),
+        _ => number.to_owned(),
+    }
+}
+
+/// O que a pessoa digitou parece um número do Brasil sem o 55: DDD e celular com o nono dígito, ou dez algarismos. O `+` na
+/// frente diz que o código do país está ali.
+pub(crate) fn lacks_country_code(typed: &str) -> bool {
+    let digits: Vec<u8> = typed.bytes().filter(u8::is_ascii_digit).collect();
+    !typed.trim_start().starts_with('+') && (digits.len() == 10 || (digits.len() == 11 && digits[1] != b'0' && digits[2] == b'9'))
+}
+
 /// `GET` e `POST /conta`: quem pode pedir ao agente, em JIDs completos. O zap recusa campo a
 /// mais no corpo, então só estes três vão.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,9 +113,9 @@ pub struct AgentAccount {
 }
 
 impl AgentAccount {
-    /// `jid` é o dono, pelo número: sem o aparelho (`:7`) e com ou sem `@s.whatsapp.net`.
+    /// `jid` é o dono, pelo número: sem o aparelho (`:7`), com ou sem `@s.whatsapp.net` e com ou sem o nono dígito.
     pub fn is_owner(&self, jid: &str) -> bool {
-        matches!((phone_number(jid), phone_number(&self.owner)), (Some(who), Some(owner)) if who == owner)
+        matches!((phone_number(jid), phone_number(&self.owner)), (Some(who), Some(owner)) if without_ninth_digit(&who) == without_ninth_digit(&owner))
     }
 
     /// A conversa direta `chat` já pode pedir: é o dono ou está nos autorizados, como o zap confere.
