@@ -222,6 +222,8 @@ pub(super) struct Motor {
     #[serde(default)] model: String,
     cliproxy_accounts: Option<Vec<crate::api::dto::CliProxyAccount>>,
     cliproxy_error: Option<String>,
+    /// Contas que ficaram de fora; as outras servem.
+    cliproxy_warning: Option<String>,
     cliproxy_binding: Option<String>,
     cliproxy_bound_account: Option<crate::api::dto::CliProxyAccount>,
     cliproxy_binding_error: Option<String>,
@@ -1579,6 +1581,7 @@ impl NewSession {
         let loading = self.engines.loading;
         let problem = self.engines.value.as_ref().and_then(|v| v.as_ref().err()).cloned()
             .or_else(|| self.selected_engine().and_then(|m| m.cliproxy_error.as_ref()).map(|e| tr("create_proxy_error").replace("{reason}", e)));
+        let warning = self.selected_engine().filter(|_| problem.is_none()).and_then(|m| m.cliproxy_warning.clone());
         let pick = self.engine_pick.as_ref();
         if pick.is_none() && !loading && problem.is_none() { return None; }
         Some(div().flex().flex_col().gap(px(6.))
@@ -1586,6 +1589,7 @@ impl NewSession {
             .when_some(pick, |el, (p, _)| el.child(Select::new(p).id("create-pick-engine").disabled(self.creating || loading)
                 .accessibility_label(tr("create_engine"))))
             .when(loading && pick.is_none(), |el| el.child(muted(tr("loading"))))
+            .children(warning.map(muted))
             .when_some(problem, |el, problem| el.child(alert("create-engine-error", problem))))
     }
 
