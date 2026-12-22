@@ -1,6 +1,8 @@
 //! Consolidação do acervo privado da máquina escolhida, sem tocar nas pastas do Claude.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
 use hangar_dream::config::Config;
 use hangar_dream::run::{
@@ -107,11 +109,11 @@ pub(in crate::dream) fn unsaved(config: &Config, pid: &str, listed: &Listed) -> 
 }
 
 /// A entrada gravada de `pid`, criada com a escolha de partida quando ainda não existe.
-fn entry_for<'a>(state: &'a mut State, config: &Config, pid: &str, listed: &Listed) -> &'a mut ProjectState {
+fn entry_for<'a>(state: &'a mut State, pid: &str, start: &ProjectState) -> &'a mut ProjectState {
     state
         .projects
         .entry(pid.into())
-        .or_insert_with(|| unsaved(config, pid, listed))
+        .or_insert_with(|| start.clone())
 }
 
 /// Projeto com o Sonho ligado: o gravado ou, sem escolha, o dos projetos novos. As camadas
@@ -145,14 +147,34 @@ pub(in crate::dream) fn freeze_new(state: &mut State, previous: &Config, listed:
     frozen
 }
 
-/// Descobre nas pastas escolhidas onde moram os projetos que o registro guardou sem pasta. Bloqueia:
-/// chama o Git por repositório. Falha só atrasa a descoberta até a próxima rodada, por isso não sobe.
-pub(in crate::dream) fn learn_paths(st: &AppState, folders: &[String]) {
+/// Quanto quem pede a varredura espera por ela: abaixo do prazo dos clientes.
+pub(in crate::dream) const FOLDER_SCAN_WAIT: Duration = Duration::from_secs(5);
+static FOLDER_SCAN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Descobre em `folders` onde moram os projetos que o registro guardou sem pasta. Falha só atrasa a
+/// descoberta até a próxima rodada, por isso não sobe; quem desiste de esperar não a interrompe.
+pub(in crate::dream) async fn learn_paths(st: &Arc<AppState>, folders: Vec<String>) {
+    if folders.is_empty() {
+        return;
+    }
+    let app = st.clone();
+    let scan = tokio::spawn(async move {
+        // Uma varredura por vez: a seguinte espera aqui, sem ocupar thread de bloqueio.
+        let _turn = FOLDER_SCAN.lock().await;
+        let worker = app.clone();
+        if tokio::task::spawn_blocking(move || scan_paths(&worker, &folders)).await.is_err() {
+            app.diag.record_line(json!({"evento": "dream.folder_scan_failed", "nivel": "aviso", "codigo": "dream_io"}));
+        }
+    });
+    let _ = scan.await;
+}
+
+fn scan_paths(st: &AppState, folders: &[String]) {
     let dir = &st.hangar_dir;
     let learn = || {
         let generation = settings::read(dir)?.generation;
-        let missing = settings::with_enabled(dir, generation, project::missing_paths)?;
-        if missing.is_empty() {
+        let missing = settings::with_enabled(dir, generation, project::unlocated)?;
+        if missing.ids.is_empty() {
             return Ok(project::FolderScan::default());
         }
         let scan = project::scan_folders(&dir.join("memory"), folders, &missing);
@@ -516,9 +538,9 @@ pub(super) async fn execute(
     generation: u64,
 ) -> Result<(), String> {
     let st = ctx.st;
-    if !ctx.config.project_folders.is_empty() {
-        let (app, folders) = (st.clone(), ctx.config.project_folders.clone());
-        tokio::task::spawn_blocking(move || learn_paths(&app, &folders)).await.map_err(|_| "dream_io")?;
+    // Projeto novo de pasta ainda desconhecida fica desligado até ser achado; o que já tem escolha não depende disso.
+    if opts.project.as_ref().is_none_or(|id| !state.projects.contains_key(id)) {
+        let _ = tokio::time::timeout(FOLDER_SCAN_WAIT, learn_paths(st, ctx.config.project_folders.clone())).await;
     }
     let all = projects(&st.hangar_dir, generation)?;
     let listed = listed_of(&all);
@@ -560,7 +582,7 @@ pub(super) async fn execute(
             }),
             Err(error) => {
                 let code = crate::dream::code_of(&error);
-                entry_for(state, ctx.config, &id, &listed).last_error = Some(code.clone());
+                entry_for(state, &id, &unsaved(ctx.config, &id, &listed)).last_error = Some(code.clone());
                 progress::project(idx, |p| {
                     p.status = if code == "dream_stopped" {
                         Status::Stopped
@@ -618,7 +640,7 @@ async fn review(
     if sources.is_empty() {
         // A faxina que chegou ao fim sem nada a ler encerra a passada.
         if ps.sweep.is_some() {
-            entry_for(state, ctx.config, pid, listed).sweep = sweep;
+            entry_for(state, pid, &ps).sweep = sweep;
         }
         return Ok(None);
     }
@@ -836,7 +858,7 @@ async fn review(
     if let Some((code, written)) = partial {
         if written {
             // Sem cursor novo: a próxima rodada relê, e o Desfazer desta continua possível.
-            entry_for(state, ctx.config, pid, listed).last_run_id = Some(ctx.run_id.into());
+            entry_for(state, pid, &ps).last_run_id = Some(ctx.run_id.into());
             ctx.st.embeddings.changed();
             ctx.st.memory_sync.wake.notify_one();
         }
@@ -866,7 +888,7 @@ async fn review(
         record.swept = swept.iter().map(|(key, _)| key.clone()).collect();
         if super::save_record(ctx.paths, &record).is_err() {
             // O registro gravado antes já cobre as mudanças: o Desfazer segue valendo, a faxina não avança.
-            entry_for(state, ctx.config, pid, listed).last_run_id = Some(ctx.run_id.into());
+            entry_for(state, pid, &ps).last_run_id = Some(ctx.run_id.into());
             ctx.st.embeddings.changed();
             ctx.st.memory_sync.wake.notify_one();
             return Err("dream_io".into());
@@ -876,7 +898,7 @@ async fn review(
     let prefix = format!("{pid}/");
     state.swept.retain(|key, _| !key.starts_with(&prefix) || known.contains(key));
     state.swept.extend(swept);
-    let entry = entry_for(state, ctx.config, pid, listed);
+    let entry = entry_for(state, pid, &ps);
     entry.last_dream_at = Some(ctx.now);
     // Nota antiga que só as ações descartadas citavam ficou sem marca: a passada recomeça do início,
     // e as marcas de varrida pulam o que já foi lido.

@@ -1,6 +1,6 @@
 import { folderPathKey, pickFolderRoot } from './api';
 import type { DreamMode, DreamProgress, DreamProject, DreamProjectsPatch, DreamStatus } from './dream';
-import { basename, cwdParts } from './format';
+import { basename, cwdParts, isHomeDir, joinList } from './format';
 import * as m from './paraglide/messages';
 import { tildePath } from './privateMemory';
 
@@ -26,10 +26,7 @@ export function splitDreamProjects(projects: DreamProject[]): { main: DreamProje
 }
 
 /** "Projetos e promedico"; vazio sem pasta escolhida. */
-export function dreamFolderNames(folders: readonly string[]): string {
-  const names = folders.map(basename);
-  return names.length < 2 ? names[0] ?? '' : m.assistant_page_and({ a: names.slice(0, -1).join(', '), b: names[names.length - 1] });
-}
+export const dreamFolderNames = (folders: readonly string[]) => joinList(folders.map(basename));
 
 /** "~/Projetos, 7 projetos". */
 export const dreamFolderText = (folder: string, n: number) =>
@@ -39,20 +36,19 @@ export const dreamFolderCountText = (folder: string, projects: readonly DreamPro
 
 // Raiz do disco já sem a barra do fim: vazio, a unidade ou o compartilhamento do Windows.
 const ROOT = /^([A-Za-z]:|\\\\[^\\/]+([\\/][^\\/]+)?)?$/;
-// O `tildePath` não conhece a pasta pessoal do root.
-const isHome = (path: string) => tildePath(path) === '~' || path === '/root';
 
 export interface DreamFolderSuggestion { folder: string; count: number }
 /** Pastas a sugerir: as que guardam dois projetos ou mais, fora das escolhidas; `count` é quantos ficariam nela se escolhida. */
 export function suggestDreamFolders(projects: readonly DreamProject[], chosen: readonly string[]): DreamFolderSuggestion[] {
   const paths = projects.flatMap((p) => (p.path ? [p.path] : []));
   const roots = chosen.map((path) => ({ path }));
+  // Projeto já guardado por uma pasta escolhida continua nela, como no servidor: não conta em outra.
+  const free = paths.filter((path) => !pickFolderRoot(roots, path)).map(folderPathKey);
   // A pasta de cima da pessoal (/home) guardaria a máquina inteira.
-  const parents = paths.filter((path) => !isHome(path)).map((path) => cwdParts(path).prefix.slice(0, -1));
-  return [...new Map(parents.map((folder) => [folderPathKey(folder), folder])).values()]
-    .filter((folder) => !ROOT.test(folder) && !isHome(folder) && !pickFolderRoot(roots, folder))
-    // Com uma pasta dentro da outra, o projeto conta na mais funda, como no servidor.
-    .map((folder) => ({ folder, count: paths.filter((path) => pickFolderRoot([...roots, { path: folder }], path) === folder).length }))
+  const parents = paths.filter((path) => !isHomeDir(path)).map((path) => cwdParts(path).prefix.slice(0, -1));
+  return [...new Map(parents.map((folder) => [folderPathKey(folder), folder]))]
+    .filter(([, folder]) => !ROOT.test(folder) && !isHomeDir(folder) && !pickFolderRoot(roots, folder))
+    .map(([key, folder]) => ({ folder, count: free.filter((path) => path === key || path.startsWith(`${key}/`)).length }))
     .filter((s) => s.count >= 2)
     .sort((a, b) => b.count - a.count || byText(a.folder, b.folder))
     .slice(0, 4);

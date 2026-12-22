@@ -1647,7 +1647,7 @@ fn dream_private_new_projects_start_only_inside_the_chosen_folders() {
         assert!(!unsaved(&config, id, &listed).enabled);
     }
     // O erro de uma rodada grava a entrada: ela não pode ligar o projeto de fora.
-    assert!(!entry_for(&mut state, &config, &outside, &listed).enabled);
+    assert!(!entry_for(&mut state, &outside, &unsaved(&config, &outside, &listed)).enabled);
     // Ligado à mão, sonha mesmo fora, e as camadas o acompanham.
     let only_outside = Listed::from([(outside.clone(), Some("/w/proj2".into())), (layer.clone(), None)]);
     assert!(!dreaming(&state, &config, &layer, &only_outside));
@@ -1774,6 +1774,13 @@ async fn dream_project_folders_find_old_records_on_save_and_at_the_start_of_a_ro
     // Nenhum projeto ligado: a rodada só procura as pastas, sem chamar modelo.
     let (second, second_repo) = old_record("sincronizado");
     assert_eq!(status_row(&app, &second).await["outside"], true);
+    // Acrescentar ou tirar outra pasta não relê a que já estava na lista.
+    let other = temp.path().join("outra");
+    std::fs::create_dir(&other).unwrap();
+    for folders in [json!([folder, other]), json!([folder])] {
+        assert_eq!(call(&app, "PUT", "/api/dream/config", json!({"project_folders": folders})).await.0, 200);
+        assert_eq!(status_row(&app, &second).await["path"], Value::Null);
+    }
     crate::dream::round::run(&app, crate::dream::round::Options::nightly()).await.unwrap();
     let row = status_row(&app, &second).await;
     assert_eq!((&row["path"], &row["outside"]), (&json!(shown(&second_repo)), &json!(false)));

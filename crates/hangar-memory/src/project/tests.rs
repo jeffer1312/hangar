@@ -337,7 +337,7 @@ fn registry_written_without_the_folder_still_lists_the_project() {
 fn scanning_the_chosen_folders_fills_only_records_without_a_path() {
     use std::collections::BTreeMap;
 
-    use super::{fill_paths, missing_paths, read_registry, scan_folders};
+    use super::{fill_paths, read_registry, scan_folders, unlocated};
 
     let temp = tempfile::tempdir().unwrap();
     // Sem o prefixo do Windows, como as pastas escolhidas chegam.
@@ -352,6 +352,7 @@ fn scanning_the_chosen_folders_fills_only_records_without_a_path() {
     let hidden = [
         repo("projetos/node_modules/pacote", "pacote"),
         repo("projetos/target/copia", "copia"),
+        repo("projetos/venv/ambiente", "ambiente"),
         repo("projetos/.oculta/repo", "oculta"),
         repo("projetos/a/b/c/fundo", "fundo"),
         repo("projetos2/vizinho", "vizinho"),
@@ -361,6 +362,9 @@ fn scanning_the_chosen_folders_fills_only_records_without_a_path() {
     git(&main, &["commit", "--allow-empty", "-m", "início"]);
     git(&main, &["worktree", "add", "--detach", "../../projetos/copia-de-trabalho"]);
     fs::write(folder(root, "projetos/quebrado").join(".git"), "gitdir: ausente").unwrap();
+    let recorded = folder(root, "projetos/ja-registrado");
+    fs::write(recorded.join(".git"), "gitdir: ausente").unwrap();
+    let shown = |dir: &Path| hangar_core::account_env::display_account_path(dir);
 
     let id = |dir: &Path| resolve(root, dir).unwrap();
     let layer = crate::layer::Layer::Personal.id().unwrap();
@@ -373,16 +377,17 @@ fn scanning_the_chosen_folders_fills_only_records_without_a_path() {
     record(id(&main), "principal", None);
     record(id(&known), "conhecido", Some("/ja/gravada"));
     record(layer.clone(), "_pessoal", None);
+    record(crate::fingerprint(b"registrado"), "ja-registrado", Some(&shown(&recorded)));
     for (n, dir) in hidden.iter().enumerate() {
         record(id(dir), &format!("escondido-{n}"), None);
     }
     let private = root.join("private");
     super::write_registry(&private, &registry).unwrap();
 
-    let wanted = missing_paths(root).unwrap();
-    assert_eq!(wanted.len(), 3 + hidden.len(), "nem a camada nem o que já tem pasta");
-    let shown = |dir: &Path| hangar_core::account_env::display_account_path(dir);
-    // Uma pasta escolhida que sumiu aparece na falha e não impede as outras.
+    let wanted = unlocated(root).unwrap();
+    assert_eq!(wanted.ids.len(), 3 + hidden.len(), "nem a camada nem o que já tem pasta");
+    // Uma pasta escolhida que sumiu aparece na falha e não impede as outras; a que o registro já
+    // conhece nem chega ao Git, que a recusaria.
     let gone = root.join("sumiu");
     let scan = scan_folders(root, &[shown(&gone), shown(&root.join("projetos"))], &wanted);
     assert_eq!(scan.failed, [gone, root.join("projetos/quebrado")]);

@@ -14019,7 +14019,6 @@
   "dream_folders_none_inside": "Nenhum projeto com notas nestas pastas",
   "dream_folders_outside_empty": "Nenhum projeto fora destas pastas.",
   "dream_folders_outside_show": "Mostrar {n}",
-  "dream_folders_outside_more": "{names} e mais {n}",
   "dream_folders_new_only": "{state}, só destas pastas",
   "dream_folders_invalid": "Escolha uma pasta que exista na máquina que sonha, até 16 pastas",
   "dream_folders_saved": "Pastas atualizadas",

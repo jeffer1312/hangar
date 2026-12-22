@@ -1,5 +1,5 @@
 import {
-  assistantSettingsBody, errorText, putAssistantBeta, putAssistantSettings, type AssistantActivity, type AssistantDay, type AssistantDiscovery,
+  assistantSettingsBody, errorText, joinList, putAssistantBeta, putAssistantSettings, type AssistantActivity, type AssistantDay, type AssistantDiscovery,
   type AssistantPlace, type AssistantSettings, type AssistantSettingsInput,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -37,12 +37,8 @@ export function daysText(weekdays: readonly number[]): string {
   return days.size ? m.assistant_page_n_days({ count: days.size }) : m.assistant_page_no_days();
 }
 
-/** "Slack, GitHub e 6 sessões"; vazio sem nada lido. */
-export function joinList(items: readonly string[]): string {
-  if (items.length < 2) return items[0] ?? '';
-  return m.assistant_page_and({ a: items.slice(0, -1).join(', '), b: items[items.length - 1] });
-}
 const sessionsText = (count: number) => (count === 1 ? m.assistant_page_sessions_one() : m.assistant_page_sessions({ count }));
+/** "Slack, GitHub e 6 sessões"; vazio sem nada lido. */
 export const readWhat = (apps: readonly string[], sessions: number) => joinList([...apps, ...(sessions > 0 ? [sessionsText(sessions)] : [])]);
 export const cardsText = (count: number) => (count === 1 ? m.assistant_page_cards_one() : m.assistant_page_cards({ count }));
 

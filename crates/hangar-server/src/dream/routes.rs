@@ -48,7 +48,6 @@ const BODY_LIMIT: usize = 2 * 1024 * 1024;
 /// Teto de IDs por pedido em lote: a tela manda no máximo os projetos visíveis.
 const PROJECTS_BATCH_LIMIT: usize = 1000;
 const USER_MEMORY_LIMIT: usize = 64 * 1024;
-const FOLDER_SCAN_WAIT: Duration = Duration::from_secs(5);
 
 pub fn matches(_method: &Method, path: &str) -> bool {
     let path = path.trim_end_matches('/');
@@ -258,7 +257,7 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         Err(r) => return r,
     };
     let app = st.clone();
-    let locked = tokio::task::spawn_blocking(move || super::with_config_lock(|| -> Result<(Config, bool, bool), Response> {
+    let locked = tokio::task::spawn_blocking(move || super::with_config_lock(|| -> Result<(Config, bool, Vec<String>), Response> {
         let st = &app;
         let mut config = match config_with_key(st) {
             Ok(c) => c,
@@ -308,16 +307,17 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
             return Err(hangar_core::http::detail(StatusCode::UNPROCESSABLE_ENTITY, "dream_invalid_config", "valor inválido", json!({"field": field})));
         }
         let publish = || config.save(&Paths::of(st).config()).map_err(|e| failure(&format!("dream_io: {e}")));
-        let folders_changed = config.project_folders != previous.project_folders;
-        if folders_changed || (config.new_projects_enabled, config.new_projects_mode) != (previous.new_projects_enabled, previous.new_projects_mode) {
+        let choice = |c: &Config| (c.new_projects_enabled, c.new_projects_mode);
+        if config.project_folders != previous.project_folders || choice(&config) != choice(&previous) {
             freeze_new_projects(st, &previous, publish)?;
         } else {
             publish()?;
         }
-        Ok((config, reconcile, folders_changed))
+        let added = config.project_folders.iter().filter(|folder| !previous.project_folders.contains(folder)).cloned().collect();
+        Ok((config, reconcile, added))
     }))
     .await;
-    let (saved, reconcile_key, folders_changed) = match locked {
+    let (saved, reconcile_key, added_folders) = match locked {
         Ok(Ok(res)) => res,
         Ok(Err(resp)) => return resp,
         Err(_) => return failure("dream_io"),
@@ -338,14 +338,8 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         }
     }
     WAKE.notify_one();
-    if folders_changed && !saved.project_folders.is_empty() {
-        let (app, folders) = (st.clone(), saved.project_folders.clone());
-        let scan = tokio::task::spawn_blocking(move || private::learn_paths(&app, &folders));
-        // A tela relê o status logo depois; varredura longa termina sozinha, sem estourar o prazo dela.
-        if let Ok(Err(_)) = tokio::time::timeout(FOLDER_SCAN_WAIT, scan).await {
-            st.diag.record_line(json!({"evento": "dream.folder_scan_failed", "nivel": "aviso", "codigo": "dream_io"}));
-        }
-    }
+    // A tela relê o status logo depois; varredura longa termina sozinha, sem estourar o prazo dela.
+    let _ = tokio::time::timeout(private::FOLDER_SCAN_WAIT, private::learn_paths(st, added_folders)).await;
     ok(config_json(st, &saved))
 }
 

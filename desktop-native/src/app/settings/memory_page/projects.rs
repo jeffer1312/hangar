@@ -8,7 +8,7 @@ use super::super::page_kit::{Day, Look, day_label, money, parse_local, s2, seg, 
 use super::detail::small;
 use super::folders::split_outside;
 use super::notes::search_field;
-use super::parts::{dream_ready, panel, quiet, rich, ruled, stacked};
+use super::parts::{dream_ready, panel, quiet, rich, ruled, set_hint, stacked};
 use super::places::{home_short, shorten};
 use super::settings::ICON_CHEVRON;
 use chrono::Local;
@@ -83,7 +83,7 @@ impl Hangar {
         let (filter, show_all, outside_open) = (ui.filter, ui.all_projects, ui.outside);
         let (main, outside) = split_outside(&status.projects);
         let hint = if main.len() < 2 { tr("memory_page_dream_filter") } else { tr("memory_page_places_filter").replace("{n}", &main.len().to_string()) };
-        dream.update(cx, |d, cx| d.show_search_hint(hint, window, cx));
+        dream.update(cx, |d, cx| set_hint(&d.search, &mut d.search_hint, hint, window, cx));
         let visible = visible_projects(main, &notes, &query, filter);
         let outside = visible_projects(outside, &notes, &query, DreamFilter::All);
         let filtered = !query.is_empty() || filter != DreamFilter::All;

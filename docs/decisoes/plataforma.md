@@ -9834,8 +9834,9 @@ para "Fora destas pastas", sem apagar nota nem opção. Projeto ligado fica na l
 
 - **Registro antigo não tem pasta**, nem o projeto que chegou de outra máquina, e ficaria "fora" sem estar. A varredura
   usa o mesmo `resolve` das sessões e grava a raiz principal, também quando acha só uma worktree. Ela não cria registro
-  nem troca pasta gravada, e chama o Git fora da trava da memória. O `PUT` espera até 5 s por ela, abaixo do prazo de
-  8 s dos clientes; passando disso ela termina sozinha. Pasta ou repositório que falha é pulado e sai no log e no diário.
+  nem troca pasta gravada, e chama o Git fora da trava da memória. O `PUT` varre só as pastas acrescentadas; ele e a
+  rodada esperam até 5 s, abaixo do prazo de 8 s dos clientes, e passando disso ela termina sozinha, uma por vez. Pasta já
+  gravada no registro nem chega ao Git. Pasta ou repositório que falha é pulado e sai no log e no diário.
 - **Pasta salva que sumiu do disco continua aceita no `PUT`**: recusá-la impediria tirar ou acrescentar outra.
 - **Sem `CLIENT_API` novo**: os campos só acrescentam, e o cliente esconde as pastas quando `project_folders` não vem.
 

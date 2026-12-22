@@ -14019,7 +14019,6 @@
   "dream_folders_none_inside": "No project with notes in these folders",
   "dream_folders_outside_empty": "No project outside these folders.",
   "dream_folders_outside_show": "Show {n}",
-  "dream_folders_outside_more": "{names} and {n} more",
   "dream_folders_new_only": "{state}, only from these folders",
   "dream_folders_invalid": "Choose a folder that exists on the machine that dreams, up to 16 folders",
   "dream_folders_saved": "Folders updated",

@@ -165,13 +165,19 @@ export function useDream() {
     }
   }, [load]);
 
+  /** A resposta de uma gravação vale na hora, e a leitura que saiu antes dela não a desfaz. */
+  const storeConfig = useCallback((serverId: string, reply: DreamConfig) => {
+    generation.current++;
+    setConfigs((c) => ({ ...c, [serverId]: reply }));
+  }, []);
+
   const stop = useCallback(() => {
     const server = dreamerRef.current;
     if (server) void act(() => stopDream(server));
   }, [act]);
 
   return {
-    servers, dreamer, labelOf, act, busy, loading, refreshing, refresh, error, reload: load, failures, reads: readCount,
+    servers, dreamer, labelOf, act, storeConfig, busy, loading, refreshing, refresh, error, reload: load, failures, reads: readCount,
     configs, config: dreamer ? configs[dreamer.id] ?? null : null, status: data?.status ?? null,
     progress, finished, stop,
   };

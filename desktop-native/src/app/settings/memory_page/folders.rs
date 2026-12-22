@@ -4,7 +4,7 @@ use super::*;
 use super::super::memory_dream as mem;
 use super::super::page_kit::{Look, press, s2};
 use super::detail::small;
-use super::parts::{panel, ruled};
+use super::parts::{names_line, panel, ruled};
 use super::projects::folder_line;
 use crate::app::folder_picker::{FolderPicker, FolderPickerEvent, PickerReply, PickerSend, folder_key};
 use crate::app::machines::enter_to_focused;
@@ -20,15 +20,6 @@ pub(super) fn split_outside(projects: &[mem::Project]) -> (Vec<&mem::Project>, V
 /// Quantos projetos moram na pasta escolhida.
 fn folder_count(projects: &[mem::Project], folder: &str) -> usize {
     projects.iter().filter(|p| p.folder.as_deref() == Some(folder)).count()
-}
-
-/// "a, b, c e mais 7".
-fn outside_line(outside: &[&mem::Project]) -> String {
-    let names: Vec<&str> = outside.iter().take(OUTSIDE_NAMES).map(|p| p.name.as_str()).collect();
-    match outside.len() - names.len() {
-        0 => crate::app::assistant::and_list(&names),
-        rest => tr_shared("dream_folders_outside_more", &[("names", &names.join(", ")), ("n", &rest.to_string())]),
-    }
 }
 
 /// As pastas com a nova no fim; `None` = ela já está entre as escolhidas.
@@ -128,7 +119,10 @@ impl Hangar {
     /// "Fora destas pastas": os primeiros nomes e o botão que abre as linhas ali mesmo.
     pub(super) fn render_outside_projects(&self, outside: &[&mem::Project], rows: Vec<Div>, cx: &mut Context<Self>) -> Div {
         let open = self.settings_ui.memory_page.dream.outside;
-        let sub = if open { tr_shared("dream_folders_outside_foot", &[]) } else { outside_line(outside) };
+        let sub = if open { tr_shared("dream_folders_outside_foot", &[]) } else {
+            let names: Vec<&str> = outside.iter().map(|p| p.name.as_str()).collect();
+            names_line(&names, names.len(), OUTSIDE_NAMES)
+        };
         let label = if open { tr("show_less") } else { tr_shared("dream_folders_outside_show", &[("n", &outside.len().to_string())]) };
         panel().child(div().flex().items_center().gap(px(14.)).px(px(16.)).py(px(11.))
             .child(div().flex_1().min_w_0().flex().flex_col()
@@ -158,7 +152,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{folder_count, outside_line, split_outside, with_folder};
+    use super::{folder_count, split_outside, with_folder};
     use super::super::super::memory_dream::Project;
 
     fn project(name: &str, enabled: bool, extra: serde_json::Value) -> Project {
@@ -198,14 +192,6 @@ mod tests {
             project("d", false, serde_json::json!({"folder": null, "outside": true})),
         ];
         assert_eq!((folder_count(&all, "/srv/a"), folder_count(&all, "/srv/ab")), (2, 1));
-    }
-
-    #[test]
-    fn the_outside_line_names_three_and_counts_the_others() {
-        crate::i18n::english_in_this_thread(false);
-        let all: Vec<Project> = ["a", "b", "c", "d", "e"].map(|n| project(n, false, serde_json::json!({"outside": true}))).into();
-        let line = |n: usize| outside_line(&all.iter().take(n).collect::<Vec<_>>());
-        assert_eq!([line(1), line(3), line(4), line(5)], ["a", "a, b e c", "a, b, c e mais 1", "a, b, c e mais 2"]);
     }
 
     #[test]

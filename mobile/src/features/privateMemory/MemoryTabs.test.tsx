@@ -143,6 +143,21 @@ describe('pastas de projetos', () => {
     expect(container.textContent).toContain(m.dream_folders_empty());
   });
 
+  it('leitura que saiu antes da gravação não traz de volta a pasta tirada', async () => {
+    await open(MemoryFoldersPage);
+    const reads: Array<(config: object) => void> = [];
+    api.config.mockImplementation(() => new Promise((ok) => { reads.push(ok); }));
+    // O fim da rodada relê a configuração.
+    await live(round({ status: 'reading', calls_done: 0 }));
+    await live(null);
+    expect(reads).toHaveLength(1);
+    await press(removeLabel('Projetos'));
+    await act(async () => { reads[0]({ ...dreamConfig, project_folders: [a, b] }); await settle(); });
+    expect(button(removeLabel('Projetos'))).toBeNull();
+    await press(removeLabel('promedico'));
+    expect(api.putConfig).toHaveBeenLastCalledWith(server, { project_folders: [] });
+  });
+
   it('adicionar sugere as pastas dos projetos, e tocar numa manda a lista inteira', async () => {
     api.config.mockResolvedValue({ ...dreamConfig, project_folders: [a] });
     api.status.mockResolvedValue(status([project('p1', false, { path: `${b}/p1` }), project('p2', false, { path: `${b}/p2` }), project('p3', false, { path: `${a}/p3` })]));

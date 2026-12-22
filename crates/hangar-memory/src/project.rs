@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use hangar_core::fs::{atomic_write, read_replaced};
+use hangar_core::path_markers::HEAVY_DIRS;
 use serde::{Deserialize, Serialize};
 
 use crate::store::{Store, private_directory, reject_symlink, slugify};
@@ -46,14 +47,19 @@ pub struct ProjectInfo {
 ///
 /// Recusa diretório inválido, Git ilegível, vínculo corrompido ou incompatível.
 pub fn resolve(memory_root: &Path, cwd: &Path) -> Result<String, Error> {
+    locate(memory_root, cwd).map(|(id, _)| id)
+}
+
+/// O id e a raiz do projeto, com uma só consulta da raiz ao Git.
+fn locate(memory_root: &Path, cwd: &Path) -> Result<(String, PathBuf), Error> {
     let cwd = directory(cwd)?;
     let local = local_key(&cwd)?;
     let bindings = read_bindings(memory_root)?;
     match (git_root(&cwd)?, bindings.get(&local)) {
-        (None, Some(target)) => Ok(target.clone()),
-        (None, None) => Ok(local),
+        (None, Some(target)) => Ok((target.clone(), cwd)),
+        (None, None) => Ok((local, cwd)),
         (Some(_), Some(_)) => Err(Error::Conflict),
-        (Some(root), None) => git_key(&root, &bindings),
+        (Some(root), None) => Ok((git_key(&root, &bindings)?, root)),
     }
 }
 
@@ -249,10 +255,12 @@ fn label_of(base: &Path) -> String {
 /// Rótulo e pasta do projeto que o cwd indica; a pasta só quando existe e é texto válido.
 fn hint_from_cwd(cwd: &Path) -> (String, Option<String>) {
     let base = project_root(cwd);
-    // Sem o prefixo \\?\ que o canonicalize põe no Windows.
-    let path = (base.is_dir() && base.to_str().is_some())
-        .then(|| hangar_core::account_env::display_account_path(&base));
-    (label_of(&base), path)
+    (label_of(&base), recorded_path(&base))
+}
+
+/// A raiz como o registro a grava, sem o prefixo \\?\ que o canonicalize põe no Windows.
+fn recorded_path(base: &Path) -> Option<String> {
+    (base.is_dir() && base.to_str().is_some()).then(|| hangar_core::account_env::display_account_path(base))
 }
 
 /// Abre o `Store` de um projeto resolvendo sua pasta legível em `<private_root>/<projeto>/`.
@@ -459,17 +467,28 @@ fn write_registry(
     Ok(())
 }
 
-/// Projetos do registro ainda sem pasta; as camadas nunca têm uma.
+/// Projetos do registro ainda sem pasta (as camadas nunca têm uma) e as pastas que ele já conhece.
+#[derive(Debug, Default)]
+pub struct Unlocated {
+    pub ids: BTreeSet<String>,
+    known: HashSet<PathBuf>,
+}
+
+/// O que a varredura das pastas precisa saber do registro, lido sob a trava da memória.
 ///
 /// # Errors
 /// Retorna erro se a raiz de memória for inválida ou inacessível.
-pub fn missing_paths(memory_root: &Path) -> Result<BTreeSet<String>, Error> {
+pub fn unlocated(memory_root: &Path) -> Result<Unlocated, Error> {
     let private = crate::settings::private_root(memory_root)?;
-    Ok(read_registry(&private)?
-        .into_iter()
-        .filter(|(id, rec)| rec.path.is_none() && crate::layer::Layer::from_id(id).is_none())
-        .map(|(id, _)| id)
-        .collect())
+    let mut out = Unlocated::default();
+    for (id, rec) in read_registry(&private)? {
+        if let Some(path) = rec.path {
+            out.known.insert(path.into());
+        } else if crate::layer::Layer::from_id(&id).is_none() {
+            out.ids.insert(id);
+        }
+    }
+    Ok(out)
 }
 
 /// A pasta de cada projeto procurado e o que a varredura não conseguiu ler.
@@ -482,29 +501,29 @@ pub struct FolderScan {
 
 /// Procura em `folders` os repositórios dos projetos `wanted`, com o mesmo id e a mesma pasta que uma
 /// sessão aberta neles gravaria. Só lê: roda fora da trava da memória, porque chama o Git por repositório.
-pub fn scan_folders(memory_root: &Path, folders: &[String], wanted: &BTreeSet<String>) -> FolderScan {
+pub fn scan_folders(memory_root: &Path, folders: &[String], wanted: &Unlocated) -> FolderScan {
     let mut scan = FolderScan::default();
     let mut seen = HashSet::new();
     let mut repos = 0;
     let mut queue: VecDeque<(PathBuf, usize)> = folders.iter().map(|folder| (folder.into(), 0)).collect();
     while let Some((dir, depth)) = queue.pop_front() {
-        if scan.paths.len() == wanted.len() {
+        if scan.paths.len() == wanted.ids.len() {
             break;
         }
         if !seen.insert(dir.clone()) {
             continue;
         }
-        if fs::symlink_metadata(dir.join(".git")).is_ok() {
+        if !wanted.known.contains(&dir) && fs::symlink_metadata(dir.join(".git")).is_ok() {
             if repos == SCAN_REPOS {
                 scan.truncated = true;
                 break;
             }
             repos += 1;
-            match resolve(memory_root, &dir) {
-                Ok(id) if !wanted.contains(&id) || scan.paths.contains_key(&id) => {}
-                Ok(id) => match hint_from_cwd(&dir).1 {
+            match locate(memory_root, &dir) {
+                Ok((id, _)) if !wanted.ids.contains(&id) => {}
+                Ok((id, root)) => match recorded_path(&root) {
                     Some(path) => {
-                        scan.paths.insert(id, path);
+                        scan.paths.entry(id).or_insert(path);
                     }
                     None => scan.failed.push(dir.clone()),
                 },
@@ -529,7 +548,7 @@ fn subfolders(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         // O tipo da entrada não segue atalho: pasta apontada por um fica de fora.
-        if entry.file_type()?.is_dir() && !name.starts_with('.') && name != "node_modules" && name != "target" {
+        if entry.file_type()?.is_dir() && !name.starts_with('.') && name != "target" && !HEAVY_DIRS.contains(&&*name) {
             out.push(entry.path());
         }
     }

@@ -47,6 +47,24 @@ pub(super) fn rich(text: &str) -> StyledText {
     StyledText::new(plain).with_highlights(ranges.into_iter().map(move |r| (r, strong)))
 }
 
+/// Troca a dica de um campo só quando ela mudou: trocar a cada desenho faria o campo se redesenhar sem parar.
+pub(super) fn set_hint(input: &Entity<InputState>, last: &mut String, text: String, window: &mut Window, cx: &mut App) {
+    if *last == text { return; }
+    last.clone_from(&text);
+    input.update(cx, |input, cx| input.set_placeholder(text, window, cx));
+}
+
+/// "a, b e mais 2", com até `max` dos nomes conhecidos; `total` conta também os que não se sabe, e até três nomes saem todos.
+pub(super) fn names_line(names: &[impl AsRef<str>], total: usize, max: usize) -> String {
+    let shown = names.len().min(if names.len() == total && total <= 3 { 3 } else { max });
+    let names: Vec<&str> = names[..shown].iter().map(AsRef::as_ref).collect();
+    match (shown, total.saturating_sub(shown)) {
+        (0, _) => String::new(),
+        (_, 0) => crate::app::assistant::and_list(&names),
+        (_, rest) => tr("memory_page_round_and_more").replace("{nomes}", &names.join(", ")).replace("{n}", &rest.to_string()),
+    }
+}
+
 /// Um aviso de falha com o "Tentar de novo".
 pub(super) fn failed(text: String, retry: gpui_kit::base::Button) -> Div {
     div().flex().flex_col().items_start().gap(px(8.))
@@ -68,4 +86,21 @@ pub(super) fn dream_ready(dream: Option<&Entity<DreamPage>>, cx: &App) -> Result
         None => div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading")),
     };
     Err(panel().p(px(20.)).child(body).into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names_line;
+
+    #[test]
+    fn the_line_names_the_first_projects_and_counts_the_others() {
+        crate::i18n::english_in_this_thread(false);
+        let line = |list: &[&str], total: usize, max: usize| names_line(list, total, max);
+        assert_eq!(line(&["web", "app", "ia"], 3, 2), "web, app e ia");
+        assert_eq!(line(&["web", "app", "ia", "pss"], 4, 2), "web, app e mais 2");
+        assert_eq!(line(&["web"], 5, 2), "web e mais 4");
+        assert_eq!(line(&[], 5, 2), "");
+        assert_eq!(line(&["web"], 1, 3), "web");
+        assert_eq!(line(&["web", "app", "ia", "pss"], 4, 3), "web, app, ia e mais 1");
+    }
 }

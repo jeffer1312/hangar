@@ -1,9 +1,8 @@
-import { useRef, useState } from 'react';
+import { useRef } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet } from 'react-native-unistyles';
-import { basename, dreamFolderCountText, dreamFolderText, isDreaming, putDreamConfig, suggestDreamFolders, type DreamConfig, type DreamFolderSuggestion,
-  type DreamProject } from '@hangar/core';
+import { basename, dreamFolderCountText, dreamFolderText, isDreaming, putDreamConfig, suggestDreamFolders, type DreamFolderSuggestion, type DreamProject } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Sheet } from '../../ui/Sheet';
 import { haptic } from '../../ui/haptics';
@@ -21,33 +20,26 @@ export function MemoryFoldersPage() {
   return (
     <MemoryScreen title={m.dream_folders_title()}>
       <DreamReady d={d}>{(config, status) => (config.project_folders
-        ? <Folders d={d} config={config} chosen={config.project_folders} projects={status.projects} />
+        ? <Folders d={d} folders={config.project_folders} projects={status.projects} />
         : <StateRow text={m.memory_beta_old()} />)}</DreamReady>
     </MemoryScreen>
   );
 }
 
-function Folders({ d, config, chosen, projects }: { d: Dream; config: DreamConfig; chosen: string[]; projects: DreamProject[] }) {
+function Folders({ d, folders, projects }: { d: Dream; folders: string[]; projects: DreamProject[] }) {
   const p = usePalette();
   const adding = useSheet<DreamFolderSuggestion[]>();
   const searching = useSheet<true>();
   // Uma folha não abre por cima de outra que ainda fecha: a busca espera a de sugestões sair.
   const searchNext = useRef(false);
   const picked = useRef('');
-  // O PUT troca a lista inteira: até chegar uma leitura nova, a próxima mudança parte do que o servidor acabou de aceitar.
-  const [saved, setSaved] = useState<{ folders: string[]; over: DreamConfig } | null>(null);
-  const latest = useRef(config);
-  latest.current = config;
-  const folders = saved?.over === config ? saved.folders : chosen;
   const { dreamer } = d;
   const running = isDreaming(d);
   const locked = running || d.busy || !dreamer;
   const save = (next: string[]) => {
     if (!dreamer) return;
-    void d.act(async () => {
-      const reply = await putDreamConfig(dreamer, { project_folders: next });
-      setSaved({ folders: reply.project_folders ?? next, over: latest.current });
-    }, m.dream_folders_saved());
+    // O PUT troca a lista inteira: a próxima mudança tem de partir do que o servidor acabou de aceitar, mesmo sem releitura.
+    void d.act(async () => d.storeConfig(dreamer.id, await putDreamConfig(dreamer, { project_folders: next })), m.dream_folders_saved());
   };
   const add = (folder: string) => save(folders.includes(folder) ? folders : [...folders, folder]);
   return <>

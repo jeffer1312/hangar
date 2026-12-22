@@ -3,6 +3,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DreamConfig, DreamProject, Server } from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 
 const api = vi.hoisted(() => ({ one: vi.fn(), many: vi.fn(), config: vi.fn(), push: vi.fn(), refused: vi.fn() }));
@@ -231,6 +232,14 @@ describe('bloco Projetos que sonham', () => {
     expect(api.push).toHaveBeenLastCalledWith('/config/memoria-folders');
     await press(byLabel(c, 'Fora destas pastas. 1')[0]);
     expect(api.push).toHaveBeenLastCalledWith('/config/memoria-outside');
+  });
+
+  it('nenhum projeto dentro das pastas: diz isso e deixa o caminho para os de fora', async () => {
+    const c = await show(fakeDream([project('fora', false, { outside: true })], { project_folders: ['/home/eu/Projetos'] }));
+    expect(c.textContent).toContain(m.dream_folders_none_inside());
+    expect(byLabel(c, 'Sonhar todos')).toHaveLength(0);
+    expect(c.querySelector('textarea')).toBeNull();
+    expect(byLabel(c, 'Fora destas pastas. 1')).toHaveLength(1);
   });
 
   it('sem pasta escolhida mostra tudo e oferece escolher; servidor antigo não mostra nada de pastas', async () => {
