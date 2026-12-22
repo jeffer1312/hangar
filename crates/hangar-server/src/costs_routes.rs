@@ -339,13 +339,20 @@ fn range_asks(query: Option<&str>) -> Vec<Range> {
         .collect()
 }
 
+/// O começo da semana atual e o de cada anterior: pelas renovações guardadas no histórico e, sem elas, 7 dias antes.
+fn week_starts(start: f64, known_resets: &[f64]) -> Vec<f64> {
+    let mut starts = vec![start];
+    for k in 1..=hangar_quota_history::PAST_WEEKS {
+        let before = starts[k - 1] - week::WEEK_SECS;
+        starts.push(known_resets.get(k - 1).map(|r| r - week::WEEK_SECS).filter(|s| *s < starts[k - 1]).unwrap_or(before));
+    }
+    starts
+}
+
 /// Os trechos de uma conta: a semana atual até agora e as anteriores até o mesmo ponto.
-fn compare_ranges(identity: &str, start: f64, now: f64) -> Vec<Range> {
-    let elapsed = (now - start).max(0.0);
-    (0..=hangar_quota_history::PAST_WEEKS).map(|k| {
-        let from = start - k as f64 * week::WEEK_SECS;
-        Range::new(identity, from, from + elapsed)
-    }).collect()
+fn compare_ranges(identity: &str, starts: &[f64], now: f64) -> Vec<Range> {
+    let elapsed = (now - starts[0]).max(0.0);
+    starts.iter().map(|from| Range::new(identity, *from, from + elapsed)).collect()
 }
 
 /// Um trecho do modo "limite das contas": a semana `k` da conta, da renovação até bater 100% (ou até o fim dela, ou agora).
@@ -354,9 +361,8 @@ struct Limit { range: Range, hit: Option<f64>, pct: Option<f64> }
 
 /// Cada semana da conta (a atual e as anteriores) até a primeira leitura em 100%. A hora vem do histórico, que nas
 /// semanas renovadas guarda uma leitura por hora; sem leitura nenhuma a semana vai inteira e a % fica desconhecida.
-fn limit_ranges(identity: &str, start: f64, now: f64, current_pct: f64, curves: &[Vec<(f64, f64)>]) -> Vec<Limit> {
-    (0..=hangar_quota_history::PAST_WEEKS).map(|k| {
-        let from = start - k as f64 * week::WEEK_SECS;
+fn limit_ranges(identity: &str, starts: &[f64], now: f64, current_pct: f64, curves: &[Vec<(f64, f64)>]) -> Vec<Limit> {
+    starts.iter().enumerate().map(|(k, &from)| {
         let until = if k == 0 { now } else { from + week::WEEK_SECS };
         let curve = curves.get(k).map(Vec::as_slice).unwrap_or_default();
         let hit = curve.iter().find(|p| p.1 >= 100.0 && p.0 >= from && p.0 <= until).map(|p| p.0);
@@ -446,16 +452,20 @@ pub async fn week(
         let now = chrono::Utc::now().timestamp() as f64;
         let windows = week::windows(&quotas, now, |id| week::quota_identity(id, &home)).map_err(|_| FailureReason::Accounts)?;
         let asks: Vec<_> = windows.iter().map(|w| (w.identity.clone(), w.start())).collect();
-        let ranges: Vec<Range> = windows.iter().flat_map(|w| compare_ranges(&w.identity, w.start(), now)).collect();
         // Sem histórico legível o gráfico fica só com a leitura atual; o resto do cartão continua certo.
         let history = hangar_quota_history::History::load(&hangar_quota_history::path(&worker.accounts.quota_path()))
             .inspect_err(|_| worker.diag.report("rust.costs_week_history_unread", "costs_week", "quota_history_unread", "histórico da cota semanal ilegível"))
             .ok();
-        // A semana atual e as anteriores, cada uma com a curva da própria janela.
-        let series: Vec<Vec<Vec<(f64, f64)>>> = windows.iter().map(|w| (0..=hangar_quota_history::PAST_WEEKS)
-            .map(|k| history.as_ref().map(|h| h.series(&w.rows, w.reset_ts - k as f64 * week::WEEK_SECS)).unwrap_or_default()).collect())
+        let starts: Vec<Vec<f64>> = windows.iter()
+            .map(|w| week_starts(w.start(), &history.as_ref().map(|h| h.past_resets(&w.rows, w.reset_ts)).unwrap_or_default()))
             .collect();
-        let limits: Vec<Limit> = windows.iter().zip(&series).flat_map(|(w, curves)| limit_ranges(&w.identity, w.start(), now, w.pct, curves)).collect();
+        let ranges: Vec<Range> = windows.iter().zip(&starts).flat_map(|(w, s)| compare_ranges(&w.identity, s, now)).collect();
+        // A semana atual e as anteriores, cada uma com a curva da própria janela.
+        let series: Vec<Vec<Vec<(f64, f64)>>> = starts.iter().zip(&windows)
+            .map(|(s, w)| s.iter().map(|from| history.as_ref().map(|h| h.series(&w.rows, from + week::WEEK_SECS)).unwrap_or_default()).collect())
+            .collect();
+        let limits: Vec<Limit> = windows.iter().zip(&starts).zip(&series)
+            .flat_map(|((w, s), curves)| limit_ranges(&w.identity, s, now, w.pct, curves)).collect();
         let all: Vec<Range> = ranges.iter().cloned().chain(limits.iter().map(|l| l.range.clone())).collect();
         let local = week_local(&worker, &asks, &all)?;
         Ok((windows, series, all, limits, local))
@@ -740,7 +750,7 @@ mod tests {
 
     #[test]
     fn each_past_week_stops_at_the_same_point_and_the_key_comes_back_intact() {
-        let ranges = compare_ranges("chatgpt:a@b", 1000.0, 1000.0 + 3600.5);
+        let ranges = compare_ranges("chatgpt:a@b", &week_starts(1000.0, &[]), 1000.0 + 3600.5);
         assert_eq!(ranges.len(), hangar_quota_history::PAST_WEEKS + 1);
         assert_eq!((ranges[1].start, ranges[1].end), (1000.0 - week::WEEK_SECS, 1000.0 - week::WEEK_SECS + 3600.5));
         let mut query = form_urlencoded::Serializer::new(String::new());
@@ -758,11 +768,20 @@ mod tests {
             vec![(past + 3600.0, 40.0), (past + 7200.0, 100.0), (past + 10800.0, 100.0)],
             vec![(start - 2.0 * w + 3600.0, 64.0)],
         ];
-        let limits = limit_ranges("claude:/a", start, now, 35.0, &curves);
+        let limits = limit_ranges("claude:/a", &week_starts(start, &[]), now, 35.0, &curves);
         assert_eq!(limits.len(), hangar_quota_history::PAST_WEEKS + 1);
         assert_eq!((limits[0].range.end, limits[0].hit, limits[0].pct), (now, None, Some(35.0)), "semana atual vai até agora, com a % lida agora");
         assert_eq!((limits[1].range.start, limits[1].range.end, limits[1].hit, limits[1].pct), (past, past + 7200.0, Some(past + 7200.0), Some(100.0)));
         assert_eq!((limits[2].range.end, limits[2].pct), (start - w, Some(64.0)), "não bateu: a semana inteira, com a última %");
         assert_eq!((limits[3].range.end, limits[3].pct), (start - 2.0 * w, None), "sem histórico: semana inteira e % desconhecida");
+    }
+
+    #[test]
+    fn a_past_week_starts_at_the_renewal_the_history_saw() {
+        let (start, w) = (10.0 * week::WEEK_SECS, week::WEEK_SECS);
+        let shifted = start - 5.0 * 3600.0;
+        let starts = week_starts(start, &[shifted]);
+        assert_eq!(starts.len(), hangar_quota_history::PAST_WEEKS + 1);
+        assert_eq!(&starts[..3], &[start, shifted - w, shifted - 2.0 * w], "a anterior renovou 5 h antes; as sem registro contam 7 dias dela");
     }
 }

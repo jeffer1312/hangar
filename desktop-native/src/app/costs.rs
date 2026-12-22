@@ -1292,6 +1292,10 @@ impl Hangar {
             page = page.child(hint_text(web_with("custos_carregando_maquinas", &[("n", self.costs.pending.to_string())])));
         }
         page = page.children(self.unknown_note(&report, &d));
+        // Antes do "sem dados": a máquina que falhou pode ser a que tem o uso todo.
+        if !self.costs.partial.is_empty() {
+            page = page.child(partial_note("costs-partial-retry", &self.costs.partial, cx.listener(|this, _, _, cx| this.load_costs(true, cx))));
+        }
         let marks = self.costs.marks.clone();
         let (seq, animate) = (self.costs.shown, !cx.reduce_motion());
         let week = layout::mark(self.render_week_compare(rate, cx), &marks, Section::Week);

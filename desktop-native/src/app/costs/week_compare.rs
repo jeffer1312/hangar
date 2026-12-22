@@ -44,14 +44,16 @@ fn current(a: &Value, now: f64) -> Point {
     out
 }
 
-/// A média das semanas que existem; a % só das que têm leitura.
+/// A média das semanas que existem. Com alguma % lida, só das que têm leitura: tokens e % das mesmas semanas, senão o
+/// rendimento por 1% dividiria o uso de quatro semanas pela % de uma.
 fn average(list: &[Point]) -> Option<Point> {
     if list.len() < 2 { return None; }
-    let n = list.len() as f64;
-    let pcts: Vec<f64> = list.iter().filter_map(|p| p.pct).collect();
-    Some(Point { pct: (!pcts.is_empty()).then(|| pcts.iter().sum::<f64>() / pcts.len() as f64),
-        fresh: list.iter().map(|p| p.fresh).sum::<f64>() / n, cost: list.iter().map(|p| p.cost).sum::<f64>() / n,
-        sessions: list.iter().map(|p| p.sessions).sum::<f64>() / n, subagents: list.iter().map(|p| p.subagents).sum::<f64>() / n,
+    let known: Vec<&Point> = list.iter().filter(|p| p.pct.is_some()).collect();
+    let base: Vec<&Point> = if known.is_empty() { list.iter().collect() } else { known };
+    let n = base.len() as f64;
+    let mean = |f: fn(&Point) -> f64| base.iter().map(|p| f(p)).sum::<f64>() / n;
+    Some(Point { pct: base[0].pct.map(|_| mean(|p| p.pct.unwrap_or(0.))),
+        fresh: mean(|p| p.fresh), cost: mean(|p| p.cost), sessions: mean(|p| p.sessions), subagents: mean(|p| p.subagents),
         start: list[0].start, end: list[0].end, curve: Vec::new() })
 }
 
@@ -407,7 +409,9 @@ mod tests {
         assert_eq!(week(Some(40.), 80.).yield_per_pct(), Some(2.));
         assert_eq!(week(Some(0.5), 80.).yield_per_pct(), None, "menos de 1% não diz quanto rende");
         let avg = average(&[week(Some(30.), 60.), week(None, 100.)]).unwrap();
-        assert_eq!((avg.pct, avg.fresh), (Some(30.), 80.));
+        assert_eq!((avg.pct, avg.fresh), (Some(30.), 60.), "tokens e % das mesmas semanas");
+        let blind = average(&[week(None, 60.), week(None, 100.)]).unwrap();
+        assert_eq!((blind.pct, blind.fresh), (None, 80.));
         assert!(average(&[week(Some(30.), 60.)]).is_none(), "média de uma semana só é ela mesma");
     }
 
@@ -416,6 +420,7 @@ mod tests {
         let points = [(100., 10.), (200., 30.)];
         assert_eq!(pct_at(&points, 0., 50.), Some(5.));
         assert_eq!(pct_at(&points, 0., 150.), Some(20.));
-        assert_eq!(pct_at(&points, 0., 250.), None);
+        assert_eq!(pct_at(&points, 0., 250.), Some(30.), "logo depois da última leitura vale ela");
+        assert_eq!(pct_at(&points, 0., 200. + 3. * 3600.), None);
     }
 }

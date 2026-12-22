@@ -25,7 +25,9 @@ describe('esta semana × anteriores', () => {
     expect(yieldPerPct(week(40, 80))).toBe(2);
     expect(yieldPerPct(week(0.5, 80))).toBeNull();
     const avg = averageWeek([week(30, 60), week(null, 100)]);
-    expect([avg?.pct, avg?.fresh]).toEqual([30, 80]);
+    expect([avg?.pct, avg?.fresh]).toEqual([30, 60]);
+    const blind = averageWeek([week(null, 60), week(null, 100)]);
+    expect([blind?.pct, blind?.fresh]).toEqual([null, 80]);
     expect(averageWeek([week(30, 60)])).toBeNull();
   });
 

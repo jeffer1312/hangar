@@ -55,6 +55,18 @@ impl History {
         points.dedup_by(|a, b| a.0 == b.0);
         points
     }
+
+    /// As renovações guardadas das janelas anteriores à que renova em `reset_ts`, da mais recente para trás. A janela
+    /// do Codex recomeça quando volta a ser usada e a da Anthropic às vezes se desloca: a semana anterior é a que de
+    /// fato renovou, não a de 7 dias antes.
+    pub fn past_resets(&self, ids: &[String], reset_ts: f64) -> Vec<f64> {
+        let mut resets: Vec<f64> = ids.iter().filter_map(|id| self.0.get(id)).flatten()
+            .map(|p| p[2]).filter(|r| *r < reset_ts - SAME_WINDOW_SECS).collect();
+        resets.sort_by(|a, b| b.total_cmp(a));
+        resets.dedup_by(|a, b| (*b - *a).abs() < SAME_WINDOW_SECS);
+        resets.truncate(PAST_WEEKS);
+        resets
+    }
 }
 
 /// A % no instante `ts` da janela que começou em `start`, na reta entre as leituras vizinhas (na renovação ela é zero).
@@ -149,6 +161,18 @@ mod tests {
         let readings: Vec<_> = (0..6).map(|i| ("claude:/a".to_owned(), i as f64 * 1200.0, i as f64, 9000.0)).collect();
         record(&file, &readings, 9001.0).unwrap();
         assert_eq!(History::load(&file).unwrap().series(&["claude:/a".into()], 9000.0), vec![(0.0, 0.0), (3600.0, 3.0)]);
+    }
+
+    #[test]
+    fn the_past_resets_come_from_the_history_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("quota-history.json");
+        let reset = 10.0 * WEEK_SECS;
+        let shifted = reset - WEEK_SECS - 5.0 * 3600.0;
+        record(&file, &[("claude:/a".into(), shifted - 7200.0, 50.0, shifted), ("claude:/a".into(), shifted - 3600.0, 60.0, shifted + 1.0),
+            ("claude:/a".into(), reset - 3600.0, 10.0, reset)], reset - 1800.0).unwrap();
+        assert_eq!(History::load(&file).unwrap().past_resets(&["claude:/a".into()], reset), vec![shifted + 1.0],
+            "a mesma renovação lida com um segundo de diferença conta uma vez, e a janela atual fica de fora");
     }
 
     #[test]

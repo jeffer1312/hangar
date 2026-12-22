@@ -151,6 +151,12 @@ impl Hangar {
             .child(div().flex().flex_wrap().items_center().gap(px(10.)).child(weeks).child(units))
             .child(chips);
         if let Some(strip) = verdict_strip(&list, week, mixed) { out = out.child(strip); }
+        // Máquina antiga não manda os trechos: o total dela fica de fora e a conclusão pode enganar.
+        let away = value["comparar_fora"].as_array().map(|l| l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+        if !away.is_empty() { out = out.child(hint_text(web_with("custos_semana_fora", &[("maquinas", away)]))); }
+        if money_unit && chosen.iter().any(|a| a["limite"][week]["uso"]["unpriced"].as_f64().unwrap_or(0.) > 0.) {
+            out = out.child(hint_text(web("custos_limite_sem_preco")));
+        }
         if list.len() < 2 { return out.child(empty_state(web("custos_contas_marque"))); }
         let top = list.iter().map(|r| r.value).fold(1e-9, f64::max);
         out.child(div().flex().flex_wrap().gap(px(10.)).children(list.iter().map(|r| {

@@ -276,9 +276,7 @@ impl Hangar {
             .children(badge.map(|b| div().flex().child(b)))
             .children(notes.into_iter().map(hint_text))
             .child(div().flex_1())
-            .children(account.as_ref().map(|a| div().pt(px(6.)).child(week::meter(a, now, motion))))
-            .when(!self.costs.partial.is_empty(), |el| el.child(partial_note("costs-partial-retry", &self.costs.partial,
-                cx.listener(|this, _, _, cx| this.load_costs(true, cx)))));
+            .children(account.as_ref().map(|a| div().pt(px(6.)).child(week::meter(a, now, motion))));
 
         let fact = |label: String, value: String, color: Option<Hsla>, foot: Option<String>| div().flex().flex_col().gap(px(2.))
             .child(div().text_size(px(12.)).text_color(theme::muted()).child(label))

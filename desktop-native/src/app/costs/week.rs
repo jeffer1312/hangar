@@ -396,7 +396,8 @@ fn worth(w: &Week, u: &Value, rate: Option<f64>) -> Option<Div> {
         .child(value("custos_limite_vale_1", one, w.pace.map(|p| web_with("custos_limite_vale_1_pe", &[("tempo", duration(24. / p.per_day))]))))
         .child(value("custos_limite_vale_resta", one * free, Some(web_with("custos_limite_vale_resta_pe", &[("pct", dec(free, 0)), ("dia", day(w.reset))]))))
         .child(value("custos_limite_vale_100", one * 100., Some(web("custos_limite_vale_100_pe"))));
-    Some(card.child(tiles))
+    let unpriced = u["unpriced"].as_f64().unwrap_or(0.) > 0.;
+    Some(card.child(tiles).when(unpriced, |c| c.child(hint_text(web("custos_limite_sem_preco")))))
 }
 
 #[cfg(test)]

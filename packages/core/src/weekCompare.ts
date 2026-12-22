@@ -34,13 +34,15 @@ export function currentWeek(account: CostsWeekAccount, now: number): WeekPoint {
   return pointOf(account.comparar?.atual ?? account.uso, account.pct, account.inicio_ts, now);
 }
 
-/** A média das semanas que existem; a % só das que têm leitura. Uma semana só não faz média. */
+/** A média das semanas que existem. Com alguma % lida, só das que têm leitura: tokens e % das mesmas semanas, senão o
+ *  rendimento por 1% dividiria o uso de quatro semanas pela % de uma. Uma semana só não faz média. */
 export function averageWeek(list: WeekPoint[]): WeekPoint | null {
   if (list.length < 2) return null;
-  const mean = (pick: (point: WeekPoint) => number) => list.reduce((sum, point) => sum + pick(point), 0) / list.length;
-  const pcts = list.flatMap((point) => point.pct === null ? [] : [point.pct]);
+  const known = list.filter((point) => point.pct !== null);
+  const base = known.length ? known : list;
+  const mean = (pick: (point: WeekPoint) => number) => base.reduce((sum, point) => sum + pick(point), 0) / base.length;
   return {
-    pct: pcts.length ? pcts.reduce((sum, pct) => sum + pct, 0) / pcts.length : null,
+    pct: known.length ? mean((point) => point.pct!) : null,
     fresh: mean((point) => point.fresh),
     cost: mean((point) => point.cost),
     sessions: mean((point) => point.sessions),
