@@ -152,7 +152,6 @@ fn choice(harness: &str, model: &str, effort: Option<&str>, account: Option<&str
     Ok((harness, model, effort, account))
 }
 
-/// Acrescenta o bloco no fim do texto.
 fn append(text: &mut String, entry: &toml::Table) -> Result<(), RosterError> {
     let block = toml::to_string(entry).map_err(|error| RosterError::Io(error.to_string()))?;
     if !text.is_empty() {
@@ -243,6 +242,24 @@ fn without_stale(ran: &BTreeSet<String>, text: &str, draft: &[String]) -> (Strin
         }
     }
     (out, gone)
+}
+
+/// Os competidores que a tela pediu há pouco: ficam no arquivo mesmo fora do rascunho, porque a gravação da escolha de um
+/// aparelho pode estar a caminho quando outro pede o dele.
+#[derive(Default)]
+pub(crate) struct Recent(Vec<(String, f64)>);
+
+impl Recent {
+    const KEPT_S: f64 = 120.0;
+
+    pub(crate) fn kept(&mut self, now: f64) -> Vec<String> {
+        self.0.retain(|(_, asked)| now - asked < Self::KEPT_S);
+        self.0.iter().map(|(id, _)| id.clone()).collect()
+    }
+
+    pub(crate) fn note(&mut self, id: Option<&str>, now: f64) {
+        self.0.extend(id.map(|id| (id.to_owned(), now)));
+    }
 }
 
 const fn harness_label(harness: Harness) -> &'static str {
@@ -450,6 +467,24 @@ mod tests {
             from: from.map(str::to_owned),
             file: None,
         }
+    }
+
+    /// Dois aparelhos trocam o agente antes de qualquer rascunho chegar: o de um não apaga o do outro. Passado o prazo, sai.
+    #[test]
+    fn a_variant_just_asked_for_survives_the_next_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("competitors.toml");
+        let mut recent = Recent::default();
+        let mut ask = |model: &str, now: f64| {
+            let made = variant(dir.path(), &file, &recent.kept(now), &change(model, None, None, None)).unwrap();
+            recent.note(made["id"].as_str(), now);
+            made["id"].as_str().unwrap().to_owned()
+        };
+        let ids = || Competitor::load_all(&file).unwrap().into_iter().map(|c| c.id).collect::<Vec<_>>();
+        let (first, second) = (ask("m1", 1000.0), ask("m2", 1001.0));
+        assert_eq!(ids(), [first, second]);
+        let third = ask("m3", 1001.0 + Recent::KEPT_S);
+        assert_eq!(ids(), [third]);
     }
 
     /// A troca acha o competidor igual que já está no arquivo, com a velocidade e o motor do trocado.

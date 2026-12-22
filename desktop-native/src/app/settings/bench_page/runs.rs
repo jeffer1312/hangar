@@ -44,7 +44,7 @@ pub(super) fn outcome(run: &RunSummary, agents: &Agents) -> Outcome {
     make(if win { fill("bench_line_win", &[("nome", &winner)]) } else { tr("bench_line_tie") }, if win { Tone::Good } else { Tone::Quiet }, line)
 }
 
-/// "Hoje" ou "16/12", e a hora embaixo.
+/// Hoje ou dia e mês, e a hora embaixo.
 fn day_and_time(ts: f64) -> (String, String) {
     let Some(at) = chrono::DateTime::from_timestamp(ts as i64, 0).filter(|_| ts > 0.).map(|at| at.with_timezone(&chrono::Local)) else { return ("—".into(), String::new()) };
     let day = if at.date_naive() == chrono::Local::now().date_naive() { tr("bench_today") } else { at.format("%d/%m").to_string() };

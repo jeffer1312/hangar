@@ -679,6 +679,7 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/bench", "bench"), ("/api/bench/overview", "bench.overview"), ("/api/bench/runs", "bench.runs"),
     ("/api/bench/runs/{}", "bench.runs.item"), ("/api/bench/runs/{}/execs/{}", "bench.runs.exec"),
     ("/api/bench/runs/{}/stop", "bench.runs.stop"), ("/api/bench/runs/{}/continue", "bench.runs.continue"),
+    ("/api/bench/runs/{}/competitors/{}/retry", "bench.runs.retry"), ("/api/bench/runs/{}/competitors/{}/drop", "bench.runs.drop"),
     ("/api/bench/competitors", "bench.competitors"), ("/api/bench/competitors/{}", "bench.competitors.item"),
     ("/api/bench/estimate", "bench.estimate"), ("/api/bench/draft", "bench.draft"),
     ("/api/bench/suites/cases", "bench.suites.cases"), ("/api/bench/suites/case", "bench.suites.case"),

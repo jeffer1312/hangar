@@ -307,7 +307,8 @@ Um evento por linha, em append, com a chave `event`: `copy_ready` (com `base_sha
 campos da fase (`session`, `result`, `phase`, `error`, `outcome`, `score`). O `session_opened` leva o `transcript` que
 a abertura devolveu; quando o caminho só aparece depois, vem um `transcript_found` à parte, também com `transcript`,
 que vale para a tentativa aberta por último. O `start_failed` (com `error`) é o agente que não chegou a iniciar: a
-execução volta para a fila, sem registro nem nota. A pasta da execução guarda também `setup.log`. `run --resume <run_id>` refaz
+execução volta para a fila, sem registro nem nota. Com `spent` verdadeiro a conversa já tinha uso, e a tentativa conta no
+teto e no custo da rodada. A pasta da execução guarda também `setup.log`. `run --resume <run_id>` refaz
 só as execuções sem `recorded`. Evento que não grava não para a rodada (o `record.json` é a fonte), mas ela
 termina com saída 1 e um aviso com quantos se perderam: sem `recorded` o `--resume` refaz a execução, e sem
 `session_closed` pode deixar de fechar a sessão.

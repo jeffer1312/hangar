@@ -48,7 +48,7 @@ pub(super) fn tasks(n: u32) -> String {
     if n == 1 { tr("bench_tasks_one") } else { tr("bench_tasks_many").replace("{n}", &n.to_string()) }
 }
 
-/// "hoje às 17:42" ou "16/12 às 21:44".
+/// Hoje, só a hora; noutro dia, dia, mês e hora.
 pub(super) fn when_at(ts: f64) -> String {
     let Some(at) = chrono::DateTime::from_timestamp(ts as i64, 0).filter(|_| ts > 0.).map(|at| at.with_timezone(&chrono::Local)) else { return String::new() };
     let hour = at.format("%H:%M").to_string();
@@ -383,7 +383,6 @@ fn holdout_card(holdout: &Holdout, name: &dyn Fn(&str) -> String) -> Div {
         .child(div().pb(px(6.)))
 }
 
-/// A nota de um agente numa tarefa.
 fn score_cell(exec: Option<&Exec>) -> Div {
     let cell = div().w(px(AGENT_WIDTH)).flex_shrink_0().flex().flex_col().items_start().gap(px(2.)).text_size(px(14.));
     let Some(exec) = exec else { return cell.text_color(theme::faint()).child("—") };

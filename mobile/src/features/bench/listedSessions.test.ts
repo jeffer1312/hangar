@@ -1,11 +1,20 @@
 import { expect, it } from 'vitest';
-import type { AggSession } from '@hangar/core';
-import { listedRows } from './listedSessions';
+import type { AggSession, ServerBucket } from '@hangar/core';
+import { isBenchSession, listedRows } from './listedSessions';
 
 const row = (name: string, bench_env?: string | null) => ({ name, state: 'idle', serverId: 'casa', bench_env }) as AggSession;
 
 it('a sessão da bancada sai da lista e as outras ficam', () => {
   expect(listedRows([row('minha'), row('tarefa', 'clean'), row('nula', null)]).map((r) => r.name)).toEqual(['minha', 'nula']);
+});
+
+it('sem a linha, a sessão só vale como comum depois que a lista do servidor chegou', () => {
+  const list = (loaded: boolean) => [{ server: { id: 'casa' }, loaded }] as ServerBucket[];
+  const rows = [row('minha'), row('tarefa', 'clean')];
+  expect(isBenchSession({ rows, byServer: list(false) }, 'casa', 'minha')).toBe(false);
+  expect(isBenchSession({ rows, byServer: list(true) }, 'casa', 'tarefa')).toBe(true);
+  expect(isBenchSession({ rows, byServer: list(false) }, 'casa', 'nova')).toBe(true);
+  expect(isBenchSession({ rows, byServer: list(true) }, 'casa', 'nova')).toBe(false);
 });
 
 it('a mesma lista devolve sempre o mesmo valor: o seletor do store não redesenha à toa', () => {

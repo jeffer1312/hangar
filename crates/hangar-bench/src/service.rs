@@ -123,9 +123,10 @@ pub(crate) fn read_state(root: &Path, run_id: &str) -> Option<RunState> {
     load_state(root, run_id).unwrap_or_else(|error| Some(RunState { error: Some(format!("o estado da rodada não se lê ({error})")), ..RunState::default() }))
 }
 
-/// Quem saiu da comparação, para o placar e a CLI; sem o estado do servidor, ninguém.
-pub(crate) fn dropped_in(run_dir: &Path) -> Vec<String> {
-    state_in(run_dir).ok().flatten().map(|state| state.dropped).unwrap_or_default()
+/// Quem saiu da comparação, para o placar e a CLI; sem o estado do servidor, ninguém. O ilegível é erro: quem saiu
+/// entraria no veredito.
+pub(crate) fn dropped_in(run_dir: &Path) -> Result<Vec<String>, String> {
+    Ok(state_in(run_dir)?.map(|state| state.dropped).unwrap_or_default())
 }
 
 fn write_state(root: &Path, run_id: &str, state: &RunState) -> Result<(), String> {
@@ -161,11 +162,12 @@ fn recorded_count(root: &Path, run_id: &str) -> usize {
     view::planned(&run).iter().filter(|exec| events.get(&exec.id).is_some_and(|events| events.recorded)).count()
 }
 
-/// Execuções que ainda faltam; as de quem saiu da comparação não faltam.
-fn missing_count(root: &Path, run_id: &str, dropped: &[String]) -> usize {
-    let run = view::read_run(root, run_id).unwrap_or_default();
+/// Execuções que ainda faltam; as de quem saiu da comparação não faltam. Sem o `run.json` não se sabe, e zero fecharia
+/// a rodada como pronta.
+fn missing_count(root: &Path, run_id: &str, dropped: &[String]) -> Result<usize, String> {
+    let run = view::read_run(root, run_id)?;
     let events = view::read_exec_events(&view::run_dir(root, run_id).join("events.jsonl"));
-    view::planned(&run).iter().filter(|exec| !dropped.contains(&exec.competitor) && !events.get(&exec.id).is_some_and(|events| events.recorded)).count()
+    Ok(view::planned(&run).iter().filter(|exec| !dropped.contains(&exec.competitor) && !events.get(&exec.id).is_some_and(|events| events.recorded)).count())
 }
 
 /// Por que a rodada parou com execução faltando: quem não iniciou, pelo nome, ou o que ficou sem registro.
@@ -395,8 +397,9 @@ pub struct Service {
     checking: Mutex<Option<String>>,
     /// A última conferência que terminou aqui.
     check_ended: watch::Sender<Option<String>>,
-    /// Novo e tirar competidor mexem no mesmo arquivo: um de cada vez.
-    roster: Mutex<()>,
+    /// Novo e tirar competidor mexem no mesmo arquivo: um de cada vez. Guarda os que a tela pediu há pouco
+    /// ([`roster::Recent`]).
+    roster: Mutex<roster::Recent>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -427,7 +430,7 @@ impl Service {
             reviews: Reviews::new(&root),
             checking: Mutex::new(None),
             check_ended: watch::channel(None).0,
-            roster: Mutex::new(()),
+            roster: Mutex::default(),
             root,
             work_root,
             timing,
@@ -815,7 +818,7 @@ impl Service {
             if boots {
                 return save(&state);
             }
-            let missing = missing_count(&self.root, run_id, &state.dropped);
+            let missing = missing_count(&self.root, run_id, &state.dropped).map_err(ServiceError::Io)?;
             if missing == 0 {
                 (state.state, state.error, state.capped) = (Phase::Done, None, false);
                 save(&state)?;
@@ -1036,10 +1039,10 @@ impl Service {
                     (Phase::Interrupted, Some("a rodada foi interrompida".to_owned()), false)
                 } else if let Some(reason) = summary.capped {
                     (Phase::Interrupted, Some([Some(reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), true)
-                } else if missing == 0 {
+                } else if missing == Ok(0) {
                     (Phase::Done, left_open, false)
                 } else {
-                    let reason = unfinished_reason(&self.root, &run_id, &summary.paused, missing);
+                    let reason = missing.map_or_else(|error| error, |missing| unfinished_reason(&self.root, &run_id, &summary.paused, missing));
                     (Phase::Interrupted, Some([Some(reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), false)
                 }
             }
@@ -1210,8 +1213,12 @@ impl Service {
     pub fn variant(&self, request: &VariantRequest) -> Result<Value, ServiceError> {
         let file = newrun::competitors_file(&self.root, request.file.as_deref());
         let found = {
-            let _guard = locked(&self.roster);
-            roster::variant(&self.root, &file, &self.drafts.competitors(), request).map_err(ServiceError::from)?
+            let (mut recent, now) = (locked(&self.roster), record::now_ts());
+            let mut keep = self.drafts.competitors();
+            keep.extend(recent.kept(now));
+            let found = roster::variant(&self.root, &file, &keep, request).map_err(ServiceError::from)?;
+            recent.note(found["id"].as_str(), now);
+            found
         };
         self.note_available();
         Ok(found)
@@ -1539,7 +1546,7 @@ fn spent(root: &Path, run_id: &str, lost: &[LostCost], pricing: &Pricing) -> Res
     let costs: Vec<report::ExecCost> = execs.iter().map(|exec| report::exec_cost(exec, pricing)).collect();
     let recorded: f64 = costs.iter().filter_map(|cost| cost.usd).sum();
     // Sem registro de uso, a execução não gastou; com uso sem preço, gastou e não dá para contar.
-    let unpriced = costs.iter().filter(|cost| cost.usd.is_none() && !matches!(cost.null_reason.as_deref(), Some("no_usage" | "no_tokens" | "no_transcript"))).count()
+    let unpriced = costs.iter().filter(|cost| cost.usd.is_none() && !report::without_use(cost.null_reason.as_deref())).count()
         + lost.iter().filter(|lost| lost.usd.is_none()).count();
     Ok((recorded + lost.iter().filter_map(|lost| lost.usd).sum::<f64>(), unpriced))
 }
@@ -2059,6 +2066,20 @@ mod tests {
 
     fn paused_ids(summary: &Value) -> Vec<&str> {
         summary["paused"].as_array().into_iter().flatten().filter_map(|paused| paused["competitor"].as_str()).collect()
+    }
+
+    /// Sem o `run.json` não se sabe o que falta: seguir sem o competidor é recusado e nada muda, em vez de fechar a rodada.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dropping_with_an_unreadable_run_does_not_finish_it() {
+        let bed = bed(&[("a", "nothing"), ("b", "solve")]);
+        bed.driver.refuse("nothing", usize::MAX);
+        let service = bed.service();
+        let run_id = service.start(bed.request("r", &["a", "b"])).await.unwrap();
+        finished(&service, &run_id, Phase::Interrupted).await;
+        std::fs::write(view::run_dir(&bed.root(), &run_id).join("run.json"), "{").unwrap();
+        assert!(matches!(service.drop_competitor(&run_id, "a").await, Err(ServiceError::Io(_))));
+        let state = read_state(&bed.root(), &run_id).unwrap();
+        assert_eq!((state.state, state.paused.len(), state.dropped.len()), (Phase::Interrupted, 1, 0));
     }
 
     /// O agente que não inicia não vira falha nem nota: os outros terminam, a rodada para esperando por ele, com o

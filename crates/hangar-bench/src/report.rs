@@ -395,6 +395,14 @@ pub(crate) struct Report {
     pub leak_suspects: Vec<LeakRow>,
     /// Registros que o placar não leu, com o motivo: o placar sai sem eles.
     pub unreadable: Vec<String>,
+    /// Não se sabe quem saiu da comparação: sem veredito, que poderia ser de quem saiu.
+    #[serde(skip)]
+    pub dropped_unread: bool,
+}
+
+/// O custo é nulo porque não houve uso; por qualquer outro motivo, gastou e não dá para contar.
+pub(crate) fn without_use(null_reason: Option<&str>) -> bool {
+    matches!(null_reason, Some("no_usage" | "no_tokens" | "no_transcript"))
 }
 
 /// Uma conta usada na rodada: quem a usou e o uso de 7 dias lido no começo e no fim.
@@ -491,9 +499,14 @@ pub(crate) fn load(run_dir: &Path) -> Result<Loaded, String> {
     let run_file = run_dir.join("run.json");
     let text = std::fs::read_to_string(&run_file).map_err(|error| format!("{}: {error}", run_file.display()))?;
     let mut run: Value = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", run_file.display()))?;
-    let dropped = crate::service::dropped_in(run_dir);
-    if !dropped.is_empty() {
-        run["dropped"] = serde_json::json!(dropped);
+    let mut unreadable = Vec::new();
+    match crate::service::dropped_in(run_dir) {
+        Ok(dropped) if dropped.is_empty() => {}
+        Ok(dropped) => run["dropped"] = serde_json::json!(dropped),
+        Err(error) => {
+            unreadable.push(format!("{error}; sem saber quem saiu da comparação, o placar não dá veredito"));
+            run["dropped_unread"] = true.into();
+        }
     }
     let exec_dir = run_dir.join("exec");
     let mut dirs: Vec<_> = match std::fs::read_dir(&exec_dir) {
@@ -503,7 +516,6 @@ pub(crate) fn load(run_dir: &Path) -> Result<Loaded, String> {
     };
     dirs.sort();
     let mut execs: Vec<Exec> = Vec::new();
-    let mut unreadable = Vec::new();
     for dir in dirs {
         let path = dir.join("record.json");
         let parsed = std::fs::read_to_string(&path)
@@ -569,6 +581,7 @@ pub(crate) fn build(run_id: &str, run: &Value, execs: &[Exec], unreadable: Vec<S
         cases: case_rows,
         leak_suspects,
         unreadable,
+        dropped_unread: run["dropped_unread"] == true,
     }
 }
 

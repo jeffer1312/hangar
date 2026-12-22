@@ -79,6 +79,10 @@ impl Hangar {
         self.settings_ui.bench.pill(&self.active_key())?.running.iter().find(|r| r.competitor == competitor).cloned()
     }
 
+    fn bench_chat_session(&self, competitor: &str) -> Option<String> {
+        self.bench_agent_running(competitor).and_then(|r| r.session).filter(|name| !name.is_empty())
+    }
+
     pub(super) fn open_bench_chat(&mut self, competitor: String, cx: &mut Context<Self>) {
         let seq = self.settings_ui.bench.chat.show(competitor);
         self.read_bench_chat(seq, cx);
@@ -97,15 +101,19 @@ impl Hangar {
     fn read_bench_chat(&mut self, seq: u64, cx: &mut Context<Self>) {
         if self.settings_ui.bench.chat.seq != seq || !self.bench_page_open() { return; }
         let Some(competitor) = self.settings_ui.bench.chat.open.clone() else { return };
-        let session = self.bench_agent_running(&competitor).and_then(|r| r.session).filter(|name| !name.is_empty());
+        let session = self.bench_chat_session(&competitor);
         self.settings_ui.bench.chat.follow(session.as_deref());
         let (Some(api), Some(name)) = (self.api.clone(), session) else { return self.schedule_bench_chat(seq, cx) };
         let etag = self.settings_ui.bench.chat.etag.clone();
         let asked = name.clone();
         run_no_window(&self.runtime, async move { api.history_quiet(&name, EVENTS, etag.as_deref()).await }, cx, move |this: &mut Self, result, cx| {
             this.schedule_bench_chat(seq, cx);
+            // O agente pode ter passado para outra tarefa durante a leitura.
+            let current = this.bench_chat_session(&competitor);
             let chat = &mut this.settings_ui.bench.chat;
-            if chat.seq != seq || chat.session.as_deref() != Some(asked.as_str()) { return; }
+            if chat.seq != seq { return; }
+            chat.follow(current.as_deref());
+            if chat.session.as_deref() != Some(asked.as_str()) { return cx.notify(); }
             let changed = match result {
                 Ok(history) => {
                     let news = chat.error.take().is_some() || history.events.is_some();
@@ -170,10 +178,12 @@ impl Hangar {
                 .child(super::live::paused_reason(paused))));
         } else if exec.is_none() {
             body = body.child(note(tr("bench_chat_idle")));
-        } else if chat.events.is_empty() && chat.error.is_none() {
+        } else if self.bench_chat_session(&open) != chat.session || (chat.events.is_empty() && chat.error.is_none()) {
             body = body.child(note(tr("bench_chat_preparing")));
         } else if let Some(error) = chat.error.as_ref().filter(|_| chat.events.is_empty()) {
-            body = body.child(note(error.clone()));
+            let agent = open.clone();
+            body = body.child(note(error.clone())).child(div().flex().child(press("bench-chat-retry", Look::Plain).child(tr("retry"))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_bench_chat(agent.clone(), cx)))));
         } else {
             let prompt = chat.events.iter().find(|e| e.kind == "user_msg").and_then(|e| e.text.clone());
             if let Some(prompt) = prompt {

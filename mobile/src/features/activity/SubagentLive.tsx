@@ -22,6 +22,8 @@ interface Props {
   // O que o transcript do PAI diz (Claude): true/false, ou null quando só o disco conhece o subagente.
   paiRodando?: boolean | null;
   states?: CodexSubagents;
+  /** Conversa que só se acompanha: sem o campo de mensagem. */
+  readOnly?: boolean;
 }
 
 export function subagentProblemText(code: string): string {
@@ -40,7 +42,7 @@ export function SubagentLive(props: Props) {
   return <SubagentConversation key={JSON.stringify([props.server.id, props.sessionName, props.agentId])} {...props} />;
 }
 
-function SubagentConversation({ server, sessionName, agentId, paiRodando = null, states }: Props) {
+function SubagentConversation({ server, sessionName, agentId, paiRodando = null, states, readOnly = false }: Props) {
   const { theme } = useUnistyles();
   const readActivity = useActivityRequest();
   const [rawDetail, setDetail] = useState<SubagentRun | null>(null);
@@ -117,7 +119,7 @@ function SubagentConversation({ server, sessionName, agentId, paiRodando = null,
   }, [server, sessionName, agentId, paiRodando, lifecycle, retry, limit, readActivity]);
 
   async function send() {
-    if (!detail?.canMessage || !text.trim() || sendPending.current) return;
+    if (readOnly || !detail?.canMessage || !text.trim() || sendPending.current) return;
     if (!hasAiConsent() && !(await ensureAiConsent())) return;
     sendPending.current = true;
     setSending(true);
@@ -230,7 +232,7 @@ function SubagentConversation({ server, sessionName, agentId, paiRodando = null,
         </ScrollView>
       ) : null}
       {sendError ? <Text accessibilityRole="alert" style={[styles.err, { color: theme.tokens.status.error }]}>{sendError}</Text> : null}
-      {detail.canMessage ? (
+      {readOnly ? null : detail.canMessage ? (
         <View style={styles.composerArea}>
           <View style={styles.composer}>
             <TextInput

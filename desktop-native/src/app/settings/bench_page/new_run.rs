@@ -247,7 +247,7 @@ pub(super) fn time_ahead(estimate: &Estimate) -> String {
     }
 }
 
-/// "hoje às 17:42" ou "26/12".
+/// Hoje, a hora; noutro dia, dia e mês.
 pub(super) fn short_date(ts: f64, now: f64) -> String {
     let local = |ts: f64| chrono::DateTime::from_timestamp(ts as i64, 0).map(|at| at.with_timezone(&chrono::Local));
     let (Some(at), Some(now)) = (local(ts), local(now)) else { return String::new() };
@@ -490,12 +490,14 @@ impl Hangar {
     fn bench_new_choices(&self, choice: &NewRunChoice, overview: Option<&Overview>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let page = &self.settings_ui.bench.new_run;
         let list_error = page.competitors.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !page.competitors.loading).cloned();
+        let list_retry = list_error.is_some().then(|| div().flex().child(self.bench_retry("bench-retry-competitors", cx)).into_any_element());
         let save_error = page.save_error.clone().map(|e| tr("bench_new_save_failed").replace("{erro}", &e));
         div().flex().flex_col().gap(px(30.))
             .children(save_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
             .child(div().flex().flex_col().gap(px(12.))
                 .child(section(tr("bench_new_who"), Some(tr("bench_new_who_sub"))))
                 .children(list_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
+                .children(list_retry)
                 .child(self.bench_agent_cards(choice, cx)))
             .child(self.bench_new_tasks(choice, overview, window, cx))
             .child(self.bench_new_more(choice, window, cx))

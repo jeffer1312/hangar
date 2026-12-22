@@ -129,6 +129,16 @@ impl AgentsUi {
         }
     }
 
+    /// As contas de um harness ainda sem lista: `Some(None)` lendo, `Some(Some(erro))` quando a leitura falhou.
+    fn accounts_unread(&self, harness: &str) -> Option<Option<&String>> {
+        let Some(read) = self.accounts.get(harness) else { return Some(None) };
+        match &read.value {
+            Some(Ok(_)) => None,
+            Some(Err(error)) if !read.loading => Some(Some(error)),
+            _ => Some(None),
+        }
+    }
+
     fn models(&self, harness: &str, account: Option<&str>) -> Option<&Vec<ModelChoice>> {
         let of = |account: Option<String>| self.models.get(&(harness.to_owned(), account)).and_then(Remote::ok).filter(|list| !list.is_empty());
         account.and_then(|account| of(Some(account.to_owned()))).or_else(|| of(None))
@@ -329,6 +339,11 @@ impl Hangar {
         let busy = page.agents.busy();
         let failed = page.agents.saving.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !busy).cloned();
         let quotas = page.agents.quotas.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !page.agents.quotas.loading).cloned();
+        let mut unread: Vec<String> = HARNESSES.iter()
+            .filter(|(harness, _)| choice.competitors.iter().filter_map(|id| page.entry(id)).any(|entry| entry.harness == *harness))
+            .filter_map(|(harness, _)| page.agents.accounts_unread(harness).flatten())
+            .map(|e| tr("bench_agent_accounts_failed").replace("{erro}", e)).collect();
+        unread.extend(quotas.map(|e| tr("bench_agent_quotas_failed").replace("{erro}", &e)));
         let cards = choice.competitors.iter().enumerate().map(|(slot, id)| self.bench_agent_card(slot, id, choice, cx)).collect::<Vec<_>>();
         let slot = choice.competitors.len();
         let adding = page.agents.busy_with(None);
@@ -341,10 +356,12 @@ impl Hangar {
                     .child(tr("bench_agent_add")));
             card_box().child(self.agent_popover("bench-agent-add-menu".into(), slot, Field::Model, trigger, cx))
         });
+        let retry = (!unread.is_empty()).then(|| div().flex().child(self.bench_retry("bench-retry-agents", cx)).into_any_element());
         div().flex().flex_col().gap(px(10.))
             .child(div().flex().flex_wrap().items_stretch().gap(px(14.)).children(cards).children(add))
             .children(failed.map(|e| settings_alert_banner(theme::Alert::Danger, tr("bench_agent_failed").replace("{erro}", &e))))
-            .children(quotas.map(|e| div().text_size(px(12.)).text_color(theme::warning_text()).whitespace_normal().child(tr("bench_agent_quotas_failed").replace("{erro}", &e))))
+            .children(unread.into_iter().map(|text| div().text_size(px(12.)).text_color(theme::warning_text()).whitespace_normal().child(text)))
+            .children(retry)
     }
 
     fn agent_popover(&self, id: SharedString, slot: usize, field: Field, trigger: Button, cx: &mut Context<Self>) -> Popover {
@@ -398,7 +415,12 @@ impl Hangar {
         let Some(entry) = entry else { return card };
         let account = agents.account(&entry.harness, entry.account.as_deref());
         let empty = agents.entry_empty(&entry, now);
-        let account_label = account.map(|a| a.label.clone()).or_else(|| entry.account.clone()).unwrap_or_else(|| tr("bench_agent_default_account"));
+        // Sem a lista não dá para dizer qual conta é: nem o caminho dela nem "conta padrão".
+        let account_label = match agents.accounts_unread(&entry.harness) {
+            Some(None) => tr("loading"),
+            Some(Some(_)) => tr("bench_agent_account_unread"),
+            None => account.map(|a| a.label.clone()).or_else(|| entry.account.clone()).unwrap_or_else(|| tr("bench_agent_default_account")),
+        };
         let side = if empty { Some((tr("bench_balance_empty"), theme::danger_text())) } else {
             account.and_then(|a| agents.quota(a)).and_then(|q| q.week(now).map(|(pct, _)| pct).or_else(|| q.used(now)))
                 .map(|pct| (tr("bench_agent_used").replace("{n}", &pct.round().to_string()), theme::muted()))

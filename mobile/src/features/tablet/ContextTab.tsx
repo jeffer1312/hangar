@@ -9,6 +9,7 @@ import { useIdentities } from '../pair/identities';
 import { composerStatus, usageWindows } from '../../chat/usage';
 import { ActionsGrid } from './ActionsGrid';
 import { isWorking } from './barRows';
+import { isBenchSession } from '../bench/listedSessions';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { groupLookOf, groupTagEditor } from '../sessions/sessionSections';
 import { Icon } from '../../ui/Icon';
@@ -24,6 +25,7 @@ export function ContextTab({ serverId, name, onPick }: { serverId: string; name:
   const loading = chatStore(serverId, name).use((s) => s.stateEvent === null);
   const session = useSessions((s) => s.byServerRecord?.[serverId]?.find((item) => item.name === name)
     ?? s.rows.find((item) => item.serverId === serverId && item.name === name) ?? null);
+  const bench = useSessions((s) => isBenchSession(s, serverId, name));
   const fields = useMemo(() => parseStatusLine(statusLine, session), [statusLine, session]);
   const status = composerStatus(fields, session);
   const windows = usageWindows(fields);
@@ -72,7 +74,7 @@ export function ContextTab({ serverId, name, onPick }: { serverId: string; name:
         {status.branch ? <Text style={styles.muted} selectable>{status.branch}</Text> : null}
       </View> : null}
 
-      {session?.bench_env ? null : <View style={styles.section}>
+      {bench ? null : <View style={styles.section}>
         <Text style={styles.label} accessibilityRole="header">{m.tablet_actions()}</Text>
         <ActionsGrid serverId={serverId} name={name} />
       </View>}

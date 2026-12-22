@@ -17028,6 +17028,7 @@
   "native_bench_agent_effort_default": "Padrão",
   "native_bench_agent_effort_line": "esforço {nivel}",
   "native_bench_agent_default_account": "conta padrão",
+  "native_bench_agent_account_unread": "Não deu para ler",
   "native_bench_agent_used": "{n}% usado",
   "native_bench_agent_week_used": "{n}% da semana usada",
   "native_bench_agent_empty": "Esta conta não tem saldo. Troque a conta para começar.",

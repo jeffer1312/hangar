@@ -357,11 +357,14 @@ impl Streak {
         *self = Self { round: self.round + 1, failures: 0 };
     }
 
-    /// Duas execuções em paralelo que falham juntas são uma falha só: nenhuma delas viu a outra.
-    fn failed(&mut self, at_launch: Self) {
+    /// Duas execuções em paralelo que falham juntas são uma falha só: nenhuma delas viu a outra. `true` só na falha que
+    /// chega ao limite: a de antes, terminando logo depois do Tentar de novo, não pausa outra vez.
+    fn failed(&mut self, at_launch: Self) -> bool {
+        let before = self.failures;
         if self.round == at_launch.round {
             self.failures = self.failures.max(at_launch.failures + 1);
         }
+        before < START_FAILURES && self.failures >= START_FAILURES
     }
 }
 
@@ -464,9 +467,7 @@ where
                             result
                         }
                         ExecEnd::NotStarted { reason, requeue } => {
-                            let streak = &mut streaks[exec.competitor];
-                            streak.failed(launched);
-                            if streak.failures >= START_FAILURES {
+                            if streaks[exec.competitor].failed(launched) {
                                 control.pause(id_of(&exec), &reason);
                             }
                             if requeue {
@@ -812,7 +813,7 @@ async fn run_exec<D: Driver>(shared: Arc<Shared<D>>, exec: Exec) -> ExecEnd {
     let mut run = ExecRun { shared: &shared, exec: &exec, case, competitor, exec_dir, work, record, keep_agent_copy: false, error: None, not_started: None };
     run.go().await;
     match run.not_started.take() {
-        Some(reason) => run.give_back(reason),
+        Some(reason) => run.give_back(reason).await,
         None => ExecEnd::Finished(run.finish()),
     }
 }
@@ -1194,8 +1195,24 @@ impl<D: Driver> ExecRun<'_, D> {
         }
     }
 
+    /// A partida que falhou deixou uso na conversa: conta no teto e no custo da rodada.
+    async fn start_spent(&self) -> bool {
+        let Some(path) = self.record.transcript.clone().map(PathBuf::from) else { return false };
+        let (harness, engine, pricing) = (self.competitor.harness, self.competitor.engine.is_some(), self.shared.plan.pricing.clone());
+        let read = tokio::task::spawn_blocking(move || usage::read(harness, &path, engine, &pricing)).await.unwrap_or_else(|error| Err(std::io::Error::other(error)));
+        match read {
+            Ok(usage) => usage.cost.usd.map_or_else(|| !crate::report::without_use(usage.cost.null_reason), |usd| usd > 0.0),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => {
+                eprintln!("hangar-server bench: {}: o uso da partida que falhou não se leu: {error}", self.exec.id);
+                false
+            }
+        }
+    }
+
     /// A execução que não iniciou não deixa registro nem pasta: a pasta vazia entraria no placar como registro ilegível.
-    fn give_back(self, reason: String) -> ExecEnd {
+    async fn give_back(self, reason: String) -> ExecEnd {
+        let spent = self.start_spent().await;
         if self.keep_agent_copy {
             locked(&self.shared.returned).insert(self.exec.id.clone());
         } else {
@@ -1207,7 +1224,7 @@ impl<D: Driver> ExecRun<'_, D> {
             }
         }
         // Por último: um evento depois dele abriria outra tentativa na leitura do andamento.
-        self.emit("start_failed", json!({"error": reason}));
+        self.emit("start_failed", json!({"error": reason, "spent": spent}));
         ExecEnd::NotStarted { reason, requeue: !self.keep_agent_copy }
     }
 
@@ -1618,14 +1635,14 @@ pub(crate) mod tests {
     fn parallel_failures_count_once_and_old_ones_do_not_count_after_a_restart() {
         let mut streak = Streak::default();
         let first = streak;
-        streak.failed(first);
-        streak.failed(first);
+        assert!(!streak.failed(first) && !streak.failed(first));
         assert_eq!(streak.failures, 1);
         let second = streak;
-        streak.failed(second);
+        assert!(streak.failed(second), "a que chega ao limite pausa");
         assert_eq!(streak.failures, START_FAILURES);
+        assert!(!streak.failed(second), "a que termina depois do Tentar de novo não pausa outra vez");
         streak.restart();
-        streak.failed(second);
+        assert!(!streak.failed(second));
         assert_eq!(streak.failures, 0);
     }
 

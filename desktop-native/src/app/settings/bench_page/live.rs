@@ -339,7 +339,7 @@ mod tests {
         let working = |since: f64| RunningExec { competitor: "a".into(), since_ts: Some(since), ..Default::default() };
         let run = RunSummary { total: 10, done: 1, running: vec![working(900.), working(700.)], paused: vec![Paused { competitor: "p".into(), ..Default::default() }],
             dropped: vec!["fora".into()], ..Default::default() };
-        // Três na fila de 600 s, 500 s e 300 s nas que andam, em duas ao mesmo tempo.
+        // As da fila pela média das prontas, mais o que resta das que andam, em duas ao mesmo tempo.
         assert_eq!(time_left(&run, &detail, 1000.), Some(1300.));
         assert_eq!(time_left(&run, &RunDetail::default(), 1000.), None, "nenhuma pronta, nada com que medir");
     }

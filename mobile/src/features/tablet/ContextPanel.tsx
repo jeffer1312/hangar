@@ -51,7 +51,7 @@ export function ContextPanel({ serverId, name, focused, onPick }: Props) {
   // Com a conversa desligada a aba fica, para ela poder ser religada no tablet.
   const reviewTab = reviewShown || hasVisualPairs(visual) || visual?.listing?.enabled === false;
   // A escolha fica: sem a revisão (lista religando, revisão acabou) mostra o Contexto, e a Revisão volta quando reaparecer.
-  const bench = useSessions((s) => isBenchSession(s.rows, serverId, name));
+  const bench = useSessions((s) => isBenchSession(s, serverId, name));
   const shown = (value: PanelTab) => (bench ? value !== 'review' && value !== 'git' : value !== 'review' || reviewTab);
   const tab = shown(selected) ? selected : 'context';
   const paused = useContext(WorkingMarkPaused);

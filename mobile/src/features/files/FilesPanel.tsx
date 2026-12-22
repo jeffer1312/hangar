@@ -42,7 +42,7 @@ export function FilesPanel({ serverId, name: sessionName, path: pathParam, onBac
   const [editando, setEditando] = useState(false);
   const [qBusca, setQBusca] = useState('');
   const [modoBusca, setModoBusca] = useState<'names' | 'contents'>('names');
-  const readOnly = useSessions((s) => isBenchSession(s.rows, serverId, sessionName));
+  const readOnly = useSessions((s) => isBenchSession(s, serverId, sessionName));
   const ready = useServers((s) => s.ready);
   // O painel fala com o servidor da sessão; o servidor ativo não muda aqui.
   const servidor = useServers((s) => s.servers.find((x) => x.id === serverId));

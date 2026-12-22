@@ -17028,6 +17028,7 @@
   "native_bench_agent_effort_default": "Default",
   "native_bench_agent_effort_line": "{nivel} effort",
   "native_bench_agent_default_account": "default account",
+  "native_bench_agent_account_unread": "Couldn't be read",
   "native_bench_agent_used": "{n}% used",
   "native_bench_agent_week_used": "{n}% of the week used",
   "native_bench_agent_empty": "This account has no balance. Change the account to start.",

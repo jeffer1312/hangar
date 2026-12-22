@@ -1,4 +1,4 @@
-import type { AggSession } from '@hangar/core';
+import type { AggSession, ServerBucket } from '@hangar/core';
 
 // A sessão que a bancada abre fica no store, para a conversa abrir pela página da Bancada, e fora do que lista,
 // busca ou conta sessões.
@@ -15,6 +15,9 @@ export function listedRows<T extends AggSession[] | undefined>(rows: T): T {
   return out as T;
 }
 
-/** Conversa da bancada só se acompanha: o que muda a sessão ou a pasta dela mudaria a medida. */
-export const isBenchSession = (rows: readonly AggSession[], serverId: string, name: string) =>
-  !!rows.find((r) => r.serverId === serverId && r.name === name)?.bench_env;
+/** Conversa da bancada só se acompanha: o que muda a sessão ou a pasta dela mudaria a medida. Sem a linha e antes da
+ *  primeira lista do servidor não dá para saber, e vale como da bancada até ela chegar. */
+export function isBenchSession({ rows, byServer }: { rows: readonly AggSession[]; byServer?: readonly ServerBucket[] }, serverId: string, name: string) {
+  const row = rows.find((r) => r.serverId === serverId && r.name === name);
+  return row ? !!row.bench_env : !!byServer?.some((b) => b.server.id === serverId && !b.loaded);
+}

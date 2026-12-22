@@ -231,7 +231,7 @@ const EFFORTS = new Map<string, () => string>(Object.entries({
 /** "esforço alto"; nível desconhecido sai como veio. */
 export const benchEffort = (level: string | null) => (level ? m.bench_mobile_effort({ nivel: EFFORTS.get(level)?.().toLowerCase() ?? level }) : '');
 
-/** "hoje às 17:42" ou "16/12 21:44". */
+/** Hoje, só a hora; noutro dia, dia, mês e hora. */
 export function benchWhen(ts: number, now = new Date()): string {
   const at = new Date(ts * 1000);
   const time = at.toLocaleTimeString(intlLocale(), { hour: '2-digit', minute: '2-digit' });

@@ -216,7 +216,7 @@ describe('andamento', () => {
   const paced = execs(one('c1', 'a', 'done', 200), one('c1', 'b', 'done', 300), one('c2', 'a', 'failed', 900));
 
   it('as sem nota já estão nas prontas, e o que falta sai do tempo das que terminaram', () => {
-    // 11 na fila × 250 s + o que resta da que anda há 50 s.
+    // As da fila pela média das prontas, mais o que resta da que anda.
     expect(benchLiveText(run(), paced, 4050)).toEqual({
       done: 12, total: 24, progress: 0.5, ready: m.bench_mobile_ready_many({ feitas: '12', total: '24' }),
       left: m.bench_mobile_left({ tempo: benchElapsed(11 * 250 + 200) }), spent: m.bench_mobile_spent({ gasto: 'US$ 17,78', previsto: 'US$ 30,50' }),

@@ -128,6 +128,9 @@ pub(crate) fn verdict(report: &Report, category: Option<&str>) -> Verdict {
         time_b: None,
         repeat_cost_usd: 0.0,
     };
+    if report.dropped_unread {
+        return out;
+    }
     let Some(&(first, first_mean)) = ranked.first() else { return out };
     let alone = side(first);
     (out.a, out.mean_a) = (Some(first.to_owned()), Some(tenth(first_mean)));
@@ -287,7 +290,15 @@ mod tests {
             suspect_tests: Vec::new(),
             leak_suspects: Vec::new(),
             unreadable: Vec::new(),
+            dropped_unread: false,
         }
+    }
+
+    #[test]
+    fn without_knowing_who_was_dropped_there_is_no_verdict() {
+        let known = report(&[("1", "back", Some(90.0), Some(40.0)), ("2", "back", Some(80.0), Some(30.0))]);
+        assert_eq!(verdict(&known, None).kind, Kind::Win);
+        assert_eq!(verdict(&Report { dropped_unread: true, ..known }, None).kind, Kind::None);
     }
 
     #[test]

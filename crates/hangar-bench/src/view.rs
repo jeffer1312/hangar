@@ -165,9 +165,9 @@ pub(crate) fn read_exec_events(events_file: &Path) -> BTreeMap<String, ExecEvent
                 }
             }
             Some("failed") => entry.last_error = event["error"].as_str().map(str::to_owned),
-            // O agente nem trabalhou: a sessão aberta nesta tentativa não gastou nada.
+            // O agente nem trabalhou: sem uso na conversa, a sessão aberta nesta tentativa não gastou nada.
             Some("start_failed") => {
-                if entry.since_ts.is_some_and(|since| entry.opened.last().is_some_and(|(opened, ..)| *opened >= since)) {
+                if event["spent"] != true && entry.since_ts.is_some_and(|since| entry.opened.last().is_some_and(|(opened, ..)| *opened >= since)) {
                     entry.opened.pop();
                 }
             }
@@ -176,7 +176,8 @@ pub(crate) fn read_exec_events(events_file: &Path) -> BTreeMap<String, ExecEvent
         if ends_attempt(&event) {
             entry.since_ts = None;
             entry.crashed = event["phase"] == "panic";
-        } else if entry.since_ts.is_none() && !matches!(event["event"].as_str(), Some("recorded")) {
+        // A limpeza da cópia vem depois do fim: não é tentativa nova.
+        } else if entry.since_ts.is_none() && event["phase"] != "cleanup" && !matches!(event["event"].as_str(), Some("recorded")) {
             entry.since_ts = Some(ts);
             entry.crashed = false;
         }
@@ -487,7 +488,7 @@ pub(crate) fn exec_detail(root: &Path, run: &Value, run_id: &str, exec_id: &str,
 
 #[cfg(test)]
 mod tests {
-    use super::{leaked, run_ids, token_total};
+    use super::{leaked, read_exec_events, run_ids, token_total};
     use serde_json::json;
 
     #[test]
@@ -499,6 +500,33 @@ mod tests {
             std::fs::write(run_dir.join("run.json"), run.to_string()).unwrap();
         }
         assert_eq!(run_ids(dir.path()), ["nova", "antiga", "velha"]);
+    }
+
+    /// A partida que falhou só segue na conta com uso na conversa, e a limpeza que falha depois do fim não reabre a tentativa.
+    #[test]
+    fn a_failed_start_counts_only_when_it_spent_and_a_late_cleanup_opens_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("events.jsonl");
+        let line = |exec: &str, event: &str, ts: f64, extra: serde_json::Value| {
+            let mut line = json!({"event": event, "exec_id": exec, "ts": ts});
+            line.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            line.to_string()
+        };
+        let lines: Vec<String> = [("livre", false), ("gasta", true)]
+            .into_iter()
+            .flat_map(|(exec, spent)| {
+                [
+                    line(exec, "copy_ready", 1.0, json!({})),
+                    line(exec, "session_opened", 2.0, json!({"session": "s", "transcript": "/t"})),
+                    line(exec, "start_failed", 3.0, json!({"error": "x", "spent": spent})),
+                    line(exec, "failed", 4.0, json!({"phase": "cleanup", "error": "x"})),
+                ]
+            })
+            .collect();
+        std::fs::write(&file, lines.join("\n")).unwrap();
+        let events = read_exec_events(&file);
+        assert_eq!((events["livre"].opened.len(), events["gasta"].opened.len()), (0, 1));
+        assert_eq!((events["livre"].since_ts, events["gasta"].since_ts), (None, None));
     }
 
     #[test]

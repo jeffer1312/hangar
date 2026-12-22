@@ -904,11 +904,13 @@ async fn release_approved(st: &Arc<AppState>, id: String, reason: &str) {
 async fn send_card(routes: &Routes, id: &str, session: &str) -> Result<Value, Error> {
     let st = &routes.st;
     let target = super::suggest::session_target(st, session).await.map_err(Error::invalid)?;
-    let (id, asked) = (id.to_owned(), target.clone());
-    let card = with_store(st, move |store| store.begin_send(&id, Some(&asked))).await?;
+    // Antes de o cartão virar `approved`: a consulta interrompida não o deixa incerto sem nada ter saído.
+    let refused = super::suggest::refuse_bench(st, &target).await;
+    let id = id.to_owned();
+    let card = with_store(st, move |store| store.begin_send(&id, Some(&target))).await?;
     st.assistant.mark_changed();
     // Nada saiu: o cartão volta a aberto com o motivo, que num erro da rota viraria "dados inválidos".
-    if let Err(refusal) = super::suggest::refuse_bench(st, &target).await {
+    if let Err(refusal) = refused {
         let reason = refusal.split_once(": ").map_or(refusal.as_str(), |(_, reason)| reason).to_owned();
         return Ok(json!(finish_card(st, &card, CardState::Open, Some(reason)).await.unwrap_or_else(|card| card)));
     }
