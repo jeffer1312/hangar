@@ -47,6 +47,7 @@ vi.mock('./AgentNumberAnimation', () => ({ AgentNumberAnimation: () => null, Age
 vi.mock('./RenameSuggestionAnimation', () => ({ RenameSuggestionAnimation: () => null }));
 vi.mock('./CodexActivityAnimation', () => ({ CodexActivityAnimation: () => null }));
 vi.mock('./CompactIdleAnimation', () => ({ CompactIdleAnimation: () => null }));
+vi.mock('./WorkingOrbAnimation', () => ({ WorkingOrbAnimation: () => null }));
 vi.mock('./AutoReportAnimation', () => ({ AutoReportAnimation: () => null }));
 vi.mock('./HideFromListAnimation', () => ({ HideFromListAnimation: () => null }));
 vi.mock('./SleepHiddenAnimation', () => ({ SleepHiddenAnimation: () => null }));
