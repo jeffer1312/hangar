@@ -4,7 +4,7 @@ use super::{Activity, ActivityTask, AgentRun, Item, ShellRun, Task, TaskStatus, 
     active_tasks_slot, command_label, fold_tasks, has_open_tasks, is_agent_call, is_page_call, is_task_call, joins_thinking, loose_id,
     task_status, tool_key, whole_list, word_after, shown_agent_id, agent_run, codex_agent_identity,
     is_codex_agent_spawn, is_codex_agent_followup, GROUP_MIN};
-use crate::api::dto::ChatEvent;
+use crate::api::dto::{ChatEvent, ChatEventExt as _};
 
 /// A região anterior a `from` conserva linhas e conteúdo, não apenas os eventos.
 #[derive(Clone, Copy, Debug)]
@@ -37,6 +37,10 @@ pub struct Incremental {
     /// Um evento comum fecha a sequência estrutural anterior, mesmo que sua linha seja deduplicada.
     frontier: usize,
     segments: Vec<usize>,
+    /// Mensagem que não aparece, por evento: lida de novo a cada trecho refeito.
+    hidden: Vec<bool>,
+    /// A última mensagem, à vista ou escondida.
+    last_spoken: Option<usize>,
     starts: Vec<usize>,
     ids: Vec<String>,
     seen: HashSet<String>,
@@ -77,6 +81,11 @@ impl Incremental {
 
     pub fn cursor(&self) -> usize { self.cursor }
 
+    /// Nenhuma mensagem veio depois da chamada, nem uma escondida, que também abre ou fecha o turno.
+    pub fn nothing_said_after(&self, call: usize) -> bool { self.last_spoken.is_none_or(|last| call > last) }
+
+    pub fn is_hidden(&self, event: usize) -> bool { self.hidden.get(event) == Some(&true) }
+
     pub fn update(&mut self, events: &[ChatEvent], stable: usize, view: View) -> Delta {
         let previous_len = self.items.len();
         let full = self.view != Some(view) || self.children_dirty || stable < self.cursor || events.len() < self.cursor;
@@ -99,7 +108,12 @@ impl Incremental {
         self.agents_dirty = false;
         for (i, event) in events.iter().enumerate().skip(self.cursor) {
             self.segments.push(self.frontier);
-            if event.is_progress_update() || !matches!(event.kind.as_str(), "tool_use" | "tool_result" | "thinking") {
+            let hidden = super::hidden_message(event, view, &self.known_children);
+            self.hidden.push(hidden);
+            if event.kind == "assistant_msg" || event.kind == "user_msg" && !event.queued() { self.last_spoken = Some(i); }
+            // Mensagem escondida não fecha a sequência: o grupo passa por cima dela.
+            if (event.is_progress_update() || !matches!(event.kind.as_str(), "tool_use" | "tool_result" | "thinking"))
+                && !hidden {
                 self.frontier = i + 1;
             }
             if event.kind == "tool_use" {
@@ -217,6 +231,7 @@ impl Incremental {
                 "tool_use" if !thinking.is_empty() && joins_thinking(view.thinking, event.tool_name.as_deref()) => { thinking.push(i); continue; }
                 _ => {}
             }
+            if self.hidden[i] { continue; }
             flush_thinking(&mut thinking, &mut items);
             if event.kind == "tool_use" {
                 let tool = Tool { call: i, result: self.paired.get(&i).copied() };
@@ -228,9 +243,7 @@ impl Incremental {
                 continue;
             }
             flush_run(&mut run, &mut items);
-            if !super::hidden_message(event, view, &self.known_children) {
-                items.push((i, if event.kind == "tool_result" { Item::Orphan(i) } else { Item::Event(i) }));
-            }
+            items.push((i, if event.kind == "tool_result" { Item::Orphan(i) } else { Item::Event(i) }));
         }
         flush_run(&mut run, &mut items);
         flush_thinking(&mut thinking, &mut items);

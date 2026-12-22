@@ -64,13 +64,14 @@ describe('preferência do aparelho', () => {
 describe('item do menu "⋯"', () => {
   it('sessão sem mod nenhum (faixa vazia ou só o nó engine, sem painel): sem item', () => {
     expect(itemModsCelular(false, null, 0)).toBeNull();
+    expect(itemModsCelular(false, { type: 'Box', children: [] }, 0)).toBeNull();
     expect(itemModsCelular(false, { type: 'engine', ref: 1 } as never, 0)).toBeNull();
   });
 
   it('com faixa ou painel, no celular: item com a contagem de painéis; no desktop, nunca', () => {
-    expect(itemModsCelular(false, { type: 'Box', children: [] }, 0)).toEqual({ paineis: 0 });
+    expect(itemModsCelular(false, { type: 'Box', children: ['CI'] }, 0)).toEqual({ paineis: 0 });
     expect(itemModsCelular(false, null, 3)).toEqual({ paineis: 3 });
-    expect(itemModsCelular(true, { type: 'Box', children: [] }, 3)).toBeNull();
+    expect(itemModsCelular(true, { type: 'Box', children: ['CI'] }, 3)).toBeNull();
   });
 
   it('rótulo é o destino da troca, com a contagem quando oculto', () => {

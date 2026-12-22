@@ -429,3 +429,8 @@ fn default_state() -> String {
 fn default_tracked() -> bool {
     true
 }
+
+/// A resposta final da filha ligada volta sozinha a quem a abriu; Pi, omp e Kimi não têm esse retorno.
+pub fn reply_returns_to_parent(provider: &str) -> bool {
+    matches!(provider, "claude" | "claude-headless" | "codex" | "antigravity")
+}

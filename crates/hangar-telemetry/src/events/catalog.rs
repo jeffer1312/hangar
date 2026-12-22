@@ -380,7 +380,7 @@ pub const WARN_CODES: &[&str] = &[
     "prewarm_confiar_pasta", "provider_catalog_refresh_failed", "provider_config_dir_unavailable",
     "provider_input_ready_timeout", "provider_kimi_turn_unknown", "psmux_direct_mismatch", "psmux_orphan_dismiss_failed",
     "psmux_orphan_found", "push_finished_row_missing", "push_finished_scan_failed", "push_memory_corrupt",
-    "push_memory_unreadable", "push_quiet_hours", "push_sweep_panicked", "python_restart", "queue_commands_left",
+    "push_memory_unreadable", "push_parent_unreadable", "push_quiet_hours", "push_sweep_panicked", "python_restart", "queue_commands_left",
     "queue_commands_unreadable", "queue_confirm_failed", "queue_feed_crashed", "queue_feed_disabled", "queue_io",
     "queue_lease_unlock_failed", "queue_line_skipped", "queue_panel_unreadable", "queue_projection_failed",
     "queue_read_failed", "queue_start_unreadable", "quick_renewal_backoff", "quota_account_lock_failed",

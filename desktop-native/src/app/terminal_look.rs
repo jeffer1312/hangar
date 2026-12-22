@@ -622,6 +622,9 @@ impl Hangar {
     /// seguidos somam numa linha cinza que abre no clique, rodando ou com erro, como no Claude Code; edição nunca fica
     /// escondida.
     pub(super) fn render_terminal_group(&mut self, row: &str, tools: &[Tool], cx: &mut Context<Self>) -> AnyElement {
+        // O `ToolSearch` que deu certo só carrega ferramentas: sem sair daqui, partia a dobra em duas. Sozinho, ele continua à vista.
+        let shown: Vec<Tool> = tools.iter().filter(|t| !super::capsule_look::is_hidden_tool(&self.chat.events, **t, |_| false)).copied().collect();
+        let tools: &[Tool] = if shown.is_empty() { tools } else { &shown };
         // Uma classificação por chamada e por quadro: o parse do comando não se repete no laço nem no título.
         let servers: &[String] = self.selected.as_ref().map_or(&[], |s| s.plugin_tool_servers.as_slice());
         let kinds: Vec<Option<FoldKind>> = tools.iter().map(|t| {

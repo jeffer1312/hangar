@@ -4913,7 +4913,7 @@ impl Hangar {
                 let notice = finished_unless_replied(self.system_notifications.advance(&state.state, received_at), replied);
                 if self.history_installed && self.chat_online && self.system_notifications.finished.is_some() && !window.is_window_active() {
                     if let (Some(message), Some(session), Some(prefs)) = (notice, &self.selected, &self.system_notifications.prefs) {
-                        if !prefs.suppressed(&session.name, chrono::Local::now().time()) && !self.night_quiet(&self.open_server(), &session.name) {
+                        if !prefs.suppressed(&session.name, chrono::Local::now().time()) && !self.night_quiet(&self.open_server(), &session.name) && !self.speaks_through_parent(session, message) {
                             let (title, body) = (format!("Hangar · {}", session.name), tr(message));
                             self.runtime.spawn_blocking(move || show_system_notification(&title, &body));
                         }
@@ -6584,7 +6584,7 @@ impl Hangar {
         let items = self.prefix_items().len();
         let cap_live_last = items > 0
             && matches!(self.conversation.items.get(items - 1),
-                Some(Item::Group { tools, .. }) if tools.first().is_some_and(|t| self.running(t.call))
+                Some(Item::Group { tools, .. }) if tools.last().is_some_and(|t| self.running(t.call))
                     && conversation::has_visible_thinking(&self.chat.events, tools));
         let has_live_thinking = !self.chat.live_thinking.trim().is_empty();
         let absorbs_live = cap_live_last && has_live_thinking;
@@ -6682,8 +6682,9 @@ impl Hangar {
                 self.row_assets.push(row_patch::RowAssets::of(item, events, &self.conversation.paired));
             }
             if rebuilt.is_some_and(|delta| delta.full) { self.last_message = None; }
-            if let Some(i) = events[stable..].iter().rposition(|e| e.kind == "assistant_msg" || e.kind == "user_msg" && !e.queued()) {
-                self.last_message = Some(stable + i);
+            if let Some(i) = (stable..events.len()).rfind(|&i| !self.conversation.is_hidden(i)
+                && (events[i].kind == "assistant_msg" || events[i].kind == "user_msg" && !events[i].queued())) {
+                self.last_message = Some(i);
             }
         }
         let rewritten: Vec<(usize, String)> = ids.iter().enumerate().filter_map(|(i, id)| {
@@ -7195,7 +7196,7 @@ impl Hangar {
     // Sem resultado só é "em execução" enquanto a sessão trabalha e nenhuma mensagem veio depois. Agente rodando é
     // "em execução" até o fim real, mesmo com a sessão ociosa.
     fn running(&self, call: usize) -> bool {
-        self.conversation.pinned.contains(&call) || self.chat.state.state == "working" && self.last_message.is_none_or(|last| call > last)
+        self.conversation.pinned.contains(&call) || self.chat.state.state == "working" && self.conversation.nothing_said_after(call)
     }
 
     /// A linha de trabalhando fica sob a última linha quando não absorvida pela barra única do rodapé,
@@ -11614,6 +11615,9 @@ impl Hangar {
                     let cite_offer = self.render_cite_offer(window, cx);
                     let coord_float = self.render_coordination_float(window, cx);
                     let has_coord_float = coord_float.is_some();
+                    // A pílula surgiu com a conversa parada no fim: sem isto a última linha ficava atrás dela até outro redesenho.
+                    if has_coord_float && !self.coord_float.reserved { self.follow_bottom_grew(coordination_float::PILL_RESERVE); }
+                    self.coord_float.reserved = has_coord_float;
                     content = content.child(div().relative().flex_1().min_h_0().flex().flex_col()
                         // A seleção numa resposta oferece "Citar" ao soltar o mouse.
                         .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| this.selection_released(event, window, cx)))
@@ -11622,7 +11626,7 @@ impl Hangar {
                         .child(page_card::Paint::edge(&self.pages.paint, true))
                         .child(list(self.list_state.clone(), move |i, window, cx| {
                             view.update(cx, |this, cx| this.render_row(i, window, cx)).unwrap_or_else(|_| div().into_any_element())
-                        }).flex_1().min_h_0().when(has_coord_float, |el| el.pb(px(46.))))
+                        }).flex_1().min_h_0().when(has_coord_float, |el| el.pb(px(coordination_float::PILL_RESERVE))))
                         .child(page_card::Paint::edge(&self.pages.paint, false))
                         .child(self.wheel_layer(cx))
                         .children(self.render_rail(cx))

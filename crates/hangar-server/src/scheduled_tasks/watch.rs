@@ -643,6 +643,14 @@ async fn handle_notify_owner(st: &Arc<AppState>, name: &str, req: Request) -> Re
         Ok(None) => return refuse(StatusCode::NOT_FOUND, "erro_sessao_inexistente", "a sessão não existe"),
         Err(e) => return refuse(StatusCode::SERVICE_UNAVAILABLE, e.code, e.detail),
     };
+    // `resolved` só fecha um pedido antigo: não avisa ninguém.
+    if parsed.kind != Some(crate::owner_ask::Kind::Resolved) && crate::coordination_beta::speaks_through_parent(st, name, crate::coordination_beta::ChildNotice::Ending).await {
+        return refuse(
+            StatusCode::CONFLICT,
+            "notify_owner_linked_child",
+            "esta sessão é filha de uma coordenadora, e só a coordenadora avisa o dono. Ponha o pedido ou o resultado na sua resposta final, que volta sozinha para ela, ou mande agora com a tool `send`",
+        );
+    }
     let key = crate::dictation::rename_suggestion::key_of(st, name, row.lifecycle_id.as_deref()).await;
     let scheduled = st.scheduled_tasks.tracker.snapshot().iter().any(|run| run.session_name == name || key.as_deref() == Some(run.session_key.as_str()));
     let reason = clean_reason(parsed.reason.as_deref().or(parsed.message.as_deref()));

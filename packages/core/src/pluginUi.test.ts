@@ -31,7 +31,14 @@ describe('isEmptyBand', () => {
   it('trata ausência e o marcador do engine como faixa vazia', () => {
     expect(isEmptyBand(null)).toBe(true);
     expect(isEmptyBand({ type: 'engine' })).toBe(true);
-    expect(isEmptyBand({ type: 'Box', children: [] })).toBe(false);
+    expect(isEmptyBand({ type: 'Box', children: [] })).toBe(true);
+    expect(isEmptyBand({ type: 'Box', children: [null, { type: 'Text', children: [' '] }] })).toBe(true);
+    expect(isEmptyBand({ type: 'Box', children: [{ type: 'Text', children: [0] }] })).toBe(false);
+    expect(isEmptyBand({ type: 'Box', props: { borderStyle: 'round' }, children: [] })).toBe(false);
+    expect(isEmptyBand({ type: 'Box', children: [{ type: 'Raster', props: {} }] })).toBe(false);
+    for (const mark of ['inverse', 'underline', 'strikethrough']) {
+      expect(isEmptyBand({ type: 'Box', children: [{ type: 'Text', props: { [mark]: true }, children: ['   '] }] })).toBe(false);
+    }
   });
 });
 
