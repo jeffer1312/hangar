@@ -325,7 +325,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   (`<trava>.server`): a biblioteca normal e a de teste nunca compilam juntas. Subagente só confere
   (`cargo-pinned check -p <crate>`): na worktree dele, build ou teste do servidor recompila o workspace
   inteiro e segura a fila. Na sessão principal, os testes dos arquivos mexidos rodam uma vez, antes do push; o build, com pedido do dono
-  ([motivo](#build-e-teste-na-máquina-do-dono-21122026)). Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
+  ([motivo](#build-e-teste-na-máquina-do-dono-21122026)). Em sessão de agente, o próprio `cargo-pinned` recusa o segundo
+  `check` do `hangar-server` da mesma entrega e o `check` dele com os testes; repete se falhou ou depois do push, e
+  `HANGAR_CHECK_AUTORIZADO=<motivo>` libera, só com pedido do dono. Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
   de folga (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos. O `MemoryHigh` fica num
   escopo do systemd do usuário igual ao livre menos a folga (mínimo 4 GB), preso à unidade de quem chamou (`BindsTo`) para
   não sobreviver a ela segurando a trava. Escopo que não abre compila de novo sem teto.
@@ -587,6 +589,11 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   cada mudança, e isso continua fora: antes do push, teste só para reproduzir defeito relatado ou a pedido. Suíte
   inteira, de crate ou de pacote, `scripts/verificar-local`, build e subir servidor ou app seguem no CI ou com pedido,
   que vale para aquele turno; o agente não oferece compilar.
+- **O check do servidor ganhou trava (22/12/2026).** A regra "uma vez, no fim" só estava escrita: uma sessão fez 14
+  checks numa manhã, 8 com o `hangar-server`, e com `--tests`, que compila o servidor duas vezes. A trava fica no
+  `cargo-pinned`, e não no hook de um agente, para valer em qualquer agente e na máquina de quem mais trabalha no
+  projeto. Entrega é o que há entre dois pushes da branch: o registro guarda a branch e o commit dela no `origin`. O
+  terminal de uma pessoa não é limitado, nem o teste filtrado. O `cargo` chamado direto escapa.
 - **O que fica descoberto.** O CI do PR não roda Rust nem PowerShell no Windows (só no push da `main` e da `beta`)
   nem os `scripts/test-*` que só o `verificar-local` chama. O autor escreve isso no PR quando o diff toca neles.
 
