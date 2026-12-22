@@ -538,20 +538,27 @@ impl OpenFacts for LocalFacts {
 
     fn codex_choice(&self, home: Option<&str>, model: Option<&str>, effort: Option<&str>, tier: Option<ServiceTier>)
         -> Result<(), CodexCatalogError> {
-        let models = match model {
-            None => Vec::new(),
-            Some(_) => {
-                let home = home.map(PathBuf::from).unwrap_or_else(|| self.env().codex_default.clone());
-                match self.runtime.block_on(self.models.get(&self.accounts, &self.slots, "codex", &home, false)) {
-                    Ok((models, _)) => models,
-                    Err(code) => {
-                        let detail = format!("Não foi possível consultar o catálogo da conta selecionada ({code}).");
-                        return Err(if code == "dictation_catalog_refused" { CodexCatalogError::Refused(detail) } else { CodexCatalogError::Unavailable(detail) });
-                    }
-                }
+        let tier = tier.map(ServiceTier::name);
+        let check = |models: &[Value]| crate::dictation::catalog::validate(models, model, effort, tier);
+        if model.is_none() { return check(&[]).map_err(CodexCatalogError::Invalid); }
+        let home = home.map(PathBuf::from).unwrap_or_else(|| self.env().codex_default.clone());
+        let read = |fresh| self.runtime.block_on(self.models.get(&self.accounts, &self.slots, "codex", &home, fresh)).map_err(|code| {
+            let detail = format!("Não foi possível consultar o catálogo da conta selecionada ({code}).");
+            if code == "dictation_catalog_refused" { CodexCatalogError::Refused(detail) } else { CodexCatalogError::Unavailable(detail) }
+        });
+        let (models, raw) = read(false)?;
+        let Err(first) = check(&models) else { return Ok(()) };
+        // `raw` só vem do HTTP, que é a lista da conta. O app-server sem rede responde com a embutida, sem os modelos novos.
+        if !raw.is_empty() { return Err(CodexCatalogError::Invalid(first)); }
+        tracing::info!(detail = %first, "escolha recusada pela lista de modelos do Codex; relendo a lista");
+        match read(true) {
+            Ok((models, _)) => check(&models).map_err(CodexCatalogError::Invalid),
+            // Sem a releitura vale a recusa da primeira lista: catálogo fora do ar deixaria abrir a escolha recusada.
+            Err(error) => {
+                tracing::warn!(?error, "a releitura da lista de modelos do Codex falhou; vale a primeira recusa");
+                Err(CodexCatalogError::Invalid(first))
             }
-        };
-        crate::dictation::catalog::validate(&models, model, effort, tier.map(ServiceTier::name)).map_err(CodexCatalogError::Invalid)
+        }
     }
 
     fn account_mode(&self, config_dir: Option<&str>) -> Result<Option<String>, String> {
