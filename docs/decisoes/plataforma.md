@@ -10377,7 +10377,8 @@ conversa e a marca "Esperando você" sumiu enquanto ele respondia. Ele escolheu 
 - **Resposta digitada no terminal** com a mãe trabalhando é procurada na conversa a cada 10 s enquanto houver recado guardado; sem isso
   o pedido só se fecharia quando ela parasse.
 - **O `/clear` não descarta.** O recado entra na conversa nova, como a resposta de filha que chega depois dele. Outra sessão com o
-  nome se reconhece pela conversa e pela vida (`lifecycle_id`) diferentes ao mesmo tempo, no mesmo agente.
+  nome se reconhece pela conversa e pela vida (`lifecycle_id`) diferentes ao mesmo tempo, no mesmo agente; o recado acompanha a
+  identidade da mãe a cada volta, e o `/clear` seguido de reabrir não passa por outra sessão.
 - **Mudar de máquina não leva o pedido do `notify_owner`**, e os recados seguem na hora para o destino. As opções em letras vão na
   conversa e continuam segurando lá.
 - **Lista indisponível guarda.** Sem saber se a mãe espera, o recado fica, e a entrega confere quando a lista volta.

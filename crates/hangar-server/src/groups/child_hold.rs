@@ -55,6 +55,11 @@ struct Parent { provider: String, conversation: Option<String>, life: Option<Str
 impl Parent {
     fn of(row: &SessionRow) -> Self { Self { provider: row.provider.clone(), conversation: sid_of(row), life: row.lifecycle_id.clone() } }
 
+    /// O que a linha ainda não sabe fica como estava.
+    fn refreshed(&self, now: &Self) -> Self {
+        Self { provider: now.provider.clone(), conversation: now.conversation.clone().or_else(|| self.conversation.clone()), life: now.life.clone().or_else(|| self.life.clone()) }
+    }
+
     /// Outra sessão com o nome. O `/clear` troca só a conversa, reabrir troca só a vida, e a troca de agente muda o provedor.
     fn replaced_by(&self, row: &SessionRow) -> bool {
         let differ = |a: &Option<String>, b: &Option<String>| a.is_some() && b.is_some() && a != b;
@@ -160,8 +165,8 @@ pub(crate) async fn hold(st: &AppState, parent: &str, text: &str, automatic: boo
 
 /// O id da linha do recado na fila da sessão: o dele, ou o de uma nova tentativa (`operation`).
 pub(crate) fn queued_as(rows: &Value, id: &str) -> String {
-    let ids = rows.as_array().into_iter().flatten().filter_map(|row| row["id"].as_str());
-    ids.into_iter().find(|entry| entry.strip_prefix(id).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))).unwrap_or(id).to_owned()
+    let ids = rows.as_array().map(Vec::as_slice).unwrap_or_default().iter().filter(|row| row["desistiu"] != true).filter_map(|row| row["id"].as_str());
+    ids.rev().find(|entry| entry.strip_prefix(id).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))).unwrap_or(id).to_owned()
 }
 
 /// Pelo id em qualquer mãe: ela pode ter mudado de nome no meio da entrega. `waiting`: só o que ainda não está saindo.
@@ -243,17 +248,32 @@ fn drop_held(dir: &Path, parent: &str, diag: &crate::diag::DiagClient, code: &'s
 
 fn moved_to(st: &AppState, parent: &str) -> Option<String> { st.state.runtime.get()?.moved_to(parent) }
 
-fn rename(dir: &Path, old: &str, new: &str) -> io::Result<bool> {
+fn rename(dir: &Path, old: &str, new: &str, pick: impl Fn(&Held) -> bool) -> io::Result<bool> {
     update(dir, |store| {
-        let held = store.remove(old)?;
-        store.entry(new.to_owned()).or_default().extend(held);
+        let (moved, kept): (Vec<Held>, Vec<Held>) = store.remove(old)?.into_iter().partition(|item| pick(item));
+        if moved.is_empty() { return None; }
+        store.insert(old.to_owned(), kept);
+        store.entry(new.to_owned()).or_default().extend(moved);
         Some(())
+    }).map(|done| done.is_some())
+}
+
+/// Quem a mãe é agora, nos recados que são dela: o `/clear` seguido de reabrir trocaria os dois sinais e pareceria outra sessão.
+fn refresh(dir: &Path, name: &str, now: &Parent) -> io::Result<bool> {
+    update(dir, |store| {
+        let mut changed = false;
+        for item in store.get_mut(name)? {
+            let next = item.parent.refreshed(now);
+            changed |= next != item.parent;
+            item.parent = next;
+        }
+        changed.then_some(())
     }).map(|done| done.is_some())
 }
 
 pub(crate) async fn renamed(st: &AppState, old: &str, new: &str) {
     let (dir, old, to) = (st.hangar_dir.clone(), old.to_owned(), new.to_owned());
-    if let Err(error) = blocking(move || rename(&dir, &old, &to)).await {
+    if let Err(error) = blocking(move || rename(&dir, &old, &to, |_| true)).await {
         failed(st, new, "child_hold_store_failed", "recados guardados não seguiram o nome novo da sessão", &kind(&error));
     }
 }
@@ -291,9 +311,9 @@ fn step(row: Option<&SessionRow>, doubt: Duration) -> Step {
 }
 
 /// O nome novo da mãe que perdeu o antigo: a mesma conversa noutra linha.
-fn follow(rows: &[SessionRow], held: &[Held]) -> Option<String> {
+fn follow(rows: &[SessionRow], parent: &str, held: &[&Held]) -> Option<String> {
     let conversation = held.iter().rev().find_map(|item| item.parent.conversation.as_deref())?;
-    rows.iter().find(|row| sid_of(row).as_deref() == Some(conversation)).map(|row| row.name.clone())
+    rows.iter().find(|row| row.name != parent && sid_of(row).as_deref() == Some(conversation)).map(|row| row.name.clone())
 }
 
 /// A mãe abriu outra pergunta desde a volta.
@@ -353,21 +373,29 @@ impl Releaser {
             let row = rows.iter().find(|row| row.name == parent);
             let to = match row { Some(_) => None, None => moved_to(st, &parent) };
             if to.is_none() {
-                let replaced = row.filter(|row| held.iter().any(|item| item.parent.replaced_by(row)));
-                if row.is_none() || replaced.is_some() {
-                    if let Some(name) = follow(&rows, &held) {
+                // Com o nome noutra sessão, só os recados da antiga saem daqui.
+                let astray: Vec<&Held> = held.iter().filter(|item| row.is_none_or(|row| item.parent.replaced_by(row))).collect();
+                if !astray.is_empty() {
+                    let current = row.cloned();
+                    if let Some(name) = follow(&rows, &parent, &astray) {
                         let (dir, old) = (st.hangar_dir.clone(), parent.clone());
-                        if let Err(error) = blocking(move || rename(&dir, &old, &name)).await {
+                        if let Err(error) = blocking(move || rename(&dir, &old, &name, |item| current.as_ref().is_none_or(|row| item.parent.replaced_by(row)))).await {
                             failed(st, &parent, "child_hold_store_failed", "recados guardados não seguiram o nome novo da sessão", &kind(&error));
                         }
                         continue;
                     }
-                    if let Some(row) = replaced.cloned() {
+                    if let Some(row) = current {
                         let (dir, name, diag) = (st.hangar_dir.clone(), parent, st.diag.clone());
                         let _ = tokio::task::spawn_blocking(move || drop_held(&dir, &name, &diag, "child_hold_name_reused", |item| !item.parent.replaced_by(&row))).await;
                         continue;
                     }
                     if fallen(st, &parent) { self.doubt.remove(&parent); continue; }
+                }
+                if let Some(now) = row.map(Parent::of).filter(|now| held.iter().any(|item| item.parent.refreshed(now) != item.parent)) {
+                    let (dir, name) = (st.hangar_dir.clone(), parent.clone());
+                    if let Err(error) = blocking(move || refresh(&dir, &name, &now)).await {
+                        failed(st, &parent, "child_hold_store_failed", "a identidade da sessão não foi atualizada nos recados guardados", &kind(&error));
+                    }
                 }
                 let doubt = if row.is_none_or(unread) {
                     let since = self.doubt.entry(parent.clone()).or_insert((now, row.is_none()));
@@ -549,10 +577,13 @@ mod tests {
         let row = |name: &str, jsonl: &str| -> SessionRow { serde_json::from_value(json!({"name": name, "provider": "claude", "state": "idle", "jsonl": jsonl})).unwrap() };
         park(dir.path(), "mae", held("a"), true).unwrap();
         let store = read(dir.path()).unwrap();
-        assert_eq!(follow(&[row("x", "/p/c2.jsonl")], &store["mae"]), None);
-        assert_eq!(follow(&[row("x", "/p/c2.jsonl"), row("nova", "/p/c1.jsonl")], &store["mae"]).as_deref(), Some("nova"));
-        assert!(rename(dir.path(), "mae", "nova").unwrap());
-        assert_eq!((ids(dir.path(), "mae"), ids(dir.path(), "nova")), (vec![], vec!["a".to_owned()]));
+        let held_now: Vec<&Held> = store["mae"].iter().collect();
+        assert_eq!(follow(&[row("x", "/p/c2.jsonl")], "mae", &held_now), None);
+        assert_eq!(follow(&[row("mae", "/p/c1.jsonl")], "mae", &held_now), None, "o próprio nome não é nome novo");
+        assert_eq!(follow(&[row("x", "/p/c2.jsonl"), row("nova", "/p/c1.jsonl")], "mae", &held_now).as_deref(), Some("nova"));
+        park(dir.path(), "mae", held("b"), true).unwrap();
+        assert!(rename(dir.path(), "mae", "nova", |item| item.id == "a").unwrap());
+        assert_eq!((ids(dir.path(), "mae"), ids(dir.path(), "nova")), (vec!["b".to_owned()], vec!["a".to_owned()]));
     }
 
     #[test]
@@ -562,7 +593,7 @@ mod tests {
         releaser.refused.insert("a".into(), 0);
         let again = releaser.operation("a");
         assert_ne!(again, "a");
-        assert_eq!(queued_as(&json!([{"id": "ab"}, {"id": again}]), "a"), again, "o cancelamento acha a linha da nova tentativa");
+        assert_eq!(queued_as(&json!([{"id": "a", "desistiu": true}, {"id": "ab"}, {"id": again}]), "a"), again, "o cancelamento acha a linha da nova tentativa");
         assert_eq!(queued_as(&json!([{"id": "ab"}]), "a"), "a");
         assert_eq!(releaser.operation("b"), "b");
     }
@@ -578,6 +609,16 @@ mod tests {
         assert!(!replaced("claude", Some("/p/c1.jsonl"), Some("k:2")), "reaberta");
         assert!(!replaced("codex", Some("/p/c2.jsonl"), Some("k:2")), "troca de agente");
         assert!(!replaced("claude", None, Some("k:2")), "conversa ainda desconhecida");
+    }
+
+    #[test]
+    fn a_clear_followed_by_a_reopen_is_still_the_same_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        park(dir.path(), "mae", held("a"), true).unwrap();
+        let row = |jsonl: &str, life: &str| -> SessionRow { serde_json::from_value(json!({"name": "mae", "provider": "claude", "state": "idle", "jsonl": jsonl, "lifecycle_id": life})).unwrap() };
+        assert!(refresh(dir.path(), "mae", &Parent::of(&row("/p/c2.jsonl", "k:1"))).unwrap());
+        assert!(!refresh(dir.path(), "mae", &Parent::of(&row("/p/c2.jsonl", "k:1"))).unwrap(), "sem mudança, nada é gravado");
+        assert!(!read(dir.path()).unwrap()["mae"][0].parent.replaced_by(&row("/p/c2.jsonl", "k:2")));
     }
 
     #[test]
