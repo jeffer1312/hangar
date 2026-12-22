@@ -255,7 +255,7 @@ pub const MOBILE_SCREENS: &[&str] = &[
     "archive", "assistant", "assistant-start", "config", "config.advanced", "config.aparencia", "config.api-keys", "config.assistant", "config.attachments", "config.atualizacoes",
     "config.bench", "config.beta", "config.cofre", "config.company", "config.contas", "config.convidados", "config.geral", "config.group", "config.harnesses", "config.integrations",
     "config.jev", "config.limit-switch", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call", "config.memoria-note", "config.memoria-place", "config.memoria-team-access",
-    "config.memoria-calls", "config.memoria-how", "config.memoria-machines", "config.memoria-project", "config.memoria-run", "config.memoria-search", "config.memoria-writer",
+    "config.memoria-calls", "config.memoria-folders", "config.memoria-how", "config.memoria-machines", "config.memoria-outside", "config.memoria-project", "config.memoria-run", "config.memoria-search", "config.memoria-writer",
     "config.memoria.ajustes", "config.memoria.gasto", "config.memoria.projetos", "config.memoria.sonho", "config.notifications",
     "config.orchestration", "config.orchestration-history", "config.placement", "config.plugin", "config.plugins",
     "config.resource-catalog", "config.scheduled-tasks", "config.sessions", "config.shared-config", "config.shortcuts",

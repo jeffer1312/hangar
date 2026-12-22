@@ -9,12 +9,14 @@ import type { DreamProgress, DreamProject, DreamStatus, Server } from '@hangar/c
 const api = vi.hoisted(() => ({
   config: vi.fn(), status: vi.fn(), runs: vi.fn(), events: vi.fn(), start: vi.fn(), stop: vi.fn(),
   settings: vi.fn(), places: vi.fn(), stats: vi.fn(), activity: vi.fn(), sync: vi.fn(),
+  putConfig: vi.fn(), putProject: vi.fn(), roots: vi.fn(), scan: vi.fn(),
 }));
 const router = vi.hoisted(() => ({ push: vi.fn(), navigate: vi.fn(), dismissTo: vi.fn() }));
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
   getDreamConfig: api.config, getDreamStatus: api.status, getDreamRuns: api.runs, openDreamEvents: api.events, startDream: api.start, stopDream: api.stop,
   memorySettings: api.settings, memoryPlaces: api.places, memoryStats: api.stats, memoryActivity: api.activity, memoryPlace: () => ({ sync: api.sync }),
+  putDreamConfig: api.putConfig, putDreamProject: api.putProject, getRootsForServer: api.roots, scanDirForServer: api.scan,
 }));
 vi.mock('expo-router', () => ({
   useRouter: () => router, useIsFocused: () => true, useFocusEffect: (run: () => void | (() => void)) => useEffect(run, [run]),
@@ -35,22 +37,32 @@ vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAvoidingView:
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {}, deleteItemAsync: async () => {} }));
 vi.mock('../../stores/sessions', () => ({ useSessions: () => [] }));
 vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
-vi.mock('../../ui/Sheet', () => ({ Sheet: ({ open, children }: { open?: boolean; children: ReactNode }) => (open === false ? null : createElement('aside', null, children)) }));
+// Como a folha de verdade: ao terminar de fechar, avisa quem a abriu.
+vi.mock('../../ui/Sheet', () => ({ Sheet: ({ open, children, onDismiss }: { open?: boolean; children: ReactNode; onDismiss?: () => void }) => {
+  useEffect(() => { if (open === false) onDismiss?.(); }, [open]);
+  return open === false ? null : createElement('aside', null, children);
+} }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
 vi.mock('../../ui/haptics', () => ({ haptic: { selection: vi.fn(), success: vi.fn(), error: vi.fn(), light: vi.fn() } }));
 
 import { dreamErrorText } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
+import { toast } from '../../ui/Toast';
 import { MemoryDreamTab } from './MemoryDreamTab';
+import { MemoryFoldersPage } from './MemoryFoldersPage';
 import { MemoryLayout } from './MemoryLayout';
 import { MemoryProvider } from './MemoryModel';
+import { MemoryOutsidePage } from './MemoryOutsidePage';
 import { MemoryProjectsTab } from './MemoryProjectsTab';
 import { MEMORY_ROUTES } from './memoryRoutes';
 
 const server: Server = { id: 's1', label: 'A', baseUrl: 'https://a.test', token: 't' };
-const project = (id: string, enabled: boolean): DreamProject => ({
+const dreamConfig = { enabled: true, api_key: '', hour: '03:00', project_cap_usd: 1, month_cap_usd: null, machine: '', user_memory: false,
+  new_projects_enabled: false, new_projects_mode: 'key', this_machine: 'm1' };
+const project = (id: string, enabled: boolean, extra: Partial<DreamProject> = {}): DreamProject => ({
   id, name: id, machines: [], new_sessions: null, enabled, mode: 'key', last_dream_at: null, last_cost_usd: 0, last_run_id: null, last_error: null, needs_confirm: false,
+  ...extra,
 });
 const status = (projects: DreamProject[], extra: Partial<DreamStatus> = {}): DreamStatus => ({
   private_memory: true, projects, month: { month: '', key_usd: 0, account_usd: 0 }, running: null, suggestions: [], last_round_at: null, ...extra,
@@ -66,6 +78,8 @@ let container: HTMLDivElement;
 let emit: (progress: DreamProgress | null) => void;
 const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
 const show = (Tab: ComponentType) => act(async () => { root.render(createElement(MemoryProvider, null, createElement(Tab))); await settle(); });
+/** Tela empilhada: fora do provedor das abas, como na rota dela. */
+const open = (Page: ComponentType) => act(async () => { root.render(createElement(Page)); await settle(); });
 const live = (progress: DreamProgress | null) => act(async () => { emit(progress); await settle(); });
 const button = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 const press = async (label: string) => {
@@ -75,8 +89,7 @@ const press = async (label: string) => {
 
 beforeEach(() => {
   for (const f of [...Object.values(api), ...Object.values(router)]) f.mockReset();
-  api.config.mockResolvedValue({ enabled: true, api_key: '', hour: '03:00', project_cap_usd: 1, month_cap_usd: null, machine: '', user_memory: false,
-    new_projects_enabled: false, new_projects_mode: 'key', this_machine: 'm1' });
+  api.config.mockResolvedValue(dreamConfig);
   api.status.mockResolvedValue(status([project('a', true), project('b', false)]));
   api.runs.mockResolvedValue({ runs: [] });
   api.events.mockImplementation((_server: Server, onEvent: typeof emit) => { emit = onEvent; return { onerror: null, close: () => {} }; });
@@ -109,6 +122,103 @@ it('Projetos mostra a lista assim que o Sonho responde', async () => {
   await show(MemoryProjectsTab);
   expect(button('a')?.getAttribute('aria-checked')).toBe('true');
   expect(button('b')?.getAttribute('aria-checked')).toBe('false');
+});
+
+describe('pastas de projetos', () => {
+  const [a, b] = ['/home/eu/Projetos', '/home/eu/promedico'];
+  const removeLabel = (folder: string) => m.dream_folders_remove_label({ folder });
+  beforeEach(() => {
+    api.config.mockResolvedValue({ ...dreamConfig, project_folders: [a, b] });
+    api.putConfig.mockImplementation(async (_server: Server, patch: object) => ({ ...dreamConfig, ...patch }));
+  });
+
+  it('tirar manda a lista inteira sem ela, e a próxima mudança parte do que foi aceito mesmo sem releitura', async () => {
+    await open(MemoryFoldersPage);
+    api.config.mockRejectedValue(new Error('rede caiu'));
+    await press(removeLabel('Projetos'));
+    expect(api.putConfig).toHaveBeenLastCalledWith(server, { project_folders: [b] });
+    expect(button(removeLabel('Projetos'))).toBeNull();
+    await press(removeLabel('promedico'));
+    expect(api.putConfig).toHaveBeenLastCalledWith(server, { project_folders: [] });
+    expect(container.textContent).toContain(m.dream_folders_empty());
+  });
+
+  it('adicionar sugere as pastas dos projetos, e tocar numa manda a lista inteira', async () => {
+    api.config.mockResolvedValue({ ...dreamConfig, project_folders: [a] });
+    api.status.mockResolvedValue(status([project('p1', false, { path: `${b}/p1` }), project('p2', false, { path: `${b}/p2` }), project('p3', false, { path: `${a}/p3` })]));
+    await open(MemoryFoldersPage);
+    await press(m.dream_folders_add());
+    expect(container.querySelectorAll('aside button')).toHaveLength(2);
+    await press(`promedico. ${m.dream_folders_count({ folder: '~/promedico', n: 2 })}`);
+    expect(api.putConfig).toHaveBeenCalledWith(server, { project_folders: [a, b] });
+    expect(container.querySelector('aside')).toBeNull();
+    expect(api.roots).not.toHaveBeenCalled();
+  });
+
+  it('procurar outra pasta fecha as sugestões, busca na máquina que sonha e manda a lista inteira', async () => {
+    const dreamer: Server = { id: 's2', label: 'B', baseUrl: 'https://b.test', token: 't' };
+    useServers.setState({ servers: [server, dreamer], activeId: server.id, ready: true });
+    api.config.mockImplementation(async (s: Server) => ({ ...dreamConfig, machine: 'm2', this_machine: s.id === 's2' ? 'm2' : 'm1',
+      project_folders: s.id === 's2' ? [a] : [] }));
+    api.roots.mockResolvedValue([{ name: 'eu', path: '/home/eu' }]);
+    api.scan.mockResolvedValue({ entries: [{ name: 'promedico', path: b, is_git: false, has_claude_md: false }] });
+    await open(MemoryFoldersPage);
+    await press(m.dream_folders_add());
+    // Sem sugestão, a folha tem só a busca.
+    expect(container.querySelectorAll('aside button')).toHaveLength(1);
+    await press(m.dream_folders_search());
+    await act(settle);
+    expect(container.querySelectorAll('aside')).toHaveLength(1);
+    expect(api.roots.mock.calls.map(([s]) => s)).toEqual([dreamer]);
+    await press('promedico');
+    expect(api.putConfig).toHaveBeenCalledWith(dreamer, { project_folders: [a, b] });
+  });
+
+  it('pasta recusada pelo servidor mostra o motivo e a lista fica como estava', async () => {
+    api.putConfig.mockRejectedValue(Object.assign(new Error('422'), { status: 422, code: 'dream_invalid_config', envelope: { params: { field: 'project_folders' } } }));
+    await open(MemoryFoldersPage);
+    await press(removeLabel('Projetos'));
+    expect(toast.erro).toHaveBeenLastCalledWith(m.dream_folders_invalid());
+    expect(button(removeLabel('Projetos'))).not.toBeNull();
+  });
+
+  it('com o Sonho rodando, avisa e trava tirar e adicionar', async () => {
+    await open(MemoryFoldersPage);
+    await live(round({ status: 'reading', calls_done: 0 }));
+    expect(container.textContent).toContain(m.mobile_memory_dream_running_note());
+    expect(button(removeLabel('Projetos'))!.disabled).toBe(true);
+    expect(button(m.dream_folders_add())!.disabled).toBe(true);
+  });
+
+  it('"Fora destas pastas" começa pelos de mais notas, e a releitura muda o número sem trocar a ordem', async () => {
+    api.status.mockResolvedValue(status(['a', 'b', 'c'].map((id) => project(`memory:${id}`, false, { name: id, outside: true }))));
+    const places = (counts: Record<string, number>) => ({ layers: [], team: { drafts: 0, orgs: [] },
+      projects: Object.entries(counts).map(([id, count]) => ({ id, label: id, dir: `/${id}`, count })) });
+    const order = () => [...container.querySelectorAll('[role="switch"]')].map((e) => e.getAttribute('aria-label'));
+    api.places.mockResolvedValue(places({ a: 2, b: 9, c: 9 }));
+    await open(MemoryOutsidePage);
+    expect(order()).toEqual(['b', 'c', 'a']);
+    api.places.mockResolvedValue(places({ a: 50, b: 9, c: 9 }));
+    // Servidor com objeto novo na lista: a página relê.
+    await act(async () => { useServers.setState({ servers: [{ ...server }] }); await settle(); });
+    expect(container.textContent).toContain(m.mobile_memory_notes_many({ n: '50' }));
+    expect(order()).toEqual(['b', 'c', 'a']);
+  });
+
+  it('"Fora destas pastas" mostra só os de fora desligados, com as notas, e ligar tira da lista', async () => {
+    const outside = (enabled: boolean) => status([project('dentro', false, { folder: a }), project('memory:k', enabled, { name: 'tmp', outside: true }),
+      project('ligado', true, { outside: true })]);
+    api.status.mockResolvedValue(outside(false));
+    api.places.mockResolvedValue({ layers: [], team: { drafts: 0, orgs: [] }, projects: [{ id: 'k', label: 'tmp', dir: '/k', count: 272 }] });
+    api.putProject.mockImplementation(async () => { api.status.mockResolvedValue(outside(true)); return { ok: true }; });
+    await open(MemoryOutsidePage);
+    expect(container.querySelectorAll('[role="switch"]')).toHaveLength(1);
+    expect(container.textContent).toContain(m.mobile_memory_notes_many({ n: '272' }));
+    await press('tmp');
+    expect(api.putProject).toHaveBeenCalledWith(server, 'memory:k', { enabled: true });
+    expect(button('tmp')).toBeNull();
+    expect(container.textContent).toContain(m.dream_folders_outside_empty());
+  });
 });
 
 describe('ação do topo do Sonho', () => {

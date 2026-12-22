@@ -18,6 +18,8 @@ pub(super) struct DreamUi {
     pub(super) filter: super::projects::DreamFilter,
     pub(super) open: Option<String>,
     pub(super) all_projects: bool,
+    /// "Fora destas pastas" aberto.
+    pub(super) outside: bool,
     /// Todas as rodadas lidas na aba Gasto, e não só as primeiras.
     pub(super) all_rounds: bool,
     /// Horário, tetos e chave como estavam: a troca confirmada vira o aviso no pé da janela.

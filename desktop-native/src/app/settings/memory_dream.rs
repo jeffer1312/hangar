@@ -44,6 +44,9 @@ pub(in crate::app::settings) struct Config {
     /// Quem revê as notas antes do Claude; com ele, o modelo do Sonho só entra se esse falhar.
     #[serde(default)]
     pub(in crate::app::settings) first_writer: Option<String>,
+    /// As pastas de projetos escolhidas, com o caminho da máquina que sonha; `None` = servidor que não as guarda.
+    #[serde(default)]
+    pub(in crate::app::settings) project_folders: Option<Vec<String>>,
 }
 
 impl Config {
@@ -78,6 +81,11 @@ pub(in crate::app::settings) struct Project {
     /// A pasta que o registro da memória lembra; só aparece quando dois projetos têm o mesmo nome.
     #[serde(default)]
     pub(in crate::app::settings) path: Option<String>,
+    /// A pasta escolhida em que ele mora; `outside` = há pasta escolhida e ele não está em nenhuma.
+    #[serde(default)]
+    pub(in crate::app::settings) folder: Option<String>,
+    #[serde(default)]
+    pub(in crate::app::settings) outside: bool,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -309,6 +317,8 @@ pub(super) struct DreamPage {
     inputs: Vec<(Field, Entity<InputState>)>,
     /// "Filtrar projetos" da lista do Sonho.
     pub(in crate::app::settings) search: Entity<InputState>,
+    /// A dica posta no campo por último: a troca do texto redesenha a página.
+    search_hint: String,
     _subscriptions: Vec<Subscription>,
     /// A rodada no ar (pelo `events` da máquina que sonha) e a última que acabou com a página aberta.
     pub(in crate::app::settings) progress: Option<Progress>,
@@ -455,6 +465,7 @@ impl DreamPage {
             failed: None,
             inputs,
             search,
+            search_hint: String::new(),
             _subscriptions: subscriptions,
             progress: None,
             finished: None,
@@ -1044,6 +1055,44 @@ impl DreamPage {
         cx.notify();
     }
 
+    /// As pastas de projetos gravam na máquina que sonha: os caminhos são de lá. A resposta é guardada e o estado relido,
+    /// porque é ele que diz quem ficou fora. Reusa a chave "config" do andamento.
+    pub(in crate::app::settings) fn save_folders(&mut self, folders: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.contains(NEW_PROJECTS) || !self.busy.insert("config".into()) {
+            return;
+        }
+        self.failed.take_if(|f| *f == "config");
+        let machine = self.dreamer_slot().and_then(|n| self.targets[n].api.as_ref().map(Api::identity));
+        let api = self.dreamer_api();
+        let body = json!({ "project_folders": folders });
+        run(
+            &self.runtime,
+            async move { parse::<Config>(api.server_send(reqwest::Method::PUT, &["dream", "config"], Some(body), 20).await) },
+            window,
+            cx,
+            move |this, result, window, cx| {
+                this.busy.remove("config");
+                match result {
+                    Ok(config) => {
+                        if let Some(slot) = this.slot_now(machine.as_deref()) {
+                            this.store_config(slot, config);
+                        }
+                        this.load(window, cx);
+                    }
+                    Err(error) => {
+                        this.failed = Some("config".into());
+                        // Só as pastas foram no pedido: a recusa da configuração é delas.
+                        let invalid = error.code.as_deref() == Some("dream_invalid_config");
+                        let text = if invalid { t("dream_folders_invalid") } else { failure_text(&error) };
+                        window.push_notification(Notification::error(text), cx);
+                    }
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
     /// Modelo e esforço gravam na máquina que sonha: é ela que os usa. Reusa a chave "config" do andamento.
     pub(in crate::app::settings) fn save_claude(&mut self, change: super::private_memory::ClaudeChange, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy.contains(NEW_PROJECTS) {
@@ -1170,6 +1219,21 @@ impl DreamPage {
 
     /// A máquina que sonha, com a credencial dela: as rodadas da semana vêm de lá.
     pub(super) fn dreamer(&self) -> Api { self.dreamer_api() }
+
+    /// O nome da máquina que sonha, para o seletor de pasta.
+    pub(super) fn dreamer_label(&self) -> String {
+        let slot = self.dreamer_slot().or_else(|| self.targets.iter().position(|t| t.active));
+        slot.map(|n| self.targets[n].label.clone()).unwrap_or_default()
+    }
+
+    /// A dica de "Filtrar projetos", com quantos a lista tem.
+    pub(super) fn show_search_hint(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_hint == text {
+            return;
+        }
+        self.search_hint = text.clone();
+        self.search.update(cx, |input, cx| input.set_placeholder(text, window, cx));
+    }
 
     /// Notas novas da rodada que acabou com a página aberta.
     pub(super) fn finished_new_notes(&self) -> Option<usize> {
@@ -2109,6 +2173,18 @@ mod tests {
         assert_eq!(parse(serde_json::json!({})).new_projects(), None);
         assert_eq!(parse(serde_json::json!({ "new_projects_enabled": true })).new_projects(), None);
         assert_eq!(parse(serde_json::json!({ "new_projects_enabled": true, "new_projects_mode": "account" })).new_projects(), Some((true, "account")));
+    }
+
+    #[test]
+    fn the_folders_of_an_older_server_are_absent_and_not_empty() {
+        let folders = |extra: serde_json::Value| {
+            let mut body = serde_json::json!({ "enabled": true, "hour": "01:00", "project_cap_usd": 1.0, "month_cap_usd": null });
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<Config>(body).unwrap().project_folders
+        };
+        assert_eq!(folders(serde_json::json!({})), None);
+        assert_eq!(folders(serde_json::json!({ "project_folders": [] })), Some(Vec::new()));
+        assert_eq!(folders(serde_json::json!({ "project_folders": ["/srv/a"] })), Some(vec!["/srv/a".to_owned()]));
     }
 
     #[test]

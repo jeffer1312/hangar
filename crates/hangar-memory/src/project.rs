@@ -3,7 +3,7 @@
 
 mod origin;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,9 @@ use crate::{Error, fingerprint};
 type Bindings = BTreeMap<String, String>;
 
 const PROJECTS_REGISTRY: &str = ".hangar-projects.json";
+/// Até onde a varredura das pastas escolhidas desce, e quantos repositórios ela consulta no Git.
+const SCAN_DEPTH: usize = 3;
+const SCAN_REPOS: usize = 512;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct ProjectRecord {
@@ -453,6 +456,106 @@ fn write_registry(
     reject_symlink(&path)?;
     let data = serde_json::to_vec_pretty(registry).map_err(|_| Error::Unavailable)?;
     atomic_write(&path, &data)?;
+    Ok(())
+}
+
+/// Projetos do registro ainda sem pasta; as camadas nunca têm uma.
+///
+/// # Errors
+/// Retorna erro se a raiz de memória for inválida ou inacessível.
+pub fn missing_paths(memory_root: &Path) -> Result<BTreeSet<String>, Error> {
+    let private = crate::settings::private_root(memory_root)?;
+    Ok(read_registry(&private)?
+        .into_iter()
+        .filter(|(id, rec)| rec.path.is_none() && crate::layer::Layer::from_id(id).is_none())
+        .map(|(id, _)| id)
+        .collect())
+}
+
+/// A pasta de cada projeto procurado e o que a varredura não conseguiu ler.
+#[derive(Debug, Default)]
+pub struct FolderScan {
+    pub paths: BTreeMap<String, String>,
+    pub failed: Vec<PathBuf>,
+    pub truncated: bool,
+}
+
+/// Procura em `folders` os repositórios dos projetos `wanted`, com o mesmo id e a mesma pasta que uma
+/// sessão aberta neles gravaria. Só lê: roda fora da trava da memória, porque chama o Git por repositório.
+pub fn scan_folders(memory_root: &Path, folders: &[String], wanted: &BTreeSet<String>) -> FolderScan {
+    let mut scan = FolderScan::default();
+    let mut seen = HashSet::new();
+    let mut repos = 0;
+    let mut queue: VecDeque<(PathBuf, usize)> = folders.iter().map(|folder| (folder.into(), 0)).collect();
+    while let Some((dir, depth)) = queue.pop_front() {
+        if scan.paths.len() == wanted.len() {
+            break;
+        }
+        if !seen.insert(dir.clone()) {
+            continue;
+        }
+        if fs::symlink_metadata(dir.join(".git")).is_ok() {
+            if repos == SCAN_REPOS {
+                scan.truncated = true;
+                break;
+            }
+            repos += 1;
+            match resolve(memory_root, &dir) {
+                Ok(id) if !wanted.contains(&id) || scan.paths.contains_key(&id) => {}
+                Ok(id) => match hint_from_cwd(&dir).1 {
+                    Some(path) => {
+                        scan.paths.insert(id, path);
+                    }
+                    None => scan.failed.push(dir.clone()),
+                },
+                Err(_) => scan.failed.push(dir.clone()),
+            }
+        }
+        if depth == SCAN_DEPTH {
+            continue;
+        }
+        match subfolders(&dir) {
+            Ok(children) => queue.extend(children.into_iter().map(|child| (child, depth + 1))),
+            Err(_) => scan.failed.push(dir),
+        }
+    }
+    scan
+}
+
+fn subfolders(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        // O tipo da entrada não segue atalho: pasta apontada por um fica de fora.
+        if entry.file_type()?.is_dir() && !name.starts_with('.') && name != "node_modules" && name != "target" {
+            out.push(entry.path());
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Grava as pastas achadas só nos registros que existem e continuam sem uma.
+///
+/// # Errors
+/// Retorna erro se o registro não puder ser lido ou gravado.
+pub fn fill_paths(memory_root: &Path, paths: &BTreeMap<String, String>) -> Result<(), Error> {
+    let private = crate::settings::private_root(memory_root)?;
+    let mut registry = read_registry(&private)?;
+    let mut changed = false;
+    for (id, rec) in &mut registry {
+        if rec.path.is_none()
+            && let Some(path) = paths.get(id)
+        {
+            rec.path = Some(path.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        write_registry(&private, &registry)?;
+    }
     Ok(())
 }
 

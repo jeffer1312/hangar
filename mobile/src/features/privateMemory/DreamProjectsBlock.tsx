@@ -3,9 +3,9 @@ import { Pressable, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 import {
-  DREAM_FIRST_PAGE, DREAM_MODES, DREAM_MORE_PAGE, boldParts, dreamAllSummary, dreamDoneText, dreamErrorText, dreamLastText, dreamModeLabel,
-  dreamRowState, newDreamProjectsText, putDreamConfig, putDreamProject, putDreamProjects, sharedDreamNames, tildePath, visibleDreamProjects,
-  withDreamChanges, type DreamConfigPatch, type DreamFilter, type DreamMode, type DreamProject, type DreamProjectsPatch,
+  DREAM_FIRST_PAGE, DREAM_MODES, DREAM_MORE_PAGE, boldParts, dreamAllSummary, dreamDoneText, dreamErrorText, dreamFolderNames, dreamLastText,
+  dreamModeLabel, dreamRowState, intlLocale, isDreaming, newDreamProjectsText, putDreamConfig, sharedDreamNames, splitDreamProjects,
+  tildePath, visibleDreamProjects, type DreamConfigPatch, type DreamFilter, type DreamMode, type DreamProject,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
@@ -13,7 +13,9 @@ import { haptic } from '../../ui/haptics';
 import { Toggle, usePalette } from '../assistant/AssistantPageParts';
 import type { Dream } from '../dream/useDream';
 import { ChoiceSheet, useSheet } from './MemorySheets';
-import { Foot, Group, LinkRow, SearchBox, Seg, StateRow, Switch } from './pageParts';
+import { MEMORY_ROUTES } from './memoryRoutes';
+import { Foot, Group, LinkRow, Row, SearchBox, Seg, StateRow, Switch, Value } from './pageParts';
+import { useProjectChanges } from './useProjectChanges';
 
 type NewProjects = Pick<DreamConfigPatch, 'new_projects_enabled' | 'new_projects_mode'>;
 type Payer = { of: 'all' } | { of: 'new' } | { of: 'one'; project: DreamProject };
@@ -29,32 +31,19 @@ export function DreamProjectsBlock({ d }: { d: Dream }) {
   const [filter, setFilter] = useState<DreamFilter>('all');
   const [query, setQuery] = useState('');
   const [shown, setShown] = useState(DREAM_FIRST_PAGE);
-  // Mudança otimista até a releitura do servidor; falhou, some e a lista volta ao valor real.
-  const [changes, setChanges] = useState<Record<string, DreamProjectsPatch>>({});
+  const { projects, change } = useProjectChanges(d);
   const [newDraft, setNewDraft] = useState<NewProjects | null>(null);
-  // Qual envio é dono de cada mudança otimista: a resposta de um envio velho não apaga a de um mais novo.
-  const seq = useRef(0);
-  const owner = useRef<Record<string, number>>({});
+  // Como em `useProjectChanges`: qual envio é dono da mudança otimista e quantas leituras havia quando ele respondeu.
+  const newSeq = useRef(0);
   const newOwner = useRef(0);
-  // Mudança que o servidor aceitou fica até a primeira leitura que deu certo depois dela: releitura que falhou não
-  // desfaz a gravação. `wrote` = leituras feitas quando a gravação respondeu.
-  const confirmed = useRef<Record<string, { token: number; wrote: number }>>({});
   const newConfirmed = useRef<{ token: number; wrote: number } | null>(null);
   const { status, config, dreamer, busy, reads } = d;
-  const projects = useMemo(() => withDreamChanges(status?.projects ?? [], changes), [status, changes]);
+  const { main, outside } = useMemo(() => splitDreamProjects(projects), [projects]);
   const shared = useMemo(() => sharedDreamNames(projects), [projects]);
   const { visible, all, ids } = useMemo(() => {
-    const list = visibleDreamProjects(projects, filter, query);
+    const list = visibleDreamProjects(main, filter, query);
     return { visible: list, all: dreamAllSummary(list), ids: list.map((x) => x.id) };
-  }, [projects, filter, query]);
-  useEffect(() => {
-    const done = Object.entries(confirmed.current).filter(([id, c]) => owner.current[id] !== c.token || reads.current > c.wrote);
-    if (!done.length) return;
-    const drop = done.filter(([id, c]) => owner.current[id] === c.token).map(([id]) => id);
-    for (const [id] of done) delete confirmed.current[id];
-    for (const id of drop) delete owner.current[id];
-    if (drop.length) setChanges((c) => { const out = { ...c }; for (const id of drop) delete out[id]; return out; });
-  }, [status, reads]);
+  }, [main, filter, query]);
   useEffect(() => {
     const c = newConfirmed.current;
     if (!c) return;
@@ -65,48 +54,9 @@ export function DreamProjectsBlock({ d }: { d: Dream }) {
   }, [config, reads]);
   if (!status || !config) return null;
 
-  const change = (ids: string[], next: DreamProjectsPatch, done?: string) => {
-    if (!dreamer || busy || !ids.length) return;
-    const token = ++seq.current;
-    const before = ids.map((id) => [id, changes[id], owner.current[id]] as const);
-    for (const id of ids) owner.current[id] = token;
-    setChanges((c) => { const out = { ...c }; for (const id of ids) out[id] = { ...out[id], ...next }; return out; });
-    let sent = false;
-    let wrote = 0;
-    let applied = 0;
-    const save = async () => {
-      sent = true;
-      try { return await (ids.length === 1 ? putDreamProject(dreamer, ids[0], next) : putDreamProjects(dreamer, ids, next)); }
-      catch (e) { applied = (e as { applied?: number }).applied ?? 0; throw e; }
-      finally { wrote = reads.current; }
-    };
-    void d.act(save, done).then((ok) => {
-      // Recusada por outra ação em curso: nada foi gravado, volta o que estava antes deste toque.
-      if (!sent) haptic.error();
-      // Gravados: o lote inteiro, ou o começo dele quando parou no meio. Sem leitura nova depois da gravação, eles
-      // ficam como o servidor aceitou; com ela, a lista já traz o que ele gravou.
-      const saved = new Set(sent ? (ok ? ids : ids.slice(0, applied)) : []);
-      const waiting = reads.current <= wrote;
-      const mine = before.filter(([id]) => owner.current[id] === token);
-      const held = (id: string) => saved.has(id) && waiting;
-      const keep = (prev: DreamProjectsPatch | undefined, prevOwner: number | undefined) => !sent && !!prev && prevOwner !== undefined;
-      for (const [id, prev, prevOwner] of mine) {
-        if (held(id)) confirmed.current[id] = { token, wrote };
-        else if (keep(prev, prevOwner)) owner.current[id] = prevOwner!; else delete owner.current[id];
-      }
-      setChanges((c) => {
-        const out = { ...c };
-        for (const [id, prev, prevOwner] of mine) {
-          if (held(id)) continue;
-          if (keep(prev, prevOwner)) out[id] = prev!; else delete out[id];
-        }
-        return out;
-      });
-    });
-  };
   const changeNew = (next: NewProjects) => {
     if (!dreamer || busy) return;
-    const token = ++seq.current;
+    const token = ++newSeq.current;
     const before = [newDraft, newOwner.current] as const;
     newOwner.current = token;
     setNewDraft((draft) => ({ ...draft, ...next }));
@@ -122,19 +72,20 @@ export function DreamProjectsBlock({ d }: { d: Dream }) {
   };
 
   const filtered = filter !== 'all' || !!query.trim();
-  // Servidor sem os campos de projetos novos: a linha não aparece. Sem projeto ainda, só ela e a dica.
+  // Servidor sem os campos de projetos novos ou de pastas: a linha de cada um não aparece. Sem projeto ainda, só elas e a dica.
   const hasNew = typeof config.new_projects_enabled === 'boolean';
-  const hasProjects = status.projects.length > 0;
-  if (!hasNew && !hasProjects) return <StateRow text={m.mobile_memory_dream_empty_on()} />;
+  const folders = config.project_folders;
+  const hasProjects = main.length > 0;
+  if (!hasNew && !status.projects.length) return <StateRow text={m.mobile_memory_dream_empty_on()} />;
   const newOn = newDraft?.new_projects_enabled ?? config.new_projects_enabled;
   const newMode = newDraft?.new_projects_mode ?? config.new_projects_mode ?? 'key';
   const page = visible.slice(0, shown);
   const rest = visible.length - page.length;
   const live = d.progress ?? d.finished;
-  // O servidor recusa qualquer mudança nos projetos enquanto a rodada anda.
-  const running = !!status.running || !!d.progress;
+  const running = isDreaming(d);
   const allTitle = !filtered ? m.mobile_memory_dream_all_title() : visible.length === 1 ? m.mobile_memory_dream_all_filtered_one()
     : m.mobile_memory_dream_all_filtered({ n: visible.length });
+  const foldersText = folders?.length ? dreamFolderNames(folders) : m.dream_folders_none();
   const picking = payer.value;
   const picked = !picking ? null : picking.of === 'all' ? { title: allTitle, mode: all.mode, pick: (mode: DreamMode) => change(ids, { mode }, dreamDoneText({ mode }, ids.length)) }
     : picking.of === 'new' ? { title: m.mobile_memory_dream_new_title(), mode: newMode, pick: (mode: DreamMode) => changeNew({ new_projects_mode: mode }) }
@@ -144,6 +95,10 @@ export function DreamProjectsBlock({ d }: { d: Dream }) {
   return (
     <View style={styles.block}>
       {running ? <Foot>{m.mobile_memory_dream_running_note()}</Foot> : null}
+      {folders ? <Group>
+        <Row icon="Folder" accent title={m.dream_folders_title()} description={foldersText} label={`${m.dream_folders_title()}. ${foldersText}`} chevron
+          right={folders.length ? null : <Value text={m.dream_folders_pick()} />} onPress={() => router.push(MEMORY_ROUTES.folders as never)} />
+      </Group> : null}
       <Group plain>
         {hasProjects ? <View style={styles.row}>
           <View style={styles.rowTexts}>
@@ -157,7 +112,7 @@ export function DreamProjectsBlock({ d }: { d: Dream }) {
         {hasNew ? <View style={styles.row}>
           <View style={styles.rowTexts}>
             <Text style={[styles.rowName, { color: p.ink }]}>{m.mobile_memory_dream_new_title()}</Text>
-            <Text style={[styles.rowLine, { color: p.ter }]}>{newDreamProjectsText(!!newOn)}</Text>
+            <Text style={[styles.rowLine, { color: p.ter }]}>{newDreamProjectsText(!!newOn, !!folders?.length)}</Text>
           </View>
           <PayPill name={m.mobile_memory_dream_new_title()} mode={newMode} disabled={running} onPress={() => payer.show({ of: 'new' })} />
           <Switch value={!!newOn} label={m.mobile_memory_dream_new_switch()} disabled={running} onChange={(on) => changeNew({ new_projects_enabled: on })} />
@@ -173,22 +128,35 @@ export function DreamProjectsBlock({ d }: { d: Dream }) {
           {page.map((x) => {
             const row = dreamRowState(live, x.id);
             // Com a rodada no ar (ou recém-acabada), a linha diz o que o sonho está fazendo com o projeto.
-            const line = row ? row.text : x.last_error ? dreamErrorText(x.last_error)
-              : x.enabled && !x.last_dream_at ? m.mobile_memory_dream_next_night() : dreamLastText(x.last_dream_at, x.last_cost_usd);
+            const line = row ? row.text : dreamLine(x);
             const error = row?.tone === 'error' || (!row && !!x.last_error);
             return <ProjectRow key={x.id} project={x} path={shared.has(x.name) && x.path ? tildePath(x.path) : ''} line={line} error={error} locked={running}
-              onOpen={() => router.push({ pathname: '/config/memoria-project', params: { id: x.id } } as never)}
               onPay={() => payer.show({ of: 'one', project: x })} onEnabled={(enabled) => change([x.id], { enabled })} />;
           })}
           {rest > 0 ? <LinkRow label={m.mobile_memory_dream_more({ n: rest })} onPress={() => setShown((n) => n + DREAM_MORE_PAGE)} /> : null}
         </Group> : <Text style={[styles.empty, { color: p.ter }]}>{filter === 'on' && !query.trim() ? m.mobile_memory_dream_empty_on() : m.mobile_memory_dream_empty()}</Text>}
-      </> : null}
-      {picked ? <ChoiceSheet open={payer.open} onClose={payer.close} onGone={payer.gone} title={`${m.dream_mode()}: ${picked.title}`}
-        options={DREAM_MODES.map((mode) => ({ id: mode, title: dreamModeLabel(mode), selected: mode === picked.mode,
-          subtitle: mode === 'account' ? m.mobile_memory_pay_subscription_hint() : m.mobile_memory_pay_api_hint() }))}
-        onPick={(mode) => picked.pick(mode as DreamMode)} /> : null}
+      </> : outside.length ? <Text style={[styles.empty, { color: p.ter }]}>{m.dream_folders_none_inside()}</Text> : null}
+      {folders?.length && outside.length && !query.trim() ? <Group plain>
+        <Row title={m.dream_folders_outside()} description={m.dream_folders_outside_hint()} chevron right={<Value text={outside.length.toLocaleString(intlLocale())} />}
+          label={`${m.dream_folders_outside()}. ${outside.length}`} onPress={() => router.push(MEMORY_ROUTES.outside as never)} />
+      </Group> : null}
+      {picked ? <PayerSheet sheet={payer} title={picked.title} mode={picked.mode} onPick={picked.pick} /> : null}
     </View>
   );
+}
+
+/** O último sonho do projeto, a falha dele ou que ele sonha na próxima noite. */
+export const dreamLine = (x: DreamProject) => (x.last_error ? dreamErrorText(x.last_error)
+  : x.enabled && !x.last_dream_at ? m.mobile_memory_dream_next_night() : dreamLastText(x.last_dream_at, x.last_cost_usd));
+
+/** Folha de quem paga: a chave de API ou a assinatura. */
+export function PayerSheet({ sheet, title, mode, onPick }: {
+  sheet: { open: boolean; close: () => void; gone: () => void }; title: string; mode: DreamMode | null; onPick: (mode: DreamMode) => void;
+}) {
+  return <ChoiceSheet open={sheet.open} onClose={sheet.close} onGone={sheet.gone} title={`${m.dream_mode()}: ${title}`}
+    options={DREAM_MODES.map((id) => ({ id, title: dreamModeLabel(id), selected: id === mode,
+      subtitle: id === 'account' ? m.mobile_memory_pay_subscription_hint() : m.mobile_memory_pay_api_hint() }))}
+    onPick={(id) => onPick(id as DreamMode)} />;
 }
 
 /** Quem paga: a pílula mostra a escolha e abre a folha para trocar. Sem `mode`, os projetos estão de jeitos diferentes. */
@@ -205,11 +173,13 @@ function PayPill({ name, mode, disabled, onPress }: { name?: string; mode: Dream
   );
 }
 
-/** Linha do projeto: nome (abre a tela dele), a pasta quando o nome se repete, o último sonho, quem paga e o interruptor. */
-function ProjectRow({ project, path, line, error, locked, onOpen, onPay, onEnabled }: {
-  project: DreamProject; path: string; line: string; error: boolean; locked: boolean; onOpen: () => void; onPay: () => void; onEnabled: (on: boolean) => void;
+/** Linha do projeto: nome (abre a tela dele), a pasta quando o nome se repete, a frase de baixo, quem paga e o interruptor. */
+export function ProjectRow({ project, path, line, error, locked, onPay, onEnabled }: {
+  project: DreamProject; path: string; line: string; error?: boolean; locked: boolean; onPay: () => void; onEnabled: (on: boolean) => void;
 }) {
   const p = usePalette();
+  const router = useRouter();
+  const onOpen = () => router.push({ pathname: '/config/memoria-project', params: { id: project.id } } as never);
   return (
     <View style={styles.row}>
       <Pressable onPress={onOpen} accessibilityRole="button" accessibilityLabel={[project.name, path, line].filter(Boolean).join('. ')}

@@ -215,6 +215,35 @@ describe('bloco Projetos que sonham', () => {
     expect(old.textContent).toBe('Nenhum projeto ligado ainda');
   });
 
+  it('com pastas escolhidas, a lista e o "Todos" ficam só com os de dentro e os ligados', async () => {
+    api.many.mockResolvedValue({ ok: true, changed: 2 });
+    const c = await show(fakeDream([project('dentro', false, { folder: '/home/eu/Projetos' }), project('ligado', true, { outside: true }),
+      project('fora', false, { outside: true })], { project_folders: ['/home/eu/Projetos', '/home/eu/promedico'], new_projects_enabled: false, new_projects_mode: 'key' }));
+    expect(byLabel(c, 'dentro')).toHaveLength(1);
+    expect(byLabel(c, 'ligado')).toHaveLength(1);
+    expect(byLabel(c, 'fora')).toHaveLength(0);
+    expect(c.textContent).toContain('1 de 2 sonham');
+    expect(c.textContent).toContain('entram desligados, só destas pastas');
+    await press(byLabel(c, 'Sonhar todos')[0]);
+    expect(api.many).toHaveBeenCalledWith(server, ['dentro', 'ligado'], { enabled: true });
+
+    await press(byLabel(c, 'Pastas de projetos. Projetos e promedico')[0]);
+    expect(api.push).toHaveBeenLastCalledWith('/config/memoria-folders');
+    await press(byLabel(c, 'Fora destas pastas. 1')[0]);
+    expect(api.push).toHaveBeenLastCalledWith('/config/memoria-outside');
+  });
+
+  it('sem pasta escolhida mostra tudo e oferece escolher; servidor antigo não mostra nada de pastas', async () => {
+    const c = await show(fakeDream([project('a', false), project('b', false)], { project_folders: [] }));
+    expect(c.textContent).toContain('0 de 2 sonham');
+    expect(c.textContent).toContain('nenhuma escolhida, a lista mostra tudo');
+    expect(c.textContent).toContain('Escolher');
+    expect(c.textContent).not.toContain('Fora destas pastas');
+
+    const old = await show(fakeDream([project('a', false)]));
+    expect(old.textContent).not.toContain('Pastas de projetos');
+  });
+
   it('"Projetos novos" grava na configuração e some com servidor que não conhece o campo', async () => {
     api.config.mockResolvedValue({});
     const old = await show(fakeDream([project('a', false)]));

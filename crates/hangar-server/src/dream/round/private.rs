@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Auth, Ctx, Limits, NoteCounts, Plan, ProjectState, Recorder, RunRecord, State, Status, budget,
+    AppState, Auth, Ctx, Limits, NoteCounts, Plan, ProjectState, Recorder, RunRecord, State, Status, budget,
     progress, run,
 };
 
@@ -93,59 +93,85 @@ fn layers_first(list: &mut [(String, String)]) {
     list.sort_by_key(|(id, _)| layer_of(id).is_none());
 }
 
-/// Sem escolha gravada, a camada segue o padrão dela e o projeto, a escolha dos projetos novos.
-pub(in crate::dream) fn unsaved(config: &Config, pid: &str) -> ProjectState {
+/// Os projetos do acervo e a pasta que o registro lembra de cada um.
+pub(in crate::dream) type Listed = BTreeMap<String, Option<String>>;
+
+/// Sem escolha gravada, a camada segue o padrão dela e o projeto, a escolha dos projetos novos, que só
+/// vale dentro das pastas escolhidas.
+pub(in crate::dream) fn unsaved(config: &Config, pid: &str, listed: &Listed) -> ProjectState {
     if layer_of(pid).is_some() {
         ProjectState::default()
     } else {
-        config.new_project()
+        config.new_project(listed.get(pid).and_then(Option::as_deref))
     }
 }
 
 /// A entrada gravada de `pid`, criada com a escolha de partida quando ainda não existe.
-fn entry_for<'a>(state: &'a mut State, config: &Config, pid: &str) -> &'a mut ProjectState {
+fn entry_for<'a>(state: &'a mut State, config: &Config, pid: &str, listed: &Listed) -> &'a mut ProjectState {
     state
         .projects
         .entry(pid.into())
-        .or_insert_with(|| unsaved(config, pid))
+        .or_insert_with(|| unsaved(config, pid, listed))
 }
 
 /// Projeto com o Sonho ligado: o gravado ou, sem escolha, o dos projetos novos. As camadas
 /// acompanham a beta: são revisadas enquanto algum projeto de `listed` (sem os pausados) for, salvo
 /// se o dono as desligou. O pausado congelado ligado não conta: ele não sonha.
-fn dreaming(state: &State, config: &Config, pid: &str, listed: &[String]) -> bool {
-    let saved = state.projects.get(pid);
-    if layer_of(pid).is_none() {
-        return saved.map_or(config.new_projects_enabled, |p| p.enabled);
-    }
-    saved.is_none_or(|p| p.enabled)
-        && listed
-            .iter()
-            .filter(|id| layer_of(id).is_none())
-            .any(|id| state.projects.get(id).map_or(config.new_projects_enabled, |p| p.enabled))
+fn dreaming(state: &State, config: &Config, pid: &str, listed: &Listed) -> bool {
+    let on = |id: &str| state.projects.get(id).map_or_else(|| unsaved(config, id, listed).enabled, |p| p.enabled);
+    on(pid) && (layer_of(pid).is_none() || listed.keys().filter(|id| layer_of(id).is_none()).any(|id| on(id)))
 }
 
-/// IDs que o acervo lista, camadas e pausados incluídos: o congelamento dos projetos novos não pode
+/// Tudo o que o acervo lista, camadas e pausados incluídos: o congelamento dos projetos novos não pode
 /// pular quem volta da pausa.
-pub(in crate::dream) fn all_ids(dir: &Path, generation: u64) -> Result<Vec<String>, String> {
-    listing(dir, generation, true).map(|list| ids_of(&list))
+pub(in crate::dream) fn all_listed(dir: &Path, generation: u64) -> Result<Listed, String> {
+    listing(dir, generation, true).map(|list| listed_of(&list))
 }
 
-fn ids_of(list: &[(String, String, Option<String>)]) -> Vec<String> {
-    list.iter().map(|(id, ..)| id.clone()).collect()
+fn listed_of(list: &[(String, String, Option<String>)]) -> Listed {
+    list.iter().map(|(id, _, path)| (id.clone(), path.clone())).collect()
 }
 
-/// Antes de trocar a escolha dos projetos novos, os listados sem escolha ficam com a que valia:
-/// só o que aparecer depois segue a nova. As camadas têm regra própria e ficam de fora.
-pub(in crate::dream) fn freeze_new(state: &mut State, previous: &ProjectState, listed: &[String]) -> bool {
+/// Antes de trocar a escolha dos projetos novos ou as pastas, os listados sem escolha ficam com a que
+/// valia: só o que aparecer depois segue a nova. As camadas têm regra própria e ficam de fora.
+pub(in crate::dream) fn freeze_new(state: &mut State, previous: &Config, listed: &Listed) -> bool {
     let mut frozen = false;
-    for id in listed.iter().filter(|id| layer_of(id).is_none()) {
+    for id in listed.keys().filter(|id| layer_of(id).is_none()) {
         if !state.projects.contains_key(id) {
-            state.projects.insert(id.clone(), previous.clone());
+            state.projects.insert(id.clone(), unsaved(previous, id, listed));
             frozen = true;
         }
     }
     frozen
+}
+
+/// Descobre nas pastas escolhidas onde moram os projetos que o registro guardou sem pasta. Bloqueia:
+/// chama o Git por repositório. Falha só atrasa a descoberta até a próxima rodada, por isso não sobe.
+pub(in crate::dream) fn learn_paths(st: &AppState, folders: &[String]) {
+    let dir = &st.hangar_dir;
+    let learn = || {
+        let generation = settings::read(dir)?.generation;
+        let missing = settings::with_enabled(dir, generation, project::missing_paths)?;
+        if missing.is_empty() {
+            return Ok(project::FolderScan::default());
+        }
+        let scan = project::scan_folders(&dir.join("memory"), folders, &missing);
+        if !scan.paths.is_empty() {
+            settings::with_enabled(dir, generation, |root| project::fill_paths(root, &scan.paths))?;
+        }
+        Ok::<_, Error>(scan)
+    };
+    match learn() {
+        Ok(scan) => {
+            for path in &scan.failed {
+                tracing::warn!(code = "dream_folder_unreadable", path = %path.display(), "Pasta ou repositório pulado ao procurar projetos");
+            }
+            if !scan.failed.is_empty() || scan.truncated {
+                st.diag.record_line(json!({"evento": "dream.folder_scan_partial", "nivel": "aviso", "codigo": "dream_folder_unreadable", "pastas": scan.failed.len(), "truncated": scan.truncated}));
+            }
+        }
+        Err(error) => st.diag.record_line(json!({"evento": "dream.folder_scan_failed", "nivel": "aviso", "codigo": failure(error)})),
+    }
 }
 
 fn name(dir: &Path, id: &str) -> String {
@@ -237,14 +263,14 @@ pub(in crate::dream) fn status(
 ) -> Result<Vec<Value>, String> {
     let mut result = Vec::new();
     let list = projects(dir, generation)?;
-    let ids = ids_of(&list);
+    let listed = listed_of(&list);
     for (id, label, path) in list {
-        let enabled = dreaming(state, config, &id, &ids);
+        let enabled = dreaming(state, config, &id, &listed);
         let info = state
             .projects
             .get(&id)
             .cloned()
-            .unwrap_or_else(|| unsaved(config, &id));
+            .unwrap_or_else(|| unsaved(config, &id, &listed));
         let pending = enabled
             .then(|| {
                 with_store(dir, generation, &id, false, |store| {
@@ -256,6 +282,8 @@ pub(in crate::dream) fn status(
             "id": id,
             "name": label,
             "path": path,
+            "folder": config.folder_of(path.as_deref()),
+            "outside": layer_of(&id).is_none() && !config.in_scope(path.as_deref()),
             "machines": [machine],
             "enabled": enabled,
             "mode": info.mode,
@@ -488,13 +516,17 @@ pub(super) async fn execute(
     generation: u64,
 ) -> Result<(), String> {
     let st = ctx.st;
+    if !ctx.config.project_folders.is_empty() {
+        let (app, folders) = (st.clone(), ctx.config.project_folders.clone());
+        tokio::task::spawn_blocking(move || learn_paths(&app, &folders)).await.map_err(|_| "dream_io")?;
+    }
     let all = projects(&st.hangar_dir, generation)?;
-    let ids = ids_of(&all);
+    let listed = listed_of(&all);
     let mut list: Vec<(String, String)> = all
         .into_iter()
         .filter(|(id, ..)| {
             opts.project.as_ref().is_none_or(|p| p == id)
-                && dreaming(state, ctx.config, id, &ids)
+                && dreaming(state, ctx.config, id, &listed)
         })
         .map(|(id, label, _)| (id, label))
         .collect();
@@ -517,7 +549,7 @@ pub(super) async fn execute(
             fallback: &fallback,
             ..*ctx
         };
-        match review(&active, state, &id, &ids, generation, idx, &model).await {
+        match review(&active, state, &id, &listed, generation, idx, &model).await {
             Ok(notes) => progress::project(idx, |p| {
                 p.status = if notes.is_some() {
                     Status::Done
@@ -528,7 +560,7 @@ pub(super) async fn execute(
             }),
             Err(error) => {
                 let code = crate::dream::code_of(&error);
-                entry_for(state, ctx.config, &id).last_error = Some(code.clone());
+                entry_for(state, ctx.config, &id, &listed).last_error = Some(code.clone());
                 progress::project(idx, |p| {
                     p.status = if code == "dream_stopped" {
                         Status::Stopped
@@ -555,7 +587,7 @@ async fn review(
     ctx: &Ctx<'_>,
     state: &mut State,
     pid: &str,
-    listed: &[String],
+    listed: &Listed,
     generation: u64,
     idx: usize,
     model: &dyn Model,
@@ -568,7 +600,7 @@ async fn review(
         .projects
         .get(pid)
         .cloned()
-        .unwrap_or_else(|| unsaved(ctx.config, pid));
+        .unwrap_or_else(|| unsaved(ctx.config, pid, listed));
     let (sources, pending, sweep, catalog, known) = with_root_store(dir, generation, pid, false, |root, store| {
         // Absorve arquivos .md soltos em inbox/ antes de montar o lote de consolidação.
         store.ingest_inbox()?;
@@ -586,7 +618,7 @@ async fn review(
     if sources.is_empty() {
         // A faxina que chegou ao fim sem nada a ler encerra a passada.
         if ps.sweep.is_some() {
-            entry_for(state, ctx.config, pid).sweep = sweep;
+            entry_for(state, ctx.config, pid, listed).sweep = sweep;
         }
         return Ok(None);
     }
@@ -804,7 +836,7 @@ async fn review(
     if let Some((code, written)) = partial {
         if written {
             // Sem cursor novo: a próxima rodada relê, e o Desfazer desta continua possível.
-            entry_for(state, ctx.config, pid).last_run_id = Some(ctx.run_id.into());
+            entry_for(state, ctx.config, pid, listed).last_run_id = Some(ctx.run_id.into());
             ctx.st.embeddings.changed();
             ctx.st.memory_sync.wake.notify_one();
         }
@@ -834,7 +866,7 @@ async fn review(
         record.swept = swept.iter().map(|(key, _)| key.clone()).collect();
         if super::save_record(ctx.paths, &record).is_err() {
             // O registro gravado antes já cobre as mudanças: o Desfazer segue valendo, a faxina não avança.
-            entry_for(state, ctx.config, pid).last_run_id = Some(ctx.run_id.into());
+            entry_for(state, ctx.config, pid, listed).last_run_id = Some(ctx.run_id.into());
             ctx.st.embeddings.changed();
             ctx.st.memory_sync.wake.notify_one();
             return Err("dream_io".into());
@@ -844,7 +876,7 @@ async fn review(
     let prefix = format!("{pid}/");
     state.swept.retain(|key, _| !key.starts_with(&prefix) || known.contains(key));
     state.swept.extend(swept);
-    let entry = entry_for(state, ctx.config, pid);
+    let entry = entry_for(state, ctx.config, pid, listed);
     entry.last_dream_at = Some(ctx.now);
     // Nota antiga que só as ações descartadas citavam ficou sem marca: a passada recomeça do início,
     // e as marcas de varrida pulam o que já foi lido.

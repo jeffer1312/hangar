@@ -2,7 +2,7 @@
 export const MEMORY_ROUTES = {
   notes: '/config/memoria', dream: '/config/memoria/sonho', projects: '/config/memoria/projetos', spend: '/config/memoria/gasto',
   settings: '/config/memoria/ajustes', writer: '/config/memoria-writer', search: '/config/memoria-search', machines: '/config/memoria-machines',
-  how: '/config/memoria-how',
+  how: '/config/memoria-how', folders: '/config/memoria-folders', outside: '/config/memoria-outside',
 } as const;
 
 /** Aba, e não tela empilhada sobre elas: Notas e o que mora embaixo da rota dela. */

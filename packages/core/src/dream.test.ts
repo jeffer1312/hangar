@@ -18,9 +18,7 @@ it('dá nome às chamadas pela entrada que o analisador leu', () => {
 });
 
 it('lê o início da rodada do run_id em UTC e mostra no horário local', () => {
-  const at = new Date(Date.UTC(2026, 10, 15, 11, 53, 14));
-  const two = (n: number) => String(n).padStart(2, '0');
-  expect(dreamRunWhen('20261115-115314-5081')).toBe(`${two(at.getDate())}/${two(at.getMonth() + 1)} ${two(at.getHours())}:${two(at.getMinutes())}`);
+  expect(dreamRunWhen('20261115-115314-5081')).toBe('15/11 08:53');
   expect(dreamRunWhen('torto')).toBe('torto');
 });
 
@@ -133,10 +131,12 @@ it('traduz o erro lançado pela API pelo código e pelo campo inválido', async 
   vi.spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(new Response(JSON.stringify({ detail: { code: 'dream_not_dreamer', msg: 'dream_not_dreamer: esta máquina não é a que sonha', params: {} } }), { status: 409 }))
     .mockResolvedValueOnce(new Response(JSON.stringify({ detail: { code: 'dream_invalid_config', msg: 'valor inválido', params: { field: 'hour' } } }), { status: 422 }))
-    .mockResolvedValueOnce(new Response(JSON.stringify({ detail: { code: 'dream_invalid_config', msg: 'valor inválido', params: { field: 'project_cap_usd' } } }), { status: 422 }));
+    .mockResolvedValueOnce(new Response(JSON.stringify({ detail: { code: 'dream_invalid_config', msg: 'valor inválido', params: { field: 'project_cap_usd' } } }), { status: 422 }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ detail: { code: 'dream_invalid_config', msg: 'valor inválido', params: { field: 'project_folders' } } }), { status: 422 }));
   expect(dreamFailure(await startDream(server).catch((e) => e))).toBe(m.dream_error_dream_not_dreamer());
   expect(dreamFailure(await putDreamConfig(server, { hour: '25:00' }).catch((e) => e))).toBe(m.dream_invalid_hour());
   expect(dreamFailure(await putDreamConfig(server, { project_cap_usd: 0 }).catch((e) => e))).toBe(m.dream_invalid_cap());
+  expect(dreamFailure(await putDreamConfig(server, { project_folders: ['/sumiu'] }).catch((e) => e))).toBe(m.dream_folders_invalid());
   expect(dreamFailure(new Error('rede caiu'))).toBe(m.dream_error_generic({ detail: 'rede caiu' }));
 });
 
