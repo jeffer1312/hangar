@@ -849,6 +849,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   de cada pacote ficam em `crates/hangar-server/src/ardia/install.rs`; a troca de versão é um PR depois de
   testar a instalação. O workflow `ardia-release.yml` falha quando sai versão nova e diz se o pacote ainda
   tem o formato esperado. [Motivo](#ardia-instala-uma-versão-fixada-21122026).
+- **A atualização automática do Ardia é opção do Beta, só no Linux, e liga junto com o Ardia.** Dá para desligá-la à parte; ligar o Ardia
+  de novo volta a marcá-la. Instalado pelo
+  Hangar, vai até `PINNED_VERSION`; instalado pelo pacman, segue o repositório `ardia` com `pacman -U <endereço>`,
+  nunca `pacman -Sy`, com `sudo -n`, que nunca pede senha. Só roda sem janela do Ardia aberta.
+  [Motivo](#ardia-atualizado-pelo-hangar-21122026).
 - **O nome antigo (`claude-pocket`) só existe em ponte de compatibilidade.** Escreva com o nome
   novo; nunca leia o antigo em código novo. O que resta é migração, e ela nunca funde duas pastas.
 - **Worktrees mescladas usam a origem e a base publicada.** Base explícita vence; sem ela,
@@ -9892,3 +9897,28 @@ do macOS, que antes não tinham conferência). O workflow diário `ardia-release
 o mesmo nome (a instalação cairia na conferência do SHA-256) e compara a release mais nova com a fixada: baixa o pacote Linux x64 e confere se o executável, o `VERSION` e o `cli/ardia-cli-install.sh`
 estão onde o instalador procura. No resumo do run saem as linhas de `PINNED_SHA256` da versão nova. Os pacotes
 de macOS e Windows só têm o nome e o SHA-256 conferidos, não o conteúdo.
+
+## Ardia atualizado pelo Hangar (21/12/2026)
+
+O instalador do Hangar pula quem já tem o Ardia, e o `ardia-update` do próprio Ardia responde `managed` e não
+atualiza quando o pacote é do pacman (lido no script da 0.2.52). Sem alguém rodar o pacman, o navegador parava na
+versão instalada. No Windows a 0.2.52 confere e baixa sozinha (código do Ardia, não testado numa máquina), e no macOS
+usa o Sparkle: por isso a opção é só do Linux, e a linha não aparece onde o Hangar não sabe atualizar.
+
+- **`pacman -U` com o endereço do pacote**, e não `-Sy ardia-bin`: sincronizar os repositórios sem atualizar o
+  resto deixa o Arch atualizado pela metade. A versão sai do `ardia.db`, baixado à parte. A assinatura continua
+  conferida pelo pacman; sem `PackageRequired` na configuração da máquina, o Hangar não atualiza. Pacote em
+  `IgnorePkg` fica como está, porque o `pacman -U` passaria por cima dele.
+- **Primeiro baixa (`--downloadonly`), depois instala do cache**, com a janela conferida de novo no meio. O pacman roda
+  num escopo próprio do systemd e escreve em arquivo: reiniciar o Hangar não o para no meio da transação.
+  Sem esse escopo, no serviço do systemd, o Hangar não instala e mostra o comando.
+- **O que mudou durante o download vale**: opção desligada, pacote segurado, versão trocada por fora ou janela aberta
+  param a instalação.
+- **Falha que passa sozinha (consulta, download, outro pacman em uso) vai só ao log e ao diário**, e o Hangar tenta de
+  novo em 1 h; a tela mostra só a falha que pede a pessoa. O log leva código e etapa, nunca a saída do pacman ou do
+  instalador da CLI.
+- **O headless do painel embutido não segura a atualização**; janela aberta segura, e a conferência volta a cada minuto.
+- **Ligar o Ardia no Beta marca a opção** (pedido do dono do trabalho, em vez de desligada por padrão). Só a passagem de
+  desligado para ligado marca: quem já tinha o Ardia ligado escolhe a opção uma vez.
+- **Risco aceito:** pelo pacman, a versão nova entra sem ter sido testada com o Hangar.
+

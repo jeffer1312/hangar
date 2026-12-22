@@ -45,6 +45,7 @@ describe('lista única de contas', () => {
     expect(accountMatches(x, 'JEFFER')).toBe(true);
     expect(accountMatches(conta('João'), 'joao')).toBe(true);
     expect(accountMatches(x, 'rafael')).toBe(false);
+    expect(accountMatches({ ...x, login: { ...x.login!, loggedIn: false } }, 'jeffer')).toBe(false);
   });
 
   it('trecho achado sai em posições do texto original, com ou sem acento', () => {

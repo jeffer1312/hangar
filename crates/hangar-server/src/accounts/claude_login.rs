@@ -630,6 +630,9 @@ impl AccountService {
             .call(&attempt.key, &attempt.operation, "close", None)
             .await?;
         self.complete_claude_onboarding(&attempt.account);
+        if let Some(email) = state["email"].as_str().filter(|email| !email.is_empty()) {
+            self.remember_email(&attempt.account, email);
+        }
         self.claude_auth.invalidate(&attempt.key);
         self.quick_renewals.clear(&attempt.key);
         self.login_needed.clear(&attempt.key);

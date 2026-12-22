@@ -236,6 +236,15 @@ describe('ClaudeAccountActions', () => {
 });
 
 describe('ClaudeAccountCreate', () => {
+  it('entrar na conta base desconectada mostra o e-mail dela', async () => {
+    const base = { ...credential, id: 'claude:/home/user/.claude', login: { estado: 'ok', loggedIn: false, email: 'base@example.test' } } as Credencial;
+    const { root, container } = mount();
+    await act(async () => root.render(createElement(ClaudeAccountCreate, { server, credentials: [base], onChanged: vi.fn(), onClose: vi.fn() })));
+    await click(container, m.novacred_entrar_base({ nome: base.nome }));
+    expect(container.textContent).toContain('base@example.test');
+    await click(container, m.comum_cancelar());
+  });
+
   describe('releitura da criação', () => {
     it('atualiza antes de concluir login e cancelar não perde a conta criada', async () => {
       calls.create.mockResolvedValue({ path: '/home/user/.claude-work', label: 'Returned', active: false });
@@ -571,6 +580,19 @@ describe('ClaudeAccountActions: sair e voltar', () => {
 });
 
 describe('ClaudeAccountLogin', () => {
+  it('diz com qual e-mail entrar na conta desconectada, e avisa quando não há nenhum registrado', async () => {
+    const page = (email: string | null) => createElement(ClaudeAccountActions, { server, onChanged: vi.fn(),
+      credential: { ...credential, login: { estado: 'ok', loggedIn: false, email } } as Credencial });
+    for (const [email, shown] of [['work@example.test', 'work@example.test'], [null, m.contas_login_sem_email()]] as const) {
+      const { root, container } = mount();
+      await act(async () => root.render(page(email)));
+      await click(container, m.contas_entrar());
+      expect(container.textContent).toContain(shown);
+      await click(container, m.comum_cancelar());
+      await unmount(root);
+    }
+  });
+
   it('abre automaticamente, mantém link e código e confirma somente o código enviado sem espaços', async () => {
     const { root, container } = mount(); const complete = vi.fn();
     await act(async () => root.render(createElement(ClaudeAccountLogin, { server, label: 'Alias', onComplete: complete, onClose: vi.fn() })));
