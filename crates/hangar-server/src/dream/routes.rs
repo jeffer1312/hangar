@@ -515,7 +515,8 @@ fn calls(st: &AppState, rest: &str, query: &HashMap<String, String>) -> Response
     let live = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).as_deref() == Some(run_id);
     let Some(n) = n else {
         return match progress::list_calls(&dir, live) {
-            Ok(calls) => ok(json!({"calls": calls})),
+            Ok((calls, 0)) => ok(json!({"calls": calls})),
+            Ok((calls, unread)) => ok(json!({"calls": calls, "unread": unread})),
             Err(e) => failure(&format!("dream_io: {e}")),
         };
     };
@@ -528,7 +529,9 @@ fn calls(st: &AppState, rest: &str, query: &HashMap<String, String>) -> Response
     // Sem os passos, o pedido e o resultado da chamada continuam na tela.
     let steps = progress::read_steps(&dir, n);
     if let Err(error) = &steps {
-        tracing::warn!(code = "dream_call_unreadable", reason = ?error.kind(), "os passos de uma chamada do Sonho não puderam ser lidos");
+        if hangar_core::warn_limit::allow(None, "dream_call_unreadable") {
+            tracing::warn!(code = "dream_call_unreadable", reason = ?error.kind(), "os passos de uma chamada do Sonho não puderam ser lidos");
+        }
         meta.error.get_or_insert_with(|| "dream_steps_unreadable".into());
     }
     let steps = steps.unwrap_or_default();

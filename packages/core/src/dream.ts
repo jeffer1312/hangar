@@ -125,8 +125,9 @@ export const dismissDreamSuggestion = (server: Server, index: number) => apiFetc
 export const stopDream = (server: Server) => apiFetchForServer<{ stopping: true }>(server, '/api/dream/stop', { method: 'POST' });
 const callsPath = (runId: string, project: string, n?: number) =>
   `/api/dream/runs/${encodeURIComponent(runId)}/calls${n === undefined ? '' : `/${n}`}?project=${encodeURIComponent(project)}`;
+/** `unread`: quantas chamadas o servidor não conseguiu ler; servidor antigo não manda. */
 export const getDreamCalls = (server: Server, runId: string, project: string) =>
-  apiFetchForServer<{ calls: DreamCallMeta[] }>(server, callsPath(runId, project));
+  apiFetchForServer<{ calls: DreamCallMeta[]; unread?: number }>(server, callsPath(runId, project));
 export const getDreamCall = (server: Server, runId: string, project: string, n: number) =>
   apiFetchForServer<DreamCall>(server, callsPath(runId, project, n));
 
@@ -358,6 +359,13 @@ export function dreamDroppedText(dropped: string[] = []): string {
 /** Rodada que só teve recusas não gravou nada: não há o que desfazer. */
 export const dreamOnlyDropped = (projects: DreamRunProject[]) =>
   projects.some((p) => p.dropped?.length) && !projects.some((p) => p.places.some((place) => place.written));
+/** O registro da noite não abriu: a data e o custo que vêm no lugar não são os dela. */
+export const dreamRecordUnreadable = (project: DreamRunProject) => project.places.some((place) => place.error === 'dream_record_unreadable');
+/** Todo lugar mostrado perdeu o registro ou a pasta: o servidor recusaria o Desfazer. */
+export const dreamNothingToUndo = (projects: DreamRunProject[]) => {
+  const places = projects.flatMap((p) => p.places);
+  return !!places.length && places.every((place) => place.error === 'dream_record_unreadable' || place.error === 'dream_project_gone');
+};
 
 export const dreamUsd = (value: number) => value.toFixed(2);
 /** Máquinas e conversas novas do projeto; contagem desconhecida não aparece. */

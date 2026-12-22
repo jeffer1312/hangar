@@ -12,7 +12,7 @@ use hangar_dream::secrets::scrub;
 use serde::Serialize;
 
 use super::layers::{GENERAL, in_topic, supersede};
-use super::{DOCUMENT_LIMIT, Entry, MAX_ENTRIES, Preview, assign_ids, build_entry, content_sig, finish, import};
+use super::{DOCUMENT_LIMIT, Entry, Imported, MAX_ENTRIES, Preview, assign_ids, build_entry, content_sig, finish, import_notes};
 use crate::layer::{self, Layer};
 use crate::store::{Kind, reject_symlink};
 use crate::{Error, fingerprint, project};
@@ -51,13 +51,14 @@ pub struct ClaudeProjectGroup {
     pub sources: Vec<ClaudeSource>,
 }
 
-/// Arquivo do Claude que a importação deixou de fora; o original fica onde está.
+/// Nota que a importação deixou de fora; o original fica onde está.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct SkippedNote {
-    /// Pasta de origem (`<conta>/<pasta>`).
+    /// Pasta de origem do Claude (`<conta>/<pasta>`); vazia em `destination_unreadable`.
     pub source: String,
+    /// O arquivo ou, em `destination_unreadable`, o título da nota.
     pub file: String,
-    /// `too_large`, `not_text`, `invalid` ou `io`.
+    /// `too_large`, `not_text`, `invalid`, `io` ou `destination_unreadable`.
     pub reason: &'static str,
 }
 
@@ -349,7 +350,7 @@ pub fn import_by_project(
         };
         let total_candidates = preview.as_ref().map_or(0, |p| p.entries.len());
         // Projetos já gravados ficam no relatório mesmo se um seguinte falhar.
-        let outcome = preview.and_then(|preview| -> Result<(String, usize), Error> {
+        let outcome = preview.and_then(|preview| -> Result<Imported, Error> {
             let selected: Vec<String> = preview.entries.iter().map(|e| e.id.clone()).collect();
             let digest = preview.digest.clone();
             let store = match cwd.as_deref() {
@@ -358,15 +359,13 @@ pub fn import_by_project(
                     project::open_store_with_label(memory_root, &project_id, Some(&project_label))?
                 }
             };
-            import(&store, preview, &digest, selected)
+            import_notes(&store, preview, &digest, selected)
         });
         let (batch, imported, skipped, error) = match outcome {
-            Ok((batch, imported)) => (
-                batch,
-                imported,
-                total_candidates.saturating_sub(imported),
-                None,
-            ),
+            Ok(done) => {
+                skipped_notes.extend(done.skipped_notes);
+                (done.batch, done.imported, total_candidates.saturating_sub(done.imported), None)
+            }
             Err(err) => (String::new(), 0, 0, Some(err.to_string())),
         };
         total_imported += imported;
@@ -414,11 +413,14 @@ pub fn import_by_project(
 /// (assumindo `.claude`).
 ///
 /// # Errors
-/// Retorna [Error::Invalid] para pasta inválida ou sem notas aproveitáveis,
-/// e [Error::NotFound] quando o diretório não existe.
+/// Retorna [Error::Invalid] para pasta inválida ou sem notas, e [Error::NotFound] quando o diretório
+/// não existe. Pasta em que nenhuma nota serviu volta sem entradas, com os motivos em `skipped_notes`.
 pub fn preview_dir(home: &Path, spec: &str) -> Result<Preview, Error> {
     let (typed, skipped_notes) = read_typed(home, spec)?;
     let mut entries: Vec<Entry> = typed.into_iter().map(|(entry, _)| entry).collect();
+    if entries.is_empty() && !skipped_notes.is_empty() {
+        return Ok(Preview { entries, digest: String::new(), skipped_notes });
+    }
     assign_ids(&mut entries);
     Ok(Preview { skipped_notes, ..finish(entries)? })
 }
@@ -469,9 +471,11 @@ fn import_routed(memory_root: &Path, layer: Layer, routed: Routed) -> ProjectImp
         let total = preview.entries.len();
         let selected = preview.entries.iter().map(|e| e.id.clone()).collect();
         let digest = preview.digest.clone();
-        let (batch, imported) = import(&layer::open(memory_root, layer)?, preview, &digest, selected)?;
+        let Imported { batch, imported, skipped_notes } =
+            import_notes(&layer::open(memory_root, layer)?, preview, &digest, selected)?;
         result.imported = imported;
         result.skipped = total.saturating_sub(imported);
+        result.skipped_notes.extend(skipped_notes);
         result.batch.clone_from(&batch);
         if !batch.is_empty() {
             let origins: Vec<(String, &Entry)> =
@@ -1715,7 +1719,9 @@ mod tests {
         fs::create_dir_all(&alone).unwrap();
         fs::write(alone.join("b.md"), &big).unwrap();
 
-        assert!(matches!(preview_dir(home, ".claude/-so-grande"), Err(Error::Invalid)));
+        let only_bad = preview_dir(home, ".claude/-so-grande").unwrap();
+        assert!(only_bad.entries.is_empty());
+        assert_eq!(only_bad.skipped_notes[0].reason, "too_large");
         let report = import_by_project(home, &memory_root, None).unwrap();
         assert_eq!(report.imported_notes, 1);
         let failed: Vec<&str> = report

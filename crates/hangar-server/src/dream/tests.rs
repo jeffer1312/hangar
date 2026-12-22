@@ -450,6 +450,8 @@ async fn an_unreadable_call_file_never_hides_the_other_calls() {
     assert_eq!(status, 200, "{body}");
     let listed: Vec<u64> = body["calls"].as_array().unwrap().iter().map(|c| c["n"].as_u64().unwrap()).collect();
     assert_eq!(listed, [done as u64, open as u64]);
+    // Só a que ficou de fora conta: sem os passos, a chamada segue na lista.
+    assert_eq!(body["unread"], 1);
     assert_eq!(std::fs::read(dir.join("90.json")).unwrap(), b"{");
 
     let (status, body) = call(&st, "GET", &format!("/api/dream/runs/{run_id}/calls/{done}?project={q}"), Value::Null).await;
@@ -458,8 +460,8 @@ async fn an_unreadable_call_file_never_hides_the_other_calls() {
     assert_eq!(body["meta"]["error"], "dream_steps_unreadable");
 }
 
-#[test]
-fn a_local_folder_with_an_unreadable_note_is_a_place_left_out_and_keeps_its_files() {
+#[tokio::test]
+async fn a_local_folder_with_an_unreadable_note_is_a_place_left_out_and_keeps_its_files() {
     use super::round::{advancing, no_place_error, read_local, unread_place, PlaceChange};
     let tmp = tempfile::tempdir().unwrap();
     let (good, bad) = (tmp.path().join("boa"), tmp.path().join("ruim"));
@@ -469,9 +471,9 @@ fn a_local_folder_with_an_unreadable_note_is_a_place_left_out_and_keeps_its_file
     }
     std::fs::write(bad.join("b.md"), [0xff, 0xfe]).unwrap();
 
-    let (read, _) = read_local("notebook", "/srv/proj", &good).unwrap();
+    let (read, _) = read_local("notebook", "/srv/proj", &good).await.unwrap().unwrap();
     assert_eq!(read.before.len(), 1);
-    let skipped = read_local("notebook", "/srv/proj", &bad).unwrap_err();
+    let skipped = read_local("notebook", "/srv/proj", &bad).await.unwrap().unwrap_err();
     assert_eq!((skipped.written, skipped.error.as_deref()), (false, Some("dream_memory_unreadable")));
     assert!(skipped.before.is_empty() && skipped.after.is_empty());
     assert_eq!(std::fs::read(bad.join("b.md")).unwrap(), [0xff, 0xfe]);
@@ -483,6 +485,33 @@ fn a_local_folder_with_an_unreadable_note_is_a_place_left_out_and_keeps_its_file
     // Sem nenhuma, o motivo é a nota ilegível, não a falta de pasta.
     assert_eq!(no_place_error(&[unread_place("pc", "/srv/proj"), skipped]), "dream_memory_unreadable");
     assert_eq!(no_place_error(&[]), "dream_no_memory_place");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_local_folder_that_fails_in_passing_is_read_again_and_then_fails_only_the_project() {
+    use super::round::{read_local_with, LOCAL_READS};
+    let dir = std::path::Path::new("/srv/memoria");
+    let gone = || std::io::Error::from(std::io::ErrorKind::NotFound);
+
+    // A nota sumiu entre a lista e a leitura; na segunda vez a pasta está inteira.
+    let mut reads = 0;
+    let read = read_local_with("notebook", "/srv/proj", dir, |_| {
+        reads += 1;
+        if reads == 1 { Err(gone()) } else { Ok(Default::default()) }
+    })
+    .await;
+    assert!(read.unwrap().is_ok());
+    assert_eq!(reads, 2);
+
+    // Persistente não vira lugar de fora: o projeto falha e as conversas ficam para a próxima.
+    let mut reads = 0;
+    let failed = read_local_with("notebook", "/srv/proj", dir, |_| {
+        reads += 1;
+        Err(gone())
+    })
+    .await;
+    assert_eq!(super::code_of(&failed.unwrap_err()), "dream_io");
+    assert_eq!(reads, LOCAL_READS);
 }
 
 #[test]

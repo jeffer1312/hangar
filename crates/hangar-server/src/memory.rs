@@ -1213,8 +1213,7 @@ fn perform(store: &Store, action: Action, home: &Path) -> Result<Value, Error> {
             selected,
         } => {
             let data = preview(markdown, okf_base64, claude_project, home)?;
-            let (batch, imported) = portable::import(store, data, &digest, selected)?;
-            json!({"batch":batch,"imported":imported})
+            json!(portable::import_notes(store, data, &digest, selected)?)
         }
         Action::Read { id } => {
             if let Some(meta) = store.read_meta_doc(&id)? {

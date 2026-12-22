@@ -345,7 +345,7 @@ pub const WARN_CODES: &[&str] = &[
     "memory_forget_unavailable", "dream_forget_failed",
     "dream_items_dropped", "dream_notes_given_up", "dream_count_failed", "dream_count_not_started", "dream_record_unwritable", "dream_memory_ai_failed",
     "dream_record_unreadable", "dream_memory_unreadable", "dream_note_unreadable", "dream_place_unreadable", "dream_note_not_reused",
-    "dream_call_unreadable", "memory_history_unreadable", "memory_projects_set_aside", "memory_undo_copy_left", "memory_claude_notes_skipped",
+    "dream_call_unreadable", "memory_history_unreadable", "memory_import_notes_skipped", "memory_projects_set_aside", "memory_projects_unreadable", "memory_undo_copy_left", "memory_claude_notes_skipped",
     "memory_inbox_skipped", "memory_layer_unavailable", "memory_note_set_aside", "memory_note_unreadable",
     "mermaid_requests_blocked", "migration_skipped", "mission_notice_refused", "model_catalog_kept_for_token", "model_catalog_unreadable", "model_catalog_write_failed", "mods_floor_wait",
     "mods_focus_band_only", "mods_focus_return_failed", "mods_focus_returned", "mods_keyboard_return",

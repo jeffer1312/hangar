@@ -282,16 +282,17 @@ pub(crate) fn calls_dir(runs: &Path, run_id: &str, project: &str) -> PathBuf {
     runs.join(run_id).join("calls").join(super::round::project_stem(project))
 }
 
-/// As chamadas gravadas, sem o pedido. Chamada que ficou `running` numa rodada que não está mais no ar
-/// (servidor caiu no meio) sai como falha.
-pub(crate) fn list_calls(dir: &Path, live: bool) -> std::io::Result<Vec<CallMeta>> {
+/// As chamadas gravadas, sem o pedido, e quantas não puderam ser lidas. Chamada que ficou `running` numa
+/// rodada que não está mais no ar (servidor caiu no meio) sai como falha.
+pub(crate) fn list_calls(dir: &Path, live: bool) -> std::io::Result<(Vec<CallMeta>, usize)> {
     let mut out = Vec::new();
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((out, 0)),
         Err(e) => return Err(e),
     };
     let mut unread = 0;
+    let mut without_steps = 0;
     for entry in entries {
         let Ok(entry) = entry else {
             unread += 1;
@@ -311,7 +312,7 @@ pub(crate) fn list_calls(dir: &Path, live: bool) -> std::io::Result<Vec<CallMeta
             // Sem os passos a chamada continua na lista, com a contagem que o arquivo dela guarda.
             match read_steps(dir, meta.n) {
                 Ok(steps) => meta.steps = steps.len(),
-                Err(_) => unread += 1,
+                Err(_) => without_steps += 1,
             }
             if !live {
                 meta.status = "failed".into();
@@ -320,11 +321,11 @@ pub(crate) fn list_calls(dir: &Path, live: bool) -> std::io::Result<Vec<CallMeta
         }
         out.push(meta);
     }
-    if unread > 0 {
-        tracing::warn!(code = "dream_call_unreadable", files = unread, "arquivos de chamadas do Sonho que não puderam ser lidos ficaram fora da lista");
+    if unread + without_steps > 0 && hangar_core::warn_limit::allow(None, "dream_call_unreadable") {
+        tracing::warn!(code = "dream_call_unreadable", files = unread + without_steps, "arquivos de chamadas do Sonho que não puderam ser lidos ficaram fora da lista");
     }
     out.sort_by_key(|m| m.n);
-    Ok(out)
+    Ok((out, unread))
 }
 
 pub(crate) fn read_call(dir: &Path, n: usize) -> std::io::Result<CallMeta> {
@@ -337,7 +338,7 @@ pub(crate) fn read_steps(dir: &Path, n: usize) -> std::io::Result<Vec<Step>> {
         Ok(text) => {
             let steps: Vec<Step> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
             let skipped = text.lines().count() - steps.len();
-            if skipped > 0 {
+            if skipped > 0 && hangar_core::warn_limit::allow(None, "dream_call_unreadable") {
                 tracing::warn!(code = "dream_call_unreadable", lines = skipped, "passos de uma chamada do Sonho que não puderam ser lidos ficaram de fora");
             }
             Ok(steps)

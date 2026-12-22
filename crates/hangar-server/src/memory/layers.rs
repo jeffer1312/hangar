@@ -288,8 +288,7 @@ fn layer_action(st: &AppState, root: &Path, home: &Path, request: LayerRequest) 
             let which = target(&layer)?;
             let data = super::preview(markdown, okf_base64, None, home)?;
             let data = portable::for_layer(data, which, topic.as_deref())?;
-            let (batch, imported) = portable::import_layer(root, which, data, &digest, selected)?;
-            json!({"batch":batch,"imported":imported})
+            json!(portable::import_layer(root, which, data, &digest, selected)?)
         }
         LayerRequest::Undo { layer, batch } => {
             let which = target(&layer)?;

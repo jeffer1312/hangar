@@ -389,8 +389,7 @@ impl Job<'_> {
                     Place::Layer(which) if claude_project.is_none() => {
                         let data = super::preview(markdown, okf_base64, None, self.home)?;
                         let data = portable::for_layer(data, *which, topic.as_deref())?;
-                        let (batch, imported) = portable::import_layer(self.root, *which, data, &digest, selected)?;
-                        json!({"batch": batch, "imported": imported})
+                        json!(portable::import_layer(self.root, *which, data, &digest, selected)?)
                     }
                     _ => return Err(Error::Invalid),
                 };

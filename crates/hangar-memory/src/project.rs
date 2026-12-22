@@ -438,7 +438,13 @@ fn read_registry(private: &Path) -> Result<BTreeMap<String, ProjectRecord>, Erro
     let path = private.join(PROJECTS_REGISTRY);
     reject_symlink(&path)?;
     match fs::read(&path) {
-        Ok(bytes) => Ok(parse_registry(&bytes).0),
+        Ok(bytes) => {
+            let (registry, whole) = parse_registry(&bytes);
+            if !whole && hangar_core::warn_limit::allow(None, "memory_projects_unreadable") {
+                tracing::warn!(code = "memory_projects_unreadable", entries = registry.len(), "registro de projetos ilegível; só as entradas boas valem até a próxima gravação");
+            }
+            Ok(registry)
+        }
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(err) => Err(err.into()),
     }

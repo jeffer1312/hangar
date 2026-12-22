@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
 import { dismissDreamSuggestion, dreamCallLabel, dreamCallParts, dreamCallTitle, dreamDroppedText, dreamErrorText, dreamFactsText, dreamFailure, dreamFileChanges,
-  dreamFirstMatch, dreamLineDiff, dreamNextText, dreamOnlyDropped, getDreamRuns, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUncounted, dreamUndoFailures, getDreamCall, getDreamCalls,
+  dreamFirstMatch, dreamLineDiff, dreamNextText, dreamNothingToUndo, dreamOnlyDropped, getDreamRuns, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUncounted, dreamUndoFailures, getDreamCall, getDreamCalls,
   getDreamConfig, getDreamRun, getDreamStatus, parseDreamCap, putDreamConfig, putDreamProject, putDreamProjects, startDream, stopDream, undoDreamRun, validDreamHour,
   type DreamProgress, type DreamProject } from './dream';
 
@@ -182,6 +182,14 @@ it('só a rodada que gravou algo tem o que desfazer', () => {
   expect(dreamOnlyDropped([refused, wrote])).toBe(false);
   // Servidor de antes não manda `dropped`: o Desfazer continua como estava.
   expect(dreamOnlyDropped([{ ...base, project: 'memory:c', places: [] }])).toBe(false);
+});
+
+it('sem registro nem pasta em nenhum lugar, não há Desfazer', () => {
+  const project = (error: string | null) => ({ project: 'memory:a', at: '2026-12-22T03:00:00Z', cost_usd: 0,
+    places: [{ machine: 'nb', root: 'memory:a', dir: null, before: {}, after: {}, written: false, error }] });
+  expect(dreamNothingToUndo([project('dream_record_unreadable'), project('dream_project_gone')])).toBe(true);
+  expect(dreamNothingToUndo([project('dream_project_gone'), project('dream_note_unreadable')])).toBe(false);
+  expect(dreamNothingToUndo([{ ...project(null), places: [] }])).toBe(false);
 });
 
 it('valida horário e tetos antes de gravar', () => {

@@ -2273,3 +2273,39 @@ fn dream_private_retire_supersedes_with_the_reason_skips_pinned_and_is_undoable(
     assert_eq!((id.as_str(), *expected), ("notes/andamento", 2));
     assert_eq!((before.validity, before.body.as_str()), (Validity::Current, "Mesclado na main."));
 }
+
+#[test]
+fn dream_private_undo_needs_only_the_version_it_gives_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let mark = "Sonho r1";
+    for (expected_revision, body) in ["Primeira.", "Antes.", "Do Sonho."].into_iter().enumerate() {
+        store
+            .save(Draft {
+                id: Some("notes/a".into()),
+                expected_revision: expected_revision as u64,
+                title: "A".into(),
+                body: body.into(),
+                kind: Kind::Note,
+                evidence: (expected_revision == 2).then(|| mark.to_owned()),
+                ..Draft::default()
+            })
+            .unwrap();
+    }
+    let mut change = super::super::place("local", "p", None, BTreeMap::new());
+    change.after.insert("notes/a".into(), "v3".into());
+    let snapshot = UndoSnapshot { expected_after_revision: 3, before_revision: 2 };
+    change.before.insert("notes/a".into(), serde_json::to_string(&snapshot).unwrap());
+    let lose = |revision: u64| {
+        let version = store.path().join(format!(".git/refs/hangar/notes/notes/a/rev/{revision}"));
+        std::fs::write(version, "1".repeat(40)).unwrap();
+    };
+
+    lose(1);
+    let (restore, _) = undo_plan(&store, &change, mark).unwrap();
+    assert_eq!((restore[0].0.as_str(), restore[0].2.body.as_str()), ("notes/a", "Antes."));
+
+    // Sem o texto de antes não há o que devolver: o projeto inteiro fica como está.
+    lose(2);
+    assert!(matches!(undo_plan(&store, &change, mark), Err(Error::Unavailable)));
+}

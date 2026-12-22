@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Alert } from 'react-native';
 import { Stack, useLocalSearchParams } from 'expo-router';
-import { dreamDroppedText, dreamErrorText, dreamFailure, dreamFileChanges, dreamLastText, dreamOnlyDropped, dreamUndoFailures, getDreamRun, undoDreamRun, type DreamRun } from '@hangar/core';
+import { dreamDroppedText, dreamErrorText, dreamFailure, dreamFileChanges, dreamLastText, dreamNothingToUndo, dreamOnlyDropped, dreamRecordUnreadable, dreamUndoFailures, getDreamRun, undoDreamRun, type DreamRun } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { SectionCard } from '../../src/features/config/SectionCard';
@@ -54,7 +54,7 @@ export default function MemoriaRun() {
     {run ? <>
       {projects.length ? null : <InfoNotice text={m.native_side_changes_none()} />}
       {projects.map((p) => <SectionCard key={p.project} icon="Folder" title={status?.projects.find((s) => s.id === p.project)?.name ?? p.project}
-        subtitle={dreamLastText(p.at, p.cost_usd)}>
+        subtitle={dreamRecordUnreadable(p) ? undefined : dreamLastText(p.at, p.cost_usd)}>
         {p.places.map((place) => {
           const changes = dreamFileChanges(place.before, place.after);
           return [
@@ -66,7 +66,7 @@ export default function MemoriaRun() {
         })}
         {p.dropped?.length ? <PlainRow title={m.dream_dropped_title()} description={dreamDroppedText(p.dropped)} /> : null}
       </SectionCard>)}
-      {undone || dreamOnlyDropped(projects) ? null : <MachineGroup>
+      {undone || dreamOnlyDropped(projects) || dreamNothingToUndo(projects) ? null : <MachineGroup>
         <MachineRow title={m.dream_undo()} danger disabled={d.busy || !dreamer} onPress={undo} />
       </MachineGroup>}
     </> : null}

@@ -8,12 +8,12 @@ import * as m from '@hangar/core/src/paraglide/messages';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const a: Server = { id: 'a', label: 'Casa', baseUrl: 'https://a.test', token: 'ta' };
-const calls = vi.hoisted(() => ({ sources: vi.fn(), preview: vi.fn(), import: vi.fn() }));
+const calls = vi.hoisted(() => ({ sources: vi.fn(), preview: vi.fn(), import: vi.fn(), undo: vi.fn() }));
 
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
   memoryClaudeSources: calls.sources,
-  memoryPlace: () => ({ preview: calls.preview, import: calls.import, undo: vi.fn(), export: vi.fn() }),
+  memoryPlace: () => ({ preview: calls.preview, import: calls.import, undo: calls.undo, export: vi.fn() }),
 }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
@@ -26,7 +26,8 @@ vi.mock('./pageParts', () => ({
   CLAUDE_BRAND: '#000',
   Section: ({ children }: { children: ReactNode }) => createElement('div', null, children),
   Group: ({ children }: { children: ReactNode }) => createElement('div', null, children),
-  StateRow: ({ text }: { text: string }) => createElement('p', null, text),
+  StateRow: ({ text, onRetry, retryLabel, onDismiss, dismissLabel }: { text: string; onRetry?: () => void; retryLabel?: string; onDismiss?: () => void; dismissLabel?: string }) =>
+    createElement('p', null, text, onRetry && createElement('button', { onClick: onRetry }, retryLabel), onDismiss && createElement('button', { onClick: onDismiss }, dismissLabel)),
   Pill: ({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) => createElement('button', { onClick: onPress, disabled }, label),
   Row: ({ title, onPress }: { title: string; onPress?: () => void }) => createElement('button', { 'aria-label': title, onClick: onPress }, title),
 }));
@@ -37,6 +38,7 @@ vi.mock('./MemorySheets', async (original) => ({
 
 import { MemoryTransferBlock } from './MemoryTransferBlock';
 import { resetKept } from '../config/keptState';
+import { toast } from '../../ui/Toast';
 
 const places = { projects: [] } as unknown as MemoryPlaces;
 const roots = new Set<Root>();
@@ -110,5 +112,43 @@ describe('Memória › colar Markdown: sair e voltar', () => {
     await act(async () => fail(new Error('fixture-import-failed')));
     const back = await mount();
     expect(back.querySelector('section')?.textContent).toContain('fixture-import-failed');
+  });
+});
+
+describe('Memória › o que ficou de fora e o que não voltou', () => {
+  it('ficam no bloco depois de sair e voltar, até resolver ou dispensar', async () => {
+    resetKept();
+    calls.preview.mockResolvedValue({ digest: 'd1', entries: [{ id: 'n1', title: 'decisão' }, { id: 'n2', title: 'regra' }] });
+    calls.import.mockResolvedValue({ batch: 'b1', imported: 1, skipped_notes: [{ source: '', file: 'regra', reason: 'destination_unreadable' }] });
+    const press = async (c: HTMLElement, label: string) => {
+      const target = [...c.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === label)!;
+      await act(async () => target.click());
+    };
+    const first = await mount();
+    await openPaste(first);
+    await act(async () => {
+      const input = area(first);
+      input.value = '# Notas';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await press(first, m.mobile_memory_paste_review());
+    await press(first, m.mobile_memory_paste_import());
+    calls.undo.mockResolvedValue({ undone: true, not_restored: ['notes/x'] });
+    const action = vi.mocked(toast.notice).mock.calls.at(-1)![2]!;
+    await act(async () => action.onPress());
+    await unmountAll();
+
+    const skipped = m.memory_claude_skipped_destination_unreadable();
+    const left = m.memory_undo_not_restored({ notes: 'notes/x' });
+    const back = await mount();
+    expect(back.textContent).toContain(skipped);
+    expect(back.textContent).toContain(left);
+    await press(back, m.session_dismiss());
+    expect(back.textContent).not.toContain(skipped);
+
+    calls.undo.mockResolvedValue({ undone: true });
+    await press(back, m.mobile_memory_undo());
+    expect(calls.undo).toHaveBeenLastCalledWith('b1');
+    expect(back.textContent).not.toContain(left);
   });
 });

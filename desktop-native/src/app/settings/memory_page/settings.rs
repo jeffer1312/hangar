@@ -4,7 +4,7 @@
 use super::*;
 use super::super::api_keys::Feature;
 use super::super::page_kit::{Look, marked, parse_local, press, s2, s3, svg_icon, toggle};
-use super::super::private_memory::{Choices, ClaudeChange, ClaudePick, Config, Mark};
+use super::super::private_memory::{Choices, ClaudeChange, ClaudePick, Config, Mark, skipped_in};
 use super::detail::small;
 use super::explorer::PlaceKey;
 use super::notes::focus_ring;
@@ -667,7 +667,10 @@ impl Hangar {
                     let n = value["imported"].as_u64().unwrap_or(0);
                     let batch = value["batch"].as_str().filter(|b| !b.is_empty() && n > 0).map(|b| (wire.clone(), b.to_owned()));
                     ui.markdown = None;
-                    ui.imported = Some((tr("memory_page_markdown_imported_line").replace("{n}", &n.to_string()).replace("{lugar}", &label), batch));
+                    let line = tr("memory_page_markdown_imported_line").replace("{n}", &n.to_string()).replace("{lugar}", &label);
+                    // O que ficou de fora fica na linha: o aviso some sozinho.
+                    let line = skipped_in(&label, &value).map_or(line.clone(), |skipped| format!("{line} · {skipped}"));
+                    ui.imported = Some((line, batch));
                     this.memory_page_toast(tr("memory_page_markdown_imported").replace("{n}", &n.to_string()).replace("{lugar}", &label), cx);
                     this.memory_counts_changed(cx);
                     this.load_memory_list(false, cx);
@@ -685,17 +688,9 @@ impl Hangar {
     fn memory_undo_import(&mut self, wire: String, batch: String, cx: &mut Context<Self>) {
         self.memory_post(&["memory", "place"], json!({"place": wire, "action": "undo_import", "batch": batch}), 90, cx, |this, result, cx| {
             match result {
-                Ok(value) => {
-                    let left: Vec<&str> = value["not_restored"].as_array().into_iter().flatten().filter_map(|id| id.as_str()).collect();
-                    if left.is_empty() {
-                        this.settings_ui.memory_page.settings.imported = None;
-                        this.memory_page_toast(tr("memory_page_import_undone"), cx);
-                    } else {
-                        // O lote fica: Desfazer de novo tenta só as cópias que faltaram.
-                        let more = if left.len() > 3 { "…" } else { "" };
-                        let notes = format!("{}{more}", left.iter().take(3).copied().collect::<Vec<_>>().join(", "));
-                        this.memory_page_toast(tr_shared("memory_undo_not_restored", &[("notes", &notes)]), cx);
-                    }
+                Ok(_) => {
+                    this.settings_ui.memory_page.settings.imported = None;
+                    this.memory_page_toast(tr("memory_page_import_undone"), cx);
                     this.memory_counts_changed(cx);
                     this.load_memory_list(false, cx);
                 }

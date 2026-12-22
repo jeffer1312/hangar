@@ -11,7 +11,7 @@ use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 const SHOWN: i64 = 8;
 
 /// O que uma rodada fez num projeto.
-pub(super) struct Change { project: String, notes: NoteCounts, error: Option<String> }
+pub(super) struct Change { project: String, notes: NoteCounts, error: Option<String>, again: bool }
 
 struct Night { day: NaiveDate, runs: Vec<Run> }
 
@@ -54,10 +54,25 @@ fn count(places: &[Place]) -> NoteCounts {
     sum
 }
 
+/// Lugar que o servidor não conseguiu ler agora: ler de novo pode trazê-lo. O `dream_io` da gravação daquela noite vem com as
+/// notas dela e não muda relendo.
+fn unread_now(place: &Place) -> bool {
+    place.error.as_deref() == Some("dream_io") && place.before.is_empty() && place.after.is_empty()
+}
+
+/// O que a noite fez no projeto e, junto, o que falhou nele; `true` = houve falha.
+fn summary(change: &Change) -> (String, bool) {
+    match &change.error {
+        Some(error) if total(change.notes) == 0 => (mem::error_text(error), true),
+        Some(error) => (format!("{} · {}", mem::notes_summary(Some(change.notes)), mem::error_text(error)), true),
+        None => (mem::notes_summary(Some(change.notes)), false),
+    }
+}
+
 /// Os projetos da rodada, do que mais mudou ao que menos mudou.
 fn changes(detail: RunDetail) -> Vec<Change> {
     let mut out: Vec<Change> = detail.projects.into_iter()
-        .map(|p| Change { notes: count(&p.places), error: p.places.into_iter().find_map(|place| place.error), project: p.project }).collect();
+        .map(|p| Change { notes: count(&p.places), again: p.places.iter().any(unread_now), error: p.places.into_iter().find_map(|place| place.error), project: p.project }).collect();
     out.sort_by_key(|c| std::cmp::Reverse(total(c.notes)));
     out
 }
@@ -180,11 +195,17 @@ impl Hangar {
         let d = dream.read(cx);
         changes.iter().enumerate().map(|(n, change)| {
             let name = project_name(status, &change.project);
-            let (summary, color) = match &change.error {
-                Some(error) if total(change.notes) == 0 => (mem::error_text(error), theme::danger_text()),
-                _ => (mem::notes_summary(Some(change.notes)), theme::muted()),
-            };
+            let (summary, failed) = summary(change);
+            let color = if failed { theme::danger_text() } else { theme::muted() };
             let key = |what: &str| SharedString::from(format!("memory-night-{what}-{}-{n}", run.run_id));
+            let retry = change.again.then(|| {
+                let (id, again) = (run.run_id.clone(), dream.clone());
+                quiet(key("retry"), tr("retry")).disabled(entry.loading).on_click(cx.listener(move |this, _, _, cx| {
+                    let api = again.read(cx).dreamer();
+                    this.load_memory_run(api, id.clone(), cx);
+                    cx.notify();
+                }))
+            });
             let (d1, r1, p1) = (dream.clone(), run.run_id.clone(), change.project.clone());
             let changed = quiet(key("changes"), tr("memory_page_dream_changes"))
                 .on_click(move |_, window, cx| d1.update(cx, |d, cx| d.open_changes(r1.clone(), Some(p1.clone()), window, cx)));
@@ -200,7 +221,7 @@ impl Hangar {
             ruled(div().flex().flex_wrap().items_center().gap_x(px(16.)).pl(px(16.)).pr(px(9.)).py(px(9.))
                 .child(div().flex_1().min_w(px(140.)).truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(name))
                 .child(div().text_size(px(12.5)).text_color(color).whitespace_normal().child(summary))
-                .child(div().flex_shrink_0().flex().items_center().child(changed).child(calls).children(undo))).into_any_element()
+                .child(div().flex_shrink_0().flex().items_center().children(retry).child(changed).child(calls).children(undo))).into_any_element()
         }).collect()
     }
 
@@ -225,7 +246,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{RunDetail, changes, nights, total};
+    use super::{RunDetail, changes, mem, nights, summary, total};
     use super::super::api::Run;
     use chrono::{Duration, Local, NaiveDate, TimeZone};
     use serde_json::json;
@@ -255,5 +276,21 @@ mod tests {
         assert_eq!(changes.iter().map(|c| c.project.as_str()).collect::<Vec<_>>(), ["memory:done", "memory:locked"]);
         assert_eq!((changes[0].notes.new, changes[0].notes.changed, changes[0].notes.removed), (1, 1, 1));
         assert_eq!((total(changes[1].notes), changes[1].error.as_deref()), (0, Some("dream_locked")));
+    }
+
+    #[test]
+    fn a_failure_shows_beside_the_count_and_only_a_failed_read_offers_another() {
+        let place = |written: bool, error: Option<&str>, after: serde_json::Value| json!({"machine": "a", "root": "r", "written": written, "error": error, "before": {}, "after": after});
+        let detail: RunDetail = serde_json::from_value(json!({"projects": [
+            {"project": "partly", "places": [place(true, Some("dream_note_unreadable"), json!({"a": "1"}))]},
+            {"project": "unread", "places": [place(false, Some("dream_io"), json!({}))]},
+            {"project": "unwritten", "places": [place(false, Some("dream_io"), json!({"a": "1"}))]},
+        ]})).unwrap();
+        let changes = changes(detail);
+        let of = |project: &str| changes.iter().find(|c| c.project == project).unwrap();
+        let (text, failed) = summary(of("partly"));
+        assert!(failed && text.contains(&mem::notes_summary(Some(of("partly").notes))) && text.contains(&mem::error_text("dream_note_unreadable")), "{text}");
+        assert_eq!(summary(of("unread")).0, mem::error_text("dream_io"));
+        assert_eq!([of("partly").again, of("unread").again, of("unwritten").again], [false, true, false]);
     }
 }

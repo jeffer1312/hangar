@@ -1802,7 +1802,9 @@ pub(in crate::dream) fn show_review(dir: &Path, generation: u64, record: &mut Ru
             Ok((before, after, skipped)) => {
                 (place.before, place.after) = (before, after);
                 if skipped > 0 {
-                    tracing::warn!(code = "dream_note_unreadable", project = %place.root, run = %run_id, notes = skipped, "notas da noite que não puderam ser lidas ficaram fora do detalhe");
+                    if hangar_core::warn_limit::allow(Some(&place.root), "dream_note_unreadable") {
+                        tracing::warn!(code = "dream_note_unreadable", project = %place.root, run = %run_id, notes = skipped, "notas da noite que não puderam ser lidas ficaram fora do detalhe");
+                    }
                     place.error.get_or_insert_with(|| "dream_note_unreadable".into());
                 }
             }
@@ -1811,7 +1813,9 @@ pub(in crate::dream) fn show_review(dir: &Path, generation: u64, record: &mut Ru
                     Error::UnknownProject => "dream_project_gone".to_owned(),
                     error => failure(error),
                 };
-                tracing::warn!(code = "dream_place_unreadable", project = %place.root, run = %run_id, reason = %code, "um projeto da noite ficou sem detalhe; os outros seguem");
+                if hangar_core::warn_limit::allow(Some(&place.root), "dream_place_unreadable") {
+                    tracing::warn!(code = "dream_place_unreadable", project = %place.root, run = %run_id, reason = %code, "um projeto da noite ficou sem detalhe; os outros seguem");
+                }
                 place.before.clear();
                 place.after.clear();
                 place.written = false;
@@ -1962,11 +1966,13 @@ fn undo_plan(store: &Store, change: &super::PlaceChange, expected_evidence: &str
         if let Some(raw_before) = change.before.get(id) {
             let snap: UndoSnapshot =
                 serde_json::from_str(raw_before).map_err(|_| Error::Unavailable)?;
-            let before = store
-                .history(id)?
-                .into_iter()
-                .find(|note| note.revision == snap.before_revision)
-                .ok_or(Error::Conflict)?;
+            // Só o texto de antes é preciso: outra versão ilegível não segura o Desfazer.
+            let view = store.history_view(id)?;
+            let before = match view.notes.into_iter().find(|note| note.revision == snap.before_revision) {
+                Some(before) => before,
+                None if view.unreadable.contains(&snap.before_revision) => return Err(Error::Unavailable),
+                None => return Err(Error::Conflict),
+            };
             let note = store.get(id)?;
             if note.revision == snap.expected_after_revision
                 && note.evidence.as_deref() == Some(expected_evidence)

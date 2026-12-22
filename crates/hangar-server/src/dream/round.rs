@@ -494,7 +494,7 @@ async fn dream_one(
     for (machine, root) in &places {
         if machine == ctx.me {
             for dir in inventory::memory_dirs(&st.accounts.env.claude_base, ctx.account_dirs, Path::new(root)) {
-                match read_local(machine, root, &dir) {
+                match read_local(machine, root, &dir).await? {
                     Ok(read) => snapshots.push(read),
                     Err(skipped) => unread.push(skipped),
                 }
@@ -685,15 +685,39 @@ fn place(machine: &str, root: &str, dir: Option<&Path>, files: BTreeMap<String, 
     }
 }
 
-/// A memória de uma pasta desta máquina. A que tem nota ilegível vira lugar sem leitura inteira: sem a
-/// nota no retrato, a gravação a apagaria.
-pub(super) fn read_local(machine: &str, root: &str, dir: &Path) -> Result<(PlaceChange, String), PlaceChange> {
-    match memory::read(dir) {
-        Ok(snap) => Ok((place(machine, root, Some(dir), snap.files), snap.digest)),
-        Err(error) => {
+/// Leituras de uma pasta daqui antes de deixar o projeto para a próxima rodada.
+pub(super) const LOCAL_READS: usize = 3;
+const LOCAL_READ_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A memória de uma pasta desta máquina. A que tem nota que não é texto vira lugar sem leitura inteira
+/// (`Ok(Err)`): sem a nota no retrato, a gravação a apagaria. Outra falha pode passar: repete e, se
+/// ficar, falha o projeto, que tenta de novo com os cursores parados.
+pub(super) async fn read_local(machine: &str, root: &str, dir: &Path) -> Result<Result<(PlaceChange, String), PlaceChange>, String> {
+    read_local_with(machine, root, dir, memory::read).await
+}
+
+pub(super) async fn read_local_with(
+    machine: &str,
+    root: &str,
+    dir: &Path,
+    mut read: impl FnMut(&Path) -> std::io::Result<memory::Snapshot>,
+) -> Result<Result<(PlaceChange, String), PlaceChange>, String> {
+    let mut attempt = 1;
+    loop {
+        let error = match read(dir) {
+            Ok(snap) => return Ok(Ok((place(machine, root, Some(dir), snap.files), snap.digest))),
+            Err(error) => error,
+        };
+        if error.kind() == std::io::ErrorKind::InvalidData {
             tracing::warn!(code = "dream_memory_unreadable", reason = ?error.kind(), "pasta de memória com nota ilegível ficou fora do sonho deste projeto");
-            Err(PlaceChange { error: Some(MEMORY_UNREADABLE.into()), ..place(machine, root, Some(dir), BTreeMap::new()) })
+            return Ok(Err(PlaceChange { error: Some(MEMORY_UNREADABLE.into()), ..place(machine, root, Some(dir), BTreeMap::new()) }));
         }
+        if attempt == LOCAL_READS {
+            tracing::warn!(code = "dream_memory_unreadable", reason = ?error.kind(), "pasta de memória que não abre deixou o projeto para a próxima rodada");
+            return Err(format!("dream_io: {error}"));
+        }
+        attempt += 1;
+        tokio::time::sleep(LOCAL_READ_WAIT).await;
     }
 }
 

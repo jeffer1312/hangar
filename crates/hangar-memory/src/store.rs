@@ -1152,8 +1152,9 @@ impl Store {
             .collect()
     }
 
-    /// O histórico só para mostrar: a versão que não pode ser lida sai marcada em vez de esconder as
-    /// outras. Quem precisa saber se a gravação valeu usa [Self::history].
+    /// O histórico tolerante: a versão que não pode ser lida sai marcada em vez de esconder as outras.
+    /// Serve a quem mostra ou depende de uma revisão só e recusa quando é ela que falta; quem precisa
+    /// de todas, como conferir se a gravação valeu, usa [Self::history].
     ///
     /// # Errors
     /// Os de [Self::history]; [Error::Unreadable] quando nenhuma versão pôde ser lida.
@@ -1177,10 +1178,11 @@ impl Store {
                 Err(_) => view.unreadable.push(revision),
             }
         }
-        if !view.unreadable.is_empty() {
+        let project = self.project_id().unwrap_or_default();
+        if !view.unreadable.is_empty() && hangar_core::warn_limit::allow(Some(project), "memory_history_unreadable") {
             tracing::warn!(
                 code = "memory_history_unreadable",
-                project = self.project_id().unwrap_or_default(),
+                project,
                 versions = view.unreadable.len(),
                 "versões da nota que não puderam ser lidas ficaram fora do histórico"
             );
@@ -1261,16 +1263,20 @@ impl Store {
     }
 
     /// Versões de uma nota excluída, da mais recente para a mais antiga; vazio se ela não foi excluída.
-    pub(crate) fn deleted_history(&self, id: &str) -> Result<Vec<Note>, Error> {
+    pub(crate) fn deleted_history(&self, id: &str) -> Result<HistoryView, Error> {
         let _lock = self.lock_for(Some(id))?;
         let _ = self.note_path(id)?;
+        let mut view = HistoryView { notes: Vec::new(), unreadable: Vec::new() };
         if !git::deleted(&self.root, id)? {
-            return Ok(Vec::new());
+            return Ok(view);
         }
-        git::revisions(&self.root, id)?
-            .into_iter()
-            .map(|revision| read_committed_revision(self, id, revision))
-            .collect()
+        for revision in git::revisions(&self.root, id)? {
+            match read_committed_revision(self, id, revision) {
+                Ok(note) => view.notes.push(note),
+                Err(_) => view.unreadable.push(revision),
+            }
+        }
+        Ok(view)
     }
 
     pub(crate) fn latest(&self, id: &str) -> Result<Note, Error> {

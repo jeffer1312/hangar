@@ -8,7 +8,7 @@ use std::path::Path;
 use hangar_core::fs::atomic_write;
 use serde::{Deserialize, Serialize};
 
-use super::{Entry, Preview, assign_ids, content_sig, finish, import, relink, undo};
+use super::{Entry, Imported, Preview, assign_ids, content_sig, finish, import_notes, relink, undo};
 use crate::layer::{self, Layer};
 use crate::store::{Draft, Store, Validity};
 use crate::{Error, project};
@@ -62,15 +62,15 @@ pub(super) fn in_topic(mut entries: Vec<Entry>, topic: &str) -> Result<Preview, 
 /// Importa as notas marcadas na camada.
 ///
 /// # Errors
-/// [Error::Invalid] para o projeto; demais como em [import].
+/// [Error::Invalid] para o projeto; demais como em [import_notes].
 pub fn import_layer(
     memory_root: &Path,
     layer: Layer,
     preview: Preview,
     digest: &str,
     selected: Vec<String>,
-) -> Result<(String, usize), Error> {
-    import(&layer::open(memory_root, layer)?, preview, digest, selected)
+) -> Result<Imported, Error> {
+    import_notes(&layer::open(memory_root, layer)?, preview, digest, selected)
 }
 
 /// Desfaz o lote da camada e devolve ao projeto as cópias que ele tinha trocado. Cópia editada
@@ -264,7 +264,8 @@ mod tests {
         // As cópias voltam na ordem do id: a quebrada é a primeira.
         projects.sort_by(|a, b| a.0.cmp(&b.0));
         let digest = preview.digest.clone();
-        let (batch, imported) = import_layer(&root, Layer::Personal, preview, &digest, vec![entry.id.clone()]).unwrap();
+        let Imported { batch, imported, .. } =
+            import_layer(&root, Layer::Personal, preview, &digest, vec![entry.id.clone()]).unwrap();
         assert_eq!(imported, 1);
         let origins: Vec<(String, &Entry)> = projects.iter().map(|(id, _)| (id.clone(), &entry)).collect();
         supersede(&root, Layer::Personal, &batch, &origins).unwrap();

@@ -126,7 +126,10 @@ export interface MemoryHistory { notes: MemoryNote[]; unreadable?: number[] }
 /** `not_restored`: as cópias que não voltaram ao projeto; repetir o pedido tenta só elas. */
 export interface MemoryUndone { undone: true; not_restored?: string[] }
 export interface MemoryScope { session: string; lifecycle_id: string }
-export interface MemoryPreview { digest: string; entries: Pick<MemoryNote, 'id' | 'title' | 'body'>[] }
+/** `skipped_notes`: só na prévia de uma pasta do Claude Code; com nenhuma nota boa, `entries` vem vazia. */
+export interface MemoryPreview { digest: string; entries: Pick<MemoryNote, 'id' | 'title' | 'body'>[]; skipped_notes?: MemorySkippedNote[] }
+/** `batch` vazio = nada entrou, nada a desfazer. */
+export interface MemoryImported { batch: string; imported: number; skipped_notes?: MemorySkippedNote[] }
 
 export function memoryCorrection(note: MemoryNote | null, title: string, body: string) {
   if (!note) return {title, body};
@@ -171,7 +174,7 @@ export function projectMemory(server: Server, scope: MemoryScope) {
     forget: (note:MemoryNote) => post<{deleted:true}>('forget',{id:note.id,expected_revision:note.revision,confirm:true}),
     pause: (paused:boolean) => post<{paused:boolean; semantic?:MemorySemantic}>('pause',{paused}),
     preview: (markdown:string) => post<MemoryPreview>('preview',{markdown}),
-    import: (markdown:string,digest:string,selected:string[]) => post<{batch:string; imported:number}>('import',{markdown,digest,selected}),
+    import: (markdown:string,digest:string,selected:string[]) => post<MemoryImported>('import',{markdown,digest,selected}),
     undo: (batch:string) => post<{undone:true}>('undo_import',{batch}),
     export: () => post<{markdown:string}>('export'),
   };
@@ -191,13 +194,14 @@ export function memoryUnreadable(notes?: readonly MemoryUnreadable[]): string | 
   return notes.length === 1 ? m.memory_unreadable_one({ notes: names }) : m.memory_unreadable_many({ n: notes.length, notes: names });
 }
 
-/** Arquivo do Claude Code que ficou fora da importação; `reason` é um código curto. */
+/** Nota que ficou fora da importação; `file` é o arquivo ou o título dela e `reason`, um código curto. */
 export interface MemorySkippedNote { source: string; file: string; reason: string }
 const SKIPPED_REASON: Record<string, () => string> = {
   too_large: () => m.memory_claude_skipped_too_large(),
   not_text: () => m.memory_claude_skipped_not_text(),
   invalid: () => m.memory_claude_skipped_invalid(),
   io: () => m.memory_claude_skipped_io(),
+  destination_unreadable: () => m.memory_claude_skipped_destination_unreadable(),
 };
 const SKIPPED_MAX = 5;
 /** "Ficaram de fora: hangar/a.md (grande demais)."; vazio sem nenhum ou em servidor antigo. */
@@ -379,7 +383,7 @@ function placeApi(post: PlacePost) {
     export: () => post<{ markdown: string }>('export'),
     preview: (source: MemoryImportSource) => post<MemoryPreview>('preview', source),
     import: (source: MemoryImportSource, digest: string, selected: string[]) =>
-      post<{ batch: string; imported: number }>('import', { ...source, digest, selected }),
+      post<MemoryImported>('import', { ...source, digest, selected }),
     undo: (batch: string) => post<MemoryUndone>('undo_import', { batch }),
   };
 }

@@ -287,7 +287,7 @@ struct ClaudeGlobalProjectResult {
     error: Option<String>,
 }
 
-/// Arquivo do Claude Code que ficou fora da importação; `reason` é um código curto.
+/// Nota que ficou fora da importação; `reason` é um código curto.
 #[derive(Deserialize)]
 struct ClaudeSkippedNote {
     file: String,
@@ -310,6 +310,12 @@ fn skipped_text(projects: &[ClaudeGlobalProjectResult]) -> Option<String> {
         files = tr_shared("memory_claude_skipped_more", &[("files", &files), ("n", &(all.len() - SKIPPED_MAX).to_string())]);
     }
     Some(tr_shared("memory_claude_skipped", &[("files", &files)]))
+}
+
+/// O mesmo aviso para a importação num lugar só.
+pub(super) fn skipped_in(label: &str, reply: &serde_json::Value) -> Option<String> {
+    let skipped_notes = serde_json::from_value(reply["skipped_notes"].clone()).unwrap_or_default();
+    skipped_text(&[ClaudeGlobalProjectResult { project_label: label.to_owned(), failed_sources: Vec::new(), skipped_notes, error: None }])
 }
 
 #[derive(Deserialize)]
