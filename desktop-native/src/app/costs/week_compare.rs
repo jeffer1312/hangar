@@ -70,6 +70,8 @@ fn pct_at(points: &[(f64, f64)], start: f64, ts: f64) -> Option<f64> {
 
 /// Queda maior que esta entre duas leituras é a cota zerada no meio da semana (um reset dado), não oscilação da leitura.
 const RESET_DROP: f64 = 3.;
+/// Só volta para perto de zero quem foi zerado; queda que para acima disto é o provedor corrigindo o número, sem gasto novo.
+const AFTER_RESET: f64 = 10.;
 
 /// O relatório de custos agrupa os dias em UTC-3, em qualquer aparelho (`LOCAL_OFFSET_S` em `hangar-costs`).
 const REPORT_OFFSET: f64 = -3. * 3600.;
@@ -85,7 +87,7 @@ pub(super) fn day_shares(a: &Value, now: f64) -> HashMap<String, f64> {
     let read = points[points.len() - 1].0;
     let (mut base, mut last) = (0., 0.);
     for p in &mut points {
-        if last - p.1 > RESET_DROP { base += last; }
+        if last - p.1 > RESET_DROP { base += if p.1 <= AFTER_RESET { last } else { last - p.1 }; }
         last = p.1;
         p.1 += base;
     }
@@ -504,6 +506,8 @@ mod tests {
         assert_eq!(reset["2026-12-21"], 15., "os 10 até travar mais os 5 de depois do reset");
         let off = shares(at(22, 6), 50., json!([[at(20, 14), 20.], [at(21, 0), 30.]]));
         assert_eq!(off.keys().collect::<Vec<_>>(), ["2026-12-20"], "máquina desligada: não se sabe quanto foi em cada dia");
+        let fixed = shares(at(20, 18), 52., json!([[at(20, 10), 60.], [at(20, 14), 50.]]));
+        assert_eq!(fixed["2026-12-20"], 62., "o provedor baixou o número sem zerar a cota: só os 2 de depois são gasto");
         let late = shares(at(20, 23), 30., json!([[at(20, 19), 12.]]));
         assert_eq!(late["2026-12-20"], 30., "na renovação a cota é zero, mesmo com a primeira leitura longe");
         let stale = shares_at(at(21, 20), at(21, 9), 40., json!([[at(20, 14), 20.], [at(21, 0), 30.]]));

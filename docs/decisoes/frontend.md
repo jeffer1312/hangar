@@ -2355,6 +2355,7 @@ Decisão:
 - **Comparação de semanas.** Sem a % guardada da semana comparada, abre em tokens nos dois apps: a linha da % teria um lado só.
 - **% do limite por dia.** Sai das leituras da cota, partidas na meia-noite de UTC-3 como os dias do relatório, com a mesma conta nos dois
   apps (`day_shares` em `costs/week_compare.rs` e `weekDayPct` em `packages/core/src/weekLimit.ts`): quem muda uma muda a outra.
-  Queda de mais de 3 pontos é reset dado, e o dia soma o antes e o depois; lacuna de mais de 12 h ou leitura parada há mais de 2 h
+  Queda de mais de 3 pontos que volta para até 10% é reset dado, e o dia soma o antes e o depois; a que para acima disso é
+  correção do provedor e não conta como gasto; lacuna de mais de 12 h ou leitura parada há mais de 2 h
   deixa o dia sem número. Com filtro ou sem todas as máquinas ela não aparece: é da conta inteira, e o valor ao lado seria de um
   recorte. No desktop o mesmo vale para camada desligada na legenda, menos o cache lido, que nasce desligado em tokens.

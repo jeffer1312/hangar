@@ -72,6 +72,8 @@ export function weekPace(account: CostsWeekAccount, now: number): WeekPace {
 
 /** Queda maior que esta entre duas leituras é a cota zerada no meio da semana (um reset dado), não oscilação da leitura. */
 const RESET_DROP = 3;
+/** Só volta para perto de zero quem foi zerado; queda que para acima disto é o provedor corrigindo o número, sem gasto novo. */
+const AFTER_RESET = 10;
 /** Entre leituras mais longe que isto (máquina desligada) não dá para dizer a % de um instante. */
 const GAP = 12 * 3600;
 /** Leitura mais velha que isto não vale pelo resto do dia. */
@@ -88,7 +90,7 @@ export function weekDayPct(account: CostsWeekAccount, now: number): Map<string, 
   let base = 0;
   const spent = points.map(([ts, pct], index): [number, number] => {
     const before = points[index - 1]?.[1] ?? 0;
-    if (before - pct > RESET_DROP) base += before;
+    if (before - pct > RESET_DROP) base += pct <= AFTER_RESET ? before : before - pct;
     return [ts, base + pct];
   });
   const at = (ts: number): number | null => {

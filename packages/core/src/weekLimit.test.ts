@@ -57,6 +57,9 @@ describe('limite semanal', () => {
     expect(reset.get('2026-12-21')).toBe(15);
     const off = weekDayPct(week({ lido_ts: at(22, 6), pct: 50, history: [[at(20, 14), 20], [at(21, 0), 30]] }), at(22, 6));
     expect([...off.keys()]).toEqual(['2026-12-20']);
+    // O provedor baixou o número sem zerar a cota: só os 2 pontos de depois são gasto.
+    const fixed = weekDayPct(week({ lido_ts: at(20, 18), pct: 52, history: [[at(20, 10), 60], [at(20, 14), 50]] }), at(20, 18));
+    expect(fixed.get('2026-12-20')).toBe(62);
     const late = weekDayPct(week({ lido_ts: at(20, 23), pct: 30, history: [[at(20, 19), 12]] }), at(20, 23));
     expect([...late]).toEqual([['2026-12-20', 30]]);
     const stale = weekDayPct(week({ lido_ts: at(21, 9), pct: 40, history: [[at(20, 14), 20], [at(21, 0), 30]] }), at(21, 20));

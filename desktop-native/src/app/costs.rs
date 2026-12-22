@@ -1749,7 +1749,7 @@ impl Hangar {
         }).collect();
         let renewal = self.costs.renewal.as_ref().map(|r| r.start);
         // A % é da conta inteira: ao lado do valor de um recorte ela diria outra coisa.
-        let whole = !d.filtering && self.costs.whole && self.costs.layers_off == default_layers(&mode);
+        let whole = !d.filtering && self.costs.whole && self.costs.layers_off.is_subset(&default_layers(&mode));
         // Conta que renovou com a página aberta já fala de outra semana; o reset do Codex varia alguns segundos entre leituras.
         let shares = self.costs.renewal.as_ref().filter(|_| whole).and_then(|r| self.week_account(&r.identity)
                 .filter(|a| a["inicio_ts"].as_f64().is_some_and(|start| (start - r.start).abs() < 3600.)))
@@ -1799,10 +1799,12 @@ impl Hangar {
         let step = if max / nice > 5. { nice * 2. } else if max / nice > 2. { nice } else { nice / 2. };
         let top = if few { max } else { (max / step).ceil() * step };
         let lines: Vec<f64> = if few { Vec::new() } else { (0..).map(|i| i as f64 * step).take_while(|g| *g <= top + 1e-9).collect() };
-        let plot_w = (f32::from(window.viewport_size().width).min(layout::PAGE) * 0.5 - 96.).max(280.);
+        let plot_w = (layout::main_card_width(f32::from(window.viewport_size().width)) - if few { 0. } else { 56. }).max(280.);
         let every = (n as f32 / (plot_w / 52.).floor().max(3.)).ceil().max(1.) as usize;
         // Sem largura para o valor em cima da coluna, ele fica só no balão.
         let tagged = few && plot_w / n as f32 >= 76.;
+        // Dia de modelo sem tarifa não custou zero: não se sabe quanto foi.
+        let unpriced = |b: &Bucket| metric == Metric::Cost && b.unknown() && !d.free_only;
         let headroom = if tagged { 46. } else { 10. };
         let gap = if few { 10. } else if n <= 31 { 4. } else if n <= 180 { 1. } else { 0. };
         let hover = self.costs.hover_day.clone();
@@ -1827,7 +1829,7 @@ impl Hangar {
                 let lit = hover.as_deref() == Some(c.day.as_str());
                 let segs: Vec<(f64, Hsla)> = c.segs.iter().map(|s| (s.value, s.color)).collect();
                 let (total, spike, faded) = (c.total, spikes[i], hover.is_some() && !lit);
-                let tag = tagged.then(|| (if metric == Metric::Tokens { tok(total) } else { week::cash(total, rate) },
+                let tag = tagged.then(|| (if unpriced(&c.bucket) { "—".to_owned() } else if metric == Metric::Tokens { tok(total) } else { week::cash(total, rate) },
                     shares.get(&c.day).map(|p| web_with("custos_dia_limite", &[("pct", dec(*p, 0))]))));
                 let stack = move |t: f32| div().relative().w_full().max_w(px(72.)).h_full().flex().flex_col_reverse().gap(px(if few { 2. } else { 1. }))
                     .when(faded, |el| el.opacity(0.35))
@@ -1867,7 +1869,7 @@ impl Hangar {
             let card = div().w(px(286.)).px(px(14.)).py(px(12.)).rounded(px(10.)).border_1().border_color(theme::border_strong()).bg(theme::raised()).shadow_lg()
                     .flex().flex_col().text_size(px(13.)).text_color(theme::body_text())
                     .child(div().flex().justify_between().gap(px(12.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text())
-                        .child(week::day_long(&c.day)).child(fmt2(c.total)))
+                        .child(week::day_long(&c.day)).child(if unpriced(&c.bucket) { "—".to_owned() } else { fmt2(c.total) }))
                     .child(div().pt(px(2.)).pb(px(8.)).text_size(px(12.5)).text_color(theme::muted())
                         .children(shares.get(&c.day).map(|p| div().child(web_with("custos_dia_limite_semana", &[("pct", dec(*p, 0))]))))
                         .child(self.sessions_text(d.has_combos, &c.bucket)))
