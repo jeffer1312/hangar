@@ -117,6 +117,15 @@ struct Published {
     bench_seq: u64,
 }
 
+impl Published {
+    /// As linhas para quem decide pela ausência (sessão sumida é sessão fechada). Com as transferências sem leitura
+    /// falta gente: a lista aparece na tela e aqui não vale.
+    fn complete_rows(&self) -> Option<Arc<Vec<SessionRow>>> {
+        if self.error.is_some() { return None; }
+        self.rows.as_ref().filter(|p| !p.facts.unknown).map(|p| p.rows.clone())
+    }
+}
+
 /// `clients`: listas do dono (o que o Python conta como app aberto); `guests`, as da 8766 e a
 /// assinatura interna do retorno da filha ligada: mantêm o produtor ligado sem contar como app aberto.
 #[derive(Default)]
@@ -222,16 +231,12 @@ pub(crate) struct PassiveObserver {
 impl PassiveObserver {
     /// Linhas da última produção boa; `None` antes dela, com o produtor parado ou com a lista em erro.
     pub(crate) fn rows(&self) -> Option<Arc<Vec<SessionRow>>> {
-        let p = self.rx.borrow();
-        if p.error.is_some() { return None; }
-        p.rows.as_ref().map(|r| r.rows.clone())
+        self.rx.borrow().complete_rows()
     }
 
     /// Como `rows`, marcando a versão atual como vista para o próximo `changed()`.
     pub(crate) fn rows_and_update(&mut self) -> Option<Arc<Vec<SessionRow>>> {
-        let p = self.rx.borrow_and_update();
-        if p.error.is_some() { return None; }
-        p.rows.as_ref().map(|r| r.rows.clone())
+        self.rx.borrow_and_update().complete_rows()
     }
 
     pub(crate) async fn changed(&mut self) -> Result<(), watch::error::RecvError> {
@@ -243,18 +248,14 @@ impl PassiveObserver {
 pub(crate) struct InternalSubscription(Subscription);
 
 impl InternalSubscription {
-    /// Linhas da última produção boa; `None` antes dela ou com a lista em erro.
-    pub(crate) fn rows(&self) -> Option<Arc<Vec<SessionRow>>> {
-        let p = self.0.rx.borrow();
-        if p.error.is_some() { return None; }
-        p.rows.as_ref().map(|r| r.rows.clone())
-    }
+    /// Linhas da última produção boa e completa; `None` antes dela ou com a lista em erro.
+    pub(crate) fn rows(&self) -> Option<Arc<Vec<SessionRow>>> { self.0.rx.borrow().complete_rows() }
 
     /// Como `rows`, esperando até `timeout` pela primeira produção boa.
     pub(crate) async fn wait_rows(&self, timeout: std::time::Duration) -> Option<Arc<Vec<SessionRow>>> {
         let mut rx = self.0.rx.clone();
-        let ready = tokio::time::timeout(timeout, rx.wait_for(|p| p.error.is_none() && p.rows.is_some())).await.ok()?.ok()?;
-        ready.rows.as_ref().map(|r| r.rows.clone())
+        let ready = tokio::time::timeout(timeout, rx.wait_for(|p| p.complete_rows().is_some())).await.ok()?.ok()?;
+        ready.complete_rows()
     }
 }
 
@@ -659,7 +660,9 @@ fn publish(tx: &watch::Sender<Arc<Published>>, last: &mut Last, outcome: Result<
             rows.extend(fallen.iter());
             let sig = sig::list_sig(rows.iter().copied());
             // Volta do erro reemite a mesma lista: é ela que limpa o erro na tela.
-            if prev.error.is_some() || last.sig.as_deref() != Some(sig.as_str()) {
+            // Quem decide pela ausência só recebe a lista completa: a volta das transferências também reemite a mesma.
+            let settled = prev.rows.as_ref().is_some_and(|before| before.facts.unknown != p.facts.unknown);
+            if prev.error.is_some() || settled || last.sig.as_deref() != Some(sig.as_str()) {
                 match serde_json::to_string(&rows) {
                     Ok(json) => {
                         next.sessions = Some(sse_frame("sessions", &json, None));
@@ -1827,8 +1830,14 @@ mod tests {
         }
         assert!(observer.rows().is_none());
         let row: SessionRow = serde_json::from_value(json!({"name": "s1", "state": "working"})).unwrap();
-        let produced = Produced { rows: Arc::new(vec![row]), facts: Arc::new(crate::list::facts::ListFacts::default()), facts_ok: true };
-        publish(&hub.tx, &mut Last::default(), Ok(produced), &DiagClient::new(), None);
+        let produced = |unknown| Produced { rows: Arc::new(vec![row.clone()]),
+            facts: Arc::new(crate::list::facts::ListFacts { unknown, ..Default::default() }), facts_ok: true };
+        let mut last = Last::default();
+        publish(&hub.tx, &mut last, Ok(produced(true)), &DiagClient::new(), None);
+        observer.changed().await.unwrap();
+        assert!(hub.tx.borrow().sessions.is_some(), "a tela recebe a lista mesmo incompleta");
+        assert!(observer.rows().is_none(), "quem decide pela ausência não");
+        publish(&hub.tx, &mut last, Ok(produced(false)), &DiagClient::new(), None);
         observer.changed().await.unwrap();
         let rows = observer.rows_and_update().expect("linhas publicadas chegam ao observador passivo");
         assert_eq!(rows.len(), 1);

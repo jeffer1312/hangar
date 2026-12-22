@@ -261,9 +261,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nunca vira lista vazia nem a do Python: 503 com código no `GET`, `list_error` com código no SSE,
   `problema` interno na linha quando só os fatos caíram (a saída o tira e o registra no diário).
   Um registro ruim não derruba a lista: o de transferência que não se lê marca só a sessão dele
-  (`transfer_record_unreadable`, na tela) e, sem sessão a que pertença, só vai ao diário com o id e o
-  motivo, uma vez por mudança. Pasta que não se lê sem leitura boa anterior sai com a lista e
-  `facts.unknown`: ausência não prova morte, então grupos, loops e avisos não encerram ninguém por ela.
+  (`transfer_record_unreadable`, na tela). Do registro de outra versão ainda se leem nome e fase: a sessão
+  que só ele mostra continua na lista, para não passar por encerrada. Sem nem o nome, vai só ao diário com o
+  id e o motivo, uma vez por mudança. Pasta que não se lê sem leitura boa anterior sai com a lista e
+  `facts.unknown`: ausência não prova morte, então grupos, loops e avisos não encerram ninguém por ela, e quem assina a
+  lista por dentro (`InternalSubscription::rows`) espera a completa.
   Quem autoriza escrita (`session_phase`, `transfer_active`) segue recusando a sessão do registro ruim.
   Fim de turno do loop e do `then`, e a retomada na subida, releem a lista que falhou (2 s dobrando até
   60 s) enquanto houver loop ativo ou vínculo; transição nova da sessão cancela, para não dar duas voltas.

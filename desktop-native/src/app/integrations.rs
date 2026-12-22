@@ -329,6 +329,11 @@ fn split_readable<T: serde::de::DeserializeOwned>(list: Vec<Value>) -> (Vec<T>, 
     (read, skipped)
 }
 
+/// As integrações que esta versão do app não lê, para a página dizer quais faltam na lista.
+fn left_out(response: &Value) -> Vec<String> {
+    split_readable::<IntegrationItem>(response["integrations"].as_array().cloned().unwrap_or_default()).1
+}
+
 /// `split_readable` como leitor de campo; o que ficou de fora vai ao diário do app.
 fn each_readable<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(deserializer: D) -> Result<Vec<T>, D::Error> {
     let (read, skipped) = split_readable(Vec::deserialize(deserializer)?);
@@ -557,6 +562,8 @@ pub(super) struct IntegrationsPage {
     tools_seq: HashMap<String, u64>,
     handoff_seq: u64,
     items: Option<Result<Vec<IntegrationItem>, String>>,
+    /// As que vieram na última lista e o app não soube ler, com o motivo.
+    left_out: Vec<String>,
     catalog: Option<Result<Vec<CatalogPreset>, String>>,
     tools: HashMap<String, Vec<ToolSummary>>,
     tools_errors: HashMap<String, String>,
@@ -696,6 +703,7 @@ impl IntegrationsPage {
             tools_seq: HashMap::new(),
             handoff_seq: 0,
             items: None,
+            left_out: Vec::new(),
             catalog: None,
             tools: HashMap::new(),
             tools_errors: HashMap::new(),
@@ -751,6 +759,7 @@ impl IntegrationsPage {
                 if seq != this.seq {
                     return;
                 }
+                if let Ok(response) = &result { this.left_out = left_out(response); }
                 let parsed = result
                     .map_err(|e| integrations_failure(&e))
                     .and_then(|v| {
@@ -890,6 +899,7 @@ impl IntegrationsPage {
                 if seq != this.seq {
                     return;
                 }
+                if let Ok(response) = &result { this.left_out = left_out(response); }
                 match result
                     .map_err(|e| integrations_failure(&e))
                     .and_then(|v| {
@@ -4683,6 +4693,8 @@ mod tests {
         assert_eq!(skipped.len(), 2);
         assert!(skipped[0].starts_with("torta: ") && skipped[0].contains("transport"), "{}", skipped[0]);
         assert!(skipped[1].starts_with("?: "), "{}", skipped[1]);
+        assert_eq!(left_out(&json!({ "integrations": [{ "id": "torta" }] })).len(), 1);
+        assert!(left_out(&json!({})).is_empty());
     }
 
     #[test]

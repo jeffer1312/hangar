@@ -3,6 +3,11 @@
 // de virar um id cru na tela.
 import * as m from '../paraglide/messages';
 
+/** O problema que só a linha da lista traz: a conversa em tempo real não lê o registro da troca de conversa. */
+export function listOnlyProblem(codigo: string | null | undefined): string | null {
+  return codigo === 'transfer_record_unreadable' ? codigo : null;
+}
+
 export function textoProblema(codigo: string | null | undefined): string | null {
   switch (codigo) {
     case 'codex_hooks_nao_aprovados': return m.problema_codex_hooks();

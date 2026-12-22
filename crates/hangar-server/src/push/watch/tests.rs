@@ -229,6 +229,13 @@ fn sweep_goes_on_without_declaring_dead_while_list_facts_are_unknown() {
     let got = rows_for_sweep(&produced(false), &memory);
     assert_eq!(got.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["a"], "orq fora da varredura");
     assert_eq!(memory.sweep(&got, true), [("b".to_owned(), Notice::Dead)], "com os fatos lidos, a ausência vale");
+
+    memory.sweep(&[("closed-while-unknown".into(), None, false, None)], true);
+    super::suppress_dead("closed-while-unknown", None);
+    assert!(rows_for_sweep(&produced(true), &memory).iter().any(|r| r.0 == "closed-while-unknown"), "ainda fechando");
+    super::finish_suppressed_dead("closed-while-unknown");
+    assert!(rows_for_sweep(&produced(true), &memory).iter().all(|r| r.0 != "closed-while-unknown"));
+    super::clear_suppressed_dead("closed-while-unknown");
 }
 
 #[test]

@@ -802,6 +802,9 @@ describe('SessionRow', () => {
     const other = await render({ ...base, name: 'api', provider: 'claude', problema: 'runtime_falhou' });
     expect(other.container.textContent).not.toContain(msg.problema_runtime_falhou());
     act(() => other.root.unmount());
+    const asking = await render({ ...base, name: 'api', provider: 'claude', state: 'awaiting_input', question: 'Pode continuar?', problema: 'transfer_record_unreadable' });
+    expect(asking.container.textContent).toContain('Pode continuar?');
+    act(() => asking.root.unmount());
   });
 
   it('worktree apagada aparece como texto', async () => {

@@ -79,6 +79,12 @@ pub(crate) fn clear_suppressed_dead(name: &str) {
     suppressed_dead().lock().unwrap_or_else(|e| e.into_inner()).remove(name);
 }
 
+/// O fechamento de propósito já terminou: a ausência é ele, mesmo com a lista incompleta.
+fn closed_on_purpose(name: &str) -> bool {
+    suppressed_dead().lock().unwrap_or_else(|e| e.into_inner()).get(name)
+        .is_some_and(|(in_flight, at, _)| !in_flight && at.elapsed() < SUPPRESS_DEAD_TTL)
+}
+
 fn take_suppressed_dead(name: &str) -> bool {
     let mut map = suppressed_dead().lock().unwrap_or_else(|e| e.into_inner());
     map.retain(|_, (_, at, _)| at.elapsed() < SUPPRESS_DEAD_TTL);
@@ -360,12 +366,12 @@ pub fn awaits_choice(row: &hangar_api::session::SessionRow, scanned: Option<Opti
 pub fn really_awaiting(ask: bool, state: &str, overlay: bool) -> bool { ask || state == "awaiting_input" || overlay }
 
 /// As linhas da varredura. Com os fatos desconhecidos sessão viva pode faltar: a que `memory` viu e não veio fica
-/// como estava, sem "caiu".
+/// como estava, sem "caiu". A que o Hangar fechou sai agora, enquanto a marca que cala o aviso ainda vale.
 pub fn rows_for_sweep(produced: &crate::list::bridge::Produced, memory: &Memory) -> Vec<SweepRow> {
     let mut rows: Vec<SweepRow> = produced.rows.iter().filter(|r| r.provider != "orq").map(|r| (r.name.clone(),
         r.jsonl.as_deref().map(crate::locate::session_key), r.stalled, r.limited.then(|| r.limit_reset.clone()))).collect();
     if produced.facts.unknown {
-        let missing: Vec<SweepRow> = memory.seen.iter().filter(|(name, _)| !rows.iter().any(|r| r.0 == **name))
+        let missing: Vec<SweepRow> = memory.seen.iter().filter(|(name, _)| !rows.iter().any(|r| r.0 == **name) && !closed_on_purpose(name))
             .map(|(name, sid)| (name.clone(), sid.clone(), memory.stalled.contains(name), memory.limited.contains(name).then_some(None))).collect();
         rows.extend(missing);
     }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { textoProblema } from './problema';
+import { listOnlyProblem, textoProblema } from './problema';
 import * as m from '../paraglide/messages';
 
 // Códigos que o estado do Rust publica sem passar pelo Python.
@@ -15,6 +15,12 @@ describe('textoProblema', () => {
 
   it('mensagem parada com a sessão surda diz que não foi entregue', () => {
     expect(textoProblema('headless_delivery_stalled')).toBe(m.problema_headless_delivery_stalled());
+  });
+
+  it('só o registro da troca de conversa vem da linha da lista', () => {
+    expect(listOnlyProblem('transfer_record_unreadable')).toBe('transfer_record_unreadable');
+    expect(listOnlyProblem('runtime_falhou')).toBeNull();
+    expect(listOnlyProblem(undefined)).toBeNull();
   });
 
   it('código desconhecido some', () => {

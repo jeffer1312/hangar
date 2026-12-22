@@ -257,8 +257,9 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const cwd = cwdParts(s.cwd);
   const loop = loopBadge(s.loop_status, s.loop_iter, s.loop_max);
   const pendingQuestions = s.pending_questions ?? 0;
-  const problemSub = problemLabel(fallen ? s.problema : listOnlyProblem(s.problema));
   const kept = fallen ? null : readSessionSummary(s, options);
+  // A pergunta espera resposta; o aviso que só a lista traz não a cobre.
+  const problemSub = kept?.kind === 'question' ? null : problemLabel(fallen ? s.problema : listOnlyProblem(s.problema));
   const sub = problemSub ?? kept?.text ?? null;
   const subKind = problemSub ? 'problem' : kept?.kind ?? null;
   const openQuestion = Boolean(s.question?.trim());

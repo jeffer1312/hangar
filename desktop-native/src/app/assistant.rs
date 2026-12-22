@@ -898,7 +898,12 @@ impl Hangar {
             // Falhou: a pergunta de sempre decide, avisa na página e repete até ela voltar.
             let Answer::Ready(status, _) = &answer else { return this.ask_assistant_machine(key, 0, cx) };
             let off = !status.settings.active();
-            if let Some(m) = this.assistant.machines.iter_mut().find(|m| m.key == key) { m.take_answer(answer); }
+            let mut back = false;
+            if let Some(m) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
+                back = m.misses > 0;
+                m.take_answer(answer);
+            }
+            if back { this.reread_failed_page_lists(); }
             this.reapply_pending_writes(&key);
             if !is_current_owner { return; }
             // Desligada por fora (outra tela, outra máquina): a escolha da dona recomeça.
