@@ -29,6 +29,12 @@ const MAX_DB_BYTES: usize = 8 * 1024 * 1024;
 const PACMAN_REPO: &str = "ardia";
 pub(super) const NO_PERMISSION: &str = "ardia_update_no_permission";
 const WINDOW_OPEN: &str = "ardia_update_window_open";
+const TURNED_OFF: &str = "ardia_update_turned_off";
+const HELD: &str = "ardia_update_held";
+const SUPERSEDED: &str = "ardia_update_superseded";
+const CHECK_FAILED: &str = "ardia_update_check_failed";
+const DOWNLOAD_FAILED: &str = "ardia_download_failed";
+const PACMAN_BUSY: &str = "ardia_update_pacman_busy";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -105,7 +111,8 @@ pub async fn source(state: &InstallState) -> Result<Option<Source>, Failure> {
 }
 
 /// Confere uma vez por dia e atualiza com o Ardia fechado, enquanto a opção estiver ligada.
-pub async fn run(installer: &'static Installer, home: PathBuf, hangar_dir: PathBuf) {
+pub async fn run(installer: &'static Installer, home: PathBuf, hangar_dir: PathBuf, diary: Option<PathBuf>) {
+    let diary = diary.as_deref();
     let mut next_check = SystemTime::UNIX_EPOCH;
     let mut pending: Option<Candidate> = None;
     let mut denied: Option<Candidate> = None;
@@ -118,7 +125,8 @@ pub async fn run(installer: &'static Installer, home: PathBuf, hangar_dir: PathB
                 checked = true;
                 let before = status();
                 set_status(Status::Checking);
-                (pending, denied) = (None, None);
+                pending = None;
+                let denied_before = denied.take();
                 next_check = SystemTime::now() + CHECK_EVERY;
                 match find(&home, &hangar_dir).await {
                     Ok(Found::Unsupported) => set_status(Status::Idle),
@@ -126,10 +134,11 @@ pub async fn run(installer: &'static Installer, home: PathBuf, hangar_dir: PathB
                     Ok(Found::Current) => set_status(Status::Current),
                     Ok(Found::Newer(candidate)) => pending = Some(candidate),
                     Err(failure) => {
-                        check_failure("não consegui conferir a versão nova", failure);
+                        check_failure(diary, "não consegui conferir a versão nova", failure);
                         // O aviso de antes continua valendo: a consulta não o desmentiu.
                         if matches!(before, Status::Failed { .. } | Status::NoPermission { .. }) {
                             set_status(before);
+                            denied = denied_before;
                         }
                         next_check = SystemTime::now() + RETRY_AFTER_ERROR;
                     }
@@ -144,7 +153,7 @@ pub async fn run(installer: &'static Installer, home: PathBuf, hangar_dir: PathB
                 set_status(Status::Current);
             }
             if let Some(candidate) = pending.take() {
-                match apply(installer, &home, &hangar_dir, candidate).await {
+                match apply(installer, &home, &hangar_dir, diary, candidate).await {
                     Applied::Done => {}
                     Applied::Waiting(candidate) => pending = Some(candidate),
                     Applied::Denied(candidate) => denied = Some(candidate),
@@ -170,15 +179,27 @@ pub async fn run(installer: &'static Installer, home: PathBuf, hangar_dir: PathB
 }
 
 /// A atualização falhou: o detalhe vai só à tela, porque pode trazer a saída do pacman ou do instalador.
-fn fail(what: &'static str, failure: Failure) {
+fn fail(diary: Option<&Path>, what: &'static str, failure: Failure) {
     tracing::warn!(code = failure.code, "ardia: {what}");
-    set_status(Status::Failed { detail: failure.detail });
+    note(diary, failure.code);
+    set_status(if passes_alone(failure.code) { Status::Idle } else { Status::Failed { detail: failure.detail } });
 }
 
 /// Só a consulta falhou: o Hangar tenta de novo sozinho, e a tela não mostra erro.
-fn check_failure(what: &'static str, failure: Failure) {
+fn check_failure(diary: Option<&Path>, what: &'static str, failure: Failure) {
     tracing::warn!(code = failure.code, detail = %failure.detail, "ardia: {what}");
+    note(diary, failure.code);
     set_status(Status::Idle);
+}
+
+fn note(diary: Option<&Path>, code: &str) {
+    let line = serde_json::json!({"evento": "ardia.atualizar", "nivel": "erro", "codigo": code});
+    crate::diag::record_blocking(diary, &[line], "ardia");
+}
+
+/// Rede fora ou outro pacman em uso: a próxima tentativa resolve, sem a pessoa.
+fn passes_alone(code: &str) -> bool {
+    matches!(code, CHECK_FAILED | DOWNLOAD_FAILED | PACMAN_BUSY)
 }
 
 enum Applied {
@@ -206,7 +227,7 @@ async fn find(home: &Path, hangar_dir: &Path) -> Result<Found, Failure> {
             }
             let db = download_db(&format!("{server}/{PACMAN_REPO}.db")).await?;
             let (version, filename) = newest_in_db(&db, &package)
-                .ok_or_else(|| Failure::new("ardia_update_check_failed", format!("o repositório do Ardia não traz o pacote {package}")))?;
+                .ok_or_else(|| check_failed(format!("o repositório do Ardia não traz o pacote {package}")))?;
             Candidate::Pacman { package, version, url: format!("{server}/{filename}") }
         }
     };
@@ -240,7 +261,7 @@ async fn is_newer(home: &Path, hangar_dir: &Path, candidate: &Candidate) -> Resu
     }
 }
 
-async fn apply(installer: &'static Installer, home: &Path, hangar_dir: &Path, candidate: Candidate) -> Applied {
+async fn apply(installer: &'static Installer, home: &Path, hangar_dir: &Path, diary: Option<&Path>, candidate: Candidate) -> Applied {
     match is_newer(home, hangar_dir, &candidate).await {
         Ok(true) => {}
         Ok(false) => {
@@ -248,7 +269,7 @@ async fn apply(installer: &'static Installer, home: &Path, hangar_dir: &Path, ca
             return Applied::Done;
         }
         Err(failure) => {
-            check_failure("não consegui comparar com a versão instalada", failure);
+            check_failure(diary, "não consegui comparar com a versão instalada", failure);
             return Applied::Failed;
         }
     }
@@ -268,12 +289,15 @@ async fn apply(installer: &'static Installer, home: &Path, hangar_dir: &Path, ca
     set_status(Status::Updating { latest: latest.clone() });
     let (home_dir, dir) = (home.to_path_buf(), hangar_dir.to_path_buf());
     let result = match &candidate {
-        Candidate::Managed => installer.update_managed(home_dir, dir).await,
-        Candidate::Pacman { url, .. } => {
-            let url = url.clone();
+        Candidate::Managed => {
+            let config_dir = dir.clone();
+            installer.update_managed(home_dir, dir, Box::new(move || still_allowed(&browser, &config_dir))).await
+        }
+        Candidate::Pacman { package, url, .. } => {
+            let (package, url, candidate) = (package.clone(), url.clone(), candidate.clone());
             installer
                 .update_with(async move {
-                    pacman_install(url, browser).await?;
+                    pacman_install(&package, &url, &candidate, browser, &home_dir, &dir).await?;
                     install::refresh_cli(&home_dir, &dir).await;
                     Ok(())
                 })
@@ -286,12 +310,23 @@ async fn apply(installer: &'static Installer, home: &Path, hangar_dir: &Path, ca
         return Applied::Waiting(candidate);
     };
     if let Err(failure) = result {
-        if failure.code == WINDOW_OPEN {
-            set_status(Status::WaitingClose { latest });
-            return Applied::Waiting(candidate);
+        // A pessoa mudou algo durante o download: vale o que ela fez.
+        let settled = match failure.code {
+            WINDOW_OPEN => {
+                set_status(Status::WaitingClose { latest });
+                return Applied::Waiting(candidate);
+            }
+            TURNED_OFF => Some(Status::Idle),
+            HELD => Some(Status::Held),
+            SUPERSEDED => Some(Status::Current),
+            _ => None,
+        };
+        if let Some(settled) = settled {
+            set_status(settled);
+            return Applied::Done;
         }
         if failure.code != NO_PERMISSION {
-            fail("a atualização falhou", failure);
+            fail(diary, "a atualização falhou", failure);
             return Applied::Failed;
         }
         let command = match &candidate {
@@ -310,11 +345,11 @@ async fn apply(installer: &'static Installer, home: &Path, hangar_dir: &Path, ca
             Applied::Done
         }
         Ok(true) => {
-            fail("a atualização falhou", Failure::new("ardia_update_failed", "a versão instalada não mudou"));
+            fail(diary, "a atualização falhou", Failure::new("ardia_update_failed", "a versão instalada não mudou"));
             Applied::Failed
         }
         Err(failure) => {
-            check_failure("não consegui conferir a versão depois de atualizar", failure);
+            check_failure(diary, "não consegui conferir a versão depois de atualizar", failure);
             Applied::Failed
         }
     }
@@ -322,23 +357,44 @@ async fn apply(installer: &'static Installer, home: &Path, hangar_dir: &Path, ca
 
 /// `pacman -U` com o endereço: confere a assinatura do pacote e não sincroniza os outros repositórios, o que
 /// deixaria o sistema atualizado pela metade.
-async fn pacman_install(url: String, browser: PathBuf) -> Result<(), Failure> {
+async fn pacman_install(package: &str, url: &str, candidate: &Candidate, browser: PathBuf, home: &Path, hangar_dir: &Path) -> Result<(), Failure> {
     require_signatures().await?;
-    // Baixa antes, para o cache do pacman: a pessoa pode abrir o Ardia durante o download.
-    run_pacman(&["--downloadonly", "--", &url]).await?;
-    if window_open(browser).await {
+    // Baixa antes, para o cache do pacman: durante o download a pessoa pode abrir o Ardia, segurar o pacote,
+    // atualizar por fora ou desligar a opção.
+    run_pacman(url, "--downloadonly").await?;
+    if held_by_person(package).await? {
+        return Err(Failure::new(HELD, "o pacote foi segurado durante o download"));
+    }
+    if !is_newer(home, hangar_dir, candidate).await? {
+        return Err(Failure::new(SUPERSEDED, "o pacote foi atualizado por fora durante o download"));
+    }
+    let dir = hangar_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || still_allowed(&browser, &dir)).await
+        .map_err(|e| check_failed(format!("a conferência antes de instalar parou: {e}")))??;
+    run_pacman(url, "--needed").await
+}
+
+fn still_allowed(browser: &Path, hangar_dir: &Path) -> Result<(), Failure> {
+    if !super::read_config(hangar_dir).auto_update {
+        return Err(Failure::new(TURNED_OFF, "a opção foi desligada durante o download"));
+    }
+    if browser_open(browser) {
         return Err(Failure::new(WINDOW_OPEN, "o Ardia foi aberto durante o download"));
     }
-    run_pacman(&["--needed", "--", &url]).await
+    Ok(())
 }
 
 /// Parar o pacman no meio deixa o pacote quebrado e o banco travado. Por isso ele roda fora do cgroup do servidor,
 /// que sai inteiro no reinício do serviço, e escreve em arquivo, que não fecha junto com o servidor. Passado o
 /// prazo, ninguém o mata.
-async fn run_pacman(args: &[&str]) -> Result<(), Failure> {
+async fn run_pacman(url: &str, mode: &str) -> Result<(), Failure> {
     const SCOPE: [&str; 5] = ["--user", "--scope", "--quiet", "--collect", "--"];
     let failed = |detail: String| Failure::new("ardia_update_failed", detail);
     let scoped = ask("systemd-run", &[&SCOPE[..], &["true"]].concat()).await?.is_some();
+    if !scoped && crate::update::migrate::in_service_group() {
+        return Err(Failure::new("ardia_update_no_scope", format!(
+            "o systemd-run --user --scope não está disponível, e reiniciar o Hangar pararia o pacman no meio; rode na máquina do servidor: sudo pacman -U {url}")));
+    }
     let mut command = if scoped {
         let mut command = tokio::process::Command::new("systemd-run");
         command.args(SCOPE).arg("sudo");
@@ -348,7 +404,7 @@ async fn run_pacman(args: &[&str]) -> Result<(), Failure> {
     };
     let mut log = tempfile::tempfile().map_err(|e| failed(format!("não criei arquivo temporário: {e}")))?;
     let writer = || log.try_clone().map_err(|e| failed(format!("não preparei a saída do pacman: {e}")));
-    command.args(["-n", "pacman", "-U", "--noconfirm"]).args(args).env("LC_ALL", "C")
+    command.args(["-n", "pacman", "-U", "--noconfirm", mode, "--", url]).env("LC_ALL", "C")
         .stdin(std::process::Stdio::null()).stdout(writer()?).stderr(writer()?);
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -394,22 +450,29 @@ fn pacman_failure(text: &str, code: Option<i32>) -> Failure {
     if let (None, Some(denied)) = (&refused, line("sudo:")) {
         return Failure::new(NO_PERMISSION, denied);
     }
+    if let Some(line) = &refused {
+        if line.contains("failed retrieving file") {
+            return Failure::new(DOWNLOAD_FAILED, "o pacman não conseguiu baixar o pacote");
+        }
+        if line.contains("unable to lock database") {
+            return Failure::new(PACMAN_BUSY, "outro pacman está em uso");
+        }
+    }
     let detail = refused.unwrap_or_else(|| format!("o pacman terminou com código {code:?}"));
     Failure::new("ardia_update_failed", detail)
 }
 
 async fn download_db(url: &str) -> Result<String, Failure> {
-    let failed = |detail: String| Failure::new("ardia_update_check_failed", detail);
     let response = install::http_client()?.get(url).timeout(QUERY_TIMEOUT).send().await
         .and_then(reqwest::Response::error_for_status)
-        .map_err(|e| failed(format!("não consegui consultar o repositório do Ardia: {}", e.without_url())))?;
-    let bytes = response.bytes().await.map_err(|e| failed(format!("a consulta ao repositório do Ardia caiu: {}", e.without_url())))?;
+        .map_err(|e| check_failed(format!("não consegui consultar o repositório do Ardia: {}", e.without_url())))?;
+    let bytes = response.bytes().await.map_err(|e| check_failed(format!("a consulta ao repositório do Ardia caiu: {}", e.without_url())))?;
     if bytes.len() > MAX_DB_BYTES {
-        return Err(failed("o índice do repositório do Ardia veio maior que o esperado".into()));
+        return Err(check_failed("o índice do repositório do Ardia veio maior que o esperado".into()));
     }
-    let dir = tempfile::tempdir().map_err(|e| failed(format!("não criei pasta temporária: {e}")))?;
+    let dir = tempfile::tempdir().map_err(|e| check_failed(format!("não criei pasta temporária: {e}")))?;
     let db = dir.path().join("ardia.db");
-    tokio::fs::write(&db, &bytes).await.map_err(|e| failed(format!("não gravei o índice do repositório: {e}")))?;
+    tokio::fs::write(&db, &bytes).await.map_err(|e| check_failed(format!("não gravei o índice do repositório: {e}")))?;
     // O `bsdtar` vem com o próprio pacman (libarchive) e reconhece a compressão sozinho.
     query("bsdtar", &["-xOf", &db.to_string_lossy(), "*/desc"]).await
 }
@@ -502,7 +565,7 @@ async fn run_query(program: &str, args: &[&str]) -> Result<Option<Output>, Failu
 }
 
 fn check_failed(detail: String) -> Failure {
-    Failure::new("ardia_update_check_failed", detail)
+    Failure::new(CHECK_FAILED, detail)
 }
 
 #[cfg(test)]
@@ -559,7 +622,27 @@ mod tests {
     #[test]
     fn a_sudo_refusal_is_missing_permission_not_a_failed_update() {
         assert_eq!(pacman_failure("sudo: a password is required\n", Some(1)).code, NO_PERMISSION);
-        let failed = pacman_failure("sudo: unable to resolve host x\nerror: failed retrieving file\n", Some(1));
-        assert_eq!((failed.code, failed.detail.as_str()), ("ardia_update_failed", "error: failed retrieving file"));
+        let failed = pacman_failure("sudo: unable to resolve host x\nerror: could not open file\n", Some(1));
+        assert_eq!((failed.code, failed.detail.as_str()), ("ardia_update_failed", "error: could not open file"));
+    }
+
+    #[test]
+    fn a_failure_that_the_next_try_solves_stays_off_the_screen() {
+        for text in ["error: failed retrieving file 'ardia.pkg.tar.zst' from x : timeout\n",
+            "error: failed to init transaction (unable to lock database)\n"] {
+            assert!(passes_alone(pacman_failure(text, Some(1)).code), "{text}");
+        }
+        assert!(!passes_alone(pacman_failure("error: 'x': invalid or corrupted package (PGP signature)\n", Some(1)).code));
+        assert!(!passes_alone(NO_PERMISSION));
+    }
+
+    #[test]
+    fn turning_the_option_off_during_the_download_stops_the_swap() {
+        let dir = tempfile::tempdir().unwrap();
+        let browser = dir.path().join("ardia");
+        super::super::save_choice(dir.path(), None, Some(true)).unwrap();
+        assert_eq!(still_allowed(&browser, dir.path()), Ok(()));
+        super::super::save_choice(dir.path(), None, Some(false)).unwrap();
+        assert_eq!(still_allowed(&browser, dir.path()).unwrap_err().code, TURNED_OFF);
     }
 }

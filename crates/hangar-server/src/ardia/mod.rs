@@ -46,13 +46,15 @@ pub fn is_enabled(hangar_dir: &Path) -> bool {
 /// Grava a preferência atomicamente em `~/.hangar/ardia.json`. Ligar o Ardia liga junto a atualização automática;
 /// gravar "ligado" de novo respeita quem a desligou depois.
 pub fn save_enabled(hangar_dir: &Path, enabled: bool) -> io::Result<ArdiaConfig> {
-    let current = read_config(hangar_dir);
-    let auto_update = current.auto_update || (enabled && !current.enabled);
-    save_config(hangar_dir, ArdiaConfig { enabled, auto_update })
+    save_choice(hangar_dir, Some(enabled), None)
 }
 
-pub fn save_auto_update(hangar_dir: &Path, auto_update: bool) -> io::Result<ArdiaConfig> {
-    save_config(hangar_dir, ArdiaConfig { auto_update, ..read_config(hangar_dir) })
+/// As duas escolhas de um pedido entram numa gravação só: a tarefa de fundo nunca lê uma sem a outra.
+pub fn save_choice(hangar_dir: &Path, enabled: Option<bool>, auto_update: Option<bool>) -> io::Result<ArdiaConfig> {
+    let current = read_config(hangar_dir);
+    let enabled = enabled.unwrap_or(current.enabled);
+    let auto_update = auto_update.unwrap_or(current.auto_update || (enabled && !current.enabled));
+    save_config(hangar_dir, ArdiaConfig { enabled, auto_update })
 }
 
 fn save_config(hangar_dir: &Path, config: ArdiaConfig) -> io::Result<ArdiaConfig> {
@@ -89,11 +91,19 @@ mod tests {
         assert!(!read_config(dir.path()).auto_update);
         save_enabled(dir.path(), true).unwrap();
         assert_eq!(read_config(dir.path()), ArdiaConfig { enabled: true, auto_update: true });
-        save_auto_update(dir.path(), false).unwrap();
+        save_choice(dir.path(), None, Some(false)).unwrap();
         save_enabled(dir.path(), true).unwrap();
         assert_eq!(read_config(dir.path()), ArdiaConfig { enabled: true, auto_update: false });
-        save_auto_update(dir.path(), true).unwrap();
+        save_choice(dir.path(), None, Some(true)).unwrap();
         save_enabled(dir.path(), false).unwrap();
         assert_eq!(read_config(dir.path()), ArdiaConfig { enabled: false, auto_update: true });
+    }
+
+    #[test]
+    fn turning_ardia_on_with_updates_off_keeps_them_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = save_choice(dir.path(), Some(true), Some(false)).unwrap();
+        assert_eq!(saved, ArdiaConfig { enabled: true, auto_update: false });
+        assert_eq!(read_config(dir.path()), saved);
     }
 }

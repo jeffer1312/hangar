@@ -28,8 +28,8 @@ fn error_response(status: StatusCode, code: &str, msg: &str) -> Response {
 static INSTALLER: LazyLock<Installer> = LazyLock::new(Installer::default);
 
 /// Tarefa de fundo que mantém o Ardia atualizado, na mesma vez das instalações desta página.
-pub async fn keep_updated(home: std::path::PathBuf, hangar_dir: std::path::PathBuf) {
-    update::run(&INSTALLER, home, hangar_dir).await;
+pub async fn keep_updated(home: std::path::PathBuf, hangar_dir: std::path::PathBuf, diary: Option<std::path::PathBuf>) {
+    update::run(&INSTALLER, home, hangar_dir, diary).await;
 }
 
 pub fn matches(method: &Method, path: &str) -> bool {
@@ -132,14 +132,7 @@ pub async fn handle(
     let home = st.accounts.env.home.clone();
     let enabled = parsed.enabled == Some(true);
     let saved = tokio::task::spawn_blocking(move || -> std::io::Result<(detect::Detection, Option<bool>)> {
-        let mut choice = None;
-        if let Some(on) = parsed.enabled {
-            choice = INSTALLER.save_enabled_explicit(&hangar_dir, on)?.then_some(true);
-        }
-        if let Some(on) = parsed.auto_update {
-            INSTALLER.save_auto_update(&hangar_dir, on)?;
-            choice = Some(on);
-        }
+        let choice = INSTALLER.save_choice(&hangar_dir, parsed.enabled, parsed.auto_update)?;
         if enabled {
             detect::sync_agent_skills(&home);
         }

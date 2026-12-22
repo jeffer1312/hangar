@@ -852,7 +852,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **A atualização automática do Ardia é opção do Beta, só no Linux, e liga junto com o Ardia.** Dá para desligá-la à parte; ligar o Ardia
   de novo volta a marcá-la. Instalado pelo
   Hangar, vai até `PINNED_VERSION`; instalado pelo pacman, segue o repositório `ardia` com `pacman -U <endereço>`,
-  nunca `pacman -Sy`. Só roda sem janela do Ardia aberta, com `sudo -n`, e nunca pede senha.
+  nunca `pacman -Sy`, com `sudo -n`, que nunca pede senha. Só roda sem janela do Ardia aberta.
   [Motivo](#ardia-atualizado-pelo-hangar-21122026).
 - **O nome antigo (`claude-pocket`) só existe em ponte de compatibilidade.** Escreva com o nome
   novo; nunca leia o antigo em código novo. O que resta é migração, e ela nunca funde duas pastas.
@@ -9905,8 +9905,12 @@ usa o Sparkle: por isso a opção é só do Linux, e a linha não aparece onde o
   `IgnorePkg` fica como está, porque o `pacman -U` passaria por cima dele.
 - **Primeiro baixa (`--downloadonly`), depois instala do cache**, com a janela conferida de novo no meio. O pacman roda
   num escopo próprio do systemd e escreve em arquivo: reiniciar o Hangar não o para no meio da transação.
-- **Consulta que falha vai só ao log**, e o Hangar tenta de novo em 1 h; a tela mostra a falha da atualização. O log leva
-  código e etapa, nunca a saída do pacman ou do instalador da CLI.
+  Sem esse escopo, no serviço do systemd, o Hangar não instala e mostra o comando.
+- **O que mudou durante o download vale**: opção desligada, pacote segurado, versão trocada por fora ou janela aberta
+  param a instalação.
+- **Falha que passa sozinha (consulta, download, outro pacman em uso) vai só ao log e ao diário**, e o Hangar tenta de
+  novo em 1 h; a tela mostra só a falha que pede a pessoa. O log leva código e etapa, nunca a saída do pacman ou do
+  instalador da CLI.
 - **O headless do painel embutido não segura a atualização**; janela aberta segura, e a conferência volta a cada minuto.
 - **Ligar o Ardia no Beta marca a opção** (pedido do dono do trabalho, em vez de desligada por padrão). Só a passagem de
   desligado para ligado marca: quem já tinha o Ardia ligado escolhe a opção uma vez.

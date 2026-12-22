@@ -104,6 +104,9 @@ impl jobs::Failure for Failure {
     }
 }
 
+/// Última conferência antes de trocar a versão instalada.
+pub(super) type Ready = Box<dyn FnOnce() -> Result<(), Failure> + Send>;
+
 #[derive(Default)]
 pub struct Installer {
     jobs: Jobs<Step, Outcome, Failure>,
@@ -122,23 +125,24 @@ impl Installer {
         skills_failed(&self.jobs.job())
     }
 
-    /// Grava `enabled` sob a trava de geração para que uma instalação em andamento não sobrescreva um `PUT` posterior.
-    pub fn save_enabled_explicit(&self, hangar_dir: &Path, enabled: bool) -> std::io::Result<bool> {
+    /// Grava sob a trava de geração para que uma instalação em andamento não sobrescreva um `PUT` posterior. Devolve
+    /// a escolha da atualização automática quando o pedido a mudou.
+    pub fn save_choice(&self, hangar_dir: &Path, enabled: Option<bool>, auto_update: Option<bool>) -> std::io::Result<Option<bool>> {
         let mut epoch = self.enabled_guard.lock().unwrap_or_else(|e| e.into_inner());
-        *epoch = epoch.wrapping_add(1);
-        save_enabled(hangar_dir, enabled)
+        if enabled.is_some() {
+            *epoch = epoch.wrapping_add(1);
+        }
+        let before = super::read_config(hangar_dir).auto_update;
+        let saved = super::save_choice(hangar_dir, enabled, auto_update)?;
+        Ok(auto_update.or((saved.auto_update && !before).then_some(true)))
     }
 
-    pub fn save_auto_update(&self, hangar_dir: &Path, auto_update: bool) -> std::io::Result<()> {
-        let _guard = self.enabled_guard.lock().unwrap_or_else(|e| e.into_inner());
-        super::save_auto_update(hangar_dir, auto_update).map(drop)
-    }
-
-    /// Leva o Ardia instalado pelo Hangar até a versão fixada.
-    pub(super) async fn update_managed(&self, home: PathBuf, hangar_dir: PathBuf) -> Result<Result<(), Failure>, Busy> {
+    /// Leva o Ardia instalado pelo Hangar até a versão fixada. `ready` diz, já com tudo baixado e extraído, se ainda
+    /// pode trocar.
+    pub(super) async fn update_managed(&self, home: PathBuf, hangar_dir: PathBuf, ready: Ready) -> Result<Result<(), Failure>, Busy> {
         self.update_with(async move {
             let progress: Progress<Step> = Arc::new(|_| {});
-            fetch_browser(&home, &hangar_dir, &progress).await?;
+            fetch_browser(&home, &hangar_dir, &progress, Some(ready)).await?;
             refresh_cli(&home, &hangar_dir).await;
             let root = detect::managed_root(&hangar_dir);
             let _ = tokio::task::spawn_blocking(move || prune_versions(&root)).await;
@@ -172,9 +176,12 @@ impl Installer {
         Ok(finished.unwrap_or_else(|| Err(Failure::new("ardia_task_crashed", "a atualização parou no meio"))))
     }
 
-    /// Completa a CLI e as skills; com uma atualização em curso, fica para o fim dela.
+    /// Completa a CLI e as skills; com uma atualização em curso, fica para o fim dela. A atualização pode soltar a vez
+    /// entre a recusa e a leitura: só uma instalação, que já faz esse trabalho, dispensa o adiamento.
     pub fn complete_cli(&self, home: &Path, hangar_dir: &Path) {
-        if self.start_cli_only(home.to_path_buf(), hangar_dir.to_path_buf()).is_err() && self.jobs.job()["kind"] == "update" {
+        if self.start_cli_only(home.to_path_buf(), hangar_dir.to_path_buf()).is_err()
+            && !matches!(self.jobs.job()["kind"].as_str(), Some("install" | "cli"))
+        {
             self.cli_deferred.store(true, Ordering::SeqCst);
         }
     }
@@ -241,7 +248,7 @@ async fn run_install(
     let outcome = if current.installed() {
         Outcome::CliInstalled
     } else {
-        fetch_browser(home, hangar_dir, &progress).await?;
+        fetch_browser(home, hangar_dir, &progress, None).await?;
         Outcome::Installed
     };
 
@@ -270,7 +277,7 @@ fn save_enabled(hangar_dir: &Path, enabled: bool) -> std::io::Result<bool> {
 }
 
 /// Baixa, confere e extrai a versão fixada, e aponta `current` para ela.
-async fn fetch_browser(home: &Path, hangar_dir: &Path, progress: &Progress<Step>) -> Result<(), Failure> {
+async fn fetch_browser(home: &Path, hangar_dir: &Path, progress: &Progress<Step>, ready: Option<Ready>) -> Result<(), Failure> {
     progress(Step::Download);
     let client = http_client()?;
     let asset_name = browser_asset_name(std::env::consts::OS, std::env::consts::ARCH, PINNED_VERSION)?;
@@ -283,7 +290,7 @@ async fn fetch_browser(home: &Path, hangar_dir: &Path, progress: &Progress<Step>
     download_verified(&client, &url, &archive_path, expected_sha).await?;
 
     progress(Step::Extract);
-    let extract_result = install_browser_archive(home, hangar_dir, PINNED_VERSION, &archive_path).await;
+    let extract_result = install_browser_archive(home, hangar_dir, PINNED_VERSION, &archive_path, ready).await;
     let _ = tokio::fs::remove_file(&archive_path).await;
     extract_result?;
     Ok(())
@@ -354,7 +361,7 @@ async fn run_cli_and_skills(
         Ok(Ok(out)) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
             let detail = stderr.trim();
-            tracing::warn!(status = ?out.status.code(), stderr = detail, "ardia: `ardia skills install --auto` falhou");
+            tracing::warn!(status = ?out.status.code(), "ardia: `ardia skills install --auto` falhou");
             return Err(Failure::new(
                 "ardia_skills_failed",
                 if detail.is_empty() {
@@ -528,7 +535,10 @@ async fn install_browser_archive(
     hangar_dir: &Path,
     version: &str,
     archive: &Path,
+    ready: Option<Ready>,
 ) -> Result<(), Failure> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = ready;
     #[cfg(target_os = "linux")]
     {
         let versions = detect::managed_root(hangar_dir).join("versions");
@@ -559,6 +569,12 @@ async fn install_browser_archive(
                     let _ = fs::remove_dir_all(&staging);
                     Failure::new("ardia_binary_missing", "executável ardia não encontrado dentro do pacote")
                 })?;
+            if let Some(ready) = ready
+                && let Err(failure) = ready()
+            {
+                let _ = fs::remove_dir_all(&staging);
+                return Err(failure);
+            }
             let _ = fs::remove_dir_all(&final_dir);
             if payload == staging {
                 fs::rename(&staging, &final_dir)
