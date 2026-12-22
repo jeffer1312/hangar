@@ -162,6 +162,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Linux e o `server-windows.yml`, com os mesmos gatilhos, só o Windows; o Package escuta os dois e confere cada
   sistema no workflow dele. Num run só, o `publish` e o Package do Linux esperavam os testes do Windows.
   [Medição](#servidor-linux-e-windows-em-runs-separados-25112026).
+- **`tmux` do Mac Intel compilado no CI, sem Homebrew (22/12/2026).** O Homebrew não publica mais pacote pronto para
+  Intel, e o `brew install tmux` compilava também cmake e openssl: de 29 a 40 min por rodada, e o job estourava os 90 min.
+  O `server-jobs.yml` compila só libevent, jemalloc e tmux, com versão e sha256 fixos, em 3 min 30 s (run 51098991409). O
+  Mac Apple Silicon segue no `brew`.
 - **macOS no CI roda à parte e nada espera por ele.** O `native.yml` compila só Linux e Windows (o servidor,
   como dito acima); os jobs estão em `server-jobs.yml` e `native-build.yml` (`workflow_call`). O `server-macos.yml`
   e o `native-macos.yml` disparam por `workflow_run` quando o Server ou o Native da main ou do `beta`
