@@ -69,6 +69,8 @@ pub(crate) struct CallGrant {
     pub mode: Mode,
     /// O token da rodada para onde a ligação com o dono segue; `None` no recado.
     pub round: Option<String>,
+    /// O motor é o `agy`, que troca a resposta grande por um arquivo: ela vai encurtada.
+    pub short_answers: bool,
     /// Fecha no fim da ligação: o pedido em voo para de encaminhar.
     pub ended: watch::Receiver<()>,
 }
@@ -82,10 +84,10 @@ struct Grant {
 
 impl Grant {
     /// O token da rodada só vale na ligação com o dono.
-    fn new(token: String, mode: Mode, round: Option<String>) -> Self {
+    fn new(token: String, mode: Mode, round: Option<String>, short_answers: bool) -> Self {
         let round = round.filter(|_| mode == Mode::Owner);
         let (end, ended) = watch::channel(());
-        Self { token, access: CallGrant { mode, round, ended }, _end: end }
+        Self { token, access: CallGrant { mode, round, short_answers, ended }, _end: end }
     }
 }
 
@@ -161,7 +163,7 @@ impl AgentCalls {
 
     /// Dá o token e abre o tmux.
     async fn launch(&self, prepared: Prepared, mode: CallMode, round_token: Option<String>, tmux: CallTmux) -> Result<Live, CallError> {
-        *self.grants() = Some(Grant::new(prepared.token, grant_mode(mode), round_token));
+        *self.grants() = Some(Grant::new(prepared.token, grant_mode(mode), round_token, true));
         let pending = Pending { calls: self, root: prepared.root, tmux: tmux.clone(), opening: Arc::default(), armed: true };
         let pane = match pending.open(prepared.workspace, prepared.command).await {
             Ok(pane) => pane,
@@ -210,7 +212,7 @@ impl AgentCalls {
                 return Err(CallError::Io(format!("o token da ligação não gravou: {error}")));
             }
         };
-        *self.grants() = Some(Grant::new(token, grant_mode(mode), round_token));
+        *self.grants() = Some(Grant::new(token, grant_mode(mode), round_token, false));
         Ok(mcp)
     }
 

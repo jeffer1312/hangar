@@ -276,9 +276,10 @@ fn allowed_with_owner(current: &Allowed, jid: String) -> Allowed {
     next
 }
 
-/// Por que `jid` não pode virar o dono: já é ele, ou é o próprio número de agente.
+/// Por que `jid` não pode virar o dono: já é ele, ou é o próprio número de agente. O dono gravado com o nono dígito trocado se
+/// corrige aqui: o WhatsApp compara o número inteiro.
 fn owner_refusal(current: &Allowed, agent: Option<&str>, jid: &str) -> Option<&'static str> {
-    if same_phone(&current.owner, jid) { return Some("whatsapp_agent_owner_already"); }
+    if current.owner.trim_end_matches(DIRECT) == jid.trim_end_matches(DIRECT) { return Some("whatsapp_agent_owner_already"); }
     agent.is_some_and(|number| same_phone(number, jid)).then_some("whatsapp_agent_owner_is_agent")
 }
 
@@ -1937,7 +1938,8 @@ mod tests {
         let (old, ana, new) = ("552181112222@s.whatsapp.net", "5521900000001@s.whatsapp.net", "5564999991234@s.whatsapp.net");
         let current = Allowed { owner: old.into(), allowed: vec![old.into(), ana.into(), "556499991234@s.whatsapp.net".into()], groups: vec!["1@g.us".into()] };
         assert_eq!(allowed_with_owner(&current, new.into()), Allowed { owner: new.into(), allowed: vec![ana.into()], groups: vec!["1@g.us".into()] });
-        assert_eq!(owner_refusal(&current, None, "5521981112222@s.whatsapp.net"), Some("whatsapp_agent_owner_already"), "o mesmo com o nono dígito");
+        assert_eq!(owner_refusal(&current, None, old), Some("whatsapp_agent_owner_already"));
+        assert_eq!(owner_refusal(&current, None, "5521981112222@s.whatsapp.net"), None, "o nono dígito gravado errado se corrige");
         assert_eq!(owner_refusal(&current, Some("556499991234"), new), Some("whatsapp_agent_owner_is_agent"));
         assert_eq!(owner_refusal(&current, Some("552130004000"), ana), None);
     }

@@ -48,7 +48,7 @@ fn state_with(calls: AgentCalls) -> Arc<crate::routes::AppState> {
 
 fn state(grant: Option<(&str, Mode, Option<&str>)>) -> Arc<crate::routes::AppState> {
     let calls = AgentCalls::default();
-    *calls.grants() = grant.map(|(token, mode, round)| Grant::new(token.into(), mode, round.map(str::to_owned)));
+    *calls.grants() = grant.map(|(token, mode, round)| Grant::new(token.into(), mode, round.map(str::to_owned), true));
     state_with(calls)
 }
 
@@ -161,6 +161,20 @@ async fn call_listing_shows_only_the_tools_of_the_call() {
     let (status, body) = post(&app, "call-tok", LOCAL, listing).await;
     assert_eq!(status, 502, "{body}");
     assert!(!body.contains("new_session"), "{body}");
+}
+
+/// O teto da resposta é do `agy`: a voz do Codex recebe tudo o que a ferramenta devolveu.
+#[tokio::test]
+async fn call_shortens_the_answer_only_for_the_agy() {
+    let answer = "data: {\"jsonrpc\":\"2.0\",\"id\":5,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"target\\\":\\\"a\\\",\\\"cwd\\\":\\\"/x\\\"}\"}]}}\n\n";
+    for short_answers in [true, false] {
+        let calls = AgentCalls::default();
+        *calls.grants() = Some(Grant::new("call-tok".into(), Mode::Owner, Some("round-1".into()), short_answers));
+        let app = router(state_with(calls), Assistant::default().router(answer));
+        let (_, body) = post(&app, "call-tok", LOCAL, call("sessions", json!({}))).await;
+        assert!(body.contains("target"), "{body}");
+        assert_eq!(body.contains("cwd"), !short_answers, "{body}");
+    }
 }
 
 /// O Assistente que recebe o pedido e não responde (antes do cabeçalho) ou não termina o corpo (o SSE da tool em

@@ -154,7 +154,8 @@ describe('quem pode falar', () => {
   });
 
   it('recusa como dono quem já é e o próprio número de agente', () => {
-    expect(zapOwnerRefusal(read, '556499991234', '552191234567@s.whatsapp.net')).toBe('already');
+    expect(zapOwnerRefusal(read, '556499991234', owner)).toBe('already');
+    expect(zapOwnerRefusal(read, '556499991234', '552191234567@s.whatsapp.net')).toBeNull();
     expect(zapOwnerRefusal(read, '556499991234', '5564999991234@s.whatsapp.net')).toBe('agent');
     expect(zapOwnerRefusal(read, null, ana)).toBeNull();
   });

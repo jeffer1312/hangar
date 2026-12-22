@@ -1191,10 +1191,12 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
     primeira mensagem da conversa (`Prepared::opening`, pelo `--prompt-interactive`): a voz do `agy` não lê o corpo do
     agente e, sem ela, atende em inglês como assistente de programação. Nada se digita depois de a voz ligar, porque ela
     comenta em voz alta o que se digita. A abertura do recado não leva nada do dono, e o agente responde a ela só com
-    "ok". Toda resposta de ferramenta sai do `/mcp/call/` dentro do `ANSWER_MAX` (`hangar_mcp_stdio::call::fit_answers`):
+    "ok". Nesta voz, toda resposta de ferramenta sai do `/mcp/call/` dentro do `ANSWER_MAX` (`hangar_mcp_stdio::call::fit_answers`):
     a maior o `agy` guarda num arquivo, que a ligação não pode abrir, e a voz fica sem o dado. Ferramenta de lista longa
-    leva só os campos que a voz usa; lista de mensagens perde itens inteiros, e o aviso de conteúdo de terceiros fica; o corte vem
-    dito no texto. O comando também não é digitado de novo com o microfone ou o alto-falante já ligado.
+    leva só os campos que a voz usa; lista de mensagens perde itens inteiros, e o aviso de conteúdo de terceiros fica; a de
+    ferramentas de uma integração perde o esquema antes de perder um nome; o corte vem dito na resposta. A voz do Codex recebe a
+    resposta inteira (`CallGrant::short_answers`). O comando também não é digitado de novo com o microfone ou o alto-falante já
+    ligado, e a caixa é limpa antes de cada tentativa, porque a sobra de uma entraria no envio da outra.
     [Medição](#a-voz-da-ligação-não-lê-o-agente-e-o-mcp-não-abre-sozinho-21122026). O microfone é o `hangar-agy-mic`
     (`ANTIGRAVITY_MIC`): sem áudio do WhatsApp manda silêncio no ritmo real, que o Gemini precisa para ver o fim da
     fala, e desce a fala do `agy` de 24 para 16 kHz conforme chega. Conversa nova a cada ligação: o `/voice live` entra
@@ -1724,6 +1726,9 @@ As três primeiras ligações reais ao número de agente (21/12/2026) ficaram mu
   círculo. Nas conversas gravadas nesta máquina, a maior resposta de MCP entregue inteira tinha 10.151 bytes e a menor
   trocada por arquivo, 11.956 (103 respostas); o teto da ligação ficou em 8.000. A ligação real com a resposta encurtada
   ainda não foi feita.
+- **A sobra do `/voice live` entra na conversa.** O histórico do `agy` guardou uma mensagem "ice live" seguida de quebra de linha
+  e "/voice live": ele perdeu a primeira letra e guardou o Enter como quebra de linha. Na caixa do `agy` 1.6.1, cada `Ctrl+U`
+  apaga uma linha ou junta a vazia à de cima, e na caixa vazia não faz nada.
 
 ## Volta ao Claude retoma a conversa original (15/12/2026)
 

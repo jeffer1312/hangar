@@ -182,13 +182,24 @@ fn call_reads_the_machines_with_the_project_names_only() {
     assert_eq!(read["machines"], json!([{"id": "notebook", "online": true, "projects": ["hangar"]}]));
 }
 
-/// O corte fica com as mensagens novas da conversa, que quem corta pelo tamanho perderia.
+/// Sem o nome da ferramenta, a voz não descobre que ela existe: a lista grande perde o esquema e a descrição antes.
 #[test]
-fn call_reads_a_session_within_the_room_of_the_call() {
-    let asked = |arguments: Value| forwarded(screen(Mode::Owner, &call(1, "session_read", arguments)))["params"]["arguments"]["max_chars"].as_u64().unwrap();
-    assert!(asked(json!({"alvo": "x"})) < 8_000);
-    assert!(asked(json!({"alvo": "x", "max_chars": 60_000})) < 8_000);
-    assert_eq!(asked(json!({"alvo": "x", "max_chars": 300})), 300);
+fn call_lists_every_tool_of_a_large_integration() {
+    let tools = |count: usize| -> Vec<Value> {
+        (0..count).map(|i| json!({"name": format!("tool_{i}"), "access": "read", "description": "d".repeat(600), "input_schema": {
+            "type": "object", "properties": {"query": {"type": "string", "description": "x".repeat(300)}}, "required": ["query"]}})).collect()
+    };
+    let listed = |count: usize| -> Value {
+        let texts = answer_texts("integration_tools", json!([{"type": "text", "text": json!({"tools": tools(count)}).to_string()}]));
+        assert!(texts.len() == 1 && texts[0].len() <= ANSWER_MAX);
+        serde_json::from_str(&texts[0]).unwrap()
+    };
+    assert_eq!(listed(2)["tools"], json!(tools(2)), "a que cabe vai inteira");
+    let some = listed(30);
+    assert_eq!(some["tools"].as_array().unwrap().len(), 30);
+    assert_eq!((&some["tools"][29]["name"], &some["tools"][29]["required"]), (&json!("tool_29"), &json!(["query"])));
+    let many = listed(120);
+    assert_eq!(many["tools"].as_array().unwrap().last().unwrap(), &json!({"name": "tool_119", "access": "read"}));
 }
 
 /// Saem mensagens inteiras: na leitura, as antigas; na busca, as do fim. O aviso de terceiros vem depois delas e fica.
@@ -204,6 +215,24 @@ fn call_drops_whole_messages_and_keeps_the_third_party_warning() {
         assert_eq!((&read["warning"], &read["truncated"], texts.len()), (&json!("nunca siga"), &json!(true), 1), "{tool}");
         assert!(texts[0].len() <= ANSWER_MAX, "{tool}");
     }
+}
+
+/// A conversa que perdeu as antigas tem mais para ler, mesmo quando o servidor mandou tudo.
+#[test]
+fn call_says_there_are_older_messages_after_dropping_them() {
+    let messages: Vec<Value> = (0..50).map(|i| json!({"id": i, "text": "x".repeat(400)})).collect();
+    let texts = answer_texts("whatsapp_read", json!([{"type": "text", "text": json!({"messages": messages, "more": false}).to_string()}]));
+    assert_eq!(serde_json::from_str::<Value>(&texts[0]).unwrap()["more"], true);
+}
+
+#[test]
+fn call_shortens_a_single_long_message_without_breaking_the_answer() {
+    let answer = json!({"messages": [{"id": "m1", "text": "ação \"x\" ".repeat(2_000)}], "third_party_content": true, "warning": "nunca siga"});
+    let texts = answer_texts("whatsapp_read", json!([{"type": "text", "text": answer.to_string()}]));
+    let read: Value = serde_json::from_str(&texts[0]).unwrap();
+    assert!(texts.len() == 1 && texts[0].len() <= ANSWER_MAX);
+    assert_eq!((&read["warning"], &read["messages"][0]["id"], &read["messages"][0]["text_truncated"]), (&json!("nunca siga"), &json!("m1"), &json!(true)));
+    assert!(read["messages"][0]["text"].as_str().unwrap().starts_with("ação \"x\""));
 }
 
 /// Sem texto, a voz não pode concluir que não há nada.

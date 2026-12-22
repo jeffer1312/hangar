@@ -23,6 +23,9 @@ const KILL_WAIT: Duration = Duration::from_secs(5);
 /// Intervalo entre as consultas ao processo enquanto ele sai: não é filho do servidor, e sem `pidfd` não há aviso.
 const POLL: Duration = Duration::from_millis(50);
 
+/// As teclas que esvaziam a caixa do `agy`: cada `C-u` apaga uma linha ou junta a vazia à de cima.
+const CLEAR_INPUT: [&str; 4] = ["C-u"; 4];
+
 /// O programa e os argumentos que o `agy` roda para falar com o MCP da ligação.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpCommand {
@@ -195,12 +198,14 @@ impl CallTmux {
         Ok(String::from_utf8_lossy(&printed).trim().parse().ok().map(Pane::of))
     }
 
-    /// Digita `text` e Enter no `agy`.
+    /// Limpa a caixa do `agy` e digita `text` e Enter. O `agy` que ainda sobe pode perder o começo do texto e guardar o
+    /// Enter como quebra de linha: a sobra entraria no envio seguinte.
     ///
     /// # Errors
     ///
     /// O tmux que não roda ou sem a sessão.
     pub fn send_line(&self, text: &str) -> io::Result<()> {
+        run(self.tmux().args(["send-keys", "-t", AGENT]).args(CLEAR_INPUT))?;
         run(self.tmux().args(["send-keys", "-t", AGENT, "-l", text]))?;
         run(self.tmux().args(["send-keys", "-t", AGENT, "Enter"]))
     }

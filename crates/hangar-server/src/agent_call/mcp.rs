@@ -81,7 +81,7 @@ async fn handle(State((st, upstream)): State<(Arc<AppState>, Arc<Upstream>)>, Co
         return (StatusCode::PAYLOAD_TOO_LARGE, [("content-type", "application/json")], r#"{"detail":"pedido grande demais"}"#).into_response();
     };
     let post = parts.method == Method::POST;
-    let called = called_tools(&body);
+    let called = if grant.short_answers { called_tools(&body) } else { Vec::new() };
     let body = if post {
         match screen(grant.mode, &body) {
             Screened::Forward(body) => body,

@@ -38,12 +38,12 @@ const CALL_DESCRIPTIONS: [(&str, &str); 1] = [
 
 /// Teto do texto de uma resposta: a maior que isso o `agy` troca por um arquivo, que a ligação não pode abrir.
 pub const ANSWER_MAX: usize = 8_000;
-/// O `max_chars` do `session_read` na ligação: com mais, o `ANSWER_MAX` jogaria fora quase tudo o que foi lido.
-const READ_MAX_CHARS: u64 = 5_000;
 /// O que a voz usa de cada linha do `sessions`.
 const SESSION_FIELDS: [&str; 4] = ["target", "state", "description", "question"];
 /// O que a voz usa de cada máquina do `machines`, além do nome dos projetos.
-const MACHINE_FIELDS: [&str; 7] = ["id", "this_machine", "online", "os", "open", "working", "projects"];
+const MACHINE_FIELDS: [&str; 8] = ["id", "this_machine", "online", "error", "os", "open", "working", "projects"];
+/// O tamanho da descrição de cada ferramenta na lista resumida de uma integração.
+const TOOL_DESCRIPTION_CHARS: usize = 120;
 
 /// As ferramentas da ligação neste modo.
 #[must_use]
@@ -123,10 +123,6 @@ fn check(mode: Mode, message: &mut Value) -> Option<String> {
     }
     if let Some(arguments) = message.pointer_mut("/params/arguments").and_then(Value::as_object_mut) {
         arguments.remove(OWNER_REQUEST);
-        if name == "session_read" {
-            let asked = arguments.get("max_chars").and_then(Value::as_u64).unwrap_or(READ_MAX_CHARS);
-            arguments.insert("max_chars".to_owned(), Value::from(asked.min(READ_MAX_CHARS)));
-        }
     }
     None
 }
@@ -220,19 +216,65 @@ fn slim(tool: &str, text: &str) -> String {
         "whatsapp_read" | "session_read" => drop_items(&mut value, "messages", true),
         "whatsapp_search" => drop_items(&mut value, "messages", false),
         "whatsapp_chats" => drop_items(&mut value, "chats", false),
+        "integration_tools" => shorten_tools(&mut value),
         _ => {}
     }
     drop_nulls(&mut value);
     value.to_string()
 }
 
-/// Tira itens inteiros de `key` até caber: o corte do texto levaria o aviso de conteúdo de terceiros, que vem no fim.
+/// Quantos bytes o JSON passa do teto.
+fn excess(value: &Value) -> usize {
+    value.to_string().len().saturating_sub(ANSWER_MAX)
+}
+
+/// Tira itens inteiros de `key` até caber e, no último, o fim do `text`: o corte do JSON levaria o aviso de conteúdo de
+/// terceiros, que vem no fim.
 fn drop_items(value: &mut Value, key: &str, oldest_first: bool) {
-    while value.to_string().len() > ANSWER_MAX {
-        let Some(items) = value.get_mut(key).and_then(Value::as_array_mut).filter(|items| items.len() > 1) else { return };
+    while excess(value) > 0 {
+        let Some(items) = value.get_mut(key).and_then(Value::as_array_mut) else { return };
+        if items.len() < 2 {
+            return cut_text(value, key);
+        }
         items.remove(if oldest_first { 0 } else { items.len() - 1 });
         value["truncated"] = json!(true);
+        // As antigas que saíram ainda se leem com o `before_id`.
+        if oldest_first && value.get("more").is_some() {
+            value["more"] = json!(true);
+        }
     }
+}
+
+fn cut_text(value: &mut Value, key: &str) {
+    let Some(item) = value[key].get_mut(0).filter(|item| item["text"].is_string()) else { return };
+    item["text_truncated"] = json!(true);
+    value["truncated"] = json!(true);
+    let excess = excess(value);
+    let text = value[key][0]["text"].as_str().unwrap_or_default();
+    let kept = text[..text.floor_char_boundary(text.len().saturating_sub(excess))].to_owned();
+    value[key][0]["text"] = Value::from(kept);
+}
+
+/// A lista de ferramentas de uma integração em até dois resumos, do que perde menos ao que perde mais: a voz precisa ver
+/// o nome de todas.
+fn shorten_tools(value: &mut Value) {
+    for shorten in [tool_summary as fn(&mut Value), |tool: &mut Value| keep_fields(tool, &["name", "access"])] {
+        if excess(value) == 0 {
+            return;
+        }
+        let Some(tools) = value.get_mut("tools").and_then(Value::as_array_mut) else { return };
+        tools.iter_mut().for_each(shorten);
+        value["note"] = json!("Lista resumida pelo tamanho, sem o esquema das ferramentas.");
+    }
+    drop_items(value, "tools", false);
+}
+
+/// A ferramenta com o começo da descrição e só o nome dos campos.
+fn tool_summary(tool: &mut Value) {
+    let schema = &tool["input_schema"];
+    let fields: Vec<&String> = schema["properties"].as_object().into_iter().flat_map(|fields| fields.keys()).collect();
+    let description = tool["description"].as_str().map(|text| text.chars().take(TOOL_DESCRIPTION_CHARS).collect::<String>());
+    *tool = json!({"name": tool["name"], "access": tool["access"], "description": description, "fields": fields, "required": schema["required"]});
 }
 
 fn keep_fields(value: &mut Value, fields: &[&str]) {

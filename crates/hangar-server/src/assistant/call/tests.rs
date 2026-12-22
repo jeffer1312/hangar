@@ -369,7 +369,7 @@ async fn call_codex_gets_only_the_call_mcp_with_the_owner_and_none_in_a_message(
     let credential = PathBuf::from(&mcp.args[2]);
     let token = Credential::read(&credential).expect("o token da ligação está no arquivo dela").token;
     let grant = st.agent_call.grant_for(token.as_bytes()).expect("o /mcp/call/ aceita o token da ligação");
-    assert_eq!((grant.mode, grant.round.as_deref()), (Mode::Owner, owner.round_token()));
+    assert_eq!((grant.mode, grant.round.as_deref(), grant.short_answers), (Mode::Owner, owner.round_token(), false));
 
     let thread = codex::thread_start(&owner.instructions, &workspace, Some(&mcp));
     let servers = thread["config"]["mcp_servers"].as_object().expect("a thread do dono leva um MCP");

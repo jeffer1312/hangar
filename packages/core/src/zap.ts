@@ -268,9 +268,10 @@ export const changeZapOwner = (a: ZapAllowed, jid: string): ZapAllowed => ({
   ...a, owner: jid, allowed: a.allowed.filter((j) => !samePhone(jidDigits(j), jidDigits(a.owner)) && !samePhone(jidDigits(j), jidDigits(jid))),
 });
 
-/** Por que `jid` não pode virar o dono: já é ele, ou é o próprio número de agente (`agent`, só algarismos). */
+/** Por que `jid` não pode virar o dono: já é ele, ou é o próprio número de agente (`agent`, só algarismos). O dono gravado com
+ *  o nono dígito trocado se corrige aqui: o WhatsApp compara o número inteiro. */
 export function zapOwnerRefusal(a: ZapAllowed, agent: string | null, jid: string): 'already' | 'agent' | null {
-  if (samePhone(jidDigits(jid), jidDigits(a.owner))) return 'already';
+  if (jidDigits(jid) === jidDigits(a.owner)) return 'already';
   return samePhone(jidDigits(jid), agent ?? '') ? 'agent' : null;
 }
 
