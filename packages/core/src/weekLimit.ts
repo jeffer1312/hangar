@@ -74,9 +74,13 @@ export function weekPace(account: CostsWeekAccount, now: number): WeekPace {
 const RESET_DROP = 3;
 /** Entre leituras mais longe que isto (máquina desligada) não dá para dizer a % de um instante. */
 const GAP = 12 * 3600;
+/** Leitura mais velha que isto não vale pelo resto do dia. */
+const STALE = 2 * 3600;
+/** O relatório de custos agrupa os dias em UTC-3, em qualquer aparelho (`LOCAL_OFFSET_S` em `hangar-costs`). */
+const REPORT_OFFSET = -3 * 3600;
 
-/** Quantos pontos da cota foram em cada dia local (`AAAA-MM-DD`); dia sem leitura perto de uma das pontas fica de fora.
- *  Mesma conta de `day_shares` no desktop nativo. */
+/** Quantos pontos da cota foram em cada dia do relatório (`AAAA-MM-DD`); dia sem leitura perto de uma das pontas fica de
+ *  fora. Mesma conta de `day_shares` no desktop nativo. */
 export function weekDayPct(account: CostsWeekAccount, now: number): Map<string, number> {
   const start = account.inicio_ts;
   const read = account.lido_ts ?? now;
@@ -95,11 +99,11 @@ export function weekDayPct(account: CostsWeekAccount, now: number): Map<string, 
   };
   const out = new Map<string, number>();
   for (let from = start; from < read;) {
-    const day = new Date(from * 1000);
-    const to = Math.min(read, new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1).getTime() / 1000);
+    const day = Math.floor((from + REPORT_OFFSET) / DAY);
+    const midnight = (day + 1) * DAY - REPORT_OFFSET;
+    const to = Math.min(read, midnight);
     const [a, b] = [at(from), at(to)];
-    const pad = (n: number) => String(n).padStart(2, '0');
-    if (a !== null && b !== null) out.set(`${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`, Math.max(0, b - a));
+    if (a !== null && b !== null && Math.min(now, midnight) - to <= STALE) out.set(new Date(day * DAY * 1000).toISOString().slice(0, 10), Math.max(0, b - a));
     from = to;
   }
   return out;

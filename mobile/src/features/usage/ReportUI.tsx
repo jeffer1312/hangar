@@ -169,9 +169,10 @@ export function Composition({ label, items }: { label: string; items: { label: s
 }
 
 export interface ChartSeries { key: string; label: string; color: string }
-export interface ChartDay { key: string; values: (number | null)[]; detail?: string }
+/** `note` é o texto curto embaixo da data; com ele, o gráfico escreve a data de todos os dias. */
+export interface ChartDay { key: string; values: (number | null)[]; detail?: string; note?: string }
 
-export function Columns({ label, days, series, format = number, axisFormat = axisNumber, onPress, lines = false, fit = false, marks = [], notes }: { label: string; days: ChartDay[]; series: ChartSeries[]; format?: (value: number) => string; axisFormat?: (value: number) => string; onPress?: (key: string) => void; lines?: boolean; fit?: boolean; marks?: string[]; notes?: ReadonlyMap<string, string> }) {
+export function Columns({ label, days, series, format = number, axisFormat = axisNumber, onPress, lines = false, fit = false, marks = [] }: { label: string; days: ChartDay[]; series: ChartSeries[]; format?: (value: number) => string; axisFormat?: (value: number) => string; onPress?: (key: string) => void; lines?: boolean; fit?: boolean; marks?: string[] }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
@@ -191,6 +192,7 @@ export function Columns({ label, days, series, format = number, axisFormat = axi
     return `${day.key}: ${sum}; ${day.values.map((value, index) => `${series[index].label}: ${value === null ? '—' : format(value)}`).join(' · ')}${day.detail ? ` · ${day.detail}` : ''}`;
   };
   const selected = days.find((day) => day.key === selectedDay);
+  const noted = days.some((day) => day.note);
   const maximum = Math.max(1, ...days.map((day) => lines ? Math.max(0, ...day.values.map((value) => value ?? 0)) : day.values.reduce<number>((sum, value) => sum + Math.max(0, value ?? 0), 0)));
   const step = fit ? plotWidth / days.length : Math.max(64, 264 / days.length);
   const width = days.length * step;
@@ -227,8 +229,8 @@ export function Columns({ label, days, series, format = number, axisFormat = axi
         if (day) { if (onPress) onPress(day.key); else setSelectedDay(day.key); }
       }} style={{ position: 'absolute', top: 0, left: 0, width, height, minHeight: 44 }} /> :
         <View style={{ position: 'absolute', top: 0, left: 0, flexDirection: 'row' }}>{days.map((day) => <Pressable key={day.key} accessibilityRole="button" accessibilityLabel={describe(day)} onPress={() => onPress ? onPress(day.key) : setSelectedDay(day.key)} style={{ width: step, height, minHeight: 44 }} />)}</View>}
-      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>{(fit && !notes?.size ? [...new Set([days[0], days[Math.floor((days.length - 1) / 2)], days[days.length - 1]])] : days).map((day) => <Text key={day.key} numberOfLines={1} accessibilityLabel={day.key} style={{ ...(fit && !notes?.size ? {} : { width: step }), paddingTop: theme.base.space[2], textAlign: 'center', color: c.muted, fontSize: theme.base.text.xxxs }}>{`${day.key.slice(8, 10)}/${day.key.slice(5, 7)}`}</Text>)}</View>
-      {!!notes?.size && <View style={{ flexDirection: 'row' }}>{days.map((day) => <Text key={day.key} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} style={{ width: step, textAlign: 'center', color: c.accent, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] }}>{notes.get(day.key) ?? ''}</Text>)}</View>}
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>{(fit && !noted ? [...new Set([days[0], days[Math.floor((days.length - 1) / 2)], days[days.length - 1]])] : days).map((day) => <Text key={day.key} numberOfLines={1} adjustsFontSizeToFit={noted} minimumFontScale={0.7} accessibilityLabel={day.key} style={{ ...(fit && !noted ? {} : { width: step }), paddingTop: theme.base.space[2], textAlign: 'center', color: c.muted, fontSize: theme.base.text.xxxs }}>{`${day.key.slice(8, 10)}/${day.key.slice(5, 7)}`}</Text>)}</View>
+      {noted && <View style={{ flexDirection: 'row' }}>{days.map((day) => <Text key={day.key} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} style={{ width: step, textAlign: 'center', color: c.accent, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] }}>{day.note ?? ''}</Text>)}</View>}
     </View></ScrollView>
   </View>{fit && <Choice label={m.custos_dia()} triggerLabel={m.mobile_costs_pick_date()} options={days.map((day) => ({ key: day.key, label: describe(day) }))} values={[]} max={1} closeOnSelect onChange={(keys) => { if (keys[0]) { if (onPress) onPress(keys[0]); else setSelectedDay(keys[0]); } }} />}{!onPress && selected && <Copy>{describe(selected)}</Copy>}</View>;
 }

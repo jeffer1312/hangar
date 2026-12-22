@@ -603,9 +603,8 @@ type DaySeries = (String, Bucket, HashMap<String, f64>);
 /// Uma coluna do gráfico por dia; `later` é o dia da semana que ainda não chegou.
 struct DayColumn { day: String, bucket: Bucket, segs: Vec<DaySeg>, total: f64, later: bool }
 
-/// Uma fatia da coluna; `hint` diz em palavras do dia a dia o que é aquele tipo de token.
-#[derive(Clone)]
-struct DaySeg { label: String, hint: Option<String>, value: f64, color: Hsla }
+/// Uma fatia da coluna; `kind` só quando ela é um tipo de token.
+struct DaySeg { label: String, kind: Option<Kind>, value: f64, color: Hsla }
 
 /// Um número de "Tokens e cache", com o detalhe no balão.
 struct Tile { label: String, value: String, foot: String, tip: String, color: Option<Hsla> }
@@ -1744,14 +1743,16 @@ impl Hangar {
         let days = self.with_renewal_days(series);
         let columns: Vec<DayColumn> = days.into_iter().map(|(day, bucket, values, later)| {
             let segs: Vec<DaySeg> = visible.iter().map(|(id, label, color)| DaySeg { label: label.clone(), value: values.get(id).copied().unwrap_or(0.), color: *color,
-                hint: Kind::ALL.into_iter().find(|k| by_kind && k.id() == id.as_str()).map(Kind::hint) }).filter(|s| s.value > 0.).collect();
+                kind: Kind::ALL.into_iter().find(|k| by_kind && k.id() == id.as_str()) }).filter(|s| s.value > 0.).collect();
             let total = segs.iter().map(|s| s.value).sum();
             DayColumn { day, bucket, segs, total, later }
         }).collect();
         let renewal = self.costs.renewal.as_ref().map(|r| r.start);
         // A % é da conta inteira: ao lado do valor de um recorte ela diria outra coisa.
-        let whole = !d.filtering && self.chosen_machines().len() == self.report_machines().len();
-        let shares = self.costs.renewal.as_ref().filter(|_| whole).and_then(|r| self.week_account(&r.identity))
+        let whole = !d.filtering && self.costs.whole && self.costs.layers_off == default_layers(&mode);
+        // Conta que renovou com a página aberta já fala de outra semana; o reset do Codex varia alguns segundos entre leituras.
+        let shares = self.costs.renewal.as_ref().filter(|_| whole).and_then(|r| self.week_account(&r.identity)
+                .filter(|a| a["inicio_ts"].as_f64().is_some_and(|start| (start - r.start).abs() < 3600.)))
             .map(|a| week_compare::day_shares(a, chrono::Utc::now().timestamp() as f64)).unwrap_or_default();
 
         let symbol = currency_value(1., rate).0.to_owned();
@@ -1801,7 +1802,8 @@ impl Hangar {
         let plot_w = (f32::from(window.viewport_size().width).min(layout::PAGE) * 0.5 - 96.).max(280.);
         let every = (n as f32 / (plot_w / 52.).floor().max(3.)).ceil().max(1.) as usize;
         // Sem largura para o valor em cima da coluna, ele fica só no balão.
-        let tagged = few && plot_w / n as f32 >= 64.;
+        let tagged = few && plot_w / n as f32 >= 76.;
+        let headroom = if tagged { 46. } else { 10. };
         let gap = if few { 10. } else if n <= 31 { 4. } else if n <= 180 { 1. } else { 0. };
         let hover = self.costs.hover_day.clone();
         let at = |g: f64| relative((1. - g / top) as f32);
@@ -1823,13 +1825,14 @@ impl Hangar {
                 }
                 let key = c.day.clone();
                 let lit = hover.as_deref() == Some(c.day.as_str());
-                let (segs, total, spike, faded) = (c.segs.clone(), c.total, spikes[i], hover.is_some() && !lit);
-                let tag = (tagged && total > 0.).then(|| (if metric == Metric::Tokens { tok(total) } else { week::cash(total, rate) },
+                let segs: Vec<(f64, Hsla)> = c.segs.iter().map(|s| (s.value, s.color)).collect();
+                let (total, spike, faded) = (c.total, spikes[i], hover.is_some() && !lit);
+                let tag = tagged.then(|| (if metric == Metric::Tokens { tok(total) } else { week::cash(total, rate) },
                     shares.get(&c.day).map(|p| web_with("custos_dia_limite", &[("pct", dec(*p, 0))]))));
                 let stack = move |t: f32| div().relative().w_full().max_w(px(72.)).h_full().flex().flex_col_reverse().gap(px(if few { 2. } else { 1. }))
                     .when(faded, |el| el.opacity(0.35))
-                    .children(segs.iter().map(|s| div().w_full().min_h(px(1.)).rounded(px(if few { 4. } else { 2. })).bg(s.color)
-                        .h(relative((s.value / top) as f32 * t))))
+                    .children(segs.iter().map(|(v, color)| div().w_full().min_h(px(1.)).rounded(px(if few { 4. } else { 2. })).bg(*color)
+                        .h(relative((*v / top) as f32 * t))))
                     .children(tag.clone().map(|(value, share)| div().absolute().left(px(-30.)).right(px(-30.)).bottom(relative((total / top) as f32 * t)).pb(px(6.))
                         .flex().flex_col().items_center().whitespace_nowrap().line_height(px(17.))
                         .child(div().flex().items_center().gap(px(5.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)
@@ -1858,11 +1861,10 @@ impl Hangar {
         }));
         let balloon = hover.as_ref().and_then(|h| columns.iter().position(|c| &c.day == h)).map(|i| {
             let c = &columns[i];
-            // Do lado de dentro do gráfico, para não sair do cartão nas colunas da ponta.
-            let side = if i * 2 < n { div().left(relative((i + 1) as f32 / n as f32)).ml(px(if few { -16. } else { 8. })) }
-                else { div().right(relative((n - i) as f32 / n as f32)).mr(px(if few { -16. } else { 8. })) };
-            div().absolute().top(px(if tagged { 46. } else { 10. })).bottom_0().right_0().left(px(if few { 0. } else { 56. }))
-                .child(side.absolute().top_0().w(px(286.)).px(px(14.)).py(px(12.)).rounded(px(10.)).border_1().border_color(theme::border_strong()).bg(theme::raised()).shadow_lg()
+            // Do meio da coluna para o lado de dentro do gráfico; por cima da legenda e sem sair da janela.
+            let right = i * 2 < n;
+            let away = if few { 44. } else { 12. };
+            let card = div().w(px(286.)).px(px(14.)).py(px(12.)).rounded(px(10.)).border_1().border_color(theme::border_strong()).bg(theme::raised()).shadow_lg()
                     .flex().flex_col().text_size(px(13.)).text_color(theme::body_text())
                     .child(div().flex().justify_between().gap(px(12.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text())
                         .child(week::day_long(&c.day)).child(fmt2(c.total)))
@@ -1873,14 +1875,17 @@ impl Hangar {
                     .children(c.segs.iter().rev().map(|s| div().flex().items_start().gap(px(8.)).py(px(5.)).border_t_1().border_color(theme::border())
                         .child(div().pt(px(5.)).child(swatch(s.color)))
                         .child(div().flex_1().min_w_0().child(div().truncate().child(s.label.clone()))
-                            .children(s.hint.clone().map(|h| div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(h))))
-                        .child(div().whitespace_nowrap().child(fmt2(s.value))))))
+                            .children(s.kind.map(|k| div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(k.hint()))))
+                        .child(div().whitespace_nowrap().child(fmt2(s.value)))));
+            div().absolute().top(px(headroom)).bottom_0().right_0().left(px(if few { 0. } else { 56. }))
+                .child(div().absolute().top_0().size_0().left(relative((i as f32 + 0.5) / n as f32)).ml(px(if right { away } else { -away }))
+                    .child(deferred(anchored().anchor(if right { Anchor::TopLeft } else { Anchor::TopRight }).snap_to_window_with_margin(px(8.)).child(card)).with_priority(1)))
         });
         let spiky = spikes.iter().any(|s| *s).then(|| div().flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme::muted())
             .child(div().size(px(7.)).rounded_full().bg(theme::danger())).child(web("custos_legenda_fora_curva")));
-        body.child(div().id("costs-daily").relative().flex_1().min_h(px(if tagged { 312. } else { 276. })).flex().flex_col().gap(px(6.))
+        body.child(div().id("costs-daily").relative().flex_1().min_h(px(266. + headroom)).flex().flex_col().gap(px(6.))
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| if !*hovered && this.costs.hover_day.take().is_some() { cx.notify() }))
-                .child(div().flex_1().min_h(px(if tagged { 276. } else { 240. })).pt(px(if tagged { 46. } else { 10. })).flex().border_b_1().border_color(theme::border()).children(axis).child(bars))
+                .child(div().flex_1().min_h(px(230. + headroom)).pt(px(headroom)).flex().border_b_1().border_color(theme::border()).children(axis).child(bars))
                 .child(labels).children(balloon))
             .child(div().flex().flex_wrap().items_center().justify_between().gap(px(12.)).child(legend).children(spiky))
     }

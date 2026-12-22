@@ -47,9 +47,9 @@ describe('limite semanal', () => {
     // Leitura velha com a previsão já vencida: nunca antes de agora.
     expect(weekPace(account({ pct: 90, lido_ts: now - 2 * DAY, inicio_ts: now - 5 * DAY }), now).full).toBe(now);
   });
-  it('separa a % por dia local, atravessa o reset dado e cala o dia sem leitura', () => {
-    // Datas montadas no fuso local: a virada do dia cai na meia-noite em qualquer fuso.
-    const at = (day: number, hour: number) => new Date(2026, 11, day, hour).getTime() / 1000;
+  it('separa a % por dia, atravessa o reset dado e cala o dia sem leitura', () => {
+    // Dia e hora em UTC-3, o fuso em que o relatório separa os dias.
+    const at = (day: number, hour: number) => Date.UTC(2026, 11, day, hour + 3) / 1000;
     const week = (patch: Partial<CostsWeekAccount>) => account({ inicio_ts: at(20, 6), reset_ts: at(27, 6), ...patch });
     const days = weekDayPct(week({ lido_ts: at(22, 6), pct: 58, history: [[at(20, 14), 20], [at(21, 0), 30], [at(21, 12), 40], [at(22, 0), 50]] }), at(22, 7));
     expect([...days]).toEqual([['2026-12-20', 30], ['2026-12-21', 20], ['2026-12-22', 8]]);
@@ -57,6 +57,10 @@ describe('limite semanal', () => {
     expect(reset.get('2026-12-21')).toBe(15);
     const off = weekDayPct(week({ lido_ts: at(22, 6), pct: 50, history: [[at(20, 14), 20], [at(21, 0), 30]] }), at(22, 6));
     expect([...off.keys()]).toEqual(['2026-12-20']);
+    const late = weekDayPct(week({ lido_ts: at(20, 23), pct: 30, history: [[at(20, 19), 12]] }), at(20, 23));
+    expect([...late]).toEqual([['2026-12-20', 30]]);
+    const stale = weekDayPct(week({ lido_ts: at(21, 9), pct: 40, history: [[at(20, 14), 20], [at(21, 0), 30]] }), at(21, 20));
+    expect([...stale.keys()]).toEqual(['2026-12-20']);
   });
   it('curva começa em 0 no início da semana e termina no ponto atual', () => {
     const start = now - 2.5 * DAY;
