@@ -165,6 +165,14 @@ pub fn local_app(home: &Path) -> Result<bool, Unavailable> {
     server(home).map(|found| found.is_some())
 }
 
+/// `goto` numa sessão sem navegador aberto nesta máquina, com o app aberto: vira abertura, em vez de recusa.
+pub fn goto_opens(home: &Path, name: &str) -> bool { sidecar(home, name).is_none() && local_app(home).unwrap_or(false) }
+
+/// Só `.html` e `.htm` viram página.
+pub fn is_html(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
+}
+
 /// O registro do app desta máquina existe e o pid dele não tem processo: o app daqui reiniciando ou caído.
 pub fn local_app_dead(home: &Path) -> bool { registration(home).ok().flatten().is_some_and(|srv| dead_pid(&srv)) }
 

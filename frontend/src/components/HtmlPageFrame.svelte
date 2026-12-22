@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import * as m from '../paraglide/messages';
-  import { baseOf, fetchPageSource, fileAuthHeader, frameHeight, isLocalMachineUrl, localSiteUrl, pageExpandable, pageFetchState, pageSandbox,
-    pageUrls, parseHostMessage, reservedHeight, themedPageDocument, type HtmlPageRef, type PageFetchState } from '@hangar/core';
+  import { baseOf, fetchPageSource, fileAuthHeader, frameGrowthGuard, frameHeight, isLocalMachineUrl, localSiteUrl, pageExpandable, pageFetchState, pageSandbox,
+    pageUrls, PAGE_MAX_WEB, parseHostMessage, reservedHeight, themedPageDocument, type HtmlPageRef, type PageFetchState } from '@hangar/core';
   import { useSessionServer } from '../lib/sessionServer';
   import { desktop } from '../lib/desktop.svelte';
   import { openPageLink, pageGesture, pageVariables, postTheme, readScheme } from '../lib/pageHost';
@@ -25,7 +25,7 @@
   let box: HTMLDivElement | undefined = $state();
   let expanded = $state(false);
 
-  const height = $derived(width ? frameHeight(page, width, reported) : reservedHeight(page, 728));
+  const height = $derived(width ? frameHeight(page, width, reported, PAGE_MAX_WEB) : reservedHeight(page, 728, PAGE_MAX_WEB));
   // A web desktop está congelada: a tela cheia é do celular (PWA); no desktop ela mora no app nativo.
   const fullscreen = $derived(!desktop.atual && pageExpandable(page, status));
 
@@ -50,6 +50,7 @@
     }
   }
 
+  const grows = frameGrowthGuard();
   let seq = 0;
 
   function loadSource(): Promise<string> {
@@ -78,7 +79,7 @@
   function onMessage(e: MessageEvent) {
     if (!frame || e.source !== frame.contentWindow) return;
     const msg = parseHostMessage(e.data);
-    if (msg?.kind === 'height') reported = msg.height;
+    if (msg?.kind === 'height') { if (grows(msg.height, height, msg.viewport)) reported = msg.height; }
     else if (msg?.kind === 'link') openPageLink(msg.url);
     // Só com gesto do leitor na própria página: sozinha ela não troca a área de transferência.
     else if (msg?.kind === 'copy' && pageGesture(frame)) void copyText(msg.text);

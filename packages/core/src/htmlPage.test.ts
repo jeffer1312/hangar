@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  frameHeight, htmlPageFromResult, isHtmlRenderTool, localSiteTarget, pageExpandable, pageFetchState, pageZoomKey, pageZoomLabel,
-  pageFileName, pageSandbox, pageUrls, parseHostMessage, reservedHeight, stepPageZoom, themedPageDocument, wheelZoom, PAGE_ZOOM_MAX,
+  frameGrowthGuard, frameHeight, htmlPageFromResult, isHtmlRenderTool, localSiteTarget, pageExpandable, pageFetchState, pageZoomKey, pageZoomLabel,
+  pageFileName, pageSandbox, pageUrls, parseHostMessage, reservedHeight, stepPageZoom, themedPageDocument, wheelZoom, PAGE_MAX_WEB, PAGE_ZOOM_MAX,
   PAGE_ZOOM_MIN,
 } from './htmlPage';
 
@@ -107,10 +107,23 @@ describe('htmlPage', () => {
     expect(reservedHeight({ ...ref, heights: {} }, 700)).toBe(240);
   });
 
+  it('stops a page that only grows with its own frame', () => {
+    const accepts = frameGrowthGuard();
+    let frame = 600;
+    for (let i = 0; i < 50; i++) if (accepts(frame + 16, frame, true)) frame += 16;
+    expect(frame).toBeLessThan(700);
+    expect(accepts(1400, frame, false)).toBe(true);
+    const rows = frameGrowthGuard();
+    expect([0, 1, 2, 3].every((i) => rows(616 + i * 16, 600 + i * 16, false)), 'linha nova do conteúdo sempre passa').toBe(true);
+  });
+
   it('altura informada pela página vence, com teto do agente e limites', () => {
     expect(frameHeight(ref, 728, 420)).toBe(420);
     expect(frameHeight({ ...ref, height: 300 }, 728, 420)).toBe(300);
     expect(frameHeight(ref, 728, 5000)).toBe(4000);
+    expect(frameHeight(ref, 728, 12_000, PAGE_MAX_WEB)).toBe(12_000);
+    expect(frameHeight({ ...ref, heights: { '728': 12_000 } }, 728, null, PAGE_MAX_WEB)).toBe(12_000);
+    expect(frameHeight(ref, 728, 90_000, PAGE_MAX_WEB)).toBe(PAGE_MAX_WEB);
     expect(frameHeight(ref, 728, 10)).toBe(80);
     expect(frameHeight(ref, 728, null)).toBe(380);
   });
@@ -188,8 +201,8 @@ describe('tela cheia da página', () => {
 
   it('mensagem da página: só altura finita positiva e link http(s)', () => {
     const size = (h: unknown) => ({ jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: h } });
-    expect(parseHostMessage(size(320))).toEqual({ kind: 'height', height: 320 });
-    expect(parseHostMessage(JSON.stringify(size(320)))).toEqual({ kind: 'height', height: 320 });
+    expect(parseHostMessage(size(320))).toEqual({ kind: 'height', height: 320, viewport: false });
+    expect(parseHostMessage(JSON.stringify(size(320)))).toEqual({ kind: 'height', height: 320, viewport: false });
     expect(parseHostMessage(size(-1))).toBeNull();
     expect(parseHostMessage(size('x'))).toBeNull();
     const link = (url: unknown) => ({ method: 'ui/open-link', params: { url } });

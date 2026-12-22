@@ -1,5 +1,7 @@
 //! Páginas: publicação pelo `html_render` do MCP (no processo), leitura pelo dono e pelo convidado com
 //! login que vê a sessão. O convite da 8766 não lê.
+use std::borrow::Cow;
+use std::sync::LazyLock;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -16,6 +18,7 @@ use serde_json::{Value, json};
 
 use super::chrome::{self, Job, Shot};
 use super::store::{NewPage, Store};
+use hangar_nav_client::is_html;
 use super::{HEIGHT_MAX, HEIGHT_MIN, HTML_MAX_CHARS, TITLE_MAX_CHARS, Theme, WIDTHS, images, theme};
 use crate::nav_requests::TICKET_PARAM;
 use crate::routes::{AppState, INFO_REASON, cors, gate, on_connect_port, on_guest_port, pass, route_failed};
@@ -127,8 +130,7 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
     let title = b.title.trim().to_owned();
     let title_chars = title.chars().count();
     if title_chars == 0 || title_chars > TITLE_MAX_CHARS { return fail("erro_pagina_invalida", "title precisa ter de 1 a 200 caracteres"); }
-    if b.height.is_some_and(|h| !(i64::from(HEIGHT_MIN)..=i64::from(HEIGHT_MAX)).contains(&h)) { return fail("erro_pagina_invalida", "height fica entre 80 e 2000"); }
-    let height = b.height.map(|h| h as u32);
+    if b.height.is_some_and(|h| !(i64::from(HEIGHT_MIN)..=i64::from(HEIGHT_MAX)).contains(&h)) { return fail("erro_pagina_invalida", &format!("height fica entre {HEIGHT_MIN} e {HEIGHT_MAX}")); }
     let (shot_width, shot_theme) = match draft_view(b.draft, b.width, b.theme.as_deref()) { Ok(v) => v, Err(v) => return v };
     // Rascunho de site só confere o endereço: sem o login do Jefferson o servidor nem abriria.
     if b.draft && let Some(url) = &site { return json!({"ok": true, "result": {"draft": {"url": url}}}); }
@@ -145,10 +147,11 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
     let conv = PathBuf::from(&jsonl);
     if let Some(url) = site {
         let phone = loopback_url(&url) && crate::session_write::input::owner_on_phone(st, &b.session).await;
-        let out = publish_site(st, key.clone(), jsonl, title, height.unwrap_or(URL_HEIGHT), url, phone).await;
+        let out = publish_site(st, key.clone(), jsonl, title, b.height.map_or(URL_HEIGHT, |h| h as u32), url, phone).await;
         announce(st, &b.session, &key, &conv, &out);
         return out;
     }
+    // `height` só vale para site: página com altura fixa rolaria dentro do quadro, em vez de seguir a conversa.
     let (pages, chromium, draft, own_theme, html) = (st.pages.clone(), st.chromium, b.draft, b.own_theme, b.html.unwrap_or_default());
     let (key2, title2) = (key.clone(), title.clone());
     // Imagens, tema e gravação leem e escrevem disco: fora da thread do runtime.
@@ -159,7 +162,7 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
         } else {
             (images::inline(&html).map_err(too_large)?, Vec::new())
         };
-        let page = NewPage { html, title: title2, height, heights: BTreeMap::new(), draft, own_theme, url: None };
+        let page = NewPage { html, title: title2, height: None, heights: BTreeMap::new(), draft, own_theme, url: None };
         let id = pages.save(&key2, &jsonl, &page).map_err(|e| {
             tracing::warn!(key = %key2, "página não gravada: {e}");
             fail("erro_pagina_nao_gravada", "não foi possível gravar a página")
@@ -184,6 +187,7 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
             (BTreeMap::new(), Vec::new())
         }
     };
+    let shot_size = rendered.as_ref().ok().and_then(|r| r.shot);
     let unpainted = rendered.as_ref().is_ok_and(|r| r.unpainted);
     let browser = rendered.as_ref().map_or_else(|e| e.status(), |_| "ok");
     let browser_reason = rendered.as_ref().err().map(|e| e.reason());
@@ -202,10 +206,14 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
             "shot": rendered.is_ok().then(|| shot.map(|p| p.display().to_string())).flatten(),
             "heights": heights, "console": console, "missing_images": missing, "browser": browser,
             "browser_reason": browser_reason}}});
+        if let Some((content, captured)) = shot_size {
+            out["result"]["draft"]["content_height"] = json!(content);
+            if captured < content { out["result"]["draft"]["shot_note"] = json!(shot_note(content, captured)); }
+        }
         if unpainted { out["result"]["draft"]["warning"] = json!(UNPAINTED); }
         return out;
     }
-    let out = published(json!({"id": id, "title": title, "height": height, "heights": heights, "own_theme": own_theme}), &console, browser, browser_reason, unpainted);
+    let out = published(json!({"id": id, "title": title, "height": null, "heights": heights, "own_theme": own_theme}), &console, browser, browser_reason, unpainted);
     announce(st, &b.session, &key, &conv, &out);
     out
 }
@@ -231,18 +239,13 @@ fn published(page: Value, console: &[chrome::ConsoleLine], browser: &str, browse
 
 /// Recusa do HTML citado aberto como página: código para o cliente e frase para quem lê o corpo.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct FilePageRefusal { pub status: StatusCode, pub code: &'static str, pub msg: &'static str }
+pub(crate) struct FilePageRefusal { pub status: StatusCode, pub code: &'static str, pub msg: Cow<'static, str> }
 
 impl FilePageRefusal {
-    fn reply(&self) -> Response { hangar_core::http::detail(self.status, self.code, self.msg, json!({})) }
+    fn reply(&self) -> Response { hangar_core::http::detail(self.status, self.code, &self.msg, json!({})) }
 }
 
-const fn refusal(status: StatusCode, code: &'static str, msg: &'static str) -> FilePageRefusal { FilePageRefusal { status, code, msg } }
-
-/// Só HTML vira página: qualquer outro tipo continua no Abrir/Baixar do cartão.
-pub(crate) fn is_html(path: &std::path::Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
-}
+const fn refusal(status: StatusCode, code: &'static str, msg: &'static str) -> FilePageRefusal { FilePageRefusal { status, code, msg: Cow::Borrowed(msg) } }
 
 /// O arquivo inteiro como texto: UTF-8 válido e no mesmo teto do `html_render`, lido no máximo até o teto em bytes.
 pub(crate) fn read_html(path: &std::path::Path) -> Result<String, FilePageRefusal> {
@@ -280,6 +283,75 @@ fn file_title(path: &std::path::Path) -> String {
     name.chars().take(TITLE_MAX_CHARS).collect()
 }
 
+/// O arquivo HTML que o agente manda abrir no navegador da sessão (`browser_open` com o caminho): caminho absoluto
+/// que não é endereço do Hangar. Caminho relativo é erro: viraria o endereço de um site (`http://mock.html`).
+pub(crate) fn html_file(raw: &str) -> Result<Option<PathBuf>, &'static str> {
+    let raw = raw.trim();
+    let path = PathBuf::from(raw);
+    if raw.starts_with("/api/") || raw.contains("://") || !is_html(&path) { return Ok(None); }
+    if path.is_absolute() { return Ok(Some(path)); }
+    let host = raw.split(['/', '\\']).next().unwrap_or_default();
+    let site = host == "localhost" || (host.contains(['.', ':']) && !host.starts_with('.') && !is_html(std::path::Path::new(host)));
+    if site { Ok(None) } else { Err("passe o caminho absoluto do .html") }
+}
+
+/// Guarda esse arquivo como página da sessão, com as imagens locais embutidas, e devolve o caminho dela em
+/// `/api/sessions`. Sem isso, mostrar um mockup pedia um servidor local por arquivo.
+pub(crate) async fn save_html_file(st: &AppState, name: &str, path: PathBuf) -> Result<String, (StatusCode, String)> {
+    let info = st.info(name).await.map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, INFO_REASON.to_owned()))?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "sessão não encontrada".to_owned()))?;
+    let jsonl = info.jsonl.as_deref().map(|p| p.to_string_lossy().into_owned()).filter(|j| !j.is_empty())
+        .ok_or_else(|| (StatusCode::CONFLICT, "a sessão ainda não tem transcript".to_owned()))?;
+    store_file(st, name, info.session_key, jsonl, path, true).await.map(|(_, url)| url).map_err(|r| (r.status, r.msg.into_owned()))
+}
+
+/// O primeiro script, estilo ou mídia citado por caminho relativo: a página roda sem pasta em volta. Comentário e corpo de
+/// script não carregam nada.
+fn relative_file(html: &str) -> Option<String> {
+    static COMMENT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?s)<!--.*?-->").unwrap());
+    static SCRIPT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?is)(<script\b[^>]*>).*?</script\s*>").unwrap());
+    static CITED: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
+        r#"(?is)<(?:link|script|img|source|video|audio|iframe)\b[^>]*?\s(?:src|href)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'>]+))"#).unwrap());
+    static ELSEWHERE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)^\s*(?:[a-z][a-z0-9+.-]*:|/|#|\\)|[$<{]").unwrap());
+    let html = SCRIPT.replace_all(html, "$1");
+    let html = COMMENT.replace_all(&html, "");
+    CITED.captures_iter(&html).filter_map(|c| c.iter().skip(1).flatten().next().map(|m| m.as_str().to_owned())).find(|cited| !cited.trim().is_empty() && !ELSEWHERE.is_match(cited))
+}
+
+/// O arquivo guardado como página isolada da sessão: id e caminho da página. `inline` embute as imagens locais, só
+/// quando quem escreveu o arquivo foi o agente.
+async fn store_file(st: &AppState, name: &str, key: String, jsonl: String, path: PathBuf, inline: bool) -> Result<(String, String), FilePageRefusal> {
+    let not_saved = |msg| refusal(StatusCode::INTERNAL_SERVER_ERROR, "file_page_not_saved", msg);
+    let pages = st.pages.clone();
+    let saved = tokio::task::spawn_blocking(move || {
+        let mut html = read_html(&path)?;
+        if inline {
+            if let Some(name) = relative_file(&html) {
+                return Err(FilePageRefusal { status: StatusCode::UNPROCESSABLE_ENTITY, code: "file_page_relative", msg: format!(
+                    "o arquivo cita \"{name}\" por caminho relativo, que não carrega aqui. Junte tudo num .html só (imagem por caminho absoluto) ou sirva a pasta em 127.0.0.1 e abra pelo endereço").into() });
+            }
+            html = images::inline(&html).map_err(|e| FilePageRefusal { status: StatusCode::UNPROCESSABLE_ENTITY, code: e.code(),
+                msg: format!("{}: {}", e.code(), e.path().unwrap_or("a página com as imagens passa de 25 MiB")).into() })?;
+        }
+        let page = NewPage { html, title: file_title(&path), height: None, heights: BTreeMap::new(), draft: !inline, own_theme: true, url: None };
+        // O do agente fica aberto para o dono: vale enquanto a sessão existir, uma página por arquivo.
+        let saved = if inline { pages.save_file(&key, &jsonl, &path, &page) } else { pages.save(&key, &jsonl, &page) };
+        saved.map_err(|e| {
+            tracing::warn!(key = %key, code = "file_page_not_saved", "página do arquivo não gravada: {e}");
+            not_saved("não foi possível gravar a página")
+        })
+    }).await.unwrap_or_else(|e| {
+        tracing::error!(panic = e.is_panic(), "gravação da página do arquivo interrompida");
+        Err(not_saved("a gravação caiu no servidor"))
+    });
+    if saved.as_ref().is_err_and(|r| r.status.is_server_error()) {
+        st.diag.report("rust.file_page_failed", name, "file_page_not_saved", "página do arquivo não gravada");
+    }
+    let id = saved?;
+    let url = format!("/api/sessions/{}/pages/{id}", utf8_percent_encode(name, NON_ALPHANUMERIC));
+    Ok((id, url))
+}
+
 /// HTML citado na conversa (`POST /api/sessions/{name}/file/page`, só o dono) guardado como rascunho isolado da
 /// sessão. `target` já passou pela mesma autorização do `/file`. O arquivo vai como está: sem embutir imagens
 /// (o caminho delas no disco é arbitrário) e sem o Chromium do servidor. A resposta traz o caminho da página e o
@@ -293,28 +365,10 @@ pub(crate) async fn publish_file(st: &AppState, name: &str, target: PathBuf, cit
     let Some(jsonl) = cited_in.filter(|j| !j.is_empty()).map(str::to_owned) else {
         return refusal(StatusCode::CONFLICT, "file_page_no_transcript", "a sessão ainda não tem transcript").reply();
     };
-    let (pages, key) = (st.pages.clone(), crate::locate::session_key(&jsonl));
-    let saved = tokio::task::spawn_blocking(move || -> Result<String, Response> {
-        let html = read_html(&target).map_err(|r| r.reply())?;
-        let page = NewPage { html, title: file_title(&target), height: None, heights: BTreeMap::new(), draft: true, own_theme: true, url: None };
-        pages.save(&key, &jsonl, &page).map_err(|e| {
-            tracing::warn!(key = %key, code = "file_page_not_saved", "página do arquivo não gravada: {e}");
-            hangar_core::http::detail(StatusCode::INTERNAL_SERVER_ERROR, "file_page_not_saved", "não foi possível gravar a página", json!({}))
-        })
-    }).await;
-    let id = match saved {
-        Ok(Ok(id)) => id,
-        Ok(Err(r)) => {
-            if r.status().is_server_error() { st.diag.report("rust.file_page_failed", name, "file_page_not_saved", "página do arquivo não gravada"); }
-            return r;
-        }
-        Err(e) => {
-            tracing::error!(panic = e.is_panic(), "gravação da página do arquivo interrompida");
-            st.diag.report("rust.file_page_failed", name, "file_page_not_saved", "gravação da página interrompida");
-            return hangar_core::http::detail(StatusCode::INTERNAL_SERVER_ERROR, "file_page_not_saved", "a gravação caiu no servidor", json!({}));
-        }
+    let (id, url) = match store_file(st, name, crate::locate::session_key(&jsonl), jsonl, target, false).await {
+        Ok(saved) => saved,
+        Err(r) => return r.reply(),
     };
-    let url = format!("/api/sessions/{}/pages/{id}", utf8_percent_encode(name, NON_ALPHANUMERIC));
     match crate::nav_requests::resolve_url(name, &url, st.cfg.listen, &st.list.nav.tickets, crate::nav_requests::now() as u64) {
         Ok(open_url) => json_reply(StatusCode::OK, json!({"id": id, "url": url, "open_url": open_url})),
         Err((status, msg)) => hangar_core::http::detail(status, "file_page_bad_url", msg, json!({})),
@@ -324,6 +378,11 @@ pub(crate) async fn publish_file(st: &AppState, name: &str, target: PathBuf, cit
 /// Aviso a quem publicou: a página de tema próprio não pôs fundo, e o texto claro dela sumiria no branco.
 const UNPAINTED: &str = "own_theme sem fundo próprio: o texto claro sumia no branco e o servidor pôs o fundo escuro. \
 Ponha background e color no html/body, ou publique sem own_theme e use as variáveis do tema.";
+
+/// O print para antes do fim da página: sem dizer, o agente encolhe a página para caber no que ele vê.
+fn shot_note(content: u32, captured: u32) -> String {
+    format!("o print mostra os primeiros {captured} px de {content}; na conversa a página aparece inteira")
+}
 
 /// Largura e tema do print do rascunho: a coluna do desktop no escuro, ou o que o agente pedir para conferir a página
 /// no celular ou no tema claro. Só o rascunho tira print: na publicação os dois não mudam nada e são ignorados, porque
@@ -662,6 +721,17 @@ mod tests {
 
     #[test]
     fn only_html_files_become_pages() {
+        for (html, cited) in [(r#"<link rel="stylesheet" href="style.css">"#, Some("style.css")), (r#"<script defer src='./app.js'></script>"#, Some("./app.js")),
+            (r#"<img src="/abs/a.png"><script src="https://cdn.x/y.js"></script><img src="data:image/png;base64,AA"><img src="//cdn.x/a.png">"#, None),
+            (r##"<a href="outra.html">x</a><img src="C:\a.png"><script>`<img src="${u}">`</script>"##, None),
+            ("<script src=app.js></script>", Some("app.js")), ("<!-- <script src=\"./old.js\"></script> --><p>x</p>", None),
+            ("<script>const t = '<img src=\"a.png\">'</script>", None)] {
+            assert_eq!(relative_file(html).as_deref(), cited, "{html}");
+        }
+        for relative in ["./mock.html", "../a/mock.html", "mock.html", "docs/mock.html", "~/mock.html"] { assert!(html_file(relative).is_err(), "{relative}"); }
+        for site in ["https://a.dev/x.html", "localhost:5173/x.html", "localhost/x.html", "a.dev/x.html", "/api/sessions/s/pages/x.html", "a.dev"] {
+            assert_eq!(html_file(site), Ok(None), "{site}");
+        }
         for yes in ["a.html", "b.HTM", "/x/y/Relatório.Html"] { assert!(is_html(std::path::Path::new(yes)), "{yes}"); }
         for no in ["a.html.txt", "a", "a.xhtml", "html", "/x/.html/a.md"] { assert!(!is_html(std::path::Path::new(no)), "{no}"); }
     }

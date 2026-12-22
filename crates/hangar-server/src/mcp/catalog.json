@@ -707,7 +707,7 @@
  },
  {
   "name": "browser_open",
-  "description": "Abre ou navega o navegador embutido desta sessão no app desktop e aguarda ficar pronto. Para página já aberta, prefira `browser` com `goto`; se o app estiver fechado, informe o usuário uma vez.",
+  "description": "Abre ou navega o navegador embutido desta sessão no app desktop e aguarda ficar pronto. `url` é um endereço ou o caminho absoluto de um `.html`: mockup abre assim, sem servidor local nem cópia na conversa. Se o app estiver fechado, informe o usuário uma vez.",
   "inputSchema": {
    "properties": {
     "url": {
@@ -734,7 +734,7 @@
  },
  {
   "name": "html_render",
-  "description": "Mostra uma página HTML pronta (gráfico, tabela, diagrama, comparação, mock) ou um site por `url` dentro desta conversa, acima da resposta final. Publique antes do texto final, sem anunciar nem repetir a página nele. Dados com tendência ou comparação, propostas lado a lado e fluxo a explicar saem assim, sem o dono pedir.\n\nLayout: a moldura é a largura da resposta, de ~360 px (celular) a ~1500 px, sobre o fundo da conversa. `html`, `body` e o elemento externo ficam sem cor de fundo, cartão, borda, título de página ou margem lateral. Largura fluida: grid com `repeat(auto-fit,minmax(...))`, tabela larga em div com `overflow-x:auto`, sem linha de texto maior que ~80 caracteres. Caixa com fundo próprio: 16px de padding e `var(--radius)`. Gráfico com altura fixa em px. O conteúdo define a altura: nada de `vh` nem `height:100%`.\n\nCores só pelas variáveis do tema: `--background`, `--foreground`, `--card`, `--muted`, `--muted-foreground`, `--border`, `--primary`, `--primary-foreground`, `--success`, `--warning`, `--destructive`, `--info`, `--accent-surface`, `--code-background`, `--chart-1` a `--chart-6`, `--radius`, `--font-sans`, `--font-mono`.\n\nConfira com `draft: true` (devolve o print) antes de publicar. `own_theme`, imagens locais, mock interativo e site: `hangar_help(topic=\"html_render\")`.",
+  "description": "Mostra uma página HTML viva (gráfico, tabela, diagrama, comparação, simulação) dentro desta conversa, acima da resposta final, por `html` ou pelo `path` absoluto do arquivo. Tendência ou comparação de dados, propostas, plano e fluxo saem assim, sem o dono pedir: em texto não basta. Publique antes do texto final, sem anunciar nem repetir a página nele.\n\nConfira com `draft: true`, que devolve o print. A conversa é o único lugar dela. Mockup de tela vai no navegador da sessão, pelo `browser_open`. `url` é só para site de verdade.\n\nA forma é sua: JavaScript, CSS, SVG, canvas, animação, abas, filtros, controles e bibliotecas ou fontes por CDN funcionam. Use o que explicar melhor.\n\nLayout: a página continua o texto da resposta, na largura dela (~360 px no celular a ~1500 px), sobre o fundo da conversa. `html`, `body` e o elemento externo ficam sem cor de fundo, borda, título de página ou margem lateral; por dentro, componha como quiser. O conteúdo define a altura, sem limite: use px, não `vh` nem `height:100%`. Largura fluida; tabela larga em div com `overflow-x:auto`.\n\nTexto, fundos e bordas pelas variáveis do tema, que acompanham claro e escuro; em dados e ilustração, outras cores à vontade: `--background`, `--foreground`, `--card`, `--muted`, `--muted-foreground`, `--border`, `--primary`, `--primary-foreground`, `--success`, `--warning`, `--destructive`, `--info`, `--accent-surface`, `--code-background`, `--chart-1` a `--chart-6`, `--radius`, `--font-sans`, `--font-mono`.\n\n`own_theme`, imagens locais e site: `hangar_help(topic=\"html_render\")`.",
   "inputSchema": {
    "properties": {
     "title": {
@@ -752,6 +752,18 @@
      ],
      "default": null,
      "title": "Html"
+    },
+    "path": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Path"
     },
     "url": {
      "anyOf": [

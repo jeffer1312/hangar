@@ -15,7 +15,8 @@ pub type Acker = Box<dyn Fn(Value) + Send + Sync>;
 
 pub struct Frames {
     /// Textura pintada; trocada só quando o tamanho ou o device mudam.
-    shown: Mutex<Option<Arc<SurfaceTexture>>>,
+    /// Com ela, quanto a página estava rolada no quadro.
+    shown: Mutex<Option<(Arc<SurfaceTexture>, f32)>>,
     /// O quadro não virou textura e já foi gasto: página parada não manda outro sozinha.
     failed: AtomicBool,
     slot: Mutex<Slot>,
@@ -27,9 +28,9 @@ pub struct Frames {
 #[derive(Default)]
 struct Slot {
     /// Último quadro chegado (base64 e número para a confirmação): o que chega antes de ele ser decodificado o substitui.
-    data: Option<(String, Value)>,
+    data: Option<(String, Value, f32)>,
     /// Decodificado e ainda não escrito na textura.
-    pixels: Option<(u32, u32, Vec<u8>)>,
+    pixels: Option<(u32, u32, Vec<u8>, f32)>,
     /// Há um quadro que a tela ainda não desenhou: o próximo espera, sem decodificar à toa.
     unseen: bool,
     /// Número do quadro escrito, confirmado quando a tela o desenhar.
@@ -42,7 +43,7 @@ struct Slot {
 }
 
 impl Slot {
-    fn next(&mut self) -> Option<(String, Value)> { if self.unseen { None } else { self.data.take() } }
+    fn next(&mut self) -> Option<(String, Value, f32)> { if self.unseen { None } else { self.data.take() } }
 }
 
 /// Só para medir: com `HANGAR_NATIVE_NAV_TRACE` no ambiente, uma linha no stderr por etapa de cada quadro.
@@ -69,10 +70,11 @@ impl Frames {
     /// `Page.screencastFrame`, na thread da interface: guarda e acorda quem decodifica.
     pub fn frame(&self, mut params: Value) {
         let id = params["sessionId"].take();
+        let top = crate::browser::page_top(&params["metadata"]);
         let Some(Value::String(data)) = params.get_mut("data").map(Value::take) else { return (self.ack)(id) };
         trace(format_args!("quadro chegou ({} KB)", data.len() / 1024));
         let mut slot = lock(&self.slot);
-        if let Some((_, old)) = slot.data.replace((data, id)) { slot.owed.push(old); }
+        if let Some((_, old, _)) = slot.data.replace((data, id, top)) { slot.owed.push(old); }
         drop(slot);
         self.wake.notify_one();
     }
@@ -80,7 +82,7 @@ impl Frames {
     fn decode_loop(&self) {
         let mut bytes = Vec::new();
         loop {
-            let (data, id) = {
+            let (data, id, top) = {
                 let mut slot = lock(&self.slot);
                 loop {
                     if slot.closed { return; }
@@ -98,7 +100,7 @@ impl Frames {
                     let (width, height) = rgba.dimensions();
                     trace(format_args!("decodificado {width}x{height} em {:.1}ms", started.elapsed().as_secs_f64() * 1000.));
                     let mut slot = lock(&self.slot);
-                    slot.pixels = Some((width, height, rgba.into_raw()));
+                    slot.pixels = Some((width, height, rgba.into_raw(), top));
                     slot.unseen = true;
                     if let Some(old) = slot.drawn.replace(id) { slot.owed.push(old); }
                     drop(slot);
@@ -118,9 +120,10 @@ impl Frames {
         self.upload(&frame) || self.failed.load(Ordering::Relaxed)
     }
 
-    fn upload(&self, (width, height, pixels): &(u32, u32, Vec<u8>)) -> bool {
+    fn upload(&self, (width, height, pixels, top): &(u32, u32, Vec<u8>, f32)) -> bool {
         let mut shown = lock(&self.shown);
-        let reuse = shown.as_ref().filter(|t| t.is_current() && t.width() == *width && t.height() == *height).cloned();
+        // Outro trecho da página vai em textura nova: o desenho guardado pinta a antiga no lugar antigo.
+        let reuse = shown.as_ref().filter(|(t, at)| at == top && t.is_current() && t.width() == *width && t.height() == *height).map(|(t, _)| t.clone());
         let (texture, replaced) = match reuse {
             Some(texture) => (texture, false),
             None => match SurfaceTexture::new(*width, *height) {
@@ -140,7 +143,7 @@ impl Frames {
         }
         trace(format_args!("escrito na textura (recriada: {replaced})"));
         self.failed.store(false, Ordering::Relaxed);
-        *shown = Some(texture);
+        *shown = Some((texture, *top));
         replaced
     }
 
@@ -157,13 +160,13 @@ impl Frames {
     /// página viva.
     pub fn lost(&self) -> bool {
         let mut shown = lock(&self.shown);
-        let lost = shown.as_ref().is_some_and(|t| !t.is_current());
+        let lost = shown.as_ref().is_some_and(|(t, _)| !t.is_current());
         if lost { *shown = None; }
         self.failed.swap(false, Ordering::Relaxed) || lost
     }
 
-    /// Textura atual, na thread da interface.
-    pub fn shown(&self) -> Option<Arc<SurfaceTexture>> { lock(&self.shown).clone() }
+    /// Textura atual e a rolagem dela, na thread da interface.
+    pub fn shown(&self) -> Option<(Arc<SurfaceTexture>, f32)> { lock(&self.shown).clone() }
 
     /// A confirmação do quadro descartado fica para o `seen` da volta à tela, que libera o próximo.
     pub fn hide(&self) {
