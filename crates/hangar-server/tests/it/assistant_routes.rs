@@ -711,8 +711,8 @@ async fn assistant_routes_send_to_a_name_without_session_reopens_the_card() {
     std::fs::write(sidecars.join("medida.json"), json!({"name": "medida", "key": "e".repeat(32), "cwd": "/w",
         "session_id": "00000000-0000-4000-8000-000000000004", "bench_env": "clean"}).to_string()).unwrap();
     let (status, refused) = scene.call(Method::POST, &path, Some(json!({"session": "medida"}))).await;
-    assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")), "a sessão da bancada só se acompanha: {refused}");
-    assert_eq!(store.card(&card).unwrap().state, CardState::Open);
+    assert_eq!((status, &refused["state"]), (200, &json!("open")), "a sessão da bancada só se acompanha: {refused}");
+    assert!(refused["error"].as_str().is_some_and(|error| error.contains("medida") && !error.contains("assistant_")), "{refused}");
     scene.shutdown().await;
 }
 
