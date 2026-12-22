@@ -2086,13 +2086,36 @@ em cima, corte com rolagem por dentro e moldura azul ao clicar. No nativo:
   `html`/`body` que se pinta com essa cor é marcado pela ponte (`data-hangar-bare`) e também fica transparente.
 - **A folga de 8 px do `html` é só nos lados.** Em cima e embaixo, somava a um `body` de `100vh`: a página pedia mais
   altura a cada resize e a moldura crescia até o teto.
-- **Sem título nem barra.** Tela cheia e recolher ficam numa faixa vazia acima da página e aparecem com o ponteiro na
-  página ou o foco do teclado neles; sobre a página, tapavam o botão que ela tivesse no canto. O site (modo `url`) mantém a faixa, que diz o endereço. A moldura de foco só aparece pelo teclado.
-- **A página cresce com o conteúdo, até 4000 px; só o site segue os 75% da coluna.** Medido no Linux, escala 1, com
+- **Sem título nem barra.** "Abrir no painel" e tela cheia ficam numa linha no fim da página (desde 22/12/2026; antes,
+  acima dela) e aparecem com o ponteiro na página ou o foco do teclado neles; sobre a página, tapavam o botão que ela
+  tivesse no canto. O site (modo `url`) mostra o endereço nessa linha. Recolher fica no clique direito. A moldura de foco
+  só aparece pelo teclado. "Abrir no painel" de página do agente só existe com o servidor nesta máquina.
+- **Mesma margem e mesma letra da resposta (22/12/2026).** O cartão passa 9 px da coluna de cada lado, a folga do `html`
+  mais a borda, e o texto da página começa na mesma coluna do texto do agente. O nativo manda `--font-size` e
+  `--line-height` da resposta no tema; sem eles o CSS base fica em 14 px e 1,5. Página de tema próprio, site e fundo com
+  imagem não passam da coluna.
+- **A página cresce com o conteúdo, até 20.000 px (22/12/2026; antes, 4000); só o site segue os 75% da coluna.** O motor
+  desenha um trecho de até 4000 px em volta do que aparece, e não a página toda: ao rolar, o app muda o `scrollTo` da
+  página antes de o visível chegar à borda (`slice_top`), e cada quadro traz a rolagem em que foi tirado, que diz onde
+  pintá-lo. A folga é de até 600 px e encolhe com o trecho em escala alta, senão cada passo da roda pediria outro.
+  Um salto de milhares de pixels de uma vez mostra a área vazia até chegar o quadro novo.
+- **A página não tem rolagem própria: `height` só vale para site.** O servidor ignora o que o agente mandar para uma
+  página. Só rola por dentro, sem barra e num cartão de um trecho, a que passa de 20.000 px e a publicada antes disto
+  com altura fixa; num cartão mais alto que o trecho, o fim dela ficava fora de alcance.
+- **Link para seção, foco e `scrollIntoView` levam a conversa junto.** A página não tem rolagem própria para isso: a
+  ponte manda `ui/reveal` com a posição e o quanto a página já rolou por dentro, que o cartão desconta. Só vale até 2 s
+  depois de um gesto na página, para `autofocus` não puxar a conversa ao carregar.
+- **Diálogo (`confirm`) e "carregando" ficam na parte à vista do cartão**, não no meio de uma página de 20.000 px.
+- **No Expo ficam pendentes** a margem e a letra da resposta e o `ui/reveal`: lá a página é um WebView com teto de 4000 px,
+  que rola por dentro, então link e foco já funcionam sem a conversa se mexer.
+- **Na PWA, a página que cresce a cada altura recebida (`100vh` mais uma sobra) para de crescer** (`frameGrowthGuard`): a
+  ponte diz se foi a moldura que mexeu na altura (`viewport`), e conteúdo novo sempre passa.
+- **O custo é o do trecho.** Medido no Linux, escala 1, com
   animação contínua ocupando a página: 60 quadros/s até 1200 px de altura, 47 em 2000 e 23 em 4000. Página parada custa
   um quadro. O lado do quadro fica em até 6000 px (`FRAME_MAX`), o que encurta o teto em escala alta; no Windows, em fator
-  inteiro, a taxa não foi medida. No Expo e na PWA o teto também é 4000; no Expo, o que passar dele rola por dentro, em
-  vez de ficar cortado. O servidor continua medindo e tirando o print até 2000.
+  inteiro, a taxa não foi medida. Na PWA o teto também é 20.000 (`PAGE_MAX_WEB`); no Expo é 4000, e o que passar
+  dele rola por dentro. O servidor mede até 20.000 e tira o print até 4000; quando corta, o rascunho diz ao agente a
+  altura real e que só o print foi cortado.
 - **`--surface` é a caixa da conversa (`theme::boxed`)**, não a cor da barra lateral, que no tema de contraste é preta e
   apagava os cartões da página.
 - **Falha seguida da página de mesmo título no mesmo turno não vira aviso**: o agente já corrigiu, e a chamada recusada fica

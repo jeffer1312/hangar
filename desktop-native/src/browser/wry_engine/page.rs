@@ -25,6 +25,8 @@ pub(super) struct Page {
     cast: Rc<Cast>,
     pressed: Cell<bool>,
     zoom: Cell<f32>,
+    /// O quadro tem limite de altura: da página alta só um trecho é desenhado.
+    pub(super) slice: crate::browser::Slice,
     /// O zoom mudou e o próximo `place` agenda o reinício do screencast depois de assentar.
     zoomed: Cell<bool>,
     /// Contagem das colocações: o reinício agendado desiste se outra (clique da série ou resize) veio depois.
@@ -161,7 +163,7 @@ impl Starter {
         });
         let cast = Rc::new(Cast { cdp: cdp.clone(), executor: self.executor.clone(), visible: Cell::new(false), wanted: RefCell::default(),
             running: Cell::new(false), busy: Cell::new(false) });
-        let page = Page { cdp, exceptions, settling, frames, placed: Cell::new(None), cast, pressed: Cell::new(false), zoom: Cell::new(1.),
+        let page = Page { cdp, exceptions, settling, frames, placed: Cell::new(None), cast, pressed: Cell::new(false), zoom: Cell::new(1.), slice: Default::default(),
             zoomed: Cell::new(false), zoom_turn: Rc::default(), executor: self.executor.clone(), background: self.background.clone(), _acks: acks };
         Ok(Engine {
             view, _context: context, state, events, placed: Cell::new(None), asleep: Cell::new(false), dead,
@@ -178,6 +180,22 @@ impl Engine {
 impl Page {
     /// Chamado na pintura do cartão, a cada quadro visível.
     pub(super) fn place(&self, view: &wry::WebView, bounds: Bounds<Pixels>, window: &mut Window) {
+        self.slice.whole();
+        self.draw(view, bounds, false, window);
+    }
+
+    /// Página inteira num cartão de qualquer altura: o quadro tem no máximo `slice` px e acompanha a parte à vista.
+    pub(super) fn place_card(&self, view: &wry::WebView, bounds: Bounds<Pixels>, slice: f32, window: &mut Window) {
+        let height = f32::from(bounds.size.height);
+        let slice = slice.min(height);
+        let shown = self.frames.shown().map_or(0., |(_, top)| top);
+        if let Some(script) = self.slice.follow(height, slice, shown, crate::browser::visible_part(bounds, window)) {
+            self.cdp.fire("Runtime.evaluate", json!({"expression": script}));
+        }
+        self.draw(view, Bounds { size: gpui_kit::size(bounds.size.width, gpui_kit::px(slice)), ..bounds }, true, window);
+    }
+
+    fn draw(&self, view: &wry::WebView, bounds: Bounds<Pixels>, card: bool, window: &mut Window) {
         let scale = window.scale_factor();
         let frame_scale = crate::browser::frame_scale(scale);
         let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
@@ -216,7 +234,8 @@ impl Page {
             }
         }
         self.frames.seen();
-        if let Some(texture) = self.frames.shown() {
+        if let Some((texture, top)) = self.frames.shown() {
+            let bounds = if card { self.slice.paint_at(bounds, top) } else { bounds };
             // A WebView2 desenha na densidade pedida: os pixels dão o tamanho lógico do quadro.
             let frame = (texture.width() as f32 / frame_scale, texture.height() as f32 / frame_scale);
             let bounds = crate::browser::frame_rect(bounds, frame, scale);
@@ -241,7 +260,7 @@ impl Page {
 
     /// O `clickCount` da soltura repete o do aperto: sem ele o Chromium não dispara `dblclick`.
     pub(super) fn mouse(&self, kind: Pointer, button: MouseButton, at: Point<Pixels>, clicks: usize, modifiers: &Modifiers) {
-        let at = crate::browser::unzoom(at, self.zoom.get());
+        let at = crate::browser::unzoom(self.slice.local(at), self.zoom.get());
         let (x, y) = (f32::from(at.x) as f64, f32::from(at.y) as f64);
         let (name, bit) = match button { MouseButton::Right => ("right", 2), MouseButton::Middle => ("middle", 4), _ => ("left", 1) };
         let left = name == "left";
@@ -261,7 +280,7 @@ impl Page {
 
     /// `delta.y > 0` avança a página; quem chama já inverteu o sinal da GPUI.
     pub(super) fn scroll(&self, at: Point<Pixels>, delta: Point<Pixels>, modifiers: &Modifiers) {
-        let (at, delta) = (crate::browser::unzoom(at, self.zoom.get()), crate::browser::unzoom(delta, self.zoom.get()));
+        let (at, delta) = (crate::browser::unzoom(self.slice.local(at), self.zoom.get()), crate::browser::unzoom(delta, self.zoom.get()));
         self.cdp.fire("Input.dispatchMouseEvent", json!({
             "type": "mouseWheel", "x": f32::from(at.x), "y": f32::from(at.y),
             "deltaX": f32::from(delta.x), "deltaY": f32::from(delta.y), "button": "none", "modifiers": modifier_bits(modifiers),

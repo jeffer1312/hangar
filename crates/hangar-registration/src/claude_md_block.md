@@ -10,9 +10,9 @@
 | `new_session`, `close_session` | `hangar-send --new <nome> <cwd>`, `--close <sessao>` |
 | `child_answer` | `hangar-send --responder <filha> <interaction_id> <resposta>` |
 | `scheduled_tasks`, `continue_on_machine` | pedido numa hora marcada: `hangar-send --tasks`; continuar noutra máquina: `--continuar-em <máquina>` |
-| `browser*` | `hangar-preview <verbo>` |
+| `browser*` | `hangar-preview <verbo>`; mockup: `hangar-preview open <arquivo.html>` |
 | `visual_check` | `hangar-preview shot` antes de editar e depois, comparando as duas imagens |
-| `html_render` | dados de tendência ou comparação, propostas, fluxo a explicar ou mock, sem esperar pedido: arquivo HTML citado pelo caminho absoluto |
+| `html_render` | dados de tendência ou comparação, propostas, plano, fluxo a explicar, sem esperar pedido (em texto não basta): arquivo HTML citado pelo caminho absoluto |
 
 - **Recado:** só a informação ou o pedido, sem "oi" nem apresentação (o `[de: …]` já diz quem manda): cada palavra vira token pago do outro lado. Outra máquina: o endereço é `servidor::sessao`, em recado, par e criação; responda com o endereço completo.
 - `[painel: …]` = aviso do app ou do orquestrador: não responda a ninguém por causa dele. O de pareamento (`[painel: grupo de trabalho]`) você conta ao usuário.

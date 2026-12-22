@@ -4297,6 +4297,29 @@ sai da lista.
   página; gráfico e fluxo já saíam como página nos dois; a pergunta simples seguiu em texto nos dois. A descrição do
   `html_render` tem teto próprio de 1.800 caracteres, porque leva o guia de layout e de cores.
 
+## Página na conversa, mockup no navegador (22/12/2026)
+
+(Pedido do usuário.) A mesma página aparecia na conversa e no navegador da sessão, porque o guia da tool mandava abrir o
+rascunho no navegador para testar os cliques e o `browser_open` só aceitava endereço, o que levava o agente a subir um
+servidor local por mockup.
+
+- **Cada página num lugar só.** Tendência, comparação, propostas, plano e fluxo vão por `html_render` e ficam na conversa;
+  a conferência é o print do rascunho. Mockup e protótipo de tela vão por `browser_open`. Com o dono no celular ou o app
+  fechado, o mockup sai por `html_render`: o celular não mostra o navegador da sessão.
+- **A instrução diz o que a página pode, não só o que evitar.** A descrição do `html_render` falava de cores e margens e
+  não citava JavaScript nem bibliotecas. Agora diz que a forma é do agente e só mantém o que faz a página parecer parte
+  da resposta: fundo transparente por fora, largura fluida e variáveis do tema em texto, fundos e bordas. Conferido no
+  nativo Linux: biblioteca, módulo ES e fonte por CDN, `fetch`, WebGL, worker, animação e controles.
+- **Arquivo em vez de servidor local.** `browser_open`, `goto` e `hangar-preview open` aceitam o caminho absoluto de um
+  `.html`, e o `html_render` aceita `path`. O servidor publica o arquivo como página da sessão, com as imagens
+  embutidas e as cores dele, e abre por ela; vale também com o app em outra máquina. A página do
+  arquivo não tem o prazo do rascunho, e abrir de novo o mesmo caminho apaga as anteriores, menos a última, que o navegador
+  ainda mostra se não abrir a nova. Caminho relativo é recusado, tanto o do `.html` quanto o de script, estilo ou mídia
+  citado nele (`file_page_relative`): a página roda sem a pasta em volta. No CLI, arquivo em aba ou `batch` é recusado e indica o `open`.
+- **O print do rascunho vai em partes de até 1500 px**, senão o modelo recebe a página alta reduzida e ilegível.
+- **`goto` sem navegador aberto abre.** Recusado, derrubava em cadeia os comandos seguintes do agente: 16 recusas em 14
+  dias, em 10 sessões. O `batch` do `hangar-preview` continua exigindo o navegador aberto.
+
 ## Motores, convidados e peers no Rust
 
 (30/10/2026.) As três áreas passam a executar no servidor nativo, incluindo os consumidores

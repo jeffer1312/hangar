@@ -202,6 +202,16 @@ impl Hangar {
         self.unglue(0.75);
     }
 
+    /// Rola a conversa `step` px a pedido de uma página dela, soltando do fim.
+    pub(super) fn scroll_conversation(&mut self, step: f32, cx: &mut Context<Self>) {
+        if step.abs() < 1. { return; }
+        self.release();
+        self.unglue(0.);
+        self.list_state.scroll_by(px(step));
+        self.follow.last_top = self.visible_top();
+        self.redraw(Area::Conversation, cx);
+    }
+
     /// Colada no fim, a posição lógica fica além do último item e o `scroll_by` parte da altura
     /// total, não do topo visível. Troca pela posição real (menos `lift`), que o layout mantém.
     fn unglue(&self, lift: f32) {
