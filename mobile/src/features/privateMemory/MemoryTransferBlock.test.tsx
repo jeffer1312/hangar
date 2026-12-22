@@ -189,6 +189,7 @@ describe('Memória › o que ficou de fora e o que não voltou', () => {
     const other = await open();
     expect(other.textContent).toContain(notice);
     expect(area(other).value).toBe('# Regra');
+    await press(other, m.comum_cancelar());
 
     await paste('git', false);
     const done = await open();
