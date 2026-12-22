@@ -468,6 +468,10 @@ impl Hangar {
             return top.child(settings_alert_banner(theme::Alert::Danger, error)).child(div().flex().child(self.bench_retry("bench-retry-draft", cx))).into_any_element();
         }
         let Some(choice) = page.current(overview.as_ref()) else {
+            let overview_error = self.settings_ui.bench.overview.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !self.settings_ui.bench.overview.loading).cloned();
+            if let Some(error) = overview_error.filter(|_| overview.is_none()) {
+                return top.child(settings_alert_banner(theme::Alert::Danger, error)).child(div().flex().child(self.bench_retry("bench-retry-new-overview", cx))).into_any_element();
+            }
             let text = if overview.is_none() || page.draft.ok().is_none() { tr("loading") } else { tr("bench_new_no_suite") };
             return top.child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(text)).into_any_element();
         };

@@ -431,7 +431,7 @@ impl Hangar {
         let agents = &page.agents;
         list = list.children(agents.search.as_ref().map(|(input, _)| div().pb(px(4.)).child(Input::new(input).aria_label(tr("bench_agent_search")))));
         let used: Vec<String> = page.competitors.ok().map(|l| l.competitors.iter().map(|c| c.model.clone()).collect()).unwrap_or_default();
-        let mut found = false;
+        let (mut found, mut told) = (false, false);
         for (harness, name) in HARNESSES {
             let account = entry.filter(|e| e.harness == harness).and_then(|e| e.account.as_deref());
             let read = agents.models.get(&(harness.to_owned(), None));
@@ -442,6 +442,7 @@ impl Hangar {
                     Some((Some(Err(error)), _)) => tr("bench_agent_models_failed").replace("{erro}", error),
                     _ => continue,
                 };
+                told = true;
                 if agents.query.is_empty() { list = list.child(group_title(tr("bench_agent_runs_on").replace("{nome}", name))).child(menu_note(text)); }
                 continue;
             };
@@ -468,6 +469,7 @@ impl Hangar {
             if open { for model in before { list = list.child(row(model, cx)); } }
         }
         list.when(!found && !agents.query.is_empty(), |el| el.child(menu_note(tr("bench_agent_models_none"))))
+            .when(!found && !told && agents.query.is_empty(), |el| el.child(menu_note(tr("claude_provider_no_models"))))
     }
 
     fn agent_account_rows(&self, list: Stateful<Div>, slot: usize, entry: &CompetitorEntry, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -479,6 +481,7 @@ impl Hangar {
             Some((Some(Err(error)), false)) => return list.child(menu_note(tr("bench_agent_accounts_failed").replace("{erro}", error))),
             _ => return list.child(menu_note(tr("loading"))),
         };
+        if accounts.is_empty() { return list.child(menu_note(tr("new_chat_no_accounts"))); }
         let current = agents.account(&entry.harness, entry.account.as_deref()).map(|a| a.value.clone());
         list.children(accounts.iter().map(|account| {
             let (text, pct, empty) = match (agents.empty(account, now), agents.quota(account).and_then(|q| q.week(now))) {

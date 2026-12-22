@@ -20,7 +20,7 @@ Telas disponíveis:
   instalador       Assistente de instalação (todos os estados + comparação com o mock)
   assistant-cards  Painel de cartões abertos do Assistente (lista, seleção, Desfazer e vazio)
   costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
-  bancada          Bancada de agentes: nova, lista, resultado, tarefas, andando, conversa e pausada (bench_fixture.py)
+  bench            Bancada de agentes: nova, lista, resultado, tarefas, andando, conversa e pausada (bench_fixture.py)
 
 Opções:
   --no-build          Pula o `scripts/cargo-pinned build` e usa o binário já compilado
@@ -679,7 +679,7 @@ run_costs() {
     for s in "${sheets[@]}"; do echo "  $s"; done
 }
 
-run_bancada() {
+run_bench() {
     # Formato: "estado_app|cenário da fixture|variáveis do app|settle_ms"
     local specs=(
         "nova|parada|HANGAR_NATIVE_BENCH=new|3500"
@@ -703,9 +703,9 @@ run_bancada() {
     local mock_dir=""
     if [[ -n $MOCK_SRC ]]; then
         if [[ -d $MOCK_SRC ]]; then mock_dir=$MOCK_SRC
-        else echo "galeria: --mock precisa ser pasta para bancada: $MOCK_SRC" >&2; return 2; fi
-    elif [[ -d "$REPO_ROOT/desktop-native/mocks/bancada" ]]; then
-        mock_dir="$REPO_ROOT/desktop-native/mocks/bancada"
+        else echo "galeria: --mock precisa ser pasta para bench: $MOCK_SRC" >&2; return 2; fi
+    elif [[ -d "$REPO_ROOT/desktop-native/mocks/bench" ]]; then
+        mock_dir="$REPO_ROOT/desktop-native/mocks/bench"
     fi
     mkdir -p "$OUT_DIR"
     if [[ -n $mock_dir && $(cd -- "$mock_dir" && pwd -P) == $(cd -- "$OUT_DIR" && pwd -P) ]]; then
@@ -811,8 +811,8 @@ case "$SCREEN" in
     instalador) run_instalador ;;
     assistant-cards) run_assistant_cards ;;
     costs) run_costs ;;
-    bancada) run_bancada ;;
+    bench) run_bench ;;
     *)
-        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, costs, bancada)" >&2
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, costs, bench)" >&2
         exit 2 ;;
 esac

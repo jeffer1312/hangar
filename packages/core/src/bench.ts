@@ -267,17 +267,17 @@ export function benchVerdictText(v: BenchVerdict, name: (id: string) => string, 
   // O servidor decide a vitória antes de arredondar a diferença e põe o vencedor em `a`: `diff` 0 ainda é vitória.
   const win = v.kind === 'win';
   if (v.kind === 'none') return { win, head: m.bench_mobile_verdict_none(), why: [m.bench_mobile_why_none()] };
-  const tarefas = benchTasks(v.n_paired);
+  const tasks = benchTasks(v.n_paired);
   const { cost, time } = advantages(v, name);
   const head = [win ? m.bench_mobile_line_win({ nome: name(winner(v)) }) + '.' : m.bench_mobile_verdict_tie(), cost, time].filter(Boolean).join(' ');
   const why: string[] = [];
   if (agents > 2) why.push(m.bench_mobile_why_pair({ a: name(v.a), b: name(v.b) }));
   // O número escrito decide o plural: "0 pontos", "1 ponto", "2,5 pontos".
   const n = benchPoints(Math.abs(v.diff));
-  const pontos = n === '1' ? m.bench_mobile_points_one() : m.bench_mobile_points_many({ n });
-  if (v.kind === 'exact') why.push(m.bench_mobile_why_exact({ tarefas }));
-  else if (!win) why.push(v.n_paired < 2 ? m.bench_mobile_why_few({ tarefas }) : m.bench_mobile_why_tie({ pontos, tarefas }));
-  else if (n !== '0') why.push(m.bench_mobile_why_win({ pontos, tarefas }));
+  const points = n === '1' ? m.bench_mobile_points_one() : m.bench_mobile_points_many({ n });
+  if (v.kind === 'exact') why.push(m.bench_mobile_why_exact({ tarefas: tasks }));
+  else if (!win) why.push(v.n_paired < 2 ? m.bench_mobile_why_few({ tarefas: tasks }) : m.bench_mobile_why_tie({ pontos: points, tarefas: tasks }));
+  else if (n !== '0') why.push(m.bench_mobile_why_win({ pontos: points, tarefas: tasks }));
   for (const [id, missing] of [[v.a, v.total_a - v.graded_a], [v.b, v.total_b - v.graded_b]] as const) {
     if (missing > 0) why.push(m.bench_mobile_why_ungraded({ nome: name(id), tarefas: benchTasks(missing) }));
   }
