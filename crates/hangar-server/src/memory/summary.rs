@@ -739,10 +739,17 @@ async fn read(
     let closing = pending.is_some() || boundary || tail.is_some();
     let now = unix_now();
     let directory = st.hangar_dir.clone();
+    let (provider, sid) = (row.provider.clone(), conversation.clone());
     let (authorized, project, batch, rejected, early) = tokio::task::spawn_blocking(move || {
         let (_, (rejected, early)) = in_scope(&directory, &authorized, Some(&project), |store| {
             batch.checkpoint(&directory)?;
             let rejected = batch.rejected(&directory)?;
+            // Recusado quando ainda cabia mais e cheio depois, o lote não muda de novo: segue para o
+            // próximo sem outra chamada, em vez de prender a conversa nele.
+            if rejected && batch.full() {
+                batch.pass(store, &directory, since, &provider, &sid)?;
+                return Ok((rejected, None));
+            }
             let commits = !rejected && matches!(batch.ready(flush), Ok(true));
             // Marca de atividade ilegível para aqui, antes de pagar um resumo que não teria como contar.
             if commits {
@@ -763,6 +770,9 @@ async fn read(
     })
     .await
     .map_err(|_| Error::Unavailable)??;
+    if rejected && batch.full() {
+        return Ok(Step::Read(End::More));
+    }
     // Só quem vai chamar o modelo pega a vaga, uma para todas as chamadas desta leitura.
     let mut slot = None;
     if let Some(review) = early {

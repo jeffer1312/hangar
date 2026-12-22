@@ -823,11 +823,11 @@ impl Hangar {
         div().mt(px(8.)).child(rows(items))
     }
 
-    /// O preparo da busca pelo sentido somando os projetos: "N de M" com a barra; pronta, o total. Embaixo, quem está falhando.
+    /// O preparo da busca pelo sentido somando os projetos: "N de M" com a barra; pronta, o total. Quem está falhando
+    /// só aparece quando não sobra projeto bem: a tentativa é automática e já vai ao diário.
     fn render_semantic_progress(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let state = self.settings_ui.memory_page.explorer.places.ok().and_then(|p| p.semantic.clone())?;
-        let indexing = state.state == "indexing";
-        if indexing && !self.settings_ui.memory_page.settings.semantic_poll {
+        if (state.indexing || state.state == "indexing") && !self.settings_ui.memory_page.settings.semantic_poll {
             // Enquanto prepara, a contagem anda: relê os lugares de tempos em tempos.
             self.settings_ui.memory_page.settings.semantic_poll = true;
             cx.spawn(async move |this, cx| {
@@ -846,7 +846,7 @@ impl Hangar {
                 if state.total > 0 { state.indexed as f32 / state.total as f32 } else { 0. }, None),
             "ready" => (tr("memory_page_semantic_ready"), tr("memory_page_semantic_notes").replace("{n}", &number(state.indexed)), 1., None),
             "off" => return None,
-            "suspended" | "unavailable" if failing.is_some() => (failing.clone().unwrap_or_default(), String::new(), 0., Some(theme::danger_text())),
+            "suspended" | "unavailable" if failing.is_some() => (failing.unwrap_or_default(), String::new(), 0., Some(theme::danger_text())),
             other => {
                 let key = match other {
                     "no_key" => "memory_semantic_no_key",
@@ -864,8 +864,7 @@ impl Hangar {
             .child(div().when(color.is_none(), |el| el.mb(px(8.))).flex().justify_between().gap(px(10.))
                 .child(div().flex_1().min_w_0().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(color.unwrap_or_else(theme::text)).whitespace_normal().child(title))
                 .when(!right.is_empty(), |el| el.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(right))))
-            .when(color.is_none(), |el| el.child(bar(fraction))
-                .children(failing.map(hint))))
+            .when(color.is_none(), |el| el.child(bar(fraction))))
     }
 
     /// Máquinas: só no aparelho do dono, pela sincronização do projeto aberto (ou do primeiro).

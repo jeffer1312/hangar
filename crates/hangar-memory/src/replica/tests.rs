@@ -522,6 +522,41 @@ fn an_unreadable_file_returns_to_its_place_when_the_batch_is_not_recorded() {
 }
 
 #[test]
+fn a_crash_before_the_unreadable_file_moves_still_publishes_the_received_version() {
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "rota", 0, "Azul");
+    send(&a, &b);
+    let path = b.root.join("rota.md");
+    fs::write(&path, "Edição só daqui.").unwrap();
+    edit(&a, "rota", 1, "Verde");
+    let transfer = batch(&a, &received(&b, CHANNEL).unwrap(), MAX_BYTES).unwrap();
+    // O índice impedido interrompe a publicação com o lote já registrado.
+    let obstacle = b.root.join(".hangar/index.sqlite3");
+    if obstacle.exists() {
+        fs::remove_file(&obstacle).unwrap();
+    }
+    fs::create_dir(&obstacle).unwrap();
+    assert!(apply(&b, CHANNEL, transfer).is_err());
+    assert!(b.root.join(".hangar/replica.pending").is_file());
+    // Estado de uma queda logo depois do registro: o arquivo ilegível ainda no lugar.
+    let moved = fs::read_dir(&b.root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|file| file.to_string_lossy().contains(".unreadable-"))
+        .unwrap();
+    fs::rename(moved, &path).unwrap();
+    fs::remove_dir(&obstacle).unwrap();
+
+    received(&b, CHANNEL).unwrap();
+    assert_eq!(b.get("rota").unwrap().body, "Verde");
+    assert_eq!(files_aside(&b), 1);
+}
+
+#[test]
 fn no_file_is_moved_when_one_note_of_the_batch_cannot_be_replaced() {
     let dir = tempfile::tempdir().unwrap();
     let a = Store::new(&dir.path().join("a"));

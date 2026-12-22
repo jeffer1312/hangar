@@ -261,7 +261,6 @@ impl Hangar {
         let running = d.dreaming();
         let text = match error {
             Some(error) => mem::error_text(&error),
-            None if let Some(error) = &project.count_error => tr_shared("dream_count_failed", &[("error", &mem::error_text(error))]),
             None if project.enabled => tr("memory_page_dream_open_on"),
             None => tr("memory_page_dream_open_off"),
         };

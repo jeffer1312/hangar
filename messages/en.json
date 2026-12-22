@@ -13969,7 +13969,6 @@
   "dream_dismiss": "Dismiss",
   "dream_load_error": "Could not read this server's dreaming",
   "dream_status_failed": "Could not read the projects and spending of Dream. The app tries again by itself. Reason: {error}",
-  "dream_count_failed": "Could not count this project's new notes. The app tries again by itself. Reason: {error}",
   "dream_error_dream_running": "A dream is already running",
   "dream_error_dream_not_dreamer": "This machine is not the dreaming one",
   "dream_error_dream_no_budget": "No key credit and no account below 70% of the week",

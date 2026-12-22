@@ -417,21 +417,12 @@ impl Journal {
         } else {
             for action in &pending {
                 action.validate(store)?;
-            }
-            // Tudo o que pode falhar antes de mover arquivo vem primeiro.
-            let staging = file(store, STAGING)?;
-            let bytes = encode(&(self, &pending))?;
-            let moved = store.set_aside_unreadable(pending.iter().filter_map(|action| match action {
-                Publish::Write(note) => Some(note.id.as_str()),
-                Publish::Delete(..) | Publish::Undo(..) => None,
-            }))?;
-            if let Err(error) = atomic_write(&staging, &bytes) {
-                // Já trocado apesar do erro, a próxima trava publica a versão nova: o lugar fica livre.
-                if !staging.is_file() {
-                    store.put_back(&moved);
+                // Registrado o lote, a nota que não pode ser trocada prenderia o acervo inteiro.
+                if let Publish::Write(note) = action {
+                    store.replaceable(&note.id)?;
                 }
-                return Err(error.into());
             }
+            atomic_write(&file(store, STAGING)?, &encode(&(self, &pending))?)?;
             self.finish(store, &pending, sync_directory)?;
         }
         Ok(())
@@ -456,15 +447,23 @@ impl Journal {
                         }
                         // O rename pode ter ocorrido antes de falhar a sincronização do diretório.
                         sync(&store.root)?;
-                    } else if let Some(existing) =
-                        store::read_uncommitted_file(store, &note.id, note.revision)?
-                    {
-                        if encode(&existing)? != encode(note)? {
-                            return Err(Error::Conflict);
-                        }
-                        sync(&store.root)?;
-                        store.publish_replica(note)?;
                     } else {
+                        let read = || store::read_uncommitted_file(store, &note.id, note.revision);
+                        let ours = encode(note)?;
+                        let left = match read() {
+                            Ok(Some(existing)) if encode(&existing)? == ours => Some(existing),
+                            // Só com o lote registrado: a queda no meio ainda publica a versão nova.
+                            _ => {
+                                store.set_aside_unreadable(&note.id)?;
+                                read()?
+                            }
+                        };
+                        if let Some(existing) = left {
+                            if encode(&existing)? != ours {
+                                return Err(Error::Conflict);
+                            }
+                            sync(&store.root)?;
+                        }
                         store.publish_replica(note)?;
                     }
                 }

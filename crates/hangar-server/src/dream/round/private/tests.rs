@@ -236,6 +236,10 @@ fn dream_private_the_stored_error_keeps_why_the_memory_ai_failed_first() {
         assert_eq!(crate::dream::code_of(error), *error);
     }
     assert_eq!(crate::dream::code_of("dream_io: texto da conversa"), "dream_io");
+    // A marca no meio do texto do modelo não leva o texto junto.
+    for leaked in ["dream_model_failed: conversa memory_ai: cut", "dream_model_failed: memory_ai: conversa"] {
+        assert_eq!(crate::dream::code_of(leaked), "dream_model_failed");
+    }
     assert_eq!(after_memory_ai("dream_stopped".into(), cut), "dream_stopped");
     assert_eq!(after_memory_ai("dream_no_budget".into(), None), "dream_no_budget");
 }
@@ -547,6 +551,9 @@ async fn dream_private_a_note_the_model_always_gets_wrong_stops_being_paid_after
     let error = review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.unwrap_err();
     assert!(error.starts_with("dream_rejected: "), "{error}");
     assert_eq!(saved.dropped[&note], Drops { revision: 1, rounds: 1 });
+    // A noite recusada inteira também mostra o que ficou de fora.
+    let refused = &super::super::load_records(&paths, "always-wrong").unwrap()[0];
+    assert!(refused.places.is_empty() && refused.dropped[0].contains("notes/errada"), "{:?}", refused.dropped);
     // Editada, a nota é outra: a conta recomeça.
     save(1, "Corpo novo.");
     for rounds in 1..DROP_ROUNDS {

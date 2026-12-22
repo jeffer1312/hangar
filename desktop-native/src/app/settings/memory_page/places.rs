@@ -44,7 +44,7 @@ fn team_line(orgs: &[super::api::TeamOrg]) -> String {
     }
 }
 
-/// "1 nota não pôde ser lida: notes/x", no lugar da linha de baixo; `None` sem nenhuma.
+/// "1 nota não pôde ser lida: notes/x"; `None` sem nenhuma.
 fn unreadable_line(notes: &[super::api::Unreadable]) -> Option<String> {
     if notes.is_empty() { return None; }
     let mut names = notes.iter().take(3).map(|note| note.id.as_str()).collect::<Vec<_>>().join(", ");
@@ -54,14 +54,14 @@ fn unreadable_line(notes: &[super::api::Unreadable]) -> Option<String> {
     Some(crate::i18n::tr_shared(key, &[("n", &n), ("notes", &names)]))
 }
 
-/// Um lugar da lista: nome, a linha de baixo e a quantidade (ou o selo dos rascunhos) à direita.
-fn place_row(id: SharedString, name: String, sub: Option<(String, bool)>, right: AnyElement, current: bool) -> Stateful<Div> {
+/// Um lugar da lista: nome, as linhas de baixo e a quantidade (ou o selo dos rascunhos) à direita.
+fn place_row(id: SharedString, name: String, sub: impl IntoIterator<Item = (String, bool)>, right: AnyElement, current: bool) -> Stateful<Div> {
     div().id(id).w_full().flex().items_center().gap(px(10.)).px(px(10.)).py(px(7.)).rounded(px(9.)).cursor_pointer()
         .text_color(if current { theme::text() } else { theme::body_text() })
         .map(|el| if current { el.bg(s3()) } else { el.hover(|s| s.bg(s2())) })
         .child(div().flex_1().min_w_0().flex().flex_col()
             .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).line_height(relative(1.25)).truncate().child(name))
-            .children(sub.map(|(text, path)| div().mt(px(1.)).text_size(px(if path { 10.5 } else { 11. })).line_height(relative(1.35))
+            .children(sub.into_iter().map(|(text, path)| div().mt(px(1.)).text_size(px(if path { 10.5 } else { 11. })).line_height(relative(1.35))
                 .text_color(theme::faint()).truncate().when(path, |el| el.font_family(theme::MONO)).child(text))))
         .child(right)
 }
@@ -100,8 +100,9 @@ impl Hangar {
             for project in shown {
                 let key = PlaceKey::Project(project.id.clone());
                 let on = current.as_ref() == Some(&key);
-                let sub = unreadable_line(&project.unreadable).map(|line| (line, false))
-                    .or_else(|| project.path.as_deref().map(|p| (home_short(p), true)));
+                // O caminho fica: é ele que separa dois projetos de mesmo nome.
+                let sub = [project.path.as_deref().map(|p| (home_short(p), true)), unreadable_line(&project.unreadable).map(|line| (line, false))]
+                    .into_iter().flatten();
                 list = list.child(place_row(SharedString::from(format!("memory-place-{}", project.id)), project.label.clone(), sub,
                     count_label(project.count), on).on_click(pick(key)));
             }

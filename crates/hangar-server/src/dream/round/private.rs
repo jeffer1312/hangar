@@ -954,6 +954,8 @@ async fn review(
     if let Some(why) = analysis.refused.take() {
         // A rodada falha, mas a conta fica: é ela que tira o projeto da mesma falha paga toda noite.
         keep_drops(state, drops);
+        record.dropped = analysis.dropped_lines();
+        super::save_record(ctx.paths, &record)?;
         return Err(after_memory_ai(DreamError::Rejected(why).to_string(), memory_ai));
     }
     if let Some((code, written)) = partial {

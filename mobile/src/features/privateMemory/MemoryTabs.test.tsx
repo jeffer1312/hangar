@@ -135,6 +135,15 @@ describe('leitura do Sonho que falha', () => {
     expect(button(m.dream_run_now())).not.toBeNull();
   });
 
+  it('tentar de novo que falha na configuração diz por quê, em vez de ficar em carregando', async () => {
+    api.status.mockRejectedValueOnce(failure);
+    await show(MemoryDreamTab);
+    api.config.mockRejectedValueOnce(new Error('outra falha'));
+    await press(m.lista_tentar_novamente());
+    expect(container.textContent).toContain(dreamFailure(new Error('outra falha')));
+    expect(container.textContent).not.toContain(m.comum_carregando());
+  });
+
   it('sem a configuração, a aba diz por quê e volta sozinha', async () => {
     api.config.mockRejectedValueOnce(failure);
     await show(MemoryProjectsTab);

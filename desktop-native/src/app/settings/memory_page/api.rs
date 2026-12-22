@@ -30,6 +30,9 @@ pub(super) struct Semantic {
     pub indexed: u64,
     #[serde(default)]
     pub total: u64,
+    /// Algum projeto ainda no preparo, mesmo com o estado geral pronto.
+    #[serde(default)]
+    pub indexing: bool,
     /// Os nomes dos projetos com a busca falhando.
     #[serde(default)]
     pub failing: Vec<String>,

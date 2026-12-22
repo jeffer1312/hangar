@@ -50,17 +50,18 @@ function Search({ server, data, overview, page: { busy, change, load } }: {
   </>;
 }
 
-/** Como está a busca pelo sentido: preparando (N de M), o problema ou os projetos falhando; pronta em todos ou desligada não ocupa linha. */
+/** Como está a busca pelo sentido: preparando (N de M) ou o problema; pronta ou desligada não ocupa linha, e a falha só de alguns
+ *  projetos também não: a tentativa é automática e já vai ao diário. */
 function semanticState(overview: MemorySemanticOverview): { title: string; description: string } | null {
-  const failing = memorySemanticFailing(overview);
-  if (overview.state === 'off' || (overview.state === 'ready' && !failing)) return null;
+  if (overview.state === 'off' || overview.state === 'ready') return null;
   const locale = intlLocale();
   if (overview.state === 'indexing') {
-    const progress = m.mobile_memory_semantic_progress({ indexed: overview.indexed.toLocaleString(locale), total: overview.total.toLocaleString(locale) });
-    return { title: m.mobile_memory_semantic_preparing(), description: failing ? `${progress}\n${failing}` : progress };
+    return { title: m.mobile_memory_semantic_preparing(),
+      description: m.mobile_memory_semantic_progress({ indexed: overview.indexed.toLocaleString(locale), total: overview.total.toLocaleString(locale) }) };
   }
+  const failing = memorySemanticFailing(overview);
   // Chave e cota valem para todos: o aviso delas vem no lugar dos nomes.
-  if (failing && ['ready', 'suspended', 'unavailable'].includes(overview.state)) {
+  if (failing && ['suspended', 'unavailable'].includes(overview.state)) {
     return { title: m.mobile_memory_search_meaning(), description: failing };
   }
   return { title: m.mobile_memory_search_meaning(),

@@ -221,6 +221,10 @@ fn summarize(statuses: &[(String, Value)], available: bool) -> Value {
             .unwrap_or(if available { "ready" } else { "no_key" })
     };
     let mut summary = json!({"state": state, "indexed": indexed, "total": total});
+    // O estado geral pode já ser "ready" com um projeto pequeno ainda no preparo.
+    if notes.contains_key("indexing") {
+        summary["indexing"] = json!(true);
+    }
     if !failing.is_empty() {
         summary["failing"] = json!(failing);
     }
@@ -292,7 +296,8 @@ mod tests {
     #[test]
     fn memory_semantic_summary_follows_most_of_the_notes_unless_the_key_fails() {
         let state = |statuses: Vec<(String, Value)>| summarize(&statuses, true)["state"].clone();
-        assert_eq!(state(vec![status("ready", 9, 9), status("indexing", 0, 2)]), "ready");
+        let mixed = summarize(&[status("ready", 9, 9), status("indexing", 0, 2)], true);
+        assert!(mixed["state"] == "ready" && mixed["indexing"] == true);
         assert_eq!(state(vec![status("ready", 2, 2), status("indexing", 1, 9)]), "indexing");
         assert_eq!(state(vec![status("indexing", 0, 0), status("paused", 0, 0)]), "indexing");
         assert_eq!(state(vec![status("ready", 9, 9), status("quota", 0, 1)]), "quota");

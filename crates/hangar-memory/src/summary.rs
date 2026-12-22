@@ -392,6 +392,11 @@ impl Capture {
         }
     }
 
+    /// O lote não aceita mais eventos: o que chegar fica para o seguinte.
+    pub fn full(&self) -> bool {
+        self.more
+    }
+
     /// Conta a resposta inválida e diz o destino do lote.
     ///
     /// # Errors

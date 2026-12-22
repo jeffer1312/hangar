@@ -1507,12 +1507,15 @@ citadas apenas no que saiu continuam pendentes, e sem nenhum item válido a roda
 dizendo por quê. `State.dropped` conta essas rodadas por nota e revisão: na 3ª a nota conta como lida
 (`dream_notes_given_up` no log), porque a que o modelo erra sempre era paga toda noite. Só conta o que
 a conferência recusou, não o que saiu pelo teto, pela camada fechada ou pela nota mudada; nota editada
-recomeça a conta, e o Desfazer a devolve com os cursores. Rodada só com recusas não grava síntese; o
+recomeça a conta, e o Desfazer a devolve com os cursores. Resposta que nem dá para ler (JSON inválido,
+cortado ou sem as listas) também fica fora da conta: o defeito é da resposta, não das notas, e contar daria
+por lida nota que ninguém leu; a repetição para no teto de gasto. Rodada só com recusas não grava síntese; o
 motivo fica em `dropped` no registro da rodada, e "O que mudou" mostra até 8 por projeto nos dois apps. Nota ilegível ocupa só o ID dela: a promoção usa o
 próximo sufixo. Quando a IA da Memória falha antes, o erro leva `memory_ai:` com `provider`, `cut` ou
 `refused`, e o app traduz (`dream_memory_ai_*`). `GET /api/dream/status` conta as
 pendentes fora da trava, uma vez por mudança do acervo, com teto de 2 s: `new_sessions` nulo é
-contagem ainda sem número, e `count_error` é a falha só daquele projeto. Faltando a contagem de um
+contagem ainda sem número, e `count_error` é a falha só daquele projeto, que faz os apps relerem e fica no
+diário, sem aviso na tela. Faltando a contagem de um
 projeto ligado, os apps releem em 3, 10 e depois a cada 30 s, só com a tela aberta. Configuração ou fuso ilegível
 faz o relógio tentar de novo em 30 min.
 
@@ -8583,7 +8586,9 @@ pela metade até a nota ruim ficar sozinha; recusada três vezes seguidas já so
 maior não conta contra ela, e a contagem recomeça quando o texto sozinho no lote é outro), e só se o
 provedor aceitar um texto de sondagem, ela entra na tabela `skipped` do índice (nota, revisão e status
 HTTP) e volta a ser enviada quando for editada. O projeto só aparece como suspenso a partir da terceira
-falha seguida, e o resumo de todos nomeia em `failing` quem falha, sem contaminar o estado geral. As autorizações em `memory/semantic.json` usam a geração do arquivo
+falha seguida, e o resumo de todos nomeia em `failing` quem falha, sem contaminar o estado geral. Os apps
+só mostram esses nomes quando nenhum projeto está bem; com algum pronto, a falha fica no diário, porque a
+tentativa é automática. `indexing: true` diz que ainda há projeto no preparo mesmo com o geral pronto. As autorizações em `memory/semantic.json` usam a geração do arquivo
 principal, cujo formato anterior continua válido. Uma divergência bloqueia o envio.
 Só há reaproveitamento quando o perfil e o hash do texto coincidem. Um perfil diferente
 exige novo aceite. Trocar o modelo que resume não altera o modelo dos vetores.

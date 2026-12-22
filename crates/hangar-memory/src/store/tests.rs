@@ -1113,6 +1113,11 @@ fn an_export_takes_a_note_without_a_file_from_git_or_names_it() {
     assert!(crate::portable::export(&store).unwrap().contains("Verde"));
     assert!(crate::portable::export_okf(&store).is_ok());
 
+    // Consertada depois da leitura, a nota entra na cópia em vez de faltar sem aviso.
+    let mut late: Vec<_> = store.completed(Vec::new()).unwrap().into_iter().map(|note| note.id).collect();
+    late.sort();
+    assert_eq!(late, ["a", "b"]);
+
     // A revisão publicada passa a apontar para um commit sem o arquivo da nota.
     let refs = dir.path().join(".git/refs/hangar/notes");
     std::fs::copy(refs.join("a/rev/1"), refs.join("b/rev/2")).unwrap();

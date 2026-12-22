@@ -304,6 +304,32 @@ fn memory_summary_rejection_allows_one_retry_and_survives_restart_until_new_even
 }
 
 #[test]
+fn memory_summary_a_refused_batch_that_fills_up_later_does_not_hold_the_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(&dir.path().join("store"));
+    let long = "texto comum ".repeat(MAX_BYTES / 12 - 1);
+    let prepare = |extra: bool| {
+        let mut batch = Capture::begin(&store, "life", "tema").unwrap();
+        batch.follow_conversation("claude", "conv");
+        batch.resume_skipped(dir.path(), 1).unwrap();
+        batch.observe("a", Role::User, &long);
+        if extra {
+            batch.observe("b", Role::User, "pedido que chegou depois");
+        }
+        batch
+    };
+    assert_eq!(prepare(false).reject(dir.path()).unwrap(), Rejection::Retry);
+    assert_eq!(prepare(false).reject(dir.path()).unwrap(), Rejection::WaitForEvents);
+    assert!(!prepare(false).full());
+    let grown = prepare(true);
+    assert!(grown.rejected(dir.path()).unwrap() && grown.full());
+    grown.pass(&store, dir.path(), 1, "claude", "conv").unwrap();
+    let next = prepare(true);
+    assert!(!next.rejected(dir.path()).unwrap());
+    assert!(next.input().contains("chegou depois") && !next.input().contains("texto comum"));
+}
+
+#[test]
 fn memory_summary_passes_only_the_full_batch_the_model_cannot_answer() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(&dir.path().join("store"));

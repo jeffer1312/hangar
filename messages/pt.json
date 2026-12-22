@@ -13969,7 +13969,6 @@
   "dream_dismiss": "Dispensar",
   "dream_load_error": "Não deu para ler o sonho deste servidor",
   "dream_status_failed": "Não deu para ler os projetos e o gasto do Sonho. O app tenta de novo sozinho. Motivo: {error}",
-  "dream_count_failed": "Não deu para contar as notas novas deste projeto. O app tenta de novo sozinho. Motivo: {error}",
   "dream_error_dream_running": "Já há um sonho em andamento",
   "dream_error_dream_not_dreamer": "Esta máquina não é a que sonha",
   "dream_error_dream_no_budget": "Sem crédito na chave e nenhuma conta abaixo de 70% na semana",

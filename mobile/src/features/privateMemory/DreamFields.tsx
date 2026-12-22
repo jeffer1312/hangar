@@ -18,7 +18,9 @@ export function DreamReady({ d, children }: { d: Dream; children: (config: Dream
 
 /** O estado do Sonho que ainda não veio: carregando, ou por que falhou. */
 export function DreamStatusRow({ d }: { d: Dream }) {
-  return d.statusError ? <StateRow error text={d.statusError} retryLabel={m.lista_tentar_novamente()} onRetry={() => void d.reload()} />
+  // Sem a configuração relida, o estado nem chega a ser pedido: o erro dela é o que há para mostrar.
+  const error = d.statusError || d.error;
+  return error ? <StateRow error text={error} retryLabel={m.lista_tentar_novamente()} onRetry={() => void d.reload()} />
     : <StateRow text={m.comum_carregando()} />;
 }
 

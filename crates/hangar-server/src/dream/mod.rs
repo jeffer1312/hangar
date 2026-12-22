@@ -135,9 +135,13 @@ pub(crate) const MEMORY_AI_MARK: &str = "memory_ai:";
 
 /// Só o código (`dream_xxx`) vai ao diário e ao estado: o detalhe pode trazer texto da conversa.
 /// A recusa da conferência é exceção: o motivo é nosso (arquivo, contagem) e sem ele não se sabe o que
-/// recusou. A que traz [`MEMORY_AI_MARK`] passa inteira: já foi montada só com códigos.
+/// recusou. A que `after_memory_ai` montou passa inteira; a marca solta no texto de um erro não basta.
 pub(crate) fn code_of(error: &str) -> String {
-    if error.contains(MEMORY_AI_MARK) {
+    if let Some((first, why)) = error.rsplit_once(MEMORY_AI_MARK)
+        && matches!(why, " provider" | " cut" | " refused")
+        && let Some(code) = first.strip_suffix(": ").or_else(|| first.strip_suffix("; "))
+        && code_of(code) == code
+    {
         return error.to_owned();
     }
     if error.starts_with("dream_rejected:") {
