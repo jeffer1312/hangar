@@ -14,5 +14,5 @@ const flat = (text: string) => text.replace(/^[ \t]*[-•◦▪][ \t]+/gm, '').r
 export function recordsPreview(ev: Speech, preview: string): boolean {
   if (!preview || !isProgressUpdate(ev)) return false;
   const text = flat(ev.text ?? ''), shown = flat(preview);
-  return !!shown && (text === shown || (shown.length >= 16 && text.includes(shown)));
+  return !!shown && (text === shown || ([...shown].length >= 16 && text.includes(shown)));
 }

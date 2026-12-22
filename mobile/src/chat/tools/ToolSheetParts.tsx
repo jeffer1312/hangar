@@ -3,7 +3,7 @@ import { Platform, Pressable, Text, View, type StyleProp, type ViewStyle } from 
 import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { clipLine, clipLongLines, DETAIL_LINE_MAX_CHARS, jsonItemEntries, type JsonEntry, type JsonListItem } from '@hangar/core';
+import { clipLongLines, DETAIL_LINE_MAX_CHARS, jsonItemEntries, type JsonEntry, type JsonListItem } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { mkMarkdownStyle } from '../AssistantBubble';
 import { onMarkdownLinkPress } from '../openTextLink';
@@ -71,7 +71,7 @@ export function Prose({ markdown }: { markdown: string }) {
     const line = Math.round(size * 1.65);
     return { ...base, paragraph: { ...base.paragraph, fontSize: size, lineHeight: line }, list: { ...base.list, fontSize: size, lineHeight: line } };
   }, [theme]);
-  return <EnrichedMarkdownText markdown={markdown} markdownStyle={style} flavor="github" onLinkPress={onMarkdownLinkPress} />;
+  return <EnrichedMarkdownText markdown={clipLongLines(markdown, DETAIL_LINE_MAX_CHARS)} markdownStyle={style} flavor="github" onLinkPress={onMarkdownLinkPress} />;
 }
 
 export function Mono({ children, color, accent }: { children: string; color?: string; accent?: boolean }) {
@@ -200,7 +200,7 @@ function JsonRow({ entry }: { entry: JsonEntry }) {
     );
   }
   // Valor com quebra de linha é texto da ferramenta (log, saída, código): em mono, sem virar markdown.
-  if (entry.type === 'text') return <View style={styles.block}>{key}{entry.text.includes('\n') ? <Mono>{entry.text}</Mono> : <Prose markdown={clipLine(entry.text, DETAIL_LINE_MAX_CHARS)} />}</View>;
+  if (entry.type === 'text') return <View style={styles.block}>{key}{entry.text.includes('\n') ? <Mono>{entry.text}</Mono> : <Prose markdown={entry.text} />}</View>;
   if (entry.type === 'group') {
     return (
       <View style={styles.block}>
