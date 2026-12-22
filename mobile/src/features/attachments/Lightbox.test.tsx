@@ -263,11 +263,11 @@ it('the message gallery steps both ways, respects the ends and the strip switche
   })));
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="abrir 1.png"]')!.click());
   // A miniatura carrega o visor sob demanda: espera o módulo chegar e o Suspense mostrar o visor.
-  await act(async () => {
-    await import('./gallery');
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-  expect(container.textContent).toContain('1/2');
+  await act(async () => { await import('./gallery'); });
+  await vi.waitFor(async () => {
+    await act(async () => {});
+    expect(container.textContent).toContain('1/2');
+  }, { timeout: 5000 });
   drag(-100);
   expect(container.textContent).toContain('2/2');
   expect(translation()).toBe(0);
@@ -356,6 +356,19 @@ it('vídeo do servidor toca pelo player com o token no header, sem baixar antes'
   act(() => video.players[0].listeners.forEach((l) => l({ status: 'error', error: { message: 'HTTP 403' } })));
   expect(container.textContent).toContain('did not load');
   expect(container.textContent).toContain('HTTP 403');
+});
+
+it('no iPhone o vídeo toca sem o cache do player, que falha da segunda abertura em diante', async () => {
+  video.players.length = 0;
+  const { Platform } = await import('react-native');
+  const os = Platform.OS;
+  Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
+  try {
+    await render({ kind: 'video', uri: 'https://srv/api/sessions/s/file?path=%2Fv.mp4', filename: 'v.mp4' });
+    expect(video.players[0].source).toMatchObject({ useCaching: false });
+  } finally {
+    Object.defineProperty(Platform, 'OS', { value: os, configurable: true });
+  }
 });
 
 it('voz ao vivo pausa o vídeo aberto', async () => {
