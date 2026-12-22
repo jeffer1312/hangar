@@ -955,7 +955,9 @@ async fn review(
         // A rodada falha, mas a conta fica: é ela que tira o projeto da mesma falha paga toda noite.
         keep_drops(state, drops);
         record.dropped = analysis.dropped_lines();
-        super::save_record(ctx.paths, &record)?;
+        if let Err(error) = super::save_record(ctx.paths, &record) {
+            tracing::warn!(code = "dream_record_unwritable", project = %pid, run = %ctx.run_id, %error, "o registro da rodada recusada não foi gravado");
+        }
         return Err(after_memory_ai(DreamError::Rejected(why).to_string(), memory_ai));
     }
     if let Some((code, written)) = partial {

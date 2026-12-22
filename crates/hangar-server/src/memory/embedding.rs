@@ -557,6 +557,8 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
         let mut busy: Option<HashSet<String>> = None;
         // Os passes rápidos não adiam para sempre um projeto que saiu de um bloqueio vencido.
         let mut full_pass = Instant::now();
+        // O defeito local (índice que não abre) não tem marca de espera e volta a cada passe: um aviso basta.
+        let mut stuck: HashSet<String> = HashSet::new();
         loop {
             let woken = tokio::select! {
                 _ = tokio::time::sleep(wait) => false,
@@ -592,8 +594,19 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 {
                     continue;
                 }
-                if matches!(advance(&st, config.generation, &id, &grant).await, Ok(true)) {
-                    next.insert(id);
+                match advance(&st, config.generation, &id, &grant).await {
+                    Ok(more) => {
+                        stuck.remove(&id);
+                        if more {
+                            next.insert(id);
+                        }
+                    }
+                    Err(Error::Disabled | Error::Conflict) => {}
+                    Err(error) => {
+                        if stuck.insert(id.clone()) {
+                            tracing::warn!(code = "memory_embedding_unavailable", project = %id, ?error, "a busca pelo sentido de um projeto não avançou");
+                        }
+                    }
                 }
             }
             if !next.is_empty() {

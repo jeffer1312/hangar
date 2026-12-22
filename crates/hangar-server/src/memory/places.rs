@@ -208,6 +208,10 @@ fn summarize(statuses: &[(String, Value)], available: bool) -> Value {
         }
     }
     let total: u64 = notes.values().sum();
+    // Projeto vazio e pronto não prova que a busca vai bem enquanto outro falha.
+    if !failing.is_empty() && notes.get("ready") == Some(&0) {
+        notes.remove("ready");
+    }
     let first =
         |order: &[&'static str]| order.iter().copied().find(|&state| notes.contains_key(state));
     let state = if let Some(global) = first(&["invalid_key", "no_key", "quota"]) {
@@ -291,6 +295,8 @@ mod tests {
         );
         let all = summarize(&[suspended("a", late), status("paused", 0, 0)], true);
         assert_eq!(all["state"], "suspended");
+        let empty = summarize(&[suspended("a", late), status("ready", 0, 0)], true);
+        assert_eq!(empty["state"], "suspended");
     }
 
     #[test]

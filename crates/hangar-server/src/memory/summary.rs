@@ -739,7 +739,7 @@ async fn read(
     let closing = pending.is_some() || boundary || tail.is_some();
     let now = unix_now();
     let directory = st.hangar_dir.clone();
-    let (provider, sid) = (row.provider.clone(), conversation.clone());
+    let (session, provider, sid) = (row.name.clone(), row.provider.clone(), conversation.clone());
     let (authorized, project, batch, rejected, early) = tokio::task::spawn_blocking(move || {
         let (_, (rejected, early)) = in_scope(&directory, &authorized, Some(&project), |store| {
             batch.checkpoint(&directory)?;
@@ -748,6 +748,13 @@ async fn read(
             // próximo sem outra chamada, em vez de prender a conversa nele.
             if rejected && batch.full() {
                 batch.pass(store, &directory, since, &provider, &sid)?;
+                tracing::warn!(
+                    code = "memory_summary_rejected",
+                    session = session.as_str(),
+                    provider = provider.as_str(),
+                    again = false,
+                    "lote já recusado ficou sem resumo; a conversa segue no próximo"
+                );
                 return Ok((rejected, None));
             }
             let commits = !rejected && matches!(batch.ready(flush), Ok(true));
