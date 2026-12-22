@@ -628,7 +628,7 @@ impl Hangar {
                 }))
         });
         div().flex().flex_wrap().items_center().gap(px(10.))
-            .child(section(suite.name.clone(), Some(tr("bench_cases_sub").replace("{tarefas}", &tasks(suite.cases)))).flex_1().min_w(px(280.)))
+            .child(section(suite.name.clone(), Some(tr("bench_cases_sub").replace("{tasks}", &tasks(suite.cases)))).flex_1().min_w(px(280.)))
             .child(Button::new("bench-cases-folder").ghost().icon(IconName::Folder).tooltip(tr("bench_cases_open_folder")).accessibility_label(tr("bench_cases_open_folder"))
                 .on_click(cx.listener(move |this, _, _, cx| this.open_bench_suite(folder.clone(), cx))))
             .children(swap)
@@ -688,7 +688,7 @@ impl Hangar {
     fn bench_generator_notes(&self, list: &SuiteCases, cx: &mut Context<Self>) -> Option<Div> {
         if list.generator.is_empty() { return None; }
         let open = self.settings_ui.bench.cases.generator_open;
-        let fold = fold_row("bench-cases-generator", tr("bench_cases_generator").replace("{tarefas}", &tasks(list.generator.len() as u32)), None, open)
+        let fold = fold_row("bench-cases-generator", tr("bench_cases_generator").replace("{tasks}", &tasks(list.generator.len() as u32)), None, open)
             .on_click(cx.listener(|this, _, _, cx| { let page = &mut this.settings_ui.bench.cases; page.generator_open = !page.generator_open; cx.notify(); }));
         Some(div().flex().flex_col().gap(px(8.)).child(fold).when(open, |el| el.children(list.generator.iter().map(|note| div().pl(px(22.)).flex().flex_col().gap(px(2.))
             .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(note.case.clone()))

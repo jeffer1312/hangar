@@ -277,11 +277,11 @@ export function benchVerdictText(v: BenchVerdict, name: (id: string) => string, 
   // O número escrito decide o plural: "0 pontos", "1 ponto", "2,5 pontos".
   const n = benchPoints(Math.abs(v.diff));
   const points = n === '1' ? m.bench_mobile_points_one() : m.bench_mobile_points_many({ n });
-  if (v.kind === 'exact') why.push(m.bench_mobile_why_exact({ tarefas: tasks }));
-  else if (!win) why.push(v.n_paired < 2 ? m.bench_mobile_why_few({ tarefas: tasks }) : m.bench_mobile_why_tie({ pontos: points, tarefas: tasks }));
-  else if (n !== '0') why.push(m.bench_mobile_why_win({ pontos: points, tarefas: tasks }));
+  if (v.kind === 'exact') why.push(m.bench_mobile_why_exact({ tasks }));
+  else if (!win) why.push(v.n_paired < 2 ? m.bench_mobile_why_few({ tasks }) : m.bench_mobile_why_tie({ points, tasks }));
+  else if (n !== '0') why.push(m.bench_mobile_why_win({ points, tasks }));
   for (const [id, missing] of [[v.a, v.total_a - v.graded_a], [v.b, v.total_b - v.graded_b]] as const) {
-    if (missing > 0) why.push(m.bench_mobile_why_ungraded({ nome: name(id), tarefas: benchTasks(missing) }));
+    if (missing > 0) why.push(m.bench_mobile_why_ungraded({ nome: name(id), tasks: benchTasks(missing) }));
   }
   return { win, head, why };
 }

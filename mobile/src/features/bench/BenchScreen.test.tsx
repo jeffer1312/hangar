@@ -297,7 +297,7 @@ it('o resultado traz a frase, um cartão por agente e só as tarefas diferentes;
   expect(text()).toContain('Desconto no carrinho');
   expect(text()).toContain(`c1 · ${m.bench_mobile_front()}`);
   expect(text()).not.toContain('Frete');
-  await press(m.bench_mobile_same({ tarefas: benchTasks(2) }));
+  await press(m.bench_mobile_same({ tasks: benchTasks(2) }));
   expect(text()).toContain('Frete');
 });
 

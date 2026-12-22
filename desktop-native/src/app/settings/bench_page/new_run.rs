@@ -596,7 +596,7 @@ impl Hangar {
             card = card.child(settings_alert_banner(theme::Alert::Danger, error));
         } else if let Some(e) = estimate {
             let agents = choice.competitors.len();
-            let who = if agents == 1 { fill("bench_new_size_one", &[("tarefas", &tasks(e.cases))]) } else { fill("bench_new_size_many", &[("n", &agents.to_string()), ("tarefas", &tasks(e.cases))]) };
+            let who = if agents == 1 { fill("bench_new_size_one", &[("tasks", &tasks(e.cases))]) } else { fill("bench_new_size_many", &[("n", &agents.to_string()), ("tasks", &tasks(e.cases))]) };
             card = card.child(div().flex().flex_col().gap(px(3.))
                     .child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("bench_new_takes")))
                     .child(div().text_size(px(27.)).font_weight(FontWeight::BOLD).text_color(theme::text()).whitespace_normal().child(time_ahead(e)))

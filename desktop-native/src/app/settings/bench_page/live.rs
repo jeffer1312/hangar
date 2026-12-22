@@ -297,7 +297,7 @@ impl Hangar {
             .child(task_cell(&info.title, &info.case, info.category.as_deref()))
             .children(cells.iter().enumerate().map(|(col, state)| draw(format!("bench-cell-{}-{col}", info.case), state)));
         let open = self.settings_ui.bench.waiting_open;
-        let fold = (!waiting.is_empty()).then(|| fold_row("bench-waiting", tr("bench_live_queue").replace("{tarefas}", &tasks(waiting.len() as u32)), None, open)
+        let fold = (!waiting.is_empty()).then(|| fold_row("bench-waiting", tr("bench_live_queue").replace("{tasks}", &tasks(waiting.len() as u32)), None, open)
             .px(px(16.)).border_t_1().border_color(theme::border()).bg(theme::hover().opacity(0.4))
             .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.bench.waiting_open = !this.settings_ui.bench.waiting_open; cx.notify(); })));
         part.child(bench_card().overflow_hidden().child(div().id("bench-live-tasks").overflow_x_scroll().child(div().min_w(table_width(agents)).flex().flex_col()

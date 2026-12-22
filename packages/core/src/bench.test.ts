@@ -83,8 +83,8 @@ describe('frase do veredito', () => {
     expect(text.win).toBe(false);
     expect(text.head).toBe([m.bench_mobile_verdict_tie(), m.bench_mobile_verdict_half({ nome: 'Beta' }), m.bench_mobile_verdict_sooner({ nome: 'Alfa' })].join(' '));
     expect(text.why).toEqual([
-      m.bench_mobile_why_tie({ pontos: m.bench_mobile_points_many({ n: '4' }), tarefas: m.bench_mobile_task_many({ n: '11' }) }),
-      m.bench_mobile_why_ungraded({ nome: 'Alfa', tarefas: m.bench_mobile_task_one() }),
+      m.bench_mobile_why_tie({ points: m.bench_mobile_points_many({ n: '4' }), tasks: m.bench_mobile_task_many({ n: '11' }) }),
+      m.bench_mobile_why_ungraded({ nome: 'Alfa', tasks: m.bench_mobile_task_one() }),
     ]);
   });
 
@@ -101,14 +101,14 @@ describe('frase do veredito', () => {
 
   it('com uma tarefa comparada diz que é pouco, sem falar em diferença', () => {
     const text = benchVerdictText(verdict('tie', 5, { n_paired: 1, differ: 1, margin: 0, graded_a: 12 }), name);
-    expect(text.why).toEqual([m.bench_mobile_why_few({ tarefas: m.bench_mobile_task_one() })]);
+    expect(text.why).toEqual([m.bench_mobile_why_few({ tasks: m.bench_mobile_task_one() })]);
   });
 
   it('os pontos concordam em número com o que está escrito', () => {
     const why = (diff: number) => benchVerdictText(verdict('tie', diff), name).why[0];
-    const tarefas = m.bench_mobile_task_many({ n: '11' });
-    expect(why(1)).toBe(m.bench_mobile_why_tie({ pontos: m.bench_mobile_points_one(), tarefas }));
-    expect(why(-2.5)).toBe(m.bench_mobile_why_tie({ pontos: m.bench_mobile_points_many({ n: '2,5' }), tarefas }));
+    const tasks = m.bench_mobile_task_many({ n: '11' });
+    expect(why(1)).toBe(m.bench_mobile_why_tie({ points: m.bench_mobile_points_one(), tasks }));
+    expect(why(-2.5)).toBe(m.bench_mobile_why_tie({ points: m.bench_mobile_points_many({ n: '2,5' }), tasks }));
   });
 
   it('vitória só com win do servidor, para a maior média', () => {

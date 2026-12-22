@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::driver::{Closed, Driver, DriverError, Opened, Row};
 
 /// Casos da suíte: id, categoria, título e quantos dos quatro testes novos cada competidor resolve (`None`: a sessão
-/// cai sem nota). Entre A e B, no geral e no back dá empate; no front, vitória do A.
+/// cai sem nota).
 const CASES: [(&str, &str, &str, [Option<u32>; 3]); 6] = [
     ("DEMO-1", "back", "Somar o frete no total do pedido", [Some(4), Some(4), Some(3)]),
     ("DEMO-2", "back", "Recusar cupom vencido", [Some(3), Some(4), Some(2)]),

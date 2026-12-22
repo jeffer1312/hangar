@@ -144,12 +144,15 @@ pub(crate) struct Summary {
     pub paused: Vec<Paused>,
 }
 
+/// Uma execução; com a hora da abertura, só aquela tentativa dela, que falhou ou foi cortada.
+pub(crate) type Attempt = (String, Option<String>);
+
 /// Por que a rodada não abre mais nada.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CapStop {
     pub reason: String,
-    /// Continuar com um limite novo resolve, e aceita estas execuções sem valor em US$; nulo quando o limite não resolve.
-    pub accepts: Option<BTreeSet<String>>,
+    /// Continuar com um limite novo resolve, e aceita estes gastos sem valor em US$; nulo quando o limite não resolve.
+    pub accepts: Option<BTreeSet<Attempt>>,
 }
 
 impl CapStop {
@@ -485,7 +488,7 @@ where
                                 control.pause(id_of(&exec), &reason);
                             }
                             if requeue {
-                                eprintln!("hangar-server bench: {}: o agente não iniciou ({reason}); a execução volta para a fila", exec.id);
+                                eprintln!("hangar-server bench: {}: o agente não iniciou; a execução volta para a fila", exec.id);
                                 let order = |exec: &Exec| (exec.case, exec.repeat, exec.competitor);
                                 let at = queue.partition_point(|other| order(other) < order(&exec));
                                 queue.insert(at, exec);

@@ -22,7 +22,7 @@ use crate::newrun::{self, EstimateRequest};
 use crate::record::{self, RunLock};
 use crate::report;
 use crate::roster::{self, NewCompetitor, RosterError, VariantRequest};
-use crate::runner::{self, CapStop, Plan, Summary, Timing};
+use crate::runner::{self, Attempt, CapStop, Plan, Summary, Timing};
 use crate::standby::{Control, Lifted, Paused};
 use crate::start::{self, Allocated, NewRun, Resumed, Selection, Setup};
 use crate::suite::Category;
@@ -85,6 +85,10 @@ impl LostCost {
         self.usd.is_none() || self.partial
     }
 
+    fn attempt(&self) -> Attempt {
+        (self.exec_id.clone(), Some(format!("{:.3}", self.opened_ts)))
+    }
+
     /// Sem o valor inteiro, conta o previsto. O que já se leu e passou do previsto segue como parte do gasto.
     fn assume(&mut self, forecast: Option<f64>) {
         if let Some(forecast) = forecast.filter(|forecast| self.usd.is_none_or(|known| known < *forecast)) {
@@ -114,12 +118,12 @@ pub(crate) struct RunState {
     /// Parou pelo teto: Continuar pede um teto maior.
     #[serde(default)]
     pub capped: bool,
-    /// As execuções sem valor em US$ que a parada pelo teto mostrou: Continuar com um limite novo as aceita.
+    /// Os gastos sem valor em US$ que a parada pelo teto mostrou: Continuar com um limite novo os aceita.
     #[serde(default)]
-    pub offered_unpriced: BTreeSet<String>,
-    /// As já aceitas; outra sem valor para a fila de novo.
+    pub offered_unpriced: BTreeSet<Attempt>,
+    /// Os já aceitos; outro sem valor para a fila de novo.
     #[serde(default)]
-    pub accepted_unpriced: BTreeSet<String>,
+    pub accepted_unpriced: BTreeSet<Attempt>,
     #[serde(default)]
     pub paused: Vec<Paused>,
     #[serde(default)]
@@ -222,9 +226,10 @@ pub(crate) fn cap_of(plan: Arc<Plan>, pricing: Arc<Pricing>, extra: Vec<LostCost
         Box::pin(async move {
             tokio::task::spawn_blocking(move || {
                 let paths = &plan.paths;
+                let known = std::cell::LazyCell::new(|| (runner::plan_execs(&plan), estimate::load_history(&paths.root, Some(&paths.run_id))));
                 cap_reached(&paths.root, &paths.run_id, &pricing, &extra, |exec_id| {
-                    let exec = runner::plan_execs(&plan).into_iter().find(|exec| exec.id == exec_id)?;
-                    estimated(&plan, &exec, &estimate::load_history(&paths.root, Some(&paths.run_id)))
+                    let (execs, history) = &*known;
+                    estimated(&plan, execs.iter().find(|exec| exec.id == exec_id)?, history)
                 })
             })
             .await
@@ -1125,8 +1130,8 @@ impl Service {
         Ok(state)
     }
 
-    /// `capped`: a parada que um limite novo resolve, com as execuções sem valor que ele aceita.
-    async fn finish(&self, run_id: &str, phase: Phase, error: Option<String>, capped: Option<BTreeSet<String>>) {
+    /// `capped`: a parada que um limite novo resolve, com os gastos sem valor que ele aceita.
+    async fn finish(&self, run_id: &str, phase: Phase, error: Option<String>, capped: Option<BTreeSet<Attempt>>) {
         let _gate = self.gate.lock().await;
         let board = locked(&self.active).as_ref().filter(|active| active.run_id == run_id).map(|active| active.control.board());
         // O fim que não grava é anunciado como o que o disco mostra: interrompida, com Continuar.
@@ -1605,30 +1610,34 @@ fn lost_attempts(root: &Path, run_id: &str, plan: &Plan, known: &[LostCost]) -> 
     out
 }
 
-/// O gasto registrado mais o das tentativas cortadas, e as execuções que gastaram sem valor em US$.
-fn spent(root: &Path, run_id: &str, lost: &[LostCost], pricing: &Pricing) -> Result<(f64, BTreeSet<String>), String> {
+/// O gasto registrado mais o das tentativas cortadas, e quem gastou sem valor em US$.
+fn spent(root: &Path, run_id: &str, lost: &[LostCost], pricing: &Pricing) -> Result<(f64, BTreeSet<Attempt>), String> {
     let (run, execs, _) = report::load(&view::run_dir(root, run_id))?;
     let costs: BTreeMap<String, report::ExecCost> =
         view::records(&run, execs).into_iter().map(|(id, exec)| (id, report::exec_cost(&exec, pricing))).collect();
     let recorded: f64 = costs.values().filter_map(|cost| cost.usd).sum();
-    let unpriced = costs.iter().filter(|(_, cost)| cost.unpriced()).map(|(id, _)| id.clone())
-        .chain(lost.iter().filter(|lost| lost.unpriced()).map(|lost| lost.exec_id.clone()))
+    let unpriced = costs.iter().filter(|(_, cost)| cost.unpriced()).map(|(id, _)| (id.clone(), None))
+        .chain(lost.iter().filter(|lost| lost.unpriced()).map(LostCost::attempt))
         .collect();
     Ok((recorded + lost.iter().filter_map(|lost| lost.usd).sum::<f64>(), unpriced))
 }
 
-/// Tira de `unpriced` as que a rodada já aceitou rodar ou deixar sem valor.
-fn refused(mut unpriced: BTreeSet<String>, accepted: &BTreeSet<String>, run: &Value) -> BTreeSet<String> {
+/// Tira de `unpriced` o que a rodada já aceitou rodar ou deixar sem valor.
+fn refused(mut unpriced: BTreeSet<Attempt>, accepted: &BTreeSet<Attempt>, run: &Value) -> BTreeSet<Attempt> {
     if run["estimate"]["allow_unestimated"] == true {
         unpriced.clear();
     }
-    unpriced.retain(|id| !accepted.contains(id));
+    unpriced.retain(|attempt| !accepted.contains(attempt));
     unpriced
 }
 
+fn exec_count(attempts: &BTreeSet<Attempt>) -> usize {
+    attempts.iter().map(|(id, _)| id).collect::<BTreeSet<_>>().len()
+}
+
 /// O trecho que a parada pelo gasto ganha quando também há execução sem valor.
-fn also_unpriced(refused: &BTreeSet<String>) -> String {
-    if refused.is_empty() { String::new() } else { format!("; mais {} execução(ões) sem valor em US$, {ACCEPTS_UNPRICED}", refused.len()) }
+fn also_unpriced(refused: &BTreeSet<Attempt>) -> String {
+    if refused.is_empty() { String::new() } else { format!("; mais {} execução(ões) sem valor em US$, {ACCEPTS_UNPRICED}", exec_count(refused)) }
 }
 
 /// O previsto de uma execução, pelo histórico das outras rodadas.
@@ -1668,7 +1677,7 @@ pub(crate) fn cap_reached(root: &Path, run_id: &str, pricing: &Pricing, extra: &
     } else if refused.is_empty() {
         return None;
     } else {
-        format!("o teto de {} não confere: {} execução(ões) gastaram sem valor em US$, {ACCEPTS_UNPRICED}", report::usd(max), refused.len())
+        format!("o teto de {} não confere: {} execução(ões) gastaram sem valor em US$, {ACCEPTS_UNPRICED}", report::usd(max), exec_count(&refused))
     };
     Some(CapStop { reason, accepts: Some(refused) })
 }
@@ -1699,7 +1708,7 @@ fn over_budget(root: &Path, run_id: &str, plan: &Plan, state: &RunState, skip: &
         remaining.iter().map(|exec| (plan.cases[exec.case].id.clone(), plan.competitors[exec.competitor].clone())).collect();
     let forecast = estimate::estimate(&pairs, &estimate::load_history(root, Some(run_id)), pricing, 1);
     // A que falta e não tem base de previsão também não dá para conferir no teto.
-    unpriced.extend(remaining.iter().zip(&forecast.lines).filter(|(_, line)| line.usd.is_none()).map(|(exec, _)| exec.id.clone()));
+    unpriced.extend(remaining.iter().zip(&forecast.lines).filter(|(_, line)| line.usd.is_none()).map(|(exec, _)| (exec.id.clone(), None)));
     let refused = refused(unpriced, &state.accepted_unpriced, &run);
     let reason = if spent >= max {
         format!(
@@ -1723,7 +1732,7 @@ fn over_budget(root: &Path, run_id: &str, plan: &Plan, state: &RunState, skip: &
         format!(
             "o teto de {} não confere e a rodada não continua: {} execução(ões) sem valor em US$ (gasto sem preço ou previsão sem base), {ACCEPTS_UNPRICED}",
             report::usd(max),
-            refused.len()
+            exec_count(&refused)
         )
     };
     Some(CapStop { reason, accepts: Some(refused) })
@@ -1973,14 +1982,17 @@ mod tests {
         std::fs::write(run_dir.join("events.jsonl"), events.each_ref().map(ToString::to_string).join("\n")).unwrap();
         assert!(cap_reached(root, "r", &pricing, &[], none).is_some_and(|stop| stop.reason.contains("teto")), "a partida que falhou com uso conta já na rodada");
 
+        let seen: Attempt = ("B__c".into(), Some("6.000".into()));
         let unpriced = json!({"event": "start_failed", "exec_id": "B__c", "ts": 7.0, "error": "x", "spent": true, "usd": null});
         std::fs::write(run_dir.join("events.jsonl"), [&events[0], &unpriced].map(ToString::to_string).join("\n")).unwrap();
         assert_eq!(cap_reached(root, "r", &pricing, &[], |_| Some(0.1)), None, "com previsão, a partida sem valor conta por ela");
-        assert!(cap_reached(root, "r", &pricing, &[], none).is_some_and(|stop| stop.accepts == Some(BTreeSet::from(["B__c".to_owned()]))), "sem previsão, a fila para");
-        write_state(root, "r", &RunState { accepted_unpriced: BTreeSet::from(["B__c".to_owned()]), ..RunState::default() }).unwrap();
+        assert!(cap_reached(root, "r", &pricing, &[], none).is_some_and(|stop| stop.accepts == Some(BTreeSet::from([seen.clone()]))), "sem previsão, a fila para");
+        write_state(root, "r", &RunState { accepted_unpriced: BTreeSet::from([seen]), ..RunState::default() }).unwrap();
         assert_eq!(cap_reached(root, "r", &pricing, &[], none), None, "o já aceito não para de novo");
         let other = LostCost { exec_id: "C__c".into(), opened_ts: 8.0, usd: Some(0.1), source: "transcript".into(), partial: true };
-        assert!(cap_reached(root, "r", &pricing, std::slice::from_ref(&other), none).is_some_and(|stop| stop.accepts == Some(BTreeSet::from(["C__c".to_owned()]))), "outra sem valor para");
+        assert!(cap_reached(root, "r", &pricing, std::slice::from_ref(&other), none).is_some_and(|stop| stop.accepts == Some(BTreeSet::from([other.attempt()]))), "outra sem valor para");
+        let again = LostCost { exec_id: "B__c".into(), ..other.clone() };
+        assert!(cap_reached(root, "r", &pricing, &[again.clone()], none).is_some_and(|stop| stop.accepts == Some(BTreeSet::from([again.attempt()]))), "outra tentativa da aceita também para");
         // A tabela que passa a dar valor ao aceito não abre vaga para outro.
         assert!(cap_reached(root, "r", &pricing, std::slice::from_ref(&other), |id| (id == "B__c").then_some(0.1)).is_some());
         assert!(cap_reached(root, "r", &pricing, std::slice::from_ref(&other), |_| Some(0.01)).is_some(), "o que se leu passou do previsto e segue incompleto");
@@ -2575,7 +2587,7 @@ mod tests {
 
         let state = read_state(&bed.root(), &run_id).unwrap();
         let offered = state.offered_unpriced;
-        assert!(state.capped && offered.len() == 1, "a tela pede o limite novo: {offered:?}");
+        assert!(state.capped && exec_count(&offered) == 1, "a tela pede o limite novo: {offered:?}");
         next.resume(&run_id, Some(1000.0)).await.unwrap();
         finished(&next, &run_id, Phase::Done).await;
         let state = read_state(&bed.root(), &run_id).unwrap();

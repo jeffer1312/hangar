@@ -245,7 +245,7 @@ fn without_stale(ran: &BTreeSet<String>, text: &str, draft: &[String]) -> (Strin
 }
 
 /// Os competidores que a tela pediu e quando um rascunho os citou por último. Ficam no arquivo até um rascunho os gravar
-/// e por um dia depois de ele os largar: outro aparelho pode ainda mostrar a escolha e gravá-la por cima.
+/// e, depois de ele os largar, até o prazo vencer: outro aparelho pode ainda mostrar a escolha e gravá-la por cima.
 #[derive(Default)]
 pub(crate) struct Asked(BTreeMap<String, Option<f64>>);
 
@@ -264,8 +264,8 @@ impl Asked {
     /// Quem fica no arquivo: os do rascunho e os pedidos que ainda valem.
     pub(crate) fn kept(&mut self, mut draft: Vec<String>, now: f64) -> Vec<String> {
         self.saved(&draft, now);
-        self.0.retain(|_, seen| seen.is_none_or(|at| now - at < Self::KEPT_S));
-        draft.extend(self.0.keys().cloned());
+        // O vencido continua anotado: pedido de novo, ganha outro prazo, e não a proteção de quem nenhum rascunho gravou.
+        draft.extend(self.0.iter().filter(|(_, seen)| seen.is_none_or(|at| now - at < Self::KEPT_S)).map(|(id, _)| id.clone()));
         draft
     }
 
@@ -485,7 +485,7 @@ mod tests {
     }
 
     /// Dois aparelhos trocam o agente antes de qualquer rascunho chegar: o de um não apaga o do outro. Só sai o que um
-    /// rascunho gravou e largou há mais de um dia.
+    /// rascunho gravou e largou, vencido o prazo.
     #[test]
     fn a_variant_stays_until_a_draft_left_it_a_day_ago() {
         let dir = tempfile::tempdir().unwrap();
@@ -520,6 +520,9 @@ mod tests {
         asked.note(Some("x"), 15.5 * day);
         assert_eq!(asked.kept(Vec::new(), 16.4 * day), x);
         assert!(asked.kept(Vec::new(), 16.5 * day).is_empty());
+        asked.note(Some("x"), 17.0 * day);
+        assert_eq!(asked.kept(Vec::new(), 17.5 * day), x, "pedido depois do prazo");
+        assert!(asked.kept(Vec::new(), 18.0 * day).is_empty());
     }
 
     /// A troca acha o competidor igual que já está no arquivo, com a velocidade e o motor do trocado.

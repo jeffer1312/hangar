@@ -174,11 +174,11 @@ pub(super) fn verdict_text(v: &Verdict, name: &dyn Fn(&str) -> String) -> Verdic
     let d = points(v.diff.abs());
     let gap = if d == "1" { tr("bench_points_one") } else { tr("bench_points_many").replace("{n}", &d) };
     let why = match v.kind {
-        VerdictKind::Exact => fill("bench_why_exact", &[("tarefas", &paired)]),
-        _ if win => fill("bench_why_win", &[("pontos", &gap), ("tarefas", &paired)]),
+        VerdictKind::Exact => fill("bench_why_exact", &[("tasks", &paired)]),
+        _ if win => fill("bench_why_win", &[("points", &gap), ("tasks", &paired)]),
         // Com menos de duas tarefas comparadas o servidor não calcula margem.
-        _ if v.n_paired < 2 => fill("bench_why_few", &[("tarefas", &paired)]),
-        _ => fill("bench_why_tie", &[("pontos", &gap), ("tarefas", &paired)]),
+        _ if v.n_paired < 2 => fill("bench_why_few", &[("tasks", &paired)]),
+        _ => fill("bench_why_tie", &[("points", &gap), ("tasks", &paired)]),
     };
     let out = [(&a, v.graded_a, v.total_a), (&b, v.graded_b, v.total_b)].into_iter().filter_map(|(who, graded, total)| match total.saturating_sub(graded) {
         0 => None,
@@ -417,7 +417,7 @@ fn agent_card(agent: &Agent, row: &BoardRow, dropped: bool) -> Div {
                 .child(div().truncate().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(agent.name.clone()))
                 .children(sub.map(|sub| div().text_size(px(12.)).text_color(theme::muted()).child(sub)))))
         .child(div().text_size(px(31.)).line_height(px(38.)).font_weight(FontWeight::BOLD).text_color(theme::text()).child(row.mean.map_or_else(|| tr("bench_cell_no_grade"), pct)))
-        .child(div().text_size(px(13.)).text_color(theme::muted()).child(if row.graded == 0 { tr("bench_passed_none") } else { tr("bench_passed_in").replace("{tarefas}", &tasks(row.graded)) }))
+        .child(div().text_size(px(13.)).text_color(theme::muted()).child(if row.graded == 0 { tr("bench_passed_none") } else { tr("bench_passed_in").replace("{tasks}", &tasks(row.graded)) }))
         .child(thin_bar(row.mean.unwrap_or(0.), None, theme::success_text()))
         .child(div().mt(px(2.)).flex().flex_col().gap(px(8.))
             .children(line(tr("bench_cost_per_task"), row.cost.map(usd), theme::text()))
@@ -489,13 +489,13 @@ impl Hangar {
         let (open, alone_open) = (page.same_open, page.alone_open);
         let same = (!equal.is_empty()).then(|| {
             let key = if agents.0.len() == 2 { "bench_same_two" } else { "bench_same_all" };
-            let fold = fold_row("bench-same", tr(key).replace("{tarefas}", &tasks(equal.len() as u32)), None, open).px(px(16.)).border_t_1().border_color(theme::border()).bg(theme::hover().opacity(0.4))
+            let fold = fold_row("bench-same", tr(key).replace("{tasks}", &tasks(equal.len() as u32)), None, open).px(px(16.)).border_t_1().border_color(theme::border()).bg(theme::hover().opacity(0.4))
                 .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.bench.same_open = !this.settings_ui.bench.same_open; cx.notify(); }));
             let rows = if open { self.bench_task_rows(equal, agents, "same", cx) } else { Vec::new() };
             div().flex().flex_col().child(fold).children(rows)
         });
         let apart = (!apart.is_empty()).then(|| {
-            let fold = fold_row("bench-alone", tr("bench_no_compare").replace("{tarefas}", &tasks(apart.len() as u32)), None, alone_open).px(px(16.)).border_t_1().border_color(theme::border()).bg(theme::hover().opacity(0.4))
+            let fold = fold_row("bench-alone", tr("bench_no_compare").replace("{tasks}", &tasks(apart.len() as u32)), None, alone_open).px(px(16.)).border_t_1().border_color(theme::border()).bg(theme::hover().opacity(0.4))
                 .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.bench.alone_open = !this.settings_ui.bench.alone_open; cx.notify(); }));
             let rows = if alone_open { self.bench_task_rows(apart, agents, "alone", cx) } else { Vec::new() };
             div().flex().flex_col().child(fold).children(rows)

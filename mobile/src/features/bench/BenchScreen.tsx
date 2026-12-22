@@ -256,7 +256,7 @@ export function BenchHome({ server }: { server: Server }) {
             value={cases.kind === 'ok' ? String(cases.data.review.length) : undefined} valueTone={cases.kind === 'ok' && cases.data.review.length ? 'accent' : undefined}
             onPress={() => open({ view: 'review', suite: suitePath })} />
           {suite ? <MachineRow title={m.bench_mobile_suite()}
-            description={m.bench_mobile_suite_counts({ tarefas: benchTasks(suite.cases), front: String(suite.front), back: String(suite.back) })} /> : null}
+            description={m.bench_mobile_suite_counts({ tasks: benchTasks(suite.cases), front: String(suite.front), back: String(suite.back) })} /> : null}
         </MachineGroup>
       </> : null}
       <MachineHelp>{m.bench_mobile_desktop_only()}</MachineHelp>
@@ -335,14 +335,14 @@ function ResultBody({ detail }: { detail: BenchRunDetail }) {
       <AgentHead agent={agents[i]} detail={agentDetail(agents[i], run.dropped.includes(card.id) ? m.bench_mobile_agent_dropped() : '')} />
       <Text style={[styles.big, { color: c.text }]}>{card.mean === null ? m.bench_mobile_no_grade() : benchPct(card.mean)}</Text>
       {card.mean === null ? null : <>
-        <Text style={[styles.small, { color: c.muted }]}>{m.bench_mobile_passed({ tarefas: benchTasks(card.graded) })}</Text>
+        <Text style={[styles.small, { color: c.muted }]}>{m.bench_mobile_passed({ tasks: benchTasks(card.graded) })}</Text>
         <Track value={card.mean / 100} color={theme.tokens.status.success} />
       </>}
       {card.cost === null ? null : <Figure label={m.bench_mobile_cost()} value={benchUsd(card.cost)} />}
       {card.time === null ? null : <Figure label={m.bench_mobile_time()} value={benchMinutes(card.time)} />}
     </View></SectionCard>)}
     {detail.holdout && detail.holdout.cases > 0 ? <>
-      <GroupTitle>{m.bench_mobile_final({ tarefas: benchTasks(detail.holdout.cases) })}</GroupTitle>
+      <GroupTitle>{m.bench_mobile_final({ tasks: benchTasks(detail.holdout.cases) })}</GroupTitle>
       <MachineGroup>{detail.holdout.competitors.map((row) => <MachineRow key={row.id} title={row.name || name(row.id)}
         description={m.bench_mobile_graded({ n: String(row.graded), total: String(row.executions) })}
         value={row.mean_pct === null ? m.bench_mobile_no_grade() : benchPct(row.mean_pct)} />)}</MachineGroup>
@@ -355,8 +355,8 @@ function ResultBody({ detail }: { detail: BenchRunDetail }) {
       <GroupTitle>{m.bench_mobile_differ()}</GroupTitle>
       {groups.differ.length ? <MachineGroup>{groups.differ.map((r) => <TaskRow key={r.info.case} row={r} agents={agents} compare />)}</MachineGroup>
         : <MachineHelp>{m.bench_mobile_differ_none()}</MachineHelp>}
-      <Collapsed title={m.bench_mobile_same({ tarefas: benchTasks(groups.same.length) })} rows={groups.same} agents={agents} />
-      <Collapsed title={m.bench_mobile_none({ tarefas: benchTasks(groups.none.length) })} rows={groups.none} agents={agents} />
+      <Collapsed title={m.bench_mobile_same({ tasks: benchTasks(groups.same.length) })} rows={groups.same} agents={agents} />
+      <Collapsed title={m.bench_mobile_none({ tasks: benchTasks(groups.none.length) })} rows={groups.none} agents={agents} />
     </>}
   </>;
 }
