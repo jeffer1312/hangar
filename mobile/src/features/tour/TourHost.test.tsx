@@ -63,7 +63,10 @@ function publish(open: (id: string) => void, ids = Object.keys(ROUTES)) {
     open(id);
   } });
 }
-const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+// Em passos: o `act` só redesenha ao terminar, e um relógio marcado por esse desenho precisa do passo seguinte.
+const tick = async (ms: number) => {
+  for (let left = ms; left > 0; left -= 250) await act(async () => { await vi.advanceTimersByTimeAsync(Math.min(left, 250)); });
+};
 const button = (label: string) => [...container.querySelectorAll('button')].find((b) => b.textContent === label);
 const press = (label: string) => act(async () => button(label)!.click());
 const seen = () => useTour.getState().progress.tips ?? [];
