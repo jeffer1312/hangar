@@ -230,7 +230,8 @@ impl Analysis {
                     if received.contains(keep_id) || (absorb_ids.is_empty() && trimmed.contains(keep_id)) {
                         return Some(REWRITTEN);
                     }
-                    if absorb_ids.is_empty() { &mut trimmed } else { &mut received }.insert(keep_id.clone());
+                    let done = if absorb_ids.is_empty() { &mut trimmed } else { &mut received };
+                    done.insert(keep_id.clone());
                 }
                 ConsolidationAction::Promote { target_kind, topic, title, .. } => {
                     received.extend(promoted_to(target_kind, if topic.is_empty() { title } else { topic }));

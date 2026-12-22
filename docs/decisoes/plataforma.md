@@ -1058,7 +1058,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   enxugada por `promote`, por `merge` com outra do assunto ou, sem par, por `merge` com `absorb_ids` vazio,
   que reescreve só a `keep_id`. Fixada, cortada e resumo de sessão viram sugestão, e o `merge` pedido com
   absorvidas que não podem sair continua sem efeito, em vez de virar enxugada calada. O enxugamento de nota
-  que outra ação da mesma resposta já reescreveu cai, porque apagaria o que ela acabou de receber. Nota com
+  que outra ação da mesma resposta já reescreveu cai, porque apagaria o que ela acabou de receber; vale o mesmo para
+  a segunda `merge` na mesma nota. Nota com
   ação descartada continua pendente mesmo que um achado sobre ela valha. Os achados `outdated`, `conflict` e
   `decision` aceitam de 1 a 8 notas; `duplicate` e `link`, de 2 a 8. A op `retire`
   aposenta como superada, com o motivo no corpo, e o Desfazer da rodada a devolve; nota fixada e
@@ -1613,8 +1614,8 @@ marcas, mas não as recusas, contadas com os critérios antigos (`RunRecord.crit
 Só o texto novo não bastou. Medido com o sonnet no esforço high em cópias de dois acervos, um passou de 0 a 4
 notas mescladas em 21, e o outro, de 23, continuou em zero: quase tudo era nota mista sem par, que nenhuma
 operação reescrevia. Daí o `merge` com `absorb_ids` vazio. A primeira versão dele reescreveu 21 de 21 notas,
-até regra curta já limpa, e o critério ganhou o piso de um terço da nota vencida; o efeito do piso ainda não
-foi medido.
+até regra curta já limpa, e o critério ganhou o piso de um terço da nota vencida. Com ele, nos mesmos acervos: 6
+de 21 e 5 de 23 enxugadas, sem mexer nas regras limpas; nas quatro lidas antes e depois, a regra ficou inteira.
 
 O Desfazer continua só na última rodada do projeto, embora a limpeza leve várias noites. Conferir que as
 notas tocadas não mudaram não basta: uma noite seguinte pode substituir outra nota por uma que a noite
