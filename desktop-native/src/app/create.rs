@@ -1194,6 +1194,9 @@ impl NewSession {
         self.request(cx, move |api, send| Box::pin(async move { send(CreateReply::Antigravity(seq, api.server_read(&["antigravity-contas"], &[], 60).await)).await }));
     }
 
+    /// O Enviar que esperava uma leitura era para as escolhas de antes: não sai com as novas.
+    fn drop_held_send(&mut self) { (self.send_waiting, self.send_after_agy) = (false, false); }
+
     /// Saiu do Antigravity: a lista em voo cai, senão ela relê o catálogo do provider novo.
     fn drop_agy(&mut self) {
         // O Enviar que esperava esta leitura não volta sozinho quando a pessoa voltar ao Antigravity.
@@ -1229,7 +1232,7 @@ impl NewSession {
         if self.creating { return; }
         self.scheduled_touch(&["cwd"]);
         // Outra pasta depois do Enviar guardado: ele era para a de antes.
-        if self.picked.as_ref().is_some_and(|picked| *picked != path) { self.send_waiting = false; }
+        if self.picked.as_ref().is_some_and(|picked| *picked != path) { self.drop_held_send(); }
         (self.picked, self.error, self.same_folder, self.create_when_ready) = (Some(path), None, false, false);
         self.ask_rule(cx);
         if self.compact {
@@ -1256,7 +1259,7 @@ impl NewSession {
             // No menu compacto a raiz já é a pasta, com o menu ainda aberto.
             FolderPickerEvent::RootPicked(path) => {
                 if self.creating { return; }
-                if self.picked.as_ref().is_some_and(|picked| picked != path) { self.send_waiting = false; }
+                if self.picked.as_ref().is_some_and(|picked| picked != path) { self.drop_held_send(); }
                 self.picked = Some(path.clone());
                 self.reset_git();
                 self.load_branches(window, cx);
@@ -1484,7 +1487,7 @@ impl NewSession {
     pub(super) fn preset_folder(&mut self, folder: String, existing: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.creating { return; }
         // Outra pasta pedida com a tela já aberta: o Enviar guardado era para a de antes.
-        self.send_waiting = false;
+        self.drop_held_send();
         self.preset = Some((folder, existing));
         self.apply_preset(window, cx);
     }
@@ -1499,9 +1502,9 @@ impl NewSession {
         }
         let location = self.scheduled.then(|| (self.new_branch, self.base.clone()));
         // A pasta pedida ao abrir a tela não é troca da pessoa: o Enviar guardado continua valendo.
-        let waiting = self.send_waiting;
+        let held = (self.send_waiting, self.send_after_agy);
         self.pick(folder, window, cx);
-        self.send_waiting = waiting;
+        (self.send_waiting, self.send_after_agy) = held;
         if let Some((worktree, base)) = location { self.new_branch = worktree; self.base = base; }
         self.existing = existing;
         cx.notify();
@@ -2535,7 +2538,7 @@ impl NewSession {
     pub(super) fn toggle_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.menu.get() != Some(menu) && !self.creating;
         // Quem abre um menu vai trocar uma escolha: o Enviar guardado não sai com ela pela metade.
-        if open { self.send_waiting = false; }
+        if open { self.drop_held_send(); }
         self.access_open = false;
         let leaving_account = self.menu.get() == Some(Menu::Account) && !(open && menu == Menu::Account);
         self.menu.set(open.then_some(menu));
