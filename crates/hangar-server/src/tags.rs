@@ -249,7 +249,7 @@ impl Watch {
                 // Fila do sistema transbordou ou o vigia falhou: o que mudou não está nos avisos.
                 Ok(ev) if ev.need_rescan() => Some(true),
                 Err(_) => Some(true),
-                // O notify 7 assina abrir/fechar: a leitura do próprio evento o acordaria sem fim.
+                // O notify assina abrir/fechar: a leitura do próprio evento o acordaria sem fim.
                 Ok(ev) if ev.kind.is_access() => None,
                 Ok(ev) => { let w = lock(&seen); ev.paths.iter().filter_map(|p| w.classify(p)).reduce(|a, b| a || b) }
             };
