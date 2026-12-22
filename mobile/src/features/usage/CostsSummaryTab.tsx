@@ -4,14 +4,13 @@ import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { custoDesconhecido, fillDayGaps, weekPace, type DimBucket } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { Sheet } from '../../ui/Sheet';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { CostsPage } from './CostsPage';
 import { tokenTypes, typeNames, useCosts, type TokenType } from './CostsModel';
-import { ForecastLine, GlanceTile, IconChip, Panel, Pill, RiseNumber, Ring, Segmented, SheetScroll, SheetTitle } from './CostsVisuals';
+import { ForecastLine, GlanceTile, IconChip, Panel, Pill, ReportSheet, RiseNumber, Ring, Segmented, SheetScroll, SheetTitle } from './CostsVisuals';
 import { Action, axisNumber, Bar, Columns, compactNumber, Copy, number, percent, useChartColors } from './ReportUI';
 import { outlierDays, rawTokens, sumCombos } from './costs-model';
 import { dayAndTime, relativeDay, roughHour, useTone, weekAccountName } from './WeekLimit';
@@ -25,7 +24,7 @@ export function CostsSummaryTab() {
   const dayBucket = day ? view.days.find((item) => item.key === day) ?? { ...sumCombos([]), key: day } : undefined;
   const cacheShare = total.input + total.cache_write + total.cache_read;
   const savedPct = savingsKnown && noCache! > 0 ? Math.max(0, 100 - total.cost / noCache! * 100) : null;
-  return <CostsPage title={m.custos_menu_resumo()} scrollRef={model.summaryScroll}>
+  return <><CostsPage title={m.custos_menu_resumo()} scrollRef={model.summaryScroll}>
     {model.missingPrices.length > 0 && <Copy muted>{`${m.custos_estimativa_incompleta({ n: model.missingPrices.length })} ${model.missingPrices.join(', ')}`}</Copy>}
     {!view.cross && <Copy muted>{m.custos_recorte_parcial()}</Copy>}
     <Hero />
@@ -51,15 +50,17 @@ export function CostsSummaryTab() {
     </Panel>}
     {raw === 0 && <Copy>{activeFilter ? m.custos_sem_dados_recorte() : m.custos_sem_dados_periodo()}</Copy>}
     <Daily onDay={setDay} />
-    {day !== null && dayBucket && <Sheet open onDismiss={() => setDay(null)} sizes={['auto']}><View style={{ paddingHorizontal: SPACE[4], paddingBottom: SPACE[5], gap: SPACE[3] }}>
+    </CostsPage>
+    {/* Fora da página: uma recarga desmonta o relatório, e a folha não pode sair da árvore aberta. */}
+    <ReportSheet open={day !== null} onDismiss={() => setDay(null)}>{day !== null && dayBucket && model.load.accepted && <View style={{ paddingHorizontal: SPACE[4], paddingBottom: SPACE[5], gap: SPACE[3] }}>
       <SheetTitle>{day}</SheetTitle>
       <Copy>{`${compactNumber(rawTokens(dayBucket))} (${number(rawTokens(dayBucket))}) · ${model.cost(dayBucket)}`}</Copy>
       <Copy>{model.sessionsText(dayBucket, view.rows.filter((row) => row.dia === day))}</Copy>
       <Copy muted>{m.custos_dia_reuso({ pct: percent(dayBucket.cache_read, dayBucket.input + dayBucket.cache_write + dayBucket.cache_read) })}</Copy>
       <SheetScroll><TypeBars bucket={dayBucket} /></SheetScroll>
       <Action label={m.native_close()} icon="X" onPress={() => setDay(null)} />
-    </View></Sheet>}
-  </CostsPage>;
+    </View>}</ReportSheet>
+  </>;
 }
 
 function Hero() {

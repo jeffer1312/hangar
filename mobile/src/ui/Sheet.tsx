@@ -40,22 +40,30 @@ export const Sheet = forwardRef<TrueSheet, Props>(function Sheet({ sizes = ['aut
   // present()/dismiss() nativos rejeitam se a view nunca montou (lazy no 1º present); rastreia pra não
   // chamar dismiss() antes de qualquer present(), e pra saber quando reapresentar após swipe-to-close.
   const apresentada = useRef(false);
+  const querAberta = useRef(open);
+  querAberta.current = open;
 
   useImperativeHandle(ref, () => innerRef.current as TrueSheet);
+
+  const fechar = () => { innerRef.current?.dismiss().catch((e: unknown) => console.error('Sheet: dismiss() falhou', e)); };
 
   useEffect(() => {
     if (open === undefined) return; // sem a prop, controle é só imperativo (ref.current.present()/.dismiss())
     if (open) {
       innerRef.current
         ?.present()
-        .then(() => { apresentada.current = true; })
+        .then(() => {
+          apresentada.current = true;
+          // Toque durante a animação de entrada: o pedido de fechar chegou antes de dar para atender.
+          if (querAberta.current === false) fechar();
+        })
         .catch((e: unknown) => {
           console.error('Sheet: present() falhou', e);
           toast.erro(m.erro_desconhecido());
           onPresentError?.();
         });
     } else if (apresentada.current) {
-      innerRef.current?.dismiss().catch((e: unknown) => console.error('Sheet: dismiss() falhou', e));
+      fechar();
     }
   }, [open]);
 

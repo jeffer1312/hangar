@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, Text, View, useWindowDimensions, type TextStyle } from 'react-native';
 import Animated, { Easing, FadeInDown, useAnimatedProps, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withTiming, type SharedValue } from 'react-native-reanimated';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Polyline, Stop } from 'react-native-svg';
@@ -162,6 +162,18 @@ export function RankRow({ mark, color, name, value, meta, fraction, highlight = 
   </Pressable>;
 }
 
+/** Folha que monta ao abrir e só desmonta depois de sair: tirada da árvore ainda aberta, no iOS sobra uma foto parada dela na tela. */
+export function ReportSheet({ open, onDismiss, children, sizes = ['auto'], scrollable }: { open: boolean; onDismiss: () => void; children: ReactNode; sizes?: ('auto' | 'large')[]; scrollable?: boolean }) {
+  const [mounted, setMounted] = useState(open);
+  // O dado some no instante em que fecham; a folha desce mostrando o último conteúdo.
+  const shown = useRef(children);
+  if (children) shown.current = children;
+  if (open && !mounted) setMounted(true);
+  if (!mounted) return null;
+  const gone = () => { setMounted(false); onDismiss(); };
+  return <Sheet open={open} onDismiss={gone} onPresentError={gone} sizes={sizes} scrollable={scrollable}>{shown.current}</Sheet>;
+}
+
 /** Rolagem de folha que se ajusta ao conteúdo: cresce até parte da tela e só então rola. */
 export function SheetScroll({ children, label }: { children: ReactNode; label?: string }) {
   const { height } = useWindowDimensions();
@@ -188,7 +200,7 @@ export function Picker({ label, value, options, onChange, title, compact = false
         <Icon name="ChevronDown" size={14} color={c.muted} />
       </View>
     </Pressable>
-    {open && <Sheet open onDismiss={() => setOpen(false)} sizes={['auto']}>
+    <ReportSheet open={open} onDismiss={() => setOpen(false)}>
       <View style={{ paddingHorizontal: SPACE[4], paddingBottom: SPACE[5], gap: SPACE[2] }}>
         <SheetTitle>{title ?? label}</SheetTitle>
         <SheetScroll label={title ?? label}>
@@ -197,7 +209,7 @@ export function Picker({ label, value, options, onChange, title, compact = false
             const color = selected ? c.accentText : c.text;
             return <Pressable key={option.key} accessibilityRole="radio" accessibilityLabel={[option.label, option.detail].filter(Boolean).join(', ')} accessibilityState={{ checked: selected }}
               onPress={() => { setOpen(false); if (!selected) { haptic.selection(); onChange(option.key); } }}
-              style={{ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: SPACE[3], borderTopWidth: 1, borderColor: c.border }}>
+              style={({ pressed }) => ({ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: SPACE[3], borderTopWidth: 1, borderColor: c.border, backgroundColor: pressed ? c.hover : 'transparent' })}>
               <Text style={{ flex: 1, color, fontSize: theme.base.text.sm, fontWeight: selected ? theme.base.weight.semibold : theme.base.weight.normal }}>{option.label}</Text>
               {!!option.detail && <Text numberOfLines={1} style={{ flexShrink: 1, color: selected ? color : c.muted, fontSize: theme.base.text.xs, fontVariant: ['tabular-nums'] }}>{option.detail}</Text>}
               {selected && <Icon name="Check" size={18} color={c.accentText} />}
@@ -205,7 +217,7 @@ export function Picker({ label, value, options, onChange, title, compact = false
           })}
         </SheetScroll>
       </View>
-    </Sheet>}
+    </ReportSheet>
   </>;
 }
 

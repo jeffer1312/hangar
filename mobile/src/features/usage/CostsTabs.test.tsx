@@ -33,7 +33,11 @@ vi.mock('expo-blur', () => ({ BlurView: ({ children }: { children: ReactNode }) 
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: { children: ReactNode }) => children, isLiquidGlassAvailable: () => false }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(async () => null), setItemAsync: vi.fn(async () => {}), deleteItemAsync: vi.fn(async () => {}) }));
 vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode }) => children }));
-vi.mock('../../ui/Sheet', () => ({ Sheet: ({ open, children }: { open: boolean; children: ReactNode }) => React.createElement('section', { 'data-sheet-mounted': true }, open ? React.createElement('aside', null, children) : null) }));
+vi.mock('../../ui/Sheet', () => ({ Sheet: ({ open, onDismiss, children }: { open: boolean; onDismiss?: () => void; children: ReactNode }) => {
+  // Como no aparelho: fechar é um pedido, e o aviso de que a folha saiu vem depois.
+  React.useEffect(() => { if (!open) onDismiss?.(); }, [open]);
+  return React.createElement('section', { 'data-sheet-mounted': true }, open ? React.createElement('aside', null, children) : null);
+} }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('react-native', async (original) => {
   const module = await original<typeof import('react-native')>();

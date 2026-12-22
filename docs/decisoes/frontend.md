@@ -2325,6 +2325,14 @@ Decisão:
 - **Regra.** Folha `auto` com `View` comum e `SheetScroll` (até 60% da altura) na lista; o filtro troca de conteúdo na
   mesma folha. `NativeTabs.Trigger.Badge` com texto aparece mesmo com `hidden`: sem valor, o selo não é montado.
 
+## Folha do app só desmonta depois de sair (22/12/2026)
+
+- **Caso.** Em Custos, tocar em "1 dia" mudava o relatório, mas a folha continuava aberta marcando "30 dias" até ser arrastada.
+  A folha era escrita `{open && <Sheet open>}`: ao fechar, saía da árvore ainda apresentada, e a true-sheet 3.11 no iOS põe no
+  lugar uma foto do conteúdo e não a dispensa. O botão Fechar tinha o mesmo defeito.
+- **Regra.** Fechar é `open={false}`; desmontar, só no `onDismiss`. Em Custos e Estatísticas isso é o `ReportSheet`; na Memória,
+  o `useSheet`. Folha que abre outra ao escolher espera a primeira sair, porque o iOS não apresenta durante a saída.
+
 ## Peças próprias da tela de Custos no nativo (22/12/2026)
 
 - **Caso.** O redesenho aprovado em mock saiu diferente no app: usava os cartões, botões e cores que já existiam em

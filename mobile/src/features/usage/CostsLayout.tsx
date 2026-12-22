@@ -7,9 +7,9 @@ import { isFree } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { HeaderBack, useGlassHeader } from '../../ui/glassHeader';
 import { haptic } from '../../ui/haptics';
-import { Sheet } from '../../ui/Sheet';
 import { SPACE } from '../../theme/scale';
 import { CostsProvider, useCosts } from './CostsModel';
+import { ReportSheet } from './CostsVisuals';
 import { Action, Copy, number } from './ReportUI';
 
 /** Custos em cinco abas na barra nativa; período, moeda e recorte ficam no provedor e valem para todas. */
@@ -47,7 +47,7 @@ function CostsTabs() {
         <NativeTabs.Trigger.Icon sf="arrow.left.arrow.right" md="compare_arrows" />
       </NativeTabs.Trigger>
     </NativeTabs>
-    {model.methodOpen && <MethodSheet onClose={() => model.setMethodOpen(false)} />}
+    <ReportSheet open={model.methodOpen} onDismiss={() => model.setMethodOpen(false)} sizes={['large']} scrollable><Method onClose={() => model.setMethodOpen(false)} /></ReportSheet>
   </>;
 }
 
@@ -69,19 +69,17 @@ function CostsHeader() {
   return <Stack.Screen options={options} />;
 }
 
-function MethodSheet({ onClose }: { onClose: () => void }) {
+function Method({ onClose }: { onClose: () => void }) {
   const { report, equivalent, total, unknownCost, validRate } = useCosts();
-  return <Sheet open onDismiss={onClose} sizes={['large']} scrollable>
-    <ScrollView contentContainerStyle={{ padding: SPACE[4], gap: SPACE[3] }}>
-      <Copy title>{m.custos_como_calculamos()}</Copy>
-      <Copy>{m.custos_aviso_estimativa()}</Copy><Copy>{m.custos_preco_tabela()}</Copy><Copy>{m.custos_metodo_standard()}</Copy><Copy>{m.custos_metodo_codex()}</Copy>
-      <Copy>{`${m.custos_equivalente_cobrado()}: ${equivalent === null || unknownCost(total) ? '—' : number(equivalent)}`}</Copy><Copy>{m.custos_equivalente_metodo()}</Copy>
-      <Copy>{`${m.custos_fontes()} ${m.custos_claude_code()} · Codex · Pi · omp · Kimi · Antigravity`}</Copy><Copy>{m.custos_tarifas()}{m.custos_tarifas_models()}</Copy>
-      <Copy>{`${m.custos_cotacao()}: ${validRate ? m.custos_usd_brl({ taxa: number(report.usd_brl!, 4) }) : m.custos_cotacao_indisponivel()}`}</Copy>
-      <Copy>{m.custos_custo_tabela()}{m.custos_nao_fatura()}{m.custos_assinatura()}</Copy>
-      {report.sem_tarifa.some(isFree) && <Copy>{`${m.custos_modelos_gratis()}: ${report.sem_tarifa.filter(isFree).join(', ')} · ${m.custos_modelo_gratis_nenhum_dolar()}`}</Copy>}
-      {report.sem_tarifa.some((model) => !isFree(model)) && <Copy>{`${m.custos_modelos_sem_tarifa()}: ${m.custos_aparecem_traco({ lista: report.sem_tarifa.filter((model) => !isFree(model)).join(', ') })}`}</Copy>}
-      <Action label={m.native_close()} icon="X" onPress={onClose} />
-    </ScrollView>
-  </Sheet>;
+  return <ScrollView contentContainerStyle={{ padding: SPACE[4], gap: SPACE[3] }}>
+    <Copy title>{m.custos_como_calculamos()}</Copy>
+    <Copy>{m.custos_aviso_estimativa()}</Copy><Copy>{m.custos_preco_tabela()}</Copy><Copy>{m.custos_metodo_standard()}</Copy><Copy>{m.custos_metodo_codex()}</Copy>
+    <Copy>{`${m.custos_equivalente_cobrado()}: ${equivalent === null || unknownCost(total) ? '—' : number(equivalent)}`}</Copy><Copy>{m.custos_equivalente_metodo()}</Copy>
+    <Copy>{`${m.custos_fontes()} ${m.custos_claude_code()} · Codex · Pi · omp · Kimi · Antigravity`}</Copy><Copy>{m.custos_tarifas()}{m.custos_tarifas_models()}</Copy>
+    <Copy>{`${m.custos_cotacao()}: ${validRate ? m.custos_usd_brl({ taxa: number(report.usd_brl!, 4) }) : m.custos_cotacao_indisponivel()}`}</Copy>
+    <Copy>{m.custos_custo_tabela()}{m.custos_nao_fatura()}{m.custos_assinatura()}</Copy>
+    {report.sem_tarifa.some(isFree) && <Copy>{`${m.custos_modelos_gratis()}: ${report.sem_tarifa.filter(isFree).join(', ')} · ${m.custos_modelo_gratis_nenhum_dolar()}`}</Copy>}
+    {report.sem_tarifa.some((model) => !isFree(model)) && <Copy>{`${m.custos_modelos_sem_tarifa()}: ${m.custos_aparecem_traco({ lista: report.sem_tarifa.filter((model) => !isFree(model)).join(', ') })}`}</Copy>}
+    <Action label={m.native_close()} icon="X" onPress={onClose} />
+  </ScrollView>;
 }

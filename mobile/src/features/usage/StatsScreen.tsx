@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useIsFocused, useRouter } from 'expo-router';
 import { agruparPorPlugin, mergeUso, zeroUso, type Server, type UsoBucket, type UsoFiltros } from '@hangar/core';
-import { Sheet } from '../../ui/Sheet';
+import { ReportSheet } from './CostsVisuals';
 import { dollars } from './costs-model';
 import { Action, Bar, Card, Choice, Columns, Composition, Copy, Grid, number, Paged, percent, ReportControls, ReportFrame, ReportStatus, Search, useChartColors, useReportSelection } from './ReportUI';
 import { contextCategory, measure, toolsOf, usageTabs, type UsageTab } from './stats-model';
@@ -42,7 +42,7 @@ function UsageDetail({ servers, period, filters, selection, presenceAvailable, a
   const item = load.accepted ? report[tab].find((bucket) => bucket.key === selectedItem.key) ?? selectedItem : selectedItem;
   const colors = useChartColors();
   const metric = tab === 'by_plugin' ? m.uso_col_chamadas() : held ? m.uso_col_peso() : tab === 'by_agente' ? m.uso_col_tokens() : m.uso_col_ctx();
-  return <Sheet open onDismiss={close} sizes={['large']} scrollable><ScrollView contentContainerStyle={{ padding: SPACE[4], gap: SPACE[3] }}>
+  return <ScrollView contentContainerStyle={{ padding: SPACE[4], gap: SPACE[3] }}>
     <Copy title>{`${m.uso_foco()}: ${label}`}</Copy>
     {item.plugin && <Copy muted>{groupName(item.plugin)}</Copy>}
     <Card>
@@ -68,7 +68,7 @@ function UsageDetail({ servers, period, filters, selection, presenceAvailable, a
       {!report.by_day.length ? <Copy>{m.uso_detalhe_sem_serie()}</Copy> : <Columns label={m.uso_detalhe_por_dia()} days={[...report.by_day].sort((a, b) => a.key.localeCompare(b.key)).map((day) => ({ key: day.key, values: [tab === 'by_plugin' ? day.chamadas : held && !presenceAvailable ? null : measure(day, tab).value] }))} series={[{ key: tab, label: metric, color: colors[0] }]} />}
     </>}
     <Action label={m.native_close()} icon="X" onPress={close} />
-  </ScrollView></Sheet>;
+  </ScrollView>;
 }
 
 export function StatsScreen() {
@@ -205,6 +205,6 @@ export function StatsScreen() {
         </Card></View>
       </>}
     </>}
-    {focus !== null && <UsageDetail key={`${focus.tab}:${focus.item.key}`} servers={selected} period={period} filters={filters} selection={focus} presenceAvailable={presenceAvailable} active={active} close={() => setFocus(null)} />}
+    <ReportSheet open={focus !== null} onDismiss={() => setFocus(null)} sizes={['large']} scrollable>{focus !== null && <UsageDetail key={`${focus.tab}:${focus.item.key}`} servers={selected} period={period} filters={filters} selection={focus} presenceAvailable={presenceAvailable} active={active} close={() => setFocus(null)} />}</ReportSheet>
   </ReportFrame>;
 }
