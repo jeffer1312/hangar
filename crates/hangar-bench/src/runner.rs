@@ -1195,24 +1195,25 @@ impl<D: Driver> ExecRun<'_, D> {
         }
     }
 
-    /// A partida que falhou deixou uso na conversa: conta no teto e no custo da rodada.
-    async fn start_spent(&self) -> bool {
-        let Some(path) = self.record.transcript.clone().map(PathBuf::from) else { return false };
+    /// O gasto da partida que falhou, que conta no teto e no custo da rodada: se houve uso e quanto custou (nulo sem preço).
+    async fn start_spent(&self) -> (bool, Option<f64>) {
+        let Some(path) = self.record.transcript.clone().map(PathBuf::from) else { return (false, None) };
         let (harness, engine, pricing) = (self.competitor.harness, self.competitor.engine.is_some(), self.shared.plan.pricing.clone());
         let read = tokio::task::spawn_blocking(move || usage::read(harness, &path, engine, &pricing)).await.unwrap_or_else(|error| Err(std::io::Error::other(error)));
         match read {
-            Ok(usage) => usage.cost.usd.map_or_else(|| !crate::report::without_use(usage.cost.null_reason), |usd| usd > 0.0),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Ok(usage) => (usage.cost.usd.map_or_else(|| !crate::report::without_use(usage.cost.null_reason), |usd| usd > 0.0), usage.cost.usd),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (false, None),
             Err(error) => {
                 eprintln!("hangar-server bench: {}: o uso da partida que falhou não se leu: {error}", self.exec.id);
-                false
+                (true, None)
             }
         }
     }
 
     /// A execução que não iniciou não deixa registro nem pasta: a pasta vazia entraria no placar como registro ilegível.
     async fn give_back(self, reason: String) -> ExecEnd {
-        let spent = self.start_spent().await;
+        // Antes de apagar a pasta: a conversa do Codex isolado mora dentro dela.
+        let (spent, usd) = self.start_spent().await;
         if self.keep_agent_copy {
             locked(&self.shared.returned).insert(self.exec.id.clone());
         } else {
@@ -1224,7 +1225,7 @@ impl<D: Driver> ExecRun<'_, D> {
             }
         }
         // Por último: um evento depois dele abriria outra tentativa na leitura do andamento.
-        self.emit("start_failed", json!({"error": reason, "spent": spent}));
+        self.emit("start_failed", json!({"error": reason, "spent": spent, "usd": usd}));
         ExecEnd::NotStarted { reason, requeue: !self.keep_agent_copy }
     }
 

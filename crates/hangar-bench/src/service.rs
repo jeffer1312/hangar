@@ -1500,6 +1500,17 @@ fn merge_lost(into: &mut Vec<LostCost>, found: impl IntoIterator<Item = LostCost
     }
 }
 
+/// `lost` mais as partidas que falharam com uso e que ele ainda não tem: durante a rodada elas só estão nos eventos.
+pub(crate) fn with_failed_starts(mut lost: Vec<LostCost>, events: &BTreeMap<String, view::ExecEvents>) -> Vec<LostCost> {
+    merge_lost(&mut lost, events.iter().flat_map(|(exec_id, found)| {
+        found.failed_starts.iter().map(|(opened_ts, usd)| {
+            let source = if usd.is_some() { "transcript" } else { "unknown" };
+            LostCost { exec_id: exec_id.clone(), opened_ts: *opened_ts, usd: *usd, source: source.to_owned() }
+        })
+    }));
+    lost
+}
+
 /// As tentativas cortadas que o `service.json` ainda não conta, enquanto os arquivos delas existem.
 pub(crate) fn unaccounted_lost(root: &Path, run_id: &str, plan: &Plan) -> Vec<LostCost> {
     let known = read_state(root, run_id).map(|state| state.lost).unwrap_or_default();
@@ -1520,10 +1531,11 @@ fn lost_attempts(root: &Path, run_id: &str, plan: &Plan, known: &[LostCost]) -> 
                 continue;
             }
             let competitor = &plan.competitors[exec.competitor];
-            let read = transcript
-                .as_deref()
-                .and_then(|path| usage::read(competitor.harness, Path::new(path), competitor.engine.is_some(), &plan.pricing).ok())
-                .and_then(|usage| usage.cost.usd);
+            let at_start = found.failed_starts.iter().find(|(ts, _)| ts.total_cmp(opened_ts).is_eq()).and_then(|(_, usd)| *usd);
+            let read = at_start.or_else(|| {
+                let path = Path::new(transcript.as_deref()?);
+                usage::read(competitor.harness, path, competitor.engine.is_some(), &plan.pricing).ok()?.cost.usd
+            });
             let (usd, source) = match read {
                 Some(usd) => (Some(usd), "transcript"),
                 None => {
@@ -1560,6 +1572,7 @@ pub(crate) fn cap_reached(root: &Path, run_id: &str, pricing: &Pricing, extra: &
     let max = run["estimate"]["max_usd"].as_f64()?;
     let mut lost = read_state(root, run_id).map(|state| state.lost).unwrap_or_default();
     merge_lost(&mut lost, extra.iter().cloned());
+    let lost = with_failed_starts(lost, &view::read_exec_events(&view::run_dir(root, run_id).join("events.jsonl")));
     match spent(root, run_id, &lost, pricing) {
         Ok((spent, _)) if spent >= max => Some(format!("teto de {} atingido ({} gastos até aqui)", report::usd(max), report::usd(spent))),
         Ok(_) => None,
@@ -1863,6 +1876,12 @@ mod tests {
         set_max_usd(root, "r", 2.0).unwrap();
         write_state(root, "r", &RunState { lost: vec![cut.clone()], ..RunState::default() }).unwrap();
         assert_eq!(cap_reached(root, "r", &pricing, &[cut]), None, "a tentativa que o service.json já tem não conta de novo");
+        let events = [
+            json!({"event": "session_opened", "exec_id": "B__c", "ts": 6.0, "session": "s"}),
+            json!({"event": "start_failed", "exec_id": "B__c", "ts": 7.0, "error": "x", "spent": true, "usd": 0.6}),
+        ];
+        std::fs::write(run_dir.join("events.jsonl"), events.map(|event| event.to_string()).join("\n")).unwrap();
+        assert!(cap_reached(root, "r", &pricing, &[]).is_some_and(|reason| reason.contains("teto")), "a partida que falhou com uso conta já na rodada");
     }
 
     /// O giro do rascunho que não gravou depois de a rodada começar: a próxima leitura dá outro `request_id`, para o

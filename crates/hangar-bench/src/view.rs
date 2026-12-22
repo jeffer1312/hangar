@@ -130,6 +130,8 @@ pub(crate) struct ExecEvents {
     pub last_error: Option<String>,
     /// `session_opened` de cada tentativa: `(ts, sessão, transcript)`; o transcript é o último que a tentativa mostrou.
     pub opened: Vec<(f64, String, Option<String>)>,
+    /// As tentativas de `opened` que falharam na partida com uso: `(ts da abertura, US$)`.
+    pub failed_starts: Vec<(f64, Option<f64>)>,
 }
 
 /// Fim de tentativa sem registro: fechamento pela interrupção ou pela retomada, a tarefa que caiu ou o agente que não
@@ -167,8 +169,11 @@ pub(crate) fn read_exec_events(events_file: &Path) -> BTreeMap<String, ExecEvent
             Some("failed") => entry.last_error = event["error"].as_str().map(str::to_owned),
             // O agente nem trabalhou: sem uso na conversa, a sessão aberta nesta tentativa não gastou nada.
             Some("start_failed") => {
-                if event["spent"] != true && entry.since_ts.is_some_and(|since| entry.opened.last().is_some_and(|(opened, ..)| *opened >= since)) {
-                    entry.opened.pop();
+                let opened = entry.opened.last().map(|(opened, ..)| *opened).filter(|opened| entry.since_ts.is_some_and(|since| *opened >= since));
+                match opened {
+                    Some(opened) if event["spent"] == true => entry.failed_starts.push((opened, event["usd"].as_f64())),
+                    Some(_) => drop(entry.opened.pop()),
+                    None => {}
                 }
             }
             _ => {}
@@ -284,7 +289,8 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
     let waits = |competitor: &str| planned.iter().any(|exec| exec.competitor == competitor && !recorded(&exec.id));
     let paused: Vec<Paused> = saved.map(|saved| saved.paused.iter().filter(|paused| waits(&paused.competitor)).cloned().collect()).unwrap_or_default();
     let verdict = Some(verdict::verdict(&board, None)).filter(|verdict| verdict.kind != verdict::Kind::None);
-    let lost: f64 = saved.map_or(0.0, |saved| saved.lost.iter().filter_map(|lost| lost.usd).sum());
+    let lost = crate::service::with_failed_starts(saved.map(|saved| saved.lost.clone()).unwrap_or_default(), &events);
+    let lost: f64 = lost.iter().filter_map(|lost| lost.usd).sum();
     let cost: f64 = board.competitors.iter().map(|row| row.cost.total_usd).sum::<f64>() + hidden_cost + lost;
     let summary = RunSummary {
         run_id: run_id.to_owned(),
@@ -518,7 +524,7 @@ mod tests {
                 [
                     line(exec, "copy_ready", 1.0, json!({})),
                     line(exec, "session_opened", 2.0, json!({"session": "s", "transcript": "/t"})),
-                    line(exec, "start_failed", 3.0, json!({"error": "x", "spent": spent})),
+                    line(exec, "start_failed", 3.0, json!({"error": "x", "spent": spent, "usd": 0.5})),
                     line(exec, "failed", 4.0, json!({"phase": "cleanup", "error": "x"})),
                 ]
             })
@@ -526,6 +532,7 @@ mod tests {
         std::fs::write(&file, lines.join("\n")).unwrap();
         let events = read_exec_events(&file);
         assert_eq!((events["livre"].opened.len(), events["gasta"].opened.len()), (0, 1));
+        assert_eq!((events["livre"].failed_starts.len(), &events["gasta"].failed_starts), (0, &vec![(2.0, Some(0.5))]));
         assert_eq!((events["livre"].since_ts, events["gasta"].since_ts), (None, None));
     }
 

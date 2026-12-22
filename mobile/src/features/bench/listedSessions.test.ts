@@ -9,12 +9,13 @@ it('a sessão da bancada sai da lista e as outras ficam', () => {
 });
 
 it('sem a linha, a sessão só vale como comum depois que a lista do servidor chegou', () => {
-  const list = (loaded: boolean) => [{ server: { id: 'casa' }, loaded }] as ServerBucket[];
+  const list = (loaded: boolean, error: string | null = null) => [{ server: { id: 'casa' }, loaded, error }] as ServerBucket[];
   const rows = [row('minha'), row('tarefa', 'clean')];
   expect(isBenchSession({ rows, byServer: list(false) }, 'casa', 'minha')).toBe(false);
   expect(isBenchSession({ rows, byServer: list(true) }, 'casa', 'tarefa')).toBe(true);
   expect(isBenchSession({ rows, byServer: list(false) }, 'casa', 'nova')).toBe(true);
   expect(isBenchSession({ rows, byServer: list(true) }, 'casa', 'nova')).toBe(false);
+  expect(isBenchSession({ rows: [], byServer: list(true, 'offline') }, 'casa', 'tarefa')).toBe(true);
 });
 
 it('a mesma lista devolve sempre o mesmo valor: o seletor do store não redesenha à toa', () => {

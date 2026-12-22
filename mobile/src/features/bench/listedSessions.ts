@@ -15,9 +15,9 @@ export function listedRows<T extends AggSession[] | undefined>(rows: T): T {
   return out as T;
 }
 
-/** Conversa da bancada só se acompanha: o que muda a sessão ou a pasta dela mudaria a medida. Sem a linha e antes da
- *  primeira lista do servidor não dá para saber, e vale como da bancada até ela chegar. */
+/** Conversa da bancada só se acompanha: o que muda a sessão ou a pasta dela mudaria a medida. Sem a linha e sem
+ *  uma lista boa do servidor (a primeira, ou a da volta de uma queda) não dá para saber, e vale como da bancada. */
 export function isBenchSession({ rows, byServer }: { rows: readonly AggSession[]; byServer?: readonly ServerBucket[] }, serverId: string, name: string) {
   const row = rows.find((r) => r.serverId === serverId && r.name === name);
-  return row ? !!row.bench_env : !!byServer?.some((b) => b.server.id === serverId && !b.loaded);
+  return row ? !!row.bench_env : !!byServer?.some((b) => b.server.id === serverId && (!b.loaded || !!b.error));
 }
