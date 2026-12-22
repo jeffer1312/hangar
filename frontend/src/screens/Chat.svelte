@@ -1340,14 +1340,18 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
   }
   // Sessão com motor GPT: as contas ChatGPT do proxy entram no cartão, como no nativo.
   let contasMotor = $state<CliProxyAccount[] | null>(null);
+  let avisoContasMotor = $state<string | null>(null);
   let contaMotorAlvo = $state<CliProxyAccount | null>(null);
   $effect(() => {
-    if (desktop || !accountsOpen || !sessionEngine) { if (!sessionEngine) contasMotor = null; return; }
+    if (desktop || !accountsOpen || !sessionEngine) { if (!sessionEngine) { contasMotor = null; avisoContasMotor = null; } return; }
     const engine = sessionEngine;
     const srv = sessionServer();
     (srv ? getEnginesForServer(srv) : getEngines())
-      .then((r) => { contasMotor = (r.motores[engine]?.cliproxy_accounts ?? []).filter((a) => !!a.account && /^codex:./.test(a.credential_id)); })
-      .catch(() => { contasMotor = null; });
+      .then((r) => {
+        contasMotor = (r.motores[engine]?.cliproxy_accounts ?? []).filter((a) => !!a.account && /^codex:./.test(a.credential_id));
+        avisoContasMotor = r.motores[engine]?.cliproxy_warning ?? null;
+      })
+      .catch(() => { contasMotor = null; avisoContasMotor = null; });
   });
   const contaMotorAtiva = $derived(contasMotor?.find((a) => a.credential_id === sessaoAtual?.conta)?.account ?? null);
   async function executarTrocaContaMotor() {
@@ -4125,6 +4129,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
                    blocked={!modoLivre || trocandoConta}
                    onInterrupt={currentState === 'working' ? handleInterrupt : undefined}
                    engineAccounts={sessionEngine ? contasMotor : null} activeEngineAccount={contaMotorAtiva}
+                   engineWarning={sessionEngine ? avisoContasMotor : null}
                    onSwitchEngineAccount={sessionEngine ? (a) => (contaMotorAlvo = a) : undefined}
                    onOpenSettings={() => abrirConfig('contas', chatServerId ?? null)} />
   {/if}
