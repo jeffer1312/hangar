@@ -873,6 +873,12 @@ pub(in crate::dream) fn reread_restored(app: &AppState, restored: &[round::RunRe
     for key in restored.iter().flat_map(|r| &r.swept).filter(|key| !gone(key)) {
         state.swept.remove(key);
     }
+    for (key, before) in restored.iter().flat_map(|r| &r.dropped_before).filter(|(key, _)| !gone(key)) {
+        match before {
+            Some(count) => state.dropped.insert(key.clone(), *count),
+            None => state.dropped.remove(key),
+        };
+    }
     for record in restored.iter().filter(|record| !gone(&record.project)) {
         let entry = state.projects.entry(record.project.clone()).or_default();
         if private { entry.last_run_id = None; }

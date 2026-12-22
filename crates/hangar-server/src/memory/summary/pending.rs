@@ -1,5 +1,5 @@
 //! O fechamento reserva só os metadados da leitura. Nenhuma chamada ao modelo segura o fechamento.
-use super::{AppState, Error, Project, Refusal, Retries, Scope, SessionRow, Settings, settings};
+use super::{AppState, End, Error, Project, Refusal, Retries, Scope, SessionRow, Settings, settings};
 use crate::telemetry_hooks::uptime;
 use hangar_core::fs::atomic_write;
 use hangar_memory::forget;
@@ -195,20 +195,40 @@ pub(super) async fn enqueue(
     .map_err(|_| Error::Unavailable)?
 }
 
-/// Tenta a pendência e diz por que ela se encerra; `None` quando ainda há conversa a ler.
+/// O que fazer com a pendência depois de tentá-la.
+#[derive(Debug, PartialEq, Eq)]
+enum Fate {
+    /// Encerrar, com o motivo que vai ao diário.
+    Close(&'static str),
+    /// Ainda há conversa a ler.
+    Keep,
+    /// Sem vaga local: volta logo, sem contar falha.
+    Hold,
+}
+
+impl From<End> for Fate {
+    fn from(end: End) -> Self {
+        match end {
+            End::Done => Self::Close("done"),
+            End::Refused => Self::Close("reply_refused"),
+            End::More => Self::Keep,
+            End::Busy => Self::Hold,
+        }
+    }
+}
+
 async fn outcome(
     st: &Arc<AppState>,
     job: &mut Job,
     current: &Settings,
-) -> Result<Option<&'static str>, Error> {
+) -> Result<Fate, Error> {
     if !job.renew(current) {
-        return Ok(Some("memory_disabled"));
+        return Ok(Fate::Close("memory_disabled"));
     }
     match super::process(st, &job.row, current, true, Some(&*job)).await {
-        Ok(true) => Ok(Some("done")),
-        Ok(false) => Ok(None),
-        Err(Error::NotFound) => Ok(Some("transcript_unreadable")),
-        Err(error) => job.settled(&st.hangar_dir).map(Some).ok_or(error),
+        Ok(end) => Ok(end.into()),
+        Err(Error::NotFound) => Ok(Fate::Close("transcript_unreadable")),
+        Err(error) => job.settled(&st.hangar_dir).map(Fate::Close).ok_or(error),
     }
 }
 
@@ -241,9 +261,13 @@ pub(super) async fn drain(
             }
         };
         let reason = match outcome(st, &mut job, current).await {
-            Ok(Some(reason)) => reason,
-            Ok(None) => {
+            Ok(Fate::Close(reason)) => reason,
+            Ok(Fate::Keep) => {
                 retry.done(&key);
+                continue;
+            }
+            Ok(Fate::Hold) => {
+                super::hold(retry, &key, &job.scope.name);
                 continue;
             }
             Err(error) => {
@@ -383,6 +407,15 @@ mod tests {
         assert_eq!(job.settled(dir), Some("project_paused"));
         forget::add(&root, std::slice::from_ref(&project)).unwrap();
         assert_eq!(job.settled(dir), Some("project_forgotten"));
+    }
+
+    #[test]
+    fn memory_summary_pending_says_when_the_last_batch_was_refused() {
+        assert_eq!(Fate::from(End::Done), Fate::Close("done"));
+        assert_eq!(Fate::from(End::Refused), Fate::Close("reply_refused"));
+        assert_eq!(Fate::from(End::More), Fate::Keep);
+        // Sem vaga local a pendência fica, e sem contar como falha.
+        assert_eq!(Fate::from(End::Busy), Fate::Hold);
     }
 
     #[test]

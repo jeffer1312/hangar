@@ -93,6 +93,13 @@ pub struct Suggestion {
     pub conflicts_with: String,
 }
 
+/// Rodadas em que só itens recusados da resposta citaram a nota, na revisão lida.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Drops {
+    pub revision: u64,
+    pub rounds: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     #[serde(default)]
@@ -104,6 +111,10 @@ pub struct State {
     /// seguinte pula a nota que não mudou desde então.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub swept: BTreeMap<String, usize>,
+    /// `memory:<projeto>/<nota>` → rodadas perdidas com ela: a nota que o modelo erra sempre não pode
+    /// ser paga toda noite.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dropped: BTreeMap<String, Drops>,
     /// `máquina/cwd` → raiz e projeto, gravado na primeira vez: a worktree apagada continua sendo
     /// do mesmo projeto.
     #[serde(default)]

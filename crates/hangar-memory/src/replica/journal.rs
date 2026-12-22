@@ -418,12 +418,20 @@ impl Journal {
             for action in &pending {
                 action.validate(store)?;
             }
-            for action in &pending {
-                if let Publish::Write(note) = action {
-                    store.set_aside_unreadable(&note.id)?;
+            // Tudo o que pode falhar antes de mover arquivo vem primeiro.
+            let staging = file(store, STAGING)?;
+            let bytes = encode(&(self, &pending))?;
+            let moved = store.set_aside_unreadable(pending.iter().filter_map(|action| match action {
+                Publish::Write(note) => Some(note.id.as_str()),
+                Publish::Delete(..) | Publish::Undo(..) => None,
+            }))?;
+            if let Err(error) = atomic_write(&staging, &bytes) {
+                // Já trocado apesar do erro, a próxima trava publica a versão nova: o lugar fica livre.
+                if !staging.is_file() {
+                    store.put_back(&moved);
                 }
+                return Err(error.into());
             }
-            atomic_write(&file(store, STAGING)?, &encode(&(self, &pending))?)?;
             self.finish(store, &pending, sync_directory)?;
         }
         Ok(())

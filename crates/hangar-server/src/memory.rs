@@ -376,7 +376,14 @@ fn denied() -> Response {
 }
 
 fn failure(error: Error) -> Response {
+    let msg = error.to_string();
     let (status, code) = match error {
+        // Só com o nome o dono sabe qual nota consertar.
+        Error::Unreadable(note) => {
+            let code = "memory_note_unreadable";
+            let detail = json!({"code":code,"params":{"note":note},"msg":msg});
+            return json_response(StatusCode::CONFLICT, json!({"code":code,"detail":detail}));
+        }
         Error::Disabled => (StatusCode::FORBIDDEN, "memory_disabled"),
         Error::UnknownProject => (StatusCode::FORBIDDEN, "memory_unknown_project"),
         Error::Invalid => (StatusCode::BAD_REQUEST, "memory_invalid"),

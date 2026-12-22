@@ -620,7 +620,8 @@ impl Capture {
     /// não merece criar nota vazia. O conhecimento durável sai na revisão ([`Review`]).
     ///
     /// # Errors
-    /// Recusa resposta sem fonte, revisão concorrente, exclusão ou falha de armazenamento.
+    /// Recusa resposta sem fonte, revisão concorrente, exclusão ou falha de armazenamento; a nota
+    /// ilegível de uma decisão só deixa de fora a decisão dela.
     pub fn commit_outcome(
         &self,
         store: &Store,
@@ -689,6 +690,7 @@ impl Capture {
         }
         let mut body = scrub(&reply.summary).into_owned();
         let mut linked_ids: Vec<(String, String)> = Vec::new();
+        let mut unreadable = 0_usize;
         for (id, event) in decisions {
             if store.is_deleted(&id)? {
                 continue;
@@ -709,9 +711,23 @@ impl Capture {
                 }
                 Ok(existing) if existing.kind == Kind::Decision && existing.body == event.text => {}
                 Ok(_) => return Err(Error::Conflict),
-                Err(error) => return Err(error),
+                Err(error) => {
+                    if !store.is_unreadable(&id)? {
+                        return Err(error);
+                    }
+                    unreadable += 1;
+                    continue;
+                }
             }
             linked_ids.push((id, decision_title));
+        }
+        if unreadable > 0 {
+            tracing::info!(
+                code = "memory_review_skipped",
+                reason = "unreadable",
+                count = unreadable,
+                "decisões do resumo ficaram de fora"
+            );
         }
         for (id, title) in linked_ids {
             let href = relative_link(&self.id, &id);
@@ -788,8 +804,8 @@ struct Prepared {
 /// Sem fonte nos eventos, a entrada só vale com a evidência do resumo (`fallback`).
 ///
 /// # Errors
-/// Propaga exclusão ilegível e falhas de armazenamento; a gravação recusada de uma entrada só a
-/// deixa de fora.
+/// Propaga exclusão ilegível e falhas de armazenamento; a nota ilegível e a gravação recusada só
+/// deixam de fora a entrada delas.
 fn write_entries(
     store: &Store,
     hints: &[ExistingHint],
@@ -1001,7 +1017,13 @@ fn write_entries(
                 written.skip("summary");
                 continue;
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                if !store.is_unreadable(&entry_id)? {
+                    return Err(error);
+                }
+                written.skip("unreadable");
+                continue;
+            }
         };
         match store.save(draft) {
             Ok(_) => written.saved += 1,

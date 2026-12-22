@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use hangar_dream::config::Config;
 use hangar_dream::run::{
-    Model,
+    DreamError, Model,
     review::{Analysis, CatalogEntry, ConsolidationAction, Source},
 };
 use hangar_memory::{
@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use crate::memory::summary::CallError;
 
 use super::{
-    Auth, Ctx, Limits, NoteCounts, Plan, ProjectState, Recorder, RunRecord, State, Status, budget,
+    Auth, Ctx, Drops, Limits, NoteCounts, Plan, ProjectState, Recorder, RunRecord, State, Status, budget,
     progress, run,
 };
 
@@ -44,6 +44,8 @@ const NEIGHBORS: usize = 3;
 const SWEEP_NEIGHBORS: usize = 2;
 /// Mesmo piso de cosseno da consulta automática da memória.
 const NEIGHBOR_SCORE: f64 = 0.65;
+/// Rodadas em que só itens recusados citam a nota até ela contar como lida.
+const DROP_ROUNDS: u32 = 3;
 
 /// O conteúdo de antes fica no histórico da nota: o registro guarda só revisões, e esquecer a nota
 /// não deixa cópia dela no Sonho.
@@ -585,11 +587,12 @@ pub(super) async fn execute(
         .map_err(|_| "dream_state_unwritable".into())
 }
 
+/// Código que os apps traduzem (`dream_memory_ai_*`).
 fn memory_ai_failure(error: CallError) -> &'static str {
     match error {
-        CallError::Provider => "provedor não respondeu",
-        CallError::Cut => "resposta cortada",
-        CallError::Refused => "modelo se recusou a responder",
+        CallError::Provider => "provider",
+        CallError::Cut => "cut",
+        CallError::Refused => "refused",
     }
 }
 
@@ -599,9 +602,59 @@ fn after_memory_ai(error: String, why: Option<&str>) -> String {
         Some(why) if error != "dream_stopped" => {
             let code = crate::dream::code_of(&error);
             let sep = if code.contains(':') { ";" } else { ":" };
-            format!("{code}{sep} {} a IA da Memória falhou antes: {why}", crate::dream::MEMORY_AI_MARK)
+            format!("{code}{sep} {} {why}", crate::dream::MEMORY_AI_MARK)
         }
         _ => error,
+    }
+}
+
+/// Soma a rodada às notas que só itens recusados citaram e zera a conta das lidas; devolve o que muda em
+/// `State.dropped` e as notas de que a revisão desiste, que saem de `cut` e contam como lidas. Desistir
+/// de alguma aceita a resposta recusada inteira: senão as notas do lote seriam pagas de novo com ela.
+fn count_drops(
+    state: &State,
+    pid: &str,
+    sources: &BTreeMap<String, Source>,
+    changed: &BTreeSet<String>,
+    analysis: &mut Analysis,
+) -> (BTreeMap<String, Option<Drops>>, Vec<String>) {
+    let mut next = BTreeMap::new();
+    let mut given_up = Vec::new();
+    let misjudged = analysis.misjudged();
+    for (id, read) in sources.iter().filter(|(id, _)| !changed.contains(*id)) {
+        if !analysis.cut.contains(id) || !misjudged.contains(id) {
+            continue;
+        }
+        let key = cursor(pid, id);
+        let before = state.dropped.get(&key).filter(|d| d.revision == read.revision);
+        let rounds = before.map_or(0, |d| d.rounds) + 1;
+        if rounds < DROP_ROUNDS {
+            next.insert(key, Some(Drops { revision: read.revision, rounds }));
+        } else {
+            analysis.cut.remove(id);
+            given_up.push(id.clone());
+        }
+    }
+    if !given_up.is_empty() {
+        analysis.refused = None;
+    }
+    if analysis.refused.is_none() {
+        for id in sources.keys().filter(|id| !changed.contains(*id) && !analysis.cut.contains(*id)) {
+            let key = cursor(pid, id);
+            if state.dropped.contains_key(&key) {
+                next.insert(key, None);
+            }
+        }
+    }
+    (next, given_up)
+}
+
+fn keep_drops(state: &mut State, drops: BTreeMap<String, Option<Drops>>) {
+    for (key, count) in drops {
+        match count {
+            Some(count) => state.dropped.insert(key, count),
+            None => state.dropped.remove(&key),
+        };
     }
 }
 
@@ -674,11 +727,11 @@ async fn review(
     if progress::stopping() {
         return Err("dream_stopped".into());
     }
-    let (mut analysis, cost) = match unified {
+    let (mut analysis, cost, memory_ai) = match unified {
         Some(Ok(raw)) => {
             let parsed = run::review::parse_reply_with(&sources, catalog.as_ref(), &raw)
                 .map_err(|e| e.to_string())?;
-            (parsed, 0.0)
+            (parsed, 0.0, None)
         }
         failed => {
             let why = failed.and_then(Result::err).map(memory_ai_failure);
@@ -686,9 +739,10 @@ async fn review(
                 tracing::warn!(code = "dream_memory_ai_failed", project = %pid, run = %ctx.run_id, reason = why, "a IA da Memória não respondeu à revisão; o Sonho segue pelo pagador dele");
             }
             let reading = Reading { sources: &sources, catalog: catalog.as_ref() };
-            run_via_dream_payer(ctx, state, pid, idx, &ps, reading, model)
+            let (parsed, cost) = run_via_dream_payer(ctx, state, pid, idx, &ps, reading, model)
                 .await
-                .map_err(|error| after_memory_ai(error, why))?
+                .map_err(|error| after_memory_ai(error, why))?;
+            (parsed, cost, why)
         }
     };
     let mut record = RunRecord {
@@ -701,9 +755,12 @@ async fn review(
         last_dream_before: ps.last_dream_at,
         deferred_before: Default::default(),
         swept: Vec::new(),
+        dropped_before: BTreeMap::new(),
+        dropped: Vec::new(),
     };
     progress::project(idx, |p| p.status = Status::Writing);
     let mut cursors: BTreeMap<String, usize> = BTreeMap::new();
+    let mut drops: BTreeMap<String, Option<Drops>> = BTreeMap::new();
     let (counts, updated_revisions, partial) = with_root_store(dir, generation, pid, false, |root, store| {
         if progress::stopping() {
             return Err(Error::Disabled);
@@ -748,14 +805,18 @@ async fn review(
             changes: BTreeMap::new(),
             opened: BTreeMap::new(),
         };
-        // A camada que não abre leva junto só o que iria para ela; a que abre já fica para o aplicador.
+        // A camada que não abre leva junto só as elevações para ela; a que abre já fica para o aplicador.
+        let mut closed: BTreeSet<String> = BTreeSet::new();
         for action in &analysis.actions {
-            if let ConsolidationAction::Elevate { id, layer: name, .. } = action
+            if let ConsolidationAction::Elevate { layer: name, .. } = action
                 && let Some(which) = Layer::parse(name)
                 && layers.open(which).is_err()
             {
-                changed.insert(id.clone());
+                closed.insert(name.clone());
             }
+        }
+        if !closed.is_empty() {
+            analysis.drop_elevations(&closed);
         }
         if !changed.is_empty() {
             analysis.drop_citing(&changed);
@@ -770,6 +831,15 @@ async fn review(
         });
         if !analysis.dropped.is_empty() {
             tracing::warn!(code = "dream_items_dropped", project = %pid, run = %ctx.run_id, reasons = ?analysis.drop_counts(), "itens da resposta do Sonho ficaram de fora");
+        }
+        // Depois do último corte: a nota de que se desiste sai de `cut` e conta como lida abaixo.
+        let given_up;
+        (drops, given_up) = count_drops(state, pid, &sources, &changed, &mut analysis);
+        if !given_up.is_empty() {
+            tracing::warn!(code = "dream_notes_given_up", project = %pid, run = %ctx.run_id, notes = ?given_up, rounds = DROP_ROUNDS, "notas citadas só em itens recusados rodada após rodada contam como lidas");
+        }
+        if analysis.refused.is_some() {
+            return Ok((NoteCounts::default(), BTreeMap::new(), None));
         }
         let read: Vec<&String> = pending.iter().filter(|id| !analysis.cut.contains(*id)).collect();
         // Nada sobrou para aplicar nem para dar por lido: a rodada inteira volta na próxima.
@@ -787,13 +857,19 @@ async fn review(
             .keys()
             .map(|k| (k.clone(), state.cursors.get(k).copied()))
             .collect();
+        record.dropped_before = drops
+            .keys()
+            .map(|k| (k.clone(), state.dropped.get(k).copied()))
+            .collect();
+        record.dropped = analysis.dropped_lines();
 
         let mut counts = NoteCounts::default();
         let mut updated_revisions: BTreeMap<String, u64> = BTreeMap::new();
         let mut change = super::place(ctx.me, pid, None, BTreeMap::new());
         let evidence_tag = format!("Sonho {}", ctx.run_id);
 
-        if !analysis.summary_markdown.is_empty() || !analysis.actions.is_empty() {
+        // Síntese só com recusas não vira nota: o motivo já está no registro.
+        if !analysis.keeps_nothing() {
             let review_id = format!("{SESSION_DREAM_PREFIX}{}", hangar_core::ids::random_hex(12));
             change.after.insert(review_id.clone(), "v1".into());
             change.written = true;
@@ -871,6 +947,11 @@ async fn review(
         }
         Ok((counts, updated_revisions, None))
     })?;
+    if let Some(why) = analysis.refused.take() {
+        // A rodada falha, mas a conta fica: é ela que tira o projeto da mesma falha paga toda noite.
+        keep_drops(state, drops);
+        return Err(after_memory_ai(DreamError::Rejected(why).to_string(), memory_ai));
+    }
     if let Some((code, written)) = partial {
         if written {
             // Sem cursor novo: a próxima rodada relê, e o Desfazer desta continua possível.
@@ -914,6 +995,8 @@ async fn review(
     let prefix = format!("{pid}/");
     state.swept.retain(|key, _| !key.starts_with(&prefix) || known.contains(key));
     state.swept.extend(swept);
+    state.dropped.retain(|key, _| !key.starts_with(&prefix) || known.contains(key));
+    keep_drops(state, drops);
     let entry = entry_for(state, ctx.config, pid);
     entry.last_dream_at = Some(ctx.now);
     // Nota antiga que só as ações descartadas citavam ficou sem marca: a passada recomeça do início,
@@ -1144,21 +1227,20 @@ fn record_before_snapshot(
 }
 
 /// ID livre para a nota promovida: ocupado ou esquecido ganha sufixo, sem sobrescrever outra.
-fn free_id(store: &Store, kind: Kind, slug: &str) -> Result<String, Error> {
+fn free_id(store: &Store, kind: Kind, slug: &str) -> String {
     for n in 1..=32u32 {
         let suffix = (n > 1).then(|| n.to_string());
         let id = slug_id(kind, slug, suffix.as_deref());
-        if store.is_deleted(&id)? {
+        // O ID que não deu para ler também está ocupado: falhar aqui perderia a rodada já paga.
+        if store.is_deleted(&id).unwrap_or(true) {
             continue;
         }
-        match store.get(&id) {
-            Err(Error::NotFound) => return Ok(id),
-            Ok(_) => {}
-            Err(error) => return Err(error),
+        if matches!(store.get(&id), Err(Error::NotFound)) {
+            return id;
         }
     }
     let random = hangar_core::ids::random_hex(8);
-    Ok(slug_id(kind, slug, Some(random.as_str())))
+    slug_id(kind, slug, Some(random.as_str()))
 }
 
 /// A correção pela tela preserva a evidência: só a revisão que trocou a evidência para a de uma
@@ -1334,7 +1416,7 @@ fn apply_actions(
                         let topic = src.id.split_once('/').map(|(t, _)| t).filter(|t| layer::valid_topic(t));
                         store.allocate_id_in(topic.unwrap_or("geral"), target_slug)?
                     }
-                    None => free_id(store, kind, target_slug)?,
+                    None => free_id(store, kind, target_slug),
                 };
                 let link_back = relative_link(&target_id, source_id);
                 let mut full_body = body.clone();

@@ -138,7 +138,7 @@ impl Counts {
             return;
         }
         let counts = self.clone();
-        match std::thread::Builder::new().name("sonho-contagem".into()).spawn(move || counts.work()) {
+        match std::thread::Builder::new().name("dream-counts".into()).spawn(move || counts.work()) {
             Ok(_) => board.running = true,
             Err(error) => tracing::warn!(code = "dream_count_not_started", %error, "a contagem das notas do Sonho não começou"),
         }

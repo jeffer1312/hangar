@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
-import { dreamFailure, dreamFirstMatch, getDreamConfig, getDreamStatus, openDreamEvents, stopDream, type DreamConfig, type DreamProgress,
+import { dreamFailure, dreamFirstMatch, dreamUncounted, getDreamConfig, getDreamStatus, openDreamEvents, stopDream, type DreamConfig, type DreamProgress,
   type DreamStatus, type EventSourceLike, type Server } from '@hangar/core';
 import { ownServers, useServers } from '../../stores/servers';
 import { toast } from '../../ui/Toast';
@@ -41,6 +41,8 @@ export function useDream() {
   const readCount = useRef(0);
   const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tries = useRef(0);
+  // Uma ação pode terminar depois de a pessoa sair da tela: a leitura dela não pode deixar releitura armada.
+  const focused = useRef(false);
   const loadRef = useRef<(quiet?: boolean) => Promise<void>>(async () => {});
 
   /** `quiet`: releitura sozinha, que deixa o erro à vista até dar certo. */
@@ -50,6 +52,7 @@ export function useDream() {
     if (retry.current) clearTimeout(retry.current);
     retry.current = null;
     const again = () => {
+      if (!focused.current) return;
       retry.current = setTimeout(() => void loadRef.current(true), RETRY_MS[Math.min(tries.current++, RETRY_MS.length - 1)]);
     };
     if (!active || active.invite) { setLoading(false); setError(m.dream_load_error()); return; }
@@ -94,6 +97,7 @@ export function useDream() {
       if (!live()) return;
       loaded.current = true; readCount.current++;
       setDreamerId(id); setStatusError(''); setData({ dreamerId: id, status, events });
+      if (dreamUncounted(status)) again();
     } catch (e) {
       if (!live()) return;
       setDreamerId(id); setStatusError(m.dream_status_failed({ error: dreamFailure(e) }));
@@ -105,8 +109,9 @@ export function useDream() {
   loadRef.current = load;
 
   useFocusEffect(useCallback(() => {
+    focused.current = true;
     void load();
-    return () => { generation.current++; if (retry.current) clearTimeout(retry.current); retry.current = null; };
+    return () => { focused.current = false; generation.current++; if (retry.current) clearTimeout(retry.current); retry.current = null; };
   }, [load]));
 
   /** Só o gesto de puxar gira o indicador. */

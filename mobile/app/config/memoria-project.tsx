@@ -34,7 +34,7 @@ export default function MemoriaProject() {
     {project ? <>
       <MachineHelp>{`${dreamFactsText(project.machines.map(d.labelOf).join(', '), project.new_sessions, project.id)}\n${dreamLastText(project.last_dream_at, project.last_cost_usd)}`}</MachineHelp>
       {project.last_error ? <Notice text={dreamErrorText(project.last_error)} error /> : null}
-      {project.count_error ? <Notice text={m.dream_count_failed({ error: project.count_error })} error /> : null}
+      {project.count_error ? <Notice text={m.dream_count_failed({ error: dreamErrorText(project.count_error) })} error /> : null}
       <MachineGroup>
         <SwitchRow title={m.dream_project_enabled()} value={project.enabled} disabled={busy} onChange={(enabled) => void patch({ enabled })} />
         <PickerRow title={m.dream_mode()} value={dreamModeLabel(project.mode)} disabled={busy}

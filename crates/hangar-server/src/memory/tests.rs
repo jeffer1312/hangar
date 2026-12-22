@@ -1725,6 +1725,11 @@ async fn memory_places_name_the_unreadable_note_until_it_is_repaired() {
         assert_eq!(body["projects"][0]["unreadable"], json!([{"id":"notes/fila","reason":"no_header"}]));
         assert!(body["layers"][0].get("unreadable").is_none(), "{body}");
     }
+    let export = json!({"place":format!("projeto:{id}"),"action":"export"});
+    let refused = place_post(&api, export, None, false, StatusCode::CONFLICT).await;
+    assert_eq!(refused["detail"]["code"], "memory_note_unreadable");
+    assert_eq!(refused["detail"]["params"]["note"], "notes/fila");
+    assert!(refused["detail"]["msg"].as_str().unwrap().contains("notes/fila"), "{refused}");
     fs::write(&file, original).unwrap();
     let body = places(&api, false, StatusCode::OK).await;
     assert_eq!(body["projects"][0]["count"], 2, "{body}");

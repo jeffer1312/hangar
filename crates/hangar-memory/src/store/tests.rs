@@ -1089,12 +1089,34 @@ fn an_unreadable_file_is_never_overwritten_nor_left_out_of_an_export() {
     std::fs::write(&path, "Edição só daqui.").unwrap();
     assert!(matches!(store.save(draft("a", 1, "Nova")), Err(Error::Unavailable)));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "Edição só daqui.");
-    assert!(crate::portable::export(&store).is_err());
-    assert!(crate::portable::export_okf(&store).is_err());
+    assert!(matches!(crate::portable::export(&store), Err(Error::Unreadable(id)) if id == "a"));
+    assert!(matches!(crate::portable::export_okf(&store), Err(Error::Unreadable(id)) if id == "a"));
 
     std::fs::write(&path, original).unwrap();
     assert!(crate::portable::export(&store).unwrap().contains("Azul"));
     assert_eq!(store.save(draft("a", 1, "Nova")).unwrap().revision, 2);
+}
+
+#[test]
+fn an_export_takes_a_note_without_a_file_from_git_or_names_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("a", 0, "Azul")).unwrap();
+    store.save(draft("b", 0, "Verde")).unwrap();
+    store.save(draft("c", 0, "Roxo")).unwrap();
+    store.delete("c", 1).unwrap();
+    std::fs::remove_file(dir.path().join("b.md")).unwrap();
+    let mut exported: Vec<_> =
+        store.complete_notes().unwrap().into_iter().map(|note| (note.id, note.body)).collect();
+    exported.sort();
+    assert_eq!(exported, [("a".to_owned(), "Azul".to_owned()), ("b".to_owned(), "Verde".to_owned())]);
+    assert!(crate::portable::export(&store).unwrap().contains("Verde"));
+    assert!(crate::portable::export_okf(&store).is_ok());
+
+    // A revisão publicada passa a apontar para um commit sem o arquivo da nota.
+    let refs = dir.path().join(".git/refs/hangar/notes");
+    std::fs::copy(refs.join("a/rev/1"), refs.join("b/rev/2")).unwrap();
+    assert!(matches!(crate::portable::export(&store), Err(Error::Unreadable(id)) if id == "b"));
 }
 
 #[test]

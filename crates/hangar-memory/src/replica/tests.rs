@@ -468,20 +468,76 @@ fn left_in_conflict() -> (tempfile::TempDir, Store, Store) {
     edit(&a, "rota", 1, "Verde");
     edit(&b, "rota", 1, "Amarelo");
     let transfer = batch(&a, &received(&b, CHANNEL).unwrap(), MAX_BYTES).unwrap();
+    {
+        let _guard = b.lock().unwrap();
+        accept_locked(&b, transfer).unwrap();
+    }
+    (dir, a, b)
+}
+
+/// Recebe o lote sem acertar conflitos, com a trava já na mão de quem chama.
+fn accept_locked(store: &Store, transfer: Batch) -> Result<Vec<String>, Error> {
     let mut end = transfer.after.clone();
     let mut chain = Vec::new();
     for frame in &transfer.frames {
         end = end.advance(&digest(&frame.header).unwrap()).unwrap();
         chain.push(end.hash.clone());
     }
+    let mut journal = Journal::open(store).unwrap();
+    journal.accept(store, CHANNEL, transfer.after.seq, chain, transfer.frames)
+}
+
+fn files_aside(store: &Store) -> usize {
+    std::fs::read_dir(&store.root)
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().contains(".unreadable-"))
+        .count()
+}
+
+#[test]
+fn an_unreadable_file_returns_to_its_place_when_the_batch_is_not_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "rota", 0, "Azul");
+    send(&a, &b);
+    let path = b.root.join("rota.md");
+    std::fs::write(&path, "Edição só daqui.").unwrap();
+    edit(&a, "rota", 1, "Verde");
+    let transfer = batch(&a, &received(&b, CHANNEL).unwrap(), MAX_BYTES).unwrap();
+    // Uma pasta no lugar do diário pendente faz a gravação dele falhar.
+    let staging = b.root.join(".hangar/replica.pending");
     {
         let _guard = b.lock().unwrap();
-        let mut journal = Journal::open(&b).unwrap();
-        journal
-            .accept(&b, CHANNEL, transfer.after.seq, chain, transfer.frames)
-            .unwrap();
+        std::fs::create_dir(&staging).unwrap();
+        assert!(accept_locked(&b, transfer).is_err());
+        std::fs::remove_dir(&staging).unwrap();
     }
-    (dir, a, b)
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "Edição só daqui.");
+    assert_eq!(files_aside(&b), 0);
+
+    send(&a, &b);
+    assert_eq!(b.get("rota").unwrap().body, "Verde");
+    assert_eq!(files_aside(&b), 1);
+}
+
+#[test]
+fn no_file_is_moved_when_one_note_of_the_batch_cannot_be_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "fila", 0, "Azul");
+    edit(&a, "rota", 0, "Azul");
+    send(&a, &b);
+    std::fs::write(b.root.join("fila.md"), "Edição só daqui.").unwrap();
+    std::fs::remove_file(b.root.join("rota.md")).unwrap();
+    std::fs::create_dir(b.root.join("rota.md")).unwrap();
+    edit(&a, "fila", 1, "Verde");
+    edit(&a, "rota", 1, "Verde");
+    let transfer = batch(&a, &received(&b, CHANNEL).unwrap(), MAX_BYTES).unwrap();
+    assert!(apply(&b, CHANNEL, transfer).is_err());
+    assert_eq!(std::fs::read_to_string(b.root.join("fila.md")).unwrap(), "Edição só daqui.");
+    assert_eq!(files_aside(&b), 0);
 }
 
 #[test]
@@ -539,7 +595,7 @@ fn a_version_from_the_other_machine_keeps_the_local_unreadable_file_aside() {
     let kept: Vec<_> = std::fs::read_dir(&b.root)
         .unwrap()
         .map(|entry| entry.unwrap())
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("rota.md.ilegivel-"))
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("rota.md.unreadable-"))
         .collect();
     assert_eq!(kept.len(), 1);
     assert_eq!(std::fs::read_to_string(kept[0].path()).unwrap(), "Edição só daqui.");

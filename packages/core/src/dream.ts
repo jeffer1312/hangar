@@ -280,10 +280,18 @@ const KNOWN: Record<string, (detail: string) => string> = {
 /** Marca do servidor (`MEMORY_AI_MARK`) antes do motivo da IA da Memória, que falhou antes do pagador do sonho. */
 const MEMORY_AI_MARK = 'memory_ai:';
 
+const MEMORY_AI: Record<string, () => string> = {
+  provider: () => m.dream_memory_ai_provider(),
+  cut: () => m.dream_memory_ai_cut(),
+  refused: () => m.dream_memory_ai_refused(),
+};
+
 /** Texto de um `last_error` ou mensagem do servidor no formato `código: detalhe`. */
 export function dreamErrorText(raw: string): string {
   const at = raw.indexOf(MEMORY_AI_MARK);
-  const memoryAi = at < 0 ? '' : raw.slice(at + MEMORY_AI_MARK.length).trim();
+  const why = at < 0 ? '' : raw.slice(at + MEMORY_AI_MARK.length).trim();
+  // Servidor anterior manda a frase pronta em vez do código.
+  const memoryAi = MEMORY_AI[why]?.() ?? why;
   const own = at < 0 ? raw : raw.slice(0, at).replace(/[\s:;]+$/, '');
   const i = own.indexOf(':');
   const code = (i < 0 ? own : own.slice(0, i)).trim();
@@ -293,6 +301,10 @@ export function dreamErrorText(raw: string): string {
   const reasons = [code === 'dream_rejected' ? detail : '', memoryAi].filter(Boolean);
   return reasons.length ? `${text} (${reasons.join('; ')})` : text;
 }
+
+/** Falta a contagem de algum projeto ligado: o servidor responde antes de ela acabar, e o número só chega numa releitura. */
+export const dreamUncounted = (status: DreamStatus): boolean =>
+  status.projects.some((p) => p.enabled && (p.new_sessions === null || !!p.count_error));
 
 /** Texto do erro lançado por uma chamada do sonho (`apiFetchForServer`). */
 export function dreamFailure(error: unknown): string {

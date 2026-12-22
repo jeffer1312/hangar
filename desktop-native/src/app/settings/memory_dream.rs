@@ -802,8 +802,13 @@ impl DreamPage {
                 }
                 match result {
                     Ok(status) => {
+                        let uncounted = uncounted(&status);
                         (this.status, this.status_error) = (Some(status), None);
                         this.status_from = Some(ask.1);
+                        // O servidor responde antes de a contagem acabar: o número só chega numa releitura.
+                        if uncounted {
+                            this.retry_later(window, cx);
+                        }
                     }
                     Err(error) => {
                         // O que está na tela só fica se for da mesma máquina.
@@ -2009,6 +2014,11 @@ fn retry_wait(tries: usize) -> Duration {
     })
 }
 
+/// Falta a contagem de algum projeto ligado.
+fn uncounted(status: &Status) -> bool {
+    status.projects.iter().any(|p| p.enabled && (p.new_sessions.is_none() || p.count_error.is_some()))
+}
+
 fn parse<T: DeserializeOwned>(value: Result<Value, Failure>) -> Result<T, Failure> {
     value.and_then(|v| serde_json::from_value(v).map_err(|_| Failure::local(tr("invalid_response"))))
 }
@@ -2029,6 +2039,10 @@ pub(in crate::app::settings) fn error_text(raw: &str) -> String {
     }
     // A frase da recusa não diz o que recusou, e nenhuma fala da IA da Memória.
     let refused = if head == "dream_rejected" { rest } else { "" };
+    let key = format!("dream_memory_ai_{memory_ai}");
+    let translated = tr_shared(&key, &[]);
+    // Servidor anterior manda a frase pronta em vez do código.
+    let memory_ai = if translated == key { memory_ai } else { translated.as_str() };
     let reasons: Vec<&str> = [refused, memory_ai].into_iter().filter(|r| !r.is_empty()).collect();
     if reasons.is_empty() { text } else { format!("{text} ({})", reasons.join("; ")) }
 }
@@ -2135,7 +2149,7 @@ fn file_changes(place: &Place) -> Vec<(String, &'static str)> {
 mod tests {
     // Nomes explícitos: o `super::*` traz um `test` do gpui que encobre o `#[test]` padrão.
     use super::{
-        call_title, cap, error_text, facts, file_changes, fraction, model_name, notes_summary, reconcile_targets, retry_wait, span, t, tr_shared, valid_hour, Api,
+        call_title, cap, error_text, facts, file_changes, fraction, model_name, notes_summary, reconcile_targets, retry_wait, span, t, tr_shared, uncounted, valid_hour, Api,
         Config, NoteCounts, Place, Progress, ProjectProgress, Status, Target,
     };
 
@@ -2237,6 +2251,20 @@ mod tests {
     }
 
     #[test]
+    fn only_an_enabled_project_without_its_count_asks_for_another_read() {
+        let missing = |enabled: bool, sessions: Option<u64>, error: Option<&str>| {
+            let status: Status = serde_json::from_value(serde_json::json!({ "running": null, "projects": [
+                { "id": "a", "name": "a", "enabled": true, "mode": "key", "new_sessions": 0 },
+                { "id": "b", "name": "b", "enabled": enabled, "mode": "key", "new_sessions": sessions, "count_error": error }
+            ] }))
+            .unwrap();
+            uncounted(&status)
+        };
+        assert!(missing(true, None, None) && missing(true, None, Some("dream_io")));
+        assert!(!missing(true, Some(3), None) && !missing(false, None, None));
+    }
+
+    #[test]
     fn hour_and_cap_validation() {
         assert!(valid_hour("03:30") && valid_hour("23:59"));
         assert!(!valid_hour("24:00") && !valid_hour("3:30") && !valid_hour("03:6") && !valid_hour(""));
@@ -2252,10 +2280,15 @@ mod tests {
         let unknown = error_text("dream_whatever: x");
         assert_eq!(unknown, tr_shared("dream_error_generic", &[("detail", "dream_whatever: x")]));
         // O motivo da recusa e o da IA da Memória aparecem junto da frase.
-        let both = error_text("dream_rejected: sem JSON; memory_ai: resposta cortada");
-        assert_eq!(both, format!("{} (sem JSON; resposta cortada)", error_text("dream_rejected")));
-        let first = error_text("dream_no_budget: memory_ai: resposta cortada");
-        assert_eq!(first, format!("{} (resposta cortada)", error_text("dream_no_budget")));
+        let cut = tr_shared("dream_memory_ai_cut", &[]);
+        assert_ne!(cut, "dream_memory_ai_cut");
+        let both = error_text("dream_rejected: sem JSON; memory_ai: cut");
+        assert_eq!(both, format!("{} (sem JSON; {cut})", error_text("dream_rejected")));
+        let first = error_text("dream_no_budget: memory_ai: cut");
+        assert_eq!(first, format!("{} ({cut})", error_text("dream_no_budget")));
+        // O que um servidor anterior gravou, já em frase, aparece como veio.
+        let old = error_text("dream_no_budget: memory_ai: resposta cortada");
+        assert_eq!(old, format!("{} (resposta cortada)", error_text("dream_no_budget")));
     }
 
     #[test]

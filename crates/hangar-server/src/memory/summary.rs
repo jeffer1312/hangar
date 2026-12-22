@@ -267,6 +267,13 @@ impl Retries {
         delay
     }
 
+    /// Volta logo, sem contar falha: a espera da próxima falha de verdade continua a mesma.
+    fn hold(&mut self, key: &str, now: Duration) -> Duration {
+        let wait = self.0.entry(key.to_owned()).or_insert(Wait { until: now, failures: 0 });
+        wait.until = now + TICK;
+        TICK
+    }
+
     fn done(&mut self, key: &str) {
         self.0.remove(key);
     }
@@ -287,6 +294,18 @@ fn postpone(retry: &mut Retries, key: &str, session: &str, error: &Error) {
         reason = %error,
         wait_s = wait.as_secs(),
         "resumo da conversa adiado; as outras seguem"
+    );
+}
+
+/// Adia a conversa por falta de vaga local.
+fn hold(retry: &mut Retries, key: &str, session: &str) {
+    let wait = retry.hold(key, uptime());
+    tracing::info!(
+        code = "memory_summary_postponed",
+        session,
+        reason = "local_busy",
+        wait_s = wait.as_secs(),
+        "sem vaga local para o resumo; a conversa volta logo"
     );
 }
 
@@ -517,14 +536,15 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                     continue;
                 }
                 match process(&st, row, &settings, flush, None).await {
-                    Ok(true) => {
+                    Ok(End::Done | End::Refused) => {
                         retry.done(life);
                         seen.insert(life.clone(), stamp);
                     }
-                    Ok(false) => {
+                    Ok(End::More) => {
                         retry.done(life);
                         seen.remove(life);
                     }
+                    Ok(End::Busy) => hold(&mut retry, life, &row.name),
                     Err(Error::UnknownProject | Error::Disabled | Error::NotFound) => {}
                     Err(error) => postpone(&mut retry, life, &row.name, &error),
                 }
@@ -533,11 +553,27 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     })
 }
 
-/// Resultado de uma leitura: terminou (`true` quando não há mais lote) ou achou antes um arquivo
-/// anterior da vida com o fim por ler.
+/// Em que pé a leitura parou.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    /// Ainda há lote para a próxima volta.
+    More,
+    Done,
+    /// Nada mais a ler, mas o último lote ficou sem resumo: o modelo o errou nas duas tentativas.
+    Refused,
+    /// Sem vaga local para chamar o modelo; nada foi enviado.
+    Busy,
+}
+
+/// Resultado de uma leitura: parou ou achou antes um arquivo anterior da vida com o fim por ler.
 enum Step {
-    Read(bool),
+    Read(End),
     Earlier(summary::Transcript),
+}
+
+/// A vaga das chamadas de fundo ao modelo, dividida com as sugestões de nome.
+fn background_slot() -> Option<tokio::sync::SemaphorePermit<'static>> {
+    rename_suggestion::BACKGROUND_LIGHT_SLOTS.try_acquire().ok()
 }
 
 /// Lê a vida; o fim de cada arquivo que ela seguiu antes (depois de um /clear ou troca de arquivo)
@@ -548,20 +584,20 @@ async fn process(
     settings: &Settings,
     flush: bool,
     pending: Option<&pending::Job>,
-) -> Result<bool, Error> {
+) -> Result<End, Error> {
     // A lista anda a cada arquivo terminado; o teto só evita laço se ela parar de andar.
     for _ in 0..=summary::TRANSCRIPTS {
         match read(st, row, settings, flush, pending, None).await? {
-            Step::Read(finished) => return Ok(finished),
-            Step::Earlier(old) => {
-                // Erro passageiro mantém o arquivo na lista para a próxima volta.
-                if !matches!(read(st, row, settings, true, pending, Some(&old)).await?, Step::Read(true)) {
-                    return Ok(false);
-                }
-            }
+            Step::Read(end) => return Ok(end),
+            // Erro passageiro mantém o arquivo na lista para a próxima volta.
+            Step::Earlier(old) => match read(st, row, settings, true, pending, Some(&old)).await? {
+                Step::Read(End::Done | End::Refused) => {}
+                Step::Read(End::Busy) => return Ok(End::Busy),
+                Step::Read(End::More) | Step::Earlier(_) => return Ok(End::More),
+            },
         }
     }
-    Ok(false)
+    Ok(End::More)
 }
 
 /// Tira da lista o arquivo anterior cujo fim já foi lido.
@@ -727,7 +763,13 @@ async fn read(
     })
     .await
     .map_err(|_| Error::Unavailable)??;
+    // Só quem vai chamar o modelo pega a vaga, uma para todas as chamadas desta leitura.
+    let mut slot = None;
     if let Some(review) = early {
+        slot = background_slot();
+        if slot.is_none() {
+            return Ok(Step::Read(End::Busy));
+        }
         durable(st, row, settings, &authorized, &project, pending, review, &conversation, now).await?;
     }
     // Cursor perdido no arquivo anterior (regravado sem o evento dele) também é falha de leitura.
@@ -748,8 +790,12 @@ async fn read(
         if let Some(old) = tail {
             finish(st, &life_key, &old.path).await?;
         }
-        return Ok(Step::Read(true));
+        return Ok(Step::Read(if rejected { End::Refused } else { End::Done }));
     }
+    let _slot = match slot.or_else(background_slot) {
+        Some(slot) => slot,
+        None => return Ok(Step::Read(End::Busy)),
+    };
     let output = generate(
         st,
         row,
@@ -766,7 +812,7 @@ async fn read(
     let provider = row.provider.clone();
     let session = row.name.clone();
     let committed = conversation.clone();
-    let (authorized, project, (finished, review)) = tokio::task::spawn_blocking(move || {
+    let (authorized, project, (end, review)) = tokio::task::spawn_blocking(move || {
         let conversation = committed;
         let (_, outcome) = in_scope(&directory, &authorized, Some(&project), |store| {
             // A contagem vem antes do resumo: gravado o resumo, o cursor avança e o lote não volta
@@ -774,14 +820,14 @@ async fn read(
             if output.is_ok() {
                 batch.record_activity(&directory, now)?;
             }
-            let (finished, saved) = match output
+            let (end, saved) = match output
                 .and_then(|text| batch.commit_outcome(store, &provider, &conversation, &text))
             {
-                Ok(CommitOutcome::Saved) => (false, true),
+                Ok(CommitOutcome::Saved) => (End::More, true),
                 // O próximo ciclo segue depois do lote trivial em vez de oferecê-lo de novo.
                 Ok(CommitOutcome::Skipped) => {
                     batch.skip(&directory, since, &provider, &conversation)?;
-                    (false, false)
+                    (End::More, false)
                 }
                 Err(Error::Invalid) => {
                     let verdict = batch.reject(&directory)?;
@@ -800,7 +846,7 @@ async fn read(
                             batch.pass(store, &directory, since, &provider, &conversation)?;
                             return Err(Error::Unavailable);
                         }
-                        Rejection::WaitForEvents => (true, false),
+                        Rejection::WaitForEvents => (End::Refused, false),
                     }
                 }
                 Err(error) => return Err(error),
@@ -810,7 +856,7 @@ async fn read(
             } else {
                 None
             };
-            Ok((finished, review))
+            Ok((end, review))
         })?;
         Ok::<_, Error>((authorized, project, outcome))
     })
@@ -819,10 +865,10 @@ async fn read(
     if let Some(review) = review {
         durable(st, row, settings, &authorized, &project, pending, review, &conversation, now).await?;
     }
-    if finished && let Some(old) = tail {
+    if end == End::Refused && let Some(old) = tail {
         finish(st, &life_key, &old.path).await?;
     }
-    Ok(Step::Read(finished))
+    Ok(Step::Read(end))
 }
 
 /// Abre o lote e lê os eventos de `reading`. Com `tail`, `reading` é um arquivo anterior da vida
@@ -1024,9 +1070,6 @@ async fn generate(
     pending: Option<&pending::Job>,
 ) -> Result<String, Error> {
     use crate::accounts::Provider;
-    let _slot = rename_suggestion::BACKGROUND_LIGHT_SLOTS
-        .try_acquire()
-        .map_err(|_| call_failed("local", "", CallError::Provider, "busy"))?;
     let config = dictation::routes::configuration(st)
         .await
         .map_err(|_| call_failed("local", "", CallError::Provider, "configuration_unreadable"))?;
@@ -2252,8 +2295,14 @@ mod tests {
         retry.done("a");
         assert!(!retry.waiting("a", now));
         assert_eq!(retry.postpone("a", now), minutes(1));
+        // Vaga local ocupada volta na volta seguinte e não sobe degrau: a falha depois dela espera 5 min.
+        now += minutes(1);
+        assert_eq!(retry.hold("a", now), TICK);
+        assert!(retry.waiting("a", now) && !retry.waiting("a", now + TICK));
+        now += TICK;
+        assert_eq!(retry.postpone("a", now), minutes(5));
         // Conversa que deixou de ser tentada sai da lista.
-        retry.prune(now + minutes(121));
+        retry.prune(now + minutes(125));
         assert!(retry.0.is_empty());
     }
 

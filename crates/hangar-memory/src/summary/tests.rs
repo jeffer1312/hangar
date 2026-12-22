@@ -153,6 +153,56 @@ fn memory_summary_preserves_the_transferred_source_and_skips_uncertain_decisions
 }
 
 #[test]
+fn memory_summary_saves_the_rest_when_a_decision_note_is_unreadable_or_absent() {
+    let reply = r#"{"summary":"Fila","sources":[1],"decisions":[1,2]}"#;
+    let conversation = |store: &Store| {
+        let mut batch = Capture::begin(store, "key", "tema").unwrap();
+        batch.observe("msg1", Role::User, "Decidi usar a fila");
+        batch.observe("msg2", Role::User, "Decidi usar SQLite");
+        batch
+    };
+    let of_kind = |store: &Store, kind: Kind| -> Vec<Note> {
+        store.current_notes().unwrap().into_iter().filter(|note| note.kind == kind).collect()
+    };
+    // O ID da decisão sai do evento: a mesma conversa em outro acervo dá o mesmo ID.
+    let model = tempfile::tempdir().unwrap();
+    let other = Store::new(model.path());
+    conversation(&other).commit(&other, "claude", "conv", reply).unwrap();
+    let known = of_kind(&other, Kind::Decision)
+        .into_iter()
+        .find(|note| note.body == "Decidi usar a fila")
+        .unwrap();
+
+    for left in [Some("Edição só daqui."), None] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        store
+            .save(Draft {
+                id: Some(known.id.clone()),
+                title: known.title.clone(),
+                body: known.body.clone(),
+                kind: Kind::Decision,
+                ..Default::default()
+            })
+            .unwrap();
+        let file = dir.path().join(format!("{}.md", known.id));
+        match left {
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        let outcome = conversation(&store).commit_outcome(&store, "claude", "conv", reply).unwrap();
+        assert_eq!(outcome, CommitOutcome::Saved);
+        let decisions = of_kind(&store, Kind::Decision);
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].body, "Decidi usar SQLite");
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), left);
+        let summaries = of_kind(&store, Kind::Summary);
+        assert_eq!(summaries.len(), 1);
+        assert!(!summaries[0].body.contains(&known.id));
+    }
+}
+
+#[test]
 fn memory_summary_continues_after_real_codex_normalization() {
     use hangar_conversation_transfer::{SourceProvider, normalize_source};
     use hangar_transcript::{LineParser, Provider};
@@ -1151,6 +1201,39 @@ fn memory_summary_review_appends_to_an_existing_note_it_did_not_show() {
     assert_eq!(note.title, "Index lock do git");
     assert!(note.body.starts_with("Avisar o dono antes de apagar o lock."));
     assert!(note.body.ends_with("Conferir se há processo do git vivo."));
+}
+
+#[test]
+fn memory_summary_review_leaves_out_only_the_entry_of_an_unreadable_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(Draft {
+            id: Some("notes/quebrada".into()),
+            title: "Quebrada".into(),
+            body: "Texto publicado.".into(),
+            kind: Kind::Note,
+            ..Default::default()
+        })
+        .unwrap();
+    let file = dir.path().join("notes/quebrada.md");
+    std::fs::write(&file, "Edição só daqui.").unwrap();
+    let review = paused(&store, "life", 0, 8, 20.0)
+        .review(&store, true)
+        .unwrap()
+        .unwrap();
+    let entry = |topic: &str, body: &str| {
+        json!({"kind":"note","topic":topic,"title":topic,"body":body,"sources":[1],"confidence":0.9})
+    };
+    let reply = json!({"entries": [
+        entry("quebrada", "Texto novo da nota quebrada."),
+        entry("nova", "Convenção nova do projeto.")
+    ]});
+    let written = review.commit(&store, "claude", "conv", &reply.to_string()).unwrap();
+    assert_eq!(written.saved, 1);
+    assert_eq!(written.skipped.get("unreadable"), Some(&1));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Edição só daqui.");
+    assert!(store.get("notes/nova").is_ok());
 }
 
 #[test]

@@ -2,9 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
 import { dismissDreamSuggestion, dreamCallLabel, dreamCallParts, dreamCallTitle, dreamErrorText, dreamFactsText, dreamFailure, dreamFileChanges,
-  dreamFirstMatch, dreamLineDiff, dreamNextText, getDreamRuns, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUndoFailures, getDreamCall, getDreamCalls,
+  dreamFirstMatch, dreamLineDiff, dreamNextText, getDreamRuns, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUncounted, dreamUndoFailures, getDreamCall, getDreamCalls,
   getDreamConfig, getDreamRun, getDreamStatus, parseDreamCap, putDreamConfig, putDreamProject, putDreamProjects, startDream, stopDream, undoDreamRun, validDreamHour,
-  type DreamProgress } from './dream';
+  type DreamProgress, type DreamProject } from './dream';
 
 it('dá nome às chamadas pela entrada que o analisador leu', () => {
   const labels = ['s0-p0.txt', 's0-p1.txt', 's1-p0.txt', 'memory-vps-2.txt', 'organizer'];
@@ -128,9 +128,23 @@ it('traduz o código antes do primeiro dois-pontos e passa o resto como detalhe'
 });
 
 it('mostra o motivo da recusa e o da IA da Memória junto da frase do código', () => {
+  expect(dreamErrorText('dream_no_budget: memory_ai: cut')).toBe(`${m.dream_error_dream_no_budget()} (${m.dream_memory_ai_cut()})`);
+  expect(dreamErrorText('dream_rejected: sem JSON; memory_ai: provider')).toBe(`${m.dream_error_dream_rejected()} (sem JSON; ${m.dream_memory_ai_provider()})`);
+  expect(dreamErrorText('dream_io: memory_ai: refused')).toBe(`${m.dream_error_generic({ detail: 'dream_io' })} (${m.dream_memory_ai_refused()})`);
+  // O que um servidor anterior gravou, já em frase, aparece como veio.
   expect(dreamErrorText('dream_no_budget: memory_ai: resposta cortada')).toBe(`${m.dream_error_dream_no_budget()} (resposta cortada)`);
-  expect(dreamErrorText('dream_rejected: sem JSON; memory_ai: resposta cortada')).toBe(`${m.dream_error_dream_rejected()} (sem JSON; resposta cortada)`);
-  expect(dreamErrorText('dream_io: memory_ai: resposta cortada')).toBe(`${m.dream_error_generic({ detail: 'dream_io' })} (resposta cortada)`);
+});
+
+it('pede nova leitura só enquanto falta a contagem de um projeto ligado', () => {
+  const missing = (extra: Partial<DreamProject>) => dreamUncounted({
+    month: { month: '', key_usd: 0, account_usd: 0 }, running: null, suggestions: [], last_round_at: null,
+    projects: [{ id: 'a', name: 'a', machines: [], new_sessions: 0, enabled: true, mode: 'key', last_dream_at: null, last_cost_usd: 0,
+      last_run_id: null, last_error: null, needs_confirm: false, ...extra }],
+  });
+  expect(missing({ new_sessions: null })).toBe(true);
+  expect(missing({ new_sessions: null, count_error: 'dream_io' })).toBe(true);
+  expect(missing({ new_sessions: 3 })).toBe(false);
+  expect(missing({ new_sessions: null, enabled: false })).toBe(false);
 });
 
 it('traduz o erro lançado pela API pelo código e pelo campo inválido', async () => {

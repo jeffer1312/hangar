@@ -228,6 +228,12 @@ pub fn page(
     Ok(Page { notes, total })
 }
 
+/// Arquivo ilegível movido para dar lugar a uma versão de outra máquina.
+pub(crate) struct Aside {
+    path: PathBuf,
+    copy: PathBuf,
+}
+
 /// Nota que ficou fora da lista e da busca porque o arquivo dela não pôde ser lido.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Unreadable {
@@ -464,26 +470,66 @@ impl Store {
         }
     }
 
-    /// Guarda ao lado o arquivo ilegível que uma versão vinda de outra máquina vai substituir:
-    /// recusá-la prenderia a sincronização do projeto inteiro numa nota só.
-    pub(crate) fn set_aside_unreadable(&self, id: &str) -> Result<(), Error> {
-        let Reading::Unreadable(fault) = self.inspect(id)? else {
-            return Ok(());
-        };
-        if matches!(fault.reason, "io" | "folder" | "not_a_file") {
-            return Err(Error::Unavailable);
+    /// Se o problema é só desta nota; a falha do bundle inteiro segue erro.
+    pub(crate) fn is_unreadable(&self, id: &str) -> Result<bool, Error> {
+        let _lock = self.lock()?;
+        Ok(matches!(self.inspect(id)?, Reading::Unreadable(_) | Reading::Missing))
+    }
+
+    /// Guarda ao lado os arquivos ilegíveis que versões vindas de outra máquina vão substituir:
+    /// recusá-las prenderia a sincronização do projeto inteiro numa nota só. Confere todos antes de
+    /// mover o primeiro, e na falha nenhum fica fora do lugar. Chamar com a trava.
+    pub(crate) fn set_aside_unreadable<'a>(
+        &self,
+        ids: impl Iterator<Item = &'a str>,
+    ) -> Result<Vec<Aside>, Error> {
+        let mut found = Vec::new();
+        // O lote pode trazer várias revisões da mesma nota.
+        for id in ids.collect::<BTreeSet<_>>() {
+            let Reading::Unreadable(fault) = self.inspect(id)? else {
+                continue;
+            };
+            if matches!(fault.reason, "io" | "folder" | "not_a_file") {
+                return Err(Error::Unavailable);
+            }
+            let copy = format!("{id}.md.unreadable-{}", hangar_core::ids::random_hex(4));
+            let aside = Aside {
+                path: self.note_path(id)?,
+                copy: self.root.join(&copy),
+            };
+            found.push((id, fault.reason, copy, aside));
         }
-        let copy = format!("{id}.md.ilegivel-{}", hangar_core::ids::random_hex(4));
-        fs::rename(self.note_path(id)?, self.root.join(&copy))?;
-        tracing::warn!(
-            code = "memory_note_set_aside",
-            project = self.project_id().unwrap_or_default(),
-            id,
-            reason = fault.reason,
-            copy = %copy,
-            "nota ilegível guardada ao lado para receber a versão de outra máquina"
-        );
-        Ok(())
+        let mut moved = Vec::new();
+        for (id, reason, copy, aside) in found {
+            if let Err(error) = fs::rename(&aside.path, &aside.copy) {
+                self.put_back(&moved);
+                return Err(error.into());
+            }
+            moved.push(aside);
+            tracing::warn!(
+                code = "memory_note_set_aside",
+                project = self.project_id().unwrap_or_default(),
+                id,
+                reason,
+                copy = %copy,
+                "nota ilegível guardada ao lado para receber a versão de outra máquina"
+            );
+        }
+        Ok(moved)
+    }
+
+    /// Desfaz [Self::set_aside_unreadable] quando a versão nova não vai mais ser gravada.
+    pub(crate) fn put_back(&self, moved: &[Aside]) {
+        for Aside { path, copy } in moved {
+            let restored = fs::rename(copy, path);
+            tracing::warn!(
+                code = "memory_note_put_back",
+                project = self.project_id().unwrap_or_default(),
+                file = ?path.strip_prefix(&self.root).ok(),
+                error = ?restored.err(),
+                "a versão de outra máquina não foi gravada; o arquivo ilegível volta ao lugar"
+            );
+        }
     }
 
     /// Uma nota excluída também retorna [Error::NotFound].
@@ -673,17 +719,31 @@ impl Store {
     }
 
     /// [Self::current_notes] ou erro se alguma ficou de fora: uma cópia incompleta passaria por
-    /// inteira.
+    /// inteira. A nota sem arquivo sai com a versão publicada no Git.
     ///
     /// # Errors
-    /// [Error::Unavailable] se houver nota ilegível; demais erros de [Self::current_notes].
+    /// [Error::Unreadable] com a primeira nota que não pôde ser lida; demais erros de
+    /// [Self::current_notes].
     pub fn complete_notes(&self) -> Result<Vec<Note>, Error> {
-        let notes = self.current_notes()?;
-        if self.unreadable_notes()?.is_empty() {
-            Ok(notes)
-        } else {
-            Err(Error::Unavailable)
+        let mut notes = self.current_notes()?;
+        let _lock = self.lock()?;
+        if let Some(note) = self.unreadable_locked()?.into_iter().next() {
+            return Err(Error::Unreadable(note.id));
         }
+        for (id, revision) in git::current_revisions_snapshot(&self.root)? {
+            match self.note_stamp(&id).as_deref() {
+                Some(ABSENT) if notes.iter().all(|note| note.id != id) => (),
+                Some(_) => continue,
+                None => return Err(Error::Unreadable(id)),
+            }
+            let Ok(note) = read_committed_revision(self, &id, revision) else {
+                return Err(Error::Unreadable(id));
+            };
+            if note.validity == Validity::Current {
+                notes.push(note);
+            }
+        }
+        Ok(notes)
     }
 
     fn find(

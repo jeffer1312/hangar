@@ -268,6 +268,11 @@ fn memory_embedding_marker_waits_longer_after_each_failure_and_reads_the_old_one
     assert_eq!((old.attempts, old.waiting(now)), (1, false));
     marker.write(&path).unwrap();
     assert_eq!(Marker::read(&path), Some(marker));
+    // Marca de antes de a recusa guardar o texto.
+    std::fs::write(&path, r#"{"attempts":4,"refused":2,"retry_at":7,"limit":1}"#).unwrap();
+    let old = Marker::read(&path).unwrap();
+    assert_eq!((old.attempts, old.refused, old.retry_at, old.limit), (4, 2, 7, Some(1)));
+    assert_eq!(old.refused_text, None);
 }
 
 #[tokio::test]
@@ -381,6 +386,85 @@ async fn memory_embedding_isolates_the_refused_note_and_indexes_the_rest() {
 }
 
 #[tokio::test]
+async fn memory_embedding_refusals_of_bigger_batches_do_not_count_against_a_lone_note() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static REFUSALS: AtomicUsize = AtomicUsize::new(3);
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = setup(temp.path());
+    // Os lotes de 4, 2 e 1 são recusados numa pane curta; a sondagem já seria aceita.
+    app.embeddings.transport = Some(|inputs| {
+        let refused = REFUSALS
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+            .is_ok();
+        if refused { Err(Failure::Rejected(400)) } else { sample(inputs) }
+    });
+    let st = Arc::new(app);
+    for title in ["entrega", "outra", "fila", "cache"] {
+        create(&st, title);
+    }
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    for refused in [0, 0, 1] {
+        assert!(matches!(
+            advance(&st, generation, &id, &grant).await,
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(Marker::read(&marker_path(&st, &grant)).unwrap().refused, refused);
+        expire(&st, &grant);
+    }
+    let mut done = false;
+    for _ in 0..10 {
+        if !advance(&st, generation, &id, &grant).await.unwrap() {
+            done = true;
+            break;
+        }
+    }
+    assert!(done, "a indexação não terminou");
+    let plan = with_project(&st, generation, &id, &grant, semantic::plan).unwrap();
+    assert!(plan.ready);
+    assert_eq!(plan.total, 4, "uma nota boa ficou de fora");
+}
+
+#[tokio::test]
+async fn memory_embedding_refusals_restart_when_another_text_is_alone_in_the_batch() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = setup(temp.path());
+    app.embeddings.transport = Some(|inputs| {
+        if inputs == [PROBE] { sample(inputs) } else { Err(Failure::Rejected(400)) }
+    });
+    let st = Arc::new(app);
+    let note = create(&st, "primeira");
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    for (refused, edited) in [(1, false), (2, true), (1, false), (2, false)] {
+        assert!(matches!(
+            advance(&st, generation, &id, &grant).await,
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(Marker::read(&marker_path(&st, &grant)).unwrap().refused, refused);
+        expire(&st, &grant);
+        if edited {
+            with_project(&st, generation, &id, &grant, |store| {
+                store.save(Draft {
+                    id: Some(note.clone()),
+                    expected_revision: 1,
+                    title: "segunda".into(),
+                    body: "Uma nota de projeto".into(),
+                    ..Default::default()
+                })
+            })
+            .unwrap();
+        }
+    }
+    // A terceira recusa do mesmo texto tira a nota do índice.
+    assert!(advance(&st, generation, &id, &grant).await.unwrap());
+    assert!(!marker_path(&st, &grant).exists());
+}
+
+#[tokio::test]
 async fn memory_embedding_unavailable_provider_keeps_the_failure_count() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = setup(temp.path());
@@ -393,6 +477,7 @@ async fn memory_embedding_unavailable_provider_keeps_the_failure_count() {
     let before = Marker {
         attempts: 2,
         refused: 2,
+        refused_text: Some("texto".into()),
         retry_at: 0,
         limit: Some(4),
     };

@@ -241,8 +241,10 @@ const PROBE: &str = "Hangar";
 struct Marker {
     /// Lotes seguidos sem resposta ou recusados.
     attempts: u32,
-    /// Quantos dos últimos seguidos foram recusa.
+    /// Recusas seguidas de `refused_text` sozinho no lote: num lote maior a culpa não é de uma nota.
     refused: u32,
+    /// Hash do texto recusado sozinho; outro texto, ou a nota editada, recomeça a contagem.
+    refused_text: Option<String>,
     /// Segundos desde 1970.
     retry_at: i64,
     /// Textos no próximo lote; `None` = o lote inteiro.
@@ -273,6 +275,7 @@ impl Marker {
         Self {
             attempts,
             refused: 0,
+            refused_text: None,
             retry_at: now + WAITS[(attempts as usize - 1).min(WAITS.len() - 1)],
             limit: self.limit,
         }
@@ -339,10 +342,17 @@ impl Receipt {
     }
 
     /// Lote recusado: o próximo leva metade dos textos, até a nota ruim ficar sozinha.
-    fn refuse(&mut self, sent: usize) -> Result<(), Error> {
-        self.marker.refused = self.before.as_ref().map_or(0, |before| before.refused) + 1;
-        if sent > 1 {
-            self.marker.limit = Some(sent / 2);
+    fn refuse(&mut self, batch: &[semantic::Unit]) -> Result<(), Error> {
+        if let [alone] = batch {
+            let before = self
+                .before
+                .as_ref()
+                .filter(|before| before.refused_text.as_ref() == Some(&alone.hash))
+                .map_or(0, |before| before.refused);
+            self.marker.refused = before + 1;
+            self.marker.refused_text = Some(alone.hash.clone());
+        } else {
+            self.marker.limit = Some(batch.len() / 2);
             // Um lote menor é outro pedido: não herda a espera longa.
             self.marker.retry_at = Utc::now().timestamp() + WAITS[0];
         }
@@ -690,7 +700,7 @@ async fn advance(
             );
             match failure {
                 Failure::Rejected(status) => {
-                    receipt.refuse(sent)?;
+                    receipt.refuse(&plan.batch)?;
                     if sent == 1
                         && receipt.marker.refused >= SKIP_AFTER
                         && valid(st, generation, id, grant)

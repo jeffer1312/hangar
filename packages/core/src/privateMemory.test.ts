@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { syncProblem, type MemorySync } from './memorySync';
 import { claudeModelOf, claudeModelPatch, hasClaudeVersions, memoryCorrection, memorySettings, memorySemanticDescription, memorySemanticFailing, memoryUnreadable, projectMemory } from './privateMemory';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
+import { errorText } from './errosApi';
 import * as m from './paraglide/messages';
 import { intlLocale } from './i18n';
 import { memoryActivity, memoryActivityLine, memoryDayText, memoryEvidenceText, memoryPlace, memoryPlaceName, memoryPlaces, memoryStats, memoryUsesText,
@@ -278,6 +279,22 @@ it('a página do dono fala com as rotas por lugar, sem sessão e com os campos d
     expect(sent().body).toEqual({ place: `projeto:${'f'.repeat(64)}`, action: 'share', id: 'decisions/x', replace: false });
     expect(teamDraftExists(new Error('outro'))).toBe(false);
     expect(teamDraftExists(null)).toBe(false);
+  } finally {
+    fetch.mockRestore();
+    _resetApiEnvForTests();
+  }
+});
+
+it('a exportação recusada nomeia a nota na frase do app', async () => {
+  const server = { id: 'demo', baseUrl: 'https://memory.test', label: 'Teste', token: 'owner' };
+  _resetApiEnvForTests();
+  configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
+  const detail = { code: 'memory_note_unreadable', params: { note: 'notes/fila' }, msg: 'texto-do-servidor' };
+  const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ code: detail.code, detail }, { status: 409 }));
+  try {
+    const refused = await memoryPlace(server, 'pessoal').export().catch((e: unknown) => e);
+    expect(errorText(refused)).toBe(m.memory_note_unreadable({ note: 'notes/fila' }));
+    expect(errorText(refused)).toContain('notes/fila');
   } finally {
     fetch.mockRestore();
     _resetApiEnvForTests();

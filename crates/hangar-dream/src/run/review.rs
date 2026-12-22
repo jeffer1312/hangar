@@ -96,6 +96,9 @@ pub struct Analysis {
     pub cut: BTreeSet<String>,
     /// O que ficou de fora, com o motivo de cada um.
     pub dropped: Vec<Dropped>,
+    /// Por que a resposta não serve, quando ela trouxe itens e nenhum passou. Fica aqui, e não num
+    /// erro, para quem chama ainda saber que notas ela citava.
+    pub refused: Option<String>,
     items: Vec<Item>,
     changed: BTreeSet<String>,
 }
@@ -131,13 +134,14 @@ const REPEATED: &str = "cita a mesma nota duas vezes";
 const RETIRED: &str = "a nota já saiu por outra ação da resposta";
 const CYCLE: &str = "fecharia um ciclo de substituições";
 const CHANGED: &str = "a nota mudou ou ficou indisponível durante a revisão";
+const LAYER_CLOSED: &str = "a camada de destino não abriu";
 
 impl Dropped {
     // O texto vem do modelo: só o alfabeto dos IDs entra na síntese, sem virar link nem outra linha.
-    fn line(&self) -> String {
+    fn text(&self) -> String {
         let ids: Vec<String> = self.ids.iter().take(8).map(|id| format!("`{}`", plain(id))).collect();
         let cited = if ids.is_empty() { String::new() } else { format!(" ({})", ids.join(", ")) };
-        format!("- Descartada ({}) — {}{cited}", self.label, self.reason)
+        format!("Descartada ({}) — {}{cited}", self.label, self.reason)
     }
 }
 
@@ -156,6 +160,19 @@ impl Analysis {
         self.items.iter().all(|item| item.text.is_empty())
     }
 
+    /// A análise, ou o erro da resposta sem nenhum item válido.
+    fn accepted(self) -> Result<Self, DreamError> {
+        match self.refused {
+            Some(why) => Err(DreamError::Rejected(why)),
+            None => Ok(self),
+        }
+    }
+
+    /// Uma linha por item que ficou de fora, só com a operação, o motivo e os IDs.
+    pub fn dropped_lines(&self) -> Vec<String> {
+        self.dropped.iter().take(2 * LIMIT).map(Dropped::text).collect()
+    }
+
     /// Quantos itens ficaram de fora por motivo, sem conteúdo de nota: serve ao log.
     pub fn drop_counts(&self) -> BTreeMap<&'static str, usize> {
         let mut counts = BTreeMap::new();
@@ -165,10 +182,28 @@ impl Analysis {
         counts
     }
 
+    /// As notas citadas em item que a conferência recusou. O que saiu pelo teto, pela camada fechada ou
+    /// pela nota mudada não é erro do modelo e pode valer na próxima rodada.
+    pub fn misjudged(&self) -> BTreeSet<String> {
+        self.dropped
+            .iter()
+            .filter(|d| ![OVER_LIMIT, LAYER_CLOSED, CHANGED].contains(&d.reason))
+            .flat_map(|d| d.ids.iter().cloned())
+            .collect()
+    }
+
     /// Tira o que cita nota que mudou, sumiu ou já foi revista enquanto o modelo trabalhava.
     pub fn drop_citing(&mut self, changed: &BTreeSet<String>) {
         self.changed.extend(changed.iter().cloned());
         self.drop_items(|item| item.ids.iter().any(|id| changed.contains(id)).then_some(CHANGED));
+    }
+
+    /// Tira só as elevações para camada que não abre: o resto do que cita a mesma nota vale.
+    pub fn drop_elevations(&mut self, closed: &BTreeSet<String>) {
+        self.drop_items(|item| match &item.action {
+            Some(ConsolidationAction::Elevate { layer, .. }) if closed.contains(layer) => Some(LAYER_CLOSED),
+            _ => None,
+        });
     }
 
     /// Tira as ações que fechariam um ciclo de substituições, contando a nota que a promoção
@@ -199,7 +234,7 @@ impl Analysis {
             lines.push(format!("- Descartadas {over} ações ou achados acima do teto de {LIMIT}."));
         }
         lines.extend(self.items.iter().filter(|i| !i.text.is_empty()).map(|i| i.text.clone()));
-        lines.extend(self.dropped.iter().filter(|d| d.reason != OVER_LIMIT).map(Dropped::line));
+        lines.extend(self.dropped.iter().filter(|d| d.reason != OVER_LIMIT).map(|d| format!("- {}", d.text())));
         self.summary_markdown = lines.join("\n");
         self.actions = self.items.iter().filter_map(|i| i.action.clone()).collect();
         // A nota que só o descartado cita não foi revista: o cursor e a faxina não passam por ela.
@@ -269,7 +304,7 @@ Todos os IDs citados devem existir exatamente em `notes` ou `layers`; os de `lay
 /// Mantém os textos fora do prompt gravado no histórico de chamadas e devolve síntese + ações validadas.
 ///
 /// # Errors
-/// Como em [parse_reply].
+/// Como em [parse_reply_with].
 pub async fn analyze_full(
     sources: &BTreeMap<String, Source>,
     catalog: Option<&BTreeMap<String, CatalogEntry>>,
@@ -302,7 +337,7 @@ pub async fn analyze_full(
 /// Compatibilidade com chamadores que só precisam do texto de revisão.
 ///
 /// # Errors
-/// Retorna os mesmos erros de [analyze_full].
+/// Retorna os mesmos erros de [analyze_full] e recusa a resposta sem nenhum item válido.
 pub async fn analyze(
     sources: &BTreeMap<String, Source>,
     workdir: &Path,
@@ -312,6 +347,7 @@ pub async fn analyze(
 ) -> Result<String, DreamError> {
     Ok(analyze_full(sources, None, workdir, payer, cap_usd, model)
         .await?
+        .accepted()?
         .summary_markdown)
 }
 
@@ -326,13 +362,14 @@ pub fn parse_reply(
     sources: &BTreeMap<String, Source>,
     raw: &str,
 ) -> Result<Analysis, DreamError> {
-    parse_reply_with(sources, None, raw)
+    parse_reply_with(sources, None, raw)?.accepted()
 }
 
-/// Como [parse_reply], na revisão de um projeto: `catalog` traz as notas das camadas.
+/// Como [parse_reply], na revisão de um projeto: `catalog` traz as notas das camadas. A resposta sem
+/// nenhum item válido volta com o motivo em `refused`.
 ///
 /// # Errors
-/// Como em [parse_reply].
+/// Recusa a resposta que não é JSON, veio cortada ou sem as duas listas.
 pub fn parse_reply_with(
     sources: &BTreeMap<String, Source>,
     catalog: Option<&BTreeMap<String, CatalogEntry>>,
@@ -364,9 +401,9 @@ pub fn parse_reply_with(
     if analysis.items.is_empty()
         && let Some((reason, times)) = analysis.drop_counts().into_iter().max_by_key(|(_, times)| *times)
     {
-        return Err(DreamError::Rejected(format!(
+        analysis.refused = Some(format!(
             "nenhum item da resposta passou na conferência; motivo de {times} de {refused}: {reason}"
-        )));
+        ));
     }
     let over = |label: String, value: &Value| Dropped { label, ids: cited(value), reason: OVER_LIMIT };
     analysis.dropped.extend(over_actions.iter().map(|value| over(action_label(value), value)));
@@ -1032,7 +1069,7 @@ mod tests {
         };
         let catalog: BTreeMap<String, CatalogEntry> = [("pessoal:decisions/sem-emojis".into(), rule)].into();
         let reply = |actions: &str| format!(r#"{{"actions":{actions},"findings":[]}}"#);
-        let parse = |actions: &str| parse_reply_with(&sources, Some(&catalog), &reply(actions));
+        let parse = |actions: &str| parse_reply_with(&sources, Some(&catalog), &reply(actions))?.accepted();
         let elevate = |id: &str, extra: &str| format!(r#"{{"op":"elevate","id":"{id}"{extra}}}"#);
 
         let personal = elevate("decisions/emojis", r#","layer":"pessoal""#);
@@ -1400,6 +1437,30 @@ mod tests {
             ],"findings":[]}"#,
         );
         assert!(all_bad.contains("2 de 3") && all_bad.contains(UNKNOWN_NOTE), "{all_bad}");
+        // Quem conta as rodadas perdidas ainda recebe as notas que a resposta recusada citava.
+        let kept = parse_reply_with(&sources, None, r#"{"actions":[{"op":"apagar","id":"notes/a"}],"findings":[]}"#).unwrap();
+        assert!(kept.refused.is_some() && kept.keeps_nothing());
+        assert_eq!(kept.cut.iter().collect::<Vec<_>>(), ["notes/a"]);
+        assert_eq!(kept.dropped_lines(), [format!("Descartada (apagar) — {UNKNOWN_OP} (`notes/a`)")]);
+    }
+
+    #[test]
+    fn dream_private_a_closed_layer_takes_only_the_elevations_that_went_to_it() {
+        let sources = plain_notes(&["notes/a", "notes/b", "notes/c"]);
+        let reply = r#"{"actions":[
+            {"op":"elevate","id":"notes/a","layer":"pessoal"},
+            {"op":"elevate","id":"notes/b","layer":"conhecimento","topic":"rust"},
+            {"op":"link","from_id":"notes/c","to_id":"notes/a","reason":"Mesmo assunto"}
+        ],"findings":[]}"#;
+        let mut analysis = parse_reply_with(&sources, Some(&BTreeMap::new()), reply).unwrap();
+        analysis.drop_elevations(&["pessoal".to_owned()].into());
+        assert!(matches!(
+            &analysis.actions[..],
+            [ConsolidationAction::Elevate { id, .. }, ConsolidationAction::Link { from_id, .. }] if id == "notes/b" && from_id == "notes/c"
+        ));
+        assert_eq!(analysis.dropped[0].reason, LAYER_CLOSED);
+        // A ligação que cita a mesma nota valeu: ela conta como revista.
+        assert!(analysis.cut.is_empty());
     }
 
     #[test]
