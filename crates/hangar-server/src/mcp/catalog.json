@@ -1,7 +1,7 @@
 [
  {
   "name": "who_am_i",
-  "description": "Identifica esta sessão no Hangar (nome, origem do cabeçalho) e, em sessões do dono, traz identidade desta máquina, resumo da frota e `owner_view`: `here` (o dono está com esta conversa na tela), `elsewhere` (no Hangar, em outra conversa) ou `away` (fora). Confira antes de mostrar algo ao vivo (tour, tela, demonstração): fora de `here`, chame `notify_owner` com `kind: \"needs_you\"` e espere ele responder.",
+  "description": "Identifica esta sessão no Hangar (nome, origem do cabeçalho) e, em sessões do dono, traz identidade desta máquina, resumo da frota e `owner_view`: `here` (o dono está com esta conversa na tela), `elsewhere` (no Hangar, em outra conversa) ou `away` (fora). Confira antes de mostrar algo ao vivo (tour, tela, demonstração): fora de `here`, abra o pedido com `notify_owner` (`kind: \"needs_you\"`) e espere ele responder.",
   "inputSchema": {
    "properties": {},
    "title": "who_am_iArguments",
@@ -1410,7 +1410,7 @@
  },
  {
   "name": "notify_owner",
-  "description": "Avisa o dono no celular e marca a sessão. `kind: \"needs_you\"`: você depende de resposta, escolha, aprovação ou ação dele, inclusive com outra parte do trabalho andando; `reason` é o pedido completo numa frase, que fica na lista até ele responder. Chame por iniciativa própria, na hora em que passar a depender dele, sem esperar ser perguntada; pergunta com opções segue na tool de pergunta. `kind: \"done\"`: tudo o que ele pediu terminou, sem filha, build ou etapa pendente; `reason` é o resultado. `kind: \"resolved\"`: o pedido aberto deixou de valer. Sem `kind`: revela esta sessão oculta (tarefa agendada) e avisa com `reason`. O retorno traz `owner_view`: `here` (ele está com esta conversa na tela, e o celular não toca), `elsewhere` ou `away`.",
+  "description": "Marca esta sessão como \"Esperando você\" e mostra o pedido ao dono junto do campo de mensagem; não manda notificação. `kind: \"needs_you\"`: você depende de resposta, escolha, aprovação ou ação dele, inclusive com outra parte do trabalho andando; `reason` é o pedido completo, com as opções, que ele entenda sem ler a conversa (até 1.500 caracteres), e fica à vista até ele escrever qualquer mensagem ou dispensar: aí o pedido acabou, mesmo sem resposta. Não reabra pedido que ele deixou para trás; peça de novo só se o trabalho de agora depender disso; `replies` são até três respostas prontas que viram botões, na ordem, a recomendada por último (até 60 caracteres cada). Chame por iniciativa própria, na hora em que passar a depender dele, sem esperar ser perguntada; pergunta com opções segue na tool de pergunta. `kind: \"done\"`: tudo o que ele pediu terminou, sem filha, build ou etapa pendente; `reason` é o resultado. `kind: \"resolved\"`: o pedido aberto deixou de valer. Sem `kind`: revela esta sessão oculta (tarefa agendada) e avisa o celular com `reason`. O retorno traz `owner_view`: `here` (ele está com esta conversa na tela), `elsewhere` ou `away`.",
   "inputSchema": {
    "properties": {
     "kind": {
@@ -1434,6 +1434,15 @@
      ],
      "default": null,
      "title": "Reason"
+    },
+    "replies": {
+     "default": [],
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 3,
+     "title": "Replies",
+     "type": "array"
     }
    },
    "title": "notify_ownerArguments",

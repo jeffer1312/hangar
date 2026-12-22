@@ -53,7 +53,7 @@ impl View {
         self
     }
 
-    /// `[coord-interno]` fica oculto mesmo sem a Nova coordenação: a conferência automática do servidor também o usa.
+    /// `[coord-interno]` fica oculto mesmo sem a Nova coordenação: conversa gravada com a antiga conferência automática também o traz.
     pub fn with_internal_replies(mut self, show_internal: bool) -> Self {
         self.show_internal = show_internal;
         self
@@ -85,6 +85,8 @@ pub const COORD_CHILD_CHANNEL: &str = "filha";
 pub const COORD_CHILD_DIRECT_CHANNEL: &str = "filha-recado";
 pub const COORD_INTERNAL_PREFIX: &str = "[coord-interno]";
 pub const COORD_UPDATE_PREFIX: &str = "[coord-update]";
+/// Remetente da antiga conferência automática (`[painel: parada]`), que as conversas gravadas ainda trazem.
+const STOP_CHECK_PANEL: &str = "parada";
 
 /// `true` quando o canal de um `[de: ...]` é de filha ligada (retorno automático ou recado direto).
 pub fn is_coord_child_channel(canal: Option<&str>) -> bool {
@@ -171,6 +173,7 @@ fn hidden_message(event: &ChatEvent, view: View, known_children: &HashSet<String
         }
         "user_msg" => crate::cards::peer_message(text).is_some_and(|peer| {
             (peer.scope == crate::cards::PeerScope::Panel && peer.from.eq_ignore_ascii_case("revisão do PR"))
+                || (!view.show_internal && peer.scope == crate::cards::PeerScope::Panel && peer.from == STOP_CHECK_PANEL)
                 || (view.filter_child_chatter
                     && peer.scope == crate::cards::PeerScope::Peer
                     && (is_coord_child_channel(peer.canal.as_deref())
@@ -1258,6 +1261,9 @@ mod tests {
         let note = say("c", "[coord-interno] aguardando a filha", Some(true));
         assert!(hidden_message(&note, View::default(), &HashSet::new()));
         assert!(!hidden_message(&note, View::default().with_internal_replies(true), &HashSet::new()));
+        let check = ChatEvent { text: Some("[painel: parada] Conferência automática do Hangar".into()), ..ev("user_msg", "k") };
+        assert!(hidden_message(&check, View::default(), &HashSet::new()));
+        assert!(!hidden_message(&check, View::default().with_internal_replies(true), &HashSet::new()));
     }
 
     #[test]

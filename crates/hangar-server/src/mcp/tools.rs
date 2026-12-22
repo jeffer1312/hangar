@@ -284,6 +284,8 @@ struct NotifyOwner {
     reason: Option<String>,
     #[serde(default)]
     kind: Option<String>,
+    #[serde(default)]
+    replies: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1705,7 +1707,7 @@ impl Tools {
         self.answer(Some(&me), method, &path, body, coded).await.map(dict)
     }
 
-    /// Revela esta sessão oculta na lista do dono e envia push (`POST /notify-owner`).
+    /// Abre ou fecha o pedido desta sessão ao dono; sem `kind`, revela a oculta e envia push (`POST /notify-owner`).
     async fn notify_owner(&self, headers: &HeaderMap, a: NotifyOwner) -> Outcome {
         let (me, voice) = self.caller(headers).await?;
         if voice {
@@ -1714,6 +1716,7 @@ impl Tools {
         let path = format!("/api/sessions/{}/notify-owner", segment(&me));
         let mut body = json!({});
         for (key, value) in [("reason", a.reason), ("kind", a.kind)] { if let Some(value) = value { body[key] = json!(value); } }
+        if !a.replies.is_empty() { body["replies"] = json!(a.replies); }
         self.ok_from(Some(&me), Method::POST, &path, Some(body)).await.map(dict)
     }
 
