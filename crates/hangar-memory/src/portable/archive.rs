@@ -105,7 +105,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Preview, Error> {
 
 /// Empacota as notas vigentes do projeto em um bundle OKF v0.2 (`.tar.gz`).
 pub(super) fn pack(store: &Store) -> Result<Vec<u8>, Error> {
-    let notes = store.current_notes()?;
+    let notes = store.complete_notes()?;
     if notes.len() > super::MAX_ENTRIES {
         return Err(Error::Invalid);
     }

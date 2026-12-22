@@ -1,15 +1,18 @@
+use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::schedule::{parse_instant, validate_schedule};
-use crate::{Attempt, Error, Outcome, Schedule, Status, Target, Task, TaskInput, next_run};
+use crate::{Attempt, Error, Outcome, Schedule, Status, Target, Task, TaskInput, Unreadable, next_run};
 
 pub struct Store {
     connection: Mutex<Connection>,
+    /// O (id, motivo) já registrado de cada linha ilegível: a lista é lida a toda hora, e o registro sai só na mudança.
+    logged: Mutex<HashSet<(String, String)>>,
 }
 
 /// Espera de cada nova tentativa depois de um envio que comprovadamente não saiu, em minutos.
@@ -67,6 +70,7 @@ impl Store {
         tx.commit().map_err(|_| Error::unavailable())?;
         Ok(Self {
             connection: Mutex::new(connection),
+            logged: Mutex::default(),
         })
     }
 
@@ -76,8 +80,36 @@ impl Store {
     }
 
     pub fn list(&self) -> Result<Vec<Task>, Error> {
+        Ok(self.list_all()?.0)
+    }
+
+    /// As tarefas e, à parte, as linhas que esta versão não consegue ler.
+    pub fn list_all(&self) -> Result<(Vec<Task>, Vec<Unreadable>), Error> {
+        let rows = {
+            let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+            read_all(&connection)?
+        };
+        self.log_unreadable(&rows.1);
+        Ok(rows)
+    }
+
+    fn log_unreadable(&self, rows: &[Unreadable]) {
+        let now: HashSet<_> = rows.iter().map(|row| (row.id.clone(), row.reason.clone())).collect();
+        let mut logged = self.logged.lock().unwrap_or_else(PoisonError::into_inner);
+        for (id, reason) in now.difference(&logged) {
+            tracing::warn!(code = "scheduled_task_unreadable", %id, %reason, "tarefa agendada que esta versão não lê; as outras seguem");
+        }
+        *logged = now;
+    }
+
+    /// De quem é a tarefa (`None` = o dono), mesmo com o corpo ilegível.
+    pub fn owner(&self, id: &str) -> Result<Option<String>, Error> {
         let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
-        read_all(&connection)
+        connection
+            .query_row("SELECT guest FROM scheduled_tasks WHERE id=?1", [id], |row| row.get(0))
+            .optional()
+            .map_err(|_| Error::unavailable())?
+            .ok_or_else(Error::missing)
     }
 
     pub fn create<T: TimeZone>(
@@ -232,6 +264,20 @@ impl Store {
         })
     }
 
+    /// Sem corpo legível não há revisão a conferir: só apaga a linha que esta versão não lê.
+    pub fn delete_unreadable(&self, id: &str) -> Result<(), Error> {
+        self.transaction(|tx| {
+            match read(tx, id) {
+                Ok(_) => return Err(Error::invalid("Informe a revisão da tarefa.")),
+                Err(error) if error.is_unreadable() => {}
+                Err(error) => return Err(error),
+            }
+            tx.execute("DELETE FROM scheduled_tasks WHERE id=?1", [id])
+                .map_err(|_| Error::unavailable())?;
+            Ok(())
+        })
+    }
+
     pub fn reserve<T: TimeZone>(
         &self,
         id: &str,
@@ -307,7 +353,8 @@ impl Store {
         self.transaction(|tx| {
             let mut task = match read(tx, &attempt.task.id) {
                 Ok(task) => task,
-                Err(error) if error.status == 404 => return Ok(false),
+                // Apagada, ou regravada por uma versão mais nova durante o envio: não há onde anotar o resultado.
+                Err(error) if error.status == 404 || error.is_unreadable() => return Ok(false),
                 Err(error) => return Err(error),
             };
             if task.last_status != Status::Dispatching
@@ -377,9 +424,11 @@ impl Store {
         })
     }
 
+    /// A linha ilegível fica intocada: uma versão mais nova pode lê-la.
     pub fn recover(&self) -> Result<(), Error> {
-        self.transaction(|tx| {
-            for mut task in read_all(tx)? {
+        let unreadable = self.transaction(|tx| {
+            let (tasks, unreadable) = read_all(tx)?;
+            for mut task in tasks {
                 if task.last_status == Status::Dispatching {
                     task.last_status = Status::Uncertain;
                     task.last_error = Some(
@@ -390,8 +439,10 @@ impl Store {
                     write(tx, &task)?;
                 }
             }
-            Ok(())
-        })
+            Ok(unreadable)
+        })?;
+        self.log_unreadable(&unreadable);
+        Ok(())
     }
 
     fn transaction<R>(
@@ -461,13 +512,39 @@ fn read_request(connection: &Connection, request_id: &str) -> Result<Option<Task
         .map(parse)
         .transpose()
 }
-fn row_parts(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Option<String>)> {
-    Ok((row.get(0)?, row.get(1)?))
+type RowParts = (rusqlite::Result<String>, Option<String>);
+
+/// Corpo que não é texto é defeito daquela linha, não da leitura.
+fn row_parts(row: &rusqlite::Row<'_>) -> rusqlite::Result<RowParts> {
+    Ok((row.get(0), row.get(1)?))
 }
-fn parse((body, guest): (String, Option<String>)) -> Result<Task, Error> {
-    let mut task: Task = serde_json::from_str(&body).map_err(|_| Error::unavailable())?;
-    task.guest = guest;
-    Ok(task)
+fn decode((body, guest): RowParts) -> Result<Task, (String, Option<String>)> {
+    let body = body.map_err(|error| (error.to_string(), None))?;
+    match serde_json::from_str::<Task>(&body) {
+        Ok(mut task) => {
+            task.guest = guest;
+            Ok(task)
+        }
+        Err(error) => {
+            let name = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|body| body["name"].as_str().map(|name| name.chars().take(128).collect::<String>()))
+                .filter(|name| !name.trim().is_empty());
+            Err((reason(&error), name))
+        }
+    }
+}
+fn parse(parts: RowParts) -> Result<Task, Error> {
+    decode(parts).map_err(|_| Error::unreadable())
+}
+/// O motivo do serde cita o valor recusado entre aspas, que pode ser o pedido da pessoa: sai sem ele.
+fn reason(error: &serde_json::Error) -> String {
+    let text = error.to_string();
+    let text = match (text.find('"'), text.rfind('"')) {
+        (Some(start), Some(end)) if start < end => format!("{}\"…\"{}", &text[..start], &text[end + 1..]),
+        _ => text,
+    };
+    text.chars().take(300).collect()
 }
 fn check_revision(task: &Task, revision: u64) -> Result<(), Error> {
     if task.revision == revision {
@@ -520,18 +597,24 @@ fn read(connection: &Connection, id: &str) -> Result<Task, Error> {
         .map_err(|_| Error::unavailable())?;
     parse(parts.ok_or_else(Error::missing)?)
 }
-fn read_all(connection: &Connection) -> Result<Vec<Task>, Error> {
+/// Uma linha que não se lê não esconde as outras.
+fn read_all(connection: &Connection) -> Result<(Vec<Task>, Vec<Unreadable>), Error> {
     let mut statement = connection
-        .prepare("SELECT body, guest FROM scheduled_tasks ORDER BY rowid")
+        .prepare("SELECT body, guest, id FROM scheduled_tasks ORDER BY rowid")
         .map_err(|_| Error::unavailable())?;
     let rows = statement
-        .query_map([], row_parts)
+        .query_map([], |row| Ok((row_parts(row)?, row.get::<_, String>(2)?)))
         .map_err(|_| Error::unavailable())?;
-    let mut tasks = Vec::new();
+    let (mut tasks, mut unreadable) = (Vec::new(), Vec::new());
     for row in rows {
-        tasks.push(parse(row.map_err(|_| Error::unavailable())?)?);
+        let (parts, id) = row.map_err(|_| Error::unavailable())?;
+        let guest = parts.1.clone();
+        match decode(parts) {
+            Ok(task) => tasks.push(task),
+            Err((reason, name)) => unreadable.push(Unreadable { id, reason, name, guest }),
+        }
     }
-    Ok(tasks)
+    Ok((tasks, unreadable))
 }
 /// O dono só entra na criação: a edição regrava o corpo e nunca troca de quem é a tarefa.
 fn write(tx: &Transaction<'_>, task: &Task) -> Result<(), Error> {

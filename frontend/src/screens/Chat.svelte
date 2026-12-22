@@ -48,7 +48,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
   import { prefetchOrq, lerCaudaChat, guardarCaudaChat } from '../lib/queries';
   import { sessionsStore } from '../lib/sessionsStore.svelte';
   import { fitKeyboard } from '../lib/keyboardInset';
-  import { textoProblema } from '../lib/problema';
+  import { listOnlyProblem, textoProblema } from '../lib/problema';
   import { aoAquecer, segurarAquecimento, soltarAquecimento } from '../lib/aquecimento';
   import { capacidades } from '../lib/capacidades.svelte';
   // Ciclo de import de propósito (PairChatModal importa este Chat): é o mesmo Chat montado por
@@ -3146,15 +3146,16 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
   // Problema publicado pelo backend (processo caiu, turno com erro, sem resposta): linha discreta
   // acima do composer enquanto durar. Dispensar vale só pra este problema; outro volta a aparecer.
   let problemaDispensado = $state<string | null>(null);
+  const problemaAtual = $derived(stateEvent?.problema ?? listOnlyProblem(sessaoAtual?.problema));
   $effect(() => {
-    if (!stateEvent?.problema) problemaDispensado = null;   // ocorrência nova aparece de novo
+    if (!problemaAtual) problemaDispensado = null;   // ocorrência nova aparece de novo
   });
-  const problemaChave = $derived(stateEvent?.problema ? `${stateEvent.problema}\n${stateEvent.problema_detalhe ?? ''}` : null);
+  const problemaChave = $derived(problemaAtual ? `${problemaAtual}\n${stateEvent?.problema_detalhe ?? ''}` : null);
   const faixaProblema = $derived.by(() => {
     if (!problemaChave || problemaChave === problemaDispensado) return null;
     // O painel "Na fila" já mostra este aviso com o Reabrir; repetir aqui o leitor de tela anunciaria duas vezes.
     if (stateEvent?.problema === DELIVERY_STALLED && queuePanelShown && queueList.entries.length > 0) return null;
-    const texto = textoProblema(stateEvent?.problema ?? null);
+    const texto = textoProblema(problemaAtual);
     if (!texto) return null;
     // Hook que barrou o prompt, ou código e motivo da falha do runtime: o detalhe é a informação
     // inteira, não cabe cortar.

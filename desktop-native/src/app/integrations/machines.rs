@@ -29,7 +29,7 @@ pub(crate) struct RemoteMachine {
     pub last_seen: Option<String>,
     #[serde(default)]
     pub outdated: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "each_readable")]
     pub integrations: Vec<RemoteIntegration>,
 }
 
@@ -306,6 +306,7 @@ pub(crate) fn remote_row_view(
             }
             IntegrationStatus::Disabled => (tr_shared("integrations_remote_disabled", &[("machine", &machine.name)]), false),
             IntegrationStatus::Error => (tr_shared("integrations_remote_error", &[("machine", &machine.name)]), false),
+            IntegrationStatus::Unknown => (status_presentation(item.status).0, false),
         }
     };
     let line = div()
@@ -629,7 +630,7 @@ fn remote_list(result: Result<Value, Failure>) -> Result<Vec<RemoteMachine>, Str
     match result {
         Err(error) if matches!(error.status, Some(404 | 405)) => Ok(Vec::new()),
         Err(error) => Err(integrations_failure(&error)),
-        Ok(value) => serde_json::from_value(value).map_err(|_| tr("invalid_response")),
+        Ok(value) => each_readable(value).map_err(|_| tr("invalid_response")),
     }
 }
 
@@ -884,6 +885,10 @@ mod tests {
         }]))
         .expect("C7");
         assert!(machines[0].integrations[0].hidden_here);
+        let newer = remote_list(Ok(json!([{ "server_id": "srv-a", "name": "a", "integrations": [
+            {"id": "x", "name": "X", "status": "from_the_future"}, {"id": "y", "name": "Y", "status": "ready"}] }]))).expect("estado novo");
+        let status: Vec<IntegrationStatus> = newer[0].integrations.iter().map(|item| item.status).collect();
+        assert_eq!(status, [IntegrationStatus::Unknown, IntegrationStatus::Ready]);
         let item: IntegrationItem = serde_json::from_value(json!({
             "id": "slack", "name": "Slack", "transport": {"kind": "builtin", "service": "slack"},
             "auth": {"kind": "oauth_hangar_app"}, "status": "ready",

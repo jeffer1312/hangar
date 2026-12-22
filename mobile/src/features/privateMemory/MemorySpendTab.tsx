@@ -7,7 +7,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { ApiKeyPickerRow } from '../apiKeys/ApiKeyPickerRow';
 import { usePalette } from '../assistant/AssistantPageParts';
 import type { Dream } from '../dream/useDream';
-import { DreamReady, useDreamFields } from './DreamFields';
+import { DreamReady, DreamStatusRow, useDreamFields } from './DreamFields';
 import { useMemory } from './MemoryModel';
 import { capFillPercent, usd } from './memoryPageModel';
 import { MEMORY_ROUTES } from './memoryRoutes';
@@ -20,22 +20,21 @@ export function MemorySpendTab() {
   return <MemoryTab><DreamReady d={d}>{(config, status) => <Spend d={d} config={config} status={status} />}</DreamReady></MemoryTab>;
 }
 
-function Spend({ d, config, status }: { d: Dream; config: DreamConfig; status: DreamStatus }) {
+function Spend({ d, config, status }: { d: Dream; config: DreamConfig; status: DreamStatus | null }) {
   const router = useRouter();
   const p = usePalette();
   const fields = useDreamFields(d);
   const [bound, setBound] = useState(false);
   const { dreamer, busy } = d;
   const locale = intlLocale();
-  const spent = status.month.key_usd;
   const cap = config.month_cap_usd;
   const capText = cap === null ? m.mobile_memory_no_cap() : usd(cap, locale);
   return <>
-    <View style={styles.hero}>
-      <Text style={[styles.value, { color: p.ink }]} accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit>{usd(spent, locale)}</Text>
+    {status ? <View style={styles.hero}>
+      <Text style={[styles.value, { color: p.ink }]} accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit>{usd(status.month.key_usd, locale)}</Text>
       <Text style={[styles.text, { color: p.sub }]}>{m.mobile_memory_spend_month({ cap: cap === null ? capText : m.mobile_memory_stat_month_cap({ cap: capText }) })}</Text>
-      {cap === null ? null : <Meter percent={capFillPercent(spent, cap)} />}
-    </View>
+      {cap === null ? null : <Meter percent={capFillPercent(status.month.key_usd, cap)} />}
+    </View> : <DreamStatusRow d={d} />}
     <View>
       <Group plain>
         <Row title={m.mobile_memory_dream_project_cap()} chevron disabled={busy} right={<Value text={usd(config.project_cap_usd, locale)} />}

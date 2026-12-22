@@ -260,6 +260,22 @@ fn unreadable_bundle_metadata_blocks_allocating_another_folder() {
 }
 
 #[test]
+fn an_unreadable_folder_with_a_known_owner_never_blocks_another_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let private = root.join("private");
+    let layer = crate::layer::open(root, crate::layer::Layer::Personal).unwrap();
+    fs::create_dir_all(layer.path().join(".hangar/project.json")).unwrap();
+    let id = crate::fingerprint(b"vizinho");
+    // A pasta antiga, sem entrada no registro, abre onde está; a nova nasce.
+    folder(root, &format!("private/{id}"));
+    assert_eq!(super::project_dir(root, &id, None).unwrap(), private.join(&id));
+    let fresh = crate::fingerprint(b"novo");
+    let (dir, _) = super::resolve_project_location(&private, &fresh, Some("novo-app"), None).unwrap();
+    assert_eq!(dir, private.join("novo-app"));
+}
+
+#[test]
 fn global_index_lists_a_project_once_its_folder_exists() {
     let temp = tempfile::tempdir().unwrap();
     let private = temp.path().join("private");

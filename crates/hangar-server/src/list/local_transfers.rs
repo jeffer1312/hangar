@@ -13,6 +13,8 @@ const TERMINAL: [&str; 3] = ["complete", "rejected", "rolled_back"];
 const SOURCE_PROVIDERS: [&str; 4] = ["claude", "antigravity", "codex", "kimi"];
 const PHASES: [&str; 9] = ["preparing", "source_stopped", "imported", "publishing", "complete", "restoring",
     "restore_failed", "rejected", "rolled_back"];
+/// Fase do registro que não diz a dele: conta como troca em curso.
+const PHASE_UNREADABLE: &str = "unreadable";
 const META_FIELDS: [&str; 30] = ["name", "provider", "cwd", "jsonl", "session_id", "key", "config_dir", "headless",
     "engine", "model", "effort", "context_window", "permission_mode", "previous_non_plan", "subagent_model", "jev",
     "thread_id", "rollout_path", "codex_home", "codex_account", "lifecycle_id", "endpoint", "app_pid", "tui_pid",
@@ -153,38 +155,67 @@ fn decode(v: &Value) -> Result<Record, String> {
         phase, source_path, origin: metadata(&data["origin_meta"])?, destination, boundary_thread, error_code })
 }
 
-/// Os registros e os índices de uma rodada: cada um lido uma vez.
-pub struct Reader {
+/// O registro ou o índice que não deu para ler, e por quê.
+struct Failure { item: String, code: String }
+
+impl Failure {
+    fn new(item: &str, code: impl Into<String>) -> Self { Self { item: item.chars().take(80).collect(), code: code.into() } }
+}
+
+/// Os registros e os índices de uma rodada: cada registro lido uma vez, também o que falhou.
+struct Reader {
     base: PathBuf,
-    records: HashMap<String, Option<Record>>,
+    records: HashMap<String, Result<Option<Record>, String>>,
 }
 
 impl Reader {
-    pub fn new(home: &Path) -> Self {
+    fn new(home: &Path) -> Self {
         Self { base: home.join(".hangar").join("conversation-transfers"), records: HashMap::new() }
     }
 
     /// `load_transfer`: só a ausência do arquivo é ausência; o resto é corrupção.
-    fn load(&mut self, id: &str) -> Result<Option<Record>, String> {
-        let id = uuid_id(id)?;
-        if let Some(r) = self.records.get(&id) { return Ok(r.clone()); }
-        let record = match std::fs::read(self.base.join(format!("{id}.json"))) {
+    fn load(&mut self, id: &str) -> Result<Option<Record>, Failure> {
+        let id = uuid_id(id).map_err(|code| Failure::new(id, code))?;
+        if let Some(known) = self.records.get(&id) { return known.clone().map_err(|code| Failure::new(&id, code)); }
+        let read = self.read_record(&id);
+        self.records.insert(id.clone(), read.clone());
+        read.map_err(|code| Failure::new(&id, code))
+    }
+
+    fn read_record(&self, id: &str) -> Result<Option<Record>, String> {
+        match hangar_core::fs::read_replaced(&self.base.join(format!("{id}.json"))) {
             Ok(raw) => {
                 let v: Value = serde_json::from_slice(&raw).map_err(|_| "transfer_record_json")?;
                 let r = decode(&v)?;
                 if r.id != id { return Err("transfer_record_identity".into()); }
-                Some(r)
+                Ok(Some(r))
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return Err("transfer_record_unreadable".into()),
-        };
-        self.records.insert(id, record.clone());
-        Ok(record)
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err("transfer_record_unreadable".into()),
+        }
     }
 
-    fn index_ids(&self, kind: &str, key: &str) -> Result<Vec<String>, String> {
-        let path = self.base.join("indexes").join(format!("{kind}-{}.json", sha256_hex(key)));
-        let raw = match std::fs::read(path) {
+    /// O que ainda se lê de um registro recusado (campo de versão mais nova, por exemplo): de quem é e em que fase.
+    /// Serve só para a sessão continuar na lista; quem autoriza escrita usa `load` e recusa.
+    fn partial(&self, id: &str) -> Option<Record> {
+        let id = uuid_id(id).ok()?;
+        let raw = hangar_core::fs::read_replaced(&self.base.join(format!("{id}.json"))).ok()?;
+        let data: Value = serde_json::from_slice(&raw).ok()?;
+        let phase = text(&data["phase"]).unwrap_or(PHASE_UNREADABLE).to_owned();
+        let record = Record { id, name: text(&data["name"])?.to_owned(), source_life: text(&data["source_life"]).unwrap_or_default().to_owned(),
+            phase, source_path: None, origin: data["origin_meta"].as_object().cloned().unwrap_or_default(), destination: None,
+            boundary_thread: None, error_code: None };
+        (!record.terminal()).then_some(record)
+    }
+
+    fn index_ids(&self, kind: &str, key: &str) -> Result<Vec<String>, Failure> {
+        let name = format!("{kind}-{}", sha256_hex(key));
+        self.read_index(&name).map_err(|code| Failure::new(&name, code))
+    }
+
+    fn read_index(&self, name: &str) -> Result<Vec<String>, String> {
+        // O índice ausente é o caso comum: a leitura simples não espera por ele no Windows.
+        let raw = match std::fs::read(self.base.join("indexes").join(format!("{name}.json"))) {
             Ok(raw) => raw,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(_) => return Err("transfer_index_unreadable".into()),
@@ -193,22 +224,19 @@ impl Reader {
         values.as_array().ok_or("transfer_index_invalid")?.iter().map(|v| uuid_id(&string(v)?)).collect()
     }
 
-    /// `list_incomplete`: registros fora das fases terminais, em ordem de nome de arquivo.
-    fn incomplete(&mut self) -> Result<Vec<Record>, String> {
-        let entries = match std::fs::read_dir(&self.base) {
-            Ok(e) => e,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(_) => return Err("transfer_dir_unreadable".into()),
+    /// Os registros da pasta, em ordem de nome de arquivo. Só a falha da pasta é erro: cada registro responde por si.
+    fn stems(&self) -> Result<Vec<String>, String> {
+        let open = |dir: &Path| match std::fs::read_dir(dir) {
+            Ok(entries) => Ok(Some(entries)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(String::from("transfer_dir_unreadable")),
         };
-        let mut stems: Vec<String> = entries.flatten().map(|e| e.path())
+        open(&self.base.join("indexes"))?;
+        let mut stems: Vec<String> = open(&self.base)?.into_iter().flatten().flatten().map(|e| e.path())
             .filter(|p| p.extension().is_some_and(|x| x == "json"))
             .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).collect();
         stems.sort();
-        let mut out = Vec::new();
-        for stem in stems {
-            if let Some(r) = self.load(&stem)? && !r.terminal() { out.push(r); }
-        }
-        Ok(out)
+        Ok(stems)
     }
 }
 
@@ -254,13 +282,13 @@ fn belongs(r: &Record, life: Option<&str>, meta: Option<&Map<String, Value>>, so
 }
 
 /// `transfer_for_session` com a vida dada (a da linha).
-fn for_session(reader: &mut Reader, home: &Path, row: &SessionRow, parked: bool) -> Result<Option<Record>, String> {
+fn for_session(reader: &mut Reader, home: &Path, row: &SessionRow, parked: bool) -> Result<Option<Record>, Failure> {
     let meta = session_meta(home, &row.name);
     let life = row.lifecycle_id.as_deref();
     let parked = parked && life.is_none() && meta.is_none();
     let source = row.jsonl.as_deref();
     if let Some(id) = meta.as_ref().and_then(|m| m.get("transfer_id")).and_then(text) {
-        let r = reader.load(id)?.ok_or("transfer_record_missing")?;
+        let r = reader.load(id)?.ok_or_else(|| Failure::new(id, "transfer_record_missing"))?;
         if r.name == row.name && belongs(&r, life, meta.as_ref(), source) { return Ok(Some(r)); }
     }
     for id in reader.index_ids("session", &row.name)?.iter().rev() {
@@ -271,9 +299,10 @@ fn for_session(reader: &mut Reader, home: &Path, row: &SessionRow, parked: bool)
     }
     if SOURCE_PROVIDERS.contains(&row.provider.as_str()) && let Some(path) = row.jsonl.as_deref() {
         let conversation = crate::locate::session_key(path);
+        let failed = |code: String| Failure::new(&format!("conversation-{conversation}"), code);
         if let Some(record) = hangar_conversation_transfer::Store::new(reader.base.clone()).for_conversation(&row.provider,&conversation)
-            .map_err(|e|e.code)? {
-            return decode(&serde_json::to_value(record).map_err(|_|"transfer_record_json")?).map(Some);
+            .map_err(|e|failed(e.code))? {
+            return serde_json::to_value(record).map_err(|_|"transfer_record_json".to_owned()).and_then(|v|decode(&v)).map(Some).map_err(failed);
         }
     }
     Ok(None)
@@ -284,11 +313,11 @@ pub(crate) fn session_phase(home: &Path, name: &str, row: Option<&SessionRow>, r
     let mut reader = Reader::new(home);
     let record = match row {
         Some(row) if row.name != name => return Err("transfer_record_identity".into()),
-        Some(row) => for_session(&mut reader, home, row, false)?,
+        Some(row) => for_session(&mut reader, home, row, false).map_err(|f| f.code)?,
         None => {
             let mut absent = super::links::blank_row(name);
             absent.lifecycle_id = resolved_life.map(str::to_owned);
-            for_session(&mut reader, home, &absent, true)?
+            for_session(&mut reader, home, &absent, true).map_err(|f| f.code)?
         }
     };
     Ok(record.map(|record| record.phase))
@@ -334,11 +363,11 @@ pub(crate) fn session_transfer_id(home: &Path, row: &SessionRow) -> Result<Optio
 }
 
 pub(crate) fn session_record(home: &Path, row: &SessionRow) -> Result<Option<Record>, String> {
-    for_session(&mut Reader::new(home), home, row, false)
+    for_session(&mut Reader::new(home), home, row, false).map_err(|f| f.code)
 }
 
 /// `transfer_for_thread`.
-fn for_thread(reader: &mut Reader, codex_home: &str, thread: &str) -> Result<Option<Record>, String> {
+fn for_thread(reader: &mut Reader, codex_home: &str, thread: &str) -> Result<Option<Record>, Failure> {
     let key = thread_key(codex_home, thread);
     for id in reader.index_ids("thread", &key)?.iter().rev() {
         if let Some(r) = reader.load(id)? && r.destination().is_some_and(|(h, t)| thread_key(&h, &t) == key) {
@@ -350,30 +379,113 @@ fn for_thread(reader: &mut Reader, codex_home: &str, thread: &str) -> Result<Opt
 
 /// A fase da transferência que tem a thread Codex como destino (`transfer_for_thread`).
 pub(crate) fn thread_phase(home: &Path, codex_home: &str, thread: &str) -> Result<Option<String>, String> {
-    Ok(for_thread(&mut Reader::new(home), codex_home, thread)?.map(|r| r.phase))
+    Ok(for_thread(&mut Reader::new(home), codex_home, thread).map_err(|f| f.code)?.map(|r| r.phase))
 }
 
-/// As linhas que a transferência marca, substitui ou cria, e as em curso (fora de classificação
-/// e decoração), como `list_facts._transfers`.
-pub fn transfers(rows: &[SessionRow], dirs: &Dirs) -> Result<(Vec<SessionRow>, HashSet<String>), String> {
-    let mut reader = Reader::new(&dirs.home);
-    let mut out: Vec<SessionRow> = rows.to_vec();
-    for row in out.iter_mut() {
-        let mut record = for_session(&mut reader, &dirs.home, row, false)?;
-        if record.is_none() && row.provider == "codex" && let Some(home) = row.codex_home.clone().filter(|h| !h.is_empty())
-            && let Some(thread) = session_meta(&dirs.home, &row.name).and_then(|m| m.get("thread_id").and_then(text).map(str::to_owned))
-        {
-            record = for_thread(&mut reader, &home, &thread)?.filter(|r| r.name == row.name && !r.terminal());
-        }
-        if let Some(r) = record {
-            row.transfer_id = Some(r.id.clone());
-            row.transfer_phase = Some(r.phase.clone());
+/// O registro que ficou de fora da rodada: `session` é a dona, quando dá para saber.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Skipped { pub session: Option<String>, pub item: String, pub code: String }
+
+/// O que as transferências dizem numa rodada da lista.
+#[derive(Clone, Debug, Default)]
+pub struct Transfers {
+    /// As linhas que a transferência marca, substitui ou cria.
+    pub rows: Vec<SessionRow>,
+    /// As em curso, fora de classificação e decoração.
+    pub frozen: HashSet<String>,
+    pub skipped: Vec<Skipped>,
+    /// As linhas montadas de um registro recusado; a última leitura boa vale mais que elas.
+    partial: HashSet<String>,
+    /// As vidas de cada sessão em `rows`: a descoberta, a de origem e a de destino. A linha leva só a de origem.
+    lives: HashMap<String, Vec<String>>,
+}
+
+impl Transfers {
+    fn know(&mut self, name: &str, found: Option<&str>, record: &Record) {
+        let target = record.destination.as_ref().and_then(|d| d.get("lifecycle_id")).and_then(text);
+        let lives = [found, Some(record.source_life.as_str()), target].into_iter().flatten().filter(|life| !life.is_empty());
+        self.lives.entry(name.to_owned()).or_default().extend(lives.map(str::to_owned));
+    }
+
+    pub fn unreadable(&self, session: &str) -> bool { self.skipped.iter().any(|s| s.session.as_deref() == Some(session)) }
+
+    /// O registro ilegível agora vale pela última leitura boa: a sessão no meio da troca segue congelada,
+    /// e a linha que só o registro mostra não some.
+    pub fn keep_last(&mut self, last: &Self, found: &[SessionRow]) {
+        for skipped in &mut self.skipped {
+            let Some(before) = last.rows.iter().find(|row| skipped.session.as_ref().map_or_else(
+                || row.transfer_id.as_deref() == Some(skipped.item.as_str()), |name| row.name == *name)) else { continue };
+            let (partial, was_partial) = (self.partial.contains(&before.name), last.partial.contains(&before.name));
+            let settled = if partial { was_partial } else { self.rows.iter().any(|row| row.name == before.name) };
+            if settled { continue; }
+            let frozen = last.frozen.contains(&before.name);
+            let lives = last.lives.get(&before.name);
+            let row = match found.iter().find(|row| row.name == before.name) {
+                // Outra vida com o nome não herda a troca da anterior.
+                Some(now) if now.lifecycle_id.as_ref().is_some_and(|life| !lives.is_some_and(|known| known.contains(life))) => continue,
+                Some(now) if !frozen => SessionRow { transfer_id: before.transfer_id.clone(),
+                    transfer_phase: before.transfer_phase.clone(), ..now.clone() },
+                None if !frozen => continue,
+                _ => before.clone(),
+            };
+            self.rows.retain(|row| row.name != before.name);
+            self.rows.push(row);
+            self.partial.remove(&before.name);
+            if was_partial { self.partial.insert(before.name.clone()); }
+            if let Some(lives) = lives { self.lives.insert(before.name.clone(), lives.clone()); }
+            if frozen { self.frozen.insert(before.name.clone()); }
+            skipped.session = Some(before.name.clone());
         }
     }
-    for r in reader.incomplete()? {
+}
+
+fn row_record(reader: &mut Reader, home: &Path, row: &SessionRow) -> Result<Option<Record>, Failure> {
+    let record = for_session(reader, home, row, false)?;
+    if record.is_none() && row.provider == "codex" && let Some(codex_home) = row.codex_home.as_deref().filter(|h| !h.is_empty())
+        && let Some(thread) = session_meta(home, &row.name).and_then(|m| m.get("thread_id").and_then(text).map(str::to_owned))
+    {
+        return Ok(for_thread(reader, codex_home, &thread)?.filter(|r| r.name == row.name && !r.terminal()));
+    }
+    Ok(record)
+}
+
+/// As transferências vistas pela lista, como `list_facts._transfers`. Um registro que não dá para ler tira só ele:
+/// a linha da sessão dona fica, e `skipped` diz qual e por quê. `Err`: a pasta inteira não pôde ser lida.
+pub fn transfers(rows: &[SessionRow], dirs: &Dirs) -> Result<Transfers, String> {
+    let mut reader = Reader::new(&dirs.home);
+    let stems = reader.stems()?;
+    let mut now = Transfers::default();
+    let mut skipped: Vec<Skipped> = Vec::new();
+    let mut out: Vec<SessionRow> = rows.to_vec();
+    for row in out.iter_mut() {
+        match row_record(&mut reader, &dirs.home, row) {
+            Ok(Some(r)) => {
+                now.know(&row.name, row.lifecycle_id.as_deref(), &r);
+                row.transfer_id = Some(r.id);
+                row.transfer_phase = Some(r.phase);
+            }
+            Ok(None) => {}
+            Err(f) => skipped.push(Skipped { session: Some(row.name.clone()), item: f.item, code: f.code }),
+        }
+    }
+    for stem in stems {
+        let r = match reader.load(&stem) {
+            Ok(Some(r)) if !r.terminal() => r,
+            Ok(_) => continue,
+            Err(f) => {
+                if skipped.iter().any(|s| s.item == f.item) { continue; }
+                // Sem linha de ninguém, a sessão sumiria da lista e passaria por encerrada.
+                let lost = reader.partial(&f.item).filter(|r| !out.iter().any(|row| row.name == r.name));
+                skipped.push(Skipped { session: lost.as_ref().map(|r| r.name.clone()), item: f.item, code: f.code });
+                let Some(lost) = lost else { continue };
+                now.partial.insert(lost.name.clone());
+                lost
+            }
+        };
         let at = out.iter().position(|row| row.name == r.name);
         // Uma sessão recriada com o nome antigo não pertence à recuperação.
         if let Some(i) = at && out[i].transfer_id.as_deref() != Some(r.id.as_str()) { continue; }
+        if at.is_none() { now.know(&r.name, None, &r); }
         let i = at.unwrap_or_else(|| { out.push(super::links::blank_row(&r.name)); out.len() - 1 });
         let row = &mut out[i];
         let origin = &r.origin;
@@ -400,7 +512,7 @@ pub fn transfers(rows: &[SessionRow], dirs: &Dirs) -> Result<(Vec<SessionRow>, H
     let touched: Vec<SessionRow> = out.into_iter().filter(|r| r.transfer_id.is_some()).collect();
     let frozen = touched.iter().filter(|r| r.transfer_phase.as_deref().is_some_and(|p| !TERMINAL.contains(&p)))
         .map(|r| r.name.clone()).collect();
-    Ok((touched, frozen))
+    Ok(Transfers { rows: touched, frozen, skipped, ..now })
 }
 
 #[cfg(test)]
@@ -457,6 +569,127 @@ mod tests {
         let mut extra = sample_record("claude");
         extra["desconhecido"] = json!(true);
         assert_eq!(decode(&extra).unwrap_err(), "transfer_record_fields");
+    }
+
+    const ID: &str = "11111111-1111-4111-8111-111111111111";
+
+    fn dirs(home: &Path) -> Dirs {
+        Dirs { home: home.into(), claude: home.join(".claude"), codex_home: home.join(".codex"), pi_sessions: home.join("pi"),
+            omp_config: home.join("omp"), omp_agent: home.join("omp/agent"), kimi_home: home.join("kimi") }
+    }
+
+    fn row(name: &str, life: &str) -> SessionRow {
+        serde_json::from_value(json!({"name": name, "provider": "claude", "lifecycle_id": life})).unwrap()
+    }
+
+    /// Troca em curso de `sessao`, com o índice que a liga ao nome.
+    fn in_progress(home: &Path) -> PathBuf {
+        let base = home.join(".hangar/conversation-transfers");
+        std::fs::create_dir_all(base.join("indexes")).unwrap();
+        let mut record = sample_record("claude");
+        record["phase"] = json!("source_stopped");
+        std::fs::write(base.join(format!("{ID}.json")), record.to_string()).unwrap();
+        std::fs::write(base.join("indexes").join(format!("session-{}.json", sha256_hex("sessao"))), json!([ID]).to_string()).unwrap();
+        base
+    }
+
+    /// Um registro ilegível marca a sessão dona e deixa as outras; a leitura seguinte, boa, volta sozinha.
+    #[test]
+    fn unreadable_record_skips_only_its_session_and_recovers() {
+        let home = tempfile::tempdir().unwrap();
+        let base = in_progress(home.path());
+        let rows = [row("sessao", "k:key"), row("outra", "k:other")];
+        let good = transfers(&rows, &dirs(home.path())).unwrap();
+        assert!(good.frozen.contains("sessao") && good.skipped.is_empty());
+
+        let raw = std::fs::read(base.join(format!("{ID}.json"))).unwrap();
+        std::fs::write(base.join(format!("{ID}.json")), "{").unwrap();
+        // Sem dona conhecida: nem o índice de ninguém aponta, nem o nome é de um registro.
+        std::fs::write(base.join("rascunho.json"), "{}").unwrap();
+        let bad = transfers(&rows, &dirs(home.path())).unwrap();
+        assert!(bad.rows.is_empty() && bad.unreadable("sessao") && !bad.unreadable("outra"));
+        assert_eq!(bad.skipped, [
+            Skipped { session: Some("sessao".into()), item: ID.into(), code: "transfer_record_json".into() },
+            Skipped { session: None, item: "rascunho".into(), code: "transfer_id_invalid".into() },
+        ]);
+        assert!(session_phase(home.path(), "sessao", Some(&rows[0]), None).is_err(), "a porta de escrita desta sessão segue recusando");
+        assert_eq!(session_phase(home.path(), "outra", Some(&rows[1]), None), Ok(None));
+
+        std::fs::write(base.join(format!("{ID}.json")), raw).unwrap();
+        std::fs::remove_file(base.join("rascunho.json")).unwrap();
+        let back = transfers(&rows, &dirs(home.path())).unwrap();
+        assert!(back.frozen.contains("sessao") && back.skipped.is_empty());
+    }
+
+    /// Com a última leitura boa em mãos, a troca em curso segue congelada, também sem a linha de origem; outra vida
+    /// com o nome não a herda.
+    #[test]
+    fn unreadable_record_keeps_the_last_good_reading_of_its_session() {
+        let home = tempfile::tempdir().unwrap();
+        let base = in_progress(home.path());
+        let rows = [row("sessao", "k:key")];
+        let last = transfers(&rows, &dirs(home.path())).unwrap();
+        std::fs::write(base.join(format!("{ID}.json")), "{").unwrap();
+        let read = |rows: &[SessionRow]| {
+            let mut now = transfers(rows, &dirs(home.path())).unwrap();
+            now.keep_last(&last, rows);
+            now
+        };
+        for found in [&rows[..], &[]] {
+            let kept = read(found);
+            assert!(kept.frozen.contains("sessao") && kept.unreadable("sessao"));
+            assert_eq!((kept.rows.len(), kept.rows[0].transfer_phase.as_deref()), (1, Some("source_stopped")));
+        }
+        let reborn = read(&[row("sessao", "k:new")]);
+        assert!(reborn.frozen.is_empty() && reborn.rows.is_empty() && reborn.unreadable("sessao"));
+    }
+
+    /// Com o destino já no ar, a linha descoberta tem a vida dele e a do registro é a de origem: segue a mesma troca.
+    #[test]
+    fn unreadable_record_keeps_the_session_frozen_on_the_life_of_the_destination() {
+        let home = tempfile::tempdir().unwrap();
+        let base = in_progress(home.path());
+        let path = base.join(format!("{ID}.json"));
+        let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        record["phase"] = json!("publishing");
+        record["destination_meta"]["lifecycle_id"] = json!("k:new");
+        std::fs::write(&path, record.to_string()).unwrap();
+        let last = transfers(&[row("sessao", "k:key")], &dirs(home.path())).unwrap();
+        assert!(last.frozen.contains("sessao"));
+        std::fs::write(&path, "{").unwrap();
+        let target = [row("sessao", "k:new")];
+        let mut now = transfers(&target, &dirs(home.path())).unwrap();
+        now.keep_last(&last, &target);
+        assert!(now.frozen.contains("sessao") && now.unreadable("sessao"));
+    }
+
+    /// Logo após reiniciar não há leitura boa anterior: o registro de outra versão ainda diz de quem é, e a sessão que
+    /// só ele mostra não some da lista.
+    #[test]
+    fn record_of_another_version_keeps_its_session_listed_without_a_previous_reading() {
+        let home = tempfile::tempdir().unwrap();
+        let base = in_progress(home.path());
+        let path = base.join(format!("{ID}.json"));
+        let good = std::fs::read(&path).unwrap();
+        let mut newer: Value = serde_json::from_slice(&good).unwrap();
+        newer["future"] = json!(true);
+        std::fs::write(&path, newer.to_string()).unwrap();
+        let read = |last: &Transfers| {
+            let mut now = transfers(&[row("outra", "k:other")], &dirs(home.path())).unwrap();
+            now.keep_last(last, &[]);
+            now
+        };
+        let first = read(&Transfers::default());
+        let names = |t: &Transfers| t.rows.iter().map(|row| row.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&first), ["sessao"]);
+        assert!(first.frozen.contains("sessao") && first.unreadable("sessao") && !first.unreadable("outra"));
+        assert_eq!(names(&read(&first)), ["sessao"], "a rodada seguinte não a duplica nem a perde");
+
+        // Troca já encerrada não segura ninguém na lista.
+        newer["phase"] = json!("complete");
+        std::fs::write(&path, newer.to_string()).unwrap();
+        let ended = read(&Transfers::default());
+        assert!(ended.rows.is_empty() && ended.skipped[0].session.is_none());
     }
 
     #[test]

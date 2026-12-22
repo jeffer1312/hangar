@@ -191,7 +191,7 @@ pub(crate) async fn enter(st: &AppState, name: &str) -> Result<Option<crate::run
     let pass = runtime.ingress().enter(name, st.write_gate_wait).await.map_err(|_| busy())?;
     match st.list.snapshot().await {
         Ok(produced) if transfer_busy(&produced.facts, name) => return Err(busy()),
-        Ok(produced) if produced.facts.unknown => tracing::warn!(session = name, code = "list_facts_unknown", "transferências sem leitura; a escrita segue só com a porta em memória"),
+        Ok(produced) if produced.facts.unknown || produced.facts.transfer_problems.contains(name) => tracing::warn!(session = name, code = "list_facts_unknown", "transferências sem leitura; a escrita segue só com a porta em memória"),
         Err(e) => tracing::warn!(session = name, code = e.code, "lista indisponível; a escrita segue só com a porta em memória"),
         Ok(_) => {}
     }

@@ -352,3 +352,25 @@ async fn visibility_defaults_updates_and_refuses_guests() {
     let guest_err = engine.create_as(diff_vis, Some("req-guest-1"), Some("guest-1")).await.unwrap_err();
     assert_eq!((guest_err.status, guest_err.code), (403, "scheduled_visibility_owner_only"));
 }
+
+/// A escolha do dono só se leu depois de o despachante nascer: ligar executa o que já venceu, sem reiniciar.
+#[tokio::test]
+async fn dispatcher_turned_on_later_runs_what_is_due() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(&directory.path().join("tasks.sqlite")).unwrap());
+    let clock = Arc::new(FixedClock(Mutex::new(at("2026-11-12T12:00:00Z"))));
+    let host = ScriptedHost::with(&[]);
+    let engine = Arc::new(Engine::new(store, chrono_tz::UTC, host.clone(), clock.clone()));
+    engine.create(new_conversation(Schedule::Interval { minutes: 5 })).await.unwrap();
+    clock.advance(5);
+    let (handle, dispatcher) = hangar_scheduled_tasks::Dispatcher::new(engine.clone(), false);
+    let worker = tokio::spawn(dispatcher.run());
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!((handle.automatic(), host.calls()), (false, 0));
+    handle.set_automatic(true);
+    tokio::time::timeout(std::time::Duration::from_secs(60), host.dispatched.notified()).await.expect("ligado, o despachante não rodou a vencida");
+    assert_eq!((handle.automatic(), host.calls()), (true, 1));
+    worker.abort();
+}

@@ -164,3 +164,32 @@ fn memory_first_prompt_reaches_layers_and_one_level_of_links() {
     assert_eq!(first[0].id, "decisions/retencao-de-comprovantes-no-app");
     assert!(first.len() <= 4);
 }
+
+#[test]
+fn memory_first_prompt_goes_on_without_a_layer_that_fails() {
+    use crate::layer::{Layer, open};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let project = crate::project::open_store_with_label(root, &"d".repeat(64), Some("App")).unwrap();
+    let note = |title: &str| Draft {
+        title: title.into(),
+        body: "Comprovantes de pagamento ficam guardados.".into(),
+        kind: Kind::Decision,
+        ..Default::default()
+    };
+    project.save(note("Retenção de comprovantes no app")).unwrap();
+    let personal = open(root, Layer::Personal).unwrap();
+    personal.save(note("Retenção de comprovantes")).unwrap();
+    open(root, Layer::Knowledge).unwrap().save(note("Retenção dos comprovantes por ano")).unwrap();
+    // Uma pasta no lugar da trava faz toda leitura da camada falhar.
+    let lock = personal.path().join(".hangar/store.lock");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+
+    let query = useful("Como funciona a retenção dos comprovantes de pagamento?").unwrap();
+    let hits = select_layers(&project, root, &query, None).unwrap();
+    let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+    assert_eq!(ids, ["decisions/retencao-de-comprovantes-no-app", "conhecimento:decisions/retencao-dos-comprovantes-por-ano"]);
+    assert!(!render_layers(&project, root, &hits, "claude", &[]).unwrap().is_empty());
+}
+

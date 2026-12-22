@@ -512,7 +512,13 @@ fn root_index_lists(private: &Path, dir: &str) -> bool {
 /// primeiro erro de leitura: uma pasta ilegível não esconde as que foram identificadas.
 type Found = (Vec<(String, Option<String>)>, Option<Error>);
 
-fn dirs_of(private: &Path, project_id: &str) -> Result<Found, Error> {
+fn dirs_of(
+    private: &Path,
+    registry: &BTreeMap<String, ProjectRecord>,
+    project_id: &str,
+) -> Result<Found, Error> {
+    // A ilegível que o registro já dá a outro projeto ou camada não pode ser deste.
+    let owned = |name: &str| registry.iter().any(|(id, rec)| id != project_id && rec.dir == name);
     let entries = match fs::read_dir(private) {
         Ok(entries) => entries,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok((Vec::new(), None)),
@@ -536,6 +542,7 @@ fn dirs_of(private: &Path, project_id: &str) -> Result<Found, Error> {
         match read_dir_project_meta(&entry.path()) {
             Ok(Some((id, label))) if id == project_id => found.push((name, label)),
             Ok(_) => {}
+            Err(_) if owned(&name) => {}
             Err(err) => {
                 unreadable.get_or_insert(err);
             }
@@ -547,9 +554,10 @@ fn dirs_of(private: &Path, project_id: &str) -> Result<Found, Error> {
 // Recupera a pasta legível que perdeu a entrada no registro; mais de uma candidata não é adivinhada.
 fn bundle_by_meta(
     private: &Path,
+    registry: &BTreeMap<String, ProjectRecord>,
     project_id: &str,
 ) -> Result<Option<(String, Option<String>)>, Error> {
-    let (found, unreadable) = dirs_of(private, project_id)?;
+    let (found, unreadable) = dirs_of(private, registry, project_id)?;
     if let Some(err) = unreadable {
         return Err(err);
     }
@@ -600,7 +608,7 @@ fn resolve_project_location(
         return Ok((dir, Some(existing.label)));
     }
 
-    if let Some((dir_name, meta_label)) = bundle_by_meta(private, project_id)? {
+    if let Some((dir_name, meta_label)) = bundle_by_meta(private, &registry, project_id)? {
         let label = meta_label
             .or_else(|| hint_label.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
             .unwrap_or_else(|| dir_name.clone());
@@ -709,7 +717,7 @@ pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
             }
         }
     }
-    let (found, scan_error) = dirs_of(private, project_id)?;
+    let (found, scan_error) = dirs_of(private, &registry, project_id)?;
     let unreadable = unreadable.or(scan_error);
     dirs.extend(found.into_iter().map(|(name, _)| name));
     dirs.sort();

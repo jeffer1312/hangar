@@ -40,6 +40,12 @@ use std::rc::Rc;
 
 const TIMEOUT: u64 = 15;
 const PAGE: &str = "200";
+/// As esperas (em segundos) até perguntar de novo à máquina que não respondeu; depois delas, `RETRY_STEADY`.
+const RETRY_WAITS: [u64; 3] = [3, 10, 30];
+const RETRY_STEADY: u64 = 60;
+/// Falhas seguidas até o último estado bom deixar de valer (uns 5 minutos com as esperas acima): com a máquina desligada
+/// de vez, o Assistente precisa poder ligar em outra.
+const SILENT_LIMIT: usize = 8;
 /// Os modelos que a rodada aceita, com o nome mostrado.
 const MODELS: [(&str, &str); 3] = [("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku")];
 
@@ -56,6 +62,38 @@ enum Probe {
 impl Probe {
     fn ready(&self) -> Option<&Status> { match self { Self::Ready(status) => Some(status), _ => None } }
 }
+
+/// O que uma pergunta a uma máquina deu.
+enum Answer {
+    Ready(Status, SettingsCapabilities),
+    /// Servidor sem o recurso (404).
+    Absent,
+    /// Acesso recusado: só outro login resolve, e repetir a pergunta não muda a resposta.
+    Refused(String),
+    /// Caiu, demorou ou veio ilegível: pode passar sozinho. `reason` vai à tela; `detail`, ao diário.
+    Silent { reason: String, detail: String },
+}
+
+impl Answer {
+    fn read(result: Result<Value, Failure>) -> Self {
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => return match error.status {
+                Some(404) => Self::Absent,
+                Some(401 | 403 | 410) => Self::Refused(Hangar::assistant_failure(&error)),
+                status => Self::Silent { reason: Hangar::assistant_failure(&error), detail: format!("status={status:?} {}", error.detail) },
+            },
+        };
+        let capabilities = SettingsCapabilities::from_status_json(&value);
+        match serde_json::from_value::<Status>(value) {
+            Ok(status) => Self::Ready(status, capabilities),
+            Err(error) => Self::Silent { reason: tr("assistant_err_version"), detail: format!("unreadable: {error}") },
+        }
+    }
+}
+
+/// A espera antes da próxima pergunta, depois de `attempt` repetições sem resposta.
+fn retry_wait(attempt: usize) -> Duration { Duration::from_secs(RETRY_WAITS.get(attempt).copied().unwrap_or(RETRY_STEADY)) }
 
 /// Recursos que `GET /api/assistant` já anunciou no JSON de `settings`, usados quando `GET /api/client-api`
 /// ainda não respondeu ou falhou (como o app mobile faz).
@@ -86,6 +124,12 @@ struct Machine {
     label: String,
     api: Api,
     status: Probe,
+    /// Por que a última pergunta ficou sem resposta, com `status` ainda no último estado bom.
+    failure: Option<String>,
+    /// Perguntas seguidas sem resposta.
+    misses: usize,
+    /// A próxima pergunta marcada para ela; largar a tarefa cancela a espera.
+    retry: Option<Task<()>>,
     /// A API do servidor dela (`GET /api/client-api`); `None` enquanto não se sabe.
     api_level: Option<u32>,
     /// Campos presentes no último `GET /api/assistant`, para não esconder cartões se `client-api` falhar.
@@ -93,6 +137,28 @@ struct Machine {
 }
 
 impl Machine {
+    /// Guarda a resposta e diz se vale perguntar de novo. Falha passageira não apaga o último estado bom; quem o troca é
+    /// uma resposta explícita (desligado, sem o recurso, acesso recusado) ou `SILENT_LIMIT` falhas seguidas.
+    fn take_answer(&mut self, answer: Answer) -> bool {
+        (self.failure, self.retry) = (None, None);
+        self.misses = if matches!(answer, Answer::Silent { .. }) { self.misses + 1 } else { 0 };
+        match answer {
+            Answer::Ready(status, capabilities) => (self.status, self.capabilities) = (Probe::Ready(status), capabilities),
+            Answer::Absent => self.status = Probe::Absent,
+            Answer::Refused(reason) => self.status = Probe::Failed(reason),
+            Answer::Silent { reason, .. } => {
+                if self.status.ready().is_some() && self.misses < SILENT_LIMIT { self.failure = Some(reason) } else { self.status = Probe::Failed(reason) }
+                return true;
+            }
+        }
+        false
+    }
+
+    /// O aviso de que o que aparece dela é o último estado, com o motivo; `None` se a última pergunta teve resposta.
+    fn silence(&self) -> Option<String> {
+        self.failure.as_ref().map(|reason| tr("assistant_err_status_stale").replace("{maquina}", &with_reason(&self.label, reason)))
+    }
+
     fn supports_engines(&self) -> Option<bool> {
         if let Some(level) = self.api_level {
             return Some(level >= hangar_api::assistant::ENGINES_API);
@@ -133,6 +199,7 @@ impl Machine {
 /// - se a dona atual ainda está pendente ou segue ativa, mantém a escolha para não trocar e apagar a conversa;
 /// - se ainda não há dona (ou a antiga acabou de desligar), adota já uma máquina pronta com Assistente ativo,
 ///   evitando esperar peers offline darem timeout com a tela travada em "Desligado".
+/// A calada segue dona pelo último estado, mas perde para outra ligada que respondeu: ele pode ter mudado de máquina.
 fn resolve_owner(machines: &[Machine], current: Option<&str>, pending: &HashSet<String>) -> Option<String> {
     let has_pending = !pending.is_empty();
     let keep_current = has_pending && current.is_some_and(|key| {
@@ -143,9 +210,9 @@ fn resolve_owner(machines: &[Machine], current: Option<&str>, pending: &HashSet<
         return current.map(str::to_owned);
     }
     machines.iter()
-        .filter_map(|m| m.status.ready().filter(|s| s.settings.active()).map(|s| (owner_key(&s.settings, &s.machine), &m.key)))
+        .filter_map(|m| m.status.ready().filter(|s| s.settings.active()).map(|s| (m.failure.is_some(), owner_key(&s.settings, &s.machine), &m.key)))
         .min()
-        .map(|(_, key)| key.clone())
+        .map(|(_, _, key)| key.clone())
 }
 
 #[derive(Default)]
@@ -209,8 +276,6 @@ pub(super) struct Assistant {
     pub(super) beta: bool,
     /// A conexão e o número de máquinas da última descoberta: mudou, pergunta de novo.
     checked: Option<(u64, usize)>,
-    /// A última releitura do estado da dona falhou: o cabeçalho pode mostrar uma rodada que já acabou.
-    status_stale: bool,
     /// A dona mudou com um lote de anexos em voo: o que ele subiu está no cofre da anterior.
     uploads_elsewhere: bool,
     /// As pendências que as mensagens lidas mostram, pelo id, no estado da última leitura.
@@ -445,9 +510,17 @@ pub(crate) fn and_list(items: &[impl AsRef<str>]) -> String {
 /// "Notebook (sem resposta)": a máquina com o motivo, nas listas de falha.
 fn with_reason(label: &str, reason: &str) -> String { format!("{label} ({reason})") }
 
-/// As máquinas cuja pergunta falhou, cada uma com o motivo.
+/// As máquinas cuja pergunta falhou, cada uma com o motivo. A calada com o Assistente ligado no último estado fica fora:
+/// quem desliga tenta nela e diz o erro da própria gravação.
 fn unreachable_machines(machines: &[Machine]) -> Vec<String> {
-    machines.iter().filter_map(|m| match &m.status { Probe::Failed(reason) => Some(with_reason(&m.label, reason)), _ => None }).collect()
+    machines.iter().filter_map(|m| {
+        let reason = match &m.status {
+            Probe::Failed(reason) => reason,
+            Probe::Ready(status) if !status.settings.enabled => m.failure.as_ref()?,
+            _ => return None,
+        };
+        Some(with_reason(&m.label, reason))
+    }).collect()
 }
 
 /// O corpo de `PUT /api/assistant/beta`: só o Beta, nunca o resto da configuração.
@@ -672,47 +745,65 @@ impl Hangar {
     /// Pergunta a cada máquina própria; a dona é a ligada primeiro. A resposta anterior de cada uma segue valendo até a nova.
     fn discover_assistant(&mut self, cx: &mut Context<Self>) {
         self.assistant.seq += 1;
-        self.assistant.status_stale = false;
-        let seq = self.assistant.seq;
-        let mut before: HashMap<String, (Probe, Option<u32>, SettingsCapabilities)> = self.assistant.machines.drain(..)
-            .map(|m| (m.key, (m.status, m.api_level, m.capabilities))).collect();
+        let mut before: HashMap<String, Machine> = self.assistant.machines.drain(..).map(|m| (m.key.clone(), m)).collect();
         self.assistant.machines = self.worktree_sources().into_iter()
-            .map(|(key, label, api)| {
-                let (status, api_level, capabilities) = before.remove(&key).unwrap_or((Probe::Loading, None, SettingsCapabilities::default()));
-                Machine { key, label, api, status, api_level, capabilities }
+            .map(|(key, label, api)| match before.remove(&key) {
+                Some(old) => Machine { key, label, api, retry: None, ..old },
+                None => Machine { key, label, api, status: Probe::Loading, failure: None, misses: 0, retry: None, api_level: None, capabilities: SettingsCapabilities::default() },
             }).collect();
-        self.assistant.pending = self.assistant.machines.iter().map(|m| m.key.clone()).collect();
-        for machine in &self.assistant.machines {
-            let (key, api) = (machine.key.clone(), machine.api.clone());
-            // A versão diz como gravar a configuração nela (a página manda o corpo inteiro ao servidor antigo).
-            let read = async move { Ok::<_, Failure>(futures::join!(api.server_read(&["assistant"], &[], 8), api.server_read(&["client-api"], &[], 8))) };
-            run_no_window(&self.runtime, read, cx, move |this: &mut Self, both, cx| {
-                if this.assistant.seq != seq { return; }
-                let (result, level) = both.unwrap_or_else(|error| (Err(error), Ok(Value::Null)));
-                let level = crate::update::client_api(level);
-                let (status, capabilities) = match result {
-                    Ok(value) => {
-                        let caps = SettingsCapabilities::from_status_json(&value);
-                        match serde_json::from_value::<Status>(value) {
-                            Ok(status) => (Probe::Ready(status), Some(caps)),
-                            Err(_) => (Probe::Failed(tr("assistant_err_version")), None),
-                        }
-                    }
-                    Err(error) if error.status == Some(404) => (Probe::Absent, None),
-                    Err(error) => (Probe::Failed(Self::assistant_failure(&error)), None),
-                };
-                this.assistant.pending.remove(&key);
-                if let Some(machine) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
-                    machine.status = status;
-                    machine.api_level = level.or(machine.api_level);
-                    if let Some(caps) = capabilities {
-                        machine.capabilities = caps;
-                    }
+        let keys: Vec<String> = self.assistant.machines.iter().map(|m| m.key.clone()).collect();
+        self.assistant.pending = keys.iter().cloned().collect();
+        for key in keys { self.ask_assistant_machine(key, 0, cx); }
+    }
+
+    /// Pergunta a uma máquina só; sem resposta, marca a próxima pergunta. `attempt`: quantas repetições já foram.
+    fn ask_assistant_machine(&mut self, key: String, attempt: usize, cx: &mut Context<Self>) {
+        let seq = self.assistant.seq;
+        let Some(api) = self.assistant.machines.iter().find(|m| m.key == key).map(|m| m.api.clone()) else { return };
+        // A versão diz como gravar a configuração nela (a página manda o corpo inteiro ao servidor antigo).
+        let read = async move { Ok::<_, Failure>(futures::join!(api.server_read(&["assistant"], &[], 8), api.server_read(&["client-api"], &[], 8))) };
+        run_no_window(&self.runtime, read, cx, move |this: &mut Self, both, cx| {
+            if this.assistant.seq != seq { return; }
+            let (result, level) = both.unwrap_or_else(|error| (Err(error), Ok(Value::Null)));
+            let level = crate::update::client_api(level);
+            this.assistant.pending.remove(&key);
+            let (mut again, mut back, mut dropped) = (false, false, false);
+            if let Some(machine) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
+                let answer = Answer::read(result);
+                // Fora do ar por horas, só as primeiras vão ao diário.
+                if let Answer::Silent { detail, .. } = &answer && attempt <= RETRY_WAITS.len() {
+                    crate::log_line(&format!("assistant: {} did not answer: {detail} retry_in={}s", machine.label, retry_wait(attempt).as_secs()));
                 }
-                this.reapply_pending_writes(&key);
-                this.assistant_settle_owner(cx);
+                let (silent, ready) = (machine.misses > 0, machine.status.ready().is_some());
+                machine.api_level = level.or(machine.api_level);
+                again = machine.take_answer(answer);
+                back = silent && !again;
+                dropped = again && ready && machine.status.ready().is_none();
+                if dropped { crate::log_line(&format!("assistant: {} silent for {} questions, last state dropped", machine.label, machine.misses)); }
+            }
+            if again {
+                this.retry_assistant_machine(key.clone(), attempt, cx);
+                // Numa repetição, a escolha da dona só muda se o último estado deixou de valer.
+                if attempt > 0 && !dropped { return; }
+            }
+            if back { this.reread_failed_page_lists(); }
+            this.reapply_pending_writes(&key);
+            this.assistant_settle_owner(cx);
+        });
+    }
+
+    /// Marca a próxima pergunta à máquina que não respondeu: uma espera por máquina, guardada nela. Uma descoberta nova a
+    /// cancela.
+    fn retry_assistant_machine(&mut self, key: String, attempt: usize, cx: &mut Context<Self>) {
+        let Some(machine) = self.assistant.machines.iter_mut().find(|m| m.key == key) else { return };
+        machine.retry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(retry_wait(attempt)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.worktree_sources().iter().any(|(source, _, _)| *source == key) { this.ask_assistant_machine(key, attempt + 1, cx) }
+                // Saiu da lista de máquinas: a descoberta refaz a lista sem ela.
+                else { this.discover_assistant(cx) }
             });
-        }
+        }));
     }
 
     /// Alguma máquina ainda não tem resposta nenhuma.
@@ -810,23 +901,18 @@ impl Hangar {
         let (key, api) = (owner.key.clone(), owner.api.clone());
         run_no_window(&self.runtime, async move { api.server_read(&["assistant"], &[], 8).await }, cx, move |this: &mut Self, result, cx| {
             let is_current_owner = this.assistant.owner.as_deref() == Some(key.as_str());
-            let Ok(value) = result else {
-                if is_current_owner { this.assistant.status_stale = true; }
-                return;
-            };
-            let caps = SettingsCapabilities::from_status_json(&value);
-            let Ok(status) = serde_json::from_value::<Status>(value) else {
-                if is_current_owner { this.assistant.status_stale = true; }
-                return;
-            };
+            let answer = Answer::read(result);
+            // Falhou: a pergunta de sempre decide, avisa na página e repete até ela voltar.
+            let Answer::Ready(status, _) = &answer else { return this.ask_assistant_machine(key, 0, cx) };
             let off = !status.settings.active();
+            let mut back = false;
             if let Some(m) = this.assistant.machines.iter_mut().find(|m| m.key == key) {
-                m.status = Probe::Ready(status);
-                m.capabilities = caps;
+                back = m.misses > 0;
+                m.take_answer(answer);
             }
+            if back { this.reread_failed_page_lists(); }
             this.reapply_pending_writes(&key);
             if !is_current_owner { return; }
-            this.assistant.status_stale = false;
             // Desligada por fora (outra tela, outra máquina): a escolha da dona recomeça.
             if off { this.assistant.owner = None; this.assistant_settle_owner(cx); }
         });
@@ -1358,8 +1444,9 @@ impl Hangar {
             div().min_w_0().flex().items_center().gap(px(4.)).text_color(theme::faint())
                 .child(chrome::small_icon(IconName::Monitor, 12., theme::faint())).child(div().min_w_0().truncate().child(machine))
         });
-        let stale = ready.is_some() && self.assistant.status_stale;
-        let description = if stale { tr("assistant_err_status_stale") } else { tr("assistant_description") };
+        let silence = ready.and_then(|(machine, _)| machine.silence());
+        let stale = silence.is_some();
+        let description = silence.unwrap_or_else(|| tr("assistant_description"));
         let description = div().id("assistant-description").h(px(super::session_description::LINE_HEIGHT)).min_w_0().flex().items_center()
             .text_xs().text_color(if stale { theme::warning() } else { theme::muted() }).child(div().min_w_0().truncate().child(description));
         let chip = ready.map(|_| if beta { chrome::beta_state_chip(state, tr(&format!("beta_chip_{state}")), None) }
@@ -1787,7 +1874,7 @@ impl Hangar {
         let status = Status { machine: "Notebook".into(), settings: Settings { enabled: true, beta: true, ..Settings::default() }, ..Status::default() };
         let api = Api::new("http://127.0.0.1:1", "preview").expect("endereço válido");
         let a = &mut self.assistant;
-        a.machines = vec![Machine { key: "Notebook".into(), label: "Notebook".into(), api, status: Probe::Ready(status), api_level: None,
+        a.machines = vec![Machine { key: "Notebook".into(), label: "Notebook".into(), api, status: Probe::Ready(status), failure: None, misses: 0, retry: None, api_level: None,
             capabilities: SettingsCapabilities::default() }];
         (a.owner, a.beta, a.pending) = (Some("Notebook".into()), true, HashSet::new());
         a.checked = Some((self.connection, self.servers.len()));
@@ -2063,15 +2150,15 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Api, Card, CardBody, CardState, Entry, HashMap, HashSet, Machine, Message, MessageKind, Probe, Settings, SettingsCapabilities, Status, Value, and_list,
+    use super::{Answer, Api, Card, CardBody, CardState, Entry, Failure, HashMap, HashSet, Machine, Message, MessageKind, Probe, SILENT_LIMIT, Settings, SettingsCapabilities, Status, Value, and_list,
         append_after, beta_body, beta_machine, card_open, entries, hangar_preview_parts, known_provider, owner_open_cards, page_fallback, parse_quota, parse_times,
-        resolve_owner, state_text, tr, unreachable_machines};
+        resolve_owner, retry_wait, state_text, tr, unreachable_machines};
     use serde_json::json;
 
     fn machine(key: &str, enabled: bool, beta: bool) -> Machine {
         let status = Status { machine: key.into(), settings: Settings { enabled, beta, ..Settings::default() }, ..Status::default() };
         Machine { key: key.into(), label: key.into(), api: Api::new("http://127.0.0.1:1", "t").expect("endereço válido"), status: Probe::Ready(status),
-            api_level: None, capabilities: SettingsCapabilities::default() }
+            failure: None, misses: 0, retry: None, api_level: None, capabilities: SettingsCapabilities::default() }
     }
 
     #[test]
@@ -2169,6 +2256,105 @@ mod tests {
         let mut failed = machine("Notebook", false, false);
         failed.status = Probe::Failed("sem resposta".into());
         assert_eq!(unreachable_machines(&[machine("Desktop", true, true), failed]), vec!["Notebook (sem resposta)".to_owned()]);
+    }
+
+    #[test]
+    fn a_silent_machine_is_unchecked_only_when_the_last_state_was_off() {
+        let (mut on, mut off) = (machine("Desktop", true, true), machine("Notebook", false, true));
+        assert!(on.take_answer(silent()) && off.take_answer(silent()));
+        assert_eq!(unreachable_machines(&[on, off]), vec!["Notebook (sem resposta)".to_owned()], "a ligada é tentada e diz o próprio erro");
+    }
+
+    fn silent() -> Answer { Answer::Silent { reason: "sem resposta".into(), detail: String::new() } }
+
+    fn answered(enabled: bool, beta: bool) -> Answer {
+        Answer::read(Ok(json!({ "machine": "notebook", "settings": { "enabled": enabled, "beta": beta, "effort": null } })))
+    }
+
+    fn refused(status: Option<u16>) -> Answer { Answer::read(Err(Failure { status, ..Failure::local("network_error") })) }
+
+    #[test]
+    fn answers_tell_a_refusal_from_a_passing_failure() {
+        assert!(matches!(answered(true, true), Answer::Ready(status, caps) if status.settings.active() && caps.effort));
+        assert!(matches!(refused(Some(404)), Answer::Absent));
+        for code in [401, 403, 410] { assert!(matches!(refused(Some(code)), Answer::Refused(_)), "{code}"); }
+        for code in [None, Some(408), Some(429), Some(500), Some(502), Some(503)] {
+            assert!(matches!(refused(code), Answer::Silent { .. }), "{code:?}");
+        }
+        let unreadable = Answer::read(Ok(json!({ "running": "talvez" })));
+        assert!(matches!(unreadable, Answer::Silent { reason, .. } if reason == tr("assistant_err_version")));
+    }
+
+    #[test]
+    fn a_passing_failure_keeps_the_last_state_and_the_owner_until_an_answer() {
+        let none = HashSet::new();
+        let mut m = machine("notebook", true, true);
+        assert!(m.take_answer(silent()), "pergunta de novo");
+        assert!(m.silence().is_some_and(|text| text.contains("notebook (sem resposta)")));
+        assert!(m.status.ready().is_some_and(|s| s.settings.active()));
+        assert_eq!(resolve_owner(std::slice::from_ref(&m), Some("notebook"), &none).as_deref(), Some("notebook"));
+
+        assert!(!m.take_answer(answered(true, true)));
+        assert!(m.silence().is_none(), "voltou: o aviso sai");
+
+        // Desligada numa resposta de verdade, mesmo depois de calada: sai na hora.
+        m.take_answer(silent());
+        assert!(!m.take_answer(answered(false, false)));
+        assert_eq!(resolve_owner(std::slice::from_ref(&m), Some("notebook"), &none), None);
+    }
+
+    #[test]
+    fn a_refusal_or_a_missing_feature_drops_the_last_state_and_stops_asking() {
+        let mut m = machine("notebook", true, true);
+        assert!(!m.take_answer(refused(Some(401))));
+        assert!(matches!(m.status, Probe::Failed(_)) && m.failure.is_none());
+        let mut m = machine("notebook", true, true);
+        assert!(!m.take_answer(refused(Some(404))));
+        assert!(matches!(m.status, Probe::Absent));
+    }
+
+    #[test]
+    fn without_a_previous_answer_the_assistant_shows_up_when_a_retry_succeeds() {
+        let none = HashSet::new();
+        let mut m = machine("notebook", true, true);
+        m.status = Probe::Loading;
+        assert!(m.take_answer(silent()));
+        assert!(matches!(m.status, Probe::Failed(_)));
+        assert_eq!(resolve_owner(std::slice::from_ref(&m), None, &none), None);
+        assert!(m.take_answer(silent()), "segue perguntando");
+        assert!(!m.take_answer(answered(true, true)));
+        assert_eq!(resolve_owner(std::slice::from_ref(&m), None, &none).as_deref(), Some("notebook"));
+    }
+
+    #[test]
+    fn a_silent_owner_gives_way_to_another_active_machine_that_answered() {
+        // As duas ligadas: "a" venceria pelo nome.
+        let mut a = machine("a", true, true);
+        a.take_answer(silent());
+        assert_eq!(resolve_owner(&[a, machine("b", true, true)], Some("a"), &HashSet::new()).as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_machine_silent_for_long_stops_being_the_owner_until_it_answers() {
+        let none = HashSet::new();
+        let owner = |m: &Machine| resolve_owner(std::slice::from_ref(m), Some("notebook"), &none);
+        let mut m = machine("notebook", true, true);
+        for _ in 1..SILENT_LIMIT { assert!(m.take_answer(silent())); }
+        assert_eq!(owner(&m).as_deref(), Some("notebook"), "uma antes do limite ainda vale o último estado");
+
+        assert!(m.take_answer(silent()), "segue perguntando depois do limite");
+        assert!(matches!(&m.status, Probe::Failed(reason) if reason == "sem resposta") && m.silence().is_none());
+        assert_eq!(owner(&m), None);
+
+        assert!(!m.take_answer(answered(true, true)));
+        assert_eq!(owner(&m).as_deref(), Some("notebook"), "respondeu: volta");
+        assert!(m.take_answer(silent()));
+        assert_eq!(owner(&m).as_deref(), Some("notebook"), "a conta recomeça depois de uma resposta");
+    }
+
+    #[test]
+    fn retries_slow_down_to_one_a_minute() {
+        assert_eq!([0, 1, 2, 3, 40].map(|attempt| retry_wait(attempt).as_secs()), [3, 10, 30, 60, 60]);
     }
 
     #[test]

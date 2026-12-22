@@ -15,19 +15,22 @@ use std::time::Duration;
 
 /// O drain do fim de turno pega a entrada em até um quadro; a volta espera isso assentar.
 pub const SETTLE: Duration = Duration::from_millis(1500);
-const BOOT_TRIES: usize = 15;
-const BOOT_RETRY: Duration = Duration::from_secs(2);
+/// Espera entre leituras da lista que falhou: dobra a cada vez, até o teto.
+const RETRY_MIN: Duration = Duration::from_secs(2);
+const RETRY_MAX: Duration = Duration::from_secs(60);
 
 pub trait Host: Send + Sync + 'static {
     fn store(&self) -> Store;
     fn guard<'a>(&'a self, row: &'a SessionRow) -> BoxFuture<'a, Result<(crate::runtime::ingress::IngressPass, SessionRow), &'static str>>;
     fn terminal_live(&self, name: &str) -> Option<crate::runtime::protocol::LiveReceiver>;
-    fn row_by_sid<'a>(&'a self, sid: &'a str) -> BoxFuture<'a, Option<SessionRow>>;
+    /// `Err` = a lista não se leu agora; `Ok(None)` = lida, sem esta sessão.
+    fn row_by_sid<'a>(&'a self, sid: &'a str) -> BoxFuture<'a, Result<Option<SessionRow>, &'static str>>;
     /// A lista inteira; `None` enquanto ela não sabe quem está vivo.
     fn rows(&self) -> BoxFuture<'_, Option<Vec<SessionRow>>>;
     /// A fila entregou algo neste fim de turno (o turno que vem é do texto, não do trabalho).
     fn just_sent<'a>(&'a self, name: &'a str, since: f64) -> BoxFuture<'a, bool>;
-    fn tick(&self, row: SessionRow) -> BoxFuture<'static, ()>;
+    /// `false` = a lista não se leu e nada foi feito: a volta pode ser tentada de novo.
+    fn tick(&self, row: SessionRow) -> BoxFuture<'static, bool>;
     fn automations(&self) -> Result<bool, &'static str>;
     fn deliver<'a>(&'a self, target: &'a str, text: &'a str) -> BoxFuture<'a, Result<(), String>>;
     fn notify(&self, name: &str, status: &str, reason: &str);
@@ -75,38 +78,77 @@ pub struct Watcher<H: Host> {
     pub host: Arc<H>,
     pub settle: Duration,
     pending: Mutex<HashMap<String, tokio::task::AbortHandle>>,
-    inflight: Arc<Mutex<HashSet<String>>>,
+    inflight: Mutex<HashSet<String>>,
+    /// As sessões que já tiveram transição enquanto a subida espera a lista: o turno delas é do evento, não da
+    /// retomada, senão a mesma parada dá duas voltas. `None` depois da subida.
+    turned: Mutex<Option<HashSet<String>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
 impl<H: Host> Watcher<H> {
     pub fn new(host: Arc<H>, settle: Duration) -> Arc<Self> {
-        Arc::new(Self { host, settle, pending: Mutex::default(), inflight: Arc::default() })
+        Arc::new(Self { host, settle, pending: Mutex::default(), inflight: Mutex::default(), turned: Mutex::new(Some(HashSet::new())) })
     }
 
     /// Qualquer transição desarma o fim de turno ainda assentando da mesma sessão.
     pub fn on_event(self: &Arc<Self>, ev: TurnEvent) {
-        if let Some(h) = lock(&self.pending).remove(&ev.sid) { h.abort(); }
-        let state = ev.state.clone();
+        let TurnEvent { sid, state, ts } = ev;
+        if let Some(h) = lock(&self.pending).remove(&sid) { h.abort(); }
+        if let Some(turned) = lock(&self.turned).as_mut() { turned.insert(sid.clone()); }
         match state.as_str() {
-            "awaiting_input" => { let me = self.clone(); tokio::spawn(async move { me.pause(&ev.sid).await }); }
-            "idle" => {
-                let (me, sid) = (self.clone(), ev.sid.clone());
+            "awaiting_input" => {
+                let (me, key) = (self.clone(), sid.clone());
                 let h = tokio::spawn(async move {
-                    tokio::time::sleep(me.settle).await;
-                    if !me.confirmed_idle(&ev.sid).await { return; }
-                    // Daqui em diante a volta não é cancelada no meio.
-                    tokio::spawn(async move { me.idle(ev).await });
+                    let Some(row) = me.listed_row(&sid).await else { return };
+                    tokio::spawn(async move { me.pause(row).await });
                 });
-                lock(&self.pending).insert(sid, h.abort_handle());
+                lock(&self.pending).insert(key, h.abort_handle());
             }
+            "idle" => self.arm(sid, ts),
             _ => {}
         }
     }
 
+    /// O fim de turno da sessão: espera assentar e dá a volta, até ela sair ou outra transição cancelar.
+    fn arm(self: &Arc<Self>, sid: String, ts: f64) {
+        let (me, key) = (self.clone(), sid.clone());
+        let h = tokio::spawn(async move {
+            tokio::time::sleep(me.settle).await;
+            if !me.confirmed_idle(&sid).await { return; }
+            let mut wait = RETRY_MIN;
+            while let Some(row) = me.listed_row(&sid).await {
+                // A volta em si não é cancelada no meio.
+                let turn = { let me = me.clone(); tokio::spawn(async move { me.idle(row, ts).await }) };
+                if !matches!(turn.await, Ok(false)) { return; }
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(RETRY_MAX);
+            }
+        });
+        lock(&self.pending).insert(key, h.abort_handle());
+    }
+
+    /// A linha da sessão. A lista que falhou por um instante não perde o turno: lê de novo enquanto houver loop
+    /// ativo ou vínculo esperando.
+    async fn listed_row(&self, sid: &str) -> Option<SessionRow> {
+        let mut wait = RETRY_MIN;
+        loop {
+            let code = match self.host.row_by_sid(sid).await {
+                Ok(row) => return row,
+                Err(code) => code,
+            };
+            let store = self.host.store();
+            if !store.any_active() && !store.any_chain() { return None; }
+            if wait == RETRY_MIN {
+                self.host.diag("loop.turno_sem_lista", sid, code, "lista indisponível; o turno do loop e do then espera a próxima leitura");
+            }
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(RETRY_MAX);
+        }
+    }
+
     async fn confirmed_idle(&self, sid: &str) -> bool {
-        let Some(row) = self.host.row_by_sid(sid).await else { return false };
+        let Some(row) = self.listed_row(sid).await else { return false };
         if row.provider != "kimi" { return true; }
         let Some(mut live) = self.host.terminal_live(&row.name) else { return false };
         let (mut observed, mut deferred) = (false, false);
@@ -145,8 +187,7 @@ impl<H: Host> Watcher<H> {
         false
     }
 
-    async fn pause(&self, sid: &str) {
-        let Some(row) = self.host.row_by_sid(sid).await else { return };
+    async fn pause(&self, row: SessionRow) {
         let store = self.host.store();
         if !store.get(&row.name).is_some_and(|d| status(&d) == "running") { return; }
         if !self.supports_loop(&row) { return; }
@@ -166,41 +207,50 @@ impl<H: Host> Watcher<H> {
         }
     }
 
-    async fn idle(&self, ev: TurnEvent) {
-        let Some(row) = self.host.row_by_sid(&ev.sid).await else { return };
+    /// `false` só quando a lista não se leu na hora da volta e nada foi feito.
+    async fn idle(&self, row: SessionRow, ts: f64) -> bool {
         let active = self.host.store().get(&row.name).is_some_and(|d| is_active(&d));
-        if active && !self.supports_loop(&row) { return; }
-        if !crate::push::watch::turn_notices(&row.provider) { return; }
+        if active && !self.supports_loop(&row) { return true; }
+        if !crate::push::watch::turn_notices(&row.provider) { return true; }
         if !active {
             fire_chain(&*self.host, &row.name).await;
-            return;
+            return true;
         }
-        if row.provider == "claude" && !self.host.just_sent(&row.name, ev.ts).await { self.schedule(row); }
+        row.provider != "claude" || self.host.just_sent(&row.name, ts).await || self.tick(row).await
     }
 
     /// Uma volta em voo por sessão.
-    pub fn schedule(&self, row: SessionRow) {
-        if !self.supports_loop(&row) { return; }
-        if !lock(&self.inflight).insert(row.name.clone()) { return; }
-        let (inflight, name, work) = (self.inflight.clone(), row.name.clone(), self.host.tick(row));
-        tokio::spawn(async move {
-            work.await;
-            lock(&inflight).remove(&name);
-        });
+    async fn tick(&self, row: SessionRow) -> bool {
+        let name = row.name.clone();
+        if !lock(&self.inflight).insert(name.clone()) { return true; }
+        let done = self.host.tick(row).await;
+        lock(&self.inflight).remove(&name);
+        done
     }
 
     /// Os loops ativos depois do reinício: sessão sumida falha e avisa; parada ganha a volta.
-    pub async fn boot(&self, tries: usize, retry: Duration) {
-        let mut rows = None;
-        for attempt in 0..tries {
-            if attempt > 0 { tokio::time::sleep(retry).await; }
-            rows = self.host.rows().await;
-            if rows.is_some() { break; }
+    pub async fn boot(self: &Arc<Self>) {
+        if let Some(rows) = self.boot_rows().await { self.resume(rows).await; }
+        *lock(&self.turned) = None;
+    }
+
+    /// A lista da subida, lida até sair enquanto houver loop ativo a retomar.
+    async fn boot_rows(&self) -> Option<Vec<SessionRow>> {
+        let mut wait = RETRY_MIN;
+        while self.host.store().any_active() {
+            if let Some(rows) = self.host.rows().await { return Some(rows); }
+            let next = (wait * 2).min(RETRY_MAX);
+            // A subida normal leva alguns segundos para ter lista: só a demora vai ao diário, uma vez.
+            if next == RETRY_MAX && wait != RETRY_MAX {
+                self.host.diag("loop.boot_resume_falhou", "loops", "list_unavailable", "lista indisponível na subida; a retomada dos loops espera a próxima leitura");
+            }
+            tokio::time::sleep(wait).await;
+            wait = next;
         }
-        let Some(rows) = rows else {
-            self.host.diag("loop.boot_resume_falhou", "loops", "list_unavailable", "lista indisponível na subida; loops ativos sem retomar");
-            return;
-        };
+        None
+    }
+
+    async fn resume(self: &Arc<Self>, rows: Vec<SessionRow>) {
         let live: HashMap<String, SessionRow> = rows.into_iter().map(|r| (super::store::file_stem(&r.name), r)).collect();
         let store = self.host.store();
         for stem in store.stems() {
@@ -216,7 +266,13 @@ impl<H: Host> Watcher<H> {
                 };
                 row.clone()
             };
-            if row.state == "idle" { self.schedule(row); }
+            if row.state != "idle" || !self.supports_loop(&row) { continue; }
+            match key_of(&row) {
+                Some(sid) if lock(&self.turned).as_ref().is_some_and(|turned| turned.contains(&sid)) => {}
+                Some(sid) => self.arm(sid, self.host.now()),
+                // Sem conversa gravada não há transição que a cancele.
+                None => { let me = self.clone(); tokio::spawn(async move { me.tick(row).await }); }
+            }
         }
     }
 }
@@ -251,6 +307,8 @@ where F: std::future::Future<Output = Result<Option<SessionRow>, &'static str>> 
     Ok((pass, row))
 }
 
+const LIST_UNAVAILABLE: &str = "loop_list_unavailable";
+
 /// O servidor de verdade.
 pub struct Live { pub st: Arc<AppState> }
 
@@ -264,23 +322,21 @@ impl Host for Live {
     fn guard<'a>(&'a self, row: &'a SessionRow) -> BoxFuture<'a, Result<(crate::runtime::ingress::IngressPass, SessionRow), &'static str>> {
         Box::pin(async move {
             let runtime = self.st.state.runtime.get().ok_or("runtime_unavailable")?;
-            let current = async { super::fresh_row(&self.st, &row.name).await.map_err(|_| "loop_list_unavailable") };
+            let current = async { super::fresh_row(&self.st, &row.name).await.map_err(|_| LIST_UNAVAILABLE) };
             enter_tick(runtime.ingress(), row, current).await
         })
     }
-    fn row_by_sid<'a>(&'a self, sid: &'a str) -> BoxFuture<'a, Option<SessionRow>> {
+    fn row_by_sid<'a>(&'a self, sid: &'a str) -> BoxFuture<'a, Result<Option<SessionRow>, &'static str>> {
         Box::pin(async move {
+            let mut unknown = false;
             for fresh in [false, true] {
-                let produced = match if fresh { self.st.list.refresh().await } else { self.st.list.snapshot().await } {
-                    Ok(produced) => produced,
-                    Err(e) => {
-                        self.diag("loop.turno_sem_lista", sid, e.code, "lista indisponível; fim de turno do loop e do then perdido");
-                        return None;
-                    }
-                };
-                if let Some(row) = produced.rows.iter().find(|r| key_of(r).as_deref() == Some(sid)) { return Some(row.clone()); }
+                let read = if fresh { self.st.list.refresh().await } else { self.st.list.snapshot().await };
+                let produced = read.map_err(|e| e.code)?;
+                if let Some(row) = produced.rows.iter().find(|r| key_of(r).as_deref() == Some(sid)) { return Ok(Some(row.clone())); }
+                unknown = produced.facts.unknown;
             }
-            None
+            // Sem os fatos, sessão viva pode faltar: a ausência não vale.
+            if unknown { Err("list_facts_unknown") } else { Ok(None) }
         })
     }
     fn rows(&self) -> BoxFuture<'_, Option<Vec<SessionRow>>> {
@@ -299,7 +355,7 @@ impl Host for Live {
             rows.iter().any(|r| ["claimed_ts", "dispatched_ts"].iter().any(|k| r[*k].as_f64().is_some_and(|t| t >= since - 1.0)))
         })
     }
-    fn tick(&self, row: SessionRow) -> BoxFuture<'static, ()> {
+    fn tick(&self, row: SessionRow) -> BoxFuture<'static, bool> {
         let st = self.st.clone();
         Box::pin(async move {
             let name = row.name.clone();
@@ -308,7 +364,7 @@ impl Host for Live {
                 Ok(guarded) => guarded,
                 Err(code) => {
                     st.diag.report("loop.tick_refused", &name, code, "tique recusado; vínculo preservado");
-                    return;
+                    return code != LIST_UNAVAILABLE;
                 }
             };
             let env = super::Live { st: st.clone(), row, pass };
@@ -317,6 +373,7 @@ impl Host for Live {
                     .map_or_else(|| format!("{:?}", e.kind()), |error| error.0.into());
                 st.diag.report("loop.tick_failed", &name, &code, "volta do loop interrompida; trabalho preservado");
             }
+            true
         })
     }
     fn automations(&self) -> Result<bool, &'static str> { super::automations(&self.st) }
@@ -353,7 +410,7 @@ pub fn start(st: Arc<AppState>) -> Vec<tokio::task::JoinHandle<()>> {
             }
         }
     });
-    let boot = tokio::spawn(async move { watcher.boot(BOOT_TRIES, BOOT_RETRY).await });
+    let boot = tokio::spawn(async move { watcher.boot().await });
     vec![events, boot]
 }
 

@@ -2,7 +2,7 @@ import { memo } from 'react';
 import { MenuView } from '@react-native-menu/menu';
 import { Pressable, Switch, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { basename, providerName, intlLocale, type ScheduledTask, type TaskSchedule } from '@hangar/core';
+import { basename, providerName, intlLocale, unreadableTaskDetail, type ScheduledTask, type TaskSchedule, type UnreadableTask } from '@hangar/core';
 import { Icon, type IconName } from '../../ui/Icon';
 import { useSettingsColors } from '../config/colors';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -63,6 +63,22 @@ export const TaskRow = memo(function TaskRow({ task, timezone, machine, disabled
     {task.last_session ? <Pressable disabled={!onOpen || disabled} onPress={() => onOpen?.(task, at)} accessibilityRole="button" style={styles.open}>
       <Text style={[styles.detail, { color: c.accentText }]}>{m.scheduled_last_session()}</Text><Icon name="ExternalLink" size={14} color={c.accentText} />
     </Pressable> : null}
+  </View>;
+});
+/** Tarefa que o servidor não consegue ler: diz qual é e por quê, e só oferece apagar. */
+export const UnreadableTaskRow = memo(function UnreadableTaskRow({ row, machine, disabled, onDelete }: {
+  row: UnreadableTask; machine?: TaskMachine; disabled?: boolean; onDelete: (row: UnreadableTask, machine: string) => void;
+}) {
+  const c = useSettingsColors();
+  return <View style={styles.row}>
+    <View style={styles.heading}>
+      <View style={styles.nameButton}><Text style={[styles.name, { color: c.text }]}>{m.scheduled_unreadable()}</Text></View>
+      <Pressable accessibilityRole="button" accessibilityLabel={`${m.scheduled_delete()}: ${row.name ?? row.id}`} disabled={disabled} onPress={() => onDelete(row, machine?.id ?? '')} style={styles.action}>
+        <Icon name="Trash2" size={21} color={c.muted} />
+      </Pressable>
+    </View>
+    {machine ? <View style={styles.meta}><Icon name={machine.icon} size={14} color={machine.color} /><Text style={[styles.detail, { color: c.muted }]} numberOfLines={1}>{machine.label}</Text></View> : null}
+    <Text selectable style={[styles.detail, { color: c.muted }]}>{unreadableTaskDetail(row)}</Text>
   </View>;
 });
 const styles = StyleSheet.create((theme) => ({

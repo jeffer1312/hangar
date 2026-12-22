@@ -1,12 +1,14 @@
 //! A publicação troca as referências em uma transação. Os dois conjuntos
 //! compartilham vetores somente quando o perfil e o texto coincidem.
 
+use std::collections::HashSet;
+
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::Error;
 use crate::store::Store;
 
-use super::source::{Manifest, Part};
+use super::source::{Manifest, Part, Skipped};
 use super::{PROFILE, Plan};
 
 pub(super) const FILE: &str = "vectors.sqlite3";
@@ -22,6 +24,10 @@ const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS vectors(
         profile TEXT NOT NULL, hash TEXT NOT NULL, value BLOB NOT NULL, PRIMARY KEY(profile,hash)
     );
+    CREATE TABLE IF NOT EXISTS skipped(
+        profile TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, hash TEXT NOT NULL,
+        status INTEGER NOT NULL, PRIMARY KEY(profile,id,revision,hash)
+    ) WITHOUT ROWID;
 ";
 
 pub(super) fn open(store: &Store, create: bool) -> Result<Connection, Error> {
@@ -92,7 +98,32 @@ pub(super) fn prepare(db: &Connection, stamp: &str, manifest: &Manifest) -> Resu
             part.bytes as i64
         ])?;
     }
+    // Nota editada ou apagada: a recusa era do texto antigo.
+    for (id, revision, hash) in skipped(db)?.difference(&manifest.skipped) {
+        db.execute(
+            "DELETE FROM skipped WHERE profile=? AND id=? AND revision=? AND hash=?",
+            params![PROFILE, id, *revision as i64, hash],
+        )?;
+    }
     prune(db)
+}
+
+/// Os trechos que o provedor recusou sozinhos, na revisão em que foram recusados.
+pub(super) fn skipped(db: &Connection) -> Result<HashSet<Skipped>, Error> {
+    let mut statement = db.prepare("SELECT id,revision,hash FROM skipped WHERE profile=?")?;
+    let rows = statement.query_map([PROFILE], |row| {
+        let key: Skipped = (row.get(0)?, row.get::<_, i64>(1)? as u64, row.get(2)?);
+        Ok(key)
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub(super) fn skip(db: &Connection, part: &Skipped, status: u16) -> Result<(), Error> {
+    db.execute(
+        "INSERT OR REPLACE INTO skipped VALUES(?, ?, ?, ?, ?)",
+        params![PROFILE, part.0, part.1 as i64, part.2, status],
+    )?;
+    Ok(())
 }
 
 pub(super) fn pending(db: &Connection, store: &Store) -> Result<Plan, Error> {
@@ -108,7 +139,7 @@ pub(super) fn pending(db: &Connection, store: &Store) -> Result<Plan, Error> {
          ) ORDER BY p.id,p.position",
     )?;
     let mut rows = statement.query([PROFILE])?;
-    let mut missing = std::collections::HashSet::new();
+    let mut missing = HashSet::new();
     let mut pending_bytes = 0;
     let mut batch = Vec::new();
     while let Some(row) = rows.next()? {

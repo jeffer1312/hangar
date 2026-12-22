@@ -47,6 +47,17 @@ pub enum CommitOutcome {
     Skipped,
 }
 
+/// O que fazer com o lote depois de uma resposta inválida.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Rejection {
+    /// O mesmo lote ainda tem outra tentativa.
+    Retry,
+    /// O lote parcial só volta quando chegarem eventos novos.
+    WaitForEvents,
+    /// O lote cheio nunca mudaria: quem chama segue com [`Capture::pass`].
+    PassOver,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
@@ -353,7 +364,7 @@ impl Capture {
         }
     }
 
-    // Uma resposta inválida não deve consumir cota de novo pelo mesmo lote após reinício.
+    // Resposta inválida consome cota no máximo duas vezes pelo mesmo lote, também após reinício.
     fn rejection(&self, dir: &Path) -> Result<(std::path::PathBuf, String), Error> {
         let folder = dir.join("memory/rejected");
         let path = folder.join(&self.key_hash);
@@ -363,7 +374,8 @@ impl Capture {
         let data = json!([
             self.conversation,
             self.revision,
-            self.observed,
+            // No lote cheio, o que chega depois não muda o que o modelo leu.
+            self.events.last().map(|event| &event.id),
             self.events.first().map(|event| &event.id)
         ]);
         Ok((path, fingerprint(data.to_string().as_bytes())))
@@ -380,13 +392,110 @@ impl Capture {
         }
     }
 
+    /// O lote não aceita mais eventos: o que chegar fica para o seguinte.
+    pub fn full(&self) -> bool {
+        self.more
+    }
+
+    /// Conta a resposta inválida e diz o destino do lote.
+    ///
     /// # Errors
-    /// Propaga falhas de persistência da marca de resposta inválida.
-    pub fn reject(&self, dir: &Path) -> Result<(), Error> {
+    /// Propaga falhas de leitura e de persistência da marca de resposta inválida.
+    pub fn reject(&self, dir: &Path) -> Result<Rejection, Error> {
         let (path, stamp) = self.rejection(dir)?;
+        let first = format!("{stamp}:1");
+        let again = match std::fs::read(&path) {
+            Ok(bytes) => bytes != first.as_bytes() && bytes != stamp.as_bytes(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+            Err(err) => return Err(err.into()),
+        };
+        let (verdict, mark) = match (again, self.more) {
+            (true, _) => (Rejection::Retry, first),
+            (false, false) => (Rejection::WaitForEvents, stamp),
+            (false, true) => return Ok(Rejection::PassOver),
+        };
         std::fs::create_dir_all(dir.join("memory/rejected"))?;
-        atomic_write(&path, stamp.as_bytes())?;
-        Ok(())
+        atomic_write(&path, mark.as_bytes())?;
+        Ok(verdict)
+    }
+
+    /// Segue para depois do lote sem resumi-lo, como no lote trivial.
+    ///
+    /// # Errors
+    /// Recusa revisão concorrente e propaga falhas de armazenamento.
+    pub fn pass(
+        &self,
+        store: &Store,
+        dir: &Path,
+        since: u64,
+        provider: &str,
+        conversation: &str,
+    ) -> Result<(), Error> {
+        let Some((first, last)) = self.unsaved(store, provider, conversation)? else {
+            return Ok(());
+        };
+        match self.carry(store, provider, conversation, first, last)? {
+            CommitOutcome::Saved => Ok(()),
+            CommitOutcome::Skipped => self.skip(dir, since, provider, conversation),
+        }
+    }
+
+    /// Primeiro e último evento do lote; `None` quando a nota já confirma este intervalo.
+    fn unsaved(
+        &self,
+        store: &Store,
+        provider: &str,
+        conversation: &str,
+    ) -> Result<Option<(&Event, &Event)>, Error> {
+        let first = self.events.first().ok_or(Error::Invalid)?;
+        let last = self.events.last().ok_or(Error::Invalid)?;
+        let current = Self::read_current(store, &self.id)?;
+        if current.as_ref().is_some_and(|(_, evidence)| {
+            evidence.last == last.id
+                && evidence.conversation == conversation
+                && evidence.provider == provider
+        }) {
+            return Ok(None);
+        }
+        if current.map_or(0, |(note, _)| note.revision) != self.revision {
+            return Err(Error::Conflict);
+        }
+        if conversation.is_empty() || conversation.len() > 256 {
+            return Err(Error::Invalid);
+        }
+        Ok(Some((first, last)))
+    }
+
+    /// Avança a posição conservando o texto do resumo; sem resumo ainda, não cria nota vazia.
+    fn carry(
+        &self,
+        store: &Store,
+        provider: &str,
+        conversation: &str,
+        first: &Event,
+        last: &Event,
+    ) -> Result<CommitOutcome, Error> {
+        if self.revision == 0 || self.previous.trim().is_empty() {
+            return Ok(CommitOutcome::Skipped);
+        }
+        let evidence = Evidence {
+            provider: provider.into(),
+            conversation: conversation.into(),
+            first: first.id.clone(),
+            last: last.id.clone(),
+            sources: vec![last.source.clone()],
+        };
+        store.save(Draft {
+            id: Some(self.id.clone()),
+            expected_revision: self.revision,
+            title: self.title.clone(),
+            body: self.previous.clone(),
+            pinned: self.pinned,
+            kind: Kind::Summary,
+            evidence: Some(serde_json::to_string(&evidence).map_err(|_| Error::Invalid)?),
+            ..Default::default()
+        })?;
+        Ok(CommitOutcome::Saved)
     }
 
     fn skipped_path(&self, dir: &Path) -> Result<std::path::PathBuf, Error> {
@@ -516,7 +625,8 @@ impl Capture {
     /// não merece criar nota vazia. O conhecimento durável sai na revisão ([`Review`]).
     ///
     /// # Errors
-    /// Recusa resposta sem fonte, revisão concorrente, exclusão ou falha de armazenamento.
+    /// Recusa resposta sem fonte, revisão concorrente, exclusão ou falha de armazenamento; a nota
+    /// ilegível de uma decisão só deixa de fora a decisão dela.
     pub fn commit_outcome(
         &self,
         store: &Store,
@@ -524,46 +634,13 @@ impl Capture {
         conversation: &str,
         output: &str,
     ) -> Result<CommitOutcome, Error> {
-        let first = self.events.first().ok_or(Error::Invalid)?;
-        let last = self.events.last().ok_or(Error::Invalid)?;
-        let current = Self::read_current(store, &self.id)?;
-        if current.as_ref().is_some_and(|(_, evidence)| {
-            evidence.last == last.id
-                && evidence.conversation == conversation
-                && evidence.provider == provider
-        }) {
+        let Some((first, last)) = self.unsaved(store, provider, conversation)? else {
             return Ok(CommitOutcome::Saved);
-        }
-        if current.map_or(0, |(note, _)| note.revision) != self.revision {
-            return Err(Error::Conflict);
-        }
+        };
         let cleaned_json = extract_json_object(output);
         let reply: Reply = serde_json::from_str(cleaned_json).map_err(|_| Error::Invalid)?;
-        if conversation.is_empty() || conversation.len() > 256 {
-            return Err(Error::Invalid);
-        }
         if reply.skip && reply.decisions.is_empty() {
-            if self.revision == 0 || self.previous.trim().is_empty() {
-                return Ok(CommitOutcome::Skipped);
-            }
-            let evidence = Evidence {
-                provider: provider.into(),
-                conversation: conversation.into(),
-                first: first.id.clone(),
-                last: last.id.clone(),
-                sources: vec![last.source.clone()],
-            };
-            store.save(Draft {
-                id: Some(self.id.clone()),
-                expected_revision: self.revision,
-                title: self.title.clone(),
-                body: self.previous.clone(),
-                pinned: self.pinned,
-                kind: Kind::Summary,
-                evidence: Some(serde_json::to_string(&evidence).map_err(|_| Error::Invalid)?),
-                ..Default::default()
-            })?;
-            return Ok(CommitOutcome::Saved);
+            return self.carry(store, provider, conversation, first, last);
         }
         if reply.summary.trim().is_empty()
             || reply.summary.len() > 32_000
@@ -618,6 +695,7 @@ impl Capture {
         }
         let mut body = scrub(&reply.summary).into_owned();
         let mut linked_ids: Vec<(String, String)> = Vec::new();
+        let mut unreadable = 0_usize;
         for (id, event) in decisions {
             if store.is_deleted(&id)? {
                 continue;
@@ -638,9 +716,23 @@ impl Capture {
                 }
                 Ok(existing) if existing.kind == Kind::Decision && existing.body == event.text => {}
                 Ok(_) => return Err(Error::Conflict),
-                Err(error) => return Err(error),
+                Err(error) => {
+                    if !store.is_unreadable(&id)? {
+                        return Err(error);
+                    }
+                    unreadable += 1;
+                    continue;
+                }
             }
             linked_ids.push((id, decision_title));
+        }
+        if unreadable > 0 {
+            tracing::info!(
+                code = "memory_review_skipped",
+                reason = "unreadable",
+                count = unreadable,
+                "decisões do resumo ficaram de fora"
+            );
         }
         for (id, title) in linked_ids {
             let href = relative_link(&self.id, &id);
@@ -717,8 +809,8 @@ struct Prepared {
 /// Sem fonte nos eventos, a entrada só vale com a evidência do resumo (`fallback`).
 ///
 /// # Errors
-/// Propaga exclusão ilegível e falhas de armazenamento; a gravação recusada de uma entrada só a
-/// deixa de fora.
+/// Propaga exclusão ilegível e falhas de armazenamento; a nota ilegível e a gravação recusada só
+/// deixam de fora a entrada delas.
 fn write_entries(
     store: &Store,
     hints: &[ExistingHint],
@@ -930,7 +1022,19 @@ fn write_entries(
                 written.skip("summary");
                 continue;
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                if !store.is_unreadable(&entry_id)? {
+                    return Err(error);
+                }
+                tracing::warn!(
+                    code = "memory_review_skipped",
+                    reason = "unreadable",
+                    note = %entry_id,
+                    "a nota que a revisão ia atualizar não pode ser lida"
+                );
+                written.skip("unreadable");
+                continue;
+            }
         };
         match store.save(draft) {
             Ok(_) => written.saved += 1,

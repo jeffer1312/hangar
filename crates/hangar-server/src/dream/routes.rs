@@ -385,10 +385,11 @@ async fn status(st: &Arc<AppState>) -> Response {
         });
         let dir = st.hangar_dir.clone();
         return match tokio::task::spawn_blocking(move || {
-            private::status(&dir, memory.generation, &state, &config, &me).map(|projects| (state,projects))
+            private::status(&private::COUNTS, private::STATUS_WAIT, &dir, memory.generation, &state, &config, &me).map(|projects| (state,projects))
         }).await {
             Ok(Ok((state,projects))) => status_response(state,projects,false,cap),
-            _ => failure("dream_io"),
+            Ok(Err(e)) => failure(&e),
+            Err(_) => failure("dream_io"),
         };
     }
     let index = st.search.path().to_owned();
@@ -773,7 +774,12 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
                 return Err("dream_running: uma rodada está em andamento".to_owned());
             }
             let mut results = Vec::new();
-            for record in records.iter().filter(|r| wanted.as_deref().is_none_or(|p| p == r.project)) {
+            // Na rodada inteira, projeto em que ela não gravou nada não tem o que voltar nem é falha.
+            let undoable = |r: &round::RunRecord| match wanted.as_deref() {
+                Some(project) => project == r.project,
+                None => r.places.iter().any(|place| !place.after.is_empty()),
+            };
+            for record in records.iter().filter(|r| undoable(r)) {
                 // As notas que o Desfazer apagou levam o uso junto.
                 let result = load_state(&app)
                     .and_then(|state| private::undo(&app.hangar_dir, memory.generation, record, &state))
@@ -871,6 +877,12 @@ pub(in crate::dream) fn reread_restored(app: &AppState, restored: &[round::RunRe
     }
     for key in restored.iter().flat_map(|r| &r.swept).filter(|key| !gone(key)) {
         state.swept.remove(key);
+    }
+    for (key, before) in restored.iter().flat_map(|r| &r.dropped_before).filter(|(key, _)| !gone(key)) {
+        match before {
+            Some(count) => state.dropped.insert(key.clone(), *count),
+            None => state.dropped.remove(key),
+        };
     }
     for record in restored.iter().filter(|record| !gone(&record.project)) {
         let entry = state.projects.entry(record.project.clone()).or_default();

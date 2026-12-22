@@ -1,4 +1,7 @@
 import { defineConfig } from 'vitest/config';
+
+// Fora do UTC do CI, esquecer a conversão para o horário local reprova o teste.
+process.env.TZ = 'America/Sao_Paulo';
 export default defineConfig({
   test: {
     // Um fork por núcleo (o padrão do vitest) com mais de uma suíte rodando ao mesmo tempo

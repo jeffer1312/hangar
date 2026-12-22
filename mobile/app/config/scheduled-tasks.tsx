@@ -2,15 +2,15 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import { Alert, RefreshControl } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
-import { createScheduledTask, deleteScheduledTask, getScheduledTasks, machineLabel, reuseUnchangedTasks, runScheduledTask, serverColor, setScheduledTaskEnabled, tagHex, updateScheduledTask,
-  type ScheduledTask, type ScheduledTaskInput, type ScheduledTasksList, type Server } from '@hangar/core';
+import { createScheduledTask, deleteScheduledTask, deleteUnreadableTask, getScheduledTasks, machineLabel, reuseUnchangedTasks, runScheduledTask, serverColor, setScheduledTaskEnabled, tagHex, updateScheduledTask,
+  type ScheduledTask, type ScheduledTaskInput, type ScheduledTasksList, type Server, type UnreadableTask } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { Segmented } from '../../src/features/config/Segmented';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { MachineGroup, MachineHelp, MachineRow } from '../../src/features/machines/MachineRows';
 import { Notice } from '../../src/features/machines/parts';
 import { SettingRow } from '../../src/features/create/SettingRow';
-import { TaskRow, type TaskMachine } from '../../src/features/scheduledTasks/TaskRow';
+import { TaskRow, UnreadableTaskRow, type TaskMachine } from '../../src/features/scheduledTasks/TaskRow';
 import { TaskEditor } from '../../src/features/scheduledTasks/TaskEditor';
 import { scheduledError } from '../../src/features/scheduledTasks/errors';
 import { MACHINE_ICON_NAME } from '../../src/features/tags/tagVisuals';
@@ -81,10 +81,12 @@ export default function ScheduledTasks() {
   const editTask = useCallback((task: ScheduledTask, serverId: string) => setEditor({ task, serverId }), []);
   const runTask = useCallback((task: ScheduledTask, serverId: string) => void act(serverId, (s) => runScheduledTask(s, task.id), m.scheduled_run_started()), [act]);
   const toggleTask = useCallback((task: ScheduledTask, serverId: string) => void act(serverId, (s) => setScheduledTaskEnabled(s, task.id, task.revision, !task.enabled)), [act]);
-  const removeTask = useCallback((task: ScheduledTask, serverId: string) => Alert.alert(m.scheduled_delete_title(), m.scheduled_delete_body(), [
+  const confirmDelete = useCallback((serverId: string, remove: (server: Server) => Promise<unknown>) => Alert.alert(m.scheduled_delete_title(), m.scheduled_delete_body(), [
     { text: m.scheduled_keep(), style: 'cancel' },
-    { text: m.scheduled_confirm_delete(), style: 'destructive', onPress: () => void act(serverId, (s) => deleteScheduledTask(s, task.id, task.revision), m.scheduled_deleted()) },
+    { text: m.scheduled_confirm_delete(), style: 'destructive', onPress: () => void act(serverId, remove, m.scheduled_deleted()) },
   ]), [act]);
+  const removeTask = useCallback((task: ScheduledTask, serverId: string) => confirmDelete(serverId, (s) => deleteScheduledTask(s, task.id, task.revision)), [confirmDelete]);
+  const removeUnreadable = useCallback((row: UnreadableTask, serverId: string) => confirmDelete(serverId, (s) => deleteUnreadableTask(s, row.id)), [confirmDelete]);
   const openTask = useCallback((task: ScheduledTask, serverId: string) => {
     if (task.last_session) router.push(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(task.last_session)}` as never);
   }, [router]);
@@ -128,6 +130,8 @@ export default function ScheduledTasks() {
   const rows = ready.flatMap(({ server, slot }) => slot.data!.tasks
     .filter((task) => filter === 'all' || (filter === 'on' ? task.enabled : !task.enabled))
     .map((task) => ({ server, task, timezone: slot.data!.timezone })));
+  // Não se sabe se a ilegível está ativa ou pausada: só entra em "Todas".
+  const unreadable = filter === 'all' ? ready.flatMap(({ server, slot }) => (slot.data!.unreadable ?? []).map((row) => ({ server, row }))) : [];
   // Tarefa nova nasce na máquina do filtro, senão na ativa, senão na primeira que respondeu.
   const newOn = [machineFilter, activeId, ...servers.map((s) => s.id)].find((id) => id && byId(id) && slots[id]?.data);
   const label = (s: Server) => machines.get(s.id)?.label ?? s.label;
@@ -152,9 +156,10 @@ export default function ScheduledTasks() {
       <MachineGroup><MachineRow title={m.scheduled_retry()} description={slot.error} action disabled={busy || slot.loading} onPress={() => void load(server)} /></MachineGroup>
     </Fragment>)}
     {loading && !ready.length && !failed.length ? <InfoNotice text={m.scheduled_loading()} />
-      : ready.length && !rows.length ? <InfoNotice text={`${m.scheduled_empty()} · ${m.scheduled_empty_hint()}`} /> : null}
-    {rows.length ? <MachineGroup>{rows.map(({ server, task, timezone }) => <TaskRow key={`${server.id}:${task.id}`} task={task} timezone={timezone}
-      machine={machines.get(server.id)} disabled={busy} onEdit={editTask} onRun={runTask} onDelete={removeTask} onToggle={toggleTask} onOpen={openTask} />)}</MachineGroup> : null}
+      : ready.length && !rows.length && !unreadable.length ? <InfoNotice text={`${m.scheduled_empty()} · ${m.scheduled_empty_hint()}`} /> : null}
+    {rows.length || unreadable.length ? <MachineGroup>{rows.map(({ server, task, timezone }) => <TaskRow key={`${server.id}:${task.id}`} task={task} timezone={timezone}
+      machine={machines.get(server.id)} disabled={busy} onEdit={editTask} onRun={runTask} onDelete={removeTask} onToggle={toggleTask} onOpen={openTask} />)}
+      {unreadable.map(({ server, row }) => <UnreadableTaskRow key={`${server.id}:${row.id}`} row={row} machine={machines.get(server.id)} disabled={busy} onDelete={removeUnreadable} />)}</MachineGroup> : null}
     <MachineHelp>{m.scheduled_runs_closed()}</MachineHelp>
   </Pagina>;
 }

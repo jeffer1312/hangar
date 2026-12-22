@@ -190,6 +190,9 @@ pub(crate) enum IntegrationStatus {
     AuthExpired,
     Disabled,
     Error,
+    /// Estado de um servidor mais novo: a integração aparece com ele por dizer, sem derrubar a lista.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -278,7 +281,7 @@ impl IntegrationItem {
         match self.status {
             IntegrationStatus::AuthExpired | IntegrationStatus::Error => true,
             IntegrationStatus::AuthRequired => self.last_error.as_deref().is_some_and(|err| !err.trim().is_empty()),
-            IntegrationStatus::Ready | IntegrationStatus::Disabled => false,
+            IntegrationStatus::Ready | IntegrationStatus::Disabled | IntegrationStatus::Unknown => false,
         }
     }
 
@@ -316,13 +319,40 @@ impl IntegrationItem {
     }
 }
 
+/// Lê os itens um a um: o ilegível sai com o próprio id e o motivo, sem levar os outros.
+fn split_readable<T: serde::de::DeserializeOwned>(list: Vec<Value>) -> (Vec<T>, Vec<String>) {
+    let (mut read, mut skipped) = (Vec::new(), Vec::new());
+    for value in list {
+        let id = ["id", "server_id", "name"].into_iter().find_map(|field| value.get(field)?.as_str()).unwrap_or("?").to_owned();
+        match serde_json::from_value(value) {
+            Ok(item) => read.push(item),
+            Err(error) => skipped.push(format!("{id}: {error}")),
+        }
+    }
+    (read, skipped)
+}
+
+/// As integrações que esta versão do app não lê, para a página dizer quais faltam na lista.
+fn left_out(response: &Value) -> Vec<String> {
+    split_readable::<IntegrationItem>(response["integrations"].as_array().cloned().unwrap_or_default()).1
+}
+
+/// `split_readable` como leitor de campo; o que ficou de fora vai ao diário do app.
+fn each_readable<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(deserializer: D) -> Result<Vec<T>, D::Error> {
+    let (read, skipped) = split_readable(Vec::deserialize(deserializer)?);
+    for item in skipped { crate::log_line(&format!("integrations: item skipped, unreadable: {item}")); }
+    Ok(read)
+}
+
 #[derive(Deserialize)]
 struct IntegrationsListResponse {
+    #[serde(deserialize_with = "each_readable")]
     integrations: Vec<IntegrationItem>,
 }
 
 #[derive(Deserialize)]
 struct CatalogResponse {
+    #[serde(deserialize_with = "each_readable")]
     presets: Vec<CatalogPreset>,
 }
 
@@ -535,6 +565,8 @@ pub(super) struct IntegrationsPage {
     tools_seq: HashMap<String, u64>,
     handoff_seq: u64,
     items: Option<Result<Vec<IntegrationItem>, String>>,
+    /// As que vieram na última lista e o app não soube ler, com o motivo.
+    left_out: Vec<String>,
     catalog: Option<Result<Vec<CatalogPreset>, String>>,
     tools: HashMap<String, Vec<ToolSummary>>,
     tools_errors: HashMap<String, String>,
@@ -674,6 +706,7 @@ impl IntegrationsPage {
             tools_seq: HashMap::new(),
             handoff_seq: 0,
             items: None,
+            left_out: Vec::new(),
             catalog: None,
             tools: HashMap::new(),
             tools_errors: HashMap::new(),
@@ -729,6 +762,7 @@ impl IntegrationsPage {
                 if seq != this.seq {
                     return;
                 }
+                if let Ok(response) = &result { this.left_out = left_out(response); }
                 let parsed = result
                     .map_err(|e| integrations_failure(&e))
                     .and_then(|v| {
@@ -868,6 +902,7 @@ impl IntegrationsPage {
                 if seq != this.seq {
                     return;
                 }
+                if let Ok(response) = &result { this.left_out = left_out(response); }
                 match result
                     .map_err(|e| integrations_failure(&e))
                     .and_then(|v| {
@@ -3106,7 +3141,7 @@ fn status_dot(status: IntegrationStatus) -> Hsla {
         IntegrationStatus::Ready => theme::success(),
         IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired => theme::warning(),
         IntegrationStatus::Error => theme::danger(),
-        IntegrationStatus::Disabled => theme::faint(),
+        IntegrationStatus::Disabled | IntegrationStatus::Unknown => theme::faint(),
     }
 }
 
@@ -3117,6 +3152,7 @@ pub(super) fn status_presentation(status: IntegrationStatus) -> (String, Hsla) {
         IntegrationStatus::AuthExpired => (tr_shared("integrations_status_auth_expired", &[]), theme::warning_text()),
         IntegrationStatus::Disabled => (tr_shared("integrations_status_disabled", &[]), theme::muted()),
         IntegrationStatus::Error => (tr_shared("integrations_status_error", &[]), theme::danger_text()),
+        IntegrationStatus::Unknown => (tr_shared("integrations_status_unknown", &[]), theme::muted()),
     }
 }
 
@@ -4638,6 +4674,30 @@ mod tests {
         ]}))
         .expect("catálogo com tipo desconhecido");
         assert_eq!(catalog.presets[0].auth_kind, PresetAuthKind::Unknown);
+    }
+
+    #[test]
+    fn an_unknown_status_shows_as_such_beside_the_others() {
+        let item = |id: &str, status: &str| json!({ "id": id, "name": id, "status": status,
+            "transport": { "kind": "remote_http", "url": "https://x" }, "auth": { "kind": "oauth_dcr" } });
+        let list: IntegrationsListResponse = serde_json::from_value(json!({ "integrations": [item("a", "ready"), item("b", "paused_by_owner"), item("c", "error")] }))
+            .expect("lista com estado desconhecido");
+        let status: Vec<IntegrationStatus> = list.integrations.iter().map(|item| item.status).collect();
+        assert_eq!(status, [IntegrationStatus::Ready, IntegrationStatus::Unknown, IntegrationStatus::Error]);
+        assert!(!list.integrations[1].needs_attention() && !list.integrations[1].is_unknown());
+        assert_eq!(status_presentation(IntegrationStatus::Unknown).0, tr_shared("integrations_status_unknown", &[]));
+    }
+
+    #[test]
+    fn an_unreadable_item_is_skipped_with_its_id_and_the_others_stay() {
+        let good = json!({ "id": "boa", "name": "Boa", "status": "ready", "transport": { "kind": "remote_http", "url": "https://x" }, "auth": { "kind": "none" } });
+        let (read, skipped) = split_readable::<IntegrationItem>(vec![json!({ "id": "torta", "name": "Torta", "status": "ready" }), good, json!(7)]);
+        assert_eq!(read.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), ["boa"]);
+        assert_eq!(skipped.len(), 2);
+        assert!(skipped[0].starts_with("torta: ") && skipped[0].contains("transport"), "{}", skipped[0]);
+        assert!(skipped[1].starts_with("?: "), "{}", skipped[1]);
+        assert_eq!(left_out(&json!({ "integrations": [{ "id": "torta" }] })).len(), 1);
+        assert!(left_out(&json!({})).is_empty());
     }
 
     #[test]

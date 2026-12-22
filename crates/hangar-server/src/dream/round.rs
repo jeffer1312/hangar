@@ -14,7 +14,7 @@ use hangar_dream::memory;
 use hangar_dream::project::sanitize;
 use hangar_dream::render::{self, Header};
 use hangar_dream::run::{self, Auth, Input};
-use hangar_dream::state::{KeyRefusal, Mode, Month, ProjectState, RootEntry, State};
+use hangar_dream::state::{Drops, KeyRefusal, Mode, Month, ProjectState, RootEntry, State};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -74,6 +74,13 @@ pub struct RunRecord {
     /// Marcas de faxina (`State.swept`) que a rodada gravou: o Desfazer as tira.
     #[serde(default)]
     pub swept: Vec<String>,
+    /// `State.dropped` de antes, das notas que a rodada contou: o Desfazer devolve com os cursores.
+    #[serde(default)]
+    pub dropped_before: BTreeMap<String, Option<Drops>>,
+    /// O que a resposta propôs e a conferência recusou, com o motivo: a rodada que só teve recusas não
+    /// grava síntese.
+    #[serde(default)]
+    pub dropped: Vec<String>,
 }
 
 /// Solta a marca de rodada em andamento mesmo se a tarefa cair no meio.
@@ -580,6 +587,8 @@ async fn dream_one(
         last_dream_before: ps.last_dream_at,
         deferred_before: ps.deferred.clone(),
         swept: Vec::new(),
+        dropped_before: BTreeMap::new(),
+        dropped: Vec::new(),
     };
     save_record(ctx.paths, &record)?;
 
