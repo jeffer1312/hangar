@@ -218,6 +218,8 @@ it('mostra bloqueios reais durante a reconexão automática', () => {
   expect(syncProblem('gap')).toBeUndefined();
   expect(syncProblem('key')).toBe(m.memory_sync_key());
   expect(syncProblem('storage')).toBe(m.memory_sync_storage());
+  expect(syncProblem('refused')).toBe(m.memory_sync_refused());
+  expect(syncProblem('approval')).toBe(m.memory_sync_approval());
   expect(syncProblem('offline','capture')).toBe(m.memory_sync_capture());
   expect(syncProblem(null,'peer')).toBe(m.memory_sync_peer());
   expect(syncProblem(null)).toBeUndefined();

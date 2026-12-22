@@ -39,6 +39,8 @@ export function syncProblem(problem: string | null, blocked?: MemoryLink['blocke
     case 'gap': return undefined;
     case 'key': return m.memory_sync_key();
     case 'storage': return m.memory_sync_storage();
+    case 'refused': return m.memory_sync_refused();
+    case 'approval': return m.memory_sync_approval();
     default: return m.memory_sync_failure();
   }
 }

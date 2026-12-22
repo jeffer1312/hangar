@@ -13773,6 +13773,8 @@
   "memory_sync_stop_warning": "Delete all temporary batches on this server? Source machines will need to resend pending changes.",
   "memory_sync_key": "Check this machine's system keychain.",
   "memory_sync_storage": "Could not save changes. Check available disk space.",
+  "memory_sync_refused": "The other machine answered but did not accept this project's notes. It keeps trying on its own.",
+  "memory_sync_approval": "This machine could not read the approval for this link. Notes wait until it can be read again.",
   "memory_sync_failure": "Could not confirm sync. Refresh to check the links.",
   "memory_sync_invalid": "Check the machine and project.",
   "memory_sync_private": "Open the server locally or use a device authorized through Connect.",

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use hangar_core::fs::lock_file;
+use hangar_core::fs::{atomic_write, lock_file};
 use hangar_dream::secrets::scrub;
 
 use crate::Error;
@@ -233,7 +233,8 @@ pub fn page(
 pub struct Unreadable {
     pub id: String,
     /// `not_a_file`, `too_large`, `not_text`, `no_header`, `bad_header`, `revision_mismatch`,
-    /// `folder` (a pasta da nota) ou `io`.
+    /// `folder` (a pasta da nota) ou `io`; na versão recusada de outra máquina, também `bad_id`,
+    /// `bad_content` e `taken`.
     pub reason: String,
 }
 
@@ -255,6 +256,8 @@ pub(crate) enum Reading {
 
 const ABSENT: &str = "absent";
 const MISMATCH: &str = "revision_mismatch";
+/// Defeitos em que não há um arquivo que se possa tirar do lugar.
+const IMMOVABLE: [&str; 3] = ["io", "folder", "not_a_file"];
 
 pub struct LocalSearch {
     pub hits: Vec<SearchHit>,
@@ -339,7 +342,7 @@ impl Store {
                     Some(label) => serde_json::json!({"id": id, "label": label}).to_string(),
                     None => serde_json::json!({"id": id}).to_string(),
                 };
-                let _ = hangar_core::fs::atomic_write(&meta_path, data.as_bytes());
+                let _ = atomic_write(&meta_path, data.as_bytes());
             }
         }
         let path = dir.join(name);
@@ -470,35 +473,70 @@ impl Store {
         Ok(matches!(self.inspect(id)?, Reading::Unreadable(_) | Reading::Missing))
     }
 
-    /// O defeito da nota ilegível que uma versão de outra máquina vai substituir; `None` quando ela
-    /// está boa. Erro quando o arquivo não pode ser movido. Chamar com a trava.
-    pub(crate) fn replaceable(&self, id: &str) -> Result<Option<&'static str>, Error> {
-        match self.inspect(id)? {
-            Reading::Unreadable(fault) if matches!(fault.reason, "io" | "folder" | "not_a_file") => {
-                Err(Error::Unavailable)
-            }
-            Reading::Unreadable(fault) => Ok(Some(fault.reason)),
-            Reading::Note(_) | Reading::Gone | Reading::Missing => Ok(None),
-        }
+    fn fault(&self, id: &str) -> Result<Option<&'static str>, Error> {
+        Ok(match self.inspect(id)? {
+            Reading::Unreadable(fault) => Some(fault.reason),
+            Reading::Note(_) | Reading::Gone | Reading::Missing => None,
+        })
     }
 
-    /// Guarda ao lado o arquivo ilegível que a versão de outra máquina vai substituir: recusá-la
-    /// prenderia a sincronização do projeto inteiro numa nota só. Chamar com a trava.
-    pub(crate) fn set_aside_unreadable(&self, id: &str) -> Result<(), Error> {
-        let Some(reason) = self.replaceable(id)? else {
-            return Ok(());
+    /// O que impede tirar do lugar o arquivo da nota para receber a versão de outra máquina. Chamar
+    /// com a trava.
+    pub(crate) fn obstacle(&self, id: &str) -> Result<Option<&'static str>, Error> {
+        Ok(self.fault(id)?.filter(|reason| IMMOVABLE.contains(reason)))
+    }
+
+    /// Guarda ao lado o arquivo que a versão de outra máquina vai trocar ou apagar quando o texto dele
+    /// só existe ali: ilegível, ou diferente do que está no Git. Chamar com a trava.
+    pub(crate) fn set_aside(&self, id: &str) -> Result<(), Error> {
+        let (kind, reason) = match self.fault(id)? {
+            Some(reason) if IMMOVABLE.contains(&reason) => return Err(Error::Unavailable),
+            Some(reason) => ("unreadable", reason),
+            None if self.only_on_disk(id)? => ("edited", "edited"),
+            None => return Ok(()),
         };
-        let copy = format!("{id}.md.unreadable-{}", hangar_core::ids::random_hex(4));
+        let copy = format!("{id}.md.{kind}-{}", hangar_core::ids::random_hex(4));
         fs::rename(self.note_path(id)?, self.root.join(&copy))?;
+        self.warn_aside(id, reason, &copy);
+        Ok(())
+    }
+
+    fn only_on_disk(&self, id: &str) -> Result<bool, Error> {
+        let bytes = match fs::read(self.note_path(id)?) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        let Some(revision) = git::revisions(&self.root, id)?.first().copied() else {
+            return Ok(true);
+        };
+        // Sem conseguir comparar, uma cópia a mais não perde nada.
+        Ok(git::read_blob(&self.root, id, revision).map_or(true, |text| text.as_bytes() != bytes))
+    }
+
+    /// Guarda ao lado a versão recebida cujo lugar já foi tomado. O nome se repete a cada retomada.
+    pub(crate) fn keep_received(&self, note: &Note) -> Result<(), Error> {
+        let path = self.note_path(&note.id)?;
+        if let Some(parent) = path.parent() {
+            private_directory(parent)?;
+        }
+        let copy = format!("{}.md.received-r{}", note.id, note.revision);
+        let target = self.root.join(&copy);
+        reject_symlink(&target)?;
+        atomic_write(&target, okf::render_note(note)?.as_bytes())?;
+        self.warn_aside(&note.id, "taken", &copy);
+        Ok(())
+    }
+
+    fn warn_aside(&self, id: &str, reason: &str, copy: &str) {
         tracing::warn!(
             code = "memory_note_set_aside",
             project = self.project_id().unwrap_or_default(),
             id,
             reason,
-            copy = %copy,
-            "nota ilegível guardada ao lado para receber a versão de outra máquina"
+            copy,
+            "texto guardado ao lado da nota ao receber a versão de outra máquina"
         );
-        Ok(())
     }
 
     /// Uma nota excluída também retorna [Error::NotFound].

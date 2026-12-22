@@ -52,6 +52,7 @@ it('linha do projeto diz qual nota não pôde ser lida sem esconder a pausa', ()
 
 it('máquina: aguardando o aceite, notas esperando ou em dia', () => {
   expect(linkState({ approved: false, pending: 0, problem: null })).toEqual({ text: m.mobile_memory_machine_waiting_approval(), tone: 'warn' });
+  expect(linkState({ approved: false, pending: 0, problem: 'approval' })).toEqual({ text: m.mobile_memory_machine_problem(), tone: 'warn' });
   expect(linkState({ approved: true, pending: 4, problem: 'offline' })).toEqual({ text: m.mobile_memory_machine_pending({ n: 4 }), tone: 'warn' });
   expect(linkState({ approved: true, pending: 0, problem: null })).toEqual({ text: m.mobile_memory_machine_ok(), tone: 'ok' });
   // Desligada sem nada pendente está em dia; chave recusada não.

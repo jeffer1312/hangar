@@ -634,6 +634,109 @@ async fn an_unreadable_approval_of_another_link_does_not_undo_a_delivered_batch(
 }
 
 #[tokio::test]
+async fn an_unreadable_approval_stops_only_its_link_and_is_neither_dropped_nor_rewritten() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    a.save();
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    let stopped = a.link();
+    let approval = crate::memory::replication::authorization(&a.root(), &stopped).unwrap();
+    fs::remove_file(&approval).unwrap();
+    fs::create_dir(&approval).unwrap();
+    let later = agent_project(&a, "outro");
+    link_fleet(&a.st, a.generation()).await.unwrap();
+
+    let links = Book::read(&a.root(), a.generation()).unwrap().links;
+    let of = |scope: &str| links.iter().find(|link| link.local.scope() == scope).unwrap();
+    assert!(of(&a.scope).local == stopped.local && approval.is_dir());
+    run(&a.st, a.generation(), a.key(), of(&later)).await.unwrap();
+    // Sem a aprovação lida, nada sai nem entra por ele.
+    assert!(run(&a.st, a.generation(), a.key(), &stopped).await.is_err());
+    let back = b.link();
+    let (data, _, _) = back.prepare(&b.st, b.generation(), b.key(), false).await.unwrap();
+    assert_eq!(back.local.scope(), a.scope);
+    assert!(protocol::receive(&a.st, data, None).await.is_err());
+    let status = a.command(json!({"op":"status"})).await;
+    assert_eq!(status["links"][0]["approved"], false);
+    assert_eq!(status["links"][0]["problem"], "approval");
+}
+
+#[tokio::test]
+async fn a_scope_that_cannot_be_linked_does_not_hold_back_the_others() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    agent_project(&a, "um");
+    agent_project(&a, "outro");
+    let projects = project::list_projects(&a.root()).unwrap();
+    // A aprovação ilegível é do primeiro da lista: o outro vem depois dele.
+    let card = a.key().card("desktop", "notebook", &projects[0].id).unwrap();
+    let approval = crate::memory::replication::authorization(&a.root(), &Link::new(card, None)).unwrap();
+    fs::create_dir_all(&approval).unwrap();
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    let book = Book::read(&a.root(), a.generation()).unwrap();
+    let linked: Vec<_> = book.links.iter().filter(|link| link.remote.is_some()).map(|link| link.local.scope()).collect();
+    assert_eq!(linked, [projects[1].id.as_str()]);
+    assert!(approval.is_dir());
+}
+
+#[tokio::test]
+async fn a_machine_that_answers_and_refuses_is_not_reported_as_offline() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    pair(&a, &b, None).await;
+    a.save();
+    assert_eq!(a.tick().await, Err("unreachable"));
+    a.connect(&b);
+    settings::pause(&b.root(), &b.scope, true).unwrap();
+    assert_eq!(a.tick().await, Err("refused"));
+    // Só o proxy na frente do Hangar respondeu: a máquina segue fora do ar.
+    let proxy = axum::Router::new().fallback(|| async { (StatusCode::SERVICE_UNAVAILABLE, "fora do ar") });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    a.set_route(&b, format!("http://{}", listener.local_addr().unwrap()));
+    let _proxy = crate::AbortOnDrop(tokio::spawn(async move {
+        axum::serve(listener, proxy).await.unwrap();
+    }));
+    assert_eq!(a.tick().await, Err("unreachable"));
+}
+
+#[tokio::test]
+async fn a_note_refused_by_the_other_machine_arrives_once_it_can_and_both_converge() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    pair(&a, &b, None).await;
+    a.connect(&b);
+    b.connect(&a);
+    let blocked = a.save();
+    let free = a
+        .store()
+        .save(Draft {
+            title: "Rota".into(),
+            body: "Conferir a rota do caminhão.".into(),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+    let obstacle = b.store().path().join(format!("{blocked}.md"));
+    fs::create_dir_all(&obstacle).unwrap();
+    a.tick().await.unwrap();
+    assert!(b.store().get(&free).is_ok());
+    assert_eq!(a.link().confirmed.seq, 2);
+
+    fs::remove_dir(&obstacle).unwrap();
+    assert!(a.tick().await.unwrap(), "o recibo menor pede outra volta logo");
+    a.tick().await.unwrap();
+    b.tick().await.unwrap();
+    for machine in [&a, &b] {
+        assert_eq!(machine.store().current_notes().unwrap().len(), 2);
+        assert_eq!(machine.store().history(&blocked).unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn a_scope_paused_on_the_other_machine_does_not_hold_back_the_rest() {
     let a = Machine::new("desktop").await;
     let b = Machine::new("notebook").await;

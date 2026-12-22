@@ -339,6 +339,8 @@ pub const WARN_CODES: &[&str] = &[
     "loop_turns_lagged", "machine_move_back_forced", "mermaid_cache_unreadable", "mermaid_cache_unwritten", "mermaid_drawing",
     "memory_capture_origin_missing", "memory_depot_unavailable", "memory_embedding_unavailable",
     "memory_pending_cleanup", "memory_pending_unavailable", "memory_sync_approval_unreadable", "memory_sync_unavailable",
+    "memory_depot_file_skipped", "memory_replica_note_refused", "memory_replica_note_unread",
+    "memory_sync_link_failed", "memory_sync_links_unreadable", "memory_sync_refused",
     "memory_review_invalid", "memory_review_skipped", "memory_pending_dropped", "memory_provider_failed",
     "memory_summary_postponed", "memory_summary_rejected",
     "memory_forget_approval_kept", "memory_forget_failed", "memory_forget_links_unreadable",

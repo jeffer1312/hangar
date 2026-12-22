@@ -257,14 +257,7 @@ impl Link {
             if before != encode(live)? {
                 // Aprovação ilegível de outro vínculo não desfaz o lote que a outra máquina já aplicou:
                 // ao gravar sai só o vínculo revogado de fato.
-                book.links.retain(|link| match approved(root, link) {
-                    Ok(keep) => keep,
-                    Err(error) => {
-                        tracing::warn!(code = "memory_sync_approval_unreadable", scope = link.local.scope(),
-                            peer = link.local.peer(), ?error, "aprovação de outro vínculo ilegível; o vínculo fica");
-                        true
-                    }
-                });
+                book.drop_unapproved(root);
                 book.save(root)?
             }
             Ok(result)
@@ -337,6 +330,10 @@ pub(in crate::memory) async fn call<T: DeserializeOwned>(
             .await
             .map_err(|error| match error {
                 PeerError::Refused { status: 400, .. } => Error::Invalid,
+                // Sem o código do Hangar, quem respondeu foi só o proxy na frente dele.
+                PeerError::Refused { status: 502..=504, detail } if detail.get("code").is_none() => {
+                    Error::Unavailable
+                }
                 // A máquina respondeu e recusou: está no ar, só não aceita este pedido.
                 PeerError::Refused { .. } => Error::Disabled,
                 _ => Error::Unavailable,

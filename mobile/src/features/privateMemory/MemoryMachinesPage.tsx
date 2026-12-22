@@ -95,7 +95,7 @@ function LinkSheet({ link, peers, busy, labelOf, send }: {
   return (
     <View style={styles.body}>
       <Text style={[styles.title, { color: p.ink }]} accessibilityRole="header">{labelOf(peer)}</Text>
-      <Text style={[styles.text, { color: p.sub }]}>{approved ? m.memory_sync_active() : m.memory_sync_waiting()}</Text>
+      {link.problem !== 'approval' ? <Text style={[styles.text, { color: p.sub }]}>{approved ? m.memory_sync_active() : m.memory_sync_waiting()}</Text> : null}
       {problem ? <Text selectable style={[styles.text, { color: p.danger }]} accessibilityRole="alert">{problem}</Text> : null}
       {approved ? <Group>
         <Row title={m.memory_sync_progress(link)} description={m.memory_sync_delivery(link)} />

@@ -99,6 +99,8 @@ impl SyncLink {
             "offline" | "relay" | "gap" => return None,
             "key" => "memory_sync_key",
             "storage" => "memory_sync_storage",
+            "refused" => "memory_sync_refused",
+            "approval" => "memory_sync_approval",
             _ => "memory_sync_failure",
         }, &[]))
     }

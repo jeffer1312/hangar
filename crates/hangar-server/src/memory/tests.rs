@@ -1737,6 +1737,25 @@ async fn memory_places_name_the_unreadable_note_until_it_is_repaired() {
 }
 
 #[tokio::test]
+async fn memory_places_name_the_note_refused_from_another_machine() {
+    use hangar_memory::{project, replica, store::{Draft, Store}};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (st, id) = place_project(tmp.path(), &["Fila"]);
+    let origin = Store::new(&tmp.path().join("outra"));
+    let draft = Draft { id: Some("notes/nova".into()), title: "Nova".into(), body: "Texto.".into(), ..Default::default() };
+    origin.save(draft).unwrap();
+    let mut batch = json!(replica::batch(&origin, &replica::Cursor::default(), 180 * 1024).unwrap());
+    batch["frames"][0]["content"]["title"] = json!("Outro");
+    let store = project::open_store(&st.hangar_dir.join("memory"), &id, None).unwrap();
+    replica::apply(&store, &"a".repeat(64), serde_json::from_value(batch).unwrap()).unwrap();
+    let api = super::router(Arc::new(st));
+    let body = places(&api, false, StatusCode::OK).await;
+    assert_eq!(body["projects"][0]["count"], 1, "{body}");
+    assert_eq!(body["projects"][0]["unreadable"], json!([{"id":"notes/nova","reason":"bad_content"}]));
+}
+
+#[tokio::test]
 async fn memory_brief_and_search_go_on_without_a_layer_that_fails() {
     use hangar_memory::layer::{Layer, open};
 

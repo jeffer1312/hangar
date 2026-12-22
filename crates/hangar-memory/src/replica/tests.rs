@@ -205,7 +205,7 @@ fn only_current_note_fields_travel_and_the_recipient_rebuilds_relations() {
 }
 
 #[test]
-fn invalid_publication_destination_keeps_local_history_and_writes_no_pending_batch() {
+fn a_note_refused_here_lets_the_others_in_and_enters_when_the_obstacle_leaves() {
     let dir = tempfile::tempdir().unwrap();
     let a = Store::new(&dir.path().join("a"));
     let b = Store::new(&dir.path().join("b"));
@@ -213,17 +213,72 @@ fn invalid_publication_destination_keeps_local_history_and_writes_no_pending_bat
     edit(&a, "b", 0, "Segunda");
     edit(&b, "c", 0, "Local");
     let transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
-    status(&b).unwrap();
-    b.rebuild().unwrap();
     let obstacle = b.root.join("b.md");
     std::fs::create_dir(&obstacle).unwrap();
-    assert!(apply(&b, CHANNEL, transfer.clone()).is_err());
-    assert!(!b.root.join("a.md").exists());
-    assert!(!b.root.join(".hangar/replica.pending").exists());
-    assert_eq!(received(&b, CHANNEL).unwrap(), Cursor::default());
-    assert_eq!(b.history("c").unwrap()[0].body, "Local");
-    std::fs::remove_dir(&obstacle).unwrap();
     assert_eq!(apply(&b, CHANNEL, transfer.clone()).unwrap(), transfer.end);
+    assert_eq!(b.get("a").unwrap().body, "Primeira");
+    assert!(!b.root.join(".hangar/replica.pending").exists());
+    assert_eq!(refused(&b).unwrap()[0].id, "b");
+    // Sem nada novo aqui, o remetente não é chamado a reenviar a cada volta.
+    assert_eq!(send(&a, &b), transfer.end);
+
+    std::fs::remove_dir(&obstacle).unwrap();
+    assert_eq!(send(&a, &b).seq, 1);
+    assert_eq!(send(&a, &b), transfer.end);
+    assert!(refused(&b).unwrap().is_empty());
+    send(&b, &a);
+    for store in [&a, &b] {
+        assert!(settled(store));
+        assert_eq!(store.get("b").unwrap().body, "Segunda");
+        assert_eq!(store.get("c").unwrap().body, "Local");
+        assert_eq!(store.history("b").unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn a_refused_note_is_asked_again_after_an_hour_or_a_restart_without_repeating_its_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "a", 0, "Primeira");
+    edit(&a, "b", 0, "Segunda");
+    std::fs::create_dir_all(b.root.join("b.md")).unwrap();
+    let end = send(&a, &b);
+    let entries = Journal::open(&b).unwrap().entries.len();
+    let path = b.root.join(".hangar/replica.json");
+    for (field, value) in [("at", serde_json::json!(0)), ("run", serde_json::json!("outra"))] {
+        let mut journal: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        journal["held"][0][field] = value;
+        std::fs::write(&path, journal.to_string()).unwrap();
+        assert_eq!(send(&a, &b).seq, 1, "{field}");
+        assert_eq!(send(&a, &b), end, "{field}");
+        assert_eq!(send(&a, &b), end, "{field}");
+        assert_eq!(refused(&b).unwrap().len(), 1, "{field}");
+    }
+    assert_eq!(Journal::open(&b).unwrap().entries.len(), entries);
+}
+
+#[test]
+fn a_note_with_a_broken_id_or_text_is_refused_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    for id in ["a", "b", "c"] {
+        edit(&a, id, 0, "Texto");
+    }
+    let mut transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
+    transfer.frames[0].header.id = "../fora".into();
+    transfer.frames[1].content.as_mut().unwrap().title = "Outro".into();
+    transfer.end = transfer.frames.iter().fold(Cursor::default(), |end, frame| {
+        end.advance(&digest(&frame.header).unwrap()).unwrap()
+    });
+    assert_eq!(apply(&b, CHANNEL, transfer.clone()).unwrap(), transfer.end);
+    let notes = b.current_notes().unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].id, "c");
+    assert!(!dir.path().join("fora.md").exists());
+    let reasons: Vec<_> = refused(&b).unwrap().into_iter().map(|note| note.reason).collect();
+    assert_eq!(reasons, ["bad_id", "bad_content"]);
 }
 
 #[test]
@@ -484,14 +539,101 @@ fn accept_locked(store: &Store, transfer: Batch) -> Result<Vec<String>, Error> {
         chain.push(end.hash.clone());
     }
     let mut journal = Journal::open(store).unwrap();
-    journal.accept(store, CHANNEL, transfer.after.seq, chain, transfer.frames)
+    let start = transfer.after.seq;
+    journal.accept(store, CHANNEL, start, start, chain, transfer.frames)
 }
 
 fn files_aside(store: &Store) -> usize {
-    std::fs::read_dir(&store.root)
+    kept(&store.root, "unreadable").len()
+}
+
+/// O texto das cópias guardadas ao lado das notas de uma pasta.
+fn kept(dir: &std::path::Path, kind: &str) -> Vec<String> {
+    std::fs::read_dir(dir)
         .unwrap()
-        .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().contains(".unreadable-"))
-        .count()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains(&format!(".md.{kind}-")))
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .collect()
+}
+
+/// Edição à mão que ainda se lê, com a mesma revisão do Git.
+fn edit_by_hand(store: &Store, id: &str, from: &str, to: &str) {
+    let path = store.root.join(format!("{id}.md"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(from));
+    std::fs::write(path, text.replace(from, to)).unwrap();
+}
+
+/// A versão gravada no Git deixa de poder ser lida.
+fn break_in_git(store: &Store, id: &str, revision: u64) {
+    let path = store.root.join(format!(".git/refs/hangar/notes/{id}/rev/{revision}"));
+    assert!(path.is_file());
+    std::fs::write(path, "1".repeat(40)).unwrap();
+}
+
+#[test]
+fn a_hand_edit_is_kept_aside_when_a_version_a_removal_or_an_undo_arrives() {
+    for arriving in ["version", "removal", "undo"] {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Store::new(&dir.path().join("a"));
+        let b = Store::new(&dir.path().join("b"));
+        let import = import_source(&a);
+        let id = a.current_notes().unwrap()[0].id.clone();
+        edit(&a, "intacta", 0, "Azul");
+        send(&a, &b);
+        edit_by_hand(&b, &id, "Texto", "Edição só daqui");
+        edit(&a, "intacta", 1, "Verde");
+        match arriving {
+            "version" => edit(&a, &id, 1, "Chegou"),
+            "removal" => a.delete(&id, 1).unwrap(),
+            _ => {
+                crate::portable::undo(&a, &import).unwrap();
+            }
+        }
+        send(&a, &b);
+        let file = b.root.join(format!("{id}.md"));
+        if arriving == "version" {
+            assert_eq!(b.get(&id).unwrap().body, "Chegou");
+        } else {
+            assert!(!file.exists(), "{arriving}");
+        }
+        let copies = kept(file.parent().unwrap(), "edited");
+        assert_eq!(copies.len(), 1, "{arriving}");
+        assert!(copies[0].contains("Edição só daqui"), "{arriving}");
+        assert_eq!(b.get("intacta").unwrap().body, "Verde");
+    }
+}
+
+#[test]
+fn a_recorded_batch_whose_place_was_taken_keeps_both_texts_and_frees_the_project() {
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "rota", 0, "Azul");
+    let transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
+    status(&b).unwrap();
+    let obstacle = b.root.join(".hangar/index.sqlite3");
+    if obstacle.exists() {
+        fs::remove_file(&obstacle).unwrap();
+    }
+    fs::create_dir(&obstacle).unwrap();
+    assert!(apply(&b, CHANNEL, transfer.clone()).is_err());
+    fs::remove_dir(&obstacle).unwrap();
+    let staging = b.root.join(".hangar/replica.pending");
+    let recorded = fs::read(&staging).unwrap();
+    fs::remove_file(&staging).unwrap();
+    edit(&b, "rota", 0, "Local");
+    fs::write(&staging, recorded).unwrap();
+
+    assert_eq!(received(&b, CHANNEL).unwrap(), transfer.end);
+    assert!(!staging.exists());
+    assert_eq!(b.get("rota").unwrap().body, "Local");
+    assert!(kept(&b.root, "received")[0].contains("Azul"));
+    send(&b, &a);
+    assert_eq!(a.get("rota").unwrap().body, "Local");
 }
 
 #[test]
@@ -557,7 +699,7 @@ fn a_crash_before_the_unreadable_file_moves_still_publishes_the_received_version
 }
 
 #[test]
-fn no_file_is_moved_when_one_note_of_the_batch_cannot_be_replaced() {
+fn no_file_is_moved_when_a_removal_of_the_batch_cannot_be_applied() {
     let dir = tempfile::tempdir().unwrap();
     let a = Store::new(&dir.path().join("a"));
     let b = Store::new(&dir.path().join("b"));
@@ -568,7 +710,7 @@ fn no_file_is_moved_when_one_note_of_the_batch_cannot_be_replaced() {
     std::fs::remove_file(b.root.join("rota.md")).unwrap();
     std::fs::create_dir(b.root.join("rota.md")).unwrap();
     edit(&a, "fila", 1, "Verde");
-    edit(&a, "rota", 1, "Verde");
+    a.delete("rota", 1).unwrap();
     let transfer = batch(&a, &received(&b, CHANNEL).unwrap(), MAX_BYTES).unwrap();
     assert!(apply(&b, CHANNEL, transfer).is_err());
     assert_eq!(std::fs::read_to_string(b.root.join("fila.md")).unwrap(), "Edição só daqui.");
@@ -636,3 +778,90 @@ fn a_version_from_the_other_machine_keeps_the_local_unreadable_file_aside() {
     assert_eq!(std::fs::read_to_string(kept[0].path()).unwrap(), "Edição só daqui.");
 }
 
+#[test]
+fn a_note_unreadable_in_the_file_and_in_git_waits_outside_and_enters_when_it_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "rota", 0, "Azul");
+    edit(&a, "fila", 0, "Inicial");
+    let path = a.root.join("rota.md");
+    let good = std::fs::read(&path).unwrap();
+    std::fs::write(&path, "Sem cabeçalho.").unwrap();
+    break_in_git(&a, "rota", 1);
+    assert_eq!(status(&a).unwrap().notes, 1);
+    send(&a, &b);
+    assert_eq!(b.get("fila").unwrap().body, "Inicial");
+    assert!(matches!(b.get("rota"), Err(Error::NotFound)));
+
+    std::fs::write(&path, good).unwrap();
+    send(&a, &b);
+    assert_eq!(b.get("rota").unwrap().body, "Azul");
+}
+
+#[test]
+fn a_note_unreadable_in_the_file_and_in_git_accepts_the_version_of_the_other_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "rota", 0, "Azul");
+    edit(&b, "rota", 0, "Perdida");
+    std::fs::write(b.root.join("rota.md"), "Sem cabeçalho.").unwrap();
+    break_in_git(&b, "rota", 1);
+    send(&a, &b);
+    let note = b.get("rota").unwrap();
+    assert_eq!((note.body.as_str(), note.revision), ("Azul", 2));
+    assert_eq!(kept(&b.root, "unreadable"), ["Sem cabeçalho."]);
+}
+
+/// Uma nota cujo texto registrado no diário já não está no arquivo nem no Git.
+fn with_lost_text() -> (tempfile::TempDir, Store, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "rota", 0, "Azul");
+    edit(&a, "zona", 0, "Outra");
+    edit_by_hand(&a, "rota", "Azul", "Primeira mão");
+    status(&a).unwrap();
+    edit_by_hand(&a, "rota", "Primeira mão", "Segunda mão");
+    (dir, a, b)
+}
+
+#[test]
+fn a_file_that_no_longer_matches_the_record_travels_as_a_new_version() {
+    let (_dir, a, b) = with_lost_text();
+    send(&a, &b);
+    send(&b, &a);
+    for store in [&a, &b] {
+        assert!(settled(store));
+        assert_eq!(store.get("rota").unwrap().body, "Segunda mão");
+        assert_eq!(store.get("zona").unwrap().body, "Outra");
+    }
+}
+
+#[test]
+fn an_unreadable_note_without_its_registered_text_goes_later_and_the_others_go_now() {
+    let (_dir, a, b) = with_lost_text();
+    let path = a.root.join("rota.md");
+    let good = std::fs::read(&path).unwrap();
+    std::fs::write(&path, "Sem cabeçalho.").unwrap();
+    send(&a, &b);
+    assert_eq!(b.get("zona").unwrap().body, "Outra");
+    assert!(matches!(b.get("rota"), Err(Error::NotFound)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "Sem cabeçalho.");
+
+    std::fs::write(&path, good).unwrap();
+    send(&a, &b);
+    assert_eq!(b.get("rota").unwrap().body, "Segunda mão");
+}
+
+#[test]
+fn a_conflict_with_one_version_gone_waits_a_turn_and_settles_on_the_other() {
+    let (_dir, _a, b) = left_in_conflict();
+    break_in_git(&b, "rota", 2);
+    status(&b).unwrap();
+    assert!(!settled(&b));
+    status(&b).unwrap();
+    assert!(settled(&b));
+    assert_eq!(b.get("rota").unwrap().body, "Verde");
+}

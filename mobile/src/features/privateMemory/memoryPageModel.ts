@@ -55,6 +55,8 @@ export function projectHint(project: MemoryProject, repeated: boolean): string |
 
 /** Estado de uma máquina ligada na sincronização: em dia, quantas notas esperam ou o aguardo do aceite. */
 export function linkState(link: Pick<MemoryLink, 'approved' | 'pending' | 'problem' | 'blocked'>): { text: string; tone: 'ok' | 'warn' } {
+  // Aprovação que não se leu não é aguardo do aceite.
+  if (link.problem === 'approval') return { text: m.mobile_memory_machine_problem(), tone: 'warn' };
   if (!link.approved) return { text: m.mobile_memory_machine_waiting_approval(), tone: 'warn' };
   if (link.pending > 0) return { text: m.mobile_memory_machine_pending({ n: link.pending }), tone: 'warn' };
   if (syncProblem(link.problem, link.blocked)) return { text: m.mobile_memory_machine_problem(), tone: 'warn' };

@@ -952,8 +952,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **A memória privada se replica sozinha entre as máquinas do dono.** Cada máquina da frota
   liga todos os projetos e as camadas Pessoal e Conhecimento, sem cartão nem aprovação. Edições
   concorrentes terminam na mesma versão nas duas máquinas, com a outra no histórico. As escolhas
-  da memória vão junto; a pasta fica em cada máquina. Só o destinatário confirma a gravação. Um
-  terceiro servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
+  da memória vão junto; a pasta fica em cada máquina. Só o destinatário confirma a gravação. Uma nota
+  ou um vínculo com defeito fica de fora sozinho e é tentado de novo; o texto local que só existe no
+  arquivo é guardado ao lado antes de ser trocado ou apagado. Um terceiro servidor do dono pode
+  guardar lotes cifrados por prazo limitado. A beta começa desligada.
   [Contrato e provas](#sincronização-da-memória-privada-13122026) e
   [máquinas do dono](#máquinas-do-dono-sem-cartão-15122026).
 - **Esquecer um projeto da memória vale para sempre e em toda a frota.** `POST /api/memory/forget`
@@ -8522,6 +8524,24 @@ A tela que troca a busca com a memória já desligada recebe recusa, e o carimbo
 volta como erro. As permissões antigas por projeto que o `semantic.json` ainda traz são apagadas sozinhas,
 e trocar só o envio do primeiro pedido mantém a autorização da indexação em andamento.
 
+### Um item com defeito não para a sincronização (22/12/2026)
+
+Continuam tudo ou nada: assinatura, canal, idade e versão do lote, corrente de hashes, pais desconhecidos,
+exclusão e Desfazer que não podem ser aplicados, `sync.json` ilegível e lote corrompido no depósito.
+O resto sai sozinho:
+
+- **Nota recusada por quem recebe** (id ou texto inválido, pasta no lugar do arquivo): entra só o
+  cabeçalho e as outras do lote entram. O motivo fica em `held` no `replica.json` e aparece em `places`,
+  em `unreadable`. O recibo do canal volta até antes dela quando o arquivo local muda, o servidor
+  reinicia ou passa uma hora, e o remetente reenvia dali; recibo e lote não ganharam campo. Só pelo
+  depósito, sem contato direto, a nova tentativa espera o próximo lote do remetente.
+- **Texto que não confere com o registrado, em quem envia:** o arquivo legível vira revisão nova e viaja.
+  O ilegível, como a nota que não se lê nem no arquivo nem no Git, vai só com o cabeçalho ou fica fora do
+  diário (`unread`) e entra quando voltar a ser lido.
+- **Aprovação ilegível:** o vínculo fica no livro sem poder ser usado, e nada regrava a aprovação. A
+  ausente ou diferente continua tirando o vínculo.
+- **Recusa e máquina fora do ar são problemas diferentes** (`refused` aparece na tela, fora do ar não).
+
 ## Decisões da equipe por projeto (13/12/2026)
 
 A beta é opcional. A ação `team` de `POST /api/memory` usa sessão, vida e escopo conferidos
@@ -8704,9 +8724,10 @@ Gravar por cima dela continua recusado; a revisão da conversa deixa de fora só
 resumo, só a decisão dela.
 Exportar o projeto é recusado com o nome da nota (409 `memory_note_unreadable`); a nota publicada cujo
 arquivo sumiu sai na exportação com a versão do Git, e só recusa se essa também não puder ser lida.
-Na sincronização vale a versão publicada no Git, e a versão nova de outra máquina guarda o arquivo ruim
-como `<id>.md.unreadable-<hex>`: todas as notas do lote são conferidas antes de mover qualquer arquivo,
-e os arquivos voltam ao lugar se o lote não for gravado.
+Na sincronização vale a versão publicada no Git. Antes de a versão, a exclusão ou o Desfazer de outra máquina
+mexer no arquivo, o ilegível é guardado como `<id>.md.unreadable-<hex>` e o editado à mão, diferente do Git,
+como `<id>.md.edited-<hex>`. Nenhum arquivo é movido antes de o lote ser registrado. A versão de um lote já
+registrado cujo número foi ocupado por outra fica em `<id>.md.received-r<revisão>`, e o lote termina.
 Falha da pasta, do Git ou do índice segue parando o projeto. Camada que falha sai da abertura e da
 busca com `memory_layer_unavailable`, sem parar o projeto.
 

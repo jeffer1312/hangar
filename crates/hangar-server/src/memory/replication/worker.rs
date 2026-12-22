@@ -15,12 +15,13 @@ use hangar_memory::seal::Card;
 use super::{
     AppState, Attempt, DEPOSIT, EXCHANGE, LINK, Link, Pending,
     depot::{self, Operation, Reply, RequestBox},
-    locked,
+    approved, locked,
     protocol::{self, ticket},
+    warn_due,
 };
 
 /// Intervalo mínimo para repetir o aviso de um mesmo peer ou depósito que continua fora do ar.
-const UNAVAILABLE_REPEAT: Duration = Duration::from_secs(30 * 60);
+pub(super) const UNAVAILABLE_REPEAT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Default)]
 struct UnavailableGate {
@@ -89,15 +90,26 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             if let Err(error) = link_fleet(&st, generation).await {
                 tracing::debug!(?error, "Vínculo automático da memória adiado");
             }
-            let Ok(links) = locked(&st, generation, move |root, book| {
-                if book.hosting {
-                    depot::expire(root, book.generation)?
+            let links = locked(&st, generation, move |root, book| {
+                if book.hosting
+                    && let Err(error) = depot::expire(root, book.generation)
+                    && warn_due("depot/expire".to_owned())
+                {
+                    tracing::warn!(code = "memory_depot_unavailable", ?error, "Limpeza do depósito falhou; a sincronização segue");
                 }
-                Ok(book.links.clone())
+                // Sem ler a aprovação não há troca: o vínculo espera sem ocupar a volta.
+                Ok(book.links.iter().filter(|link| matches!(approved(root, link), Ok(true))).cloned().collect::<Vec<Link>>())
             })
-            .await
-            else {
-                continue;
+            .await;
+            let links = match links {
+                Ok(links) => links,
+                Err(error) => {
+                    // `Disabled`: a memória foi desligada no meio da volta.
+                    if !matches!(error, Error::Disabled) && warn_due("links".to_owned()) {
+                        tracing::warn!(code = "memory_sync_links_unreadable", ?error, "Vínculos da memória ilegíveis; nada sincroniza até voltarem a ser lidos");
+                    }
+                    continue;
+                }
             };
             let machine = st.current_server_id();
             let peers = st.peers.enabled_ids();
@@ -149,6 +161,14 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                             );
                         }
                         None
+                    }
+                    Some("refused") => {
+                        let code = "memory_sync_refused";
+                        failed_codes.insert((link.local.peer().to_owned(), code));
+                        if unavailable.should_report(link.local.peer(), code, born.elapsed()) {
+                            tracing::warn!(code = "memory_sync_refused", scope = link.local.scope(), "A outra máquina respondeu e recusou as notas; a tentativa se repete");
+                        }
+                        Some("refused")
                     }
                     other => other,
                 };
@@ -214,48 +234,71 @@ pub(super) async fn link_fleet(st: &Arc<AppState>, generation: u64) -> Result<()
         if offline.contains(&peer) {
             continue;
         }
-        let (offer_key, me, to, id) = (key.clone(), machine.clone(), peer.clone(), scope.clone());
-        let (local, retired) = locked(st, generation, move |root, book| {
-            let (card, created) = book.offer(&offer_key, &me, &to, &id)?;
-            if created {
-                book.save(root)?;
-            }
-            Ok((card, book.take_retired()))
-        })
-        .await?;
-        for old in retired {
-            purge(st.clone(), old);
-        }
-        let offer = protocol::Offer {
-            card: local.encode()?,
-            label: offer_label(&label),
-        };
-        let answer = match protocol::call::<protocol::Answer>(st, &peer, LINK, &offer).await {
-            Ok(answer) => answer,
-            Err(Error::Unavailable) => {
+        match link_scope(st, generation, &key, &machine, &peer, &scope, &label).await {
+            Ok(true) => (),
+            Ok(false) => {
                 offline.insert(peer);
-                continue;
             }
-            Err(_) => continue,
-        };
-        let Ok(remote) = Card::decode(answer.card.trim()) else {
-            continue;
-        };
-        if remote.machine() != peer || remote.peer() != machine || remote.scope() != scope {
-            continue;
-        }
-        let (approve_key, me) = (key.clone(), machine.clone());
-        let retired = locked(st, generation, move |root, book| {
-            book.approve(root, &approve_key, &me, remote)?;
-            book.save(root)?;
-            Ok(book.take_retired())
-        })
-        .await?;
-        for old in retired {
-            purge(st.clone(), old);
+            // A memória foi desligada no meio: nada mais desta volta vale.
+            Err(error @ Error::Disabled) => return Err(error),
+            Err(error) => {
+                if warn_due(format!("link/{scope}/{peer}")) {
+                    tracing::warn!(code = "memory_sync_link_failed", scope = scope.as_str(), ?error, "Vínculo de um projeto adiado; os outros seguem");
+                }
+            }
         }
     }
     Ok(())
+}
+
+/// Oferece um escopo a uma máquina e aprova a resposta dela; `false` quando ela está fora do ar.
+async fn link_scope(
+    st: &Arc<AppState>,
+    generation: u64,
+    key: &Arc<Identity>,
+    machine: &str,
+    peer: &str,
+    scope: &str,
+    label: &str,
+) -> Result<bool, Error> {
+    let (offer_key, me, to, id) = (key.clone(), machine.to_owned(), peer.to_owned(), scope.to_owned());
+    let (local, retired) = locked(st, generation, move |root, book| {
+        let (card, created) = book.offer(&offer_key, &me, &to, &id)?;
+        if created {
+            book.save(root)?;
+        }
+        Ok((card, book.take_retired()))
+    })
+    .await?;
+    for old in retired {
+        purge(st.clone(), old);
+    }
+    let offer = protocol::Offer {
+        card: local.encode()?,
+        label: offer_label(label),
+    };
+    let answer = match protocol::call::<protocol::Answer>(st, peer, LINK, &offer).await {
+        Ok(answer) => answer,
+        Err(Error::Unavailable) => return Ok(false),
+        Err(_) => return Ok(true),
+    };
+    let Ok(remote) = Card::decode(answer.card.trim()) else {
+        return Ok(true);
+    };
+    if remote.machine() != peer || remote.peer() != machine || remote.scope() != scope {
+        return Ok(true);
+    }
+    let (approve_key, me) = (key.clone(), machine.to_owned());
+    let retired = locked(st, generation, move |root, book| {
+        book.approve(root, &approve_key, &me, remote)?;
+        book.save(root)?;
+        Ok(book.take_retired())
+    })
+    .await?;
+    for old in retired {
+        purge(st.clone(), old);
+    }
+    Ok(true)
 }
 
 /// O rótulo como a outra máquina aceita: sem caracteres de controle e com até 256 bytes. O
@@ -283,7 +326,12 @@ async fn run(
         .map_err(|_| "storage")?;
     let id = ticket(&data).map_err(|_| "storage")?;
     let direct = protocol::call::<Envelope>(st, link.local.peer(), EXCHANGE, &data).await;
-    let unreachable = matches!(direct, Err(Error::Unavailable));
+    let failure = match &direct {
+        Err(Error::Unavailable) => "unreachable",
+        // Está no ar e respondeu que não: diferente de estar desligada.
+        Err(Error::Disabled | Error::Invalid) => "refused",
+        _ => "offline",
+    };
     if let Ok(ack) = direct {
         let cursor = link.receipt(key, &id, ack).map_err(|_| "key")?;
         let gap = cursor != end;
@@ -314,11 +362,7 @@ async fn run(
         return Ok(more || gap || incoming);
     }
     if link.relay.is_none() {
-        return Err(if unreachable {
-            "unreachable"
-        } else {
-            "offline"
-        });
+        return Err(failure);
     }
     // Mesmo sem mudanças locais a caixa pode ter uma remessa do outro lado.
     let received = pull(st, generation, link, key).await;

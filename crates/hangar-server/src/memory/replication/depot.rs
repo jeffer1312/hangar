@@ -20,6 +20,7 @@ use super::super::failure;
 use super::{
     AppState, encode, locked,
     protocol::{self, BATCH, RECEIPT, RETENTION, ticket},
+    warn_due,
 };
 
 const QUOTA: u64 = 64 * 1024 * 1024;
@@ -116,13 +117,14 @@ fn collect(root: &Path, generation: u64, now: i64) -> Result<(Vec<Slot>, u64), E
     let dir = directory(root)?;
     let mut keys = Vec::new();
     let mut bytes = 0;
+    let mut strange = 0u64;
     if dir.try_exists()? {
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| Error::Invalid)?;
+            let Ok(name) = entry.file_name().into_string() else {
+                strange += 1;
+                continue;
+            };
             let Some((stamp, key)) = name.split_once('-') else {
                 continue;
             };
@@ -132,12 +134,16 @@ fn collect(root: &Path, generation: u64, now: i64) -> Result<(Vec<Slot>, u64), E
             let Some((position, key)) = key.split_once('-') else {
                 continue;
             };
-            let position = position.parse::<u64>().map_err(|_| Error::Unavailable)?;
+            let Ok(position) = position.parse::<u64>() else {
+                strange += 1;
+                continue;
+            };
             let Some((mail, id)) = key.split_once('-') else {
                 continue;
             };
             if !valid(mail) || !valid(id) || !entry.file_type()?.is_file() {
-                return Err(Error::Unavailable);
+                strange += 1;
+                continue;
             }
             if epoch.parse::<u64>() != Ok(generation)
                 || !deadline.parse::<i64>().is_ok_and(|v| v > now)
@@ -148,6 +154,10 @@ fn collect(root: &Path, generation: u64, now: i64) -> Result<(Vec<Slot>, u64), E
                 keys.push(Slot { position, name });
             }
         }
+    }
+    // Um arquivo que não é lote não pode parar a entrega dos que são.
+    if strange > 0 && warn_due("depot/strange".to_owned()) {
+        tracing::warn!(code = "memory_depot_file_skipped", files = strange, "arquivos que não são lotes ignorados no depósito");
     }
     // O prazo no nome do arquivo pode recuar quando o relógio é corrigido.
     keys.sort_unstable_by_key(|slot| slot.position);
@@ -325,5 +335,32 @@ mod tests {
             run(Operation::Next, RETENTION + 21, QUOTA).unwrap().ticket,
             Some(later)
         );
+    }
+
+    #[test]
+    fn a_strange_file_is_ignored_but_a_corrupt_batch_is_not_skipped() {
+        let root = tempfile::tempdir().unwrap();
+        let a = Identity::generate().unwrap();
+        let b = Identity::generate().unwrap();
+        let left = a.card("a", "b", &"1".repeat(64)).unwrap();
+        let right = b.card("b", "a", &"2".repeat(64)).unwrap();
+        let run = |operation| {
+            let mailbox = a.mailbox(&left, &right).unwrap();
+            process(root.path(), 1, RequestBox { mailbox, operation }, 1, QUOTA)
+        };
+        let put = || Operation::Put {
+            envelope: a.seal(&left, &right, BATCH, b"segredo").unwrap(),
+        };
+        let first = run(put()).unwrap().ticket;
+        let dir = root.path().join("depot");
+        let batch = fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        for name in ["1_99-posicao-a-b", "1_99-7-curto-b"] {
+            fs::write(dir.join(name), "solto").unwrap();
+        }
+        assert_eq!(collect(root.path(), 1, 1).unwrap().0.len(), 1);
+        assert_eq!(run(Operation::Next).unwrap().ticket, first);
+        run(put()).unwrap();
+        fs::write(batch, "cortado").unwrap();
+        assert!(matches!(run(Operation::Next), Err(Error::Unavailable)));
     }
 }

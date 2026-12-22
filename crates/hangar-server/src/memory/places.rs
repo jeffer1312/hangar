@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use hangar_core::http::json_response;
 use hangar_memory::layer::{self, Layer};
 use hangar_memory::store::{Stamp, Store, Unreadable};
-use hangar_memory::{Error, project, settings, usage};
+use hangar_memory::{Error, project, replica, settings, usage};
 use serde_json::{Value, json};
 
 use super::{denied, embedding, failure, replication, team};
@@ -87,7 +87,7 @@ fn places(st: &AppState, available: bool) -> Result<(Value, Vec<(String, String)
     for (which, store) in layers {
         let census = census(&store).inspect_err(|_| unreadable += 1).unwrap_or_default();
         let mut entry = json!({"id": which.name(), "count": census.count});
-        attach_unreadable(&mut entry, &census);
+        attach_unreadable(&mut entry, &store, &census);
         layer_counts.push(entry);
     }
     // A ordem é só um apoio da tela: um arquivo de uso ilegível não esconde a lista.
@@ -110,7 +110,7 @@ fn places(st: &AppState, available: bool) -> Result<(Value, Vec<(String, String)
             entry["path"] = json!(path);
         }
         if let Some(census) = &census {
-            attach_unreadable(&mut entry, census);
+            attach_unreadable(&mut entry, &store, census);
         }
         listed.push((last_at, entry));
         if let Some(census) = census
@@ -144,9 +144,20 @@ fn places(st: &AppState, available: bool) -> Result<(Value, Vec<(String, String)
     Ok((data, bound))
 }
 
-fn attach_unreadable(entry: &mut Value, census: &Census) {
-    if !census.unreadable.is_empty() {
-        entry["unreadable"] = json!(census.unreadable);
+/// As notas ilegíveis e as que esta máquina recusou de outra. A recusa mora no diário da
+/// sincronização, que a contagem guardada não acompanha.
+fn attach_unreadable(entry: &mut Value, store: &Store, census: &Census) {
+    let mut unreadable = census.unreadable.clone();
+    if store.path().is_dir() {
+        // O diário ilegível já aparece como problema da própria sincronização.
+        for note in replica::refused(store).unwrap_or_default() {
+            if unreadable.iter().all(|known| known.id != note.id) {
+                unreadable.push(note);
+            }
+        }
+    }
+    if !unreadable.is_empty() {
+        entry["unreadable"] = json!(unreadable);
     }
 }
 

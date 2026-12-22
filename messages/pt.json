@@ -13773,6 +13773,8 @@
   "memory_sync_stop_warning": "Apagar todos os lotes temporários deste servidor? As máquinas de origem precisarão reenviar o que estiver pendente.",
   "memory_sync_key": "Confira o chaveiro do sistema desta máquina.",
   "memory_sync_storage": "Não foi possível salvar as alterações. Confira o espaço em disco.",
+  "memory_sync_refused": "A outra máquina respondeu, mas não aceitou as notas deste projeto. A tentativa se repete sozinha.",
+  "memory_sync_approval": "Esta máquina não conseguiu ler a aprovação desta ligação. A troca de notas espera até ela voltar a ser lida.",
   "memory_sync_failure": "Não foi possível confirmar a sincronização. Atualize para conferir os vínculos.",
   "memory_sync_invalid": "Confira a máquina e o projeto selecionados.",
   "memory_sync_private": "Abra o servidor localmente ou use um dispositivo autorizado pelo Connect.",

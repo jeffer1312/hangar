@@ -3,9 +3,11 @@ mod depot;
 mod protocol;
 mod worker;
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Instant;
 
 use axum::extract::ConnectInfo;
 use axum::http::request::Parts;
@@ -153,6 +155,18 @@ struct Attempt {
     more: bool,
 }
 
+/// Freio do aviso de um mesmo item que segue com defeito: o livro é lido várias vezes por volta.
+fn warn_due(key: String) -> bool {
+    static WARNED: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Mutex::default);
+    let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    warned.retain(|_, at| at.elapsed() < worker::UNAVAILABLE_REPEAT);
+    if warned.contains_key(&key) {
+        return false;
+    }
+    warned.insert(key, Instant::now());
+    true
+}
+
 // Restaurar o diretório de notas não restaura autorizações revogadas.
 fn authorization(root: &Path, link: &Link) -> Result<PathBuf, Error> {
     let dir = root
@@ -184,7 +198,7 @@ fn approved(root: &Path, link: &Link) -> Result<bool, Error> {
 impl Book {
     fn read(root: &Path, generation: u64) -> Result<Self, Error> {
         let mut book = Self::read_all(root, generation)?;
-        book.drop_unapproved(root)?;
+        book.drop_unapproved(root);
         Ok(book)
     }
 
@@ -210,15 +224,19 @@ impl Book {
         })
     }
 
-    fn drop_unapproved(&mut self, root: &Path) -> Result<(), Error> {
-        let mut valid = Vec::new();
-        for link in std::mem::take(&mut self.links) {
-            if approved(root, &link)? {
-                valid.push(link)
+    /// Só a aprovação ausente ou trocada tira o vínculo. A que não pôde ser lida o deixa no livro,
+    /// sem liberar o uso: quem troca lotes confere a aprovação de novo e recusa.
+    fn drop_unapproved(&mut self, root: &Path) {
+        self.links.retain(|link| match approved(root, link) {
+            Ok(keep) => keep,
+            Err(error) => {
+                let (scope, peer) = (link.local.scope(), link.local.peer());
+                if warn_due(format!("approval/{scope}/{peer}")) {
+                    tracing::warn!(code = "memory_sync_approval_unreadable", scope, ?error, "aprovação de um vínculo ilegível; ele fica parado e os outros seguem");
+                }
+                true
             }
-        }
-        self.links = valid;
-        Ok(())
+        });
     }
 
     fn save(&self, root: &Path) -> Result<(), Error> {
@@ -295,13 +313,19 @@ impl Book {
             return Ok(local);
         }
         key.mailbox(&link.local, &remote)?;
+        let file = authorization(root, link)?;
+        // Nunca grava por cima de uma aprovação que não se leu.
+        if let Err(e) = read_replaced(&file)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(e.into());
+        }
         if link.remote.is_some() {
             link.epoch = link.epoch.checked_add(1).ok_or(Error::Unavailable)?;
             link.confirmed = Cursor::default();
             link.retire_pending();
         }
         link.remote = Some(remote);
-        let file = authorization(root, link)?;
         std::fs::create_dir_all(file.parent().ok_or(Error::Unavailable)?)?;
         atomic_write(&file, link.channel()?.as_bytes())?;
         Ok(local)
@@ -359,7 +383,7 @@ async fn locked<T: Send + 'static>(
     work: impl FnOnce(&Path, &mut Book) -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
     locked_unchecked(st, generation, move |root, book| {
-        book.drop_unapproved(root)?;
+        book.drop_unapproved(root);
         work(root, book)
     })
     .await
@@ -390,7 +414,7 @@ pub(super) async fn forget(st: &Arc<AppState>, generation: u64) -> Result<usize,
             let listed = hangar_memory::forget::read(root)?.ids;
             let mut ids: std::collections::BTreeSet<String> =
                 hangar_memory::forget::leftovers(root)?.into_iter().collect();
-            // Uma aprovação ilegível recusa o livro inteiro: as pastas saem mesmo assim e os vínculos esperam.
+            // Com o livro ilegível, as pastas saem mesmo assim e os vínculos esperam.
             let mut book = match Book::read(root, generation) {
                 Ok(book) => Some(book),
                 Err(error) => {
@@ -488,7 +512,7 @@ pub(super) fn manage(
         }
         Command::Retry { peer, local_card } => {
             let link = book.find(scope, &peer, &local_card)?;
-            if link.remote.is_none() || blocked(link).is_some() {
+            if link.remote.is_none() || !approved(root, link)? || blocked(link).is_some() {
                 return Err(Error::Disabled);
             }
             link.problem = None;
@@ -548,11 +572,12 @@ pub(super) fn manage(
             .rev()
             .find(|item| item.attempt.is_none())
             .map_or(0, |item| item.end.seq);
+        let unread = approved(root, link).is_err();
         links.push(json!({
             "peer":link.local.peer(),"card":link.local.encode()?,
-            "approved":link.remote.is_some(),"blocked":blocked(link),"relay":link.relay,
+            "approved":link.remote.is_some() && !unread,"blocked":blocked(link),"relay":link.relay,
             "confirmed":confirmed,"deposited":deposited,"pending":stats.head.seq.saturating_sub(confirmed),
-            "received":received,"problem":link.problem
+            "received":received,"problem":if unread { Some("approval") } else { link.problem.as_deref() }
         }));
     }
     Ok(

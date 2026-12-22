@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::store::{self, Kind, Note, Store, Validity};
+use crate::store::{self, Kind, Note, Store, Unreadable, Validity};
 use crate::{Error, fingerprint};
 use journal::Journal;
 
@@ -178,10 +178,28 @@ pub fn received(store: &Store, channel: &str) -> Result<Cursor, Error> {
 ///
 /// # Errors
 /// [Error::Invalid] se o teto não comportar a próxima mudança.
-/// [Error::Unavailable] se uma revisão estiver ilegível.
+/// [Error::Unavailable] se o diário não puder ser lido.
 pub fn batch(store: &Store, after: &Cursor, max_bytes: usize) -> Result<Batch, Error> {
     let _guard = store.lock()?;
-    let journal = Journal::open(store)?;
+    let mut journal = Journal::open(store)?;
+    let (batch, lost) = assemble(store, &journal, after, max_bytes)?;
+    if !journal.leave_out_all(store, &lost)? {
+        return Ok(batch);
+    }
+    // Reabrir publica como revisão nova o arquivo que ainda se lê, e o texto dele já vai agora.
+    let mut journal = Journal::open(store)?;
+    let (batch, lost) = assemble(store, &journal, after, max_bytes)?;
+    let _ = journal.leave_out_all(store, &lost)?;
+    Ok(batch)
+}
+
+/// O lote e as notas que foram nele sem o texto vigente, por não poderem ser lidas.
+fn assemble(
+    store: &Store,
+    journal: &Journal,
+    after: &Cursor,
+    max_bytes: usize,
+) -> Result<(Batch, Vec<String>), Error> {
     let replaces = (!journal.contains(after)).then(|| after.clone());
     let after = if replaces.is_some() {
         Cursor::default()
@@ -198,8 +216,9 @@ pub fn batch(store: &Store, after: &Cursor, max_bytes: usize) -> Result<Batch, E
     };
     let limit = max_bytes.min(MAX_BYTES);
     let mut used = 0;
+    let mut unread = Vec::new();
     for entry in journal.entries.iter().skip(result.after.seq as usize) {
-        let frame = journal.frame(store, entry)?;
+        let (frame, lost) = journal.frame(store, entry);
         let size = encode(&frame)?.len() + usize::from(!result.frames.is_empty());
         let end = result.end.advance(&entry.hash)?;
         let more = end.seq < journal.entries.len() as u64;
@@ -218,6 +237,9 @@ pub fn batch(store: &Store, after: &Cursor, max_bytes: usize) -> Result<Batch, E
             }
             break;
         }
+        if lost {
+            unread.push(frame.header.id.clone());
+        }
         result.frames.push(frame);
         used += size;
         result.end = end;
@@ -229,10 +251,27 @@ pub fn batch(store: &Store, after: &Cursor, max_bytes: usize) -> Result<Batch, E
             return Err(Error::Invalid);
         }
     }
-    Ok(result)
+    Ok((result, unread))
 }
 
-/// Aplica um lote já autenticado. Uma lacuna devolve a posição para reenvio.
+/// Versões de outras máquinas que esta recusou, para o dono ver junto das notas ilegíveis.
+///
+/// # Errors
+/// [Error::Unavailable] se o diário não puder ser lido.
+pub fn refused(store: &Store) -> Result<Vec<Unreadable>, Error> {
+    let mut seen = std::collections::BTreeSet::new();
+    Ok(journal::held(store)?
+        .into_iter()
+        .filter(|held| seen.insert(held.id.clone()))
+        .map(|held| Unreadable {
+            id: held.id,
+            reason: held.reason,
+        })
+        .collect())
+}
+
+/// Aplica um lote já autenticado. Uma lacuna devolve a posição para reenvio, e a versão recusada
+/// numa volta anterior também, quando vale tentar de novo.
 /// O cursor só é confirmado após publicar os arquivos e invalidar os índices.
 ///
 /// # Errors
@@ -256,6 +295,7 @@ pub fn apply_reporting(store: &Store, channel: &str, batch: Batch) -> Result<(Cu
     }
     let _guard = store.lock()?;
     let mut journal = Journal::open(store)?;
+    journal.retry(store, channel)?;
     let cursor = journal.received(channel)?;
     if batch
         .replaces
@@ -287,14 +327,14 @@ pub fn apply_reporting(store: &Store, channel: &str, batch: Batch) -> Result<(Cu
                     journal.settle(store)?;
                 }
             } else {
-                deleted = journal.accept(store, channel, cursor.seq, Vec::new(), batch.frames)?;
+                deleted = journal.accept(store, channel, start, cursor.seq, Vec::new(), batch.frames)?;
                 Journal::open(store)?.settle(store)?;
             }
             // Confirme só a página reaplicada. O próximo lote pode completar mais cabeçalhos.
             return Ok((end, deleted));
         }
     }
-    let deleted = journal.accept(store, channel, start, chain, batch.frames)?;
+    let deleted = journal.accept(store, channel, start, start, chain, batch.frames)?;
     Journal::open(store)?.settle(store)?;
     Ok((end, deleted))
 }
