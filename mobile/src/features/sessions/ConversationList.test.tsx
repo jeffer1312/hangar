@@ -97,6 +97,24 @@ it('modo Conversas: a etiqueta do grupo aparece sempre e a cor só com Cor por g
   }
 });
 
+it('modo Conversas: a da bancada não aparece, nem viva nem pela entrada dela no arquivo', async () => {
+  const previous = state.rows;
+  state.rows = [{ serverId: 'casa', name: 'minha', state: 'idle', last_activity: 9 },
+    { serverId: 'casa', name: 'tarefa', state: 'working', last_activity: 8, bench_env: 'clean', jsonl: '/t/abc.jsonl' }] as never;
+  state.loadArchive.mockResolvedValueOnce([{ session_id: 'abc', project: 'p', preview: 'pedido da tarefa', mtime: 5 }] as never);
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(ConversationList, { header: createElement('div'), onClose: () => {} })));
+    expect(host.querySelector('button[aria-label^="minha,"]')).not.toBeNull();
+    expect(host.querySelector('button[aria-label^="tarefa,"]')).toBeNull();
+    expect(host.textContent).not.toContain('pedido da tarefa');
+  } finally {
+    act(() => root.unmount());
+    state.rows = previous;
+  }
+});
+
 it('ignora inactive -> active e só recarrega o arquivo após retorno real de background', async () => {
   state.loadArchive.mockClear();
   const host = document.createElement('div');

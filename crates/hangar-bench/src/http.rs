@@ -15,7 +15,7 @@ use crate::cases::ReviewRequest;
 use crate::draft::DraftUpdate;
 use crate::generate::write::CaseRequest;
 use crate::newrun::EstimateRequest;
-use crate::roster::NewCompetitor;
+use crate::roster::{NewCompetitor, VariantRequest};
 use crate::service::{Service, ServiceError, StartRequest};
 
 const MAX_BODY: usize = 64 * 1024;
@@ -88,6 +88,9 @@ fn error(failure: &ServiceError) -> Response {
             "o competidor já entrou numa rodada; tirá-lo apagaria o nome do histórico",
             json!({}),
         ),
+        ServiceError::NotPaused => {
+            detail(StatusCode::CONFLICT, "bench_competitor_not_paused", "este agente não está pausado nesta comparação", json!({}))
+        }
         ServiceError::Io(message) => detail(StatusCode::INTERNAL_SERVER_ERROR, "bench_io_error", message, json!({})),
     }
 }
@@ -179,6 +182,13 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
                 Ok(Err(failure)) => error(&failure),
                 Err(join) => error(&ServiceError::Io(join.to_string())),
             }
+        }
+        (Method::POST, ["api", "bench", "competitors", "variant"]) => {
+            let body: VariantRequest = match body(request).await {
+                Ok(body) => body,
+                Err(response) => return response,
+            };
+            read(service, move |service| service.variant(&body)).await
         }
         (Method::DELETE, ["api", "bench", "competitors", id]) => {
             let (id, file) = ((*id).to_owned(), query_param(request.uri().query(), "file"));
@@ -278,6 +288,13 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
             Ok(()) => json_response(StatusCode::ACCEPTED, json!({"run_id": run_id})),
             Err(failure) => error(&failure),
         },
+        (Method::POST, ["api", "bench", "runs", run_id, "competitors", competitor, action @ ("retry" | "drop")]) => {
+            let lifted = if *action == "retry" { service.retry_competitor(run_id, competitor).await } else { service.drop_competitor(run_id, competitor).await };
+            match lifted {
+                Ok(()) => json_response(StatusCode::ACCEPTED, json!({"run_id": run_id})),
+                Err(failure) => error(&failure),
+            }
+        }
         (Method::POST, ["api", "bench", "runs", run_id, "continue"]) => {
             let Ok(bytes) = to_bytes(request.into_body(), MAX_BODY).await else {
                 return detail(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", "corpo acima de 64 KiB", json!({}));
@@ -293,6 +310,7 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
         }
         (_, ["api", "bench", "overview" | "competitors" | "estimate" | "draft" | "cases"] | ["api", "bench", "runs"] | ["api", "bench", "runs", _] | ["api", "bench", "runs", _, "execs", _])
         | (_, ["api", "bench", "runs", _, "stop" | "continue"] | ["api", "bench", "competitors", _])
+        | (_, ["api", "bench", "runs", _, "competitors", _, "retry" | "drop"])
         | (_, ["api", "bench", "suites", "cases" | "case"] | ["api", "bench", "suites", "cases", "keep" | "drop-test"])
         | (_, ["api", "bench", "cases", "check"] | ["api", "bench", "cases", "check", _]) => {
             detail(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "método não aceito nesta rota", json!({}))

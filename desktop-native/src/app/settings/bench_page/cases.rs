@@ -1,11 +1,11 @@
-//! Aba Casos: o que revisar na suíte (testes que todos os competidores erraram na última rodada e os avisos do gerador),
-//! as suítes, os casos da suíte escolhida e o Escrever meu caso. Tirar um teste pede confirmação. O rascunho do caso mora
-//! no servidor (o campo `case` do rascunho) e a conferência também: reabrir a tela relê os dois.
+//! Aba Tarefas: as que pedem conferência (todos os agentes erraram o mesmo teste), as outras do conjunto e o Escrever
+//! minha tarefa. Tirar um teste pede confirmação. O rascunho mora no servidor (o campo `case`) e a conferência também:
+//! reabrir a tela relê os dois.
 use super::*;
 use super::super::page_kit::{seg, seg_option};
 use super::new_run::{DEFAULT_ENV, Prefill, competitor_label, duration};
-use super::result::{bench_card, card_head, category_tag, chip, pct, run_when, short_name, usd};
-use crate::api::bench::{CaseCheck, CaseDetail, CaseForm, CheckPhase, CompetitorEntry, Draft, Estimate, Overview, SuiteCases};
+use super::result::{bench_card, card_head, chip, pct, short_name, strip_effort, task_cell, task_title, tasks, usd};
+use crate::api::bench::{CaseCheck, CaseDetail, CaseForm, CheckPhase, CompetitorEntry, Draft, Estimate, Overview, ReviewItem, SuiteCase, SuiteCases};
 use gpui_kit::component::checkbox::Checkbox;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -14,7 +14,6 @@ const SAVE_AFTER: Duration = Duration::from_millis(600);
 /// A conferência roda no servidor; a tela aberta relê o estado neste ritmo enquanto ela corre.
 const CHECK_POLL: Duration = Duration::from_secs(2);
 const CATEGORIES: [&str; 2] = ["back", "front"];
-const SCORE_WIDTH: f32 = 84.;
 
 /// Os campos de texto do Escrever caso, criados no primeiro desenho.
 pub(in crate::app) struct CaseInputs {
@@ -34,8 +33,9 @@ pub(in crate::app) struct CasesUi {
     suite: Option<String>,
     list: Remote<SuiteCases>,
     list_for: Option<(u64, String)>,
-    /// O item aberto em "Ver teste e pedido": (caso, teste).
-    open: Option<(String, String)>,
+    /// A tarefa aberta, com o pedido e os testes.
+    open: Option<String>,
+    write_open: bool,
     detail: Remote<CaseDetail>,
     detail_for: Option<(String, String)>,
     /// De qual (suíte, caso) é o detalhe guardado: abrir outro não mostra o anterior enquanto o novo chega.
@@ -103,8 +103,8 @@ impl CasesUi {
         self.refill = true;
     }
 
-    /// Quantos testes esperam revisão: o número da aba.
-    pub(super) fn review_count(&self) -> usize { self.list.ok().map_or(0, |list| list.review.len()) }
+    /// Quantas tarefas pedem conferência: o número da aba.
+    pub(super) fn review_count(&self) -> usize { self.list.ok().map_or(0, |list| to_review(list).len()) }
 
     pub(super) fn ask_drop(&mut self, case: String, test: String) { self.pending_drop = Some((case, test)); }
 
@@ -237,6 +237,15 @@ pub(super) fn written_case(check: &CaseCheck, form: &CaseForm, competitors: Vec<
     Prefill { suite: form.suite.clone(), cases: vec![case], competitors: Some(competitors), env: None }
 }
 
+/// As tarefas a conferir, cada uma com os testes que todos erraram.
+fn to_review(list: &SuiteCases) -> Vec<(String, Vec<&ReviewItem>)> {
+    let mut out: Vec<(String, Vec<&ReviewItem>)> = Vec::new();
+    for item in &list.review {
+        match out.iter_mut().find(|(case, _)| *case == item.case) { Some((_, items)) => items.push(item), None => out.push((item.case.clone(), vec![item])) }
+    }
+    out
+}
+
 /// Os competidores pelo nome curto, para "A e B erraram".
 fn joined(names: &[String]) -> String {
     match names {
@@ -283,14 +292,14 @@ impl Hangar {
         self.bench_cases_ensure_list(cx);
     }
 
-    fn toggle_bench_case_detail(&mut self, suite: String, case: String, test: String, cx: &mut Context<Self>) {
+    fn toggle_bench_case_detail(&mut self, suite: String, case: String, cx: &mut Context<Self>) {
         let page = &mut self.settings_ui.bench.cases;
-        if page.open.as_ref() == Some(&(case.clone(), test.clone())) {
+        if page.open.as_ref() == Some(&case) {
             page.open = None;
             cx.notify();
             return;
         }
-        page.open = Some((case.clone(), test));
+        page.open = Some(case.clone());
         let key = (suite.clone(), case.clone());
         if page.detail_for.as_ref() == Some(&key) { cx.notify(); return; }
         page.detail_for = Some(key.clone());
@@ -576,7 +585,7 @@ impl Hangar {
         self.bench_cases_ensure_list(cx);
         self.ensure_bench_case_inputs(window, cx);
         self.ensure_bench_run_written(cx);
-        let mut top = div().mt(px(20.)).flex().flex_col().gap(px(16.));
+        let top = div().mt(px(22.)).flex().flex_col().gap(px(20.));
         let Some(overview) = self.bench_overview().cloned() else {
             return top.child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading"))).into_any_element();
         };
@@ -592,78 +601,103 @@ impl Hangar {
             }
             _ => None,
         };
+        // Com a conferência correndo, o formulário dela não some.
+        let writing = page.write_open || page.running();
+        let top = top.child(self.bench_cases_head(&overview, &suite, writing, cx))
+            .when(writing, |el| el.child(self.bench_write_card(list.as_ref(), &overview, window, cx)));
         match &list {
-            Some(list) => top = top.child(self.bench_review_card(list, cx)),
-            None => top = top.child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading"))),
-        }
-        top = top.child(self.bench_suites_card(&overview, &suite, cx));
-        if let Some(list) = &list { top = top.child(self.bench_cases_table(list, cx)); }
-        top.child(self.bench_write_card(list.as_ref(), &overview, window, cx)).into_any_element()
+            Some(list) => top.children(self.bench_review_card(list, cx)).child(self.bench_other_cases(list, cx)).children(self.bench_generator_notes(list, cx)),
+            None => top.child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading"))),
+        }.into_any_element()
     }
 
-    fn bench_review_card(&self, list: &SuiteCases, cx: &mut Context<Self>) -> Div {
+    /// O nome do conjunto, a pasta dele, a troca de conjunto e a Nova tarefa.
+    fn bench_cases_head(&self, overview: &Overview, chosen: &str, writing: bool, cx: &mut Context<Self>) -> Div {
+        let suite = overview.suites.iter().find(|s| s.path == chosen).cloned().unwrap_or_default();
+        let folder = suite.path.clone();
+        let swap = (overview.suites.len() > 1).then(|| {
+            let (suites, picked, weak) = (overview.suites.clone(), chosen.to_owned(), cx.entity().downgrade());
+            Button::new("bench-cases-swap").outline()
+                .child(div().flex().items_center().gap(px(8.)).child(tr("bench_cases_swap")).child(chrome::small_icon(IconName::ChevronDown, 14., theme::muted())))
+                .dropdown_menu(move |menu, _, _| suites.iter().fold(menu, |menu, suite| {
+                    let (weak, path) = (weak.clone(), suite.path.clone());
+                    menu.item(PopupMenuItem::new(format!("{} · {}", suite.name, tasks(suite.cases))).checked(suite.path == picked).on_click(move |_, _, cx| {
+                        let path = path.clone();
+                        let _ = weak.update(cx, |this, cx| match this.settings_ui.bench.cases.pick_suite(path) { Some(seq) => this.save_bench_case_later(seq, cx), None => cx.notify() });
+                    }))
+                }))
+        });
+        div().flex().flex_wrap().items_center().gap(px(10.))
+            .child(section(suite.name.clone(), Some(tr("bench_cases_sub").replace("{tasks}", &tasks(suite.cases)))).flex_1().min_w(px(280.)))
+            .child(Button::new("bench-cases-folder").ghost().icon(IconName::Folder).tooltip(tr("bench_cases_open_folder")).accessibility_label(tr("bench_cases_open_folder"))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_bench_suite(folder.clone(), cx))))
+            .children(swap)
+            .child(Button::new("bench-cases-write").map(|b| if writing { b.outline() } else { b.primary() }).icon(if writing { IconName::X } else { IconName::Plus })
+                .label(tr(if writing { "close" } else { "bench_cases_new" }))
+                .on_click(cx.listener(move |this, _, _, cx| { this.settings_ui.bench.cases.write_open = !writing; cx.notify(); })))
+    }
+
+    /// As tarefas em que todos erraram o mesmo teste: abrir mostra o teste, o pedido e o Manter ou Tirar.
+    fn bench_review_card(&self, list: &SuiteCases, cx: &mut Context<Self>) -> Option<Div> {
+        let review = to_review(list);
+        if review.is_empty() { return None; }
         let page = &self.settings_ui.bench.cases;
-        let count = list.review.len();
-        let head = div().flex().flex_wrap().items_center().gap(px(10.)).px(px(20.)).pt(px(16.)).pb(px(6.))
-            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("bench_cases_review_title")))
-            .when(count > 0, |el| el.child(badge(count)));
-        let mut body = div().px(px(20.)).pb(px(16.)).flex().flex_col().gap(px(8.))
-            .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("bench_cases_review_why")));
-        if list.review.is_empty() {
-            let text = if list.run.is_some() { tr("bench_cases_review_none") } else { tr("bench_cases_review_no_run") };
-            body = body.child(div().text_size(px(13.)).text_color(theme::muted()).child(text));
-        }
-        for (ix, item) in list.review.iter().enumerate() {
-            let (name, class) = item.test.rsplit_once("::").map_or((item.test.clone(), String::new()), |(class, name)| (name.to_owned(), class.to_owned()));
-            let missed = tr("bench_cases_missed").replace("{quem}", &joined(&item.failed_by));
-            let open = page.open.as_ref() == Some(&(item.case.clone(), item.test.clone()));
-            let busy = page.action.loading;
-            let (suite, case, test) = (list.suite.path.clone(), item.case.clone(), item.test.clone());
-            let (s2, c2, t2) = (suite.clone(), case.clone(), test.clone());
-            let (s3, c3, t3) = (suite.clone(), case.clone(), test.clone());
-            let mut row = div().flex().flex_col().gap(px(8.)).px(px(12.)).py(px(10.)).rounded(px(10.)).border_1()
-                .border_color(theme::warning().opacity(0.3)).bg(theme::warning().opacity(0.06))
-                .child(div().flex().items_start().gap(px(10.))
-                    .child(div().mt(px(2.)).child(chrome::small_icon(IconName::Flag, 14., theme::warning_text())))
-                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
-                        .child(div().flex().items_center().gap(px(8.))
-                            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(item.case.clone()))
-                            .children(category_tag(item.category.as_deref()))
-                            .children(item.repo.clone().map(|r| div().text_size(px(12.)).text_color(theme::faint()).child(r))))
-                        .child(div().text_size(px(12.5)).text_color(theme::text()).whitespace_normal().child(format!("{missed} {name}")))
-                        .when(!class.is_empty(), |el| el.child(div().text_size(px(11.5)).text_color(theme::faint()).child(class))))
-                    .child(div().flex().flex_wrap().gap(px(6.)).flex_shrink_0()
-                        .child(Button::new(SharedString::from(format!("bench-review-see-{ix}"))).small().label(tr("bench_cases_see"))
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_bench_case_detail(suite.clone(), case.clone(), test.clone(), cx))))
-                        .child(Button::new(SharedString::from(format!("bench-review-keep-{ix}"))).small().label(tr("bench_cases_keep")).disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| this.bench_review_action(s2.clone(), c2.clone(), t2.clone(), "keep", cx))))
-                        .child(Button::new(SharedString::from(format!("bench-review-drop-{ix}"))).small().label(tr("bench_cases_drop")).disabled(busy)
-                            .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_drop(s3.clone(), c3.clone(), t3.clone(), window, cx))))));
-            if let Some(error) = page.action_error(&item.case, &item.test) { row = row.child(settings_alert_banner(theme::Alert::Danger, error)); }
-            if open { row = row.child(self.bench_case_detail_panel()); }
-            body = body.child(row);
-        }
-        if !list.generator.is_empty() {
-            let open = page.generator_open;
-            let title = tr("bench_cases_generator").replace("{n}", &list.generator.len().to_string());
-            body = body.child(Press::new("bench-cases-generator").flex().items_center().gap(px(6.)).mt(px(4.)).cursor_pointer()
-                .text_size(px(12.5)).text_color(theme::muted()).hover(|s| s.text_color(theme::text())).focus_visible(|s| s.text_color(theme::text()))
-                .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 12., theme::muted())).child(title)
-                .on_click(cx.listener(|this, _, _, cx| { let page = &mut this.settings_ui.bench.cases; page.generator_open = !page.generator_open; cx.notify(); })));
-            if open {
-                for note in &list.generator {
-                    body = body.child(div().pl(px(18.)).flex().flex_col().gap(px(2.))
-                        .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(note.case.clone()))
-                        .children(note.warnings.iter().map(|w| div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(format!("· {w}")))));
-                }
-            }
-        }
-        bench_card().child(head).child(body)
+        let amber = theme::warning_text();
+        let lead = if review.len() == 1 { tr("bench_cases_review_one") } else { tr("bench_cases_review_many").replace("{n}", &review.len().to_string()) };
+        let rows = review.into_iter().enumerate().map(|(ix, (case, items))| {
+            let open = page.open.as_ref() == Some(&case);
+            let first = items[0];
+            let known = list.cases.iter().find(|c| c.id == case);
+            let title = first.title.clone().or_else(|| known.and_then(|c| c.title.clone())).unwrap_or_default();
+            let (suite, id) = (list.suite.path.clone(), case.clone());
+            let row = div().flex().items_center().gap(px(12.))
+                .child(task_cell(&title, &case, first.category.as_deref()))
+                .child(Button::new(SharedString::from(format!("bench-review-see-{ix}"))).outline().label(tr(if open { "close" } else { "bench_cases_see" }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_bench_case_detail(suite.clone(), id.clone(), cx))));
+            div().flex().flex_col().gap(px(12.)).px(px(16.)).py(px(12.)).border_t_1().border_color(theme::border()).child(row)
+                .when(open, |el| el.children(items.iter().enumerate().map(|(jx, item)| self.bench_review_test(list, item, ix * 100 + jx, cx))).child(self.bench_case_detail_panel()))
+        }).collect::<Vec<_>>();
+        Some(bench_card().overflow_hidden().border_color(amber.opacity(0.45))
+            .child(div().px(px(16.)).py(px(10.)).flex().flex_wrap().gap(px(5.)).text_size(px(12.5)).bg(theme::warning().opacity(0.05))
+                .child(div().font_weight(FontWeight::MEDIUM).text_color(amber).child(lead))
+                .child(div().text_color(theme::muted()).whitespace_normal().child(tr("bench_cases_review_why"))))
+            .children(rows))
+    }
+
+    fn bench_review_test(&self, list: &SuiteCases, item: &ReviewItem, ix: usize, cx: &mut Context<Self>) -> Div {
+        let page = &self.settings_ui.bench.cases;
+        let busy = page.action.loading;
+        let (name, class) = item.test.rsplit_once("::").map_or((item.test.clone(), String::new()), |(class, name)| (name.to_owned(), class.to_owned()));
+        let who: Vec<String> = item.failed_by.iter().map(|name| strip_effort(&short_name(name))).collect();
+        let keep = (list.suite.path.clone(), item.case.clone(), item.test.clone());
+        let drop = keep.clone();
+        div().flex().flex_col().gap(px(8.)).px(px(12.)).py(px(10.)).rounded(px(10.)).bg(theme::warning().opacity(0.06))
+            .child(div().flex().flex_wrap().items_center().gap(px(10.))
+                .child(div().flex_1().min_w(px(240.)).flex().flex_col().gap(px(3.))
+                    .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).whitespace_normal().child(name))
+                    .when(!class.is_empty(), |el| el.child(div().text_size(px(11.5)).text_color(theme::faint()).whitespace_normal().child(class)))
+                    .when(!who.is_empty(), |el| el.child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(tr("bench_cases_missed").replace("{quem}", &joined(&who))))))
+                .child(Button::new(SharedString::from(format!("bench-review-keep-{ix}"))).outline().label(tr("bench_cases_keep")).disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| { let (suite, case, test) = keep.clone(); this.bench_review_action(suite, case, test, "keep", cx); })))
+                .child(Button::new(SharedString::from(format!("bench-review-drop-{ix}"))).outline().label(tr("bench_cases_drop")).disabled(busy)
+                    .on_click(cx.listener(move |this, _, window, cx| { let (suite, case, test) = drop.clone(); this.ask_bench_drop(suite, case, test, window, cx); }))))
+            .children(page.action_error(&item.case, &item.test).map(|error| settings_alert_banner(theme::Alert::Danger, error)))
+    }
+
+    /// O que quem montou o conjunto a partir do histórico avisou de cada tarefa.
+    fn bench_generator_notes(&self, list: &SuiteCases, cx: &mut Context<Self>) -> Option<Div> {
+        if list.generator.is_empty() { return None; }
+        let open = self.settings_ui.bench.cases.generator_open;
+        let fold = fold_row("bench-cases-generator", tr("bench_cases_generator").replace("{tasks}", &tasks(list.generator.len() as u32)), None, open)
+            .on_click(cx.listener(|this, _, _, cx| { let page = &mut this.settings_ui.bench.cases; page.generator_open = !page.generator_open; cx.notify(); }));
+        Some(div().flex().flex_col().gap(px(8.)).child(fold).when(open, |el| el.children(list.generator.iter().map(|note| div().pl(px(22.)).flex().flex_col().gap(px(2.))
+            .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(note.case.clone()))
+            .children(note.warnings.iter().map(|w| div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(format!("· {w}"))))))))
     }
 
     fn bench_case_detail_panel(&self) -> Div {
         let page = &self.settings_ui.bench.cases;
-        let panel = div().flex().flex_col().gap(px(6.)).pl(px(24.));
+        let panel = div().flex().flex_col().gap(px(6.));
         match page.open_detail() {
             Some(Ok(detail)) => panel
                 .child(label(tr("bench_cases_prompt")).mt(px(0.)))
@@ -678,93 +712,43 @@ impl Hangar {
         }
     }
 
-    fn bench_suites_card(&self, overview: &Overview, chosen: &str, cx: &mut Context<Self>) -> Div {
-        let mut body = div().px(px(20.)).pb(px(16.)).flex().flex_col().gap(px(6.));
-        for (ix, suite) in overview.suites.iter().enumerate() {
-            let on = suite.path == chosen;
-            let counts = tr("bench_new_suite_counts").replace("{n}", &suite.cases.to_string()).replace("{front}", &suite.front.to_string()).replace("{back}", &suite.back.to_string());
-            let last = overview.runs.iter().find(|run| run.suite_path == suite.path).cloned();
-            let (pick, folder, run, result) = (suite.path.clone(), suite.path.clone(), suite.path.clone(), last.as_ref().map(|r| r.run_id.clone()));
-            body = body.child(div().flex().items_center().gap(px(10.)).px(px(12.)).py(px(9.)).rounded(px(10.)).border_1()
-                .border_color(if on { theme::accent() } else { theme::border() }).when(on, |el| el.bg(theme::accent_dim()))
-                .child(Press::new(SharedString::from(format!("bench-cases-suite-{ix}"))).selected(on).flex_1().min_w_0().flex().flex_col().items_start().gap(px(2.)).cursor_pointer()
-                    .focus_visible(|s| s.text_color(theme::accent_text()))
-                    .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(suite.name.clone()))
-                    .child(div().text_size(px(12.)).text_color(theme::muted()).child(counts))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        match this.settings_ui.bench.cases.pick_suite(pick.clone()) { Some(seq) => this.save_bench_case_later(seq, cx), None => cx.notify() }
-                    })))
-                .children(last.map(|run| div().flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child(tr("bench_new_suite_last").replace("{quando}", &run_when(run.created_ts)))))
-                .child(Button::new(SharedString::from(format!("bench-cases-folder-{ix}"))).small().ghost().icon(IconName::Folder).tooltip(tr("bench_cases_open_folder"))
-                    .accessibility_label(tr("bench_cases_open_folder"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_bench_suite(folder.clone(), cx))))
-                .child(Button::new(SharedString::from(format!("bench-cases-result-{ix}"))).small().label(tr("bench_tab_result")).disabled(result.is_none())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let page = &mut this.settings_ui.bench;
-                        (page.tab, page.chosen, page.open_case, page.run_for) = (Tab::Result, result.clone(), None, None);
-                        cx.notify();
-                    })))
-                .child(Button::new(SharedString::from(format!("bench-cases-run-{ix}"))).small().ghost().label(tr("bench_cases_run"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let path = run.clone();
-                        this.settings_ui.bench.tab = Tab::NewRun;
-                        this.edit_bench_choice(move |c| { c.suite = path; c.category = "all".into(); c.cases.clear(); }, cx);
-                    }))));
-        }
-        bench_card().child(card_head(tr("bench_cases_suites"), Some(tr("bench_cases_suites_sub")))).child(body)
+    /// As outras tarefas do conjunto; abrir mostra o pedido, os testes e a comparação só nela.
+    fn bench_other_cases(&self, list: &SuiteCases, cx: &mut Context<Self>) -> Div {
+        let review = to_review(list);
+        let others: Vec<&SuiteCase> = list.cases.iter().filter(|case| !review.iter().any(|(id, _)| *id == case.id)).collect();
+        let title = if review.is_empty() { tr("bench_cases_all") } else { tr("bench_cases_others").replace("{n}", &others.len().to_string()) };
+        let empty = others.is_empty();
+        let rows = others.into_iter().enumerate().map(|(ix, case)| self.bench_case_row(list, case, ix, cx)).collect::<Vec<_>>();
+        bench_card().overflow_hidden()
+            .child(div().px(px(16.)).py(px(10.)).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(title))
+            .when(empty, |el| el.child(div().px(px(16.)).py(px(12.)).border_t_1().border_color(theme::border()).text_size(px(13.)).text_color(theme::muted()).child(tr("bench_cases_empty"))))
+            .children(rows)
     }
 
-    fn bench_cases_table(&self, list: &SuiteCases, cx: &mut Context<Self>) -> Div {
-        let name = |id: &str| list.competitors.iter().find(|c| c.id == id).map_or_else(|| id.to_owned(), |c| if c.name.is_empty() { c.id.clone() } else { c.name.clone() });
-        let head_cell = |text: String, w: Option<f32>| {
-            let cell = div().text_size(px(11.5)).text_color(theme::faint());
-            match w { Some(w) => cell.w(px(w)).flex_shrink_0(), None => cell.flex_1().min_w_0() }.child(text)
-        };
-        let header = div().flex().items_center().gap(px(10.)).px(px(20.)).pb(px(6.)).border_b_1().border_color(theme::border())
-            .child(head_cell(tr("bench_cases_col_case"), Some(110.)))
-            .child(head_cell(tr("bench_cases_col_prompt"), None))
-            .child(head_cell(tr("bench_cases_col_kind"), Some(56.)))
-            .child(head_cell(tr("bench_cases_col_repo"), Some(110.)))
-            .child(head_cell(tr("bench_cases_col_tests"), Some(52.)))
-            // Uma coluna por competidor, com o nome curto, para o cabeçalho caber na coluna estreita.
-            .map(|header| if list.competitors.is_empty() { header.child(head_cell(tr("bench_cases_col_last"), Some(SCORE_WIDTH))) } else {
-                header.children(list.competitors.iter().map(|c| head_cell(short_name(&name(&c.id)), Some(SCORE_WIDTH)).whitespace_normal()))
-            })
-            .child(head_cell(tr("bench_cases_col_state"), Some(84.)))
-            .child(div().w(px(64.)).flex_shrink_0());
-        let rows = list.cases.iter().enumerate().map(|(ix, case)| {
-            let score_cell = |text: String, columns: usize| div().w(px(SCORE_WIDTH * columns as f32 + 10. * columns.saturating_sub(1) as f32)).flex_shrink_0()
-                .truncate().text_size(px(12.)).text_color(theme::muted()).child(text);
-            let scores = if case.hidden || list.competitors.is_empty() {
-                vec![score_cell(if case.hidden { tr("bench_cases_hidden_score") } else { "—".to_owned() }, list.competitors.len().max(1))]
-            } else {
-                list.competitors.iter().map(|c| score_cell(match case.scores.get(&c.id).copied().flatten() {
-                    Some(value) => pct(value),
-                    None if case.scores.is_empty() => "—".to_owned(),
-                    None => tr("bench_cases_no_score"),
-                }, 1)).collect()
-            };
-            let approved = case.state == "approved";
-            div().flex().items_center().gap(px(10.)).px(px(20.)).py(px(8.)).border_b_1().border_color(theme::border())
-                .child(div().w(px(110.)).flex_shrink_0().truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(case.id.clone()))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(theme::text()).child(case.title.clone().unwrap_or_default()))
-                .child(div().w(px(56.)).flex_shrink_0().children(category_tag(case.category.as_deref())))
-                .child(div().w(px(110.)).flex_shrink_0().truncate().text_size(px(12.)).text_color(theme::faint()).child(case.repo.clone().unwrap_or_default()))
-                .child(div().w(px(52.)).flex_shrink_0().text_size(px(12.5)).text_color(theme::text()).child(case.new_tests.to_string()))
-                .children(scores)
-                .child(div().w(px(84.)).flex_shrink_0().child(chip(tr(if approved { "bench_cases_approved" } else { "bench_cases_draft" }), if approved { IconName::Check } else { IconName::Pencil }, !approved)))
-                // Só o aprovado roda: o rascunho do gerador ainda não está em cases/.
-                .child(div().w(px(64.)).flex_shrink_0().flex().justify_end().when(approved, |el| {
-                    let fill = Prefill { suite: list.suite.path.clone(), cases: vec![case.id.clone()], competitors: None, env: None };
-                    el.child(Button::new(SharedString::from(format!("bench-case-run-{ix}"))).small().ghost().label(tr("bench_cases_run"))
-                        .accessibility_label(tr("bench_cases_run_one").replace("{caso}", &case.id))
-                        .on_click(cx.listener(move |this, _, _, cx| this.bench_prefill(fill.clone(), cx))))
-                }))
-        }).collect::<Vec<_>>();
-        let sub = tr("bench_cases_table_sub").replace("{n}", &list.cases.len().to_string());
-        let body = if rows.is_empty() { vec![div().px(px(20.)).py(px(12.)).text_size(px(13.)).text_color(theme::muted()).child(tr("bench_cases_empty"))] } else { rows };
-        bench_card().child(card_head(tr("bench_cases_table_title").replace("{suite}", &list.suite.name), Some(sub)))
-            .child(div().pb(px(10.)).flex().flex_col().child(header).children(body))
+    fn bench_case_row(&self, list: &SuiteCases, case: &SuiteCase, ix: usize, cx: &mut Context<Self>) -> Div {
+        let open = self.settings_ui.bench.cases.open.as_ref() == Some(&case.id);
+        let title = case.title.clone().unwrap_or_default();
+        // O rascunho do gerador ainda não está em cases/: não roda.
+        let approved = case.state == "approved";
+        let row = div().w_full().flex().items_center().gap(px(12.)).px(px(16.)).py(px(12.)).child(task_cell(&title, &case.id, case.category.as_deref()))
+            .when(!approved, |el| el.child(chip(tr("bench_cases_draft"), IconName::Pencil, true)));
+        let line = div().flex().flex_col().border_t_1().border_color(theme::border());
+        // A guardada para a prova final não abre: ver o pedido dela estraga a prova.
+        if case.hidden { return line.child(row.child(chip(tr("bench_cases_hidden"), IconName::Lock, false))); }
+        let (suite, id) = (list.suite.path.clone(), case.id.clone());
+        let press = Press::new(SharedString::from(format!("bench-case-{ix}"))).selected(open).accessibility_label(task_title(&title, &case.id)).w_full().cursor_pointer()
+            .hover(|s| s.bg(theme::hover())).focus_visible(|s| s.bg(theme::hover()))
+            .child(row.child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::faint())))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_bench_case_detail(suite.clone(), id.clone(), cx)));
+        if !open { return line.child(press); }
+        let grades = list.competitors.iter().filter_map(|c| Some(format!("{} {}", strip_effort(&short_name(&c.name)), pct(case.scores.get(&c.id).copied().flatten()?)))).collect::<Vec<_>>().join(" · ");
+        let fill = Prefill { suite: list.suite.path.clone(), cases: vec![case.id.clone()], competitors: None, env: None };
+        line.child(press).child(div().px(px(16.)).pt(px(12.)).pb(px(16.)).flex().flex_col().gap(px(10.))
+            .child(div().flex().flex_wrap().items_center().gap(px(12.))
+                .when(approved, |el| el.child(Button::new(SharedString::from(format!("bench-case-run-{ix}"))).outline().icon(IconName::Play).label(tr("bench_cases_run_one"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.bench_prefill(fill.clone(), cx)))))
+                .when(!grades.is_empty(), |el| el.child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("bench_cases_last_grade").replace("{notas}", &grades)))))
+            .child(self.bench_case_detail_panel()))
     }
 
     fn bench_write_card(&self, list: Option<&SuiteCases>, overview: &Overview, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -784,7 +768,7 @@ impl Hangar {
         }).collect()).flex_wrap();
         let category = seg(CATEGORIES.iter().map(|value| {
             let value = *value;
-            seg_option(SharedString::from(format!("bench-write-cat-{value}")), tr(&format!("bench_cat_{value}")), form.category == value, false, window, cx)
+            seg_option(SharedString::from(format!("bench-write-cat-{value}")), tr(&format!("bench_write_kind_{value}")), form.category == value, false, window, cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.edit_bench_case(move |f| f.category = value.into(), cx)))
                 .into_any_element()
         }).collect());
@@ -795,8 +779,8 @@ impl Hangar {
             .child(label(tr("bench_write_repo")).mt(px(0.)))
             .child(if repos.is_empty() { div().text_size(px(12.5)).text_color(theme::muted()).child(tr("loading")) } else { div().flex().child(repo_seg) })
             .child(div().mt(px(8.)).flex().gap(px(8.))
-                .child(div().flex_1().min_w_0().child(Input::new(&inputs.clone).small().aria_label(tr("bench_write_clone_placeholder"))))
-                .child(div().w(px(200.)).child(Input::new(&inputs.base).small().aria_label(tr("bench_write_base_placeholder")))))
+                .child(div().flex_1().min_w_0().child(Input::new(&inputs.clone).aria_label(tr("bench_write_clone_placeholder"))))
+                .child(div().w(px(200.)).child(Input::new(&inputs.base).aria_label(tr("bench_write_base_placeholder")))))
             .child(hint(clone_hint))
             .child(label(tr("bench_write_kind")))
             .child(div().flex().child(category))
@@ -807,8 +791,8 @@ impl Hangar {
             .child(hint(tr("bench_write_tests_hint")))
             .child(label(tr("bench_write_solution")))
             .child(div().flex().gap(px(8.))
-                .child(div().flex_1().min_w_0().child(Input::new(&inputs.solution).small().aria_label(tr("bench_write_solution_placeholder"))))
-                .child(div().w(px(180.)).child(Input::new(&inputs.id).small().aria_label(tr("bench_write_id_placeholder")))))
+                .child(div().flex_1().min_w_0().child(Input::new(&inputs.solution).aria_label(tr("bench_write_solution_placeholder"))))
+                .child(div().w(px(240.)).child(Input::new(&inputs.id).aria_label(tr("bench_write_id_placeholder")))))
             .child(hint(tr("bench_write_solution_hint")));
         let right = self.bench_check_panel(&form, cx);
         bench_card().child(card_head(tr("bench_write_title"), Some(tr("bench_write_sub"))))

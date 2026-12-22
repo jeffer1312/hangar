@@ -183,6 +183,9 @@ pub struct SessionRow {
     pub engine_account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_binding: Option<String>,
+    /// Sessão que a bancada de agentes abriu: o cliente a mostra na página da bancada, não na lista de sessões.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bench_env: Option<String>,
     #[serde(default)]
     pub codex_home: Option<String>,
     /// Nível de serviço do Codex (`default`/`priority`): do sidecar, e o snapshot ao vivo vence.

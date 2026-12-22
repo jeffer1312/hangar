@@ -248,7 +248,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
     (Page::Shortcuts, &[("shortcuts_add", Some("shortcuts_lead")), ("shortcuts_restore", Some("shortcuts_restore_help")),
         ("keyboard_title", Some("keyboard_lead")), ("keyboard_hold_title", Some("keyboard_hold_help"))]),
     (Page::Harnesses, &[("agents_subtitle", None)]),
-    (Page::Bench, &[("bench_tab_result", Some("bench_subtitle")), ("bench_tab_new", None), ("bench_tab_cases", None)]),
+    (Page::Bench, &[("bench_tab_new", Some("bench_subtitle")), ("bench_tab_runs", None), ("bench_tab_cases", None)]),
     // Cada bloco da Status: a busca rola até ele, pela mesma marca do pulo da lista de atenção.
     (Page::Status, &[("status_memory", None), ("status_cpu", None), ("status_days_title", Some("status_legend_crash")),
         ("status_machines_title", Some("status_machines_hint")), ("status_sessions_title", None), ("status_slow_title", Some("status_slow_legend")),
@@ -530,7 +530,7 @@ pub(super) struct SettingsUi {
     /// O estado vivo da página Memória.
     memory_page: memory_page::PageUi,
     /// O estado vivo da Bancada de agentes, também fora da página: a pílula e o aviso do fim moram nele.
-    bench: bench_page::PageUi,
+    pub(super) bench: bench_page::PageUi,
     session_options: Option<(u64, Option<crate::api::SessionOptions>)>,
     /// Leitura ou gravação das opções que falhou, mostrada na linha do Code Mode.
     session_options_error: Option<String>,
@@ -884,7 +884,10 @@ impl Hangar {
 
     /// Esc na busca: com texto, limpa; vazia, fecha a página como o Esc de fora.
     fn search_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_ui.search.read(cx).value().is_empty() { return self.close_settings(window, cx); }
+        if self.settings_ui.search.read(cx).value().is_empty() {
+            if !self.bench_escape(cx) { self.close_settings(window, cx); }
+            return;
+        }
         self.settings_ui.search.update(cx, |input, cx| input.set_value("", window, cx));
         let ui = &mut self.settings_ui;
         (ui.found, ui.pick, ui.hit) = (Vec::new(), 0, None);
@@ -1356,7 +1359,7 @@ impl Hangar {
             (None, PageWidth::Comfortable) => page_column(div()),
         };
         let open_top = matches!(width, PageWidth::Full);
-        let SettingsPage { header, body, footer, sidebar, aside } = view;
+        let SettingsPage { header, body, footer, sidebar, aside, over } = view;
         let scope_badge = self.render_page_scope_badge(page, &server_scope);
         let server_bar = (page.scope() == PageScope::Server).then(|| self.render_page_server_bar(&server_scope, cx.entity().downgrade(), cx)).flatten();
         // O cabeçalho tem teto relativo ao painel e rola sozinho: numa janela baixa o corpo nunca fica sem altura.
@@ -1372,9 +1375,10 @@ impl Hangar {
             .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
             .child(motion::fade_quick(column().map(|el| if open_top { el.pt(px(28.)).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in).child(body));
         // A prévia fica fora da rolagem, ao lado dentro do mesmo painel: continua à vista enquanto a página desce.
-        let middle = div().flex_1().min_h_0().flex().children(sidebar).child(scroll).children(aside)
+        let middle = div().relative().flex_1().min_h_0().flex().children(sidebar).child(scroll).children(aside)
             .when(wide, |el| el.child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll()
-                .border_l_1().border_color(theme::border()).px(px(20.)).pt(px(20.)).pb(px(36.)).child(self.render_appearance_aside(cx))));
+                .border_l_1().border_color(theme::border()).px(px(20.)).pt(px(20.)).pb(px(36.)).child(self.render_appearance_aside(cx))))
+            .children(over);
         // Teto do rodapé, como o do cabeçalho: falhas acumuladas (uma por máquina) não tiram a altura do corpo.
         let footer = footer.map(|footer| div().id("settings-footer").flex_shrink_0().max_h(relative(0.3)).overflow_y_scroll().border_t_1().border_color(theme::border())
             .bg(theme::settings_header_bg()).child(column().py(px(12.)).child(footer)));
@@ -1704,16 +1708,17 @@ pub(crate) struct SettingsPage {
     footer: Option<AnyElement>,
     sidebar: Option<AnyElement>,
     aside: Option<AnyElement>,
+    over: Option<AnyElement>,
 }
 
 impl SettingsPage {
     pub(crate) fn new(header: PageHeader, body: impl IntoElement) -> Self {
-        Self { header: Some(header), body: body.into_any_element(), footer: None, sidebar: None, aside: None }
+        Self { header: Some(header), body: body.into_any_element(), footer: None, sidebar: None, aside: None, over: None }
     }
 
     /// Só o corpo, sem a faixa fixa do título: a página desenha o topo dela, centralizado.
     pub(crate) fn bare(body: impl IntoElement) -> Self {
-        Self { header: None, body: body.into_any_element(), footer: None, sidebar: None, aside: None }
+        Self { header: None, body: body.into_any_element(), footer: None, sidebar: None, aside: None, over: None }
     }
 
     /// A lista de máquinas do Status rola independente do corpo.
@@ -1721,6 +1726,9 @@ impl SettingsPage {
 
     /// O painel à direita do corpo, fora da rolagem dele (o detalhe de um caso da Bancada).
     pub(super) fn aside(mut self, panel: AnyElement) -> Self { self.aside = Some(panel); self }
+
+    /// O que cobre o corpo inteiro da página, fora da rolagem dele (a conversa de um agente da Bancada).
+    pub(super) fn over(mut self, panel: AnyElement) -> Self { self.over = Some(panel); self }
 
     /// O rodapé fixo, fora da rolagem; o conteúdo dele costuma ser um `settings_footer`.
     pub(crate) fn footer(mut self, footer: impl IntoElement) -> Self { self.footer = Some(footer.into_any_element()); self }
@@ -2007,7 +2015,7 @@ mod tests {
         assert!(matches!(Page::Bench.width(false), PageWidth::Full));
         assert_eq!(Page::Bench.title(), "Bancada de agentes");
         assert!(find("bancada").iter().any(|hit| hit.page == Page::Bench && hit.row.is_none()));
-        assert!(find("nova rodada").iter().any(|hit| hit.page == Page::Bench && hit.row == Some("bench_tab_new")));
+        assert!(find("nova comparação").iter().any(|hit| hit.page == Page::Bench && hit.row == Some("bench_tab_new")));
     }
 
     /// A busca segue a mesma regra da barra: no servidor que nunca usou a bancada, nem a página nem as abas dela.
@@ -2015,7 +2023,7 @@ mod tests {
     fn search_finds_the_bench_only_where_the_server_uses_it() {
         use super::{Page, find, navigation::Shown};
         crate::i18n::english_in_this_thread(false);
-        let hits = |bench: bool| find("bancada").into_iter().chain(find("nova rodada")).filter(|f| Shown { guides: true, bench }.keeps(f.page))
+        let hits = |bench: bool| find("bancada").into_iter().chain(find("nova comparação")).filter(|f| Shown { guides: true, bench }.keeps(f.page))
             .filter(|f| f.page == Page::Bench).count();
         assert_eq!(hits(false), 0);
         assert!(hits(true) >= 2);

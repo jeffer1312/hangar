@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use crate::record::{self, graded};
 use crate::report;
 use crate::service::{Phase, RunState};
-use crate::verdict;
+use crate::standby::Paused;
+use crate::verdict::{self, Verdict};
 
 /// Linhas do diff no detalhe de uma execução; o resto fica no `diff.patch`.
 pub(crate) const DIFF_LINES: usize = 400;
@@ -29,6 +30,10 @@ pub(crate) struct Running {
 pub(crate) struct CompetitorBrief {
     pub id: String,
     pub name: String,
+    /// Nulo na rodada que não gravou o campo.
+    pub harness: Option<String>,
+    pub effort: Option<String>,
+    pub mean_pct: Option<f64>,
 }
 
 /// O resumo de uma rodada (`RunSummary` do contrato).
@@ -45,6 +50,8 @@ pub(crate) struct RunSummary {
     pub running: Vec<Running>,
     /// Registros mais o gasto das execuções cortadas no meio.
     pub cost_usd: f64,
+    /// Parte do gasto não tem preço conhecido: `cost_usd` é só o que se sabe.
+    pub cost_partial: bool,
     pub estimate_usd: Option<f64>,
     pub competitors: Vec<CompetitorBrief>,
     pub cases: Vec<String>,
@@ -54,6 +61,12 @@ pub(crate) struct RunSummary {
     pub max_usd: Option<f64>,
     /// Interrompida pelo teto: o Continuar pede um maior.
     pub capped: bool,
+    /// Quem não conseguiu iniciar e ainda tem execução esperando.
+    pub paused: Vec<Paused>,
+    /// Quem saiu da comparação: o que não fez não conta no `total`.
+    pub dropped: Vec<String>,
+    /// O veredito geral, igual ao `verdict.all` do detalhe; nulo sem dois competidores com nota no mesmo caso.
+    pub verdict: Option<Verdict>,
 }
 
 /// O que o servidor sabe da rodada além do disco.
@@ -119,14 +132,38 @@ pub(crate) struct ExecEvents {
     pub last_error: Option<String>,
     /// `session_opened` de cada tentativa: `(ts, sessão, transcript)`; o transcript é o último que a tentativa mostrou.
     pub opened: Vec<(f64, String, Option<String>)>,
+    /// As tentativas de `opened` que falharam na partida com uso.
+    pub failed_starts: Vec<FailedStart>,
 }
 
-/// Fim de tentativa sem registro: fechamento pela interrupção ou pela retomada, ou a tarefa que caiu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FailedStart {
+    pub opened_ts: f64,
+    pub usd: Option<f64>,
+    /// A conversa tinha linha cortada: `usd` é só o que se leu.
+    pub partial: bool,
+}
+
+impl ExecEvents {
+    /// As aberturas fora do registro, cortadas ou com partida que falhou com uso: `(ts, transcript, a falha)`.
+    /// A última é a do registro, menos quando falhou na partida: a refeita pode ter registrado sem abrir sessão.
+    pub(crate) fn unrecorded(&self) -> impl Iterator<Item = (f64, Option<&str>, Option<FailedStart>)> {
+        let cut = self.opened.len().saturating_sub(usize::from(self.recorded));
+        self.opened.iter().enumerate().filter_map(move |(index, (ts, _, transcript))| {
+            let failed = self.failed_starts.iter().find(|failed| failed.opened_ts.total_cmp(ts).is_eq()).copied();
+            (index < cut || failed.is_some()).then(|| (*ts, transcript.as_deref(), failed))
+        })
+    }
+}
+
+/// Fim de tentativa sem registro: fechamento pela interrupção ou pela retomada, a tarefa que caiu ou o agente que não
+/// iniciou.
 fn ends_attempt(event: &Value) -> bool {
     let phase = event["phase"].as_str().unwrap_or_default();
     match event["event"].as_str() {
         Some("session_closed") => matches!(phase, "interrupt" | "resume"),
         Some("failed") => matches!(phase, "panic" | "resume"),
+        Some("start_failed") => true,
         _ => false,
     }
 }
@@ -152,12 +189,24 @@ pub(crate) fn read_exec_events(events_file: &Path) -> BTreeMap<String, ExecEvent
                 }
             }
             Some("failed") => entry.last_error = event["error"].as_str().map(str::to_owned),
+            // O agente nem trabalhou: sem uso na conversa, a sessão aberta nesta tentativa não gastou nada.
+            Some("start_failed") => {
+                let opened = entry.opened.last().map(|(opened, ..)| *opened).filter(|opened| entry.since_ts.is_some_and(|since| *opened >= since));
+                match opened {
+                    Some(opened) if event["spent"] == true => {
+                        entry.failed_starts.push(FailedStart { opened_ts: opened, usd: event["usd"].as_f64(), partial: event["partial"] == true });
+                    }
+                    Some(_) => drop(entry.opened.pop()),
+                    None => {}
+                }
+            }
             _ => {}
         }
         if ends_attempt(&event) {
             entry.since_ts = None;
             entry.crashed = event["phase"] == "panic";
-        } else if entry.since_ts.is_none() && !matches!(event["event"].as_str(), Some("recorded")) {
+        // A limpeza da cópia vem depois do fim: não é tentativa nova.
+        } else if entry.since_ts.is_none() && event["phase"] != "cleanup" && !matches!(event["event"].as_str(), Some("recorded")) {
             entry.since_ts = Some(ts);
             entry.crashed = false;
         }
@@ -171,7 +220,7 @@ pub(crate) fn read_run(root: &Path, run_id: &str) -> Result<Value, String> {
 }
 
 /// Os registros de uma rodada por `exec_id`.
-fn records(run: &Value, execs: Vec<report::Exec>) -> BTreeMap<String, report::Exec> {
+pub(crate) fn records(run: &Value, execs: Vec<report::Exec>) -> BTreeMap<String, report::Exec> {
     let repeat = run["repeat"].as_u64().unwrap_or(1).max(1);
     execs
         .into_iter()
@@ -230,9 +279,13 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
     });
     let hidden_cost: f64 = hidden_board.as_ref().map_or(0.0, |board| board.competitors.iter().map(|row| row.cost.total_usd).sum());
     let records = records(&run, open.into_iter().chain(secret).collect());
-    let planned = planned(&run);
     let events = read_exec_events(&dir.join("events.jsonl"));
     let recorded = |id: &str| records.contains_key(id) || events.get(id).is_some_and(|e| e.recorded);
+    let dropped = saved.map(|saved| saved.dropped.clone()).unwrap_or_default();
+    // Quem saiu com uma execução ainda aberta segue na tela até ela fechar.
+    let alive = saved.is_some_and(|saved| saved.state.is_active() && (live.running_here || !live.booted));
+    let open_now = |id: &str| alive && events.get(id).is_some_and(|e| e.since_ts.is_some());
+    let planned: Vec<Planned> = planned(&run).into_iter().filter(|exec| recorded(&exec.id) || !dropped.contains(&exec.competitor) || open_now(&exec.id)).collect();
     let done = planned.iter().filter(|exec| recorded(&exec.id)).count();
     let all_recorded = done == planned.len();
     let (state, error) = match saved {
@@ -257,11 +310,16 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
         })
         .collect();
     let failed = planned.iter().filter(|exec| records.get(&exec.id).is_some_and(|record| !graded(&record.status))).count();
-    let lost: f64 = saved.map_or(0.0, |saved| saved.lost.iter().filter_map(|lost| lost.usd).sum());
+    let waits = |competitor: &str| planned.iter().any(|exec| exec.competitor == competitor && !recorded(&exec.id));
+    let paused: Vec<Paused> = saved.map(|saved| saved.paused.iter().filter(|paused| waits(&paused.competitor)).cloned().collect()).unwrap_or_default();
+    let verdict = Some(verdict::verdict(&board, None)).filter(|verdict| verdict.kind != verdict::Kind::None);
+    let lost = crate::service::with_failed_starts(saved.map(|saved| saved.lost.clone()).unwrap_or_default(), &events);
+    let cost_partial = lost.iter().any(crate::service::LostCost::unpriced) || records.values().any(|record| report::exec_cost(record, pricing).unpriced());
+    let lost: f64 = lost.iter().filter_map(|lost| lost.usd).sum();
     let cost: f64 = board.competitors.iter().map(|row| row.cost.total_usd).sum::<f64>() + hidden_cost + lost;
     let summary = RunSummary {
         run_id: run_id.to_owned(),
-        created_ts: run["created_ts"].as_f64().unwrap_or(0.0),
+        created_ts: record::created_ts(&run),
         suite_name: suite_name(&run),
         suite_path: run["suite"]["path"].as_str().unwrap_or_default().to_owned(),
         state,
@@ -270,13 +328,27 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
         failed,
         running,
         cost_usd: cost,
+        cost_partial,
         estimate_usd: run["estimate"]["total_usd"].as_f64(),
-        competitors: board.competitors.iter().map(|row| CompetitorBrief { id: row.info.id.clone(), name: row.info.name.clone() }).collect(),
+        competitors: board
+            .competitors
+            .iter()
+            .map(|row| CompetitorBrief {
+                id: row.info.id.clone(),
+                name: row.info.name.clone(),
+                harness: Some(row.info.harness.clone()).filter(|harness| harness != "?"),
+                effort: row.info.effort.clone(),
+                mean_pct: row.mean_pct,
+            })
+            .collect(),
         cases: run["cases"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|case| !hidden.contains(*case)).map(str::to_owned).collect(),
         env: run["env"].as_str().unwrap_or_default().to_owned(),
         error,
         max_usd: run["estimate"]["max_usd"].as_f64(),
         capped: state == Phase::Interrupted && saved.is_some_and(|saved| saved.capped),
+        paused,
+        dropped,
+        verdict,
     };
     Ok(Loaded { run, summary, planned, events, records, report: board, hidden, holdout })
 }
@@ -294,7 +366,7 @@ pub(crate) fn run_ids(root: &Path) -> Vec<String> {
         .filter(|entry| entry.path().join("run.json").is_file())
         .filter_map(|entry| {
             let id = entry.file_name().to_string_lossy().into_owned();
-            let created = record::read_run_value(&entry.path().join("run.json")).ok()?["created_ts"].as_f64().unwrap_or(0.0);
+            let created = record::created_ts(&record::read_run_value(&entry.path().join("run.json")).ok()?);
             Some((created, id))
         })
         .collect();
@@ -448,8 +520,59 @@ pub(crate) fn exec_detail(root: &Path, run: &Value, run_id: &str, exec_id: &str,
 
 #[cfg(test)]
 mod tests {
-    use super::{leaked, token_total};
+    use super::{ExecEvents, FailedStart, leaked, read_exec_events, run_ids, token_total};
     use serde_json::json;
+
+    #[test]
+    fn runs_with_the_old_date_field_keep_their_place_in_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        for (id, run) in [("velha", json!({"created_ts": 100.0})), ("antiga", json!({"created": "2026-06-14T12:00:00Z"})), ("nova", json!({"created_ts": 1.9e9}))] {
+            let run_dir = dir.path().join("runs").join(id);
+            std::fs::create_dir_all(&run_dir).unwrap();
+            std::fs::write(run_dir.join("run.json"), run.to_string()).unwrap();
+        }
+        assert_eq!(run_ids(dir.path()), ["nova", "antiga", "velha"]);
+    }
+
+    /// A partida que falhou só segue na conta com uso na conversa, e a limpeza que falha depois do fim não reabre a tentativa.
+    #[test]
+    fn a_failed_start_counts_only_when_it_spent_and_a_late_cleanup_opens_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("events.jsonl");
+        let line = |exec: &str, event: &str, ts: f64, extra: serde_json::Value| {
+            let mut line = json!({"event": event, "exec_id": exec, "ts": ts});
+            line.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            line.to_string()
+        };
+        let lines: Vec<String> = [("livre", false), ("gasta", true)]
+            .into_iter()
+            .flat_map(|(exec, spent)| {
+                [
+                    line(exec, "copy_ready", 1.0, json!({})),
+                    line(exec, "session_opened", 2.0, json!({"session": "s", "transcript": "/t"})),
+                    line(exec, "start_failed", 3.0, json!({"error": "x", "spent": spent, "usd": 0.5})),
+                    line(exec, "failed", 4.0, json!({"phase": "cleanup", "error": "x"})),
+                ]
+            })
+            .collect();
+        std::fs::write(&file, lines.join("\n")).unwrap();
+        let events = read_exec_events(&file);
+        assert_eq!((events["livre"].opened.len(), events["gasta"].opened.len()), (0, 1));
+        assert_eq!((events["livre"].failed_starts.len(), &events["gasta"].failed_starts), (0, &vec![FailedStart { opened_ts: 2.0, usd: Some(0.5), partial: false }]));
+        assert_eq!((events["livre"].since_ts, events["gasta"].since_ts), (None, None));
+    }
+
+    /// A refeita que registrou sem abrir sessão deixa a partida que falhou como última abertura: ela segue na conta, e a
+    /// abertura do próprio registro não.
+    #[test]
+    fn a_billed_failed_start_stays_unrecorded_after_the_retry_records() {
+        let opened = |ts: f64| (ts, "s".to_owned(), Some("/t".to_owned()));
+        let start = FailedStart { opened_ts: 2.0, usd: Some(0.6), partial: false };
+        let failed = ExecEvents { recorded: true, opened: vec![opened(2.0)], failed_starts: vec![start], ..ExecEvents::default() };
+        assert_eq!(failed.unrecorded().collect::<Vec<_>>(), [(2.0, Some("/t"), Some(start))]);
+        let retried = ExecEvents { opened: vec![opened(1.0), opened(2.0), opened(3.0)], ..failed };
+        assert_eq!(retried.unrecorded().collect::<Vec<_>>(), [(1.0, Some("/t"), None), (2.0, Some("/t"), Some(start))]);
+    }
 
     #[test]
     fn the_row_reads_tokens_and_leaks_from_the_record() {

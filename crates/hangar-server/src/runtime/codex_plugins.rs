@@ -38,6 +38,9 @@ pub fn subscribe(cache: &Path) -> notify::Result<Subscription> {
     let (changes, receiver) = watch::channel(0u64);
     let sender = changes.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if let Err(error) = &event && crate::warn_limit::allow(None, "codex_plugins_watch_error") {
+            tracing::warn!(code = "codex_plugins_watch_error", %error, "plugins do Codex: parte do cache sem observador");
+        }
         if relevant(&event) { sender.send_modify(|count| *count += 1); }
     })?;
     // Conta que ainda não instalou plugin não tem a pasta; sem ela o observador não liga.

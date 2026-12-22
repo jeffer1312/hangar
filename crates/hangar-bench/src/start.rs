@@ -233,7 +233,7 @@ pub(crate) struct Resumed {
     pub lock: RunLock,
     pub events: EventSummary,
     pub leftovers: Leftovers,
-    /// Execuções com registro e as presas (sessão que não fechou).
+    /// Execuções com registro, as presas (sessão que não fechou) e as de quem saiu da comparação.
     pub skip: BTreeSet<String>,
 }
 
@@ -292,6 +292,9 @@ pub(crate) async fn resume<D: Driver>(
     let leftovers = runner::close_leftovers(driver, &plan, &events).await;
     let mut skip = events.recorded.clone();
     skip.extend(leftovers.blocked.iter().cloned());
+    // Ilegível é erro: sem saber quem saiu, a retomada gastaria com ele de novo.
+    let dropped = crate::service::state_in(&plan.paths.run_dir())?.map(|state| state.dropped).unwrap_or_default();
+    skip.extend(runner::plan_execs(&plan).into_iter().filter(|exec| dropped.contains(&plan.competitors[exec.competitor].id)).map(|exec| exec.id));
     Ok(Resumed { plan, lock, events, leftovers, skip })
 }
 

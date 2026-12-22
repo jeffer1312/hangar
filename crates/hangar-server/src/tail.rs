@@ -498,7 +498,7 @@ impl Watchers {
                             }
                             lock_unpoison(&shared).notify_all();
                         }
-                        // O notify 7 assina abrir/fechar: a leitura do próprio leitor o acordaria sem fim.
+                        // O notify assina abrir/fechar: a leitura do próprio leitor o acordaria sem fim.
                         Ok(ev) if ev.kind.is_access() => {}
                         Ok(ev) => {
                             let state = lock_unpoison(&shared);

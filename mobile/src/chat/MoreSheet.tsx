@@ -31,6 +31,8 @@ interface Props {
   provider?: string | null;
   semTerminal?: boolean;
   temPergunta?: boolean;
+  /** Conversa da bancada: sobra só o que não mexe na sessão medida. */
+  watchOnly?: boolean;
   /** Sessão sem descrição própria, do dono: sem linha sob o nome, o caminho para escrever é este. */
   onAddDescription?: () => void;
 }
@@ -44,7 +46,9 @@ type Item = {
   disabled?: boolean;
 };
 
-export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarModo, orq, provider, semTerminal, temPergunta, onAddDescription }: Props) {
+const WATCH_ROUTES = ['search', 'mods', 'activity', 'files', 'attachments'];
+
+export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarModo, orq, provider, semTerminal, temPergunta, watchOnly, onAddDescription }: Props) {
   const { theme } = useUnistyles();
   const router = useRouter();
   const afterDismiss = useRef<(() => void) | null>(null);
@@ -63,7 +67,7 @@ export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarMod
   const modsLabel = visible ? m.mods_celular_ocultar() : panes === 1 ? m.mods_celular_mostrar_um()
     : panes > 1 ? m.mods_celular_mostrar_paineis({ n: String(panes) }) : m.mods_celular_mostrar();
 
-  const items: Item[] = [
+  const all: Item[] = [
     { icon: 'Search', label: m.switcher_buscar_conversas(), route: 'search', onPress: () => router.push('/search' as never) },
     ...(onAddDescription ? [{ icon: 'Pencil' as IconName, label: m.session_description_add(), route: 'description', onPress: onAddDescription }] : []),
     ...(hasMods ? [{ icon: 'PanelsTopLeft' as IconName, label: modsLabel, sub: m.mods_celular_sub(), route: 'mods',
@@ -105,6 +109,7 @@ export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarMod
     ...(!orq && canShare && otherMachine && !dead && !moving ? [{ icon: 'Laptop' as IconName, label: m.machine_move_menu(), sub: m.machine_move_menu_sub(), route: 'machine-move' }] : []),
     { icon: 'Flag', label: m.bastao_dossie_titulo(), sub: m.bastao_dossie_sub(), route: 'bastao' },
   ];
+  const items = watchOnly ? all.filter((it) => WATCH_ROUTES.includes(it.route)) : all;
 
   const go = (it: Item) => {
     // O iOS precisa concluir o fechamento antes de apresentar outra tela.

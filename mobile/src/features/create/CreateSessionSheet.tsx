@@ -17,6 +17,7 @@ import { basename, ctxWindow, providerName, contaComFolga, cotaDaConta, cotaPara
 import type { AccountBadge } from '@hangar/core';
 import { useShallow } from 'zustand/react/shallow';
 import { useSessions } from '../../stores/sessions';
+import { listedRows } from '../bench/listedSessions';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
 import { AccountGlyph } from '../sessions/SessionPlate';
 import type { AntigravityAccount, ArchiveEntry, CodexAccount, ConfigDirInfo, Provider, ModelOption, CotaContaResumo, Server, SessionDefaults, WorktreeChoice, WorktreeRepo } from '@hangar/core';
@@ -1441,8 +1442,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
 
   // Atalho, não essencial: sem lista ainda (carregando, falha) a linha só não aparece. Só as pastas
   // mudam o resultado, então a lista ao vivo não redesenha a tela a cada evento.
-  const lastCwds = useSessions(useShallow((s) => recentCwds(s.byServerRecord?.[active.id], Infinity)));
-  const worktreeCwds = useSessions(useShallow((s) => recentWorktreeCwds(s.byServerRecord?.[active.id])));
+  const lastCwds = useSessions(useShallow((s) => recentCwds(listedRows(s.byServerRecord?.[active.id]), Infinity)));
+  const worktreeCwds = useSessions(useShallow((s) => recentWorktreeCwds(listedRows(s.byServerRecord?.[active.id]))));
   const recents = active.invite ? [] : recentProjects(lastCwds, repos, picked, 3, worktreeCwds);
   const pickRecent = (path: string) => {
     void pickByHand(path);

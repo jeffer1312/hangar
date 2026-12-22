@@ -176,6 +176,9 @@ struct CompetitorEntry {
     engine_account: Option<String>,
     #[serde(default)]
     service_tier: Option<ServiceTier>,
+    /// Criado pela troca de um agente na tela; quem lê é a limpeza do `roster`.
+    #[serde(default, rename = "auto")]
+    _auto: bool,
 }
 
 impl Suite {

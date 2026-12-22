@@ -8,6 +8,7 @@ import { useSessions } from '../../stores/sessions';
 import { Glass } from '../../ui/Glass';
 import { Icon } from '../../ui/Icon';
 import { useSettingsColors } from './colors';
+import { listedRows } from '../bench/listedSessions';
 
 const PRESS_EASE = Easing.bezier(0.23, 1, 0.32, 1);
 const PRESS_RETENTION = { top: 10, bottom: 10, left: 10, right: 10 } as const;
@@ -49,7 +50,7 @@ export function useActiveSettingsServer(): SettingsServerInfo | null {
     ? offline ? m.lista_servidor_offline({ label: active.label }) : `${active.label}, ${bucket.error}`
     : bucket?.loaded ? `${active.label}, ${m.native_connected()}` : active.label;
   const sessionsSummary = !bucket?.error && bucket?.loaded
-    ? `${m.native_connected()} · ${formatServerSessions(bucket.sessions.length)}`
+    ? `${m.native_connected()} · ${formatServerSessions(listedRows(bucket.sessions).length)}`
     : null;
   return {
     id: active.id,
