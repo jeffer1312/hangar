@@ -13,6 +13,7 @@ import {
 } from '@hangar/core';
 import { useRowLayout, useRowLayoutNow } from '../../stores/rowLayout';
 import { useSessions } from '../../stores/sessions';
+import { listedRows } from '../bench/listedSessions';
 import { useServers } from '../../stores/servers';
 import { useTabletPrefs } from '../../stores/tabletPrefs';
 import { SessionRow } from '../sessions/SessionRow';
@@ -155,7 +156,7 @@ export function RowLayoutEditor({ onClose }: { onClose: () => void }) {
   const current = aligned[view];
   const flash = useRowLayout((s) => s.flash);
   const unreadable = useRowLayout((s) => s.unreadable);
-  const rows = useSessions((s) => s.rows);
+  const rows = useSessions((s) => listedRows(s.rows));
   const servers = useServers((s) => s.servers);
   const multi = view === 'tabs' || servers.length > 1;
   const childCount = useCallback((s: AggSession) => rows.filter((r) => r.serverId === s.serverId && r.linked_by === s.name).length, [rows]);

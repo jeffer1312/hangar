@@ -84,6 +84,19 @@ impl RunState {
 pub struct Competitor {
     #[serde(deserialize_with = "lenient")] pub id: String,
     #[serde(deserialize_with = "lenient")] pub name: String,
+    #[serde(deserialize_with = "lenient")] pub harness: String,
+    #[serde(deserialize_with = "lenient")] pub effort: Option<String>,
+    /// A nota média até agora, de 0 a 100; sem execução com nota, nula.
+    #[serde(deserialize_with = "lenient")] pub mean_pct: Option<f64>,
+}
+
+/// Quem não conseguiu iniciar: fica parado, sem nota, até a pessoa tentar de novo ou seguir sem ele.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Paused {
+    #[serde(deserialize_with = "lenient")] pub competitor: String,
+    #[serde(deserialize_with = "text_or_json")] pub reason: Option<String>,
+    #[serde(deserialize_with = "lenient")] pub since_ts: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -110,6 +123,8 @@ pub struct RunSummary {
     #[serde(deserialize_with = "count")] pub failed: u32,
     #[serde(deserialize_with = "list")] pub running: Vec<RunningExec>,
     #[serde(deserialize_with = "lenient")] pub cost_usd: f64,
+    /// Parte do gasto não tem preço conhecido.
+    #[serde(deserialize_with = "truthy")] pub cost_partial: bool,
     #[serde(deserialize_with = "lenient")] pub estimate_usd: Option<f64>,
     #[serde(deserialize_with = "list")] pub competitors: Vec<Competitor>,
     #[serde(deserialize_with = "count")] pub cases: u32,
@@ -119,13 +134,11 @@ pub struct RunSummary {
     #[serde(deserialize_with = "lenient")] pub max_usd: Option<f64>,
     /// Interrompida pelo teto: o Continuar pede um maior.
     #[serde(deserialize_with = "truthy")] pub capped: bool,
-}
-
-impl RunSummary {
-    pub fn competitor_name(&self, id: &str) -> String {
-        self.competitors.iter().find(|c| c.id == id).map(|c| if c.name.is_empty() { c.id.clone() } else { c.name.clone() })
-            .unwrap_or_else(|| id.to_owned())
-    }
+    #[serde(deserialize_with = "list")] pub paused: Vec<Paused>,
+    /// Quem saiu pelo "Seguir sem ele".
+    #[serde(deserialize_with = "lenient")] pub dropped: Vec<String>,
+    /// O veredito da rodada toda, para a lista de comparações.
+    #[serde(deserialize_with = "lenient")] pub verdict: Option<Verdict>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]

@@ -162,7 +162,7 @@ fn card_height_cap(live: bool, site: bool, column_height: f32) -> f32 {
     if live { MAX as f32 } else { STATIC_MAX }
 }
 
-/// Altura do trecho que o motor desenha de uma vez. `scale` é a da janela, e `shown` a altura da conversa à vista.
+/// Altura do trecho que o motor desenha de uma vez. `scale` é a da janela, e `shown` a altura da coluna da conversa.
 fn slice_height(scale: f32, shown: f32) -> f32 {
     let fits = |side: f32| (side / crate::browser::frame_scale(scale).max(1.)).floor();
     fits(FRAME_MAX).min(SLICE_MAX).max(shown.ceil().min(fits(TEXTURE_MAX)))
@@ -994,7 +994,7 @@ impl Hangar {
     /// Fora do orçamento: guarda a tela atual como imagem e fecha o motor (o `Drop` fecha alvo e contexto).
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn park_page(&mut self, id: &str, cx: &mut Context<Self>) {
-        let slice = slice_height(self.display_scale, f32::from(self.list_state.viewport_bounds().size.height));
+        let slice = slice_height(self.display_scale, self.panes.column_height.get());
         let Some(view) = self.pages.views.get_mut(id) else { return };
         let Some(running) = view.running.take() else { return };
         view.parked = true;
@@ -1343,7 +1343,8 @@ impl Hangar {
             // O site tem altura fixa e rola por dentro: a roda é sempre dele.
             // A página limitada pelo agente ou maior que o teto também, num cartão de um trecho só: mais alto que ele, o
             // resto da página ficaria fora de alcance.
-            let slice = slice_height(scale, f32::from(self.list_state.viewport_bounds().size.height));
+            // A coluna, e não a `list_state`: a lista está emprestada enquanto desenha as linhas, e lê-la aqui fecha o app.
+            let slice = slice_height(scale, column_height);
             let inside = view.page.url.is_some() || scrolls_inside(&view.page, width, view.reported, cap);
             view.inside.set(inside);
             let height = if inside && view.page.url.is_none() { height.min(px(slice)) } else { height };

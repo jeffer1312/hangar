@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { fmtWhen, intlLocale, liveClaudeSessions, type InstalledPlugin, type Server } from '@hangar/core';
 import { InfoNotice } from '../config/InfoNotice';
 import { useSettingsColors } from '../config/colors';
+import { listedRows } from '../bench/listedSessions';
 import { MachineGroup, MachineRow } from '../machines/MachineRows';
 import { Notice } from '../machines/parts';
 import { Icon, type IconName } from '../../ui/Icon';
@@ -17,12 +18,12 @@ const EMPTY: never[] = [];
 /** Quantas sessões Claude abertas o servidor tem: só reabrindo pegam a mudança. Número, para só redesenhar quando ele muda. */
 export function useLiveClaudeCount(server: Server | null): number {
   useEffect(() => useSessions.getState().retain(), []);
-  return useSessions((s) => (server ? liveClaudeSessions(s.byServerRecord[server.id] ?? EMPTY).length : 0));
+  return useSessions((s) => (server ? liveClaudeSessions(listedRows(s.byServerRecord[server.id]) ?? EMPTY).length : 0));
 }
 
 /** Nomes lidos na hora do toque, sem assinar a lista inteira. */
 function liveClaudeNames(server: Server): string[] {
-  return liveClaudeSessions(useSessions.getState().byServerRecord[server.id] ?? EMPTY).map((x) => x.name);
+  return liveClaudeSessions(listedRows(useSessions.getState().byServerRecord[server.id]) ?? EMPTY).map((x) => x.name);
 }
 
 /** Data curta na língua do app; o ano só quando não é o corrente. */

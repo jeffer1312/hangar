@@ -10,6 +10,7 @@ import {
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
+import { listedRows } from '../bench/listedSessions';
 import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
 import { moveMachines } from './machines';
@@ -27,7 +28,7 @@ export function MachineMoveSheet({ serverId, name, onDone }: { serverId: string;
   const targets = useMemo(() => moveMachines(all).filter((s) => s.id !== serverId), [all, serverId]);
   const tags = useSessions(useShallow((s) => targets.map((t) => s.tags?.[t.id] ?? null)));
   const offline = useSessions(useShallow((s) => targets.map((t) => s.byServer.find((b) => b.server.id === t.id)?.error === 'offline')));
-  const open = useSessions(useShallow((s) => targets.map((t) => s.byServer.find((b) => b.server.id === t.id)?.sessions.length ?? 0)));
+  const open = useSessions(useShallow((s) => targets.map((t) => listedRows(s.byServer.find((b) => b.server.id === t.id)?.sessions)?.length ?? 0)));
   const sessionGone = useSessions((s) => !!s.byServer.find((b) => b.server.id === serverId)?.loaded
     && !s.rows.some((r) => r.serverId === serverId && r.name === name));
   const [candidates, setCandidates] = useState<Record<string, Candidate>>({});

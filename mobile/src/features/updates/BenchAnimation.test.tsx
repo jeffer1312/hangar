@@ -14,15 +14,15 @@ vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 
 const { BenchAnimation, doneAt } = await import('./BenchAnimation');
 
-it('movimento reduzido mostra a rodada no meio e a linha do veredito juntas', () => {
+it('movimento reduzido mostra a comparação no meio e a linha do veredito juntas', () => {
   const container = document.createElement('div');
   const root = createRoot(container);
   act(() => root.render(createElement(BenchAnimation, { width: 340 })));
   try {
     const text = container.textContent ?? '';
-    expect(text).toContain(m.native_bench_run_now());
-    expect(text).toContain(m.bench_mobile_progress({ feitas: '9', total: '12', tempo: '' }).trim());
-    expect(text).toContain(m.bench_mobile_last_run());
+    expect(text).toContain(m.bench_mobile_now());
+    expect(text).toContain(m.bench_mobile_ready_many({ feitas: '9', total: '12' }));
+    expect(text).toContain(m.bench_mobile_runs());
     expect(text).toContain(m.bench_mobile_line_tie());
     expect(text).toContain(m.bench_mobile_line_scores({ a: m.news_bench_agent_a(), nota_a: '82%', b: m.news_bench_agent_b(), nota_b: '79%' }));
   } finally {
@@ -30,7 +30,7 @@ it('movimento reduzido mostra a rodada no meio e a linha do veredito juntas', ()
   }
 });
 
-it('o roteiro conta a rodada até o fim e depois mostra o veredito', () => {
+it('o roteiro conta a comparação até o fim e depois mostra o veredito', () => {
   expect(doneAt(0)).toBe(3);
   expect(doneAt(0.7)).toBe(5);
   expect(doneAt(2.6)).toBe(12);

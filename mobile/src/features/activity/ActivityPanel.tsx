@@ -7,6 +7,7 @@ import type { AgentRun, CodexCommand, ShellVivo, SubagentRun, WorkflowDetail, Wo
 import { chatStore } from '../../stores/chat';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
+import { isBenchSession } from '../bench/listedSessions';
 import { useActivity } from './useActivity';
 import { ActivityTimeout, useActivityRequest } from './useActivityRequest';
 import { TaskRows } from './TaskRows';
@@ -52,7 +53,8 @@ export function ActivityPanel({ serverId, name, focused, onBackRequest, onClose 
   const processos = chat.use((s) => s.stateEvent?.shells) ?? EMPTY_SHELLS;
   const commands = chat.use((s) => s.stateEvent?.codex_commands) ?? EMPTY_COMMANDS;
   const nativeStates = chat.use((s) => s.stateEvent?.codex_subagents);
-  const readOnly = useSessions(state => state.rows.find(row => row.serverId === serverId && row.name === name)?.guest_kind === 'pair');
+  const guest = useSessions(state => state.rows.find(row => row.serverId === serverId && row.name === name)?.guest_kind === 'pair');
+  const readOnly = useSessions(state => isBenchSession(state, serverId, name)) || guest;
   const provider = useSessions(state => state.rows.find(row => row.serverId === serverId && row.name === name)?.provider);
   const transcriptActivity = useActivity(events, eventsRevision);
   const agentIds = useMemo(() => agentIdentities(events), [events, eventsRevision]);
@@ -667,7 +669,7 @@ export function ActivityPanel({ serverId, name, focused, onBackRequest, onClose 
           </View>
         ) : level === 'subagent' && subAgentId ? (
           <View style={[styles.detail, { paddingBottom: insets.bottom }]}>
-            <SubagentLive key={`${serverId}::${name}::${subAgentId}`} server={server} sessionName={name} agentId={subAgentId} paiRodando={paiRodando} states={nativeStates} />
+            <SubagentLive key={`${serverId}::${name}::${subAgentId}`} server={server} sessionName={name} agentId={subAgentId} paiRodando={paiRodando} states={nativeStates} readOnly={readOnly} />
           </View>
         ) : (
           <View style={styles.center}>
