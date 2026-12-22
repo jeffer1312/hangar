@@ -752,7 +752,7 @@ fn reveal_after_triage(triage: Option<Triage>, prompt_seen: bool, reply: &str) -
     }
 }
 
-fn claude_background_open(row: &SessionRow, now: f64) -> io::Result<bool> {
+pub(crate) fn claude_background_open(row: &SessionRow, now: f64) -> io::Result<bool> {
     if row.provider != "claude" {
         return Ok(false);
     }

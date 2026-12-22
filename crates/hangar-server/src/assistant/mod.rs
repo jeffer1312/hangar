@@ -2,6 +2,7 @@
 //! despachante.
 mod call;
 pub mod enable;
+mod followup;
 mod help;
 pub mod http;
 pub mod mcp;
@@ -82,6 +83,10 @@ struct RoundGuards {
     owner_data_read: AtomicBool,
     /// O lote do WhatsApp do agente que a rodada atende (`RoundOrigin::Whatsapp`).
     whatsapp: Mutex<Vec<AgentMessage>>,
+    /// A sessão que a rodada acompanha (`RoundOrigin::SessionFollowUp`).
+    followed: OnceLock<followup::Followed>,
+    /// O recado direto da rodada de acompanhamento já saiu ou está saindo.
+    resumed: AtomicBool,
 }
 
 impl ActiveRound {
@@ -92,7 +97,23 @@ impl ActiveRound {
 
     /// O que a rodada pedir dali em diante pode ter vindo de terceiros.
     pub(crate) fn read_third_party(&self) -> bool {
+        // A conversa da sessão acompanhada é texto de terceiros desde o começo da rodada.
+        self.followed().is_some() || self.read_outside()
+    }
+
+    /// A sessão que a rodada acompanha.
+    pub(crate) fn followed(&self) -> Option<&followup::Followed> {
+        self.guards.followed.get()
+    }
+
+    /// Leu texto de terceiros além da sessão que acompanha: o recado a ela vira cartão.
+    pub(crate) fn read_outside(&self) -> bool {
         self.guards.third_party_read.load(Ordering::SeqCst)
+    }
+
+    /// Reserva o único recado direto da rodada; `false` se ela já o tentou.
+    pub(crate) fn reserve_resume(&self) -> bool {
+        !self.guards.resumed.swap(true, Ordering::SeqCst)
     }
 
     /// A rodada trouxe dado do dono para o contexto (`hangar_assistant::zap::reads_owner_data`, ou uma ação direta).
@@ -178,6 +199,8 @@ pub struct RoundWrites {
     /// Gravou fora da conversa (nota, pendência nova ou reaberta, ação direta do Hangar): a rodada não vira "nada novo"
     /// mesmo sem mensagem dela.
     pub acted: bool,
+    /// Deixou cartão para o dono.
+    pub cards: bool,
 }
 
 /// A fonte que a mídia que não abriu deixa sem ler, como o fim da rodada a nomeia.
@@ -213,6 +236,8 @@ pub struct Assistant {
     /// Muda a cada `stop_round`; a rodada em curso para quando ele muda.
     stop: watch::Sender<u64>,
     dispatch: OnceLock<DispatchHandle>,
+    /// Muda a cada sessão que passa a ser acompanhada: acorda o observador.
+    followups: watch::Sender<u64>,
     /// O que a rodada em curso lê agora (`reading_source`); muda `reading_changed`.
     reading: Mutex<Option<String>>,
     reading_changed: watch::Sender<u64>,
@@ -231,6 +256,7 @@ impl Default for Assistant {
             pendings: Arc::new(watch::Sender::new(0)),
             stop: watch::Sender::new(0),
             dispatch: OnceLock::new(),
+            followups: watch::Sender::new(0),
             reading: Mutex::default(),
             reading_changed: watch::Sender::new(0),
             zap: Mutex::new(Weak::new()),
@@ -248,6 +274,14 @@ impl Assistant {
     /// Avisa quem segue `changed`; as rotas que gravam no Assistente também chamam.
     pub fn mark_changed(&self) {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    pub(crate) fn followups_changed(&self) -> watch::Receiver<u64> {
+        self.followups.subscribe()
+    }
+
+    pub(crate) fn mark_followups_changed(&self) {
+        self.followups.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     /// Muda a cada gravação só de pendência: a lista publica sem `messages_changed`.
@@ -346,6 +380,13 @@ impl Assistant {
     pub fn attach_whatsapp(&self, round_id: &str, messages: Vec<AgentMessage>) {
         if let Some(grant) = self.rounds().get(round_id) {
             *lock(&grant.guards.whatsapp) = messages;
+        }
+    }
+
+    /// A sessão que a rodada acompanha: só o recado a ela sai direto.
+    pub(crate) fn attach_followup(&self, round_id: &str, followed: followup::Followed) {
+        if let Some(grant) = self.rounds().get(round_id) {
+            let _ = grant.guards.followed.set(followed);
         }
     }
 

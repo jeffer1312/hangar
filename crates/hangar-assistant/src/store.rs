@@ -13,8 +13,11 @@ use hangar_api::assistant::{
     WatchedContact, WhatsappNumber, WhatsappOverview,
 };
 
+mod followup;
 mod journal;
 mod pending;
+
+pub use followup::{FOLLOWUP_MAX_AGE_SECS, FOLLOWUP_RESUMES_MAX, FollowUp, NewFollowUp, followup_topic_key};
 
 pub use journal::{
     JOURNAL_INDEX_MAX, JOURNAL_SEARCH_MAX, JournalEntry, JournalIndexItem, JournalKind, JournalPatch, JournalRecord,
@@ -124,12 +127,14 @@ impl Store {
                 CREATE INDEX IF NOT EXISTS pendings_state ON pendings(json_extract(body, '$.state'));
                 CREATE INDEX IF NOT EXISTS pendings_reply_card ON pendings(json_extract(body, '$.reply_card'));
                 CREATE INDEX IF NOT EXISTS pendings_task_card ON pendings(json_extract(body, '$.task_card'));
+                CREATE INDEX IF NOT EXISTS messages_round ON messages(json_extract(body, '$.round'));
                 CREATE INDEX IF NOT EXISTS messages_card_state ON messages(json_extract(body, '$.card.state')) WHERE card_id IS NOT NULL;
                 CREATE INDEX IF NOT EXISTS messages_summary ON messages(seq) WHERE json_extract(body, '$.summary') = 1;
                 CREATE INDEX IF NOT EXISTS messages_never ON messages(seq) WHERE json_extract(body, '$.card.dismissed') = 'never';
                 CREATE INDEX IF NOT EXISTS messages_later ON messages(seq) WHERE json_extract(body, '$.card.dismissed') = 'later';",
             )?;
         journal::init(&connection)?;
+        followup::init(&connection)?;
         // A tabela criada antes da marca de avisado ganha a coluna.
         if connection.prepare("SELECT asked FROM approval_codes LIMIT 0").is_err() {
             connection.execute("ALTER TABLE approval_codes ADD COLUMN asked INTEGER NOT NULL DEFAULT 0", [])?;
@@ -1455,6 +1460,22 @@ impl Store {
         Ok(read_bodies(
             &connection,
             "SELECT body FROM rounds ORDER BY seq DESC LIMIT 1",
+            [],
+        )?
+        .pop())
+    }
+
+    /// A última rodada que olhou as novidades do dono, base do `since` da seguinte: a que só acompanhou uma sessão não leu
+    /// integração nenhuma.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn last_news_round(&self) -> Result<Option<Round>, Error> {
+        let connection = self.lock()?;
+        Ok(read_bodies(
+            &connection,
+            "SELECT body FROM rounds WHERE json_extract(body, '$.origin.kind') IS NOT 'session_followup' ORDER BY seq DESC LIMIT 1",
             [],
         )?
         .pop())

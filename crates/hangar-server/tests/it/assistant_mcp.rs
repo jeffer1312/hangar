@@ -4,11 +4,17 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use hangar_api::assistant::{CardBody, RoundTrigger};
+use chrono::{TimeZone, Utc};
+use futures_util::future::BoxFuture;
+use hangar_api::assistant::{CardBody, CardState, FollowUpEvent, MessageKind, RoundOrigin, RoundStatus, RoundTrigger, Settings};
+use hangar_assistant::NewFollowUp;
 use hangar_integrations::{
     AuthConfig, IntegrationConfig, MemoryKeyStore, PermissionPolicy, Transport, config_fingerprint,
     format_arguments_preview,
 };
+use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round_from};
+use hangar_server::claude_p::Output;
+use hangar_server::dream::cli::Failure;
 use hangar_server::integrations::IntegrationsService;
 use hangar_server::routes::{AppState, router};
 use rmcp::model::{
@@ -677,5 +683,70 @@ async fn assistant_mcp_knowledge_memory_autonomous_when_clean_and_card_after_thi
     let saved = store.read_hit("hangar/fato-apos-leitura-externa").unwrap();
     assert_eq!(saved.note.body.trim(), "Só entra na Memória depois de o dono aprovar.");
 
+    scene.shutdown().await;
+}
+
+/// O modelo de uma rodada: faz as chamadas em ordem pelo token dela e guarda as respostas.
+struct Calls {
+    addr: SocketAddr,
+    calls: Vec<(&'static str, Value)>,
+    replies: Mutex<Vec<Value>>,
+}
+
+impl Executor for Calls {
+    fn run<'a>(&'a self, attempt: Attempt<'a>) -> BoxFuture<'a, Result<Output, Failure>> {
+        Box::pin(async move {
+            let mut round = RoundClient::open(self.addr, attempt.mcp.token).await;
+            for (tool, arguments) in &self.calls {
+                let reply = round.call(tool, arguments.clone()).await;
+                self.replies.lock().unwrap().push(reply);
+            }
+            let stdout = r#"{"type":"result","subtype":"success","is_error":false,"result":"ok","total_cost_usd":0.01}"#;
+            Ok(Output { code: 0, stdout: stdout.to_owned(), stderr: String::new() })
+        })
+    }
+
+    fn quotas(&self, _fresh: bool) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn machine(&self) -> BoxFuture<'_, Machine> {
+        Box::pin(async { Machine::default() })
+    }
+}
+
+/// A rodada que acompanha uma sessão não liga nem abre urgência para o dono, só tem um cartão por sessão, e a que não
+/// escreve nada ainda conta que a sessão parou.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_followup_round_only_posts_and_proposes() {
+    let scene = Scene::new().await;
+    let now = Utc.with_ymd_and_hms(2026, 12, 21, 10, 0, 0).unwrap();
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    store.save_settings(Settings { enabled: true, beta: true, ..Settings::default() }, now).unwrap();
+    let follow = store.track_session(NewFollowUp { session: "fantasma".into(), ..NewFollowUp::default() }, now).unwrap().unwrap();
+    store.queue_followup(&follow.id, FollowUpEvent::Finished, "reply:1", true, now).unwrap();
+    let origin = RoundOrigin::SessionFollowUp { followup: follow.id.clone(), session: "fantasma".into(), event: FollowUpEvent::Finished };
+
+    let silent = Calls { addr: scene.addr, calls: Vec::new(), replies: Mutex::default() };
+    let round = run_round_from(&scene.state, &silent, RoundTrigger::Manual, None, Some(origin.clone()), now).await.unwrap();
+    assert_eq!(round.status, RoundStatus::Done);
+    let last = store.messages(None, 1).unwrap().pop().unwrap();
+    assert_eq!((last.kind, last.round.as_deref()), (MessageKind::System, Some(round.id.as_str())));
+    assert!(last.text.contains("fantasma"), "{}", last.text);
+
+    let urgent = json!({"key": "k", "kind": "hangar", "title": "t", "why": "w", "source": "hangar", "at": "2026-12-21T10:00:00Z", "urgent": true});
+    let send = |text: &str| json!({"alvo": "fantasma", "texto": text});
+    let acts = Calls {
+        addr: scene.addr,
+        calls: vec![("assistant_pending_track", urgent), ("send", send("um")), ("send", send("dois"))],
+        replies: Mutex::default(),
+    };
+    run_round_from(&scene.state, &acts, RoundTrigger::Manual, None, Some(origin), now).await.unwrap();
+    let replies = acts.replies.lock().unwrap().clone();
+    assert!(failure(&replies[0]).starts_with("assistant_followup_post_only:"), "{}", replies[0]);
+    let cards: Vec<String> = replies[1..].iter().map(|reply| success(reply)["card_id"].as_str().expect("sem sessão parada, vira cartão").to_owned()).collect();
+    let state = |id: &str| store.card(id).unwrap().state;
+    assert_eq!((state(&cards[0]), state(&cards[1])), (CardState::Hidden, CardState::Open), "o novo substitui o anterior");
+    assert_eq!(store.followup(&follow.id).unwrap().unwrap().resumes, 0, "cartão não gasta recado direto");
     scene.shutdown().await;
 }
