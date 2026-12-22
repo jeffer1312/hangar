@@ -1672,6 +1672,7 @@ impl NewSession {
         let adopting_inflight = inflight_client.is_some() && default_name && baton.is_none();
         let auto_name = default_name && named.is_none() && !adopting_inflight;
         let branch_follows_name = self.new_branch && typed_empty && baton.is_none();
+        let branches = if branch_is_name { self.branch_names() } else { HashSet::new() };
         let listed: HashSet<String> = self.sessions.ok().map(|list| list.iter().map(|s| s.name.clone()).collect()).unwrap_or_default();
         let name_base = if self.compact { name.clone() } else { self.picked.as_deref().map(basename).unwrap_or_default().to_owned() };
         if let Some((id, _)) = reserve.as_ref().filter(|_| named.is_some()) {
@@ -1704,6 +1705,7 @@ impl NewSession {
                     Err(error) => { send(CreateReply::Created(seq, Err(Hangar::fetch_failure(&error)))).await; return; }
                 };
                 taken = sessions.into_iter().map(|session| session.name).collect();
+                taken.extend(branches);
                 name = unique_name(&name, &taken);
                 body["name"] = json!(name);
                 if branch_is_name {
@@ -2410,13 +2412,18 @@ pub(super) fn wanted(query: &str, label: &str, hint: &str) -> bool {
 /// Pílula quieta acima e abaixo do compositor: texto apagado com ícone, a seta do menu e o realce enquanto aberto.
 /// A pílula quieta sem ação: a seta só aparece em quem abre menu.
 pub(crate) fn quiet_button(id: &'static str, icon: IconName, text: String, chevron: bool, cx: &App) -> Button {
+    tinted_button(id, icon, text, chevron, [theme::muted(), theme::faint(), transparent_black()], cx)
+}
+
+/// A pílula quieta com as cores do texto, do ícone e do fundo.
+fn tinted_button(id: &'static str, icon: IconName, text: String, chevron: bool, [ink, mark, fill]: [Hsla; 3], cx: &App) -> Button {
     Button::new(id)
-        .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
+        .custom(ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(theme::hover()).active(theme::hover()))
         .h(px(26.)).px(px(8.)).rounded(px(6.))
         .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5))
-            .child(chrome::small_icon(icon, 14., theme::faint()))
+            .child(chrome::small_icon(icon, 14., mark))
             .child(div().max_w(px(220.)).truncate().child(text))
-            .when(chevron, |el| el.child(chrome::small_icon(IconName::ChevronDown, 12., theme::faint()))))
+            .when(chevron, |el| el.child(chrome::small_icon(IconName::ChevronDown, 12., mark))))
 }
 
 fn quiet_pill(menu: Menu, open: bool, icon: IconName, text: String, aria: String, disabled: bool, cx: &mut Context<NewSession>) -> Div {
@@ -2627,18 +2634,13 @@ impl NewSession {
         // Branches que não vieram: o Git da pasta, com o erro e o tentar de novo, continua a um clique.
         let failed = self.checkout.value.as_ref().is_some_and(Result::is_err);
         let text = self.branch_label(cx).or_else(|| self.git_label().filter(|_| failed).map(|(git, _)| git)).filter(|_| !self.no_project())?;
-        let held = self.holds_branch(cx);
-        let (ink, mark, fill) = if held { (theme::warning_text(), theme::warning_text(), theme::warning().opacity(0.14)) }
-            else { (theme::muted(), theme::faint(), transparent_black()) };
-        Some(popup::anchor(div(), Menu::Branch.anchor()).child(Button::new(Menu::Branch.anchor())
-            .custom(ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(theme::hover()).active(theme::hover()))
-            .h(px(26.)).px(px(8.)).rounded(px(6.)).selected(self.menu.get() == Some(Menu::Branch)).disabled(self.creating || self.checkout.loading)
-            .accessibility_label(format!("{}: {text}", tr("create_checkout_branch")))
+        let held = self.held_branch(cx).is_some();
+        let colors = if held { [theme::warning_text(), theme::warning_text(), theme::warning().opacity(0.14)] }
+            else { [theme::muted(), theme::faint(), transparent_black()] };
+        let label = format!("{}: {text}", tr("create_checkout_branch"));
+        Some(popup::anchor(div(), Menu::Branch.anchor()).child(tinted_button(Menu::Branch.anchor(), IconName::GitBranch, text, true, colors, cx)
+            .selected(self.menu.get() == Some(Menu::Branch)).disabled(self.creating || self.checkout.loading).accessibility_label(label)
             .when_some(self.branch_pill_label(cx), |button, tip| button.tooltip(tip))
-            .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5))
-                .child(chrome::small_icon(IconName::GitBranch, 14., mark))
-                .child(div().max_w(px(220.)).truncate().child(text))
-                .child(chrome::small_icon(IconName::ChevronDown, 12., mark)))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(Menu::Branch, window, cx)))))
     }
 
@@ -3303,10 +3305,12 @@ impl NewSession {
 
     /// Branch nova com o nome de uma que já está aberta (nesta pasta ou em outra): o servidor recusaria, o menu já avisa.
     fn typed_branch_taken(&self, cx: &App) -> bool {
+        let Some(checkout) = self.checkout.ok().and_then(Option::as_ref).filter(|_| self.new_branch) else { return false };
         let wanted = self.wanted_branch(cx);
-        self.new_branch && !wanted.is_empty() && self.checkout.ok().and_then(Option::as_ref)
-            .is_some_and(|c| c.current.as_deref() == Some(wanted.as_str()) || c.elsewhere.contains_key(&wanted))
+        !wanted.is_empty() && (checkout.current.as_deref() == Some(wanted.as_str()) || checkout.elsewhere.contains_key(&wanted))
     }
+
+    fn branch_names(&self) -> HashSet<String> { self.checkout.ok().and_then(Option::as_ref).map(branch_names).unwrap_or_default() }
 
     /// O nome da branch nova como a criação o manda: o digitado, ou em branco o nome da sessão (a pasta no compacto).
     fn wanted_branch(&self, cx: &App) -> String {
@@ -3314,9 +3318,10 @@ impl NewSession {
         if !typed.is_empty() { return typed; }
         // No aceite de par a branch automática é a do nome do aceite, a mesma que o pedido leva.
         if self.pair { return branch_from_name(&self.pair_name); }
-        // No compacto a criação usa o nome único da sessão (`unique_name` sobre a lista na hora): a mesma regra aqui.
+        // No compacto a criação usa o nome único da sessão, que também pula as branches que já existem: a mesma regra aqui.
         if self.compact {
-            let taken: HashSet<String> = self.sessions.ok().into_iter().flatten().map(|s| s.name.clone()).collect();
+            let mut taken: HashSet<String> = self.sessions.ok().into_iter().flatten().map(|s| s.name.clone()).collect();
+            taken.extend(self.branch_names());
             unique_name(self.picked.as_deref().map(basename).unwrap_or_default(), &taken)
         } else { branch_from_name(self.name.read(cx).value().trim()) }
     }
@@ -3505,9 +3510,13 @@ impl Render for DialogDrag {
 }
 
 /// O primeiro nome livre a partir de `branch`: `fix/cep` ocupada vira `fix/cep-2`.
-fn free_branch(checkout: &Checkout, branch: &str) -> String {
-    (2..).map(|n| format!("{branch}-{n}")).find(|name| checkout.current.as_ref() != Some(name) && !checkout.branches.contains(name)
-        && !checkout.remotes.contains(name) && !checkout.elsewhere.contains_key(name)).unwrap_or_default()
+fn free_branch(taken: &HashSet<String>, branch: &str) -> String {
+    (2..).map(|n| format!("{branch}-{n}")).find(|name| !taken.contains(name)).unwrap_or_default()
+}
+
+/// Toda branch que a cópia nova não pode criar: as locais, as remotas e as abertas em outra worktree.
+fn branch_names(checkout: &Checkout) -> HashSet<String> {
+    checkout.current.iter().chain(&checkout.branches).chain(&checkout.remotes).chain(checkout.elsewhere.keys()).cloned().collect()
 }
 
 /// O que segura o Enviar da tela sem sessão, com o que cada caso precisa para o aviso e para o botão que resolve.
@@ -3535,9 +3544,7 @@ impl NewSession {
     fn block(&self, cx: &App) -> Option<Block> {
         let note = self.note(cx).map(|(text, warning)| Block::Note(text, warning));
         if self.creating || self.can_create(cx) { return note; }
-        if !self.checkout.loading && self.typed_branch_taken(cx) {
-            let branch = self.wanted_branch(cx);
-            let path = self.taken_path(&branch);
+        if let Some((branch, path)) = self.held_branch(cx) {
             let folder = path.as_deref().or(self.picked.as_deref()).map(basename).unwrap_or_default().to_owned();
             return Some(Block::Branch { branch, folder, here: path.is_none() });
         }
@@ -3557,40 +3564,38 @@ impl NewSession {
 
     /// Troca a cópia nova pela pasta onde a branch já está aberta.
     fn open_where_branch_is(&mut self, cx: &mut Context<Self>) {
-        if self.creating || !self.typed_branch_taken(cx) { return; }
-        self.existing = self.taken_path(&self.wanted_branch(cx));
+        let Some((_, path)) = self.held_branch(cx) else { return };
+        self.existing = path;
         self.new_branch = false;
         self.branch.clear();
         cx.notify();
     }
 
-    fn free_branch(&self, branch: &str) -> String {
-        let checkout = self.checkout.ok().and_then(Option::as_ref);
-        checkout.map_or_else(|| branch.to_owned(), |checkout| free_branch(checkout, branch))
-    }
-
     /// Mantém a cópia nova, com o primeiro nome de branch livre.
     fn use_free_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.creating { return; }
-        let name = self.free_branch(&self.wanted_branch(cx));
+        let name = free_branch(&self.branch_names(), &self.wanted_branch(cx));
         self.new_branch_name.update(cx, |input, cx| input.set_value(name, window, cx));
         (self.new_branch, self.existing) = (true, None);
         self.branch.clear();
         cx.notify();
     }
 
-    /// A branch pedida já está aberta: o aviso dela vai dentro da caixa.
-    pub(super) fn holds_branch(&self, cx: &App) -> bool { !self.creating && !self.checkout.loading && self.typed_branch_taken(cx) }
+    /// A branch pedida para a cópia nova que já está aberta, com a worktree dela (`None`: a própria pasta escolhida).
+    fn held_branch(&self, cx: &App) -> Option<(String, Option<String>)> {
+        if self.creating || self.checkout.loading || !self.typed_branch_taken(cx) { return None; }
+        let branch = self.wanted_branch(cx);
+        let path = self.taken_path(&branch);
+        Some((branch, path))
+    }
 
     /// O Enter abre na pasta escolhida quando a branch pedida já está nela. Aberta em outra worktree, só o clique: pode haver
     /// outra sessão trabalhando lá.
-    fn enter_resolves(&self, cx: &App) -> bool {
-        !self.creating && !self.checkout.loading && self.typed_branch_taken(cx) && self.taken_path(&self.wanted_branch(cx)).is_none()
-    }
+    fn enter_resolves(&self, cx: &App) -> bool { matches!(self.held_branch(cx), Some((_, None))) }
 
-    /// O Enviar tem o que fazer agora: criar, resolver o aviso ou esperar a leitura.
+    /// O botão de enviar tem o que fazer: criar ou esperar a leitura. Com a branch presa, quem resolve são os botões do aviso.
     pub(super) fn takes_send(&self, cx: &App) -> bool {
-        self.can_create(cx) || self.waits_only_for_agy_login(cx) || self.enter_resolves(cx) || (!self.creating && self.reading(cx))
+        self.can_create(cx) || self.waits_only_for_agy_login(cx) || (!self.creating && self.reading(cx) && self.held_branch(cx).is_none())
     }
 
     /// O Enviar que ainda não pode criar: resolve o que o Enter resolve ou fica guardado até as leituras voltarem.
@@ -3601,11 +3606,6 @@ impl NewSession {
         self.send_waiting = true;
         cx.notify();
         true
-    }
-
-    /// O texto mudou depois do Enviar guardado: ele não sai mais sozinho.
-    pub(super) fn drop_held_send(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.send_waiting) { cx.notify(); }
     }
 
     /// As leituras voltaram e o Enviar guardado pode sair. Ainda barrado, ele cai e o aviso diz o motivo.
@@ -3624,25 +3624,21 @@ impl Hangar {
         let block = match (view.read(cx).block(cx), self.action_feedback.get(&new_chat_key()).cloned()) {
             (Some(block @ Block::Branch { .. }), _) => block,
             (_, Some((text, warning))) => Block::Note(text, warning),
+            // Texto ou anexo trocado depois do Enviar guardado: ele não sai mais, e a caixa não promete.
+            (Some(Block::Queued), None) if self.held_send.as_ref() != Some(&self.new_chat_snapshot(cx)) => return None,
             (block, None) => block?,
         };
-        let (text, hint, warning) = match &block {
-            Block::Queued => (tr("new_chat_block_queued"), None, false),
-            Block::Branch { branch, folder, .. } => (tr("new_chat_block_branch").replace("{branch}", branch).replace("{pasta}", folder),
-                Some(tr("new_chat_block_branch_hint")), true),
-            Block::Folder => (tr("new_chat_block_folder"), None, true),
-            Block::Unready => (tr("new_chat_block_unready"), None, true),
-            Block::Note(text, warning) => (text.clone(), None, *warning),
-        };
-        let actions: Vec<AnyElement> = match &block {
+        let (text, hint, warning, actions): (String, Option<String>, bool, Vec<AnyElement>) = match block {
+            Block::Queued => (tr("new_chat_block_queued"), None, false, Vec::new()),
+            Block::Note(text, warning) => (text, None, warning, Vec::new()),
             Block::Branch { branch, folder, here } => {
                 let (there, copy) = (view.clone(), view.clone());
-                let open = tr("new_chat_block_open_there").replace("{pasta}", folder);
-                let create = tr("new_chat_block_create").replace("{branch}", &view.read(cx).free_branch(branch));
+                let open = tr("new_chat_block_open_there").replace("{pasta}", &folder);
+                let create = tr("new_chat_block_create").replace("{branch}", &free_branch(&view.read(cx).branch_names(), &branch));
                 let face = |text: String, key: bool| div().flex().items_center().gap(px(6.)).child(div().max_w(px(240.)).truncate().child(text))
                     .when(key, |el| el.child(div().opacity(0.65).child("↵")));
-                vec![
-                    Button::new("new-chat-block-open").primary().small().accessibility_label(open.clone()).child(face(open, *here))
+                let actions = vec![
+                    Button::new("new-chat-block-open").primary().small().accessibility_label(open.clone()).child(face(open, here))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             there.update(cx, |view, cx| view.open_where_branch_is(cx));
                             this.submit(false, false, window, cx);
@@ -3652,19 +3648,21 @@ impl Hangar {
                             copy.update(cx, |view, cx| view.use_free_branch(window, cx));
                             this.submit(false, false, window, cx);
                         })).into_any_element(),
-                ]
+                ];
+                (tr("new_chat_block_branch").replace("{branch}", &branch).replace("{pasta}", &folder), Some(tr("new_chat_block_branch_hint")), true, actions)
             }
             Block::Folder => {
                 let target = view.clone();
-                vec![Button::new("new-chat-block-folder").outline().small().label(tr("new_chat_block_pick_folder"))
-                    .on_click(move |_, window, cx| target.update(cx, |view, cx| view.toggle_menu(Menu::Folder, window, cx))).into_any_element()]
+                let actions = vec![Button::new("new-chat-block-folder").outline().small().label(tr("new_chat_block_pick_folder"))
+                    .on_click(move |_, window, cx| target.update(cx, |view, cx| view.toggle_menu(Menu::Folder, window, cx))).into_any_element()];
+                (tr("new_chat_block_folder"), None, true, actions)
             }
             Block::Unready => {
                 let target = view.clone();
-                vec![Button::new("new-chat-block-retry").outline().small().label(tr("retry"))
-                    .on_click(move |_, window, cx| target.update(cx, |view, cx| { view.load_models(window, cx); cx.notify(); })).into_any_element()]
+                let actions = vec![Button::new("new-chat-block-retry").outline().small().label(tr("retry"))
+                    .on_click(move |_, window, cx| target.update(cx, |view, cx| { view.load_models(window, cx); cx.notify(); })).into_any_element()];
+                (tr("new_chat_block_unready"), None, true, actions)
             }
-            Block::Queued | Block::Note(..) => Vec::new(),
         };
         let row = div().id(id).role(if warning { Role::Alert } else { Role::Status }).w_full().flex().flex_wrap().items_center().gap(px(8.)).px(px(10.));
         Some(row.when(warning, |el| el.py(px(8.)).rounded(px(8.)).bg(theme::warning().opacity(0.12))
@@ -3683,7 +3681,7 @@ impl Hangar {
         let Some(state) = std::env::var("HANGAR_NATIVE_OPEN").ok().and_then(|open| open.strip_prefix("new-chat:").map(str::to_owned)) else { return };
         let ready = { let view = view.read(cx); view.checkout.ok().is_some() && !view.reading(cx) && view.quotas.ok().is_some() };
         if !ready || SHOWN.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
-        if state != "empty" { self.composer.update(cx, |input, cx| input.set_value("Arrume o cálculo do frete quando o CEP é de outro estado", window, cx)); }
+        self.composer.update(cx, |input, cx| input.set_value("Arrume o cálculo do frete quando o CEP é de outro estado", window, cx));
         view.update(cx, |view, cx| {
             let branch = match state.as_str() { "taken" => "fix/frete", "copy" | "branch" => "fix/cupom", _ => "" };
             if !branch.is_empty() {
@@ -3907,11 +3905,7 @@ impl Hangar {
         let Some(api) = self.api.clone() else { return div().into_any_element() };
         let view = self.ensure_new_chat(api, window, cx);
         let tags = &self.tags;
-        let recent = self.machine_recents(&super::servers::norm(&view.read(cx).link.api.identity()));
-        view.update(cx, |view, cx| {
-            if view.tags != *tags { view.tags = tags.clone(); }
-            view.picker.update(cx, |picker, _| if picker.recent != recent { picker.recent = recent; });
-        });
+        view.update(cx, |view, _| if view.tags != *tags { view.tags = tags.clone(); });
         #[cfg(debug_assertions)]
         self.new_chat_from_env(&view, window, cx);
         let composer = self.render_composer(false, false, false, 0, false, false, window, cx);
@@ -4138,14 +4132,13 @@ impl Hangar {
             // A conta relida depois do Enviar barrado está logada: o Enviar da tela sem sessão vai de novo.
             // Texto, anexo ou conversa trocados durante a releitura: o envio não sai com o que a pessoa não mandou.
             if compact && entity.update(cx, |d, _| std::mem::take(&mut d.agy_send_ready)) {
-                if self.agy_resend.take().is_some_and(|sent| sent == self.new_chat_snapshot(cx)) { self.submit(false, false, window, cx); }
+                self.resend_held(window, cx);
                 return;
             }
             // O Enviar dado com as opções carregando espera os eventos desta resposta: a raiz que acabou de chegar escolhe a pasta.
             if compact && entity.read(cx).send_waiting {
                 let entity = entity.clone();
-                cx.defer_in(window, move |this, window, cx| if entity.update(cx, |d, cx| d.take_held_send(cx))
-                    && this.agy_resend.take().is_some_and(|sent| sent == this.new_chat_snapshot(cx)) { this.submit(false, false, window, cx); });
+                cx.defer_in(window, move |this, window, cx| if entity.update(cx, |d, cx| d.take_held_send(cx)) { this.resend_held(window, cx); });
             }
             // A tela sem sessão já mostrava a mensagem como enviada: volta com o erro dela e o texto no campo.
             if compact && finished && !entity.read(cx).creating { self.fail_opening(window, cx); cx.notify(); }
@@ -4252,10 +4245,10 @@ mod tests {
 
     #[test]
     fn free_branch_skips_every_name_already_taken() {
-        let checkout = super::checkout_of(Ok(json!({"current": "fix/cep", "branches": ["fix/cep", "fix/cep-2"], "remotes": ["fix/cep-3"], "dirty": false,
-            "elsewhere": {"fix/cep-4": {"path": "/w/fix/cep-4"}}}))).unwrap().unwrap();
-        assert_eq!(super::free_branch(&checkout, "fix/cep"), "fix/cep-5");
-        assert_eq!(super::free_branch(&checkout, "fix/pix"), "fix/pix-2");
+        let taken = super::branch_names(&super::checkout_of(Ok(json!({"current": "fix/cep", "branches": ["fix/cep", "fix/cep-2"], "remotes": ["fix/cep-3"], "dirty": false,
+            "elsewhere": {"fix/cep-4": {"path": "/w/fix/cep-4"}}}))).unwrap().unwrap());
+        assert_eq!(super::free_branch(&taken, "fix/cep"), "fix/cep-5");
+        assert_eq!(super::free_branch(&taken, "fix/pix"), "fix/pix-2");
     }
 
     #[test]

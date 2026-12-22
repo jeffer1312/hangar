@@ -608,22 +608,38 @@ run_costs() {
         "limite-contas|HANGAR_NATIVE_OPEN=costs HANGAR_NATIVE_COSTS_SCROLL=fim HANGAR_NATIVE_COSTS_WEEK=limite|3500"
         "novidade|HANGAR_NATIVE_PREVIEW=custos-desde-renovacao HANGAR_NATIVE_REDUCE_MOTION=1|6000"
     )
-    local fixture_dir="$TMP_ROOT/costs-fixture"
+    local fixture_args=()
+    run_fixture_screen costs_fixture.py "${specs[@]}"
+}
+
+run_new_chat() {
+    local fixture_args=() specs=() st
+    [[ -z ${GALERIA_LOOK:-} ]] || fixture_args=(--look "$GALERIA_LOOK")
+    for st in ready copy taken folder branch account; do specs+=("$st|HANGAR_NATIVE_OPEN=new-chat:$st|4000"); done
+    run_fixture_screen new_chat_fixture.py "${specs[@]}"
+}
+
+# Captura uma tela servida por dados falsos: o script da fixture (com os `fixture_args` de quem chama) e os estados.
+run_fixture_screen() {
+    local fixture=$1
+    shift
+    local specs=("$@")
+    local fixture_dir="$TMP_ROOT/$SCREEN-fixture"
     mkdir -p "$fixture_dir"
-    python3 -I "$SCRIPT_DIR/costs_fixture.py" --dir "$fixture_dir" >"$fixture_dir/out.json" &
+    python3 -I "$SCRIPT_DIR/$fixture" --dir "$fixture_dir" "${fixture_args[@]}" >"$fixture_dir/out.json" &
     FIXTURE_PID=$!
     local deadline=$((SECONDS + 10))
     until [[ -s "$fixture_dir/out.json" ]]; do
-        ((SECONDS < deadline)) || { echo "galeria: costs_fixture.py não subiu" >&2; return 1; }
+        ((SECONDS < deadline)) || { echo "galeria: $fixture não subiu" >&2; return 1; }
         sleep 0.1
     done
 
     local mock_dir=""
     if [[ -n $MOCK_SRC ]]; then
         if [[ -d $MOCK_SRC ]]; then mock_dir=$MOCK_SRC
-        else echo "galeria: --mock precisa ser pasta para costs: $MOCK_SRC" >&2; return 2; fi
-    elif [[ -d "$REPO_ROOT/desktop-native/mocks/costs" ]]; then
-        mock_dir="$REPO_ROOT/desktop-native/mocks/costs"
+        else echo "galeria: --mock precisa ser pasta para $SCREEN: $MOCK_SRC" >&2; return 2; fi
+    elif [[ -d "$REPO_ROOT/desktop-native/mocks/$SCREEN" ]]; then
+        mock_dir="$REPO_ROOT/desktop-native/mocks/$SCREEN"
     fi
 
     local t0 t1
@@ -678,36 +694,6 @@ run_costs() {
     echo "Pasta: $OUT_DIR"
     echo "Folhas:"
     for s in "${sheets[@]}"; do echo "  $s"; done
-}
-
-run_new_chat() {
-    local states=(ready copy taken folder branch account)
-    local fixture_dir="$TMP_ROOT/new-chat-fixture"
-    mkdir -p "$fixture_dir"
-    python3 -I "$SCRIPT_DIR/new_chat_fixture.py" --dir "$fixture_dir" ${GALERIA_LOOK:+--look "$GALERIA_LOOK"} >"$fixture_dir/out.json" &
-    FIXTURE_PID=$!
-    local deadline=$((SECONDS + 10))
-    until [[ -s "$fixture_dir/out.json" ]]; do
-        ((SECONDS < deadline)) || { echo "galeria: new_chat_fixture.py não subiu" >&2; return 1; }
-        sleep 0.1
-    done
-
-    setup_hypr_stage
-    local shots=() captured=() st
-    for st in "${states[@]}"; do
-        state_selected "$st" || continue
-        echo "galeria: capturando estado '$st'..."
-        capture_app_state "$st" "XDG_CONFIG_HOME='$fixture_dir/config' HANGAR_NATIVE_OPEN=new-chat:$st" 4000
-        shots+=("$OUT_DIR/$st.png")
-        captured+=("$st")
-    done
-    compile_gallery_video "${captured[@]}" >/dev/null || true
-
-    echo ""
-    echo "=== Galeria '$SCREEN' concluída ==="
-    echo "Pasta: $OUT_DIR"
-    echo "Folhas:"
-    folha "${shots[@]}" -o "$OUT_DIR"
 }
 
 compile_gallery_video() {

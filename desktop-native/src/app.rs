@@ -1642,8 +1642,8 @@ pub struct Hangar {
     landing: Option<landing::Landing>,
     /// A mensagem mandada da tela sem sessão, mostrada como enviada até o transcript trazer a real (`landing.rs`).
     opening: Option<landing::Opening>,
-    /// O que estava no campo da tela sem sessão no Enviar que esperou a conta do Antigravity reler.
-    agy_resend: Option<NewChatSnapshot>,
+    /// O que estava no campo da tela sem sessão no Enviar guardado, à espera da conta do Antigravity ou das opções.
+    held_send: Option<NewChatSnapshot>,
     /// O painel direito do último quadro (conversa e largura), para ver quando ele abre ou fecha.
     side_seen: Option<(Option<SessionKey>, Option<f32>)>,
     /// O painel entrando ou saindo: quando começou, se está abrindo e a largura dele.
@@ -2006,7 +2006,7 @@ impl Hangar {
             act: activity::ActivityState::new(cx), files: files::Files::new(window, cx), keyboard: keyboard::Keyboard::new(window, cx), session_picker: Default::default(),
             tree: tree::Tree::new(window, cx), find: find::Find::new(window, cx), ctl_search: controls::search_field(window, cx), panes, dossier: None, turn_seen: None, sent_until: None,
             new_chat: None, new_chat_focus: cx.focus_handle().tab_stop(true),
-            new_chat_folders: Default::default(), pair_new_chat: None, landing: None, opening: None, agy_resend: None, side_seen: None, side_slide: None, arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false, active_token: String::new(), ready_sessions: None,
+            new_chat_folders: Default::default(), pair_new_chat: None, landing: None, opening: None, held_send: None, side_seen: None, side_slide: None, arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false, active_token: String::new(), ready_sessions: None,
             machine_moves: Default::default(), servers: known_servers, remote: HashMap::new(), remote_tasks: Vec::new(), remote_gen: 0, servers_rev: 0, invite_ended: HashSet::new(), pending_open: None, pending_remote: None,
             external_pairs: Vec::new(), outside_names: HashMap::new(), external_seen: None, attached: HashSet::new(), external_seq: 0,
             dictation: Default::default(),
@@ -5118,7 +5118,6 @@ impl Hangar {
             // Texto e sugestões só aparecem na faixa de baixo; fora de `/`, edição de fila ou troca vazio/não-vazio,
             // o próprio `TextareaState` se redesenha sem reconstruir toda a área `Bottom`.
             InputEvent::Change => {
-                if self.selected.is_none() && let Some(view) = self.new_chat.clone() { view.update(cx, |view, cx| view.drop_held_send(cx)); }
                 self.suggest_pick = 0;
                 let (open, empty) = {
                     let input = self.composer.read(cx);
@@ -5460,6 +5459,11 @@ impl Hangar {
         (self.selection, self.composer.read(cx).value().to_string(), attached)
     }
 
+    /// Manda o Enviar guardado, se o texto, os anexos e a conversa ainda são os dele.
+    fn resend_held(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.held_send.take().is_some_and(|sent| sent == self.new_chat_snapshot(cx)) { self.submit(false, false, window, cx); }
+    }
+
     // `confirmed` = a pessoa já aceitou o aviso de comando destrutivo para este mesmo texto.
     fn submit(&mut self, steer: bool, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.submit_as(steer, confirmed, false, window, cx);
@@ -5478,15 +5482,9 @@ impl Hangar {
                 .unwrap_or_default();
             if text.trim().is_empty() && attached.is_empty() { return; }
             if let Some(view) = self.new_chat.clone() {
-                // Barrado só pelo "sem login" do Antigravity: relê a conta antes de recusar, e a resposta envia.
-                if view.update(cx, |view, cx| view.recheck_agy_before_send(cx)) {
-                    self.agy_resend = Some(self.new_chat_snapshot(cx));
-                    cx.notify();
-                    return;
-                }
-                // Opções ainda carregando: o Enviar fica guardado e sai quando elas chegarem (`receive_create`).
-                if view.update(cx, |view, cx| view.hold_send(cx)) {
-                    self.agy_resend = Some(self.new_chat_snapshot(cx));
+                // Barrado pelo "sem login" do Antigravity ou com opções carregando: o Enviar espera a leitura (`receive_create`).
+                if view.update(cx, |view, cx| view.recheck_agy_before_send(cx) || view.hold_send(cx)) {
+                    self.held_send = Some(self.new_chat_snapshot(cx));
                     cx.notify();
                     return;
                 }
@@ -8395,7 +8393,7 @@ impl Hangar {
         let resuming = reopen && self.reopen_sending();
         let new_chat = !reopen && self.selected.is_none() && self.new_chat.is_some();
         let creating = new_chat && self.new_chat.as_ref().is_some_and(|view| view.read(cx).creating);
-        let can_create = new_chat && self.new_chat.as_ref().is_some_and(|view| { let view = view.read(cx); view.takes_send(cx) });
+        let can_create = new_chat && self.new_chat.as_ref().is_some_and(|view| view.read(cx).takes_send(cx));
         let key = self.composer_key();
         let waiting_first = self.selected.as_ref().is_some_and(SessionInfo::waiting_for_first_input);
         // A tela sem sessão e sessões aguardando o primeiro envio anexam e ditam antes de o transcript existir.
@@ -8581,7 +8579,6 @@ impl Hangar {
         });
 
         let send_label = tr(if creating { "create_creating" } else if sending && attached || uploading.is_some() || resuming { "sending" } else { "send" });
-        let held = central && self.new_chat.as_ref().is_some_and(|view| view.read(cx).holds_branch(cx));
         let use_pill_button = match appearance::get().composer_button {
             appearance::ComposerButton::Auto => beta,
             appearance::ComposerButton::Pill => true,
@@ -8606,7 +8603,7 @@ impl Hangar {
         } else if can_stop && !has_input {
             turn_stop_button(stopping, cx).on_click(cx.listener(|this, _, window, cx| this.request_stop(window, cx))).into_any_element()
         } else {
-            send_button("send", !blocked && has_input && !held, send_label, cx)
+            send_button("send", !blocked && has_input, send_label, cx)
                 .on_click(cx.listener(|this, _, window, cx| this.submit(false, false, window, cx))).into_any_element()
         };
         let beta_draft = beta && can_stop && has_input && !editing;
