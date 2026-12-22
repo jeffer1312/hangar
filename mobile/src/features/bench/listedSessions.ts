@@ -15,9 +15,19 @@ export function listedRows<T extends AggSession[] | undefined>(rows: T): T {
   return out as T;
 }
 
-/** Conversa da bancada só se acompanha: o que muda a sessão ou a pasta dela mudaria a medida. Sem a linha e sem
- *  uma lista boa do servidor (a primeira, ou a da volta de uma queda) não dá para saber, e vale como da bancada. */
+// O que a última linha de cada sessão disse: na queda do servidor as linhas somem, e trocar a tela de quem está
+// escrevendo numa sessão comum perderia o texto.
+const lastSeen = new Map<string, boolean>();
+
+/** Conversa da bancada só se acompanha: o que muda a sessão ou a pasta dela mudaria a medida. Sem uma lista boa do
+ *  servidor vale a última linha vista; sem nenhuma não dá para saber, e vale como da bancada. */
 export function isBenchSession({ rows, byServer }: { rows: readonly AggSession[]; byServer?: readonly ServerBucket[] }, serverId: string, name: string) {
   const row = rows.find((r) => r.serverId === serverId && r.name === name);
-  return row ? !!row.bench_env : !!byServer?.some((b) => b.server.id === serverId && (!b.loaded || !!b.error));
+  const key = `${serverId}::${name}`;
+  if (row) {
+    lastSeen.set(key, !!row.bench_env);
+    return !!row.bench_env;
+  }
+  const unknown = !!byServer?.some((b) => b.server.id === serverId && (!b.loaded || !!b.error));
+  return unknown && (lastSeen.get(key) ?? true);
 }

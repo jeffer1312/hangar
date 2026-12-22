@@ -244,21 +244,21 @@ fn without_stale(ran: &BTreeSet<String>, text: &str, draft: &[String]) -> (Strin
     (out, gone)
 }
 
-/// Os competidores que a tela pediu há pouco: ficam no arquivo mesmo fora do rascunho, porque a gravação da escolha de um
-/// aparelho pode estar a caminho quando outro pede o dele.
+/// Os competidores que a tela pediu e nenhum rascunho gravou ainda: ficam no arquivo, porque a gravação da escolha de um
+/// aparelho pode atrasar ou ser refeita depois que outro pede o dele.
 #[derive(Default)]
-pub(crate) struct Recent(Vec<(String, f64)>);
+pub(crate) struct Unsaved(BTreeSet<String>);
 
-impl Recent {
-    const KEPT_S: f64 = 120.0;
-
-    pub(crate) fn kept(&mut self, now: f64) -> Vec<String> {
-        self.0.retain(|(_, asked)| now - asked < Self::KEPT_S);
-        self.0.iter().map(|(id, _)| id.clone()).collect()
+impl Unsaved {
+    /// Quem fica no arquivo: os do rascunho e os que ainda esperam um. O que o rascunho já tem deixa de esperar.
+    pub(crate) fn kept(&mut self, mut draft: Vec<String>) -> Vec<String> {
+        self.0.retain(|id| !draft.contains(id));
+        draft.extend(self.0.iter().cloned());
+        draft
     }
 
-    pub(crate) fn note(&mut self, id: Option<&str>, now: f64) {
-        self.0.extend(id.map(|id| (id.to_owned(), now)));
+    pub(crate) fn note(&mut self, id: Option<&str>) {
+        self.0.extend(id.map(str::to_owned));
     }
 }
 
@@ -469,22 +469,26 @@ mod tests {
         }
     }
 
-    /// Dois aparelhos trocam o agente antes de qualquer rascunho chegar: o de um não apaga o do outro. Passado o prazo, sai.
+    /// Dois aparelhos trocam o agente antes de qualquer rascunho chegar: o de um não apaga o do outro. Só sai o que um
+    /// rascunho gravou e depois largou.
     #[test]
-    fn a_variant_just_asked_for_survives_the_next_one() {
+    fn a_variant_stays_until_a_draft_has_had_it() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("competitors.toml");
-        let mut recent = Recent::default();
-        let mut ask = |model: &str, now: f64| {
-            let made = variant(dir.path(), &file, &recent.kept(now), &change(model, None, None, None)).unwrap();
-            recent.note(made["id"].as_str(), now);
+        let mut unsaved = Unsaved::default();
+        let mut ask = |model: &str, draft: &[&String]| {
+            let keep = unsaved.kept(draft.iter().map(|id| (*id).clone()).collect());
+            let made = variant(dir.path(), &file, &keep, &change(model, None, None, None)).unwrap();
+            unsaved.note(made["id"].as_str());
             made["id"].as_str().unwrap().to_owned()
         };
         let ids = || Competitor::load_all(&file).unwrap().into_iter().map(|c| c.id).collect::<Vec<_>>();
-        let (first, second) = (ask("m1", 1000.0), ask("m2", 1001.0));
-        assert_eq!(ids(), [first, second]);
-        let third = ask("m3", 1001.0 + Recent::KEPT_S);
-        assert_eq!(ids(), [third]);
+        let (first, second) = (ask("m1", &[]), ask("m2", &[]));
+        assert_eq!(ids(), [first.clone(), second.clone()]);
+        let third = ask("m3", &[&first]);
+        assert_eq!(ids(), [first, second.clone(), third.clone()]);
+        let fourth = ask("m4", &[&third]);
+        assert_eq!(ids(), [second, third, fourth]);
     }
 
     /// A troca acha o competidor igual que já está no arquivo, com a velocidade e o motor do trocado.

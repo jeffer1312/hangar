@@ -134,6 +134,18 @@ pub(crate) struct ExecEvents {
     pub failed_starts: Vec<(f64, Option<f64>)>,
 }
 
+impl ExecEvents {
+    /// As aberturas fora do registro, cortadas ou com partida que falhou com uso: `(ts, transcript, US$ lido na falha)`.
+    /// A última é a do registro, menos quando falhou na partida: a refeita pode ter registrado sem abrir sessão.
+    pub(crate) fn unrecorded(&self) -> impl Iterator<Item = (f64, Option<&str>, Option<f64>)> {
+        let cut = self.opened.len().saturating_sub(usize::from(self.recorded));
+        self.opened.iter().enumerate().filter_map(move |(index, (ts, _, transcript))| {
+            let failed = self.failed_starts.iter().find(|(opened, _)| opened.total_cmp(ts).is_eq());
+            (index < cut || failed.is_some()).then(|| (*ts, transcript.as_deref(), failed.and_then(|(_, usd)| *usd)))
+        })
+    }
+}
+
 /// Fim de tentativa sem registro: fechamento pela interrupção ou pela retomada, a tarefa que caiu ou o agente que não
 /// iniciou.
 fn ends_attempt(event: &Value) -> bool {
@@ -494,7 +506,7 @@ pub(crate) fn exec_detail(root: &Path, run: &Value, run_id: &str, exec_id: &str,
 
 #[cfg(test)]
 mod tests {
-    use super::{leaked, read_exec_events, run_ids, token_total};
+    use super::{ExecEvents, leaked, read_exec_events, run_ids, token_total};
     use serde_json::json;
 
     #[test]
@@ -534,6 +546,17 @@ mod tests {
         assert_eq!((events["livre"].opened.len(), events["gasta"].opened.len()), (0, 1));
         assert_eq!((events["livre"].failed_starts.len(), &events["gasta"].failed_starts), (0, &vec![(2.0, Some(0.5))]));
         assert_eq!((events["livre"].since_ts, events["gasta"].since_ts), (None, None));
+    }
+
+    /// A refeita que registrou sem abrir sessão deixa a partida que falhou como última abertura: ela segue na conta, e a
+    /// abertura do próprio registro não.
+    #[test]
+    fn a_billed_failed_start_stays_unrecorded_after_the_retry_records() {
+        let opened = |ts: f64| (ts, "s".to_owned(), Some("/t".to_owned()));
+        let failed = ExecEvents { recorded: true, opened: vec![opened(2.0)], failed_starts: vec![(2.0, Some(0.6))], ..ExecEvents::default() };
+        assert_eq!(failed.unrecorded().collect::<Vec<_>>(), [(2.0, Some("/t"), Some(0.6))]);
+        let retried = ExecEvents { opened: vec![opened(1.0), opened(2.0), opened(3.0)], ..failed };
+        assert_eq!(retried.unrecorded().collect::<Vec<_>>(), [(1.0, Some("/t"), None), (2.0, Some("/t"), Some(0.6))]);
     }
 
     #[test]

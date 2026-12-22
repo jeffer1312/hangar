@@ -397,9 +397,9 @@ pub struct Service {
     checking: Mutex<Option<String>>,
     /// A última conferência que terminou aqui.
     check_ended: watch::Sender<Option<String>>,
-    /// Novo e tirar competidor mexem no mesmo arquivo: um de cada vez. Guarda os que a tela pediu há pouco
-    /// ([`roster::Recent`]).
-    roster: Mutex<roster::Recent>,
+    /// Novo e tirar competidor mexem no mesmo arquivo: um de cada vez. Guarda os que a tela pediu e nenhum
+    /// rascunho gravou ainda ([`roster::Unsaved`]).
+    roster: Mutex<roster::Unsaved>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1213,11 +1213,10 @@ impl Service {
     pub fn variant(&self, request: &VariantRequest) -> Result<Value, ServiceError> {
         let file = newrun::competitors_file(&self.root, request.file.as_deref());
         let found = {
-            let (mut recent, now) = (locked(&self.roster), record::now_ts());
-            let mut keep = self.drafts.competitors();
-            keep.extend(recent.kept(now));
+            let mut unsaved = locked(&self.roster);
+            let keep = unsaved.kept(self.drafts.competitors());
             let found = roster::variant(&self.root, &file, &keep, request).map_err(ServiceError::from)?;
-            recent.note(found["id"].as_str(), now);
+            unsaved.note(found["id"].as_str());
             found
         };
         self.note_available();
@@ -1525,15 +1524,13 @@ fn lost_attempts(root: &Path, run_id: &str, plan: &Plan, known: &[LostCost]) -> 
     let mut out = Vec::new();
     for exec in runner::plan_execs(plan) {
         let Some(found) = events.get(&exec.id) else { continue };
-        let attempts = if found.recorded { found.opened.len().saturating_sub(1) } else { found.opened.len() };
-        for (opened_ts, _, transcript) in found.opened.iter().take(attempts) {
-            if known.iter().any(|lost| lost.exec_id == exec.id && lost.opened_ts.total_cmp(opened_ts).is_eq()) {
+        for (opened_ts, transcript, at_start) in found.unrecorded() {
+            if known.iter().any(|lost| lost.exec_id == exec.id && lost.opened_ts.total_cmp(&opened_ts).is_eq()) {
                 continue;
             }
             let competitor = &plan.competitors[exec.competitor];
-            let at_start = found.failed_starts.iter().find(|(ts, _)| ts.total_cmp(opened_ts).is_eq()).and_then(|(_, usd)| *usd);
             let read = at_start.or_else(|| {
-                let path = Path::new(transcript.as_deref()?);
+                let path = Path::new(transcript?);
                 usage::read(competitor.harness, path, competitor.engine.is_some(), &plan.pricing).ok()?.cost.usd
             });
             let (usd, source) = match read {
@@ -1546,7 +1543,7 @@ fn lost_attempts(root: &Path, run_id: &str, plan: &Plan, known: &[LostCost]) -> 
                     }
                 }
             };
-            out.push(LostCost { exec_id: exec.id.clone(), opened_ts: *opened_ts, usd, source: source.to_owned() });
+            out.push(LostCost { exec_id: exec.id.clone(), opened_ts, usd, source: source.to_owned() });
         }
     }
     out
