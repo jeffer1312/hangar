@@ -78,6 +78,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   alça mora na trilha do swipe; em tablet na largura desktop o arrasto HTML5 não responde ao
   toque, e ali o caminho é o `PairSheet` (também a alternativa exigida pela WCAG 2.2 SC 2.5.7).
 
+- **A bolinha da linha "trabalhando" é um desenho só nos dois apps.** `desktop-native/src/app/working_orb.rs` e
+  `mobile/src/ui/orbFrame.ts` repetem os mesmos números, presos pelos quadros de `packages/core/src/workingOrb.fixtures.json`:
+  mudou um, mude o outro e os quadros. A atividade sai do `current_tool` da sessão, nunca do texto do rótulo.
+  [Motivo](#bolinha-da-linha-trabalhando-22122026).
+
 ### Desktop nativo
 
 - **Configurações do nativo: o conteúdo é um painel irmão da navegação, em três faixas.** A página
@@ -315,6 +320,22 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Bolinha da linha "trabalhando" (22/12/2026)
+
+O dono pediu a ideia do Thinking Orbs (github.com/Jakubantalik/thinking-orbs, MIT) com a marca do Hangar. A primeira fusão,
+desenhada de memória, foi recusada por não parecer com ele. A aprovada ("A2, giro solto") parte do motor original: os
+arcos da marca viram 40 pontos em volume, girando na horizontal e na vertical, com cinco movimentos (pensar, buscar,
+editar, rodar, escrever). A mesma luz de 2,6 s atravessa o ícone e a palavra; no celular a palavra ficava parada.
+
+- **Atividade pelo `current_tool`.** O rótulo do terminal é texto livre e muda por agente e idioma. Ferramenta de outra
+  família, ou nenhuma, usa o movimento de pensar.
+- **Desktop: ponto é `paint_path`, não `paint_quad`.** O quad encaixa no pixel da tela (`snap_bounds` na GPUI
+  vendorizada), e um ponto de 1 a 2 px andaria aos saltos. Segue o relógio comum de 15 quadros por segundo.
+- **Celular: sem Skia, um `Path` por tom.** São 7 caminhos na thread de UI, a 20 quadros por segundo, no lugar de 40
+  círculos animados. Sem pacote nativo novo, sai por OTA.
+- **Fora daqui:** listas, abas, agentes e a barra do rodapé do desktop seguem com a marca de arcos; em 12 a 14 px os
+  pontos se juntam. O consumo de CPU não foi medido.
 
 ## Recurso de uso específico aparece só para quem usa (20/12/2026)
 

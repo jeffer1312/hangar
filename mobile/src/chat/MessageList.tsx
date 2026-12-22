@@ -16,6 +16,8 @@ import { PreviewBubble } from './PreviewBubble';
 import { ToolGroup } from './tools/ToolGroup';
 import { ToolCard } from './tools/ToolCard';
 import { AgentesRodando, PensamentoVivo, SubagentsBar, WorkingLine } from './LiveWork';
+import { workActivity } from './liveWork';
+import { WorkingMarkPaused } from '../ui/WorkingMark';
 import type { AgentSubagents } from '../features/activity/useAgentSubagents';
 import { internalReplyFilter, placeVisualRows, projectConversation, type ConversationProjection, type ListRow } from './conversationProjection';
 import { conversationInset } from './conversationColumn';
@@ -498,6 +500,8 @@ export function MessageList({
   // "Ir pro fim" (como o web): aparece com mais de uma tela entre o que se vê e o fim. Mensagem que
   // chega nesse meio-tempo muda o botão pra aviso, senão a conversa anda sem a pessoa saber.
   const [longeDoFim, setLongeDoFim] = useState(false);
+  // Longe do fim, a linha de trabalho está fora da vista: a animação dela para.
+  const workPaused = useContext(WorkingMarkPaused) || longeDoFim;
   const vistoAte = useRef(filteredEvents.length);
   useEffect(() => {
     if (!longeDoFim) vistoAte.current = filteredEvents.length;
@@ -693,10 +697,15 @@ export function MessageList({
             <HtmlPageCard key={`live-${p.page.id}`} page={p.page} sessionName={sessionName ?? ''} serverId={serverId} />
           ))}
           {/* Mesma ordem do fim da conversa na PWA: o trabalho em voo, depois o que a pessoa mandou. */}
-          {pensamento ? <PensamentoVivo texto={pensamento} /> : null}
+          <WorkingMarkPaused.Provider value={workPaused}>
+            {pensamento ? <PensamentoVivo texto={pensamento} /> : null}
+          </WorkingMarkPaused.Provider>
           {ferramentaEv ? <ToolCard use={ferramentaEv} result={null} onPress={abrirDetalhe} look={look} onExpand={preserveExpansion ? pauseForToolGroup : undefined} escrevendo /> : null}
           {visiblePreview ? <PreviewBubble text={visiblePreview} md={previewMd} full={previewFull} streaming={working} /> : null}
-          {working && !pensamento && !ferramenta ? <WorkingLine label={stateEvent?.label} since={desde} /> : null}
+          <WorkingMarkPaused.Provider value={workPaused}>
+            {working && !pensamento && !ferramenta ? <SessionWorkingLine serverId={serverId} sessionName={sessionName} writing={!!visiblePreview}
+              label={stateEvent?.label} since={desde} /> : null}
+          </WorkingMarkPaused.Provider>
           {subagents ? <SubagentsBar count={subagents.count} since={subagents.since} working={working} onPress={onAbrirAgentes} /> : null}
           {/* Rótulo passageiro do servidor (some sozinho em segundos): não é mensagem da conversa. */}
           {!working && stateEvent?.turn_note ? <Text style={styles.turnNote}>{stateEvent.turn_note}</Text> : null}
@@ -751,6 +760,15 @@ export function MessageList({
     </RowLiveContext.Provider>
     </GalleryContext.Provider>
   );
+}
+
+/** A linha de trabalho com a ferramenta em uso, que vem da lista de sessões: assinada aqui, a troca de ferramenta
+ *  redesenha só a linha. */
+function SessionWorkingLine({ serverId, sessionName, writing, label, since }: {
+  serverId?: string; sessionName?: string; writing: boolean; label?: string | null; since: number | null;
+}) {
+  const tool = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === sessionName)?.current_tool?.family ?? null);
+  return <WorkingLine label={label} since={since} activity={workActivity(tool, writing)} />;
 }
 
 /** O eco de um envio no fim da conversa: é nele que a cópia que saiu do campo pousa. */
