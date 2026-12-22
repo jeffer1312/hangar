@@ -166,6 +166,20 @@ fn opening_before_the_round_posts_keeps_the_pending_unseen() {
 }
 
 #[test]
+fn reopened_before_the_owner_opens_waits_for_its_new_message() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let (pending, _) = store.track_pending(track("slack:C1:1", "2026-12-16T08:00:00Z"), now).unwrap();
+    tell(&store, &pending.id, now);
+    store.resolve_pending(&pending.id, now).unwrap();
+    store.track_pending(track("slack:C1:1", "2026-12-16T09:00:00Z"), now).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 0, "a citação antiga não vale para a reaberta");
+    store.mark_seen(None).unwrap();
+    tell(&store, &pending.id, now);
+    assert_eq!(store.unseen_count().unwrap(), 1);
+}
+
+#[test]
 fn call_message_counts_without_a_message_citing_it() {
     let (_dir, store) = open();
     let now = at("2026-12-16T12:00:00Z");

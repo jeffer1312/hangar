@@ -185,7 +185,7 @@ impl Store {
             if matches!(tracked.1, Change::New | Change::Reopened) {
                 // O recado de ligação (sem `watch_gate`) já sai com aviso próprio na conversa.
                 tx.execute(
-                    &format!("INSERT OR IGNORE INTO unseen_pendings(id, since) VALUES(?1, CASE WHEN ?2 THEN {LAST_SEQ} END)"),
+                    &format!("INSERT OR REPLACE INTO unseen_pendings(id, since) VALUES(?1, CASE WHEN ?2 THEN {LAST_SEQ} END)"),
                     params![tracked.0.id, watch_gate],
                 )?;
             }
@@ -334,7 +334,7 @@ impl Store {
             return Ok(());
         }
         let changed = self.transaction(|tx| {
-            tx.execute(&format!("INSERT OR IGNORE INTO unseen_pendings(id, since) SELECT id, {LAST_SEQ} {DUE}"), [&now])?;
+            tx.execute(&format!("INSERT OR REPLACE INTO unseen_pendings(id, since) SELECT id, {LAST_SEQ} {DUE}"), [&now])?;
             let changed = tx.execute(&format!("UPDATE pendings SET body = json_set(body, '$.state', 'open', '$.updated_at', ?1) WHERE id IN (SELECT id {DUE})"), [&now])?;
             if changed > 0 {
                 bump(tx)?;
