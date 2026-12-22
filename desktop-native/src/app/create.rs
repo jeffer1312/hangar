@@ -1483,6 +1483,8 @@ impl NewSession {
     /// fica guardado até elas chegarem.
     pub(super) fn preset_folder(&mut self, folder: String, existing: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.creating { return; }
+        // Outra pasta pedida com a tela já aberta: o Enviar guardado era para a de antes.
+        self.send_waiting = false;
         self.preset = Some((folder, existing));
         self.apply_preset(window, cx);
     }
@@ -3629,7 +3631,9 @@ impl NewSession {
     /// `true` quando ficou guardado.
     pub(super) fn hold_send(&mut self, cx: &mut Context<Self>) -> bool {
         if self.enter_resolves(cx) { self.open_where_branch_is(cx); }
-        self.send_waiting = !self.creating && !self.can_create(cx) && self.reading(cx);
+        // Já guardado, outro Enter não fura a espera da cota e da máquina.
+        let waits = if self.send_waiting { self.settling(cx) } else { !self.can_create(cx) && self.reading(cx) };
+        self.send_waiting = !self.creating && waits;
         cx.notify();
         self.send_waiting
     }

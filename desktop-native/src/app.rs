@@ -8644,7 +8644,8 @@ impl Hangar {
         let (body, controls) = if central {
             // Central: a mesma caixa em duas faixas. Em cima o logo, o texto e as ações; no meio, o que impede o envio; embaixo,
             // separadas por um fio, pasta, branch, máquina, conta e terminal, com o ditado e o modelo à direita.
-            let block = self.new_chat.clone().and_then(|view| self.render_new_chat_block("central-new-chat-note", &view, cx));
+            // A conversa fechada usa esta mesma caixa: o aviso e os botões são só da conversa nova.
+            let block = self.new_chat.clone().filter(|_| self.reopen.is_none()).and_then(|view| self.render_new_chat_block("central-new-chat-note", &view, cx));
             let choices = self.new_chat.clone().map(|view| view.update(cx, |view, cx| div().min_w_0().flex().flex_wrap().items_center().gap(px(2.))
                 .child(view.render_folder_pill(cx))
                 .children(view.render_branch_pill(cx))
