@@ -477,8 +477,7 @@ impl Editor {
             Some(Err(error)) => {
                 return alert("scheduled-sessions-error", error.clone()).into_any_element();
             }
-            // A sessão que já caiu não recebe mais pedidos: fica fora da escolha.
-            Some(Ok(sessions)) => sessions.iter().filter(|s| s["state"] != "dead").cloned().collect::<Vec<_>>(),
+            Some(Ok(sessions)) => sessions.iter().filter(|s| takes_tasks(s)).cloned().collect::<Vec<_>>(),
         };
         let current = self.target["name"].as_str().unwrap_or_default().to_owned();
         let weak = cx.entity().downgrade();
@@ -828,4 +827,20 @@ fn field(key: &'static str, control: AnyElement) -> AnyElement {
         )
         .child(control)
         .into_any_element()
+}
+
+/// Sessão que caiu não recebe mais pedidos, e a da bancada é só leitura: ficam fora da escolha.
+fn takes_tasks(session: &Value) -> bool { session["state"] != "dead" && session["bench_env"].is_null() }
+
+#[cfg(test)]
+mod tests {
+    use super::takes_tasks;
+    use serde_json::json;
+
+    #[test]
+    fn a_task_goes_only_to_a_live_session_of_the_person() {
+        assert!(takes_tasks(&json!({"name": "minha", "state": "idle"})) && takes_tasks(&json!({"name": "minha", "state": "idle", "bench_env": null})));
+        assert!(!takes_tasks(&json!({"name": "caiu", "state": "dead"})));
+        assert!(!takes_tasks(&json!({"name": "bench-1", "state": "working", "bench_env": "clean"})));
+    }
 }

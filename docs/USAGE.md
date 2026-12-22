@@ -1441,8 +1441,14 @@ stdout. Use `claude-engine`.)
 
 A bancada compara agentes no mesmo trabalho: roda cada **competidor** (harness, conta ou motor, modelo e
 esforço, salvos com um nome) em cada **caso** de uma **suíte**, dá a nota pelos testes escondidos do caso e
-mostra o placar. Não tem tela nesta versão: é o comando `hangar-bench` (o mesmo que `hangar-server bench`),
-instalado em `~/.local/bin` junto com o `hangar-send`. `hangar-bench --help` lista os subcomandos.
+mostra o placar. A tela fica em Configurações › Bancada de agentes, no desktop nativo (montar, acompanhar e ver o
+resultado) e no celular (acompanhar, parar e ver o resultado); ela só aparece no servidor que já usou a bancada. Tudo
+também sai pelo comando `hangar-bench` (o mesmo que `hangar-server bench`), instalado em `~/.local/bin` junto com o
+`hangar-send`. `hangar-bench --help` lista os subcomandos.
+
+Na tela, competidor é **agente**, caso é **tarefa**, suíte é **conjunto de tarefas** e rodada é **comparação**. O agente
+que não consegue iniciar fica pausado, com o motivo: **Tentar de novo** ou **Seguir sem ele**. Os outros continuam, e a
+pausa não conta como nota zero.
 
 - **Suíte**: uma pasta versionada fora do Hangar, em geral um repositório privado, com um caso por pasta
   (enunciado, commit de partida, testes escondidos e o comando de nota). O formato está em

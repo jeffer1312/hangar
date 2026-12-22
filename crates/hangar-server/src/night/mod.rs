@@ -45,8 +45,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { mutex.lock().unwr
 
 fn home(st: &AppState) -> PathBuf { st.accounts.env.home.clone() }
 
-/// Sessão do dono: a de convidado nunca entra, e a linha da orquestração não é sessão.
-fn mine(row: &SessionRow) -> bool { row.owner.is_none() && row.guest_kind.is_none() && row.provider != "orq" }
+/// Sessão do dono: a de convidado nunca entra, a linha da orquestração não é sessão, e a regra mudaria o que a bancada mede.
+fn mine(row: &SessionRow) -> bool {
+    row.owner.is_none() && row.guest_kind.is_none() && row.bench_env.is_none() && row.provider != "orq"
+}
 
 async fn key_of(st: &AppState, row: &SessionRow) -> String {
     crate::session_description::row_key(&st.list.env().mux, row).await.unwrap_or_else(|| format!("n:{}", row.name))
@@ -385,13 +387,14 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_session_never_joins_and_merge_needs_the_owner_switch() {
+    fn a_guest_or_bench_session_never_joins_and_merge_needs_the_owner_switch() {
         let rows = vec![("a".to_owned(), row(json!({"name": "a"}))), ("b".to_owned(), row(json!({"name": "b", "owner": "ana"}))),
-            ("c".to_owned(), row(json!({"name": "c"})))];
+            ("c".to_owned(), row(json!({"name": "c"}))), ("d".to_owned(), row(json!({"name": "d", "bench_env": "limpo"})))];
         let wanted = NightStart { excluded: vec!["c".into()], can_merge: vec!["a".into(), "b".into(), "c".into()], ..NightStart::default() };
         let found = members(&rows, &wanted);
         let state = |key: &str| (found[key].excluded, found[key].can_merge);
         assert_eq!((state("a"), state("b"), state("c")), ((false, true), (true, false), (true, false)));
+        assert!(found["d"].excluded);
     }
 
     #[test]

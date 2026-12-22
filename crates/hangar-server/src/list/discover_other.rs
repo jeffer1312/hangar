@@ -623,6 +623,7 @@ pub fn codex_rows(dirs: &Dirs, births: &HashMap<String, u64>, procs: &dyn Proces
         // Cru, como o `meta.get` do Python: vazio continua vazio.
         row.codex_service_tier = meta.get("service_tier").and_then(Value::as_str).map(str::to_owned);
         row.headless = meta.get("headless").is_some_and(truthy);
+        row.bench_env = text(&meta, "bench_env");
         if row.headless { sleep_candidate(&mut row, &meta); }
         links::fill_location(&mut row, "codex", dirs, problems);
         links::fill_links(&mut row, dirs, problems);
@@ -685,6 +686,7 @@ pub fn antigravity_rows(dirs: &Dirs, procs: &dyn ProcessView, problems: &mut Pro
             .map(|(dir, id)| Path::new(&dir).join(id).join(".system_generated").join("logs").join("transcript_full.jsonl").to_string_lossy().into_owned());
         row.provider = "antigravity".to_owned();
         row.headless = true;
+        row.bench_env = text(meta, "bench_env");
         let gemini = text(meta, "gemini_home").map(PathBuf::from).unwrap_or_else(|| dirs.home.join(".gemini"));
         row.conta = Some(format!("antigravity:{}", links::resolve_lenient(&gemini).to_string_lossy()));
         links::fill_location(&mut row, "antigravity", dirs, problems);
@@ -713,6 +715,7 @@ pub fn headless_rows(dirs: &Dirs, procs: &dyn ProcessView, problems: &mut Proble
         row.cwd = current_cwd(&meta, procs);
         row.jsonl = Some(headless_transcript(&saved_cwd, &sid, config_dir.as_deref(), dirs, problems));
         row.headless = true;
+        row.bench_env = text(&meta, "bench_env");
         sleep_candidate(&mut row, &meta);
         row.conta = if account.is_some() {
             text(&meta, "engine_credential_id")

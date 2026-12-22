@@ -514,7 +514,7 @@ impl Hangar {
         let handle = self.runtime.spawn(async move {
             tokio::time::sleep(Duration::from_millis(35)).await;
             api::route::ensure(&api).await;
-            let result = api.history_prefetch(&name, FIRST_PAGE).await;
+            let result = api.history_quiet(&name, FIRST_PAGE, None).await;
             let _ = tx.send(Envelope {
                 connection,
                 selection: None,

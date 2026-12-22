@@ -1,17 +1,17 @@
-//! `bancada-de-agentes`: a pílula da barra de cima conta a rodada até o fim, e o Resultado mostra o veredito.
+//! `bancada-de-agentes`: a pílula da barra de cima conta as tarefas prontas até o fim, e o resultado diz quem fez melhor.
 
 use std::time::Instant;
 use gpui_kit::{prelude::FluentBuilder, *};
 use crate::{api::bench::{Competitor, RunState, RunSummary, Verdict, VerdictKind}, app, i18n::{tr, tr_shared}, theme};
 
 const CYCLE: f32 = 6.;
-/// Execuções prontas na pílula a cada degrau; o último degrau é o fim da rodada.
+/// Tarefas prontas na pílula a cada degrau; o último degrau é o fim da comparação.
 const STEPS: [(f32, u32); 6] = [(0., 3), (0.5, 5), (1., 7), (1.5, 9), (2., 11), (2.5, 12)];
 const TOTAL: u32 = 12;
-/// A rodada terminou: a pílula sai e o veredito aparece.
+/// A comparação terminou: a pílula sai e o veredito aparece.
 const RESULT: f32 = 3.;
 
-/// Quadro do roteiro no instante `t` do ciclo: as execuções prontas enquanto a rodada anda; `None` = o veredito.
+/// Quadro do roteiro no instante `t` do ciclo: as tarefas prontas enquanto ela anda; `None` = o veredito.
 fn frame(t: f32) -> Option<u32> {
     if t >= RESULT { return None; }
     STEPS.iter().rev().find(|(at, _)| t >= *at).map(|(_, done)| *done)
@@ -25,7 +25,7 @@ fn until_next_step(t: f32) -> f32 {
 fn name(id: &str) -> String { tr_shared(if id == "a" { "news_bench_agent_a" } else { "news_bench_agent_b" }, &[]) }
 
 fn run(done: u32) -> RunSummary {
-    let competitors = ["a", "b"].map(|id| Competitor { id: id.into(), name: name(id) }).to_vec();
+    let competitors = ["a", "b"].map(|id| Competitor { id: id.into(), name: name(id), ..Default::default() }).to_vec();
     RunSummary { state: RunState::Running, total: TOTAL, done, competitors, cases: 6, ..Default::default() }
 }
 
@@ -36,7 +36,7 @@ fn verdict() -> Verdict {
 }
 
 pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
-    // Movimento reduzido: a rodada no meio e o veredito juntos, num quadro só que conta a história toda.
+    // Movimento reduzido: a comparação no meio e o veredito juntos, num quadro só que conta a história toda.
     let (done, result) = if cx.reduce_motion() { (Some(9), true) } else {
         let t = started.elapsed().as_secs_f32() % CYCLE;
         super::repaint_in(until_next_step(t), window, cx);

@@ -3381,6 +3381,7 @@ impl Hangar {
                     self.persist_servers();
                     self.sync_updater(cx);
                 }
+                let sessions = self.settings_ui.bench.split_sessions(&self.active_key(), sessions).0;
                 self.replace_sessions(sessions, window, cx);
                 if self.should_filter_child_chatter()
                     && self.coord_known_children() != *self.conversation.known_children()
@@ -3557,6 +3558,8 @@ impl Hangar {
                     notify_areas = Some(panes::AreaSet::NAV);
                     match serde_json::from_value::<Vec<SessionInfo>>(frame.data) {
                         Ok(sessions) => {
+                            let (sessions, bench_moved) = self.settings_ui.bench.split_sessions(&self.active_key(), sessions);
+                            if bench_moved && self.bench_page_open() { cx.notify(); }
                             let changed = self.sessions != sessions;
                             if self.window_tray.hidden {
                                 if changed {
@@ -13011,6 +13014,7 @@ impl Render for Hangar {
                 }
                 if this.side_menu_escape(cx) { cx.stop_propagation(); return; }
                 if this.plugin_expanded_escape(window, cx) { cx.stop_propagation(); return; }
+                if this.bench_escape(cx) { cx.stop_propagation(); return; }
                 if this.files_escape(window, cx) { cx.stop_propagation(); return; }
                 if this.terminal.is_some() && (this.settings.is_none() || this.settings_live()) {
                     this.close_terminal(true, window, cx);

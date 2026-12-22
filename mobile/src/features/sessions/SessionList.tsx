@@ -32,6 +32,7 @@ import {
 } from '@hangar/core';
 import { ownServers, useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
+import { listedRows } from '../bench/listedSessions';
 import { useCoordinationBeta } from '../../stores/coordinationBeta';
 import { useAparencia } from '../../stores/aparencia';
 import { beginVisualRename } from '../visual/entries';
@@ -100,7 +101,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const router = useRouter();
   const savedTodos = useServers((s) => s.servers);
   const ready = useServers((s) => s.ready);
-  const rows = useSessions((s) => s.rows);
+  const rows = useSessions((s) => listedRows(s.rows));
   const loading = useSessions((s) => s.loading);
   const byServer = useSessions((s) => s.byServer);
   const loginExpiring = useSessions((s) => s.loginExpiring);
@@ -425,7 +426,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     } else if (a.kind === 'invite') {
       setConvite({ server, name: s.name, members: (s.pair_peers ?? []).filter((p) => !p.includes('::')) });
     } else if (a.kind === 'accept') {
-      setAceite({ server, name: s.name, sessions: useSessions.getState().rows.filter((r) => r.serverId === server.id) });
+      setAceite({ server, name: s.name, sessions: listedRows(useSessions.getState().rows).filter((r) => r.serverId === server.id) });
     } else if (a.kind === 'leave' && s.outside) {
       const { alias } = s.outside;
       const owner = pairShownName(s.outside);

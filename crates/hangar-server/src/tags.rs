@@ -249,7 +249,7 @@ impl Watch {
                 // Fila do sistema transbordou ou o vigia falhou: o que mudou não está nos avisos.
                 Ok(ev) if ev.need_rescan() => Some(true),
                 Err(_) => Some(true),
-                // O notify 7 assina abrir/fechar: a leitura do próprio evento o acordaria sem fim.
+                // O notify assina abrir/fechar: a leitura do próprio evento o acordaria sem fim.
                 Ok(ev) if ev.kind.is_access() => None,
                 Ok(ev) => { let w = lock(&seen); ev.paths.iter().filter_map(|p| w.classify(p)).reduce(|a, b| a || b) }
             };
@@ -288,11 +288,20 @@ impl Watch {
             match self.watcher.watch(d, RecursiveMode::NonRecursive) {
                 Ok(()) => { self.armed.insert(d.clone(), ino); }
                 // Sumiu entre o stat e o watch: o aviso da pasta-mãe rearma.
-                Err(e) if matches!(e.kind, notify::ErrorKind::PathNotFound) => {}
+                Err(e) if vanished(&e.kind) => {}
                 Err(e) => return Err(e),
             }
         }
         Ok(())
+    }
+}
+
+/// Pasta que sumiu (no Windows chega como `Io`). A que existe e não abre fica de fora: pulada, ninguém a conferiria.
+fn vanished(kind: &notify::ErrorKind) -> bool {
+    match kind {
+        notify::ErrorKind::PathNotFound => true,
+        notify::ErrorKind::Io(e) => e.kind() == std::io::ErrorKind::NotFound,
+        _ => false,
     }
 }
 
@@ -414,6 +423,16 @@ mod tests {
     fn has_account(event: &str, dir: &Path) -> bool {
         let event: Value = serde_json::from_str(event).unwrap();
         keys(&event).contains(&format!("claude:{}", dir.display()))
+    }
+
+    #[test]
+    fn only_a_vanished_folder_is_skipped() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
+        let io = |kind: std::io::ErrorKind| notify::ErrorKind::Io(kind.into());
+        assert!(vanished(&notify::ErrorKind::PathNotFound));
+        assert!(vanished(&io(NotFound)));
+        assert!(!vanished(&io(PermissionDenied)), "sem vigia, a assinatura por tique confere a pasta");
+        assert!(!vanished(&notify::ErrorKind::MaxFilesWatch));
     }
 
     #[test]

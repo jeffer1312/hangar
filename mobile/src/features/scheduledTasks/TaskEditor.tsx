@@ -77,7 +77,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
     const load = async () => {
       if (target.kind === 'session') {
         const list = await fetchSessionsForServer(server);
-        if (alive) setSessions(list.filter((s) => s.state !== 'dead'));
+        if (alive) setSessions(list.filter((s) => s.state !== 'dead' && !s.bench_env));
       } else {
         const providers = await getProvidersForServer(server);
         if (!alive) return;

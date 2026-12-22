@@ -560,9 +560,9 @@ impl Api {
         self.history_inner(name, limit, etag, false).await
     }
 
-    /// Pré-busca silenciosa no hover: `no_reopen=1` nunca acorda sessão adormecida nem dispara reabertura.
-    pub async fn history_prefetch(&self, name: &str, limit: usize) -> Result<History, Failure> {
-        self.history_inner(name, limit, None, true).await
+    /// Leitura que só olha (o hover, a conversa da bancada): `no_reopen=1` nunca acorda sessão adormecida nem dispara reabertura.
+    pub async fn history_quiet(&self, name: &str, limit: usize, etag: Option<&str>) -> Result<History, Failure> {
+        self.history_inner(name, limit, etag, true).await
     }
 
     async fn history_inner(&self, name: &str, limit: usize, etag: Option<&str>, no_reopen: bool) -> Result<History, Failure> {
