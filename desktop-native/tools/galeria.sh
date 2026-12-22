@@ -748,11 +748,15 @@ run_bancada() {
         i=$((i + 4))
     done
     if ((${#all_app[@]} > 0)); then
-        local generated
+        local generated k=1
         generated=$(folha "${all_app[@]}" -o "$OUT_DIR")
-        local dest="$OUT_DIR/folha-app-01.png"
-        mv "$generated" "$dest"
-        sheets+=("$dest")
+        while IFS= read -r f; do
+            [[ -n $f ]] || continue
+            local dest="$OUT_DIR/folha-app-$(printf '%02d' "$k").png"
+            mv "$f" "$dest"
+            sheets+=("$dest")
+            k=$((k + 1))
+        done <<<"$generated"
     fi
     t1=$(date +%s%3N)
     T_SHEET_MS=$((t1 - t0))

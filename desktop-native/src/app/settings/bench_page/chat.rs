@@ -63,7 +63,7 @@ pub(super) fn pieces(events: &[ChatEvent]) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
     for (ix, event) in events.iter().enumerate() {
         match event.kind.as_str() {
-            "assistant_msg" if event.text.as_deref().is_some_and(|text| !text.trim().is_empty()) => out.push(Piece::Said(ix)),
+            _ if event.is_agent_speech() && event.text.as_deref().is_some_and(|text| !text.trim().is_empty()) => out.push(Piece::Said(ix)),
             "tool_use" => {
                 let tool = Tool { call: ix, result: results.get(&ix).copied() };
                 if let Some(Piece::Tools(tools)) = out.last_mut() { tools.push(tool); } else { out.push(Piece::Tools(vec![tool])); }
@@ -226,9 +226,10 @@ mod tests {
     #[test]
     fn the_conversation_reads_as_messages_and_tool_groups() {
         let tool = ChatEvent { tool_name: Some("Read".into()), ..event("tool_use", "") };
-        let events = [event("user_msg", "o pedido"), event("thinking", "hm"), event("assistant_msg", "vou ler"), tool.clone(), tool, event("assistant_msg", " "), event("assistant_msg", "pronto")];
+        let update = ChatEvent { progress_update: Some(true), ..event("thinking", "achei o arquivo") };
+        let events = [event("user_msg", "o pedido"), event("thinking", "hm"), event("assistant_msg", "vou ler"), tool.clone(), tool.clone(), update, tool, event("assistant_msg", " "), event("assistant_msg", "pronto")];
         let got = pieces(&events);
-        assert!(matches!(&got[..], [Piece::Said(2), Piece::Tools(tools), Piece::Said(6)] if tools.len() == 2), "{got:?}");
+        assert!(matches!(&got[..], [Piece::Said(2), Piece::Tools(before), Piece::Said(5), Piece::Tools(after), Piece::Said(8)] if before.len() == 2 && after.len() == 1), "{got:?}");
     }
 
     /// A tarefa seguinte do agente é outra sessão: nada da anterior fica no painel.
