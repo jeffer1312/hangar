@@ -1,14 +1,14 @@
-//! O detalhe de um caso ao lado da tabela: um competidor por vez, com os testes que falharam, o que ele mudou, a
-//! resposta final e o caminho para a conversa.
+//! O detalhe de uma tarefa ao lado da tabela: um agente por vez, com os testes que falharam, o que ele mudou e a resposta
+//! final.
 use super::*;
 use super::super::page_kit::{seg, seg_option};
-use super::result::{category_tag, competitor_ids, merged, minutes, mtok, pct, usd};
+use super::result::{Agents, merged, minutes, mtok, pct, task_cell, usd};
 use super::new_run::Prefill;
 use crate::api::bench::{CaseInfo, Exec, ExecDetail, ExecState, RunDetail, RunSummary};
 
 const ASIDE_WIDTH: f32 = 460.;
 const FILES_SHOWN: usize = 6;
-/// Acima disto o diff fica para a conversa: desenhar milhares de linhas trava o painel.
+/// Acima disto o diff é cortado: desenhar milhares de linhas trava o painel.
 const DIFF_LINES: usize = 400;
 
 #[derive(Debug, PartialEq)]
@@ -33,9 +33,8 @@ fn tile(value: String, label: String) -> Div {
 }
 
 impl Hangar {
-    pub(super) fn render_bench_case(&mut self, run: &RunSummary, detail: &RunDetail, case: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let ids = competitor_ids(detail, run);
-        let summary = if detail.summary.competitors.is_empty() { run } else { &detail.summary };
+    pub(super) fn render_bench_case(&mut self, run: &RunSummary, detail: &RunDetail, agents: &Agents, case: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let ids = agents.ids();
         let info = detail.cases.iter().find(|c| c.case == case).cloned().unwrap_or_else(|| CaseInfo { case: case.to_owned(), ..Default::default() });
         let competitor = self.settings_ui.bench.open_competitor.clone().filter(|c| ids.contains(c)).or_else(|| ids.first().cloned());
         let exec = competitor.as_ref().and_then(|c| detail.execs.iter().find(|e| e.case == case && &e.competitor == c)).cloned();
@@ -44,22 +43,19 @@ impl Hangar {
         }
         let tabs = seg(ids.iter().enumerate().map(|(ix, id)| {
             let grade = merged(detail, case, id).map(|e| e.graded().map_or_else(|| tr("bench_cell_no_grade"), pct));
-            let label = match grade { Some(grade) => format!("{} · {grade}", summary.competitor_name(id)), None => summary.competitor_name(id) };
+            let label = match grade { Some(grade) => format!("{} · {grade}", agents.name(id)), None => agents.name(id) };
             let id = id.clone();
             seg_option(SharedString::from(format!("bench-detail-comp-{ix}")), label, competitor.as_ref() == Some(&id), false, window, cx)
                 .on_click(cx.listener(move |this, _, _, cx| { this.settings_ui.bench.open_competitor = Some(id.clone()); cx.notify(); }))
                 .into_any_element()
         }).collect());
         let head = div().flex().flex_col().gap(px(6.)).pb(px(14.)).border_b_1().border_color(theme::border())
-            .child(div().flex().items_center().gap(px(8.))
-                .child(div().font_family(theme::MONO).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(info.case.clone()))
-                .children(category_tag(info.category.as_deref()))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme::faint()).child(info.repo.clone()))
+            .child(div().flex().items_start().gap(px(8.))
+                .child(task_cell(&info.title, &info.case, info.category.as_deref()).font_weight(FontWeight::SEMIBOLD))
                 .child(Button::new("bench-detail-close").ghost().size(px(24.)).icon(chrome::small_icon(IconName::X, 14., theme::muted())).accessibility_label(tr("close"))
                     .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.bench.open_case = None; cx.notify(); }))))
-            .when(!info.title.is_empty(), |el| el.child(div().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).whitespace_normal().child(info.title.clone())))
             .child(div().mt(px(4.)).flex().child(tabs));
-        let other = ids.iter().find(|id| Some(*id) != competitor.as_ref()).map(|id| summary.competitor_name(id));
+        let other = ids.iter().find(|id| Some(*id) != competitor.as_ref()).map(|id| agents.name(id));
         let suspects: Vec<String> = detail.report.suspect_tests.iter().filter(|s| s.case == case).flat_map(|s| s.tests.clone()).collect();
         let page = &self.settings_ui.bench;
         let body = match (&exec, &page.exec.value) {
@@ -150,21 +146,11 @@ impl Hangar {
                 .child(div().p(px(12.)).rounded(px(10.)).border_1().border_color(theme::border()).text_size(px(13.))
                     .child(markdown_block(format!("bench-reply-{}", exec.exec_id), d.reply.clone())));
         }
-        if let Some(name) = d.session.clone() {
-            let label = match d.turns { Some(n) => tr("bench_detail_open_turns").replace("{n}", &n.to_string()), None => tr("bench_detail_open") };
-            body = body.child(div().mt(px(14.)).flex().child(press("bench-open-conversation", Look::Plain)
-                .child(chrome::small_icon(IconName::SquareTerminal, 14., theme::muted())).child(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let target = crate::app::sidebar::Target::new(&this.active_key(), &name);
-                    this.close_settings(window, cx);
-                    this.open_target(&target, window, cx);
-                }))));
-        }
         body
     }
 }
 
-/// "Rodar de novo só este": o caso e o competidor da execução que caiu, no ambiente da rodada dela.
+/// "Rodar de novo só esta": a tarefa e o agente da sessão que caiu, no mesmo ambiente.
 pub(super) fn retry_one(run: &RunSummary, exec: &Exec) -> Prefill {
     Prefill { suite: run.suite_path.clone(), cases: vec![exec.case.clone()], competitors: Some(vec![exec.competitor.clone()]), env: Some(run.env.clone()) }
 }

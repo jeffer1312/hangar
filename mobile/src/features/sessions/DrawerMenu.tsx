@@ -9,6 +9,7 @@ import { Icon, type IconName } from '../../ui/Icon';
 import { SPACE } from '../../theme/scale';
 import { superficie } from '../../theme/superficie';
 import { useSessions } from '../../stores/sessions';
+import { listedRows } from '../bench/listedSessions';
 import { useServers } from '../../stores/servers';
 import { useLiveVoice } from '../voice/liveVoiceStore';
 import { useConnect } from '../connect/connectStore';
@@ -34,7 +35,7 @@ export function DrawerMenu({ open, home = false, onClose, onDismiss, onOpenServe
   const router = useRouter();
   const insets = useSafeAreaInsets();
   // Fechada, a gaveta continua montada: sem assinar a lista, troca de estado das sessões não a redesenha.
-  const rows = useSessions((s) => (open ? s.rows : NO_ROWS));
+  const rows = useSessions((s) => (open ? listedRows(s.rows) : NO_ROWS));
   const buckets = useSessions((s) => (open ? s.byServer : NO_BUCKETS));
   const recent = useMemo(() => recentSessions(rows, RECENT), [rows]);
   const count = useMemo(() => rows.filter((row) => row.state !== 'dead' || isFallenSession(row)).length, [rows]);

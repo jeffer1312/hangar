@@ -21,6 +21,7 @@ import {
 } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
+import { listedRows } from '../bench/listedSessions';
 import { Sheet } from '../../ui/Sheet';
 import { LevelChoice } from '../pair/PairInviteSheet';
 import { toast } from '../../ui/Toast';
@@ -201,7 +202,7 @@ export function CompanyInvitesSheet() {
   const sourceRecoveryKey = useCompanyInvites((s) => s.recoveryKey);
   const activeServer = useServers((s) => s.active());
   const servers = useServers((s) => s.servers);
-  const rows = useSessions((s) => s.rows);
+  const rows = useSessions((s) => listedRows(s.rows));
 
   const [responding, setResponding] = useState<OrgSessionInvite | null>(null);
   const [mode, setMode] = useState<'existing' | 'new'>('existing');

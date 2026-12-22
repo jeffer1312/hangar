@@ -7,6 +7,7 @@ import { useTabletPrefs, type SessionsBarPlacement } from '../../stores/tabletPr
 import { useAparencia } from '../../stores/aparencia';
 import { orderRanks } from '../sessions/manualOrder';
 import { useSessions } from '../../stores/sessions';
+import { listedRows } from '../bench/listedSessions';
 import { useServers } from '../../stores/servers';
 import { useIdentities } from '../pair/identities';
 import { VaultRequestsButton } from '../vault/VaultRequests';
@@ -37,7 +38,7 @@ const keyOf = (s: AggSession) => `${s.serverId}::${s.name}`;
 export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }: Props) {
   const { theme } = useUnistyles();
   const paused = useContext(WorkingMarkPaused);
-  const rows = useSessions(s => s.rows);
+  const rows = useSessions(s => listedRows(s.rows));
   const loading = useSessions(s => s.loading);
   const byServer = useSessions(s => s.byServer);
   const noticeNow = useNoticeClock(byServer);

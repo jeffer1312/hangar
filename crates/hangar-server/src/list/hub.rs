@@ -563,7 +563,7 @@ impl FileWake {
                     lost.store(true, Ordering::Relaxed);
                     failed("list_watch_overflow");
                 }
-                // O notify 7 assina abrir/fechar: a leitura da própria lista o acordaria sem fim.
+                // O notify assina abrir/fechar: a leitura da própria lista o acordaria sem fim.
                 Ok(ev) if ev.kind.is_access() => {}
                 Ok(ev) => {
                     for p in ev.paths.into_iter().filter(|p| p.extension().is_some_and(|x| x == "json")) {

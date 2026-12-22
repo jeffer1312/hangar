@@ -142,7 +142,7 @@ unicode-width = "=0.2.2"
 unicode-segmentation = "=1.13.3"
 eventsource-stream = "=0.2.3"
 http-body-util = "=0.1.5"
-notify = "=7.0.0"
+notify = "=9.0.0"
 percent-encoding = "=2.3.2"
 rusqlite = { version = "=0.40.2", features = ["bundled"] }
 rayon = "=1.12.0"

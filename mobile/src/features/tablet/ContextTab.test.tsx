@@ -94,6 +94,18 @@ const selectTab = (label: string) => {
 };
 
 describe('ContextPanel', () => {
+  it('na conversa da bancada ficam só as abas de acompanhar, sem Git nem ações', () => {
+    renderPanel();
+    expect(container.textContent).toContain('action-srv-sess');
+    selectTab(m.tablet_tab_git());
+    expect(container.textContent).toContain('git-srv-sess');
+    state.rows = [session('bancada', { bench_env: 'clean' })];
+    renderPanel('bancada');
+    expect(container.querySelector(`[role="tab"][aria-label="${m.tablet_tab_git()}"]`)).toBeNull();
+    expect(container.querySelector(`[role="tab"][aria-label="${m.tablet_tab_files()}"]`)).not.toBeNull();
+    expect(container.textContent).not.toContain('action-srv-bancada');
+  });
+
   it('repassa o foco à atividade só na aba ativa e conserva a aba quando a conversa é coberta', () => {
     renderPanel();
     expect(container.querySelector('[data-activity-focused]')).toBeNull();

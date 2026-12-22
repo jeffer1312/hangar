@@ -1,8 +1,11 @@
-//! O andamento da rodada ativa, lido do servidor: progresso real, gasto até agora, a grade das execuções e o Parar com
-//! confirmação. A interrompida mostra no Resultado o motivo e o Continuar, também com confirmação.
+//! A comparação que está rodando, lida do servidor: quanto falta, o que cada agente faz agora, a tabela das tarefas e o
+//! Parar com confirmação. Quem não conseguiu iniciar aparece com "Tentar de novo" e "Seguir sem ele". A interrompida
+//! mostra o motivo e o Continuar, também com confirmação.
 use super::*;
-use super::result::{bench_card, card_head, chip, competitor_ids, pct, points, usd};
-use crate::api::bench::{Exec, ExecState, RunDetail, RunState, RunSummary};
+use super::new_run::span;
+use super::result::{AGENT_WIDTH, Agent, Agents, POOR, all_cases, bench_card, fill, pct, points, table_width, task_cell, task_head, tasks, usd, when_at};
+use super::runs::ready;
+use crate::api::bench::{Exec, ExecState, Paused, RunDetail, RunState, RunSummary};
 
 /// "12 min" ou "1 h 05 min".
 pub(super) fn elapsed(seconds: f64) -> String {
@@ -10,6 +13,32 @@ pub(super) fn elapsed(seconds: f64) -> String {
     if minutes == 0 { tr("bench_elapsed_under_min") }
     else if minutes < 60 { tr("bench_elapsed_min").replace("{n}", &minutes.to_string()) }
     else { tr("bench_elapsed_hours").replace("{h}", &(minutes / 60).to_string()).replace("{m}", &format!("{:02}", minutes % 60)) }
+}
+
+/// Quanto falta: o tempo médio das que terminaram vezes o que resta, dividido por quem trabalha ao mesmo tempo. Sem
+/// nenhuma pronta não há com o que medir.
+pub(super) fn time_left(run: &RunSummary, detail: &RunDetail, now: f64) -> Option<f64> {
+    let took: Vec<f64> = detail.execs.iter().filter(|e| e.state == ExecState::Done).filter_map(|e| e.agent_s).collect();
+    if took.is_empty() || run.running.is_empty() { return None; }
+    let mean = took.iter().sum::<f64>() / took.len() as f64;
+    // As de quem saiu o servidor já tirou do total.
+    let paused = |id: &str| run.paused.iter().any(|p| p.competitor == id);
+    let held = detail.execs.iter().filter(|e| e.state == ExecState::Queue && paused(&e.competitor)).count() as f64;
+    let queued = (f64::from(run.total.saturating_sub(run.done)) - run.running.len() as f64 - held).max(0.);
+    let working: f64 = run.running.iter().map(|r| (mean - (now - r.since_ts.unwrap_or(now))).max(0.)).sum();
+    Some((queued * mean + working) / run.running.len() as f64)
+}
+
+/// O gasto até aqui; com parte sem preço conhecido, o que se sabe é um mínimo.
+fn spent_text(run: &RunSummary) -> String {
+    let known = usd(run.cost_usd);
+    if run.cost_partial { fill("bench_cost_at_least", &[("valor", &known)]) } else { known }
+}
+
+/// O motivo como o servidor manda ("o programa não abriu"), em frase.
+pub(super) fn paused_reason(paused: &Paused) -> String {
+    let text = paused.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()).map_or_else(|| tr("bench_paused_unknown"), crate::app::controls::capitalized);
+    if text.ends_with(['.', '!', '?']) { text } else { format!("{text}.") }
 }
 
 /// O teto sugerido para continuar a rodada parada pelo teto: metade a mais que o maior entre o teto e o gasto, em
@@ -59,81 +88,132 @@ fn cap_number(text: &str) -> Option<f64> {
 
 /// O estado de uma execução na grade: o resumo da rodada diz quem está trabalhando agora, mais novo que a grade lida.
 #[derive(Debug, PartialEq)]
-pub(super) enum Cell { Queue, Working(f64), Ready(Option<f64>, Option<f64>), Dropped, Missing }
+pub(super) enum Cell { Queue, NotStarted, Working(f64), Ready(Option<f64>), Dropped, Missing }
 
 /// Com repetições, a célula junta todas: alguma trabalhando ou na fila vale antes do pronto, e pronta mostra a média
-/// das notas e o custo somado.
+/// das notas.
 pub(super) fn cell(run: &RunSummary, detail: Option<&RunDetail>, case: &str, competitor: &str) -> Cell {
     if let Some(r) = run.running.iter().find(|r| r.case == case && r.competitor == competitor) { return Cell::Working(r.since_ts.unwrap_or(run.created_ts)); }
     let execs: Vec<&Exec> = detail.map(|d| d.execs.iter().filter(|e| e.case == case && e.competitor == competitor).collect()).unwrap_or_default();
     if let Some(exec) = execs.iter().find(|e| e.state == ExecState::Running) { return Cell::Working(exec.since_ts.unwrap_or(run.created_ts)); }
-    if execs.iter().any(|e| e.state == ExecState::Queue) { return Cell::Queue; }
+    if execs.iter().any(|e| e.state == ExecState::Queue) {
+        if run.dropped.iter().any(|d| d == competitor) { return Cell::Missing; }
+        // Quem está pausado parou na primeira que ainda não fez.
+        let stuck = run.paused.iter().any(|p| p.competitor == competitor)
+            && detail.and_then(|d| d.execs.iter().find(|e| e.competitor == competitor && e.state == ExecState::Queue)).is_some_and(|e| e.case == case);
+        return if stuck { Cell::NotStarted } else { Cell::Queue };
+    }
     let done: Vec<&&Exec> = execs.iter().filter(|e| e.state == ExecState::Done).collect();
     if done.is_empty() {
         return if execs.iter().any(|e| e.state == ExecState::Failed) { Cell::Dropped } else { Cell::Missing };
     }
     let grades: Vec<f64> = done.iter().filter_map(|e| e.pct).collect();
-    let costs: Vec<f64> = execs.iter().filter_map(|e| e.cost_usd).collect();
-    let grade = (!grades.is_empty()).then(|| grades.iter().sum::<f64>() / grades.len() as f64);
-    Cell::Ready(grade, (!costs.is_empty()).then(|| costs.iter().sum()))
+    Cell::Ready((!grades.is_empty()).then(|| grades.iter().sum::<f64>() / grades.len() as f64))
 }
 
 impl Hangar {
-    pub(super) fn render_bench_live(&mut self, run: &RunSummary, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let detail = self.bench_detail_for(&run.run_id).cloned();
+    pub(super) fn render_bench_live(&mut self, server: &str, run: &RunSummary, detail: Option<&RunDetail>, agents: &Agents, cx: &mut Context<Self>) -> AnyElement {
         let now = chrono::Utc::now().timestamp() as f64;
-        let finished = run.done + run.failed;
-        let (pill, color) = match run.state {
-            RunState::Stopping => (tr("bench_live_stopping"), theme::warning_text()),
-            RunState::Interrupted => (tr("bench_live_interrupted"), theme::warning_text()),
-            _ => (tr("bench_live_running"), theme::accent_text()),
-        };
-        let mut status = tr("bench_live_status").replace("{feitas}", &finished.to_string()).replace("{total}", &run.total.to_string())
-            .replace("{tempo}", &elapsed(now - run.created_ts)).replace("{gasto}", &usd(run.cost_usd));
-        if let Some(estimate) = run.estimate_usd.filter(|estimate| *estimate >= 0.005) { status.push(' '); status.push_str(&tr("bench_live_estimate").replace("{previsto}", &usd(estimate))); }
-        let progress = if run.total == 0 { 0. } else { finished as f32 * 100. / run.total as f32 };
-        let note = tr(if run.state == RunState::Interrupted { "bench_live_interrupted_note" } else { "bench_live_note" });
-        let summary = detail.as_ref().filter(|d| !d.summary.competitors.is_empty()).map_or(run, |d| &d.summary);
-        let mut chips = Vec::new();
-        if let Some(v) = detail.as_ref().and_then(|d| d.verdict.all.as_ref()).filter(|v| v.n_paired > 0) {
-            chips.push(chip(tr("bench_live_partial").replace("{n}", &v.n_paired.to_string()).replace("{a}", &summary.competitor_name(&v.a))
-                .replace("{nota_a}", &pct(v.mean_a)).replace("{b}", &summary.competitor_name(&v.b)).replace("{nota_b}", &pct(v.mean_b)), IconName::Dices, false));
-        }
-        if run.failed > 0 {
-            let key = if run.failed == 1 { "bench_live_failed_one" } else { "bench_live_failed_many" };
-            chips.push(chip(tr(key).replace("{n}", &run.failed.to_string()), IconName::TriangleAlert, true));
-        }
         let page = &self.settings_ui.bench;
         let busy = page.action.loading;
         let action_error = page.action.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !busy).cloned();
         let id = run.run_id.clone();
-        let stop = Button::new("bench-stop").danger().small().icon(IconName::CircleStop).label(tr("bench_stop")).disabled(busy)
+        let stopping = run.state == RunState::Stopping;
+        let stop = Button::new("bench-stop").danger().outline().icon(IconName::CircleStop).label(tr(if stopping { "bench_live_stopping_button" } else { "bench_stop" })).disabled(busy || stopping)
             .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_stop(id.clone(), window, cx)));
-        let actions = div().flex().items_center().gap(px(8.)).map(|el| match run.state {
-            RunState::Stopping => el.child(Button::new("bench-stopping").small().disabled(true).label(tr("bench_live_stopping_button"))),
-            _ => el.child(stop),
-        });
-        let top = bench_card().p(px(20.)).gap(px(12.))
-            .child(div().flex().items_start().gap(px(14.))
-                .child(div().flex_shrink_0().mt(px(1.)).flex().items_center().gap(px(6.)).px(px(10.)).py(px(4.)).rounded_full().border_1()
-                    .border_color(color.opacity(0.5)).bg(color.opacity(0.1)).text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(color)
-                    .when(run.state == RunState::Running, |el| el.child(div().size(px(6.)).rounded_full().bg(color)))
-                    .child(pill))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(10.))
-                    .child(div().text_size(px(14.)).text_color(theme::text()).whitespace_normal().child(status))
-                    .child(gpui_kit::component::progress::Progress::new("bench-live-progress").value(progress).color(color)
-                        .accessibility_label(tr("bench_pill_aria").replace("{feitas}", &finished.to_string()).replace("{total}", &run.total.to_string())))
-                    .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(note))))
-            .when(!chips.is_empty(), |el| el.child(div().flex().flex_wrap().gap(px(8.)).children(chips)))
+        let title = agents.0.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(" × ");
+        let meta = [run.suite_name.clone(), tasks(run.cases), tr("bench_live_started").replace("{quando}", &when_at(run.created_ts))].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
+        let left = detail.filter(|_| !stopping).and_then(|d| time_left(run, d, now)).map(|s| fill("bench_live_left", &[("tempo", &span(s))]));
+        let spent = match run.estimate_usd.filter(|estimate| *estimate >= 0.005) {
+            Some(estimate) => fill("bench_live_spent_of", &[("gasto", &spent_text(run)), ("previsto", &usd(estimate))]),
+            None => fill("bench_live_spent", &[("gasto", &spent_text(run))]),
+        };
+        let more = left.into_iter().chain([spent]).map(|part| format!(" · {part}")).collect::<String>();
+        let progress = if run.total == 0 { 0. } else { run.done as f32 * 100. / run.total as f32 };
+        let head = div().flex().flex_col().gap(px(18.))
+            .child(div().flex().items_start().gap(px(16.))
+                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
+                    .child(div().text_size(px(21.)).font_weight(FontWeight::BOLD).text_color(theme::text()).whitespace_normal().child(title))
+                    .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(meta)))
+                .child(stop))
+            .child(div().flex().flex_col().gap(px(9.))
+                .child(div().flex().flex_wrap().items_center().gap_x(px(12.)).text_size(px(13.)).text_color(theme::muted())
+                    .child(div().flex_1().min_w(px(460.)).flex().flex_wrap()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).text_color(theme::text()).child(ready(run.done, run.total)))
+                        .child(div().whitespace_normal().child(more)))
+                    .child(div().child(tr("bench_live_note"))))
+                .child(gpui_kit::component::progress::Progress::new("bench-live-progress").value(progress).color(theme::accent())
+                    .accessibility_label(tr("bench_pill_aria").replace("{feitas}", &run.done.to_string()).replace("{total}", &run.total.to_string()))));
+        let cards = agents.0.iter().filter(|agent| !run.dropped.contains(&agent.id)).enumerate().map(|(ix, agent)| self.bench_live_card(ix, server, run, detail, agent, now, cx)).collect::<Vec<_>>();
+        div().flex().flex_col().gap(px(24.)).child(head)
             .children(run.error.clone().map(|e| settings_alert_banner(theme::Alert::Danger, e)))
             .children(action_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
-            .child(actions);
-        let grid = self.bench_live_grid(run, detail.as_ref(), cx);
-        div().flex().flex_col().gap(px(16.)).child(top).child(grid).into_any_element()
+            .children(self.bench_paused_alerts(run, agents, cx))
+            .child(div().flex().flex_col().gap(px(12.)).child(section(tr("bench_live_doing"), None)).child(div().flex().flex_wrap().items_stretch().gap(px(14.)).children(cards)))
+            .child(self.bench_live_tasks(run, detail, agents, now, cx)).into_any_element()
     }
 
-    /// O aviso da rodada interrompida no Resultado: o motivo e o Continuar; parada pelo teto, o campo do teto novo.
-    pub(super) fn render_bench_interrupted(&mut self, run: &RunSummary, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// Quem não conseguiu iniciar, com as duas saídas; vale também na interrompida, quando só sobraram pausados.
+    fn bench_paused_alerts(&self, run: &RunSummary, agents: &Agents, cx: &mut Context<Self>) -> Vec<Div> {
+        let busy = self.settings_ui.bench.action.loading;
+        // Sozinho não há com quem seguir.
+        let others = run.competitors.len().saturating_sub(run.dropped.len()) > 1;
+        let color = theme::danger_text();
+        run.paused.iter().enumerate().map(|(ix, paused)| {
+            let button = |verb: &'static str, primary: bool, cx: &mut Context<Self>| {
+                let (run_id, who) = (run.run_id.clone(), paused.competitor.clone());
+                Button::new(SharedString::from(format!("bench-paused-{verb}-{ix}"))).map(|b| if primary { b.primary() } else { b.outline() })
+                    .label(tr(if primary { "bench_paused_retry" } else { "bench_paused_drop" })).disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| this.bench_paused_action(run_id.clone(), who.clone(), verb, cx)))
+            };
+            div().w_full().flex().flex_wrap().items_center().gap(px(14.)).px(px(16.)).py(px(13.)).rounded(px(12.)).border_1().border_color(color.opacity(0.4)).bg(color.opacity(0.08))
+                .child(chrome::small_icon(IconName::TriangleAlert, 18., color))
+                .child(div().flex_1().min_w(px(260.)).flex().flex_col().gap(px(3.))
+                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("bench_paused_title").replace("{nome}", &agents.name(&paused.competitor))))
+                    .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(format!("{} {}", paused_reason(paused), tr("bench_paused_note")))))
+                .when(others, |el| el.child(button("drop", false, cx)))
+                // Parada pelo teto, só o Continuar com teto novo a faz andar.
+                .when(!run.capped, |el| el.child(button("retry", true, cx)))
+        }).collect()
+    }
+
+    /// O que um agente está fazendo agora: a tarefa, a última mensagem dele e a conversa.
+    fn bench_live_card(&self, ix: usize, server: &str, run: &RunSummary, detail: Option<&RunDetail>, agent: &Agent, now: f64, cx: &mut Context<Self>) -> Div {
+        let paused = run.paused.iter().any(|p| p.competitor == agent.id);
+        let working = run.running.iter().find(|r| r.competitor == agent.id);
+        let waiting = detail.is_none_or(|d| d.execs.iter().any(|e| e.competitor == agent.id && e.state == ExecState::Queue));
+        let sub = match working {
+            _ if paused => tr("bench_live_paused"),
+            Some(r) => format!("{} · {}", r.case, tr("bench_live_since").replace("{tempo}", &elapsed(now - r.since_ts.unwrap_or(now)))),
+            None if waiting => tr("bench_live_waiting"),
+            None => tr("bench_live_finished"),
+        };
+        let session = working.and_then(|r| r.session.as_deref()).filter(|name| !name.is_empty());
+        let said = session.and_then(|name| self.settings_ui.bench.session(server, name)).and_then(|s| s.last_reply.as_deref()).map(str::trim).filter(|text| !text.is_empty());
+        let (label, text) = match (paused, working, said) {
+            (true, ..) => (tr("bench_live_not_started"), tr("bench_live_paused_hint")),
+            (_, Some(_), Some(said)) => (tr("bench_live_last"), said.split_whitespace().collect::<Vec<_>>().join(" ")),
+            (_, Some(_), None) => (tr("bench_live_now"), tr(if session.is_some() { "bench_live_reading" } else { "bench_live_preparing" })),
+            _ => (tr("bench_live_now"), tr(if waiting { "bench_live_waiting_hint" } else { "bench_live_finished_hint" })),
+        };
+        let who = agent.id.clone();
+        let open = (paused || working.is_some()).then(|| Button::new(SharedString::from(format!("bench-live-chat-{ix}"))).outline()
+            .when(!paused, |b| b.icon(IconName::MessageCircle)).label(tr(if paused { "bench_live_see_error" } else { "bench_live_follow" })).disabled(!paused && session.is_none())
+            .on_click(cx.listener(move |this, _, _, cx| this.open_bench_chat(who.clone(), cx))));
+        div().flex_1().min_w(px(270.)).flex().flex_col().gap(px(12.)).p(px(16.)).rounded(px(14.)).border_1().border_color(theme::settings_card_border()).bg(theme::settings_card())
+            .child(div().flex().items_center().gap(px(10.)).child(chrome::provider_glyph(&agent.harness, 30.))
+                .child(div().flex_1().min_w_0().flex().flex_col()
+                    .child(div().truncate().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(agent.name.clone()))
+                    .child(div().truncate().text_size(px(12.5)).text_color(theme::muted()).child(sub)))
+                .when(working.is_some() && !paused, |el| el.child(chrome::Spinner::new(SharedString::from(format!("bench-live-working-{ix}")), IconName::LoaderCircle, px(15.), theme::muted()))))
+            .child(div().flex_1().min_h(px(82.)).flex().flex_col().gap(px(5.)).px(px(12.)).py(px(10.)).rounded(px(10.)).bg(theme::inset())
+                .child(div().text_size(px(12.)).text_color(theme::faint()).child(label))
+                .child(div().text_size(px(13.)).text_color(theme::body_text()).whitespace_normal().line_clamp(3).child(text)))
+            .children(open.map(|button| div().flex().child(button)))
+    }
+
+    /// O aviso da que parou no meio: o motivo e o Continuar; parada pelo teto, o campo do teto novo.
+    pub(super) fn render_bench_interrupted(&mut self, run: &RunSummary, agents: &Agents, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let cap = run.capped.then(|| self.bench_cap_input(run, window, cx));
         let page = &self.settings_ui.bench;
         let busy = page.action.loading;
@@ -142,7 +222,7 @@ impl Hangar {
         let (id, spent) = (run.run_id.clone(), run.cost_usd);
         let typed = cap.clone();
         // O teto é lido no clique: digitar no campo não redesenha a página.
-        let resume = Button::new("bench-continue").primary().small().icon(IconName::Play).label(tr("bench_continue")).disabled(busy)
+        let resume = Button::new("bench-continue").primary().icon(IconName::Play).label(tr("bench_continue")).disabled(busy)
             .on_click(cx.listener(move |this, _, window, cx| match typed.as_ref().map(|input| parse_cap(&input.read(cx).value(), spent)) {
                 Some(Err(error)) => {
                     this.settings_ui.bench.cap_error = Some(error);
@@ -153,16 +233,18 @@ impl Hangar {
                     this.ask_bench_continue(id.clone(), max.and_then(Result::ok), window, cx);
                 }
             }));
-        let reason = run.error.clone().unwrap_or_else(|| tr("bench_live_interrupted_note"));
+        let reason = run.error.clone().unwrap_or_else(|| tr(if run.paused.is_empty() { "bench_interrupted_note" } else { "bench_interrupted_paused" }));
+        let paused = self.bench_paused_alerts(run, agents, cx);
         let field = cap.map(|input| div().flex().flex_col().gap(px(6.))
             .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal()
-                .child(tr("bench_cap_label").replace("{gasto}", &usd(run.cost_usd))))
-            .child(div().w(px(160.)).child(Input::new(&input).small().aria_label(tr("bench_cap_label_short"))))
+                .child(tr("bench_cap_label").replace("{gasto}", &spent_text(run))))
+            .child(div().w(px(160.)).child(Input::new(&input).aria_label(tr("bench_cap_label_short"))))
             .children(cap_error.map(|e| div().text_size(px(12.)).text_color(theme::danger_text()).child(e))));
         bench_card().p(px(20.)).gap(px(12.))
             .child(settings_alert_banner(theme::Alert::Warning, div().flex().flex_col().gap(px(4.)).whitespace_normal()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("bench_interrupted_title")))
                 .child(reason)))
+            .children(paused)
             .children(field)
             .children(action_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
             .child(div().flex().items_center().gap(px(8.)).child(resume))
@@ -187,70 +269,49 @@ impl Hangar {
         input
     }
 
-    fn bench_live_grid(&self, run: &RunSummary, detail: Option<&RunDetail>, cx: &mut Context<Self>) -> Div {
-        let card = bench_card().child(card_head(tr("bench_live_execs"), Some(tr("bench_live_execs_sub"))));
+    fn bench_live_tasks(&self, run: &RunSummary, detail: Option<&RunDetail>, agents: &Agents, now: f64, cx: &mut Context<Self>) -> Div {
+        let part = div().flex().flex_col().gap(px(12.)).child(section(tr("bench_tab_cases"), Some(tr("bench_live_tasks_sub"))));
         let Some(detail) = detail else {
-            let text = match &self.settings_ui.bench.run.value {
-                Some(Err(error)) if !self.settings_ui.bench.run.loading => error.clone(),
-                _ => tr("loading"),
-            };
-            return card.child(div().px(px(20.)).pb(px(16.)).text_size(px(13.)).text_color(theme::muted()).child(text));
+            let run = &self.settings_ui.bench.run;
+            let text = match &run.value { Some(Err(error)) if !run.loading => error.clone(), _ => tr("loading") };
+            return part.child(div().text_size(px(13.)).text_color(theme::muted()).child(text));
         };
-        let ids = competitor_ids(detail, run);
-        let summary = if detail.summary.competitors.is_empty() { run } else { &detail.summary };
-        let mut cases: Vec<(String, Option<String>)> = detail.cases.iter().map(|c| (c.case.clone(), c.category.clone())).collect();
-        for exec in &detail.execs {
-            if !cases.iter().any(|(c, _)| c == &exec.case) { cases.push((exec.case.clone(), None)); }
-        }
-        let now = chrono::Utc::now().timestamp() as f64;
-        let server = self.active_key();
-        // A conversa abre pelo mesmo caminho do detalhe; sessão que a lista do app não tem fica sem o botão.
-        let watch = |case: &str, competitor: &str, ix: usize| working_session(run, case, competitor)
-            .filter(|name| self.target_session(&crate::app::sidebar::Target::new(&server, name)).is_some())
-            .map(|name| {
-                let name = name.to_owned();
-                Button::new(SharedString::from(format!("bench-live-see-{ix}"))).ghost().size(px(22.))
-                    .icon(chrome::small_icon(IconName::SquareTerminal, 13., theme::muted()))
-                    .accessibility_label(tr("bench_live_see_session")).tooltip(tr("bench_live_see_session"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let target = crate::app::sidebar::Target::new(&this.active_key(), &name);
-                        this.close_settings(window, cx);
-                        this.open_target(&target, window, cx);
-                    }))
-            });
-        let draw = |state: Cell| {
+        let (waiting, moving): (Vec<_>, Vec<_>) = all_cases(detail).into_iter().map(|info| {
+            let cells: Vec<Cell> = agents.0.iter().map(|agent| cell(run, Some(detail), &info.case, &agent.id)).collect();
+            (info, cells)
+        }).partition(|(_, cells)| cells.iter().all(|cell| matches!(cell, Cell::Queue | Cell::Missing)));
+        let draw = |key: String, state: &Cell| {
             let (icon, text, color) = match state {
                 Cell::Queue => (None, tr("bench_cell_queue"), theme::faint()),
-                Cell::Working(since) => (Some(IconName::LoaderCircle), tr("bench_cell_working").replace("{tempo}", &elapsed(now - since)), theme::accent_text()),
-                Cell::Ready(grade, cost) => (Some(IconName::Check),
-                    [grade.map(pct), cost.map(usd)].into_iter().flatten().collect::<Vec<_>>().join(" · "), theme::success_text()),
-                Cell::Dropped => (Some(IconName::CircleAlert), tr("bench_cell_dropped"), theme::danger_text()),
+                Cell::NotStarted => (None, tr("bench_cell_not_started"), theme::danger_text()),
+                Cell::Working(since) => (Some(chrome::Spinner::new(SharedString::from(key), IconName::LoaderCircle, px(13.), theme::muted()).into_any_element()), elapsed(now - since), theme::text()),
+                Cell::Ready(Some(grade)) if *grade < POOR => (None, pct(*grade), theme::danger_text()),
+                Cell::Ready(Some(grade)) => (Some(chrome::small_icon(IconName::Check, 14., theme::success_text()).into_any_element()), pct(*grade), theme::success_text()),
+                Cell::Ready(None) => (None, tr("bench_cell_no_grade"), theme::muted()),
+                Cell::Dropped => (None, tr("bench_cell_ungraded"), theme::warning_text()),
                 Cell::Missing => (None, "—".to_owned(), theme::faint()),
             };
-            div().w(px(200.)).flex_shrink_0().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(color)
-                .children(icon.map(|i| chrome::small_icon(i, 13., color))).child(text)
+            div().w(px(AGENT_WIDTH)).flex_shrink_0().flex().items_center().gap(px(7.)).text_size(px(14.)).text_color(color).children(icon).child(text)
         };
-        let header = div().flex().items_center().gap(px(8.)).px(px(20.)).py(px(8.)).border_b_1().border_color(theme::border()).text_size(px(11.5)).text_color(theme::faint())
-            .child(div().flex_1().min_w(px(160.)).child(tr("bench_cases_case")))
-            .children(ids.iter().map(|id| div().w(px(200.)).flex_shrink_0().truncate().child(summary.competitor_name(id))));
-        let rows = cases.into_iter().enumerate().map(|(row, (case, category))| div().flex().items_center().gap(px(8.)).px(px(20.)).py(px(9.)).border_b_1().border_color(theme::border())
-            .child(div().flex_1().min_w(px(160.)).flex().items_center().gap(px(8.)).text_size(px(12.5))
-                .child(div().font_family(theme::MONO).text_color(theme::text()).child(case.clone()))
-                .children(super::result::category_tag(category.as_deref())))
-            .children(ids.iter().enumerate().map(|(col, id)| draw(cell(run, Some(detail), &case, id)).children(watch(&case, id, row * ids.len() + col))))).collect::<Vec<_>>();
-        card.child(div().id("bench-live-grid").overflow_x_scroll().child(div().min_w(px(180. + 208. * ids.len() as f32)).child(header).children(rows)))
+        let row = |info: &crate::api::bench::CaseInfo, cells: &[Cell]| div().flex().items_center().gap(px(8.)).px(px(16.)).py(px(12.)).border_t_1().border_color(theme::border())
+            .child(task_cell(&info.title, &info.case, info.category.as_deref()))
+            .children(cells.iter().enumerate().map(|(col, state)| draw(format!("bench-cell-{}-{col}", info.case), state)));
+        let open = self.settings_ui.bench.waiting_open;
+        let fold = (!waiting.is_empty()).then(|| fold_row("bench-waiting", tr("bench_live_queue").replace("{tasks}", &tasks(waiting.len() as u32)), None, open)
+            .px(px(16.)).border_t_1().border_color(theme::border()).bg(theme::hover().opacity(0.4))
+            .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.bench.waiting_open = !this.settings_ui.bench.waiting_open; cx.notify(); })));
+        part.child(bench_card().overflow_hidden().child(div().id("bench-live-tasks").overflow_x_scroll().child(div().min_w(table_width(agents)).flex().flex_col()
+            .child(task_head(agents, 0.))
+            .children(moving.iter().map(|(info, cells)| row(info, cells)))
+            .children(fold)
+            .when(open, |el| el.children(waiting.iter().map(|(info, cells)| row(info, cells)))))))
     }
-}
-
-/// A sessão de quem está trabalhando no caso agora, pelo resumo da rodada.
-pub(super) fn working_session<'a>(run: &'a RunSummary, case: &str, competitor: &str) -> Option<&'a str> {
-    run.running.iter().find(|r| r.case == case && r.competitor == competitor)?.session.as_deref().filter(|name| !name.is_empty())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Cell, cell, elapsed, parse_cap, suggested_cap, working_session};
-    use crate::api::bench::{Exec, ExecState, RunDetail, RunSummary, RunningExec};
+    use super::{Cell, cell, elapsed, parse_cap, paused_reason, suggested_cap, time_left};
+    use crate::api::bench::{Exec, ExecState, Paused, RunDetail, RunSummary, RunningExec};
 
     #[test]
     fn the_grid_cell_prefers_who_the_summary_says_is_working() {
@@ -263,11 +324,42 @@ mod tests {
         let done = RunDetail { execs: vec![exec(ExecState::Failed)], ..Default::default() };
         assert_eq!(cell(&RunSummary::default(), Some(&done), "c1", "a"), Cell::Dropped);
         assert_eq!(cell(&RunSummary::default(), None, "c1", "a"), Cell::Missing);
-        run.running[0].session = Some("bench-r1-c1-a".into());
-        assert_eq!((working_session(&run, "c1", "a"), working_session(&run, "c1", "b")), (Some("bench-r1-c1-a"), None));
     }
 
-    /// Repetições: uma pronta e outra na fila é fila; todas prontas, a média e o custo somado.
+    /// Quem não conseguiu iniciar mostra isso na primeira tarefa que ainda não fez; quem saiu não fica "na espera".
+    #[test]
+    fn a_paused_agent_is_marked_on_its_first_waiting_task() {
+        let exec = |case: &str, competitor: &str| Exec { case: case.into(), competitor: competitor.into(), state: ExecState::Queue, ..Default::default() };
+        let detail = RunDetail { execs: vec![exec("c1", "a"), exec("c2", "a"), exec("c1", "b")], ..Default::default() };
+        let run = RunSummary { paused: vec![Paused { competitor: "a".into(), ..Default::default() }], dropped: vec!["b".into()], ..Default::default() };
+        let cells = [("c1", "a"), ("c2", "a"), ("c1", "b")].map(|(case, who)| cell(&run, Some(&detail), case, who));
+        assert_eq!(cells, [Cell::NotStarted, Cell::Queue, Cell::Missing]);
+    }
+
+    #[test]
+    fn the_time_left_leaves_out_who_is_not_running() {
+        let exec = |competitor: &str, state, agent_s| Exec { competitor: competitor.into(), state, agent_s, ..Default::default() };
+        let mut execs = vec![exec("a", ExecState::Done, Some(600.))];
+        execs.extend((0..3).map(|_| exec("a", ExecState::Queue, None)).chain((0..4).map(|_| exec("p", ExecState::Queue, None))));
+        let detail = RunDetail { execs, ..Default::default() };
+        let working = |since: f64| RunningExec { competitor: "a".into(), since_ts: Some(since), ..Default::default() };
+        let run = RunSummary { total: 10, done: 1, running: vec![working(900.), working(700.)], paused: vec![Paused { competitor: "p".into(), ..Default::default() }],
+            dropped: vec!["fora".into()], ..Default::default() };
+        // As da fila pela média das prontas, mais o que resta das que andam, em duas ao mesmo tempo.
+        assert_eq!(time_left(&run, &detail, 1000.), Some(1300.));
+        assert_eq!(time_left(&run, &RunDetail::default(), 1000.), None, "nenhuma pronta, nada com que medir");
+    }
+
+    #[test]
+    fn the_pause_reason_reads_as_a_sentence() {
+        crate::i18n::english_in_this_thread(false);
+        let reason = |text: Option<&str>| paused_reason(&Paused { reason: text.map(Into::into), ..Default::default() });
+        assert_eq!(reason(Some("o programa do agente não abriu nesta máquina")), "O programa do agente não abriu nesta máquina.");
+        assert_eq!(reason(Some("Sem resposta.")), "Sem resposta.");
+        assert_eq!(reason(None), crate::i18n::tr("bench_paused_unknown"));
+    }
+
+    /// Repetições: uma pronta e outra na fila é fila; todas prontas, a média.
     #[test]
     fn the_grid_cell_counts_every_repetition() {
         let exec = |state, pct: Option<f64>| Exec { case: "c1".into(), competitor: "a".into(), state, pct, cost_usd: Some(1.), ..Default::default() };
@@ -275,7 +367,7 @@ mod tests {
         let waiting = RunDetail { execs: vec![exec(ExecState::Done, Some(100.)), exec(ExecState::Queue, None)], ..Default::default() };
         assert_eq!(cell(&run, Some(&waiting), "c1", "a"), Cell::Queue);
         let ready = RunDetail { execs: vec![exec(ExecState::Done, Some(100.)), exec(ExecState::Failed, None), exec(ExecState::Done, Some(50.))], ..Default::default() };
-        assert_eq!(cell(&run, Some(&ready), "c1", "a"), Cell::Ready(Some(75.), Some(3.)));
+        assert_eq!(cell(&run, Some(&ready), "c1", "a"), Cell::Ready(Some(75.)));
     }
 
     #[test]

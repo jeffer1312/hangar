@@ -547,6 +547,13 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   condição do `HANGAR_FRESH_PACKAGE`. O download do `bootstrap.ps1` tem teto total (o
   `--max-time` do curl), não só por leitura. A barra de status do
   Claude grava o caminho pelo `current` (`configure-statusline.cjs`), nos dois sistemas.
+- **No assistente do app nativo, o pacote em `~/.hangar/current` vence a pasta de trabalho do serviço**
+  (`setup/local.rs::pick`). A migração no Windows troca só o `.vbs`: a tarefa segue com a pasta do clone, e
+  escolher o clone faz o bootstrap recusar toda tentativa. Conferência interrompida procura a instalação de novo
+  ao reabrir. Origem: relatórios de instalação de 18 e 21/12/2026, 11 recusas na mesma máquina.
+- **Git e ripgrep são opcionais no 1/8 do `install.ps1`: não usam `Instale`**, cuja pendência para a
+  instalação no portão, e o `-Update` não os instala. Falha do winget fica como aviso e item pendente.
+  Origem: relatório de instalação de 17/12/2026.
 - **A tela web é opcional, ligada por padrão, e servida pelo Rust** de `~/.hangar/ui/<dist_key>/`
   (checkout: `frontend/dist`). `GET`/`PUT /api/web-ui` (só o dono) grava `~/.hangar/web-ui.json`;
   desligada, a raiz responde 404 `web_ui_disabled` e o atualizador não baixa a tela. O interruptor

@@ -1260,8 +1260,18 @@ if ((Tem 'psmux') -and -not (Tem 'tmux')) {
 if (-not (Tem 'git')) {
     Falta 'git ausente - o painel de git e o chip de branch ficam vazios (o resto funciona)'
     Mark-Item 'git' 'pendente' 'git'
-    if (-not $SoChecar -and (Pergunte '      Instalar o Git agora?')) {
-        Instale 'Git' 'git' 'Git.Git' 'painel de git' | Out-Null
+    # NAO usa `Instale`, como o ripgrep abaixo: a pendencia dele aborta a instalacao inteira.
+    if (-not $SoChecar -and -not $Update -and (Pergunte '      Instalar o Git agora?')) {
+        Write-Host '  .. instalando Git (Git.Git)'
+        Mark-Item 'git' 'fazendo' 'git'
+        $rGit = Invoke-WingetInstall 'Git.Git' 'git'
+        Atualiza-Path
+        if (Tem 'git') { Ok 'Git instalado'; Mark-Item 'git' 'ok' 'git' }
+        else {
+            if ($null -eq $rGit.Rc) { Erro "Git nao instalou: o winget passou de $($script:wingetPrazo / 60) min e foi parado" }
+            else { Erro "Git nao instalou (winget saiu $($rGit.Rc)) - o resto da instalacao segue; depois: winget install Git.Git" }
+            Mark-Item 'git' 'pendente' 'git'
+        }
     }
 } else { Ok 'git'; Mark-Item 'git' 'ok' 'git' }
 
