@@ -6,7 +6,7 @@ use super::super::page_kit::{money, seg, seg_option};
 use super::agents::HARNESSES;
 use super::new_run::{Prefill, effort_label};
 use crate::app::create::choices::CLAUDE_EFFORTS;
-use crate::api::bench::{CaseInfo, Competitor, Exec, Holdout, RunDetail, RunState, RunSummary, Verdict, VerdictKind, Verdicts};
+use crate::api::bench::{CaseInfo, Competitor, Exec, ExecState, Holdout, RunDetail, RunState, RunSummary, Verdict, VerdictKind, Verdicts};
 
 /// Abaixo disto a nota aparece em vermelho.
 pub(super) const POOR: f64 = 80.;
