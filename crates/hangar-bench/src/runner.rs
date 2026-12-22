@@ -144,15 +144,12 @@ pub(crate) struct Summary {
     pub paused: Vec<Paused>,
 }
 
-/// Uma execução; com a hora da abertura, só aquela tentativa dela, que falhou ou foi cortada.
-pub(crate) type Attempt = (String, Option<String>);
-
 /// Por que a rodada não abre mais nada.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CapStop {
     pub reason: String,
-    /// Continuar com um limite novo resolve, e aceita estes gastos sem valor em US$; nulo quando o limite não resolve.
-    pub accepts: Option<BTreeSet<Attempt>>,
+    /// Continuar com um limite novo resolve, e aceita estas execuções sem valor em US$; nulo quando o limite não resolve.
+    pub accepts: Option<BTreeSet<String>>,
 }
 
 impl CapStop {
