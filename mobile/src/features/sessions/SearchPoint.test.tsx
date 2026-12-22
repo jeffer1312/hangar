@@ -23,7 +23,7 @@ vi.mock('../../stores/servers', () => ({ useServers: Object.assign((select: (s: 
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push, replace: h.replace, back: () => {}, canGoBack: () => h.canGoBack }),
   useLocalSearchParams: () => h.params, useIsFocused: () => h.focused,
   Stack: { Screen: ({ options }: { options: NonNullable<typeof h.options> }) => { h.options = options; return options.headerLeft?.() ?? null; } } }));
-vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 88 }));
+vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true, useHeaderHeight: () => 88 }));
 vi.mock('expo-blur', async () => ({ BlurView: (await import('react-native')).View }));
 vi.mock('expo-glass-effect', async () => ({ GlassView: (await import('react-native')).View, isLiquidGlassAvailable: () => false }));
 vi.mock('react-native', async (original) => {

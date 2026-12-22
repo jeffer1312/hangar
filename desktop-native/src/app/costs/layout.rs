@@ -30,7 +30,11 @@ pub(super) type Marks = Rc<[Cell<Option<Bounds<Pixels>>>; 8]>;
 pub(super) const TWO_COLUMNS: f32 = 1280.;
 /// Abaixo desta largura o menu lateral sai: a grade precisa do espaço.
 pub(super) const WITH_RAIL: f32 = 1000.;
-const ITEM: f32 = 38.;
+/// Largura máxima da página: em tela muito larga ela centraliza em vez de esticar as linhas.
+pub(super) const PAGE: f32 = 1760.;
+/// Passo entre os itens do menu e a altura de cada um.
+const ITEM: f32 = 42.;
+const ITEM_FILL: f32 = 39.;
 
 /// As abas de "Quem gastou".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,7 +51,7 @@ impl Who {
 }
 
 /// O que cada item do menu mostra à direita.
-pub(super) enum Hint { None, Text(String, Hsla), Bar(f32, Hsla) }
+pub(super) enum Hint { None, Text(String, Hsla), Bar(f32) }
 
 /// Marca onde a seção ficou, para o menu saber qual está à vista e rolar até ela.
 pub(super) fn mark(el: Div, marks: &Marks, s: Section) -> Div {
@@ -62,10 +66,10 @@ pub(super) fn grid_row(wide: bool, main: Div, side: Div) -> Div {
     } else { div().flex().flex_col().gap(px(16.)).child(main).child(side) }
 }
 
-/// Coluna de cartões; um cartão só estica até a altura da vizinha.
+/// Coluna de cartões; o último estica até a altura da vizinha.
 pub(super) fn column(cards: Vec<Div>) -> Div {
-    let single = cards.len() == 1;
-    div().flex().flex_col().gap(px(16.)).children(cards.into_iter().map(|c| if single { c.flex_1() } else { c }))
+    let last = cards.len().saturating_sub(1);
+    div().flex().flex_col().gap(px(16.)).children(cards.into_iter().enumerate().map(|(i, c)| if i == last { c.flex_grow(1.) } else { c }))
 }
 
 /// Entrada dos cartões em cascata, uma vez por leitura do relatório.
@@ -107,112 +111,124 @@ impl Hangar {
         cx.notify();
     }
 
-    pub(super) fn render_costs_rail(&self, active: usize, hints: Vec<Hint>, foot: Option<String>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn render_costs_rail(&self, active: usize, hints: Vec<Hint>, foot: [String; 3], cx: &mut Context<Self>) -> Div {
         let (from, to) = self.costs.rail.get();
         if to != active { self.costs.rail.set((to, active)); }
         let (from, to) = if to != active { (to, active) } else { (from, to) };
-        let bar = div().absolute().left(px(4.)).w(px(3.)).h(px(18.)).rounded_full().bg(theme::accent());
-        let top = |i: f32| px(6. + i * ITEM + (ITEM - 18.) / 2.);
-        let bar = if cx.reduce_motion() || from == to { bar.top(top(to as f32)).into_any_element() } else {
-            bar.with_animation(SharedString::from(format!("costs-rail-{from}-{to}")),
-                Animation::new(Duration::from_millis(220)).with_easing(crate::motion::ease_out),
-                move |el, t| el.top(top(from as f32 + (to as f32 - from as f32) * t))).into_any_element()
+        // O fundo do item e a barrinha ao lado dele descem juntos.
+        let mark = |i: f32| div().absolute().left_0().right_0().top(px(8. + i * ITEM)).h(px(ITEM_FILL)).flex().items_center().gap(px(4.))
+            .child(div().ml(px(1.)).w(px(3.)).h(px(18.)).flex_shrink_0().rounded_full().bg(theme::accent()))
+            .child(div().flex_1().h_full().mr(px(8.)).rounded(px(8.)).bg(track()));
+        let mark = if cx.reduce_motion() || from == to { mark(to as f32).into_any_element() } else {
+            div().absolute().inset_0().with_animation(SharedString::from(format!("costs-rail-{from}-{to}")),
+                Animation::new(Duration::from_millis(260)).with_easing(crate::motion::ease_out),
+                move |el, t| el.child(mark(from as f32 + (to as f32 - from as f32) * t))).into_any_element()
         };
         let items = Section::ALL.iter().zip(hints).enumerate().map(|(i, (s, hint))| {
             let on = i == to;
             let s = *s;
             let right = match hint {
                 Hint::None => None,
-                Hint::Text(text, color) => Some(div().text_size(px(11.5)).text_color(color).whitespace_nowrap().child(text).into_any_element()),
-                Hint::Bar(fill, color) => Some(div().w(px(30.)).h(px(4.)).rounded_full().bg(theme::inset())
-                    .child(div().h_full().rounded_full().bg(color).w(relative(fill.clamp(0.02, 1.)))).into_any_element()),
+                Hint::Text(text, color) => Some(div().text_size(px(12.)).text_color(if on && color == theme::muted() { theme::text() } else { color })
+                    .whitespace_nowrap().child(text).into_any_element()),
+                Hint::Bar(fill) => Some(div().w(px(36.)).h(px(5.)).rounded_full().bg(track())
+                    .child(div().h_full().rounded_full().bg(theme::accent()).w(relative(fill.clamp(0.02, 1.)))).into_any_element()),
             };
             Button::new(SharedString::from(format!("costs-rail-{i}")))
-                .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent_dim() } else { transparent_black() })
-                    .foreground(if on { theme::text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
-                .when(on, |el| el.bg(theme::accent_dim()))
-                .w_full().h(px(ITEM)).px(px(12.)).rounded(px(8.))
-                .child(div().w_full().flex().items_center().gap(px(10.))
-                    .child(chrome::small_icon(s.icon(), 15., if on { theme::accent() } else { theme::muted() }))
-                    .child(div().flex_1().min_w_0().truncate().text_left().text_size(px(13.)).child(s.label()))
+                .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
+                    .hover(if on { transparent_black() } else { theme::hover() }).active(if on { transparent_black() } else { theme::hover() }))
+                .w_full().h(px(ITEM_FILL)).mb(px(ITEM - ITEM_FILL)).px(px(10.)).rounded(px(8.)).accessibility_label(s.label())
+                .child(div().w_full().flex().items_center().gap(px(12.))
+                    .child(chrome::small_icon(s.icon(), 16., if on { theme::accent() } else { theme::muted() }))
+                    .child(div().flex_1().min_w_0().truncate().text_left().text_size(px(13.5)).text_color(if on { theme::text() } else { theme::body_text() })
+                        .child(s.label()))
                     .children(right))
                 .on_click(cx.listener(move |this, _, _, cx| this.scroll_to_section(s, cx)))
         });
-        div().w(px(236.)).flex_shrink_0().pl(px(16.)).pt(px(20.)).child(
-            div().flex().flex_col().rounded(px(14.)).border_1().border_color(theme::border()).bg(theme::boxed())
-                .child(div().relative().p(px(6.)).flex().flex_col().child(bar).children(items))
-                .children(foot.map(|f| div().mx(px(12.)).py(px(12.)).border_t_1().border_color(theme::border())
-                    .text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(f))))
+        let [label, who, detail] = foot;
+        div().w(px(264.)).flex_shrink_0().pl(px(24.)).pt(px(20.)).child(
+            div().flex().flex_col().rounded(px(12.)).border_1().border_color(theme::border()).bg(theme::boxed())
+                .child(div().relative().p(px(8.)).flex().flex_col().child(mark).children(items))
+                .child(div().mx(px(8.)).px(px(10.)).py(px(14.)).border_t_1().border_color(theme::border()).flex().flex_col().gap(px(2.))
+                    .text_size(px(12.5)).text_color(theme::muted())
+                    .child(label).child(div().text_size(px(13.)).text_color(theme::text()).truncate().child(who))
+                    .when(!detail.is_empty(), |el| el.child(div().whitespace_normal().child(detail)))))
     }
 
-    /// Período, moeda, CLI e o botão que abre os filtros finos logo abaixo.
-    pub(super) fn render_controls(&self, cx: &mut Context<Self>) -> Div {
+    /// Período, moeda, CLI e o botão dos filtros; com recorte ligado, a linha dele logo abaixo.
+    pub(super) fn render_controls(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let report = self.costs.report.ok().cloned();
         let rate = report.as_ref().and_then(|r| r.usd_brl);
         let mut labels = Period::labels();
         if self.costs.renewal.is_some() { labels.push(Period::Renewal.label()); }
         let count = labels.len();
-        let period = segments("costs-period", &labels, self.costs.period.index(), count, false, String::new(),
+        let period = pills("costs-period", &labels, self.costs.period.index(), count, String::new(),
             |this: &mut Hangar, n, _: &mut Window, cx| match Period::ALL.get(n) {
                 Some(p) => this.set_period(*p, cx),
                 None => if let Some(r) = this.costs.renewal.clone() { this.show_renewal(r, cx) },
             }, cx);
         let brl = appearance::get().currency == Currency::Brl && rate.is_some();
-        let currency = segments("costs-currency", &["US$".into(), "R$".into()], brl as usize, if rate.is_some() { 2 } else { 1 }, false,
+        let currency = pills("costs-currency", &["US$".into(), "R$".into()], brl as usize, if rate.is_some() { 2 } else { 1 },
             web("custos_cotacao_indisponivel"),
             |this: &mut Hangar, n, _: &mut Window, cx| {
                 let mut next = appearance::get();
                 next.currency = if n == 1 { Currency::Brl } else { Currency::Usd };
                 this.apply_appearance(next, true, cx);
             }, cx);
-        let open = self.costs.filters_open;
         let active = Dim::ALL.iter().filter(|d| !self.costs.filter.get(**d).is_empty()).count() + usize::from(self.costs.filter.sub.is_some());
-        let toggle = Button::new("costs-filters-toggle").outline().small().selected(open)
-            .child(div().flex().items_center().gap(px(6.))
-                .child(chrome::small_icon(IconName::SlidersHorizontal, 14., theme::muted())).child(web("custos_filtrar"))
-                .when(active > 0, |el| el.child(div().px(px(6.)).rounded_full().bg(theme::accent()).text_size(px(11.)).text_color(theme::boxed())
-                    .child(active.to_string()))))
+        let toggle = outline_pill("costs-filters-toggle", Some(IconName::SlidersHorizontal), web("custos_filtrar"), cx).aria_selected(self.costs.filters_open)
+            .child(div().px(px(6.)).rounded_full().bg(theme::accent()).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::on_accent())
+                .child(active.to_string()))
             .on_click(cx.listener(|this, _, _, cx| { this.costs.filters_open = !this.costs.filters_open; cx.notify(); }));
-        let sources = report.as_ref().filter(|r| !r.by_source.is_empty()).map(|r| { let d = self.derive(r); self.render_source_tabs(r, &d, cx) });
-        let bar = div().flex().flex_wrap().items_center().gap(px(8.)).px(px(20.)).py(px(10.)).border_b_1().border_color(theme::border())
-            .child(period).child(currency).children(sources).child(div().flex_1()).child(toggle);
-        let panel = report.filter(|_| open).map(|r| {
-            let multi = self.report_machines().len() > 1;
-            let body = div().px(px(20.)).py(px(12.)).border_b_1().border_color(theme::border()).flex().flex_col().gap(px(10.))
-                .child(self.render_filters(&r, multi, cx)).children(self.machine_chips(cx));
-            if cx.reduce_motion() { body.into_any_element() } else {
-                body.with_animation("costs-filters-in", Animation::new(Duration::from_millis(180)).with_easing(crate::motion::ease_out),
-                    |el, t| el.opacity(t)).into_any_element()
-            }
-        });
-        div().flex_shrink_0().flex().flex_col().child(bar).children(panel)
+        let panel = report.as_ref().filter(|_| self.costs.filters_open).map(|r| self.filters_panel(r, window, cx));
+        let sources = report.as_ref().filter(|r| !r.by_source.is_empty()).map(|r| self.render_source_tabs(r, cx));
+        let cut = report.as_ref().map(|r| (r, self.derive(r))).filter(|(_, d)| d.filtering).map(|(r, d)| self.render_cut_line(r, &d, cx));
+        div().flex_shrink_0().border_b_1().border_color(theme::border()).flex().justify_center()
+            .child(div().w_full().max_w(px(PAGE)).px(px(24.)).py(px(10.)).flex().flex_col().gap(px(8.))
+                .child(div().flex().flex_wrap().items_center().gap(px(10.)).child(period).child(currency).children(sources).child(div().flex_1())
+                    .child(div().relative().child(toggle).children(panel)))
+                .children(cut))
     }
 
-    /// "Quem gastou": uma aba por recorte, cada uma com o painel que já existia.
-    pub(super) fn render_who(&mut self, report: &Report, d: &Derived, rate: Option<f64>, multi: bool, cx: &mut Context<Self>) -> Div {
-        let tabs = Who::shown(multi);
-        let who = if tabs.contains(&self.costs.who) { self.costs.who } else { Who::Projects };
-        let labels: Vec<String> = tabs.iter().map(|t| t.label()).collect();
-        let picker = segments("costs-who", &labels, tabs.iter().position(|t| *t == who).unwrap_or(0), tabs.len(), false, String::new(),
-            move |this: &mut Hangar, n, _: &mut Window, cx| { this.costs.who = tabs[n]; cx.notify(); }, cx);
-        let panel = match who {
-            Who::Projects => self.render_projects(report, d, rate, cx),
-            Who::Sessions => self.render_sessions(report, d, rate, cx),
-            Who::Models => self.render_models(report, d, rate, cx),
-            Who::Machines => self.render_costs_by_machine(report, rate, cx),
-            Who::Provider => self.render_rank(report, d, Dim::Provider, rate, cx),
-            Who::Source => self.render_rank(report, d, Dim::Source, rate, cx),
+    /// O painel dos filtros, preso ao botão; clicar fora dele fecha.
+    fn filters_panel(&self, report: &Report, window: &Window, cx: &mut Context<Self>) -> Div {
+        let multi = self.report_machines().len() > 1;
+        let view = window.viewport_size();
+        let shade = deferred(anchored().position_mode(AnchoredPositionMode::Window).position(point(px(0.), px(0.)))
+            .child(div().w(view.width).h(view.height).occlude()
+                .on_any_mouse_down(cx.listener(|this, _, _, cx| { this.costs.filters_open = false; cx.stop_propagation(); cx.notify(); }))))
+            .with_priority(1);
+        let body = div().occlude().child(chrome::popover(self.render_filters(report, multi, cx).into_any_element(), false));
+        let body = if cx.reduce_motion() { body.into_any_element() } else {
+            body.with_animation("costs-filters-in", Animation::new(Duration::from_millis(180)).with_easing(crate::motion::ease_out),
+                |el, t| el.opacity(t).mt(px(-4. * (1. - t)))).into_any_element()
         };
-        let panel = if cx.reduce_motion() { panel.flex_1().into_any_element() } else {
-            panel.flex_1().with_animation(SharedString::from(format!("costs-who-{who:?}")), Animation::new(Duration::from_millis(180))
+        div().absolute().right_0().top(relative(1.)).size_0().child(shade)
+            .child(deferred(anchored().anchor(Anchor::TopRight).snap_to_window_with_margin(px(8.)).child(div().pt(px(8.)).child(body))).with_priority(2))
+    }
+
+    /// "Quem gastou": um cartão com uma aba por recorte.
+    pub(super) fn render_who(&mut self, report: &Report, d: &Derived, rate: Option<f64>, multi: bool, cx: &mut Context<Self>) -> Div {
+        let shown = Who::shown(multi);
+        let who = if shown.contains(&self.costs.who) { self.costs.who } else { Who::Projects };
+        let labels: Vec<String> = shown.iter().map(|t| t.label()).collect();
+        let picker = tabs("costs-who", &labels, shown.iter().position(|t| *t == who).unwrap_or(0),
+            move |this: &mut Hangar, n, _: &mut Window, cx| { this.costs.who = shown[n]; cx.notify(); }, cx);
+        let list = match who {
+            Who::Projects => self.render_projects(report, rate, cx),
+            Who::Sessions => self.render_sessions(report, rate, cx),
+            Who::Models => self.render_models(report, d, rate, cx),
+            Who::Machines => self.render_rank(report, Dim::Machine, rate, cx),
+            Who::Provider => self.render_rank(report, Dim::Provider, rate, cx),
+            Who::Source => self.render_rank(report, Dim::Source, rate, cx),
+        };
+        let list = if cx.reduce_motion() { list.into_any_element() } else {
+            list.with_animation(SharedString::from(format!("costs-who-{who:?}")), Animation::new(Duration::from_millis(180))
                 .with_easing(crate::motion::ease_out), |el, t| el.opacity(t)).into_any_element()
         };
-        div().flex().flex_col().gap(px(10.))
-            .child(div().flex().flex_wrap().items_center().justify_between().gap(px(10.))
-                .child(div().flex().items_center().gap(px(8.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD)
-                    .child(chrome::small_icon(IconName::Users, 16., theme::accent())).child(web("custos_quem_titulo")))
-                .child(picker))
-            .child(panel)
+        panel().child(panel_head(web("custos_quem_titulo"), Some(web("custos_quem_dica"))).flex_none())
+            .child(div().mx(px(-20.)).mt(px(8.)).px(px(20.)).flex().border_b_1().border_color(theme::border()).child(picker))
+            .child(div().pt(px(6.)).child(list))
     }
 
     /// A conta da semana pelo id, como o servidor mandou.
@@ -232,91 +248,109 @@ impl Hangar {
         let now = chrono::Utc::now().timestamp() as f64;
         let motion = (!cx.reduce_motion()).then_some(self.costs.shown);
         let head = match &renewal {
-            Some(r) => div().flex().items_center().gap(px(12.))
-                .child(div().size(px(38.)).flex_shrink_0().rounded_full().flex().items_center().justify_center().bg(theme::accent_dim())
-                    .border_1().border_color(theme::accent().alpha(0.4)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::accent())
+            Some(r) => div().flex().items_start().gap(px(12.))
+                .child(div().size(px(36.)).flex_shrink_0().rounded_full().flex().items_center().justify_center().bg(track())
+                    .border_1().border_color(theme::border_strong()).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::accent())
                     .child(initials(&r.label)))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
-                    .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).truncate().child(r.label.clone()))
+                .child(div().flex_1().min_w_0().flex().flex_col()
+                    .child(div().text_size(px(16.)).line_height(px(22.)).truncate().child(r.label.clone()))
                     .child(div().text_size(px(12.5)).text_color(theme::muted()).child(web_with("custos_resumo_desde", &[("quando", week::day_time(r.start))]))))
-                .child(Button::new("costs-renewal-close").ghost().small().icon(IconName::Close).label(web("custos_renovacao_voltar"))
+                .child(Button::new("costs-renewal-close").ghost().small().rounded(px(16.)).icon(IconName::Close).label(web("custos_renovacao_voltar"))
                     .on_click(cx.listener(|this, _, _, cx| this.set_period(Period::Week, cx)))),
-            None => section_label(IconName::Wallet, format!("{} · {}", web("custos_custo_periodo"), self.costs.period.label())),
+            None => panel_title(format!("{} · {}", web("custos_custo_periodo"), self.costs.period.label())),
         };
-        let value = div().text_size(px(40.)).font_weight(FontWeight::BOLD).line_height(px(48.));
-        let value = if dash { value.text_color(theme::muted()).child("—").into_any_element() }
-            else if cx.reduce_motion() { value.child(money2(f.cost, rate)).into_any_element() }
+        let value = || div().flex().items_baseline().gap(px(8.)).text_size(px(56.)).line_height(px(60.));
+        let amount = move |v: f64| {
+            let (symbol, v) = currency_value(v, rate);
+            [div().text_size(px(28.)).text_color(theme::muted()).child(symbol), div().whitespace_nowrap().child(dec(v, 2))]
+        };
+        let value = if dash { value().text_color(theme::muted()).child("—").into_any_element() }
+            else if cx.reduce_motion() { value().children(amount(f.cost)).into_any_element() }
             else {
                 let cost = f.cost;
-                value.with_animation(SharedString::from(format!("costs-hero-{}", self.costs.shown)),
+                value().with_animation(SharedString::from(format!("costs-hero-{}", self.costs.shown)),
                     Animation::new(Duration::from_millis(900)).with_easing(crate::motion::ease_out),
-                    move |el, t| el.child(money2(cost * t as f64, rate))).into_any_element()
+                    move |el, t| el.children(amount(cost * t as f64))).into_any_element()
             };
         let days = if self.costs.period.days() > 0. { self.costs.period.days() } else { report.by_day.len().max(1) as f64 };
-        let sep = || div().w(px(1.)).h(px(12.)).bg(theme::border_strong());
-        let meta = div().flex().flex_wrap().items_center().gap(px(10.)).text_size(px(12.5)).text_color(theme::muted())
-            .when(renewal.is_some(), |el| el.child(web("custos_resumo_estimativa")).child(sep()))
-            .child(format!("{}{}", m2(f.cost / days), web("custos_por_dia")))
-            .child(sep()).child(self.sessions_text(d.has_combos, f));
-        let delta = report.anterior.as_ref().filter(|p| !d.filtering && p.cost > 0.).map(|prev| (report.totals.cost - prev.cost) / prev.cost * 100.);
-        let badge = delta.map(|delta| {
-            let (icon, color, text) = if delta.abs() < 1. { (None, theme::muted(), web("custos_delta_igual")) } else {
-                (Some(if delta > 0. { IconName::TrendingUp } else { IconName::TrendingDown }), if delta > 0. { theme::danger() } else { theme::success() },
-                    web_with("custos_delta_vs", &[("n", dec(delta.abs(), 0)), ("rot", self.costs.period.label())]))
-            };
-            div().flex().items_center().gap(px(5.)).px(px(8.)).py(px(2.)).rounded_full().bg(color.alpha(0.14)).text_size(px(12.5)).text_color(color)
-                .children(icon.map(|i| chrome::small_icon(i, 13., color))).child(text)
+        let mut facts_line = Vec::new();
+        if renewal.is_some() { facts_line.push(web("custos_resumo_estimativa")); }
+        facts_line.push(web_with("custos_resumo_por_dia", &[("valor", m2(f.cost / days))]));
+        facts_line.extend(self.sessions_text(d.has_combos, f).split(" · ").map(str::to_owned));
+        // Na renovação o servidor não manda o período anterior: a variação sai da mesma conta no mesmo ponto da semana passada.
+        let delta = match &renewal {
+            _ if d.filtering => None,
+            Some(r) => self.week_cost_change(&r.identity).map(|n| (n, web_with("custos_delta_semana", &[("n", dec(n.abs(), 0))]))),
+            None => report.anterior.as_ref().filter(|p| p.cost > 0.).map(|prev| (report.totals.cost - prev.cost) / prev.cost * 100.)
+                .map(|n| (n, web_with("custos_delta_vs", &[("n", dec(n.abs(), 0)), ("rot", self.costs.period.label())]))),
+        };
+        let badge = delta.map(|(delta, text)| {
+            let (mark, color, text) = if delta.abs() < 1. { ("", theme::muted(), web("custos_delta_igual")) }
+                else if delta > 0. { ("▲ ", theme::danger(), text) } else { ("▼ ", theme::success(), text) };
+            div().px(px(8.)).py(px(2.)).rounded_full().bg(color.alpha(0.12)).text_size(px(12.)).text_color(color).whitespace_nowrap().child(format!("{mark}{text}"))
         });
+        let meta = div().flex().flex_wrap().items_center().gap_x(px(16.)).gap_y(px(6.)).text_size(px(13.5)).text_color(theme::body_text())
+            .children(facts_line.into_iter().enumerate().map(|(i, text)| div().flex().items_center().gap(px(16.))
+                .when(i > 0, |el| el.child(div().w(px(1.)).h(px(12.)).bg(theme::border_strong()))).child(text)))
+            .children(badge);
         let mut notes = Vec::new();
         if d.unknown { notes.push(web("custos_sem_tarifa_volume")); }
         else if d.free_only { notes.push(web("custos_modelo_gratis_nada")); }
         else if d.empty_cut { notes.push(web("custos_recorte_vazio")); }
-        let left = div().flex_1().min_w(px(360.)).p(px(20.)).flex().flex_col().gap(px(10.))
-            .child(head).child(div().pt(px(6.)).child(value)).child(meta)
-            .children(badge.map(|b| div().flex().child(b)))
-            .children(notes.into_iter().map(hint_text))
-            .child(div().flex_1())
-            .children(account.as_ref().map(|a| div().pt(px(6.)).child(week::meter(a, now, motion))));
+        let partial = (!self.costs.partial.is_empty()).then(|| div().pt(px(18.))
+            .child(partial_bar("costs-partial-retry", &self.costs.partial, cx.listener(|this, _, _, cx| this.load_costs(true, cx)), cx)));
+        let left = div().flex_basis(px(0.)).flex_grow(2.).min_w(px(360.)).px(px(24.)).py(px(22.)).flex().flex_col()
+            .child(head).child(div().pt(px(18.)).pb(px(6.)).child(value)).child(meta)
+            .children(notes.into_iter().map(|n| hint_text(n).pt(px(8.))))
+            .children(account.as_ref().map(|a| div().pt(px(22.)).child(week::meter(a, now, motion))))
+            .children(partial);
 
-        let fact = |label: String, value: String, color: Option<Hsla>, foot: Option<String>| div().flex().flex_col().gap(px(2.))
+        let fact = |label: String, value: String, foot: Option<String>| div().flex().flex_col()
             .child(div().text_size(px(12.)).text_color(theme::muted()).child(label))
-            .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(color.unwrap_or_else(theme::text)).child(value))
+            .child(div().text_size(px(20.)).line_height(px(28.)).child(value))
             .children(foot.map(|t| div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(t)));
         let mut facts = Vec::new();
         if d.sub_cost > 0. && f.cost > 0. {
-            facts.push(fact(web("custos_resumo_subagente"), pct(d.sub_cost, f.cost), None,
+            facts.push(fact(web("custos_resumo_subagente"), pct(d.sub_cost, f.cost),
                 Some(web_with("custos_resumo_subagente_pe", &[("sub", money2(d.sub_cost, rate)), ("conversa", money2(f.cost - d.sub_cost, rate))]))));
         }
         if let Some((one, rest)) = account.as_ref().and_then(|a| week::worth_of(a, now)) {
-            facts.push(fact(web("custos_resumo_cota_sobra"), format!("≈ {}", money(rest, rate)), None,
+            facts.push(fact(format!("{} ≈", web("custos_resumo_cota_sobra")), money(rest, rate),
                 Some(web_with("custos_resumo_cota_1", &[("valor", money2(one, rate))]))));
         } else if let Some(fc) = (!d.unknown).then(|| self.forecast(report, d)).flatten() {
             let mut foot = web_with("custos_ate_hoje", &[("valor", money2(fc.mtd, rate))]);
             if let Some(last) = fc.last_month { foot = format!("{foot} · {}", web_with("custos_mes_passado_valor", &[("valor", money(last, rate))])); }
-            facts.push(fact(web("custos_previsao_mes"), money(fc.projected, rate), None, Some(foot)).child(self.forecast_chart(&fc, cx)));
+            facts.push(fact(web("custos_previsao_mes"), money(fc.projected, rate), Some(foot)).child(self.forecast_chart(&fc, cx)));
         }
         let (chosen, all) = (self.chosen_machines().len(), self.report_machines().len());
         if all > 1 {
             facts.push(fact(web("custos_resumo_maquinas"), web_with("uso_n_de_m", &[("n", chosen.to_string()), ("m", all.to_string())]),
-                None, (!self.costs.partial.is_empty()).then(|| self.costs.partial.text())));
+                (!self.costs.partial.is_empty()).then(|| self.costs.partial.text())));
         }
-        let right = (!facts.is_empty()).then(|| div().w(px(280.)).flex_shrink_0().p(px(20.)).flex().flex_col().gap(px(18.))
-            .border_l_1().border_color(theme::border()).children(facts));
-        card_plain().p(px(0.)).gap(px(0.)).child(div().flex_1().flex().flex_wrap().child(left).children(right))
+        let right = (!facts.is_empty()).then(|| div().flex_basis(px(0.)).flex_grow(1.).min_w(px(220.)).px(px(24.)).py(px(22.)).flex().flex_col().gap(px(16.))
+            // O recorte do cartão é reto: sem o raio aqui, o fundo passaria do canto arredondado.
+            .bg(theme::raised().alpha(0.48)).rounded_r(px(11.)).border_l_1().border_color(theme::border()).children(facts));
+        panel().p(px(0.)).overflow_hidden().child(div().flex_1().flex().flex_wrap().child(left).children(right))
     }
 
-    /// Os números de tokens e cache em duas colunas, cada um com o detalhe no balão.
+    /// Os números de tokens e cache em duas colunas coladas às bordas do cartão, cada um com o detalhe no "i".
     pub(super) fn render_tokens(&self, report: &Report, d: &Derived, rate: Option<f64>, cx: &mut Context<Self>) -> Div {
-        let (mut grid, mut row) = (div().flex().flex_col(), Vec::new());
-        let line = |cells: Vec<AnyElement>| div().flex().border_t_1().border_color(theme::border()).children(cells);
-        for (i, (body, tip)) in self.kpi_tiles(report, d, rate).into_iter().enumerate() {
-            let cell = body.id(SharedString::from(format!("costs-kpi-{i}"))).when(i % 2 == 1, |el| el.border_l_1().border_color(theme::border()))
-                .when(!tip.is_empty(), |el| el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)));
-            row.push(enter(div().flex_1().min_w_0().flex().child(cell.flex_1()), self.costs.shown, i, !cx.reduce_motion()));
-            if row.len() == 2 { grid = grid.child(line(std::mem::take(&mut row))); }
+        let mut rows: Vec<Vec<AnyElement>> = Vec::new();
+        for (i, tile) in self.kpi_tiles(report, d, rate).into_iter().enumerate() {
+            let cell = div().flex_1().min_w_0().px(px(20.)).py(px(14.)).flex().flex_col().justify_center().border_t_1().border_color(theme::border())
+                .when(i % 2 == 1, |el| el.border_l_1())
+                .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::muted())
+                    .child(div().min_w_0().truncate().child(tile.label))
+                    .when(!tile.tip.is_empty(), |el| el.child(info(SharedString::from(format!("costs-kpi-{i}")), tile.tip))))
+                .child(div().pt(px(4.)).pb(px(2.)).text_size(px(20.)).line_height(px(28.)).whitespace_nowrap()
+                    .when_some(tile.color, |el, c| el.text_color(c)).child(tile.value))
+                .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(tile.foot));
+            let cell = enter(div().flex_1().min_w_0().flex().child(cell), self.costs.shown, i, !cx.reduce_motion());
+            if i % 2 == 0 { rows.push(vec![cell]); } else if let Some(row) = rows.last_mut() { row.push(cell); }
         }
-        if !row.is_empty() { grid = grid.child(line(row)); }
-        icon_card(IconName::Zap, web("custos_tokens_titulo"), None).child(grid)
+        panel().p(px(0.)).overflow_hidden()
+            .child(div().px(px(20.)).py(px(18.)).child(panel_title(web("custos_tokens_titulo"))))
+            .children(rows.into_iter().map(|cells| div().flex_1().flex().children(cells)))
     }
 }
 

@@ -7,13 +7,13 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { Sheet } from '../../ui/Sheet';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
-import { useSettingsColors } from '../config/colors';
+import { useSettingsColors, withAlpha } from '../config/colors';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { CostsPage } from './CostsPage';
-import { dimensionNames, tokenTypes, typeNames, useCosts, type TokenType } from './CostsModel';
-import { ForecastLine, GlanceTile, IconChip, Panel, Pill, RiseNumber, Ring, Segmented } from './CostsVisuals';
+import { tokenTypes, typeNames, useCosts, type TokenType } from './CostsModel';
+import { ForecastLine, GlanceTile, IconChip, Panel, Pill, RiseNumber, Ring, Segmented, SheetScroll, SheetTitle } from './CostsVisuals';
 import { Action, axisNumber, Bar, Columns, compactNumber, Copy, number, percent, useChartColors } from './ReportUI';
-import { outlierDays, rawTokens, sumCombos, type Dimension } from './costs-model';
+import { outlierDays, rawTokens, sumCombos } from './costs-model';
 import { dayAndTime, relativeDay, roughHour, useTone, weekAccountName } from './WeekLimit';
 
 export function CostsSummaryTab() {
@@ -51,14 +51,14 @@ export function CostsSummaryTab() {
     </Panel>}
     {raw === 0 && <Copy>{activeFilter ? m.custos_sem_dados_recorte() : m.custos_sem_dados_periodo()}</Copy>}
     <Daily onDay={setDay} />
-    {day !== null && dayBucket && <Sheet open onDismiss={() => setDay(null)} sizes={['large']} scrollable><ScrollView contentContainerStyle={{ padding: SPACE[4], gap: SPACE[3] }}>
-      <Copy title>{day}</Copy>
+    {day !== null && dayBucket && <Sheet open onDismiss={() => setDay(null)} sizes={['auto']}><View style={{ paddingHorizontal: SPACE[4], paddingBottom: SPACE[5], gap: SPACE[3] }}>
+      <SheetTitle>{day}</SheetTitle>
       <Copy>{`${compactNumber(rawTokens(dayBucket))} (${number(rawTokens(dayBucket))}) · ${model.cost(dayBucket)}`}</Copy>
       <Copy>{model.sessionsText(dayBucket, view.rows.filter((row) => row.dia === day))}</Copy>
       <Copy muted>{m.custos_dia_reuso({ pct: percent(dayBucket.cache_read, dayBucket.input + dayBucket.cache_write + dayBucket.cache_read) })}</Copy>
-      <TypeBars bucket={dayBucket} />
-      <Action label={m.native_close()} onPress={() => setDay(null)} />
-    </ScrollView></Sheet>}
+      <SheetScroll><TypeBars bucket={dayBucket} /></SheetScroll>
+      <Action label={m.native_close()} icon="X" onPress={() => setDay(null)} />
+    </View></Sheet>}
   </CostsPage>;
 }
 
@@ -162,7 +162,6 @@ function Daily({ onDay }: { onDay: (day: string) => void }) {
   const [hiddenLayers, setHiddenLayers] = useState<string[]>(['cache_read']);
   // Sem escolha, tokens empilham por tipo e custo por CLI.
   const [groupBy, setGroupBy] = useState<'tipo' | 'source' | 'model' | 'servidor' | null>(null);
-  const names = dimensionNames();
   const types = typeNames();
   const group = view.cross ? groupBy ?? (metric === 'cost' ? 'source' : 'tipo') : 'tipo';
   const byType = group === 'tipo';
@@ -198,15 +197,23 @@ function Daily({ onDay }: { onDay: (day: string) => void }) {
   return <Panel title={m.custos_uso_por_dia()} icon="ChartColumn" tone={sc.accent}>
     <Segmented label={m.custos_metrica_diaria()} value={metric} onChange={(v) => changeMetric(v as 'cost' | 'tokens')} options={[{ key: 'tokens', label: m.ctx_tokens() }, { key: 'cost', label: m.custos_estimativa_api() }]} />
     {view.cross && <ScrollView horizontal showsHorizontalScrollIndicator={false}><Segmented label={m.custos_agrupar_por()} value={group} onChange={changeGroup} options={[{ key: 'tipo', label: m.custos_grupo_tipo() }, { key: 'source', label: m.custos_grupo_cli() }, { key: 'model', label: m.custos_grupo_modelo() }, { key: 'servidor', label: m.custos_grupo_maquina() }]} /></ScrollView>}
-    <Copy muted>{m.custos_empilhado_por({ modo: byType ? m.custos_tipo_token() : names[group as Dimension] })}</Copy><Copy muted>{m.custos_hover_detalhe()}</Copy>
-    {metric === 'tokens' && byType && <Copy muted>{m.custos_cache_lido_desligado()}</Copy>}
+    <Copy muted>{m.mobile_costs_daily_hint()}</Copy>
     <Columns fit marks={marks} label={m.custos_grafico_diario({ metrica: metric === 'tokens' ? m.ctx_tokens() : m.custos_estimativa_api() })} days={days} series={visible} format={metric === 'tokens' ? number : money} axisFormat={metric === 'tokens' ? axisNumber : moneyAxis} onPress={onDay} />
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{layers.map((layer) => <Action key={layer.key} label={layer.label} selected={!hiddenLayers.includes(layer.key)} icon={hiddenLayers.includes(layer.key) ? 'Square' : 'CheckSquare'} onPress={() => setHiddenLayers((previous) => {
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACE[2] }}>{layers.map((layer) => <LayerChip key={layer.key} label={layer.label} color={layer.color} on={!hiddenLayers.includes(layer.key)} onPress={() => setHiddenLayers((previous) => {
       const next = previous.includes(layer.key) ? previous.filter((key) => key !== layer.key) : [...previous, layer.key];
       return layers.every((item) => next.includes(item.key)) ? [] : next;
     })} />)}</View>
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACE[3] }}>{visible.map((layer) => <View key={layer.key} style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1.5] }}><View style={{ width: 9, height: 9, borderRadius: RADIUS.xs, backgroundColor: layer.color }} /><Copy muted>{layer.label}</Copy></View>)}
-      {marks.length > 0 && <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1.5] }}><View style={{ width: 9, height: 9, borderRadius: RADIUS.full, backgroundColor: theme.tokens.status.error }} /><Copy muted>{m.custos_legenda_fora_curva()}</Copy></View>}</View>
+    {marks.length > 0 && <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[1.5] }}><View style={{ width: 9, height: 9, borderRadius: RADIUS.full, backgroundColor: theme.tokens.status.error }} /><Copy muted>{m.custos_legenda_fora_curva()}</Copy></View>}
   </Panel>;
 }
 
+/** Legenda e interruptor da camada num botão só: a bolinha é a cor dela no gráfico, vazia quando desligada. */
+function LayerChip({ label, color, on, onPress }: { label: string; color: string; on: boolean; onPress: () => void }) {
+  const sc = useSettingsColors();
+  const { theme } = useUnistyles();
+  return <Pressable accessibilityRole="checkbox" accessibilityLabel={label} accessibilityState={{ checked: on }} onPress={() => { haptic.selection(); onPress(); }}
+    style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[2], paddingHorizontal: SPACE[3], borderRadius: RADIUS.full, borderWidth: 1, borderColor: on ? withAlpha(color, 0.5) : sc.border, backgroundColor: on ? withAlpha(color, 0.12) : 'transparent' }}>
+    <View style={{ width: 10, height: 10, borderRadius: RADIUS.full, borderWidth: 2, borderColor: color, backgroundColor: on ? color : 'transparent' }} />
+    <Text style={{ flexShrink: 1, color: on ? sc.text : sc.muted, fontSize: theme.base.text.xs }}>{label}</Text>
+  </Pressable>;
+}

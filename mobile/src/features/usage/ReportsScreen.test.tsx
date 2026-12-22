@@ -18,7 +18,7 @@ vi.mock('expo-router', () => ({
     return React.createElement(React.Fragment, null, options.headerLeft?.(), options.headerRight?.());
   } },
 }));
-vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 72 }));
+vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true, useHeaderHeight: () => 72 }));
 vi.mock('expo-blur', () => ({ BlurView: ({ children }: { children: ReactNode }) => children }));
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: { children: ReactNode }) => children, isLiquidGlassAvailable: () => false }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(async () => null), setItemAsync: vi.fn(async () => {}), deleteItemAsync: vi.fn(async () => {}) }));

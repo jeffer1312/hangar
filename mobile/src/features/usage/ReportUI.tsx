@@ -4,7 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { create } from 'zustand';
 import Animated, { Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withTiming } from 'react-native-reanimated';
 import Svg, { Circle, Line, Polyline, Rect } from 'react-native-svg';
-import { GrowFill, Notice } from './CostsVisuals';
+import { GrowFill, Notice, SheetScroll, SheetTitle } from './CostsVisuals';
 import { intlLocale, type Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { Stack, useRouter } from 'expo-router';
@@ -12,7 +12,7 @@ import { HeaderBack, useGlassHeader } from '../../ui/glassHeader';
 import { Pagina } from '../config/Pagina';
 import { Sheet } from '../../ui/Sheet';
 import { Icon, type IconName } from '../../ui/Icon';
-import { useSettingsColors } from '../config/colors';
+import { useSettingsColors, withAlpha } from '../config/colors';
 import type { ReportPart } from './useReports';
 import { compactTokens } from './costs-model';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -39,11 +39,12 @@ export function Copy({ children, title = false, muted = false }: { children: Rea
   return <Text style={{ color: muted ? c.muted : c.text, fontSize: title ? theme.base.text.lg : theme.base.text.sm, fontWeight: title ? '600' : '400' }}>{children}</Text>;
 }
 
-export function Action({ label, accessibilityLabel, onPress, selected = false, disabled = false, icon, iconOnly = false }: { label: string; accessibilityLabel?: string; onPress: () => void; selected?: boolean; disabled?: boolean; icon?: IconName; iconOnly?: boolean }) {
+export function Action({ label, accessibilityLabel, onPress, selected = false, disabled = false, icon, iconOnly = false, outline = false }: { label: string; accessibilityLabel?: string; onPress: () => void; selected?: boolean; disabled?: boolean; icon?: IconName; iconOnly?: boolean; outline?: boolean }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} accessibilityState={{ selected, disabled }} disabled={disabled} onPress={onPress}
-    style={{ minHeight: 44, ...(iconOnly ? { minWidth: 44 } : {}), paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2], borderRadius: theme.base.radius.md, backgroundColor: selected ? c.accentDim : 'transparent', flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], opacity: disabled ? 0.45 : 1 }}>
+    style={{ minHeight: 44, ...(iconOnly ? { minWidth: 44 } : {}), paddingHorizontal: theme.base.space[3], paddingVertical: theme.base.space[2], borderRadius: outline ? RADIUS.full : theme.base.radius.md, backgroundColor: selected ? c.accentDim : 'transparent', flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], opacity: disabled ? 0.45 : 1,
+      ...(outline ? { alignSelf: 'flex-start', borderWidth: 1, borderColor: selected ? withAlpha(c.accent, 0.5) : c.borderStrong } : {}) }}>
     {icon && <Icon name={icon} size={18} color={c.accentText} />}
     {!iconOnly && <Text style={{ color: selected ? c.accentText : c.text, fontSize: theme.base.text.sm, flexShrink: 1 }}>{label}</Text>}
   </Pressable>;
@@ -75,25 +76,40 @@ export function Paged<T>({ items, render }: { items: T[]; render: (item: T, inde
   </View>;
 }
 
-export function Choice({ label, options, values, onChange, max, closeOnSelect = false, triggerLabel }: { label: string; options: { key: string; label?: string | null }[]; values: string[]; onChange: (values: string[]) => void; max?: number; closeOnSelect?: boolean; triggerLabel?: string }) {
-  const [open, setOpen] = useState(false);
+type ChoiceOption = { key: string; label?: string | null };
+// Lista curta cabe inteira na folha: a busca só ocuparia espaço.
+const SEARCH_FROM = 9;
+
+/** As opções marcáveis de uma folha: busca, limpar e a lista em páginas. */
+export function ChoiceList({ label, options, values, onChange, max, onPick }: { label: string; options: ChoiceOption[]; values: string[]; onChange: (values: string[]) => void; max?: number; onPick?: () => void }) {
   const [query, setQuery] = useState('');
   const all = [...options];
   for (const key of values) if (!all.some((item) => item.key === key)) all.push({ key });
   const matches = all.filter((item) => `${item.key} ${item.label ?? ''}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
   return <>
-    <Action label={triggerLabel ?? label} accessibilityLabel={label} icon={triggerLabel ? 'ChevronDown' : 'ListFilter'} selected={values.length > 0} onPress={() => setOpen(true)} />
-    {!triggerLabel && values.length > 0 && <Copy muted>{values.map((key) => all.find((item) => item.key === key)?.label ?? key).join(' · ')}</Copy>}
-    {open && <Sheet open onDismiss={() => setOpen(false)} sizes={['large']} scrollable>
-      <ScrollView contentContainerStyle={{ padding: SPACE[4], gap: SPACE[2] }} keyboardShouldPersistTaps="handled">
-        <Copy title>{label}</Copy>
-        <Search value={query} onChange={setQuery} />
-        <Action label={m.uso_limpar()} onPress={() => onChange([])} />
-        <Paged key={query} items={matches} render={(item) => <Action label={item.label ?? item.key} accessibilityLabel={`${label}: ${item.label ?? item.key}`} selected={values.includes(item.key)}
-          disabled={!values.includes(item.key) && max !== undefined && max > 1 && values.length >= max}
-          icon={values.includes(item.key) ? 'CheckSquare' : 'Square'} onPress={() => { if (closeOnSelect) setOpen(false); onChange(values.includes(item.key) ? values.filter((v) => v !== item.key) : max === 1 ? [item.key] : [...values, item.key]); }} />} />
-        <Action label={m.native_close()} icon="X" onPress={() => setOpen(false)} />
-      </ScrollView>
+    {all.length >= SEARCH_FROM && <Search value={query} onChange={setQuery} />}
+    <SheetScroll>
+      <Paged key={query} items={matches} render={(item) => <Action label={item.label ?? item.key} accessibilityLabel={`${label}: ${item.label ?? item.key}`} selected={values.includes(item.key)}
+        disabled={!values.includes(item.key) && max !== undefined && max > 1 && values.length >= max}
+        icon={values.includes(item.key) ? 'CheckSquare' : 'Square'} onPress={() => { onPick?.(); onChange(values.includes(item.key) ? values.filter((v) => v !== item.key) : max === 1 ? [item.key] : [...values, item.key]); }} />} />
+    </SheetScroll>
+  </>;
+}
+
+export function Choice({ label, options, values, onChange, max, closeOnSelect = false, triggerLabel }: { label: string; options: ChoiceOption[]; values: string[]; onChange: (values: string[]) => void; max?: number; closeOnSelect?: boolean; triggerLabel?: string }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <Action outline label={triggerLabel ?? label} accessibilityLabel={label} icon={triggerLabel ? 'ChevronDown' : 'ListFilter'} selected={values.length > 0} onPress={() => setOpen(true)} />
+    {!triggerLabel && values.length > 0 && <Copy muted>{values.map((key) => options.find((item) => item.key === key)?.label ?? key).join(' · ')}</Copy>}
+    {open && <Sheet open onDismiss={() => setOpen(false)} sizes={['auto']}>
+      <View style={{ paddingHorizontal: SPACE[4], paddingBottom: SPACE[5], gap: SPACE[2] }}>
+        <SheetTitle>{label}</SheetTitle>
+        <ChoiceList label={label} options={options} values={values} onChange={onChange} max={max} onPick={closeOnSelect ? () => setOpen(false) : undefined} />
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: SPACE[2] }}>
+          {values.length > 0 ? <Action label={m.uso_limpar()} onPress={() => onChange([])} /> : <View />}
+          <Action label={m.native_close()} icon="X" onPress={() => setOpen(false)} />
+        </View>
+      </View>
     </Sheet>}
   </>;
 }
@@ -119,7 +135,7 @@ export function ReportControls({ own, refresh }: { own: Server[]; refresh: () =>
   const off = useUsagePreferences((s) => s.off);
   const periods = [['1d', m.custos_periodo_1d()], ['7d', m.custos_periodo_7d()], ['30d', m.custos_periodo_30d()], ['90d', m.custos_periodo_90d()], ['all', m.custos_periodo_tudo()]];
   return <Card><Copy title>{m.custos_periodo()}</Copy>
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{periods.map(([key, label]) => <Action key={key} label={label} selected={period === key} onPress={() => useUsagePreferences.setState({ period: key })} />)}</View>
+    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACE[2] }}>{periods.map(([key, label]) => <Action key={key} outline label={label} selected={period === key} onPress={() => useUsagePreferences.setState({ period: key })} />)}</View>
     <Choice label={m.custos_servidores_relatorio()} options={own.map((s) => ({ key: s.id, label: s.label }))} values={own.filter((s) => !off.includes(s.id)).map((s) => s.id)} onChange={(chosen) => useUsagePreferences.setState({ off: own.filter((s) => !chosen.includes(s.id)).map((s) => s.id) })} />
     <Action label={m.custos_atualizar()} icon="RefreshCw" onPress={refresh} />
   </Card>;
@@ -210,7 +226,7 @@ export function Columns({ label, days, series, format = number, axisFormat = axi
         <View style={{ position: 'absolute', top: 0, left: 0, flexDirection: 'row' }}>{days.map((day) => <Pressable key={day.key} accessibilityRole="button" accessibilityLabel={describe(day)} onPress={() => onPress ? onPress(day.key) : setSelectedDay(day.key)} style={{ width: step, height, minHeight: 44 }} />)}</View>}
       <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>{(fit ? [...new Set([days[0], days[Math.floor((days.length - 1) / 2)], days[days.length - 1]])] : days).map((day) => <Text key={day.key} numberOfLines={1} accessibilityLabel={day.key} style={{ ...(fit ? {} : { width: step }), paddingTop: theme.base.space[2], textAlign: 'center', color: c.muted, fontSize: theme.base.text.xxxs }}>{`${day.key.slice(8, 10)}/${day.key.slice(5, 7)}`}</Text>)}</View>
     </View></ScrollView>
-  </View>{fit && <Choice label={m.custos_dia()} options={days.map((day) => ({ key: day.key, label: describe(day) }))} values={[]} max={1} closeOnSelect onChange={(keys) => { if (keys[0]) { if (onPress) onPress(keys[0]); else setSelectedDay(keys[0]); } }} />}{!onPress && selected && <Copy>{describe(selected)}</Copy>}</View>;
+  </View>{fit && <Choice label={m.custos_dia()} triggerLabel={m.mobile_costs_pick_date()} options={days.map((day) => ({ key: day.key, label: describe(day) }))} values={[]} max={1} closeOnSelect onChange={(keys) => { if (keys[0]) { if (onPress) onPress(keys[0]); else setSelectedDay(keys[0]); } }} />}{!onPress && selected && <Copy>{describe(selected)}</Copy>}</View>;
 }
 
 export function Bar({ label, value, max, detail, onPress, color, compact = false, icon }: { label: string; value: number; max: number; detail: string; onPress?: () => void; color?: string; compact?: boolean; icon?: ReactNode }) {

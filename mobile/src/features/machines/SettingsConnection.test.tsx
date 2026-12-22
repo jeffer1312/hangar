@@ -23,7 +23,7 @@ vi.mock('react-native', async (original) => {
   };
 });
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: pushMock }), useNavigation: () => ({ setOptions: vi.fn() }), useFocusEffect: () => {}, useIsFocused: vi.fn(() => true) }));
-vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
+vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true, useHeaderHeight: () => 0 }));
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '2.14.0' } } }));
 vi.mock('expo-haptics', () => ({ impactAsync: vi.fn(async () => {}), selectionAsync: vi.fn(async () => {}), notificationAsync: vi.fn(async () => {}), ImpactFeedbackStyle: { Light: 'light' }, NotificationFeedbackType: { Success: 'success', Error: 'error' } }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(async () => null), setItemAsync: vi.fn(async () => {}), deleteItemAsync: vi.fn(async () => {}) }));

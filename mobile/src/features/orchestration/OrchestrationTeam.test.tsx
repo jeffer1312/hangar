@@ -12,7 +12,7 @@ import { OrchestrationTeam } from './OrchestrationTeam';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const navigation = vi.hoisted(() => ({ focused: true, prevented: false, prevent: null as null | ((event: { data: { action: unknown } }) => void), dispatch: vi.fn() }));
 vi.mock('expo-router', () => ({ useIsFocused: () => navigation.focused }));
-vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 64, useNavigation: () => navigation, usePreventRemove: (prevented: boolean, callback: typeof navigation.prevent) => { navigation.prevented = prevented; navigation.prevent = callback; } }));
+vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true, useHeaderHeight: () => 64, useNavigation: () => navigation, usePreventRemove: (prevented: boolean, callback: typeof navigation.prevent) => { navigation.prevented = prevented; navigation.prevent = callback; } }));
 vi.mock('expo-secure-store', () => ({ setItemAsync: vi.fn().mockResolvedValue(undefined), getItemAsync: vi.fn().mockResolvedValue(null) }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children, open, dismissible, onDismiss }: { children: ReactNode; open?: boolean; dismissible?: boolean; onDismiss?: () => void }) => open === false ? null : createElement('section', { 'data-dismissible': dismissible }, createElement('button', { 'data-sheet-dismiss': true, disabled: dismissible === false, onClick: onDismiss }), children) }));
 vi.mock('../../ui/Toast', () => ({ toast: { erro: vi.fn(), ok: vi.fn() } }));

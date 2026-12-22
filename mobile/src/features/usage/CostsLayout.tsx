@@ -31,7 +31,8 @@ function CostsTabs() {
       <NativeTabs.Trigger name="semana">
         <NativeTabs.Trigger.Label>{m.mobile_costs_tab_week()}</NativeTabs.Trigger.Label>
         <NativeTabs.Trigger.Icon sf="gauge.with.dots.needle.50percent" md="speed" />
-        <NativeTabs.Trigger.Badge hidden={alerts === 0}>{String(alerts)}</NativeTabs.Trigger.Badge>
+        {/* O `hidden` do selo não esconde quando há texto: sem alerta, ele não entra. */}
+        {alerts > 0 && <NativeTabs.Trigger.Badge>{String(alerts)}</NativeTabs.Trigger.Badge>}
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="gastos">
         <NativeTabs.Trigger.Label>{m.mobile_costs_tab_spend()}</NativeTabs.Trigger.Label>

@@ -19,12 +19,13 @@ vi.mock('expo-router', () => ({
     return React.createElement(React.Fragment, null, options.headerLeft?.(), options.headerRight?.());
   } },
 }));
-vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 72 }));
+vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true, useHeaderHeight: () => 72 }));
 vi.mock('expo-router/unstable-native-tabs', () => {
   const Trigger = Object.assign(({ name, children }: { name: string; children: ReactNode }) => React.createElement('div', { 'data-tab': name }, children), {
     Label: ({ children }: { children: ReactNode }) => React.createElement('span', null, children),
     Icon: () => null,
-    Badge: ({ hidden, children }: { hidden?: boolean; children: ReactNode }) => hidden ? null : React.createElement('span', { 'data-badge': true }, children),
+    // Como no aparelho: com texto dentro, o `hidden` não esconde o selo.
+    Badge: ({ children }: { hidden?: boolean; children: ReactNode }) => React.createElement('span', { 'data-badge': true }, children),
   });
   return { NativeTabs: Object.assign(({ children }: { children: ReactNode }) => React.createElement('nav', null, children), { Trigger }) };
 });
@@ -59,6 +60,7 @@ import { CostsWeekTab } from './CostsWeekTab';
 import { CostsSpendTab } from './CostsSpendTab';
 import { CostsWhoTab } from './CostsWhoTab';
 import { CostsCompareTab } from './CostsCompareTab';
+import { dayMonth } from './WeekLimit';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -290,8 +292,9 @@ it.each(['pt', 'en'] as const)('diário usa colunas empilhadas tocáveis, legend
   net.costs.mockImplementation((_server: Server, period: string) => Promise.resolve({ ...costs(period), combos: [{ ...combo, cost: 4, cost_input: 1, cost_output: 2, cost_cache_write: 0.8, cost_cache_read: 0.2 }, { ...combo, dia: '2026-10-03', source: 'codex', cost: 6, cost_input: 2, cost_output: 3, cost_cache_write: 0.8, cost_cache_read: 0.2 }] }));
   await render(CostsSummaryTab);
   const chart = () => node.querySelector(`[aria-label="${m.custos_grafico_diario({ metrica: m.ctx_tokens() })}"]`)!;
-  expect(node.textContent).toContain(m.custos_empilhado_por({ modo: m.custos_tipo_token() }));
-  expect(node.textContent).toContain(m.custos_hover_detalhe());
+  const layer = (name: string) => node.querySelector(`button[role="checkbox"][aria-label="${name}"]`)?.getAttribute('aria-checked');
+  expect(node.textContent).toContain(m.mobile_costs_daily_hint());
+  expect([layer(m.custos_output_total()), layer(m.custos_tipo_cache_lido())]).toEqual(['true', 'false']);
   expect(chart().querySelectorAll('rect')).toHaveLength(6);
   const dayButton = () => chart().querySelector('button[aria-label^="2026-10-01:"]')!;
   expect(dayButton().getAttribute('aria-label')).toContain('130');
@@ -302,7 +305,7 @@ it.each(['pt', 'en'] as const)('diário usa colunas empilhadas tocáveis, legend
   expect(node.querySelector('aside')?.textContent).toContain(m.custos_tipo_cache_lido());
   await click(m.native_close());
   await click(m.custos_estimativa_api());
-  expect(node.textContent).toContain(m.custos_empilhado_por({ modo: m.custos_dim_fonte() }));
+  expect([layer('codex'), layer(m.custos_output_total())]).toEqual(['true', undefined]);
   const costChart = node.querySelector(`[aria-label="${m.custos_grafico_diario({ metrica: m.custos_estimativa_api() })}"]`)!;
   expect(costChart.querySelectorAll('rect')).toHaveLength(2);
   await click(m.custos_dia());
@@ -319,7 +322,7 @@ it('diário legado estima por tipo e não desenha custo desconhecido como zero',
   await render(CostsSummaryTab);
   await click(m.custos_estimativa_api());
   expect(node.textContent).toContain(m.custos_recorte_parcial());
-  expect(node.textContent).toContain(m.custos_empilhado_por({ modo: m.custos_tipo_token() }));
+  expect(node.querySelector(`button[role="checkbox"][aria-label="${m.custos_output_total()}"]`)).toBeTruthy();
   const chart = node.querySelector(`[aria-label="${m.custos_grafico_diario({ metrica: m.custos_estimativa_api() })}"]`)!;
   expect(chart.querySelectorAll('rect')).toHaveLength(0);
   expect(chart.querySelector('button')?.getAttribute('aria-label')).toContain('—');
@@ -541,6 +544,66 @@ it('ver desde a renovação abre o resumo nesse período e o selo da conta volta
   expect(useUsagePreferences.getState().period).toBe('7d');
   expect(span(m.custos_gasto_renovacao())).toBeUndefined();
   expect(hero()).toBeTruthy();
+});
+
+it('período oferece "desde a renovação" de cada conta e abre o recorte dela', async () => {
+  fakeWeekClock();
+  useServers.setState({ servers: [a] });
+  net.week.mockResolvedValue({ usd_brl: null, maquinas: [{ id: 'a', estado: 'ok' }], contas: [felizardo, { ...felizardo, id: 'two', label: 'Conta B' }] });
+  net.costs.mockImplementation((_server: Server, period: string, _force: boolean, _summary: boolean, renewal?: Renovacao) => Promise.resolve({ ...costs(period), applied: { period, ...renewal } }));
+  await render(CostsSummaryTab);
+  await click(m.custos_periodo());
+  expect(node.querySelector(`aside button[aria-label="${m.custos_periodo_renovacao()}, Felizardo"]`)).toBeTruthy();
+  await click(`${m.custos_periodo_renovacao()}, Conta B`);
+  expect(net.costs).toHaveBeenLastCalledWith(a, PERIODO_RENOVACAO, expect.any(Boolean), false, { inicio: felizardo.inicio_ts, identidade: 'two' });
+  expect(node.querySelector('button[aria-label^="Conta B, "]')).toBeTruthy();
+  await choosePeriod(m.custos_periodo_7d());
+  expect(hero()).toBeTruthy();
+});
+
+it('filtros trocam de lista dentro da mesma folha e voltam às linhas', async () => {
+  await render(CostsSummaryTab);
+  await click(m.custos_dim_projeto());
+  expect(node.querySelectorAll('aside')).toHaveLength(1);
+  await click(`${m.custos_dim_projeto()}: /project-one`);
+  await click(m.comum_voltar());
+  const row = node.querySelector(`aside button[aria-label="${m.custos_dim_projeto()}"]`);
+  expect(row?.getAttribute('aria-valuetext')).toBe('/project-one');
+  await click(m.custos_limpar_filtros());
+  expect(node.querySelector(`aside button[aria-label="${m.custos_dim_projeto()}"]`)?.getAttribute('aria-valuetext')).toBe(m.custos_todos());
+});
+
+const weekStart = (k: number) => felizardo.inicio_ts - k * WEEK_SECS;
+const compared = (weeks: [pct: number | null, fresh: number, cost: number][]): CostsWeekAccount => ({ ...felizardo, comparar: { atual: { ...spentOf(150e6, 90), sessions: 12, subagents: 34 },
+  semanas: weeks.map(([pct, fresh, cost], k) => ({ inicio_ts: weekStart(k + 1), ate_ts: weekStart(k + 1) + 2.5 * 86400, pct, uso: { ...spentOf(fresh, cost), sessions: 5, subagents: 6 },
+    ...(pct === null ? {} : { history: [[weekStart(k + 1) + 86400, pct / 2], [weekStart(k + 1) + 2.5 * 86400, pct]] as [number, number][] }) })) } });
+
+it('semana sem a % guardada abre em barras de tokens com os dois números, e a barra tocada vira a comparada', async () => {
+  fakeWeekClock();
+  useServers.setState({ servers: [a] });
+  net.week.mockResolvedValue({ usd_brl: null, maquinas: [{ id: 'a', estado: 'ok' }], contas: [compared([[null, 50e6, 30], [null, 300e6, 180]])] });
+  await render(CostsWeekTab);
+  const card = () => panel(m.custos_semana_titulo())!.parentElement!;
+  expect(card().textContent).toContain(m.mobile_costs_week_more({ n: '200', rotulo: m.custos_semana_frase_passada() }));
+  expect(plain(card())).toContain(m.mobile_costs_week_now_then({ agora: '150 Mi', antes: '50 Mi' }));
+  const measure = card().querySelector(`[aria-label^="${m.custos_semana_tokens_novos()}, "]`)?.getAttribute('aria-label')?.replace(/\s/g, ' ');
+  expect(measure).toContain('150 Mi');
+  expect(measure).toContain('50 Mi');
+  await act(async () => card().querySelector<HTMLButtonElement>(`button[aria-label^="${m.custos_semana_ha({ n: 2 })}: "]`)!.click());
+  expect(card().textContent).toContain(m.mobile_costs_week_less({ n: '50', rotulo: m.custos_semana_frase_ha({ n: 2 }) }));
+  await click(m.custos_semana_unid_pct());
+  expect(card().textContent).toContain(m.custos_semana_sem_pct_nota({ quando: dayMonth(felizardo.reset_ts) }));
+});
+
+it('semana com a % guardada abre nas duas linhas e diz quanto rendeu cada 1%', async () => {
+  fakeWeekClock();
+  useServers.setState({ servers: [a] });
+  net.week.mockResolvedValue({ usd_brl: null, maquinas: [{ id: 'a', estado: 'ok' }], contas: [compared([[40, 100e6, 60]])] });
+  await render(CostsWeekTab);
+  const card = panel(m.custos_semana_titulo())!.parentElement!;
+  expect(card.querySelector(`[role="image"][aria-label="${m.custos_semana_esta()}: 70%. ${m.custos_semana_passada()}: 40%"]`)).toBeTruthy();
+  expect(card.querySelectorAll('polyline')).toHaveLength(2);
+  expect(card.textContent).toContain(m.custos_semana_rendeu_titulo());
 });
 
 it('para onde vai o dólar e o cache conservam custos, percentuais e economia; áreas saem ordenadas', async () => {

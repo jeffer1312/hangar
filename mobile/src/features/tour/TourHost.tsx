@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AccessibilityInfo, AppState, Keyboard, View, useWindowDimensions } from 'react-native';
 import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -12,9 +12,8 @@ import { useTabletLandscape } from '../tablet/layout';
 import { dropStalledStep, planTour, setTipsOff, syncTour, tipSeen, tourChoice, useTour } from './store';
 import { anchorNode, useAnchors } from './anchors';
 import { TourBalloon, tourText, type BalloonAction } from './TourBalloon';
+import { placeBalloon, visiblePart, type Rect } from './placement';
 import * as m from '@hangar/core/src/paraglide/messages';
-
-type Rect = { x: number; y: number; width: number; height: number };
 
 const MARGIN = 16;
 const GAP = 12;
@@ -93,33 +92,42 @@ function TourLayer({ target }: { target: TourTarget }) {
   const moved = useAnchors((s) => s.moved);
   const [rect, setRect] = useState<Rect | null>(null);
   const [height, setHeight] = useState(0);
+  const [keyboardTop, setKeyboardTop] = useState<number | null>(() => Keyboard.isVisible() ? Keyboard.metrics()?.screenY ?? null : null);
+  const layer = useRef<View>(null);
   const anchor = target.step.anchor;
 
   useEffect(() => {
     const node = anchorNode(anchor);
     if (!node) { setRect(null); return; }
-    const measure = () => node.measureInWindow((x, y, width, h) => setRect((prev) => {
+    // A peça e a camada saem da mesma medida: no Android a janela pode começar abaixo da barra de status, e a camada não.
+    const measure = () => layer.current?.measureInWindow((left, top) => node.measureInWindow((windowX, windowY, width, h) => setRect((prev) => {
+      const x = windowX - left, y = windowY - top;
       if (!(width > 0 && h > 0)) return null;
       // Mesma posição não redesenha: a medida periódica só pinta quando algo andou.
       return prev && prev.x === x && prev.y === y && prev.width === width && prev.height === h ? prev : { x, y, width, height: h };
-    }));
+    })));
     measure();
     // A peça sobe e desce com o teclado.
-    const subs = [Keyboard.addListener('keyboardDidShow', measure), Keyboard.addListener('keyboardDidHide', measure)];
+    const subs = [
+      Keyboard.addListener('keyboardDidShow', (event) => { setKeyboardTop(event.endCoordinates.screenY); measure(); }),
+      Keyboard.addListener('keyboardDidHide', () => { setKeyboardTop(null); measure(); }),
+    ];
     const timer = setInterval(measure, REMEASURE_MS);
     return () => { clearInterval(timer); subs.forEach((s) => s.remove()); };
   }, [anchor, moved, W, H]);
 
   const { title, body } = tourText(target.step.id);
-  useEffect(() => { AccessibilityInfo.announceForAccessibility(`${title}. ${body}`); }, [title, body]);
+  const bottom = Math.min(H - insets.bottom, keyboardTop ?? H);
+  const shown = rect && visiblePart(rect, W, insets.top, bottom);
+  const visible = shown !== null;
+  useEffect(() => { if (visible) AccessibilityInfo.announceForAccessibility(`${title}. ${body}`); }, [visible, title, body]);
 
-  if (!rect) return null;
-  const hole = { x: rect.x - RING, y: rect.y - RING, w: rect.width + RING * 2, h: rect.height + RING * 2 };
+  // A camada fica montada sem a peça à vista: é ela que dá a origem da medida, e o balão surge quando a rolagem chega lá.
+  if (!shown) return <View ref={layer} collapsable={false} style={StyleSheet.absoluteFill} pointerEvents="none" />;
+  const hole = { x: shown.x - RING, y: shown.y - RING, w: shown.width + RING * 2, h: shown.height + RING * 2 };
   const width = Math.min(MAX_WIDTH, W - MARGIN * 2);
   const left = clamp(hole.x + hole.w / 2 - width / 2, MARGIN, W - MARGIN - width);
-  const room = H - insets.bottom - (hole.y + hole.h) - GAP;
-  const below = room >= (height || 200) || hole.y + hole.h / 2 < H / 2;
-  const top = below ? hole.y + hole.h + GAP : Math.max(insets.top + GAP, hole.y - GAP - height);
+  const { top, side } = placeBalloon({ y: hole.y, height: hole.h }, height || 200, insets.top, bottom, GAP);
   const arrowX = clamp(hole.x + hole.w / 2 - left - 7, MARGIN, width - MARGIN - 14);
 
   const actions: BalloonAction[] = target.kind === 'step'
@@ -145,7 +153,7 @@ function TourLayer({ target }: { target: TourTarget }) {
   const shade = (style: object) => <View pointerEvents="none" style={[styles.shade, style]} />;
 
   // Escurece em volta da peça sem cobri-la: o toque nela é a ação que faz o tour andar.
-  return <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+  return <View ref={layer} collapsable={false} style={StyleSheet.absoluteFill} pointerEvents="box-none">
     {shade({ top: 0, left: 0, width: W, height: Math.max(0, hole.y) })}
     {shade({ top: hole.y + hole.h, left: 0, width: W, height: Math.max(0, H - hole.y - hole.h) })}
     {shade({ top: hole.y, left: 0, width: Math.max(0, hole.x), height: hole.h })}
@@ -159,7 +167,7 @@ function TourLayer({ target }: { target: TourTarget }) {
       <TourBalloon tip={target.kind === 'tip'} fresh={target.kind === 'step' && target.fresh} title={title} body={body}
         waiting={target.kind === 'step' && !target.fresh}
         tag={target.kind === 'tip' ? m.native_tour_tip_tag() : target.fresh ? m.native_tour_new_tag() : m.native_tour_progress({ n: target.n, total: target.total })}
-        arrow={below ? 'up' : 'down'} arrowX={arrowX} actions={actions} />
+        arrow={side === 'below' ? 'up' : side === 'above' ? 'down' : null} arrowX={arrowX} actions={actions} />
       </View>
     </Animated.View>
   </View>;

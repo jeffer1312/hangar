@@ -29,7 +29,7 @@ vi.mock('expo-router', () => ({
       options.headerLeft?.(), createElement('h1', null, options.title), options.headerRight?.());
   } },
 }));
-vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 64 }));
+vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true, useHeaderHeight: () => 64 }));
 vi.mock('react-native-unistyles', async (original) => {
   const unistyles = await original<typeof import('react-native-unistyles')>();
   return { ...unistyles, useUnistyles: () => {

@@ -1,9 +1,11 @@
-import type { ReactElement, ReactNode, RefObject } from 'react';
+import { useContext, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { FlatList, Platform, ScrollView, View, type FlatListProps, type RefreshControlProps, type ScrollViewProps } from 'react-native';
-import { useHeaderHeight } from 'expo-router/react-navigation';
+import { useHeaderHeight, useIsFocused } from 'expo-router/react-navigation';
 import { StyleSheet } from 'react-native-unistyles';
 import type { Edge } from 'react-native-safe-area-context';
 import { Screen } from '../../ui/Screen';
+import { TourHidden } from '../tour/TourAnchor';
+import { anchorsScrolled } from '../tour/anchors';
 
 // O cabeçalho das telas de config é transparente (o papel de parede passa por trás do título) e,
 // no Android, não tem fundo. Lá a rolagem começa na borda de baixo dele e corta ali, então o texto
@@ -37,12 +39,18 @@ export function Pagina<T>({
   footer?: ReactElement;
 }) {
   const cabecalho = useHeaderHeight();
+  const focused = useIsFocused();
+  const covered = useContext(TourHidden);
+  const scrolled: ScrollViewProps['onScroll'] = (event) => { anchorsScrolled(); onScroll?.(event); };
+  // Aba ou tela de baixo continua montada: sem isto o tour apontaria uma peça que a pessoa não vê.
   return (
-    <Screen edges={IOS ? BORDAS_IOS : BORDAS_SEM_TOPO}>
+    <TourHidden.Provider value={covered || !focused}><Screen edges={IOS ? BORDAS_IOS : BORDAS_SEM_TOPO}>
       {list ? <FlatList
         {...list}
         ListHeaderComponent={<View style={styles.listHeader}>{children}</View>}
         ListFooterComponent={footer}
+        onScroll={scrolled}
+        scrollEventThrottle={100}
         refreshControl={refreshControl}
         style={IOS ? undefined : { marginTop: cabecalho }}
         contentInsetAdjustmentBehavior={IOS ? 'automatic' : undefined}
@@ -52,8 +60,8 @@ export function Pagina<T>({
         ref={scrollRef}
         stickyHeaderIndices={stickyHeaderIndices}
         refreshControl={refreshControl}
-        onScroll={onScroll}
-        scrollEventThrottle={onScroll ? 100 : undefined}
+        onScroll={scrolled}
+        scrollEventThrottle={100}
         style={IOS ? undefined : { marginTop: cabecalho }}
         contentInsetAdjustmentBehavior={IOS ? 'automatic' : undefined}
         contentContainerStyle={styles.conteudo}
@@ -61,7 +69,7 @@ export function Pagina<T>({
       >
         {children}
       </ScrollView>}
-    </Screen>
+    </Screen></TourHidden.Provider>
   );
 }
 

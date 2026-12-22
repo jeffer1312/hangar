@@ -15,7 +15,7 @@ vi.mock('expo-router', () => ({
   useRouter: () => ({ back: boundary.back, replace: boundary.replace, canGoBack: () => boundary.canGoBack }),
   Stack: { Screen: ({ options }: any) => { boundary.header = options; return null; } },
 }));
-vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 64 }));
+vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true, useHeaderHeight: () => 64 }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {} }));
 vi.mock('expo-blur', () => ({ BlurView: () => null }));
 vi.mock('expo-glass-effect', () => ({ GlassView: () => null, isLiquidGlassAvailable: () => false }));
