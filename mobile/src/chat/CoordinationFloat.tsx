@@ -64,6 +64,7 @@ export const CoordinationFloat = memo(function CoordinationFloat({
   events,
   preview,
   bottomInset,
+  onHeight,
   hasRightFloating = false,
 }: {
   serverId: string;
@@ -71,6 +72,8 @@ export const CoordinationFloat = memo(function CoordinationFloat({
   events: readonly ChatEvent[];
   preview?: string;
   bottomInset: number;
+  /** Altura da pílula: a lista reserva o espaço dela no fim, para não cobrir a última linha. */
+  onHeight: (height: number) => void;
   hasRightFloating?: boolean;
 }) {
   const { theme } = useUnistyles();
@@ -140,7 +143,10 @@ export const CoordinationFloat = memo(function CoordinationFloat({
   }, [liveNamesKey, items]);
 
   const streamingUpdateLive = Boolean(preview && isUpdateCoordReply(preview));
-  if (liveChildren.length === 0 && items.length === 0 && updates.length === 0 && !streamingUpdateLive) return null;
+  const visible = liveChildren.length > 0 || items.length > 0 || updates.length > 0 || streamingUpdateLive;
+  // Escondida ou desmontada, ela devolve o espaço; à vista, quem informa a altura é o `onLayout`.
+  useEffect(() => (visible ? () => onHeight(0) : undefined), [visible, onHeight]);
+  if (!visible) return null;
 
   const liveByName = new Map(liveChildren.map((c) => [c.displayName, c.row]));
   const liveActive = liveChildren.filter((c) => c.row.state !== 'dead');
@@ -282,6 +288,7 @@ export const CoordinationFloat = memo(function CoordinationFloat({
           { bottom: bottomInset + theme.base.space[3], left: theme.base.space[6] + insets.left },
         ]}
         pointerEvents="box-none"
+        onLayout={(e) => onHeight(e.nativeEvent.layout.height)}
       >
         <Pressable
           onPress={openPanel}

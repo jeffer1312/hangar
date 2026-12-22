@@ -93,6 +93,11 @@ pub(crate) fn suppress_finished(name: &str) {
     map.insert(name.to_owned(), now);
 }
 
+/// O mesmo de `take_suppressed_finished`, sem consumir a marca.
+fn finish_suppressed(name: &str, started: f64) -> bool {
+    suppressed_finished().lock().unwrap_or_else(|e| e.into_inner()).get(name).is_some_and(|at| *at >= started)
+}
+
 /// `true` quando o aviso `Scheduled` aconteceu durante ou após o início desta série (`started`),
 /// consumindo a marca; se a série atual começou depois do aviso, descarta a marca antiga e devolve `false`.
 pub(super) fn take_suppressed_finished(name: &str, started: f64) -> bool {
@@ -479,7 +484,7 @@ impl Watch {
         if !source.marker(&sid).is_some_and(|(state, ts)| state == "idle" && ts == idle_ts) { return; }
         let same = |me: &Self| me.memory.lock().unwrap_or_else(|e| e.into_inner()).started.get(&sid) == Some(&started);
         if !same(&self) { return; }
-        let row = match source.row(&sid).await {
+        let mut row = match source.row(&sid).await {
             Ok(row) => row,
             Err(code) => { source.failure(&sid, &code); return; }
         };
@@ -506,6 +511,11 @@ impl Watch {
         if crate::coordination_beta::enabled(&self.st)
             && settled_reply.is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)
         {
+            // A resposta à conferência encerra a parada que ela segurava; com trabalho de fundo, a série segue.
+            if let Some(row) = &row && source.settle_check(row).await && !open {
+                source.consume(&sid, started);
+                return;
+            }
             {
                 let mut m = self.memory.lock().unwrap_or_else(|e| e.into_inner());
                 if m.started.get(&sid) != Some(&started) { return; }
@@ -514,12 +524,24 @@ impl Watch {
             self.persist();
             return;
         }
+        // Respondido no terminal, o pedido sai da linha, e as letras da resposta nova voltam a contar.
+        if let Some(answered) = &row && source.settle_ask(answered).await {
+            row = match source.row(&sid).await {
+                Ok(row) => row,
+                Err(code) => { source.failure(&sid, &code); return; }
+            };
+        }
         let orq = crate::list::reply::current_orq_groups(&self.st);
         let raw = scanned.then(|| reply.as_deref().filter(|_| !answered));
         let choice = row.as_ref().is_some_and(|row| turn_notices(&row.provider) && awaits_choice(row, raw, &orq));
         // Monitor ou build em segundo plano segura o "Terminou", nunca o pedido ao dono.
-        let held = match &row { Some(row) => source.holds_finish(row, choice).await, None => false };
-        if open && (held || !choice) { return; }
+        let hold = match &row { Some(row) => source.holds_finish(row, started, choice).await, None => finished::Hold::No };
+        // A leitura da parada pode levar segundos: se a sessão voltou a trabalhar, a série segue para a parada seguinte.
+        if !source.marker(&sid).is_some_and(|(state, ts)| state == "idle" && ts == idle_ts) { return; }
+        if open && !(choice && hold == finished::Hold::No) {
+            if let (finished::Hold::Check(reply), Some(row)) = (hold, &row) { source.schedule_check(row, reply, false).await; }
+            return;
+        }
         let bypass_min = {
             let mut m = self.memory.lock().unwrap_or_else(|e| e.into_inner());
             if m.started.get(&sid) != Some(&started) { return; }
@@ -533,7 +555,7 @@ impl Watch {
         };
         if !turn_notices(&row.provider) { return; }
         // Resposta que termina em opções com letras espera o dono: vai como "aguardando", sem o tempo mínimo do "terminou".
-        if held { return; }
+        if hold == finished::Hold::Silent { return; }
         if choice {
             source.awaiting(&row.name, summary(reply.as_deref().or(row.last_reply.as_deref())));
             return;
@@ -549,6 +571,7 @@ impl Watch {
         };
         crate::orchestration::codec::discard(enabled);
         crate::orchestration::codec::discard(minimum);
+        if let finished::Hold::Check(reply) = hold && source.schedule_check(&row, reply, allowed == Ok(true)).await { return; }
         match allowed {
             Ok(true) => {}, Ok(false) => return,
             Err(code) => {source.failure(&sid, code); return;}
@@ -701,6 +724,7 @@ pub fn start(st: Arc<AppState>) -> Vec<tokio::task::JoinHandle<()>> {
     let memory_path = Memory::path(&st.accounts.env.home);
     let w = Arc::new(Watch { #[cfg(test)] finish_source: None, sender, config, frozen, memory: Mutex::new(Memory::load(&memory_path)),
         memory_path, saved: Mutex::default(), hooks: Mutex::new(HookStates::default()), st });
+    crate::owner_ask::resume(&w.st);
     vec![tokio::spawn(w.clone().transitions()), tokio::spawn(w.sweep())]
 }
 

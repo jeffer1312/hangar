@@ -1,6 +1,7 @@
 //! Pedido ao dono escrito em texto comum: a suspeita sobre a resposta final (regra e Jev), a conferência que o
 //! servidor manda à própria sessão e a pendência que ela abre pelo `notify_owner`. A pendência fica em
-//! `~/.hangar/owner-asks.json` até o dono escrever na sessão ou ela dizer que resolveu: recado de filha não a apaga.
+//! `~/.hangar/owner-asks.json` até o dono responder na sessão ou ela dizer que resolveu: recado de filha não a apaga. No
+//! mesmo arquivo fica a conferência em curso, para o "Terminou" que ela segura sobreviver a um reinício.
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -24,7 +25,13 @@ const JEV_TIMEOUT: Duration = Duration::from_secs(8);
 const REPLY_CHARS: usize = 3_000;
 /// Tempo para o dono responder por conta própria antes de a sessão gastar um turno na conferência.
 const CHECK_DELAY: Duration = Duration::from_secs(100);
+/// Depois de um reinício, o tempo para a lista e os agentes voltarem.
+const RESUME_DELAY: Duration = Duration::from_secs(20);
+/// Com a conversa na tela do dono, de quanto em quanto tempo se confere se ele saiu dela sem responder.
+const VIEW_RECHECK: Duration = Duration::from_secs(30);
 const HISTORY_LIMIT: usize = 200;
+/// Para achar a última mensagem de uma pessoa num turno longo; a leitura tem o teto de bytes da lista.
+const PERSON_LIMIT: usize = 50_000;
 
 pub(crate) const CHECK_PREFIX: &str = "[painel: parada]";
 /// A resposta curta leva `[coord-interno]`: o app a esconde e ela não vira "Terminou".
@@ -39,65 +46,120 @@ sem avisar.
 Sem a tool, use `hangar-send --avisar --kind needs_you|done \"<reason>\"`. Depois, responda só `[coord-interno] conferido`.";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Ask { pub name: String, pub reason: String, pub at: f64 }
+struct Ask {
+    name: String,
+    reason: String,
+    at: f64,
+    /// O celular já foi avisado; `false` enquanto o dono está com a conversa na tela.
+    #[serde(default)] pushed: bool,
+}
+
+/// A conferência de uma parada. `notice`: o "Terminou" que ela segura sairia pelas preferências do dono.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Check { name: String, reply: String, at: f64, sent: bool, notice: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind { NeedsYou, Done, Resolved }
 
-type Asks = BTreeMap<String, Ask>;
+/// O que segura o "Terminou" de uma parada.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Hold {
+    No,
+    /// O dono já tem o aviso dela, ou não há o que avisar.
+    Silent,
+    /// Parece pedir o dono: a resposta a conferir com a sessão.
+    Check(String),
+}
+
+/// Por conversa.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Store { asks: BTreeMap<String, Ask>, checks: BTreeMap<String, Check> }
 
 /// O que está gravado, por home: a lista consulta a cada rodada, e só este processo escreve.
-static ASKS: Mutex<BTreeMap<PathBuf, Asks>> = Mutex::new(BTreeMap::new());
+static STORES: Mutex<BTreeMap<PathBuf, Store>> = Mutex::new(BTreeMap::new());
 
 fn path(home: &Path) -> PathBuf { home.join(".hangar").join("owner-asks.json") }
 
 /// Arquivo ausente = nenhuma pendência; ilegível é erro, para uma pendência nunca sumir calada.
-fn load(home: &Path) -> io::Result<Asks> {
+fn load(home: &Path) -> io::Result<Store> {
     match crate::runtime::queue::read_replaced(&path(home)) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Asks::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Store::default()),
         Err(e) => Err(e),
     }
 }
 
-fn with_asks<T>(home: &Path, run: impl FnOnce(&mut Asks) -> io::Result<T>) -> io::Result<T> {
-    let mut all = ASKS.lock().unwrap_or_else(|e| e.into_inner());
+fn with_store<T>(home: &Path, run: impl FnOnce(&mut Store) -> io::Result<T>) -> io::Result<T> {
+    let mut all = STORES.lock().unwrap_or_else(|e| e.into_inner());
     if !all.contains_key(home) { all.insert(home.to_owned(), load(home)?); }
     run(all.get_mut(home).ok_or_else(|| io::Error::other("pendências sem carga"))?)
 }
 
-fn read(home: &Path) -> io::Result<Asks> { with_asks(home, |asks| Ok(asks.clone())) }
+fn read(home: &Path) -> io::Result<Store> { with_store(home, |store| Ok(store.clone())) }
 
 /// `change` diz se mexeu; sem mudança, nada é gravado, e sem gravar nada muda na memória.
-fn update(home: &Path, change: impl FnOnce(&mut Asks) -> bool) -> io::Result<bool> {
-    with_asks(home, |asks| {
-        let mut next = asks.clone();
+fn update(home: &Path, change: impl FnOnce(&mut Store) -> bool) -> io::Result<bool> {
+    with_store(home, |store| {
+        let mut next = store.clone();
         if !change(&mut next) { return Ok(false); }
         let file = path(home);
         std::fs::create_dir_all(file.parent().ok_or_else(|| io::Error::other("pasta ausente"))?)?;
         crate::runtime::queue::atomic_write(&file, &serde_json::to_vec(&next)?)?;
-        *asks = next;
+        *store = next;
         Ok(true)
     })
 }
 
-/// Abre a pendência; `true` quando é nova. Com uma já aberta só o texto muda: o dono recebe um aviso por pendência.
-pub(crate) fn open(home: &Path, sid: &str, name: &str, reason: &str, now: f64) -> io::Result<bool> {
+/// Abre a pendência; `true` quando é nova. Com uma já aberta só o texto muda: o dono recebe um aviso por pendência. A
+/// sessão se declarou, e a conferência dela acaba.
+fn open(home: &Path, sid: &str, name: &str, reason: &str, now: f64) -> io::Result<bool> {
     let mut new = false;
-    update(home, |asks| {
-        let at = asks.get(sid).map(|ask| ask.at);
-        new = at.is_none();
-        let ask = Ask { name: name.to_owned(), reason: reason.to_owned(), at: at.unwrap_or(now) };
-        asks.insert(sid.to_owned(), ask.clone()).as_ref() != Some(&ask)
+    update(home, |store| {
+        let before = store.asks.get(sid).cloned();
+        new = before.is_none();
+        let (at, pushed) = before.as_ref().map_or((now, false), |ask| (ask.at, ask.pushed));
+        let ask = Ask { name: name.to_owned(), reason: reason.to_owned(), at, pushed };
+        let checked = store.checks.remove(sid).is_some();
+        store.asks.insert(sid.to_owned(), ask.clone());
+        checked || before != Some(ask)
     })?;
     Ok(new)
 }
 
-pub(crate) fn close(home: &Path, sid: &str) -> io::Result<bool> { update(home, |asks| asks.remove(sid).is_some()) }
+fn close(home: &Path, sid: &str) -> io::Result<bool> {
+    update(home, |store| { let (ask, check) = (store.asks.remove(sid), store.checks.remove(sid)); ask.is_some() || check.is_some() })
+}
 
 fn close_named(home: &Path, name: &str) -> io::Result<bool> {
-    update(home, |asks| { let before = asks.len(); asks.retain(|_, ask| ask.name != name); asks.len() != before })
+    update(home, |store| {
+        let before = store.asks.len() + store.checks.len();
+        store.asks.retain(|_, ask| ask.name != name);
+        store.checks.retain(|_, check| check.name != name);
+        store.asks.len() + store.checks.len() != before
+    })
+}
+
+/// O pedido cujo aviso ainda não saiu passa a avisado e volta; `None` para os outros. Só um chamador o recebe.
+fn claim_push(home: &Path, sid: &str) -> io::Result<Option<Ask>> {
+    let mut claimed = None;
+    update(home, |store| {
+        let Some(ask) = store.asks.get_mut(sid).filter(|ask| !ask.pushed) else { return false };
+        ask.pushed = true;
+        claimed = Some(ask.clone());
+        true
+    })?;
+    Ok(claimed)
+}
+
+fn take_check(home: &Path, sid: &str, sent_only: bool) -> io::Result<Option<Check>> {
+    let mut taken = None;
+    update(home, |store| {
+        if store.checks.get(sid).is_some_and(|check| check.sent || !sent_only) { taken = store.checks.remove(sid); }
+        taken.is_some()
+    })?;
+    Ok(taken)
 }
 
 fn sid_of(row: &SessionRow) -> Option<String> { row.jsonl.as_deref().filter(|j| !j.is_empty()).map(crate::locate::session_key) }
@@ -106,7 +168,7 @@ fn sid_of(row: &SessionRow) -> Option<String> { row.jsonl.as_deref().filter(|j| 
 /// trabalha leva só o pedido: o app avisa uma vez, na hora em que ele abre.
 pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag::DiagClient) {
     let asks = match read(home) {
-        Ok(asks) => asks,
+        Ok(store) => store.asks,
         Err(e) => {
             if crate::warn_limit::allow(None, "owner_ask_unreadable") {
                 tracing::warn!(code = "owner_ask_unreadable", kind = ?e.kind(), "pendências do dono ilegíveis");
@@ -126,20 +188,33 @@ pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag
     }
 }
 
+async fn stored<T: Send + 'static>(st: &AppState, name: &str, run: impl FnOnce(&Path) -> io::Result<T> + Send + 'static) -> Option<T> {
+    let home = st.accounts.env.home.clone();
+    let done = tokio::task::spawn_blocking(move || run(&home)).await;
+    if !matches!(done, Ok(Ok(_))) { store_failed(&st.diag, name); }
+    done.ok()?.ok()
+}
+
+fn store_failed(diag: &crate::diag::DiagClient, name: &str) {
+    diag.report("rust.owner_ask", name, "owner_ask_store_failed", "pendência do dono não gravou");
+}
+
 fn in_background(st: &AppState, change: impl FnOnce(&Path) -> io::Result<bool> + Send + 'static) {
     let (home, list, diag) = (st.accounts.env.home.clone(), st.list.clone(), st.diag.clone());
     tokio::task::spawn_blocking(move || match change(&home) {
         Ok(true) => list.invalidate(),
         Ok(false) => {}
-        Err(_) => diag.report("rust.owner_ask", "session", "owner_ask_store_failed", "pendência do dono não gravou"),
+        Err(_) => store_failed(&diag, "session"),
     });
 }
 
-/// A pessoa escreveu na sessão: a pendência dela acaba.
-pub(crate) fn owner_wrote(st: &AppState, name: &str, text: &str) {
-    if crate::auto_continue::is_person(text) { forget(st, name); }
+/// A pessoa respondeu na sessão: a pendência dela acaba. Espera gravar, para o pedido que a sessão abrir em seguida ser outro.
+pub(crate) async fn answered(st: &AppState, name: &str) {
+    let session = name.to_owned();
+    if stored(st, name, move |home| close_named(home, &session)).await == Some(true) { st.list.invalidate(); }
 }
 
+/// A sessão fechou de vez.
 pub(crate) fn forget(st: &AppState, name: &str) {
     let name = name.to_owned();
     in_background(st, move |home| close_named(home, &name));
@@ -147,33 +222,70 @@ pub(crate) fn forget(st: &AppState, name: &str) {
 
 pub(crate) fn renamed(st: &AppState, old: &str, new: &str) {
     let (old, new) = (old.to_owned(), new.to_owned());
-    in_background(st, move |home| update(home, |asks| {
+    in_background(st, move |home| update(home, |store| {
+        let names = store.asks.values_mut().map(|ask| &mut ask.name).chain(store.checks.values_mut().map(|check| &mut check.name));
         let mut changed = false;
-        for ask in asks.values_mut().filter(|ask| ask.name == old) { ask.name.clone_from(&new); changed = true; }
+        for name in names.filter(|name| **name == old) { name.clone_from(&new); changed = true; }
         changed
     }));
 }
 
-/// O `kind` do `notify_owner`. Devolve se o celular foi avisado: com a conversa na tela do dono, ele já está vendo.
+/// O `kind` do `notify_owner`. Devolve se o celular foi avisado: com a conversa na tela do dono, ele já está vendo, e o
+/// pedido que ele deixar sem resposta avisa quando sair dela.
 pub(crate) async fn declare(st: &Arc<AppState>, row: &SessionRow, kind: Kind, reason: Option<String>) -> Result<bool, &'static str> {
     let sid = sid_of(row).ok_or("owner_ask_without_conversation")?;
     if kind != Kind::Resolved && reason.is_none() { return Err("owner_ask_without_reason"); }
-    let (home, name, text) = (st.accounts.env.home.clone(), row.name.clone(), reason.clone().unwrap_or_default());
-    let stored = tokio::task::spawn_blocking(move || match kind {
-        Kind::NeedsYou => open(&home, &sid, &name, &text, crate::state::monitor::wall_now()),
-        Kind::Done | Kind::Resolved => close(&home, &sid).map(|_| kind == Kind::Done),
-    }).await;
-    let Ok(Ok(push)) = stored else {
-        st.diag.report("rust.owner_ask", &row.name, "owner_ask_store_failed", "pendência do dono não gravou");
-        return Err("owner_ask_store_failed");
-    };
+    let (key, name, text) = (sid.clone(), row.name.clone(), reason.clone().unwrap_or_default());
+    let new = stored(st, &row.name, move |home| match kind {
+        Kind::NeedsYou => open(home, &key, &name, &text, crate::state::monitor::wall_now()),
+        Kind::Done | Kind::Resolved => close(home, &key).map(|_| kind == Kind::Done),
+    }).await.ok_or("owner_ask_store_failed")?;
     st.list.invalidate();
-    crate::push::watch::suppress_finished(&row.name);
-    if !push || crate::presence::owner_view(&row.name) == crate::presence::OwnerView::Here { return Ok(false); }
-    let sender = crate::push::send::Sender::from_state(st.clone())?;
-    let notice = if kind == Kind::NeedsYou { crate::push::send::Notice::Awaiting(reason) } else { crate::push::send::Notice::AllDone(reason.unwrap_or_default()) };
-    sender.owner_ask(&row.name, notice);
-    Ok(true)
+    // O pedido aberto já segura o "Terminou" deste turno; o de fim é o próprio aviso dele.
+    if kind == Kind::Done { crate::push::watch::suppress_finished(&row.name); }
+    let here = crate::presence::owner_view(&row.name) == crate::presence::OwnerView::Here;
+    if !new { return Ok(false); }
+    if kind == Kind::Done {
+        if !here { crate::push::send::Sender::from_state(st.clone())?.owner_ask(&row.name, crate::push::send::Notice::AllDone(reason.unwrap_or_default())); }
+        return Ok(!here);
+    }
+    if here {
+        tokio::spawn(deliver(st.clone(), sid));
+        return Ok(false);
+    }
+    Ok(push_ask(st, sid, &row.name).await)
+}
+
+async fn push_ask(st: &Arc<AppState>, sid: String, name: &str) -> bool {
+    let Ok(sender) = crate::push::send::Sender::from_state(st.clone()) else {
+        st.diag.report("rust.owner_ask", name, "owner_ask_push_unavailable", "aviso do pedido ao dono indisponível");
+        return false;
+    };
+    let Some(Some(ask)) = stored(st, name, move |home| claim_push(home, &sid)).await else { return false };
+    sender.owner_ask(&ask.name, crate::push::send::Notice::Awaiting(Some(ask.reason)));
+    true
+}
+
+/// O pedido que o dono viu na tela e não respondeu avisa o celular quando ele sai da conversa.
+async fn deliver(st: Arc<AppState>, sid: String) {
+    loop {
+        tokio::time::sleep(VIEW_RECHECK).await;
+        let Some(ask) = read(&st.accounts.env.home).ok().and_then(|store| store.asks.get(&sid).filter(|ask| !ask.pushed).cloned()) else { return };
+        if crate::presence::owner_view(&ask.name) == crate::presence::OwnerView::Here { continue; }
+        push_ask(&st, sid, &ask.name).await;
+        return;
+    }
+}
+
+/// Retoma, depois de um reinício, as conferências em curso e os pedidos ainda sem aviso.
+pub(crate) fn resume(st: &Arc<AppState>) {
+    let Ok(store) = read(&st.accounts.env.home) else { return };
+    let now = crate::state::monitor::wall_now();
+    for (sid, check) in store.checks {
+        let left = CHECK_DELAY.saturating_sub(Duration::try_from_secs_f64(now - check.at).unwrap_or_default());
+        tokio::spawn(run_check(st.clone(), sid, left.max(RESUME_DELAY)));
+    }
+    for (sid, _) in store.asks.into_iter().filter(|(_, ask)| !ask.pushed) { tokio::spawn(deliver(st.clone(), sid)); }
 }
 
 /// O que a conversa diz sobre a parada.
@@ -191,7 +303,7 @@ fn stop_of(events: &[(f64, ChatEvent)]) -> Stop {
     let turn = events.iter().rposition(|(_, ev)| ev.kind == ChatKind::UserMsg).map_or(0, |i| i + 1);
     Stop {
         reply: events[turn..].iter().rev().find(|(_, ev)| text(ev, ChatKind::AssistantMsg, |t| !t.trim().is_empty())).and_then(|(_, ev)| ev.text.clone()),
-        checked: before_check(events) < events.len(),
+        checked: check_at(events).is_some(),
         coordinates: events.iter().any(|(_, ev)| text(ev, ChatKind::UserMsg, coord_marker::is_child_peer_message)),
         person_at: events.iter().rev().find(|(_, ev)| text(ev, ChatKind::UserMsg, crate::auto_continue::is_person)).map(|(at, _)| *at),
     }
@@ -238,62 +350,152 @@ async fn ask_jev(st: &AppState, session: &str, reply: &str) -> Option<jev::Pick>
     }
 }
 
-fn pending(home: &Path, sid: &str) -> Option<f64> { read(home).ok()?.get(sid).map(|ask| ask.at) }
-
-async fn read_stop(row: &SessionRow) -> Option<Stop> {
+async fn read_stop(row: &SessionRow, limit: usize) -> Option<Stop> {
     let (provider, jsonl) = (Provider::parse(&row.provider)?, PathBuf::from(row.jsonl.as_deref()?));
     tokio::task::spawn_blocking(move || {
-        Some(stop_of(&crate::list::reply::tail_events(provider, &jsonl, None, HISTORY_LIMIT).ok()?))
+        Some(stop_of(&crate::list::reply::tail_events(provider, &jsonl, None, limit).ok()?))
     }).await.ok().flatten()
 }
 
-/// A sessão parada parece depender do dono (ou, na coordenadora, ter terminado tudo): o "Terminou" não sai, e ela é
-/// conferida depois de `CHECK_DELAY`. `true` também com pendência ainda aberta, que o dono já recebeu. `choice`: a
-/// resposta termina em opções com letras, que têm aviso próprio.
-pub(crate) async fn holds_finish(st: &Arc<AppState>, row: &SessionRow, choice: bool) -> bool {
+/// Fecha a pendência que o dono respondeu pelo terminal, fora do `/input`. `true` quando fechou: a linha lida antes ainda
+/// traz o pedido.
+pub(crate) async fn settle_ask(st: &AppState, row: &SessionRow) -> bool {
     let Some(sid) = sid_of(row) else { return false };
-    let home = st.accounts.env.home.clone();
-    let open = pending(&home, &sid);
-    let watched = !choice && crate::coordination_beta::enabled(st) && !st.scheduled_tasks.is_silencing_finished(&row.name)
-        && crate::list::reply::may_await(row, &crate::list::reply::current_orq_groups(st));
-    if open.is_none() && !watched { return false; }
-    let stop = read_stop(row).await;
-    if let Some(at) = open {
-        if stop.as_ref().and_then(|stop| stop.person_at).is_none_or(|person| person <= at) { return true; }
-        in_background(st, move |home| close(home, &sid));
+    let Some(at) = read(&st.accounts.env.home).ok().and_then(|store| store.asks.get(&sid).map(|ask| ask.at)) else { return false };
+    let mut person = read_stop(row, HISTORY_LIMIT).await.and_then(|stop| stop.person_at);
+    if person.is_none() { person = read_stop(row, PERSON_LIMIT).await.and_then(|stop| stop.person_at); }
+    if person.is_none_or(|person| person <= at) { return false; }
+    let closed = stored(st, &row.name, move |home| close(home, &sid)).await == Some(true);
+    if closed { st.list.invalidate(); }
+    closed
+}
+
+/// O que fazer com o "Terminou" desta parada; chamado depois de `settle_ask`. `choice`: a resposta termina em opções com
+/// letras, que têm aviso próprio.
+pub(crate) async fn holds_finish(st: &Arc<AppState>, row: &SessionRow, choice: bool) -> Hold {
+    let Some(sid) = sid_of(row) else { return Hold::No };
+    let store = read(&st.accounts.env.home).unwrap_or_default();
+    if store.asks.contains_key(&sid) { return Hold::Silent; }
+    let sent = store.checks.get(&sid).is_some_and(|check| check.sent);
+    let watched = !choice && watches(st, row);
+    if !sent && !watched { return Hold::No; }
+    let stop = read_stop(row, HISTORY_LIMIT).await;
+    if sent {
+        // Parou na resposta à conferência sem declarar nada; com mensagem nova depois dela, vale a parada nova.
+        if stop.as_ref().is_none_or(|stop| stop.checked) { settle_check(st, row).await; return Hold::Silent; }
+        let key = sid.clone();
+        stored(st, &row.name, move |home| take_check(home, &key, true)).await;
     }
-    if !watched { return false; }
-    let Some(Stop { reply: Some(reply), checked: false, coordinates, .. }) = stop else { return false };
-    if coord_marker::is_coord_only_reply(&reply) { return false; }
+    if !watched { return Hold::No; }
+    let Some(Stop { reply: Some(reply), checked: false, coordinates, .. }) = stop else { return Hold::No };
+    if coord_marker::is_coord_only_reply(&reply) { return Hold::No; }
     // A regra local já basta: sem rede e sem espera.
     let pick = if ends_asking(&reply) { None } else { ask_jev(st, &row.name, &reply).await };
     let suspect = suspicious(&reply, coordinates, pick.as_ref());
     st.diag.record_line(json!({"evento": "owner_ask.suspect", "nivel": "ok", "sessao": row.name, "codigo": if suspect { "check" } else { "pass" },
         "turn": pick.as_ref().map(|p| match p.choice.as_str() { "owner" => "owner", "waiting" => "waiting", "done" => "done", _ => "other" }),
         "p": pick.as_ref().map(|p| (p.p * 100.0).round() / 100.0)}));
-    if suspect { tokio::spawn(check(st.clone(), row.clone(), reply)); }
-    suspect
+    if suspect { Hold::Check(reply) } else { Hold::No }
+}
+
+fn watches(st: &AppState, row: &SessionRow) -> bool {
+    crate::coordination_beta::enabled(st) && !st.scheduled_tasks.is_silencing_finished(&row.name)
+        && crate::list::reply::may_await(row, &crate::list::reply::current_orq_groups(st))
+}
+
+/// Grava a conferência e a marca para daqui a `CHECK_DELAY`; `false` quando não gravou, e o "Terminou" sai na hora.
+pub(crate) async fn schedule_check(st: &Arc<AppState>, row: &SessionRow, reply: String, notice: bool) -> bool {
+    let Some(sid) = sid_of(row) else { return false };
+    let check = Check { name: row.name.clone(), reply, at: crate::state::monitor::wall_now(), sent: false, notice };
+    let key = sid.clone();
+    let new = stored(st, &row.name, move |home| update(home, |store| {
+        // A mesma parada vista de novo (idle repetido) não marca outra conferência.
+        if let Some(old) = store.checks.get_mut(&key).filter(|old| old.reply == check.reply) {
+            let changed = check.notice && !old.notice;
+            old.notice |= check.notice;
+            return changed;
+        }
+        store.checks.insert(key.clone(), check);
+        true
+    })).await;
+    if new == Some(true) { tokio::spawn(run_check(st.clone(), sid, CHECK_DELAY)); }
+    new.is_some()
+}
+
+/// A sessão respondeu à conferência sem chamar o `notify_owner`: sai o "Terminou" que ficou segurado. `true` quando havia
+/// uma conferência em curso.
+pub(crate) async fn settle_check(st: &Arc<AppState>, row: &SessionRow) -> bool {
+    let Some(sid) = sid_of(row) else { return false };
+    let Some(Some(check)) = stored(st, &row.name, move |home| take_check(home, &sid, true)).await else { return false };
+    release(st, check);
+    true
+}
+
+fn release(st: &Arc<AppState>, check: Check) {
+    if !check.notice { return; }
+    match crate::push::send::Sender::from_state(st.clone()) {
+        Ok(sender) => sender.notify(&check.name, crate::push::send::Notice::Finished(crate::push::watch::summary(Some(&check.reply)))),
+        Err(_) => st.diag.report("rust.owner_ask", &check.name, "owner_ask_push_unavailable", "aviso de fim segurado pela conferência não saiu"),
+    }
 }
 
 /// Manda a conferência se a sessão continua parada na mesma resposta. Sem conseguir mandar, sai o "Terminou" que ficou
 /// segurado: a parada nunca passa calada.
-async fn check(st: Arc<AppState>, before: SessionRow, reply: String) {
-    tokio::time::sleep(CHECK_DELAY).await;
-    let Ok(Some(row)) = st.list.find_row(&before.name).await else { return };
-    if row.jsonl != before.jsonl || !crate::list::reply::may_await(&row, &crate::list::reply::current_orq_groups(&st)) { return; }
-    if read_stop(&row).await.is_none_or(|stop| stop.checked || stop.reply.as_deref() != Some(reply.as_str())) { return; }
-    let Err(code) = crate::auto_continue::send_text(&st, &row.name, CHECK).await else { return };
-    tracing::warn!(code = "owner_ask_check_failed", session = %row.name, reason = %code, "conferência da parada não entrou na sessão");
-    st.diag.report("rust.owner_ask", &row.name, "owner_ask_check_failed", "conferência da parada não entrou na sessão");
-    if let Ok(sender) = crate::push::send::Sender::from_state(st.clone()) {
-        sender.notify(&row.name, crate::push::send::Notice::Finished(crate::push::watch::summary(Some(&reply))));
+async fn run_check(st: Arc<AppState>, sid: String, delay: Duration) {
+    tokio::time::sleep(delay).await;
+    let Some(check) = read(&st.accounts.env.home).ok().and_then(|store| store.checks.get(&sid).cloned()) else { return };
+    let row = st.list.find_row(&check.name).await.ok().flatten().filter(|row| sid_of(row).as_deref() == Some(sid.as_str()));
+    let next = match &row {
+        // Trabalhando ou com pergunta aberta: a parada seguinte tem o aviso dela.
+        Some(row) if row.state != "idle" || row.pending_questions > 0 => if check.sent { return } else { Next::Drop },
+        Some(row) => next_of(&check, watches(&st, row), read_stop(row, HISTORY_LIMIT).await.as_ref()),
+        None => Next::Release,
+    };
+    let key = sid.clone();
+    if next != Next::Send {
+        let taken = stored(&st, &check.name, move |home| take_check(home, &key, false)).await.flatten();
+        if let Some(check) = taken.filter(|_| next == Next::Release) { release(&st, check); }
+        return;
+    }
+    // Marcada antes do envio: a resposta pode chegar antes de ele voltar.
+    let marked = stored(&st, &check.name, move |home| update(home, |store| {
+        store.checks.get_mut(&key).is_some_and(|check| !std::mem::replace(&mut check.sent, true))
+    })).await;
+    if marked == Some(false) { return; }
+    let Err(code) = crate::auto_continue::send_text(&st, &check.name, CHECK).await else { return };
+    tracing::warn!(code = "owner_ask_check_failed", session = %check.name, reason = %code, "conferência da parada não entrou na sessão");
+    st.diag.report("rust.owner_ask", &check.name, "owner_ask_check_failed", "conferência da parada não entrou na sessão");
+    if let Some(check) = stored(&st, &check.name, move |home| take_check(home, &sid, false)).await.flatten() { release(&st, check); }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next { Send, Release, Drop }
+
+/// O destino da conferência de uma sessão parada. `watched`: o Beta segue ligado e a sessão, livre.
+fn next_of(check: &Check, watched: bool, stop: Option<&Stop>) -> Next {
+    let Some(stop) = stop else { return Next::Release };
+    // Enviada antes de um reinício, com a sessão parada de novo: a resposta já veio.
+    if check.sent || !watched { return Next::Release; }
+    match stop.reply.as_deref() {
+        Some(reply) if reply == check.reply => Next::Send,
+        // Resposta nova de verdade teve o aviso dela; a interna não avisa, e o fim segurado ainda vale.
+        Some(reply) if !coord_marker::is_coord_only_reply(reply) => Next::Drop,
+        _ => Next::Release,
     }
 }
 
-/// A resposta à conferência não é a última resposta da conversa: a lista mostra a que veio antes dela.
-pub(crate) fn before_check(events: &[(f64, ChatEvent)]) -> usize {
+/// A conferência, quando é o último pedido da conversa.
+fn check_at(events: &[(f64, ChatEvent)]) -> Option<usize> {
     let last_user = events.iter().rposition(|(_, ev)| ev.kind == ChatKind::UserMsg);
-    last_user.filter(|&i| events[i].1.text.as_deref().is_some_and(|t| t.trim_start().starts_with(CHECK_PREFIX))).unwrap_or(events.len())
+    last_user.filter(|&i| events[i].1.text.as_deref().is_some_and(|t| t.trim_start().starts_with(CHECK_PREFIX)))
+}
+
+/// A resposta interna à conferência não é a última da conversa: a lista mostra a que veio antes dela. Resposta de verdade
+/// depois da conferência vale como qualquer outra.
+pub(crate) fn before_check(events: &[(f64, ChatEvent)]) -> usize {
+    let internal = |from: usize| events[from..].iter().rev().filter(|(_, ev)| ev.kind == ChatKind::AssistantMsg)
+        .find_map(|(_, ev)| ev.text.as_deref().filter(|t| !t.trim().is_empty())).is_none_or(coord_marker::is_coord_only_reply);
+    check_at(events).filter(|&i| internal(i)).unwrap_or(events.len())
 }
 
 #[cfg(test)]
@@ -308,9 +510,34 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         assert!(open(home.path(), "sid", "coord", "Aprova as telas?", 10.0).unwrap());
         assert!(!open(home.path(), "sid", "coord", "Aprova as telas e o tour?", 20.0).unwrap(), "um aviso por pendência");
-        assert_eq!(read(home.path()).unwrap()["sid"], Ask { name: "coord".into(), reason: "Aprova as telas e o tour?".into(), at: 10.0 });
+        assert_eq!(read(home.path()).unwrap().asks["sid"], Ask { name: "coord".into(), reason: "Aprova as telas e o tour?".into(), at: 10.0, pushed: false });
+        assert!(claim_push(home.path(), "sid").unwrap().is_some());
+        assert!(claim_push(home.path(), "sid").unwrap().is_none(), "um aviso no celular por pedido");
         assert!(close_named(home.path(), "coord").unwrap());
-        assert_eq!(pending(home.path(), "sid"), None);
+        assert_eq!(read(home.path()).unwrap(), Store::default());
+    }
+
+    #[test]
+    fn a_check_survives_a_restart_and_ends_with_a_declaration() {
+        let home = tempfile::tempdir().unwrap();
+        let check = Check { name: "coord".into(), reply: "Tudo fechado.".into(), at: 10.0, sent: false, notice: true };
+        update(home.path(), |store| { store.checks.insert("sid".into(), check.clone()); true }).unwrap();
+        assert_eq!(load(home.path()).unwrap().checks["sid"], check, "gravada, volta do disco");
+        assert_eq!(take_check(home.path(), "sid", true).unwrap(), None, "ainda não enviada, a resposta não a encerra");
+        open(home.path(), "sid", "coord", "Aprova?", 20.0).unwrap();
+        assert!(read(home.path()).unwrap().checks.is_empty(), "declarada, não sobra Terminou para soltar");
+    }
+
+    #[test]
+    fn a_held_finish_is_sent_released_or_dropped() {
+        let check = |sent| Check { name: "coord".into(), reply: "Tudo fechado.".into(), at: 10.0, sent, notice: true };
+        let stop = |reply: &str| Stop { reply: Some(reply.into()), ..Stop::default() };
+        assert_eq!(next_of(&check(false), true, Some(&stop("Tudo fechado."))), Next::Send);
+        assert_eq!(next_of(&check(false), false, Some(&stop("Tudo fechado."))), Next::Release, "Beta desligado na espera");
+        assert_eq!(next_of(&check(true), true, Some(&stop("[coord-interno] conferido"))), Next::Release, "respondeu durante o reinício");
+        assert_eq!(next_of(&check(false), true, Some(&stop("[coord-interno] aguardando"))), Next::Release);
+        assert_eq!(next_of(&check(false), true, Some(&stop("Outra entrega."))), Next::Drop);
+        assert_eq!(next_of(&check(false), true, None), Next::Release, "conversa ilegível não cala a parada");
     }
 
     #[test]
@@ -335,6 +562,8 @@ mod tests {
         assert!(stop_of(&checked).checked, "a resposta à conferência não é conferida de novo");
         assert!(CHECK.starts_with(CHECK_PREFIX) && crate::session_write::input::is_relay(CHECK), "a conferência não conta como mensagem do dono");
         assert_eq!(before_check(&checked), 1);
+        let real = dated(vec![ev(ChatKind::AssistantMsg, "Falta o seu OK."), ev(ChatKind::UserMsg, CHECK), ev(ChatKind::AssistantMsg, "Achei um erro e corrigi.")]);
+        assert_eq!(before_check(&real), 3, "resposta de verdade depois da conferência aparece na lista");
     }
 
     #[test]

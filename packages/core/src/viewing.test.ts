@@ -18,6 +18,18 @@ it('avisa ao abrir, repete enquanto aberta e avisa a saída', async () => {
   expect(send.mock.calls[2]![0]).toMatchObject({ session: null, leaving: true, device: send.mock.calls[0]![0].device });
 });
 
+it('a saída espera o aviso que ainda não voltou', async () => {
+  let done = () => {};
+  const send = vi.fn((body: { leaving?: true }) => (body.leaving ? Promise.resolve() : new Promise<void>((ok) => { done = ok; })));
+  const stop = startViewing(server, 'coord', send);
+  stop();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(send).toHaveBeenCalledTimes(1);
+  done();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(send.mock.calls[1]![0]).toMatchObject({ leaving: true });
+});
+
 it('servidor sem o recurso não é chamado de novo', async () => {
   const send = vi.fn(() => Promise.reject(Object.assign(new Error('x'), { status: 404 })));
   startViewing(server, 'coord', send);

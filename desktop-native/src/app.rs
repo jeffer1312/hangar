@@ -1009,7 +1009,7 @@ struct SystemNotifications {
     task: Option<AbortOnDrop>,
     loaded_for: Option<(u64, String)>,
     /// Por máquina, o que esperava a pessoa na lista anterior: o aviso sai só quando algo entra.
-    replies: HashMap<String, HashMap<String, api::dto::Wait>>,
+    replies: HashMap<String, HashMap<String, (api::dto::Wait, Option<String>)>>,
 }
 
 struct PushPreferences { muted: Vec<String>, quiet: Option<(chrono::NaiveTime, chrono::NaiveTime)> }
@@ -1050,16 +1050,19 @@ impl SystemNotifications {
     /// As sessões de `server` que passaram a esperar a pessoa (pergunta, opções em letras ou pedido aberto) e as que deixaram de
     /// esperar, uma vez por subida. O pedido conta desde que abre, mesmo com a sessão trabalhando. A primeira lista de
     /// cada máquina só registra: ela não prova quando a espera começou.
-    fn replies_risen(&mut self, server: &str, sessions: &[SessionInfo]) -> (Vec<String>, Vec<String>) {
-        let now: HashMap<_, _> = sessions.iter().filter_map(|s| Some((s.name.clone(), s.wait()?))).collect();
-        let (mut risen, mut gone) = (Vec::new(), Vec::new());
+    /// Por último, as que mudaram o texto do mesmo pedido.
+    fn replies_risen(&mut self, server: &str, sessions: &[SessionInfo]) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let now: HashMap<_, _> = sessions.iter()
+            .filter_map(|s| Some((s.name.clone(), (s.wait()?, s.owner_ask.as_ref().map(|ask| ask.reason.clone()))))).collect();
+        let (mut risen, mut gone, mut reworded) = (Vec::new(), Vec::new(), Vec::new());
         if let Some(before) = self.replies.get(server) {
-            risen = now.iter().filter(|(name, id)| before.get(*name) != Some(*id)).map(|(name, _)| name.clone()).collect();
+            risen = now.iter().filter(|(name, (wait, _))| before.get(*name).map(|(old, _)| old) != Some(wait)).map(|(name, _)| name.clone()).collect();
+            reworded = now.iter().filter(|(name, new)| before.get(*name).is_some_and(|old| old.0 == new.0 && old.1 != new.1)).map(|(name, _)| name.clone()).collect();
             gone = before.keys().filter(|name| !now.contains_key(*name)).cloned().collect();
         }
         risen.sort();
         self.replies.insert(server.to_owned(), now);
-        (risen, gone)
+        (risen, gone, reworded)
     }
 
     fn advance(&mut self, state: &str, now: Instant) -> Option<&'static str> {
@@ -1164,6 +1167,8 @@ fn merge_batch_changes(changes: &[Changed]) -> (bool, bool, bool, bool) {
 struct PluginToast;
 /// Marca do aviso "precisa de você" de outra conversa.
 struct OwnerAskToast;
+
+fn owner_ask_toast(server: &str, name: &str) -> SharedString { SharedString::from(format!("{server}\n{name}")) }
 
 /// Tipo fixo do aviso de falha na digitação ou na troca de aba de um mod: um aviso novo substitui o anterior, e uma
 /// sequência de teclas que falham não empilha um aviso por tecla.
@@ -2526,6 +2531,10 @@ impl Hangar {
         self.shortcuts = shortcuts::Shortcuts::default();
         self.harness = harness::Harnesses::default();
         self.machines = machines::Machines::default();
+        // Os avisos de pedido não fecham sozinhos, e a conexão nova não saberia que eles acabaram.
+        for (server, waits) in std::mem::take(&mut self.system_notifications.replies) {
+            for name in waits.into_keys() { window.remove_notification1::<OwnerAskToast>(owner_ask_toast(&server, &name), cx); }
+        }
         self.system_notifications = SystemNotifications::default();
         self.computer = computer::Computer::default();
         self.whatsapp = whatsapp::WhatsApp::default();
@@ -7193,30 +7202,35 @@ impl Hangar {
     fn notify_replies(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.is_active_key(server);
         let sessions: &[SessionInfo] = if active { &self.sessions } else { self.remote.get(server).map_or(&[][..], |l| &l.sessions[..]) };
-        let (risen, gone) = self.system_notifications.replies_risen(server, sessions);
-        let toast_id = |name: &str| SharedString::from(format!("{server}\n{name}"));
-        for name in gone { window.remove_notification1::<OwnerAskToast>(toast_id(&name), cx); }
+        let (risen, gone, reworded) = self.system_notifications.replies_risen(server, sessions);
+        for name in gone { window.remove_notification1::<OwnerAskToast>(owner_ask_toast(server, &name), cx); }
         // Preferências do push já lidas, como no aviso da pergunta.
-        if risen.is_empty() || self.system_notifications.finished.is_none() { return; }
+        // Sessão de convite: quem ela espera é o dono dela.
+        if risen.is_empty() && reworded.is_empty() || self.system_notifications.finished.is_none() || self.server_entry(server).is_some_and(|s| s.invite) { return; }
         let Some(prefs) = &self.system_notifications.prefs else { return };
         let now = chrono::Local::now().time();
         let in_use = window.is_window_active();
-        let mut notices = Vec::new();
-        for name in risen.into_iter().filter(|name| !prefs.suppressed(name, now)) {
+        let (mut notices, mut updated) = (Vec::new(), Vec::new());
+        let names = risen.into_iter().map(|name| (name, true)).chain(reworded.into_iter().map(|name| (name, false)));
+        for (name, new) in names.filter(|(name, _)| !prefs.suppressed(name, now)) {
             let Some(session) = self.sessions_of(server).iter().find(|s| s.name == name).cloned() else { continue };
             let body = session.owner_ask.as_ref().map_or_else(|| tr("notify_awaiting"), |ask| ask.reason.clone());
             // A pergunta da conversa aberta avisa pelo stream dela.
             let open = self.open_server() == server && self.selected.as_ref().is_some_and(|s| s.name == name);
-            if open && (in_use || session.wait() == Some(api::dto::Wait::Question)) { continue; }
+            if open && (in_use && self.chat_on_screen() || session.wait() == Some(api::dto::Wait::Question)) { continue; }
             if !in_use {
+                if !new { continue; }
                 let title = format!("Hangar · {name}");
                 self.runtime.spawn_blocking(move || show_system_notification(&title, &body));
                 continue;
             }
             let (owner, key) = (cx.entity().downgrade(), server.to_owned());
-            notices.push(Notification::info(body).title(tr("notify_needs_you").replace("{name}", &name)).id1::<OwnerAskToast>(toast_id(&name)).autohide(false)
-                .on_click(move |_, window, cx| { let _ = owner.update(cx, |this, cx| { this.select_on(&key, session.clone(), window, cx); }); }));
+            let toast = Notification::info(body).title(tr("notify_needs_you").replace("{name}", &name)).id1::<OwnerAskToast>(owner_ask_toast(server, &name)).autohide(false)
+                .on_click(move |_, window, cx| { let _ = owner.update(cx, |this, cx| { this.select_on(&key, session.clone(), window, cx); }); });
+            if new { notices.push(toast); } else { updated.push(toast); }
         }
+        // O mesmo pedido com outro texto troca o aviso no lugar, sem som.
+        for toast in updated { window.push_notification(toast, cx); }
         chime::alert(notices, window, cx);
     }
 
@@ -12841,10 +12855,11 @@ impl Render for Hangar {
         let ext_float = self.render_ext_float(window, cx);
         div().id("hangar-root").track_focus(&self.root_focus).relative().size_full().flex()
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.presence_used();
                 for browser in this.side.browsers.values() { browser.read(cx).release_focus() }
                 this.note_session_seen(cx);
             }))
-            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| this.note_session_seen(cx)))
+            .capture_key_down(cx.listener(|this, _: &KeyDownEvent, _, cx| { this.presence_used(); this.note_session_seen(cx); }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.plugin_expanded_key(event, window, cx) { cx.stop_propagation(); }
             }))
@@ -13668,6 +13683,10 @@ mod tests {
         assert_eq!(n.replies_risen("vm", &[ask("working", 1.)]).0, ["e"], "o pedido avisa ainda com a sessão trabalhando");
         assert!(n.replies_risen("vm", &[ask("idle", 1.)]).0.is_empty(), "parar com o mesmo pedido não avisa de novo");
         assert_eq!(n.replies_risen("vm", &[ask("idle", 2.)]).0, ["e"], "pedido novo avisa");
+        let mut other = ask("idle", 2.);
+        other.owner_ask.as_mut().unwrap().reason = "Aprova as telas?".into();
+        let (risen, _, reworded) = n.replies_risen("vm", &[other]);
+        assert!(risen.is_empty() && reworded == ["e"], "o mesmo pedido com outro texto troca o aviso, sem repetir");
         assert_eq!(n.replies_risen("vm", &[row("e", "idle", false)]).1, ["e"], "respondido, o aviso sai da tela");
         assert_eq!(n.replies_risen("vm", &[row("e", "awaiting_input", false)]).0, ["e"], "a pergunta também avisa");
         let child = SessionInfo { linked_by: Some("pai".into()), ..row("f", "awaiting_input", false) };

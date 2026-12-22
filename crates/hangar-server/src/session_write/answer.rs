@@ -82,6 +82,7 @@ pub async fn answer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
             result
         }
     };
+    if ctx.owner && result.0.is_success() { crate::owner_ask::answered(&st, &ctx.name).await; }
     respond(&ctx, result)
 }
 

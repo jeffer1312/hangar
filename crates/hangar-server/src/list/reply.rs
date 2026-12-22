@@ -18,6 +18,8 @@ use crate::transcript::history::dated_history_capped;
 use crate::transcript::{HistoryRequest, Provider, TAIL_WINDOW};
 
 const HISTORY_LIMIT: usize = 8;
+/// A resposta à conferência do Hangar pode vir depois de várias ferramentas: a anterior a ela fica mais longe.
+const CHECK_LIMIT: usize = 200;
 // Mesmo teto do `DEEP_TAIL` dos links: cauda sem evento não pode fazer a lista reler o arquivo todo.
 const MAX_TAIL: u64 = 8 * 1024 * 1024;
 const MAX_CHARS: usize = 160;
@@ -38,6 +40,12 @@ pub fn plain_text(text: &str) -> String {
 pub(crate) fn tail_events(provider: Provider, jsonl: &Path, queue: Option<PathBuf>, limit: usize) -> io::Result<Vec<(f64, ChatEvent)>> {
     let req = HistoryRequest { provider, jsonl: jsonl.to_owned(), queue, limit: Some(limit), tail_window: TAIL_WINDOW };
     dated_history_capped(&req, MAX_TAIL)
+}
+
+/// Onde a conversa acaba para a lista e a resposta dela: a resposta à conferência do Hangar não é a da conversa.
+fn shown_reply(events: &[(f64, ChatEvent)]) -> (usize, Option<usize>) {
+    let end = crate::owner_ask::before_check(events);
+    (end, events[..end].iter().rposition(|(_, ev)| ev.kind == ChatKind::AssistantMsg && ev.text.as_deref().is_some_and(|t| !t.is_empty())))
 }
 
 fn last_event_at(events: &[(f64, ChatEvent)]) -> Option<f64> {
@@ -105,11 +113,20 @@ impl ReplyCache {
                     }
                 };
                 let activity = last_event_at(&events);
-                // A resposta à conferência do Hangar não é a da conversa.
-                let end = crate::owner_ask::before_check(&events);
-                let found = events[..end]
-                    .iter()
-                    .rposition(|(_, ev)| ev.kind == ChatKind::AssistantMsg && ev.text.as_deref().is_some_and(|t| !t.is_empty()));
+                let (mut end, mut found) = shown_reply(&events);
+                if found.is_none_or(|i| events[i].1.text.as_deref().is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)) && events.len() >= HISTORY_LIMIT {
+                    match tail_events(provider, Path::new(&jsonl), queue_of(&row.name), CHECK_LIMIT) {
+                        // Só a conferência pede a leitura longa: sem ela, a linha segue com a cauda curta.
+                        Ok(longer) => if crate::owner_ask::before_check(&longer) < longer.len() {
+                            events = longer;
+                            (end, found) = shown_reply(&events);
+                        },
+                        Err(error) => {
+                            failures.push((row.name.clone(), error));
+                            continue;
+                        }
+                    }
+                }
                 // Pedido do dono depois da resposta: as letras dela já tiveram resposta (ou deram lugar a outro pedido).
                 let answered = found.is_some_and(|i| events[i + 1..end].iter().any(|(_, ev)| ev.kind == ChatKind::UserMsg));
                 let (text, at, awaits) = match found.map(|i| events.swap_remove(i).1) {

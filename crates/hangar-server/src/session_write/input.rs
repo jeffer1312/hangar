@@ -705,7 +705,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         let sent = clear_antigravity_headless_sent(&ctx.st, &ctx.name, &ctx.target, &text).await;
         let mut result = antigravity_clear_answer(&sent);
         if wants_conversation && result.0.is_success() { result.1["conversation"] = json!(false); }
-        if owner && result.0.is_success() { crate::auto_continue::owner_wrote(&st, &ctx.name, &text); }
+        if owner && result.0.is_success() { crate::auto_continue::owner_wrote(&st, &ctx.name, &text).await; }
         crate::diag::record(crate::diag::diary_dir(), vec![received_line(&ctx.name, ctx.headers(), peer, &text, steer, &result)], "mensagem recebida");
         return answer(&ctx, result);
     }
@@ -772,7 +772,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         tracing::info!(target: "delivery_timing", session=%ctx.name, outcome, "decisão de entrega aplicada");
         result.1["timing_note"] = json!(outcome);
     }
-    if owner && result.0.is_success() { crate::auto_continue::owner_wrote(&st, &ctx.name, &text); }
+    if owner && result.0.is_success() { crate::auto_continue::owner_wrote(&st, &ctx.name, &text).await; }
     if result.0.is_success() && let Some(commit) = rules_commit { commit.confirm(); }
     crate::diag::record(crate::diag::diary_dir(), vec![received_line(&ctx.name, ctx.headers(), peer, &text, steer, &result)], "mensagem recebida");
     answer(&ctx, result)

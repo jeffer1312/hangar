@@ -34,9 +34,12 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
         Ok(raw) => raw,
         Err(code) => return code,
     };
-    let Some(Value::Object(_)) = parse(&raw) else {
+    let Some(Value::Object(reply)) = parse(&raw) else {
         return unreadable(err, &route);
     };
-    let _ = writeln!(out, "dono avisado: {session}");
+    // Sem `kind` a resposta não traz `owner_view`, e o aviso sempre sai.
+    let done = if kind.is_none() || reply.get("pushed") == Some(&json!(true)) { "dono avisado" } else { "registrado, sem notificação" };
+    let view = reply.get("owner_view").and_then(Value::as_str).map(|view| format!(" (owner_view: {view})")).unwrap_or_default();
+    let _ = writeln!(out, "{done}: {session}{view}");
     0
 }

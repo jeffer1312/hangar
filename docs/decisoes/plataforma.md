@@ -10011,16 +10011,19 @@ lista só existia para opções em letras, e com o app aberto o push ficava reti
 em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenhum.
 
 - **`notify_owner` com `kind`.** `needs_you` abre um pedido em `~/.hangar/owner-asks.json`, que fica na linha
-  (`owner_ask`) até o dono escrever na sessão, ou ela mandar `done` ou `resolved`. Recado de filha não o fecha: era assim
+  (`owner_ask`) até o dono responder na sessão (mensagem, cartão ou menu), ou ela mandar `done` ou `resolved`. Recado de filha não o fecha: era assim
   que a marca das letras sumia. Um push por pedido, sem lembrete (escolha do dono); repetir com ele aberto só troca o texto.
-- **O push do pedido sai também com o dono no PC**; só a conversa à vista o segura. Mudo, silêncio e convidado seguem valendo.
+- **O push do pedido sai também com o dono no PC**; só a conversa à vista o segura, e o pedido que ele deixa sem resposta avisa
+  quando ele sai dela. Mudo, silêncio e convidado seguem valendo.
 - **Conversa à vista** (`POST /api/presence/viewing`): cada aparelho conta a sua, ao mudar e a cada 30 s, e some com 75 s de
-  silêncio. No nativo exige janela em foco e clique ou tecla nos últimos 10 min, porque janela aberta não prova que há
-  alguém olhando. A sessão lê `owner_view` (`here`, `elsewhere`, `away`) no `who_am_i` e no retorno do `notify_owner`.
+  silêncio. No nativo e na web exige janela em foco e uso nos últimos 10 min, porque janela aberta não prova que há
+  alguém olhando; página ou chat por cima da conversa também a tira de vista. A sessão lê `owner_view` (`here`, `elsewhere`, `away`) no `who_am_i` e no retorno do `notify_owner`.
 - **Aviso dentro do nativo:** com a janela em uso e outra conversa aberta, o pedido aparece no app até o clique ou o fim da espera.
 - **Conferência da parada, só com a "Nova coordenação" do Beta:** o Hangar suspeita (texto que termina perguntando, ou o Jev com
   `p >= 0,5`), segura o "Terminou" e, 2 min depois da parada, pergunta à própria sessão. Quem decide é ela. É opt-in porque manda
   o fim da resposta ao Jev e gasta um turno. O fim do trabalho só é conferido em sessão que recebe recado de filha.
+- **O "Terminou" segurado não se perde.** A conferência fica no mesmo arquivo e é retomada depois de um reinício. A sessão que responde
+  sem declarar nada, o envio que falha e o Beta desligado na espera soltam o aviso, se as preferências do dono o deixariam sair.
 - **Medição, em conversas reais que ficaram fora do repositório.** Suspeita, em 215 respostas separadas do ajuste: 19 de 20 pedidos
   achados e 3 alarmes falsos em 195, contra 2 de 20 pelas letras. Pergunta à sessão, em 114 casos escolhidos por serem difíceis:
   64 de 65 pedidos e 5 alarmes falsos em 49, contra 63 de 65 e 14 em 49 só com o Jev. Mudar a instrução do Jev ou a

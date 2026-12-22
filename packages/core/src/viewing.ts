@@ -23,11 +23,13 @@ export function startViewing(server: Server, session: string, send: Send = (body
   const device = `view-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
   // Servidor anterior ao recurso ou sem permissão recusa sempre: para de insistir. Queda de rede tenta no próximo.
   const refused = (e: unknown) => { if ([403, 404, 405].includes((e as { status?: number })?.status ?? 0)) clearInterval(timer); };
-  const beat = () => { send({ device, session }).catch(refused); };
+  let last: Promise<unknown> = Promise.resolve();
+  const beat = () => { last = send({ device, session }).catch(refused); };
   const timer = setInterval(beat, VIEWING_EVERY_MS);
   beat();
   return () => {
     clearInterval(timer);
-    send({ device, session: null, leaving: true }).catch(() => { /* o prazo do servidor cobre a saída perdida */ });
+    // Depois do aviso em voo: chegando antes dele, a conversa voltaria a constar como à vista.
+    void last.then(() => send({ device, session: null, leaving: true })).catch(() => { /* o prazo do servidor cobre a saída perdida */ });
   };
 }

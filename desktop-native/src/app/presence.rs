@@ -11,6 +11,9 @@ const VIEW_CHECK: Duration = Duration::from_secs(2);
 /// Sem clique nem tecla por esse tempo, a janela aberta não prova que a pessoa está olhando.
 const VIEW_IDLE: Duration = Duration::from_secs(10 * 60);
 
+/// Por quanto tempo a saída se repete, para a que se perdeu: o servidor esquece o aparelho calado em 75 s.
+const LEAVE_REPEAT: Duration = Duration::from_secs(75);
+
 /// A conversa à vista: `None` = a pessoa não está no app; `Some(None)` = está, fora de conversa.
 type View = Option<Option<(String, String)>>;
 
@@ -18,8 +21,8 @@ type View = Option<Option<(String, String)>>;
 pub(super) struct Presence {
     /// O último clique ou tecla no app.
     used: Option<Instant>,
-    /// O que os servidores sabem da conversa à vista, e desde quando.
-    viewed: Option<(View, Instant)>,
+    /// O que os servidores sabem da conversa à vista, desde quando, e o último envio.
+    viewed: Option<(View, Instant, Instant)>,
     /// O modo de cada máquina pela última resposta dela.
     modes: HashMap<String, String>,
     /// Servidor anterior ao recurso (404/405): fica calado.
@@ -110,18 +113,26 @@ impl Hangar {
 
     pub(super) fn presence_used(&mut self) { self.presence.used = Some(Instant::now()); }
 
+    /// A conversa aberta está na tela, sem uma página por cima (Configurações, Custos, Revisões, Worktrees, missões, Assistente).
+    pub(super) fn chat_on_screen(&self) -> bool {
+        self.settings.is_none() && self.costs.view.is_none() && self.reviews.view.is_none() && self.worktrees.view.is_none()
+            && !self.mission.open && !self.assistant.open
+    }
+
     fn current_view(&self) -> View {
         let using = !self.window_tray.hidden && chrome::window_active() && self.presence.used.is_some_and(|at| at.elapsed() < VIEW_IDLE);
-        using.then(|| self.selected.as_ref().filter(|_| self.settings.is_none()).map(|s| (self.open_server(), s.name.clone())))
+        using.then(|| self.selected.as_ref().filter(|_| self.chat_on_screen()).map(|s| (self.open_server(), s.name.clone())))
     }
 
     /// Conta às máquinas do dono qual conversa está à vista, quando muda e a cada 30 s. Só a máquina da conversa recebe o
     /// nome dela; nas outras a pessoa está em outro lugar do app.
     fn sync_view(&mut self) {
         let view = self.current_view();
-        if self.presence.viewed.as_ref().is_some_and(|(sent, at)| *sent == view && (view.is_none() || at.elapsed() < BEAT_EVERY)) { return; }
+        let same = self.presence.viewed.as_ref().filter(|(sent, ..)| *sent == view);
+        if same.is_some_and(|(_, since, at)| at.elapsed() < BEAT_EVERY || view.is_none() && since.elapsed() > LEAVE_REPEAT) { return; }
+        let since = same.map_or_else(Instant::now, |(_, since, _)| *since);
         let Some(device) = crate::update::confirm::device_id() else { return };
-        self.presence.viewed = Some((view.clone(), Instant::now()));
+        self.presence.viewed = Some((view.clone(), since, Instant::now()));
         for (key, api) in self.owned_presence() {
             let session = view.as_ref().and_then(Option::as_ref).filter(|(server, _)| *server == key).map(|(_, name)| name.clone());
             let body = serde_json::json!({"device": device, "session": session, "leaving": view.is_none()});
