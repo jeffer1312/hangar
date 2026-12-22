@@ -49,7 +49,7 @@ pub enum Sent {
     Refused { code: &'static str, msg: String, params: Value },
 }
 
-fn queued(text: &str) -> bool { !text.trim_start().starts_with('/') }
+pub(super) fn queued(text: &str) -> bool { !text.trim_start().starts_with('/') }
 
 fn failed(code: String, msg: String) -> (Sent, Diary) {
     let refused = Sent::Refused { code: "erro_envio_falhou", params: json!({"erro": msg}), msg };

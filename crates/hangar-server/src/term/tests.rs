@@ -15,9 +15,12 @@ use crate::config::Config;
 
 #[test]
 fn only_an_enter_outside_a_paste_submits() {
-    for frame in ["\r", "sim\r", "\x1b[200~a\rb\x1b[201~\r", "a\r\x1b[200~b\x1b[201~"] { assert!(pressed(frame.as_bytes(), b'\r'), "{frame:?}"); }
-    for frame in ["", "sim", "\n", "\x1b[A", "\x1b\r", "\x1b[200~a\rb\x1b[201~", "\x1b[200~a\rb", "a\rb\x1b[201~"] { assert!(!pressed(frame.as_bytes(), b'\r'), "{frame:?}"); }
-    assert!(pressed(b"sim\t", b'\t') && !pressed(b"\x1b[200~a\tb\x1b[201~", b'\t'));
+    for (frame, enters) in [("\r", 1), ("sim\r", 1), ("a\rb\r", 2), ("\x1b[200~a\rb\x1b[201~\r", 1), ("a\r\x1b[200~b\x1b[201~", 1),
+        ("\x1b[200~a\x1b[201~\r\x1b[200~b\x1b[201~", 1), ("", 0), ("sim", 0), ("\n", 0), ("\x1b[A", 0), ("\x1b\r", 0),
+        ("\x1b[200~a\rb\x1b[201~", 0), ("\x1b[200~a\rb", 0), ("a\rb\x1b[201~", 0)] {
+        assert_eq!(presses(frame.as_bytes(), b'\r'), enters, "{frame:?}");
+    }
+    assert_eq!((presses(b"sim\t", b'\t'), presses(b"\x1b[200~a\tb\x1b[201~", b'\t')), (1, 0));
 }
 
 struct Tmux { _dir: tempfile::TempDir, socket: PathBuf }

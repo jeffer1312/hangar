@@ -521,7 +521,7 @@ pub async fn keys(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
         Err(response) => return response,
     };
     let Some(key) = parse_key(&bytes).filter(|_| json_content_type(ctx.headers())) else { return invalid_body(ctx.headers()) };
-    if guest { crate::owner_ask::guest_typed(&st, &ctx.name, key == "Enter", key == "Tab").await; }
+    if guest { crate::owner_ask::guest_typed(&st, &ctx.name, usize::from(key == "Enter"), usize::from(key == "Tab")).await; }
     let result = match &ctx.target.handle {
         EntryHandle::Terminal { handle, .. } => control_step_answer(&handle.control(random_hex(16), "navigation_key".into(), json!({"key": key})).await),
         // Codex com terminal: o pane é do Rust também, pelo mesmo escritor de teclas.
@@ -544,7 +544,11 @@ pub async fn term_input(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
         Err(refused) => refused,
         Ok(steps) => {
             let mut done = ok();
-            if guest && !steps.is_empty() { crate::owner_ask::guest_typed(&st, &ctx.name, key.as_deref() == Some("Enter"), key.as_deref() == Some("Tab")).await; }
+            if guest && !steps.is_empty() {
+                // Texto com quebra de linha entra como colagem, e nela o Tab não é tecla.
+                let typed = text.as_deref().filter(|text| !text.contains('\n')).map_or(0, |text| text.matches('\t').count());
+                crate::owner_ask::guest_typed(&st, &ctx.name, usize::from(key.as_deref() == Some("Enter")), typed + usize::from(key.as_deref() == Some("Tab"))).await;
+            }
             for (control, payload) in steps {
                 let step = match &ctx.target.handle {
                     EntryHandle::Terminal { handle, .. } => control_step_answer(&handle.control(random_hex(16), control.into(), payload).await),

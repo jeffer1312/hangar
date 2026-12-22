@@ -161,7 +161,7 @@ pub(crate) async fn admit(st: &Arc<AppState>, peer: SocketAddr, req: Request, ro
     };
     // A sessão que dorme ou abre guarda o texto na fila: a resposta do dono vale já.
     let taken = route == WriteRoute::Input && handled.as_ref().is_err_and(|response| response.status().is_success());
-    if owner && taken && let Some(text) = text.filter(|text| crate::auto_continue::is_person(text)) {
+    if owner && taken && let Some(text) = text.filter(|text| input::queued(text) && crate::auto_continue::is_person(text)) {
         crate::owner_ask::answered(st, &name, noted_at).await;
     }
     handled

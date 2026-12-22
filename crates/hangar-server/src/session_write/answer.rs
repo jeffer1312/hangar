@@ -83,7 +83,8 @@ pub async fn answer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
             let result = headless_answer(codex, &sent);
             if becomes_message && sent.as_ref().is_ok_and(async_answer_accepted) {
                 ctx.message.accepted(&st, &ctx.target.provider, ctx.target.terminal, steer);
-            } else if becomes_message && !ctx.owner && !unproven(&sent) {
+            } else if becomes_message && !ctx.owner && (!unproven(&sent) || sent.as_ref().is_ok_and(|reply| reply.payload["reserved"] == true)) {
+                // A repetição devolve a reserva que já existia, com a anotação dela.
                 crate::owner_ask::guest_unwrote(&st, &ctx.name, sent_at).await;
             }
             result

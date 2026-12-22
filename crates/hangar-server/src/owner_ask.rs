@@ -61,8 +61,8 @@ struct Ask {
     #[serde(default)] pushed: bool,
     /// A última vez que a sessão o declarou; repetir com ele aberto não muda `at`.
     #[serde(default)] declared: f64,
-    /// Até que hora da conversa as mensagens de pessoas já foram conferidas.
-    #[serde(default)] read: f64,
+    /// Até que hora da conversa as mensagens de pessoas já foram conferidas, e quantas delas são dessa mesma hora.
+    #[serde(default)] read: (f64, usize),
 }
 
 /// Escrita que não é do dono (convidado, loop, tarefa agendada), à espera da mensagem dela na conversa, que não diz o autor. Sem
@@ -151,7 +151,7 @@ fn open(home: &Path, sid: &str, name: &str, reason: &str, now: f64) -> io::Resul
     update(home, |store| {
         let before = store.asks.get(sid).cloned();
         new = before.is_none();
-        let (at, pushed, read) = before.as_ref().map_or((now, false, 0.0), |ask| (ask.at, ask.pushed, ask.read));
+        let (at, pushed, read) = before.as_ref().map_or((now, false, (0.0, 0)), |ask| (ask.at, ask.pushed, ask.read));
         let ask = Ask { name: name.to_owned(), reason: reason.to_owned(), at, pushed, declared: now, read };
         let checked = store.checks.remove(sid).is_some();
         store.asks.insert(sid.to_owned(), ask.clone());
@@ -170,7 +170,13 @@ fn close_answered(home: &Path, sid: &str, name: &str, people: Vec<Person>, start
     let mut closed = false;
     update(home, |store| {
         let Some(ask) = store.asks.get_mut(sid) else { return false };
-        let mut fresh: Vec<Person> = people.into_iter().filter(|person| person.at > ask.read).collect();
+        let (read, mut tied) = ask.read;
+        let mut fresh: Vec<Person> = people.into_iter().filter(|person| person.at >= read).collect();
+        fresh.retain(|person| {
+            let seen = person.at == read && tied > 0;
+            if seen { tied -= 1; }
+            !seen
+        });
         let Some(last) = fresh.iter().map(|person| person.at).reduce(f64::max) else { return false };
         if let Some(marks) = store.guests.get_mut(name) {
             // Os textos primeiro: o Enter, que vale por qualquer mensagem, fica com o que sobrar.
@@ -184,7 +190,10 @@ fn close_answered(home: &Path, sid: &str, name: &str, people: Vec<Person>, start
             if marks.is_empty() { store.guests.remove(name); }
         }
         closed = fresh.iter().any(|person| !person.guest && person.at > ask.at);
-        if closed { store.asks.remove(sid); } else { ask.read = last; }
+        if closed { store.asks.remove(sid); } else {
+            let same = fresh.iter().filter(|person| person.at == last).count();
+            ask.read = (last, if last == read { ask.read.1 + same } else { same });
+        }
         true
     })?;
     Ok(closed)
@@ -339,13 +348,14 @@ pub(crate) async fn guest_unwrote(st: &AppState, name: &str, at: f64) {
 
 /// O convidado escreveu no terminal. O Enter pode ser a mensagem dele, que o servidor não lê; no Codex trabalhando, o Tab a
 /// põe na fila.
-pub(crate) async fn guest_typed(st: &AppState, name: &str, enter: bool, tab: bool) {
+pub(crate) async fn guest_typed(st: &AppState, name: &str, enters: usize, tabs: usize) {
     crate::telemetry_hooks::terminal::guest_input(name);
-    let queued = !enter && tab && match st.state.runtime.get() {
+    let queues = tabs > 0 && match st.state.runtime.get() {
         Some(runtime) => runtime.writable(name).await.is_some_and(|target| target.provider == "codex"),
         None => false,
     };
-    if enter || queued { guest_wrote(st, name, None, crate::state::monitor::wall_now()).await; }
+    let sent = enters + if queues { tabs } else { 0 };
+    for _ in 0..sent.min(GUEST_KEEP) { guest_wrote(st, name, None, crate::state::monitor::wall_now()).await; }
 }
 
 /// A sessão fechou de vez.
@@ -511,14 +521,14 @@ pub(crate) async fn settle_ask(st: &AppState, row: &SessionRow) -> bool {
     let found = with_store(&st.accounts.env.home, |store| Ok(store.asks.get(&sid).map(|ask| {
         let marks = store.guests.get(&row.name);
         let oldest = marks.into_iter().flatten().map(|mark| mark.at - CLOCK_SLACK).fold(ask.at, f64::min);
-        (marks.is_some(), if ask.read > 0.0 { ask.read } else { oldest })
+        (marks.is_some(), if ask.read.0 > 0.0 { ask.read.0 } else { oldest })
     })));
     let Ok(Some((guests, since))) = found else { return false };
     let read_people = |limit| read_events(row, limit, |events| (events.iter().map(|(at, _)| *at).find(|at| *at > 0.0), people_of(events)));
     let (first, mut people) = read_people(HISTORY_LIMIT).await.unwrap_or_default();
     let mut start = 0.0;
     // Com escrita de convidado anotada, a leitura precisa alcançar todas as mensagens ainda não conferidas.
-    let enough = if guests { first.is_some_and(|at| at <= since) } else { !people.is_empty() };
+    let enough = if guests { first.is_some_and(|at| at < since) } else { !people.is_empty() };
     if !enough {
         let (first, all) = read_people(PERSON_LIMIT).await.unwrap_or_default();
         (start, people) = (first.unwrap_or(0.0), all);
@@ -706,7 +716,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_the_owner_reply_closes_the_ask() {
-        // 2027-01-15T08:00:00Z
+        // O segundo zero de `conversation`.
         const T0: f64 = 1_800_000_000.0;
         let dir = tempfile::tempdir().unwrap();
         let mut st = AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "fixture".into(),
@@ -781,6 +791,12 @@ mod tests {
         ask(710.0);
         assert!(closes_from(705.0, vec![person(712.0, "vale")]), "o Enter de antes do `/clear` não segura a conversa nova");
 
+        ask(750.0);
+        guest(751.0, Some("do convidado"));
+        assert!(!closes(vec![person(752.0, "do convidado")]));
+        assert!(!closes(vec![person(752.0, "do convidado")]), "relida, a mesma mensagem não conta de novo");
+        assert!(closes(vec![person(752.0, "do convidado"), person(752.0, "do dono")]), "a do dono pode ter a mesma hora");
+
         ask(800.0);
         guest(801.0, Some("apro\u{0}vado  já\rsegue"));
         assert!(!closes(vec![person(802.0, "aprovado já\nsegue")]), "o terminal tira o controle antes de digitar");
@@ -791,7 +807,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         assert!(open(home.path(), "sid", "coord", "Aprova as telas?", 10.0).unwrap());
         assert!(!open(home.path(), "sid", "coord", "Aprova as telas e o tour?", 20.0).unwrap(), "um aviso por pendência");
-        assert_eq!(read(home.path()).unwrap().asks["sid"], Ask { name: "coord".into(), reason: "Aprova as telas e o tour?".into(), at: 10.0, pushed: false, declared: 20.0, read: 0.0 });
+        assert_eq!(read(home.path()).unwrap().asks["sid"], Ask { name: "coord".into(), reason: "Aprova as telas e o tour?".into(), at: 10.0, pushed: false, declared: 20.0, read: (0.0, 0) });
         assert!(!close_answered(home.path(), "sid", "coord", vec![person(5.0, "sim")], 0.0).unwrap(), "a resposta a um pedido anterior não fecha este");
         assert!(claim_push(home.path(), "sid").unwrap().is_some());
         assert!(claim_push(home.path(), "sid").unwrap().is_none(), "um aviso no celular por pedido");

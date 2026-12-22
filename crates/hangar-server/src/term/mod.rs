@@ -141,13 +141,24 @@ fn size_of(query: Option<&str>) -> Option<(u16, u16)> {
     Some(pty::clamp(number("cols", 80)?, number("rows", 24)?))
 }
 
-/// O quadro do terminal traz a tecla, Enter ou Tab. Dentro da colagem (`ESC[200~` a `ESC[201~`) ela é texto, e no Alt+Enter
-/// só quebra a linha.
-fn pressed(frame: &[u8], key: u8) -> bool {
-    let end = frame.windows(6).rposition(|w| w == b"\x1b[201~").map(|i| i + 6);
-    let start = frame.windows(6).position(|w| w == b"\x1b[200~").unwrap_or(if end.is_some() { 0 } else { frame.len() });
-    let has = |typed: &[u8]| typed.iter().enumerate().any(|(i, b)| *b == key && (i == 0 || typed[i - 1] != 0x1b));
-    has(&frame[..start]) || has(&frame[end.unwrap_or(frame.len())..])
+/// Quantas vezes o quadro do terminal traz a tecla, Enter ou Tab. Dentro da colagem (`ESC[200~` a `ESC[201~`, que pode vir em mais
+/// de um quadro) ela é texto, e no Alt+Enter só quebra a linha.
+fn presses(frame: &[u8], key: u8) -> usize {
+    let (mut pasting, mut count, mut i) = (false, 0, 0);
+    while i < frame.len() {
+        if frame[i..].starts_with(b"\x1b[200~") {
+            pasting = true;
+            i += 6;
+        } else if frame[i..].starts_with(b"\x1b[201~") {
+            if !pasting { count = 0; }
+            pasting = false;
+            i += 6;
+        } else {
+            if !pasting && frame[i] == key && (i == 0 || frame[i - 1] != 0x1b) { count += 1; }
+            i += 1;
+        }
+    }
+    count
 }
 
 /// Recusa antes do aceite: 403 com o motivo, que o cliente lê.
@@ -350,7 +361,7 @@ async fn run(st: Arc<AppState>, socket: WebSocket, target: String, cols: u16, ro
                 // Escrita parada (tmux sem ler) não pode segurar a troca de painel.
                 Some(Ok(Message::Binary(_))) if watcher.as_ref().is_some_and(|w| !w.allows_now()) => break End::Revoked,
                 Some(Ok(Message::Binary(b))) => {
-                    if guest { crate::owner_ask::guest_typed(&st, &target, pressed(&b, b'\r'), pressed(&b, b'\t')).await; }
+                    if guest { crate::owner_ask::guest_typed(&st, &target, presses(&b, b'\r'), presses(&b, b'\t')).await; }
                     tokio::select! {
                         sent = input.send(b) => if sent.is_err() { break End::InputGone },
                         _ = claim.stop.notified() => break End::TakenOver,
