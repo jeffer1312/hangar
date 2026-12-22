@@ -31,6 +31,7 @@ export function MemoryPlacesBlock({ places, onRetry, onOpen }: {
     const saved = layers.find((l) => l.id === id);
     const problem = [memoryUnreadable(saved?.unreadable), memoryRefused(saved?.refused)].filter(Boolean).join(' · ');
     return <Row key={id} icon={icon} accent title={name} description={problem || hint} chevron
+      label={problem ? `${name}. ${problem}` : undefined}
       right={<Value text={(saved?.count ?? 0).toLocaleString(locale)} />}
       onPress={() => onOpen({ place: id, name })} />;
   };
@@ -68,6 +69,7 @@ function Projects({ projects, team, onOpen }: { projects: MemoryProject[]; team:
           {shown.map((project) => (
             <Row key={project.id} icon="Folder" accent title={project.label} chevron
               description={projectHint(project, twice.has(project.label))}
+              label={[project.label, projectHint(project, twice.has(project.label))].filter(Boolean).join('. ')}
               right={<Value text={project.count ? project.count.toLocaleString(locale) : m.mobile_memory_project_empty()} />}
               onPress={() => onOpen({ place: projectPlace(project.id), name: project.label, dir: project.dir, team })} />
           ))}

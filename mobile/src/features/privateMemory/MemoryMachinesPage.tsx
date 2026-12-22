@@ -65,7 +65,7 @@ function Machines({ sync: { state, busy, send, reload }, labelOf }: { sync: Retu
           right={<Value tone="ok" text={m.mobile_memory_machine_ok()} />} /> : null}
         {sync.links.map((link) => {
           const s = linkState(link);
-          return <Row key={link.card} icon="Monitor" title={labelOf(link.peer)} chevron
+          return <Row key={link.card} icon="Monitor" title={labelOf(link.peer)} label={`${labelOf(link.peer)}. ${s.text}`} chevron
             description={link.problem === 'offline' ? m.mobile_memory_machine_offline() : link.peer}
             right={<Value tone={s.tone} text={s.text} />} onPress={() => sheet.show(link.card)} />;
         })}

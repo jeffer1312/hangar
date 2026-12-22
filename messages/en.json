@@ -13813,6 +13813,7 @@
   "memory_sync_key": "Check this machine's system keychain.",
   "memory_sync_storage": "Could not save changes. Check available disk space.",
   "memory_sync_refused": "The other machine answered but did not accept this project's notes. It keeps trying on its own.",
+  "memory_sync_apply": "Notes arrived from another machine and this one could not save them. It keeps trying on its own.",
   "memory_sync_left_out_one": "1 note did not get into the other machine. The reason is shown in its memory page.",
   "memory_sync_left_out_many": "{n} notes did not get into the other machine. The reason is shown in its memory page.",
   "memory_sync_approval": "This machine could not read the approval for this link. Notes wait until it can be read again.",

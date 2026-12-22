@@ -13813,6 +13813,7 @@
   "memory_sync_key": "Confira o chaveiro do sistema desta máquina.",
   "memory_sync_storage": "Não foi possível salvar as alterações. Confira o espaço em disco.",
   "memory_sync_refused": "A outra máquina respondeu, mas não aceitou as notas deste projeto. A tentativa se repete sozinha.",
+  "memory_sync_apply": "Chegaram notas de outra máquina que esta não conseguiu gravar. A tentativa se repete sozinha.",
   "memory_sync_left_out_one": "1 nota não entrou na outra máquina. O motivo aparece na memória de lá.",
   "memory_sync_left_out_many": "{n} notas não entraram na outra máquina. O motivo aparece na memória de lá.",
   "memory_sync_approval": "Esta máquina não conseguiu ler a aprovação desta ligação. A troca de notas espera até ela voltar a ser lida.",
