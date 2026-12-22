@@ -1019,13 +1019,9 @@ impl DreamPage {
 
     /// Modelo e esforço gravam na máquina que sonha: é ela que os usa. Reusa a chave "config" do andamento.
     pub(in crate::app::settings) fn save_claude(&mut self, change: super::private_memory::ClaudeChange, window: &mut Window, cx: &mut Context<Self>) {
-        let machine = self.dreamer_slot().and_then(|n| self.targets[n].api.as_ref().map(Api::identity));
-        let api = self.dreamer_api();
-        let chosen = self.dreamer_config().map(|c| c.machine.clone());
-        if self.busy.contains(NEW_PROJECTS) || !self.busy.insert("config".into()) {
+        if self.busy.contains(NEW_PROJECTS) {
             return;
         }
-        self.failed.take_if(|f| *f == "config");
         let mut body = serde_json::Map::new();
         if let Some(model) = change.model {
             body.insert("model".into(), json!(model));
@@ -1033,33 +1029,7 @@ impl DreamPage {
         if let Some(effort) = change.effort {
             body.insert("effort".into(), json!(effort));
         }
-        run(
-            &self.runtime,
-            async move { parse::<Config>(api.server_send(reqwest::Method::PUT, &["dream", "config"], Some(Value::Object(body)), 20).await) },
-            window,
-            cx,
-            move |this, result, window, cx| {
-                this.busy.remove("config");
-                match result {
-                    Ok(config) => {
-                        if let Some(slot) = this.slot_now(machine.as_deref()) {
-                            // A máquina que sonha mudou com a gravação no ar: a resposta traz a anterior.
-                            if this.dreamer_config_mut(slot).map(|c| c.machine.clone()) == chosen {
-                                this.store_config(slot, config);
-                            } else {
-                                this.load(window, cx);
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        this.failed = Some("config".into());
-                        window.push_notification(Notification::error(failure_text(&error)), cx);
-                    }
-                }
-                cx.notify();
-            },
-        );
-        cx.notify();
+        self.act("config".into(), reqwest::Method::PUT, path(&["dream", "config"]), Vec::new(), Some(Value::Object(body)), |_, _, _, _| {}, window, cx);
     }
 
     pub(in crate::app::settings) fn run_now(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1140,7 +1110,8 @@ impl DreamPage {
 
     /// Com todos desligados, a rodada acaba na hora sem ler nada.
     pub(super) fn all_projects_off(&self) -> bool {
-        self.status.as_ref().is_some_and(|s| !s.projects.is_empty() && s.projects.iter().all(|p| !p.enabled))
+        let user_memory = self.dreamer_config().is_some_and(|c| c.user_memory);
+        self.status.as_ref().is_some_and(|s| !s.projects.is_empty() && s.projects.iter().all(|p| !p.enabled) && (s.private_memory || !user_memory))
     }
 
     /// Já leu o estado da máquina que sonha.

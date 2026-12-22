@@ -46,8 +46,8 @@ impl ClaudePick {
         let models: Vec<ClaudeModel> = serde_json::from_value(models.clone()).ok().filter(|m: &Vec<ClaudeModel>| !m.is_empty())?;
         // O que saiu da lista é versão fixa e aceita qualquer nível.
         let current = models.iter().find(|m| m.id == model).cloned().unwrap_or_else(|| ClaudeModel {
-            id: model.to_owned(), name: model.to_owned(), latest: false,
-            efforts: ["low", "medium", "high", "xhigh", "max"].map(str::to_owned).to_vec(),
+            id: model.to_owned(), name: crate::status::model_label(model), latest: false,
+            efforts: crate::app::create::choices::CLAUDE_EFFORTS.map(str::to_owned).to_vec(),
         });
         Some(Self { models, current, effort: effort.map(str::to_owned), default })
     }
@@ -165,7 +165,6 @@ impl Config {
                 let id = item.get("id").and_then(Value::as_str)?;
                 let label = match (item.get("name").and_then(Value::as_str), item.get("latest").and_then(Value::as_bool)) {
                     (Some(name), Some(true)) => format!("{name} · {}", tr("memory_page_model_follows")),
-                    (Some(name), Some(false)) => name.to_owned(),
                     _ => item.get("label").and_then(Value::as_str).unwrap_or(id).to_owned(),
                 };
                 Some((id.to_owned(), label))
@@ -654,6 +653,6 @@ mod tests {
         assert_eq!((change.model.as_deref(), change.effort.as_deref()), (Some("claude-haiku-4-5"), Some("")));
 
         let gone = ClaudePick::new(&models, "claude-opus-4-1", None, "sonnet").unwrap();
-        assert_eq!((gone.current.name.as_str(), gone.current.latest), ("claude-opus-4-1", false));
+        assert_eq!((gone.current.name.as_str(), gone.current.latest), ("Opus 4.1", false));
     }
 }

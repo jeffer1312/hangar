@@ -23,7 +23,7 @@ it('modelo do Claude: servidor antigo fica sem a escolha, e trocar de modelo só
   expect(claudeModelPatch(options, 'sonnet', 'high')).toEqual({ model: 'sonnet' });
   expect(claudeModelPatch(options, 'claude-haiku-4-5', 'high')).toEqual({ model: 'claude-haiku-4-5', effort: '' });
   expect(claudeModelPatch(options, 'claude-haiku-4-5', null)).toEqual({ model: 'claude-haiku-4-5' });
-  expect(claudeModelOf(options, 'claude-opus-4-1')).toMatchObject({ name: 'claude-opus-4-1', latest: false });
+  expect(claudeModelOf(options, 'claude-opus-4-1')).toMatchObject({ name: 'Opus 4.1', latest: false });
 });
 
 it('confere a ativação, recusa o servidor antigo e envia a revisão correta ao salvar', async () => {

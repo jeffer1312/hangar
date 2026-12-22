@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { CLAUDE_EFFORTS_ALL, claudeModelOf, claudeModelPatch, type MemoryModelOption } from '@hangar/core';
+import { claudeModelOf, claudeModelPatch, type MemoryModelOption } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { effortLabel } from '../pills/pills';
 import { ChoiceSheet, type useSheet } from './MemorySheets';
@@ -36,7 +36,7 @@ export function ClaudeModelSheet({ options, model, effort, modelTitle, effortTit
   if (!picker.value) return null;
   const shared = { open: picker.open, onClose: picker.close, onGone: picker.gone };
   if (picker.value === 'effort') {
-    const levels = CLAUDE_EFFORTS_ALL.filter((level) => claudeModelOf(options, model).efforts?.includes(level));
+    const levels = claudeModelOf(options, model).efforts ?? [];
     return <ChoiceSheet {...shared} title={effortTitle}
       options={['', ...levels].map((id) => ({ id, title: id ? effortLabel(id) : m.mobile_memory_effort_default(), selected: id === (effort ?? '') }))}
       onPick={(id) => onChange({ effort: id })} />;

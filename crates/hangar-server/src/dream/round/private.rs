@@ -912,7 +912,7 @@ async fn run_via_dream_payer(
     .private();
     let payer = run::Payer::new(auth, &fallback)
         .observed(&recorder)
-        .organizing(&ctx.config.model, crate::memory::claude_models::accepted_effort(ctx.st, &ctx.config.model, ctx.config.effort.as_deref()));
+        .organizing(&ctx.config.model, ctx.effort());
     let result = run::review::analyze_full(reading.sources, reading.catalog, tmp.path(), &payer, cap, model).await;
     let spent = payer.spent();
     super::charge(ctx, state, &spent);

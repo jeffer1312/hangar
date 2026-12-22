@@ -6,6 +6,8 @@ import * as m from './paraglide/messages';
 import type { MemorySync, SyncCommand } from './memorySync';
 import { checkedTeamStatus, teamCommand, type TeamBinding, type TeamRequest, type TeamStatus } from './memoryTeam';
 import type { Server } from './servers';
+import { EFFORT_LEVELS } from './sessionOptions';
+import { rotuloModelo } from './statusline';
 import type { AggSession } from './types';
 
 export type SummaryMode = 'manual' | 'session' | 'api' | 'dream_api' | 'openrouter'
@@ -59,15 +61,13 @@ export interface MemoryConfigChange {
   first_prompt?: boolean;
 }
 
-export const CLAUDE_EFFORTS_ALL: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-
 /** Servidor antigo manda só `id` e `label`, e também não guarda o esforço. */
 export const hasClaudeVersions = (options: readonly MemoryModelOption[] | undefined): options is MemoryModelOption[] =>
   !!options?.some((o) => o.latest !== undefined);
 
 /** O modelo gravado; o que saiu da lista é versão fixa e aceita qualquer nível. */
 export const claudeModelOf = (options: readonly MemoryModelOption[], id: string): MemoryModelOption =>
-  options.find((o) => o.id === id) ?? { id, label: id, name: id, latest: false, efforts: [...CLAUDE_EFFORTS_ALL] };
+  options.find((o) => o.id === id) ?? { id, label: rotuloModelo(id), name: rotuloModelo(id), latest: false, efforts: [...EFFORT_LEVELS.claude] };
 
 /** Trocar o modelo devolve ao padrão (`''`) o esforço que o novo não aceita. */
 export function claudeModelPatch(options: readonly MemoryModelOption[], id: string, effort: string | null | undefined): { model: string; effort?: string } {

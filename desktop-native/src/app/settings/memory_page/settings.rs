@@ -247,7 +247,7 @@ pub(super) fn claude_selects(id: &'static str, pick: &ClaudePick, disabled: bool
     // O gravado pode ser um nível que este modelo não aceita: escolher o padrão ainda precisa limpá-lo.
     let saved = pick.effort.clone().unwrap_or_default();
     let active = pick.effort.clone().filter(|e| levels.contains(e)).unwrap_or_default();
-    let name = |level: &str| if level.is_empty() { tr("memory_page_effort_default") } else { tr_shared(&format!("reasoning_level_{level}"), &[]) };
+    let name = |level: &str| if level.is_empty() { tr("memory_page_effort_default") } else { crate::app::controls::effort_label(level) };
     let label = if levels.is_empty() { tr("memory_page_effort_unsupported") } else { name(&active) };
     let effort = select(SharedString::from(format!("{id}-effort")), label, disabled || (levels.is_empty() && saved.is_empty()))
         .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {

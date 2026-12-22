@@ -75,8 +75,9 @@ export function MemoryPage() {
               onDream={() => {
                 const dreamer = d.dreamer;
                 if (!dreamer) return;
-                // Com todos desligados, a rodada acabaria na hora sem ler nada.
-                if (d.status?.projects.length && !d.status.projects.some((x) => x.enabled)) { toast.erro(m.mobile_memory_dream_needs_project()); return; }
+                // Com todos desligados, a rodada acabaria na hora sem ler nada; só o arquivo global de preferências ainda rende uma.
+                const preferences = !d.status?.private_memory && d.config?.user_memory;
+                if (d.status?.projects.length && !d.status.projects.some((x) => x.enabled) && !preferences) { toast.erro(m.mobile_memory_dream_needs_project()); return; }
                 void d.act(() => startDream(dreamer));
               }} />
             <MemoryHow open={!howHidden} onHide={() => { setHidden(true); toast.passive(m.mobile_memory_how_hidden()); }} onLayout={(y) => { howY.current = y; }} />

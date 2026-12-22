@@ -41,6 +41,9 @@ struct Stamp {
     /// apagá-lo nas outras.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     choices: Option<Choices>,
+    /// Fica no `EFFORT_FILE`: a versão anterior do Hangar recusaria o campo aqui.
+    #[serde(skip)]
+    effort: Option<String>,
 }
 
 impl Stamp {
@@ -100,57 +103,49 @@ struct EffortStamp {
     effort: String,
 }
 
-impl EffortStamp {
-    fn version(&self) -> (i64, &str) {
-        (self.stamp, &self.origin)
-    }
-}
-
-fn read_efforts(hangar_dir: &Path) -> Vec<EffortStamp> {
-    read_replaced(&hangar_dir.join("memory").join(EFFORT_FILE))
-        .ok()
-        .and_then(|data| serde_json::from_slice(&data).ok())
-        .unwrap_or_default()
-}
-
 /// O esforço que veio com esta versão das escolhas; `None` quando ela veio sem ele.
 fn read_effort(hangar_dir: &Path, version: (i64, &str)) -> Option<String> {
-    read_efforts(hangar_dir)
+    let data = read_replaced(&hangar_dir.join("memory").join(EFFORT_FILE)).ok()?;
+    let saved: Vec<EffortStamp> = serde_json::from_slice(&data).ok()?;
+    saved
         .into_iter()
-        .find(|saved| saved.version() == version)
-        .map(|saved| saved.effort)
-}
-
-/// Chamar antes de gravar o carimbo. O da versão vigente fica junto: se o carimbo novo não chegar ao disco,
-/// ela continua com o esforço dela.
-fn write_effort(hangar_dir: &Path, version: (i64, &str), effort: Option<String>) -> Result<(), Error> {
-    let Some(effort) = effort else { return Ok(()) };
-    let dir = hangar_dir.join("memory");
-    std::fs::create_dir_all(&dir)?;
-    let current = read(hangar_dir)?;
-    let mut saved = read_efforts(hangar_dir);
-    saved.retain(|e| e.version() == current.version() && e.version() != version);
-    saved.push(EffortStamp {
-        stamp: version.0,
-        origin: version.1.to_owned(),
-        effort,
-    });
-    let data = serde_json::to_vec(&saved).map_err(|_| Error::Invalid)?;
-    Ok(atomic_write(&dir.join(EFFORT_FILE), &data)?)
+        .find(|e| (e.stamp, e.origin.as_str()) == version)
+        .map(|e| e.effort)
 }
 
 fn read(hangar_dir: &Path) -> Result<Stamp, Error> {
     let path = hangar_dir.join("memory").join(FILE);
-    match read_replaced(&path) {
-        Ok(data) => serde_json::from_slice(&data).map_err(|_| Error::Unavailable),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Stamp::default()),
-        Err(e) => Err(e.into()),
-    }
+    let mut stamp: Stamp = match read_replaced(&path) {
+        Ok(data) => serde_json::from_slice(&data).map_err(|_| Error::Unavailable)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Stamp::default()),
+        Err(e) => return Err(e.into()),
+    };
+    stamp.effort = read_effort(hangar_dir, stamp.version());
+    Ok(stamp)
 }
 
 fn write(hangar_dir: &Path, value: &Stamp) -> Result<(), Error> {
     let dir = hangar_dir.join("memory");
     std::fs::create_dir_all(&dir)?;
+    let current = read(hangar_dir)?;
+    // O esforço vai antes do carimbo, com o da versão vigente junto: se o carimbo novo não chegar ao
+    // disco, ela continua com o dela.
+    if value.effort.is_some() && (value.version(), &value.effort) != (current.version(), &current.effort) {
+        let kept = (current.version() != value.version()).then_some(&current);
+        let saved: Vec<_> = kept
+            .into_iter()
+            .chain([value])
+            .filter_map(|s| {
+                Some(EffortStamp {
+                    stamp: s.stamp,
+                    origin: s.origin.clone(),
+                    effort: s.effort.clone()?,
+                })
+            })
+            .collect();
+        let data = serde_json::to_vec(&saved).map_err(|_| Error::Invalid)?;
+        atomic_write(&dir.join(EFFORT_FILE), &data)?;
+    }
     let data = serde_json::to_vec(value).map_err(|_| Error::Invalid)?;
     Ok(atomic_write(&dir.join(FILE), &data)?)
 }
@@ -162,7 +157,7 @@ pub(super) fn changed(hangar_dir: &Path, machine: &str, touched: Touched) -> Res
     let local_effort = current.summary_effort.clone().unwrap_or_default();
     let local = Choices::local(current);
     let mut effort = match previous.choices {
-        Some(_) => read_effort(hangar_dir, previous.version()),
+        Some(_) => previous.effort,
         None => Some(local_effort.clone()),
     };
     let mut choices = previous.choices.unwrap_or_else(|| local.clone());
@@ -181,7 +176,6 @@ pub(super) fn changed(hangar_dir: &Path, machine: &str, touched: Touched) -> Res
     }
     let now = chrono::Utc::now().timestamp_millis();
     let stamp = now.max(previous.stamp.saturating_add(1));
-    write_effort(hangar_dir, (stamp, machine), effort)?;
     write(
         hangar_dir,
         &Stamp {
@@ -189,6 +183,7 @@ pub(super) fn changed(hangar_dir: &Path, machine: &str, touched: Touched) -> Res
             origin: machine.to_owned(),
             pushed: BTreeMap::new(),
             choices: Some(choices),
+            effort,
         },
     )
 }
@@ -214,8 +209,8 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
                 origin: st.current_server_id(),
                 pushed: BTreeMap::new(),
                 choices: Some(Choices::local(current)),
+                effort: Some(effort),
             };
-            write_effort(&st.hangar_dir, stamp.version(), Some(effort))?;
             write(&st.hangar_dir, &stamp)?;
         }
         let missing: Vec<_> = peers
@@ -238,7 +233,7 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
             stamp: stamp.stamp,
             origin: stamp.origin.clone(),
             choices,
-            summary_effort: read_effort(&st.hangar_dir, stamp.version()),
+            summary_effort: stamp.effort.clone(),
         };
         (stamp, missing, shared)
     };
@@ -263,8 +258,7 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
     let _choices = st.memory_sync.choices.lock().await;
     let now = read(&st.hangar_dir)?;
     // Ou esta mesma pode ter ganhado o esforço que faltava: a entrega sem ele não conta.
-    let same = now.version() == stamp.version()
-        && read_effort(&st.hangar_dir, now.version()) == shared.summary_effort;
+    let same = (now.version(), &now.effort) == (stamp.version(), &stamp.effort);
     if delivered && same {
         write(&st.hangar_dir, &stamp)?;
     }
@@ -291,7 +285,7 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
     // A mesma versão pode ter chegado antes por uma máquina que não conhece o esforço.
     let completes = version == local.version()
         && shared.summary_effort.is_some()
-        && read_effort(&st.hangar_dir, version).is_none();
+        && local.effort.is_none();
     if version <= local.version() && !completes {
         return Ok(false);
     }
@@ -363,7 +357,6 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
         .then(|| (shared.origin.clone(), shared.stamp))
         .into_iter()
         .collect();
-    write_effort(&st.hangar_dir, (shared.stamp, &shared.origin), shared.summary_effort)?;
     write(
         &st.hangar_dir,
         &Stamp {
@@ -371,6 +364,7 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
             origin: shared.origin,
             pushed,
             choices: Some(shared.choices),
+            effort: shared.summary_effort,
         },
     )?;
     Ok(true)
