@@ -259,7 +259,10 @@ function TourLayer({ step, tag, tip, fresh, waiting, actions, travels = false, o
   useEffect(() => () => { if (scrolling.current) clearTimeout(scrolling.current); }, []);
 
   const { title, body } = tourText(step.id);
-  const visible = settled && !!rect && inBand(rect, bandTop, bandBottom);
+  const bottom = Math.min(H - insets.bottom, bandBottom, keyboardTop ?? H);
+  // Peça maior que a tela: o anel e o balão seguem só o pedaço à mostra.
+  const part = rect && visiblePart(rect, W, Math.max(insets.top, bandTop), bottom);
+  const visible = settled && !!rect && !!part && inBand(rect, bandTop, bandBottom);
   useEffect(() => {
     if (!visible) return;
     onShown?.();
@@ -268,9 +271,6 @@ function TourLayer({ step, tag, tip, fresh, waiting, actions, travels = false, o
 
   // Sem a peça à vista nada escurece: a pessoa rolou para longe, ou ela não coube.
   if (!visible) return null;
-  const bottom = Math.min(H - insets.bottom, bandBottom, keyboardTop ?? H);
-  // Peça maior que a tela: o anel e o balão seguem só o pedaço à mostra.
-  const part = visiblePart(rect, W, Math.max(insets.top, bandTop), bottom) ?? rect;
   const hole = { x: part.x - origin.x - RING, y: part.y - origin.y - RING, w: part.width + RING * 2, h: part.height + RING * 2 };
   const width = Math.min(MAX_WIDTH, W - MARGIN * 2);
   const left = clamp(hole.x + hole.w / 2 - width / 2, MARGIN, W - MARGIN - width);

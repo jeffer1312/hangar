@@ -12,7 +12,13 @@ vi.mock('../../ui/Sheet', () => ({ Sheet: (props: SheetProps) => {
 vi.mock('../../ui/Icon', () => ({ Icon: ({ name }: { name: string }) => React.createElement('i', { 'data-icon': name }) }));
 vi.mock('../../ui/ProviderGlyph', () => ({ ProviderGlyph: () => null }));
 vi.mock('../../ui/haptics', () => ({ haptic: { selection: vi.fn(), light: vi.fn() } }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ canGoBack: () => true }), useIsFocused: () => true, Stack: { Screen: () => null } }));
+vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 72 }));
+vi.mock('expo-blur', () => ({ BlurView: ({ children }: { children: ReactNode }) => children }));
+vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: { children: ReactNode }) => children, isLiquidGlassAvailable: () => false }));
+vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(async () => null), setItemAsync: vi.fn(async () => {}), deleteItemAsync: vi.fn(async () => {}) }));
 import { Picker, ReportSheet } from './CostsVisuals';
+import { Choice } from './ReportUI';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root;
 let node: HTMLDivElement;
@@ -43,6 +49,19 @@ it('escolher marca a opção na hora, pede para a folha fechar e só desmonta de
   await act(async () => sheet().onDismiss());
   expect(native.mounted).toBe(false);
   expect(node.querySelector('[aria-label="Período: 1 dia"]')).toBeTruthy();
+});
+
+it('escolha que fecha a folha só é entregue depois que ela sai, uma vez', async () => {
+  const onChange = vi.fn();
+  await act(async () => root.render(React.createElement(Choice, { label: 'Dia', options: [{ key: '2026-10-01' }, { key: '2026-10-02' }], values: [], max: 1, closeOnSelect: true, onChange })));
+  await press('Dia');
+  await press('Dia: 2026-10-01');
+  await press('Dia: 2026-10-02');
+  expect(sheet().open).toBe(false);
+  expect(onChange).not.toHaveBeenCalled();
+  await act(async () => sheet().onDismiss());
+  expect(onChange).toHaveBeenCalledTimes(1);
+  expect(onChange).toHaveBeenCalledWith(['2026-10-01']);
 });
 
 it('a folha desce com o último conteúdo quando o dado some ao fechar', async () => {

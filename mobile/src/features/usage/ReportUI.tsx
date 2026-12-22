@@ -107,7 +107,7 @@ export function Choice({ label, options, values, onChange, max, closeOnSelect = 
     <ReportSheet open={open} onDismiss={gone}>
       <View style={{ paddingHorizontal: SPACE[4], paddingBottom: SPACE[5], gap: SPACE[2] }}>
         <SheetTitle>{label}</SheetTitle>
-        <ChoiceList label={label} options={options} values={picked ?? values} onChange={closeOnSelect ? (chosen) => { setPicked(chosen); setOpen(false); } : onChange} max={max} />
+        <ChoiceList label={label} options={options} values={picked ?? values} onChange={closeOnSelect ? (chosen) => { if (picked) return; setPicked(chosen); setOpen(false); } : onChange} max={max} />
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: SPACE[2] }}>
           {values.length > 0 ? <Action label={m.uso_limpar()} onPress={() => onChange([])} /> : <View />}
           <Action label={m.native_close()} icon="X" onPress={() => setOpen(false)} />
