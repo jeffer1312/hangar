@@ -1051,7 +1051,7 @@ impl NewSession {
     }
 
     /// A troca por cota vale para a conta Claude da tela sem sessão; motor, retomada e agendamento ficam de fora.
-    fn quota_rule_applies(&self) -> bool {
+    pub(super) fn quota_rule_applies(&self) -> bool {
         self.provider == "claude" && self.engine.is_empty() && self.target().is_none() && !self.scheduled && !self.is_transfer()
     }
 
@@ -1128,19 +1128,6 @@ impl NewSession {
             .child(gpui_kit::StyledText::new(text).with_highlights(highlights))
             .child(Button::new("new-chat-account-force").link().xsmall().label(action)
                 .on_click(cx.listener(move |this, _, window, cx| this.act_on_account_note(forced, window, cx)))))
-    }
-
-    /// O mesmo aviso, compacto: um ponto vermelho ao lado da conta, com o texto ao passar o mouse; o clique faz a ação do link.
-    pub(super) fn render_account_dot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (text, _, forced, action) = self.account_note_parts()?;
-        let tip = format!("{text}\n{action}");
-        Some(div().id("new-chat-account-dot").size(px(16.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(4.))
-            .cursor_pointer().hover(|s| s.bg(theme::hover()))
-            .role(Role::Button).aria_label(tip.clone())
-            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, window, cx| this.act_on_account_note(forced, window, cx)))
-            .child(div().size(px(6.)).rounded_full().bg(theme::danger()))
-            .into_any_element())
     }
 
     /// Cota lida com a janela de sessão ou de semana cheia e ainda não renovada.
