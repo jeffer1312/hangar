@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { minuteOfDay, nightEnd } from '@hangar/core';
-import { DAY_MIN, dialPoint, dialSpan, minutesAhead, turnArc } from './dial';
+import { DAY_MIN, minuteOfDay, nightEnd } from '@hangar/core';
+import { dialPoint, dialSpan, minutesAhead, turnArc } from './dial';
 
 /** O ponto do anel num minuto do dia, a partir do centro. */
 const touch = (minute: number) => dialPoint(minute / DAY_MIN, 0, 94);

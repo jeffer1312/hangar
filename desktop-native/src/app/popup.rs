@@ -248,8 +248,8 @@ impl Hangar {
         if self.health_open { return Some(Floating::Health); }
         // O modo noite também: a lua mora na barra do topo.
         if self.night.open { return Some(Floating::Night); }
-        if self.machines_tray.open && appearance::get().navigation.tabs() && !page && self.costs.view.is_none()
-            && self.worktrees.view.is_none() && self.reviews.view.is_none() && !self.night_page_open() && !self.main_expanded() { return Some(Floating::Machines); }
+        if self.machines_tray.open && appearance::get().navigation.tabs() && !page && !self.work_page_open()
+            && !self.main_expanded() { return Some(Floating::Machines); }
         // O painel da voz também: a pílula mora na barra do topo. Sem a pílula, não há onde prendê-lo.
         if self.voice.open && (self.voice.enabled || self.voice.call.is_some()) { return Some(Floating::Voice); }
         if let Some(menu) = self.new_chat_folders.get().filter(|_| !page && self.selected.is_none() && self.api.is_some()) {

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use hangar_api::night::NightPr;
 use hangar_api::session::SessionRow;
-use hangar_night::{Event, Finish, Journal, Night, Outcome, Reading, ReportStore};
+use hangar_night::{Event, Finish, Journal, Night, OpenAsk, Outcome, Reading, ReportStore};
 
 use super::asks;
 use crate::groups::link_state::blocking;
@@ -28,18 +28,24 @@ fn headline(markdown: &str) -> Option<String> {
     Some(asks::cut(&line[..end]))
 }
 
-async fn pr_of(st: &Arc<AppState>, row: &SessionRow) -> Option<NightPr> {
+async fn pr_of(row: &SessionRow) -> Option<NightPr> {
     let dir = row.git_cwd.as_deref().or(row.worktree_path.as_deref()).or(row.cwd.as_deref()).filter(|dir| !dir.is_empty())?;
-    tokio::time::timeout(PR_DEADLINE, crate::reviews::latest(st, dir)).await.ok().flatten()
+    tokio::time::timeout(PR_DEADLINE, crate::reviews::latest(dir)).await.ok().flatten()
 }
 
-async fn snapshot(st: &Arc<AppState>, night: &Night, key: String, row: SessionRow, noted: bool) -> Finish {
-    let open = asks::open(&row).map(|(id, _)| id);
-    let mut outcome = outcome(&row, night.started_at, open.is_some());
+async fn snapshot(night: &Night, key: String, row: SessionRow, noted: bool, known: Option<asks::Ask>) -> Finish {
+    let asked = asks::open(&row);
+    let mut outcome = outcome(&row, night.started_at, asked.is_some());
     if matches!(outcome, Outcome::Finished(_)) && let Some(line) = asks::last_reply(&row).await.ok().flatten().as_deref().and_then(headline) {
         outcome = Outcome::Finished(line);
     }
-    let pr = if noted || matches!(outcome, Outcome::Finished(_)) { pr_of(st, &row).await } else { None };
+    let known = known.filter(|ask| asked.as_ref().is_some_and(|(id, _)| ask.id == *id));
+    let open = match asked.filter(|_| !known.as_ref().is_some_and(|ask| ask.answered)) {
+        Some((id, what)) => Some(OpenAsk { id, what: what.key().to_owned(), detail: asks::detail(&row, &what).await,
+            since: known.map_or(night.ends_at, |ask| ask.since) }),
+        None => None,
+    };
+    let pr = if noted || matches!(outcome, Outcome::Finished(_)) { pr_of(&row).await } else { None };
     Finish { can_merge: night.of(&key).can_merge, name: row.name, key, outcome, pr, open }
 }
 
@@ -48,7 +54,11 @@ pub(super) async fn finish(st: &Arc<AppState>, night: &Night) -> Result<(), Stri
     let at = super::home(st);
     let events: Vec<Event> = blocking({ let (at, id) = (at.clone(), night.id.clone()); move || Journal::new(&at, &id).events() }).await.map_err(|e| e.to_string())?;
     let members = super::keyed(st, &rows).await.into_iter().filter(|(key, row)| super::mine(row) && !night.of(key).excluded)
-        .map(|(key, row)| { let noted = events.iter().any(|event| event.key == key); snapshot(st, night, key, row, noted) });
+        .map(|(key, row)| {
+            let noted = events.iter().any(|event| event.key == key);
+            let known = super::lock(&st.night.asks).get(&key).cloned();
+            snapshot(night, key, row, noted, known)
+        });
     let sessions = futures_util::future::join_all(members).await;
     let _changing = st.night.changing.lock().await;
     let ended = night.clone();
@@ -89,6 +99,22 @@ mod tests {
         assert_eq!(outcome(&done, 60.0, false), Outcome::Quiet);
         assert_eq!(outcome(&done, 40.0, true), Outcome::Quiet);
         assert_eq!(outcome(&row(json!({"name": "a", "state": "working"})), 40.0, false), Outcome::Working);
+    }
+
+    #[tokio::test]
+    async fn a_question_opened_just_before_the_end_reaches_the_report_unless_the_mode_answered_it() {
+        let night = Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 100.0, notify: false, sessions: Default::default() };
+        let row: SessionRow = serde_json::from_value(json!({"name": "a", "state": "awaiting_input", "interaction_id": "p1", "question": "Rodar?"})).unwrap();
+        let ask = |answered| asks::Ask { id: "p1".into(), since: 40.0, wait: 120.0, tries: 0, settled: answered, answered, recommended: false,
+            what: asks::What::Owner("permission") };
+        let mut found = Vec::new();
+        for known in [None, Some(ask(false)), Some(ask(true))] {
+            let session = snapshot(&night, "k".into(), row.clone(), false, known).await;
+            let report = hangar_night::build(&night, &[], &[session], night.ends_at);
+            found.push(report.waiting.into_iter().map(|w| (w.kind, w.detail, w.at)).collect::<Vec<_>>());
+        }
+        let line = |at| vec![("permission".to_owned(), "Rodar?".to_owned(), at)];
+        assert_eq!(found, [line(100.0), line(40.0), Vec::new()]);
     }
 
     #[test]

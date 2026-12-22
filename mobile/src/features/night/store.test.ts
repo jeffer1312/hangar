@@ -18,7 +18,7 @@ const view = (more: Partial<NightView> = {}): NightView => ({ on: false, id: nul
   sessions: [{ name: 'trabalho', included: true, can_merge: false, deadline: null, recommended: false }], unseen: null, closing: false, ...more });
 const lit = (start: Pick<NightStart, 'id' | 'ends_at'>) => view({ on: true, id: start.id, started_at: NOW, ends_at: start.ends_at });
 const report = (id: string, more: Partial<NightReport> = {}): NightReport =>
-  ({ id, started_at: NOW, ended_at: END, seen: false, sessions: 1, waiting: [], choices: [], finished: [], working: [], ...more });
+  ({ id, started_at: NOW, ended_at: END, seen: false, waiting: [], choices: [], finished: [], working: [], ...more });
 const machine = (id: string) => useNight.getState().machines.find((item) => item.serverId === id);
 /** Os pedidos de ligar, por máquina, na ordem. */
 const starts = () => h.startNight.mock.calls.map(([to, start]) => ({ to: (to as Server).id, start: start as NightStart }));
@@ -130,14 +130,23 @@ describe('relatório', () => {
     h.getNightReports.mockImplementation(async () => [report('n-1')]);
     await loadNightReports();
     const action: NightAction = { action: 'authorize', id: 'n-1', item: 'w1' };
-    h.actOnNight.mockResolvedValue(report('n-1', { sessions: 7 }));
+    h.actOnNight.mockResolvedValue(report('n-1', { ended_at: END + 60 }));
     expect(await actNight('b', action)).toBe(true);
     expect(h.actOnNight.mock.calls.map(([to]) => (to as Server).id)).toEqual(['b']);
-    expect(useNight.getState().reports.b[0].sessions).toBe(7);
-    expect(useNight.getState().reports.a[0].sessions).toBe(1);
+    expect(useNight.getState().reports.b[0].ended_at).toBe(END + 60);
+    expect(useNight.getState().reports.a[0].ended_at).toBe(END);
     h.actOnNight.mockRejectedValue(refusal(409, 'a sessão não existe mais'));
     expect(await actNight('b', { ...action, item: 'w2' })).toBe(false);
-    expect(useNight.getState().acts[nightActKey('b', 'w2')]).toEqual({ state: 'failed', error: 'a sessão não existe mais' });
+    expect(useNight.getState().acts[nightActKey('b', 'n-1', 'w2')]).toEqual({ state: 'failed', error: 'a sessão não existe mais' });
+  });
+
+  it('autorizar um item não vale para o de mesmo número em outra noite', async () => {
+    h.actOnNight.mockResolvedValue({ ok: true });
+    await actNight('a', { action: 'authorize', id: 'n-1', item: 'w1' });
+    expect(useNight.getState().acts[nightActKey('a', 'n-1', 'w1')]).toEqual({ state: 'done' });
+    expect(useNight.getState().acts[nightActKey('a', 'n-2', 'w1')]).toBeUndefined();
+    expect(await actNight('a', { action: 'authorize', id: 'n-2', item: 'w1' })).toBe(true);
+    expect(h.actOnNight.mock.calls.map(([, action]) => (action as NightAction).id)).toEqual(['n-1', 'n-2']);
   });
 
   it('trocar com o modo ligado devolve só o aceite e não mexe nos relatórios', async () => {
@@ -150,7 +159,7 @@ describe('relatório', () => {
 
   it('máquina que saiu do app diz isso em vez de sumir com o toque', async () => {
     expect(await actNight('sumiu', { action: 'authorize', id: 'n-1', item: 'w1' })).toBe(false);
-    expect(useNight.getState().acts[nightActKey('sumiu', 'w1')]).toEqual({ state: 'failed', error: m.chat_servidor_removido() });
+    expect(useNight.getState().acts[nightActKey('sumiu', 'n-1', 'w1')]).toEqual({ state: 'failed', error: m.chat_servidor_removido() });
   });
 
   it('visto vai a todas as máquinas da noite', async () => {

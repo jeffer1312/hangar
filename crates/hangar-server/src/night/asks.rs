@@ -2,7 +2,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hangar_api::chat::ChatKind;
 use hangar_api::night::NightChoice;
 use hangar_api::session::SessionRow;
 use hangar_night::{Event, Journal, Kind, Night};
@@ -31,6 +30,11 @@ pub(super) enum What {
     Owner(&'static str),
 }
 
+impl What {
+    /// O `kind` do relatório quando a pergunta fica para o dono.
+    pub(super) fn key(&self) -> &'static str { if let Self::Owner(what) = self { what } else { "question" } }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Ask {
     pub id: String,
@@ -39,6 +43,8 @@ pub(super) struct Ask {
     pub tries: u8,
     /// Já respondida ou anotada: espera sair da lista.
     pub settled: bool,
+    /// O modo respondeu: não espera o dono, mesmo que a lista ainda a mostre.
+    pub answered: bool,
     pub recommended: bool,
     pub what: What,
 }
@@ -82,7 +88,7 @@ pub(super) fn parts(form: &Value) -> Vec<Part> {
         let multi = q["multiSelect"] == true;
         let marked: Vec<usize> = if multi {
             options.iter().enumerate().filter(|(_, label)| hangar_night::marked(label)).map(|(i, _)| i).collect()
-        } else { hangar_night::pick(options.iter().map(String::as_str)).map(|pick| pick.index).into_iter().collect() };
+        } else { hangar_night::pick(options.iter().map(String::as_str)).into_iter().collect() };
         let labels: Vec<&str> = marked.iter().map(|i| options[*i].as_str()).collect();
         let body = if marked.is_empty() { json!({"kind": "text", "value": hangar_night::DECIDE, "type_index": options.len()}) }
             else { json!({"kind": "option", "indices": marked, "multi": multi, "labels": labels}) };
@@ -109,9 +115,7 @@ fn asked(markdown: &str) -> String {
 pub(super) async fn last_reply(row: &SessionRow) -> std::io::Result<Option<String>> {
     let Some(provider) = crate::transcript::Provider::parse(&row.provider) else { return Ok(None) };
     let Some(jsonl) = row.jsonl.clone().filter(|jsonl| !jsonl.is_empty()).map(PathBuf::from) else { return Ok(None) };
-    blocking(move || Ok(crate::list::reply::tail_events(provider, &jsonl, None)?.into_iter().rev()
-        .find(|(_, event)| event.kind == ChatKind::AssistantMsg && event.text.as_deref().is_some_and(|text| !text.is_empty()))
-        .and_then(|(_, event)| event.text))).await
+    blocking(move || crate::list::reply::last_reply_text(provider, &jsonl)).await
 }
 
 /// O que a pergunta em letras responde: as recomendadas, ou a sessão decide.
@@ -157,7 +161,7 @@ pub(super) async fn answer(st: &Arc<AppState>, night: &Night, key: &str, row: &S
         What::Letters => {
             let text = last_reply(row).await.map_err(|_| "night_reply_unreadable")?.ok_or("night_reply_missing")?;
             let (reply, choice) = lettered(&text);
-            crate::auto_continue::send_text(st, &row.name, &reply).await?;
+            crate::session_write::input::send_text(st, &row.name, &reply).await?;
             vec![choice]
         }
     };
@@ -236,7 +240,7 @@ mod tests {
 
     #[test]
     fn an_ask_is_due_at_its_hour_and_each_refusal_delays_the_next_try() {
-        let ask = Ask { id: "q".into(), since: 100.0, wait: WAIT, tries: 0, settled: false, recommended: true, what: What::Letters };
+        let ask = Ask { id: "q".into(), since: 100.0, wait: WAIT, tries: 0, settled: false, answered: false, recommended: true, what: What::Letters };
         assert!(!ask.due(219.0) && ask.due(220.0));
         let refused = Ask { tries: 1, ..ask.clone() };
         assert!(!refused.due(249.0) && refused.due(250.0));

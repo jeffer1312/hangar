@@ -5,11 +5,11 @@ import Animated, { Easing, useAnimatedProps, useAnimatedReaction, useReducedMoti
 import { scheduleOnRN } from 'react-native-worklets';
 import Svg, { Circle, G, Path, Text as SvgText } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { NIGHT_STEP_MIN, nightDuration } from '@hangar/core';
+import { DAY_MIN, NIGHT_STEP_MIN, nightDuration } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { haptic } from '../../ui/haptics';
 import { useSettingsColors } from '../config/colors';
-import { DAY_MIN, DIAL_BOX, DIAL_CENTER, DIAL_RADIUS, dialPoint, dialSpan, minutesAhead, turnArc } from './dial';
+import { DIAL_BOX, DIAL_CENTER, DIAL_RADIUS, dialPoint, dialSpan, minutesAhead, turnArc } from './dial';
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
@@ -110,8 +110,6 @@ export function NightDial({ size, now, start, end, on, seconds, onStep, onCommit
 
   const start24 = dialPoint(start / DAY_MIN, DIAL_CENTER, DIAL_RADIUS);
   const duration = glides && gliding !== null ? nightDuration(gliding * 60) : seconds === null ? '—' : nightDuration(seconds);
-  // "faltam 3 h 46": a palavra vai em cima ou embaixo do número, conforme o idioma.
-  const [above, below] = on && seconds !== null ? m.night_left({ time: '|' }).split('|').map((part) => part.trim()) : ['', ''];
   const adjustable = !!onAdjust && end !== null;
   const face = (
     <View style={[styles.box, { width: size, height: size }]} accessible accessibilityRole={adjustable ? 'adjustable' : 'image'}
@@ -131,9 +129,8 @@ export function NightDial({ size, now, start, end, on, seconds, onStep, onCommit
         {end !== null ? <AnimatedCircle animatedProps={tip} r={5} fill={theme.ink.onAccent} /> : null}
       </Svg>
       <View style={styles.center} pointerEvents="none">
-        {above ? <Text style={[styles.word, { color: c.muted }]} maxFontSizeMultiplier={FONT_CAP}>{above}</Text> : null}
+        {on && seconds !== null ? <Text style={[styles.word, { color: c.muted }]} maxFontSizeMultiplier={FONT_CAP}>{m.night_left_label()}</Text> : null}
         <Text style={[styles.duration, { color: c.text }]} maxFontSizeMultiplier={FONT_CAP}>{duration}</Text>
-        {below ? <Text style={[styles.word, { color: c.muted }]} maxFontSizeMultiplier={FONT_CAP}>{below}</Text> : null}
       </View>
     </View>
   );

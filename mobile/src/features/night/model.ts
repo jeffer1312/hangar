@@ -76,7 +76,7 @@ export function nightSessionsLabel(rows: readonly NightRow[]): string {
 }
 export function nightMergeLabel(rows: readonly NightRow[]): string {
   const count = rows.filter((row) => row.canMerge).length;
-  return count ? String(count) : m.night_can_merge_none();
+  return count ? String(count) : m.night_sessions_none();
 }
 
 /** Prazo da pergunta aberta de uma sessão, já no relógio do aparelho. */

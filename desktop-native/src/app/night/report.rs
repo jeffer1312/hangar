@@ -97,6 +97,7 @@ impl Hangar {
         let mut before: HashMap<String, Vec<NightReport>> = self.night.reports.drain(..).map(|shelf| (shelf.key, shelf.list)).collect();
         self.night.reports = sources.iter().map(|(key, label, _)| Shelf { key: key.clone(), label: label.clone(), loading: true, error: None,
             list: before.remove(key).unwrap_or_default() }).collect();
+        self.night.join_reports();
         for (key, _, api) in sources {
             let answer = spawn_request(&self.runtime, async move { api.server_read(&["night", "reports"], &[], 15).await.and_then(decode::<Vec<NightReport>>) });
             cx.spawn(async move |this, cx| {
@@ -114,6 +115,7 @@ impl Hangar {
             shelf.loading = false;
             match answer { Ok(list) => shelf.list = list, Err(error) => shelf.error = Some(failure_text(&error)) }
         }
+        self.night.join_reports();
         self.night_mark_seen(key, cx);
         cx.notify();
     }
@@ -126,7 +128,7 @@ impl Hangar {
         report.seen = true;
         if let Some(view) = self.night.machines.iter_mut().find(|machine| machine.key == key).and_then(|machine| machine.view.as_mut())
             && view.unseen.as_ref() == Some(&id) { view.unseen = None; }
-        let (Some(api), Ok(body)) = (self.night_api(key), serde_json::to_value(NightAction::Seen { id })) else { return };
+        let (Some(api), Ok(body)) = (self.worktree_api(key), serde_json::to_value(NightAction::Seen { id })) else { return };
         let answer = spawn_request(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["night", "reports"], Some(body), 15).await });
         let key = key.to_owned();
         cx.spawn(async move |this, cx| {
@@ -139,14 +141,12 @@ impl Hangar {
         }).detach();
     }
 
-    /// A conexão de uma máquina da noite; convite e máquina de terceiro não têm.
-    pub(super) fn night_api(&self, key: &str) -> Option<Api> { self.worktree_sources().into_iter().find(|(server, _, _)| server == key).map(|(_, _, api)| api) }
-
     /// Autorizar ou trocar, na máquina dona do item; a resposta traz o relatório já com a mudança.
-    pub(super) fn night_act(&mut self, server: String, item: String, action: NightAction, cx: &mut Context<Self>) {
-        let key = (server, item);
+    pub(super) fn night_act(&mut self, server: String, action: NightAction, cx: &mut Context<Self>) {
+        let (NightAction::Authorize { id, item } | NightAction::Change { id, item, .. }) = &action else { return };
+        let key = (server, id.clone(), item.clone());
         if self.night.acting.get(&key) == Some(&Acting::Busy) { return; }
-        let (Some(api), Ok(body)) = (self.night_api(&key.0), serde_json::to_value(&action)) else {
+        let (Some(api), Ok(body)) = (self.worktree_api(&key.0), serde_json::to_value(&action)) else {
             self.night.acting.insert(key, Acting::Failed(tr_shared("night_machine_offline", &[])));
             self.night_item_changed(cx);
             return;
@@ -171,7 +171,10 @@ impl Hangar {
     fn night_report_updated(&mut self, key: &str, value: Value) {
         let Ok(report) = decode::<NightReport>(value) else { return };
         let old = self.night.reports.iter_mut().find(|shelf| shelf.key == key).and_then(|shelf| shelf.list.iter_mut().find(|r| r.id == report.id));
-        if let Some(old) = old { *old = report; }
+        if let Some(old) = old {
+            *old = report;
+            self.night.join_reports();
+        }
     }
 
     /// O item aparece na página e na nota da conversa.
@@ -195,7 +198,8 @@ impl Hangar {
     }
 
     pub(in crate::app) fn render_night(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let nights = calc::join(self.night.reports.iter().map(|shelf| (shelf.key.as_str(), shelf.list.as_slice())));
+        // Sai do estado durante o desenho, que pega `self` inteiro, e volta em seguida.
+        let nights = std::mem::take(&mut self.night.nights);
         let loading = self.night.reports.iter().any(|shelf| shelf.loading);
         let failed: Vec<String> = self.night.reports.iter()
             .filter_map(|shelf| Some(tr_shared("night_failed_on", &[("server", &shelf.label), ("error", shelf.error.as_ref()?)]))).collect();
@@ -203,6 +207,7 @@ impl Hangar {
             Some(Page::Night(id)) => (tr_shared("night_title", &[]), nights.iter().find(|night| night.id == id).map(|night| self.render_night_report(night, window, cx))),
             _ => (tr_shared("night_history", &[]), (!nights.is_empty()).then(|| self.render_night_list(&nights, cx))),
         };
+        self.night.nights = nights;
         let header = self.costs_header(title, |this, window, cx| this.night_back(window, cx), Vec::new(), cx);
         let retry = cx.listener(|this, _: &ClickEvent, _, cx| { this.load_night_reports(cx); cx.notify(); });
         // O que falhou numa máquina não esconde a noite das outras.
@@ -256,7 +261,7 @@ impl Hangar {
 
         // O que acabou de ser autorizado fica à vista, com a confirmação.
         let waiting: Vec<Div> = night.waiting.iter()
-            .filter(|on| !on.item.resolved || self.night.acting.get(&(on.server.clone(), on.item.id.clone())) == Some(&Acting::Done))
+            .filter(|on| !on.item.resolved || self.night.acting(&on.server, &night.id, &on.item.id) == Some(&Acting::Done))
             .map(|on| self.render_night_waiting(&night.id, on, cx)).collect();
         let choices: Vec<Div> = night.choices.iter().map(|on| self.render_night_choice(&night.id, on, cx)).collect();
         let finished: Vec<Div> = night.finished.iter().enumerate().map(|(at, on)| {
@@ -280,7 +285,7 @@ impl Hangar {
 
     fn render_night_waiting(&self, report: &str, on: &On<NightWaiting>, cx: &mut Context<Self>) -> Div {
         let (item, server) = (&on.item, &on.server);
-        let acting = self.night.acting.get(&(server.clone(), item.id.clone()));
+        let acting = self.night.acting(server, report, &item.id);
         let element = format!("{server}-{}", item.id);
         let mut actions = Vec::new();
         if item.resolved {
@@ -292,7 +297,7 @@ impl Hangar {
             let busy = acting == Some(&Acting::Busy);
             actions.push(night_button(SharedString::from(format!("night-go-{element}")), label, true, !busy, cx).loading(busy)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.night_act(target.clone(), id.clone(), NightAction::Authorize { id: report.clone(), item: id.clone() }, cx);
+                    this.night_act(target.clone(), NightAction::Authorize { id: report.clone(), item: id.clone() }, cx);
                 })).into_any_element());
         }
         let (target, key, session) = (server.clone(), item.key.clone(), item.session.clone());
@@ -305,7 +310,7 @@ impl Hangar {
 
     fn render_night_choice(&self, report: &str, on: &On<NightChoice>, cx: &mut Context<Self>) -> Div {
         let (item, server) = (&on.item, &on.server);
-        let acting = self.night.acting.get(&(server.clone(), item.id.clone()));
+        let acting = self.night.acting(server, report, &item.id);
         let when = local(item.at).map(|at| calc::clock(&at)).unwrap_or_default();
         let followed = match calc::followed(item) {
             // A resposta sai na cor de destaque, depois do rótulo.

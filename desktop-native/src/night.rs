@@ -11,7 +11,7 @@ const MAX: u32 = 12 * 60;
 const DAY: u32 = 24 * 60;
 const DEFAULT_END: u32 = 6 * 60;
 
-fn base36(mut n: u64) -> String {
+pub(crate) fn base36(mut n: u128) -> String {
     let mut digits = Vec::new();
     loop {
         digits.push(b"0123456789abcdefghijklmnopqrstuvwxyz"[(n % 36) as usize] as char);
@@ -22,7 +22,7 @@ fn base36(mut n: u64) -> String {
 }
 
 /// O mesmo id em todas as máquinas da noite; vira nome de arquivo no servidor.
-pub fn new_id(now_ms: u64, random: u32) -> String { format!("n-{}-{:0>7}", base36(now_ms), base36(random.into())) }
+pub fn new_id(now_ms: u64, random: u32) -> String { format!("n-{}-{:0>7}", base36(now_ms.into()), base36(random.into())) }
 
 /// Minuto do dia no ponto tocado do mostrador: meia-noite em cima, sentido do relógio, de 5 em 5.
 pub fn dial_minute(dx: f32, dy: f32) -> u32 {
@@ -74,12 +74,6 @@ pub fn duration(seconds: f64) -> String {
         (h, 0) => tr_shared("night_duration_h", &[("h", &h.to_string())]),
         (h, m) => tr_shared("night_duration_hm", &[("h", &h.to_string()), ("m", &format!("{m:02}"))]),
     }
-}
-
-/// "1:48" do que falta para a pergunta seguir sozinha.
-pub fn countdown(seconds: f64) -> String {
-    let left = seconds.ceil().max(0.) as u64;
-    format!("{}:{:02}", left / 60, left % 60)
 }
 
 /// "22 de dezembro".
@@ -285,7 +279,6 @@ mod tests {
     #[test]
     fn times_are_written_for_people() {
         crate::i18n::english_in_this_thread(false);
-        assert_eq!((countdown(108.), countdown(4.2), countdown(-3.)), ("1:48".to_owned(), "0:05".to_owned(), "0:00".to_owned()));
         assert_eq!([duration(380. * 60.), duration(3. * 3600.), duration(50. * 60.), duration(-5.)].map(|t| t.chars().filter(char::is_ascii_digit).collect::<String>()),
             ["620", "3", "50", "0"].map(str::to_owned));
         let today = at(21, 0, 0).date_naive();

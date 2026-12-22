@@ -2,13 +2,13 @@ import { useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, SectionList, Switch, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { fold } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { superficie } from '../../theme/superficie';
-import { useServers } from '../../stores/servers';
 import { useSettingsColors } from '../config/colors';
-import { NightFailures, NightTop } from './NightParts';
+import { NightFailures, NightLink, NightTop, useServerLabel } from './NightParts';
 import { nightRows, type NightRow } from './model';
 import { editNightSession, refreshNight, useNight } from './store';
 
@@ -22,16 +22,16 @@ export function NightSessions({ onBack }: { onBack: () => void }) {
   const machines = useNight((s) => s.machines);
   const edits = useNight((s) => s.edits);
   const failures = useNight((s) => s.failures);
-  const servers = useServers((s) => s.servers);
+  const labelOf = useServerLabel();
   const [query, setQuery] = useState('');
-  const wanted = query.trim().toLocaleLowerCase();
+  const wanted = fold(query.trim());
   const sections = useMemo(() => machines.flatMap((machine): Section[] => {
-    const label = servers.find((server) => server.id === machine.serverId)?.label ?? machine.serverId;
+    const label = labelOf(machine.serverId);
     // Fora do ar e desatualizada estão em Máquinas; aqui só a que respondeu com erro diz por que não tem sessões.
     if (machine.status === 'failed') return wanted ? [] : [{ serverId: machine.serverId, label, error: machine.error, data: [] }];
-    const data = nightRows(machine, edits).filter((row) => row.name.toLocaleLowerCase().includes(wanted));
+    const data = nightRows(machine, edits).filter((row) => fold(row.name).includes(wanted));
     return data.length ? [{ serverId: machine.serverId, label, error: null, data }] : [];
-  }), [machines, edits, servers, wanted]);
+  }), [machines, edits, labelOf, wanted]);
   const reading = machines.some((machine) => machine.status === 'reading');
   const surface = superficie(theme, 0.8);
 
@@ -62,9 +62,7 @@ export function NightSessions({ onBack }: { onBack: () => void }) {
         renderSectionFooter={({ section }) => section.error ? (
           <View style={styles.failed}>
             <Text style={[styles.failedText, { color: theme.tokens.status.warning }]}>{section.error}</Text>
-            <Pressable onPress={() => void refreshNight()} style={styles.retry} accessibilityRole="button">
-              <Text style={[styles.retryText, { color: c.accentText }]}>{m.lista_tentar_novamente()}</Text>
-            </Pressable>
+            <NightLink label={m.lista_tentar_novamente()} onPress={() => void refreshNight()} />
           </View>
         ) : null}
         renderItem={({ item, index, section }) => (
@@ -73,9 +71,7 @@ export function NightSessions({ onBack }: { onBack: () => void }) {
         ListEmptyComponent={reading ? <View style={styles.empty}><ActivityIndicator color={c.faint} /><Text style={[styles.emptyText, { color: c.muted }]}>{m.comum_carregando()}</Text></View>
           : <View style={styles.empty}>
             <Text style={[styles.emptyText, { color: c.muted }]}>{m.night_pick_empty()}</Text>
-            {query ? <Pressable onPress={() => setQuery('')} style={styles.retry} accessibilityRole="button">
-              <Text style={[styles.retryText, { color: c.accentText }]}>{m.lista_filtro_limpar()}</Text>
-            </Pressable> : null}
+            {query ? <NightLink label={m.lista_filtro_limpar()} onPress={() => setQuery('')} /> : null}
           </View>}
         ListFooterComponent={<View style={styles.footer}>
           <Text style={[styles.hint, { color: c.faint }]}>{m.night_new_sessions_hint()}</Text>
@@ -128,8 +124,6 @@ const styles = StyleSheet.create((theme) => ({
   outside: { fontSize: theme.base.text.xxs },
   failed: { gap: theme.base.space[1], paddingHorizontal: theme.base.space[1] },
   failedText: { fontSize: theme.base.text.xs },
-  retry: { minHeight: 44, alignSelf: 'center', justifyContent: 'center', paddingHorizontal: theme.base.space[3] },
-  retryText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
   empty: { alignItems: 'center', gap: theme.base.space[2], paddingVertical: theme.base.space[8] },
   emptyText: { fontSize: theme.base.text.sm, textAlign: 'center' },
   footer: { gap: theme.base.space[3], paddingTop: theme.base.space[3], paddingHorizontal: theme.base.space[1] },

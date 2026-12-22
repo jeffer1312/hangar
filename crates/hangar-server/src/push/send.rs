@@ -614,10 +614,8 @@ impl Sender {
         let (me, session) = (self.clone(), session.to_owned());
         tokio::spawn(async move {
             let held = || me.st.diag.report("rust.push_gate_failed", &session, "push_gate_invalid", what);
-            if !matches!(out.opens, Some(Opens::Night { .. })) {
-                let home = me.st.accounts.env.home.clone();
-                if tokio::task::spawn_blocking(move || crate::night::active(&home, crate::state::monitor::wall_now())).await.unwrap_or(false) { return; }
-            }
+            // O aviso do fim da noite passa: o estado já foi limpo quando ele sai.
+            if crate::night::holds_notices(&me.st, &session).await { return; }
             let dir = me.dir();
             let Ok(Ok(prefs)) = tokio::task::spawn_blocking(move || store::prefs(&dir)).await else { return held() };
             let quiet = store::in_quiet_hours(&prefs, chrono::Local::now().time());

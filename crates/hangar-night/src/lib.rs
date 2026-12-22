@@ -6,8 +6,10 @@ mod choice;
 mod report;
 mod store;
 
-pub use choice::{Pick, lettered, marked, pick};
-pub use report::{Finish, Outcome, build};
+use std::path::Path;
+
+pub use choice::{lettered, marked, pick};
+pub use report::{Finish, OpenAsk, Outcome, build};
 pub use store::{Event, Journal, Kind, Member, Night, Reading, ReportStore, member, read, valid_id};
 
 /// O dono volta antes disto: limite do mostrador e do pedido.
@@ -22,6 +24,18 @@ recomendada (ou a mais segura e fácil de desfazer) e diga na resposta final o q
 abra o PR e acompanhe CI e revisão. {merge} Esperam por ele: reiniciar ou atualizar o servidor, abrir janela ou programa na tela, \
 apagar arquivo, branch ou dado, push forçado, build EAS, mensagem em nome dele, produção, senha ou token, mudança de escopo e tela \
 sem mock aprovado. Se esbarrar num desses, não procure outro caminho: anote e siga com outra parte.")
+}
+
+/// Anota a ação barrada no diário da noite; `false` quando a linha não foi gravada.
+pub fn block(home: &Path, night: &Night, (key, member): (String, Member), what: &str, detail: String, now: f64) -> bool {
+    let event = Event { at: now, key, session: member.name, kind: Kind::Blocked { what: what.to_owned(), detail } };
+    Journal::new(home, &night.id).append(&event).is_ok()
+}
+
+/// O que a sessão lê na recusa, depois do motivo de quem barrou.
+pub fn refusal(why: &str, noted: bool) -> String {
+    let noted = if noted { "Já está anotado no relatório da volta" } else { "NÃO consegui anotar no relatório: diga isto na sua resposta final" };
+    format!("{why}. {noted}. Não procure outro caminho: siga com uma parte do trabalho que não dependa disto.")
 }
 
 /// O que a sessão lê quando a pergunta dela não tem opção recomendada.

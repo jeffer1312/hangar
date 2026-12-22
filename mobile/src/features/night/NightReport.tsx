@@ -8,6 +8,7 @@ import { Icon } from '../../ui/Icon';
 import { useSettingsColors } from '../config/colors';
 import { NightCard, NightChoiceCard, NightFinishedCard, NightWaitingCard } from './NightItems';
 import { NightPage, useNights } from './NightPage';
+import { NightLink } from './NightParts';
 import { NightRing, useNightTones } from './NightRing';
 import { nightDates } from './model';
 import { markNightOpened } from './opened';
@@ -19,7 +20,7 @@ const LIST_TITLE: Record<NightListKind, () => string> = { waiting: m.night_waiti
 /** O que a pessoa acabou de autorizar continua na tela, dizendo "Autorizado". */
 function useOpenWaiting(night: NightJoined | undefined) {
   const acts = useNight((s) => s.acts);
-  return (night?.waiting ?? []).filter((item) => !item.resolved || acts[nightActKey(item.serverId, item.id)]?.state === 'done');
+  return night ? night.waiting.filter((item) => !item.resolved || acts[nightActKey(item.serverId, night.id, item.id)]?.state === 'done') : [];
 }
 
 /** "Bom dia": o resumo da noite. Sem `id`, a mais nova. */
@@ -69,12 +70,10 @@ export function NightReport({ id }: { id: string | null }) {
         </NightCard>
         {waiting.length ? <>
           <Text style={[styles.section, { color: c.text }]} accessibilityRole="header">{m.night_start_here()}</Text>
-          {waiting.map((item) => <NightWaitingCard key={nightActKey(item.serverId, item.id)} night={night.id} item={item} many={night.serverIds.length > 1} />)}
+          {waiting.map((item) => <NightWaitingCard key={nightActKey(item.serverId, night.id, item.id)} night={night.id} item={item} many={night.serverIds.length > 1} />)}
         </> : <Text style={[styles.quiet, { color: c.muted }]}>{m.night_nothing_waiting()}</Text>}
         {night.working.length ? <Text style={[styles.quiet, { color: c.faint }]}>{m.night_still_working({ names: night.working.map((item) => item.session).join(', ') })}</Text> : null}
-        <Pressable onPress={() => router.push('/night-history' as never)} style={styles.history} accessibilityRole="button">
-          <Text style={[styles.historyText, { color: c.accentText }]}>{m.night_history()}</Text>
-        </Pressable>
+        <NightLink label={m.night_history()} onPress={() => router.push('/night-history' as never)} />
       </> : null}
     </NightPage>
   );
@@ -89,9 +88,9 @@ export function NightList({ id, kind }: { id: string; kind: NightListKind }) {
   return (
     <NightPage title={LIST_TITLE[kind]()} ready={!!night} loading={loading} empty={m.night_history_empty()}>
       {!night ? null : kind === 'waiting'
-        ? waiting.length ? waiting.map((item) => <NightWaitingCard key={nightActKey(item.serverId, item.id)} night={night.id} item={item} many={many} />)
+        ? waiting.length ? waiting.map((item) => <NightWaitingCard key={nightActKey(item.serverId, night.id, item.id)} night={night.id} item={item} many={many} />)
           : <Nothing text={m.night_nothing_waiting()} />
-        : kind === 'choices' ? night.choices.map((item) => <NightChoiceCard key={nightActKey(item.serverId, item.id)} night={night.id} item={item} many={many} />)
+        : kind === 'choices' ? night.choices.map((item) => <NightChoiceCard key={nightActKey(item.serverId, night.id, item.id)} night={night.id} item={item} many={many} />)
           : night.finished.map((item, index) => <NightFinishedCard key={`${item.serverId}:${index}`} item={item} many={many} />)}
     </NightPage>
   );
@@ -133,6 +132,4 @@ const styles = StyleSheet.create((theme) => ({
   lineCount: { fontSize: theme.base.text.sm, fontVariant: ['tabular-nums'] },
   section: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, marginTop: theme.base.space[2] },
   quiet: { fontSize: theme.base.text.xs },
-  history: { minHeight: 44, alignSelf: 'center', justifyContent: 'center', paddingHorizontal: theme.base.space[3] },
-  historyText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
 }));

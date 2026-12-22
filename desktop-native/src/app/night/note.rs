@@ -50,13 +50,13 @@ impl Hangar {
     pub(in crate::app) fn render_night_note(&self, event: &ChatEvent, cx: &mut Context<Self>) -> AnyElement {
         let Some((report, choice)) = choice_of(event) else { return div().into_any_element() };
         let server = self.open_server();
-        let acting = self.night.acting.get(&(server.clone(), choice.id.clone()));
+        let acting = self.night.acting(&server, &report, &choice.id);
         let (what, how) = note_text(&choice);
         let failed = match acting { Some(Acting::Failed(why)) => Some(why.clone()), _ => None };
         let busy = acting == Some(&Acting::Busy);
         // Na sessão de convite a troca não é minha: a nota fica só para ler.
         let mine = self.night.machine(&server).is_some();
-        let change = mine.then(|| Button::new(SharedString::from(format!("night-note-{}", choice.id))).ghost().xsmall().flex_shrink_0().loading(busy).disabled(busy)
+        let change = mine.then(|| Button::new(SharedString::from(format!("night-note-{report}-{}", choice.id))).ghost().xsmall().flex_shrink_0().loading(busy).disabled(busy)
             .accessibility_label(tr_shared("night_change", &[]))
             .child(div().text_size(px(13.5)).text_color(theme::accent_text()).child(tr_shared("night_change", &[])))
             .on_click(cx.listener(move |this, _, window, cx| this.open_night_change(server.clone(), report.clone(), choice.clone(), window, cx))));
@@ -112,21 +112,23 @@ impl Hangar {
             tr_shared("night_change_send", &[]), None, |dialog| dialog, move |_, cx| {
                 let Some(answer) = chosen(&options, picked.get(), &typed.borrow()) else { return false };
                 let action = NightAction::Change { id: report.clone(), item: choice.id.clone(), answer };
-                let _ = weak.update(cx, |this, cx| this.night_act(server.clone(), choice.id.clone(), action, cx));
+                let _ = weak.update(cx, |this, cx| this.night_act(server.clone(), action, cx));
                 true
             });
     }
 
     /// A contagem acima da pergunta aberta. `ask` diz qual é a pergunta: numa nova o prazo guardado ainda é o da anterior.
-    pub(in crate::app) fn night_countdown(&mut self, server: &str, name: &str, ask: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// `area` é onde ela está desenhada, a única que o relógio redesenha.
+    pub(in crate::app) fn night_countdown(&mut self, server: &str, name: &str, ask: &str, area: panes::Area, window: &mut Window, cx: &mut Context<Self>)
+        -> Option<AnyElement> {
         let machine = self.night.machine(server).filter(|machine| machine.on())?;
         let since = self.night.asked.get(ask).copied();
         let Some((left, recommended)) = deadline(machine, name).filter(|_| since.is_some_and(|since| machine.at.is_some_and(|at| at > since))) else {
             if since.is_none() { self.night_asked(ask.to_owned(), window, cx); }
             return None;
         };
-        self.night_tick(cx);
-        let title = tr_shared(if recommended { "night_ask_recommended" } else { "night_ask_decide" }, &[("time", &calc::countdown(left))]);
+        self.night_tick(area, cx);
+        let title = tr_shared(if recommended { "night_ask_recommended" } else { "night_ask_decide" }, &[("time", &crate::audio::clock(left.ceil()))]);
         Some(div().w_full().px(px(14.)).py(px(12.)).rounded(px(12.)).border_1().border_color(theme::accent().opacity(0.35)).bg(theme::accent().opacity(0.08))
             .text_size(px(13.5)).text_color(theme::text())
             .child(div().font_weight(FontWeight::BOLD).font_features(tabular()).text_color(theme::accent_text()).whitespace_normal().child(title))
@@ -145,14 +147,15 @@ impl Hangar {
     }
 
     /// A contagem só anda enquanto está na tela: cada desenho dela marca o segundo seguinte.
-    fn night_tick(&mut self, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.night.ticking, true) { return; }
+    fn night_tick(&mut self, area: panes::Area, cx: &mut Context<Self>) {
+        let waiting = self.night.ticking != panes::AreaSet::NONE;
+        self.night.ticking |= panes::AreaSet::from_area(area);
+        if waiting { return; }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             let _ = this.update(cx, |this, cx| {
-                this.night.ticking = false;
-                this.redraw(panes::Area::Bottom, cx);
-                this.redraw(panes::Area::Side, cx);
+                let marked = std::mem::take(&mut this.night.ticking);
+                for area in [panes::Area::Bottom, panes::Area::Side] { if marked.contains(area) { this.redraw(area, cx); } }
             });
         }).detach();
     }

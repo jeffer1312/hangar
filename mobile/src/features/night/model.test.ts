@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { NightSession, NightView } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { nextSkew, nightDates, nightDayLabel, nightDeadline, nightMergeLabel, nightOn, nightOtherOptions, nightRowKey, nightRows, nightSessionsLabel, nightStarts,
+import { nextSkew, nightClosing, nightDates, nightDayLabel, nightDeadline, nightMergeLabel, nightOn, nightOtherOptions, nightRowKey, nightRows, nightSessionsLabel, nightStarts,
   nightTonight, reportToOpen, ringArcs, type NightMachine } from './model';
 
 const NOW = 1_800_000_000;
@@ -53,6 +53,12 @@ describe('relatório que abre sozinho', () => {
   it('espera o modo desligar em todas e o relatório das outras sair', () => {
     expect(reportToOpen([unseen, machine('b', { view: lit() })], [], MS)).toBeNull();
     expect(reportToOpen([unseen, machine('b', { view: view({ closing: true }) })], [], MS)).toBeNull();
+  });
+  it('máquina que caiu ligada, com a hora já passada, ou fechando a noite não segura o relatório', () => {
+    const gone = machine('b', { status: 'offline', view: lit({ ends_at: NOW - 60 }) });
+    const cut = machine('c', { status: 'offline', view: view({ closing: true }) });
+    expect(reportToOpen([unseen, gone, cut], [], MS)).toBe('n-1');
+    expect(nightClosing([cut])).toBe(false);
   });
 });
 

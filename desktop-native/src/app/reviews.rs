@@ -821,11 +821,7 @@ impl Hangar {
 
     pub(super) fn open_reviews(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.connection_dialog { return; }
-        self.close_settings(window, cx);
-        self.close_costs(window, cx);
-        self.close_worktrees(window, cx);
-        self.close_night(window, cx);
-        self.close_mission(window, cx);
+        self.close_pages(window, cx);
         self.close_popups();
         self.command_panel = false;
         self.reviews.view = Some(());
@@ -952,7 +948,7 @@ impl Hangar {
     }
 
     fn open_review_item_with(&mut self, item: &Summary, back: Rc<dyn Fn(&mut Window, &mut App)>, cx: &mut Context<Self>) {
-        let Some(api) = self.worktree_sources().into_iter().find(|(k, _, _)| k == &item.server).map(|(_, _, api)| api) else { return };
+        let Some(api) = self.worktree_api(&item.server) else { return };
         let target = Target::Item { host: item.host.clone(), repo: item.repo.clone(), number: item.number };
         let send = self.review_send_fn(cx);
         let changed = self.review_changed_fn(None, cx);

@@ -1,18 +1,13 @@
 import { describe, expect, test } from 'vitest';
-import { canAuthorize, defaultNightEnd, joinNights, newNightId, nightCountdown, nightDialMinute, nightEnd, type NightReport, type NightWaiting } from './night';
+import { canAuthorize, defaultNightEnd, joinNights, newNightId, nightCountdown, nightEnd, type NightKind, type NightReport, type NightWaiting } from './night';
 
 const at = (h: number, min: number) => new Date(2026, 0, 15, h, min);
 const hours = (from: Date, to: Date) => (to.getTime() - from.getTime()) / 3_600_000;
-const report = (patch: Partial<NightReport>): NightReport => ({ id: 'n-1', started_at: 10, ended_at: 20, seen: false, sessions: 1, waiting: [], choices: [],
+const report = (patch: Partial<NightReport>): NightReport => ({ id: 'n-1', started_at: 10, ended_at: 20, seen: false, waiting: [], choices: [],
   finished: [], working: [], ...patch });
 const waiting = (patch: Partial<NightWaiting>): NightWaiting => ({ id: 'w1', key: 'k', session: 's', kind: 'merge', detail: '', pr: null, at: 1, resolved: false, ...patch });
 
-describe('mostrador', () => {
-  test('meia-noite em cima, 6 h à direita, de 5 em 5 minutos', () => {
-    expect([nightDialMinute(0, -1), nightDialMinute(1, 0), nightDialMinute(0, 1), nightDialMinute(-1, 0)]).toEqual([0, 360, 720, 1080]);
-    expect(nightDialMinute(0.013, -1) % 5).toBe(0);
-  });
-
+describe('hora do fim', () => {
   test('a hora escolhida é a próxima vez que ela chega', () => {
     const end = nightEnd(at(23, 40), 6 * 60);
     expect([end.getDate(), end.getHours(), end.getMinutes()]).toEqual([16, 6, 0]);
@@ -39,13 +34,14 @@ test('o relatório junta as máquinas da mesma noite e guarda de onde veio cada 
     { serverId: 'b', reports: [report({ started_at: 8, waiting: [waiting({ at: 3 })], working: ['x'] })] },
   ]);
   expect(nights.map((n) => n.id)).toEqual(['n-1', 'n-0']);
-  expect(nights[0]).toMatchObject({ started_at: 8, seen: false, sessions: 2, serverIds: ['a', 'b'], working: [{ session: 'x', serverId: 'b' }] });
+  expect(nights[0]).toMatchObject({ started_at: 8, seen: false, serverIds: ['a', 'b'], working: [{ session: 'x', serverId: 'b' }] });
   expect(nights[0].waiting.map((w) => w.serverId)).toEqual(['b', 'a']);
 });
 
 test('só o que o servidor barrou se autoriza pelo relatório', () => {
   expect(canAuthorize(waiting({ kind: 'eas' }))).toBe(true);
   expect(canAuthorize(waiting({ kind: 'permission' }))).toBe(false);
+  expect(canAuthorize(waiting({ kind: 'tipo_novo' as NightKind }))).toBe(false);
   expect(canAuthorize(waiting({ resolved: true }))).toBe(false);
 });
 

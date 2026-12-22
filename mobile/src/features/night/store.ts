@@ -3,7 +3,9 @@
 import { create } from 'zustand';
 import { actOnNight, errorClass, getNight, getNightReports, isMissingRoute, nightEnd, newNightId, ownUpdatableServers, registrarDiag, startNight, stopNight,
   type NightAction, type NightJoined, type NightReport, type NightStart, type NightView, type Server } from '@hangar/core';
+import { errorText } from '../../net/errorText';
 import { useServers } from '../../stores/servers';
+import { errorStatus } from '../assistant/model';
 import { nextSkew, nightOn, nightRowKey, nightStarts, nightTonight, type NightEdits, type NightMachine } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -35,9 +37,7 @@ const { getState: get, setState: set } = useNight;
 const own = () => ownUpdatableServers(useServers.getState().servers);
 const serverOf = (id: string) => own().find((server) => server.id === id);
 
-/** O texto do erro sem o "409: " que o cliente HTTP põe na frente. */
-export const nightErrorText = (error: unknown) =>
-  (error instanceof Error ? error.message : String(error)).replace(/^\d{3}: /, '').trim() || m.erro_desconhecido();
+export const nightErrorText = (error: unknown) => errorText(error).trim() || m.erro_desconhecido();
 
 const patchMachine = (next: NightMachine) => set((state) => ({ machines: state.machines.map((item) => (item.serverId === next.serverId ? next : item)) }));
 const before = (id: string) => get().machines.find((item) => item.serverId === id) ?? null;
@@ -48,8 +48,7 @@ function answered(id: string, view: NightView) {
 }
 function refused(id: string, error: unknown) {
   const old = before(id);
-  const status = (error as { status?: unknown } | null)?.status;
-  const kind = isMissingRoute(error) ? 'old' : typeof status === 'number' ? 'failed' : 'offline';
+  const kind = isMissingRoute(error) ? 'old' : typeof errorStatus(error) === 'number' ? 'failed' : 'offline';
   patchMachine({ serverId: id, status: kind, view: kind === 'offline' ? old?.view ?? null : null, error: nightErrorText(error), skew: old?.skew ?? 0 });
 }
 
@@ -93,7 +92,7 @@ async function send(serverId: string, start: NightStart, failures: NightFailure[
     return true;
   } catch (error) {
     // A recusa (409 da noite anterior ainda fechando, hora inválida) não tira a máquina da lista.
-    if (isMissingRoute(error) || typeof (error as { status?: unknown } | null)?.status !== 'number') refused(serverId, error);
+    if (isMissingRoute(error) || typeof errorStatus(error) !== 'number') refused(serverId, error);
     failures.push({ serverId, error: isMissingRoute(error) ? m.night_machine_outdated() : nightErrorText(error) });
     return false;
   }
@@ -198,10 +197,11 @@ function keepReport(serverId: string, report: NightReport) {
   set((state) => ({ reports: { ...state.reports, [serverId]: (state.reports[serverId] ?? []).map((item) => (item.id === report.id ? report : item)) } }));
 }
 
-export const nightActKey = (serverId: string, item: string) => `${serverId}\n${item}`;
+/** Com a noite na chave: cada relatório numera os itens do começo. */
+export const nightActKey = (serverId: string, night: string, item: string) => `${serverId}\n${night}\n${item}`;
 /** Autoriza ou troca, na máquina dona do item. */
 export async function actNight(serverId: string, action: Exclude<NightAction, { action: 'seen' }>): Promise<boolean> {
-  const key = nightActKey(serverId, action.item);
+  const key = nightActKey(serverId, action.id, action.item);
   const mark = (state: NightActState) => set((all) => ({ acts: { ...all.acts, [key]: state } }));
   if (get().acts[key]?.state === 'sending') return false;
   const server = serverOf(serverId);

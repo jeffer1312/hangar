@@ -11,7 +11,8 @@ mod dial;
 mod note;
 mod popover;
 mod report;
-use dial::{night_button, round_button, tabular};
+use super::chrome::tabular;
+use dial::{night_button, round_button};
 pub(crate) use dial::{Dial, dial_view, pill_face};
 pub(super) use dial::outside_tag;
 pub(super) use note::is_night_choice;
@@ -41,7 +42,12 @@ impl Machine {
         self.view.as_ref().is_some_and(|view| view.on && !view.closing && view.ends_at.is_none_or(|end| self.now() < end + OVERDUE))
     }
 
-    fn closing(&self) -> bool { self.view.as_ref().is_some_and(|view| view.closing) }
+    /// Parou de responder e a hora do fim já passou: a última leitura não segura o relatório nem o Ligar das outras.
+    fn lost(&self) -> bool {
+        self.trouble.is_some() && self.view.as_ref().and_then(|view| view.ends_at).is_some_and(|end| self.now() >= end + OVERDUE)
+    }
+
+    fn closing(&self) -> bool { !self.lost() && self.view.as_ref().is_some_and(|view| view.closing) }
 
     fn ready(&self) -> bool { self.view.is_some() && self.trouble.is_none() }
 
@@ -67,7 +73,7 @@ enum Page { History, Night(String) }
 /// Os relatórios de uma máquina.
 struct Shelf { key: String, label: String, loading: bool, error: Option<String>, list: Vec<NightReport> }
 
-/// Autorizar ou trocar em curso, por máquina e item.
+/// Autorizar ou trocar em curso.
 #[derive(Clone, Debug, PartialEq)]
 enum Acting { Busy, Done, Failed(String) }
 
@@ -111,14 +117,17 @@ pub(super) struct Night {
     /// O anel desenha uma vez por relatório aberto.
     drawn: Option<(String, Instant)>,
     reports: Vec<Shelf>,
+    /// `reports` juntos por noite; refeito quando eles mudam, porque o anel desenha a página a cada quadro.
+    nights: Vec<calc::Joined>,
     reports_seq: u64,
     /// Relatórios que já abriram neste app.
     shown: HashSet<String>,
-    acting: HashMap<(String, String), Acting>,
+    /// Por máquina, relatório e item: o servidor numera os itens de novo em cada relatório.
+    acting: HashMap<(String, String, String), Acting>,
     _change_events: Option<Subscription>,
 
-    /// O relógio da contagem está marcado.
-    ticking: bool,
+    /// As áreas que o relógio da contagem redesenha no segundo seguinte; vazio, ele está parado.
+    ticking: panes::AreaSet,
     /// Quando cada pergunta desta noite apareceu: prazo lido antes disso é de outra.
     asked: HashMap<String, Instant>,
 }
@@ -128,7 +137,26 @@ impl Night {
 
     fn closing(&self) -> bool { self.machines.iter().any(Machine::closing) }
 
-    fn views(&self) -> impl Iterator<Item = &NightView> { self.machines.iter().filter_map(|machine| machine.view.as_ref()) }
+    fn views(&self) -> impl Iterator<Item = &NightView> { self.machines.iter().filter(|machine| !machine.lost()).filter_map(|machine| machine.view.as_ref()) }
+
+    fn acting(&self, server: &str, report: &str, item: &str) -> Option<&Acting> {
+        self.acting.get(&(server.to_owned(), report.to_owned(), item.to_owned()))
+    }
+
+    /// As máquinas da noite em curso. A primeira manda o aviso do fim, e quem já o mandava segue mandando.
+    fn members(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.machines.iter().filter(|machine| machine.on() || self.joining.contains(&machine.key))
+            .map(|machine| machine.key.clone()).collect();
+        keys.sort_by_key(|key| self.holder.as_deref() != Some(key.as_str()));
+        keys
+    }
+
+    /// `key` saiu da noite: se o aviso do fim era dela, ou se não se sabe de quem é, a noite vai de novo às que ficaram.
+    fn hand_over(&mut self, key: &str) {
+        if self.holder.as_deref().is_none_or(|holder| holder == key) { (self.holder, self.dirty) = (None, true); }
+    }
+
+    fn join_reports(&mut self) { self.nights = calc::join(self.reports.iter().map(|shelf| (shelf.key.as_str(), shelf.list.as_slice()))); }
 
     fn machine(&self, key: &str) -> Option<&Machine> { self.machines.iter().find(|machine| machine.key == key) }
 
@@ -351,12 +379,7 @@ impl Hangar {
         // Sem hora de fim não há o que repetir ao servidor: só dá para desligar.
         let Some((id, ends_at)) = self.night.clocked().and_then(|machine| machine.view.as_ref()).and_then(|view| Some((view.id.clone()?, view.ends_at?))) else { return };
         let ends_at = match self.night.minute { Some(_) => self.night.end(&Local::now()).timestamp() as f64, None => ends_at };
-        let joining = self.night.joining.clone();
-        let holder = self.night.holder.clone();
-        let mut keys: Vec<String> = self.night.machines.iter().filter(|machine| machine.on() || joining.contains(&machine.key))
-            .map(|machine| machine.key.clone()).collect();
-        // Quem já mandava o aviso do fim segue mandando.
-        keys.sort_by_key(|key| holder.as_deref() != Some(key.as_str()));
+        let keys = self.night.members();
         self.night_send(id, ends_at, keys, window, cx);
     }
 
@@ -397,7 +420,10 @@ impl Hangar {
         });
         cx.spawn_in(window, async move |this, cx| {
             let answers = answers.await.unwrap_or_default();
-            let _ = this.update_in(cx, |this, window, cx| this.night_answered(answers, false, window, cx));
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(key) = &only && answers.iter().any(|(_, answer)| answer.is_ok()) { this.night.hand_over(key); }
+                this.night_answered(answers, false, window, cx);
+            });
         }).detach();
     }
 
@@ -509,6 +535,46 @@ mod tests {
         assert!(machine("a", NightView { on: true, ..Default::default() }).on());
         assert!(!machine("a", NightView { on: true, ends_at: Some(100.), now: 100. + OVERDUE, ..Default::default() }).on());
         assert!(!machine("a", NightView { on: true, closing: true, ..running(vec![]) }).on());
+    }
+
+    #[test]
+    fn a_machine_lost_during_the_night_does_not_hold_the_report_nor_the_next_night() {
+        let ready = machine("b", NightView { unseen: Some("n-1".into()), ..Default::default() });
+        for closing in [false, true] {
+            let view = NightView { on: !closing, closing, now: 4000. + OVERDUE, ..running(vec![]) };
+            let mut night = Night { machines: vec![machine("a", view), machine("b", ready.view.clone().unwrap())], ..Default::default() };
+            assert_eq!(calc::to_open(night.views(), &night.shown), None, "respondendo, ela ainda segura");
+            night.machines[0].trouble = Some(Trouble::Offline);
+            assert_eq!(calc::to_open(night.views(), &night.shown).as_deref(), Some("n-1"));
+            assert!(!night.closing() && !night.on());
+            night.machines[0].view.as_mut().unwrap().now = 3000.;
+            assert_eq!(calc::to_open(night.views(), &night.shown), None, "antes do fim a queda não encerra a noite");
+        }
+    }
+
+    #[test]
+    fn the_end_notice_passes_on_when_its_machine_leaves() {
+        let night = |holder: Option<&str>| Night { machines: vec![machine("a", running(vec![])), machine("b", running(vec![])), machine("c", running(vec![]))],
+            holder: holder.map(str::to_owned), ..Default::default() };
+        assert_eq!(night(Some("b")).members(), ["b", "a", "c"], "a primeira é a que avisa");
+        for holder in [Some("a"), None] {
+            let mut night = night(holder);
+            night.machines[0].view = Some(NightView::default());
+            night.hand_over("a");
+            assert!(night.dirty && night.on(), "a noite vai de novo às que ficaram");
+            assert_eq!(night.members(), ["b", "c"]);
+        }
+        let mut other = night(Some("b"));
+        other.hand_over("a");
+        assert!(!other.dirty && other.holder.as_deref() == Some("b"));
+    }
+
+    #[test]
+    fn the_same_item_number_in_another_report_is_another_item() {
+        let mut night = Night::default();
+        night.acting.insert(("a".into(), "n-1".into(), "w1".into()), Acting::Done);
+        assert_eq!(night.acting("a", "n-1", "w1"), Some(&Acting::Done));
+        assert!(night.acting("a", "n-2", "w1").is_none() && night.acting("b", "n-1", "w1").is_none());
     }
 
     #[test]

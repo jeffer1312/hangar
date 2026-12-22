@@ -38,6 +38,8 @@ pub const INTEGRATIONS_INDEX: &str = "integrations-index.json";
 pub const INTEGRATIONS_SENT: &str = "integrations-sent";
 /// `~/.hangar/<NIGHT_SENT>/<session_id>.json`: a regra do modo noite que cada conversa Claude já recebeu.
 pub const NIGHT_SENT: &str = "night-sent";
+/// As pastas do que já foi enviado a cada conversa: somem ao recomeçar o contexto e quando a conversa morre.
+pub const SENT_FOLDERS: [&str; 3] = [ROSTER, INTEGRATIONS_SENT, NIGHT_SENT];
 
 pub fn is_mode(name: &str) -> bool {
     MODES.contains(&name)
@@ -70,6 +72,11 @@ impl Context {
     /// O valor não vazio: o `os.environ.get(x) or …` do Python.
     pub fn var(&self, key: &str) -> Option<&str> {
         self.vars.get(key).map(String::as_str).filter(|value| !value.is_empty())
+    }
+
+    /// A chave de registro desta sessão, que não muda no rename.
+    pub fn session_key(&self) -> Option<&str> {
+        self.var("CP_SESSION_KEY").or_else(|| self.var("HANGAR_CANO_KEY"))
     }
 
     /// Pasta base dos marcadores: `CLAUDE_CONFIG_DIR` não vazio, senão `~/.claude`.

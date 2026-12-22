@@ -7,7 +7,7 @@ use serde_json::Value;
 
 /// Campos de um MR para a lista e o chip.
 const FRAGMENT: &str = r#"fragment mr on MergeRequest {
-  iid title webUrl draft sourceBranch targetBranch conflicts detailedMergeStatus approved approvalsLeft
+  iid title webUrl draft state sourceBranch targetBranch conflicts detailedMergeStatus approved approvalsLeft
   resolvableDiscussionsCount resolvedDiscussionsCount headPipeline { status } project { fullPath } sourceProject { fullPath }
   author { username }
 }"#;
@@ -18,10 +18,10 @@ fn list_query(connection: &str) -> String {
   pageInfo {{ hasNextPage endCursor }} nodes {{ ...mr }} }} }} }}")
 }
 
-/// Os MRs abertos da branch; o do fork certo sai do filtro pelo projeto de origem.
+/// Os MRs da branch, com o filtro de estado posto em `__STATE__`; o do fork certo sai do filtro pelo projeto de origem.
 const BRANCH: &str = r#"query($repo: ID!, $branch: String!) {
   currentUser { username }
-  project(fullPath: $repo) { mergeRequests(sourceBranches: [$branch], state: opened, first: 20) { nodes { ...mr } } }
+  project(fullPath: $repo) { mergeRequests(sourceBranches: [$branch], __STATE__first: 20) { nodes { ...mr } } }
 }"#;
 
 /// Um segmento de caminho da API: tudo fora do não reservado do RFC 3986 vai codificado (a `/` do projeto também).
@@ -66,6 +66,10 @@ fn approval_of(detailed: &str, left: Option<u64>, approved: bool) -> String {
     else { "none" }.into()
 }
 
+fn state_of(raw: &str) -> &'static str {
+    match raw { "merged" => "merged", "closed" | "locked" => "closed", _ => "open" }
+}
+
 fn summary(host: &str, mr: &Value, user: &str) -> Option<Summary> {
     let resolvable = n(mr, "resolvableDiscussionsCount");
     let resolved = n(mr, "resolvedDiscussionsCount");
@@ -83,7 +87,7 @@ fn summary(host: &str, mr: &Value, user: &str) -> Option<Summary> {
         author,
         review_requested: false,
         draft: mr.get("draft").and_then(Value::as_bool).unwrap_or(false),
-        state: "open".into(),
+        state: state_of(s(mr, &["state"])).into(),
         source: s(mr, &["sourceBranch"]).to_owned(),
         source_repo,
         target: s(mr, &["targetBranch"]).to_owned(),
@@ -135,7 +139,7 @@ async fn connection(host: &str, name: &str) -> Result<Vec<Value>, Failure> {
 /// O MR aberto da branch no projeto `repo`, vindo de `source_repo` (o próprio `repo`, ou o fork). Com `merged`, na falta
 /// de um aberto vale o mesclado mais novo.
 pub async fn branch(host: &str, repo: &str, branch: &str, source_repo: &str, merged: bool) -> Result<Option<Summary>, Failure> {
-    let query = if merged { BRANCH.replace("state: opened, ", "") } else { BRANCH.to_owned() };
+    let query = BRANCH.replace("__STATE__", if merged { "" } else { "state: opened, " });
     let data = graphql(host, &query, &[("repo", repo), ("branch", branch)]).await?;
     let user = s(&data, &["currentUser", "username"]).to_owned();
     let found = data.pointer("/project/mergeRequests/nodes").and_then(Value::as_array).into_iter().flatten()
@@ -187,7 +191,7 @@ pub async fn detail(host: &str, repo: &str, iid: u64, viewer: &str) -> Result<De
     activity.truncate(30);
 
     let detailed = s(&mr, &["detailed_merge_status"]).to_ascii_lowercase();
-    let state = match s(&mr, &["state"]) { "merged" => "merged", "closed" | "locked" => "closed", _ => "open" };
+    let state = state_of(s(&mr, &["state"]));
     let by: Vec<String> = approvals.get("approved_by").and_then(Value::as_array).into_iter().flatten()
         .map(|a| s(a, &["user", "username"]).to_owned()).filter(|u| !u.is_empty()).collect();
     let approved_by_me = approvals.get("user_has_approved").and_then(Value::as_bool).unwrap_or(false);
@@ -396,6 +400,16 @@ mod tests {
         assert_eq!(item.open_threads, Some(2));
         assert_eq!(item.pipeline.as_deref(), Some("success"));
         assert!(item.mine);
+    }
+
+    #[test]
+    fn a_branch_search_that_accepts_merged_never_calls_it_open() {
+        assert!(FRAGMENT.split_whitespace().any(|field| field == "state"));
+        let found = |states: &[&str]| model::open_first(states.iter().filter_map(|state|
+            summary("h", &json!({"iid": 1, "state": state, "project": {"fullPath": "a/b"}}), "u"))).map(|mr| mr.state);
+        assert_eq!(found(&["closed", "merged"]).as_deref(), Some("merged"));
+        assert_eq!(found(&["merged", "opened"]).as_deref(), Some("open"));
+        assert_eq!(found(&["closed"]), None);
     }
 
     #[test]

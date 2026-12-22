@@ -600,7 +600,7 @@ impl Hangar {
         sources
     }
 
-    fn worktree_api(&self, server: &str) -> Option<Api> {
+    pub(super) fn worktree_api(&self, server: &str) -> Option<Api> {
         self.worktree_sources().into_iter().find(|(key, _, _)| key == server).map(|(_, _, api)| api)
     }
 
@@ -625,11 +625,7 @@ impl Hangar {
 
     pub(super) fn open_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.connection_dialog { return; }
-        self.close_settings(window, cx);
-        self.close_costs(window, cx);
-        self.close_reviews(window, cx);
-        self.close_night(window, cx);
-        self.close_mission(window, cx);
+        self.close_pages(window, cx);
         self.close_popups();
         self.command_panel = false;
         self.worktrees.view = Some(());

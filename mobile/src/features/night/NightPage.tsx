@@ -1,5 +1,5 @@
 import { useEffect, useMemo, type ReactNode } from 'react';
-import { ActivityIndicator, Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, ScrollView, Text, View } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import type { Edge } from 'react-native-safe-area-context';
@@ -8,7 +8,7 @@ import { joinNights } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Screen } from '../../ui/Screen';
 import { HeaderBack, useGlassHeader } from '../../ui/glassHeader';
-import { NightFailures } from './NightParts';
+import { NightFailures, NightLink } from './NightParts';
 import { loadNightReports, useNight } from './store';
 
 // iOS: o conteúdo rola por baixo do cabeçalho de vidro. Android: a tela começa abaixo dele.
@@ -45,9 +45,7 @@ export function NightPage({ title, ready, loading, empty, children }: { title: s
         ) : failures.length ? null : <View style={styles.state}><Text style={styles.muted}>{empty}</Text></View>}
         {/* Uma máquina fora do ar não esconde o relatório das outras, mas o que é dela falta. */}
         {loading ? null : <NightFailures failures={failures} />}
-        {!loading && failures.length ? <Pressable onPress={() => void loadNightReports()} style={styles.retry} accessibilityRole="button">
-          <Text style={styles.retryText}>{m.lista_tentar_novamente()}</Text>
-        </Pressable> : null}
+        {!loading && failures.length ? <NightLink label={m.lista_tentar_novamente()} onPress={() => void loadNightReports()} /> : null}
       </ScrollView>
     </Screen>
   );
@@ -57,6 +55,4 @@ const styles = StyleSheet.create((theme) => ({
   page: { paddingHorizontal: theme.base.space[4], paddingBottom: theme.base.space[8], gap: theme.base.space[3] },
   state: { alignItems: 'center', gap: theme.base.space[2], paddingVertical: theme.base.space[10] },
   muted: { fontSize: theme.base.text.sm, color: theme.tokens.text.muted, textAlign: 'center' },
-  retry: { minHeight: 44, alignSelf: 'center', justifyContent: 'center', paddingHorizontal: theme.base.space[3] },
-  retryText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium, color: theme.tokens.accent.base },
 }));

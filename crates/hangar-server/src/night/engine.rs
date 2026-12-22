@@ -1,5 +1,4 @@
 //! O relógio do modo: olha as sessões, segue a pergunta que venceu e fecha a noite na hora.
-use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,24 +17,17 @@ const TICK: Duration = Duration::from_secs(5);
 /// Desligado, só confere se o arquivo apareceu; quem liga pela rota acorda na hora.
 const OFF_CHECK: Duration = Duration::from_secs(60);
 const FIRST_LIST: Duration = Duration::from_secs(10);
-/// Quanto a subida espera as sessões voltarem antes de seguir sem elas.
-const RESTORATION_DEADLINE: Duration = Duration::from_secs(300);
 /// A sessão que só pergunta sem recomendada pararia de trabalhar e gastaria a noite em conversa.
 const MAX_DECIDES: u8 = 5;
 
-/// Quantas vezes cada sessão já ouviu "decida você" nesta noite.
-#[derive(Default)]
-struct Decided { night: String, by: HashMap<String, u8> }
-
 pub(crate) fn spawn(st: Arc<AppState>, restoration: crate::startup::Readiness) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let ready = async { st.startup.wait().await; restoration.wait().await; };
-        if tokio::time::timeout(RESTORATION_DEADLINE, ready).await.is_err() {
+        if !crate::startup::restored(&st, &restoration).await {
             tracing::warn!(code = "night_restoration_timeout", "restauro das sessões sem fim; o modo noite segue sem ele");
         }
-        let (mut list, mut decided) = (None, Decided::default());
+        let mut list = None;
         loop {
-            let on = AssertUnwindSafe(round(&st, &mut list, &mut decided)).catch_unwind().await.unwrap_or_else(|_| {
+            let on = AssertUnwindSafe(round(&st, &mut list)).catch_unwind().await.unwrap_or_else(|_| {
                 tracing::error!(code = "night_round_panicked", "modo noite: a rodada caiu; a próxima segue");
                 true
             });
@@ -46,7 +38,7 @@ pub(crate) fn spawn(st: Arc<AppState>, restoration: crate::startup::Readiness) -
 }
 
 /// Uma rodada; `false` com o modo desligado.
-async fn round(st: &Arc<AppState>, list: &mut Option<InternalSubscription>, decided: &mut Decided) -> bool {
+async fn round(st: &Arc<AppState>, list: &mut Option<InternalSubscription>) -> bool {
     let at = super::home(st);
     let night = match blocking(move || Ok(hangar_night::read(&at))).await {
         Ok(Reading::Off) => return false,
@@ -68,10 +60,10 @@ async fn round(st: &Arc<AppState>, list: &mut Option<InternalSubscription>, deci
     let Some(rows) = sub.wait_rows(FIRST_LIST).await else { return true };
     let rows = super::keyed(st, &rows).await;
     remember(st, &night, &rows).await;
-    if decided.night != night.id { *decided = Decided { night: night.id.clone(), by: HashMap::new() }; }
-    super::forget_gone(&mut super::lock(&st.night.asks), &rows.iter().map(|(key, _)| key.as_str()).collect());
+    // A sessão fechada durante a noite sai das perguntas em espera.
+    super::lock(&st.night.asks).retain(|key, _| rows.iter().any(|(found, _)| found == key));
     for (key, row) in rows.iter().filter(|(key, row)| super::mine(row) && !night.of(key).excluded) {
-        follow(st, &night, key, row, decided).await;
+        follow(st, &night, key, row).await;
     }
     true
 }
@@ -88,24 +80,24 @@ async fn remember(st: &AppState, night: &Night, rows: &[(String, SessionRow)]) {
     if let Err(error) = written { tracing::warn!(code = "night_state_write_failed", %error, "modo noite: as sessões novas não foram gravadas"); }
 }
 
-async fn follow(st: &Arc<AppState>, night: &Night, key: &str, row: &SessionRow, decided: &mut Decided) {
+async fn follow(st: &Arc<AppState>, night: &Night, key: &str, row: &SessionRow) {
     let Some((id, what)) = asks::open(row) else { super::lock(&st.night.asks).remove(key); return };
     let known = super::lock(&st.night.asks).get(key).filter(|ask| ask.id == id).cloned();
     let mut ask = match known {
         Some(ask) => ask,
         None => {
             let reply = if what == What::Letters { asks::last_reply(row).await.ok().flatten() } else { None };
-            Ask { id, since: wall_now(), wait: 0.0, tries: 0, settled: false, recommended: asks::has_recommended(&what, reply.as_deref()), what }
+            Ask { id, since: wall_now(), wait: 0.0, tries: 0, settled: false, answered: false, recommended: asks::has_recommended(&what, reply.as_deref()), what }
         }
     };
     ask.wait = asks::wait_of(row, super::lock(&st.night.wrote).contains(&row.name));
     if ask.due(wall_now()) {
-        let tired = !ask.recommended && decided.by.get(key).is_some_and(|n| *n >= MAX_DECIDES);
+        let tired = !ask.recommended && super::lock(&st.night.decided).get(key).is_some_and(|n| *n >= MAX_DECIDES);
         let refused = if tired || matches!(ask.what, What::Owner(_)) { true } else {
             match asks::answer(st, night, key, row, &ask).await {
                 Ok(()) => {
-                    if !ask.recommended { *decided.by.entry(key.to_owned()).or_default() += 1; }
-                    ask.settled = true;
+                    if !ask.recommended { *super::lock(&st.night.decided).entry(key.to_owned()).or_default() += 1; }
+                    (ask.settled, ask.answered) = (true, true);
                     false
                 }
                 Err(code) => {
@@ -116,21 +108,21 @@ async fn follow(st: &Arc<AppState>, night: &Night, key: &str, row: &SessionRow, 
             }
         };
         if refused {
-            let what = if let What::Owner(what) = ask.what { what } else { "question" };
             let detail = asks::detail(row, &ask.what).await;
-            asks::journal(st, night, key, &row.name, Kind::Open { what: what.to_owned(), detail, interaction: ask.id.clone() }).await;
+            asks::journal(st, night, key, &row.name, Kind::Open { what: ask.what.key().to_owned(), detail, interaction: ask.id.clone() }).await;
             ask.settled = true;
         }
     }
     super::lock(&st.night.asks).insert(key.to_owned(), ask);
 }
 
-/// A sessão no meio do turno só leria a regra no pedido seguinte, que ninguém vai fazer.
+/// A sessão no meio do turno só leria a regra no pedido seguinte, que ninguém vai fazer. Todas de uma vez: a entrega lenta
+/// de uma deixaria as outras trabalhando sem a regra.
 pub(super) async fn tell(st: &AppState, busy: Vec<(String, bool)>) {
-    for (name, can_merge) in busy {
+    futures_util::future::join_all(busy.into_iter().map(|(name, can_merge)| async move {
         let text = format!("{}\n\nSiga o que já estava fazendo; se já terminou, não comece trabalho novo.", hangar_night::rule(can_merge));
-        if let Err(code) = crate::auto_continue::send_text(st, &name, &text).await {
+        if let Err(code) = crate::session_write::input::send_text(st, &name, &text).await {
             st.diag.report(super::DIARY, &name, &code, "modo noite: a regra nao chegou a sessao que trabalhava");
         }
-    }
+    })).await;
 }

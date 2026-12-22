@@ -120,9 +120,8 @@ async fn branch(st: &Arc<AppState>, dir: &str, summary_only: bool) -> Response {
 }
 
 /// O PR da branch de uma sessão, aberto ou já mesclado; sem login no provedor ou sem PR, nada.
-pub(crate) async fn latest(st: &Arc<AppState>, dir: &str) -> Option<hangar_api::night::NightPr> {
-    let (_, known) = known(st, false).await.ok()?;
-    let found = hangar_reviews::latest(&known, &hangar_workspace::real(Path::new(dir))).await.ok()?.summary?;
+pub(crate) async fn latest(dir: &str) -> Option<hangar_api::night::NightPr> {
+    let found = hangar_reviews::latest(&hangar_workspace::real(Path::new(dir))).await.ok()?.summary?;
     Some(hangar_api::night::NightPr { number: found.number, state: found.state, pipeline: found.pipeline, url: found.url })
 }
 

@@ -27,6 +27,10 @@ pub fn set_software_gpu(software: bool) { SOFTWARE_GPU.set(software); }
 
 /// Animação pode andar: sem movimento reduzido, com a janela em foco e com desenho por GPU.
 pub fn motion_allowed(cx: &App) -> bool { !cx.reduce_motion() && WINDOW_ACTIVE.get() && !SOFTWARE_GPU.get() }
+
+/// Números com dígitos da mesma largura: o valor que muda não empurra o vizinho.
+pub(crate) fn tabular() -> FontFeatures { FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])) }
+
 /// Resposta que chega antes disso não mostra esqueleto: o espaço fica vazio e a lista entra direto.
 const SKELETON_DELAY: Duration = Duration::from_millis(150);
 

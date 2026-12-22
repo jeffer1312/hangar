@@ -51,6 +51,7 @@ pub fn valid_repo(repo: &str) -> bool {
 }
 
 /// O que se sabe dos repositórios: os hosts com quantos repositórios cada, e as sessões por (host, repo, branch).
+#[derive(Default)]
 pub struct Known {
     hosts: BTreeMap<String, usize>,
     sessions: HashMap<(String, String, String), Vec<String>>,
@@ -156,8 +157,8 @@ pub async fn branch(known: &Known, dir: &Path, summary_only: bool) -> Result<Bra
     find(known, dir, summary_only, false).await
 }
 
-/// Só o resumo, e vale também a revisão já mesclada; a aberta vem antes.
-pub async fn latest(known: &Known, dir: &Path) -> Result<BranchState, Failure> { find(known, dir, true, true).await }
+/// Só o resumo, sem as sessões da branch, e vale também a revisão já mesclada; a aberta vem antes.
+pub async fn latest(dir: &Path) -> Result<BranchState, Failure> { find(&Known::default(), dir, true, true).await }
 
 async fn find(known: &Known, dir: &Path, summary_only: bool, merged: bool) -> Result<BranchState, Failure> {
     let probe = dir.to_path_buf();

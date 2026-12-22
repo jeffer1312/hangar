@@ -35,9 +35,18 @@ pub fn plain_text(text: &str) -> String {
     text.split(is_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-pub(crate) fn tail_events(provider: Provider, jsonl: &Path, queue: Option<PathBuf>) -> io::Result<Vec<(f64, ChatEvent)>> {
+fn tail_events(provider: Provider, jsonl: &Path, queue: Option<PathBuf>) -> io::Result<Vec<(f64, ChatEvent)>> {
     let req = HistoryRequest { provider, jsonl: jsonl.to_owned(), queue, limit: Some(HISTORY_LIMIT), tail_window: TAIL_WINDOW };
     dated_history_capped(&req, MAX_TAIL)
+}
+
+fn is_reply(event: &ChatEvent) -> bool {
+    event.kind == ChatKind::AssistantMsg && event.text.as_deref().is_some_and(|text| !text.is_empty())
+}
+
+/// O texto cru da última resposta, com a marcação que a linha da lista tira.
+pub(crate) fn last_reply_text(provider: Provider, jsonl: &Path) -> io::Result<Option<String>> {
+    Ok(tail_events(provider, jsonl, None)?.into_iter().rev().find(|(_, event)| is_reply(event)).and_then(|(_, event)| event.text))
 }
 
 fn last_event_at(events: &[(f64, ChatEvent)]) -> Option<f64> {
@@ -105,9 +114,7 @@ impl ReplyCache {
                     }
                 };
                 let activity = last_event_at(&events);
-                let found = events
-                    .iter()
-                    .rposition(|(_, ev)| ev.kind == ChatKind::AssistantMsg && ev.text.as_deref().is_some_and(|t| !t.is_empty()));
+                let found = events.iter().rposition(|(_, ev)| is_reply(ev));
                 // Pedido do dono depois da resposta: as letras dela já tiveram resposta (ou deram lugar a outro pedido).
                 let answered = found.is_some_and(|i| events[i + 1..].iter().any(|(_, ev)| ev.kind == ChatKind::UserMsg));
                 let (text, at, awaits) = match found.map(|i| events.swap_remove(i).1) {

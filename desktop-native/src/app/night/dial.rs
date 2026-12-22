@@ -94,9 +94,6 @@ pub(super) fn round_button(id: &'static str, icon: IconName, label: String, cx: 
         .icon(chrome::small_icon(icon, 15., theme::text())).size(px(30.)).rounded_full().flex_shrink_0().accessibility_label(label)
 }
 
-/// Algarismos da mesma largura: a hora e a contagem não dançam.
-pub(super) fn tabular() -> FontFeatures { FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])) }
-
 /// "fora do modo", na linha da sessão que ficou de fora da noite.
 pub(in crate::app) fn outside_tag() -> Div {
     div().flex_shrink_0().text_size(px(11.5)).text_color(theme::faint()).child(tr_shared("night_outside_short", &[]))

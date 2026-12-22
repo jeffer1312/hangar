@@ -230,8 +230,7 @@ fn agy_inject(host: &dyn Host, value: &Value, home: &Path) -> Vec<String> {
         Some("PreInvocation") if value["invocationNum"] == 0 => {
             let prompt = value["lastUserInput"].as_str().unwrap_or_default();
             let context = hangar_agent_hooks::Context::from_process();
-            let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.0;
-            hangar_agent_hooks::nav::hint_for(prompt, &context).into_iter().chain(hangar_agent_hooks::night::rule(&context, now)).collect()
+            hangar_agent_hooks::nav::hint_for(prompt, &context).into_iter().chain(hangar_agent_hooks::night::rule(&context, timestamp())).collect()
         }
         _ => Vec::new(),
     }
@@ -644,11 +643,11 @@ enum Link {
     Nest,
 }
 
-/// Um pedaço do comando, o separador que o encerra e se ele roda num subshell.
+/// Um pedaço do comando, o separador que o encerra e em quantos subshells ele está (0 = no shell de fora).
 struct Piece {
     text: String,
     after: Link,
-    nested: bool,
+    level: usize,
 }
 
 fn segments(command: &str) -> Vec<String> {
@@ -698,7 +697,7 @@ fn pieces(command: &str) -> Vec<Piece> {
                 '&' => Link::Background,
                 _ => Link::Nest,
             };
-            out.push(Piece { text: std::mem::take(&mut buf), after, nested: depth > 0 || backtick });
+            out.push(Piece { text: std::mem::take(&mut buf), after, level: depth + usize::from(backtick) });
             match c {
                 '(' | '$' => depth += 1,
                 ')' => depth = depth.saturating_sub(1),
@@ -711,7 +710,7 @@ fn pieces(command: &str) -> Vec<Piece> {
         buf.push(c);
         i += 1;
     }
-    out.push(Piece { text: buf, after: Link::End, nested: depth > 0 || backtick });
+    out.push(Piece { text: buf, after: Link::End, level: depth + usize::from(backtick) });
     out
 }
 fn tokens(segment: &str) -> Vec<String> {
@@ -890,6 +889,11 @@ fn is_shell(name: &str) -> bool {
 /// O corpo de um heredoc é texto (mensagem, arquivo), salvo quando vai a um shell (`bash <<EOF`): fora
 /// disso sai, e o que vem depois do terminador continua conferido. Here-string (`<<<`) é redirecionamento.
 fn strip_heredocs(command: &str) -> String {
+    strip_heredocs_unless(command, |segment| is_shell(&program(segment)))
+}
+
+/// `feeds_shell`: o comando que recebe o heredoc roda o corpo, que então fica.
+fn strip_heredocs_unless(command: &str, feeds_shell: impl Fn(&str) -> bool) -> String {
     static START: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let start_re = START.get_or_init(|| regex::Regex::new(r#"<<(-?)\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?"#).unwrap());
     let mut text = command.replace("<<<", " < ");
@@ -898,7 +902,7 @@ fn strip_heredocs(command: &str) -> String {
         let whole = caps.get(0).unwrap();
         let (start, end) = (from + whole.start(), from + whole.end());
         let (indented, word) = (!caps[1].is_empty(), caps[2].to_owned());
-        let to_shell = segments(&text[..start]).last().is_some_and(|s| is_shell(&program(s)));
+        let to_shell = segments(&text[..start]).last().is_some_and(|s| feeds_shell(s));
         let body = text[end..].find('\n').map_or(text.len(), |i| end + i + 1);
         let (mut pos, mut after) = (body, text.len());
         while pos < text.len() {
@@ -1140,7 +1144,7 @@ fn reads(secret: &Secret, place: &Place, command: &str, depth: u8, pwsh: bool) -
             moved.cwd = here.target(segment, pwsh);
             // Só o `cd` que roda no shell de fora (sem subshell, pipeline nem fundo) e de que o resto depende leva a pasta.
             let certain = moved.cwd.is_some()
-                && !piece.nested
+                && piece.level == 0
                 && matches!(before, Link::Then | Link::And | Link::Background)
                 && matches!(link_after(index), Link::And | Link::End);
             if certain {
@@ -1594,20 +1598,23 @@ fn answers_draft(command: &str) -> bool {
     })
 }
 
+/// O comando dado a um dos `SHELLS`, já sem aspas: os argumentos do `eval` ou o que segue a opção com `c` (`-c`, `-lc`).
+fn inline_script(name: &str, args: &[String]) -> Option<String> {
+    if name == "eval" {
+        return Some(args.join(" "));
+    }
+    args.iter()
+        .position(|t| t.starts_with('-') && !t.starts_with("--") && t.contains('c'))
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+}
+
 fn dangerous(command: &str, depth: u8) -> Option<String> {
     for segment in segments(command) {
         let words = tokens(&segment);
         let (name, args) = head(&words);
         if SHELLS.contains(&name) && depth < 3 {
-            let script = if name == "eval" {
-                Some(args.join(" "))
-            } else {
-                args.iter()
-                    .position(|t| t.starts_with('-') && !t.starts_with("--") && t.contains('c'))
-                    .and_then(|i| args.get(i + 1))
-                    .cloned()
-            };
-            if let Some(reason) = script.and_then(|script| dangerous(&script, depth + 1)) {
+            if let Some(reason) = inline_script(name, args).and_then(|script| dangerous(&script, depth + 1)) {
                 return Some(reason);
             }
             continue;

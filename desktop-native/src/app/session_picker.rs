@@ -15,8 +15,8 @@ fn incarnation(session: &SessionInfo) -> Option<&str> {
 impl Hangar {
     fn session_numbers_allowed(&self, window: &mut Window, cx: &mut App) -> bool {
         window.is_window_active() && !self.connection_dialog && !window.has_active_dialog(cx)
-            && (self.settings.is_none() || self.settings_live()) && self.costs.view.is_none()
-            && self.worktrees.view.is_none() && self.reviews.view.is_none() && !self.night_page_open() && !self.search.open && self.sidebar.editing.is_none()
+            && (self.settings.is_none() || self.settings_live()) && !self.work_page_open()
+            && !self.search.open && self.sidebar.editing.is_none()
             && !self.keyboard.is_editing() && !self.controls.model_picker_open()
     }
 

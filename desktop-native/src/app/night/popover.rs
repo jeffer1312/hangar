@@ -1,12 +1,13 @@
 //! O popover do modo noite: ligar, o mostrador e as listas de sessões e de máquinas, no lugar do próprio popover.
 use super::*;
+use super::super::accounts::fold;
 use gpui_kit::component::switch::Switch;
 
 const WIDTH: f32 = 360.;
 const DIAL: f32 = 196.;
 
-/// O nome passa na busca, sem diferença de maiúscula.
-fn found(name: &str, query: &str) -> bool { name.to_lowercase().contains(query) }
+/// O nome passa na busca, sem diferença de maiúscula nem de acento; `query` já vem de `fold`.
+fn found(name: &str, query: &str) -> bool { fold(name).contains(query) }
 
 /// A caixa das linhas, e o fio entre elas.
 fn panel_box(rows: Vec<AnyElement>) -> Div {
@@ -200,7 +201,7 @@ impl Hangar {
         let (all, out, merge) = night.counts();
         let sessions = if out == 0 { tr_shared("night_sessions_all", &[]) } else if out == all { tr_shared("night_sessions_none", &[]) }
             else { tr_shared("night_sessions_but", &[("count", &out.to_string())]) };
-        let merge = if merge == 0 { tr_shared("night_can_merge_none", &[]) } else { merge.to_string() };
+        let merge = if merge == 0 { tr_shared("night_sessions_none", &[]) } else { merge.to_string() };
         let joined = night.machines.iter().filter(|machine| night.joins(machine)).count();
         let machines = tr_shared("night_machines_of", &[("on", &joined.to_string()), ("total", &night.machines.len().to_string())]);
         // Antes da primeira resposta não há número a mostrar.
@@ -248,7 +249,7 @@ impl Hangar {
     /// Sessões e Podem mesclar são a mesma lista: a caixa põe a sessão na noite, a chave libera o merge.
     fn render_night_sessions(&mut self, room: f32, cx: &mut Context<Self>) -> Div {
         let night = &self.night;
-        let query = night.search.as_ref().map(|input| input.read(cx).value().trim().to_lowercase()).unwrap_or_default();
+        let query = night.search.as_ref().map(|input| fold(input.read(cx).value().trim())).unwrap_or_default();
         let mut groups: Vec<AnyElement> = Vec::new();
         for machine in night.machines.iter().filter(|machine| night.joins(machine)) {
             let rows: Vec<AnyElement> = machine.sessions().iter().filter(|s| found(&s.name, &query)).map(|session| {
@@ -319,5 +320,6 @@ mod tests {
     fn the_search_finds_a_piece_of_the_name() {
         assert!(found("Billing-Totals", "totals") && found("billing", ""));
         assert!(!found("billing", "docs"));
+        assert!(found("Sessão do site", &fold("SESSAO")) && found("sessao", &fold("sessão")));
     }
 }

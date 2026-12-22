@@ -35,11 +35,11 @@ const SEARCH: &str = r#"query($q: String!, $after: String) {
   search(query: $q, type: ISSUE, first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ...pr } }
 }"#;
 
-/// Os PRs abertos da branch; o do fork certo sai do filtro pelo repositório de origem.
+/// Os PRs da branch nos estados postos em `__STATES__`; o do fork certo sai do filtro pelo repositório de origem.
 const BRANCH: &str = r#"query($owner: String!, $name: String!, $branch: String!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
-    pullRequests(headRefName: $branch, states: [OPEN], first: 20, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ...pr } }
+    pullRequests(headRefName: $branch, states: [__STATES__], first: 20, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ...pr } }
   }
 }"#;
 
@@ -194,7 +194,7 @@ async fn search(host: &str, q: &str) -> Result<Vec<Value>, Failure> {
 /// falta de um aberto vale o mesclado mais novo.
 pub async fn branch(host: &str, repo: &str, branch: &str, source_repo: &str, merged: bool) -> Result<Option<Summary>, Failure> {
     let (owner, name) = owner_name(repo)?;
-    let query = if merged { BRANCH.replace("[OPEN]", "[OPEN, MERGED]") } else { BRANCH.to_owned() };
+    let query = BRANCH.replace("__STATES__", if merged { "OPEN, MERGED" } else { "OPEN" });
     let data = graphql(host, &query, &[Var::Text("owner", owner), Var::Text("name", name), Var::Text("branch", branch)], cli::READ).await?;
     let viewer = s(&data, &["viewer", "login"]).to_owned();
     let found = data.pointer("/repository/pullRequests/nodes").and_then(Value::as_array).into_iter().flatten()
@@ -430,6 +430,9 @@ mod tests {
         assert_eq!(item.open_threads, Some(1));
         assert_eq!(item.conflicts, Some(false));
         assert_eq!((item.source.as_str(), item.target.as_str()), ("feat/x", "main"));
+        let mut merged = pr();
+        merged["state"] = json!("MERGED");
+        assert_eq!((item.state.as_str(), summary("github.com", &merged, "ana").unwrap().state.as_str()), ("open", "merged"));
     }
 
     #[test]

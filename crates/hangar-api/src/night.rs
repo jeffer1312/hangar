@@ -53,8 +53,6 @@ pub struct NightReport {
     pub started_at: f64,
     pub ended_at: f64,
     pub seen: bool,
-    /// Quantas sessões estavam no modo.
-    pub sessions: u32,
     pub waiting: Vec<NightWaiting>,
     pub choices: Vec<NightChoice>,
     pub finished: Vec<NightFinished>,
@@ -81,8 +79,11 @@ pub struct NightWaiting {
 }
 
 impl NightWaiting {
-    /// Pergunta, permissão e senha se respondem na própria sessão; o resto se autoriza no relatório.
-    pub fn can_authorize(&self) -> bool { !self.resolved && !matches!(self.kind.as_str(), "question" | "permission" | "secret" | "mode") }
+    /// Só o tipo desta lista se autoriza no relatório: o desconhecido fica sem botão. Pergunta, permissão e senha se
+    /// respondem na própria sessão.
+    pub fn can_authorize(&self) -> bool {
+        !self.resolved && matches!(self.kind.as_str(), "merge" | "eas" | "delete" | "force_push" | "restart" | "window" | "message" | "vault")
+    }
 }
 
 /// Uma pergunta que seguiu sem o dono.
@@ -125,4 +126,17 @@ pub enum NightAction {
     Seen { id: String },
     Authorize { id: String, item: String },
     Change { id: String, item: String, answer: String },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_known_kinds_are_authorized_from_the_report() {
+        let waiting = |kind: &str| NightWaiting { kind: kind.into(), ..NightWaiting::default() };
+        assert!(waiting("merge").can_authorize() && waiting("vault").can_authorize());
+        for kind in ["question", "permission", "secret", "mode", "tipo_novo", ""] { assert!(!waiting(kind).can_authorize(), "{kind}"); }
+        assert!(!NightWaiting { resolved: true, ..waiting("merge") }.can_authorize());
+    }
 }

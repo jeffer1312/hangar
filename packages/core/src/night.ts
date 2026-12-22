@@ -1,6 +1,7 @@
 // Modo noite (`/api/night`, só do dono): o retrato de cada máquina, ligar, desligar, o relatório da volta e as contas do
 // mostrador. Horas do servidor em segundos desde a época.
 import { apiFetchForServer } from './api';
+import { formatCountdown } from './format';
 import type { Server } from './servers';
 import * as m from './paraglide/messages';
 
@@ -21,7 +22,7 @@ export interface NightWaiting { id: string; key: string; session: string; kind: 
 export interface NightChoice { id: string; key: string; session: string; at: number; question: string; answer: string | null; options: string[]; changed_to: string | null }
 export interface NightFinished { session: string; summary: string; pr: NightPr | null }
 export interface NightReport {
-  id: string; started_at: number; ended_at: number; seen: boolean; sessions: number;
+  id: string; started_at: number; ended_at: number; seen: boolean;
   waiting: NightWaiting[]; choices: NightChoice[]; finished: NightFinished[]; working: string[];
 }
 export type NightAction =
@@ -46,20 +47,11 @@ export const actOnNight = (s: Server, action: NightAction) => post<unknown>(s, '
 
 export const NIGHT_STEP_MIN = 5;
 export const NIGHT_MAX_MIN = 12 * 60;
-const DAY_MIN = 24 * 60;
+export const DAY_MIN = 24 * 60;
 
 /** O mesmo id em todas as máquinas da noite; vira nome de arquivo no servidor. */
 export const newNightId = (now = Date.now(), random = Math.random()) =>
   `n-${now.toString(36)}-${Math.floor(random * 0xffffffff).toString(36).padStart(7, '0')}`;
-
-/** Minuto do dia no ponto tocado do mostrador de 24 h: meia-noite em cima, sentido do relógio, de 5 em 5. */
-export function nightDialMinute(dx: number, dy: number): number {
-  const turn = (Math.atan2(dx, -dy) / (2 * Math.PI) + 1) % 1;
-  return (Math.round((turn * DAY_MIN) / NIGHT_STEP_MIN) * NIGHT_STEP_MIN) % DAY_MIN;
-}
-
-/** Fração da volta (0 a 1) de um minuto do dia no mostrador. */
-export const nightDialTurn = (minute: number) => (((minute % DAY_MIN) + DAY_MIN) % DAY_MIN) / DAY_MIN;
 
 export const minuteOfDay = (date: Date) => date.getHours() * 60 + date.getMinutes();
 
@@ -92,15 +84,12 @@ export function nightDuration(seconds: number): string {
 }
 
 /** "1:48" do que falta para a pergunta seguir sozinha. */
-export function nightCountdown(seconds: number): string {
-  const left = Math.max(0, Math.ceil(seconds));
-  return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
-}
+export const nightCountdown = (seconds: number) => formatCountdown(Math.max(0, Math.ceil(seconds)));
 
 export type OnServer<T> = T & { serverId: string };
 /** A noite inteira: os relatórios das máquinas com o mesmo id, juntos. */
 export interface NightJoined {
-  id: string; started_at: number; ended_at: number; seen: boolean; sessions: number; serverIds: string[];
+  id: string; started_at: number; ended_at: number; seen: boolean; serverIds: string[];
   waiting: OnServer<NightWaiting>[]; choices: OnServer<NightChoice>[]; finished: OnServer<NightFinished>[]; working: OnServer<{ session: string }>[];
 }
 
@@ -110,12 +99,11 @@ export function joinNights(byServer: { serverId: string; reports: NightReport[] 
   for (const { serverId, reports } of byServer) {
     for (const r of reports) {
       const on = <T,>(items: T[]) => items.map((item) => ({ ...item, serverId }));
-      const night = nights.get(r.id) ?? { id: r.id, started_at: r.started_at, ended_at: r.ended_at, seen: true, sessions: 0, serverIds: [],
+      const night = nights.get(r.id) ?? { id: r.id, started_at: r.started_at, ended_at: r.ended_at, seen: true, serverIds: [],
         waiting: [], choices: [], finished: [], working: [] };
       night.started_at = Math.min(night.started_at, r.started_at);
       night.ended_at = Math.max(night.ended_at, r.ended_at);
       night.seen &&= r.seen;
-      night.sessions += r.sessions;
       night.serverIds.push(serverId);
       night.waiting.push(...on(r.waiting));
       night.choices.push(...on(r.choices));
@@ -133,8 +121,9 @@ export function joinNights(byServer: { serverId: string; reports: NightReport[] 
 
 export const nightWaitingOpen = (night: NightJoined) => night.waiting.filter((w) => !w.resolved).length;
 
-/** Pergunta, permissão e senha se respondem na própria sessão. */
-export const canAuthorize = (w: NightWaiting) => !w.resolved && !['question', 'permission', 'secret', 'mode'].includes(w.kind);
+const AUTHORIZABLE: readonly NightKind[] = ['merge', 'eas', 'delete', 'force_push', 'restart', 'window', 'message', 'vault'];
+/** Lista do que pode: tipo que este app não conhece não ganha um botão que o servidor recusaria. */
+export const canAuthorize = (w: NightWaiting) => !w.resolved && AUTHORIZABLE.includes(w.kind);
 
 export function nightKindLabel(w: Pick<NightWaiting, 'kind' | 'pr'>): string {
   if (w.kind === 'merge') return w.pr ? m.night_kind_merge_pr({ number: w.pr.number }) : m.night_kind_merge();

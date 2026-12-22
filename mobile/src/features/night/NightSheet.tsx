@@ -13,7 +13,7 @@ import { superficie } from '../../theme/superficie';
 import { useSettingsColors } from '../config/colors';
 import { NightDial } from './NightDial';
 import { NightMachines } from './NightMachines';
-import { NightFailures, NightTop } from './NightParts';
+import { NightFailures, NightLink, NightTop } from './NightParts';
 import { NightSessions } from './NightSessions';
 import { nightClock, nightClosing, nightDayLabel, nightMergeLabel, nightOn, nightRows, nightSessionsLabel, nightTonight } from './model';
 import { pickNightEnd, refreshNight, turnOffNight, turnOnNight, updateNight, useNight } from './store';
@@ -132,9 +132,7 @@ function NightHome({ onClose, onPage }: { onClose: () => void; onPage: (page: Pa
           </View>
         )}
         <NightFailures failures={failures} />
-        <Pressable onPress={() => router.replace('/night-history' as never)} style={styles.history} accessibilityRole="button">
-          <Text style={[styles.historyText, { color: c.accentText }]}>{m.night_history()}</Text>
-        </Pressable>
+        <NightLink label={m.night_history()} onPress={() => router.replace('/night-history' as never)} />
       </ScrollView>
     </>
   );
@@ -179,6 +177,4 @@ const styles = StyleSheet.create((theme) => ({
   lineValue: { fontSize: theme.base.text.sm, flexShrink: 1, fontVariant: ['tabular-nums'] },
   state: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2] },
   stateText: { fontSize: theme.base.text.sm },
-  history: { minHeight: 44, alignSelf: 'center', justifyContent: 'center', paddingHorizontal: theme.base.space[3] },
-  historyText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
 }));

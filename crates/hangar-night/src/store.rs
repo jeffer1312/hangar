@@ -43,11 +43,10 @@ impl Night {
         hangar_core::fs::atomic_write(&state_path(home), &serde_json::to_vec(self)?)
     }
 
+    /// Grava `null` em vez de apagar: no Windows, arquivo ausente faz cada leitura esperar o prazo da troca.
     pub fn clear(home: &Path) -> io::Result<()> {
-        match std::fs::remove_file(state_path(home)) {
-            Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
+        std::fs::create_dir_all(dir(home))?;
+        hangar_core::fs::atomic_write(&state_path(home), b"null")
     }
 }
 
@@ -55,8 +54,10 @@ impl Night {
 pub enum Reading { Off, On(Night), Unreadable }
 
 pub fn read(home: &Path) -> Reading {
+    // Máquina que nunca usou o modo não tem a pasta; a que não se deixa consultar segue para a leitura, que a dá por ilegível.
+    if matches!(dir(home).try_exists(), Ok(false)) { return Reading::Off; }
     match hangar_core::fs::read_replaced(&state_path(home)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_or(Reading::Unreadable, Reading::On),
+        Ok(bytes) => serde_json::from_slice::<Option<Night>>(&bytes).map_or(Reading::Unreadable, |night| night.map_or(Reading::Off, Reading::On)),
         Err(error) if error.kind() == ErrorKind::NotFound => Reading::Off,
         Err(_) => Reading::Unreadable,
     }
@@ -135,25 +136,32 @@ impl ReportStore {
     pub fn save(&self, report: &NightReport) -> io::Result<()> {
         std::fs::create_dir_all(&self.0)?;
         hangar_core::fs::atomic_write(&self.0.join(format!("{}.json", report.id)), &serde_json::to_vec(report)?)?;
-        for old in self.list()?.into_iter().skip(KEPT) {
-            std::fs::remove_file(self.0.join(format!("{}.json", old.id)))?;
+        for old in self.ids()?.into_iter().skip(KEPT) {
+            std::fs::remove_file(self.0.join(format!("{old}.json")))?;
         }
         Ok(())
     }
 
-    /// Do mais novo ao mais antigo.
-    pub fn list(&self) -> io::Result<Vec<NightReport>> {
+    /// Do mais novo ao mais antigo pelo nome: o id que o app cria começa pela hora, com largura fixa.
+    fn ids(&self) -> io::Result<Vec<String>> {
         let entries = match std::fs::read_dir(&self.0) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error),
         };
-        let mut found: Vec<NightReport> = entries.flatten().map(|entry| entry.path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-            .filter_map(|path| serde_json::from_slice(&hangar_core::fs::read_replaced(&path).ok()?).ok())
-            .collect();
-        found.sort_by(|a, b| b.started_at.total_cmp(&a.started_at));
-        Ok(found)
+        let mut ids: Vec<String> = entries.flatten()
+            .filter_map(|entry| Some(entry.file_name().to_str()?.strip_suffix(".json")?.to_owned())).collect();
+        ids.sort_unstable_by(|a, b| b.cmp(a));
+        Ok(ids)
+    }
+
+    /// Do mais novo ao mais antigo; o que não se lê não esconde os outros.
+    pub fn list(&self) -> io::Result<Vec<NightReport>> {
+        Ok(self.ids()?.iter().filter_map(|id| self.get(id).ok().flatten()).collect())
+    }
+
+    pub fn newest(&self) -> io::Result<Option<NightReport>> {
+        Ok(self.ids()?.iter().find_map(|id| self.get(id).ok().flatten()))
     }
 
     pub fn get(&self, id: &str) -> io::Result<Option<NightReport>> {
@@ -203,6 +211,29 @@ mod tests {
         Night::clear(home.path()).unwrap();
         Night::clear(home.path()).unwrap();
         assert_eq!(read(home.path()), Reading::Off);
+    }
+
+    #[test]
+    fn a_folder_without_the_state_or_with_it_cleared_is_off() {
+        let home = tempfile::tempdir().unwrap();
+        ReportStore::new(home.path()).save(&NightReport { id: "n-00000001".into(), ..Default::default() }).unwrap();
+        assert_eq!(read(home.path()), Reading::Off);
+        night().save(home.path()).unwrap();
+        Night::clear(home.path()).unwrap();
+        assert_eq!(std::fs::read(state_path(home.path())).unwrap(), b"null");
+        assert_eq!(read(home.path()), Reading::Off);
+    }
+
+    #[test]
+    fn the_newest_report_comes_by_its_name_and_the_oldest_leaves() {
+        let home = tempfile::tempdir().unwrap();
+        let store = ReportStore::new(home.path());
+        assert_eq!(store.newest().unwrap(), None);
+        for n in 0..=KEPT { store.save(&NightReport { id: format!("n-{n:08}"), ..Default::default() }).unwrap(); }
+        assert_eq!(store.newest().unwrap().map(|report| report.id), Some(format!("n-{KEPT:08}")));
+        assert_eq!((store.list().unwrap().len(), store.get("n-00000000").unwrap()), (KEPT, None));
+        std::fs::write(store.0.join("n-99999999.json"), "{").unwrap();
+        assert_eq!(store.newest().unwrap().map(|report| report.id), Some(format!("n-{KEPT:08}")));
     }
 
     #[test]

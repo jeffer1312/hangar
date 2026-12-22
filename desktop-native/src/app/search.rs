@@ -791,13 +791,7 @@ impl Hangar {
                 }
                 match result.map_err(|e| Self::fetch_failure(&e)).and_then(|v| serde_json::from_value::<SessionInfo>(v).map_err(|_| tr("invalid_response"))) {
                     Ok(session) => {
-                        this.search.previous_focus = None;
-                        this.close_search(window, cx);
-                        this.close_costs(window, cx);
-                        this.close_worktrees(window, cx);
-                        this.close_night(window, cx);
-                        this.close_mission(window, cx);
-                        this.close_settings(window, cx);
+                        this.close_pages(window, cx);
                         let readable = session.readable();
                         // Nasceu em outra máquina: entra na lista guardada dela, senão a leitura que chega primeiro a fecharia.
                         if let Some(list) = this.remote.get_mut(&server).filter(|l| l.loaded && !l.sessions.iter().any(|s| s.name == session.name)) {

@@ -1,7 +1,6 @@
 // Geometria do mostrador de 24 h. Roda na thread de UI durante o arraste: as contas do core não são worklets.
-import { NIGHT_MAX_MIN, NIGHT_STEP_MIN } from '@hangar/core';
+import { DAY_MIN, NIGHT_MAX_MIN, NIGHT_STEP_MIN } from '@hangar/core';
 
-export const DAY_MIN = 24 * 60;
 /** Lado do desenho; o tamanho na tela escala por ele. */
 export const DIAL_BOX = 230;
 export const DIAL_CENTER = DIAL_BOX / 2;

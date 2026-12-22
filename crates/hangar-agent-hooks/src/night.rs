@@ -16,8 +16,7 @@ pub(crate) fn text(stdin: &[u8], context: &Context) -> Option<String> {
 /// A regra desta sessão, quando o modo vale para ela agora.
 pub fn rule(context: &Context, now: f64) -> Option<String> {
     let hangar_night::Reading::On(night) = hangar_night::read(context.home.as_ref()?) else { return None };
-    let key = context.var("CP_SESSION_KEY").or_else(|| context.var("HANGAR_CANO_KEY"));
-    hangar_night::member(&night, key, context.var("CP_SESSION_NAME"), now).map(|(_, member)| hangar_night::rule(member.can_merge))
+    hangar_night::member(&night, context.session_key(), context.var("CP_SESSION_NAME"), now).map(|(_, member)| hangar_night::rule(member.can_merge))
 }
 
 #[cfg(test)]

@@ -2199,8 +2199,12 @@ impl Hangar {
     /// Conexão da máquina da sessão aberta; sem sessão de outra máquina, a do servidor ativo.
     /// Alguma página ocupa a janela (Configurações fora do modo ao vivo, Custos, Worktrees, Revisões, Mission Control, modo noite).
     pub(super) fn page_open(&self) -> bool {
-        self.settings.is_some() && !self.settings_live() || self.costs.view.is_some() || self.worktrees.view.is_some() || self.reviews.view.is_some()
-            || self.mission.open || self.assistant.open || self.night_page_open()
+        self.settings.is_some() && !self.settings_live() || self.work_page_open() || self.mission.open || self.assistant.open
+    }
+
+    /// Custos, Worktrees, Revisões ou modo noite no lugar da conversa.
+    pub(super) fn work_page_open(&self) -> bool {
+        self.costs.view.is_some() || self.worktrees.view.is_some() || self.reviews.view.is_some() || self.night_page_open()
     }
 
     pub(super) fn session_api(&self) -> Option<Api> { self.open_api.clone().or_else(|| self.api.clone()) }
@@ -7764,7 +7768,8 @@ impl Hangar {
             AnswerTarget::Selected => self.selected.as_ref().map(|s| (self.open_server(), s.name.clone())),
             AnswerTarget::Member { server, name, .. } => Some((server.clone(), name.clone())),
         };
-        let countdown = member.and_then(|(server, name)| self.night_countdown(&server, &name, &fingerprint, window, cx));
+        let area = if matches!(target, AnswerTarget::Member { .. }) || self.question_docked(window) { panes::Area::Side } else { panes::Area::Bottom };
+        let countdown = member.and_then(|(server, name)| self.night_countdown(&server, &name, &fingerprint, area, window, cx));
         let mut body = div().flex().flex_col().gap_3().children(countdown);
         for (qi, item) in ask.payload.questions.iter().enumerate().filter(|(qi, _)| *qi == tab) {
             let state = self.form(form);
@@ -12016,7 +12021,7 @@ impl Hangar {
         let lettered = self.selected.as_ref().filter(|s| card.is_none() && !docked && !read_only && s.replied_with_options()).map(|s| s.name.clone());
         let countdown = lettered.and_then(|name| {
             let ask = format!("letters:{}", self.chat.events.last().map_or("", |event| event.id.as_str()));
-            self.night_countdown(&server, &name, &ask, window, cx)
+            self.night_countdown(&server, &name, &ask, panes::Area::Bottom, window, cx)
         });
         let interaction = card.or_else(|| pending.then(|| in_column(div().py_2().text_sm().text_color(theme::warning())
             .child(tr("pending_question"))
