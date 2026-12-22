@@ -1709,6 +1709,13 @@ Não provado: a rodada inteira pelo servidor e pelo `run` (a prova pôs o mesmo 
 sem subir outro servidor, que mexeria na configuração das contas reais), o macOS (`sandbox-exec`) e a renovação de
 um token de verdade dentro do envelope (só o mecanismo de gravação foi provado).
 
+A primeira rodada inteira pelo servidor (21/12/2026, Linux) achou o que faltou provar: as 10 execuções do Claude
+falharam com `headless_nao_subiu` (`relaunch_agent_identity`). A busca do agente vivo recusava qualquer `bwrap` sem a
+marca de só leitura da orquestração, e o da bancada não tem essa marca. Agora ela reconhece o `bwrap` montado por
+`hangar-bench-isolation` e segue recusando os outros. Prova: o mesmo pedido de sessão isolada, sem mensagem e num HOME
+sem login, no servidor anterior deu `headless_nao_subiu` em cerca de 24 s; no corrigido, o Claude ficou de pé dentro
+do envelope, sem problema, por mais de 30 s. A resposta de um modelo dentro do envelope não entrou nessa prova.
+
 ## Conta Pro fora da escolha automática (16/12/2026)
 
 **Medição.** Somando cada resposta das conversas pela organização gravada nelas, a preço de API: em 11 dias,

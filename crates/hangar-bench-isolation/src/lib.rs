@@ -183,6 +183,12 @@ pub fn wrap(mechanism: Mechanism, envelope: &Envelope, program: &[String]) -> io
     }
 }
 
+/// O comando de um `bwrap` vivo é o de um envelope montado aqui: separa a bancada do só leitura da orquestração.
+#[must_use]
+pub fn is_bwrap_envelope(argv: &[std::ffi::OsString]) -> bool {
+    bwrap::mounted(argv)
+}
+
 /// O caminho sem atalho; o que ainda não existe fica como veio, e outro erro (permissão, laço de atalho) sobe.
 fn real(path: &Path) -> io::Result<PathBuf> {
     match std::fs::canonicalize(path) {
