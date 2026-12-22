@@ -4,7 +4,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import {
   draftSource, kindTag, moreText, placeParam, relativeFile, taughtTitle, usesShort, validFor,
 } from './notesModel';
-import { claudeImportFailures, claudeNewNotes, claudeSummary, importTargets, undoTargets } from './transferModel';
+import { claudeImportFailures, claudeNewNotes, claudeSummary, importTargets, undoLeft, undoTargets } from './transferModel';
 
 describe('lista de notas', () => {
   it('lugar da rota: camadas e projeto; o resto não abre', () => {
@@ -76,13 +76,26 @@ describe('trazer e levar', () => {
       projects: [
         { project_id: 'a', project_label: 'hangar', imported: 4, skipped: 0, batch: 'b1' },
         { project_id: '', project_label: 'perdido', imported: 0, skipped: 0, batch: '', error: 'sem pasta' },
-        { project_id: 'c', project_label: 'web', imported: 0, skipped: 2, batch: 'b3' },
+        { project_id: 'c', project_label: 'web', imported: 0, skipped: 2, batch: 'b3',
+          skipped_notes: [{ source: '.claude/web', file: 'b.md', reason: 'too_large' }] },
+        { project_id: 'd', project_label: 'Pessoal', layer: 'pessoal', imported: 1, skipped: 0, batch: 'b4' },
       ],
       missing_sources: ['x'],
     };
-    expect(undoTargets(result)).toEqual([{ project: 'a', batch: 'b1' }]);
-    expect(claudeImportFailures(result)).toBe(`${m.mobile_memory_claude_failed({ projects: 'perdido' })} ${m.mobile_memory_claude_missing({ n: 1 })}`);
+    expect(undoTargets(result)).toEqual([{ place: 'projeto:a', batch: 'b1' }, { place: 'pessoal', batch: 'b4' }]);
+    expect(claudeImportFailures(result)).toBe([m.mobile_memory_claude_failed({ projects: 'perdido' }),
+      m.memory_claude_skipped({ files: `web/b.md (${m.memory_claude_skipped_too_large()})` }), m.mobile_memory_claude_missing({ n: 1 })].join(' '));
     expect(claudeImportFailures({ imported_notes: 1, projects: [] })).toBe('');
+  });
+
+  it('desfazer de novo só o lote que falhou ou deixou cópia para trás', () => {
+    const targets = ['a', 'b', 'c'].map((batch) => ({ place: 'pessoal' as const, batch }));
+    const done = { status: 'fulfilled' as const, value: { undone: true as const } };
+    expect(undoLeft(targets, [done, done, done])).toEqual({ left: [], text: '' });
+    const partial = undoLeft(targets, [done, { status: 'rejected', reason: new Error('rede') },
+      { status: 'fulfilled', value: { undone: true, not_restored: ['notes/x'] } }]);
+    expect(partial.left.map((t) => t.batch)).toEqual(['b', 'c']);
+    expect(partial.text).toContain(m.memory_undo_not_restored({ notes: 'notes/x' }));
   });
 
   it('lugares para colar ou exportar: camadas e depois os projetos', () => {

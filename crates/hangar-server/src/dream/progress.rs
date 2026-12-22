@@ -291,22 +291,37 @@ pub(crate) fn list_calls(dir: &Path, live: bool) -> std::io::Result<Vec<CallMeta
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
         Err(e) => return Err(e),
     };
+    let mut unread = 0;
     for entry in entries {
-        let entry = entry?;
+        let Ok(entry) = entry else {
+            unread += 1;
+            continue;
+        };
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.ends_with(".steps.jsonl") || !name.ends_with(".json") {
             continue;
         }
-        let Ok(mut meta) = serde_json::from_slice::<CallMeta>(&std::fs::read(entry.path())?) else { continue };
+        let read = std::fs::read(entry.path()).ok().and_then(|bytes| serde_json::from_slice::<CallMeta>(&bytes).ok());
+        let Some(mut meta) = read else {
+            unread += 1;
+            continue;
+        };
         meta.prompt.clear();
         if meta.status == "running" {
-            meta.steps = read_steps(dir, meta.n)?.len();
+            // Sem os passos a chamada continua na lista, com a contagem que o arquivo dela guarda.
+            match read_steps(dir, meta.n) {
+                Ok(steps) => meta.steps = steps.len(),
+                Err(_) => unread += 1,
+            }
             if !live {
                 meta.status = "failed".into();
                 meta.error = Some("dream_interrupted".into());
             }
         }
         out.push(meta);
+    }
+    if unread > 0 {
+        tracing::warn!(code = "dream_call_unreadable", files = unread, "arquivos de chamadas do Sonho que não puderam ser lidos ficaram fora da lista");
     }
     out.sort_by_key(|m| m.n);
     Ok(out)
@@ -319,7 +334,14 @@ pub(crate) fn read_call(dir: &Path, n: usize) -> std::io::Result<CallMeta> {
 
 pub(crate) fn read_steps(dir: &Path, n: usize) -> std::io::Result<Vec<Step>> {
     match std::fs::read_to_string(dir.join(format!("{n}.steps.jsonl"))) {
-        Ok(text) => Ok(text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()),
+        Ok(text) => {
+            let steps: Vec<Step> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+            let skipped = text.lines().count() - steps.len();
+            if skipped > 0 {
+                tracing::warn!(code = "dream_call_unreadable", lines = skipped, "passos de uma chamada do Sonho que não puderam ser lidos ficaram de fora");
+            }
+            Ok(steps)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e),
     }

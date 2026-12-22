@@ -1530,7 +1530,9 @@ próximo sufixo. Quando a IA da Memória falha antes, o erro leva `memory_ai:` c
 `refused`, e o app traduz (`dream_memory_ai_*`). `GET /api/dream/status` conta as
 pendentes fora da trava, uma vez por mudança do acervo, com teto de 2 s: `new_sessions` nulo é
 contagem ainda sem número, e `count_error` é a falha só daquele projeto, que faz os apps relerem e fica no
-diário, sem aviso na tela. Faltando a contagem de um
+diário, sem aviso na tela. O registro ilegível de um projeto da noite aparece no detalhe só ele, com
+`dream_record_unreadable`, e não segura o Desfazer dos outros (o Desfazer de um projeto segue tudo ou nada); pasta local com
+nota que não é texto fica fora da rodada (`dream_memory_unreadable`) sem parar o projeto. Faltando a contagem de um
 projeto ligado, os apps releem em 3, 10 e depois a cada 30 s, só com a tela aberta. Configuração ou fuso ilegível
 faz o relógio tentar de novo em 30 min.
 
@@ -8707,6 +8709,9 @@ arquivo sumiu sai na exportação com a versão do Git, e só recusa se essa tam
 Na sincronização vale a versão publicada no Git, e a versão nova de outra máquina guarda o arquivo ruim
 como `<id>.md.unreadable-<hex>`: todas as notas do lote são conferidas antes de mover qualquer arquivo,
 e os arquivos voltam ao lugar se o lote não for gravado.
+O histórico pedido pela tela ou pelo agente (`history_view`) mostra as versões boas e devolve em `unreadable` as que não
+abrem; o Sonho segue com a leitura estrita. O `.hangar-projects.json` que não se interpreta é aproveitado nas entradas boas,
+e só quem vai gravar o guarda ao lado, como `.hangar-projects.json.unreadable-<hex>`: recusar a gravação travaria todo projeto novo.
 Falha da pasta, do Git ou do índice segue parando o projeto. Camada que falha sai da abertura e da
 busca com `memory_layer_unavailable`, sem parar o projeto.
 
@@ -8780,11 +8785,13 @@ Quem mantém as camadas são os agentes e o Sonho, sem manutenção humana arqui
   `rules/memoria-do-usuario.md` de cada conta escolhida entra na Pessoal, uma nota por seção `## `;
   o `rules/` de uma conta que é link para o de outra só é seguido dentro da home, e cada arquivo
   real é lido uma vez. A cópia que uma importação anterior deixou no projeto fica superada, com link
-  para a nota da camada. Reimportar não duplica.
+  para a nota da camada. Reimportar não duplica. Arquivo que não abre, não é texto ou passa do limite fica fora só ele
+  e volta em `skipped_notes` com o motivo; a pasta inteira só falha (`failed_sources`) sem nenhuma nota boa ou acima do
+  limite de notas.
 - **Rota do dono:** `POST /api/memory/layer` com `preview`, `import` e `undo`, para trazer um
   pacote OKF ou Markdown (como a exportação do ai-memory) direto numa camada. O agente recebe 403.
   O desfazer apaga o lote da camada e devolve ao projeto as cópias que ele tinha superado, salvo a
-  cópia editada depois da troca.
+  cópia editada depois da troca. Cópia que não volta não segura as outras: sai em `not_restored`, e repetir tenta só ela.
 - **Sonho:** as camadas são revisadas como projetos e ficam ligadas enquanto o Sonho de algum
   projeto estiver, salvo se o dono desligar a camada. A revisão de um projeto recebe o catálogo das
   camadas (até 64 notas e 16 KB, as que mais dividem palavras com o lote primeiro) e pode elevar uma

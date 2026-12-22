@@ -5,7 +5,7 @@ pub(crate) use claude::valid_folder_name;
 mod layers;
 
 pub use claude::{
-    ClaudeProjectGroup, ClaudeSource, GlobalImportReport, ProjectImportResult,
+    ClaudeProjectGroup, ClaudeSource, GlobalImportReport, ProjectImportResult, SkippedNote,
     import_by_project as import_claude_by_project,
     list_project_groups as list_claude_project_groups,
     list_sources as list_claude_sources, preview_dir as preview_claude,
@@ -56,6 +56,9 @@ impl Entry {
 pub struct Preview {
     pub entries: Vec<Entry>,
     pub digest: String,
+    /// Arquivos do Claude que ficaram de fora; não entram no `digest`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_notes: Vec<SkippedNote>,
 }
 
 /// A prévia aceita documentos OKF v0.2 ou Markdown simples e recusa notas vazias ou grandes demais.
@@ -223,6 +226,7 @@ fn finish(entries: Vec<Entry>) -> Result<Preview, Error> {
     Ok(Preview {
         entries: out,
         digest,
+        skipped_notes: Vec::new(),
     })
 }
 

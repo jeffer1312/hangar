@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { syncProblem, type MemorySync } from './memorySync';
-import { claudeModelOf, claudeModelPatch, hasClaudeVersions, memoryCorrection, memorySettings, memorySemanticDescription, memorySemanticFailing, memoryUnreadable, projectMemory } from './privateMemory';
+import { claudeModelOf, claudeModelPatch, hasClaudeVersions, memoryCorrection, memorySettings, memorySemanticDescription, memorySemanticFailing, memoryUnreadable, memoryClaudeSkipped, projectMemory } from './privateMemory';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import { errorText } from './errosApi';
 import * as m from './paraglide/messages';
@@ -179,6 +179,16 @@ it('diz quais notas não puderam ser lidas, e nada em servidor antigo', () => {
   expect(memoryUnreadable(notes.slice(0, 1))).toBe(m.memory_unreadable_one({ notes: 'notes/a' }));
   expect(memoryUnreadable(notes.slice(0, 2))).toBe(m.memory_unreadable_many({ n: 2, notes: 'notes/a, notes/b' }));
   expect(memoryUnreadable(notes)).toBe(m.memory_unreadable_many({ n: 4, notes: 'notes/a, notes/b, notes/c…' }));
+});
+
+it('diz os arquivos do Claude que ficaram de fora, com o motivo, até cinco', () => {
+  const skipped = (n: number, reason = 'too_large') => Array.from({ length: n }, (_, i) => ({ source: '.claude/x', file: `${i}.md`, reason }));
+  expect(memoryClaudeSkipped([{ project_label: 'hangar' }])).toBe('');
+  expect(memoryClaudeSkipped([{ project_label: 'hangar', skipped_notes: skipped(1) }, { project_label: 'web', skipped_notes: skipped(1, 'novo') }]))
+    .toBe(m.memory_claude_skipped({ files: `hangar/0.md (${m.memory_claude_skipped_too_large()}), web/0.md (novo)` }));
+  const files = [0, 1, 2, 3, 4].map((i) => `hangar/${i}.md (${m.memory_claude_skipped_too_large()})`).join(', ');
+  expect(memoryClaudeSkipped([{ project_label: 'hangar', skipped_notes: skipped(7) }]))
+    .toBe(m.memory_claude_skipped({ files: m.memory_claude_skipped_more({ files, n: 2 }) }));
 });
 
 it('pede o estado da sincronização só no projeto aberto pela busca', async () => {

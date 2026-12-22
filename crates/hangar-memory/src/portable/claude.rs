@@ -12,7 +12,7 @@ use hangar_dream::secrets::scrub;
 use serde::Serialize;
 
 use super::layers::{GENERAL, in_topic, supersede};
-use super::{Entry, MAX_ENTRIES, Preview, assign_ids, build_entry, content_sig, finish, import};
+use super::{DOCUMENT_LIMIT, Entry, MAX_ENTRIES, Preview, assign_ids, build_entry, content_sig, finish, import};
 use crate::layer::{self, Layer};
 use crate::store::{Kind, reject_symlink};
 use crate::{Error, fingerprint, project};
@@ -51,17 +51,33 @@ pub struct ClaudeProjectGroup {
     pub sources: Vec<ClaudeSource>,
 }
 
+/// Arquivo do Claude que a importação deixou de fora; o original fica onde está.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SkippedNote {
+    /// Pasta de origem (`<conta>/<pasta>`).
+    pub source: String,
+    pub file: String,
+    /// `too_large`, `not_text`, `invalid` ou `io`.
+    pub reason: &'static str,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct ProjectImportResult {
     /// Vazio quando a pasta do projeto existe mas não pôde ser resolvida (`error` diz por quê).
     pub project_id: String,
     pub project_label: String,
+    /// Camada em que o lote entrou (`pessoal` ou `conhecimento`): é nela que o lote se desfaz.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer: Option<&'static str>,
     pub imported: usize,
     pub skipped: usize,
     pub batch: String,
     /// Origens que não puderam ser lidas ou passaram do limite de notas; nada delas foi importado.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub failed_sources: Vec<String>,
+    /// Arquivos que ficaram de fora sozinhos; as outras notas da pasta entraram.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_notes: Vec<SkippedNote>,
     /// Falha ao gravar o projeto; os demais seguem e o relatório não se perde.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -244,8 +260,12 @@ pub fn import_by_project(
         .flat_map(|(_, _, srcs)| srcs.iter().map(|s| s.account.clone()))
         .collect();
     let mut layers: BTreeMap<Layer, Routed> = BTreeMap::new();
-    for entry in user_rules(home, &accounts) {
+    let (rules, skipped_rules) = user_rules(home, &accounts);
+    for entry in rules {
         layers.entry(Layer::Personal).or_default().push(None, entry);
+    }
+    if !skipped_rules.is_empty() {
+        layers.entry(Layer::Personal).or_default().skipped = skipped_rules;
     }
     let mut total_imported = 0usize;
     let mut projects = Vec::new();
@@ -253,15 +273,19 @@ pub fn import_by_project(
         let mut combined_entries = Vec::new();
         let mut seen = BTreeSet::new();
         let mut failed_sources = Vec::new();
+        let mut skipped_notes = Vec::new();
         // Só as que trouxeram notas caem junto quando o projeto passa do limite.
         let mut contributed = Vec::new();
         for src in &srcs {
             let at_home = homes.contains(&src.folder);
             match read_typed(home, &src.source_id) {
-                Ok(entries) => {
+                Ok((entries, skipped)) => {
                     if !entries.is_empty() {
                         contributed.push(src.source_id.clone());
+                    } else if !skipped.is_empty() {
+                        failed_sources.push(src.source_id.clone());
                     }
+                    skipped_notes.extend(skipped);
                     for (entry, user) in entries {
                         // O que vale em todo projeto sai do projeto: o perfil do usuário e, na
                         // home, as regras; o resto da home é referência sem projeto.
@@ -292,10 +316,12 @@ pub fn import_by_project(
             projects.push(ProjectImportResult {
                 project_id,
                 project_label,
+                layer: None,
                 imported: 0,
                 skipped: 0,
                 batch: String::new(),
                 failed_sources,
+                skipped_notes,
                 error: None,
             });
             continue;
@@ -309,10 +335,12 @@ pub fn import_by_project(
                 projects.push(ProjectImportResult {
                     project_id,
                     project_label,
+                    layer: None,
                     imported: 0,
                     skipped: 0,
                     batch: String::new(),
                     failed_sources,
+                    skipped_notes,
                     error: None,
                 });
                 continue;
@@ -345,15 +373,17 @@ pub fn import_by_project(
         projects.push(ProjectImportResult {
             project_id,
             project_label,
+            layer: None,
             imported,
             skipped,
             batch,
             failed_sources,
+            skipped_notes,
             error,
         });
     }
     // Camada sem nota não entra no relatório.
-    for (layer, routed) in layers.into_iter().filter(|(_, r)| !r.entries.is_empty()) {
+    for (layer, routed) in layers.into_iter().filter(|(_, r)| !r.entries.is_empty() || !r.skipped.is_empty()) {
         let result = import_routed(memory_root, layer, routed);
         total_imported += result.imported;
         projects.push(result);
@@ -362,10 +392,12 @@ pub fn import_by_project(
         projects.push(ProjectImportResult {
             project_id: String::new(),
             project_label,
+            layer: None,
             imported: 0,
             skipped: 0,
             batch: String::new(),
             failed_sources: Vec::new(),
+            skipped_notes: Vec::new(),
             error: Some(error),
         });
     }
@@ -385,9 +417,10 @@ pub fn import_by_project(
 /// Retorna [Error::Invalid] para pasta inválida ou sem notas aproveitáveis,
 /// e [Error::NotFound] quando o diretório não existe.
 pub fn preview_dir(home: &Path, spec: &str) -> Result<Preview, Error> {
-    let mut entries = read_entries(home, spec)?;
+    let (typed, skipped_notes) = read_typed(home, spec)?;
+    let mut entries: Vec<Entry> = typed.into_iter().map(|(entry, _)| entry).collect();
     assign_ids(&mut entries);
-    finish(entries)
+    Ok(Preview { skipped_notes, ..finish(entries)? })
 }
 
 /// Notas que vão para uma camada, com o projeto de onde cada uma saiu.
@@ -397,6 +430,8 @@ struct Routed {
     seen: BTreeSet<String>,
     /// Projeto de origem de cada nota roteada, repetidas inclusive: toda cópia antiga é trocada.
     origins: Vec<(String, Entry)>,
+    /// Arquivos de regras do usuário que não puderam ser lidos.
+    skipped: Vec<SkippedNote>,
 }
 
 impl Routed {
@@ -412,12 +447,17 @@ fn import_routed(memory_root: &Path, layer: Layer, routed: Routed) -> ProjectImp
     let mut result = ProjectImportResult {
         project_id: layer.id().unwrap_or_default(),
         project_label: layer.label().to_owned(),
+        layer: Some(layer.name()),
         imported: 0,
         skipped: 0,
         batch: String::new(),
         failed_sources: Vec::new(),
+        skipped_notes: routed.skipped,
         error: None,
     };
+    if routed.entries.is_empty() {
+        return result;
+    }
     let outcome = (|| -> Result<(), Error> {
         let mut entries = routed.entries;
         let preview = if layer == Layer::Knowledge {
@@ -459,37 +499,73 @@ fn home_folders(home: &Path) -> BTreeSet<String> {
 
 /// `rules/memoria-do-usuario.md` das contas, uma nota por seção `## `. O `rules/` de uma conta
 /// pode ser link para o de outra: segue o link só dentro da home e lê cada arquivo real uma vez.
-fn user_rules(home: &Path, accounts: &BTreeSet<String>) -> Vec<Entry> {
+fn user_rules(home: &Path, accounts: &BTreeSet<String>) -> (Vec<Entry>, Vec<SkippedNote>) {
+    const FILE: &str = "memoria-do-usuario.md";
     let Ok(root) = home.canonicalize() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let mut read = BTreeSet::new();
     let mut out = Vec::new();
+    let mut skipped = Vec::new();
     let mut seen = BTreeSet::new();
     for account in accounts {
-        let Ok(path) = home.join(account).join("rules/memoria-do-usuario.md").canonicalize() else {
+        let Ok(path) = home.join(account).join("rules").join(FILE).canonicalize() else {
             continue;
         };
         if !path.starts_with(&root) || !read.insert(path.clone()) {
             continue;
         }
-        let Ok(meta) = fs::metadata(&path) else {
-            continue;
-        };
-        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-            continue;
-        }
-        let Ok(raw) = fs::read_to_string(&path) else {
-            continue;
+        let source = format!("{account}/rules");
+        let raw = match read_note_text(&path) {
+            Ok(Some(raw)) => raw,
+            Ok(None) => continue,
+            Err(reason) => {
+                skipped.push(SkippedNote { source, file: FILE.to_owned(), reason });
+                continue;
+            }
         };
         for (title, body) in rule_sections(&raw) {
-            let name = format!("claude:rules/memoria-do-usuario.md#{title}");
-            if let Ok(entry) = build_entry(Some(&name), scrub(&title).into_owned(), scrub(&body).into_owned(), Kind::Decision) {
-                push_unique(&mut out, &mut seen, entry);
+            let name = format!("claude:rules/{FILE}#{title}");
+            match build_entry(Some(&name), scrub(&title).into_owned(), scrub(&body).into_owned(), Kind::Decision) {
+                Ok(entry) => push_unique(&mut out, &mut seen, entry),
+                Err(_) => push_skipped(&mut skipped, &source, FILE, refused(&body)),
             }
         }
     }
-    out
+    warn_skipped(&skipped);
+    (out, skipped)
+}
+
+/// O texto de um arquivo do Claude, ou por que ele fica de fora. `None` = vazio, link ou não é arquivo.
+fn read_note_text(path: &Path) -> Result<Option<String>, &'static str> {
+    let meta = fs::symlink_metadata(path).map_err(|_| "io")?;
+    if meta.is_symlink() || !meta.is_file() || meta.len() == 0 {
+        return Ok(None);
+    }
+    if meta.len() > MAX_FILE_BYTES {
+        return Err("too_large");
+    }
+    let raw = String::from_utf8(fs::read(path).map_err(|_| "io")?).map_err(|_| "not_text")?;
+    if raw.contains('\0') { Err("not_text") } else { Ok(Some(raw)) }
+}
+
+/// Por que [build_entry] recusou a nota.
+fn refused(body: &str) -> &'static str {
+    if body.trim().len() > DOCUMENT_LIMIT { "too_large" } else { "invalid" }
+}
+
+/// Várias seções recusadas do mesmo arquivo contam uma vez por motivo.
+fn push_skipped(skipped: &mut Vec<SkippedNote>, source: &str, file: &str, reason: &'static str) {
+    let note = SkippedNote { source: source.to_owned(), file: file.to_owned(), reason };
+    if !skipped.contains(&note) {
+        skipped.push(note);
+    }
+}
+
+fn warn_skipped(skipped: &[SkippedNote]) {
+    if !skipped.is_empty() {
+        tracing::warn!(code = "memory_claude_notes_skipped", notes = skipped.len(), "arquivos do Claude ficaram fora da importação; os outros entraram");
+    }
 }
 
 /// Seções `## ` com o título do documento na frente: "Respostas" sozinho não diz do que trata.
@@ -520,14 +596,10 @@ fn rule_sections(raw: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn read_entries(home: &Path, spec: &str) -> Result<Vec<Entry>, Error> {
-    Ok(read_typed(home, spec)?.into_iter().map(|(entry, _)| entry).collect())
-}
-
 // Pasta legível sem nota aproveitável devolve lista vazia. Nota que não pôde ser lida ou que a
-// importação recusa derruba a pasta inteira: pulá-la faria a importação parecer completa.
+// importação recusa sai sozinha, com o motivo na segunda lista.
 // Cada nota sai com a marca do tipo `user` do Claude, o perfil de quem usa.
-fn read_typed(home: &Path, spec: &str) -> Result<Vec<(Entry, bool)>, Error> {
+fn read_typed(home: &Path, spec: &str) -> Result<(Vec<(Entry, bool)>, Vec<SkippedNote>), Error> {
     let (account, folder) = parse_source_spec(spec)?;
     let claude = home.join(account);
     let projects = claude.join("projects");
@@ -569,26 +641,29 @@ fn read_typed(home: &Path, spec: &str) -> Result<Vec<(Entry, bool)>, Error> {
     // O limite vale para notas distintas, lidas de arquivo ou do índice: a repetida sai já aqui,
     // como sairia no `finish`. Cortar a pasta no limite deixaria as seguintes sempre de fora.
     let mut entries = Vec::new();
+    let mut skipped = Vec::new();
+    let source = format!("{account}/{folder}");
     let mut seen = BTreeSet::new();
     for (name, path) in files {
-        let meta = fs::symlink_metadata(&path)?;
-        if meta.is_symlink() || !meta.is_file() || meta.len() == 0 {
-            continue;
-        }
-        if meta.len() > MAX_FILE_BYTES {
-            return Err(Error::Invalid);
-        }
-        let raw = fs::read_to_string(&path)?;
-        if raw.contains('\0') {
-            return Err(Error::Invalid);
-        }
+        let raw = match read_note_text(&path) {
+            Ok(Some(raw)) => raw,
+            Ok(None) => continue,
+            Err(reason) => {
+                push_skipped(&mut skipped, &source, &name, reason);
+                continue;
+            }
+        };
         let Some((title, body, kind, user)) = convert_claude_note(&name, &raw) else {
             continue;
         };
         let scrubbed_title = scrub(&title).into_owned();
         let scrubbed_body = scrub(&body).into_owned();
         let source_name = format!("claude:{account}/{folder}/{name}");
-        let entry = build_entry(Some(&source_name), scrubbed_title, scrubbed_body, kind)?;
+        let reason = refused(&scrubbed_body);
+        let Ok(entry) = build_entry(Some(&source_name), scrubbed_title, scrubbed_body, kind) else {
+            push_skipped(&mut skipped, &source, &name, reason);
+            continue;
+        };
         if seen.insert(content_sig(entry.kind, &entry.title, &entry.body)) {
             entries.push((entry, user));
         }
@@ -597,32 +672,33 @@ fn read_typed(home: &Path, spec: &str) -> Result<Vec<(Entry, bool)>, Error> {
         }
     }
     for (idx_name, idx_path) in index_files {
-        let meta = fs::symlink_metadata(&idx_path)?;
-        if meta.len() > MAX_FILE_BYTES {
-            return Err(Error::Invalid);
-        }
-        if !meta.is_symlink() && meta.is_file() && meta.len() > 0 {
-            let raw = fs::read_to_string(&idx_path)?;
-            if raw.contains('\0') {
-                return Err(Error::Invalid);
+        let raw = match read_note_text(&idx_path) {
+            Ok(Some(raw)) => raw,
+            Ok(None) => continue,
+            Err(reason) => {
+                push_skipped(&mut skipped, &source, &idx_name, reason);
+                continue;
             }
-            for (idx, (title, body, kind)) in extract_memory_index_notes(&raw).into_iter().enumerate()
-            {
-                let scrubbed_title = scrub(&title).into_owned();
-                let scrubbed_body = scrub(&body).into_owned();
-                let source_name =
-                    format!("claude:{account}/{folder}/{idx_name}#{idx}:{scrubbed_title}");
-                let entry = build_entry(Some(&source_name), scrubbed_title, scrubbed_body, kind)?;
-                if seen.insert(content_sig(entry.kind, &entry.title, &entry.body)) {
-                    entries.push((entry, false));
-                }
-                if entries.len() > MAX_ENTRIES {
-                    return Err(Error::Invalid);
-                }
+        };
+        for (idx, (title, body, kind)) in extract_memory_index_notes(&raw).into_iter().enumerate() {
+            let scrubbed_title = scrub(&title).into_owned();
+            let scrubbed_body = scrub(&body).into_owned();
+            let source_name = format!("claude:{account}/{folder}/{idx_name}#{idx}:{scrubbed_title}");
+            let reason = refused(&scrubbed_body);
+            let Ok(entry) = build_entry(Some(&source_name), scrubbed_title, scrubbed_body, kind) else {
+                push_skipped(&mut skipped, &source, &idx_name, reason);
+                continue;
+            };
+            if seen.insert(content_sig(entry.kind, &entry.title, &entry.body)) {
+                entries.push((entry, false));
+            }
+            if entries.len() > MAX_ENTRIES {
+                return Err(Error::Invalid);
             }
         }
     }
-    Ok(entries)
+    warn_skipped(&skipped);
+    Ok((entries, skipped))
 }
 
 fn push_unique(entries: &mut Vec<Entry>, seen: &mut BTreeSet<String>, entry: Entry) {
@@ -947,7 +1023,7 @@ fn is_note_file(name: &str) -> bool {
         && !name.eq_ignore_ascii_case("memory.md")
 }
 
-// Recusa o que `read_entries` recusaria (arquivo ilegível ou acima do limite): contar zero
+// Conta só o que a importação traria. Sem nenhuma nota boa e com arquivo ruim, falha: contar zero
 // esconderia a pasta como se não tivesse memória.
 fn count_notes(mem_dir: &Path) -> Result<usize, Error> {
     let entries = match fs::read_dir(mem_dir) {
@@ -956,6 +1032,7 @@ fn count_notes(mem_dir: &Path) -> Result<usize, Error> {
         Err(err) => return Err(err.into()),
     };
     let mut count = 0usize;
+    let mut bad = false;
     for entry in entries {
         let entry = entry?;
         let ft = entry.file_type()?;
@@ -969,24 +1046,22 @@ fn count_notes(mem_dir: &Path) -> Result<usize, Error> {
         if !is_index && !is_note_file(&name) {
             continue;
         }
-        let len = entry.metadata()?.len();
-        if len == 0 {
+        if is_index {
+            match read_note_text(&entry.path()) {
+                Ok(Some(raw)) => count += extract_memory_index_notes(&raw).len(),
+                Ok(None) => {}
+                Err(_) => bad = true,
+            }
             continue;
         }
-        if len > MAX_FILE_BYTES {
-            return Err(Error::Invalid);
-        }
-        if is_index {
-            let raw = fs::read_to_string(entry.path())?;
-            if raw.contains('\0') {
-                return Err(Error::Invalid);
-            }
-            count += extract_memory_index_notes(&raw).len();
-        } else {
-            count += 1;
+        // Só o tamanho: abrir cada nota deixaria a listagem de todas as contas lenta.
+        match entry.metadata()?.len() {
+            0 => {}
+            1..=MAX_FILE_BYTES => count += 1,
+            _ => bad = true,
         }
     }
-    Ok(count)
+    if count == 0 && bad { Err(Error::Invalid) } else { Ok(count) }
 }
 
 /// Extrai anotações próprias escritas diretamente dentro de `MEMORY.md`. Linhas de índice
@@ -1486,7 +1561,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_import_reports_a_source_with_a_rejected_note_instead_of_skipping_it() {
+    fn claude_import_brings_the_good_notes_and_lists_the_ones_left_out() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         let memory_root = home.join(".hangar/memory");
@@ -1496,11 +1571,37 @@ mod tests {
         fs::write(mem.join("a.md"), "# Pequena\n\nCabe.\n").unwrap();
         // Cabe no limite do arquivo, mas não no da nota.
         fs::write(mem.join("b.md"), format!("# Grande\n\n{}\n", "x".repeat(70 * 1024))).unwrap();
+        fs::write(mem.join("c.md"), b"# Cortada\n\n\xff\xfe\n").unwrap();
         let source = format!(".claude/{folder}");
-        assert!(matches!(preview_dir(home, &source), Err(Error::Invalid)));
+        let skipped = [("b.md", "too_large"), ("c.md", "not_text")]
+            .map(|(file, reason)| SkippedNote { source: source.clone(), file: file.to_owned(), reason });
+        let preview = preview_dir(home, &source).unwrap();
+        assert_eq!((preview.entries.len(), preview.skipped_notes.as_slice()), (1, skipped.as_slice()));
         let report = import_by_project(home, &memory_root, None).unwrap();
-        assert_eq!(report.imported_notes, 0);
-        assert_eq!(report.projects[0].failed_sources, vec![source]);
+        assert_eq!(report.imported_notes, 1);
+        assert_eq!(report.projects[0].skipped_notes, skipped);
+        assert!(report.projects[0].failed_sources.is_empty());
+        assert!(mem.join("b.md").exists() && mem.join("c.md").exists());
+
+        // O lote das que entraram se desfaz sozinho, como antes.
+        let store = project::open_store(&memory_root, &report.projects[0].project_id, None).unwrap();
+        assert_eq!(super::super::undo(&store, &report.projects[0].batch).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn claude_import_lists_a_user_rules_file_that_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let mem = home.join(".claude/projects/-app/memory");
+        fs::create_dir_all(&mem).unwrap();
+        fs::write(mem.join("a.md"), "# Pequena\n\nCabe.\n").unwrap();
+        fs::create_dir_all(home.join(".claude/rules")).unwrap();
+        fs::write(home.join(".claude/rules/memoria-do-usuario.md"), b"## Regra\n\xff\xfe\n").unwrap();
+        let report = import_by_project(home, &home.join(".hangar/memory"), None).unwrap();
+        assert_eq!(report.imported_notes, 1);
+        let personal = report.projects.iter().find(|p| p.layer == Some("pessoal")).unwrap();
+        assert_eq!((personal.skipped_notes[0].source.as_str(), personal.skipped_notes[0].reason), (".claude/rules", "not_text"));
+        assert_eq!((personal.imported, personal.error.as_deref()), (0, None));
     }
 
     #[cfg(unix)]
@@ -1601,7 +1702,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_import_reports_a_file_over_the_read_limit_instead_of_skipping_it() {
+    fn claude_import_blames_the_source_only_when_none_of_its_notes_can_be_read() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         let memory_root = home.join(".hangar/memory");
@@ -1614,18 +1715,22 @@ mod tests {
         fs::create_dir_all(&alone).unwrap();
         fs::write(alone.join("b.md"), &big).unwrap();
 
-        for source in [".claude/-com-pequena", ".claude/-so-grande"] {
-            assert!(matches!(preview_dir(home, source), Err(Error::Invalid)));
-        }
+        assert!(matches!(preview_dir(home, ".claude/-so-grande"), Err(Error::Invalid)));
         let report = import_by_project(home, &memory_root, None).unwrap();
-        assert_eq!(report.imported_notes, 0);
-        let mut failed: Vec<&str> = report
+        assert_eq!(report.imported_notes, 1);
+        let failed: Vec<&str> = report
             .projects
             .iter()
             .flat_map(|p| p.failed_sources.iter().map(String::as_str))
             .collect();
-        failed.sort_unstable();
-        assert_eq!(failed, [".claude/-com-pequena", ".claude/-so-grande"]);
+        assert_eq!(failed, [".claude/-so-grande"]);
+        let mut skipped: Vec<(&str, &str)> = report
+            .projects
+            .iter()
+            .flat_map(|p| p.skipped_notes.iter().map(|n| (n.source.as_str(), n.file.as_str())))
+            .collect();
+        skipped.sort_unstable();
+        assert_eq!(skipped, [(".claude/-com-pequena", "MEMORY.md"), (".claude/-so-grande", "b.md")]);
     }
 
     #[test]

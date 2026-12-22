@@ -402,13 +402,13 @@ impl Job<'_> {
                 result
             }
             PlaceRequest::UndoImport { batch } => {
-                let undone = match self.place {
-                    Place::Project(_) => portable::undo(self.store, &batch)?,
+                let (undone, left) = match self.place {
+                    Place::Project(_) => (portable::undo(self.store, &batch)?, Vec::new()),
                     Place::Layer(which) => portable::undo_layer(self.root, *which, &batch)?,
                 };
                 self.changed();
                 super::usage::forget(self.st, &self.place.key(), &undone);
-                json!({"undone": true})
+                super::layers::undone_reply(&left)
             }
             PlaceRequest::Sync { command } => {
                 // A sincronização das camadas nasce da sessão de um projeto, como no caminho com sessão.

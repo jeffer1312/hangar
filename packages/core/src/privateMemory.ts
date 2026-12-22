@@ -121,6 +121,10 @@ export function memorySemanticDescription(status: MemorySemantic) {
 }
 
 
+/** `unreadable`: as versões que não puderam ser lidas; servidor antigo não manda. */
+export interface MemoryHistory { notes: MemoryNote[]; unreadable?: number[] }
+/** `not_restored`: as cópias que não voltaram ao projeto; repetir o pedido tenta só elas. */
+export interface MemoryUndone { undone: true; not_restored?: string[] }
 export interface MemoryScope { session: string; lifecycle_id: string }
 export interface MemoryPreview { digest: string; entries: Pick<MemoryNote, 'id' | 'title' | 'body'>[] }
 
@@ -162,7 +166,7 @@ export function projectMemory(server: Server, scope: MemoryScope) {
     team: async (request:TeamRequest, binding:TeamBinding | null) =>
       checkedTeamStatus(await post<TeamStatus>('team', {command:teamCommand(request,binding)}, 90_000)),
     read: (id:string) => post<{note:MemoryNote}>('read',{id}),
-    history: (id:string) => post<{notes:MemoryNote[]}>('history',{id}),
+    history: (id:string) => post<MemoryHistory>('history',{id}),
     save: (note:ReturnType<typeof memoryCorrection>) => post<{note:MemoryNote}>('save',{note}),
     forget: (note:MemoryNote) => post<{deleted:true}>('forget',{id:note.id,expected_revision:note.revision,confirm:true}),
     pause: (paused:boolean) => post<{paused:boolean; semantic?:MemorySemantic}>('pause',{paused}),
@@ -185,6 +189,25 @@ export function memoryUnreadable(notes?: readonly MemoryUnreadable[]): string | 
   if (!notes?.length) return null;
   const names = notes.slice(0, 3).map((note) => note.id).join(', ') + (notes.length > 3 ? '…' : '');
   return notes.length === 1 ? m.memory_unreadable_one({ notes: names }) : m.memory_unreadable_many({ n: notes.length, notes: names });
+}
+
+/** Arquivo do Claude Code que ficou fora da importação; `reason` é um código curto. */
+export interface MemorySkippedNote { source: string; file: string; reason: string }
+const SKIPPED_REASON: Record<string, () => string> = {
+  too_large: () => m.memory_claude_skipped_too_large(),
+  not_text: () => m.memory_claude_skipped_not_text(),
+  invalid: () => m.memory_claude_skipped_invalid(),
+  io: () => m.memory_claude_skipped_io(),
+};
+const SKIPPED_MAX = 5;
+/** "Ficaram de fora: hangar/a.md (grande demais)."; vazio sem nenhum ou em servidor antigo. */
+export function memoryClaudeSkipped(projects: readonly Pick<MemoryClaudeImportedProject, 'project_label' | 'skipped_notes'>[]): string {
+  const all = projects.flatMap((x) => (x.skipped_notes ?? []).map((note) =>
+    `${x.project_label}/${note.file} (${SKIPPED_REASON[note.reason]?.() ?? note.reason})`));
+  if (!all.length) return '';
+  const files = all.slice(0, SKIPPED_MAX).join(', ');
+  const rest = all.length - SKIPPED_MAX;
+  return m.memory_claude_skipped({ files: rest > 0 ? m.memory_claude_skipped_more({ files, n: rest }) : files });
 }
 
 export interface MemoryProject {
@@ -317,6 +340,9 @@ export interface MemoryClaudeImportedProject {
   skipped: number;
   batch: string;
   failed_sources?: string[];
+  skipped_notes?: MemorySkippedNote[];
+  /** A camada em que o lote entrou; ausente no projeto. */
+  layer?: MemoryLayerId;
   error?: string;
 }
 export interface MemoryClaudeImport {
@@ -342,7 +368,7 @@ function placeApi(post: PlacePost) {
     search: (query: string, limit?: number) =>
       post<{ notes: MemoryPlaceNote[]; search_mode: 'text' | 'identifier'; paused?: boolean }>('search', { query, limit }),
     read: (id: string) => post<MemoryPlaceRead>('read', { id }),
-    history: (id: string) => post<{ notes: MemoryNote[] }>('history', { id }),
+    history: (id: string) => post<MemoryHistory>('history', { id }),
     /** `topic`: tema da nota nova do Conhecimento (`rust`, `kubectl`). */
     save: (note: ReturnType<typeof memoryCorrection>, topic?: string) =>
       post<{ note: MemoryNote }>('save', { note: topic === undefined ? note : { ...note, topic } }),
@@ -354,7 +380,7 @@ function placeApi(post: PlacePost) {
     preview: (source: MemoryImportSource) => post<MemoryPreview>('preview', source),
     import: (source: MemoryImportSource, digest: string, selected: string[]) =>
       post<{ batch: string; imported: number }>('import', { ...source, digest, selected }),
-    undo: (batch: string) => post<{ undone: true }>('undo_import', { batch }),
+    undo: (batch: string) => post<MemoryUndone>('undo_import', { batch }),
   };
 }
 

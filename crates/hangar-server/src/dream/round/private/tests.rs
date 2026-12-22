@@ -552,7 +552,7 @@ async fn dream_private_a_note_the_model_always_gets_wrong_stops_being_paid_after
     assert!(error.starts_with("dream_rejected: "), "{error}");
     assert_eq!(saved.dropped[&note], Drops { revision: 1, rounds: 1 });
     // A noite recusada inteira também mostra o que ficou de fora.
-    let refused = &super::super::load_records(&paths, "always-wrong").unwrap()[0];
+    let refused = &super::super::load_records(&paths, "always-wrong", None).unwrap().0[0];
     assert!(refused.places.is_empty() && refused.dropped[0].contains("notes/errada"), "{:?}", refused.dropped);
     // Editada, a nota é outra: a conta recomeça.
     save(1, "Corpo novo.");
@@ -567,7 +567,7 @@ async fn dream_private_a_note_the_model_always_gets_wrong_stops_being_paid_after
     assert!(saved.dropped.is_empty());
     // Nenhuma noite deixou nota de revisão, e o motivo ficou no registro da rodada.
     assert_eq!(store.current_notes().unwrap().len(), 1);
-    let record = &super::super::load_records(&paths, "always-wrong").unwrap()[0];
+    let record = &super::super::load_records(&paths, "always-wrong", None).unwrap().0[0];
     assert!(record.places.is_empty() && record.dropped[0].contains("notes/errada"), "{:?}", record.dropped);
     assert_eq!(record.dropped_before[&note], Some(Drops { revision: 2, rounds: DROP_ROUNDS - 1 }));
     // E a noite seguinte não chama o modelo.
@@ -1136,8 +1136,11 @@ fn dream_private_promotion_reuses_only_a_dream_revision_the_model_read() {
         title: "Usar cache local".into(),
         body: "Manter cache local com invalidação por mtime.".into(),
     }];
-    // (destino lido pelo modelo, destino corrigido na tela, promoção reaproveita o destino)
-    for (read, corrected, reused) in [(false, false, false), (true, false, true), (true, true, false)] {
+    // (destino lido pelo modelo, destino corrigido na tela, versão anterior dele ilegível, promoção
+    // reaproveita o destino)
+    for (read, corrected, broken, reused) in
+        [(false, false, false, false), (true, false, false, true), (true, true, false, false), (true, true, true, false)]
+    {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path());
         let inbox = store
@@ -1167,6 +1170,9 @@ fn dream_private_promotion_reuses_only_a_dream_revision_the_model_read() {
                     ..written
                 })
                 .unwrap();
+        }
+        if broken {
+            std::fs::write(dir.path().join(".git/refs/hangar/notes/decisions/cache-local/rev/1"), "1".repeat(40)).unwrap();
         }
         let mut sources = BTreeMap::from([(inbox.id.clone(), source(&inbox))]);
         if read {
@@ -1465,7 +1471,7 @@ fn dream_private_undo_resumes_after_restoring_an_intermediate_revision() {
         })
         .unwrap();
     let mut shown = record.clone();
-    show_review(dir.path(), generation, &mut shown).unwrap();
+    show_review(dir.path(), generation, &mut shown);
     // A v3 é a restauração, não a gravação da rodada: o detalhe não a mostra como resultado.
     assert!(!shown.places[0].after.contains_key("notes/a"));
     assert!(shown.places[0].after.contains_key("notes/b"));
@@ -1690,6 +1696,80 @@ async fn dream_private_undoes_a_run_that_wrote_only_in_a_layer() {
     assert!(matches!(personal.get("decisions/sem-emojis"), Err(Error::NotFound)));
     // O lugar e a nota apagada voltam para quem desfaz apagar o uso dela.
     assert_eq!(removed, [(Layer::Personal.id().unwrap(), vec![note.id.clone()])]);
+}
+
+#[tokio::test]
+async fn dream_private_detail_keeps_the_night_when_a_project_a_note_or_a_record_cannot_be_read() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    settings::set(&app.hangar_dir, true).unwrap();
+    let private = app.hangar_dir.join("memory/private");
+    let run_id = "20261222-030000-abcd";
+    let [good, gone, unread] = ["a", "b", "c"].map(|c| format!("{PREFIX}{}", c.repeat(64)));
+    let store = Store::new(&private.join("a".repeat(64)));
+    for id in ["notes/boa", "notes/ruim"] {
+        for (expected_revision, body) in [(0, "Antes."), (1, "Depois.")] {
+            store
+                .save(Draft {
+                    id: Some(id.into()),
+                    expected_revision,
+                    title: "Nota".into(),
+                    body: body.into(),
+                    evidence: (expected_revision == 1).then(|| format!("Sonho {run_id}")),
+                    ..Draft::default()
+                })
+                .unwrap();
+        }
+    }
+    // O texto de antes de uma nota se perdeu no Git.
+    std::fs::write(store.path().join(".git/refs/hangar/notes/notes/ruim/rev/1"), "1".repeat(40)).unwrap();
+    let snapshot = serde_json::to_string(&UndoSnapshot { expected_after_revision: 2, before_revision: 1 }).unwrap();
+    for project in [&good, &gone] {
+        let mut place = super::super::place("local", project, None, BTreeMap::new());
+        for id in ["notes/boa", "notes/ruim"] {
+            place.before.insert(id.into(), snapshot.clone());
+            place.after.insert(id.into(), "v2".into());
+        }
+        place.written = true;
+        super::super::save_record(
+            &paths,
+            &RunRecord {
+                run_id: run_id.into(),
+                project: project.clone(),
+                at: chrono::DateTime::UNIX_EPOCH,
+                cost_usd: 0.0,
+                places: vec![place],
+                cursors_before: BTreeMap::new(),
+                last_dream_before: None,
+                deferred_before: BTreeMap::new(),
+                swept: Vec::new(),
+                dropped_before: BTreeMap::new(),
+                dropped: Vec::new(),
+            },
+        )
+        .unwrap();
+    }
+    let broken = super::super::record_dir(&paths, run_id).join(format!("{}.json", super::super::project_stem(&unread)));
+    std::fs::write(&broken, "{").unwrap();
+
+    let (status, detail) = call(&app, "GET", &format!("/api/dream/runs/{run_id}"), Value::Null).await;
+    assert_eq!(status, 200, "{detail}");
+    let place = |project: &str| {
+        let shown = detail["projects"].as_array().unwrap().iter().find(|p| p["project"] == project).unwrap();
+        shown["places"][0].clone()
+    };
+    let shown = place(&good);
+    assert_eq!((&shown["before"], &shown["after"]), (&json!({"notes/boa": "Antes."}), &json!({"notes/boa": "Depois."})));
+    assert_eq!((&shown["written"], &shown["error"]), (&json!(true), &json!("dream_note_unreadable")));
+    for (project, code) in [(&gone, "dream_project_gone"), (&unread, "dream_record_unreadable")] {
+        let shown = place(project);
+        assert_eq!((&shown["before"], &shown["after"]), (&json!({}), &json!({})), "{shown}");
+        assert_eq!((&shown["written"], &shown["error"]), (&json!(false), &json!(code)));
+    }
+    let (_, list) = call(&app, "GET", "/api/dream/runs", Value::Null).await;
+    assert_eq!(list["runs"][0]["projects"], 3, "{list}");
 }
 
 #[test]

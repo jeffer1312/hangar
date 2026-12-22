@@ -76,7 +76,7 @@ export default function MemoriaCall() {
     {!call && !failure ? <InfoNotice text={m.comum_carregando()} /> : null}
     {call && meta ? <>
       <MachineHelp>{header}</MachineHelp>
-      {meta.status === 'failed' && meta.error ? <Notice text={dreamErrorText(meta.error)} error /> : null}
+      {meta.error && (meta.status === 'failed' || meta.error === 'dream_steps_unreadable') ? <Notice text={dreamErrorText(meta.error)} error /> : null}
       <SectionCard>
         <View style={styles.body}>
           {call.steps.map((step, i) => <Step key={i} step={step} />)}

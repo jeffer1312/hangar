@@ -228,6 +228,15 @@ pub fn page(
     Ok(Page { notes, total })
 }
 
+/// Versões de uma nota para mostrar na tela, da mais recente para a mais antiga.
+#[derive(Clone, Debug, Serialize)]
+pub struct HistoryView {
+    pub notes: Vec<Note>,
+    /// Revisões que existem e não puderam ser lidas.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreadable: Vec<u64>,
+}
+
 /// Nota que ficou fora da lista e da busca porque o arquivo dela não pôde ser lido.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Unreadable {
@@ -1141,6 +1150,45 @@ impl Store {
             .into_iter()
             .map(|revision| read_revision(self, id, revision))
             .collect()
+    }
+
+    /// O histórico só para mostrar: a versão que não pode ser lida sai marcada em vez de esconder as
+    /// outras. Quem precisa saber se a gravação valeu usa [Self::history].
+    ///
+    /// # Errors
+    /// Os de [Self::history]; [Error::Unreadable] quando nenhuma versão pôde ser lida.
+    pub fn history_view(&self, id: &str) -> Result<HistoryView, Error> {
+        if !valid_id(id) {
+            return Err(Error::Invalid);
+        }
+        let _lock = self.lock_for(Some(id))?;
+        if git::deleted(&self.root, id)? {
+            return Err(Error::NotFound);
+        }
+        let versions = git::revisions(&self.root, id)?;
+        if versions.is_empty() || git::import_undone(&self.root, id, versions[0])? {
+            return Err(Error::NotFound);
+        }
+        let mut view = HistoryView { notes: Vec::new(), unreadable: Vec::new() };
+        for revision in versions {
+            // Arquivo de trabalho estragado ainda tem a mesma revisão publicada no Git.
+            match read_revision(self, id, revision).or_else(|_| read_committed_revision(self, id, revision)) {
+                Ok(note) => view.notes.push(note),
+                Err(_) => view.unreadable.push(revision),
+            }
+        }
+        if !view.unreadable.is_empty() {
+            tracing::warn!(
+                code = "memory_history_unreadable",
+                project = self.project_id().unwrap_or_default(),
+                versions = view.unreadable.len(),
+                "versões da nota que não puderam ser lidas ficaram fora do histórico"
+            );
+        }
+        if view.notes.is_empty() {
+            return Err(Error::Unreadable(id.to_owned()));
+        }
+        Ok(view)
     }
 
     /// IDs repetidos invalidam o lote inteiro.

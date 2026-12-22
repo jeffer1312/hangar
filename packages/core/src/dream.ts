@@ -276,6 +276,11 @@ const KNOWN: Record<string, (detail: string) => string> = {
   dream_budget_exhausted: () => m.dream_error_dream_budget_exhausted(),
   dream_locked: (detail) => m.dream_error_dream_locked({ detail }),
   dream_interrupted: () => m.dream_error_dream_interrupted(),
+  dream_record_unreadable: () => m.dream_error_dream_record_unreadable(),
+  dream_note_unreadable: () => m.dream_error_dream_note_unreadable(),
+  dream_project_gone: () => m.dream_error_dream_project_gone(),
+  dream_memory_unreadable: () => m.dream_error_dream_memory_unreadable(),
+  dream_steps_unreadable: () => m.dream_error_dream_steps_unreadable(),
 };
 
 /** Marca do servidor (`MEMORY_AI_MARK`) antes do motivo da IA da Memória, que falhou antes do pagador do sonho. */

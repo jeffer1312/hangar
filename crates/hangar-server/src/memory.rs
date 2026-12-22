@@ -1223,7 +1223,7 @@ fn perform(store: &Store, action: Action, home: &Path) -> Result<Value, Error> {
                 json!({"note": store.read_hit(&id)?})
             }
         }
-        Action::History { id } => json!({"notes":store.history(&id)?}),
+        Action::History { id } => json!(store.history_view(&id)?),
         Action::Save { note } => json!({"note":store.save(note.into_draft())?}),
         Action::Forget {
             id,

@@ -124,6 +124,7 @@ it('manda em lotes de até 1000 ids e soma o que o servidor diz que mudou', asyn
 it('traduz o código antes do primeiro dois-pontos e passa o resto como detalhe', () => {
   expect(dreamErrorText('dream_memory_changed: vps, notebook')).toBe(m.dream_error_dream_memory_changed({ detail: 'vps, notebook' }));
   expect(dreamErrorText('dream_running')).toBe(m.dream_error_dream_running());
+  expect(dreamErrorText('dream_record_unreadable')).toBe(m.dream_error_dream_record_unreadable());
   expect(dreamErrorText('dream_io: disco cheio')).toBe(m.dream_error_generic({ detail: 'dream_io: disco cheio' }));
   expect(dreamErrorText('sem código')).toBe(m.dream_error_generic({ detail: 'sem código' }));
 });

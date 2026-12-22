@@ -438,10 +438,38 @@ fn read_registry(private: &Path) -> Result<BTreeMap<String, ProjectRecord>, Erro
     let path = private.join(PROJECTS_REGISTRY);
     reject_symlink(&path)?;
     match fs::read(&path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+        Ok(bytes) => Ok(parse_registry(&bytes).0),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(err) => Err(err.into()),
     }
+}
+
+/// As entradas que ainda se entendem e se o arquivo inteiro se entende. A que falta volta pelo
+/// `project.json` da pasta: o registro ruim não para os projetos que não dependem dele.
+fn parse_registry(bytes: &[u8]) -> (BTreeMap<String, ProjectRecord>, bool) {
+    if let Ok(registry) = serde_json::from_slice(bytes) {
+        return (registry, true);
+    }
+    let entries: BTreeMap<String, serde_json::Value> = serde_json::from_slice(bytes).unwrap_or_default();
+    let readable = entries
+        .into_iter()
+        .filter_map(|(id, value)| Some((id, serde_json::from_value(value).ok()?)))
+        .collect();
+    (readable, false)
+}
+
+/// Guarda ao lado o registro que não se entende por inteiro, antes de gravar outro no lugar dele.
+fn set_registry_aside(path: &Path) -> Result<Option<PathBuf>, Error> {
+    match fs::read(path) {
+        Ok(bytes) if parse_registry(&bytes).1 => return Ok(None),
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    }
+    let copy = path.with_file_name(format!("{PROJECTS_REGISTRY}.unreadable-{}", hangar_core::ids::random_hex(4)));
+    fs::rename(path, &copy)?;
+    tracing::warn!(code = "memory_projects_set_aside", "registro de projetos ilegível guardado ao lado antes de gravar outro");
+    Ok(Some(copy))
 }
 
 fn write_registry(
@@ -452,7 +480,14 @@ fn write_registry(
     let path = private.join(PROJECTS_REGISTRY);
     reject_symlink(&path)?;
     let data = serde_json::to_vec_pretty(registry).map_err(|_| Error::Unavailable)?;
-    atomic_write(&path, &data)?;
+    let aside = set_registry_aside(&path)?;
+    if let Err(err) = atomic_write(&path, &data) {
+        // Sem o registro novo, o antigo volta: as entradas boas dele ainda valem.
+        if let Some(copy) = aside {
+            let _ = fs::rename(copy, &path);
+        }
+        return Err(err.into());
+    }
     Ok(())
 }
 
@@ -735,7 +770,7 @@ pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
     if let Some(err) = unreadable {
         return Err(err);
     }
-    // Só regrava o índice quando o registro muda: um registro ilegível é lido vazio e apagaria o índice inteiro.
+    // Só regrava o índice quando o registro muda: um registro ilegível é lido sem as entradas ruins e tiraria do índice os projetos delas.
     // O índice vai antes: se ele falha, a entrada que fica no registro faz a próxima volta tentar de novo.
     if registry.remove(project_id).is_some() {
         write_root_index(private, &registry)?;

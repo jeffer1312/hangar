@@ -4,7 +4,7 @@ import * as Clipboard from 'expo-clipboard';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet } from 'react-native-unistyles';
 import {
-  errorText, memoryClaudeImport, memoryClaudeSources, memoryPlace, memoryPlaceName, projectPlace, type MemoryClaudeGroup, type MemoryPlaceId,
+  errorText, memoryClaudeImport, memoryClaudeSources, memoryPlace, memoryPlaceName, type MemoryClaudeGroup, type MemoryPlaceId,
   type MemoryPlaces, type MemoryPreview, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -16,11 +16,20 @@ import { usePalette } from '../assistant/AssistantPageParts';
 import { keptClear, keptGet, serverScope, useKept, useKeptPage } from '../config/keptState';
 import { ChoiceSheet, useSheet } from './MemorySheets';
 import { CLAUDE_BRAND, Group, Pill, Row, Section, StateRow } from './pageParts';
-import { claudeImportFailures, claudeNewNotes, claudeSummary, importTargets, undoTargets } from './transferModel';
+import { claudeImportFailures, claudeNewNotes, claudeSummary, importTargets, undoLeft, undoTargets, type UndoTarget } from './transferModel';
 
 type Sources = { kind: 'loading' } | { kind: 'error'; text: string } | { kind: 'ok'; groups: MemoryClaudeGroup[] };
 // O andamento da folha de colar, à parte do rascunho (`markdown`, `topic`), que só sai quando entra na memória.
 const PASTE_FLOW = ['open', 'step', 'chosen', 'busy', 'error'];
+
+/** Desfaz cada lote por si; o aviso do que não voltou oferece tentar de novo só ele. */
+async function undoBatches(server: Server, targets: UndoTarget[], onDone: () => void) {
+  const { left, text } = undoLeft(targets, await Promise.allSettled(targets.map((t) => memoryPlace(server, t.place).undo(t.batch))));
+  onDone();
+  if (!left.length) { toast.ok(m.mobile_memory_undone()); return; }
+  haptic.error();
+  toast.notice(text, '', { label: m.mobile_memory_undo(), onPress: () => { void undoBatches(server, left, onDone); } });
+}
 
 /** "Trazer e levar": memórias do Claude Code, colar Markdown num lugar e exportar um lugar em Markdown. */
 export function MemoryTransferBlock({ server, places, onChanged }: { server: Server; places: MemoryPlaces; onChanged: () => void }) {
@@ -115,10 +124,7 @@ function ClaudeImport({ server, groups, onClose, onDone }: { server: Server; gro
       const undo = undoTargets(result);
       toast.notice(m.mobile_memory_imported({ n: result.imported_notes }), m.mobile_memory_claude_imported_body(), undo.length ? {
         label: m.mobile_memory_undo(),
-        onPress: () => {
-          Promise.all(undo.map((u) => memoryPlace(server, projectPlace(u.project)).undo(u.batch)))
-            .then(() => { toast.ok(m.mobile_memory_undone()); onDone(); }, (e: unknown) => toast.erro(errorText(e)));
-        },
+        onPress: () => { void undoBatches(server, undo, onDone); },
       } : undefined);
     } catch (e) {
       toast.erro(errorText(e));
@@ -210,7 +216,7 @@ function PasteImport({ server, places, onClose, onDone }: { server: Server; plac
       onDone();
       toast.notice(m.mobile_memory_imported_in({ n: imported, name }), '', {
         label: m.mobile_memory_undo(),
-        onPress: () => { api.undo(batch).then(() => { toast.ok(m.mobile_memory_undone()); onDone(); }, (e: unknown) => toast.erro(errorText(e))); },
+        onPress: () => { void undoBatches(server, [{ place: state.place, batch }], onDone); },
       });
     } catch (e) {
       setError(errorText(e));

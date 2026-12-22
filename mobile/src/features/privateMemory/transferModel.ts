@@ -1,4 +1,5 @@
-import { memoryPlaceName, projectPlace, tildePath, type MemoryClaudeGroup, type MemoryClaudeImport, type MemoryPlaceId, type MemoryPlaces } from '@hangar/core';
+import { errorText, memoryClaudeSkipped, memoryPlaceName, projectPlace, tildePath, type MemoryClaudeGroup, type MemoryClaudeImport, type MemoryPlaceId, type MemoryPlaces,
+  type MemoryUndone } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Notas do Claude Code que ainda não estão aqui. */
@@ -16,12 +17,24 @@ export function claudeImportFailures(result: MemoryClaudeImport): string {
   const failed = result.projects.filter((x) => x.error || x.failed_sources?.length).map((x) => x.project_label);
   const missing = result.missing_sources?.length ?? 0;
   return [failed.length ? m.mobile_memory_claude_failed({ projects: failed.join(', ') }) : '',
+    memoryClaudeSkipped(result.projects),
     missing ? m.mobile_memory_claude_missing({ n: missing }) : ''].filter(Boolean).join(' ');
 }
 
-/** Lotes que dá para desfazer: só projeto resolvido e que importou alguma nota. */
-export function undoTargets(result: MemoryClaudeImport): { project: string; batch: string }[] {
-  return result.projects.filter((x) => x.project_id && x.batch && x.imported > 0).map((x) => ({ project: x.project_id, batch: x.batch }));
+export interface UndoTarget { place: MemoryPlaceId; batch: string }
+/** Lotes que dá para desfazer: só lugar resolvido e que importou alguma nota. */
+export function undoTargets(result: MemoryClaudeImport): UndoTarget[] {
+  return result.projects.filter((x) => x.project_id && x.batch && x.imported > 0)
+    .map((x) => ({ place: x.layer ?? projectPlace(x.project_id), batch: x.batch }));
+}
+
+/** O que ainda falta desfazer depois de tentar cada lote, e por quê. */
+export function undoLeft(targets: readonly UndoTarget[], results: readonly PromiseSettledResult<MemoryUndone>[]): { left: UndoTarget[]; text: string } {
+  const left = targets.filter((_, i) => { const r = results[i]; return r.status === 'rejected' || !!r.value.not_restored?.length; });
+  const notes = results.flatMap((r) => (r.status === 'fulfilled' ? r.value.not_restored ?? [] : []));
+  const failures = new Set(results.flatMap((r) => (r.status === 'rejected' ? [errorText(r.reason)] : [])));
+  return { left, text: [...failures,
+    ...(notes.length ? [m.memory_undo_not_restored({ notes: notes.slice(0, 3).join(', ') + (notes.length > 3 ? '…' : '') })] : [])].join(' ') };
 }
 
 /** Lugares para colar ou exportar: Pessoal, Conhecimento e os projetos, na ordem da página. */

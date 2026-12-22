@@ -685,9 +685,17 @@ impl Hangar {
     fn memory_undo_import(&mut self, wire: String, batch: String, cx: &mut Context<Self>) {
         self.memory_post(&["memory", "place"], json!({"place": wire, "action": "undo_import", "batch": batch}), 90, cx, |this, result, cx| {
             match result {
-                Ok(_) => {
-                    this.settings_ui.memory_page.settings.imported = None;
-                    this.memory_page_toast(tr("memory_page_import_undone"), cx);
+                Ok(value) => {
+                    let left: Vec<&str> = value["not_restored"].as_array().into_iter().flatten().filter_map(|id| id.as_str()).collect();
+                    if left.is_empty() {
+                        this.settings_ui.memory_page.settings.imported = None;
+                        this.memory_page_toast(tr("memory_page_import_undone"), cx);
+                    } else {
+                        // O lote fica: Desfazer de novo tenta só as cópias que faltaram.
+                        let more = if left.len() > 3 { "…" } else { "" };
+                        let notes = format!("{}{more}", left.iter().take(3).copied().collect::<Vec<_>>().join(", "));
+                        this.memory_page_toast(tr_shared("memory_undo_not_restored", &[("notes", &notes)]), cx);
+                    }
                     this.memory_counts_changed(cx);
                     this.load_memory_list(false, cx);
                 }

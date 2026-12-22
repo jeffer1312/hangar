@@ -283,7 +283,7 @@ fn records_of_projects_with_the_same_clean_name_do_not_overwrite_each_other() {
         };
         save_record(&paths, &record).unwrap();
     }
-    let mut projects: Vec<String> = load_records(&paths, run_id).unwrap().into_iter().map(|r| r.project).collect();
+    let mut projects: Vec<String> = load_records(&paths, run_id, None).unwrap().0.into_iter().map(|r| r.project).collect();
     projects.sort();
     assert_eq!(projects, ["git:a/b-c", "git:a/b/c"]);
 }
@@ -427,6 +427,64 @@ async fn recorded_calls_show_steps_without_secrets_and_a_dead_round_reads_as_int
     assert_eq!(status, 404);
 }
 
+#[tokio::test]
+async fn an_unreadable_call_file_never_hides_the_other_calls() {
+    use hangar_dream::run::{CallKind, Observer};
+    let _t = TESTS.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let (run_id, project) = ("20261115-090000-abcd", "git:github.com/a/b");
+    let dir = super::progress::calls_dir(&super::Paths::of(&st).runs(), run_id, project);
+    let recorder = super::progress::Recorder::new(dir.clone(), home.path(), 0);
+    let done = recorder.started(CallKind::Analyzer, "s0-p0.txt", "claude-haiku-5-5", "PEDIDO");
+    recorder.finished(done, Some(0.04), None);
+    let open = recorder.started(CallKind::Organizer, "organizer", "claude-sonnet-5-5", "ORGANIZAR");
+    std::fs::write(dir.join("90.json"), "{").unwrap();
+    // Os passos não são texto: as chamadas continuam na lista e no detalhe.
+    for n in [done, open] {
+        std::fs::write(dir.join(format!("{n}.steps.jsonl")), [0xff, 0xfe]).unwrap();
+    }
+
+    let q = form_urlencoded::byte_serialize(project.as_bytes()).collect::<String>();
+    let (status, body) = call(&st, "GET", &format!("/api/dream/runs/{run_id}/calls?project={q}"), Value::Null).await;
+    assert_eq!(status, 200, "{body}");
+    let listed: Vec<u64> = body["calls"].as_array().unwrap().iter().map(|c| c["n"].as_u64().unwrap()).collect();
+    assert_eq!(listed, [done as u64, open as u64]);
+    assert_eq!(std::fs::read(dir.join("90.json")).unwrap(), b"{");
+
+    let (status, body) = call(&st, "GET", &format!("/api/dream/runs/{run_id}/calls/{done}?project={q}"), Value::Null).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!((&body["prompt"], &body["steps"]), (&json!("PEDIDO"), &json!([])));
+    assert_eq!(body["meta"]["error"], "dream_steps_unreadable");
+}
+
+#[test]
+fn a_local_folder_with_an_unreadable_note_is_a_place_left_out_and_keeps_its_files() {
+    use super::round::{advancing, no_place_error, read_local, unread_place, PlaceChange};
+    let tmp = tempfile::tempdir().unwrap();
+    let (good, bad) = (tmp.path().join("boa"), tmp.path().join("ruim"));
+    for dir in [&good, &bad] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("a.md"), "regra").unwrap();
+    }
+    std::fs::write(bad.join("b.md"), [0xff, 0xfe]).unwrap();
+
+    let (read, _) = read_local("notebook", "/srv/proj", &good).unwrap();
+    assert_eq!(read.before.len(), 1);
+    let skipped = read_local("notebook", "/srv/proj", &bad).unwrap_err();
+    assert_eq!((skipped.written, skipped.error.as_deref()), (false, Some("dream_memory_unreadable")));
+    assert!(skipped.before.is_empty() && skipped.after.is_empty());
+    assert_eq!(std::fs::read(bad.join("b.md")).unwrap(), [0xff, 0xfe]);
+
+    // A pasta boa gravada basta para o projeto seguir.
+    let written = PlaceChange { written: true, ..read };
+    let session = super::round::SessionRead { piece: 0, names: vec!["s0-p0.txt".into()], end: 9, part_ends: vec![9] };
+    assert_eq!(advancing(&[written, skipped.clone()], &[session], &Default::default()).len(), 1);
+    // Sem nenhuma, o motivo é a nota ilegível, não a falta de pasta.
+    assert_eq!(no_place_error(&[unread_place("pc", "/srv/proj"), skipped]), "dream_memory_unreadable");
+    assert_eq!(no_place_error(&[]), "dream_no_memory_place");
+}
+
 #[test]
 fn note_counts_compare_before_and_after() {
     let before = std::collections::BTreeMap::from([("a.md".to_string(), "1".to_string()), ("b.md".to_string(), "2".to_string())]);
@@ -473,6 +531,7 @@ async fn runs_since_sum_the_written_notes_once_and_tolerate_a_record_without_pla
     // Do acervo privado: com a memória antiga em uso, fica de fora.
     write("20261202-030000-0002", "c.json", json!({"run_id": "20261202-030000-0002", "project": format!("memory:{}", "a".repeat(64)),
         "at": "2026-12-02T04:00:00Z", "cost_usd": 1.0, "places": []}));
+    // Ilegível: conta como projeto, e as notas dos outros seguem somadas.
     write("20261202-030000-0002", "quebrado.json", json!("{"));
 
     let (status, body) = call(&st, "GET", "/api/dream/runs", Value::Null).await;
@@ -480,7 +539,7 @@ async fn runs_since_sum_the_written_notes_once_and_tolerate_a_record_without_pla
     assert_eq!(
         body,
         json!({"runs": [
-            {"run_id": "20261202-030000-0002", "at": 1_796_180_400, "projects": 1, "cost_usd": 0.25, "notes": {"new": 0, "changed": 0, "removed": 0}},
+            {"run_id": "20261202-030000-0002", "at": 1_796_180_400, "projects": 2, "cost_usd": 0.25, "notes": {"new": 0, "changed": 0, "removed": 0}},
             {"run_id": "20261201-030000-0001", "at": 1_796_094_000, "projects": 1, "cost_usd": 0.5, "notes": {"new": 1, "changed": 1, "removed": 1}},
         ],
         "month": {"month": "", "key_usd": 0.0, "account_usd": 0.0}, "month_cap_usd": null})
@@ -491,4 +550,75 @@ async fn runs_since_sum_the_written_notes_once_and_tolerate_a_record_without_pla
     assert_eq!(recent["runs"][0]["run_id"], "20261202-030000-0002");
     let (status, _) = call(&st, "GET", "/api/dream/runs?since=ontem", Value::Null).await;
     assert_eq!(status, 422);
+}
+
+#[tokio::test]
+async fn an_unreadable_record_fails_alone_in_the_detail_and_in_the_undo() {
+    use super::round::{project_stem, PlaceChange, RunRecord};
+    let _t = TESTS.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let (run_id, good, bad) = ("20261202-030000-0002", "git:a/b", "git:a/c");
+    let folder = home.path().join("memoria");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.md"), "depois").unwrap();
+    let files = |text: &str| std::collections::BTreeMap::from([("a.md".to_owned(), text.to_owned())]);
+    let me = super::this_machine(&st);
+    let record = RunRecord {
+        run_id: run_id.into(),
+        project: good.into(),
+        at: chrono::DateTime::UNIX_EPOCH,
+        cost_usd: 0.0,
+        places: vec![PlaceChange {
+            machine: me.clone(),
+            root: "/srv/b".into(),
+            dir: Some(folder.to_string_lossy().into_owned()),
+            before: files("antes"),
+            after: files("depois"),
+            written: true,
+            error: None,
+        }],
+        cursors_before: Default::default(),
+        last_dream_before: None,
+        deferred_before: Default::default(),
+        swept: Vec::new(),
+        dropped_before: Default::default(),
+        dropped: Vec::new(),
+    };
+    let paths = super::Paths::of(&st);
+    super::round::save_record(&paths, &record).unwrap();
+    let broken = paths.runs().join(run_id).join(format!("{}.json", project_stem(bad)));
+    std::fs::write(&broken, "{").unwrap();
+    let mut saved = hangar_dream::state::State::default();
+    saved.projects.insert(bad.into(), Default::default());
+    saved.save(&paths.state()).unwrap();
+
+    let (status, body) = call(&st, "GET", &format!("/api/dream/runs/{run_id}"), Value::Null).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["projects"].as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(body["projects"][0]["places"][0]["after"]["a.md"], "depois");
+    let empty = &body["projects"][1];
+    assert_eq!(empty["project"], bad);
+    assert_eq!(empty["places"], json!([{"machine": me, "root": bad, "dir": null, "before": {}, "after": {}, "written": false,
+        "error": "dream_record_unreadable"}]));
+
+    // Só o projeto bom: o registro ruim ao lado nem é aberto.
+    let undo = format!("/api/dream/runs/{run_id}/undo");
+    let q = |id: &str| form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>();
+    let (status, body) = call(&st, "POST", &format!("{undo}?project={}", q(good)), Value::Null).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!((body["results"].as_array().unwrap().len(), &body["results"][0]["ok"]), (1, &json!(true)), "{body}");
+    assert_eq!(std::fs::read_to_string(folder.join("a.md")).unwrap(), "antes");
+    let (status, body) = call(&st, "POST", &format!("{undo}?project={}", q(bad)), Value::Null).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!((&body["results"][0]["ok"], &body["results"][0]["error"]), (&json!(false), &json!("dream_record_unreadable")));
+
+    // A noite inteira: o bom volta e o ruim sai como falha, com o arquivo intacto.
+    std::fs::write(folder.join("a.md"), "depois").unwrap();
+    let (status, body) = call(&st, "POST", &undo, Value::Null).await;
+    assert_eq!(status, 200, "{body}");
+    let ok = |project: &str| body["results"].as_array().unwrap().iter().find(|r| r["project"] == project).map(|r| r["ok"].clone());
+    assert_eq!((ok(good), ok(bad)), (Some(json!(true)), Some(json!(false))), "{body}");
+    assert_eq!(std::fs::read_to_string(folder.join("a.md")).unwrap(), "antes");
+    assert_eq!(std::fs::read_to_string(&broken).unwrap(), "{");
 }
