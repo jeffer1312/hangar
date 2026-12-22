@@ -2013,7 +2013,7 @@ impl Hangar {
         let rows = self.rank_rows(report, Dim::Project, shown, rate, true, cx);
         let mut body = div().flex().flex_col();
         // Com todos escondidos, a lista de baixo é o único caminho para trazê-los de volta.
-        body = if rows.is_empty() { body.child(empty_state(web("custos_sem_dados_no_periodo"))) } else { body.children(rows) };
+        body = if rows.is_empty() && gone.is_empty() { body.child(empty_state(web("custos_sem_dados_no_periodo"))) } else { body.children(rows) };
         if long && !all {
             let rest = &visible[TOP..];
             let peak = visible.iter().map(|b| b.cost).fold(1e-9, f64::max);
