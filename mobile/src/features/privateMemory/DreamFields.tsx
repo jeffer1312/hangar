@@ -11,15 +11,22 @@ type Field = 'hour' | 'project_cap_usd' | 'month_cap_usd' | 'api_key';
 /** Conteúdo que depende da configuração do Sonho: enquanto carrega, ou se falhou, a linha de estado no lugar. O estado
  *  (projetos, gasto) pode faltar: quem depende dele põe `DreamStatusRow` no lugar. */
 export function DreamReady({ d, children }: { d: Dream; children: (config: DreamConfig, status: DreamStatus | null) => ReactNode }) {
-  if (d.config) return <>{children(d.config, d.status)}</>;
+  if (d.config) {
+    return <>
+      {/* A máquina que sonha caiu depois de lida: o que vem abaixo é antigo. */}
+      {d.outdated ? <StateRow error text={d.outdated} retryLabel={m.lista_tentar_novamente()} onRetry={() => void d.reload()} /> : null}
+      {children(d.config, d.status)}
+    </>;
+  }
   return d.error ? <StateRow error text={d.error} retryLabel={m.lista_tentar_novamente()} onRetry={() => void d.reload()} />
     : <StateRow text={m.comum_carregando()} />;
 }
 
 /** O estado do Sonho que ainda não veio: carregando, ou por que falhou. */
 export function DreamStatusRow({ d }: { d: Dream }) {
-  // Sem a configuração relida, o estado nem chega a ser pedido: o erro dela é o que há para mostrar.
-  const error = d.statusError || d.error;
+  const error = d.statusError;
+  // Sem a configuração relida, o estado nem chega a ser pedido: o motivo já está no aviso acima.
+  if (!error && d.outdated) return null;
   return error ? <StateRow error text={error} retryLabel={m.lista_tentar_novamente()} onRetry={() => void d.reload()} />
     : <StateRow text={m.comum_carregando()} />;
 }

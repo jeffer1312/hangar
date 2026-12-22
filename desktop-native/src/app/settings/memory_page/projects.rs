@@ -6,7 +6,7 @@ use super::super::memory_dream as mem;
 use super::super::page_kit::{Day, Look, day_label, money, parse_local, s2, seg, seg_option, svg_icon, thousands, toggle_scaled, toggle_tri};
 use super::detail::small;
 use super::notes::search_field;
-use super::parts::{dream_ready, panel, quiet, rich, ruled, stacked, status_missing};
+use super::parts::{dream_outdated, dream_ready, panel, quiet, rich, ruled, stacked, status_missing};
 use super::places::{home_short, shorten};
 use super::settings::ICON_CHEVRON;
 use chrono::Local;
@@ -77,7 +77,7 @@ impl Hangar {
         let Some(status) = status else {
             // "Projetos novos" é da configuração: segue valendo sem a lista.
             let new_card = self.render_new_projects(&dream, &busy, window, cx);
-            return div().flex().flex_col().gap(px(14.)).child(new_card).child(status_missing(&dream, cx));
+            return div().flex().flex_col().gap(px(14.)).children(dream_outdated(&dream, cx)).child(new_card).child(status_missing(&dream, cx));
         };
         let notes = self.settings_ui.memory_page.explorer.places.ok().map(notes_by_project).unwrap_or_default();
         let search = dream.read(cx).search.clone();
@@ -128,7 +128,7 @@ impl Hangar {
             let key = if query.is_empty() && filter == DreamFilter::On { "memory_page_dream_empty_on" } else { "memory_page_dream_empty" };
             ruled(div().py(px(22.)).text_center().text_size(px(13.)).text_color(theme::faint()).child(tr(key)))
         });
-        div().flex().flex_col().gap(px(14.)).child(bulk).child(tools)
+        div().flex().flex_col().gap(px(14.)).children(dream_outdated(&dream, cx)).child(bulk).child(tools)
             .child(panel().child(header).children(rows.into_iter().map(ruled)).children(empty).children(more))
     }
 

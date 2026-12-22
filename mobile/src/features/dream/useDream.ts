@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
-import { dreamerMissingText, dreamFailure, dreamUncounted, getDreamConfig, getDreamStatus, openDreamEvents, pickDreamer, stopDream, type DreamConfig,
+import { dreamerMissingText, dreamFailure, dreamUncounted, getDreamConfig, getDreamStatus, openDreamEvents, pickDreamer, putDreamConfig, stopDream, type DreamConfig,
   type DreamerPick, type DreamMachine, type DreamProgress, type DreamStatus, type EventSourceLike, type Server } from '@hangar/core';
 import { ownServers, useServers } from '../../stores/servers';
 import { toast } from '../../ui/Toast';
@@ -20,7 +20,9 @@ const RETRY_MS = [3_000, 10_000, 30_000];
  */
 export function useDream() {
   const saved = useServers((s) => s.servers);
-  const servers = useMemo(() => ownServers(saved), [saved]);
+  const own = useMemo(() => ownServers(saved), [saved]);
+  // A desligada neste app fica fora da escolha; se for ela que sonha, a tela diz o nome dela.
+  const servers = useMemo(() => own.filter((s) => !s.disabled && !s.ephemeral), [own]);
   const active = useServers((s) => s.active());
   const [data, setData] = useState<Data | null>(null);
   // Conhecida pela configuração, antes do estado: com o estado fora do ar, os ajustes dela seguem à mão.
@@ -31,7 +33,11 @@ export function useDream() {
   // A que sonha e não respondeu, pelo id dela; vazio = nenhuma nessa situação.
   const [missing, setMissing] = useState('');
   // O que cada máquina disse, para a escolha não esperar de novo por quem já respondeu.
-  const known = useRef<Record<string, Pick<DreamMachine, 'config' | 'error' | 'projectsOn'>>>({});
+  const known = useRef<Record<string, Omit<DreamMachine, 'id' | 'label' | 'machineId'>>>({});
+  // De quem é a tela agora, e se o estado dela já veio: é o que segue à vista quando ela cai.
+  const shown = useRef<{ id: string | null; read: boolean }>({ id: null, read: false });
+  // Máquinas que não gravaram a última escolha: ela vale em todas.
+  const [unconfirmed, setUnconfirmed] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
@@ -61,90 +67,96 @@ export function useDream() {
       retry.current = setTimeout(() => void loadRef.current(true), RETRY_MS[Math.min(tries.current++, RETRY_MS.length - 1)]);
     };
     if (!active || active.invite) { setLoading(false); setError(m.dream_load_error()); return; }
-    // Releitura com a tela já montada é calada: nada de "carregando" nem de girar o puxar.
+    // Releitura com a tela já montada é calada: nada de "carregando" nem de girar o puxar. O aviso de dados antigos fica até
+    // a resposta.
     if (!quiet) {
       if (!loaded.current) setLoading(true);
-      setError(''); setStatusError('');
+      if (!shown.current.id) setError('');
+      if (!shown.current.read) setStatusError('');
       tries.current = 0;
     }
     // As máquinas entram conforme respondem; `reads` fica só com as leituras que faltam.
     const reads = new Map<string, Promise<void>>();
     for (const s of servers) {
+      known.current[s.id] = { ...known.current[s.id], pending: true, countError: undefined };
       reads.set(s.id, getDreamConfig(s).then((config) => {
         if (!live()) return;
-        known.current[s.id] = { ...known.current[s.id], config, error: undefined };
+        known.current[s.id] = { ...known.current[s.id], config, error: undefined, pending: false };
         setConfigs((c) => ({ ...c, [s.id]: config }));
         setFailures((f) => { const next = { ...f }; delete next[s.id]; return next; });
+        setUnconfirmed((list) => (list.includes(s.id) ? list.filter((id) => id !== s.id) : list));
       }, (e: unknown) => {
         if (!live()) return;
-        known.current[s.id] = { ...known.current[s.id], error: dreamFailure(e) };
+        known.current[s.id] = { ...known.current[s.id], error: dreamFailure(e), pending: false };
         setFailures((f) => ({ ...f, [s.id]: dreamFailure(e) }));
       }).then(() => { reads.delete(s.id); }));
     }
-    const all = (): DreamMachine[] => servers.map((s) => ({ id: s.id, label: s.label, machineId: s.lan?.id, ...known.current[s.id] }));
-    // Máquina desligada no app que não responde não impede de saber qual sonha.
-    const machines = () => all().filter((x, i) => !(servers[i].disabled && x.error && !x.config));
+    const machines = (): DreamMachine[] => servers.map((s) => ({ id: s.id, label: s.label, machineId: s.lan?.id, ...known.current[s.id] }));
+    const off = own.filter((s) => s.disabled && !s.ephemeral).map((s): DreamMachine => ({ id: s.id, label: s.label, machineId: s.lan?.id }));
+    // Quem falha na contagem fica sem número: o empate segue, com o motivo de cada uma.
+    const countProjects = (ids: string[]) => Promise.all(servers.filter((s) => ids.includes(s.id)).map(async (s) => {
+      const counted = await getDreamStatus(s).then(({ projects }) => ({ projectsOn: projects.filter((p) => p.enabled).length }),
+        (e: unknown) => ({ countError: dreamFailure(e) }));
+      if (live()) known.current[s.id] = { ...known.current[s.id], ...counted };
+    }));
     const decide = async (): Promise<DreamerPick> => {
-      for (;;) {
+      for (let counted = false; ;) {
         const pick = pickDreamer(machines());
-        // A que sonha vale pela resposta de agora; sem saber qual é, espera quem falta.
-        const wait = pick.kind === 'found' ? reads.get(pick.id) : pick.kind === 'tied' ? countProjects(pick.ids)
-          : reads.size ? Promise.race(reads.values()) : undefined;
-        if (!wait) return pick;
-        await wait;
+        if (pick.kind === 'waiting' && reads.size) await Promise.race(reads.values());
+        else if (pick.kind === 'tied' && !counted) { counted = true; await countProjects(pick.ids); }
+        else return pick;
         if (!live()) return pick;
       }
     };
-    const countProjects = async (ids: string[]) => {
-      await Promise.all(servers.filter((s) => ids.includes(s.id)).map(async (s) => {
-        const { projects } = await getDreamStatus(s);
-        known.current[s.id] = { ...known.current[s.id], projectsOn: projects.filter((p) => p.enabled).length };
-      }));
+    // Sem nenhuma escolhida, a ativa, onde a escolha começa; desligada neste app, ela não serve.
+    const idOf = (pick: DreamerPick) => (pick.kind === 'found' ? pick.id
+      : pick.kind === 'unset' && servers.some((s) => s.id === active.id) ? active.id : null);
+    // O que era de outra máquina sai na hora: a lista de uma nunca aparece com as ações da outra.
+    const show = (id: string | null) => {
+      if (shown.current.id === id) return;
+      shown.current = { id, read: false };
+      setDreamerId(id); setData(null); setStatusError('');
     };
-    const idOf = (pick: DreamerPick) => (pick.kind === 'found' ? pick.id : pick.kind === 'unset' ? active.id : null);
-    const giveUp = (text: string) => { setError(text); setLoading(false); again(); };
-    let pick: DreamerPick;
-    try {
-      pick = await decide();
-    } catch (e) {
-      if (live()) giveUp(m.dream_machine_unknown({ error: dreamFailure(e) }));
-      return;
-    }
+    const pick = await decide();
     if (!live()) return;
     const id = idOf(pick);
     if (id === null) {
-      // Sem a máquina que sonha, a lista de outra não entra no lugar.
       const machine = pick.kind === 'missing' ? pick.machine : null;
-      setMissing(machine ?? ''); setDreamerId(null); setData(null);
-      giveUp(dreamerMissingText(machine, all()));
+      const all = machines();
+      // A que já estava na tela e caiu segue nela, com os dados marcados como antigos.
+      const fell = machine === null ? undefined : all.find((x) => x.id === shown.current.id && x.config?.this_machine === machine);
+      if (!fell) show(null);
+      setMissing(machine ?? '');
+      setError(fell ? m.dream_machine_outdated({ machine: fell.label, error: fell.error ?? '' })
+        : pick.kind === 'unset' ? m.dream_machine_none()
+        : pick.kind === 'tied' ? m.dream_machine_unknown({ error: all.filter((x) => x.countError).map((x) => `${x.label}: ${x.countError}`).join('; ') })
+        : dreamerMissingText(machine, all, off));
+      setLoading(false);
+      again();
       return;
     }
-    setMissing('');
+    setMissing(''); setError('');
+    show(id);
     // Resposta que chega depois e muda a escolha refaz a leitura.
     if (reads.size) {
       void Promise.all(reads.values()).then(() => { if (live() && focused.current && idOf(pickDreamer(machines())) !== id) void loadRef.current(true); });
     }
-    const failed = known.current[id]?.error;
-    if (failed) { giveUp(`${m.dream_load_error()} · ${failed}`); return; }
-    setError('');
-    const dreaming = servers.find((s) => s.id === id) ?? active;
-    // Trocar de máquina espera o estado da nova: a lista de uma nunca aparece com as ações da outra.
-    setDreamerId((shown) => shown ?? id);
+    const dreaming = servers.find((s) => s.id === id)!;
     try {
       const events = eventCount.current;
       const status = await getDreamStatus(dreaming);
       if (!live()) return;
-      loaded.current = true; readCount.current++;
-      setDreamerId(id); setStatusError(''); setData({ dreamerId: id, status, events });
+      loaded.current = true; readCount.current++; shown.current.read = true;
+      setStatusError(''); setData({ dreamerId: id, status, events });
       if (dreamUncounted(status)) again(); else tries.current = 0;
     } catch (e) {
       if (!live()) return;
-      setDreamerId(id); setStatusError(m.dream_status_failed({ error: dreamFailure(e) }));
+      setStatusError(dreamFailure(e));
       again();
     } finally {
       if (live()) setLoading(false);
     }
-  }, [active, servers]);
+  }, [active, own, servers]);
   loadRef.current = load;
 
   useFocusEffect(useCallback(() => {
@@ -164,7 +176,10 @@ export function useDream() {
   const dreamer: Server | null = dreamerId ? servers.find((s) => s.id === dreamerId) ?? null : null;
   const config = dreamer ? configs[dreamer.id] ?? null : null;
   /** O id da máquina que sonha, mesmo a que não respondeu; vazio = nenhuma escolhida, ou não se sabe. */
-  const chosen = config && config.machine === config.this_machine ? config.machine : missing;
+  const chosen = missing || (config && config.machine === config.this_machine ? config.machine : '');
+  const status = data && statusId ? data.status : null;
+  /** O que está na tela é da última leitura boa: de qual máquina e por que ela não veio de novo. */
+  const outdated = !config || !dreamer ? '' : error || (status && statusError ? m.dream_machine_outdated({ machine: dreamer.label, error: statusError }) : '');
 
   // Andamento ao vivo da máquina que sonha, só com a tela em foco. `finished` guarda o retrato da rodada
   // que acabou enquanto a tela estava aberta: é ele que mostra "Sonhou há…" ou "O sonho parou".
@@ -225,7 +240,7 @@ export function useDream() {
     open();
     return () => { alive = false; if (reopen) clearTimeout(reopen); source?.close(); };
   }, [statusId]));
-  const labelOf = useCallback((machine: string) => machineLabel(servers, configs, machine), [servers, configs]);
+  const labelOf = useCallback((machine: string) => machineLabel(own, configs, machine), [own, configs]);
 
   /**
    * Ação da pessoa: uma por vez, toast com vibração no resultado e releitura antes de responder, para quem espera
@@ -248,15 +263,34 @@ export function useDream() {
     }
   }, [load]);
 
+  /** A escolha vai a todas as máquinas: cada uma decide sozinha se é ela que sonha. */
+  const chooseMachine = useCallback((serverId: string) => {
+    const machine = known.current[serverId]?.config?.this_machine;
+    if (!machine) return;
+    void act(async () => {
+      const replies = await Promise.allSettled(servers.map((s) => putDreamConfig(s, { machine })));
+      const failed = servers.filter((s, i) => {
+        const reply = replies[i];
+        // A que não confirmou não disputa com a escolha nova pelo que dizia antes.
+        known.current[s.id] = reply.status === 'fulfilled' ? { ...known.current[s.id], config: reply.value, error: undefined }
+          : { ...known.current[s.id], error: dreamFailure(reply.reason) };
+        return reply.status === 'rejected';
+      });
+      setUnconfirmed(failed.map((s) => s.id));
+      return failed.length ? failed.map((s) => m.dream_machine_unconfirmed({ server: s.label })).join('\n') : undefined;
+    });
+  }, [act, servers]);
+
   const stop = useCallback(() => {
     const server = dreamerRef.current;
     if (server) void act(() => stopDream(server));
   }, [act]);
 
   return {
-    servers, dreamer, labelOf, act, busy, loading, refreshing, refresh, error, statusError, reload: load, failures, reads: readCount,
-    configs, config, chosen, status: data && statusId ? data.status : null,
-    progress, finished, stop,
+    servers, dreamer, labelOf, act, busy, loading, refreshing, refresh, error, outdated, reload: load, failures, reads: readCount,
+    // Com mais de uma máquina, o motivo diz de qual é.
+    statusError: statusError && m.dream_status_failed({ error: servers.length > 1 && dreamer ? `${dreamer.label}: ${statusError}` : statusError }),
+    configs, config, chosen, unconfirmed, chooseMachine, status, progress, finished, stop,
   };
 }
 

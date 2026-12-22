@@ -4,7 +4,7 @@ use super::*;
 use super::super::memory_dream::{self as mem, Field, RoundState};
 use super::super::page_kit::{Day, Look, day_label, money, parse_local, s2, toggle};
 use super::detail::small;
-use super::parts::{dream_ready, field_row, line, panel, panel_head, quiet, rich, ruled, stacked, status_missing};
+use super::parts::{dream_outdated, dream_ready, field_row, line, panel, panel_head, quiet, rich, ruled, stacked, status_missing};
 use super::settings::{bar, claude_selects, select};
 use chrono::{Local, NaiveDate, TimeZone};
 use serde_json::json;
@@ -142,7 +142,7 @@ impl Hangar {
         let main = div().min_w_0().flex().flex_col().gap(px(16.)).children(news).child(activity);
         let columns = if stacked(window) { div().flex().flex_col().gap(px(16.)).child(main).child(settings) }
             else { div().flex().items_start().gap(px(16.)).child(main.flex_1()).child(settings.w(px(340.)).flex_shrink_0()) };
-        div().flex().flex_col().gap(px(16.)).children(round).children(quiet_strip).child(columns)
+        div().flex().flex_col().gap(px(16.)).children(dream_outdated(&dream, cx)).children(round).children(quiet_strip).child(columns)
     }
 
     /// Quando, onde e com que modelo sonha.

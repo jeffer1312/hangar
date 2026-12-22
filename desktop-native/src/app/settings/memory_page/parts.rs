@@ -71,6 +71,15 @@ pub(super) fn dream_ready(dream: Option<&Entity<DreamPage>>, cx: &App) -> Result
     Err(panel().p(px(20.)).child(body).into_any_element())
 }
 
+/// A máquina que sonha caiu depois de lida: o que está na tela é antigo, e isto diz de quem e por quê.
+pub(super) fn dream_outdated(dream: &Entity<DreamPage>, cx: &App) -> Option<Div> {
+    let d = dream.read(cx);
+    let text = d.outdated()?;
+    let again = dream.clone();
+    Some(panel().p(px(20.)).child(failed(text, press("memory-dream-outdated-retry", Look::Plain).disabled(d.loading())
+        .on_click(move |_, window, cx| again.update(cx, |d, cx| d.load(window, cx))))))
+}
+
 /// No lugar do que depende do estado do Sonho (projetos, noites, gasto), enquanto ele não vem: carregando, ou por que falhou.
 pub(super) fn status_missing(dream: &Entity<DreamPage>, cx: &App) -> Div {
     let body = match &dream.read(cx).status_error {

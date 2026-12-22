@@ -56,6 +56,11 @@ impl Config {
         Some((self.new_projects_enabled?, self.new_projects_mode.as_deref()?))
     }
 
+    /// É a única condição, além de ligado, para o servidor dela sonhar.
+    fn points_to_itself(&self) -> bool {
+        !self.machine.is_empty() && self.machine == self.this_machine
+    }
+
     pub(in crate::app::settings) fn claude_pick(&self) -> Option<super::private_memory::ClaudePick> {
         super::private_memory::ClaudePick::new(&self.models, self.model.as_deref()?, self.effort.as_deref(), "sonnet")
     }
@@ -274,32 +279,37 @@ pub(in crate::app::settings) struct Target {
     known_id: Option<String>,
     /// Leitura da configuração em curso.
     pending: bool,
-    /// Projetos ligados nela, contados só para desempatar, e se a contagem está em curso.
+    /// Projetos ligados nela, contados só para desempatar, se a contagem está em curso e por que a última falhou.
     projects_on: Option<usize>,
     counting: bool,
+    count_error: Option<String>,
 }
 
 impl Target {
     fn new(label: String, active: bool, api: Option<Api>, known_id: Option<String>) -> Self {
-        Self { label, active, api, config: None, error: None, known_id, pending: false, projects_on: None, counting: false }
+        Self { label, active, api, config: None, error: None, known_id, pending: false, projects_on: None, counting: false, count_error: None }
     }
 
     fn id(&self) -> Option<&str> {
         self.config.as_ref().map(|c| c.this_machine.as_str()).or(self.known_id.as_deref()).filter(|id| !id.is_empty())
     }
 
-    /// Ainda não disse nada, nem falhou.
-    fn waiting(&self) -> bool {
-        self.config.is_none() && self.error.is_none() && self.api.is_some()
+    /// A última leitura falhou, ou não há como falar com ela. Segue assim durante a releitura, até responder.
+    fn down(&self) -> bool {
+        self.error.is_some() || self.api.is_none()
     }
 
-    /// Aponta para si mesma: é a única condição, além de ligado, para o servidor dela sonhar.
-    fn points_to_itself(&self) -> bool {
-        self.api.is_some() && self.config.as_ref().is_some_and(|c| !c.machine.is_empty() && c.machine == c.this_machine)
+    /// O que ela respondeu agora: a configuração guardada de quem caiu, ou está sendo relida, não prova nada.
+    fn fresh(&self) -> Option<&Config> {
+        self.config.as_ref().filter(|_| !self.down() && !self.pending)
+    }
+
+    fn waiting(&self) -> bool {
+        !self.down() && self.fresh().is_none()
     }
 
     fn answered(&mut self, config: Config) {
-        (self.config, self.error) = (Some(config), None);
+        (self.config, self.error, self.pending) = (Some(config), None, false);
     }
 
     fn reason(&self) -> String {
@@ -311,8 +321,14 @@ impl Target {
     }
 }
 
+/// Máquina desligada neste app: fica fora da escolha, mas a que sonha pode ser ela.
+pub(super) struct Off {
+    label: String,
+    id: Option<String>,
+}
+
 /// Qual máquina sonha, pelo que todas disseram.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Dreamer {
     /// Falta resposta que ainda pode mudar a escolha.
     Waiting,
@@ -325,41 +341,76 @@ enum Dreamer {
     Missing(Option<String>),
 }
 
+impl Dreamer {
+    /// Enquanto falta resposta, vale a escolha anterior: reler não tira da tela o que já estava certo.
+    fn or_held(self, held: &Dreamer) -> Dreamer {
+        if self == Dreamer::Waiting { held.clone() } else { self }
+    }
+}
+
 /// Olha a configuração de todas as máquinas, nunca só a da ativa: a que estava desligada quando a escolha foi gravada volta
-/// com um valor velho. Sonha a que aponta para si; entre várias, a mais apontada, depois a ligada, depois a que tem mais
-/// projetos ligados e, por fim, a ordem do id.
+/// com um valor velho. Sonha a que respondeu agora e aponta para si; entre várias, a mais apontada, depois a ligada, depois
+/// a que tem mais projetos ligados e, por fim, a ordem do id. Se quem respondeu aponta mais para uma que não respondeu, é ela
+/// que falta. O app do celular segue a mesma regra (`pickDreamer`).
 fn pick_dreamer(targets: &[Target]) -> Dreamer {
-    let configs = || targets.iter().filter_map(|t| t.config.as_ref());
+    let configs = || targets.iter().filter_map(Target::fresh);
     let votes = |id: &str| configs().filter(|c| c.machine == id).count();
-    // Apontada por alguém e sem resposta própria. A que respondeu e não aponta para si não sonha, seja quem for que a aponte.
-    let silent = configs()
+    let rank = |n: usize| targets[n].fresh().filter(|c| c.points_to_itself()).map(|c| (votes(&c.machine), c.enabled));
+    let top = (0..targets.len()).filter_map(rank).max();
+    // Com mais da metade das que podem responder apontando para ela, nenhuma resposta que falta muda a escolha.
+    let reachable = targets.iter().filter(|t| !t.down()).count();
+    if targets.iter().any(Target::waiting) && top.is_none_or(|(votes, _)| votes * 2 <= reachable) {
+        return Dreamer::Waiting;
+    }
+    // Apontada e sem resposta: caiu, está desligada no app ou não está nele.
+    let absent = configs()
         .map(|c| c.machine.as_str())
         .filter(|id| !id.is_empty() && !configs().any(|c| c.this_machine == *id))
         .max_by_key(|id| (votes(*id), Reverse(*id)));
-    let waiting = targets.iter().any(Target::waiting);
-    let rank = |n: usize| targets[n].config.as_ref().map(|c| (votes(&c.machine), c.enabled));
-    let own: Vec<usize> = (0..targets.len()).filter(|n| targets[*n].points_to_itself()).collect();
-    let Some(top) = own.iter().filter_map(|n| rank(*n)).max() else {
-        let unread = targets.iter().any(|t| t.config.is_none());
-        return match silent {
-            _ if waiting => Dreamer::Waiting,
-            None if !unread => Dreamer::Unset,
+    let Some(top) = top else {
+        // Ninguém aponta para ela, mas da última vez era ela que sonhava.
+        let last = targets.iter().filter(|t| t.down() && t.config.as_ref().is_some_and(Config::points_to_itself)).filter_map(Target::id).min();
+        return match absent.or(last) {
+            None if !targets.iter().any(Target::down) => Dreamer::Unset,
             id => Dreamer::Missing(id.map(str::to_owned)),
         };
     };
-    // Com mais da metade apontando para ela, nenhuma resposta que falta muda a escolha.
-    if waiting && top.0 * 2 <= targets.len() {
-        return Dreamer::Waiting;
-    }
-    let may_be = |id: &str| targets.iter().any(|t| t.config.is_none() && t.id().is_none_or(|known| known == id));
-    if let Some(id) = silent.filter(|id| votes(*id) > top.0 && may_be(*id)) {
+    if let Some(id) = absent.filter(|id| votes(*id) > top.0) {
         return Dreamer::Missing(Some(id.to_owned()));
     }
-    let tied: Vec<usize> = own.into_iter().filter(|n| rank(*n) == Some(top)).collect();
+    let tied: Vec<usize> = (0..targets.len()).filter(|n| rank(*n) == Some(top)).collect();
     if tied.len() > 1 && tied.iter().any(|n| targets[*n].projects_on.is_none()) {
         return Dreamer::Tied(tied);
     }
     tied.into_iter().max_by_key(|n| (targets[*n].projects_on, Reverse(targets[*n].id()))).map_or(Dreamer::Unset, Dreamer::At)
+}
+
+/// A máquina de que a tela fala: a que sonha ou, sem nenhuma escolhida, a ativa, onde a escolha começa. A que caiu depois de
+/// lida continua na tela (`showing`, pelo endereço), com os dados marcados como antigos. `None` = não há de quem falar.
+fn shown_slot(choice: &Dreamer, targets: &[Target], showing: Option<&str>) -> Option<usize> {
+    match choice {
+        Dreamer::At(n) => Some(*n),
+        Dreamer::Unset => targets.iter().position(|t| t.active),
+        Dreamer::Missing(Some(id)) => {
+            targets.iter().position(|t| t.id() == Some(id.as_str()) && t.api.as_ref().is_some_and(|api| Some(api.identity_str()) == showing))
+        }
+        _ => None,
+    }
+}
+
+/// Qual é a máquina que sonha e por que não há nada dela para mostrar.
+fn missing_text(id: &str, targets: &[Target], off: &[Off]) -> String {
+    let missing = |machine: &str, error: &str| tr_shared("dream_machine_missing", &[("machine", machine), ("error", error)]);
+    if let Some(target) = targets.iter().find(|t| t.id() == Some(id)) {
+        return missing(&target.label, &target.why());
+    }
+    if let Some(off) = off.iter().find(|o| o.id.as_deref() == Some(id)) {
+        return tr_shared("dream_machine_disabled", &[("machine", &off.label)]);
+    }
+    // Sem o id de alguma, ela pode ser a que sonha: não dá para dizer que não está neste app.
+    let mut maybe: Vec<String> = targets.iter().filter(|t| t.down() && t.id().is_none()).map(Target::reason).collect();
+    maybe.extend(off.iter().filter(|o| o.id.is_none()).map(|o| format!("{}: {}", o.label, tr_shared("dream_machine_off_here", &[]))));
+    if maybe.is_empty() { tr_shared("dream_machine_not_here", &[("machine", id)]) } else { missing(id, &maybe.join("; ")) }
 }
 
 /// A mesma máquina entre duas listas: pelo endereço; sem como falar com ela, pelo nome.
@@ -377,7 +428,7 @@ fn reconcile_targets(mut old: Vec<Target>, now: Vec<Target>) -> Vec<Target> {
         .map(|mut target| {
             if let Some(kept) = old.iter().position(|o| same_machine(o, &target)).map(|at| old.swap_remove(at)) {
                 (target.config, target.error) = (kept.config, kept.error);
-                (target.projects_on, target.counting) = (kept.projects_on, kept.counting);
+                (target.projects_on, target.counting, target.count_error) = (kept.projects_on, kept.counting, kept.count_error);
                 target.known_id = target.known_id.take().or(kept.known_id);
             }
             target
@@ -399,6 +450,9 @@ pub(super) struct DreamPage {
     runtime: Arc<Runtime>,
     owner: WeakEntity<Hangar>,
     pub(in crate::app::settings) targets: Vec<Target>,
+    off: Vec<Off>,
+    /// A última escolha que não dependia de resposta que falta.
+    held: Dreamer,
     /// O estado da máquina que sonha.
     pub(in crate::app::settings) status: Option<Status>,
     load_seq: u64,
@@ -485,7 +539,7 @@ impl Hangar {
         // A conexão entra na chave: voltar ao mesmo servidor depois de outro não traz os campos da visita anterior.
         let key = format!("{}-{}-{}", self.connection, api.identity(), self.settings_ui.memory_epoch);
         let kept = Self::kept_page(&self.settings_ui.memory_page.dream_page, &key);
-        let page = kept.unwrap_or_else(|| cx.new(|cx| DreamPage::new(api.clone(), runtime, owner, this.dream_targets(label), window, cx)));
+        let page = kept.unwrap_or_else(|| cx.new(|cx| DreamPage::new(api.clone(), runtime, owner, (this.dream_targets(label), this.dream_off()), window, cx)));
         self.settings_ui.memory_page.dream_page = Some((key, page.clone()));
         page.update(cx, |page, cx| {
             // Outro token no mesmo endereço: o que foi lido com o anterior não vale.
@@ -503,13 +557,18 @@ impl Hangar {
     /// Volta à página Memória: o Sonho guardado ganha a lista de máquinas de agora e relê tudo.
     pub(super) fn memory_dream_reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, page)) = self.settings_ui.memory_page.dream_page.clone() else { return };
-        let targets = self.dream_targets(self.server_label(cx));
+        let targets = (self.dream_targets(self.server_label(cx)), self.dream_off());
         page.update(cx, |page, cx| page.reopened(targets, window, cx));
     }
 
     /// Quantas máquinas da pessoa a memória alcança: as dela, ligadas e sem convite; num servidor só, uma.
     pub(super) fn memory_machine_count(&self) -> usize {
         self.servers.iter().filter(|s| !s.invite && !s.disabled && !s.ephemeral).count().max(1)
+    }
+
+    fn dream_off(&self) -> Vec<Off> {
+        self.servers.iter().filter(|s| !s.invite && s.disabled && !s.ephemeral)
+            .map(|s| Off { label: s.label.clone(), id: s.lan.as_ref().map(|lan| lan.id.clone()).filter(|id| !id.is_empty()) }).collect()
     }
 
     /// As máquinas da pessoa (sem convite, desligada nem par externo); num servidor só sem lista, a ativa.
@@ -529,7 +588,7 @@ impl Hangar {
 }
 
 impl DreamPage {
-    fn new(api: Api, runtime: Arc<Runtime>, owner: WeakEntity<Hangar>, targets: Vec<Target>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(api: Api, runtime: Arc<Runtime>, owner: WeakEntity<Hangar>, (targets, off): (Vec<Target>, Vec<Off>), window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut inputs = Vec::new();
         let mut subscriptions = Vec::new();
         for field in [Field::Key, Field::Hour, Field::ProjectCap, Field::MonthCap] {
@@ -556,6 +615,8 @@ impl DreamPage {
             runtime,
             owner,
             targets,
+            off,
+            held: Dreamer::Waiting,
             status: None,
             load_seq: 0,
             status_error: None,
@@ -621,6 +682,10 @@ impl DreamPage {
         let writing = self.slot() == Some(n) && (self.busy.contains("config") || self.busy.contains(NEW_PROJECTS));
         let failed = result.is_err();
         let target = &mut self.targets[n];
+        // Uma gravação respondeu depois de esta leitura sair: ela é mais velha.
+        if !target.pending {
+            return;
+        }
         target.pending = false;
         match result {
             Ok(_) if writing => target.error = None,
@@ -643,20 +708,23 @@ impl DreamPage {
 
     /// Com a máquina que sonha conhecida, lê o estado e acompanha o andamento dela; sem ela, nada de outra fica na tela.
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pick = pick_dreamer(&self.targets);
+        if pick != Dreamer::Waiting {
+            self.held = pick.clone();
+        }
         let machine = self.dreamer().map(|api| api.identity());
         if self.showing != machine {
             self.showing = machine;
             (self.status, self.status_error, self.asked, self.field_error) = (None, None, None, None);
             self.unwatch();
-            self.show_config(window, cx);
+            self.fill(true, window, cx);
         }
-        if self.showing.is_some() {
-            self.load_status(window, cx);
-            self.watch(window, cx);
-            return;
-        }
-        match pick_dreamer(&self.targets) {
+        match pick {
             Dreamer::Tied(tied) => self.count_projects(tied, window, cx),
+            _ if self.showing.is_some() => {
+                self.load_status(window, cx);
+                self.watch(window, cx);
+            }
             Dreamer::Missing(_) if !self.loading() => self.retry_later(window, cx),
             _ => {}
         }
@@ -680,11 +748,12 @@ impl DreamPage {
                     target.counting = false;
                     match result {
                         Ok(status) => {
+                            target.count_error = None;
                             target.projects_on = Some(status.projects.iter().filter(|p| p.enabled).count());
                             this.settle(window, cx);
                         }
                         Err(error) => {
-                            target.error = Some(Hangar::fetch_failure(&error));
+                            target.count_error = Some(Hangar::fetch_failure(&error));
                             this.retry_later(window, cx);
                         }
                     }
@@ -715,9 +784,19 @@ impl DreamPage {
 
     /// Volta à página: relê todas as máquinas, inclusive a ativa (outro cliente pode ter mudado o Sonho), com a lista de
     /// agora; os campos digitados ficam.
-    pub(in crate::app::settings) fn reopened(&mut self, targets: Vec<Target>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app::settings) fn reopened(&mut self, (targets, off): (Vec<Target>, Vec<Off>), window: &mut Window, cx: &mut Context<Self>) {
         self.open = true;
+        let kept = match &self.held {
+            Dreamer::At(n) => self.targets[*n].api.as_ref().map(Api::identity),
+            _ => None,
+        };
         self.targets = reconcile_targets(std::mem::take(&mut self.targets), targets);
+        self.off = off;
+        // A lista mudou de ordem ou de tamanho: a posição guardada não vale mais.
+        if matches!(self.held, Dreamer::At(_) | Dreamer::Tied(_)) {
+            let held = kept.and_then(|id| self.slot_now(&id)).map_or(Dreamer::Waiting, Dreamer::At);
+            self.held = held;
+        }
         self.load(window, cx);
     }
 
@@ -828,14 +907,12 @@ impl DreamPage {
         window.open_dialog(cx, move |d, _, _| popup::dialog(d).title(title.clone()).w(px(820.)).max_w_full().child(calls.clone()));
     }
 
-    /// A máquina de que a tela fala: a que sonha ou, sem nenhuma escolhida, a ativa, onde a escolha começa. `None` = ainda
-    /// não se sabe, ou ela não respondeu.
+    fn choice(&self) -> Dreamer {
+        pick_dreamer(&self.targets).or_held(&self.held)
+    }
+
     fn slot(&self) -> Option<usize> {
-        match pick_dreamer(&self.targets) {
-            Dreamer::At(n) => Some(n),
-            Dreamer::Unset => Some(self.targets.iter().position(|t| t.active).unwrap_or(0)),
-            _ => None,
-        }
+        shown_slot(&self.choice(), &self.targets, self.showing.as_deref())
     }
 
     /// A conexão dessa máquina, com a credencial dela: configuração, projetos, rodadas, Sonhar agora e Desfazer vão para ela.
@@ -864,7 +941,7 @@ impl DreamPage {
 
     /// O id da máquina que sonha, mesmo a que não respondeu; `None` = nenhuma escolhida, ou não se sabe.
     pub(in crate::app::settings) fn chosen(&self) -> Option<String> {
-        match pick_dreamer(&self.targets) {
+        match self.choice() {
             Dreamer::At(n) => self.targets[n].id().map(str::to_owned),
             Dreamer::Missing(id) => id,
             _ => None,
@@ -875,32 +952,37 @@ impl DreamPage {
         self.targets.iter().any(|t| t.pending || t.counting)
     }
 
-    /// Qual é a máquina que sonha e por que não há nada dela para mostrar; `None` = ainda lendo.
+    /// Por que não há nada da máquina que sonha para mostrar; `None` = ainda lendo.
     pub(in crate::app::settings) fn failure(&self) -> Option<String> {
-        let unread = || self.targets.iter().filter(|t| t.config.is_none());
         let unknown = |reasons: Vec<String>| tr_shared("dream_machine_unknown", &[("error", &reasons.join("; "))]);
-        match pick_dreamer(&self.targets) {
-            Dreamer::Missing(Some(id)) => {
-                if let Some(target) = unread().find(|t| t.id() == Some(id.as_str())) {
-                    return Some(tr_shared("dream_machine_missing", &[("machine", &target.label), ("error", &target.why())]));
+        match self.choice() {
+            // Ela já respondeu e falta outra: a escolha guardada vai mudar.
+            Dreamer::Missing(Some(id)) if self.targets.iter().any(|t| !t.down() && t.id() == Some(id.as_str())) => None,
+            Dreamer::Missing(Some(id)) => Some(missing_text(&id, &self.targets, &self.off)),
+            Dreamer::Missing(None) => {
+                let down: Vec<&Target> = self.targets.iter().filter(|t| t.down()).collect();
+                match down.as_slice() {
+                    [] => None,
+                    [only] if self.targets.len() == 1 => Some(tr("memory_page_dream_failed").replace("{erro}", &only.why())),
+                    _ => Some(unknown(down.iter().map(|t| t.reason()).collect())),
                 }
-                let maybe: Vec<String> = unread().filter(|t| t.id().is_none()).map(Target::reason).collect();
-                Some(if maybe.is_empty() {
-                    tr_shared("dream_machine_not_here", &[("machine", &id)])
-                } else {
-                    tr_shared("dream_machine_missing", &[("machine", &id), ("error", &maybe.join("; "))])
-                })
             }
-            Dreamer::Missing(None) => Some(match self.targets.as_slice() {
-                [only] => tr("memory_page_dream_failed").replace("{erro}", &only.why()),
-                _ => unknown(unread().map(Target::reason).collect()),
-            }),
             Dreamer::Tied(tied) => {
-                let failed: Vec<String> = tied.iter().map(|n| &self.targets[*n]).filter(|t| t.error.is_some()).map(Target::reason).collect();
+                let failed: Vec<String> =
+                    tied.iter().map(|n| &self.targets[*n]).filter_map(|t| t.count_error.as_ref().map(|e| format!("{}: {e}", t.label))).collect();
                 (!failed.is_empty()).then(|| unknown(failed))
             }
+            // Nenhuma sonha e a conexão aberta não está entre as máquinas: não há de quem partir.
+            Dreamer::Unset if self.slot().is_none() => Some(tr_shared("dream_machine_none", &[])),
             _ => None,
         }
+    }
+
+    /// O que está na tela é da última leitura boa: de qual máquina e por que ela não veio de novo.
+    pub(in crate::app::settings) fn outdated(&self) -> Option<String> {
+        let target = self.targets.get(self.slot()?)?;
+        let error = target.error.as_ref().or(self.status_error.as_ref().filter(|_| self.status.is_some()))?;
+        Some(tr_shared("dream_machine_outdated", &[("machine", &target.label), ("error", error)]))
     }
 
     fn config_mut(&mut self, machine: &str) -> Option<&mut Config> {
@@ -958,10 +1040,19 @@ impl DreamPage {
 
     /// Campos com o valor gravado, menos o que a pessoa está digitando agora.
     pub(in crate::app::settings) fn show_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fill(false, window, cx);
+    }
+
+    /// `all`: a máquina mudou, e nem o que está sendo digitado vale para a nova.
+    fn fill(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if all {
+            self.input(Field::Key).clone().update(cx, |state, cx| state.set_value("", window, cx));
+        }
         let Some(config) = self.config().cloned() else { return };
         for (field, input) in self.inputs.clone() {
             // O texto recusado fica com o erro dele: a releitura não o troca pelo valor gravado.
-            if input.read(cx).focus_handle(cx).is_focused(window) || self.field_error.as_ref().is_some_and(|(f, _)| *f == field) {
+            let kept = input.read(cx).focus_handle(cx).is_focused(window) || self.field_error.as_ref().is_some_and(|(f, _)| *f == field);
+            if kept && !all {
                 continue;
             }
             let value = match field {
@@ -983,6 +1074,10 @@ impl DreamPage {
     }
 
     pub(in crate::app::settings) fn commit(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+        // O texto dos campos é da máquina que estava na tela: nunca vai para outra.
+        if self.dreamer().map(|api| api.identity()) != self.showing {
+            return;
+        }
         let Some(config) = self.config().cloned() else { return };
         let text = self.input(field).read(cx).value().trim().to_owned();
         let invalid = |this: &mut Self, key: &str, cx: &mut Context<Self>| {
@@ -1036,13 +1131,17 @@ impl DreamPage {
             cx,
             move |this, result, window, cx| {
                 this.busy.remove("config");
+                // A tela passou a outra máquina: o campo de agora é o dela.
+                let field_here = field.filter(|_| this.showing.as_deref() == Some(machine.as_str()));
                 match result {
                     Ok(config) => {
                         this.store_config(&machine, config);
                         this.settle(window, cx);
                         // A chave gravada sai do campo: Enter seguido do foco saindo a mandaria duas vezes.
                         if field == Some(Field::Key) {
-                            this.input(Field::Key).clone().update(cx, |state, cx| state.set_value("", window, cx));
+                            if field_here.is_some() {
+                                this.input(Field::Key).clone().update(cx, |state, cx| state.set_value("", window, cx));
+                            }
                             let _ = this.owner.update(cx, |h, cx| h.load_api_keys(window, cx));
                         }
                         this.show_config(window, cx);
@@ -1056,7 +1155,7 @@ impl DreamPage {
                             Some(_) if error.code.as_deref() == Some("dream_invalid_config") => t("dream_invalid_cap"),
                             _ => failure_text(&error),
                         };
-                        match field {
+                        match field_here {
                             Some(field) => this.field_error = Some((field, text)),
                             None => window.push_notification(Notification::error(text), cx),
                         }
@@ -1091,9 +1190,14 @@ impl DreamPage {
                     let Some(n) = this.slot_now(&machine) else { continue };
                     match reply {
                         Ok(config) => this.targets[n].answered(config),
-                        Err(_) => this.unconfirmed.push(this.targets[n].label.clone()),
+                        Err(error) => {
+                            this.unconfirmed.push(this.targets[n].label.clone());
+                            // Não confirmou: o que ela disse antes não disputa com a escolha nova.
+                            this.targets[n].error = Some(Hangar::fetch_failure(&error));
+                        }
                     }
                 }
+                this.settle(window, cx);
                 this.load(window, cx);
             },
         );
@@ -1161,6 +1265,7 @@ impl DreamPage {
             return;
         }
         self.failed.take_if(|f| *f == busy);
+        let machine = api.identity();
         let before = self.status.as_mut().map(|s| patch_projects(&mut s.projects, &ids, enabled, mode)).unwrap_or_default();
         let mut patch = serde_json::Map::new();
         if let Some(on) = enabled {
@@ -1174,7 +1279,8 @@ impl DreamPage {
             match result {
                 Ok(()) => this.load(window, cx),
                 Err(error) => {
-                    if let Some(status) = this.status.as_mut() {
+                    // Os ids se repetem entre máquinas: só volta atrás na lista de onde saiu.
+                    if let Some(status) = this.status.as_mut().filter(|_| this.showing.as_deref() == Some(machine.as_str())) {
                         restore_projects(&mut status.projects, before);
                     }
                     this.failed = Some(busy);
@@ -1221,6 +1327,7 @@ impl DreamPage {
                             this.failed = Some(NEW_PROJECTS.into());
                         }
                         this.store_config(&machine, config);
+                        this.settle(window, cx);
                     }
                     Err(error) => {
                         if let Some(config) = this.config_mut(&machine) {
@@ -1322,6 +1429,7 @@ impl DreamPage {
             .iter()
             .find(|t| t.id() == Some(id))
             .map(|t| t.label.clone())
+            .or_else(|| self.off.iter().find(|o| o.id.as_deref() == Some(id)).map(|o| o.label.clone()))
             .unwrap_or_else(|| id.to_owned())
     }
 
@@ -2294,8 +2402,8 @@ fn dropped_lines(dropped: &[String]) -> Vec<String> {
 mod tests {
     // Nomes explícitos: o `super::*` traz um `test` do gpui que encobre o `#[test]` padrão.
     use super::{
-        call_title, cap, dropped_lines, error_text, facts, file_changes, fraction, model_name, notes_summary, pick_dreamer, reconcile_targets, retry_wait, span, t, tr_shared, uncounted, valid_hour, Api,
-        Config, Dreamer, NoteCounts, Place, Progress, ProjectProgress, Status, Target,
+        call_title, cap, dropped_lines, error_text, facts, file_changes, fraction, missing_text, model_name, notes_summary, pick_dreamer, reconcile_targets, retry_wait, shown_slot, span, t, tr_shared,
+        uncounted, valid_hour, Api, Config, Dreamer, NoteCounts, Off, Place, Progress, ProjectProgress, Status, Target,
     };
 
     /// A máquina `id` que respondeu apontando para `machine`; a primeira da lista faz de ativa.
@@ -2361,6 +2469,72 @@ mod tests {
         assert_eq!(pick_dreamer(&[counted(win, 2), counted(note, 2)]), Dreamer::At(1));
         let [win, note] = tie();
         assert_eq!(pick_dreamer(&[counted(note, 2), counted(win, 2)]), Dreamer::At(0));
+    }
+
+    /// Caiu na última leitura; a configuração é a de antes.
+    fn fell(target: Target) -> Target {
+        Target { error: Some("fora".into()), ..target }
+    }
+
+    fn rereading(target: Target) -> Target {
+        Target { pending: true, ..target }
+    }
+
+    #[test]
+    fn what_a_fallen_machine_said_before_does_not_count_as_an_answer() {
+        let missing = |id: &str| Dreamer::Missing(Some(id.into()));
+        // As outras apontam para ela, e a configuração velha dela aponta para outra.
+        assert_eq!(pick_dreamer(&[says("a", "b", true), says("w", "b", true), fell(says("b", "a", true))]), missing("b"));
+        // Caiu apontando para si, e o dono escolheu a que responde.
+        assert_eq!(pick_dreamer(&[says("w", "w", true), fell(says("n", "n", true))]), Dreamer::At(0));
+        assert_eq!(pick_dreamer(&[fell(says("n", "n", true)), says("w", "w", false), fell(says("v", "n", true))]), Dreamer::At(1));
+        // Ninguém aponta para ela, mas era ela que sonhava.
+        assert_eq!(pick_dreamer(&[says("w", "", false), fell(says("n", "n", true))]), missing("n"));
+        assert_eq!(pick_dreamer(&[says("w", "", false), fell(says("n", "", true))]), Dreamer::Missing(None));
+    }
+
+    #[test]
+    fn rereading_keeps_the_previous_choice_until_the_answers_come() {
+        let again = [says("w", "", false), rereading(says("n", "", true))];
+        assert_eq!(pick_dreamer(&again), Dreamer::Waiting);
+        assert_eq!(pick_dreamer(&again).or_held(&Dreamer::At(1)), Dreamer::At(1));
+        assert_eq!(pick_dreamer(&[says("w", "w", true), rereading(says("n", "n", true))]), Dreamer::Waiting);
+        // A que caiu segue fora do ar durante a releitura: ninguém espera por ela.
+        assert_eq!(pick_dreamer(&[says("w", "n", true), rereading(fell(says("n", "n", true)))]), Dreamer::Missing(Some("n".into())));
+        assert_eq!(Dreamer::Unset.or_held(&Dreamer::At(1)), Dreamer::Unset);
+    }
+
+    #[test]
+    fn a_machine_outside_the_list_with_more_votes_is_missing_and_never_replaced() {
+        let missing = Dreamer::Missing(Some("gone".into()));
+        assert_eq!(pick_dreamer(&[says("old", "old", true), says("a", "gone", true), says("b", "gone", true)]), missing);
+        assert_eq!(pick_dreamer(&[says("old", "old", true), says("a", "gone", true)]), Dreamer::At(0));
+    }
+
+    #[test]
+    fn the_missing_machine_is_only_called_absent_when_no_listed_one_could_be_it() {
+        let off = |label: &str, id: Option<&str>| Off { label: label.into(), id: id.map(str::to_owned) };
+        let named = Target { label: "Notebook".into(), ..fell(says("n", "a", true)) };
+        assert_eq!(missing_text("n", &[named], &[]), tr_shared("dream_machine_missing", &[("machine", "Notebook"), ("error", "fora")]));
+        assert_eq!(missing_text("v", &[says("w", "v", true)], &[off("VPS", Some("v"))]), tr_shared("dream_machine_disabled", &[("machine", "VPS")]));
+        let reason = format!("VPS: {}", tr_shared("dream_machine_off_here", &[]));
+        assert_eq!(missing_text("v", &[says("w", "v", true)], &[off("VPS", None)]), tr_shared("dream_machine_missing", &[("machine", "v"), ("error", &reason)]));
+        assert_eq!(missing_text("v", &[says("w", "v", true)], &[]), tr_shared("dream_machine_not_here", &[("machine", "v")]));
+    }
+
+    #[test]
+    fn the_page_never_speaks_of_a_machine_nobody_asked_for() {
+        let active = |target: Target| Target { active: true, ..target };
+        let address = |target: &Target| target.api.as_ref().unwrap().identity();
+        assert_eq!(shown_slot(&Dreamer::Unset, &[says("w", "", true), active(says("n", "", true))], None), Some(1));
+        // A conexão ativa fora da lista não vira a primeira dela.
+        assert_eq!(shown_slot(&Dreamer::Unset, &[says("w", "", true)], None), None);
+        // A que caiu segue na tela só se já era dela o que está lá.
+        let targets = [active(says("w", "n", true)), fell(says("n", "n", true))];
+        let missing = Dreamer::Missing(Some("n".into()));
+        assert_eq!(shown_slot(&missing, &targets, Some(&address(&targets[1]))), Some(1));
+        assert_eq!(shown_slot(&missing, &targets, Some(&address(&targets[0]))), None);
+        assert_eq!(shown_slot(&missing, &targets, None), None);
     }
 
     #[test]

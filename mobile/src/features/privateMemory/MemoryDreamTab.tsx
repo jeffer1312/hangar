@@ -1,7 +1,6 @@
-import { useState } from 'react';
 import { useRouter } from 'expo-router';
 import {
-  dismissDreamSuggestion, hasClaudeVersions, intlLocale, memoryDayText, putDreamConfig, type DreamConfig, type DreamRunSummary, type DreamStatus,
+  dismissDreamSuggestion, hasClaudeVersions, intlLocale, memoryDayText, type DreamConfig, type DreamRunSummary, type DreamStatus,
   type MemoryStats,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -52,30 +51,18 @@ export function MemoryDreamTab() {
 /** Qual máquina sonha, com a folha para trocar; embaixo, a que não respondeu e a que ainda guarda outra escolha. */
 function DreamerRow({ d }: { d: Dream }) {
   const sheet = useSheet<true>();
-  // Servidores que não gravaram a última escolha de máquina: a escolha vale em todos.
-  const [unconfirmed, setUnconfirmed] = useState<string[]>([]);
-  const { servers, configs, chosen, busy } = d;
-  const choose = (serverId: string) => {
-    const machine = configs[serverId]?.this_machine;
-    if (!machine) return;
-    void d.act(async () => {
-      const results = await Promise.allSettled(servers.map((s) => putDreamConfig(s, { machine })));
-      const failed = servers.filter((_, i) => results[i].status === 'rejected').map((s) => s.id);
-      setUnconfirmed(failed);
-      return failed.length ? servers.filter((s) => failed.includes(s.id)).map((s) => m.dream_machine_unconfirmed({ server: s.label })).join('\n') : undefined;
-    });
-  };
-  const old = servers.filter((s) => (chosen && configs[s.id] ? configs[s.id].machine !== chosen : unconfirmed.includes(s.id)));
+  const { servers, configs, chosen, busy, failures, unconfirmed } = d;
+  const old = servers.filter((s) => unconfirmed.includes(s.id) || (!!chosen && !!configs[s.id] && configs[s.id].machine !== chosen));
   const problems = [...old.map((s) => m.dream_machine_unconfirmed({ server: s.label })),
-    ...servers.filter((s) => d.failures[s.id]).map((s) => `${s.label}: ${d.failures[s.id]}`)];
+    ...servers.filter((s) => failures[s.id]).map((s) => `${s.label}: ${failures[s.id]}`)];
   return <>
     <Row title={m.dream_machine()} chevron disabled={busy} description={problems.length ? problems.join('\n') : m.mobile_memory_dream_machine_hint()}
       right={<Value text={chosen ? d.labelOf(chosen) : '—'} />} onPress={() => sheet.show(true)} />
     {/* Escolher de novo a mesma grava em todas: é como a máquina que ficou com a escolha velha se acerta. */}
     {sheet.value ? <ChoiceSheet open={sheet.open} onClose={sheet.close} onGone={sheet.gone} title={m.dream_machine()}
-      options={servers.map((s) => ({ id: s.id, title: s.label, disabled: !configs[s.id], again: old.length > 0,
+      options={servers.map((s) => ({ id: s.id, title: s.label, disabled: !configs[s.id] || !!failures[s.id], again: old.length > 0,
         selected: !!chosen && configs[s.id]?.this_machine === chosen }))}
-      onPick={choose} /> : null}
+      onPick={d.chooseMachine} /> : null}
   </>;
 }
 

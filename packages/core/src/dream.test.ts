@@ -255,6 +255,38 @@ describe('máquina que sonha', () => {
     expect(pickDreamer([says('win', 'win', true, 0), says('note', 'note', true, 31)])).toEqual(found('note'));
     expect(pickDreamer([says('win', 'win', true, 2), says('note', 'note', true, 2)])).toEqual(found('note'));
   });
+
+  /** Caiu na última leitura; a configuração é a de antes. */
+  const fell = (x: DreamMachine): DreamMachine => ({ ...x, error: 'fora' });
+  const rereading = (x: DreamMachine): DreamMachine => ({ ...x, pending: true });
+  const missing = (machine: string | null) => ({ kind: 'missing', machine });
+
+  it('o que a máquina que caiu dizia antes não vale como resposta', () => {
+    expect(pickDreamer([says('a', 'b'), says('w', 'b'), fell(says('b', 'a'))])).toEqual(missing('b'));
+    expect(pickDreamer([says('w', 'w'), fell(says('n', 'n'))])).toEqual(found('w'));
+    expect(pickDreamer([fell(says('n', 'n')), says('w', 'w', false), fell(says('v', 'n'))])).toEqual(found('w'));
+    expect(pickDreamer([says('w', ''), fell(says('n', 'n'))])).toEqual(missing('n'));
+    expect(pickDreamer([says('w', ''), fell(says('n', ''))])).toEqual(missing(null));
+  });
+
+  it('sendo relida, espera em vez de dar por não escolhida; a que caiu não segura ninguém', () => {
+    expect(pickDreamer([says('w', ''), rereading(says('n', ''))])).toEqual({ kind: 'waiting' });
+    expect(pickDreamer([says('w', 'w'), rereading(says('n', 'n'))])).toEqual({ kind: 'waiting' });
+    expect(pickDreamer([says('w', 'n'), rereading(fell(says('n', 'n')))])).toEqual(missing('n'));
+  });
+
+  it('a mais apontada fora da lista falta, em vez de perder calada para uma velha', () => {
+    expect(pickDreamer([says('old', 'old'), says('a', 'gone'), says('b', 'gone')])).toEqual(missing('gone'));
+    expect(pickDreamer([says('old', 'old'), says('a', 'gone')])).toEqual(found('old'));
+  });
+
+  it('só diz que a máquina não está no app quando nenhuma da lista pode ser ela', () => {
+    expect(dreamerMissingText('n', [{ ...fell(says('n', 'a')), label: 'Notebook' }])).toBe(m.dream_machine_missing({ machine: 'Notebook', error: 'fora' }));
+    const w = says('w', 'v');
+    expect(dreamerMissingText('v', [w], [{ id: 's', label: 'VPS', machineId: 'v' }])).toBe(m.dream_machine_disabled({ machine: 'VPS' }));
+    expect(dreamerMissingText('v', [w], [{ id: 's', label: 'VPS' }])).toBe(m.dream_machine_missing({ machine: 'v', error: `VPS: ${m.dream_machine_off_here()}` }));
+    expect(dreamerMissingText('v', [w])).toBe(m.dream_machine_not_here({ machine: 'v' }));
+  });
 });
 
 it('pede as rodadas desde um instante, em segundos inteiros', async () => {

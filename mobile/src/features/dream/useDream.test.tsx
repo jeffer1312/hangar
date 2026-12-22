@@ -2,7 +2,8 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { dreamerMissingText, type DreamStatus, type Server } from '@hangar/core';
+import { dreamerMissingText, dreamFailure, type DreamStatus, type Server } from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const h = vi.hoisted(() => {
   const listeners = new Set<() => void>();
@@ -12,11 +13,11 @@ const h = vi.hoisted(() => {
     set(on: boolean) { focus.on = on; for (const listener of listeners) listener(); },
   };
   const server = { id: 's1', label: 'A', baseUrl: 'https://a.test', token: 't' } as Server;
-  return { focus, store: { servers: [server], active: () => server }, config: vi.fn(), status: vi.fn() };
+  return { focus, store: { servers: [server], active: () => server }, config: vi.fn(), status: vi.fn(), put: vi.fn() };
 });
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
-  getDreamConfig: h.config, getDreamStatus: h.status, openDreamEvents: () => ({ close: () => {}, onerror: null }),
+  getDreamConfig: h.config, getDreamStatus: h.status, putDreamConfig: h.put, openDreamEvents: () => ({ close: () => {}, onerror: null }),
 }));
 vi.mock('expo-router', async () => {
   const { useEffect, useSyncExternalStore } = await import('react');
@@ -54,6 +55,7 @@ beforeEach(() => {
   h.store.servers = [server];
   h.config.mockReset().mockResolvedValue({ machine: '', this_machine: 'm' });
   h.status.mockReset();
+  h.put.mockReset();
   root = createRoot(document.createElement('div'));
 });
 afterEach(async () => {
@@ -125,5 +127,59 @@ describe('com a ativa numa máquina que não é a que sonha', () => {
     expect(dream.dreamer).toEqual(note);
     expect(dream.error).toBe('');
     expect(dream.status?.projects).toHaveLength(1);
+  });
+
+  const failure = new Error('fora');
+  const reload = async () => { act(() => { void dream.reload(); }); await pass(0); };
+  const show = async () => { await act(async () => root.render(createElement(Probe))); await pass(0); };
+
+  it('a que caiu depois de lida segue na tela, marcada como antiga; se outra passa a faltar, sai', async () => {
+    answers({ s1: points('win', 'note'), s2: points('note', 'note'), s3: points('vps', 'note') });
+    await show();
+    expect(dream.outdated).toBe('');
+    answers({ s1: points('win', 'note'), s2: () => Promise.reject(failure), s3: points('vps', 'note') });
+    await reload();
+    expect(dream.dreamer).toEqual(note);
+    expect(dream.status).not.toBeNull();
+    expect(dream.outdated).toBe(m.dream_machine_outdated({ machine: 'Notebook', error: dreamFailure(failure) }));
+    answers({ s1: points('win', 'gone'), s2: () => Promise.reject(failure), s3: points('vps', 'gone') });
+    await reload();
+    expect(dream.dreamer).toBeNull();
+    expect(dream.config).toBeNull();
+    expect(dream.status).toBeNull();
+    expect(dream.error).toBe(m.dream_machine_not_here({ machine: 'gone' }));
+  });
+
+  it('dá para sair da que caiu escolhendo a que responde, e a que não gravou fica à vista', async () => {
+    h.store.servers = [server, note];
+    answers({ s1: points('win', 'note'), s2: points('note', 'note') });
+    await show();
+    answers({ s1: points('win', 'win'), s2: () => Promise.reject(failure) });
+    h.put.mockImplementation((s: Server) => (s.id === 's1' ? points('win', 'win')() : Promise.reject(failure)));
+    act(() => { dream.chooseMachine('s1'); });
+    await pass(0);
+    expect(h.put.mock.calls.map(([s, patch]) => [(s as Server).id, patch])).toEqual([['s1', { machine: 'win' }], ['s2', { machine: 'win' }]]);
+    expect(dream.dreamer).toEqual(server);
+    expect(dream.chosen).toBe('win');
+    expect(dream.unconfirmed).toEqual(['s2']);
+    expect(dream.error).toBe('');
+  });
+
+  it('empate em que uma não conta os projetos diz qual, sem escolher a outra', async () => {
+    h.store.servers = [server, note];
+    answers({ s1: points('win', 'win'), s2: points('note', 'note') });
+    h.status.mockImplementation((s: Server) => (s.id === 's2' ? Promise.reject(failure) : Promise.resolve(status(2))));
+    await show();
+    expect(dream.dreamer).toBeNull();
+    expect(dream.error).toBe(m.dream_machine_unknown({ error: `Notebook: ${dreamFailure(failure)}` }));
+  });
+
+  it('a que sonha desligada neste app é nomeada, e nenhum pedido vai a ela', async () => {
+    h.store.servers = [server, { ...note, disabled: true, lan: { url: '', id: 'note' } }];
+    answers({ s1: points('win', 'note') });
+    await show();
+    expect(dream.dreamer).toBeNull();
+    expect(dream.error).toBe(m.dream_machine_disabled({ machine: 'Notebook' }));
+    expect(h.config.mock.calls.map(([s]) => (s as Server).id)).toEqual(['s1']);
   });
 });

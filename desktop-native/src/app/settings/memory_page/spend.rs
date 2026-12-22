@@ -6,7 +6,7 @@ use super::super::page_kit::{Look, money, usd};
 use super::detail::small;
 use super::nights::short_moment;
 use super::notes::{counted, focus_ring};
-use super::parts::{dream_ready, field_row, panel, panel_head, quiet, ruled, stacked, status_missing};
+use super::parts::{dream_outdated, dream_ready, field_row, panel, panel_head, quiet, ruled, stacked, status_missing};
 use super::settings::bar;
 
 /// Quantas rodadas aparecem antes do "Ver tudo".
@@ -52,7 +52,7 @@ impl Hangar {
         let top = if stacked(window) { div().flex().flex_col().gap(px(16.)).child(month).child(limits) }
             else { div().flex().gap(px(16.)).child(month.w(px(320.)).flex_shrink_0()).child(limits.flex_1()) };
         let rounds = status.map(|status| self.render_rounds(&dream, &status, cx));
-        div().flex().flex_col().gap(px(16.)).child(top).children(rounds)
+        div().flex().flex_col().gap(px(16.)).children(dream_outdated(&dream, cx)).child(top).children(rounds)
     }
 
     /// Os tetos e a chave: cada um grava ao sair do campo.

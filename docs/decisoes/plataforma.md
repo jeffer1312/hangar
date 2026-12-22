@@ -996,8 +996,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Parar mata as chamadas, mas nunca interrompe a gravação da memória.
   [Medição](#sonho-da-memória-13112026). O app acha a máquina que sonha pela configuração de todas, nunca só
   pela da ativa: a que aponta para si; entre várias, a mais apontada, a ligada, a com mais projetos ligados e o
-  menor id (`pick_dreamer` no desktop, `pickDreamer` no `packages/core`, a mesma regra nos dois). Sem resposta
-  dela, a tela diz qual é e por quê, nunca a lista de outra; a escolha velha não é corrigida sozinha
+  menor id (`pick_dreamer` no desktop, `pickDreamer` no `packages/core`, a mesma regra nos dois). Só conta a
+  configuração que ela respondeu agora: a guardada de quem caiu, ou está sendo relida, não vota nem disputa. A
+  desligada no app fica fora da escolha. Se quem respondeu aponta mais para uma sem resposta, é ela que falta: a
+  tela diz qual é e por quê, nunca a lista de outra, e a que caiu depois de lida segue à vista marcada como
+  antiga. A escolha velha não é corrigida sozinha
   ([motivo](#a-máquina-que-sonha-é-achada-pela-configuração-de-todas-22122026)). Projeto da memória privada sem escolha gravada segue
   `new_projects_enabled` e `new_projects_mode` da configuração (padrão: desligado, pela chave); trocar
   qualquer um dos dois grava antes, em cada projeto do acervo sem escolha (pausados inclusive), a que valia,
