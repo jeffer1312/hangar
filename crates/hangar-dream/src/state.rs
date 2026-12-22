@@ -44,6 +44,10 @@ pub struct ProjectState {
     /// passada nova na próxima rodada com pendentes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sweep: Option<String>,
+    /// Versão dos critérios (`review::CRITERIA_VERSION`) com que as marcas de `State.swept` foram feitas;
+    /// 0 = estado de antes do campo. Abaixo da atual, a faxina relê o projeto.
+    #[serde(default)]
+    pub criteria_version: u32,
 }
 
 impl Default for ProjectState {
@@ -58,6 +62,7 @@ impl Default for ProjectState {
             usd_per_char: None,
             deferred: BTreeMap::new(),
             sweep: None,
+            criteria_version: 0,
         }
     }
 }
@@ -215,5 +220,7 @@ mod tests {
         let p: ProjectState = serde_json::from_str("{}").unwrap();
         assert!(p.enabled);
         assert_eq!(p.mode, Mode::Key);
+        // Estado gravado antes do campo conta como critério antigo.
+        assert_eq!(p.criteria_version, 0);
     }
 }

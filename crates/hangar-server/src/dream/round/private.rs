@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use hangar_dream::config::Config;
 use hangar_dream::run::{
     DreamError, Model,
-    review::{Analysis, CatalogEntry, ConsolidationAction, Source},
+    review::{Analysis, CRITERIA_VERSION, CatalogEntry, ConsolidationAction, Source},
 };
 use hangar_memory::{
     Error,
@@ -662,6 +662,20 @@ fn keep_drops(state: &mut State, drops: BTreeMap<String, Option<Drops>>) {
     }
 }
 
+/// Marcas e recusas feitas com critérios antigos não valem: a faxina recomeça e relê o acervo no teto de
+/// cada rodada. A versão é gravada junto, então cada mudança de critério reabre uma vez só.
+fn reopen_sweep(state: &mut State, config: &Config, pid: &str) {
+    let entry = entry_for(state, config, pid);
+    if entry.criteria_version >= CRITERIA_VERSION {
+        return;
+    }
+    entry.criteria_version = CRITERIA_VERSION;
+    entry.sweep = Some(String::new());
+    let prefix = cursor(pid, "");
+    state.swept.retain(|key, _| !key.starts_with(&prefix));
+    state.dropped.retain(|key, _| !key.starts_with(&prefix));
+}
+
 async fn review(
     ctx: &Ctx<'_>,
     state: &mut State,
@@ -675,6 +689,7 @@ async fn review(
     if !dreaming(state, ctx.config, pid, listed) {
         return Ok(None);
     }
+    reopen_sweep(state, ctx.config, pid);
     let ps = state
         .projects
         .get(pid)
@@ -1487,7 +1502,7 @@ fn apply_actions(
                     )?;
                     updated_revisions.insert(saved.id.clone(), saved.revision);
                     live.insert(saved.id.clone(), saved);
-                    counts.changed += 1;
+                    counts.removed += 1;
                 }
             }
             ConsolidationAction::Merge {
@@ -1568,7 +1583,7 @@ fn apply_actions(
                     )?;
                     updated_revisions.insert(saved_old.id.clone(), saved_old.revision);
                     live.insert(saved_old.id.clone(), saved_old);
-                    counts.changed += 1;
+                    counts.removed += 1;
                 }
             }
             ConsolidationAction::Supersede {
@@ -1612,7 +1627,7 @@ fn apply_actions(
                 )?;
                 updated_revisions.insert(saved.id.clone(), saved.revision);
                 live.insert(saved.id.clone(), saved);
-                counts.changed += 1;
+                counts.removed += 1;
             }
             ConsolidationAction::Link {
                 from_id,
@@ -1737,7 +1752,11 @@ fn apply_actions(
                 )?;
                 updated_revisions.insert(saved.id.clone(), saved.revision);
                 live.insert(saved.id.clone(), saved);
-                counts.changed += 1;
+                if retire {
+                    counts.removed += 1;
+                } else {
+                    counts.changed += 1;
+                }
             }
             ConsolidationAction::Retire { id, reason } => {
                 let Some(old) = live.get(id).cloned() else {
@@ -1770,7 +1789,7 @@ fn apply_actions(
                 )?;
                 updated_revisions.insert(saved.id.clone(), saved.revision);
                 live.insert(saved.id.clone(), saved);
-                counts.changed += 1;
+                counts.removed += 1;
             }
         }
     }

@@ -1049,9 +1049,17 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   pendentes. Resumo de sessão pendente entra inteiro ou espera outra rodada sem avançar o cursor, e não
   é mesclado, absorvido nem substituído. Da resposta com mais de 32 ações valem as 32 primeiras, e a
   nota citada só nas descartadas não avança cursor nem marca de faxina. O Desfazer tira as marcas de
-  faxina da rodada, e a de nota que saiu do acervo é podada. A op `retire`
+  faxina da rodada, e a de nota que saiu do acervo é podada. As marcas valem para uma versão dos
+  critérios (`review::CRITERIA_VERSION`, guardada em `ProjectState.criteria_version`; estado sem o campo é
+  versão 0): quem muda o texto de `criteria!` sobe a versão, e a primeira rodada de cada projeto apaga as
+  marcas e recusas dele e recomeça a faxina, no mesmo teto por rodada. O Sonho age em vez de só relatar:
+  aposenta andamento, nota vencida (a que se declara assim ou que outra nota desmente) e registro
+  encerrado sem regra reaproveitável; estado velho misturado com regra útil passa por `promote` ou
+  `merge` só com a regra, e sem essa saída fica como achado. Os achados `outdated`, `conflict` e
+  `decision` aceitam de 1 a 8 notas; `duplicate` e `link`, de 2 a 8. A op `retire`
   aposenta como superada, com o motivo no corpo, e o Desfazer da rodada a devolve; nota fixada e
-  resumo de sessão viram sugestão. `elevate` para a Pessoal só leva regra do dono escrita como regra
+  resumo de sessão viram sugestão. A nota que sai (aposentada, substituída, absorvida, promovida da inbox ou
+  elevada) conta em `NoteCounts.removed`, e não em `changed`. `elevate` para a Pessoal só leva regra do dono escrita como regra
   curta. [Medição](#captura-enxuta-e-faxina-do-sonho-21122026).
 - **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada no motor da vez, enxuto, e só lê
   as integrações.** Os motores são a lista em ordem de `Settings::engines` (provedor, conta, modelo; modelo vazio é o
@@ -1586,6 +1594,22 @@ contagem ainda sem número, e `count_error` é a falha só daquele projeto, que 
 diário, sem aviso na tela. Faltando a contagem de um
 projeto ligado, os apps releem em 3, 10 e depois a cada 30 s, só com a tela aberta. Configuração ou fuso ilegível
 faz o relógio tentar de novo em 30 min.
+
+O Sonho relatava e não limpava (22/12/2026). Medido numa rodada real em 3 projetos, 52 notas ao todo, com o
+sonnet no esforço high: nenhum `retire`, e 11 achados `outdated` ou `conflict` recusados por citarem uma
+nota só, embora notas que se declaravam vencidas continuassem valendo. Três causas: a conferência pedia duas
+notas nesses achados e o prompt não dizia isso; o critério só mandava aposentar andamento, então a nota
+vencida virava achado, que não muda nada; e as notas já lidas ficavam marcadas como varridas, fora do
+alcance de um critério novo. Os critérios agora são um texto só (`criteria!`), usado nos dois prompts, com
+versão. As marcas são apagadas antes da leitura, e não no fim: a rodada que falha deixa a faxina aberta, e a
+seguinte continua dela. O Desfazer de uma rodada anterior à troca segue valendo, porque só devolve cursores
+e tira marcas.
+
+Limites: nota de decisão, solução ou referência que mistura estado velho com regra útil, sem outra do mesmo
+assunto, não tem operação que a reescreva sozinha (`promote` só aceita inbox e resumo de sessão, `merge`
+exige uma absorvida) e fica como achado. O histórico das noites conta as notas pelo registro da rodada, que
+não separa a que saiu da que mudou; o número separado aparece no andamento da rodada. O efeito do
+texto novo sobre o modelo ainda não foi medido.
 
 ## Número de agente do WhatsApp pelo zap (20/12/2026)
 
