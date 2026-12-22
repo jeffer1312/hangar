@@ -264,7 +264,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     const r = s.rows.find((x) => x.serverId === serverId && x.name === name);
     return r ? { provider: r.provider, tracked: r.tracked, state: r.state, problema: r.problema, startup_steps: r.startup_steps,
       label: r.label, question: r.question, guest_kind: r.guest_kind, headless: r.headless, ask_form: r.ask_form,
-      orq_arbiter: r.orq_arbiter } : null;
+      orq_arbiter: r.orq_arbiter, bench_env: r.bench_env } : null;
   }));
   const currentSession = fetchedSession === undefined ? listSession : fetchedSession;
   const codexPreThread = currentSession?.provider === 'codex' && currentSession.tracked === false;
@@ -404,7 +404,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const orq = isOrq({ provider });
   // Par em "ver e mandar recado": a conversa é de outra pessoa e só se acompanha.
   // O nível segue a linha da lista quando ela existe: a leitura avulsa fica velha quando o dono libera ou baixa o acesso.
-  const soLeitura = (listSession ? listSession.guest_kind : currentSession?.guest_kind) === 'pair';
+  const ofBench = !!(listSession ? listSession.bench_env : currentSession?.bench_env);
+  const soLeitura = ofBench || (listSession ? listSession.guest_kind : currentSession?.guest_kind) === 'pair';
   const wasPreThread = useRef(false);
   useEffect(() => {
     if (wasPreThread.current && currentSession?.tracked) chat.retry();
@@ -874,6 +875,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
             )
             : orq
             ? <OrqFooter serverId={serverId} name={name} arbiter={listSession ? listSession.orq_arbiter : currentSession?.orq_arbiter} />
+            : ofBench
+            ? <Text style={styles.notice} accessibilityRole="text">{m.bench_mobile_chat_read_only()}</Text>
             : soLeitura
             ? <PairGuestCard serverId={serverId} name={name}
                 fallback={<Text style={styles.notice} accessibilityRole="text">{m.native_par_so_leitura()}</Text>} />

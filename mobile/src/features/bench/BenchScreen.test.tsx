@@ -35,7 +35,7 @@ const verdict = { kind: 'tie', a: 'a', b: 'b', mean_a: 95.3, mean_b: 93.1, diff:
   graded_b: 3, total_b: 3, cost_a: 6, cost_b: 3, time_a: 300, time_b: 330 };
 const lastRun = { ...activeRun(8), run_id: 'r1', state: 'done', failed: 0, created_ts: now() - 86400, verdict };
 /** A comparação ativa como o evento da lista a entrega. */
-const eventRun = (done: number): BenchRunSummary => ({ ...activeRun(done), state: 'running', failed: 0, cases: 4, cost_usd: 4, paused: [], dropped: [],
+const eventRun = (done: number): BenchRunSummary => ({ ...activeRun(done), state: 'running', failed: 0, cases: 4, cost_usd: 4, paused: [], dropped: [], capped: false,
   competitors: competitors.map((x) => ({ ...x, harness: null, effort: null, mean_pct: null })) });
 const exec = (kase: string, competitor: string, pct: number | null) => ({ exec_id: `${kase}-${competitor}`, case: kase, competitor,
   state: pct === null ? 'failed' : 'done', pct, cost_usd: competitor === 'a' ? 2 : 1, agent_s: 300 });
@@ -169,6 +169,15 @@ it('a interrompida que só espera o agente pausado se resolve aqui, sem mandar p
   await render();
   expect(container.querySelector(`button[aria-label="${m.bench_mobile_retry()}"]`)).toBeTruthy();
   expect(text()).not.toContain(m.bench_mobile_continue_desktop());
+});
+
+it('parada pelo teto manda continuar pelo computador, e quem ficou sozinho não tem com quem seguir', async () => {
+  const stuck = { ...activeRun(5), state: 'interrupted', capped: true, error: 'gastou o teto', dropped: ['a'], paused: [{ competitor: 'b', reason: 'a conta saiu' }] };
+  routes['/api/bench/overview'] = json({ active: null, interrupted: stuck, runs: [stuck], suites: [] });
+  await render();
+  expect(text()).toContain('gastou o teto');
+  expect(text()).toContain(m.bench_mobile_continue_desktop());
+  for (const label of [m.bench_mobile_retry(), m.bench_mobile_drop()]) expect(container.querySelector(`button[aria-label="${label}"]`)).toBeNull();
 });
 
 it('cada agente mostra a tarefa pelo título, a última mensagem da sessão e abre a conversa', async () => {

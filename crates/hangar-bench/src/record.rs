@@ -72,37 +72,12 @@ impl RunPaths {
 ///
 /// Pasta que não se cria, ou a do Unix que existe e não é deste usuário.
 pub(crate) fn work_root(bench_root: &Path) -> Result<PathBuf, String> {
-    if let Some(path) = custom_root() {
-        let path = path.map_err(|error| format!("{WORK_ENV}: {error}"))?;
+    if let Some(custom) = std::env::var_os(WORK_ENV).filter(|value| !value.is_empty()) {
+        let path = std::path::absolute(PathBuf::from(custom)).map_err(|error| format!("{WORK_ENV}: {error}"))?;
         std::fs::create_dir_all(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         return Ok(path);
     }
     default_work_root(bench_root)
-}
-
-fn custom_root() -> Option<io::Result<PathBuf>> {
-    std::env::var_os(WORK_ENV).filter(|value| !value.is_empty()).map(std::path::absolute)
-}
-
-#[cfg(unix)]
-fn unix_root(uid: u32) -> PathBuf {
-    PathBuf::from(format!("/var/tmp/hangar-bench-{uid}"))
-}
-
-/// A mesma raiz, sem criar nem conferir a pasta: serve para reconhecer a conversa que rodou numa cópia.
-#[must_use]
-pub fn copies_root() -> Option<PathBuf> {
-    if let Some(custom) = custom_root() {
-        return custom.ok();
-    }
-    let home = std::env::home_dir()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        Some(unix_root(std::fs::metadata(home).ok()?.uid()))
-    }
-    #[cfg(not(unix))]
-    Some(home.join(".hangar").join("bench").join("work"))
 }
 
 /// `/var/tmp/hangar-bench-<uid>`: em disco (cada cópia leva um ambiente de dependências inteiro, e `/tmp` costuma ser
@@ -114,7 +89,7 @@ fn default_work_root(bench_root: &Path) -> Result<PathBuf, String> {
     // O dono da pasta da bancada, criada por este processo, é o usuário que roda.
     std::fs::create_dir_all(bench_root).map_err(|error| at(bench_root, error))?;
     let uid = std::fs::metadata(bench_root).map_err(|error| at(bench_root, error))?.uid();
-    let root = unix_root(uid);
+    let root = PathBuf::from(format!("/var/tmp/hangar-bench-{uid}"));
     match std::fs::create_dir(&root) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(at(&root, error)),
         _ => {}

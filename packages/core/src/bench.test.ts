@@ -225,5 +225,7 @@ describe('andamento', () => {
     expect(benchTimeLeft(run({ created_ts: 1000 - 86400 }), paced, 4050)).toBe(11 * 250 + 200);
     const held = execs(one('c1', 'a', 'done', 100), one('c2', 'b', 'queue'), one('c3', 'b', 'queue'));
     expect(benchTimeLeft(run({ total: 6, done: 1, paused: [{ competitor: 'b' }] }), held, 4000)).toBe(300);
+    // O total já veio sem as de quem saiu: elas não saem de novo.
+    expect(benchTimeLeft(run({ total: 4, done: 1, dropped: ['b'] }), execs(one('c1', 'a', 'done', 100), one('c2', 'b', 'queue')), 4000)).toBe(300);
   });
 });

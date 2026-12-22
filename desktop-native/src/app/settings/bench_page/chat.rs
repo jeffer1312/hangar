@@ -102,7 +102,7 @@ impl Hangar {
         if let (Some(api), Some(name)) = (self.api.clone(), session) {
             let etag = self.settings_ui.bench.chat.etag.clone();
             let asked = name.clone();
-            run_no_window(&self.runtime, async move { api.history(&name, EVENTS, etag.as_deref()).await }, cx, move |this: &mut Self, result, cx| {
+            run_no_window(&self.runtime, async move { api.history_quiet(&name, EVENTS, etag.as_deref()).await }, cx, move |this: &mut Self, result, cx| {
                 let chat = &mut this.settings_ui.bench.chat;
                 if chat.seq != seq || chat.session.as_deref() != Some(asked.as_str()) { return; }
                 let changed = match result {

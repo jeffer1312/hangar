@@ -319,7 +319,7 @@ ainda não usava a bancada não volta como chegada depois: quem passa a usar já
 Uma comparação abre uma sessão por agente e tarefa, e elas enchiam a barra lateral misturadas com as conversas da pessoa;
 no meio da lista, ninguém entendia que eram da bancada nem achava a do agente que queria ver. O dono pediu um lugar à
 parte. A conversa abre num painel ao lado da comparação, sem caixa de mensagem, porque escrever ali mudaria o resultado.
-O filtro é do cliente, na entrada da lista, e não do servidor: a página da bancada precisa das mesmas linhas para mostrar
+Terminada a tarefa, a conversa fica no Arquivo, como qualquer outra. O filtro é do cliente, na entrada da lista, e não do servidor: a página da bancada precisa das mesmas linhas para mostrar
 o que cada agente está fazendo. Na mesma leitura da tela, os termos do formato (harness, caso, suíte, rodada,
 competidor) foram o que mais confundiu: eles ficam no comando e em `docs/bench/formato.md`.
 

@@ -23,6 +23,8 @@ export interface BenchRunSummary {
   paused: BenchPaused[];
   /** Agentes que o dono tirou no meio: o que já fizeram continua valendo. */
   dropped: string[];
+  /** Parada pelo teto de gasto: só o Continuar do desktop, com teto novo, a faz andar. */
+  capped: boolean;
   /** `undefined`: o servidor não manda o veredito no resumo; `null`: ainda sem base para comparar. */
   verdict?: BenchVerdict | null;
 }
@@ -88,7 +90,7 @@ function summary(o: Obj): BenchRunSummary {
     competitors: list(o.competitors, (c) => ({ id: str(c.id), name: str(c.name), harness: str(c.harness) || null, effort: str(c.effort) || null, mean_pct: num(c.mean_pct) })),
     cases: count(o.cases), env: str(o.env), error: textOrJson(o.error),
     paused: list(o.paused, (p) => ({ competitor: str(p.competitor), reason: str(p.reason), since_ts: num(p.since_ts) })).filter((p) => p.competitor),
-    dropped: strs(o.dropped),
+    dropped: strs(o.dropped), capped: o.capped === true,
     ...('verdict' in o ? { verdict: verdict(o.verdict) } : {}),
   };
 }
@@ -378,7 +380,8 @@ export function benchTimeLeft(run: BenchRunSummary, execs: BenchExec[], nowSecon
   const took = execs.flatMap((e) => (e.state === 'done' && e.agent_s !== null ? [e.agent_s] : []));
   const each = mean(took);
   if (run.state !== 'running' || each === null || !run.running.length) return null;
-  const waits = (id: string) => run.dropped.includes(id) || run.paused.some((p) => p.competitor === id);
+  // As de quem saiu o servidor já tirou do total.
+  const waits = (id: string) => run.paused.some((p) => p.competitor === id);
   const held = execs.filter((e) => e.state === 'queue' && waits(e.competitor)).length;
   const queued = Math.max(0, run.total - run.done - run.running.length - held);
   const working = run.running.reduce((sum, r) => sum + Math.max(0, each - (r.since_ts === null ? 0 : nowSeconds - r.since_ts)), 0);

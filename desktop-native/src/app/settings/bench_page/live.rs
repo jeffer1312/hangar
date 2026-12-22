@@ -21,8 +21,9 @@ pub(super) fn time_left(run: &RunSummary, detail: &RunDetail, now: f64) -> Optio
     let took: Vec<f64> = detail.execs.iter().filter(|e| e.state == ExecState::Done).filter_map(|e| e.agent_s).collect();
     if took.is_empty() || run.running.is_empty() { return None; }
     let mean = took.iter().sum::<f64>() / took.len() as f64;
-    let out = |id: &str| run.dropped.iter().any(|d| d == id) || run.paused.iter().any(|p| p.competitor == id);
-    let held = detail.execs.iter().filter(|e| e.state == ExecState::Queue && out(&e.competitor)).count() as f64;
+    // As de quem saiu o servidor já tirou do total.
+    let paused = |id: &str| run.paused.iter().any(|p| p.competitor == id);
+    let held = detail.execs.iter().filter(|e| e.state == ExecState::Queue && paused(&e.competitor)).count() as f64;
     let queued = (f64::from(run.total.saturating_sub(run.done)) - run.running.len() as f64 - held).max(0.);
     let working: f64 = run.running.iter().map(|r| (mean - (now - r.since_ts.unwrap_or(now))).max(0.)).sum();
     Some((queued * mean + working) / run.running.len() as f64)
@@ -336,7 +337,8 @@ mod tests {
         execs.extend((0..3).map(|_| exec("a", ExecState::Queue, None)).chain((0..4).map(|_| exec("p", ExecState::Queue, None))));
         let detail = RunDetail { execs, ..Default::default() };
         let working = |since: f64| RunningExec { competitor: "a".into(), since_ts: Some(since), ..Default::default() };
-        let run = RunSummary { total: 10, done: 1, running: vec![working(900.), working(700.)], paused: vec![Paused { competitor: "p".into(), ..Default::default() }], ..Default::default() };
+        let run = RunSummary { total: 10, done: 1, running: vec![working(900.), working(700.)], paused: vec![Paused { competitor: "p".into(), ..Default::default() }],
+            dropped: vec!["fora".into()], ..Default::default() };
         // Três na fila de 600 s, 500 s e 300 s nas que andam, em duas ao mesmo tempo.
         assert_eq!(time_left(&run, &detail, 1000.), Some(1300.));
         assert_eq!(time_left(&run, &RunDetail::default(), 1000.), None, "nenhuma pronta, nada com que medir");

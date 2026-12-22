@@ -337,7 +337,11 @@ impl Hangar {
         let seq = page.draft.start();
         self.server_get(vec!["bench".into(), "draft".into()], Vec::new(), TIMEOUT, cx, move |this, result, cx| {
             let result = result.map_err(|e| failure(&e)).and_then(|v| serde_json::from_value::<Draft>(v).map_err(|_| tr("invalid_response")));
+            let failed = result.as_ref().err().cloned();
             if this.settings_ui.bench.new_run.receive_draft(seq, result) { this.save_bench_draft(cx); }
+            // Sem o rascunho relido não há versão sobre a qual gravar: a troca de agente que esperava não vai.
+            let page = &mut this.settings_ui.bench.new_run;
+            if let Some(error) = failed && !page.saving && page.agents.waiting.take().is_some() { page.save_error = Some(error); }
             cx.notify();
         });
     }
@@ -361,7 +365,7 @@ impl Hangar {
                         let waiting = if again { None } else { page.agents.waiting.take() };
                         this.settings_ui.bench.cases.draft_moved(draft);
                         if again { this.save_bench_draft(cx); }
-                        if let Some((slot, change)) = waiting { this.change_bench_agent(slot, change, cx); }
+                        if let Some((old, change)) = waiting { this.swap_bench_agent(old, change, cx); }
                     }
                     Err(_) => (page.save_error, page.agents.waiting) = (Some(tr("invalid_response")), None),
                 },
@@ -434,7 +438,7 @@ impl Hangar {
         if self.api.is_none() { return; }
         let overview = self.settings_ui.bench.overview.ok().cloned();
         let page = &mut self.settings_ui.bench.new_run;
-        if page.start.loading { return; }
+        if page.start.loading || page.agents.busy() { return; }
         let Some(body) = page.current(overview.as_ref()).and_then(|choice| page.start_body(&choice)) else { return };
         let seq = page.start.start();
         self.bench_send(reqwest::Method::POST, &["bench", "runs"], Some(body), cx, move |this: &mut Self, result, cx| {
@@ -603,7 +607,7 @@ impl Hangar {
         }
         let active = self.settings_ui.bench.pill(server).is_some();
         let start_error = page.start.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !page.start.loading).cloned();
-        let ready = page.start_body(choice).is_some() && !no_balance;
+        let ready = page.start_body(choice).is_some() && !no_balance && !page.agents.busy();
         let button = if active {
             Button::new("bench-new-go-live").primary().icon(IconName::Play).label(tr("bench_new_see_live")).w_full()
                 .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.bench.show_live(None); cx.notify(); }))

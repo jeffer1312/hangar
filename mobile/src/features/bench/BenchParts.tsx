@@ -25,8 +25,8 @@ export function RunRow({ run, resolvable = false, onPress }: { run: BenchRunSumm
   const line = run.state === 'interrupted' ? null : benchRunLine(run);
   const interrupted = run.state !== 'interrupted' ? null
     : [m.bench_mobile_interrupted(), ...(run.paused.length
-      ? run.paused.map((p) => m.bench_mobile_paused_title({ nome: benchCompetitorName(run, p.competitor) }))
-      : [run.error || m.bench_mobile_interrupted_why()]), ...(run.paused.length && resolvable ? [] : [m.bench_mobile_continue_desktop()])].join('\n');
+      ? [...run.paused.map((p) => m.bench_mobile_paused_title({ nome: benchCompetitorName(run, p.competitor) })), ...(run.capped && run.error ? [run.error] : [])]
+      : [run.error || m.bench_mobile_interrupted_why()]), ...(run.paused.length && resolvable && !run.capped ? [] : [m.bench_mobile_continue_desktop()])].join('\n');
   const result = interrupted ?? (line ? [line.title, line.detail].filter(Boolean).join(' · ') : '');
   return <MachineRow title={names(run) || run.suite_name} value={benchWhen(run.created_ts)}
     description={[result, `${run.suite_name} · ${benchTasks(run.cases)}`].filter(Boolean).join('\n')} onPress={onPress} />;

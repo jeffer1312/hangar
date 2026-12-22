@@ -157,16 +157,19 @@ function RunningCard({ server, run, execs, reload }: { server: Server; run: Benc
 
 function PausedCard({ server, run, paused, reload }: { server: Server; run: BenchRunSummary; paused: BenchPaused; reload: () => void }) {
   const c = useSettingsColors();
-  const [state, act] = useBenchAction(server, `paused:${run.run_id}:${paused.competitor}`, reload);
+  const [state, act] = useBenchAction(server, `paused:${run.run_id}:${paused.competitor}:${paused.since_ts ?? ''}`, reload);
+  // Sozinho não há com quem seguir.
+  const others = run.competitors.length - run.dropped.length > 1;
   return <SectionCard icon="TriangleAlert" tone="danger" title={m.bench_mobile_paused_title({ nome: benchCompetitorName(run, paused.competitor) })}
     subtitle={paused.reason || undefined}>
     <View style={styles.card}>
       <Text style={[styles.small, { color: c.muted }]}>{m.bench_mobile_paused_note()}</Text>
       {state.error ? <Notice text={state.error} error flush /> : null}
-      <Button label={m.bench_mobile_retry()} loading={state.busy === 'retry'} disabled={state.busy === 'drop'}
-        onPress={() => void act('retry', () => retryBenchCompetitor(server, run.run_id, paused.competitor))} />
-      <Button kind="ghost" label={m.bench_mobile_drop()} loading={state.busy === 'drop'} disabled={state.busy === 'retry'}
-        onPress={() => void act('drop', () => dropBenchCompetitor(server, run.run_id, paused.competitor))} />
+      {run.capped ? <Text style={[styles.small, { color: c.muted }]}>{m.bench_mobile_continue_desktop()}</Text>
+        : <Button label={m.bench_mobile_retry()} loading={state.busy === 'retry'} disabled={state.busy === 'drop'}
+          onPress={() => void act('retry', () => retryBenchCompetitor(server, run.run_id, paused.competitor))} />}
+      {others ? <Button kind="ghost" label={m.bench_mobile_drop()} loading={state.busy === 'drop'} disabled={state.busy === 'retry'}
+        onPress={() => void act('drop', () => dropBenchCompetitor(server, run.run_id, paused.competitor))} /> : null}
     </View>
   </SectionCard>;
 }
@@ -223,8 +226,8 @@ export function BenchHome({ server }: { server: Server }) {
   const waiting = active ?? data?.interrupted ?? null;
   const suitePath = (active ?? past[0] ?? data?.runs[0])?.suite_path ?? '';
   // O resumo traz só o código da tarefa; o título vem do detalhe, e sem ele fica o código.
-  // Relido a cada tarefa pronta: o tempo que falta sai das que terminaram.
-  const [detail] = useLoad<BenchRunDetail>(active ? () => getBenchRun(server, active.run_id) : null, `${key}|${active?.run_id ?? ''}`, { refresh: String(active?.done ?? '') });
+  // Relido a cada tarefa pronta ou agente que sai: o tempo que falta sai das que terminaram e das que restam.
+  const [detail] = useLoad<BenchRunDetail>(active ? () => getBenchRun(server, active.run_id) : null, `${key}|${active?.run_id ?? ''}`, { refresh: active ? `${active.done}/${active.total}` : '' });
   const titles = useMemo(() => new Map((detail.kind === 'ok' ? detail.data.cases : []).map((x) => [x.case, x.title])), [detail]);
   const [cases] = useLoad<BenchSuiteCases>(suitePath ? () => getBenchSuiteCases(server, suitePath) : null, `${key}|${suitePath}`, { refresh });
   const suite = data?.suites.find((s) => s.path === suitePath);
@@ -325,7 +328,7 @@ function ResultBody({ detail }: { detail: BenchRunDetail }) {
       {partial ? <Text style={[styles.small, { color: theme.tokens.status.warning }]}>{`${partial} · ${benchReady(run.done, run.total)}`}</Text> : null}
       {text ? <Text accessibilityRole="header" style={[styles.headline, { color: c.text }]}>{text.head}</Text>
         : alone ? <Text style={[styles.strong, { color: c.text }]}>{`${name(ids[0])} ${m.bench_mobile_alone()}`}</Text> : null}
-      {text?.why.map((line) => <Text key={line} style={[styles.body, { color: c.muted }]}>{line}</Text>)}
+      {text?.why.map((line, ix) => <Text key={ix} style={[styles.body, { color: c.muted }]}>{line}</Text>)}
     </View>
     {cards.map((card, i) => <SectionCard key={card.id}><View style={styles.card}>
       <AgentHead agent={agents[i]} detail={agentDetail(agents[i], run.dropped.includes(card.id) ? m.bench_mobile_agent_dropped() : '')} />

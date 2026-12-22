@@ -83,8 +83,6 @@ struct Ctx<'a> {
     root: Option<PathBuf>,
     /// O convidado que pediu, para saber que nome de sessão ele vê.
     viewer: Option<crate::login_guests::store::Guest>,
-    /// Onde a bancada roda as cópias dela: conversa de tarefa se vê na página da bancada, não no Arquivo.
-    bench: Option<PathBuf>,
 }
 
 impl<'a> Ctx<'a> {
@@ -92,8 +90,7 @@ impl<'a> Ctx<'a> {
         let catalog = st.accounts.claude_catalog().map_err(account_error)?.as_array().into_iter().flatten()
             .filter_map(|row| Some((row["path"].as_str()?.to_owned(), row["label"].as_str().unwrap_or("").to_owned()))).collect();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-        Ok(Self { st, catalog, index: st.search.archive_rows(), live, closed: closed_names(&st.accounts.env.claude_base), now, root, viewer,
-            bench: hangar_bench::copies_root() })
+        Ok(Self { st, catalog, index: st.search.archive_rows(), live, closed: closed_names(&st.accounts.env.claude_base), now, root, viewer })
     }
 
     /// As do convidado: o cwd de cada uma só é lido depois de quem chama filtrar o resto.
@@ -146,8 +143,6 @@ impl<'a> Ctx<'a> {
     /// mais novo (F9). Pasta ilegível é pulada com linha no diário, stat que falha tira o arquivo.
     fn claude_files(&self, only: Option<&str>) -> Vec<Claude> {
         let mut out: Vec<Claude> = Vec::new();
-        let bench = self.bench.as_ref().and_then(|root| project_of(Some(&root.to_string_lossy())));
-        let of_bench = |project: &str| bench.as_ref().and_then(|slug| project.strip_prefix(slug.as_str())).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'));
         let mut newest: HashMap<String, usize> = HashMap::new();
         let read_dir = |dir: &Path| std::fs::read_dir(dir).inspect_err(|e| if e.kind() != std::io::ErrorKind::NotFound {
             self.st.search.report_once("arquivo.pasta_ilegivel", &dir.to_string_lossy(), || format!("{}: {e}", dir.display()));
@@ -155,7 +150,7 @@ impl<'a> Ctx<'a> {
         for (i, (config_dir, label, base)) in self.accounts(only).into_iter().enumerate() {
             for project in read_dir(&base) {
                 let dir = project.path();
-                if !dir.is_dir() || of_bench(&project.file_name().to_string_lossy()) { continue; }
+                if !dir.is_dir() { continue; }
                 for file in read_dir(&dir) {
                     let name = file.file_name().to_string_lossy().into_owned();
                     if !hangar_workspace::worktrees::is_conversation_file(&name) { continue; }
@@ -301,9 +296,6 @@ impl<'a> Ctx<'a> {
         match codex_conversations(env, &known) {
             Ok((codex, bad)) => { out.extend(codex); unread.extend(bad); }
             Err(e) => unread.push(Unread::new("codex", None, e)),
-        }
-        if let Some(bench) = &self.bench {
-            out.retain(|c| c.cwd.as_deref().is_none_or(|cwd| !Path::new(cwd).starts_with(bench)));
         }
         if self.root.is_some() {
             out.retain(|c| !hangar_memory::privacy::private_conversation(&self.st.hangar_dir, &c.sid));

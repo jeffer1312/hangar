@@ -268,9 +268,10 @@ pub(super) fn board(detail: &RunDetail, ids: &[String]) -> Vec<BoardRow> {
     }).collect()
 }
 
-/// Como os agentes foram numa tarefa: alguém ficou sem nota, notas diferentes ou todos iguais.
+/// Como os agentes foram numa tarefa: alguém terminou sem nota, notas diferentes, todos iguais, ou menos de dois a
+/// terminaram e não há o que comparar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Gap { Ungraded, Differ, Equal }
+pub(super) enum Gap { Ungraded, Differ, Equal, Alone }
 
 #[derive(Debug, PartialEq)]
 pub(super) struct CaseRow {
@@ -290,12 +291,14 @@ pub(super) fn all_cases(detail: &RunDetail) -> Vec<CaseInfo> {
     cases
 }
 
-/// As tarefas do recorte: primeiro as que ficaram sem nota de alguém, depois as com nota diferente, por fim as iguais.
+/// As tarefas do recorte: primeiro as que ficaram sem nota de alguém, depois as com nota diferente, as iguais e por
+/// fim as que só um agente terminou.
 pub(super) fn case_rows(detail: &RunDetail, ids: &[String], category: Category) -> Vec<CaseRow> {
     let mut rows: Vec<CaseRow> = all_cases(detail).into_iter().filter(|c| category.holds(c.category.as_deref())).map(|info| {
         let cells: Vec<Option<Exec>> = ids.iter().map(|id| merged(detail, &info.case, id)).collect();
-        let grades: Vec<Option<f64>> = cells.iter().map(|cell| cell.as_ref().and_then(Exec::graded)).collect();
-        let gap = if grades.iter().any(Option::is_none) { Gap::Ungraded } else if grades.windows(2).any(|pair| pair[0] != pair[1]) { Gap::Differ } else { Gap::Equal };
+        // Quem saiu ou ainda não chegou à tarefa não conta como sem nota.
+        let grades: Vec<Option<f64>> = cells.iter().flatten().filter(|e| !matches!(e.state, ExecState::Queue | ExecState::Running)).map(Exec::graded).collect();
+        let gap = if grades.len() < 2 { Gap::Alone } else if grades.iter().any(Option::is_none) { Gap::Ungraded } else if grades.windows(2).any(|pair| pair[0] != pair[1]) { Gap::Differ } else { Gap::Equal };
         let suspect = detail.report.suspect_tests.iter().any(|s| s.case == info.case && !s.tests.is_empty());
         CaseRow { info, cells, gap, suspect }
     }).collect();
@@ -471,7 +474,8 @@ impl Hangar {
         let [all, front, back] = category_counts(detail);
         let both = front > 0 && back > 0;
         let category = if both { page.category } else { Category::All };
-        let (equal, differ): (Vec<CaseRow>, Vec<CaseRow>) = case_rows(detail, &agents.ids(), category).into_iter().partition(|row| row.gap == Gap::Equal && !alone);
+        let (apart, rows): (Vec<CaseRow>, Vec<CaseRow>) = case_rows(detail, &agents.ids(), category).into_iter().partition(|row| row.gap == Gap::Alone && !alone);
+        let (equal, differ): (Vec<CaseRow>, Vec<CaseRow>) = rows.into_iter().partition(|row| row.gap == Gap::Equal && !alone);
         // No recorte, a frase de quem foi melhor é a dele.
         let slice = category.verdict(&detail.verdict).filter(|_| category != Category::All && !alone).map(|v| verdict_text(v, &|id| agents.name(id)).head);
         let filter = both.then(|| seg([(Category::All, "bench-cat-all", tr("bench_cat_all"), all), (Category::Front, "bench-cat-front", tr("bench_cat_front"), front),
@@ -482,12 +486,18 @@ impl Hangar {
         }).collect()));
         let title = if alone { tr("bench_tab_cases") } else { tr("bench_differ_title") };
         let empty = differ.is_empty();
-        let open = page.same_open;
+        let (open, alone_open) = (page.same_open, page.alone_open);
         let same = (!equal.is_empty()).then(|| {
             let key = if agents.0.len() == 2 { "bench_same_two" } else { "bench_same_all" };
             let fold = fold_row("bench-same", tr(key).replace("{tarefas}", &tasks(equal.len() as u32)), None, open).px(px(16.)).border_t_1().border_color(theme::border()).bg(theme::hover().opacity(0.4))
                 .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.bench.same_open = !this.settings_ui.bench.same_open; cx.notify(); }));
             let rows = if open { self.bench_task_rows(equal, agents, "same", cx) } else { Vec::new() };
+            div().flex().flex_col().child(fold).children(rows)
+        });
+        let apart = (!apart.is_empty()).then(|| {
+            let fold = fold_row("bench-alone", tr("bench_no_compare").replace("{tarefas}", &tasks(apart.len() as u32)), None, alone_open).px(px(16.)).border_t_1().border_color(theme::border()).bg(theme::hover().opacity(0.4))
+                .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.bench.alone_open = !this.settings_ui.bench.alone_open; cx.notify(); }));
+            let rows = if alone_open { self.bench_task_rows(apart, agents, "alone", cx) } else { Vec::new() };
             div().flex().flex_col().child(fold).children(rows)
         });
         let rows = self.bench_task_rows(differ, agents, "differ", cx);
@@ -497,7 +507,7 @@ impl Hangar {
             .child(bench_card().overflow_hidden().child(div().id("bench-tasks").overflow_x_scroll().child(div().min_w(table_width(agents)).flex().flex_col()
                 .child(task_head(agents, 16.))
                 .when(empty, |el| el.child(div().px(px(16.)).py(px(14.)).border_t_1().border_color(theme::border()).text_size(px(13.)).text_color(theme::muted()).child(tr("bench_differ_none"))))
-                .children(rows).children(same))))
+                .children(rows).children(same).children(apart))))
     }
 
     fn bench_task_rows(&self, rows: Vec<CaseRow>, agents: &Agents, group: &'static str, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -690,5 +700,15 @@ mod tests {
         three.execs.push(exec("c1", "c", Some(40.), 0, 1.));
         let rows = case_rows(&three, &["a".to_owned(), "b".to_owned(), "c".to_owned()], Category::Front);
         assert_eq!(rows[0].gap, Gap::Differ);
+    }
+
+    #[test]
+    fn a_task_only_one_agent_finished_is_not_a_difference() {
+        let ids = ["a".to_owned(), "b".to_owned()];
+        let mut d = detail();
+        d.execs.retain(|e| e.competitor == "a" || e.case != "c1");
+        for exec in d.execs.iter_mut().filter(|e| e.case == "c3" && e.competitor == "b") { exec.state = ExecState::Queue; exec.pct = None; }
+        let order: Vec<(String, Gap)> = case_rows(&d, &ids, Category::All).into_iter().map(|r| (r.info.case, r.gap)).collect();
+        assert_eq!(order, [("c2".to_owned(), Gap::Ungraded), ("c1".to_owned(), Gap::Alone), ("c3".to_owned(), Gap::Alone)]);
     }
 }

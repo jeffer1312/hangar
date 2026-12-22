@@ -52,7 +52,7 @@ export function BenchAnimation({ width }: { width: number }) {
     run_id: 'news-bench', created_ts: startedAt, suite_name: m.news_bench_suite(), suite_path: '', state: 'running', total: TOTAL, done: done ?? TOTAL,
     failed: 0, running: [], cost_usd: 0.65 * (done ?? TOTAL), estimate_usd: 0.65 * TOTAL, cases: 6, env: 'clean', error: null,
     competitors: [{ id: 'a', name: m.news_bench_agent_a(), harness: null, effort: null, mean_pct: 82 },
-      { id: 'b', name: m.news_bench_agent_b(), harness: null, effort: null, mean_pct: 79 }], paused: [], dropped: [],
+      { id: 'b', name: m.news_bench_agent_b(), harness: null, effort: null, mean_pct: 79 }], paused: [], dropped: [], capped: false,
   }), [done, startedAt]);
   const finished = useMemo<BenchRunSummary>(() => {
     // Empate com notas próximas, e um deles custando menos da metade por tarefa.

@@ -46,6 +46,7 @@ pub(in crate::app) struct PageUi {
     /// "Na espera" e "Mesma nota" abertos.
     waiting_open: bool,
     same_open: bool,
+    alone_open: bool,
     run: Remote<RunDetail>,
     run_for: Option<String>,
     category: Category,
@@ -104,7 +105,7 @@ impl PageUi {
     /// Abre uma comparação da lista, ou volta para a lista.
     pub(super) fn open(&mut self, run_id: Option<String>) {
         (self.tab, self.open_run, self.landing) = (Tab::Runs, run_id, false);
-        (self.open_case, self.category, self.waiting_open, self.same_open) = (None, Category::All, false, false);
+        (self.open_case, self.category, self.waiting_open, self.same_open, self.alone_open) = (None, Category::All, false, false, false);
         self.chat.close();
     }
 
