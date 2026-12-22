@@ -565,7 +565,7 @@ fn bash_output_says_when_the_process_table_cannot_be_read() {
     std::fs::create_dir_all(dir.path().join("sessions")).unwrap();
     std::fs::write(dir.path().join(format!("sessions/{}.json", std::process::id())),
         json!({"sessionId": "sa", "pid": std::process::id(), "status": "busy", "updatedAt": 1000}).to_string()).unwrap();
-    let result = hangar_server::session_media::bash_output(&[dir.path().to_path_buf()], "sa", "ls", &Broken);
+    let result = hangar_server::session_media::bash_output(&[dir.path().to_path_buf()], "sa", None, "ls", &Broken);
     assert_eq!(result, Err("bash_output_procs_unreadable"));
 }
 
@@ -762,10 +762,12 @@ fn bash_output_reads_only_the_command_under_the_session_agent() {
     let procs = SystemProcs::default();
     let dirs = [cfg];
     let command = "  printenv MARK; sleep 30 ";
-    assert_eq!(bash_output(&dirs, "sa", command, &procs), Ok(Some("a\n".to_owned())));
-    assert_eq!(bash_output(&dirs, "sb", command, &procs), Ok(Some("b\n".to_owned())));
-    assert_eq!(bash_output(&dirs, "sc", command, &procs), Ok(None), "saída fora de tasks/ não conta");
-    assert_eq!(bash_output(&dirs, "sd", command, &procs), Ok(None), "sessão sem agente não lê a de outra");
-    assert_eq!(bash_output(&dirs, "sa", "outro comando", &procs), Ok(None));
-    assert_eq!(bash_output(&dirs, "sa", "   ", &procs), Ok(None));
+    assert_eq!(bash_output(&dirs, "sa", None, command, &procs), Ok(Some("a\n".to_owned())));
+    assert_eq!(bash_output(&dirs, "sb", None, command, &procs), Ok(Some("b\n".to_owned())));
+    assert_eq!(bash_output(&dirs, "sc", None, command, &procs), Ok(None), "saída fora de tasks/ não conta");
+    assert_eq!(bash_output(&dirs, "sd", None, command, &procs), Ok(None), "sessão sem agente não lê a de outra");
+    assert_eq!(bash_output(&dirs, "sa", None, "outro comando", &procs), Ok(None));
+    assert_eq!(bash_output(&dirs, "sa", None, "   ", &procs), Ok(None));
+    native(&dirs[0], "se", 1);
+    assert_eq!(bash_output(&dirs, "se", Some(a.pid()), command, &procs), Ok(Some("a\n".to_owned())), "a raiz é o cano, não o pid registrado de dentro do envelope");
 }
