@@ -77,13 +77,13 @@ export default function MemoriaCall() {
     {!call && !failure ? <InfoNotice text={m.comum_carregando()} /> : null}
     {call && meta ? <>
       <MachineHelp>{header}</MachineHelp>
-      {meta.status === 'failed' && meta.error ? <Notice text={dreamErrorText(meta.error)} error /> : null}
+      {meta.error && (meta.status === 'failed' || meta.error === 'dream_steps_unreadable') ? <Notice text={dreamErrorText(meta.error)} error /> : null}
       <SectionCard>
         <View style={styles.body}>
           {call.steps.map((step, i) => <Step key={i} step={step} />)}
           {running ? <View style={styles.stepLine}><Pulse size={8} /><Text style={[styles.small, { color: c.muted }]}>
             {m.dream_call_running({ elapsed: dreamSince(meta.started_at) })}</Text></View> : null}
-          {!call.steps.length && !running ? <Text style={[styles.small, { color: c.muted }]}>{m.dream_calls_empty()}</Text> : null}
+          {!call.steps.length && !running && meta.error !== 'dream_steps_unreadable' ? <Text style={[styles.small, { color: c.muted }]}>{m.dream_calls_empty()}</Text> : null}
         </View>
       </SectionCard>
       <MachineGroup>

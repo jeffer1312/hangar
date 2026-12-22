@@ -5,7 +5,7 @@ pub(crate) use claude::valid_folder_name;
 mod layers;
 
 pub use claude::{
-    ClaudeProjectGroup, ClaudeSource, GlobalImportReport, ProjectImportResult,
+    ClaudeProjectGroup, ClaudeSource, GlobalImportReport, ProjectImportResult, SkippedNote,
     import_by_project as import_claude_by_project,
     list_project_groups as list_claude_project_groups,
     list_sources as list_claude_sources, preview_dir as preview_claude,
@@ -56,6 +56,9 @@ impl Entry {
 pub struct Preview {
     pub entries: Vec<Entry>,
     pub digest: String,
+    /// Arquivos do Claude que ficaram de fora; não entram no `digest`. Só com eles, `entries` vem vazia.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_notes: Vec<SkippedNote>,
 }
 
 /// A prévia aceita documentos OKF v0.2 ou Markdown simples e recusa notas vazias ou grandes demais.
@@ -223,19 +226,44 @@ fn finish(entries: Vec<Entry>) -> Result<Preview, Error> {
     Ok(Preview {
         entries: out,
         digest,
+        skipped_notes: Vec::new(),
     })
 }
 
-/// Importa só as notas marcadas. A mesma origem e o mesmo texto geram a mesma identidade.
+/// O que uma importação gravou e o que ela deixou de fora.
+#[derive(Debug, Default, Serialize)]
+pub struct Imported {
+    /// Vazio quando nenhuma nota entrou.
+    pub batch: String,
+    pub imported: usize,
+    /// Notas cujo lugar no destino guarda algo que não pôde ser lido: a memória fica como está.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_notes: Vec<SkippedNote>,
+}
+
+/// Como [import_notes], só com o lote e a contagem.
 ///
 /// # Errors
-/// Recusa alteração após a prévia, seleção inválida ou conflito de gravação.
+/// Os de [import_notes].
 pub fn import(
     store: &Store,
     preview: Preview,
     digest: &str,
     selected: Vec<String>,
 ) -> Result<(String, usize), Error> {
+    import_notes(store, preview, digest, selected).map(|done| (done.batch, done.imported))
+}
+
+/// Importa só as notas marcadas. A mesma origem e o mesmo texto geram a mesma identidade.
+///
+/// # Errors
+/// Recusa alteração após a prévia, seleção inválida ou conflito de gravação.
+pub fn import_notes(
+    store: &Store,
+    preview: Preview,
+    digest: &str,
+    selected: Vec<String>,
+) -> Result<Imported, Error> {
     let mut ids: BTreeSet<_> = selected.into_iter().collect();
     if preview.digest != digest || ids.is_empty() {
         return Err(Error::Invalid);
@@ -258,6 +286,18 @@ pub fn import(
     // Um destino ainda pendente pode ir para outro ID, então quem aponta para ele espera.
     let targets: Vec<BTreeSet<String>> = entries.iter().map(link_targets).collect();
     let mut pending: Vec<(usize, Option<String>)> = (0..entries.len()).map(|i| (i, None)).collect();
+    // O que já ficou de fora na origem vai junto: quem importa por aqui só recebe este relatório.
+    let mut skipped_notes = preview.skipped_notes;
+    let from_source = skipped_notes.len();
+    let mut skip = |i: usize, title: &str| {
+        if chosen[i] {
+            skipped_notes.push(SkippedNote {
+                source: String::new(),
+                file: title.to_owned(),
+                reason: "destination_unreadable",
+            });
+        }
+    };
     loop {
         let before = pending.len();
         let waiting: BTreeSet<&str> = pending
@@ -280,12 +320,13 @@ pub fn import(
                 continue;
             }
             match known(store, &present, entry, &body)? {
-                Some(id) => {
+                Slot::Known(id) => {
                     if id != entry.id {
                         moved.insert(entry.id.clone(), id);
                     }
                 }
-                None => unresolved.push((i, Some(body))),
+                Slot::Unreadable => skip(i, &entry.title),
+                Slot::Free(_) => unresolved.push((i, Some(body))),
             }
         }
         pending = unresolved;
@@ -313,13 +354,20 @@ pub fn import(
             continue;
         };
         let body = relink(&entry, &moved);
-        if deferred.contains(&i)
-            && let Some(id) = known(store, &present, &entry, &body)?
-        {
-            if id != entry.id {
-                moved.insert(entry.id, id);
+        if deferred.contains(&i) {
+            match known(store, &present, &entry, &body)? {
+                Slot::Known(id) => {
+                    if id != entry.id {
+                        moved.insert(entry.id, id);
+                    }
+                    continue;
+                }
+                Slot::Unreadable => {
+                    skip(i, &entry.title);
+                    continue;
+                }
+                Slot::Free(_) => {}
             }
-            continue;
         }
         // A não marcada que ainda não existe no projeto não reserva ID.
         if !chosen[i] {
@@ -331,6 +379,7 @@ pub fn import(
                     moved.insert(entry.id, id);
                 }
             }
+            Slot::Unreadable => skip(i, &entry.title),
             Slot::Free(id) => {
                 taken.insert(id.clone());
                 if id != entry.id {
@@ -341,8 +390,16 @@ pub fn import(
             }
         }
     }
+    if skipped_notes.len() > from_source {
+        tracing::warn!(
+            code = "memory_import_notes_skipped",
+            project = store.project_id().unwrap_or_default(),
+            notes = skipped_notes.len() - from_source,
+            "notas ficaram fora da importação porque o lugar delas no destino não pôde ser lido"
+        );
+    }
     if add.is_empty() {
-        return Ok((String::new(), 0));
+        return Ok(Imported { skipped_notes, ..Imported::default() });
     }
     for entry in &mut add {
         entry.body = relink(entry, &moved);
@@ -375,7 +432,7 @@ pub fn import(
         store.undo_import(&batch, &versions)?;
         return Err(e);
     }
-    Ok((batch, versions.len()))
+    Ok(Imported { batch, imported: versions.len(), skipped_notes })
 }
 
 /// Revisões do lote que já estão vigentes com a evidência dele; `None` se faltar alguma.
@@ -409,37 +466,38 @@ fn relink(entry: &Entry, moved: &BTreeMap<String, String>) -> String {
     })
 }
 
-/// ID da nota que já guarda esta entrada (vigente, excluída ou de importação antiga), com `body`
+/// Se alguma nota já guarda esta entrada (vigente, excluída ou de importação antiga), com `body`
 /// sendo o corpo com os links resolvidos.
 fn known(
     store: &Store,
     present: &BTreeMap<String, String>,
     entry: &Entry,
     body: &str,
-) -> Result<Option<String>, Error> {
+) -> Result<Slot, Error> {
     if let Some(id) = present.get(&content_sig(entry.kind, &entry.title, body)) {
-        return Ok(Some(id.clone()));
+        return Ok(Slot::Known(id.clone()));
     }
-    if imported_before(store, &entry.legacy_id)? {
-        return Ok(Some(entry.legacy_id.clone()));
+    if let Some(slot) = imported_before(store, &entry.legacy_id)? {
+        return Ok(slot);
     }
     match free_id(store, entry, body, &BTreeSet::new()) {
-        Ok(Slot::Known(id)) => Ok(Some(id)),
-        Ok(Slot::Free(_)) | Err(Error::Conflict) => Ok(None),
-        Err(e) => Err(e),
+        // Sem ID livre agora: quem grava é que recusa.
+        Err(Error::Conflict) => Ok(Slot::Free(entry.id.clone())),
+        slot => slot,
     }
 }
 
-fn imported_before(store: &Store, legacy_id: &str) -> Result<bool, Error> {
+fn imported_before(store: &Store, legacy_id: &str) -> Result<Option<Slot>, Error> {
     if legacy_id.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     if store.is_deleted(legacy_id)? {
-        return Ok(true);
+        return Ok(Some(Slot::Known(legacy_id.to_owned())));
     }
     match store.get(legacy_id) {
-        Ok(_) => Ok(true),
-        Err(Error::NotFound) => Ok(false),
+        Ok(_) => Ok(Some(Slot::Known(legacy_id.to_owned()))),
+        Err(Error::NotFound) => Ok(None),
+        Err(_) if store.is_unreadable(legacy_id)? => Ok(Some(Slot::Unreadable)),
         Err(e) => Err(e),
     }
 }
@@ -450,6 +508,9 @@ enum Slot {
     Free(String),
     /// Já importada (mesmo editada depois) ou excluída: nada a gravar, os links apontam para cá.
     Known(String),
+    /// Um dos IDs dela guarda algo que não pôde ser lido: gravar noutro lugar poderia duplicar a
+    /// nota ou trazer de volta a que foi excluída.
+    Unreadable,
 }
 
 /// Escolhe onde gravar a entrada, comparando `body` (o corpo com os links resolvidos). A exclusão
@@ -469,23 +530,22 @@ fn free_id(
         }
     }
     let mut free = None;
+    let mut unreadable = false;
     for id in candidates {
-        if store.is_deleted(&id)? {
-            if store
-                .deleted_history(&id)?
-                .iter()
-                .any(|note| same(note, entry, body))
-            {
-                return Ok(Slot::Known(id));
-            }
-            continue;
-        }
-        match store.history(&id) {
-            Ok(versions) => {
-                if versions.iter().any(|note| same(note, entry, body)) {
+        let versions = if store.is_deleted(&id)? {
+            store.deleted_history(&id)
+        } else {
+            store.history_view(&id)
+        };
+        match versions {
+            Ok(view) => {
+                if view.notes.iter().any(|note| same(note, entry, body)) {
                     return Ok(Slot::Known(id));
                 }
+                // O histórico vem do Git mesmo com o arquivo estragado, e o ID continua sendo daquela nota.
+                unreadable |= !view.unreadable.is_empty() || store.is_unreadable(&id)?;
             }
+            Err(Error::Unreadable(_)) => unreadable = true,
             // Sem histórico, o arquivo copiado à mão ainda ocupa o caminho.
             Err(Error::NotFound) => match store.get(&id) {
                 Ok(note) if same(&note, entry, body) => return Ok(Slot::Known(id)),
@@ -495,10 +555,14 @@ fn free_id(
                         free = Some(id);
                     }
                 }
+                Err(_) if store.is_unreadable(&id)? => unreadable = true,
                 Err(e) => return Err(e),
             },
             Err(e) => return Err(e),
         }
+    }
+    if unreadable {
+        return Ok(Slot::Unreadable);
     }
     free.map(Slot::Free).ok_or(Error::Conflict)
 }
@@ -1023,6 +1087,68 @@ mod okf_tests {
         assert_eq!(store.get(&id).unwrap().body, "Corpo A.");
         let notes = store.current_notes().unwrap();
         assert!(notes.iter().any(|n| n.id != id && n.body == "Corpo B."));
+    }
+
+    #[test]
+    fn import_leaves_out_only_the_note_whose_place_cannot_be_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path());
+        apply(&store, preview("# Vizinha\n\nIntacta.").unwrap()).unwrap();
+        apply(&store, preview("# Base\n\nAntiga.").unwrap()).unwrap();
+        // A única versão de Base aponta para um commit sem ela e o arquivo não é texto.
+        let refs = store.path().join(".git/refs/hangar/notes/notes");
+        fs::copy(refs.join("vizinha/rev/1"), refs.join("base/rev/1")).unwrap();
+        // Copiada à mão, sem histórico.
+        let broken = ["notes/base", "notes/copiada"].map(|id| store.note_path(id).unwrap());
+        for file in &broken {
+            fs::write(file, [0xff, 0xfe]).unwrap();
+        }
+        let data = || {
+            let docs = ["# Base\n\nNova.", "# Copiada\n\nNova.", "# Livre\n\nEntra."];
+            preview(&docs.join(BREAK)).unwrap()
+        };
+        let run = |data: Preview| {
+            let digest = data.digest.clone();
+            let selected = data.entries.iter().map(|e| e.id.clone()).collect();
+            import_notes(&store, data, &digest, selected).unwrap()
+        };
+        let done = run(data());
+        assert_eq!(done.imported, 1);
+        let mut left: Vec<_> = done.skipped_notes.iter().map(|n| (n.file.as_str(), n.reason)).collect();
+        left.sort_unstable();
+        let reason = "destination_unreadable";
+        assert_eq!(left, [("Base", reason), ("Copiada", reason)]);
+        for file in &broken {
+            assert_eq!(fs::read(file).unwrap(), [0xff, 0xfe]);
+        }
+        assert_eq!(store.get("notes/livre").unwrap().body, "Entra.");
+        // Repetir não cria cópia das que ficaram de fora.
+        let again = run(data());
+        assert_eq!((again.imported, again.batch.as_str(), again.skipped_notes.len()), (0, "", 2));
+    }
+
+    #[test]
+    fn import_never_moves_a_note_whose_file_is_broken_to_another_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path());
+        apply(&store, preview("# Base\n\nAntiga.").unwrap()).unwrap();
+        // O Git ainda devolve a versão publicada; só o arquivo está estragado.
+        let file = store.note_path("notes/base").unwrap();
+        fs::write(&file, [0xff, 0xfe]).unwrap();
+        assert_eq!(store.history_view("notes/base").unwrap().notes[0].body, "Antiga.");
+        let run = |text: &str| {
+            let data = preview(text).unwrap();
+            let digest = data.digest.clone();
+            let selected = data.entries.iter().map(|e| e.id.clone()).collect();
+            import_notes(&store, data, &digest, selected).unwrap()
+        };
+        let done = run("# Base\n\nNova.");
+        assert_eq!((done.imported, done.batch.as_str()), (0, ""));
+        assert_eq!(done.skipped_notes.iter().map(|n| (n.file.as_str(), n.reason)).collect::<Vec<_>>(), [("Base", "destination_unreadable")]);
+        assert_eq!(fs::read(&file).unwrap(), [0xff, 0xfe]);
+        // O texto que já está no histórico segue conhecido.
+        let known = run("# Base\n\nAntiga.");
+        assert_eq!((known.imported, known.skipped_notes.len()), (0, 0));
     }
 
     #[test]

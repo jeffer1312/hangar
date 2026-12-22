@@ -204,6 +204,9 @@ struct CallMeta {
 #[derive(Clone, Deserialize)]
 struct CallList {
     calls: Vec<CallMeta>,
+    /// Quantas não deu para ler; servidor de antes não manda.
+    #[serde(default)]
+    unread: usize,
 }
 
 #[derive(Clone, Deserialize)]
@@ -521,6 +524,7 @@ struct Calls {
     /// Rodada ainda no ar: a lista se refaz a cada andamento.
     live: bool,
     list: Option<Result<Vec<CallMeta>, String>>,
+    unread: usize,
     pick: Option<usize>,
     detail: Option<Result<CallDetail, String>>,
     show_prompt: bool,
@@ -1820,6 +1824,7 @@ impl Calls {
             project,
             live,
             list: None,
+            unread: 0,
             pick: None,
             detail: None,
             show_prompt: false,
@@ -1851,6 +1856,7 @@ impl Calls {
                         this.pick = list.calls.iter().find(|c| c.status == "running").or(list.calls.first()).map(|c| c.n);
                         this.load_detail(window, cx);
                     }
+                    this.unread = list.unread;
                     this.list = Some(Ok(list.calls));
                 }
                 Err(error) => this.list = Some(Err(failure_text(&error))),
@@ -1927,8 +1933,9 @@ impl Render for Calls {
             Some(Err(error)) => return body.child(alert("dream-calls-error", error.clone())),
             Some(Ok(calls)) => calls.clone(),
         };
+        let unread = (self.unread > 0).then(|| tr_shared("dream_calls_unread", &[("n", &self.unread.to_string())]));
         if calls.is_empty() && !self.live {
-            return body.child(muted(t("dream_calls_empty")));
+            return body.child(muted(unread.unwrap_or_else(|| t("dream_calls_empty"))));
         }
         let labels: Vec<&str> = calls.iter().map(|c| c.label.as_str()).collect();
         // O organizador só começa depois dos analisadores: enquanto isso aparece esperando.
@@ -1993,7 +2000,8 @@ impl Render for Calls {
             .flex_col()
             .gap(px(2.))
             .children(rows)
-            .children(organizer);
+            .children(organizer)
+            .children(unread.map(|text| div().px_3().py(px(8.)).text_xs().text_color(theme::muted()).whitespace_normal().child(text)));
         let detail = match &self.detail {
             None if self.pick.is_some() => div().id("dream-call-loading").role(Role::Status).child(muted(tr("loading"))).into_any_element(),
             None => div().into_any_element(),

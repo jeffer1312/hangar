@@ -845,8 +845,6 @@ async fn review(
         // mesma regra do aplicador: só a nota que ele reaproveitaria conta.
         let promoted_to = |target_kind: &str, slug: &str| {
             reusable_target(store, &sources, promoted_kind(target_kind), slug)
-                .ok()
-                .flatten()
                 .map(|note| note.id)
         };
         analysis.drop_cycles(&sources, promoted_to);
@@ -1278,7 +1276,7 @@ fn reusable_target(
     sources: &BTreeMap<String, Source>,
     kind: Kind,
     slug: &str,
-) -> Result<Option<Note>, Error> {
+) -> Option<Note> {
     let base_id = slug_id(kind, slug, None);
     let seen = sources.get(&base_id).map(|source| source.revision);
     let note = match store.get(&base_id) {
@@ -1290,27 +1288,36 @@ fn reusable_target(
         {
             note
         }
-        _ => return Ok(None),
+        _ => return None,
     };
-    Ok(written_by_dream(store, &note)?.then_some(note))
+    written_by_dream(store, &note).then_some(note)
 }
 
-fn written_by_dream(store: &Store, note: &Note) -> Result<bool, Error> {
+/// Sem ler a versão anterior não dá para saber quem escreveu: a nota não é reaproveitada, e a promoção
+/// cria outra.
+fn written_by_dream(store: &Store, note: &Note) -> bool {
     if !note
         .evidence
         .as_deref()
         .is_some_and(|text| text.starts_with("Sonho "))
     {
-        return Ok(false);
+        return false;
     }
     if note.revision == 1 {
-        return Ok(true);
+        return true;
     }
-    Ok(store
-        .history(&note.id)?
-        .into_iter()
-        .find(|old| old.revision + 1 == note.revision)
-        .is_some_and(|old| old.evidence != note.evidence))
+    let previous = note.revision - 1;
+    match store.history_view(&note.id) {
+        Ok(view) if !view.unreadable.contains(&previous) => view
+            .notes
+            .into_iter()
+            .find(|old| old.revision == previous)
+            .is_some_and(|old| old.evidence != note.evidence),
+        _ => {
+            tracing::warn!(code = "dream_note_not_reused", project = store.project_id().unwrap_or_default(), "a versão anterior de uma nota do Sonho não pôde ser lida; a promoção cria outra nota");
+            false
+        }
+    }
 }
 
 /// Mesmo teto do corpo no Store: a anotação que passaria dele recusa a ação antes de gravar.
@@ -1435,7 +1442,7 @@ fn apply_actions(
                 // No Conhecimento a nota promovida fica no tema da origem: fora de um tema, ela não
                 // teria lugar na camada.
                 let knowledge = layers.reviewing == Some(Layer::Knowledge);
-                let reuse = if knowledge { None } else { reusable_target(store, sources, kind, target_slug)? };
+                let reuse = if knowledge { None } else { reusable_target(store, sources, kind, target_slug) };
                 let target_id = match &reuse {
                     Some(note) => note.id.clone(),
                     None if knowledge => {
@@ -1805,63 +1812,111 @@ fn apply_actions(
 }
 
 /// O registro guarda só os IDs e revisões, para o Desfazer ou Esquecer não deixar conteúdo privado órfão.
-pub(in crate::dream) fn show_review(
-    dir: &Path,
-    generation: u64,
-    record: &mut RunRecord,
-) -> Result<(), String> {
+/// Lugar que não pôde ser lido fica na resposta vazio e com o motivo.
+pub(in crate::dream) fn show_review(dir: &Path, generation: u64, record: &mut RunRecord) {
     let run_id = record.run_id.clone();
     for place in &mut record.places {
+        if place.after.is_empty() {
+            place.before.clear();
+            continue;
+        }
         // Cada lugar é um store: o projeto ou uma camada que a rodada gravou.
-        let root = place.root.clone();
-        with_store(dir, generation, &root, true, |store| {
-            // A tela recebe só os corpos, lidos do histórico; nota esquecida sai dos dois lados.
-            let mut before = BTreeMap::new();
-            let mut after = BTreeMap::new();
-            for (id, text) in &place.after {
-                let history = match store.history(id) {
-                    Ok(history) => history,
-                    Err(Error::NotFound) => continue,
-                    Err(error) => return Err(error),
-                };
-                let snap = place
-                    .before
-                    .get(id)
-                    .and_then(|raw| serde_json::from_str::<UndoSnapshot>(raw).ok());
-                // A síntese é a nota do Sonho criada pela rodada; nota comum com o mesmo prefixo tem retrato de antes.
-                if is_dream_note(id) && !place.before.contains_key(id) {
-                    let original = history
-                        .into_iter()
-                        .find(|note| {
-                            note.revision == 1
-                                && note.evidence == Some(format!("Sonho {}", run_id))
-                        })
-                        .ok_or(Error::Conflict)?;
-                    after.insert(id.clone(), original.body);
-                    continue;
-                }
-                let (revision, unsettled) =
-                    recorded_revision(text).map_or((None, false), |(r, u)| (Some(r), u));
-                for note in history {
-                    // Revisão incerta pode ter sido ocupada por outra edição: só vale a da rodada.
-                    let ours = !unsettled || by_run(note.evidence.as_deref(), &format!("Sonho {run_id}"));
-                    if revision.is_none_or(|r| r == note.revision) && ours && !after.contains_key(id) {
-                        after.insert(id.clone(), note.body);
-                    } else if snap.as_ref().is_some_and(|s| s.before_revision == note.revision) {
-                        before.insert(id.clone(), note.body);
+        let shown = settings::with_enabled(dir, generation, |root| {
+            let store = open_checked(root, &place.root, true)?;
+            Ok(shown_notes(&store, &run_id, place))
+        });
+        match shown {
+            Ok((before, after, skipped, passing)) => {
+                place.retired.retain(|id| after.contains_key(id));
+                (place.before, place.after) = (before, after);
+                if skipped > 0 {
+                    // Com `written`, o `dream_io` é desta leitura: o gravado na noite vem sem ele.
+                    let code = if passing { "dream_io" } else { "dream_note_unreadable" };
+                    if hangar_core::warn_limit::allow(Some(&place.root), "dream_note_unreadable") {
+                        tracing::warn!(code = "dream_note_unreadable", project = %place.root, run = %run_id, notes = skipped, reason = code, "notas da noite que não puderam ser lidas ficaram fora do detalhe");
                     }
-                }
-                if !after.contains_key(id) {
-                    before.remove(id);
+                    place.error.get_or_insert_with(|| code.into());
                 }
             }
-            place.retired.retain(|id| after.contains_key(id));
-            place.before = before;
-            place.after = after;
-            Ok(())
-        })?;
+            Err(error) => {
+                let code = match error {
+                    Error::UnknownProject => "dream_project_gone".to_owned(),
+                    error => failure(error),
+                };
+                if hangar_core::warn_limit::allow(Some(&place.root), "dream_place_unreadable") {
+                    tracing::warn!(code = "dream_place_unreadable", project = %place.root, run = %run_id, reason = %code, "um projeto da noite ficou sem detalhe; os outros seguem");
+                }
+                place.before.clear();
+                place.after.clear();
+                place.retired.clear();
+                place.written = false;
+                place.error = Some(code);
+            }
+        }
     }
-    Ok(())
+}
+
+/// Os corpos de antes e de depois, lidos do histórico, quantas notas não puderam ser lidas e se alguma
+/// caiu numa falha que reler pode resolver (trava, Git). Nota esquecida sai dos dois lados.
+fn shown_notes(
+    store: &Store,
+    run_id: &str,
+    place: &super::PlaceChange,
+) -> (BTreeMap<String, String>, BTreeMap<String, String>, usize, bool) {
+    let mut before = BTreeMap::new();
+    let mut after = BTreeMap::new();
+    let mut skipped = 0;
+    let mut passing = false;
+    for (id, text) in &place.after {
+        let history = match store.history_view(id) {
+            Ok(history) => history,
+            Err(Error::NotFound) => continue,
+            Err(error) => {
+                skipped += 1;
+                passing |= !matches!(error, Error::Unreadable(_) | Error::Invalid);
+                continue;
+            }
+        };
+        let snap = place
+            .before
+            .get(id)
+            .and_then(|raw| serde_json::from_str::<UndoSnapshot>(raw).ok());
+        // A síntese é a nota do Sonho criada pela rodada; nota comum com o mesmo prefixo tem retrato de antes.
+        if is_dream_note(id) && !place.before.contains_key(id) {
+            let original = history
+                .notes
+                .into_iter()
+                .find(|note| note.revision == 1 && note.evidence == Some(format!("Sonho {run_id}")));
+            match original {
+                Some(note) => {
+                    after.insert(id.clone(), note.body);
+                }
+                None => skipped += 1,
+            }
+            continue;
+        }
+        let (revision, unsettled) =
+            recorded_revision(text).map_or((None, false), |(r, u)| (Some(r), u));
+        // Sem o texto de antes, a nota alterada pareceria nova; sem o de depois, removida.
+        let wanted = [revision, snap.as_ref().map(|s| s.before_revision)];
+        if wanted.into_iter().flatten().any(|r| history.unreadable.contains(&r)) {
+            skipped += 1;
+            continue;
+        }
+        for note in history.notes {
+            // Revisão incerta pode ter sido ocupada por outra edição: só vale a da rodada.
+            let ours = !unsettled || by_run(note.evidence.as_deref(), &format!("Sonho {run_id}"));
+            if revision.is_none_or(|r| r == note.revision) && ours && !after.contains_key(id) {
+                after.insert(id.clone(), note.body);
+            } else if snap.as_ref().is_some_and(|s| s.before_revision == note.revision) {
+                before.insert(id.clone(), note.body);
+            }
+        }
+        if !after.contains_key(id) {
+            before.remove(id);
+        }
+    }
+    (before, after, skipped, passing)
 }
 
 /// Devolve, por lugar (projeto ou camada), as notas criadas pela rodada que o Desfazer apagou.
@@ -1944,11 +1999,13 @@ fn undo_plan(store: &Store, change: &super::PlaceChange, expected_evidence: &str
         if let Some(raw_before) = change.before.get(id) {
             let snap: UndoSnapshot =
                 serde_json::from_str(raw_before).map_err(|_| Error::Unavailable)?;
-            let before = store
-                .history(id)?
-                .into_iter()
-                .find(|note| note.revision == snap.before_revision)
-                .ok_or(Error::Conflict)?;
+            // Só o texto de antes é preciso: outra versão ilegível não segura o Desfazer.
+            let view = store.history_view(id)?;
+            let before = match view.notes.into_iter().find(|note| note.revision == snap.before_revision) {
+                Some(before) => before,
+                None if view.unreadable.contains(&snap.before_revision) => return Err(Error::Unavailable),
+                None => return Err(Error::Conflict),
+            };
             let note = store.get(id)?;
             if note.revision == snap.expected_after_revision
                 && note.evidence.as_deref() == Some(expected_evidence)

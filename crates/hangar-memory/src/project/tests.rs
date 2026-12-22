@@ -290,6 +290,41 @@ fn global_index_lists_a_project_once_its_folder_exists() {
 }
 
 #[test]
+fn an_unreadable_registry_is_kept_aside_and_stops_no_project() {
+    use super::{PROJECTS_REGISTRY, copy_registry_aside, project_dir, resolve_project_location};
+
+    let (known, kept) = (crate::fingerprint(b"conhecido"), crate::fingerprint(b"mantido"));
+    let one_bad = format!(r#"{{"{kept}":{{"dir":"mantido","label":"Mantido"}},"{known}":{{"dir":7}}}}"#);
+    for (broken, survives) in [("{quebrado", false), (one_bad.as_str(), true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let private = root.join("private");
+        let meta = folder(root, "private/meu-app/.hangar");
+        fs::write(meta.join("project.json"), format!(r#"{{"id":"{known}","label":"meu-app"}}"#)).unwrap();
+        fs::write(private.join(PROJECTS_REGISTRY), broken).unwrap();
+        // Queda entre guardar a cópia e gravar o novo: o registro segue no lugar.
+        copy_registry_aside(&private.join(PROJECTS_REGISTRY)).unwrap();
+        assert_eq!(fs::read_to_string(private.join(PROJECTS_REGISTRY)).unwrap(), broken);
+
+        let fresh = crate::fingerprint(b"novo");
+        let (dir, _) = resolve_project_location(&private, &fresh, Some("novo-app"), None).unwrap();
+        assert_eq!(dir, private.join("novo-app"));
+        assert_eq!(project_dir(root, &known, None).unwrap(), private.join("meu-app"));
+
+        let aside: Vec<PathBuf> = fs::read_dir(&private)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.file_name().unwrap().to_string_lossy().contains(".unreadable-"))
+            .collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(fs::read_to_string(&aside[0]).unwrap(), broken);
+        let ids = super::registered(&private).unwrap();
+        assert!(ids.contains(&fresh) && ids.contains(&known));
+        assert_eq!(ids.contains(&kept), survives);
+    }
+}
+
+#[test]
 fn fallback_label_cuts_a_non_ascii_id_by_character() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

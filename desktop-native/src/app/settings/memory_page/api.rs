@@ -150,7 +150,12 @@ pub(super) struct ReadUses {
 
 /// Ação `history`: as versões anteriores da nota, da mais nova para a mais velha.
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct PlaceHistory { pub notes: Vec<Note> }
+pub(super) struct PlaceHistory {
+    pub notes: Vec<Note>,
+    /// Versões que o servidor não conseguiu ler; o antigo não manda.
+    #[serde(default)]
+    pub unreadable: Vec<u64>,
+}
 
 /// O vínculo de um projeto com a memória da empresa; `project` é o do cartão, não o id local.
 #[derive(Clone, Debug, Deserialize)]

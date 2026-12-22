@@ -127,8 +127,9 @@ export const dismissDreamSuggestion = (server: Server, index: number) => apiFetc
 export const stopDream = (server: Server) => apiFetchForServer<{ stopping: true }>(server, '/api/dream/stop', { method: 'POST' });
 const callsPath = (runId: string, project: string, n?: number) =>
   `/api/dream/runs/${encodeURIComponent(runId)}/calls${n === undefined ? '' : `/${n}`}?project=${encodeURIComponent(project)}`;
+/** `unread`: quantas chamadas o servidor não conseguiu ler; servidor antigo não manda. */
 export const getDreamCalls = (server: Server, runId: string, project: string) =>
-  apiFetchForServer<{ calls: DreamCallMeta[] }>(server, callsPath(runId, project));
+  apiFetchForServer<{ calls: DreamCallMeta[]; unread?: number }>(server, callsPath(runId, project));
 export const getDreamCall = (server: Server, runId: string, project: string, n: number) =>
   apiFetchForServer<DreamCall>(server, callsPath(runId, project, n));
 
@@ -278,6 +279,11 @@ const KNOWN: Record<string, (detail: string) => string> = {
   dream_budget_exhausted: () => m.dream_error_dream_budget_exhausted(),
   dream_locked: (detail) => m.dream_error_dream_locked({ detail }),
   dream_interrupted: () => m.dream_error_dream_interrupted(),
+  dream_record_unreadable: () => m.dream_error_dream_record_unreadable(),
+  dream_note_unreadable: () => m.dream_error_dream_note_unreadable(),
+  dream_project_gone: () => m.dream_error_dream_project_gone(),
+  dream_memory_unreadable: () => m.dream_error_dream_memory_unreadable(),
+  dream_steps_unreadable: () => m.dream_error_dream_steps_unreadable(),
 };
 
 /** Marca do servidor (`MEMORY_AI_MARK`) antes do motivo da IA da Memória, que falhou antes do pagador do sonho. */
@@ -424,6 +430,14 @@ export function dreamDroppedText(dropped: string[] = []): string {
 /** Rodada que só teve recusas não gravou nada: não há o que desfazer. */
 export const dreamOnlyDropped = (projects: DreamRunProject[]) =>
   projects.some((p) => p.dropped?.length) && !projects.some((p) => p.places.some((place) => place.written));
+/** O registro da noite não abriu: a data e o custo que vêm no lugar não são os dela. */
+export const dreamRecordUnreadable = (project: DreamRunProject) => project.places.some((place) => place.error === 'dream_record_unreadable');
+/** Nenhum lugar mostrado tem o que desfazer. O registro ilegível só conta com a memória privada ligada (`private_memory` do
+ *  status): sem ela, o Desfazer da noite ainda devolve a memória global. Modo desconhecido: quem responde é o servidor. */
+export const dreamNothingToUndo = (projects: DreamRunProject[], privateMemory?: boolean) => {
+  const places = projects.flatMap((p) => p.places);
+  return !!places.length && places.every((place) => place.error === 'dream_project_gone' || (!!privateMemory && place.error === 'dream_record_unreadable'));
+};
 
 export const dreamUsd = (value: number) => value.toFixed(2);
 /** Máquinas e conversas novas do projeto; contagem desconhecida não aparece. */

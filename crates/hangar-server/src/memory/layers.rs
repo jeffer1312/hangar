@@ -63,7 +63,7 @@ pub(super) fn execute(store: &Store, which: Layer, action: Action, agent: bool) 
     };
     let mut result = match action {
         Action::Read { id } => json!({"note": store.read_hit(&local(&id)?)?}),
-        Action::History { id } => json!({"notes": store.history(&local(&id)?)?}),
+        Action::History { id } => json!(store.history_view(&local(&id)?)?),
         Action::Forget { id, expected_revision, confirm: true } => {
             store.delete(&local(&id)?, expected_revision)?;
             json!({"deleted": true, "id": id})
@@ -269,6 +269,11 @@ pub(super) async fn route(State(st): State<Arc<AppState>>, req: Request) -> Resp
     }
 }
 
+/// A resposta do desfazer; `not_restored` só vai quando alguma cópia não voltou ao projeto.
+pub(super) fn undone_reply(left: &[String]) -> Value {
+    if left.is_empty() { json!({"undone": true}) } else { json!({"undone": true, "not_restored": left}) }
+}
+
 fn layer_action(st: &AppState, root: &Path, home: &Path, request: LayerRequest) -> Result<Value, Error> {
     let target = |name: &str| match Layer::parse(name) {
         Some(Layer::Project) | None => Err(Error::Invalid),
@@ -283,14 +288,13 @@ fn layer_action(st: &AppState, root: &Path, home: &Path, request: LayerRequest) 
             let which = target(&layer)?;
             let data = super::preview(markdown, okf_base64, None, home)?;
             let data = portable::for_layer(data, which, topic.as_deref())?;
-            let (batch, imported) = portable::import_layer(root, which, data, &digest, selected)?;
-            json!({"batch":batch,"imported":imported})
+            json!(portable::import_layer(root, which, data, &digest, selected)?)
         }
         LayerRequest::Undo { layer, batch } => {
             let which = target(&layer)?;
-            let undone = portable::undo_layer(root, which, &batch)?;
+            let (undone, left) = portable::undo_layer(root, which, &batch)?;
             super::usage::forget(st, &which.id().unwrap_or_default(), &undone);
-            json!({"undone":true})
+            undone_reply(&left)
         }
     })
 }

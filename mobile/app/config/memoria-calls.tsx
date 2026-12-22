@@ -22,6 +22,7 @@ export default function MemoriaCalls() {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const [calls, setCalls] = useState<DreamCallMeta[] | null>(null);
+  const [unread, setUnread] = useState(0);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const live = !!run && progress?.run_id === run;
@@ -32,7 +33,7 @@ export default function MemoriaCalls() {
     if (!source || !run || !project) return;
     let alive = true;
     getDreamCalls(source, run, project)
-      .then((r) => { if (alive) { setCalls(r.calls); setError(''); } })
+      .then((r) => { if (alive) { setCalls(r.calls); setUnread(r.unread ?? 0); setError(''); } })
       .catch((e: unknown) => { if (alive) setError(`${m.dream_load_error()} · ${dreamFailure(e)}`); });
     return () => { alive = false; };
   }, [source, run, project, attempt, tick]);
@@ -59,6 +60,7 @@ export default function MemoriaCalls() {
     {!calls && !failure ? <InfoNotice text={m.comum_carregando()} /> : null}
     {calls ? <>
       {run ? <MachineHelp>{m.dream_calls_header({ when: dreamRunWhen(run), cost: dreamUsd(cost) })}</MachineHelp> : null}
+      {unread ? <Notice text={m.dream_calls_unread({ n: unread })} error /> : null}
       {calls.length || waiting ? <MachineGroup>
         {ordered.map((call) => {
           const title = dreamCallTitle(dreamCallLabel(call.label, parts), d.labelOf);
@@ -67,7 +69,7 @@ export default function MemoriaCalls() {
             onPress={() => router.push({ pathname: '/config/memoria-call', params: { run, project, n: String(call.n), title, server: source?.id } } as never)} />;
         })}
         {waiting ? <PlainRow leading={<Icon name="Circle" size={14} color={c.faint} />} title={m.dream_call_organizer()} description={m.dream_call_waiting()} /> : null}
-      </MachineGroup> : <InfoNotice text={m.dream_calls_empty()} />}
+      </MachineGroup> : unread ? null : <InfoNotice text={m.dream_calls_empty()} />}
     </> : null}
   </Pagina>;
 }

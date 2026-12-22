@@ -610,17 +610,24 @@ async fn memory_layer_history_marks_the_conversation_as_exposed() {
     headless(tmp.path(), "alpha");
     let api = app(tmp.path());
     let hangar = tmp.path().join(".hangar");
-    hangar_memory::layer::open(&hangar.join("memory"), hangar_memory::layer::Layer::Personal)
-        .unwrap()
-        .save(hangar_memory::store::Draft {
-            title: "Sem emojis".into(),
-            body: "Nunca usar emojis.".into(),
-            kind: hangar_memory::store::Kind::Decision,
-            ..Default::default()
-        })
-        .unwrap();
+    let personal = hangar_memory::layer::open(&hangar.join("memory"), hangar_memory::layer::Layer::Personal).unwrap();
+    for (expected_revision, body) in [(0, "Sem emojis."), (1, "Nunca usar emojis.")] {
+        personal
+            .save(hangar_memory::store::Draft {
+                id: Some("decisions/sem-emojis".into()),
+                expected_revision,
+                title: "Sem emojis".into(),
+                body: body.into(),
+                kind: hangar_memory::store::Kind::Decision,
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    // A versão que não pode ser lida sai marcada e não esconde a outra.
+    fs::write(personal.path().join(".git/refs/hangar/notes/decisions/sem-emojis/rev/1"), "1".repeat(40)).unwrap();
     let history = post(&api, json!({"action":"history","id":"pessoal:decisions/sem-emojis"}), Some(SID), StatusCode::OK).await;
     assert_eq!(history["notes"][0]["body"], "Nunca usar emojis.");
+    assert_eq!(history["unreadable"], json!([1]));
     // O convidado não leva para uma sessão dele a conversa que viu o conteúdo privado.
     let life = format!("k:{KEY}");
     let identity = hangar_memory::privacy::Identity::life(NAME, &life);
