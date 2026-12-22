@@ -103,6 +103,8 @@ fn a_direct_message_sends_the_session_back_to_the_watch() {
     s.store.queue_followup(&follow.id, FollowUpEvent::Finished, "reply:1", true, now()).unwrap();
     let served = s.store.next_followup(now()).unwrap().unwrap();
     assert!(s.store.use_followup_resume(&follow.id).unwrap());
+    s.store.return_followup_resume(&follow.id).unwrap();
+    assert!(s.store.use_followup_resume(&follow.id).unwrap());
     s.store.followup_resumed(&follow.id, 1.0, now()).unwrap();
     s.store.settle_followup(&served, true, now()).unwrap();
 
@@ -128,6 +130,33 @@ fn the_deadline_ends_the_follow_up() {
     assert_eq!(s.store.followups(now() + Duration::seconds(FOLLOWUP_MAX_AGE_SECS - 1)).unwrap().len(), 1);
     assert!(s.store.followups(now() + Duration::seconds(FOLLOWUP_MAX_AGE_SECS)).unwrap().is_empty());
     assert_eq!(s.store.journal_entry(&journal).unwrap().status, JournalStatus::Failed);
+}
+
+#[test]
+fn a_rename_onto_a_newer_order_keeps_the_newer_one() {
+    let s = setup(true);
+    let (first, second) = (waiting(&s.store), waiting(&s.store));
+    let old = track(&s.store, &first);
+    let new = NewFollowUp { session: "web".into(), journal_id: Some(second.clone()), ..NewFollowUp::default() };
+    let new = s.store.track_session(new, now()).unwrap().unwrap();
+    s.store.followup_seen(&old.id, "web", None, now()).unwrap();
+    assert_eq!(s.store.followups(now()).unwrap().into_iter().map(|follow| follow.id).collect::<Vec<_>>(), [new.id]);
+    assert_eq!(s.store.journal_entry(&first).unwrap().status, JournalStatus::Done);
+    assert_eq!(s.store.journal_entry(&second).unwrap().status, JournalStatus::WaitingSession);
+}
+
+#[test]
+fn a_rename_onto_the_name_of_a_closed_session_keeps_the_live_one() {
+    let s = setup(true);
+    let (first, second) = (waiting(&s.store), waiting(&s.store));
+    let live = track(&s.store, &first);
+    s.store.followup_seen(&live.id, "api", Some("k1"), now()).unwrap();
+    let closed = NewFollowUp { session: "web".into(), life: Some("k2".into()), journal_id: Some(second.clone()), ..NewFollowUp::default() };
+    s.store.track_session(closed, now()).unwrap().unwrap();
+    s.store.followup_seen(&live.id, "web", Some("k1"), now()).unwrap();
+    assert_eq!(s.store.followups(now()).unwrap().into_iter().map(|follow| follow.id).collect::<Vec<_>>(), [live.id]);
+    assert_eq!(s.store.journal_entry(&first).unwrap().status, JournalStatus::WaitingSession);
+    assert_eq!(s.store.journal_entry(&second).unwrap().status, JournalStatus::Done);
 }
 
 #[test]

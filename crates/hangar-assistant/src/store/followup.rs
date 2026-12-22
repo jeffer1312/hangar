@@ -13,6 +13,9 @@ pub const FOLLOWUP_RESUMES_MAX: u32 = 3;
 /// Espera antes da segunda e da terceira tentativas da rodada; depois da terceira, desiste.
 const RETRY_WAIT_SECS: [i64; 2] = [10 * 60, 30 * 60];
 
+const REPLACED: &str = "Seguiu num pedido mais novo à mesma sessão";
+const CLOSED: &str = "A sessão foi fechada; parei de acompanhar";
+
 const COLUMNS: &str = "id, server, session, life, journal_id, opened, base_reply, expires_at, resumes, attempts, event, event_key";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -181,7 +184,7 @@ impl Store {
             if let Some(previous) = previous {
                 tx.execute("DELETE FROM session_followups WHERE id = ?1", [&previous.id])?;
                 if previous.journal_id != journal_id {
-                    close_journal(tx, previous.journal_id.as_deref(), JournalStatus::Done, "Seguiu num pedido mais novo à mesma sessão", now)?;
+                    close_journal(tx, previous.journal_id.as_deref(), JournalStatus::Done, REPLACED, now)?;
                 }
             }
             let follow = FollowUp {
@@ -234,15 +237,32 @@ impl Store {
         })
     }
 
-    /// A vida e o nome que a lista mostra agora: a sessão renomeada segue acompanhada.
-    pub fn followup_seen(&self, id: &str, session: &str, life: Option<&str>) -> Result<(), Error> {
+    /// A vida e o nome que a lista mostra agora: a sessão renomeada segue acompanhada. Com outra linha já no nome novo, fica a
+    /// ordem mais nova; a de outra vida é de uma sessão que fechou.
+    pub fn followup_seen(&self, id: &str, session: &str, life: Option<&str>, now: DateTime<Utc>) -> Result<(), Error> {
         self.transaction(|tx| {
-            tx.execute(
-                "UPDATE OR REPLACE session_followups SET session = ?1, life = COALESCE(?2, life) WHERE id = ?3",
-                params![session, life, id],
-            )?;
+            let Some(follow) = read(tx, id)? else { return Ok(()) };
+            let other = all(tx)?.into_iter().find(|other| other.id != follow.id && other.server == follow.server && other.session == session);
+            if let Some(other) = other {
+                let seq = |id: &str| tx.query_row("SELECT seq FROM session_followups WHERE id = ?1", [id], |row| row.get::<_, i64>(0));
+                let closed = matches!((life.or(follow.life.as_deref()), other.life.as_deref()), (Some(mine), Some(its)) if mine != its);
+                let newer = !closed && seq(&other.id)? > seq(&follow.id)?;
+                let older = if newer { &follow } else { &other };
+                tx.execute("DELETE FROM session_followups WHERE id = ?1", [&older.id])?;
+                close_journal(tx, older.journal_id.as_deref(), JournalStatus::Done, if closed { CLOSED } else { REPLACED }, now)?;
+                if newer {
+                    return Ok(());
+                }
+            }
+            tx.execute("UPDATE session_followups SET session = ?1, life = COALESCE(?2, life) WHERE id = ?3", params![session, life, id])?;
             Ok(())
         })
+    }
+
+    /// O desfecho na fila já não vale: a sessão volta a ser observada.
+    pub fn release_followup(&self, id: &str) -> Result<(), Error> {
+        self.lock()?.execute("UPDATE session_followups SET event = NULL, event_key = NULL WHERE id = ?1", [id])?;
+        Ok(())
     }
 
     /// A sessão parou: pede uma rodada. `direct` falso tira os recados sem cartão (não deu para provar quem pediu o turno).
@@ -283,6 +303,12 @@ impl Store {
             )?;
             Ok(changed > 0)
         })
+    }
+
+    /// O recado direto foi recusado: não gasta a conta da ordem.
+    pub fn return_followup_resume(&self, id: &str) -> Result<(), Error> {
+        self.lock()?.execute("UPDATE session_followups SET resumes = MAX(resumes - 1, 0) WHERE id = ?1", [id])?;
+        Ok(())
     }
 
     /// O recado direto saiu: a sessão volta a ser observada, no mesmo prazo e na mesma conta.

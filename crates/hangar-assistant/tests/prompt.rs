@@ -591,10 +591,11 @@ fn followup_prompt_carries_the_order_and_hides_third_party_notes() {
         store.record_journal(record, now().with_timezone(&Utc)).unwrap()
     };
     let render = |journal: &JournalEntry| {
-        followup_prompt(&FollowUpContext { now: now(), session: "pc::api", event: FollowUpEvent::Question, journal: Some(journal), resumes_left: 2 })
+        followup_prompt(&FollowUpContext { now: now(), session: "pc::api", event: FollowUpEvent::Question, journal: Some(journal), resumes_left: 2,
+            instructions: "Responda em inglês" })
     };
     let own = render(&entry(false));
-    for part in ["\"session\":\"pc::api\"", "\"event\":\"question\"", "\"resumes_left\":2", "abre e depois manda testar", "texto lido de fora"] {
+    for part in ["\"session\":\"pc::api\"", "\"event\":\"question\"", "\"resumes_left\":2", "abre e depois manda testar", "texto lido de fora", "Responda em inglês"] {
         assert!(own.contains(part), "{part}: {own}");
     }
     let outside = render(&entry(true));

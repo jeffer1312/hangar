@@ -158,6 +158,16 @@ pub struct FollowUpContext<'a> {
     pub event: FollowUpEvent,
     pub journal: Option<&'a JournalEntry>,
     pub resumes_left: u32,
+    /// `Settings::instructions`.
+    pub instructions: &'a str,
+}
+
+/// Depois das regras: o texto do dono ajusta o jeito, não libera o que elas proíbem (o servidor segura as ações).
+fn push_instructions(out: &mut String, instructions: &str) {
+    let instructions = instructions.trim();
+    if !instructions.is_empty() {
+        let _ = write!(out, "\n\nInstruções do dono, além das regras acima:\n{instructions}");
+    }
 }
 
 #[must_use]
@@ -166,6 +176,7 @@ pub fn followup_prompt(c: &FollowUpContext<'_>) -> String {
     let _ = write!(out, "\n\nRodada: acompanhamento de sessão.\nAgora: {} ({}, UTC{}).",
         c.now.format("%Y-%m-%d %H:%M"), c.now.timezone().name(), c.now.format("%:z"));
     out.push_str(FOLLOW_UP);
+    push_instructions(&mut out, c.instructions);
     let mut data = json!({"session": c.session, "event": c.event, "resumes_left": c.resumes_left});
     if let Some(entry) = c.journal {
         data["owner_request"] = json!(entry.owner_request);
@@ -245,11 +256,7 @@ pub fn prompt(c: &Context<'_>) -> String {
     if c.morning {
         out.push_str(&morning(c.owner));
     }
-    let instructions = c.settings.instructions.trim();
-    if !instructions.is_empty() {
-        // Depois das regras: o texto do dono ajusta o jeito, não libera o que elas proíbem (o servidor segura as ações).
-        out.push_str(&format!("\n\nInstruções do dono, além das regras acima:\n{instructions}"));
-    }
+    push_instructions(&mut out, &c.settings.instructions);
     if let Some(RoundOrigin::Whatsapp { messages }) = c.origin
         && !messages.is_empty()
     {

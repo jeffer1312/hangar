@@ -33,6 +33,10 @@ pub trait Host: Send + Sync {
         since: Option<DateTime<Utc>>,
         origin: Option<RoundOrigin>,
     ) -> HostFuture<'_, Result<Round, Error>>;
+    /// O desfecho da sessão acompanhada ainda vale; `false` = ele mudou na espera e a fila precisa ser relida.
+    fn followup_waiting<'a>(&'a self, _follow: &'a FollowUp) -> HostFuture<'a, bool> {
+        Box::pin(async { true })
+    }
     /// O Assistente está desligado: estas mensagens não viram rodada e quem mandou precisa saber. Não bloqueia.
     fn refuse_messages(&self, messages: Vec<AgentMessage>);
 }
@@ -324,6 +328,9 @@ impl Dispatcher {
 
     /// A rodada de uma sessão acompanhada. A que não termina `done` volta à fila com a pausa dela, sem segurar as outras.
     async fn run_followup(&self, follow: FollowUp) {
+        if !self.host.followup_waiting(&follow).await {
+            return;
+        }
         let origin = RoundOrigin::SessionFollowUp {
             followup: follow.id.clone(),
             session: follow.target(),

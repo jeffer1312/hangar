@@ -116,6 +116,11 @@ impl ActiveRound {
         !self.guards.resumed.swap(true, Ordering::SeqCst)
     }
 
+    /// O recado direto foi recusado: a rodada pode tentar outro.
+    pub(crate) fn release_resume(&self) {
+        self.guards.resumed.store(false, Ordering::SeqCst);
+    }
+
     /// A rodada trouxe dado do dono para o contexto (`hangar_assistant::zap::reads_owner_data`, ou uma ação direta).
     pub(crate) fn mark_owner_data_read(&self) {
         self.guards.owner_data_read.store(true, Ordering::SeqCst);

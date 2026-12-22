@@ -20,8 +20,8 @@ use crate::mcp::identity::ASSISTANT;
 use crate::routes::AppState;
 
 const TICK: Duration = Duration::from_secs(5);
-/// Sem sessão a observar, o banco ainda é relido para vencer os prazos e ver a que voltou da rodada.
-const IDLE_TICK: Duration = Duration::from_secs(60);
+/// Pausa depois de o banco não se deixar ler.
+const UNREADABLE_PAUSE: Duration = Duration::from_secs(60);
 /// Tempo parada antes de valer como desfecho.
 const SETTLE: Duration = Duration::from_secs(20);
 /// O limite troca de conta, e a queda e o erro de turno se retomam sozinhos: esperam mais.
@@ -36,6 +36,9 @@ const DEAD_PROBLEMS: [&str; 4] = ["headless_nao_subiu", "headless_processo_caiu"
 /// Os que encerram o turno sem resposta, com a sessão parada em `idle`.
 const TURN_PROBLEMS: [&str; 6] = ["headless_turno_erro", "headless_sem_resposta", "headless_sem_login", "codex_sem_login", "antigravity_sem_login",
     "codex_prompt_bloqueado"];
+/// Chaves sem nada que separe uma ocorrência da outra: valem de novo depois que a sessão volta a andar.
+const STALLED: &str = "stalled";
+const MENU: &str = "menu:";
 /// O Codex não marca `limited` na lista.
 const LIMIT_PROBLEM: &str = "codex_limite_uso";
 
@@ -73,40 +76,52 @@ impl Followed {
     }
 }
 
-/// O desfecho que a linha da lista mostra, com a chave dele; `None` = nada a tratar ainda.
-fn look(base_reply: Option<f64>, row: &SessionRow) -> Option<(FollowUpEvent, String)> {
-    if row.state == "dead" {
-        return Some((FollowUpEvent::Died, "died".to_owned()));
-    }
-    let reply = row.last_reply_at.map_or_else(|| "-".to_owned(), |at| format!("{at:.3}"));
-    let asks = row.ask_form.is_some() || row.pending_questions > 0;
-    // Antes da permissão: o Claude com terminal abre um menu junto com o aviso do limite.
-    if row.limited && !asks {
-        return Some((FollowUpEvent::Limited, format!("limited:{reply}")));
-    }
-    if row.state == "awaiting_input" || asks {
-        // Sem o id, o mesmo texto pode ser outro pedido: a hora da resposta os separa.
-        let id = link_return::open_interaction(row).unwrap_or_else(|| format!("{}:{reply}", row.question.as_deref().unwrap_or_default()));
-        return Some((if asks { FollowUpEvent::Question } else { FollowUpEvent::Permission }, format!("ask:{id}")));
-    }
-    if row.state == "working" {
-        return row.stalled.then(|| (FollowUpEvent::Stalled, format!("stalled:{reply}")));
-    }
-    if row.queue_waiting > 0 {
-        return None;
-    }
-    let answered = row.last_reply_at.is_some_and(|at| base_reply.is_none_or(|base| at > base));
-    if row.state == "idle" && answered {
-        let event = if row.awaiting_reply { FollowUpEvent::Question } else { FollowUpEvent::Finished };
-        return Some((event, format!("reply:{reply}")));
-    }
-    // Depois da resposta: a vida seguinte à queda ainda mostra o problema da anterior.
+/// A parada sem resposta que o `problema` da linha conta.
+fn failure(row: &SessionRow) -> Option<(FollowUpEvent, String)> {
+    let reply = reply_key(row);
     match row.problema.as_deref()? {
         problem if DEAD_PROBLEMS.contains(&problem) => Some((FollowUpEvent::Died, "died".to_owned())),
         LIMIT_PROBLEM => Some((FollowUpEvent::Limited, format!("limited:{reply}"))),
         problem if TURN_PROBLEMS.contains(&problem) => Some((FollowUpEvent::Unknown, format!("problem:{problem}:{reply}"))),
         _ => None,
     }
+}
+
+fn reply_key(row: &SessionRow) -> String {
+    row.last_reply_at.map_or_else(|| "-".to_owned(), |at| format!("{at:.3}"))
+}
+
+/// O desfecho que a linha da lista mostra, com a chave dele; `None` = nada a tratar ainda.
+fn look(base_reply: Option<f64>, row: &SessionRow) -> Option<(FollowUpEvent, String)> {
+    if row.state == "dead" {
+        return Some((FollowUpEvent::Died, "died".to_owned()));
+    }
+    let reply = reply_key(row);
+    let asks = row.ask_form.is_some() || row.pending_questions > 0;
+    // Antes da permissão: o Claude com terminal abre um menu junto com o aviso do limite.
+    if row.limited && !asks {
+        return Some((FollowUpEvent::Limited, format!("limited:{reply}")));
+    }
+    if row.state == "awaiting_input" || asks {
+        let key = link_return::open_interaction(row)
+            .map_or_else(|| format!("{MENU}{}", row.question.as_deref().unwrap_or_default()), |id| format!("ask:{id}"));
+        return Some((if asks { FollowUpEvent::Question } else { FollowUpEvent::Permission }, key));
+    }
+    if row.state == "working" {
+        return row.stalled.then(|| (FollowUpEvent::Stalled, STALLED.to_owned()));
+    }
+    if row.queue_waiting > 0 {
+        return None;
+    }
+    let answered = row.last_reply_at.is_some_and(|at| base_reply.is_none_or(|base| at > base));
+    // Estes dois somem quando o turno anda: junto de uma resposta, ela é só o texto de antes do erro.
+    let failed = matches!(row.problema.as_deref(), Some(LIMIT_PROBLEM | "headless_turno_erro"));
+    if row.state == "idle" && answered && !failed {
+        let event = if row.awaiting_reply { FollowUpEvent::Question } else { FollowUpEvent::Finished };
+        return Some((event, format!("reply:{reply}")));
+    }
+    // Depois da resposta: a vida seguinte à queda ainda mostra o problema da anterior.
+    failure(row)
 }
 
 const fn settle(event: FollowUpEvent) -> Duration {
@@ -129,6 +144,8 @@ fn locate<'a>(follow: &FollowUp, rows: &'a [SessionRow]) -> Option<&'a SessionRo
 struct Watch {
     candidate: Option<(String, Duration)>,
     missing: Option<Duration>,
+    /// A sessão já andou desde o último desfecho visto.
+    moved: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -147,7 +164,9 @@ impl Watch {
             return if now.saturating_sub(since) >= GONE { Look::Gone } else { Look::Wait };
         };
         self.missing = None;
-        let Some((event, key)) = look(follow.base_reply, row).filter(|(_, key)| follow.event_key.as_ref() != Some(key)) else {
+        self.moved |= row.state == "working" && !row.stalled;
+        let seen = |key: &String| follow.event_key.as_ref() == Some(key) && !(self.moved && (key == STALLED || key.starts_with(MENU)));
+        let Some((event, key)) = look(follow.base_reply, row).filter(|(_, key)| !seen(key)) else {
             self.candidate = None;
             return Look::Wait;
         };
@@ -162,6 +181,11 @@ impl Watch {
         }
     }
 
+    /// Há quanto tempo a sessão está parada no mesmo desfecho.
+    fn waited(&self, now: Duration) -> Duration {
+        self.candidate.as_ref().map_or(Duration::ZERO, |(_, since)| now.saturating_sub(*since))
+    }
+
     /// Ainda sem resposta certa: conta o tempo de novo.
     fn again(&mut self, now: Duration) {
         if let Some((_, since)) = self.candidate.as_mut() {
@@ -174,6 +198,8 @@ impl Watch {
 enum Verdict {
     Queue { direct: bool },
     Wait,
+    /// A última resposta é só texto do meio do turno.
+    Unfinished,
     /// Outra pessoa ou sessão pediu o último turno.
     TakenOver,
 }
@@ -182,7 +208,7 @@ fn verdict(turn: FollowedTurn, key: &str) -> Verdict {
     match turn {
         FollowedTurn::NotAsked => Verdict::TakenOver,
         // Só a resposta incompleta espera; a pergunta aberta e a queda chegam mesmo sem resposta final.
-        FollowedTurn::Unfinished if key.starts_with("reply:") => Verdict::Wait,
+        FollowedTurn::Unfinished if key.starts_with("reply:") => Verdict::Unfinished,
         FollowedTurn::Unfinished | FollowedTurn::Answered => Verdict::Queue { direct: true },
         FollowedTurn::Unknown => Verdict::Queue { direct: false },
     }
@@ -241,14 +267,45 @@ async fn remote_rows(st: &Arc<AppState>, server: &str) -> Option<Vec<SessionRow>
     }
 }
 
-/// A sessão ainda está parada no desfecho que pediu a rodada; devolve a última resposta dela.
-pub(crate) async fn still_finished(st: &Arc<AppState>, follow: &FollowUp) -> Option<f64> {
+/// A linha de agora da sessão acompanhada; `None` = não deu para ler, ou ela saiu da lista. O retrato pronto não serve:
+/// com segundos de idade, ainda mostra a pergunta que o dono acabou de responder.
+async fn row_now(st: &Arc<AppState>, follow: &FollowUp) -> Option<SessionRow> {
     let rows = match &follow.server {
         Some(server) => remote_rows(st, server).await?,
-        None => vec![st.list.find_row(&follow.session).await.ok()??],
+        None => return locate(follow, &st.list.refresh().await.ok()?.rows).cloned(),
     };
-    let row = locate(follow, &rows)?;
-    let (event, key) = look(follow.base_reply, row)?;
+    locate(follow, &rows).cloned()
+}
+
+/// O desfecho na fila ainda vale; o que mudou na espera (o dono respondeu, a sessão voltou a trabalhar) volta ao
+/// observador, e a sessão renomeada é relida da fila com o nome novo.
+pub(super) async fn still_waiting(st: &Arc<AppState>, follow: &FollowUp) -> bool {
+    let Some(row) = row_now(st, follow).await else { return true };
+    if row.name != follow.session {
+        return !seen_as(st, follow, &row).await;
+    }
+    let same = |stop: Option<(FollowUpEvent, String)>| stop.is_some_and(|(_, key)| follow.event_key.as_ref() == Some(&key));
+    if same(look(follow.base_reply, &row)) || (row.state == "idle" && same(failure(&row))) {
+        return true;
+    }
+    let id = follow.id.clone();
+    let released = write(st, move |store| store.release_followup(&id)).await;
+    if released {
+        st.assistant.mark_followups_changed();
+    }
+    !released
+}
+
+/// Grava o nome e a vida que a lista mostra agora.
+async fn seen_as(st: &Arc<AppState>, follow: &FollowUp, row: &SessionRow) -> bool {
+    let (id, name, life) = (follow.id.clone(), row.name.clone(), runtime_key(row.lifecycle_id.as_deref()).map(str::to_owned));
+    write(st, move |store| store.followup_seen(&id, &name, life.as_deref(), Utc::now())).await
+}
+
+/// A sessão ainda está parada no desfecho que pediu a rodada; devolve a última resposta dela.
+pub(crate) async fn still_finished(st: &Arc<AppState>, follow: &FollowUp) -> Option<f64> {
+    let row = row_now(st, follow).await?;
+    let (event, key) = look(follow.base_reply, &row)?;
     (event == FollowUpEvent::Finished && follow.event_key.as_ref() == Some(&key)).then_some(row.last_reply_at).flatten()
 }
 
@@ -314,8 +371,9 @@ async fn sent_to(st: &Arc<AppState>, alvo: &str) -> Option<NewFollowUp> {
     let event_key = row.as_ref().and_then(|row| look(row.last_reply_at, row))
         .filter(|(event, _)| matches!(event, FollowUpEvent::Question | FollowUpEvent::Permission | FollowUpEvent::Limited))
         .map(|(_, key)| key);
-    // Sem a lista, o relógio daqui separa a resposta velha da nova.
-    let base_reply = row.map_or_else(|| Some(crate::accounts::quotas::now()), |row| row.last_reply_at);
+    // Trabalhando ou esperando, a linha não traz a última resposta: a hora do último movimento, ou o relógio daqui, separa
+    // a velha da nova.
+    let base_reply = row.and_then(|row| row.last_reply_at.or(row.last_activity)).or_else(|| Some(crate::accounts::quotas::now()));
     Some(NewFollowUp { server, session, life, base_reply, event_key, ..NewFollowUp::default() })
 }
 
@@ -338,7 +396,7 @@ pub(super) async fn watch(st: Arc<AppState>) {
             Ok(all) => all,
             Err(error) => {
                 tracing::warn!(code = error.code, detail = ?error.detail, "sessões acompanhadas pelo Assistente ilegíveis");
-                tokio::time::sleep(IDLE_TICK).await;
+                tokio::time::sleep(UNREADABLE_PAUSE).await;
                 continue;
             }
         };
@@ -373,10 +431,9 @@ pub(super) async fn watch(st: Arc<AppState>) {
                 },
             }
         }
-        let pause = if watched.is_empty() { IDLE_TICK } else { TICK };
         tokio::select! {
             closed = changed.changed() => if closed.is_err() { return },
-            () = tokio::time::sleep(pause) => {}
+            () = tokio::time::sleep(TICK) => {}
         }
     }
 }
@@ -400,12 +457,10 @@ async fn poll_remotes(st: &Arc<AppState>, watched: &[&FollowUp], watches: &HashM
 
 async fn step(st: &Arc<AppState>, follow: &FollowUp, rows: &[SessionRow], watch: &mut Watch, now: Duration) {
     let row = locate(follow, rows);
-    if let Some(row) = row {
-        let life = runtime_key(row.lifecycle_id.as_deref()).map(str::to_owned);
-        if row.name != follow.session || (follow.life.is_none() && life.is_some()) {
-            let (id, name) = (follow.id.clone(), row.name.clone());
-            write(st, move |store| store.followup_seen(&id, &name, life.as_deref())).await;
-        }
+    if let Some(row) = row
+        && (row.name != follow.session || (follow.life.is_none() && runtime_key(row.lifecycle_id.as_deref()).is_some()))
+    {
+        seen_as(st, follow, row).await;
     }
     let id = follow.id.clone();
     let (event, key) = match watch.see(follow, row, now) {
@@ -423,21 +478,34 @@ async fn step(st: &Arc<AppState>, follow: &FollowUp, rows: &[SessionRow], watch:
     };
     match verdict {
         Verdict::Wait => watch.again(now),
+        // O turno caiu depois de escrever algo.
+        Verdict::Unfinished => match failure(row).filter(|(_, key)| follow.event_key.as_ref() != Some(key)) {
+            // O prazo é o da falha, que pode se recuperar sozinha, não o da resposta.
+            Some((event, key)) => if watch.waited(now) >= settle(event) { queue(st, id, event, key, true).await },
+            None => watch.again(now),
+        },
         Verdict::TakenOver => {
             write(st, move |store| store.end_followup(&id, JournalStatus::Done, "A conversa seguiu com outro pedido; parei de acompanhar", Utc::now())).await;
         }
-        Verdict::Queue { direct } => {
-            write(st, move |store| store.queue_followup(&id, event, &key, direct, Utc::now()).map(drop)).await;
-            if let Some(dispatch) = st.assistant.dispatch() {
-                dispatch.followup_queued();
-            }
-        }
+        Verdict::Queue { direct } => queue(st, id, event, key, direct).await,
     }
 }
 
-async fn write(st: &Arc<AppState>, run: impl FnOnce(&hangar_assistant::Store) -> Result<(), hangar_assistant::Error> + Send + 'static) {
-    if let Err(error) = with_store(st, move |store| run(store)).await {
-        tracing::warn!(code = error.code, detail = ?error.detail, "acompanhamento da sessão não gravado");
+async fn queue(st: &Arc<AppState>, id: String, event: FollowUpEvent, key: String, direct: bool) {
+    write(st, move |store| store.queue_followup(&id, event, &key, direct, Utc::now()).map(drop)).await;
+    if let Some(dispatch) = st.assistant.dispatch() {
+        dispatch.followup_queued();
+    }
+}
+
+/// `false` = não gravou.
+async fn write(st: &Arc<AppState>, run: impl FnOnce(&hangar_assistant::Store) -> Result<(), hangar_assistant::Error> + Send + 'static) -> bool {
+    match with_store(st, move |store| run(store)).await {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(code = error.code, detail = ?error.detail, "acompanhamento da sessão não gravado");
+            false
+        }
     }
 }
 
@@ -473,7 +541,7 @@ mod tests {
         assert_eq!(event(&f, json!({"state": "awaiting_input"})), Some(FollowUpEvent::Permission));
         assert_eq!(event(&f, json!({"last_reply_at": 11.0, "limited": true})), Some(FollowUpEvent::Limited));
         assert_eq!(event(&f, json!({"state": "awaiting_input", "limited": true})), Some(FollowUpEvent::Limited), "o menu do limite não é permissão");
-        assert_eq!(event(&f, json!({"last_reply_at": 9.0, "problema": "codex_limite_uso"})), Some(FollowUpEvent::Limited));
+        assert_eq!(event(&f, json!({"last_reply_at": 11.0, "problema": "codex_limite_uso"})), Some(FollowUpEvent::Limited), "a resposta é o texto de antes do limite");
         assert_eq!(event(&f, json!({"last_reply_at": 9.0, "problema": "headless_turno_erro"})), Some(FollowUpEvent::Unknown));
         assert_eq!(event(&f, json!({"last_reply_at": 9.0, "problema": "list_capture_failed"})), None, "aviso que não para o turno");
         assert_eq!(event(&f, json!({"state": "working", "stalled": true})), Some(FollowUpEvent::Stalled));
@@ -506,6 +574,19 @@ mod tests {
     }
 
     #[test]
+    fn a_second_stall_counts_after_the_session_moves_again() {
+        let (mut watch, start) = (Watch::default(), Duration::ZERO);
+        let mut f = follow(None);
+        f.event_key = Some(STALLED.to_owned());
+        let stalled = row(json!({"state": "working", "stalled": true}));
+        assert_eq!(watch.see(&f, Some(&stalled), start), Look::Wait);
+        assert_eq!(watch.see(&f, Some(&stalled), start + SETTLE), Look::Wait, "a mesma parada já foi avisada");
+        assert_eq!(watch.see(&f, Some(&row(json!({"state": "working"}))), start + SETTLE), Look::Wait);
+        assert_eq!(watch.see(&f, Some(&stalled), start + SETTLE), Look::Wait);
+        assert_eq!(watch.see(&f, Some(&stalled), start + SETTLE * 2), Look::Settled(FollowUpEvent::Stalled, STALLED.to_owned()));
+    }
+
+    #[test]
     fn a_missing_session_is_given_up_after_the_grace() {
         let (mut watch, f, start) = (Watch::default(), follow(None), Duration::ZERO);
         assert_eq!(watch.see(&f, None, start), Look::Wait);
@@ -526,7 +607,7 @@ mod tests {
     #[test]
     fn only_the_assistants_own_turn_asks_for_a_round() {
         assert_eq!(verdict(FollowedTurn::NotAsked, "reply:1"), Verdict::TakenOver);
-        assert_eq!(verdict(FollowedTurn::Unfinished, "reply:1"), Verdict::Wait);
+        assert_eq!(verdict(FollowedTurn::Unfinished, "reply:1"), Verdict::Unfinished);
         assert_eq!(verdict(FollowedTurn::Unfinished, "ask:q1"), Verdict::Queue { direct: true });
         assert_eq!(verdict(FollowedTurn::Unknown, "reply:1"), Verdict::Queue { direct: false });
     }

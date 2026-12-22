@@ -638,6 +638,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
             event: followed.event(),
             journal: followed.journal.as_ref(),
             resumes_left: followed.follow.resumes_left(),
+            instructions: &settings.instructions,
         })
     } else {
         prompt(&Context {
@@ -917,6 +918,10 @@ impl Host for ServerHost {
 
     fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>, origin: Option<RoundOrigin>) -> HostFuture<'_, Result<Round, Error>> {
         Box::pin(async move { run_round_from(&self.st, &self.executor, trigger, since, origin, self.now()).await })
+    }
+
+    fn followup_waiting<'a>(&'a self, follow: &'a hangar_assistant::FollowUp) -> HostFuture<'a, bool> {
+        Box::pin(super::followup::still_waiting(&self.st, follow))
     }
 
     fn refuse_messages(&self, messages: Vec<AgentMessage>) {

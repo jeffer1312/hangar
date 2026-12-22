@@ -1510,18 +1510,23 @@ pub(crate) fn child_turn(child: &str, provider: Provider, jsonl: &Path, reply_at
 /// O turno em que parou uma sessão que `asker` acionou sem ser pai dela (o Assistente).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FollowedTurn {
-    /// Outra pessoa ou sessão pediu o último turno.
+    /// Uma pessoa pediu o último turno.
     NotAsked,
     /// Pedido por `asker`, ainda sem resposta final (ou só com a de coordenação).
     Unfinished,
     Answered,
-    /// O pedido do turno não foi achado na leitura.
+    /// O pedido do turno não foi achado na leitura, ou o turno veio de outra sessão (o retorno de uma filha, um recado).
     Unknown,
 }
 
 fn followed(turn: &Turn, asker: &str, server: &str, first_counts: bool, beta: bool) -> FollowedTurn {
-    if !turn.events.iter().any(user_request) { return FollowedTurn::Unknown; }
-    if !asked_by_parent(turn, asker, server, first_counts, beta) { return FollowedTurn::NotAsked; }
+    let Some(last) = turn.events.iter().rfind(|e| user_request(e)) else { return FollowedTurn::Unknown };
+    if !asked_by_parent(turn, asker, server, first_counts, beta) {
+        let relay = crate::session_write::input::is_relay(last.text.as_deref().unwrap_or_default());
+        // Um pedido só, sem o começo da conversa: pode ser o inicial, que não leva prefixo.
+        let maybe_first = first_counts && !turn.whole && turn.events.iter().filter(|e| user_request(e)).count() == 1;
+        return if relay || maybe_first { FollowedTurn::Unknown } else { FollowedTurn::NotAsked };
+    }
     match final_answer(&turn.events) {
         Some((answer, _)) if !(beta && hangar_delegation::coord_marker::is_coord_only_reply(answer.text.as_deref().unwrap_or_default())) =>
             FollowedTurn::Answered,
@@ -1542,11 +1547,7 @@ pub(crate) fn followed_turn(row: &SessionRow, asker: &str, server: &str, first_c
 
 /// `FollowedTurn` pelo fim da conversa lido noutra máquina; `whole` = os eventos vêm desde o começo.
 pub(crate) fn followed_events(events: Vec<ChatEvent>, whole: bool, asker: &str, server: &str, first_counts: bool, beta: bool) -> FollowedTurn {
-    let requests = events.iter().filter(|e| user_request(e)).count();
-    let turn = followed(&Turn { events, whole }, asker, server, first_counts, beta);
-    // Um pedido só, sem o começo da conversa: pode ser o inicial, que não leva prefixo.
-    if turn == FollowedTurn::NotAsked && first_counts && !whole && requests == 1 { return FollowedTurn::Unknown; }
-    turn
+    followed(&Turn { events, whole }, asker, server, first_counts, beta)
 }
 
 /// Lê o turno, decide e entrega; `returned_at` só depois da entrega: perder um retorno é pior que
@@ -1795,6 +1796,23 @@ mod tests {
         assert_eq!(signed("f", &check()), "f", "o pai daqui lê o nome cru");
         let Reply { text, .. } = reply(&signed("f", &remote), Ok(("feito", "k".into())), || true).unwrap();
         assert_eq!(text, "[de: lab::f] feito");
+    }
+
+    #[test]
+    fn a_followed_session_is_only_taken_over_by_a_person() {
+        let follow = |text: &str| followed(&turn(asked(text), true), "assistente", "casa", false, false);
+        assert_eq!(follow("[de: assistente] faz isso"), FollowedTurn::Answered);
+        assert_eq!(follow("agora é comigo"), FollowedTurn::NotAsked);
+        assert_eq!(follow("[de: neta] pronto"), FollowedTurn::Unknown, "o retorno da filha dela não é o dono");
+        assert_eq!(follow("[de fora: ana::rev] olha isto"), FollowedTurn::Unknown, "nem o par de outra pessoa");
+    }
+
+    #[test]
+    fn a_cut_first_turn_of_an_opened_session_is_not_taken_over() {
+        let follow = |whole, opened| followed(&turn(asked("faz isso"), whole), "assistente", "casa", opened, false);
+        assert_eq!(follow(true, true), FollowedTurn::Answered);
+        assert_eq!(follow(false, true), FollowedTurn::Unknown);
+        assert_eq!(follow(false, false), FollowedTurn::NotAsked);
     }
 
     #[test]

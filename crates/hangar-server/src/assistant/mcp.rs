@@ -1242,9 +1242,12 @@ impl Handler {
             result.content.push(ContentBlock::text("o recado pode ter chegado: não mande de novo nesta rodada"));
         }
         let id = followed.follow.id.clone();
-        if failed.is_none()
-            && let Err(error) = super::with_store(&self.st, move |store| store.followup_resumed(&id, base, Utc::now())).await
-        {
+        if failed.is_some() {
+            if let Err(error) = super::with_store(&self.st, move |store| store.return_followup_resume(&id)).await {
+                tracing::warn!(code = error.code, round = %round.id, detail = ?error.detail, "o recado direto recusado contou no limite da ordem");
+            }
+            round.release_resume();
+        } else if let Err(error) = super::with_store(&self.st, move |store| store.followup_resumed(&id, base, Utc::now())).await {
             tracing::warn!(code = error.code, round = %round.id, detail = ?error.detail, "a sessão acompanhada não voltou à observação");
             result.content.push(ContentBlock::text(NOT_RECORDED));
         }
