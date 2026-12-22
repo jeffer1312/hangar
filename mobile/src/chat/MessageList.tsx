@@ -17,7 +17,7 @@ import { ToolGroup } from './tools/ToolGroup';
 import { ToolCard } from './tools/ToolCard';
 import { AgentesRodando, PensamentoVivo, SubagentsBar, WorkingLine } from './LiveWork';
 import type { AgentSubagents } from '../features/activity/useAgentSubagents';
-import { placeVisualRows, projectConversation, type ConversationProjection, type ListRow } from './conversationProjection';
+import { internalReplyFilter, placeVisualRows, projectConversation, type ConversationProjection, type ListRow } from './conversationProjection';
 import { conversationInset } from './conversationColumn';
 import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet';
 import { HtmlPageCard } from './tools/HtmlPageCard';
@@ -30,7 +30,7 @@ import { flashQuoteSource } from '../stores/quoteFlash';
 import { chatJumpRoute, consumeChatJump, JUMP_TTL_MS, useChatJump } from '../stores/chatJump';
 import { ConversationGallery, type ConversationGalleryHandle } from './ConversationGallery';
 import { GalleryContext } from './galleryContext';
-import { collectKnownCoordinationChildren, echoInQueuePanel, hexParaRgb, isCoordOnlyReply, isHiddenCoordinationEvent, isHiddenInternalReply, isInternalCoordReply, linkedChildrenForParent, needsCoordPrefixBuffer, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
+import { collectKnownCoordinationChildren, echoInQueuePanel, hexParaRgb, isCoordOnlyReply, isHiddenCoordinationEvent, isInternalCoordReply, linkedChildrenForParent, needsCoordPrefixBuffer, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
 import { useShallow } from 'zustand/shallow';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
@@ -237,10 +237,11 @@ export function MessageList({
     && ((filterChildChatter ? isCoordOnlyReply : isInternalCoordReply)(rawPreview) || needsCoordPrefixBuffer(rawPreview))
     ? ''
     : rawPreview;
+  const dropInternal = useRef(internalReplyFilter());
   const filteredEvents = useMemo(
     () => {
       if (filterChildChatter) return events.filter((ev) => !isHiddenCoordinationEvent(ev, knownChildren));
-      return !showInternal && events.some(isHiddenInternalReply) ? events.filter((ev) => !isHiddenInternalReply(ev)) : events;
+      return showInternal ? events : dropInternal.current(events, eventsRevision);
     },
     [events, eventsRevision, filterChildChatter, showInternal, knownChildrenKey],
   );

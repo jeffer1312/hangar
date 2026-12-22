@@ -157,8 +157,7 @@ it('a resposta [coord-interno] não aparece com a Nova coordenação desligada',
     event({ id: 'reply', kind: 'assistant_msg', text: 'resposta ao dono' }),
     event({ id: 'internal', kind: 'assistant_msg', text: '[coord-interno] conferido' }),
   ], { coordinationEnabled: true, serverId: 'a', sessionName: 'sess' })));
-  expect(container.textContent).toContain('resposta ao dono');
-  expect(container.textContent).not.toContain('conferido');
+  expect([...container.querySelectorAll('[data-row]')].map((row) => row.getAttribute('data-row'))).toEqual(['reply']);
 });
 
 it('Terminal vai ao fim sem animação e pausa o acompanhamento ao expandir', () => {
