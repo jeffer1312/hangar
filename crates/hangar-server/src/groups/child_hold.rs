@@ -1,6 +1,6 @@
 //! O que a filha manda à mãe que espera uma resposta do dono fica em `~/.hangar/child-holds.json`, na máquina da mãe, e entra
 //! quando ele responder ou dispensar o pedido. Entregue na hora, abriria um turno por cima da pergunta.
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -8,20 +8,26 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use hangar_api::session::SessionRow;
-use hangar_delegation::coord_marker::{child_sender, parse_peer_header};
+use hangar_delegation::coord_marker::{child_sender, parse_group_header, parse_peer_header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
-use super::link_return::{Reply, Sent};
+use super::link_return::{self, Sent};
 use super::link_state::blocking;
 use crate::mods::state::random_hex;
+use crate::owner_ask::waits_owner;
 use crate::routes::AppState;
 use crate::session_write::message_source::MessageContext;
 
 const TICK: Duration = Duration::from_secs(2);
-/// Depois de uma entrega recusada (mãe ocupada, reabrindo).
+/// Depois de uma entrega que falhou, e entre as voltas sem ninguém mantendo a lista viva.
 const BACKOFF: Duration = Duration::from_secs(10);
+/// Mãe fora da lista há tanto tempo acabou por fora do Hangar.
+const GONE: Duration = Duration::from_secs(600);
+/// Parada sem última resposta lida: a leitura que falha também apaga a marca de espera, e só depois disso vale como livre.
+const UNREAD: Duration = Duration::from_secs(30);
 const EVENT: &str = "rust.child_hold_failed";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,6 +36,9 @@ struct Held {
     text: String,
     /// Retorno automático, e não recado que a filha mandou.
     automatic: bool,
+    /// Saindo agora: não dá mais para cancelar.
+    #[serde(skip)]
+    leaving: bool,
 }
 
 /// Por sessão mãe, na ordem de chegada.
@@ -49,43 +58,41 @@ fn load(dir: &Path) -> io::Result<Store> {
     }
 }
 
-/// `change` devolve `None` quando não mexeu: nada é gravado, e sem gravar nada muda na memória.
-fn update<T>(dir: &Path, change: impl FnOnce(&mut Store) -> Option<T>) -> io::Result<Option<T>> {
+fn with_store<T>(dir: &Path, run: impl FnOnce(&mut Store) -> io::Result<T>) -> io::Result<T> {
     let mut all = STORES.lock().unwrap_or_else(PoisonError::into_inner);
     if !all.contains_key(dir) { all.insert(dir.to_owned(), load(dir)?); }
-    let mut next = all.get(dir).cloned().unwrap_or_default();
-    let Some(done) = change(&mut next) else { return Ok(None) };
-    next.retain(|_, held| !held.is_empty());
-    std::fs::create_dir_all(dir)?;
-    crate::runtime::queue::atomic_write(&path(dir), &serde_json::to_vec(&next)?)?;
-    all.insert(dir.to_owned(), next);
-    Ok(Some(done))
+    run(all.get_mut(dir).ok_or_else(|| io::Error::other("recados sem carga"))?)
 }
 
-fn read(dir: &Path) -> io::Result<Store> {
-    let mut found = Store::new();
-    update(dir, |store| { found.clone_from(store); None::<()> })?;
-    Ok(found)
-}
-
-fn failed(st: &AppState, parent: &str, code: &str, reason: &'static str) {
-    if !crate::warn_limit::allow(Some(parent), code) { return; }
-    tracing::warn!(code, session = %parent, reason, "groups: recado de filha guardado falhou");
-    st.diag.report(EVENT, parent, code, reason);
-}
-
-fn waits_owner(row: &SessionRow) -> bool { row.awaiting_reply || row.owner_ask.is_some() }
-
-/// Quem assina o recado 1:1 ou o aviso de grupo.
-fn sender(text: &str) -> Option<&str> {
-    parse_peer_header(text).map(|(sender, _)| sender).or_else(|| {
-        let (sender, _) = text.trim_start().strip_prefix("[grupo: ")?.split_once(']')?;
-        Some(sender.trim()).filter(|sender| !sender.is_empty())
+/// `change` devolve `None` quando não mexeu: nada é gravado, e sem gravar nada muda na memória.
+fn update<T>(dir: &Path, change: impl FnOnce(&mut Store) -> Option<T>) -> io::Result<Option<T>> {
+    with_store(dir, |store| {
+        let mut next = store.clone();
+        let Some(done) = change(&mut next) else { return Ok(None) };
+        next.retain(|_, held| !held.is_empty());
+        std::fs::create_dir_all(dir)?;
+        crate::runtime::queue::atomic_write(&path(dir), &serde_json::to_vec(&next)?)?;
+        *store = next;
+        Ok(Some(done))
     })
 }
 
-async fn from_child(st: &AppState, parent: &str, text: &str) -> bool {
-    let Some(sender) = sender(text) else { return false };
+fn read(dir: &Path) -> io::Result<Store> { with_store(dir, |store| Ok(store.clone())) }
+
+/// `detail`: o tipo do erro ou o status, nunca texto da conversa.
+fn failed(st: &AppState, parent: &str, code: &str, reason: &'static str, detail: &str) {
+    let code = if detail.is_empty() { code.to_owned() } else { format!("{code}:{detail}") };
+    if !crate::warn_limit::allow(Some(parent), &code) { return; }
+    tracing::warn!(code, session = %parent, reason, "groups: recado de filha guardado falhou");
+    st.diag.report(EVENT, parent, &code, reason);
+}
+
+fn kind(error: &io::Error) -> String { format!("{:?}", error.kind()) }
+
+/// Quem assina o recado 1:1 ou o aviso de grupo.
+fn sender(text: &str) -> Option<&str> { parse_peer_header(text).or_else(|| parse_group_header(text)).map(|(sender, _)| sender) }
+
+async fn from_child(st: &AppState, parent: &str, text: &str, sender: &str) -> bool {
     if child_sender(text).is_some() { return true; }
     let rows = st.hub.observe().rows().or_else(|| st.list.last_rows());
     rows.is_some_and(|rows| rows.iter().any(|row| row.name == sender && row.linked_by.as_deref() == Some(parent)))
@@ -104,49 +111,82 @@ fn park(dir: &Path, parent: &str, held: Held, waits: bool) -> io::Result<Option<
 
 /// Guarda o recado da filha quando a mãe espera o dono: a resposta do envio e o id dele. `None` = entregue pelo caminho comum.
 pub(crate) async fn hold(st: &AppState, parent: &str, text: &str, automatic: bool) -> Option<((StatusCode, Value), String)> {
-    if !from_child(st, parent, text).await { return None; }
-    let waits = match st.list.find_row(parent).await {
-        Ok(row) => row.is_some_and(|row| waits_owner(&row)),
-        Err(_) => { failed(st, parent, "child_hold_row_unknown", "lista indisponível; o recado da filha entrou sem esperar o dono"); false }
+    let sender = sender(text)?;
+    let waits = match tokio::time::timeout(crate::locate::LOCATE_TIMEOUT, st.list.find_row(parent)).await {
+        // Fora da lista: quem recusa ou encaminha é o caminho comum.
+        Ok(Ok(None)) => return None,
+        Ok(Ok(Some(row))) => waits_owner(&row),
+        Ok(Err(_)) | Err(_) => {
+            if from_child(st, parent, text, sender).await {
+                failed(st, parent, "child_hold_row_unknown", "lista indisponível; o recado da filha entrou sem esperar o dono", "");
+            }
+            return None;
+        }
     };
     let (dir, name) = (st.hangar_dir.clone(), parent.to_owned());
-    let held = Held { id: random_hex(16), text: text.to_owned(), automatic };
+    let lost = |error: &io::Error| failed(st, parent, "child_hold_store_failed", "o recado da filha não pôde ser guardado e entrou sem esperar o dono", &kind(error));
+    if !waits {
+        let (dir, name) = (dir.clone(), name.clone());
+        match blocking(move || with_store(&dir, |store| Ok(store.contains_key(&name)))).await {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(error) => { lost(&error); return None; }
+        }
+    }
+    if !from_child(st, parent, text, sender).await { return None; }
+    let held = Held { id: random_hex(16), text: text.to_owned(), automatic, leaving: false };
     match blocking(move || park(&dir, &name, held, waits)).await {
         Ok(id) => id.map(|id| ((StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false, "held": true})), id)),
-        Err(_) => { failed(st, parent, "child_hold_store_failed", "o recado da filha não pôde ser guardado e entrou sem esperar o dono"); None }
+        Err(error) => { lost(&error); None }
     }
 }
 
-fn take(dir: &Path, parent: &str, id: &str) -> io::Result<bool> {
-    update(dir, |store| {
-        let held = store.get_mut(parent)?;
-        let at = held.iter().position(|item| item.id == id)?;
+/// Pelo id em qualquer mãe: ela pode ter mudado de nome no meio da entrega. `waiting`: só o que ainda não está saindo.
+fn take(dir: &Path, id: &str, waiting: bool) -> io::Result<bool> {
+    update(dir, |store| store.values_mut().find_map(|held| {
+        let at = held.iter().position(|item| item.id == id && !(waiting && item.leaving))?;
         held.remove(at);
         Some(())
-    }).map(|done| done.is_some())
+    })).map(|done| done.is_some())
 }
 
-/// Tira o recado que perdeu o sentido antes de entrar. `false` = não estava guardado.
+/// Marca que o recado está saindo, ou que voltou a esperar. `false` = não está mais guardado.
+fn set_leaving(dir: &Path, id: &str, leaving: bool) -> io::Result<bool> {
+    with_store(dir, |store| {
+        let Some(item) = store.values_mut().flatten().find(|item| item.id == id) else { return Ok(false) };
+        item.leaving = leaving;
+        Ok(true)
+    })
+}
+
+/// Tira o recado que perdeu o sentido antes de entrar. `false` = não estava guardado, ou já está entrando.
 pub(crate) async fn cancel(st: &AppState, parent: &str, id: &str) -> bool {
-    let (dir, name, id) = (st.hangar_dir.clone(), parent.to_owned(), id.to_owned());
-    blocking(move || take(&dir, &name, &id)).await.unwrap_or_else(|_| {
-        failed(st, parent, "child_hold_store_failed", "recado de filha já resolvido segue guardado");
+    let (dir, id) = (st.hangar_dir.clone(), id.to_owned());
+    blocking(move || take(&dir, &id, true)).await.unwrap_or_else(|error| {
+        failed(st, parent, "child_hold_store_failed", "recado de filha já resolvido segue guardado", &kind(&error));
         false
     })
 }
 
-/// A mãe fechou de vez.
+/// A mãe fechou de vez. A que mudou de máquina também fecha aqui, e os recados seguem atrás dela.
 pub(crate) fn forget(st: &AppState, parent: &str) {
+    if moved_to(st, parent).is_some() { return; }
     let (dir, name, diag) = (st.hangar_dir.clone(), parent.to_owned(), st.diag.clone());
-    tokio::task::spawn_blocking(move || match update(&dir, |store| store.remove(&name)) {
+    tokio::task::spawn_blocking(move || drop_all(&dir, &name, &diag, "child_hold_parent_closed"));
+}
+
+fn drop_all(dir: &Path, parent: &str, diag: &crate::diag::DiagClient, code: &'static str) {
+    match update(dir, |store| store.remove(parent)) {
         Ok(None) => {}
         Ok(Some(lost)) => {
-            tracing::warn!(code = "child_hold_parent_closed", session = %name, count = lost.len(), "groups: a mãe fechou com recados de filha guardados");
-            diag.report(EVENT, &name, "child_hold_parent_closed", "a sessão fechou com recados de filha guardados");
+            tracing::warn!(code, session = %parent, count = lost.len(), "groups: a mãe acabou com recados de filha guardados");
+            diag.report(EVENT, parent, code, "a sessão acabou com recados de filha guardados, que não foram entregues");
         }
-        Err(_) => diag.report(EVENT, &name, "child_hold_store_failed", "recados guardados da sessão fechada não saíram do arquivo"),
-    });
+        Err(_) => diag.report(EVENT, parent, "child_hold_store_failed", "recados guardados da sessão que acabou não saíram do arquivo"),
+    }
 }
+
+fn moved_to(st: &AppState, parent: &str) -> Option<String> { st.state.runtime.get()?.moved_to(parent) }
 
 pub(crate) fn renamed(st: &AppState, old: &str, new: &str) {
     let (dir, old, new, diag) = (st.hangar_dir.clone(), old.to_owned(), new.to_owned(), st.diag.clone());
@@ -162,75 +202,151 @@ pub fn spawn(st: Arc<AppState>) -> JoinHandle<()> {
         loop {
             let mut inner = crate::AbortOnDrop(tokio::spawn(run(st.clone())));
             if !matches!(&(&mut inner.0).await, Err(e) if e.is_panic()) { return; }
-            failed(&st, "", "child_hold_panicked", "entrega dos recados guardados caiu; recomeça");
+            failed(&st, "", "child_hold_panicked", "entrega dos recados guardados caiu; recomeça", "");
             tokio::time::sleep(BACKOFF).await;
         }
     })
 }
 
 async fn run(st: Arc<AppState>) {
-    // Entregues cuja retirada não gravou: só a retirada se repete.
-    let mut sent = HashSet::new();
-    let mut pause = TICK;
+    let mut releaser = Releaser::default();
     loop {
-        tokio::time::sleep(pause).await;
-        pause = if round(&st, &mut sent).await { TICK } else { BACKOFF };
+        // Com a lista viva a leitura é de graça; sem ela, cada volta a produz de novo.
+        tokio::time::sleep(if releaser.round(&st).await { TICK } else { BACKOFF }).await;
     }
 }
 
-/// `false` = algo falhou e a próxima volta espera mais.
-async fn round(st: &AppState, sent: &mut HashSet<String>) -> bool {
-    let dir = st.hangar_dir.clone();
-    let Ok(store) = blocking(move || read(&dir)).await else {
-        failed(st, "", "child_hold_unreadable", "child-holds.json ilegível; recados de filha parados");
-        return false;
-    };
-    if store.is_empty() { return true; }
-    let Ok(produced) = st.list.snapshot().await else { return false };
-    let mut fine = true;
-    for (parent, held) in store {
-        let to = match produced.rows.iter().find(|row| row.name == parent) {
-            Some(row) if waits_owner(row) => continue,
-            Some(_) => parent.clone(),
-            // Mudou de máquina com recado guardado: ele segue atrás dela. Fora da lista sem ter mudado, espera ela voltar.
-            None => match st.state.runtime.get().and_then(|runtime| runtime.moved_to(&parent)) { Some(to) => to, None => continue },
+#[derive(Debug, PartialEq)]
+enum Step { Wait, Deliver, Gone }
+
+/// `doubt`: há quanto tempo a mãe está fora da lista ou sem última resposta lida.
+fn step(row: Option<&SessionRow>, doubt: Duration) -> Step {
+    match row {
+        None if doubt >= GONE => Step::Gone,
+        Some(row) if !waits_owner(row) && (!unread(row) || doubt >= UNREAD) => Step::Deliver,
+        _ => Step::Wait,
+    }
+}
+
+fn unread(row: &SessionRow) -> bool { row.state == "idle" && row.last_reply_at.is_none() }
+
+#[derive(Default)]
+struct Releaser {
+    /// Entregues cuja retirada não gravou: só a retirada se repete.
+    sent: HashSet<String>,
+    doubt: HashMap<String, Instant>,
+    retry_at: HashMap<String, Instant>,
+}
+
+impl Releaser {
+    /// `false` = a próxima volta pode esperar mais.
+    async fn round(&mut self, st: &AppState) -> bool {
+        let dir = st.hangar_dir.clone();
+        let store = match blocking(move || read(&dir)).await {
+            Ok(store) => store,
+            Err(error) => {
+                failed(st, "", "child_hold_unreadable", "child-holds.json ilegível; recados de filha parados", &kind(&error));
+                return false;
+            }
         };
+        self.doubt.retain(|parent, _| store.contains_key(parent));
+        self.retry_at.retain(|parent, _| store.contains_key(parent));
+        if store.is_empty() { return true; }
+        let live = st.hub.observe().rows();
+        let watched = live.is_some();
+        let rows = match live {
+            Some(rows) => rows,
+            None => match tokio::time::timeout(crate::locate::LOCATE_TIMEOUT, st.list.snapshot()).await {
+                Ok(Ok(produced)) if !produced.facts.unknown => produced.rows,
+                _ => {
+                    failed(st, "", "child_hold_list_unavailable", "lista indisponível; recados de filha seguem guardados", "");
+                    return false;
+                }
+            },
+        };
+        for (parent, held) in store {
+            let now = Instant::now();
+            if self.retry_at.get(&parent).is_some_and(|at| now < *at) { continue; }
+            let row = rows.iter().find(|row| row.name == parent);
+            let to = match row { Some(_) => None, None => moved_to(st, &parent) };
+            if to.is_none() {
+                let doubt = if row.is_none_or(unread) { now - *self.doubt.entry(parent.clone()).or_insert(now) } else { self.doubt.remove(&parent); Duration::ZERO };
+                match step(row, doubt) {
+                    Step::Deliver => {}
+                    Step::Wait => continue,
+                    Step::Gone => {
+                        let (dir, name, diag) = (st.hangar_dir.clone(), parent, st.diag.clone());
+                        let _ = tokio::task::spawn_blocking(move || drop_all(&dir, &name, &diag, "child_hold_parent_gone")).await;
+                        continue;
+                    }
+                }
+            }
+            if !self.release(st, &parent, to.as_deref(), held).await { self.retry_at.insert(parent, Instant::now() + BACKOFF); }
+        }
+        watched
+    }
+
+    /// Na ordem; `false` = parou numa falha passageira. `to`: o endereço da mãe que mudou de máquina.
+    async fn release(&mut self, st: &AppState, parent: &str, to: Option<&str>, held: Vec<Held>) -> bool {
         for item in held {
-            if !sent.contains(&item.id) {
-                if !deliver(st, &to, &item).await { fine = false; break; }
-                sent.insert(item.id.clone());
+            let dir = st.hangar_dir.clone();
+            let store_failed = |error: &io::Error, reason: &'static str| failed(st, parent, "child_hold_store_failed", reason, &kind(error));
+            if !self.sent.contains(&item.id) {
+                let (mark_dir, id) = (dir.clone(), item.id.clone());
+                match blocking(move || set_leaving(&mark_dir, &id, true)).await {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) => { store_failed(&error, "recado guardado não pôde ser lido"); return false; }
+                }
+                if !deliver(st, parent, to, &item).await {
+                    let id = item.id.clone();
+                    if let Err(error) = blocking(move || set_leaving(&dir, &id, false)).await { store_failed(&error, "recado que não entrou não voltou a esperar"); }
+                    return false;
+                }
+                self.sent.insert(item.id.clone());
             }
-            let (dir, name, id) = (st.hangar_dir.clone(), parent.clone(), item.id.clone());
-            if blocking(move || take(&dir, &name, &id)).await.is_err() {
-                failed(st, &parent, "child_hold_store_failed", "recado entregue não saiu do arquivo");
-                fine = false;
-                break;
+            let id = item.id.clone();
+            if let Err(error) = blocking(move || take(&dir, &id, false)).await {
+                store_failed(&error, "recado entregue não saiu do arquivo");
+                return false;
             }
-            sent.remove(&item.id);
+            self.sent.remove(&item.id);
+        }
+        true
+    }
+}
+
+/// `false` = falha passageira, tenta de novo. Recusa definitiva ou sem confirmação sai da espera e fica no diário: repetir daria o
+/// recado em dobro ou prenderia os seguintes.
+async fn deliver(st: &AppState, parent: &str, to: Option<&str>, item: &Held) -> bool {
+    let message = MessageContext::automation(st, true);
+    let outcome = match to.and_then(|to| to.split_once("::")) {
+        Some((server, name)) => {
+            let body = json!({"text": with_machine(&item.text, &st.server_id), "delivery": "conversation"});
+            link_return::deliver_remote(st, &message, server, name, &body, item.automatic).await
+        }
+        None => {
+            let (status, answer) = message.scope(crate::session_write::input::deliver_held(st, parent, &item.text, item.automatic, &item.id)).await;
+            if status.is_success() { Sent::Yes } else { Sent::No(status, answer) }
+        }
+    };
+    match outcome {
+        Sent::Yes => true,
+        Sent::Maybe => { failed(st, parent, "child_hold_maybe_delivered", "o recado guardado saiu e a confirmação não veio; talvez entregue, não repete", ""); true }
+        Sent::No(status, answer) => {
+            let code = answer["detail"]["code"].as_str().unwrap_or("child_hold_refused");
+            // O `/clear` em curso recusa com 400 e acaba sozinho.
+            let again = link_return::transient(status) || code == "erro_aguarde_clear";
+            failed(st, parent, code, if again { "recado guardado da filha ainda não entrou" } else { "recado guardado da filha recusado e descartado" }, status.as_str());
+            !again
         }
     }
-    fine
-}
-
-async fn deliver(st: &AppState, to: &str, item: &Held) -> bool {
-    let outcome = if to.contains("::") {
-        let text = with_machine(&item.text, &st.server_id);
-        super::link_return::deliver(st, to, &Reply { text, key: item.id.clone(), dropped: None }).await
-    } else {
-        let message = MessageContext::automation(st, true);
-        let (status, answer) = message.scope(crate::session_write::input::deliver_held(st, to, &item.text, item.automatic)).await;
-        if status.is_success() { Sent::Yes } else { Sent::No(status, answer) }
-    };
-    let Sent::No(status, answer) = outcome else { return true };
-    let code = answer["detail"]["code"].as_str().unwrap_or("child_hold_refused");
-    failed(st, to, &format!("{code}:{}", status.as_u16()), "recado guardado da filha ainda não entrou");
-    false
 }
 
 /// A filha desta máquina, vista de outra, assina com o endereço completo.
 fn with_machine(text: &str, server: &str) -> String {
     match sender(text) {
-        Some(name) if !name.contains("::") && !server.is_empty() => text.replacen(name, &format!("{server}::{name}"), 1),
+        Some(name) if !name.contains("::") && !server.is_empty() => text.replacen(&format!(" {name}]"), &format!(" {server}::{name}]"), 1),
         _ => text.to_owned(),
     }
 }
@@ -239,7 +355,7 @@ fn with_machine(text: &str, server: &str) -> String {
 mod tests {
     use super::*;
 
-    fn held(id: &str) -> Held { Held { id: id.into(), text: format!("[de: filha] {id}"), automatic: true } }
+    fn held(id: &str) -> Held { Held { id: id.into(), text: format!("[de: filha] {id}"), automatic: true, leaving: false } }
     fn ids(dir: &Path, parent: &str) -> Vec<String> { read(dir).unwrap().get(parent).into_iter().flatten().map(|item| item.id.clone()).collect() }
 
     #[test]
@@ -258,10 +374,13 @@ mod tests {
     fn a_cancelled_or_delivered_message_leaves_and_frees_the_parent() {
         let dir = tempfile::tempdir().unwrap();
         for id in ["a", "b"] { park(dir.path(), "mae", held(id), true).unwrap(); }
-        assert!(take(dir.path(), "mae", "a").unwrap());
-        assert!(!take(dir.path(), "mae", "a").unwrap());
+        assert!(take(dir.path(), "a", true).unwrap());
+        assert!(!take(dir.path(), "a", true).unwrap());
         assert_eq!(ids(dir.path(), "mae"), ["b"]);
-        assert!(take(dir.path(), "mae", "b").unwrap());
+        assert!(set_leaving(dir.path(), "b", true).unwrap());
+        assert!(!take(dir.path(), "b", true).unwrap(), "o que já está entrando não se cancela");
+        assert!(take(dir.path(), "b", false).unwrap());
+        assert!(!set_leaving(dir.path(), "b", true).unwrap());
         assert_eq!(park(dir.path(), "mae", held("c"), false).unwrap(), None, "vazia, a próxima entra direto");
     }
 
@@ -274,15 +393,20 @@ mod tests {
     }
 
     #[test]
-    fn both_marks_of_waiting_the_owner_hold_and_a_free_parent_does_not() {
+    fn delivers_only_with_proof_that_the_wait_ended() {
         let row = |extra: Value| -> SessionRow {
             let mut row = json!({"name": "mae", "provider": "claude", "state": "idle"});
             row.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             serde_json::from_value(row).unwrap()
         };
-        assert!(waits_owner(&row(json!({"awaiting_reply": true}))));
-        assert!(waits_owner(&row(json!({"state": "working", "owner_ask": {"reason": "Aprova?", "at": 1.0}}))));
-        assert!(!waits_owner(&row(json!({}))));
+        let after = |extra: Value, doubt: Duration| step(Some(&row(extra)), doubt);
+        assert_eq!(after(json!({"awaiting_reply": true, "last_reply_at": 1.0}), GONE), Step::Wait);
+        assert_eq!(after(json!({"state": "working", "owner_ask": {"reason": "Aprova?", "at": 1.0}}), GONE), Step::Wait);
+        assert_eq!(after(json!({"last_reply_at": 1.0}), Duration::ZERO), Step::Deliver);
+        assert_eq!(after(json!({"state": "working"}), Duration::ZERO), Step::Deliver);
+        assert_eq!(after(json!({}), Duration::ZERO), Step::Wait, "sem a resposta lida, a marca apagada não prova nada");
+        assert_eq!(after(json!({}), UNREAD), Step::Deliver);
+        assert_eq!((step(None, UNREAD), step(None, GONE)), (Step::Wait, Step::Gone));
     }
 
     #[test]
@@ -291,6 +415,7 @@ mod tests {
         assert_eq!(sender("[grupo: casa::filha] marco"), Some("casa::filha"));
         for text in ["oi", "[painel: aviso] x", "[de fora: ana] x"] { assert_eq!(sender(text), None, "{text}"); }
         assert_eq!(with_machine("[de: filha] a filha acabou", "casa"), "[de: casa::filha] a filha acabou");
+        assert_eq!(with_machine("[de: de] ok", "casa"), "[de: casa::de] ok");
         assert_eq!(with_machine("[de: vps::filha] ok", "casa"), "[de: vps::filha] ok");
     }
 }

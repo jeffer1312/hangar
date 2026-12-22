@@ -592,8 +592,8 @@ fn opening_provider(home: &std::path::Path, key: &str) -> Option<String> {
 /// `conversation` só chega `true` onde `gentle` vale: a linha nasce marcada e, com turno, entra nele pela
 /// orientação sem `now`, que espera a ferramenta em curso acabar.
 #[allow(clippy::too_many_arguments)]
-async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: &str, steer: bool, conversation: bool, expected_turn: Option<Value>, include_uncertain: bool, mut count: InputCount<'_>) -> ((StatusCode, Value), String) {
-    let operation_id = random_hex(16);
+async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: &str, steer: bool, conversation: bool, expected_turn: Option<Value>, include_uncertain: bool, mut count: InputCount<'_>, id: Option<&str>) -> ((StatusCode, Value), String) {
+    let operation_id = id.map_or_else(|| random_hex(16), str::to_owned);
     // No Claude com terminal o Orientar aperta `ctrl+x ctrl+s`, que corta o turno: lá o próprio ator digita a
     // mensagem marcada mesmo com o Claude trabalhando.
     let claude_terminal = matches!(target.handle, crate::runtime::gateway::EntryHandle::Terminal { .. });
@@ -692,10 +692,10 @@ fn is_automatic_child_return(headers: &HeaderMap, conversation: bool) -> bool {
 }
 
 /// A resposta ao recado de filha que fica guardado porque a sessão espera o dono; `None` = segue o caminho comum.
-pub(super) async fn hold_child(st: &AppState, name: &str, peer: SocketAddr, headers: &HeaderMap, bytes: &Bytes) -> Option<Response> {
-    let InputBody { text, steer, conversation, .. } = parse_input(bytes).filter(|_| json_content_type(headers))?;
-    let (result, _) = crate::groups::child_hold::hold(st, name, &text, is_automatic_child_return(headers, conversation)).await?;
-    crate::diag::record(crate::diag::diary_dir(), vec![received_line(name, headers, peer, &text, steer, &result)], "mensagem recebida");
+pub(super) async fn hold_child(st: &AppState, name: &str, peer: SocketAddr, headers: &HeaderMap, body: &InputBody) -> Option<Response> {
+    if !json_content_type(headers) { return None; }
+    let (result, _) = crate::groups::child_hold::hold(st, name, &body.text, is_automatic_child_return(headers, body.conversation)).await?;
+    crate::diag::record(crate::diag::diary_dir(), vec![received_line(name, headers, peer, &body.text, body.steer, &result)], "mensagem recebida");
     let mut response = json_response(result.0, result.1);
     cors(headers, response.headers_mut());
     Some(response)
@@ -784,7 +784,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     } else {
         InputCount::new(ctx.message, &ctx.target, steer)
     };
-    let (mut result, _) = send_with_entry(&ctx.st, &ctx.name, &ctx.target, &text, steer, conversation, expected_turn, false, count).await;
+    let (mut result, _) = send_with_entry(&ctx.st, &ctx.name, &ctx.target, &text, steer, conversation, expected_turn, false, count, None).await;
     if counted && !result.0.is_success() { crate::telemetry_hooks::speed_untouch(&ctx.name, &text); }
     if let Some(at) = noted.filter(|_| !result.0.is_success()) { forget_origin(&st, &ctx.name, at).await; }
     // `false`: o pedido foi para a fila comum (Claude com terminal, Pi, omp, Kimi, Antigravity, comando de barra).
@@ -981,7 +981,7 @@ async fn queue_opening(st: &AppState, name: &str, key: &str, text: &str, steer: 
             match route_write(runtime, name, WriteRoute::Input, st.write_gate_wait).await {
                 Write::Rust(held, target) => {
                     let count = InputCount::new(MessageContext::current(), &target, steer);
-                    let (result, _) = send_with_entry(st, name, &target, text, steer, false, None, false, count).await;
+                    let (result, _) = send_with_entry(st, name, &target, text, steer, false, None, false, count, None).await;
                     drop(held);
                     result
                 }
@@ -1188,7 +1188,7 @@ async fn send_bound_target(st:&AppState,name:&str,key:&str,conversation:Option<&
     }
     else {
         let count = InputCount::new(MessageContext::current(), target, false);
-        send_with_entry(st, name, target, text, false, false, None, true, count).await.0
+        send_with_entry(st, name, target, text, false, false, None, true, count, None).await.0
     }
 }
 
@@ -1261,15 +1261,16 @@ enum Delivery { Queue, Steer, Conversation }
 async fn write_input_entry(st: &AppState, name: &str, text: &str, delivery: Delivery) -> ((StatusCode, Value), Option<String>) {
     let automatic = matches!(delivery, Delivery::Conversation);
     if let Some((answer, id)) = crate::groups::child_hold::hold(st, name, text, automatic).await { return (answer, Some(id)); }
-    write_now(st, name, text, delivery, automatic).await
+    write_now(st, name, text, delivery, automatic, None).await
 }
 
 /// O recado da filha que esperou o dono responder. Vai na conversa: na fila, entraria no fim do turno, por cima da próxima pergunta.
-pub(crate) async fn deliver_held(st: &AppState, name: &str, text: &str, automatic: bool) -> (StatusCode, Value) {
-    write_now(st, name, text, Delivery::Conversation, automatic).await.0
+/// `id`: o que quem mandou já tem, para ainda poder cancelá-lo se ele cair na fila.
+pub(crate) async fn deliver_held(st: &AppState, name: &str, text: &str, automatic: bool, id: &str) -> (StatusCode, Value) {
+    write_now(st, name, text, Delivery::Conversation, automatic, Some(id)).await.0
 }
 
-async fn write_now(st: &AppState, name: &str, text: &str, delivery: Delivery, automatic: bool) -> ((StatusCode, Value), Option<String>) {
+async fn write_now(st: &AppState, name: &str, text: &str, delivery: Delivery, automatic: bool, id: Option<&str>) -> ((StatusCode, Value), Option<String>) {
     let (enriched, rules_commit) = crate::groups::coord_parent::enrich_child_return(st, name, text, automatic).await;
     let text = enriched.as_str();
     let steer = matches!(delivery, Delivery::Steer);
@@ -1302,7 +1303,7 @@ async fn write_now(st: &AppState, name: &str, text: &str, delivery: Delivery, au
         Write::Rust(held, target) => {
             let conversation = conversation_route(matches!(delivery, Delivery::Conversation), &target, text);
             let count = InputCount::new(MessageContext::current(), &target, steer);
-            let (result, entry) = send_with_entry(st, name, &target, text, steer, conversation, None, false, count).await;
+            let (result, entry) = send_with_entry(st, name, &target, text, steer, conversation, None, false, count, id).await;
             drop(held);
             if result.0.is_success() && let Some(commit) = rules_commit { commit.confirm(); }
             let entry = (result.0.is_success() && queued(text)).then_some(entry);
@@ -1440,7 +1441,7 @@ pub async fn steer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         // orientada, como no Direto.
         crate::runtime::gateway::EntryHandle::OtherTerminal { .. } if text.is_some() && tui_queue(&ctx.target.provider, true) => {
             let count = InputCount::new(ctx.message, &ctx.target, true);
-            let (sent, _) = send_with_entry(&ctx.st, &ctx.name, &ctx.target, text.as_deref().unwrap_or_default(), true, false, None, false, count).await;
+            let (sent, _) = send_with_entry(&ctx.st, &ctx.name, &ctx.target, text.as_deref().unwrap_or_default(), true, false, None, false, count, None).await;
             steer_result(&st, MessageContext::default(), &ctx.target.provider, ctx.target.terminal, true, sent)
         }
         headless => {

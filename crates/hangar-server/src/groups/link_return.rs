@@ -1399,7 +1399,7 @@ fn message_for(child: &str, answer: &str, key: &str, beta: bool) -> String {
 }
 
 /// Pai ocupado, reabrindo ou runtime doente passam; o resto (sessão sumida, pedido recusado) não.
-fn transient(status: StatusCode) -> bool {
+pub(super) fn transient(status: StatusCode) -> bool {
     status == StatusCode::CONFLICT || status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
 }
 
@@ -1667,7 +1667,7 @@ pub(super) enum Sent {
 
 /// O pai de outra máquina recebe pela API de lá, como o recado `servidor::sessao`. Lá fora do ar (a conexão
 /// nem abriu) é falha passageira: tenta de novo até a resposta passar de `MAX_AGE`.
-pub(super) async fn deliver(st: &AppState, parent: &str, reply: &Reply) -> Sent {
+async fn deliver(st: &AppState, parent: &str, reply: &Reply) -> Sent {
     use crate::session_write::input;
     // Só o dono pode ligar uma filha, inclusive entre as máquinas dele.
     let message = MessageContext::automation(st, true);
@@ -1679,9 +1679,15 @@ pub(super) async fn deliver(st: &AppState, parent: &str, reply: &Reply) -> Sent 
         };
         return if status.is_success() { Sent::Yes } else { Sent::No(status, answer) };
     };
+    deliver_remote(st, &message, server, name, &reply.remote_input(), true).await
+}
+
+/// `automatic`: retorno automático, e não recado que a filha mandou.
+pub(super) async fn deliver_remote(st: &AppState, message: &MessageContext, server: &str, name: &str, body: &serde_json::Value, automatic: bool) -> Sent {
     let path = format!("/api/sessions/{}/input", super::exit::segment(name));
-    let peers = st.peers.with_message_source(message.wire_source()).with_child_return();
-    remote_sent(peers.call_unsent(server, reqwest::Method::POST, &path, Some(&reply.remote_input())).await)
+    let peers = st.peers.with_message_source(message.wire_source());
+    let peers = if automatic { peers.with_child_return() } else { peers };
+    remote_sent(peers.call_unsent(server, reqwest::Method::POST, &path, Some(body)).await)
 }
 
 fn remote_sent(result: Result<Option<serde_json::Value>, (crate::groups::peers::PeerError, bool)>) -> Sent {
@@ -1703,7 +1709,7 @@ fn delivered_line(child: &str) -> serde_json::Value {
 
 /// O que segue ao pai; `dropped` = a resposta não foi inteira, com o código e o motivo do diário.
 #[derive(Debug, PartialEq)]
-pub(super) struct Reply { pub(super) text: String, pub(super) key: String, pub(super) dropped: Option<(&'static str, &'static str)> }
+struct Reply { text: String, key: String, dropped: Option<(&'static str, &'static str)> }
 
 impl Reply {
     // O pai pode estar esperando o resultado no próprio turno. Avisos continuam na fila comum.

@@ -399,7 +399,7 @@ pub fn other_cleanup(state:std::sync::Weak<AppState>)->crate::runtime::other_ter
         if !runtime.other_cleanup_allowed(&life).await? {return Ok(vec![json!({"code":"other_cleanup_replaced"})]);}
         // Só a saída e a marca de órfã: quem interrompe as filhas é o `DELETE` do dono, que as lê antes de fechar.
         if let Some(groups)=st.groups.clone(){warnings.extend(leave_warnings(&st,&groups,&name,"other_session_closed").await);}
-        if runtime.other_cleanup_allowed(&life).await? {crate::groups::link_orphans::closed(&st,&name).await;}
+        if runtime.other_cleanup_allowed(&life).await? {crate::groups::link_orphans::closed(&st,&name).await;crate::groups::child_hold::forget(&st,&name);}
         if runtime.other_cleanup_allowed(&life).await? && let Some(share)=st.share.clone() {
             match share.store.revoke_session(&name,None) {
                 Ok(0)=>{},

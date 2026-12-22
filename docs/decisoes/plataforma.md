@@ -10370,4 +10370,9 @@ conversa e a marca "Esperando você" sumiu enquanto ele respondia. Ele escolheu 
   também com o pai trabalhando prenderia recado por horas: com subagente em segundo plano a linha segue `working`, e a fila
   libera a entrega mesmo assim.
 - **O pai só sabe do andamento da filha depois da resposta.** Aceito pelo dono. `child_status` continua lendo a filha na hora.
-- Falha ao gravar entrega na hora e vai ao diário: atropelar a pergunta é menos grave do que perder o recado.
+- **Entrega só com prova de que a espera acabou.** Leitura da conversa que falha também apaga a marca das letras: parada sem última
+  resposta lida só vale como livre depois de 30 s.
+- **Fim da mãe.** Fechada, os recados saem e o diário diz; fora da lista há 10 min, também, para uma sessão nova com o nome não os receber.
+  Mudou de máquina, seguem atrás dela.
+- Falha ao gravar entrega na hora e vai ao diário: atropelar a pergunta é menos grave do que perder o recado. Recusa definitiva ou sem
+  confirmação não repete, como no retorno automático: prenderia os recados seguintes ou entraria em dobro.

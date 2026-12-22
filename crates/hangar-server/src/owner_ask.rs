@@ -275,6 +275,9 @@ pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag
     }
 }
 
+/// A sessão espera o dono: opções em letras ou pedido aberto.
+pub(crate) fn waits_owner(row: &SessionRow) -> bool { row.awaiting_reply || row.owner_ask.is_some() }
+
 /// A linha como o convidado a vê: o pedido é ao dono, e a resposta que ele cobria volta.
 pub(crate) fn hide(row: &mut SessionRow) {
     if let Some(ask) = row.owner_ask.take() { (row.last_reply, row.awaiting_reply) = ask.behind; }
