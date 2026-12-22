@@ -13,6 +13,8 @@ struct Fake {
     config: Option<Arc<AppState>>,
     deliver_fails: bool,
     ticks: Arc<Mutex<Vec<String>>>,
+    /// Quantas voltas ainda encontram a lista fora do ar na hora de conferir a sessão.
+    refused_ticks: Arc<Mutex<usize>>,
     delivered: Mutex<Vec<(String, String)>>,
     pushed: Mutex<Vec<(String, String, String)>>,
     diags: Mutex<Vec<String>>,
@@ -27,14 +29,22 @@ impl Host for Fake {
             enter_tick(&self.gates, expected, async { Ok(lock(&self.rows).as_ref().and_then(|rows| rows.iter().find(|row| row.name == expected.name).cloned())) }).await
         })
     }
-    fn row_by_sid<'a>(&'a self, sid: &'a str) -> BoxFuture<'a, Option<SessionRow>> {
-        Box::pin(async move { lock(&self.rows).as_ref()?.iter().find(|r| key_of(r).as_deref() == Some(sid)).cloned() })
+    fn row_by_sid<'a>(&'a self, sid: &'a str) -> BoxFuture<'a, Result<Option<SessionRow>, &'static str>> {
+        Box::pin(async move {
+            let rows = lock(&self.rows);
+            Ok(rows.as_ref().ok_or("list_failed")?.iter().find(|r| key_of(r).as_deref() == Some(sid)).cloned())
+        })
     }
     fn rows(&self) -> BoxFuture<'_, Option<Vec<SessionRow>>> { Box::pin(async move { lock(&self.rows).clone() }) }
     fn just_sent<'a>(&'a self, _name: &'a str, _since: f64) -> BoxFuture<'a, bool> { Box::pin(async move { self.sent }) }
-    fn tick(&self, row: SessionRow) -> BoxFuture<'static, ()> {
-        let ticks = self.ticks.clone();
-        Box::pin(async move { lock(&ticks).push(row.name); })
+    fn tick(&self, row: SessionRow) -> BoxFuture<'static, bool> {
+        let (ticks, refused) = (self.ticks.clone(), self.refused_ticks.clone());
+        Box::pin(async move {
+            let mut refused = lock(&refused);
+            if *refused > 0 { *refused -= 1; return false; }
+            lock(&ticks).push(row.name);
+            true
+        })
     }
     fn automations(&self) -> Result<bool, &'static str> { self.config.as_ref().map_or(Ok(self.automations), |state| super::super::automations(state)) }
     fn deliver<'a>(&'a self, target: &'a str, text: &'a str) -> BoxFuture<'a, Result<(), String>> {
@@ -74,7 +84,7 @@ fn running(store: &Store, name: &str) {
 }
 
 /// B7: a sessão Claude sem terminal no fim de turno também dá a volta do loop.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn headless_claude_idle_ticks_the_loop() {
     let dir = tempfile::tempdir().unwrap();
     let w = Watcher::new(Arc::new(host(&dir, vec![row("h", "claude", true, "idle")])), Duration::from_millis(20));
@@ -84,7 +94,7 @@ async fn headless_claude_idle_ticks_the_loop() {
     assert_eq!(*lock(&w.host.ticks), ["h"]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn idle_right_after_the_queue_typed_does_not_tick() {
     let dir = tempfile::tempdir().unwrap();
     let w = Watcher::new(Arc::new(Fake { sent: true, ..host(&dir, vec![row("s", "claude", false, "idle")]) }), Duration::from_millis(20));
@@ -94,7 +104,7 @@ async fn idle_right_after_the_queue_typed_does_not_tick() {
     assert!(lock(&w.host.ticks).is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn new_turn_inside_the_settle_cancels_the_tick() {
     let dir = tempfile::tempdir().unwrap();
     let w = Watcher::new(Arc::new(host(&dir, vec![row("s", "claude", false, "idle")])), Duration::from_millis(60));
@@ -105,7 +115,7 @@ async fn new_turn_inside_the_settle_cancels_the_tick() {
     assert!(lock(&w.host.ticks).is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn question_pauses_a_running_loop() {
     let dir = tempfile::tempdir().unwrap();
     let w = Watcher::new(Arc::new(host(&dir, vec![row("s", "claude", false, "awaiting_input")])), Duration::from_millis(20));
@@ -116,7 +126,7 @@ async fn question_pauses_a_running_loop() {
 }
 
 /// Loop ativo segura o `then`; sem loop ele dispara uma vez e sai.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn active_loop_holds_the_chain_and_idle_fires_it_once() {
     let dir = tempfile::tempdir().unwrap();
     let w = Watcher::new(Arc::new(host(&dir, vec![row("s", "claude", false, "idle"), row("t", "pi", false, "idle")])), Duration::from_millis(20));
@@ -153,7 +163,7 @@ async fn failed_or_switched_off_chain_keeps_the_link() {
 
 /// R3-23: o Codex, com e sem terminal, dispara o `then` uma vez no fim do turno e apaga o vínculo; o fim de
 /// turno seguinte não entrega de novo.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn codex_with_and_without_a_terminal_fires_its_chain_once() {
     for headless in [false, true] {
         let dir = tempfile::tempdir().unwrap();
@@ -170,7 +180,7 @@ async fn codex_with_and_without_a_terminal_fires_its_chain_once() {
 }
 
 /// O vínculo dos três provedores dispara no fim confirmado; loop ativo conserva a recusa.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn terminal_providers_fire_their_chain_and_refuse_active_loops() {
     for provider in ["kimi", "pi", "omp"] {
         let dir = tempfile::tempdir().unwrap();
@@ -200,7 +210,7 @@ async fn one_session_holding_its_loop_lock_does_not_block_another() {
     assert!(again.is_err(), "a mesma sessão segue em fila");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn boot_fails_dead_sessions_and_ticks_idle_ones() {
     let dir = tempfile::tempdir().unwrap();
     let w = Watcher::new(Arc::new(host(&dir, vec![row("vivo", "claude", false, "idle"), row("ocupado", "claude", false, "working")])), Duration::ZERO);
@@ -209,7 +219,7 @@ async fn boot_fails_dead_sessions_and_ticks_idle_ones() {
     let mut done = new_loop("g", None, 3, true, 1.0);
     done.insert("status".into(), json!("done"));
     store.set("antigo", &done).unwrap();
-    w.boot(1, Duration::ZERO).await;
+    w.boot().await;
     settle().await;
     assert_eq!(*lock(&w.host.ticks), ["vivo"]);
     let dead = store.get("morto").unwrap();
@@ -218,15 +228,74 @@ async fn boot_fails_dead_sessions_and_ticks_idle_ones() {
     assert_eq!(status(&store.get("antigo").unwrap()), "done");
 }
 
-/// Lista sem os fatos não prova morte: nenhum loop é encerrado.
-#[tokio::test]
-async fn boot_without_the_list_kills_nothing() {
+/// Sem a lista nenhum loop é encerrado, e a retomada acontece quando ela volta, por mais que demore.
+#[tokio::test(start_paused = true)]
+async fn boot_without_the_list_kills_nothing_and_resumes_when_it_returns() {
     let dir = tempfile::tempdir().unwrap();
-    let w = Watcher::new(Arc::new(Fake { rows: Mutex::new(None), ..host(&dir, vec![]) }), Duration::ZERO);
+    let w = Watcher::new(Arc::new(Fake { rows: Mutex::new(None), ..host(&dir, vec![]) }), Duration::from_millis(20));
     running(&w.host.store(), "s");
-    w.boot(2, Duration::ZERO).await;
+    let boot = tokio::spawn({ let w = w.clone(); async move { w.boot().await } });
+    tokio::time::sleep(Duration::from_secs(600)).await;
     assert_eq!(status(&w.host.store().get("s").unwrap()), "running");
     assert_eq!(*lock(&w.host.diags), ["loop.boot_resume_falhou:list_unavailable"]);
+    assert!(lock(&w.host.ticks).is_empty());
+    *lock(&w.host.rows) = Some(vec![row("s", "claude", false, "idle")]);
+    boot.await.unwrap();
+    settle().await;
+    assert_eq!(*lock(&w.host.ticks), ["s"]);
+}
+
+/// Sem loop ativo não há o que retomar: a subida não fica lendo a lista para sempre.
+#[tokio::test(start_paused = true)]
+async fn boot_without_active_loops_does_not_wait_for_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = Watcher::new(Arc::new(Fake { rows: Mutex::new(None), ..host(&dir, vec![]) }), Duration::ZERO);
+    tokio::time::timeout(Duration::from_secs(1), w.boot()).await.expect("a subida ficou presa sem loop ativo");
+    assert!(lock(&w.host.diags).is_empty());
+}
+
+/// O fim de turno que chegou com a lista fora do ar dá a volta quando ela retorna, uma vez só, mesmo com a
+/// retomada da subida esperando a mesma lista.
+#[tokio::test(start_paused = true)]
+async fn turn_end_during_a_list_failure_ticks_once_when_the_list_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = Watcher::new(Arc::new(Fake { rows: Mutex::new(None), ..host(&dir, vec![]) }), Duration::from_millis(20));
+    running(&w.host.store(), "s");
+    let boot = tokio::spawn({ let w = w.clone(); async move { w.boot().await } });
+    w.on_event(idle("s"));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(*lock(&w.host.diags), ["loop.turno_sem_lista:list_failed"], "a falha vai ao diário uma vez");
+    *lock(&w.host.rows) = Some(vec![row("s", "claude", false, "idle")]);
+    boot.await.unwrap();
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(*lock(&w.host.ticks), ["s"]);
+}
+
+/// Turno novo cancela a volta que ainda esperava a lista.
+#[tokio::test(start_paused = true)]
+async fn new_turn_cancels_the_wait_for_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = Watcher::new(Arc::new(Fake { rows: Mutex::new(None), ..host(&dir, vec![]) }), Duration::from_millis(20));
+    running(&w.host.store(), "s");
+    w.on_event(idle("s"));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    w.on_event(TurnEvent { sid: "s-0000".into(), state: "working".into(), ts: 1009.0 });
+    *lock(&w.host.rows) = Some(vec![row("s", "claude", false, "working")]);
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert!(lock(&w.host.ticks).is_empty());
+}
+
+/// A lista que cai na conferência da própria volta também só adia: nada foi feito, a volta sai depois.
+#[tokio::test(start_paused = true)]
+async fn tick_refused_by_the_list_is_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = Watcher::new(Arc::new(Fake { refused_ticks: Arc::new(Mutex::new(3)), ..host(&dir, vec![row("s", "claude", false, "idle")]) }), Duration::from_millis(20));
+    running(&w.host.store(), "s");
+    w.on_event(idle("s"));
+    settle().await;
+    assert!(lock(&w.host.ticks).is_empty());
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!((lock(&w.host.ticks).clone(), *lock(&w.host.refused_ticks)), (vec!["s".to_owned()], 0));
 }
 
 #[tokio::test]
@@ -252,9 +321,9 @@ async fn guest_loop_unsupported_provider_preserves_sidecar_at_every_entry() {
             let path = w.host.store().loop_dir().join("s.json");
             let before = std::fs::read(&path).unwrap();
             match trigger {
-                "pause" => w.pause("s-0000").await,
-                "idle" => w.idle(idle("s")).await,
-                _ => w.boot(1, Duration::ZERO).await,
+                "pause" => w.pause(row("s", provider, false, "idle")).await,
+                "idle" => assert!(w.idle(row("s", provider, false, "idle"), 999.0).await),
+                _ => w.boot().await,
             }
             tokio::task::yield_now().await;
             assert_eq!(std::fs::read(&path).unwrap(), before, "D59 {provider}/{trigger}");
@@ -372,7 +441,7 @@ async fn guest_loop_pause_preserves_sidecar_when_the_life_guard_refuses() {
     running(&w.host.store(), "s");
     let path = w.host.store().loop_dir().join("s.json");
     let before = std::fs::read(&path).unwrap();
-    w.pause("s-0000").await;
+    w.pause(row("s", "claude", false, "awaiting_input")).await;
     assert_eq!(std::fs::read(path).unwrap(), before, "D59: pergunta antiga não pausa outra vida");
     assert_eq!(*lock(&w.host.diags), ["loop.pause_refused:loop_life_changed"]);
 }

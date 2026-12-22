@@ -339,7 +339,6 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
         // Pânico na produção vira erro da rodada, e o laço segue.
         let l = list.clone();
         let outcome = match tokio::spawn(async move { l.refresh().await }).await {
-            Ok(Ok(p)) if p.facts.unknown => Err("list_facts_unknown"),
             Ok(Ok(p)) => Ok(p),
             Ok(Err(e)) => Err(e.code),
             Err(_) => Err("list_task_failed"),
@@ -1307,8 +1306,6 @@ pub async fn list(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
         },
     };
     let produced = match st.list.snapshot().await {
-        // Sem resposta dos fatos, acesso e escondidas são desconhecidos, não vazios.
-        Ok(p) if p.facts.unknown => return unavailable(&st, req.headers(), ListError { code: "list_facts_unknown", detail: "" }),
         Ok(p) => p,
         Err(e) => return unavailable(&st, req.headers(), e),
     };

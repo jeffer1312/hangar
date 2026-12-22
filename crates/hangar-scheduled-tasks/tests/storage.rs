@@ -399,3 +399,84 @@ fn storage_edit_without_target_keeps_the_followed_target() {
     let saved = store.update(&task.id, renamed, true, task.revision, now, &Utc).unwrap();
     assert_eq!(saved.input.target, session("k2"), "a edição sem destino não desfaz o destino seguido");
 }
+
+/// Uma linha gravada por outra versão: some só ela, com o motivo, e continua intocada no arquivo.
+#[test]
+fn storage_unreadable_row_does_not_stop_the_others_and_stays_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.sqlite");
+    let now = at("2026-11-12T12:00:00Z");
+    let store = Store::open(&path).unwrap();
+    let newer = store.create_as(input(), Some("req-newer"), Some("ana"), now, &Utc).unwrap();
+    let kept = store.create(TaskInput { name: "Outra".into(), ..input() }, now, &Utc).unwrap();
+    store.reserve(&kept.id, now, &Utc, true).unwrap();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let body = |id: &str| -> String {
+        raw.query_row("SELECT body FROM scheduled_tasks WHERE id=?1", [id], |row| row.get(0)).unwrap()
+    };
+    let readable = body(&newer.id);
+    let mut changed: serde_json::Value = serde_json::from_str(&readable).unwrap();
+    changed["schedule"] = serde_json::json!({"kind": "monthly", "day": 3});
+    raw.execute("UPDATE scheduled_tasks SET body=?2 WHERE id=?1", rusqlite::params![newer.id, changed.to_string()]).unwrap();
+
+    store.recover().unwrap();
+    let (tasks, unreadable) = store.list_all().unwrap();
+    assert_eq!(tasks.iter().map(|task| (task.id.as_str(), task.last_status)).collect::<Vec<_>>(), vec![(kept.id.as_str(), Status::Uncertain)]);
+    assert_eq!(tasks[0].next_run_at, kept.next_run_at, "o horário das outras não muda");
+    assert_eq!(unreadable.len(), 1);
+    assert_eq!((unreadable[0].id.as_str(), unreadable[0].name.as_deref(), unreadable[0].guest.as_deref()),
+        (newer.id.as_str(), Some("Relatório"), Some("ana")));
+    assert!(unreadable[0].reason.contains("monthly"), "{}", unreadable[0].reason);
+    assert_eq!(body(&newer.id), changed.to_string(), "a recuperação não regrava o que não leu");
+
+    // As ações sobre ela são recusadas sem dizer que o armazenamento caiu, e a criação dela não se repete.
+    for error in [
+        store.reserve(&newer.id, now, &Utc, true).unwrap_err(),
+        store.delete(&newer.id, newer.revision).unwrap_err(),
+        store.create_as(input(), Some("req-newer"), Some("ana"), now, &Utc).unwrap_err(),
+    ] {
+        assert_eq!((error.status, error.code), (409, "scheduled_task_unreadable"));
+    }
+    assert_eq!(store.owner(&newer.id).unwrap().as_deref(), Some("ana"));
+
+    raw.execute("UPDATE scheduled_tasks SET body=?2 WHERE id=?1", rusqlite::params![newer.id, readable]).unwrap();
+    let (tasks, unreadable) = store.list_all().unwrap();
+    assert_eq!((tasks.len(), unreadable.len()), (2, 0), "legível de novo, volta sozinha");
+}
+
+#[test]
+fn storage_delete_without_revision_only_reaches_the_unreadable_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.sqlite");
+    let now = at("2026-11-12T12:00:00Z");
+    let store = Store::open(&path).unwrap();
+    let kept = store.create(input(), now, &Utc).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("INSERT INTO scheduled_tasks(id, body) VALUES ('broken', '{'), ('binary', x'00ff');")
+        .unwrap();
+    assert_eq!(store.list_all().unwrap().1.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), vec!["broken", "binary"]);
+    assert_eq!(store.delete_unreadable(&kept.id).unwrap_err().status, 400, "a legível exige a revisão");
+    store.delete_unreadable("broken").unwrap();
+    store.delete_unreadable("binary").unwrap();
+    assert_eq!(store.delete_unreadable("broken").unwrap_err().status, 404);
+    let (tasks, unreadable) = store.list_all().unwrap();
+    assert_eq!((tasks.len(), unreadable.len()), (1, 0));
+}
+
+/// O motivo vai ao registro e à tela: diz o campo ou o tipo, nunca o texto gravado.
+#[test]
+fn storage_unreadable_reason_leaves_the_stored_text_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.sqlite");
+    let store = Store::open(&path).unwrap();
+    let task = store.create(input(), at("2026-11-12T12:00:00Z"), &Utc).unwrap();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let body: String = raw.query_row("SELECT body FROM scheduled_tasks", [], |row| row.get(0)).unwrap();
+    let mut body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    body["enabled"] = serde_json::json!("texto \"só\" da pessoa");
+    raw.execute("UPDATE scheduled_tasks SET body=?2 WHERE id=?1", rusqlite::params![task.id, body.to_string()]).unwrap();
+    let (_, unreadable) = store.list_all().unwrap();
+    assert_eq!(unreadable.len(), 1);
+    assert!(!unreadable[0].reason.contains("pessoa") && unreadable[0].reason.contains("boolean"), "{}", unreadable[0].reason);
+}

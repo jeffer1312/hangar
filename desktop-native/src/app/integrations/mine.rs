@@ -147,7 +147,7 @@ impl IntegrationsPage {
         let id = item.id.clone();
         let (sub, sub_color) = match item.status {
             // O mesmo nome do estado que o detalhe mostra.
-            IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired | IntegrationStatus::Error => {
+            IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired | IntegrationStatus::Error | IntegrationStatus::Unknown => {
                 status_presentation(item.status)
             }
             IntegrationStatus::Disabled => (

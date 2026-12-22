@@ -260,7 +260,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `RuntimeRegistry`; pergunta segurada e presença do app no Claude, do `plugin::Store`. Falha
   nunca vira lista vazia nem a do Python: 503 com código no `GET`, `list_error` com código no SSE,
   `problema` interno na linha quando só os fatos caíram (a saída o tira e o registra no diário).
+  Um registro ruim não derruba a lista: o de transferência que não se lê marca só a sessão dele
+  (`transfer_record_unreadable`, na tela) e, sem sessão a que pertença, só vai ao diário com o id e o
+  motivo, uma vez por mudança. Pasta que não se lê sem leitura boa anterior sai com a lista e
+  `facts.unknown`: ausência não prova morte, então grupos, loops e avisos não encerram ninguém por ela.
+  Quem autoriza escrita (`session_phase`, `transfer_active`) segue recusando a sessão do registro ruim.
+  Fim de turno do loop e do `then`, e a retomada na subida, releem a lista que falhou (2 s dobrando até
+  60 s) enquanto houver loop ativo ou vínculo; transição nova da sessão cancela, para não dar duas voltas.
   Medidas em [plataforma.md](#lista-do-dono-no-hangar-server).
+- **Ajuste do servidor que não se leu é lido de novo.** `AppState::settings_snapshot` guarda só a leitura
+  boa (a da vida do servidor); a subida insiste até 3 s antes dos serviços que nascem dela uma vez só.
 - **A porta privada de loopback do Rust mora no mesmo processo**, anunciada na saúde somente como
   endereço; o segredo é gerado na subida e nunca sai dele. O pane é lido da tela-sombra do
   `TerminalPool` (`hangar-terminal-shadow`, alimentada pelo `%output` do observador `-C`), com
@@ -1342,6 +1351,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   determinísticos (`awaiting_input`, `pending_questions`, `awaiting_reply`, cofre/WhatsApp, limite/queda), a tool MCP
   `notify_owner` (`POST /api/sessions/{name}/notify-owner` / `hangar-send --avisar`) e a triagem pelo Jev no fim do turno
   (que, se configurada e falhar, revela por segurança).
+  Tarefa cujo corpo esta versão não lê não para as outras: fica intocada no arquivo (uma versão mais nova
+  pode lê-la), sai em `unreadable` (`id`, `reason`, `name`) no `GET` para o dono dela e só aceita
+  `DELETE` sem `revision`; a legível continua exigindo a revisão. Sem ler `CP_AUTOMACOES`, nada roda
+  sozinho e a leitura insiste em segundo plano, sem esperar reinício.
   [Regras](#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026),
   [destino e marca](#tarefas-agendadas-nome-da-conversa-marca-na-lista-e-destino-que-segue-a-sessão-06122026),
   [execução oculta](#tarefas-agendadas-ocultas-e-aviso-sob-demanda-18122026).
@@ -5162,8 +5175,8 @@ convidado, outros métodos e o Python em modo `python` continuam com o `sse.py`/
 - **Falha:** `GET` responde 503 no formato do `api.py` (`erro_mux_indisponivel` com o motivo do
   multiplexador; demais, `erro_lista_indisponivel` com o código, `rust.list_route_failed` no
   diário). O SSE manda `list_error` com `{"code"}` uma vez na transição (`rust.list_failed` no
-  diário) e a volta reemite a lista mesmo igual. Fatos que nunca responderam (`list_facts_unknown`)
-  são falha: acesso e escondidas seriam vazios. Fatos que caíram depois de uma resposta boa só marcam
+  diário) e a volta reemite a lista mesmo igual. Fatos que nunca responderam deixam `facts.unknown` e a
+  lista sai com o que se leu. Fatos que caíram depois de uma resposta boa só marcam
   as linhas (`list_facts_unavailable`). Linha escondida do dono não sai.
 - **Caches por sessão:** nome fora da lista por 10 s sai de resolução, contexto, resposta e
   classificação (o `_forget` de quem morre sem o Python fechar). Os 10 s cobrem a linha que some numa
@@ -7044,7 +7057,7 @@ segue publicando os códigos antigos.
 | Destino | Códigos |
 |---|---|
 | Diário, fora da tela | `state_facts_unavailable` (inclui o detalhe `runtime_binding` do "Estado talvez velho"), `terminal_observacao_falhou`, `permission_observe_failed`, `list_facts_unavailable`, `list_capture_failed`, `list_runtime_unavailable`, `list_runtime_absent`, `list_orq_unavailable`, `codex_sem_conexao`, `state_feed_binding_unavailable`, `runtime_absent`, `state_feed_invalid`, `codex_control_lost`, `cano_reconnect_stopped`, `cano_protocol_invalid`, `claude_sidecar_absent`; `interacao_indisponivel` fora de `awaiting_input` |
-| Tela | `headless_processo_caiu`, `headless_caiu`, `headless_nao_subiu`, `headless_sem_login`, `headless_sem_resposta`, `headless_turno_erro`, `codex_sem_login`, `codex_hooks_nao_aprovados`, `codex_limite_uso`, `codex_headless_nao_subiu`, `limit_switch_no_room`, `limit_switch_failed`, `limit_switch_no_target`, `codex_conversa_nao_abriu`, `codex_abertura_falhou`, `codex_prompt_bloqueado`, `codex_turno_cortado`, `terminal_clear_not_applied`, `terminal_input_*`, `runtime_falhou` (app-server morto e demais origens, como `queue_io`), `codex_esforco_nao_aplicado`, `headless_delivery_stalled`; `interacao_indisponivel` em `awaiting_input` |
+| Tela | `headless_processo_caiu`, `headless_caiu`, `headless_nao_subiu`, `headless_sem_login`, `headless_sem_resposta`, `headless_turno_erro`, `codex_sem_login`, `codex_hooks_nao_aprovados`, `codex_limite_uso`, `codex_headless_nao_subiu`, `limit_switch_no_room`, `limit_switch_failed`, `limit_switch_no_target`, `codex_conversa_nao_abriu`, `codex_abertura_falhou`, `codex_prompt_bloqueado`, `codex_turno_cortado`, `terminal_clear_not_applied`, `terminal_input_*`, `runtime_falhou` (app-server morto e demais origens, como `queue_io`), `codex_esforco_nao_aplicado`, `headless_delivery_stalled`, `transfer_record_unreadable`; `interacao_indisponivel` em `awaiting_input` |
 | Evento `list_error` | continua emitido; o cliente só o desenha com a lista vazia ("Sem resposta de {servidores}"). Com linhas na tela, nativo não mostra "Lista desatualizada" e PWA/Expo não marcam o servidor com erro; o PWA e o Expo registram no diário |
 
 `codex_esforco_nao_aplicado` fica na tela porque a escolha de esforço da pessoa foi recusada e não

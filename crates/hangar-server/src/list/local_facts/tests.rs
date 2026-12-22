@@ -134,12 +134,14 @@ fn transfers_follow_the_record_files() {
         }
         let rows: Vec<SessionRow> = case["rows"].as_array().unwrap().iter()
             .map(|r| serde_json::from_value(expand(r, &home)).unwrap()).collect();
-        let got = local_transfers::transfers(&rows, &dirs(&home_path));
+        let local_transfers::Transfers { rows: touched, frozen, skipped } = local_transfers::transfers(&rows, &dirs(&home_path)).unwrap();
         if case["error"] == true {
-            assert!(got.is_err(), "{}", case["case"]);
+            assert!(touched.is_empty() && frozen.is_empty(), "{}", case["case"]);
+            assert_eq!(skipped, [local_transfers::Skipped { session: Some(rows[0].name.clone()),
+                item: "22222222-2222-4222-8222-222222222222".into(), code: "transfer_record_missing".into() }], "{}", case["case"]);
             continue;
         }
-        let (touched, frozen) = got.unwrap();
+        assert!(skipped.is_empty(), "{}: {skipped:?}", case["case"]);
         let touched: Vec<BTreeMap<&str, Value>> = touched.iter().map(|r| {
             let v = serde_json::to_value(r).unwrap();
             FIELDS.iter().map(|f| (*f, v.get(*f).cloned().unwrap_or(Value::Null))).collect()

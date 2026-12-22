@@ -45,6 +45,7 @@ export function textoProblema(codigo: string | null | undefined): string | null 
     case 'list_runtime_absent': return m.problema_list_runtime_absent();
     case 'list_facts_unavailable': return m.problema_list_facts_unavailable();
     case 'interacao_indisponivel': return m.problema_interacao_indisponivel();
+    case 'transfer_record_unreadable': return m.problema_transfer_record_unreadable();
     default: return null;
   }
 }

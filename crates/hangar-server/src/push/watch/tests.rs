@@ -214,16 +214,21 @@ fn open_overlay_counts_as_awaiting() {
     assert!(!really_awaiting(false, "idle", false), "o aviso de 60 s parado do Claude não é pergunta");
 }
 
-/// TK-35: com os fatos desconhecidos a lista pode faltar sessão viva; a varredura pula o ciclo.
+/// TK-35: com os fatos desconhecidos a lista pode faltar sessão viva; a varredura segue sem dizer que ela caiu.
 #[test]
-fn sweep_skips_the_cycle_while_list_facts_are_unknown() {
+fn sweep_goes_on_without_declaring_dead_while_list_facts_are_unknown() {
     let rows = vec![serde_json::from_value::<hangar_api::session::SessionRow>(json!({"name": "a", "provider": "claude", "jsonl": "/p/a.jsonl"})).unwrap(),
         serde_json::from_value(json!({"name": "o", "provider": "orq"})).unwrap()];
     let produced = |unknown| crate::list::bridge::Produced { rows: Arc::new(rows.clone()), facts_ok: true,
         facts: Arc::new(crate::list::facts::ListFacts { unknown, ..Default::default() }) };
-    assert!(rows_for_sweep(&produced(true)).is_none());
-    let got = rows_for_sweep(&produced(false)).unwrap();
+    let mut memory = Memory::default();
+    memory.sweep(&[("a".into(), Some("a".into()), false, None), ("b".into(), Some("b".into()), true, Some(None))], true);
+    let got = rows_for_sweep(&produced(true), &memory);
+    assert_eq!(got.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["a", "b"], "a que faltou segue como vista");
+    assert!(memory.sweep(&got, true).is_empty(), "nem caiu, nem travada ou limite de novo");
+    let got = rows_for_sweep(&produced(false), &memory);
     assert_eq!(got.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["a"], "orq fora da varredura");
+    assert_eq!(memory.sweep(&got, true), [("b".to_owned(), Notice::Dead)], "com os fatos lidos, a ausência vale");
 }
 
 #[test]

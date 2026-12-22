@@ -795,6 +795,15 @@ describe('SessionRow', () => {
     act(() => custom.root.unmount());
   });
 
+  it('sessão viva com o registro da troca de conversa ilegível diz isso na linha; outro problema dela segue só na conversa', async () => {
+    const shown = await render({ ...base, name: 'api', provider: 'claude', problema: 'transfer_record_unreadable' });
+    expect(shown.container.textContent).toContain(msg.problema_transfer_record_unreadable());
+    act(() => shown.root.unmount());
+    const other = await render({ ...base, name: 'api', provider: 'claude', problema: 'runtime_falhou' });
+    expect(other.container.textContent).not.toContain(msg.problema_runtime_falhou());
+    act(() => other.root.unmount());
+  });
+
   it('worktree apagada aparece como texto', async () => {
     const { container, root } = await render({ ...base, name: 'api', provider: 'claude', worktree_gone: true, worktree_path: '/r/hangar-x' });
     expect(container.textContent).toContain('worktree_apagada');
