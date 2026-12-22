@@ -1265,7 +1265,7 @@ async fn write_input_entry(st: &AppState, name: &str, text: &str, delivery: Deli
 }
 
 /// O recado da filha que esperou o dono responder. Vai na conversa: na fila, entraria no fim do turno, por cima da próxima pergunta.
-/// `id`: o que quem mandou já tem, para ainda poder cancelá-lo se ele cair na fila.
+/// `id`: o que quem mandou já tem, para ainda poder cancelá-lo se ele cair na fila. `uncertain` na recusa: pode ter entrado.
 pub(crate) async fn deliver_held(st: &AppState, name: &str, text: &str, automatic: bool, id: &str) -> (StatusCode, Value) {
     write_now(st, name, text, Delivery::Conversation, automatic, Some(id)).await.0
 }
@@ -1303,7 +1303,7 @@ async fn write_now(st: &AppState, name: &str, text: &str, delivery: Delivery, au
         Write::Rust(held, target) => {
             let conversation = conversation_route(matches!(delivery, Delivery::Conversation), &target, text);
             let count = InputCount::new(MessageContext::current(), &target, steer);
-            let (result, entry) = send_with_entry(st, name, &target, text, steer, conversation, None, false, count, id).await;
+            let (result, entry) = send_with_entry(st, name, &target, text, steer, conversation, None, id.is_some(), count, id).await;
             drop(held);
             if result.0.is_success() && let Some(commit) = rules_commit { commit.confirm(); }
             let entry = (result.0.is_success() && queued(text)).then_some(entry);

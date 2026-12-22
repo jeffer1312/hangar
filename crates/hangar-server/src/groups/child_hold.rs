@@ -28,6 +28,8 @@ const BACKOFF: Duration = Duration::from_secs(10);
 const GONE: Duration = Duration::from_secs(600);
 /// Parada sem última resposta lida: a leitura que falha também apaga a marca de espera, e só depois disso vale como livre.
 const UNREAD: Duration = Duration::from_secs(30);
+/// Recusas seguidas, sem ser por mãe ocupada, antes de descartar: a troca de conversa também recusa assim, e passa.
+const REFUSALS: u32 = 30;
 const EVENT: &str = "rust.child_hold_failed";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -159,12 +161,18 @@ fn set_leaving(dir: &Path, id: &str, leaving: bool) -> io::Result<bool> {
     })
 }
 
-/// Tira o recado que perdeu o sentido antes de entrar. `false` = não estava guardado, ou já está entrando.
-pub(crate) async fn cancel(st: &AppState, parent: &str, id: &str) -> bool {
+/// Tira o recado que perdeu o sentido antes de entrar. `Ok(false)` = não está guardado; `Err("busy")` = está entrando agora, ou o
+/// arquivo não gravou: quem cancela tenta de novo.
+pub(crate) async fn cancel(st: &AppState, parent: &str, id: &str) -> Result<bool, &'static str> {
     let (dir, id) = (st.hangar_dir.clone(), id.to_owned());
-    blocking(move || take(&dir, &id, true)).await.unwrap_or_else(|error| {
+    let done = blocking(move || {
+        if take(&dir, &id, true)? { return Ok(Ok(true)); }
+        let leaving = with_store(&dir, |store| Ok(store.values().flatten().any(|item| item.id == id)))?;
+        Ok(if leaving { Err("busy") } else { Ok(false) })
+    }).await;
+    done.unwrap_or_else(|error| {
         failed(st, parent, "child_hold_store_failed", "recado de filha já resolvido segue guardado", &kind(&error));
-        false
+        Err("busy")
     })
 }
 
@@ -234,7 +242,10 @@ fn unread(row: &SessionRow) -> bool { row.state == "idle" && row.last_reply_at.i
 struct Releaser {
     /// Entregues cuja retirada não gravou: só a retirada se repete.
     sent: HashSet<String>,
-    doubt: HashMap<String, Instant>,
+    /// Desde quando a mãe está fora da lista (`true`) ou sem última resposta lida.
+    doubt: HashMap<String, (Instant, bool)>,
+    /// Recusas de cada recado que ainda espera.
+    refused: HashMap<String, u32>,
     retry_at: HashMap<String, Instant>,
 }
 
@@ -251,6 +262,7 @@ impl Releaser {
         };
         self.doubt.retain(|parent, _| store.contains_key(parent));
         self.retry_at.retain(|parent, _| store.contains_key(parent));
+        self.refused.retain(|id, _| store.values().flatten().any(|item| &item.id == id));
         if store.is_empty() { return true; }
         let live = st.hub.observe().rows();
         let watched = live.is_some();
@@ -270,7 +282,14 @@ impl Releaser {
             let row = rows.iter().find(|row| row.name == parent);
             let to = match row { Some(_) => None, None => moved_to(st, &parent) };
             if to.is_none() {
-                let doubt = if row.is_none_or(unread) { now - *self.doubt.entry(parent.clone()).or_insert(now) } else { self.doubt.remove(&parent); Duration::ZERO };
+                let doubt = if row.is_none_or(unread) {
+                    let since = self.doubt.entry(parent.clone()).or_insert((now, row.is_none()));
+                    if since.1 != row.is_none() { *since = (now, row.is_none()); }
+                    now - since.0
+                } else {
+                    self.doubt.remove(&parent);
+                    Duration::ZERO
+                };
                 match step(row, doubt) {
                     Step::Deliver => {}
                     Step::Wait => continue,
@@ -298,7 +317,11 @@ impl Releaser {
                     Ok(false) => continue,
                     Err(error) => { store_failed(&error, "recado guardado não pôde ser lido"); return false; }
                 }
-                if !deliver(st, parent, to, &item).await {
+                let outcome = deliver(st, parent, to, &item).await;
+                let refusals = if outcome == Outcome::Refused { let count = self.refused.entry(item.id.clone()).or_default(); *count += 1; *count } else { 0 };
+                if refusals >= REFUSALS {
+                    failed(st, parent, "child_hold_dropped", "recado guardado da filha recusado várias vezes e descartado", "");
+                } else if outcome != Outcome::Done {
                     let id = item.id.clone();
                     if let Err(error) = blocking(move || set_leaving(&dir, &id, false)).await { store_failed(&error, "recado que não entrou não voltou a esperar"); }
                     return false;
@@ -316,29 +339,37 @@ impl Releaser {
     }
 }
 
-/// `false` = falha passageira, tenta de novo. Recusa definitiva ou sem confirmação sai da espera e fica no diário: repetir daria o
-/// recado em dobro ou prenderia os seguintes.
-async fn deliver(st: &AppState, parent: &str, to: Option<&str>, item: &Held) -> bool {
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    /// Entrou, ou pode ter entrado: repetir daria o recado em dobro.
+    Done,
+    /// Mãe ocupada ou fora do ar.
+    Busy,
+    Refused,
+}
+
+async fn deliver(st: &AppState, parent: &str, to: Option<&str>, item: &Held) -> Outcome {
     let message = MessageContext::automation(st, true);
-    let outcome = match to.and_then(|to| to.split_once("::")) {
+    let sent = match to.and_then(|to| to.split_once("::")) {
         Some((server, name)) => {
             let body = json!({"text": with_machine(&item.text, &st.server_id), "delivery": "conversation"});
             link_return::deliver_remote(st, &message, server, name, &body, item.automatic).await
         }
         None => {
             let (status, answer) = message.scope(crate::session_write::input::deliver_held(st, parent, &item.text, item.automatic, &item.id)).await;
-            if status.is_success() { Sent::Yes } else { Sent::No(status, answer) }
+            if status.is_success() { Sent::Yes } else if answer["uncertain"] == true { Sent::Maybe } else { Sent::No(status, answer) }
         }
     };
-    match outcome {
-        Sent::Yes => true,
-        Sent::Maybe => { failed(st, parent, "child_hold_maybe_delivered", "o recado guardado saiu e a confirmação não veio; talvez entregue, não repete", ""); true }
+    match sent {
+        Sent::Yes => Outcome::Done,
+        Sent::Maybe => {
+            failed(st, parent, "child_hold_maybe_delivered", "o recado guardado saiu e a confirmação não veio; talvez entregue, não repete", "");
+            Outcome::Done
+        }
         Sent::No(status, answer) => {
             let code = answer["detail"]["code"].as_str().unwrap_or("child_hold_refused");
-            // O `/clear` em curso recusa com 400 e acaba sozinho.
-            let again = link_return::transient(status) || code == "erro_aguarde_clear";
-            failed(st, parent, code, if again { "recado guardado da filha ainda não entrou" } else { "recado guardado da filha recusado e descartado" }, status.as_str());
-            !again
+            failed(st, parent, code, "recado guardado da filha ainda não entrou", status.as_str());
+            if link_return::transient(status) { Outcome::Busy } else { Outcome::Refused }
         }
     }
 }
