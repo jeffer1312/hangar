@@ -13961,6 +13961,7 @@
   "dream_file_added": "new",
   "dream_file_removed": "removed",
   "dream_file_changed": "changed",
+  "dream_dropped_title": "What was left out of this round",
   "dream_suggestions": "Suggestions for CLAUDE.md",
   "dream_suggestions_hint": "Preferences from the memories that contradict your CLAUDE.md. Dreaming never edits CLAUDE.md.",
   "dream_suggestion_conflict": "Contradicts: {line}",

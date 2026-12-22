@@ -97,7 +97,7 @@ export function useDream() {
       if (!live()) return;
       loaded.current = true; readCount.current++;
       setDreamerId(id); setStatusError(''); setData({ dreamerId: id, status, events });
-      if (dreamUncounted(status)) again();
+      if (dreamUncounted(status)) again(); else tries.current = 0;
     } catch (e) {
       if (!live()) return;
       setDreamerId(id); setStatusError(m.dream_status_failed({ error: dreamFailure(e) }));

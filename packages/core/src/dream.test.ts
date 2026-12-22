@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
-import { dismissDreamSuggestion, dreamCallLabel, dreamCallParts, dreamCallTitle, dreamErrorText, dreamFactsText, dreamFailure, dreamFileChanges,
-  dreamFirstMatch, dreamLineDiff, dreamNextText, getDreamRuns, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUncounted, dreamUndoFailures, getDreamCall, getDreamCalls,
+import { dismissDreamSuggestion, dreamCallLabel, dreamCallParts, dreamCallTitle, dreamDroppedText, dreamErrorText, dreamFactsText, dreamFailure, dreamFileChanges,
+  dreamFirstMatch, dreamLineDiff, dreamNextText, dreamOnlyDropped, getDreamRuns, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUncounted, dreamUndoFailures, getDreamCall, getDreamCalls,
   getDreamConfig, getDreamRun, getDreamStatus, parseDreamCap, putDreamConfig, putDreamProject, putDreamProjects, startDream, stopDream, undoDreamRun, validDreamHour,
   type DreamProgress, type DreamProject } from './dream';
 
@@ -18,6 +18,7 @@ it('dá nome às chamadas pela entrada que o analisador leu', () => {
 });
 
 it('lê o início da rodada do run_id em UTC e mostra no horário local', () => {
+  // estavel: o fuso do processo é fixado em vitest.config.ts (America/Sao_Paulo)
   expect(dreamRunWhen('20261115-115314-5081')).toBe('15/11 08:53');
   expect(dreamRunWhen('torto')).toBe('torto');
 });
@@ -163,6 +164,23 @@ it('classifica só os arquivos que mudaram, em ordem', () => {
     { file: 'a.md', kind: 'removed' }, { file: 'b.md', kind: 'changed' }, { file: 'd.md', kind: 'added' },
   ]);
   expect(dreamFileChanges({}, {})).toEqual([]);
+});
+
+it('mostra até oito recusas da rodada e conta o resto', () => {
+  const lines = Array.from({ length: 10 }, (_, n) => `Descartada (merge) — motivo ${n}`);
+  expect(dreamDroppedText(undefined)).toBe('');
+  expect(dreamDroppedText(lines.slice(0, 8)).split('\n')).toEqual(lines.slice(0, 8));
+  expect(dreamDroppedText(lines).split('\n')).toEqual([...lines.slice(0, 8), m.atualizar_e_mais({ n: 2 })]);
+});
+
+it('só a rodada que gravou algo tem o que desfazer', () => {
+  const base = { at: '2026-12-22T03:00:00Z', cost_usd: 0.1 };
+  const refused = { ...base, project: 'memory:a', places: [], dropped: ['Descartada (merge) — motivo'] };
+  const wrote = { ...base, project: 'memory:b', places: [{ machine: 'nb', root: 'memory:b', dir: null, before: {}, after: { n: 'x' }, written: true, error: null }] };
+  expect(dreamOnlyDropped([refused])).toBe(true);
+  expect(dreamOnlyDropped([refused, wrote])).toBe(false);
+  // Servidor de antes não manda `dropped`: o Desfazer continua como estava.
+  expect(dreamOnlyDropped([{ ...base, project: 'memory:c', places: [] }])).toBe(false);
 });
 
 it('valida horário e tetos antes de gravar', () => {

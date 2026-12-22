@@ -13961,6 +13961,7 @@
   "dream_file_added": "nova",
   "dream_file_removed": "removida",
   "dream_file_changed": "alterada",
+  "dream_dropped_title": "O que ficou de fora desta rodada",
   "dream_suggestions": "Sugestões para o CLAUDE.md",
   "dream_suggestions_hint": "Preferências das memórias que contradizem o seu CLAUDE.md. O sonho nunca edita o CLAUDE.md.",
   "dream_suggestion_conflict": "Contradiz: {line}",

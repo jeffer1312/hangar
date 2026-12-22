@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Linhas do diff desenhadas por arquivo: uma memória enorme travaria a folha.
 const LINES_MAX: usize = 400;
 
+/// Recusas mostradas por projeto; o resto vira "e mais N".
+const DROPPED_MAX: usize = 8;
+
 /// A marca de ocupado do "Projetos novos": grava em outra máquina que a dos outros campos.
 pub(in crate::app::settings) const NEW_PROJECTS: &str = "new_projects";
 
@@ -224,6 +227,9 @@ pub(in crate::app::settings) struct RunProject {
     pub(in crate::app::settings) project: String,
     #[serde(default)]
     pub(in crate::app::settings) places: Vec<Place>,
+    /// O que a conferência recusou, com o motivo; servidor de antes não manda.
+    #[serde(default)]
+    pub(in crate::app::settings) dropped: Vec<String>,
 }
 
 /// `written: false` = a rodada não gravou nessa pasta; `error` diz por quê.
@@ -370,6 +376,8 @@ struct Calls {
 struct Changes {
     /// Nome de cada máquina pelo id, como a pessoa a conhece.
     labels: HashMap<String, String>,
+    /// Nome de cada projeto pelo id: o que só teve recusas não tem lugar gravado para dar o título.
+    names: HashMap<String, String>,
     detail: Option<Result<Vec<RunProject>, String>>,
     /// Projeto, lugar e arquivo escolhidos para ver o antes e o depois.
     pick: Option<(usize, usize, String)>,
@@ -808,6 +816,8 @@ impl DreamPage {
                         // O servidor responde antes de a contagem acabar: o número só chega numa releitura.
                         if uncounted {
                             this.retry_later(window, cx);
+                        } else if this.error.is_none() && this.targets.iter().all(|t| t.error.is_none()) {
+                            this.tries = 0;
                         }
                     }
                     Err(error) => {
@@ -1189,7 +1199,8 @@ impl DreamPage {
             .iter()
             .filter_map(|t| t.config.as_ref().map(|c| (c.this_machine.clone(), t.label.clone())))
             .collect();
-        let changes = cx.new(|cx| Changes::new(api, runtime, run_id, project, labels, window, cx));
+        let names = self.status.iter().flat_map(|s| &s.projects).map(|p| (p.id.clone(), p.name.clone())).collect();
+        let changes = cx.new(|cx| Changes::new(api, runtime, run_id, project, (labels, names), window, cx));
         window.open_dialog(cx, move |d, _, _| popup::dialog(d).title(t("dream_changes")).w(px(760.)).max_w_full().child(changes.clone()));
     }
 
@@ -1448,8 +1459,8 @@ pub(crate) fn file_button(id: impl Into<ElementId>, file: String, key: &str, pic
 }
 
 impl Changes {
-    fn new(api: Api, runtime: Arc<Runtime>, run_id: String, project: Option<String>, labels: HashMap<String, String>, window: &mut Window,
-        cx: &mut Context<Self>) -> Self {
+    fn new(api: Api, runtime: Arc<Runtime>, run_id: String, project: Option<String>,
+        (labels, names): (HashMap<String, String>, HashMap<String, String>), window: &mut Window, cx: &mut Context<Self>) -> Self {
         run(
             &runtime,
             async move { parse::<RunDetail>(api.server_read(&["dream", "runs", &run_id], &[], 20).await) },
@@ -1462,7 +1473,7 @@ impl Changes {
                 }));
             },
         );
-        Self { labels, detail: None, pick: None }
+        Self { labels, names, detail: None, pick: None }
     }
 }
 
@@ -1474,10 +1485,8 @@ impl Render for Changes {
             Some(Err(error)) => return body.child(alert("dream-changes-error", error.clone())),
             Some(Ok(projects)) => projects.clone(),
         };
-        body.children(projects.iter().enumerate().flat_map(|(pi, project)| {
-            project.places.iter().enumerate().map(move |(li, place)| (pi, li, place.clone())).collect::<Vec<_>>()
-        }).map(|(pi, li, place)| {
-            let files = file_changes(&place);
+        let place_block = |pi: usize, li: usize, place: &Place| {
+            let files = file_changes(place);
             let picked = self.pick.as_ref().filter(|(p, l, _)| *p == pi && *l == li).map(|(_, _, f)| f.clone());
             let machine = self.labels.get(&place.machine).unwrap_or(&place.machine);
             let head = format!("{machine} · {}", place.root);
@@ -1514,6 +1523,21 @@ impl Render for Changes {
                             };
                             line_row(kind, line.old, line.new, SharedString::from(line.text), true)
                         }))
+                }))
+        };
+        body.children(projects.iter().enumerate().filter(|(_, p)| !p.places.is_empty() || !p.dropped.is_empty()).map(|(pi, project)| {
+            let dropped = dropped_lines(&project.dropped);
+            let head = project.places.is_empty().then(|| {
+                let name = self.names.get(&project.project).unwrap_or(&project.project).clone();
+                div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(name)
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .children(project.places.iter().enumerate().map(|(li, place)| place_block(pi, li, place)))
+                .children((!dropped.is_empty()).then(|| {
+                    div().flex().flex_col().gap(px(6.)).children(head).children(dropped.into_iter().map(muted))
                 }))
         }))
     }
@@ -2145,11 +2169,22 @@ fn file_changes(place: &Place) -> Vec<(String, &'static str)> {
         .collect()
 }
 
+/// O título e as recusas da rodada num projeto, com o que passou do limite contado; sem recusa, nada.
+fn dropped_lines(dropped: &[String]) -> Vec<String> {
+    if dropped.is_empty() { return Vec::new(); }
+    let mut lines = vec![t("dream_dropped_title")];
+    lines.extend(dropped.iter().take(DROPPED_MAX).cloned());
+    if dropped.len() > DROPPED_MAX {
+        lines.push(tr_shared("atualizar_e_mais", &[("n", &(dropped.len() - DROPPED_MAX).to_string())]));
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     // Nomes explícitos: o `super::*` traz um `test` do gpui que encobre o `#[test]` padrão.
     use super::{
-        call_title, cap, error_text, facts, file_changes, fraction, model_name, notes_summary, reconcile_targets, retry_wait, span, t, tr_shared, uncounted, valid_hour, Api,
+        call_title, cap, dropped_lines, error_text, facts, file_changes, fraction, model_name, notes_summary, reconcile_targets, retry_wait, span, t, tr_shared, uncounted, valid_hour, Api,
         Config, NoteCounts, Place, Progress, ProjectProgress, Status, Target,
     };
 
@@ -2289,6 +2324,16 @@ mod tests {
         // O que um servidor anterior gravou, já em frase, aparece como veio.
         let old = error_text("dream_no_budget: memory_ai: resposta cortada");
         assert_eq!(old, format!("{} (resposta cortada)", error_text("dream_no_budget")));
+    }
+
+    #[test]
+    fn dropped_items_show_eight_and_count_the_rest() {
+        assert!(dropped_lines(&[]).is_empty());
+        let items: Vec<String> = (0..10).map(|n| format!("Descartada (merge) — motivo {n}")).collect();
+        let few = dropped_lines(&items[..8]);
+        assert_eq!((few[0].clone(), &few[1..]), (t("dream_dropped_title"), &items[..8]));
+        let many = dropped_lines(&items);
+        assert_eq!((&many[1..9], many[9..].to_vec()), (&items[..8], vec![tr_shared("atualizar_e_mais", &[("n", "2")])]));
     }
 
     #[test]

@@ -1507,7 +1507,7 @@ dizendo por quê. `State.dropped` conta essas rodadas por nota e revisão: na 3�
 (`dream_notes_given_up` no log), porque a que o modelo erra sempre era paga toda noite. Só conta o que
 a conferência recusou, não o que saiu pelo teto, pela camada fechada ou pela nota mudada; nota editada
 recomeça a conta, e o Desfazer a devolve com os cursores. Rodada só com recusas não grava síntese; o
-motivo fica em `dropped` no registro da rodada. Nota ilegível ocupa só o ID dela: a promoção usa o
+motivo fica em `dropped` no registro da rodada, e "O que mudou" mostra até 8 por projeto nos dois apps. Nota ilegível ocupa só o ID dela: a promoção usa o
 próximo sufixo. Quando a IA da Memória falha antes, o erro leva `memory_ai:` com `provider`, `cut` ou
 `refused`, e o app traduz (`dream_memory_ai_*`). `GET /api/dream/status` conta as
 pendentes fora da trava, uma vez por mudança do acervo, com teto de 2 s: `new_sessions` nulo é

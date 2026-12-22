@@ -327,6 +327,9 @@ mod tests {
             "cost_usd": 0.2, "places": [{"machine": "notebook", "root": "memory:p1", "dir": null, "before": {"a.md": "x"}, "after": {"a.md": "y"},
             "written": true, "error": null}]}]})).unwrap();
         assert_eq!((detail.projects[0].project.as_str(), detail.projects[0].places[0].written), ("memory:p1", true));
+        assert!(detail.projects[0].dropped.is_empty(), "servidor de antes não manda as recusas");
+        let refused: RunDetail = serde_json::from_value(json!({"projects": [{"project": "memory:p1", "places": [], "dropped": ["Descartada (merge) — motivo"]}]})).unwrap();
+        assert_eq!(refused.projects[0].dropped, ["Descartada (merge) — motivo"]);
 
         let drafts: TeamDrafts = serde_json::from_value(json!({"drafts": [{"project": "p1", "label": "hangar",
             "binding": {"name": "Web", "org": "pmedico", "project": "c1", "hosted": true, "card": "x"},

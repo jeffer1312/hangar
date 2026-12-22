@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Alert } from 'react-native';
 import { Stack, useLocalSearchParams } from 'expo-router';
-import { dreamErrorText, dreamFailure, dreamFileChanges, dreamLastText, dreamUndoFailures, getDreamRun, undoDreamRun, type DreamRun } from '@hangar/core';
+import { dreamDroppedText, dreamErrorText, dreamFailure, dreamFileChanges, dreamLastText, dreamOnlyDropped, dreamUndoFailures, getDreamRun, undoDreamRun, type DreamRun } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { SectionCard } from '../../src/features/config/SectionCard';
@@ -64,8 +64,9 @@ export default function MemoriaRun() {
               before={place.before[change.file] ?? ''} after={place.after[change.file] ?? ''} />),
           ];
         })}
+        {p.dropped?.length ? <PlainRow title={m.dream_dropped_title()} description={dreamDroppedText(p.dropped)} /> : null}
       </SectionCard>)}
-      {undone ? null : <MachineGroup>
+      {undone || dreamOnlyDropped(projects) ? null : <MachineGroup>
         <MachineRow title={m.dream_undo()} danger disabled={d.busy || !dreamer} onPress={undo} />
       </MachineGroup>}
     </> : null}

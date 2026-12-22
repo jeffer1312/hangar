@@ -774,7 +774,12 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
                 return Err("dream_running: uma rodada está em andamento".to_owned());
             }
             let mut results = Vec::new();
-            for record in records.iter().filter(|r| wanted.as_deref().is_none_or(|p| p == r.project)) {
+            // Na rodada inteira, projeto em que ela não gravou nada não tem o que voltar nem é falha.
+            let undoable = |r: &round::RunRecord| match wanted.as_deref() {
+                Some(project) => project == r.project,
+                None => r.places.iter().any(|place| !place.after.is_empty()),
+            };
+            for record in records.iter().filter(|r| undoable(r)) {
                 // As notas que o Desfazer apagou levam o uso junto.
                 let result = load_state(&app)
                     .and_then(|state| private::undo(&app.hangar_dir, memory.generation, record, &state))

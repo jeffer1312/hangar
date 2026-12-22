@@ -621,8 +621,10 @@ fn count_drops(
     let mut next = BTreeMap::new();
     let mut given_up = Vec::new();
     let misjudged = analysis.misjudged();
+    // Resposta recusada que não cita nota lida conta para o lote todo: ele seria pago de novo sem fim.
+    let whole = analysis.refused.is_some() && !sources.keys().any(|id| misjudged.contains(id));
     for (id, read) in sources.iter().filter(|(id, _)| !changed.contains(*id)) {
-        if !analysis.cut.contains(id) || !misjudged.contains(id) {
+        if !whole && !(analysis.cut.contains(id) && misjudged.contains(id)) {
             continue;
         }
         let key = cursor(pid, id);
@@ -830,7 +832,7 @@ async fn review(
                 .map(|note| note.id)
         });
         if !analysis.dropped.is_empty() {
-            tracing::warn!(code = "dream_items_dropped", project = %pid, run = %ctx.run_id, reasons = ?analysis.drop_counts(), "itens da resposta do Sonho ficaram de fora");
+            tracing::warn!(code = "dream_items_dropped", project = %pid, run = %ctx.run_id, reasons = ?analysis.drop_counts(), items = ?analysis.dropped_lines(), "itens da resposta do Sonho ficaram de fora");
         }
         // Depois do último corte: a nota de que se desiste sai de `cut` e conta como lida abaixo.
         let given_up;

@@ -1021,6 +1021,12 @@ fn write_entries(
                 if !store.is_unreadable(&entry_id)? {
                     return Err(error);
                 }
+                tracing::warn!(
+                    code = "memory_review_skipped",
+                    reason = "unreadable",
+                    note = %entry_id,
+                    "a nota que a revisão ia atualizar não pode ser lida"
+                );
                 written.skip("unreadable");
                 continue;
             }

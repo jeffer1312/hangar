@@ -564,6 +564,31 @@ async fn dream_private_a_note_the_model_always_gets_wrong_stops_being_paid_after
     assert!(review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.unwrap().is_none());
 }
 
+#[test]
+fn dream_private_a_refused_reply_that_names_no_read_note_counts_for_the_whole_batch() {
+    let source = |revision| Source { revision, title: "Nota".into(), body: "Corpo.".into(), kind: "note".into(), ..Source::default() };
+    let sources = BTreeMap::from([("notes/a".to_owned(), source(1)), ("notes/b".to_owned(), source(2))]);
+    let refused = || {
+        let mut analysis = Analysis::default();
+        analysis.refused = Some("nenhum item serve".into());
+        analysis
+    };
+    let mut state = State::default();
+    for rounds in 1..DROP_ROUNDS {
+        let mut analysis = refused();
+        let (drops, given_up) = count_drops(&state, "p", &sources, &BTreeSet::new(), &mut analysis);
+        assert!(given_up.is_empty() && analysis.refused.is_some());
+        keep_drops(&mut state, drops);
+        assert_eq!(state.dropped[&cursor("p", "notes/b")], Drops { revision: 2, rounds });
+    }
+    let mut analysis = refused();
+    let (drops, given_up) = count_drops(&state, "p", &sources, &BTreeSet::new(), &mut analysis);
+    assert_eq!(given_up, ["notes/a", "notes/b"]);
+    assert!(analysis.refused.is_none());
+    keep_drops(&mut state, drops);
+    assert!(state.dropped.is_empty());
+}
+
 #[tokio::test]
 async fn dream_private_undo_gives_the_dropped_count_back_with_the_cursors() {
     let _guard = TESTS.lock().await;

@@ -654,7 +654,7 @@ async fn read(
     }
     // A transferência lê o histórico composto, não o arquivo anterior.
     if tail.is_some() && authorized.transfer.is_some() {
-        return Ok(Step::Read(true));
+        return Ok(Step::Read(End::Done));
     }
     let key = authorized.key.clone().ok_or(Error::UnknownProject)?;
     if let Some(job) = pending {
@@ -691,7 +691,7 @@ async fn read(
         // Arquivo anterior apagado não tem mais fim a ler.
         Some(old) if !Path::new(&old.path).try_exists().map_err(Error::from)? => {
             finish(st, &life_key, &old.path).await?;
-            return Ok(Step::Read(true));
+            return Ok(Step::Read(End::Done));
         }
         _ => {}
     }

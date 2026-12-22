@@ -68,7 +68,8 @@ export interface DreamPlace {
   machine: string; root: string; dir: string | null;
   before: Record<string, string>; after: Record<string, string>; written: boolean; error: string | null;
 }
-export interface DreamRunProject { project: string; at: string; cost_usd: number; places: DreamPlace[] }
+/** `dropped`: o que a conferência recusou, com o motivo; servidor de antes não manda. */
+export interface DreamRunProject { project: string; at: string; cost_usd: number; places: DreamPlace[]; dropped?: string[] }
 export interface DreamRun { run_id: string; projects: DreamRunProject[] }
 export interface DreamUndoResult { project: string; machine: string; root: string; ok: boolean; error: string | null }
 export interface DreamProjectPatch { enabled?: boolean; mode?: DreamMode; alias_of?: string }
@@ -342,6 +343,16 @@ export function dreamFileChanges(before: Record<string, string>, after: Record<s
   }
   return out;
 }
+
+const DROPPED_MAX = 8;
+/** As recusas da rodada num projeto, uma por linha; acima do limite, "e mais N". Sem recusa: vazio. */
+export function dreamDroppedText(dropped: string[] = []): string {
+  const rest = dropped.length - DROPPED_MAX;
+  return [...dropped.slice(0, DROPPED_MAX), ...(rest > 0 ? [m.atualizar_e_mais({ n: rest })] : [])].join('\n');
+}
+/** Rodada que só teve recusas não gravou nada: não há o que desfazer. */
+export const dreamOnlyDropped = (projects: DreamRunProject[]) =>
+  projects.some((p) => p.dropped?.length) && !projects.some((p) => p.places.some((place) => place.written));
 
 export const dreamUsd = (value: number) => value.toFixed(2);
 /** Máquinas e conversas novas do projeto; contagem desconhecida não aparece. */
