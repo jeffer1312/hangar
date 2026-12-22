@@ -121,13 +121,12 @@ fn person_wrote(ledger: &Mutex<Ledger>, name: &str, text: &str) {
 /// A sessão fechou de vez.
 pub(crate) fn forget(st: &AppState, name: &str) {
     crate::owner_ask::forget(st, name);
-    crate::groups::child_hold::forget(st, name);
     if let Some(auto) = st.auto_continue.get() { auto.forget(name); }
 }
 
-pub(crate) fn renamed(st: &AppState, old: &str, new: &str) {
+pub(crate) async fn renamed(st: &AppState, old: &str, new: &str) {
     crate::owner_ask::renamed(st, old, new);
-    crate::groups::child_hold::renamed(st, old, new);
+    crate::groups::child_hold::renamed(st, old, new).await;
     if let Some(auto) = st.auto_continue.get() { auto.rename(old, new); }
 }
 

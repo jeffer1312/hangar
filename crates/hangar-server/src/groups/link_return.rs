@@ -1686,8 +1686,7 @@ async fn deliver(st: &AppState, parent: &str, reply: &Reply) -> Sent {
 pub(super) async fn deliver_remote(st: &AppState, message: &MessageContext, server: &str, name: &str, body: &serde_json::Value, automatic: bool) -> Sent {
     let path = format!("/api/sessions/{}/input", super::exit::segment(name));
     let peers = st.peers.with_message_source(message.wire_source());
-    let peers = if automatic { peers.with_child_return() } else { peers };
-    remote_sent(peers.call_unsent(server, reqwest::Method::POST, &path, Some(body)).await)
+    remote_sent(peers.with_child_return(automatic).call_unsent(server, reqwest::Method::POST, &path, Some(body)).await)
 }
 
 fn remote_sent(result: Result<Option<serde_json::Value>, (crate::groups::peers::PeerError, bool)>) -> Sent {

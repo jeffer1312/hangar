@@ -121,7 +121,7 @@ pub(crate) async fn admit(st: &Arc<AppState>, peer: SocketAddr, req: Request, ro
     // Aqui passam todas as rotas de texto, também para a sessão que abre ou dorme.
     let written = matches!(route, WriteRoute::Input | WriteRoute::Steer).then(|| input::parse_input(&bytes)).flatten();
     if route == WriteRoute::Input && let Some(body) = &written
-        && let Some(response) = input::hold_child(st, &name, peer, &parts.headers, body).await { return Err(response); }
+        && let Some(response) = input::hold_child(st, &name, peer, &parts.headers, message, body).await { return Err(response); }
     let text = if route == WriteRoute::QueueEdit { control::parse_queue_text(&bytes) } else { written.map(|body| body.text) };
     let noted_at = crate::state::monitor::wall_now();
     if !owner && let Some(text) = &text { crate::owner_ask::guest_wrote(st, &name, Some(text), noted_at).await; }

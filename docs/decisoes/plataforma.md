@@ -10372,10 +10372,15 @@ conversa e a marca "Esperando você" sumiu enquanto ele respondia. Ele escolheu 
 - **O pai só sabe do andamento da filha depois da resposta.** Aceito pelo dono. `child_status` continua lendo a filha na hora.
 - **Entrega só com prova de que a espera acabou.** Leitura da conversa que falha também apaga a marca das letras: parada sem última
   resposta lida só vale como livre depois de 30 s.
-- **Fim da mãe.** Fechada, fora da lista há 10 min ou com o nome dado a outra conversa, os recados saem e o diário diz. Caída com o
+- **Fim da mãe.** Fechada, fora da lista há 10 min ou com o nome dado a outra sessão, os recados saem e o diário diz. Caída com o
   Reabrir na lista, esperam. Mudou de máquina ou de nome, também fora do Hangar (a conversa é a mesma), seguem atrás dela.
 - **Resposta digitada no terminal** com a mãe trabalhando é procurada na conversa a cada 10 s enquanto houver recado guardado; sem isso
   o pedido só se fecharia quando ela parasse.
+- **O `/clear` não descarta.** O recado entra na conversa nova, como a resposta de filha que chega depois dele. Outra sessão com o
+  nome se reconhece pela conversa e pela vida (`lifecycle_id`) diferentes ao mesmo tempo, no mesmo agente.
+- **Mudar de máquina não leva o pedido do `notify_owner`**, e os recados seguem na hora para o destino. As opções em letras vão na
+  conversa e continuam segurando lá.
+- **Lista indisponível guarda.** Sem saber se a mãe espera, o recado fica, e a entrega confere quando a lista volta.
 - **Convidado não libera.** Mensagem dele na sessão compartilhada não fecha o pedido, que é ao dono, e os recados seguem esperando a
   resposta ou o dispensar.
 - Falha ao gravar entrega na hora e vai ao diário: atropelar a pergunta é menos grave do que perder o recado. Entrega sem

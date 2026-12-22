@@ -698,14 +698,15 @@ fn writer(req: &Request) -> (bool, bool) {
     (!crate::telemetry_routes::guest(req), crate::telemetry_hooks::eligible_request(req))
 }
 
+/// O cabeçalho decide; sem ele (servidor anterior), só o retorno automático ia "Na conversa".
 fn is_automatic_child_return(headers: &HeaderMap, conversation: bool) -> bool {
-    conversation || headers.get("x-hangar-child-return").is_some_and(|v| v == "1")
+    headers.get("x-hangar-child-return").map_or(conversation, |v| v == "1")
 }
 
 /// A resposta ao recado de filha que fica guardado porque a sessão espera o dono; `None` = segue o caminho comum.
-pub(super) async fn hold_child(st: &AppState, name: &str, peer: SocketAddr, headers: &HeaderMap, body: &InputBody) -> Option<Response> {
+pub(super) async fn hold_child(st: &AppState, name: &str, peer: SocketAddr, headers: &HeaderMap, message: MessageContext, body: &InputBody) -> Option<Response> {
     if !json_content_type(headers) { return None; }
-    let (result, _) = crate::groups::child_hold::hold(st, name, &body.text, is_automatic_child_return(headers, body.conversation)).await?;
+    let (result, _) = crate::groups::child_hold::hold(st, name, &body.text, is_automatic_child_return(headers, body.conversation), message.enabled()).await?;
     crate::diag::record(crate::diag::diary_dir(), vec![received_line(name, headers, peer, &body.text, body.steer, &result)], "mensagem recebida");
     let mut response = json_response(result.0, result.1);
     cors(headers, response.headers_mut());
@@ -1063,19 +1064,19 @@ async fn count_queued(st: &AppState, name: &str, key: &str, steer: bool) {
 
 /// Com o id da linha que entrou na fila do ator, quando entrou por ela; a fila da sessão
 /// adormecida não devolve id.
-async fn queue_while_asleep_entry(st: &AppState, name: &str, key: &str, text: &str, steer: bool) -> ((StatusCode, Value), Option<String>) {
+async fn queue_while_asleep_entry(st: &AppState, name: &str, key: &str, text: &str, steer: bool, id: Option<&str>) -> ((StatusCode, Value), Option<String>) {
     let Some(runtime) = st.state.runtime.get() else { return ((StatusCode::SERVICE_UNAVAILABLE, detail_body("runtime_watcher", "o servidor ainda não abriu as sessões", json!({}))), None) };
     // Comando de barra não tem linha na fila: só a vida nova o executa.
     if !queued(text) {
         let error = crate::runtime::gateway::asleep_waking();
         return ((StatusCode::CONFLICT, detail_body(&error.code, &error.message, json!({}))), None);
     }
-    let (answer, entry) = match runtime.queue_asleep(name, key, text).await {
+    let (answer, entry) = match runtime.queue_asleep(name, key, text, id).await {
         Ok(()) => ((StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false})), None),
         // A vida nova já pegou a fila e o acordar ainda confere a subida (a porta segue fechada): o texto entra
         // pela fila do ator dela, uma vez só, e ele o entrega quando ficar pronto.
         Err(error) if error.code == "runtime_lease" => {
-            let id = random_hex(16);
+            let id = id.map_or_else(|| random_hex(16), str::to_owned);
             let row = crate::runtime::queue::Action::Append { text: text.into(), delivered: false, ts: None, pre_transcript: true, entry_id: Some(id.clone()) };
             match runtime.queue_action(name, id.clone(), row).await {
                 Ok(_) => ((StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false})), Some(id)),
@@ -1092,7 +1093,7 @@ async fn queue_while_asleep_entry(st: &AppState, name: &str, key: &str, text: &s
 pub(super) async fn asleep_response(st: &Arc<AppState>, name: &str, key: &str, headers: &HeaderMap, bytes: &Bytes) -> Response {
     let Some(InputBody { text, steer, conversation, .. }) = parse_input(bytes).filter(|_| json_content_type(headers)) else { return invalid_body(headers) };
     let (text, rules_commit) = crate::groups::coord_parent::enrich_child_return(st, name, &text, is_automatic_child_return(headers, conversation)).await;
-    let (status, body) = queue_while_asleep_entry(st, name, key, &text, steer).await.0;
+    let (status, body) = queue_while_asleep_entry(st, name, key, &text, steer, None).await.0;
     if status.is_success() && let Some(commit) = rules_commit { commit.confirm(); }
     let mut response = json_response(status, body);
     cors(headers, response.headers_mut());
@@ -1219,7 +1220,7 @@ async fn queue_bound_input(st:&AppState,runtime:&crate::runtime::gateway::Runtim
         let current=runtime.asleep(name).await.map(|mark|mark.key);
         if current.as_deref()!=Some(key) {drop(held);return bound_life_changed();}
         // O mesmo enfileiramento do `/input`: recusa comando de barra e cai na fila da vida nova que já pegou a dela.
-        let result=queue_while_asleep_entry(st,name,key,text,false).await.0;
+        let result=queue_while_asleep_entry(st,name,key,text,false,None).await.0;
         drop(held);
         return result;
     }
@@ -1271,7 +1272,7 @@ enum Delivery { Queue, Steer, Conversation }
 
 async fn write_input_entry(st: &AppState, name: &str, text: &str, delivery: Delivery) -> ((StatusCode, Value), Option<String>) {
     let automatic = matches!(delivery, Delivery::Conversation);
-    if let Some((answer, id)) = crate::groups::child_hold::hold(st, name, text, automatic).await { return (answer, Some(id)); }
+    if let Some((answer, id)) = crate::groups::child_hold::hold(st, name, text, automatic, MessageContext::current().enabled()).await { return (answer, Some(id)); }
     write_now(st, name, text, delivery, automatic, None).await
 }
 
@@ -1323,7 +1324,7 @@ async fn write_now(st: &AppState, name: &str, text: &str, delivery: Delivery, au
         Write::Busy => (StatusCode::CONFLICT, busy_body()),
         Write::Opening(key) => queue_opening(st, name, &key, text, steer).await,
         Write::Asleep(key) => {
-            let out = queue_while_asleep_entry(st, name, &key, text, steer).await;
+            let out = queue_while_asleep_entry(st, name, &key, text, steer, id).await;
             if out.0.0.is_success() && let Some(commit) = rules_commit { commit.confirm(); }
             return out;
         }
