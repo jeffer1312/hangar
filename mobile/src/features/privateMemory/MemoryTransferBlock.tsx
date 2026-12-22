@@ -239,18 +239,22 @@ function PasteImport({ server, places, onClose, onDone }: { server: Server; plac
     setError('');
     const sent = { markdown, topic };
     const { place } = state;
+    // No Conhecimento o ID da nota leva o tema: o mesmo título noutro tema é outra nota.
+    const target = place === 'conhecimento' ? `${place}/${topic.trim()}` : place;
     const titles = new Set(state.preview.entries.filter((e) => chosen.has(e.id)).map((e) => e.title));
     try {
       const { batch, imported, skipped_notes } = await api.import(source(), state.preview.digest, [...chosen]);
-      const left = (skipped_notes ?? []).map((note): LeftOut => ({ place, label: name, sources: [], note }));
-      // Só o rascunho que entrou inteiro: o que ficou de fora pode não ter outra cópia (importar de novo não duplica), e o
-      // que a pessoa editou enquanto a importação corria fica.
-      if (!left.length && keptGet(draft('markdown'), '') === sent.markdown && keptGet(draft('topic'), '') === sent.topic) keptClear(draft(''));
+      const left = (skipped_notes ?? []).map((note): LeftOut => ({ place: target, label: name, sources: [], note }));
+      const kept = keepLeftOut(keptGet(skippedKey, NONE_LEFT_OUT), left,
+        (x) => !x.sources.length && x.place === target && !!x.note && titles.has(x.note.file));
+      keptSet(skippedKey, kept, NONE_LEFT_OUT);
+      // O rascunho só sai sem nota colada esperando: ele pode ser a única cópia dela, e importar de novo não duplica. O que a
+      // pessoa editou enquanto a importação corria também fica.
+      const waiting = kept.some((items) => items.some((x) => !x.sources.length));
+      if (!waiting && keptGet(draft('markdown'), '') === sent.markdown && keptGet(draft('topic'), '') === sent.topic) keptClear(draft(''));
       else for (const field of PASTE_FLOW) keptClear(draft(field));
       onClose();
       onDone();
-      keptSet<LeftOut[][]>(skippedKey, (was) => keepLeftOut(was, left,
-        (x) => !x.sources.length && x.place === place && !!x.note && titles.has(x.note.file)), NONE_LEFT_OUT);
       toast.notice(m.mobile_memory_imported_in({ n: imported, name }), '', batch ? {
         label: m.mobile_memory_undo(),
         onPress: () => { void undoBatches(server, [{ place, batch }], undoKey, onDone); },

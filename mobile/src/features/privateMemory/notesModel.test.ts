@@ -111,6 +111,17 @@ describe('trazer e levar', () => {
     // `a.md` entrou; `b.md` continua, uma vez só.
     const third = run(second, [web], { imported_notes: 1, projects: [project('web', ['b.md'])] });
     expect(texts(third)).toEqual([said('app/c.md'), said('web/b.md')]);
+
+    // O projeto que não abre vem sem id e só segura as origens dele.
+    const lost = group('perdido', ['.claude'], 1, 0);
+    const mixed = run(first, [web, lost], { imported_notes: 1, projects: [project('web', []),
+      { project_id: '', project_label: 'perdido', imported: 0, skipped: 0, batch: '', error: 'vínculo' }] });
+    expect(texts(mixed)).toEqual([m.mobile_memory_claude_failed({ projects: 'perdido' })]);
+
+    // Cada origem que sumiu tem o seu aviso; a mesma, de novo, não repete.
+    const gone = (was: LeftOut[][], g: MemoryClaudeGroup) => run(was, [g], { imported_notes: 0, projects: [], missing_sources: [g.sources[0].source_id] });
+    expect(gone(gone([], web), app).flat().map((x) => x.sources)).toEqual([['.claude/web'], ['.claude/app']]);
+    expect(gone(gone([], web), web)).toHaveLength(1);
   });
 
   it('desfazer de novo só o lote que falhou ou deixou cópia para trás', () => {

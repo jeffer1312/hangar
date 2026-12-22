@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MemoryPlaces, Server } from '@hangar/core';
+import { memoryPlaceName, type MemoryPlaces, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -154,5 +154,46 @@ describe('Memória › o que ficou de fora e o que não voltou', () => {
     // O texto que não entrou inteiro continua no rascunho.
     await openPaste(back);
     expect(area(back).value).toBe('# Notas');
+  });
+
+  it('no Conhecimento, o mesmo título noutro tema não tira o aviso nem o rascunho', async () => {
+    resetKept();
+    calls.preview.mockResolvedValue({ digest: 'd1', entries: [{ id: 'n1', title: 'Regra' }] });
+    const type = async (input: HTMLTextAreaElement, value: string) => act(async () => {
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const press = async (c: HTMLElement, label: string) => {
+      const target = [...c.querySelectorAll<HTMLButtonElement>('section button')].find((b) => b.textContent === label)!;
+      await act(async () => target.click());
+    };
+    const open = async () => {
+      await unmountAll();
+      const c = await mount();
+      await act(async () => c.querySelector<HTMLButtonElement>(`[aria-label="${m.mobile_memory_paste()}"]`)!.click());
+      await press(c, memoryPlaceName('conhecimento'));
+      return c;
+    };
+    const paste = async (topic: string, skipped: boolean) => {
+      calls.import.mockResolvedValue({ batch: '', imported: skipped ? 0 : 1, skipped_notes: skipped ? [{ source: '', file: 'Regra', reason: 'destination_unreadable' }] : [] });
+      const c = await open();
+      await type(c.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${m.mobile_memory_topic_title()}"]`)!, topic);
+      await type(area(c), '# Regra');
+      await press(c, m.mobile_memory_paste_review());
+      await press(c, m.mobile_memory_paste_import());
+    };
+    const notice = m.memory_claude_skipped_destination_unreadable();
+
+    await paste('git', true);
+    await paste('testes', false);
+    const other = await open();
+    expect(other.textContent).toContain(notice);
+    expect(area(other).value).toBe('# Regra');
+
+    await paste('git', false);
+    const done = await open();
+    expect(calls.import).toHaveBeenCalledTimes(3);
+    expect(done.textContent).not.toContain(notice);
+    expect(area(done).value).toBe('');
   });
 });

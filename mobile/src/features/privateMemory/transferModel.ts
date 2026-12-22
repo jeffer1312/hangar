@@ -13,7 +13,8 @@ export function claudeSummary(groups: readonly MemoryClaudeGroup[]): string {
 }
 
 /** Algo que uma importação deixou de fora: uma nota, uma origem que sumiu ou, sem nenhum dos dois, o projeto. `sources` são
- *  as origens do Claude de onde viria; vazio no Markdown colado. */
+ *  as origens do Claude de onde viria; vazio no Markdown colado. `place` separa itens de mesmo texto: o destino, com o tema no
+ *  Conhecimento, ou a origem que sumiu. */
 export interface LeftOut { place: string; label: string; sources: string[]; note?: MemorySkippedNote; missing?: boolean }
 
 /** O que não entrou, numa frase; vazio quando tudo entrou. */
@@ -30,8 +31,10 @@ const sourceIds = (groups: readonly MemoryClaudeGroup[]) => groups.flatMap((g) =
 /** O que a importação do Claude deixou de fora dos grupos escolhidos. */
 export function claudeLeftOut(result: MemoryClaudeImport, groups: readonly MemoryClaudeGroup[]): LeftOut[] {
   const items = result.projects.flatMap((x): LeftOut[] => {
-    // Camada e projeto sem pasta não têm grupo: a nota pode ter vindo de qualquer origem escolhida.
-    const own = sourceIds(groups.filter((g) => g.project_id === x.project_id));
+    // O projeto que não abriu vem sem id, só com o rótulo das origens dele. Camada não tem grupo: a nota pode ter vindo de
+    // qualquer origem escolhida.
+    const own = x.project_id ? sourceIds(groups.filter((g) => g.project_id === x.project_id))
+      : groups.flatMap((g) => g.sources).filter((s) => s.project_label === x.project_label).map((s) => s.source_id);
     const sources = own.length ? own : sourceIds(groups);
     const item = { place: x.project_id, label: x.project_label, sources };
     return [
@@ -39,7 +42,7 @@ export function claudeLeftOut(result: MemoryClaudeImport, groups: readonly Memor
       ...(x.skipped_notes ?? []).map((note) => ({ ...item, sources: note.source ? [note.source] : sources, note })),
     ];
   });
-  return [...items, ...(result.missing_sources ?? []).map((id) => ({ place: '', label: id, sources: [id], missing: true }))];
+  return [...items, ...(result.missing_sources ?? []).map((id) => ({ place: id, label: id, sources: [id], missing: true }))];
 }
 
 /** Se uma importação do Claude que deixou `left` de fora trouxe o que uma anterior não tinha trazido. */
