@@ -374,11 +374,11 @@ struct Limit { range: Range, hit: Option<f64>, pct: Option<f64> }
 /// Cada semana da conta (a atual e as anteriores) até a primeira leitura em 100%. A hora vem do histórico, que nas
 /// semanas renovadas guarda uma leitura por hora; sem leitura nenhuma a semana vai inteira e a % fica desconhecida.
 /// Com reset dado no meio, a % soma o que foi gasto antes dele, como o uso do trecho, e o 100% que ele zerou não encerra a
-/// semana. `current` são as leituras da atual; `curves[0]` não é usada.
-fn limit_ranges(identity: &str, starts: &[f64], now: f64, current: &[(f64, f64)], curves: &[Vec<(f64, f64)>]) -> Vec<Limit> {
-    starts.iter().enumerate().map(|(k, &from)| {
+/// semana. `current` são as leituras da atual e `past`, as das anteriores.
+fn limit_ranges(identity: &str, starts: &[f64], now: f64, current: &[(f64, f64)], past: &[Vec<(f64, f64)>]) -> Vec<Limit> {
+    let curves = std::iter::once(current).chain(past.iter().map(Vec::as_slice));
+    starts.iter().zip(curves).enumerate().map(|(k, (&from, curve))| {
         let until = if k == 0 { now } else { from + week::WEEK_SECS };
-        let curve = if k == 0 { current } else { curves.get(k).map(Vec::as_slice).unwrap_or_default() };
         let spent = hangar_quota_history::spent(curve);
         let since = hangar_quota_history::resets(curve).last().map_or(from, |r| r.0);
         let hit = curve.iter().position(|p| p.1 >= 100.0 && p.0 >= since && p.0 <= until);
@@ -544,7 +544,7 @@ pub async fn week(
         let current: Vec<Vec<(f64, f64)>> = windows.iter().zip(&series).map(|(w, curves)| with_reading(&curves[0], w.read_ts.unwrap_or(now), w.pct)).collect();
         let resets: Vec<_> = current.iter().map(|curve| hangar_quota_history::resets(curve)).collect();
         let limits: Vec<Limit> = windows.iter().zip(&starts).zip(series.iter().zip(&current))
-            .flat_map(|((w, s), (curves, current))| limit_ranges(&w.identity, s, now, current, curves)).collect();
+            .flat_map(|((w, s), (curves, current))| limit_ranges(&w.identity, s, now, current, &curves[1..])).collect();
         let all: Vec<Range> = ranges.iter().cloned().chain(limits.iter().map(|l| l.range.clone())).collect();
         let local = week_local(&worker, &logins, &asks, &all)?;
         Ok((windows, series, resets, all, limits, local, left))
@@ -856,7 +856,7 @@ mod tests {
             vec![],
             vec![(start - 4.0 * w + 3600.0, 50.0)],
         ];
-        let limits = limit_ranges("claude:/a", &week_starts(start, &[]), now, &with_reading(&curves[0], now, 35.0), &curves);
+        let limits = limit_ranges("claude:/a", &week_starts(start, &[]), now, &with_reading(&curves[0], now, 35.0), &curves[1..]);
         assert_eq!(limits.len(), hangar_quota_history::PAST_WEEKS + 1);
         assert_eq!((limits[0].range.end, limits[0].hit, limits[0].pct), (now, None, Some(35.0)), "semana atual vai até agora, com a % lida agora");
         assert_eq!((limits[1].range.start, limits[1].range.end, limits[1].hit, limits[1].pct), (past, past + 7200.0, Some(past + 7200.0), Some(100.0)));
@@ -871,7 +871,7 @@ mod tests {
         let past = start - w;
         let current = with_reading(&[(start + 60.0, 100.0), (start + 7200.0, 1.0)], start + 7200.0, 20.0);
         assert_eq!(current, vec![(start + 60.0, 100.0), (start + 7200.0, 20.0)], "a leitura de agora vale mais que a guardada no mesmo instante");
-        let curves = vec![vec![], vec![(past + 60.0, 99.0), (past + 120.0, 0.0), (start - 60.0, 40.0)], vec![(past - w + 60.0, 98.0), (past - w + 120.0, 0.0), (past - w + 180.0, 100.0)]];
+        let curves = [vec![(past + 60.0, 99.0), (past + 120.0, 0.0), (start - 60.0, 40.0)], vec![(past - w + 60.0, 98.0), (past - w + 120.0, 0.0), (past - w + 180.0, 100.0)]];
         let limits = limit_ranges("claude:/a", &week_starts(start, &[]), start + 86400.0, &current, &curves);
         assert_eq!((limits[0].hit, limits[0].range.end, limits[0].pct), (None, start + 86400.0, Some(120.0)), "o 100% zerado pelo reset não encerra a semana");
         assert_eq!((limits[1].hit, limits[1].pct), (None, Some(139.0)));

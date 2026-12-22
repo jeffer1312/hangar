@@ -5405,6 +5405,7 @@
   "custos_contas_sub_misto": "in US$ per 1% of the limit: different providers count tokens differently",
   "custos_contas_bateu": "hit 100%",
   "custos_contas_ate_100": "until it hit 100%",
+  "custos_contas_ate_100_soma": "until it hit 100% again, {pct} in total",
   "custos_contas_ate_agora": "so far, at {pct}",
   "custos_contas_semana_inteira": "whole week, reached {pct}",
   "custos_contas_sem_pct": "whole week, no % recorded",

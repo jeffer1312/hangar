@@ -26,8 +26,8 @@ export function WeekLines({ account, now, other, history, label }: { account: Co
   const length = Math.max(1, account.reset_ts - account.inicio_ts);
   const x = (ts: number, start: number) => Math.max(0, Math.min(1, (ts - start) / length)) * width;
   const series = weekSeries(account, now).points;
-  // Com reset dado a semana passa de 100%, e a escala sobe junto.
-  const top = Math.max(100, ...series.map(([, pct]) => pct), ...history.map(([, pct]) => pct));
+  // Com reset dado a semana passa de 100%, e a escala sobe junto; a média não tem curva, só o ponto.
+  const top = Math.max(100, other.pct ?? 0, ...series.map(([, pct]) => pct), ...history.map(([, pct]) => pct));
   const y = (pct: number) => HEIGHT - Math.max(0, pct) / top * HEIGHT;
   const mine = series.map(([ts, pct]) => ({ x: x(ts, account.inicio_ts), y: y(pct) }));
   const theirs = history.length ? [{ x: 0, y: y(0) }, ...history.map(([ts, pct]) => ({ x: x(ts, other.start), y: y(pct) }))] : [];

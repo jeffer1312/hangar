@@ -58,8 +58,7 @@ describe('limite semanal', () => {
     expect(summed.pct).toBe(119);
     expect(summed.history).toEqual([[start + DAY, 60], [start + 3 * DAY, 99]]);
     expect(summedWeek(summed).pct).toBe(119);
-    expect(currentWeek(week, now).pct).toBe(119);
-  });
+    expect(currentWeek(week, now).pct).toBe(119);  });
   it('separa a % por dia, atravessa o reset dado e cala o dia sem leitura', () => {
     // Dia e hora em UTC-3, o fuso em que o relatório separa os dias.
     const at = (day: number, hour: number) => Date.UTC(2026, 11, day, hour + 3) / 1000;
@@ -68,6 +67,9 @@ describe('limite semanal', () => {
     expect([...days]).toEqual([['2026-12-20', 30], ['2026-12-21', 20], ['2026-12-22', 8]]);
     const reset = weekDayPct(week({ lido_ts: at(21, 9), pct: 5, history: [[at(20, 14), 60], [at(21, 0), 90], [at(21, 6), 100], [at(21, 7), 0]] }), at(21, 9));
     expect(reset.get('2026-12-21')).toBe(15);
+    // O servidor já avisou do reset: a soma dele não entra duas vezes.
+    const told = weekDayPct(week({ lido_ts: at(21, 9), pct: 5, history: [[at(20, 14), 60], [at(21, 0), 90], [at(21, 6), 100], [at(21, 7), 0]], resets: [[at(21, 7), 100, 0]] }), at(21, 9));
+    expect(told.get('2026-12-21')).toBe(15);
     const off = weekDayPct(week({ lido_ts: at(22, 6), pct: 50, history: [[at(20, 14), 20], [at(21, 0), 30]] }), at(22, 6));
     expect([...off.keys()]).toEqual(['2026-12-20']);
     // O provedor baixou o número sem zerar a cota: só os 2 pontos de depois são gasto.

@@ -91,7 +91,8 @@ const REPORT_OFFSET = -3 * 3600;
 
 /** Quantos pontos da cota foram em cada dia do relatório (`AAAA-MM-DD`); dia sem leitura perto de uma das pontas fica de
  *  fora. Mesma conta de `day_shares` no desktop nativo. */
-export function weekDayPct(account: CostsWeekAccount, now: number): Map<string, number> {
+export function weekDayPct(raw: CostsWeekAccount, now: number): Map<string, number> {
+  const account = summedWeek(raw);
   const start = account.inicio_ts;
   const read = account.lido_ts ?? now;
   const points: [number, number][] = [[start, 0], ...(account.history ?? []).filter(([ts]) => ts > start && ts < read), [read, account.pct]];

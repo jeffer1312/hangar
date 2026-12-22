@@ -38,7 +38,7 @@ export function LimitAccountRow({ row, week, color, show, percent, index }: { ro
   const name = weekAccountName(row.account);
   const tag = row.hit !== null ? { text: m.custos_contas_bateu(), color: bad }
     : row.point.pct !== null ? { text: pct(row.point.pct), color: row.point.pct >= 90 ? bad : warn } : null;
-  const reach = row.hit !== null ? m.custos_contas_ate_100()
+  const reach = row.hit !== null ? row.point.pct !== null && row.point.pct > 100 ? m.custos_contas_ate_100_soma({ pct: pct(row.point.pct) }) : m.custos_contas_ate_100()
     : row.point.pct === null ? m.custos_contas_sem_pct()
       : week === 0 ? m.custos_contas_ate_agora({ pct: pct(row.point.pct) }) : m.custos_contas_semana_inteira({ pct: pct(row.point.pct) });
   const until = week === 0 && row.hit === null ? m.custos_contas_agora() : dayAndTime(row.point.end);

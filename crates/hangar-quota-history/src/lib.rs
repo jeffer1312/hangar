@@ -99,20 +99,22 @@ pub fn spent(series: &[(f64, f64)]) -> Vec<(f64, f64)> {
     series.iter().map(|&(ts, pct)| (ts, pct + given.iter().filter(|r| r.0 <= ts).map(|r| r.1).sum::<f64>())).collect()
 }
 
-/// Semana renovada fica com a primeira leitura de cada hora, com a primeira de 100%, que marca quando a conta travou, e
-/// com a última antes de um reset dado e a que o mostra, senão a soma da semana perderia o fim do trecho.
+/// Semana renovada fica com a primeira leitura de cada hora, com a primeira de 100% de cada trecho entre resets dados, que
+/// marca quando a conta travou, e com a última antes de um reset e a que o mostra, senão a soma perderia o fim do trecho.
 fn thin(points: &mut Vec<[f64; 3]>, now: f64) {
     let mut last: Option<(f64, f64)> = None;
     let mut hit: Option<f64> = None;
-    let edges: Vec<f64> = points.windows(2)
+    let given: Vec<(f64, f64)> = points.windows(2)
         .filter(|p| (p[0][2] - p[1][2]).abs() < SAME_WINDOW_SECS && zeroed(p[0][1], p[1][1]))
-        .flat_map(|p| [p[0][0], p[1][0]]).collect();
+        .map(|p| (p[0][0], p[1][0])).collect();
     points.retain(|p| {
         if p[2] > now { return true; }
+        if given.iter().any(|g| g.1 == p[0]) { hit = None; }
+        let edge = given.iter().any(|g| g.0 == p[0] || g.1 == p[0]);
         let first_hit = p[1] >= 100.0 && !hit.is_some_and(|w| (w - p[2]).abs() < SAME_WINDOW_SECS);
         if first_hit { hit = Some(p[2]); }
         let slot = (p[2], (p[0] / 3600.0).floor());
-        if !first_hit && !edges.contains(&p[0]) && last.is_some_and(|l| (l.0 - slot.0).abs() < SAME_WINDOW_SECS && l.1 == slot.1) { return false; }
+        if !first_hit && !edge && last.is_some_and(|l| (l.0 - slot.0).abs() < SAME_WINDOW_SECS && l.1 == slot.1) { return false; }
         last = Some(slot);
         true
     });
@@ -222,10 +224,10 @@ mod tests {
     fn a_renewed_week_keeps_both_sides_of_a_given_reset() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("quota-history.json");
-        let readings: Vec<_> = [(0.0, 80.0), (1200.0, 90.0), (2400.0, 99.0), (3000.0, 0.0), (3300.0, 1.0)].iter()
+        let readings: Vec<_> = [(0.0, 80.0), (1200.0, 90.0), (2400.0, 100.0), (3000.0, 0.0), (3300.0, 1.0), (7200.0, 98.0), (7800.0, 100.0), (8400.0, 100.0)].iter()
             .map(|&(ts, pct)| ("claude:/a".to_owned(), ts, pct, 9000.0)).collect();
         record(&file, &readings, 9001.0).unwrap();
-        let kept = vec![(0.0, 80.0), (2400.0, 99.0), (3000.0, 0.0)];
+        let kept = vec![(0.0, 80.0), (2400.0, 100.0), (3000.0, 0.0), (7200.0, 98.0), (7800.0, 100.0)];
         let series = || History::load(&file).unwrap().series(&["claude:/a".into()], 9000.0);
         assert_eq!(series(), kept);
         record(&file, &[], 9002.0).unwrap();

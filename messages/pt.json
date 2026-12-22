@@ -5405,6 +5405,7 @@
   "custos_contas_sub_misto": "em US$ por 1% do limite: provedores diferentes contam tokens de jeitos diferentes",
   "custos_contas_bateu": "bateu 100%",
   "custos_contas_ate_100": "até bater 100%",
+  "custos_contas_ate_100_soma": "até bater 100% de novo, {pct} ao todo",
   "custos_contas_ate_agora": "até agora, em {pct}",
   "custos_contas_semana_inteira": "semana inteira, chegou a {pct}",
   "custos_contas_sem_pct": "semana inteira, sem a % guardada",

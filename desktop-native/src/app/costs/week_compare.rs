@@ -33,15 +33,18 @@ fn weeks(a: &Value) -> Vec<Point> {
     a["comparar"]["semanas"].as_array().into_iter().flatten().map(|w| Point::of(w, w["pct"].as_f64(), curve(&w["history"]))).collect()
 }
 
+/// A soma da % de antes de cada reset dado até `ts`: com ela a % mede o mesmo trecho que o uso da semana.
+pub(super) fn before_resets(a: &Value, ts: f64) -> f64 {
+    curve(&a["resets"]).iter().filter(|r| r.0 <= ts).map(|r| r.1).sum()
+}
+
 fn current(a: &Value, now: f64) -> Point {
     let start = a["inicio_ts"].as_f64().unwrap_or(0.);
     let pct = a["pct"].as_f64().unwrap_or(0.);
     let read = a["lido_ts"].as_f64().filter(|t| *t > 0.).unwrap_or(now);
     let mut points: Vec<(f64, f64)> = curve(&a["history"]).into_iter().filter(|p| p.0 >= start && p.0 < read).collect();
     points.push((read, pct));
-    // Com reset dado, a semana soma o antes e o depois, como o uso dela.
-    let given = curve(&a["resets"]);
-    for p in &mut points { p.1 += given.iter().filter(|r| r.0 <= p.0).map(|r| r.1).sum::<f64>(); }
+    for p in &mut points { p.1 += before_resets(a, p.0); }
     let mut out = Point::of(&json!({"uso": a["comparar"]["atual"], "inicio_ts": start, "ate_ts": now}), points.last().map(|p| p.1), points);
     out.end = now;
     out
@@ -274,8 +277,9 @@ impl Hangar {
         let mine: Vec<(f64, f64)> = std::iter::once((0., 0.)).chain(cur.curve.iter().map(|(t, p)| (fx(*t, start), *p))).collect();
         let theirs: Vec<(f64, f64)> = if other.curve.is_empty() { Vec::new() }
             else { std::iter::once((0., 0.)).chain(other.curve.iter().map(|(t, p)| (fx(*t, other.start), *p))).collect() };
-        // Com reset dado a semana passa de 100%, e a escala sobe junto.
-        let top = mine.iter().chain(&theirs).fold(100., |top: f64, p| top.max(p.1));
+        let other_at = pct_at(&other.curve, other.start, other.end).or(other.pct);
+        // Com reset dado a semana passa de 100%, e a escala sobe junto; a média não tem curva, só o ponto.
+        let top = mine.iter().chain(&theirs).fold(other_at.unwrap_or(0.).max(100.), |top: f64, p| top.max(p.1));
         let bounds = self.costs.wk_chart.clone();
         let plot = move |t: f32| {
             let (mine, theirs, bounds) = (mine.clone(), theirs.clone(), bounds.clone());
@@ -322,7 +326,6 @@ impl Hangar {
             .child(div().absolute().left(px(8.)).top(px(if below { 6. } else { -18. })).text_size(px(12.)).font_weight(FontWeight::MEDIUM)
                 .text_color(ink).whitespace_nowrap().child(text));
         let cur_pct = cur.pct.unwrap_or(0.);
-        let other_at = pct_at(&other.curve, other.start, other.end).or(other.pct);
         let grid = [0., 25., 50., 75., 100.];
         let hover = self.costs.wk_hover.map(|hx| {
             let ts_mine = start + hx as f64 * span;

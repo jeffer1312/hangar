@@ -95,8 +95,7 @@ impl Week {
         let key = a["id"].as_str().unwrap_or_default().to_owned();
         let history = week_compare::curve(&a["history"]);
         let color = if pct >= 80. { theme::danger() } else if pct >= 50. { theme::warning() } else { theme::success() };
-        let given = week_compare::curve(&a["resets"]);
-        let spent = pct + given.iter().map(|r| r.1).sum::<f64>();
+        let spent = pct + week_compare::before_resets(a, f64::INFINITY);
         // Com reset dado, o ritmo conta da primeira leitura depois dele, que pode já trazer uso.
         let since = a["resets"].as_array().and_then(|l| l.last()).map_or((start, 0.), |r| (f(&r[0]), f(&r[2])));
         Week { key, pct, spent, start, reset, read, now, history, pace: pace(pct, since, read, now, reset), color }
