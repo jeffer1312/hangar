@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import Animated, { FadeIn, LinearTransition, useReducedMotion } from 'react-native-reanimated';
 import { useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 import {
@@ -12,21 +11,21 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { Toggle, usePalette } from '../assistant/AssistantPageParts';
-import type { useDream } from '../dream/useDream';
-import { SearchBox, Seg, Switch } from './pageParts';
+import type { Dream } from '../dream/useDream';
+import { ChoiceSheet, useSheet } from './MemorySheets';
+import { Foot, Group, LinkRow, SearchBox, Seg, StateRow, Switch } from './pageParts';
 
-type Dream = ReturnType<typeof useDream>;
 type NewProjects = Pick<DreamConfigPatch, 'new_projects_enabled' | 'new_projects_mode'>;
-const modeOptions = () => DREAM_MODES.map((v) => ({ v, label: dreamModeLabel(v) }));
+type Payer = { of: 'all' } | { of: 'new' } | { of: 'one'; project: DreamProject };
 const FILTERS: readonly DreamFilter[] = ['all', 'on', 'off'];
 const filterLabel = (f: DreamFilter) => (f === 'on' ? m.mobile_memory_dream_filter_on() : f === 'off' ? m.mobile_memory_dream_filter_off()
   : m.mobile_memory_dream_filter_all());
 
-/** "Projetos que sonham": todos de uma vez, projetos novos, busca, filtro e a lista em páginas, cada um com quem paga e o interruptor. */
+/** Os projetos que sonham: todos de uma vez, projetos novos, busca, filtro e a lista em páginas, cada um com quem paga e o interruptor. */
 export function DreamProjectsBlock({ d }: { d: Dream }) {
   const router = useRouter();
   const p = usePalette();
-  const reduced = useReducedMotion();
+  const payer = useSheet<Payer>();
   const [filter, setFilter] = useState<DreamFilter>('all');
   const [query, setQuery] = useState('');
   const [shown, setShown] = useState(DREAM_FIRST_PAGE);
@@ -126,73 +125,89 @@ export function DreamProjectsBlock({ d }: { d: Dream }) {
   // Servidor sem os campos de projetos novos: a linha não aparece. Sem projeto ainda, só ela e a dica.
   const hasNew = typeof config.new_projects_enabled === 'boolean';
   const hasProjects = status.projects.length > 0;
-  if (!hasNew && !hasProjects) return null;
+  if (!hasNew && !hasProjects) return <StateRow text={m.mobile_memory_dream_empty_on()} />;
   const newOn = newDraft?.new_projects_enabled ?? config.new_projects_enabled;
   const newMode = newDraft?.new_projects_mode ?? config.new_projects_mode ?? 'key';
   const page = visible.slice(0, shown);
   const rest = visible.length - page.length;
   const live = d.progress ?? d.finished;
+  // O servidor recusa qualquer mudança nos projetos enquanto a rodada anda.
+  const running = !!status.running || !!d.progress;
+  const allTitle = !filtered ? m.mobile_memory_dream_all_title() : visible.length === 1 ? m.mobile_memory_dream_all_filtered_one()
+    : m.mobile_memory_dream_all_filtered({ n: visible.length });
+  const picking = payer.value;
+  const picked = !picking ? null : picking.of === 'all' ? { title: allTitle, mode: all.mode, pick: (mode: DreamMode) => change(ids, { mode }, dreamDoneText({ mode }, ids.length)) }
+    : picking.of === 'new' ? { title: m.mobile_memory_dream_new_title(), mode: newMode, pick: (mode: DreamMode) => changeNew({ new_projects_mode: mode }) }
+    : { title: picking.project.name, mode: projects.find((x) => x.id === picking.project.id)?.mode ?? null,
+      pick: (mode: DreamMode) => change([picking.project.id], { mode }) };
 
   return (
     <View style={styles.block}>
-      {hasProjects ? <View style={[styles.card, { backgroundColor: p.s2, borderColor: p.line }]}>
-        <View style={styles.cardTexts}>
-          <Text style={[styles.cardTitle, { color: p.ink }]}>{!filtered ? m.mobile_memory_dream_all_title() : visible.length === 1 ? m.mobile_memory_dream_all_filtered_one()
-            : m.mobile_memory_dream_all_filtered({ n: visible.length })}</Text>
-          <Text style={[styles.cardSub, { color: p.ter }]}>{m.mobile_memory_dream_all_sub({ on: all.on, total: all.total })}</Text>
-        </View>
-        <Seg compact options={modeOptions()} value={all.mode} label={m.dream_mode()} disabled={!ids.length}
-          onChange={(mode) => change(ids, { mode }, dreamDoneText({ mode }, ids.length))} />
-        <Toggle large value={all.checked === true} mixed={all.checked === 'mixed'} label={m.mobile_memory_dream_all_switch()} disabled={!ids.length}
-          onChange={(enabled) => change(ids, { enabled }, dreamDoneText({ enabled }, ids.length))} />
-      </View> : null}
-      {hasNew ? <View style={[styles.card, { backgroundColor: p.s2, borderColor: p.line }]}>
-        <View style={styles.cardTexts}>
-          <Text style={[styles.cardTitle, { color: p.ink }]}>{m.mobile_memory_dream_new_title()}</Text>
-          <Text style={[styles.cardSub, { color: p.ter }]}>{newDreamProjectsText(!!newOn, newMode)}</Text>
-        </View>
-        <Seg compact options={modeOptions()} value={newMode} label={m.dream_mode()} onChange={(mode) => changeNew({ new_projects_mode: mode })} />
-        <Switch value={!!newOn} label={m.mobile_memory_dream_new_switch()} onChange={(on) => changeNew({ new_projects_enabled: on })} />
-      </View> : null}
-      <View style={styles.hint}>
-        <Icon name="Info" size={14} color={p.ter} />
-        <Text style={[styles.hintText, { color: p.sub }]}>
-          {boldParts(m.mobile_memory_dream_pay_hint()).map((part, i) => (part.bold
-            ? <Text key={i} style={[styles.bold, { color: p.ink }]}>{part.text}</Text> : part.text))}
-        </Text>
-      </View>
+      {running ? <Foot>{m.mobile_memory_dream_running_note()}</Foot> : null}
+      <Group plain>
+        {hasProjects ? <View style={styles.row}>
+          <View style={styles.rowTexts}>
+            <Text style={[styles.rowName, { color: p.ink }]}>{allTitle}</Text>
+            <Text style={[styles.rowLine, { color: p.ter }]}>{m.mobile_memory_dream_all_sub({ on: all.on, total: all.total })}</Text>
+          </View>
+          <PayPill mode={all.mode} disabled={!ids.length || running} onPress={() => payer.show({ of: 'all' })} />
+          <Toggle large value={all.checked === true} mixed={all.checked === 'mixed'} label={m.mobile_memory_dream_all_switch()} disabled={!ids.length || running}
+            onChange={(enabled) => change(ids, { enabled }, dreamDoneText({ enabled }, ids.length))} />
+        </View> : null}
+        {hasNew ? <View style={styles.row}>
+          <View style={styles.rowTexts}>
+            <Text style={[styles.rowName, { color: p.ink }]}>{m.mobile_memory_dream_new_title()}</Text>
+            <Text style={[styles.rowLine, { color: p.ter }]}>{newDreamProjectsText(!!newOn)}</Text>
+          </View>
+          <PayPill name={m.mobile_memory_dream_new_title()} mode={newMode} disabled={running} onPress={() => payer.show({ of: 'new' })} />
+          <Switch value={!!newOn} label={m.mobile_memory_dream_new_switch()} disabled={running} onChange={(on) => changeNew({ new_projects_enabled: on })} />
+        </View> : null}
+      </Group>
+      <Foot>{boldParts(m.mobile_memory_dream_pay_hint()).map((part, i) => (part.bold
+        ? <Text key={i} style={[styles.bold, { color: p.ink }]}>{part.text}</Text> : part.text))}</Foot>
       {hasProjects ? <>
         <SearchBox value={query} onChange={(text) => { setQuery(text); setShown(DREAM_FIRST_PAGE); }} placeholder={m.mobile_memory_dream_filter()} />
         <Seg options={FILTERS.map((v) => ({ v, label: filterLabel(v) }))} value={filter} label={m.mobile_memory_dream_filter()}
           onChange={(v) => { setFilter(v); setShown(DREAM_FIRST_PAGE); }} />
-        {page.length ? <View style={[styles.list, { backgroundColor: p.s1 }]}>
-          {page.map((x, i) => {
+        {page.length ? <Group plain>
+          {page.map((x) => {
             const row = dreamRowState(live, x.id);
             // Com a rodada no ar (ou recém-acabada), a linha diz o que o sonho está fazendo com o projeto.
             const line = row ? row.text : x.last_error ? dreamErrorText(x.last_error)
               : x.enabled && !x.last_dream_at ? m.mobile_memory_dream_next_night() : dreamLastText(x.last_dream_at, x.last_cost_usd);
             const error = row?.tone === 'error' || (!row && !!x.last_error);
-            return <Animated.View key={x.id} entering={reduced ? undefined : FadeIn.duration(180)} layout={reduced ? undefined : LinearTransition.duration(200)}>
-              {i > 0 ? <View style={[styles.divider, { backgroundColor: p.line }]} /> : null}
-              <ProjectRow project={x} path={shared.has(x.name) && x.path ? tildePath(x.path) : ''} line={line} error={error}
-                onOpen={() => router.push({ pathname: '/config/memoria-project', params: { id: x.id } } as never)}
-                onMode={(mode) => change([x.id], { mode })} onEnabled={(enabled) => change([x.id], { enabled })} />
-            </Animated.View>;
+            return <ProjectRow key={x.id} project={x} path={shared.has(x.name) && x.path ? tildePath(x.path) : ''} line={line} error={error} locked={running}
+              onOpen={() => router.push({ pathname: '/config/memoria-project', params: { id: x.id } } as never)}
+              onPay={() => payer.show({ of: 'one', project: x })} onEnabled={(enabled) => change([x.id], { enabled })} />;
           })}
-        </View> : <Text style={[styles.empty, { color: p.ter }]}>{m.mobile_memory_dream_empty()}</Text>}
-        {rest > 0 ? <Pressable onPress={() => { haptic.selection(); setShown((n) => n + DREAM_MORE_PAGE); }} accessibilityRole="button"
-          accessibilityLabel={m.mobile_memory_dream_more({ n: rest })}
-          style={({ pressed }) => [styles.more, { borderColor: pressed ? p.sub : p.line2, backgroundColor: pressed ? p.s2 : 'transparent' }]}>
-          <Text style={[styles.moreText, { color: p.sub }]}>{m.mobile_memory_dream_more({ n: rest })}</Text>
-        </Pressable> : null}
+          {rest > 0 ? <LinkRow label={m.mobile_memory_dream_more({ n: rest })} onPress={() => setShown((n) => n + DREAM_MORE_PAGE)} /> : null}
+        </Group> : <Text style={[styles.empty, { color: p.ter }]}>{filter === 'on' && !query.trim() ? m.mobile_memory_dream_empty_on() : m.mobile_memory_dream_empty()}</Text>}
       </> : null}
+      {picked ? <ChoiceSheet open={payer.open} onClose={payer.close} onGone={payer.gone} title={`${m.dream_mode()}: ${picked.title}`}
+        options={DREAM_MODES.map((mode) => ({ id: mode, title: dreamModeLabel(mode), selected: mode === picked.mode,
+          subtitle: mode === 'account' ? m.mobile_memory_pay_subscription_hint() : m.mobile_memory_pay_api_hint() }))}
+        onPick={(mode) => picked.pick(mode as DreamMode)} /> : null}
     </View>
   );
 }
 
+/** Quem paga: a pílula mostra a escolha e abre a folha para trocar. Sem `mode`, os projetos estão de jeitos diferentes. */
+function PayPill({ name, mode, disabled, onPress }: { name?: string; mode: DreamMode | null; disabled: boolean; onPress: () => void }) {
+  const p = usePalette();
+  const value = mode ? dreamModeLabel(mode) : m.mobile_memory_pay_mixed();
+  return (
+    <Pressable onPress={() => { haptic.selection(); onPress(); }} disabled={disabled} hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+      accessibilityRole="button" accessibilityLabel={[name, `${m.dream_mode()}: ${value}`].filter(Boolean).join('. ')} accessibilityState={{ disabled }}
+      style={({ pressed }) => [styles.pay, { backgroundColor: pressed ? p.s3 : p.s2 }, disabled && styles.off]}>
+      <Text style={[styles.payText, { color: p.sub }]} numberOfLines={1}>{value}</Text>
+      <Icon name="ChevronDown" size={12} color={p.ter} />
+    </Pressable>
+  );
+}
+
 /** Linha do projeto: nome (abre a tela dele), a pasta quando o nome se repete, o último sonho, quem paga e o interruptor. */
-function ProjectRow({ project, path, line, error, onOpen, onMode, onEnabled }: {
-  project: DreamProject; path: string; line: string; error: boolean; onOpen: () => void; onMode: (mode: DreamMode) => void; onEnabled: (on: boolean) => void;
+function ProjectRow({ project, path, line, error, locked, onOpen, onPay, onEnabled }: {
+  project: DreamProject; path: string; line: string; error: boolean; locked: boolean; onOpen: () => void; onPay: () => void; onEnabled: (on: boolean) => void;
 }) {
   const p = usePalette();
   return (
@@ -203,30 +218,22 @@ function ProjectRow({ project, path, line, error, onOpen, onMode, onEnabled }: {
         {path ? <Text style={[styles.rowPath, { color: p.ter }]} numberOfLines={1} ellipsizeMode="head">{path}</Text> : null}
         <Text style={[styles.rowLine, { color: error ? p.danger : p.ter }]} numberOfLines={2}>{line}</Text>
       </Pressable>
-      <Seg compact options={modeOptions()} value={project.mode} label={`${project.name}: ${m.dream_mode()}`} onChange={onMode} />
-      <Toggle value={project.enabled} label={project.name} onChange={onEnabled} />
+      <PayPill name={project.name} mode={project.mode} disabled={locked} onPress={onPay} />
+      <Toggle large value={project.enabled} label={project.name} disabled={locked} onChange={onEnabled} />
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  block: { gap: theme.base.space[2], marginTop: theme.base.space[2] },
-  card: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingVertical: theme.base.space[2], paddingHorizontal: theme.base.space[3],
-    borderRadius: theme.base.radius.md, borderWidth: 1 },
-  cardTexts: { flex: 1, minWidth: 0 },
-  cardTitle: { fontSize: theme.base.text.sm },
-  cardSub: { fontSize: theme.base.text.xs, marginTop: 1, lineHeight: 17 },
-  hint: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.base.space[2], paddingHorizontal: theme.base.space[1], paddingTop: theme.base.space[0.5] },
-  hintText: { flex: 1, fontSize: theme.base.text.xs, lineHeight: 18 },
+  block: { gap: theme.base.space[2] },
   bold: { fontWeight: theme.base.weight.medium },
-  list: { borderRadius: theme.base.radius.md, overflow: 'hidden' },
-  divider: { height: StyleSheet.hairlineWidth * 2, marginLeft: theme.base.space[3] },
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingVertical: theme.base.space[2], paddingHorizontal: theme.base.space[3], minHeight: 56 },
   rowTexts: { flex: 1, minWidth: 0, minHeight: 44, justifyContent: 'center' },
   rowName: { fontSize: theme.base.text.sm },
   rowPath: { fontSize: theme.base.text.xxs, fontFamily: theme.base.fontMono, marginTop: 1 },
-  rowLine: { fontSize: theme.base.text.xs, marginTop: 1 },
+  rowLine: { fontSize: theme.base.text.xs, marginTop: 1, lineHeight: 17 },
+  pay: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], minHeight: 32, paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.full },
+  payText: { fontSize: theme.base.text.xs },
+  off: { opacity: 0.45 },
   empty: { fontSize: theme.base.text.xs, textAlign: 'center', paddingVertical: theme.base.space[4] },
-  more: { minHeight: 44, borderRadius: theme.base.radius.md, borderWidth: 1, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center' },
-  moreText: { fontSize: theme.base.text.sm },
 }));

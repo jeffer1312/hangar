@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
-import Animated, { useAnimatedScrollHandler, useSharedValue } from 'react-native-reanimated';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { Stack, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Screen } from '../../../src/ui/Screen';
@@ -14,6 +13,7 @@ import { useDocsEntry } from '../../../src/features/updates/docs';
 import { useBenchAvailable } from '../../../src/features/bench/benchFeed';
 import { useWhatsAppSeen } from '../../../src/features/config/whatsappSeen';
 import { TourAnchor, TourHidden } from '../../../src/features/tour/TourAnchor';
+import { usePageScroll } from '../../../src/features/tour/usePageScroll';
 import { useSettingsColors } from '../../../src/features/config/colors';
 import {
   STATUS_ROUTE,
@@ -28,8 +28,7 @@ import {
 } from '../../../src/features/config/settingsCatalog';
 import { useSettingsRecents } from '../../../src/features/config/settingsRecents';
 import { SettingsCard, SettingsPageRow } from '../../../src/features/config/SettingsMenu';
-import { SettingsCompactHeaderTitle, SettingsViewingHeader } from '../../../src/features/config/SettingsViewingHeader';
-import { SETTINGS_TOP_BAR_HEIGHT, SettingsTopBar, useActiveSettingsServer } from '../../../src/features/config/SettingsTopBar';
+import { SettingsHeaderAction, SettingsHeaderTitle, useActiveSettingsServer } from '../../../src/features/config/SettingsHeader';
 import { SettingsServerSheet } from '../../../src/features/config/SettingsServerSheet';
 import { SettingsSearchLayer } from '../../../src/features/config/SettingsSearchLayer';
 
@@ -37,29 +36,19 @@ export default function ConfigGroupScreen() {
   useEffect(() => useSessions.getState().retain(), []);
   const { id } = useLocalSearchParams<{ id?: string }>();
   const router = useRouter();
-  const navigation = useNavigation();
   const focused = useIsFocused();
   const headerHeight = useHeaderHeight();
   const insets = useSafeAreaInsets();
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const scrollY = useSharedValue(0);
+  const scroll = useRef<ScrollView>(null);
+  const page = usePageScroll({ focused, header: headerHeight, scrollTo: (y, animated) => scroll.current?.scrollTo({ y, animated }) });
 
-  const [barHeight, setBarHeight] = useState(SETTINGS_TOP_BAR_HEIGHT);
   const [searchOpen, setSearchOpen] = useState(false);
   const [serverSheetOpen, setServerSheetOpen] = useState(false);
 
   const groupId = isGroupId(id) ? id : null;
   const title = groupId ? headings[groupId]() : m.config_modal_titulo();
-
-  const renderHeaderTitle = useCallback(
-    () => <SettingsCompactHeaderTitle title={title} scrollY={scrollY} />,
-    [scrollY, title],
-  );
-
-  useLayoutEffect(() => {
-    navigation?.setOptions?.({ title, headerTitle: groupId ? renderHeaderTitle : undefined });
-  }, [groupId, navigation, renderHeaderTitle, title]);
 
   const activeServer = useServers((s) => s.active());
   const docs = useDocsEntry(activeServer);
@@ -74,12 +63,6 @@ export default function ConfigGroupScreen() {
     if (!server?.canSwitch && serverSheetOpen) setServerSheetOpen(false);
   }, [server?.canSwitch, serverSheetOpen]);
   const statusDot = server?.offline ? { color: theme.tokens.status.error, label: m.status_dot_down() } : undefined;
-
-  const onScroll = useAnimatedScrollHandler({
-    onScroll: (event) => {
-      scrollY.value = event.contentOffset.y;
-    },
-  });
 
   function openPage(entry: SettingsPageEntry) {
     useSettingsRecents.getState().record(entry.page);
@@ -104,6 +87,7 @@ export default function ConfigGroupScreen() {
   if (!groupId) {
     return (
       <Screen edges={['left', 'right', 'bottom']}>
+        <Stack.Screen options={{ title }} />
         <View style={[styles.missing, { paddingTop: headerHeight + theme.base.space[6] }]}>
           <Text style={[styles.missingText, { color: c.muted }]}>{m.native_settings_search_none()}</Text>
           <Pressable onPress={() => router.back()} accessibilityRole="button" style={styles.missingBtn}>
@@ -114,24 +98,27 @@ export default function ConfigGroupScreen() {
     );
   }
 
-  const countText = m.native_settings_count_pages({ n: String(pages.length) });
-  const headerMeta = server ? `${server.label} · ${countText}` : countText;
-
   return (
     <Screen edges={['left', 'right']}>
+      <Stack.Screen options={{
+        title,
+        headerTitle: () => <SettingsHeaderTitle title={title} server={server} onOpenServer={openServerSheet} />,
+        headerRight: () => <SettingsHeaderAction icon="Search" label={m.native_settings_search()} onPress={openSearch} />,
+      }} />
       <TourHidden.Provider value={searchOpen || serverSheetOpen}>
-        <Animated.ScrollView
+        <ScrollView
+          ref={scroll}
           style={styles.scroll}
           contentContainerStyle={[
             styles.content,
-            { paddingTop: headerHeight + barHeight, paddingBottom: insets.bottom + theme.base.space[6] },
+            { paddingTop: headerHeight + theme.base.space[3], paddingBottom: insets.bottom + theme.base.space[6] },
           ]}
           contentInsetAdjustmentBehavior="never"
-          onScroll={onScroll}
-          scrollEventThrottle={16}
+          onScroll={page.onScroll}
+          onContentSizeChange={page.onContentSizeChange}
+          scrollEventThrottle={100}
           keyboardShouldPersistTaps="handled"
         >
-          <SettingsViewingHeader title={title} meta={headerMeta} dotColor={server?.color} scrollY={scrollY} />
           <SettingsCard>
             {pages.map((entry, index) => {
               const subtitle = pageScopeSubtitle(entry.scope, server?.label);
@@ -160,16 +147,9 @@ export default function ConfigGroupScreen() {
                 : row;
             })}
           </SettingsCard>
-        </Animated.ScrollView>
+        </ScrollView>
       </TourHidden.Provider>
 
-      <SettingsTopBar
-        server={server}
-        topOffset={headerHeight}
-        onHeightChange={(h) => setBarHeight((prev) => (prev === h ? prev : h))}
-        onOpenSearch={openSearch}
-        onOpenServer={openServerSheet}
-      />
       <SettingsServerSheet open={serverSheetOpen && Boolean(server?.canSwitch)} onClose={() => setServerSheetOpen(false)} />
       <SettingsSearchLayer open={searchOpen} available={available} onClose={() => setSearchOpen(false)} onSelect={openFromSearch} />
     </Screen>

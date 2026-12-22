@@ -263,7 +263,7 @@ export default function SharedConfig() {
   if (own.length < 2) {
     return (
       <Pagina>
-        <PageHeader title={m.shared_config_title()} subtitle={m.shared_config_intro()} />
+        <PageHeader subtitle={m.shared_config_intro()} />
         <InfoNotice text={m.shared_config_need_two()} />
       </Pagina>
     );
@@ -283,7 +283,7 @@ export default function SharedConfig() {
 
   return (
     <Pagina>
-      <PageHeader title={m.shared_config_title()} subtitle={m.shared_config_intro()} />
+      <PageHeader subtitle={m.shared_config_intro()} />
 
       <Field label={m.shared_config_origin()}>
         {busy ? originLabel : (

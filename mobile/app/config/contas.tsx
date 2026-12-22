@@ -446,7 +446,7 @@ function ServerAccounts({ server }: { server: Server | null }) {
 
   return (
     <Pagina>
-      <PageHeader title={m.contas_modelos_titulo()} subtitle={m.contas_descricao()} actions={actions} />
+      <PageHeader subtitle={m.contas_descricao()} actions={actions} />
       {server ? (
         <SectionCard icon="Server" title={server.label} subtitle={`${m.maquinas_titulo()} · ${server.baseUrl}`} />
       ) : (

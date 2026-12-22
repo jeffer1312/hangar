@@ -348,7 +348,7 @@ export default function ShortcutsScreen() {
   };
 
   // --- Render ---
-  const header = <PageHeader title={m.native_settings_page_shortcuts()} subtitle={m.native_shortcuts_lead()} />;
+  const header = <PageHeader subtitle={m.native_shortcuts_lead()} />;
   if (!server) return <Pagina>{header}<InfoNotice text={m.native_settings_offline()} /></Pagina>;
   if (!loaded) {
     return (

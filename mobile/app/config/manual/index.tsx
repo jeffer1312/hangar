@@ -35,7 +35,7 @@ export default function ManualScreen() {
 
   return (
     <Pagina>
-      <PageHeader title={m.manual_title()} subtitle={m.manual_lead()} />
+      <PageHeader subtitle={m.manual_lead()} />
       <ServerTag server={server} />
       <SearchField value={query} onChange={setQuery} placeholder={m.manual_search()} />
       {q ? null : (

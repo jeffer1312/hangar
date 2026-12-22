@@ -1,54 +1,53 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { errorText, memoryPlace, projectPlace, syncProblem, type MemoryLink, type MemorySync, type Server, type SyncCommand } from '@hangar/core';
+import { syncProblem, type MemoryLink, type SyncCommand } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { toast } from '../../ui/Toast';
-import { Sheet } from '../../ui/Sheet';
-import { TourAnchor } from '../tour/TourAnchor';
 import { Icon } from '../../ui/Icon';
+import { Sheet } from '../../ui/Sheet';
 import { usePalette } from '../assistant/AssistantPageParts';
+import { useMachineLabels } from '../dream/useMachineLabels';
+import { linkState, machinesToCheck, machinesWaiting } from './memoryPageModel';
 import { useSheet } from './MemorySheets';
-import { Foot, Group, Row, Section, StateRow, Switch, Value } from './pageParts';
-import { linkState } from './memoryPageModel';
+import { MemoryScreen } from './MemoryTab';
+import { Foot, Group, Row, StateRow, Switch, Value } from './pageParts';
+import { useMemoryPage, useMemoryServer } from './useMemoryPage';
+import { syncProjectOf, useMemorySync, type SyncState } from './useMemorySync';
 
-type State = { kind: 'loading' } | { kind: 'error'; text: string } | { kind: 'ok'; data: MemorySync };
+/** A linha "Máquinas" de Ajustes: a falha, quantas têm notas esperando ou tudo em dia. */
+export function machinesText(state: SyncState): { text: string; tone?: 'warn' | 'error' } {
+  if (state.kind === 'loading') return { text: m.comum_carregando() };
+  if (state.kind === 'error') return { text: state.text, tone: 'error' };
+  const waiting = machinesWaiting(state.data.links);
+  const check = machinesToCheck(state.data.links);
+  if (check > waiting) return { text: check === 1 ? m.mobile_memory_machines_check_one() : m.mobile_memory_machines_check({ n: check }), tone: 'warn' };
+  if (waiting) return { text: waiting === 1 ? m.mobile_memory_machines_waiting_one() : m.mobile_memory_machines_waiting({ n: waiting }), tone: 'warn' };
+  return { text: state.data.links.length ? m.mobile_memory_machines_ok() : '' };
+}
 
-/**
- * "Máquinas": como cada uma está na troca de notas e o depósito para quem está desligada. A troca é da máquina; o pedido
- * passa por um projeto qualquer dela porque a rota do dono é por lugar.
- */
-export function MemoryMachinesBlock({ server, project, labelOf }: { server: Server; project: string; labelOf: (machine: string) => string }) {
-  const [state, setState] = useState<State>({ kind: 'loading' });
-  const [busy, setBusy] = useState(false);
+const BLOCKS = ['places'] as const;
+
+/** "Máquinas": como cada uma está na troca de notas e o depósito para quem está desligada. */
+export function MemoryMachinesPage() {
+  const server = useMemoryServer();
+  const { places, reloadData } = useMemoryPage(server, BLOCKS);
+  const labelOf = useMachineLabels();
+  const project = syncProjectOf(places.kind === 'ok' ? places.data : null);
+  const sync = useMemorySync(server, project);
+  return (
+    <MemoryScreen title={m.mobile_memory_machines_title()}>
+      {!server ? <StateRow text={m.mobile_memory_no_server()} />
+        : places.kind === 'off' ? <StateRow text={m.mobile_memory_off_hint()} />
+        : places.kind === 'error' ? <StateRow error text={places.text} retryLabel={m.lista_tentar_novamente()} onRetry={reloadData} />
+        : places.kind === 'ok' && !project ? <StateRow text={m.memory_sync_empty()} />
+        : <Machines sync={sync} labelOf={labelOf} />}
+    </MemoryScreen>
+  );
+}
+
+function Machines({ sync: { state, busy, send, reload }, labelOf }: { sync: ReturnType<typeof useMemorySync>; labelOf: (machine: string) => string }) {
   const sheet = useSheet<string>();
-  const seq = useRef(0);
-  const send = useCallback(async (command: SyncCommand) => {
-    const id = ++seq.current;
-    if (command.op === 'status') setState({ kind: 'loading' });
-    setBusy(true);
-    try {
-      const data = await memoryPlace(server, projectPlace(project)).sync(command);
-      if (id !== seq.current) return;
-      setState({ kind: 'ok', data });
-      if (command.op === 'retry') toast.ok(m.memory_sync_queued());
-    } catch (e) {
-      if (id !== seq.current) return;
-      if (command.op === 'status') setState({ kind: 'error', text: errorText(e) });
-      else toast.erro(errorText(e));
-    } finally {
-      if (id === seq.current) setBusy(false);
-    }
-  }, [server, project]);
-  useEffect(() => { void send({ op: 'status' }); return () => { ++seq.current; }; }, [send]);
-
-  const title = m.mobile_memory_machines_title();
-  if (state.kind === 'loading') return <Section title={title}><StateRow text={m.comum_carregando()} /></Section>;
-  if (state.kind === 'error') {
-    return <Section title={title}>
-      <StateRow error text={state.text} retryLabel={m.lista_tentar_novamente()} onRetry={() => void send({ op: 'status' })} />
-    </Section>;
-  }
+  if (state.kind === 'loading') return <StateRow text={m.comum_carregando()} />;
+  if (state.kind === 'error') return <StateRow error text={state.text} retryLabel={m.lista_tentar_novamente()} onRetry={() => void reload()} />;
   const sync = state.data;
   const host = (enabled: boolean) => {
     if (enabled) { void send({ op: 'host', enabled: true }); return; }
@@ -58,8 +57,9 @@ export function MemoryMachinesBlock({ server, project, labelOf }: { server: Serv
       { text: m.memory_sync_stop(), style: 'destructive', onPress: () => void send({ op: 'host', enabled: false }) },
     ]);
   };
-  return (
-    <TourAnchor id="settings-memory-sync"><Section title={title}>
+  const note = !sync.peers.length ? m.memory_sync_peers() : !sync.links.length ? m.memory_sync_empty() : '';
+  return <>
+    <View>
       <Group>
         {sync.machine ? <Row icon="Monitor" title={labelOf(sync.machine)} description={m.mobile_memory_machine_here()}
           right={<Value tone="ok" text={m.mobile_memory_machine_ok()} />} /> : null}
@@ -69,15 +69,17 @@ export function MemoryMachinesBlock({ server, project, labelOf }: { server: Serv
             description={link.problem === 'offline' ? m.mobile_memory_machine_offline() : link.peer}
             right={<Value tone={s.tone} text={s.text} />} onPress={() => sheet.show(link.card)} />;
         })}
-        {sync.machine || sync.hosting ? <Row title={m.mobile_memory_machine_host()}
-          right={<Switch value={sync.hosting} label={m.mobile_memory_machine_host()} disabled={busy} onChange={host} />} /> : null}
       </Group>
-      {!sync.peers.length ? <Foot>{m.memory_sync_peers()}</Foot> : !sync.links.length ? <Foot>{m.memory_sync_empty()}</Foot> : null}
-      {sheet.value ? <Sheet open={sheet.open} onDismiss={sheet.gone}>
-        <LinkSheet link={sync.links.find((l) => l.card === sheet.value) ?? null} peers={sync.peers} busy={busy} labelOf={labelOf} send={(c) => void send(c)} />
-      </Sheet> : null}
-    </Section></TourAnchor>
-  );
+      {note ? <Foot>{note}</Foot> : null}
+    </View>
+    {sync.machine || sync.hosting ? <Group plain>
+      <Row title={m.mobile_memory_machine_host()}
+        right={<Switch value={sync.hosting} label={m.mobile_memory_machine_host()} disabled={busy} onChange={host} />} />
+    </Group> : null}
+    {sheet.value ? <Sheet open={sheet.open} onDismiss={sheet.gone}>
+      <LinkSheet link={sync.links.find((l) => l.card === sheet.value) ?? null} peers={sync.peers} busy={busy} labelOf={labelOf} send={(c) => void send(c)} />
+    </Sheet> : null}
+  </>;
 }
 
 /** Uma ligação de sincronização: entrega, "Sincronizar agora" e o depósito opcional, como no painel antigo. */

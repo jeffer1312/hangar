@@ -142,3 +142,27 @@ it('releitura durante a troca de modo não impede reler os lugares quando a grav
   expect(await saved).toBe(true);
   await vi.waitFor(() => expect(container.textContent).toBe('indexing 2'));
 });
+
+const PLACES = ['places'] as const;
+
+it('só lê os blocos pedidos, também ao religar a memória e ao trocar o modo de busca', async () => {
+  h.settings.mockResolvedValueOnce({ enabled: false });
+  h.places.mockResolvedValue({ projects: [] });
+  function PlacesProbe() {
+    page = useMemoryPage(server, PLACES);
+    return createElement('span', null, `${page.config.kind} ${page.places.kind}`);
+  }
+  const container = mount(createElement(PlacesProbe));
+  await vi.waitFor(() => expect(container.textContent).toBe('ok off'));
+
+  h.settings.mockResolvedValueOnce({ enabled: true, semantic: false });
+  expect(await page.change({ enabled: true })).toBe(true);
+  await vi.waitFor(() => expect(container.textContent).toBe('ok ok'));
+
+  h.settings.mockResolvedValueOnce({ enabled: true, semantic: true });
+  expect(await page.change({ enabled: true, semantic: true })).toBe(true);
+  // Uma leitura na entrada, uma ao religar e uma na troca do modo.
+  expect(h.places).toHaveBeenCalledTimes(3);
+  expect(h.stats).not.toHaveBeenCalled();
+  expect(h.activity).not.toHaveBeenCalled();
+});
