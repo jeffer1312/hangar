@@ -6,6 +6,7 @@ experimente: No desktop, abra Configurações › Bancada de agentes e clique no
 ancora: settings-bench
 requer: bancada
 animacao: bancada-de-agentes
+app: 6
 ---
 
 Agora você troca o modelo, a conta e o esforço de cada agente com um clique, vê o saldo de cada conta antes de começar e lê o resultado em uma frase: quem fez melhor, quem custou menos e se a diferença pode ser sorte.
