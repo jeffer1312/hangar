@@ -8,7 +8,7 @@ import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
 import { Sheet, type SheetRef } from '../../ui/Sheet';
 import { useSettingsColors } from './colors';
-import { formatServerSessions } from './SettingsTopBar';
+import { formatServerSessions } from './SettingsHeader';
 
 /** Folha nativa de escolha do servidor configurado: monta a lista só da abertura até o fechamento. */
 export function SettingsServerSheet({ open, onClose }: { open: boolean; onClose: () => void }) {

@@ -33,7 +33,7 @@ export function dreamAllSummary(visible: DreamProject[]) {
 }
 
 /** Nomes que aparecem em mais de um projeto: só esses mostram a pasta para desempatar. */
-export function sharedDreamNames(projects: DreamProject[]): Set<string> {
+export function sharedDreamNames(projects: readonly { name: string }[]): Set<string> {
   const seen = new Set<string>();
   const twice = new Set<string>();
   for (const p of projects) (seen.has(p.name) ? twice : seen).add(p.name);
@@ -45,7 +45,7 @@ export function boldParts(text: string): { text: string; bold: boolean }[] {
   return text.split(/\*\*(.+?)\*\*/).map((part, i) => ({ text: part, bold: i % 2 === 1 })).filter((part) => part.text);
 }
 
-export const dreamModeLabel = (mode: DreamMode) => (mode === 'account' ? m.dream_mode_account() : m.dream_mode_key());
+export const dreamModeLabel = (mode: DreamMode) => (mode === 'account' ? m.mobile_memory_pay_subscription() : m.mobile_memory_pay_api());
 
 /** Aviso depois de mudar vários de uma vez. */
 export function dreamDoneText(change: DreamProjectsPatch, n: number): string {
@@ -53,5 +53,4 @@ export function dreamDoneText(change: DreamProjectsPatch, n: number): string {
   return change.mode === 'account' ? m.mobile_memory_dream_done_all_account({ n }) : m.mobile_memory_dream_done_all_key({ n });
 }
 
-export const newDreamProjectsText = (enabled: boolean, mode: DreamMode) => (!enabled ? m.mobile_memory_dream_new_sub_off()
-  : mode === 'account' ? m.mobile_memory_dream_new_sub_account() : m.mobile_memory_dream_new_sub_key());
+export const newDreamProjectsText = (enabled: boolean) => (enabled ? m.mobile_memory_dream_new_sub_on() : m.mobile_memory_dream_new_sub_off());

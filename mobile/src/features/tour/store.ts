@@ -7,7 +7,8 @@ import { prefs } from '../../stores/prefs';
 import { ownServers, useServers } from '../../stores/servers';
 import { DEMO_BASE_URL } from '../../net/demo';
 import { haptic } from '../../ui/haptics';
-import { listenTourActions, useAnchors } from './anchors';
+import { listenTourActions, publishTips, useAnchors, type TipPage } from './anchors';
+import type { TipRun } from './tipRun';
 
 const KEY = 'tour.progress.v1';
 
@@ -33,12 +34,14 @@ interface TourState {
   replay: boolean;
   run: TourRun | null;
   tips: TourStep[];
-  /** Correndo o intervalo depois de um "Entendi" de dica (`MOBILE_TIP_GAP_MS`): a próxima espera. */
+  /** Correndo o intervalo depois de uma dica, ou da sequência de uma página (`MOBILE_TIP_GAP_MS`): a próxima espera. */
   tipsHeld: boolean;
+  /** A sequência de dicas da página em foco. */
+  tipRun: TipRun | null;
 }
 
 export const useTour = create<TourState>(() => ({
-  progress: loadLocal(), synced: false, planned: false, replay: false, run: null, tips: [], tipsHeld: false,
+  progress: loadLocal(), synced: false, planned: false, replay: false, run: null, tips: [], tipsHeld: false, tipRun: null,
 }));
 
 const servers = (): Server[] => ownServers(useServers.getState().servers).filter((s) => !s.disabled && s.baseUrl !== DEMO_BASE_URL);
@@ -156,11 +159,74 @@ export function tourChoice(choice: TourChoice) {
 
 let gapTimer: ReturnType<typeof setTimeout> | null = null;
 
-export function tipSeen(id: string) {
+function holdTips() {
   if (gapTimer) clearTimeout(gapTimer);
   gapTimer = setTimeout(() => { gapTimer = null; useTour.setState({ tipsHeld: false }); }, MOBILE_TIP_GAP_MS);
   useTour.setState({ tipsHeld: true });
+}
+
+export function tipSeen(id: string) {
+  holdTips();
   record(seenTip(id));
+}
+
+const recordTips = (tips: readonly TourStep[]) => record({ tips: tips.flatMap((tip) => seenTip(tip.id).tips ?? []) });
+
+function endTips() {
+  useTour.setState({ tipRun: null });
+  // Só a próxima entrada na página publica de novo: a pessoa que ficou nela não é levada de volta às peças.
+  publishTips(null);
+  holdTips();
+}
+
+export function startTips(tips: TourStep[], page: TipPage | null) {
+  if (tips.length && !useTour.getState().tipRun) useTour.setState({ tipRun: { tips, index: 0, shown: false, page } });
+}
+
+/** Peça que chegou depois (a leitura demorou) entra no fim da sequência em curso. */
+export function addTips(tips: readonly TourStep[]) {
+  const { tipRun } = useTour.getState();
+  const late = tipRun ? tips.filter((tip) => !tipRun.tips.some((t) => t.id === tip.id)) : [];
+  if (tipRun && late.length) useTour.setState({ tipRun: { ...tipRun, tips: [...tipRun.tips, ...late] } });
+}
+
+export function tipShown() {
+  const { tipRun } = useTour.getState();
+  if (tipRun && !tipRun.shown) useTour.setState({ tipRun: { ...tipRun, shown: true } });
+}
+
+/** "Próxima", e o "Entendi" da última. */
+export function nextInTips() {
+  const { tipRun } = useTour.getState();
+  if (!tipRun) return;
+  recordTips([tipRun.tips[tipRun.index]]);
+  if (tipRun.index + 1 < tipRun.tips.length) useTour.setState({ tipRun: { ...tipRun, index: tipRun.index + 1, shown: false } });
+  else endTips();
+}
+
+/** "Pular dicas": todas as da página ficam vistas. */
+export function skipTips() {
+  const { tipRun } = useTour.getState();
+  if (!tipRun) return;
+  recordTips(tipRun.tips);
+  endTips();
+}
+
+/** A peça da vez não apareceu: a sequência segue sem ela, que continua por ver. Fora da página, encerra. */
+export function dropTip(onPage: boolean) {
+  const { tipRun } = useTour.getState();
+  if (!tipRun) return;
+  const tips = tipRun.tips.filter((_, i) => i !== tipRun.index);
+  if (onPage && tipRun.index < tips.length) useTour.setState({ tipRun: { ...tipRun, tips, shown: false } });
+  else endTips();
+}
+
+/** A pessoa saiu de onde o balão estava: a dica da vez conta como vista e as outras ficam para a próxima entrada. */
+export function leaveTips() {
+  const { tipRun } = useTour.getState();
+  if (!tipRun) return;
+  if (tipRun.shown) recordTips([tipRun.tips[tipRun.index]]);
+  endTips();
 }
 
 export function setTipsOff(on: boolean) { record(tipsSwitch(on)); }

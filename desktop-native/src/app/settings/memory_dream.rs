@@ -143,6 +143,21 @@ pub(in crate::app::settings) struct NoteCounts {
     pub(in crate::app::settings) removed: usize,
 }
 
+/// O que a faixa da aba Sonho diz da rodada: `detail` é a linha miúda (a conversa em que está, o tempo e o custo).
+pub(in crate::app::settings) struct Round {
+    pub(in crate::app::settings) state: RoundState,
+    pub(in crate::app::settings) title: String,
+    pub(in crate::app::settings) text: String,
+    pub(in crate::app::settings) detail: String,
+}
+
+/// `Ended` guarda a rodada, para "O que mudou".
+pub(in crate::app::settings) enum RoundState {
+    Running { fraction: f32, stopping: bool },
+    Failed { busy: bool },
+    Ended(String),
+}
+
 /// O que a tarefa do `events` manda à página.
 enum StreamEvent {
     Progress(Option<Progress>),
@@ -1123,7 +1138,6 @@ impl DreamPage {
     /// Já leu o estado da máquina que sonha.
     pub(super) fn ready(&self) -> bool { self.config.is_some() && self.status.is_some() }
 
-
     /// O projeto que a rodada no ar está organizando, e quantas conversas novas ele tinha.
     pub(super) fn organizing(&self) -> Option<(String, Option<u64>)> {
         let p = self.progress.as_ref()?;
@@ -1146,83 +1160,48 @@ impl DreamPage {
         Some(f.projects.iter().filter_map(|p| p.notes).map(|n| n.new).sum())
     }
 
-
-
-
-    /// Bloco acima de Projetos: o sonho no ar (projeto, conversa, barra, gasto e Parar) ou como a última rodada terminou.
-    pub(in crate::app::settings) fn progress_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// A rodada no ar ou como a última terminou, para a faixa da aba Sonho.
+    pub(in crate::app::settings) fn round(&self) -> Option<Round> {
         if let Some(p) = &self.progress {
             let active: Vec<&ProjectProgress> = p.projects.iter().filter(|x| x.status != "skipped").collect();
             let current = p.current.and_then(|i| p.projects.get(i));
             let n = current.and_then(|c| active.iter().position(|x| x.id == c.id)).map_or(0, |i| i + 1);
-            let title = tr_shared("dream_progress_running", &[("n", &n.to_string()), ("total", &active.len().to_string())]);
-            let sub = current.map(progress_line).unwrap_or_default();
-            let foot = tr_shared(
-                "dream_progress_foot",
-                &[("elapsed", &span(since(&p.started_at))), ("cost", &usd(p.spent_usd)), ("idle", &span(since(&p.last_activity_at)))],
-            );
-            let bar = div()
-                .h(px(6.))
-                .w_full()
-                .rounded(px(3.))
-                .bg(theme::hover())
-                .overflow_hidden()
-                .child(div().h_full().w(relative(fraction(p))).rounded(px(3.)).bg(theme::accent()));
-            let stop = Button::new("dream-stop")
-                .outline()
-                .small()
-                .icon(IconName::Square)
-                .label(t(if p.stopping { "dream_progress_stopping" } else { "dream_progress_stop" }))
-                .disabled(p.stopping || self.busy.contains("stop"))
-                .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx)));
-            let card = card_head(pulse_dot("card", 10.), title, sub, stop.into_any_element())
-                .child(bar)
-                .child(div().text_xs().text_color(theme::muted()).child(foot));
-            return Some(card.id("dream-progress").role(Role::Status).into_any_element());
+            let clock = tr("memory_page_round_since").replace("{inicio}", &span(since(&p.started_at))).replace("{ativo}", &span(since(&p.last_activity_at)));
+            return Some(Round {
+                state: RoundState::Running { fraction: fraction(p), stopping: p.stopping || self.busy.contains("stop") },
+                title: current.map_or_else(|| tr("memory_page_dreaming_button"), |c| tr("memory_page_round_running").replace("{projeto}", &display_name(c))),
+                text: tr("memory_page_round_place").replace("{n}", &n.to_string()).replace("{total}", &active.len().to_string()).replace("{valor}", &number(p.spent_usd)),
+                detail: current.map(progress_line).into_iter().chain([clock]).collect::<Vec<_>>().join(" · "),
+            });
         }
         let f = self.finished.as_ref()?;
         let active: Vec<&ProjectProgress> = f.projects.iter().filter(|x| x.status != "skipped").collect();
         let done = active.iter().filter(|x| x.status == "done").count();
-        let first_error = active.iter().find_map(|x| x.error.clone());
-        let card = match first_error.filter(|_| done == 0) {
-            Some(error) => {
-                let retry = Button::new("dream-retry-round")
-                    .primary()
-                    .small()
-                    .label(t("dream_progress_retry"))
-                    .disabled(self.busy.iter().any(|b| b.starts_with("run:")))
-                    .on_click(cx.listener(|this, _, window, cx| this.run_now(None, window, cx)));
-                let icon = chrome::small_icon(IconName::CircleX, 18., theme::danger()).into_any_element();
-                card_head(icon, t("dream_progress_failed"), error_text(&error), retry.into_any_element())
-            }
-            None => {
-                let run_id = f.run_id.clone();
-                let changes = Button::new("dream-round-changes")
-                    .outline()
-                    .small()
-                    .icon(IconName::FileText)
-                    .label(t("dream_changes"))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_changes(run_id.clone(), None, window, cx)));
-                let sub = tr_shared(
-                    "dream_progress_done_sub",
-                    &[
-                        ("done", &done.to_string()),
-                        ("total", &active.len().to_string()),
-                        ("cost", &usd(f.spent_usd)),
-                        ("duration", &span(between(&f.started_at, &f.last_activity_at))),
-                    ],
-                );
-                let sub = match self.config.as_ref().filter(|c| c.enabled) {
-                    Some(c) => format!("{sub} · {}", tr_shared("dream_progress_next", &[("hour", &c.hour)])),
-                    None => sub,
-                };
-                let icon = chrome::small_icon(IconName::CircleCheck, 18., theme::success()).into_any_element();
-                card_head(icon, tr_shared("dream_progress_done", &[("ago", &span(since(&f.last_activity_at)))]), sub, changes.into_any_element())
-            }
+        let mut detail = vec![
+            tr_shared("dream_progress_done", &[("ago", &span(since(&f.last_activity_at)))]),
+            tr_shared("dream_progress_done_sub", &[
+                ("done", &done.to_string()),
+                ("total", &active.len().to_string()),
+                ("cost", &number(f.spent_usd)),
+                ("duration", &span(between(&f.started_at, &f.last_activity_at))),
+            ]),
+        ];
+        if let Some(c) = self.config.as_ref().filter(|c| c.enabled) { detail.push(tr_shared("dream_progress_next", &[("hour", &c.hour)])); }
+        let detail = detail.join(" · ");
+        if active.iter().any(|x| x.status == "stopped") {
+            return Some(Round { state: RoundState::Ended(f.run_id.clone()), title: tr("memory_page_round_stopped"), text: tr("memory_page_round_stopped_sub"), detail });
+        }
+        if done == 0 && let Some(error) = active.iter().find_map(|x| x.error.clone()) {
+            let busy = self.busy.iter().any(|b| b.starts_with("run:"));
+            return Some(Round { state: RoundState::Failed { busy }, title: t("dream_progress_failed"), text: error_text(&error), detail: String::new() });
+        }
+        let text = match done {
+            0 => tr("memory_page_round_done_none"),
+            1 => tr("memory_page_round_done_one"),
+            n => tr("memory_page_round_done_many").replace("{n}", &n.to_string()),
         };
-        Some(card.id("dream-progress").role(Role::Status).into_any_element())
+        Some(Round { state: RoundState::Ended(f.run_id.clone()), title: tr("memory_page_round_done"), text, detail })
     }
-
 }
 
 // Partes da página que a animação da novidade (`news/memory_dream.rs`) também desenha: quem chama liga o clique.
@@ -1683,42 +1662,8 @@ impl Render for Calls {
     }
 }
 
-/// Cabeçalho dos blocos de andamento: ícone no quadradinho, título, a linha de baixo e a ação à direita.
-fn card_head(icon: AnyElement, title: String, sub: String, action: AnyElement) -> Div {
-    settings_box().px_4().py(px(14.)).gap(px(10.)).child(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(14.))
-            .child(
-                div()
-                    .size(px(36.))
-                    .flex_shrink_0()
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(theme::border())
-                    .bg(theme::inset())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(sub)),
-            )
-            .child(action),
-    )
-}
-
 /// Bolinha que pulsa: algo está trabalhando agora. Fora de foco fica parada.
-fn pulse_dot(id: &str, size: f32) -> AnyElement {
+pub(in crate::app::settings) fn pulse_dot(id: &str, size: f32) -> AnyElement {
     let dot = div()
         .size(px(size))
         .flex_shrink_0()

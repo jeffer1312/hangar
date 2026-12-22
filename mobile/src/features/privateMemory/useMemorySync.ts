@@ -1,0 +1,40 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { errorText, memoryPlace, projectPlace, type MemorySync, type Server, type SyncCommand } from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { toast } from '../../ui/Toast';
+
+export type SyncState = { kind: 'loading' } | { kind: 'error'; text: string } | { kind: 'ok'; data: MemorySync };
+
+/**
+ * A troca de notas entre máquinas. Ela é da máquina inteira; o pedido passa por um projeto qualquer dela porque a rota
+ * do dono é por lugar.
+ */
+export function useMemorySync(server: Server | null, project: string | undefined) {
+  const [state, setState] = useState<SyncState>({ kind: 'loading' });
+  const [busy, setBusy] = useState(false);
+  const seq = useRef(0);
+  const send = useCallback(async (command: SyncCommand) => {
+    if (!server || !project) return;
+    const id = ++seq.current;
+    // A releitura mantém o que já aparece.
+    if (command.op === 'status') setState((prev) => (prev.kind === 'ok' ? prev : { kind: 'loading' }));
+    setBusy(true);
+    try {
+      const data = await memoryPlace(server, projectPlace(project)).sync(command);
+      if (id !== seq.current) return;
+      setState({ kind: 'ok', data });
+      if (command.op === 'retry') toast.ok(m.memory_sync_queued());
+    } catch (e) {
+      if (id !== seq.current) return;
+      if (command.op === 'status') setState({ kind: 'error', text: errorText(e) });
+      else toast.erro(errorText(e));
+    } finally {
+      if (id === seq.current) setBusy(false);
+    }
+  }, [server, project]);
+  const reload = useCallback(() => send({ op: 'status' }), [send]);
+  useEffect(() => { setState({ kind: 'loading' }); }, [server?.id]);
+  useFocusEffect(useCallback(() => { void reload(); return () => { ++seq.current; }; }, [reload]));
+  return { state, busy, send, reload };
+}

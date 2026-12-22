@@ -153,7 +153,7 @@ export default function Worktrees() {
 
   return (
     <Pagina>
-      <PageHeader title={m.worktrees_titulo()} subtitle={remoto ? m.worktrees_remoto_progresso(remoto) : undefined} />
+      {remoto ? <PageHeader subtitle={m.worktrees_remoto_progresso(remoto)} /> : null}
       {!server ? <InfoNotice text={m.maquinas_vazio()} /> : null}
       {server && repos === null && !erro ? (
         <View style={styles.lendo} accessible accessibilityRole="progressbar" accessibilityLabel={m.worktrees_lendo()}>

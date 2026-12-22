@@ -5,7 +5,7 @@ import { hhmm } from '../assistant/model';
 /** Tons de etiqueta (`Tag` das peças da página). */
 export type TagToneName = 'accent' | 'ok' | 'warn' | 'error' | 'plain';
 
-/** Os seis blocos de "Quem anota", na ordem do mock. */
+/** As seis opções de "Quem anota", na ordem do mock. */
 export type WriterId = 'dream_api' | 'openrouter' | 'claude' | 'codex' | 'session' | 'manual';
 export const WRITERS: readonly WriterId[] = ['dream_api', 'openrouter', 'claude', 'codex', 'session', 'manual'];
 
@@ -13,14 +13,14 @@ export function writerMode(id: WriterId): SummaryMode {
   return id === 'claude' || id === 'codex' ? { harness: { provider: id } } : id;
 }
 
-/** Bloco aceso pelo modo gravado: conta de um provedor acende o bloco dele; chave de API escolhida, o da Anthropic. */
+/** Opção marcada pelo modo gravado: conta de um provedor marca a dele; chave de API escolhida, o da Anthropic. */
 export function writerOf(mode: SummaryMode): WriterId {
   if (typeof mode === 'string') return mode === 'api' ? 'dream_api' : mode;
   return 'harness' in mode ? mode.harness.provider : mode.account.provider;
 }
 
 type Availability = Pick<MemoryConfig, 'dream_api_available' | 'openrouter_available' | 'claude_harness_available' | 'codex_harness_available'>;
-/** Servidor antigo não informa os modos novos: sem o campo, o bloco fica indisponível. */
+/** Servidor antigo não informa os modos novos: sem o campo, a opção fica indisponível. */
 export function writerAvailable(id: WriterId, config: Availability): boolean {
   switch (id) {
     case 'dream_api': return config.dream_api_available === true;
@@ -52,6 +52,9 @@ export function linkState(link: Pick<MemoryLink, 'approved' | 'pending' | 'probl
   if (link.pending > 0) return { text: m.mobile_memory_machine_pending({ n: link.pending }), tone: 'warn' };
   return { text: m.mobile_memory_machine_ok(), tone: 'ok' };
 }
+
+/** Quantas máquinas ainda têm notas a receber. */
+export const machinesWaiting = (links: readonly Pick<MemoryLink, 'approved' | 'pending'>[]) => links.filter((link) => link.approved && link.pending > 0).length;
 
 /** "01:02" hoje; "ontem", "há N dias" ou a data antes disso. `at` em segundos Unix. */
 export function activityTime(at: number, now = new Date()): string {

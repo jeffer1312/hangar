@@ -176,3 +176,5 @@ export function useDream() {
     progress, finished, stop,
   };
 }
+
+export type Dream = ReturnType<typeof useDream>;

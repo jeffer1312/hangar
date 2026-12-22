@@ -1,6 +1,6 @@
 import { RefreshControl } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import { dreamErrorText, dreamFactsText, dreamLastText, putDreamProject, startDream, type DreamProjectPatch } from '@hangar/core';
+import { DREAM_MODES, dreamErrorText, dreamFactsText, dreamLastText, dreamModeLabel, putDreamProject, startDream, type DreamProjectPatch } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { MachineGroup, MachineHelp, MachineRow } from '../../src/features/machines/MachineRows';
@@ -19,7 +19,6 @@ export default function MemoriaProject() {
     (dreamer && project ? d.act(() => putDreamProject(dreamer, project.id, body)) : Promise.resolve(false));
   // Juntado a outro, o projeto sai da lista do servidor: a tela dele não tem mais o que mostrar.
   const pair = (alias_of: string) => void patch({ alias_of }).then((ok) => { if (ok) router.back(); });
-  const modes = [{ id: 'key', title: m.dream_mode_key() }, { id: 'account', title: m.dream_mode_account() }] as const;
   // A rodada no ar, quando o projeto está nela; senão a última que o sonhou.
   const live = d.progress?.projects.some((p) => p.id === id) ? d.progress.run_id : null;
   const callsRun = live ?? project?.last_run_id ?? null;
@@ -36,8 +35,8 @@ export default function MemoriaProject() {
       {project.last_error ? <Notice text={dreamErrorText(project.last_error)} error /> : null}
       <MachineGroup>
         <SwitchRow title={m.dream_project_enabled()} value={project.enabled} disabled={busy} onChange={(enabled) => void patch({ enabled })} />
-        <PickerRow title={m.dream_mode()} value={project.mode === 'key' ? m.dream_mode_key() : m.dream_mode_account()} disabled={busy}
-          options={modes.map((o) => ({ ...o, selected: o.id === project.mode }))} onPick={(mode) => void patch({ mode: mode as 'key' | 'account' })} />
+        <PickerRow title={m.dream_mode()} value={dreamModeLabel(project.mode)} disabled={busy}
+          options={DREAM_MODES.map((mode) => ({ id: mode, title: dreamModeLabel(mode), selected: mode === project.mode }))} onPick={(mode) => void patch({ mode: mode as 'key' | 'account' })} />
         {project.needs_confirm ? <PickerRow title={m.dream_confirm_pair()} description={m.dream_confirm_pair_hint()} value="—" disabled={busy}
           options={(status?.projects ?? []).filter((p) => p.id !== project.id).map((p) => ({ id: p.id, title: `${p.name} · ${p.machines.map(d.labelOf).join(', ')}` }))}
           onPick={pair} /> : null}

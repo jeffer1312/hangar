@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon, type IconName } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
 import { Pagina } from './Pagina';
-import { PageHeader, Pill } from './PageHeader';
+import { Pill } from './PageHeader';
 import { InfoNotice } from './InfoNotice';
 import { Segmented } from './Segmented';
 import { useSettingsColors, withAlpha } from './colors';
@@ -20,7 +20,7 @@ const ICON_BOX = 36;
  * estados da leitura e o rodapé do Salvar fora da rolagem, como o `server_config_footer` do Rust.
  * `extra` aparece mesmo sem a leitura do `/api/config` (as horas silenciosas têm leitura própria).
  */
-export function ServerConfigPage({ title, cfg, children, extra }: { title: string; cfg: ServerConfig; children: ReactNode; extra?: ReactNode }) {
+export function ServerConfigPage({ cfg, children, extra }: { cfg: ServerConfig; children: ReactNode; extra?: ReactNode }) {
   const { theme } = useUnistyles();
   const c = useSettingsColors();
   const insets = useSafeAreaInsets();
@@ -39,7 +39,6 @@ export function ServerConfigPage({ title, cfg, children, extra }: { title: strin
   return (
     <View style={styles.fill}>
       <Pagina>
-        <PageHeader title={title} />
         {body}
         {cfg.server ? extra : null}
         {footer ? <View style={{ height: 64 + insets.bottom }} /> : null}

@@ -458,7 +458,7 @@ pub(in crate::app) fn parse_local(at: &str) -> Option<chrono::DateTime<chrono::L
 pub(in crate::app) enum Day { Ago, Clock, Dated }
 
 pub(in crate::app) fn day_label(at: chrono::DateTime<chrono::Local>, now: chrono::DateTime<chrono::Local>, style: Day) -> String {
-    use chrono::{Datelike, Weekday};
+    use chrono::Datelike;
     let days = (now.date_naive() - at.date_naive()).num_days();
     let hour = at.format("%H:%M").to_string();
     match (style, days) {
@@ -471,14 +471,18 @@ pub(in crate::app) fn day_label(at: chrono::DateTime<chrono::Local>, now: chrono
     if (now - at).num_minutes() < 60 && days == 0 { return tr("memory_page_when_now"); }
     if days == 0 { return tr("memory_page_when_hours").replace("{n}", &(now - at).num_hours().max(1).to_string()); }
     if days == 1 { return tr("memory_page_when_yesterday"); }
-    if (2..7).contains(&days) {
-        return tr(match at.weekday() {
-            Weekday::Mon => "memory_page_when_mon", Weekday::Tue => "memory_page_when_tue", Weekday::Wed => "memory_page_when_wed",
-            Weekday::Thu => "memory_page_when_thu", Weekday::Fri => "memory_page_when_fri", Weekday::Sat => "memory_page_when_sat",
-            Weekday::Sun => "memory_page_when_sun",
-        });
-    }
+    if (2..7).contains(&days) { return weekday(&at); }
     if at.year() == now.year() { at.format("%d/%m").to_string() } else { at.format("%d/%m/%y").to_string() }
+}
+
+/// O dia da semana curto ("seg").
+pub(in crate::app) fn weekday(day: &impl chrono::Datelike) -> String {
+    use chrono::Weekday;
+    tr(match day.weekday() {
+        Weekday::Mon => "memory_page_when_mon", Weekday::Tue => "memory_page_when_tue", Weekday::Wed => "memory_page_when_wed",
+        Weekday::Thu => "memory_page_when_thu", Weekday::Fri => "memory_page_when_fri", Weekday::Sat => "memory_page_when_sat",
+        Weekday::Sun => "memory_page_when_sun",
+    })
 }
 
 /// O texto sem as marcas (`**`, crases) e os trechos que elas cercavam, para destacar no meio da frase.

@@ -1,16 +1,19 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AccessibilityInfo, AppState, Keyboard, View, useWindowDimensions } from 'react-native';
 import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { router } from 'expo-router';
-import { runStep, stepStalled, tourListsReady, tourTarget, type TourHomeMode, type TourTarget } from '@hangar/core';
+import { router, usePathname } from 'expo-router';
+import { runStep, stepStalled, tourListsReady, tourTarget, type TourHomeMode, type TourStep, type TourTarget } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { useAparencia } from '../../stores/aparencia';
 import { useTabletLandscape } from '../tablet/layout';
-import { dropStalledStep, planTour, setTipsOff, syncTour, tipSeen, tourChoice, useTour } from './store';
-import { anchorNode, useAnchors } from './anchors';
+import {
+  addTips, dropStalledStep, dropTip, leaveTips, nextInTips, planTour, setTipsOff, skipTips, startTips, syncTour, tipSeen, tipShown, tourChoice, useTour,
+} from './store';
+import { anchorNode, pageScroller, useAnchors } from './anchors';
+import { tipsOfPage, type TipRun } from './tipRun';
 import { TourBalloon, tourText, type BalloonAction } from './TourBalloon';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -22,8 +25,17 @@ const RING = 4;
 const MAX_WIDTH = 320;
 // Passo cuja peça não aparece por este tempo na tela dele (sessões ocultas, linha fora da rolagem) vira dica e o tour segue.
 const STALL_MS = 4000;
-// Com o balão aberto a peça é medida de novo neste intervalo: um pai que se move (aviso que some, animação) a leva junto.
+// Fora das páginas que avisam a rolagem, a peça é medida de novo neste intervalo: um pai que se move a leva junto.
 const REMEASURE_MS = 500;
+// A página assenta (entrada, leitura) antes de a primeira dica começar.
+const TIPS_START_MS = 500;
+// Peça que some por menos que isto só foi redesenhada: a pessoa continua na página.
+const TIP_LEFT_MS = 600;
+// Fim da troca de tela ou da rolagem pedida.
+const SETTLE_MS = 350;
+// Faixa de baixo onde pode haver barra de abas: a peça atrás dela não conta como à vista.
+const TAB_BAR = 64;
+const NO_TIPS: TourStep[] = [];
 
 /** Quantas sessões a tela inicial mostra e o modo dela: o que decide os passos que cabem. */
 export function useTourScope(): { count: number; home: TourHomeMode } {
@@ -77,43 +89,178 @@ export function TourHost({ enabled }: { enabled: boolean }) {
     return () => clearTimeout(timer);
   }, [enabled, waiting, pending?.id]);
 
-  const target = useMemo(() => tourTarget(run, tips, new Set(onScreen), progress, false, tipsHeld), [run, tips, onScreen, progress, tipsHeld]);
+  const scrolls = useAnchors((s) => s.scrolls);
+  const tipPage = useAnchors((s) => s.tipPage);
+  const tipRun = useTour((s) => s.tipRun);
+  const visible = useMemo(() => new Set(onScreen), [onScreen]);
+  // Página que rola mostra as dicas em sequência; nas outras telas, uma por vez.
+  const target = useMemo(() => tourTarget(run, tips, visible, progress, false, tipsHeld || scrolls || !!tipRun),
+    [run, tips, visible, progress, tipsHeld, scrolls, tipRun]);
+  useTipSequence({ enabled, blocked: tipsHeld || !!target, scrolls, visible });
 
-  if (!enabled || !target) return null;
-  return <TourLayer key={`${target.kind}:${target.step.id}`} target={target} />;
+  if (!enabled) return null;
+  if (target) return <TourLayer key={`${target.kind}:${target.step.id}`} {...targetBalloon(target)} />;
+  const tip = tipRun?.tips[tipRun.index];
+  if (!tipRun || !tip || !visible.has(tip.anchor)) return null;
+  return <TourLayer key={`tip:${tip.id}`} {...tipRunBalloon(tipRun, tip)} travels={!!tipRun.page} onShown={tipShown} />;
+}
+
+/** Começa, acompanha e encerra a sequência de dicas da página em foco. */
+function useTipSequence({ enabled, blocked, scrolls, visible }: { enabled: boolean; blocked: boolean; scrolls: boolean; visible: ReadonlySet<string> }) {
+  const tips = useTour((s) => s.tips);
+  const progress = useTour((s) => s.progress);
+  const tipRun = useTour((s) => s.tipRun);
+  const tipPage = useAnchors((s) => s.tipPage);
+  const pathname = usePathname();
+  const path = useRef(pathname);
+  path.current = pathname;
+
+  const found = useMemo(() => (enabled && scrolls ? tipsOfPage(tips, tipPage?.ids ?? null, visible, progress) : NO_TIPS),
+    [enabled, scrolls, tips, tipPage, visible, progress]);
+  const foundKey = found.map((tip) => tip.id).join('|');
+  const latest = useRef(found);
+  latest.current = found;
+  const running = !!tipRun;
+  // Quem abriu direto noutra aba (o aviso do Sonho) fica nela: a sequência espera uma tela que tenha dica.
+  const away = !!tipPage && !tipPage.owns(pathname);
+  useEffect(() => {
+    if (blocked || running || away || !foundKey) return;
+    const timer = setTimeout(() => startTips(latest.current, tipPage), TIPS_START_MS);
+    return () => clearTimeout(timer);
+  }, [blocked, running, away, foundKey, tipPage]);
+
+  const tip = tipRun?.tips[tipRun.index] ?? null;
+  const shown = !!tipRun?.shown;
+  const page = tipRun?.page ?? null;
+  const here = !!tip && visible.has(tip.anchor);
+  useEffect(() => { if (tip && page && !shown) page.open(tip.id, path.current); }, [tip?.id, page]);
+  useEffect(() => {
+    if (!enabled || !tip || shown) return;
+    const timer = setTimeout(() => dropTip(!page || page.owns(path.current)), STALL_MS);
+    return () => clearTimeout(timer);
+  }, [enabled, tip?.id, shown, page]);
+  useEffect(() => {
+    // Sem `page`, a peça que sumiu antes do balão não volta: nada leva a pessoa até ela.
+    if (!tip || here || (!shown && page)) return;
+    const timer = setTimeout(() => (shown ? leaveTips() : dropTip(true)), TIP_LEFT_MS);
+    return () => clearTimeout(timer);
+  }, [tip?.id, here, shown, page]);
+  useEffect(() => { if (here && !page) addTips(latest.current); }, [here, page, foundKey]);
+}
+
+interface Balloon { step: TourStep; tag: string; tip: boolean; fresh: boolean; waiting: boolean; actions: BalloonAction[] }
+
+const closeTip = (off: () => void): BalloonAction => ({ label: m.native_tour_tips_off(), onPress: () => { off(); setTipsOff(true); } });
+
+function targetBalloon(target: TourTarget): Balloon {
+  const { step } = target;
+  if (target.kind === 'step') {
+    const { n, total, fresh } = target;
+    return {
+      step, tip: false, fresh, waiting: !fresh, tag: fresh ? m.native_tour_new_tag() : m.native_tour_progress({ n, total }),
+      actions: fresh
+        // Quem já viu o tour recebe só o passo novo: um "Entendi" basta.
+        ? [{ label: m.native_tour_tip_ok(), primary: true, onPress: () => tourChoice('next') }]
+        : [
+          { label: n === total ? m.mobile_tour_done() : m.native_tour_skip(), primary: true, onPress: () => tourChoice('next') },
+          ...(n > 1 ? [{ label: m.native_tour_back(), onPress: () => tourChoice('back') }] : []),
+          { label: m.native_tour_skip_all(), onPress: () => tourChoice('skipTour') },
+        ],
+    };
+  }
+  const { route } = step;
+  const seen = () => tipSeen(step.id);
+  return {
+    step, tip: true, fresh: false, waiting: false, tag: m.native_tour_tip_tag(),
+    actions: route
+      // Dica de uma tela que se abre pela peça: abrir já leva até ela; a dica não volta nos dois casos.
+      ? [
+        { label: m.mobile_tour_tip_open(), primary: true, onPress: () => { seen(); router.push(route as never); } },
+        { label: m.native_tour_tip_ok(), onPress: seen },
+        closeTip(seen),
+      ]
+      : [{ label: m.native_tour_tip_ok(), primary: true, onPress: seen }, closeTip(seen)],
+  };
+}
+
+function tipRunBalloon({ tips, index }: TipRun, step: TourStep): Balloon {
+  const base = { step, tip: true, fresh: false, waiting: false };
+  if (tips.length === 1) return { ...base, tag: m.native_tour_tip_tag(), actions: [{ label: m.native_tour_tip_ok(), primary: true, onPress: nextInTips }, closeTip(skipTips)] };
+  return {
+    ...base, tag: m.native_tour_progress({ n: index + 1, total: tips.length }),
+    actions: index + 1 === tips.length
+      ? [{ label: m.native_tour_tip_ok(), primary: true, onPress: nextInTips }]
+      : [{ label: m.mobile_tour_tips_next(), primary: true, onPress: nextInTips }, { label: m.mobile_tour_tips_skip(), onPress: skipTips }],
+  };
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
-function TourLayer({ target }: { target: TourTarget }) {
+/** Quanto da peça precisa estar à vista: ela inteira ou, se for maior que a tela, metade da faixa. */
+const inBand = (rect: Rect, top: number, bottom: number) =>
+  Math.min(rect.y + rect.height, bottom) - Math.max(rect.y, top) >= Math.min(rect.height - 1, (bottom - top) / 2);
+
+/** `travels`: a dica troca de aba ou empilha tela, e a peça só é medida com a troca terminada. */
+function TourLayer({ step, tag, tip, fresh, waiting, actions, travels = false, onShown }: Balloon & { travels?: boolean; onShown?: () => void }) {
   const { theme } = useUnistyles();
   const insets = useSafeAreaInsets();
   const reduced = useReducedMotion();
   const { width: W, height: H } = useWindowDimensions();
   const moved = useAnchors((s) => s.moved);
+  const scrolls = useAnchors((s) => s.scrolls);
   const [rect, setRect] = useState<Rect | null>(null);
   const [height, setHeight] = useState(0);
-  const anchor = target.step.anchor;
+  const [arrived, setArrived] = useState(!travels);
+  const [settled, setSettled] = useState(false);
+  const scrolling = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const { anchor } = step;
+  const bandTop = pageScroller()?.top() ?? 0;
+  const bandBottom = scrolls ? H - insets.bottom - TAB_BAR : H;
 
-  useEffect(() => {
+  const measure = useCallback(() => {
     const node = anchorNode(anchor);
     if (!node) { setRect(null); return; }
-    const measure = () => node.measureInWindow((x, y, width, h) => setRect((prev) => {
+    node.measureInWindow((x, y, width, h) => setRect((prev) => {
       if (!(width > 0 && h > 0)) return null;
-      // Mesma posição não redesenha: a medida periódica só pinta quando algo andou.
+      // Mesma posição não redesenha: a medida repetida só pinta quando algo andou.
       return prev && prev.x === x && prev.y === y && prev.width === width && prev.height === h ? prev : { x, y, width, height: h };
     }));
-    measure();
+  }, [anchor]);
+  useEffect(() => { if (arrived) measure(); }, [measure, arrived, moved, settled, W, H]);
+  useEffect(() => {
+    if (arrived) return;
+    const timer = setTimeout(() => setArrived(true), SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [arrived]);
+  useEffect(() => {
     // A peça sobe e desce com o teclado.
     const subs = [Keyboard.addListener('keyboardDidShow', measure), Keyboard.addListener('keyboardDidHide', measure)];
-    const timer = setInterval(measure, REMEASURE_MS);
-    return () => { clearInterval(timer); subs.forEach((s) => s.remove()); };
-  }, [anchor, moved, W, H]);
+    const timer = scrolls ? null : setInterval(measure, REMEASURE_MS);
+    return () => { if (timer) clearInterval(timer); subs.forEach((s) => s.remove()); };
+  }, [measure, scrolls]);
 
-  const { title, body } = tourText(target.step.id);
-  useEffect(() => { AccessibilityInfo.announceForAccessibility(`${title}. ${body}`); }, [title, body]);
+  // A página rola até a peça uma vez, e só com ela parada o balão aparece.
+  useEffect(() => {
+    if (settled || scrolling.current || !rect) return;
+    const scroller = pageScroller();
+    if (!scroller || inBand(rect, bandTop, bandBottom)) { setSettled(true); return; }
+    const tall = rect.height + MARGIN * 2 > bandBottom - bandTop;
+    const dy = rect.y < bandTop || tall ? rect.y - MARGIN - bandTop : rect.y + rect.height + MARGIN - bandBottom;
+    scroller.by(dy, !reduced);
+    scrolling.current = setTimeout(() => setSettled(true), SETTLE_MS);
+  }, [rect, settled, bandTop, bandBottom, reduced]);
+  useEffect(() => () => { if (scrolling.current) clearTimeout(scrolling.current); }, []);
 
-  if (!rect) return null;
+  const { title, body } = tourText(step.id);
+  const visible = settled && !!rect && inBand(rect, bandTop, bandBottom);
+  useEffect(() => {
+    if (!visible) return;
+    onShown?.();
+    AccessibilityInfo.announceForAccessibility(`${title}. ${body}`);
+  }, [visible, title, body]);
+
+  // Sem a peça à vista nada escurece: a pessoa rolou para longe, ou ela não coube.
+  if (!visible) return null;
   const hole = { x: rect.x - RING, y: rect.y - RING, w: rect.width + RING * 2, h: rect.height + RING * 2 };
   const width = Math.min(MAX_WIDTH, W - MARGIN * 2);
   const left = clamp(hole.x + hole.w / 2 - width / 2, MARGIN, W - MARGIN - width);
@@ -122,26 +269,6 @@ function TourLayer({ target }: { target: TourTarget }) {
   const top = below ? hole.y + hole.h + GAP : Math.max(insets.top + GAP, hole.y - GAP - height);
   const arrowX = clamp(hole.x + hole.w / 2 - left - 7, MARGIN, width - MARGIN - 14);
 
-  const actions: BalloonAction[] = target.kind === 'step'
-    ? target.fresh
-      // Quem já viu o tour recebe só o passo novo: um "Entendi" basta.
-      ? [{ label: m.native_tour_tip_ok(), primary: true, onPress: () => tourChoice('next') }]
-      : [
-        { label: target.n === target.total ? m.mobile_tour_done() : m.native_tour_skip(), primary: true, onPress: () => tourChoice('next') },
-        ...(target.n > 1 ? [{ label: m.native_tour_back(), onPress: () => tourChoice('back') }] : []),
-        { label: m.native_tour_skip_all(), onPress: () => tourChoice('skipTour') },
-      ]
-    : target.step.route
-      // Dica de uma tela que se abre pela peça: abrir já leva até ela; a dica não volta nos dois casos.
-      ? [
-        { label: m.mobile_tour_tip_open(), primary: true, onPress: () => { tipSeen(target.step.id); router.push(target.step.route as never); } },
-        { label: m.native_tour_tip_ok(), onPress: () => tipSeen(target.step.id) },
-        { label: m.native_tour_tips_off(), onPress: () => { tipSeen(target.step.id); setTipsOff(true); } },
-      ]
-      : [
-        { label: m.native_tour_tip_ok(), primary: true, onPress: () => tipSeen(target.step.id) },
-        { label: m.native_tour_tips_off(), onPress: () => { tipSeen(target.step.id); setTipsOff(true); } },
-      ];
   const shade = (style: object) => <View pointerEvents="none" style={[styles.shade, style]} />;
 
   // Escurece em volta da peça sem cobri-la: o toque nela é a ação que faz o tour andar.
@@ -156,9 +283,7 @@ function TourLayer({ target }: { target: TourTarget }) {
       onLayout={(e) => setHeight(e.nativeEvent.layout.height)}>
       {/* A opacidade fica fora da vista animada: a entrada do Reanimated sobrescreve a dela, e o balão sumia. */}
       <View style={{ opacity: height ? 1 : 0 }}>
-      <TourBalloon tip={target.kind === 'tip'} fresh={target.kind === 'step' && target.fresh} title={title} body={body}
-        waiting={target.kind === 'step' && !target.fresh}
-        tag={target.kind === 'tip' ? m.native_tour_tip_tag() : target.fresh ? m.native_tour_new_tag() : m.native_tour_progress({ n: target.n, total: target.total })}
+      <TourBalloon tip={tip} fresh={fresh} title={title} body={body} waiting={waiting} tag={tag}
         arrow={below ? 'up' : 'down'} arrowX={arrowX} actions={actions} />
       </View>
     </Animated.View>

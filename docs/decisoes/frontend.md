@@ -147,6 +147,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `mobile-tour-version:N`, `mobile-tip:<id>`), sem campo novo no servidor; passo novo na visão geral sobe
   `MOBILE_OVERVIEW_VERSION` e leva `since`. `tips_off` vale para PC e celular. Recurso novo com peça própria
   no Expo também ganha dica.
+  - Página que rola (`usePageScroll`, já dentro da `Pagina`) mostra as dicas dela numa sequência só, com "Pular dicas"; a espera
+    de 2 min vale entre páginas. Dicas em mais de uma aba ou tela: a página publica a ordem e a rota de cada uma (`publishTips`).
+  - O balão só aparece com a peça à vista; antes disso a tela não escurece.
 - **App iOS (`mobile/`)** — interface e desempenho. Medição e exemplos em
   [frontend.md](#app-ios-mobile-interface-e-desempenho-16102026).
   - A borda esquerda (0–20 pt) é o voltar do iOS: gaveta e arrasto próprio começam mais para dentro (`SessionsDrawer` `edgeStart`).
@@ -155,6 +158,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
   - Vibração só por `src/ui/haptics.ts` (iOS): seleção ao marcar, sucesso/erro no resultado; `toast.ok`/`toast.erro` já vibram.
   - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat e rota em `formSheet` usam cabeçalho local.
+  - Em `/config` toda página tem título na barra (vem do `settingsCatalog`), voltar só com a seta e a ação à direita
+    (`SettingsHeaderAction`); o corpo não repete o título. Raiz e grupos levam o servidor embaixo do título (`SettingsHeaderTitle`).
+  - Conteúdo que abre e fecha usa altura natural e anima só a opacidade: altura medida pode ficar em zero.
   - Conteúdo sob cabeçalho transparente: ScrollView com `contentInsetAdjustmentBehavior="automatic"` no iOS; o resto recua por `useHeaderHeight`.
   - Tamanho de texto vem de `theme.base.text.*`, mínimo 11 pt; `fontScaleGuard.test.ts` barra número solto.
   - Ícone Lucide novo ganha SF Symbol em `src/ui/sfSymbols.ts` quando houver um de mesmo sentido.
@@ -802,6 +808,11 @@ padrão nem nos 1040 px do Assistente. Até 1280 px de janela os Ajustes vão pa
 funciona" para 2 × 2; até 900 px, 1 coluna (`page_kit::grid_columns`). O topo, os números da semana, o
 interruptor, o "Salvo", segurar para apagar e o aviso no pé são as mesmas peças do Assistente, num módulo comum
 (`settings/page_kit.rs`), para as duas páginas não se afastarem.
+
+Superado em 22/12/2026 na parte dos Ajustes em três colunas: a página virou cinco abas, no mock aprovado pelo dono, com
+Notas em primeiro lugar por ser o que mais se abre: Notas (explorador, trazer e levar, pasta dos arquivos), Sonho
+(noites, sugestões, atividade e quando sonha), Projetos (quem sonha e quem paga), Gasto e Ajustes (quem anota, a busca e as
+máquinas). Link, novidade e resultado da busca abrem a aba do cartão que pedem (`memory_page/tabs.rs`).
 
 ## Configurações do nativo: painel de vidro unificado (29/11/2026)
 

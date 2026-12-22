@@ -83,7 +83,6 @@ vi.mock('./PageHeader', () => {
 });
 vi.mock('@hangar/core/src/paraglide/messages', async original => ({
   ...await original<typeof import('@hangar/core/src/paraglide/messages')>(),
-  contas_modelos_titulo: () => 'Contas e modelos',
   contas_descricao: () => 'credenciais',
   contas_secao_claude_leg: () => 'leg assinaturas',
   contas_secao_modelos_leg: () => 'leg modelos',

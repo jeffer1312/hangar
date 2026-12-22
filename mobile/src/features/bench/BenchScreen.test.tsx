@@ -11,7 +11,7 @@ import { BenchRoute } from './BenchScreen';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const nav = vi.hoisted(() => ({ params: {} as Record<string, string>, push: vi.fn(), title: '' }));
 vi.mock('expo-router', () => ({
-  useLocalSearchParams: () => nav.params, useRouter: () => nav,
+  useLocalSearchParams: () => nav.params, useRouter: () => nav, useIsFocused: () => true,
   useFocusEffect: (effect: () => void) => useEffect(effect, [effect]),
   Stack: { Screen: ({ options }: { options: { title: string } }) => { nav.title = options.title; return null; } },
 }));

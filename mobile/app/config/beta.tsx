@@ -7,7 +7,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { Pagina } from '../../src/features/config/Pagina';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { useSettingsColors } from '../../src/features/config/colors';
-import { useActiveSettingsServer } from '../../src/features/config/SettingsTopBar';
+import { useActiveSettingsServer } from '../../src/features/config/SettingsHeader';
 import { useServers } from '../../src/stores/servers';
 import { useCoordinationBeta } from '../../src/stores/coordinationBeta';
 import { superficie } from '../../src/theme/superficie';

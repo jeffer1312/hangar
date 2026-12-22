@@ -1,0 +1,149 @@
+// @vitest-environment happy-dom
+import { act, createElement, useEffect, type ComponentType, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { DreamProgress, DreamProject, DreamStatus, Server } from '@hangar/core';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const api = vi.hoisted(() => ({
+  config: vi.fn(), status: vi.fn(), runs: vi.fn(), events: vi.fn(), start: vi.fn(), stop: vi.fn(),
+  settings: vi.fn(), places: vi.fn(), stats: vi.fn(), activity: vi.fn(), sync: vi.fn(),
+}));
+const router = vi.hoisted(() => ({ push: vi.fn(), navigate: vi.fn(), dismissTo: vi.fn() }));
+vi.mock('@hangar/core', async (original) => ({
+  ...await original<typeof import('@hangar/core')>(),
+  getDreamConfig: api.config, getDreamStatus: api.status, getDreamRuns: api.runs, openDreamEvents: api.events, startDream: api.start, stopDream: api.stop,
+  memorySettings: api.settings, memoryPlaces: api.places, memoryStats: api.stats, memoryActivity: api.activity, memoryPlace: () => ({ sync: api.sync }),
+}));
+vi.mock('expo-router', () => ({
+  useRouter: () => router, useIsFocused: () => true, useFocusEffect: (run: () => void | (() => void)) => useEffect(run, [run]),
+  Stack: { Screen: ({ options }: { options: { headerRight?: () => ReactNode } }) => createElement('header', null, options.headerRight?.()) },
+}));
+vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 64 }));
+vi.mock('expo-router/unstable-native-tabs', () => {
+  const Trigger = Object.assign(({ name, children }: { name: string; children: ReactNode }) => createElement('div', { 'data-tab': name }, children), {
+    Label: ({ children }: { children: ReactNode }) => createElement('span', null, children),
+    Icon: () => null,
+    Badge: ({ hidden, children }: { hidden?: boolean; children: ReactNode }) => (hidden ? null : createElement('b', null, children)),
+  });
+  return { NativeTabs: Object.assign(({ children }: { children: ReactNode }) => createElement('nav', null, children), { Trigger }) };
+});
+vi.mock('react-native', async (original) => ({ ...await original<typeof import('react-native')>(), RefreshControl: () => null }));
+vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, getBoolean: () => undefined, getNumber: () => undefined, set: () => {}, remove: () => {} }) }));
+vi.mock('react-native-keyboard-controller', async () => ({ KeyboardAvoidingView: (await import('react-native')).View }));
+vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {}, deleteItemAsync: async () => {} }));
+vi.mock('../../stores/sessions', () => ({ useSessions: () => [] }));
+vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
+vi.mock('../../ui/Sheet', () => ({ Sheet: ({ open, children }: { open?: boolean; children: ReactNode }) => (open === false ? null : createElement('aside', null, children)) }));
+vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
+vi.mock('../../ui/haptics', () => ({ haptic: { selection: vi.fn(), success: vi.fn(), error: vi.fn(), light: vi.fn() } }));
+
+import { dreamErrorText } from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { useServers } from '../../stores/servers';
+import { MemoryDreamTab } from './MemoryDreamTab';
+import { MemoryLayout } from './MemoryLayout';
+import { MemoryProvider } from './MemoryModel';
+import { MemoryProjectsTab } from './MemoryProjectsTab';
+import { MEMORY_ROUTES } from './memoryRoutes';
+
+const server: Server = { id: 's1', label: 'A', baseUrl: 'https://a.test', token: 't' };
+const project = (id: string, enabled: boolean): DreamProject => ({
+  id, name: id, machines: [], new_sessions: null, enabled, mode: 'key', last_dream_at: null, last_cost_usd: 0, last_run_id: null, last_error: null, needs_confirm: false,
+});
+const status = (projects: DreamProject[], extra: Partial<DreamStatus> = {}): DreamStatus => ({
+  private_memory: true, projects, month: { month: '', key_usd: 0, account_usd: 0 }, running: null, suggestions: [], last_round_at: null, ...extra,
+});
+const link = (card: string, pending: number) => ({ card, peer: card, approved: true, pending, problem: null, relay: null, blocked: null });
+const round = (row: Partial<DreamProgress['projects'][number]>): DreamProgress => ({
+  run_id: 'r1', started_at: '2026-12-01T03:00:00Z', last_activity_at: '2026-12-01T03:01:00Z', spent_usd: 0.5, stopping: false, current: null,
+  projects: [{ id: 'a', name: 'a', status: 'done', calls_total: 2, calls_done: 2, cost_usd: 0.5, error: null, notes: null, ...row }],
+});
+
+let root: Root;
+let container: HTMLDivElement;
+let emit: (progress: DreamProgress | null) => void;
+const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+const show = (Tab: ComponentType) => act(async () => { root.render(createElement(MemoryProvider, null, createElement(Tab))); await settle(); });
+const live = (progress: DreamProgress | null) => act(async () => { emit(progress); await settle(); });
+const button = (label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+const press = async (label: string) => {
+  expect(button(label), label).not.toBeNull();
+  await act(async () => { button(label)!.click(); await settle(); });
+};
+
+beforeEach(() => {
+  for (const f of [...Object.values(api), ...Object.values(router)]) f.mockReset();
+  api.config.mockResolvedValue({ enabled: true, api_key: '', hour: '03:00', project_cap_usd: 1, month_cap_usd: null, machine: '', user_memory: false,
+    new_projects_enabled: false, new_projects_mode: 'key', this_machine: 'm1' });
+  api.status.mockResolvedValue(status([project('a', true), project('b', false)]));
+  api.runs.mockResolvedValue({ runs: [] });
+  api.events.mockImplementation((_server: Server, onEvent: typeof emit) => { emit = onEvent; return { onerror: null, close: () => {} }; });
+  api.start.mockResolvedValue({ run_id: 'r2' });
+  api.stop.mockResolvedValue({});
+  api.settings.mockResolvedValue({ enabled: true, semantic: false, summary: 'manual' });
+  api.places.mockResolvedValue({ layers: [], team: { drafts: 0, orgs: [] }, projects: [{ id: 'p1', label: 'p1', dir: '/p1', count: 1 }], storage_dir: '/notes',
+    team_supported: true, sync_supported: true });
+  api.stats.mockResolvedValue({ notes: { total: 1, new_week: 0, daily: [] }, uses: { search: 0, read: 0, empty: 0, daily: [] }, dreams: null, month: null });
+  api.activity.mockResolvedValue({ items: [] });
+  api.sync.mockResolvedValue({ machine: 'm1', hosting: false, peers: [], links: [link('x', 2), link('y', 0)] });
+  useServers.setState({ servers: [server], activeId: server.id, ready: true });
+  container = document.createElement('div');
+  root = createRoot(container);
+});
+afterEach(() => act(async () => root.unmount()));
+
+it('cinco abas com Notas na frente, o selo de Ajustes com as máquinas esperando e o "Como funciona" no cabeçalho', async () => {
+  await act(async () => { root.render(createElement(MemoryLayout)); await settle(); });
+  const tabs = [...container.querySelectorAll('[data-tab]')];
+  expect(tabs.map((tab) => tab.getAttribute('data-tab'))).toEqual(['index', 'sonho', 'projetos', 'gasto', 'ajustes']);
+  expect(tabs[0].textContent).toBe(m.mobile_memory_tab_notes());
+  expect(tabs[4].querySelector('b')?.textContent).toBe('1');
+  expect(container.querySelectorAll('nav b')).toHaveLength(1);
+  await press(m.mobile_memory_how_title());
+  expect(router.push).toHaveBeenCalledWith(MEMORY_ROUTES.how);
+});
+
+it('Projetos mostra a lista assim que o Sonho responde', async () => {
+  await show(MemoryProjectsTab);
+  expect(button('a')?.getAttribute('aria-checked')).toBe('true');
+  expect(button('b')?.getAttribute('aria-checked')).toBe('false');
+});
+
+describe('ação do topo do Sonho', () => {
+  it('sem projeto ligado leva à aba Projetos', async () => {
+    api.status.mockResolvedValue(status([project('a', false)]));
+    await show(MemoryDreamTab);
+    await press(m.mobile_memory_hero_pick());
+    expect(router.navigate).toHaveBeenCalledWith(MEMORY_ROUTES.projects);
+    expect(api.start).not.toHaveBeenCalled();
+  });
+
+  it('com projeto ligado sonha agora; rodando, para', async () => {
+    await show(MemoryDreamTab);
+    await press(m.dream_run_now());
+    expect(api.start).toHaveBeenCalledWith(server);
+    await live(round({ status: 'reading', calls_done: 0 }));
+    expect(button(m.dream_run_now())).toBeNull();
+    await press(m.dream_progress_stop());
+    expect(api.stop).toHaveBeenCalledWith(server);
+  });
+
+  it('terminou: abre o que mudou naquela rodada', async () => {
+    await show(MemoryDreamTab);
+    await live(round({}));
+    await live(null);
+    await press(m.mobile_memory_hero_changes());
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/config/memoria-run', params: { run: 'r1' } });
+  });
+
+  it('falhou: mostra o motivo e deixa tentar de novo', async () => {
+    await show(MemoryDreamTab);
+    await live(round({ status: 'failed', error: 'dream_no_credit' }));
+    await live(null);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(dreamErrorText('dream_no_credit'));
+    await press(m.dream_progress_retry());
+    expect(api.start).toHaveBeenCalledTimes(1);
+  });
+});

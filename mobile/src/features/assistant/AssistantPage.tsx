@@ -410,7 +410,6 @@ function Head({ place, reading, on, busy, running, animate, error, onToggle, onR
           </View>
         </View>
         <View style={styles.headTexts}>
-          <Text style={[styles.h2, { color: p.ink }]} accessibilityRole="header">{m.assistant_title()}</Text>
           <View style={styles.meta}>
             <View style={styles.liveRow}>
               <View style={[styles.liveHalo, { backgroundColor: withAlpha(live, 0.25) }]}><View style={[styles.liveDot, { backgroundColor: live }]} /></View>
@@ -1242,7 +1241,6 @@ const styles = StyleSheet.create((theme) => ({
   mark: { width: 60, height: 60, borderRadius: theme.base.radius.lg, borderWidth: 1, alignItems: 'center', justifyContent: 'center',
     shadowOpacity: 0.45, shadowRadius: 10, shadowOffset: { width: 0, height: 6 } },
   headTexts: { flex: 1, minWidth: 0 },
-  h2: { fontSize: theme.base.text.xxl, fontWeight: theme.base.weight.semibold, letterSpacing: -0.4 },
   meta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.base.space[2], marginTop: theme.base.space[1] },
   metaText: { fontSize: theme.base.text.xs },
   liveRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
