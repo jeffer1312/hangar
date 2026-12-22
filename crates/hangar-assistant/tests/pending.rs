@@ -114,6 +114,49 @@ fn snoozed_pending_counts_as_open_again_when_it_expires() {
 }
 
 #[test]
+fn unseen_count_includes_new_reopened_and_woken_pendings_until_the_owner_opens() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let (pending, _) = store.track_pending(track("slack:C1:1", "2026-12-16T08:00:00Z"), now).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 1, "pendência sem cartão conta");
+    store.mark_cards_seen(None).unwrap();
+    assert_eq!((store.unseen_count().unwrap(), store.open_pending_count(now).unwrap()), (0, 1), "vista segue aberta");
+
+    let mut reworded = track("slack:C1:1", "2026-12-16T08:00:00Z");
+    reworded.why = "DM há 6 h".into();
+    assert_eq!(store.track_pending(reworded, now).unwrap().1, Change::Updated);
+    assert_eq!(store.unseen_count().unwrap(), 0, "texto atualizado não é novidade");
+
+    store.resolve_pending(&pending.id, now).unwrap();
+    assert_eq!(store.track_pending(track("slack:C1:1", "2026-12-16T09:00:00Z"), now).unwrap().1, Change::Reopened);
+    assert_eq!(store.unseen_count().unwrap(), 1, "a reaberta conta de novo");
+    store.resolve_pending(&pending.id, now).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 0, "a resolvida sai da conta");
+
+    store.track_pending(track("slack:C1:1", "2026-12-16T10:00:00Z"), now).unwrap();
+    store.mark_cards_seen(None).unwrap();
+    store.snooze_pending(&pending.id, now + Duration::hours(21), now).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 0);
+    store.expire_due(now + Duration::days(1)).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 1, "a adiada que voltou conta de novo");
+}
+
+#[test]
+fn unseen_count_takes_a_pending_and_its_new_card_as_one() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let card = store.add_message(MessageKind::Assistant, "", None, Some(reply()), now).unwrap().card.unwrap().id;
+    let mut with_card = track("slack:C1:1", "2026-12-16T08:00:00Z");
+    with_card.reply_card = Some(card);
+    store.track_pending(with_card, now).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 1);
+    store.track_pending(track("slack:C1:2", "2026-12-16T08:00:00Z"), now).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 2);
+    store.mark_cards_seen(None).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 0);
+}
+
+#[test]
 fn track_refuses_unwatched_kinds_bad_dates_and_cards_of_the_wrong_type() {
     let (_dir, store) = open();
     let now = at("2026-12-16T12:00:00Z");

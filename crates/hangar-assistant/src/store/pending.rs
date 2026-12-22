@@ -180,6 +180,9 @@ impl Store {
                 Ok((next, change))
             })()?;
             mark_urgent(tx, &tracked.0, urgent)?;
+            if matches!(tracked.1, Change::New | Change::Reopened) {
+                tx.execute("INSERT OR IGNORE INTO unseen_pendings(id) VALUES(?1)", [&tracked.0.id])?;
+            }
             Ok(tracked)
         })
     }
@@ -325,6 +328,7 @@ impl Store {
             return Ok(());
         }
         let changed = self.transaction(|tx| {
+            tx.execute(&format!("INSERT OR IGNORE INTO unseen_pendings(id) SELECT id {DUE}"), [&now])?;
             let changed = tx.execute(&format!("UPDATE pendings SET body = json_set(body, '$.state', 'open', '$.updated_at', ?1) WHERE id IN (SELECT id {DUE})"), [&now])?;
             if changed > 0 {
                 bump(tx)?;

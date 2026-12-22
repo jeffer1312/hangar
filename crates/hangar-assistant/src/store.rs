@@ -124,6 +124,7 @@ impl Store {
                 CREATE TABLE IF NOT EXISTS zap_calls (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS zap_owner_calls (pending TEXT PRIMARY KEY, at INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS urgent_pendings (id TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS unseen_pendings (id TEXT PRIMARY KEY);
                 CREATE INDEX IF NOT EXISTS pendings_state ON pendings(json_extract(body, '$.state'));
                 CREATE INDEX IF NOT EXISTS pendings_reply_card ON pendings(json_extract(body, '$.reply_card'));
                 CREATE INDEX IF NOT EXISTS pendings_task_card ON pendings(json_extract(body, '$.task_card'));
@@ -348,24 +349,30 @@ impl Store {
         Ok(usize::try_from(count).unwrap_or_default())
     }
 
-    /// Quantos cartões `open` nasceram depois da última vez em que o dono abriu o Assistente (`cards_seen_seq`).
-    /// Sem marca gravada ainda (`0`), conta todos os `open` até a primeira abertura limpar o badge.
+    /// O que o dono ainda não viu desde a última abertura do Assistente: os cartões `open` depois de `cards_seen_seq` e
+    /// as pendências abertas de `unseen_pendings`. A pendência com cartão já contado não conta de novo.
+    /// Sem marca gravada ainda (`0`), conta todos os cartões `open` até a primeira abertura limpar o badge.
     ///
     /// # Errors
     ///
     /// `assistant_unavailable` quando o banco falha.
-    pub fn unseen_open_card_count(&self) -> Result<usize, Error> {
+    pub fn unseen_count(&self) -> Result<usize, Error> {
         let connection = self.lock()?;
         let seen = read_seen_seq(&connection)?;
         let count: i64 = connection.query_row(
-            "SELECT COUNT(*) FROM messages WHERE card_id IS NOT NULL AND seq > ?1 AND json_extract(body, '$.card.state') = 'open'",
+            "SELECT (SELECT COUNT(*) FROM messages WHERE card_id IS NOT NULL AND seq > ?1 AND json_extract(body, '$.card.state') = 'open') \
+             + (SELECT COUNT(*) FROM unseen_pendings u JOIN pendings p ON p.id = u.id WHERE json_extract(p.body, '$.state') = 'open' \
+                AND NOT EXISTS (SELECT 1 FROM messages m \
+                    WHERE m.card_id IN (json_extract(p.body, '$.reply_card'), json_extract(p.body, '$.task_card')) \
+                      AND m.seq > ?1 AND json_extract(m.body, '$.card.state') = 'open'))",
             [seen],
             |row| row.get(0),
         )?;
         Ok(usize::try_from(count).unwrap_or_default())
     }
 
-    /// Avança `cards_seen_seq` até `up_to_seq` (ou o maior `seq` gravado); nunca retrocede.
+    /// Avança `cards_seen_seq` até `up_to_seq` (ou o maior `seq` gravado), sem nunca retroceder, e dá todas as pendências
+    /// como vistas.
     ///
     /// # Errors
     ///
@@ -379,6 +386,7 @@ impl Store {
                 "INSERT INTO marks(name, value) VALUES(?1, ?2) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
                 params![SEEN_MARK, target.to_string()],
             )?;
+            tx.execute("DELETE FROM unseen_pendings", [])?;
             Ok(target)
         })
     }

@@ -977,7 +977,7 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     tx.send_replace(Arc::new(next));
 }
 
-/// Os cartões abertos, os ainda não vistos pelo dono, a rodada em curso, as pendências abertas, o contador das gravações
+/// Os cartões abertos, os cartões e pendências ainda não vistos pelo dono, a rodada em curso, as pendências abertas, o contador das gravações
 /// delas e quantos cartões venceram nesta leitura. Fora de `Settings::active` as telas escondem o Assistente.
 fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, usize, bool, usize, u64, usize), hangar_assistant::Error> {
     let now = chrono::Utc::now();
@@ -989,7 +989,7 @@ fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, usize, bo
     if !store.settings()?.active() {
         return Ok((0, 0, running, 0, rev, expired_cards));
     }
-    Ok((store.open_card_count()?, store.unseen_open_card_count()?, running, store.open_pending_count(now)?, rev, expired_cards))
+    Ok((store.open_card_count()?, store.unseen_count()?, running, store.open_pending_count(now)?, rev, expired_cards))
 }
 
 /// O host que os apps podem usar: conferido de fora e com túnel e Caddy de pé agora (o passo fica em `ready` quando o

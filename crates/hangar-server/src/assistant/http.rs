@@ -155,7 +155,7 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             let (seen_seq, open_cards, unseen_cards, expired) = with_store(st, move |store| {
                 let expired = store.expire_due_cards(Utc::now())?;
                 let seen_seq = store.mark_cards_seen(up_to_seq)?;
-                Ok((seen_seq, store.open_card_count()?, store.unseen_open_card_count()?, expired))
+                Ok((seen_seq, store.open_card_count()?, store.unseen_count()?, expired))
             })
             .await?;
             if expired > 0 {
@@ -192,7 +192,7 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             let DismissBatch { ids, reason, dismissal } = body(req).await?;
             let (dismissal, cards, open_cards, unseen_cards) = with_store(st, move |store| {
                 let (dismissal, cards) = store.dismiss_cards_batch(&ids, reason, dismissal.as_deref(), Utc::now())?;
-                Ok((dismissal, cards, store.open_card_count()?, store.unseen_open_card_count()?))
+                Ok((dismissal, cards, store.open_card_count()?, store.unseen_count()?))
             })
             .await?;
             st.assistant.mark_changed();
@@ -208,7 +208,7 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             let RestoreBatch { ids, dismissal } = body(req).await?;
             let (cards, open_cards, unseen_cards) = with_store(st, move |store| {
                 let cards = store.restore_cards_batch(&ids, &dismissal, Utc::now())?;
-                Ok((cards, store.open_card_count()?, store.unseen_open_card_count()?))
+                Ok((cards, store.open_card_count()?, store.unseen_count()?))
             })
             .await?;
             st.assistant.mark_changed();
@@ -691,7 +691,7 @@ fn open_cards_list(store: &Store, tasks: Option<&[hangar_scheduled_tasks::Task]>
         refresh_hangar_preview(&mut item.card, tasks);
     }
     let open_cards = items.len();
-    let unseen_cards = store.unseen_open_card_count()?;
+    let unseen_cards = store.unseen_count()?;
     Ok((json!({"cards": items, "open_cards": open_cards, "unseen_cards": unseen_cards}), expired))
 }
 

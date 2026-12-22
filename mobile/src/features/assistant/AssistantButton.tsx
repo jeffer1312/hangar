@@ -10,7 +10,7 @@ import { useServers } from '../../stores/servers';
 import { ownerUnseenCards, refreshAssistantBeta, useAssistantBeta, useAssistantLive } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-/** Marca viva da barra da inicial, ao lado do ícone do Status: abre o Assistente com a contagem de cartões abertos. Só
+/** Marca viva da barra da inicial, ao lado do ícone do Status: abre o Assistente com a contagem do que ainda não foi visto. Só
  * aparece com o Assistente (Beta) ligado na máquina dele. */
 export function AssistantButton() {
   const router = useRouter();
@@ -29,14 +29,14 @@ export function AssistantButton() {
     <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
       <Pressable onPress={() => { haptic.selection(); router.push('/assistant' as never); }} hitSlop={4}
         accessibilityRole="button" accessibilityLabel={m.assistant_title()}
-        accessibilityValue={open ? { text: m.assistant_open_cards({ count: open }) } : undefined}>
+        accessibilityValue={open ? { text: open === 1 ? m.assistant_unseen_one() : m.assistant_unseen({ count: open }) } : undefined}>
         <AssistantButtonFace open={open} active={focused} />
       </Pressable>
     </View>
   );
 }
 
-/** O desenho do botão: a marca viva e o número de cartões abertos, que pulsa quando sobe. A novidade usa o mesmo. */
+/** O desenho do botão: a marca viva e o número do que ainda não foi visto, que pulsa quando sobe. A novidade usa o mesmo. */
 export function AssistantButtonFace({ open, active, running = false }: { open: number; active: boolean; running?: boolean }) {
   const { theme } = useUnistyles();
   const pop = usePopStyle(open, active);
