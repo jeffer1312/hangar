@@ -134,6 +134,11 @@ describe('texto das dicas do celular', () => {
     expect(tourText('bench')).toEqual({ title: m.native_tour_tip_bench_title(), body: m.mobile_tour_tip_bench_body() });
   });
 
+  it('a do limite das contas aponta o seletor do Comparar em Custos', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'costs-limit-compare', anchor: 'costs-limit-compare', need: 'none', screen: 'settings' });
+    expect(tourText('costs-limit-compare')).toEqual({ title: m.native_tour_tip_costs_limit_title(), body: m.mobile_tour_tip_costs_limit_body() });
+  });
+
   it('nenhuma dica cai no texto de outra', () => {
     const bodies = MOBILE_TIPS.map((tip) => tourText(tip.id).body);
     expect(new Set(bodies).size).toBe(bodies.length);

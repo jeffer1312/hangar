@@ -17,6 +17,7 @@ mod week;
 mod week_compare;
 mod limit_compare;
 pub(crate) use week::{renewal_button, week_news, week_overview};
+pub(crate) use limit_compare::limit_news;
 use layout::{Hint, Section};
 
 /// Quantas vezes a página repergunta enquanto o servidor ainda lê o histórico (202 `aquecendo`), a cada 3 s: ~5 min.
@@ -2128,8 +2129,9 @@ impl Hangar {
     fn render_compare(&self, report: &Report, d: &Derived, rate: Option<f64>, multi: bool, cx: &mut Context<Self>) -> Div {
         let mode = segments("costs-compare-mode", &[web("custos_contas_modo_lado"), web("custos_contas_modo")], self.costs.compare_limit as usize, 2, false, String::new(),
             |this: &mut Hangar, n, _: &mut Window, cx| { this.costs.compare_limit = n == 1; cx.notify(); }, cx);
+        let mode = popup::anchor(div().flex(), crate::tour::anchors::COSTS_LIMIT_COMPARE).child(mode);
         if self.costs.compare_limit {
-            return icon_card(IconName::ChartLine, web("lista_comparar"), Some(web("custos_contas_hint"))).child(div().flex().child(mode)).child(self.render_limit_compare(rate, cx));
+            return icon_card(IconName::ChartLine, web("lista_comparar"), Some(web("custos_contas_hint"))).child(mode).child(self.render_limit_compare(rate, cx));
         }
         let dim = self.compare_dim(report);
         let metric = self.costs.compare_metric;
@@ -2156,7 +2158,7 @@ impl Hangar {
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_compared(key.clone(), cx)))
         }));
         let mut body = icon_card(IconName::ChartLine, web("lista_comparar"), Some(web_with("custos_comparar_hint", &[("n", COMPARE_MAX.to_string())])))
-            .child(div().flex().child(mode))
+            .child(mode)
             .child(div().flex().flex_wrap().items_center().gap(px(10.))
                 .child(div().text_size(px(12.5)).text_color(theme::muted()).child(web("custos_comparar_por"))).child(dims).child(metrics))
             .child(chips);

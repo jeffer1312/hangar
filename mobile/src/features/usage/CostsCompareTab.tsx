@@ -12,6 +12,7 @@ import { dimensionNames, useCosts } from './CostsModel';
 import { GrowFill, Pill, Segmented } from './CostsVisuals';
 import { axisNumber, Choice, Columns, compactNumber, Copy, number, percent } from './ReportUI';
 import { LimitCompare } from './CostsLimitCompare';
+import { TourAnchor } from '../tour/TourAnchor';
 import { comparison, dimensionBuckets, dimensions, filterCombos, groupCombos, rawTokens, type Dimension } from './costs-model';
 
 const MAX = 4;
@@ -62,8 +63,10 @@ export function CostsCompareTab() {
   const colorOf = (key: string) => colors[Math.max(0, keys.indexOf(key)) % colors.length];
   return <CostsPage title={m.custos_menu_comparar()}>
     <View style={{ padding: SPACE[4], gap: SPACE[3], backgroundColor: sc.inset, borderRadius: theme.base.radius.lg }}>
-      <Segmented label={m.custos_menu_comparar()} value={mode} onChange={(key) => setMode(key as 'side' | 'limit')}
-        options={[{ key: 'side', label: m.custos_contas_modo_lado() }, { key: 'limit', label: m.custos_contas_modo() }]} />
+      <TourAnchor id="costs-limit-compare">
+        <Segmented label={m.custos_menu_comparar()} value={mode} onChange={(key) => setMode(key as 'side' | 'limit')}
+          options={[{ key: 'side', label: m.custos_contas_modo_lado() }, { key: 'limit', label: m.custos_contas_modo() }]} />
+      </TourAnchor>
       {mode === 'limit' ? <LimitCompare /> : <>
       <Copy muted>{m.custos_comparar_hint({ n: MAX })}</Copy>
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>

@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { configureLocale, localeAtual } from './i18n';
-import type { CostsWeekAccount, CostsWeekSpent } from './types';
+import type { CostsWeekAccount, CostsWeekLimit, CostsWeekSpent } from './types';
 import { getLocale, overwriteGetLocale } from './paraglide/runtime';
-import { averageWeek, currentWeek, pastWeeks, weekAt, weekPickCount, weekVerdict, yieldPerPct, type WeekPoint } from './weekCompare';
+import { averageWeek, currentWeek, limitRows, limitUnit, limitVerdict, limitWeekCount, pastWeeks, weekAt, weekPickCount, weekVerdict, yieldPerPct, type WeekPoint } from './weekCompare';
 
 const previous = [localeAtual(), getLocale()] as const;
 beforeEach(() => { configureLocale({ getLocale: () => 'pt' }); overwriteGetLocale(() => 'pt'); });
@@ -42,5 +42,46 @@ describe('esta semana × anteriores', () => {
     expect(verdict.ratio).toBeLessThan(-10);
     expect(verdict.sentence).toContain('rendeu 34% menos');
     expect(weekVerdict(week(50, 4e6), week(null, 4e6), 'na semana passada').ratio).toBeNull();
+  });
+});
+
+const limit = (pct: number | null, fresh: number, cost = 0, bateu: number | null = null): CostsWeekLimit => ({ inicio_ts: 0, ate_ts: 100, bateu_ts: bateu, pct, uso: spent(fresh, cost) });
+const limited = (id: string, provedor: string, weeks: CostsWeekLimit[] | undefined): CostsWeekAccount => ({ id, label: id, provedor, pct: 0, inicio_ts: 0, reset_ts: 0, lido_ts: null, uso: spent(0), limite: weeks });
+
+describe('limite das contas', () => {
+  it('cada conta entra com a semana pedida: tokens novos sem o cache lido, ou o custo, e quanto rendeu cada 1%', () => {
+    const full = limited('full', 'claude', [{ ...limit(100, 0, 4, 90), uso: { ...spent(100, 4), output: 20, cache_write: 30 } }]);
+    const low = limited('low', 'claude', [limit(0.5, 80), limit(20, 60)]);
+    const old = limited('old', 'claude', undefined);
+    const tokens = limitRows([full, low, old], 0, 'tokens');
+    expect(tokens.map((row) => [row.account.id, row.value, row.perPct, row.hit])).toEqual([['full', 150, 1.5, 90], ['low', 80, null, null]]);
+    expect(limitRows([full, low], 0, 'cost').map((row) => [row.value, row.perPct])).toEqual([[4, 0.04], [0, null]]);
+    expect(limitRows([full, low], 1, 'tokens').map((row) => [row.account.id, row.perPct])).toEqual([['low', 3]]);
+    expect(limitRows([limited('unknown', 'claude', [limit(null, 50)])], 0, 'tokens')[0].perPct).toBeNull();
+  });
+
+  it('as semanas oferecidas são as da conta com mais histórico, e nenhuma em servidor antigo', () => {
+    expect(limitWeekCount([limited('a', 'claude', [limit(10, 1)]), limited('b', 'claude', [limit(10, 1), limit(20, 2), limit(30, 3)])])).toBe(3);
+    expect(limitWeekCount([limited('old', 'claude', undefined)])).toBe(0);
+    expect(limitWeekCount([])).toBe(0);
+  });
+
+  it('provedores diferentes só se comparam em dólar', () => {
+    const claude = limited('a', 'claude', [limit(10, 1)]);
+    expect(limitUnit([claude, limited('b', 'claude', [limit(10, 1)])], 'tokens')).toBe('tokens');
+    expect(limitUnit([claude, limited('c', 'codex', [limit(10, 1)])], 'tokens')).toBe('cost');
+    expect(limitUnit([claude], 'cost')).toBe('cost');
+  });
+
+  it('abaixo de 10% de diferença por 1% renderam parecido; acima, aponta a conta que rendeu menos', () => {
+    const rows = (...weeks: CostsWeekLimit[]) => limitRows(weeks.map((week, index) => limited(`account-${index}`, 'claude', [week])), 0, 'tokens');
+    const similar = limitVerdict(rows(limit(50, 100), limit(50, 95)));
+    expect(similar?.kind).toBe('similar');
+    expect(similar?.diff).toBeCloseTo(5);
+    const less = limitVerdict(rows(limit(50, 100), limit(50, 50), limit(50, 89)));
+    expect(less?.kind).toBe('less');
+    expect(less?.diff).toBeCloseTo(50);
+    expect(less?.kind === 'less' && less.row.account.id).toBe('account-1');
+    expect(limitVerdict(rows(limit(50, 100), limit(null, 50), limit(0.5, 10)))).toBeNull();
   });
 });

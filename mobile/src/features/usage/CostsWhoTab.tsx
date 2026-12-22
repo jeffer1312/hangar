@@ -23,12 +23,15 @@ function usePalette() {
 export function CostsWhoTab() {
   const { selected } = useCosts();
   const [who, setWho] = useState<Who>('project');
+  // Fica fora de Projects: a lista some enquanto o relatório recarrega e voltaria sem os escondidos.
+  const [hidden, setHidden] = useState(new Set<string>());
+  const [limit, setLimit] = useState(12);
   const options = [{ key: 'project', label: m.custos_quem_projetos() }, { key: 'sessions', label: m.custos_quem_sessoes() }, { key: 'model', label: m.custos_quem_modelos() },
     ...(selected.length > 1 ? [{ key: 'servidor', label: m.custos_quem_maquinas() }] : []), { key: 'provider', label: m.custos_quem_provedor() }, { key: 'source', label: m.custos_quem_cli() }];
   const current = options.some((option) => option.key === who) ? who : 'project';
   return <CostsPage title={m.custos_quem_titulo()}>
     <ScrollView horizontal showsHorizontalScrollIndicator={false}><Segmented label={m.custos_quem_titulo()} value={current} onChange={(key) => setWho(key as Who)} options={options} /></ScrollView>
-    {current === 'project' ? <Projects /> : current === 'sessions' ? <Sessions /> : current === 'model' ? <Models /> : <Ranking dim={current} />}
+    {current === 'project' ? <Projects hidden={hidden} setHidden={setHidden} limit={limit} setLimit={setLimit} /> : current === 'sessions' ? <Sessions /> : current === 'model' ? <Models /> : <Ranking dim={current} />}
   </CostsPage>;
 }
 
@@ -63,13 +66,11 @@ function Ranking({ dim }: { dim: Exclude<Dimension, 'project' | 'model'> }) {
   </Panel>;
 }
 
-function Projects() {
+function Projects({ hidden, setHidden, limit, setLimit }: { hidden: Set<string>; setHidden: (next: Set<string>) => void; limit: number; setLimit: (next: number) => void }) {
   const { view, cost, money, toggleFilter, filter } = useCosts();
   const palette = usePalette();
   const sc = useSettingsColors();
   const meta = useMeta();
-  const [hidden, setHidden] = useState(new Set<string>());
-  const [limit, setLimit] = useState(12);
   const split = partirOcultos([...view.groups.project].sort(byCost), hidden);
   const max = Math.max(1e-9, ...split.visiveis.map((bucket) => bucket.cost));
   const sum = split.visiveis.reduce((total, bucket) => total + bucket.cost, 0);

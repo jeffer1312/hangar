@@ -44,6 +44,68 @@ fn pill(text: String, color: Hsla) -> Div {
         .font_weight(FontWeight::SEMIBOLD).child(text)
 }
 
+/// A faixa da conclusão: renderam parecido ou quem rendeu menos por 1%; nada com menos de duas contas.
+fn verdict_strip(list: &[Row], week: usize, mixed: bool) -> Option<Div> {
+    let (diff, worst) = verdict(list)?;
+    let (text, color) = if diff < SIMILAR_PCT { (web_with("custos_contas_parecido", &[("pct", format!("{}%", dec(diff, 0)))]), theme::success()) }
+        else { (web_with(if week == 0 { "custos_contas_menos_agora" } else { "custos_contas_menos" }, &[("nome", worst.name.clone()), ("pct", format!("{}%", dec(diff, 0)))]), theme::danger()) };
+    Some(div().flex().items_center().gap(px(12.)).px(px(16.)).py(px(12.)).rounded(px(12.)).bg(color.alpha(0.07)).border_1().border_color(color.alpha(0.3))
+        .child(chrome::small_icon(IconName::Zap, 18., color))
+        .child(div().flex().flex_col().gap(px(2.))
+            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(text))
+            .child(div().text_size(px(12.)).text_color(theme::muted()).child(web(if mixed { "custos_contas_sub_misto" } else { "custos_contas_sub" })))))
+}
+
+/// O cartão de uma conta na semana `week`: janela, quanto usou até onde chegou e quanto rendeu cada 1%. `fill` é a barra,
+/// de 0 a 1 do maior valor comparado.
+fn account_card(r: &Row, color: Hsla, week: usize, fmt: impl Fn(f64) -> String, fill: f32) -> Div {
+    let tag = match (r.hit, r.pct) {
+        (Some(_), _) => Some(pill(web("custos_contas_bateu"), theme::danger())),
+        (None, Some(p)) => Some(pill(format!("{}%", dec(p, 0)), if p >= 90. { theme::danger() } else { theme::warning() })),
+        _ => None,
+    };
+    let reach = match (r.hit, r.pct) {
+        (Some(_), _) => web("custos_contas_ate_100"),
+        (None, None) => web("custos_contas_sem_pct"),
+        (None, Some(p)) if week == 0 => web_with("custos_contas_ate_agora", &[("pct", format!("{}%", dec(p, 0)))]),
+        (None, Some(p)) => web_with("custos_contas_semana_inteira", &[("pct", format!("{}%", dec(p, 0)))]),
+    };
+    let until = if week == 0 && r.hit.is_none() { web("custos_contas_agora") } else { super::week::day_time(r.end) };
+    div().flex_1().p(px(14.)).rounded(px(12.)).border_1().border_color(color.alpha(0.35)).bg(color.alpha(0.04))
+        .flex().flex_col().gap(px(8.))
+        .child(div().flex().items_center().gap(px(10.))
+            .child(div().size(px(32.)).flex_shrink_0().rounded(px(9.)).bg(color.alpha(0.16)).flex().items_center().justify_center()
+                .text_size(px(12.)).font_weight(FontWeight::BOLD).text_color(color).child(layout::initials(&r.name)))
+            .child(div().flex_1().min_w_0().flex().flex_col()
+                .child(div().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(r.name.clone()))
+                .child(div().text_size(px(12.)).text_color(theme::muted()).child(web_with("custos_contas_renova", &[("dia", super::week::weekday_short(r.reset))]))))
+            .children(tag))
+        .child(div().flex().flex_wrap().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::muted())
+            .child(chrome::small_icon(IconName::CalendarClock, 14., color))
+            .child(web_with("custos_contas_janela", &[("de", super::week::day_time(r.start)), ("ate", until)]))
+            .child(pill(super::week::span(r.end - r.start), color)))
+        .child(div().flex().items_end().justify_between().gap(px(12.))
+            .child(div().flex().flex_col().child(div().text_size(px(12.)).text_color(theme::muted()).child(reach))
+                .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(fmt(r.value))))
+            .child(div().flex().flex_col().items_end().child(div().text_size(px(12.)).text_color(theme::muted()).child(web("custos_contas_rendeu")))
+                .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(r.per_pct().map_or_else(|| "—".to_owned(), &fmt)))))
+        .child(div().h(px(6.)).w_full().rounded_full().bg(theme::hover())
+            .child(div().h_full().rounded_full().bg(color).w(relative(fill))))
+}
+
+/// A peça da novidade: a mesma faixa e os mesmos cartões da tela, na semana anterior e em tokens, com as barras em
+/// `grow` (0 a 1) do tamanho final.
+pub(crate) fn limit_news(accounts: &[Value], grow: f32, verdict_shown: bool) -> Div {
+    let chosen: Vec<&Value> = accounts.iter().collect();
+    let list = rows(&chosen, 1, false);
+    let top = list.iter().map(|r| r.value).fold(1e-9, f64::max);
+    div().flex().flex_col().gap(px(12.))
+        .children(verdict_shown.then(|| verdict_strip(&list, 1, false)).flatten())
+        .child(div().flex().gap(px(10.)).children(list.iter().enumerate().map(|(i, r)| {
+            account_card(r, chart(i + 1), 1, tok, ((r.value / top) as f32).max(0.02) * grow).min_w_0()
+        })))
+}
+
 impl Hangar {
     pub(super) fn render_limit_compare(&self, rate: Option<f64>, cx: &mut Context<Self>) -> Div {
         let value = match &self.costs.week {
@@ -94,52 +156,12 @@ impl Hangar {
         let mut out = div().flex().flex_col().gap(px(12.))
             .child(div().flex().flex_wrap().items_center().gap(px(10.)).child(weeks).child(units))
             .child(chips);
-        if let Some((diff, worst)) = verdict(&list) {
-            let (text, color) = if diff < SIMILAR_PCT { (web_with("custos_contas_parecido", &[("pct", format!("{}%", dec(diff, 0)))]), theme::success()) }
-                else { (web_with(if week == 0 { "custos_contas_menos_agora" } else { "custos_contas_menos" }, &[("nome", worst.name.clone()), ("pct", format!("{}%", dec(diff, 0)))]), theme::danger()) };
-            out = out.child(div().flex().items_center().gap(px(12.)).px(px(16.)).py(px(12.)).rounded(px(12.)).bg(color.alpha(0.07)).border_1().border_color(color.alpha(0.3))
-                .child(chrome::small_icon(IconName::Zap, 18., color))
-                .child(div().flex().flex_col().gap(px(2.))
-                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(text))
-                    .child(div().text_size(px(12.)).text_color(theme::muted()).child(web(if mixed { "custos_contas_sub_misto" } else { "custos_contas_sub" })))));
-        }
+        if let Some(strip) = verdict_strip(&list, week, mixed) { out = out.child(strip); }
         if list.len() < 2 { return out.child(empty_state(web("custos_contas_marque"))); }
         let top = list.iter().map(|r| r.value).fold(1e-9, f64::max);
         out.child(div().flex().flex_wrap().gap(px(10.)).children(list.iter().map(|r| {
             let slot = accounts.iter().position(|a| a["id"].as_str() == Some(r.id.as_str())).unwrap_or(0);
-            let color = chart(slot + 1);
-            let tag = match (r.hit, r.pct) {
-                (Some(_), _) => Some(pill(web("custos_contas_bateu"), theme::danger())),
-                (None, Some(p)) => Some(pill(format!("{}%", dec(p, 0)), if p >= 90. { theme::danger() } else { theme::warning() })),
-                _ => None,
-            };
-            let reach = match (r.hit, r.pct) {
-                (Some(_), _) => web("custos_contas_ate_100"),
-                (None, None) => web("custos_contas_sem_pct"),
-                (None, Some(p)) if week == 0 => web_with("custos_contas_ate_agora", &[("pct", format!("{}%", dec(p, 0)))]),
-                (None, Some(p)) => web_with("custos_contas_semana_inteira", &[("pct", format!("{}%", dec(p, 0)))]),
-            };
-            let until = if week == 0 && r.hit.is_none() { web("custos_contas_agora") } else { super::week::day_time(r.end) };
-            div().flex_1().min_w(px(260.)).p(px(14.)).rounded(px(12.)).border_1().border_color(color.alpha(0.35)).bg(color.alpha(0.04))
-                .flex().flex_col().gap(px(8.))
-                .child(div().flex().items_center().gap(px(10.))
-                    .child(div().size(px(32.)).flex_shrink_0().rounded(px(9.)).bg(color.alpha(0.16)).flex().items_center().justify_center()
-                        .text_size(px(12.)).font_weight(FontWeight::BOLD).text_color(color).child(layout::initials(&r.name)))
-                    .child(div().flex_1().min_w_0().flex().flex_col()
-                        .child(div().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(r.name.clone()))
-                        .child(div().text_size(px(12.)).text_color(theme::muted()).child(web_with("custos_contas_renova", &[("dia", super::week::weekday_short(r.reset))]))))
-                    .children(tag))
-                .child(div().flex().flex_wrap().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::muted())
-                    .child(chrome::small_icon(IconName::CalendarClock, 14., color))
-                    .child(web_with("custos_contas_janela", &[("de", super::week::day_time(r.start)), ("ate", until)]))
-                    .child(pill(super::week::span(r.end - r.start), color)))
-                .child(div().flex().items_end().justify_between().gap(px(12.))
-                    .child(div().flex().flex_col().child(div().text_size(px(12.)).text_color(theme::muted()).child(reach))
-                        .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(fmt(r.value))))
-                    .child(div().flex().flex_col().items_end().child(div().text_size(px(12.)).text_color(theme::muted()).child(web("custos_contas_rendeu")))
-                        .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(r.per_pct().map_or_else(|| "—".to_owned(), fmt)))))
-                .child(div().h(px(6.)).w_full().rounded_full().bg(theme::hover())
-                    .child(div().h_full().rounded_full().bg(color).w(relative(((r.value / top) as f32).max(0.02)))))
+            account_card(r, chart(slot + 1), week, fmt, ((r.value / top) as f32).max(0.02)).min_w(px(260.))
         })))
     }
 }
