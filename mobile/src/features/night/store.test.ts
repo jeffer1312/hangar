@@ -103,6 +103,23 @@ describe('com o modo ligado', () => {
     expect(starts().find((item) => item.to === 'b')?.start.excluded).toEqual(['trabalho']);
   });
 
+  it('desligar durante o envio de uma mudança espera por ele e desliga', async () => {
+    await refreshNight();
+    await turnOnNight(END);
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    h.startNight.mockImplementation(async (_to: Server, start: NightStart) => { await held; return lit(start); });
+    editNightSession('a', 'trabalho', { included: false });
+    const off = turnOffNight();
+    expect(useNight.getState().busy).toBe('stop');
+    expect(h.stopNight).not.toHaveBeenCalled();
+    release();
+    expect(await off).toBe(true);
+    expect(h.stopNight.mock.calls.map(([to]) => (to as Server).id).sort()).toEqual(['a', 'b', 'c']);
+    expect(['a', 'b', 'c'].map((id) => machine(id)?.view?.on)).toEqual([false, false, false]);
+    expect(useNight.getState().busy).toBeNull();
+  });
+
   it('desligar espera o relatório; a que não desligou segue ligada com o motivo', async () => {
     await refreshNight();
     await turnOnNight(END);

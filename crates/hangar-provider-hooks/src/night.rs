@@ -6,7 +6,7 @@ use std::process::Command;
 use hangar_night::Reading;
 use serde_json::Value;
 
-use super::{DIR_CHANGERS, SHELLS, head, inline_script, is_shell, pieces, program, shell_script, strip_heredocs_unless, tokens};
+use super::{DIR_CHANGERS, SHELLS, head, inline_script, is_shell, pieces, program, segments, shell_script, tokens};
 
 /// Os conectores ligados direto na conta do Claude e o controle da tela, que não passam pelo MCP do Hangar.
 const CONNECTORS: &str = "mcp__claude_ai_";
@@ -71,7 +71,8 @@ fn classify(tool: &str, input: &Value, cwd: Option<&str>, can_merge: bool) -> Op
     }
     if tool.starts_with(CONNECTORS) {
         let action = tool.rsplit("__").next().unwrap_or(tool);
-        const READS: &[&str] = &["get", "list", "search", "read", "fetch", "find", "query", "describe", "guide", "view", "check", "lookup"];
+        const READS: &[&str] = &["get", "list", "search", "read", "fetch", "find", "query", "describe", "guide", "view", "check", "lookup",
+            "download", "info", "suggest"];
         // Vencem a palavra de leitura, que pode ser o objeto: `create-view`.
         const WRITES: &[&str] = &["create", "update", "delete", "remove", "add", "edit", "move", "send", "set", "write", "replace", "save", "upload",
             "duplicate", "publish"];
@@ -93,8 +94,99 @@ fn action_words(action: &str) -> String {
     out
 }
 
+/// O comando sem o que não é comando e confunde `pieces` e `tokens`: comentário, redirecionamento e corpo de heredoc
+/// (salvo o que um shell roda). `<<` sem a linha que o fecha é conta (`$((1<<4))`) e não esconde o resto.
+fn plain(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    // O que falta fechar: `"` ou `)`. Um `$(` dentro de aspas volta a ser comando.
+    let mut open: Vec<char> = Vec::new();
+    let mut heredocs: Vec<(String, bool, bool)> = Vec::new();
+    let mut i = 0;
+    while let Some(&c) = chars.get(i) {
+        i += 1;
+        let next = chars.get(i).copied();
+        let quoted = open.last() == Some(&'"');
+        match c {
+            // `pieces` não conhece `\"`: a mesma aspa, entre aspas simples.
+            '\\' if quoted && next == Some('"') => { out.push_str("\"'\"'\""); i += 1; }
+            '\\' if next == Some('\n') => { out.push(' '); i += 1; }
+            '\\' => { out.push(c); out.extend(next); i += 1; }
+            '"' if quoted => { open.pop(); out.push(c); }
+            '$' if next == Some('(') => { open.push(')'); out.push_str("$("); i += 1; }
+            _ if quoted => out.push(c),
+            '"' => { open.push(c); out.push(c); }
+            '\'' => {
+                let end = chars[i..].iter().position(|c| *c == '\'').map_or(chars.len(), |n| i + n + 1);
+                out.push(c);
+                out.extend(&chars[i..end]);
+                i = end;
+            }
+            '(' => { open.push(')'); out.push(c); }
+            ')' => { open.pop(); out.push(c); }
+            '#' if out.chars().last().is_none_or(|before| before.is_whitespace() || ";|&()`".contains(before)) => {
+                while chars.get(i).is_some_and(|c| *c != '\n') { i += 1; }
+            }
+            '<' if next == Some('<') && chars.get(i + 1) != Some(&'<') => {
+                let indented = chars.get(i + 1) == Some(&'-');
+                let (word, end) = shell_word(&chars, i + 1 + usize::from(indented));
+                let runs = segments(&out).last().is_some_and(|segment| feeds_shell(segment));
+                if !word.is_empty() { heredocs.push((word, indented, runs)); }
+                out.push(' ');
+                i = end;
+            }
+            '&' if next == Some('>') => {}
+            '<' | '>' => {
+                while chars.get(i).is_some_and(|c| "<>|&".contains(*c)) { i += 1; }
+                // `<(…)` é comando.
+                if chars.get(i) != Some(&'(') { i = shell_word(&chars, i).1; }
+                // O número do `2>`.
+                let kept = out.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+                if out[..kept].ends_with(char::is_whitespace) { out.truncate(kept); }
+                out.push(' ');
+            }
+            '\n' => {
+                out.push(c);
+                for (word, indented, runs) in heredocs.drain(..) {
+                    if !runs { i += heredoc_len(&chars[i..], &word, indented).unwrap_or(0); }
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// A palavra que começa em `i`, sem as aspas, e onde ela acaba.
+fn shell_word(chars: &[char], mut i: usize) -> (String, usize) {
+    while chars.get(i).is_some_and(|c| [' ', '\t'].contains(c)) { i += 1; }
+    let (mut word, mut quote) = (String::new(), None::<char>);
+    while let Some(&c) = chars.get(i) {
+        match quote {
+            Some(q) if q == c => quote = None,
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c.is_whitespace() || ";|&()<>`".contains(c) => break,
+            _ if c == '\\' && quote != Some('\'') => { i += 1; word.extend(chars.get(i)); }
+            _ => word.push(c),
+        }
+        i += 1;
+    }
+    (word, i)
+}
+
+/// O tamanho do corpo do heredoc com a linha que o fecha; `None` sem ela.
+fn heredoc_len(body: &[char], word: &str, indented: bool) -> Option<usize> {
+    let mut len = 0;
+    for line in body.split(|c| *c == '\n') {
+        len += line.len();
+        if line.iter().skip_while(|c| indented && **c == '\t').copied().eq(word.chars()) { return Some(len); }
+        len += 1;
+    }
+    None
+}
+
 fn command(text: &str, mut cwd: Option<PathBuf>, can_merge: bool, depth: u8) -> Option<(What, String)> {
-    let text = strip_heredocs_unless(&text.replace("\\\n", " "), feeds_shell);
+    let text = plain(text);
     // A pasta de fora de cada subshell aberto: o `cd` de dentro não sai dele.
     let mut outside = Vec::new();
     for piece in pieces(&text) {
@@ -133,20 +225,8 @@ fn run(words: &[String], segment: &str, whole: &str, cwd: &mut Option<PathBuf>, 
     Some((what, std::iter::once(name.as_str()).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ")))
 }
 
-/// As palavras sem os redirecionamentos (o `2>/dev/null` de um `rm` não é caminho que ele apaga) nem a chave que fecha o bloco.
-fn words(segment: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut all = tokens(segment).into_iter();
-    while let Some(word) = all.next() {
-        let redirect = word.trim_start_matches(|c: char| c.is_ascii_digit());
-        if redirect.starts_with(['>', '<']) {
-            if redirect.trim_start_matches(['>', '<', '|']).is_empty() { all.next(); }
-        } else if word != "}" {
-            out.push(word);
-        }
-    }
-    out
-}
+/// As palavras sem a chave que fecha o bloco.
+fn words(segment: &str) -> Vec<String> { tokens(segment).into_iter().filter(|word| word != "}").collect() }
 
 /// O que vem depois das opções e dos valores separados delas; `--` as encerra.
 fn after_options<'a>(mut args: &'a [String], valued: &[&str]) -> &'a [String] {
@@ -254,6 +334,7 @@ fn judge(name: &str, args: &[String], segment: &str, whole: &str, cwd: Option<&P
             return (targets.iter().filter_map(|t| t.parse().ok()).any(is_hangar) || !known && cites_server(whole)).then_some(What::Restart);
         }
         "hangar-send" => return hangar_send(args),
+        "hangar-preview" if subcommand(args, &["--sessao", "--aba"]).first() == Some(&"open") => return Some(What::Window),
         "hangar-launcher" | "hangar-launcher-command" if has(args, &["launch", "update", "restart"]) => return Some(What::Restart),
         "curl" | "wget" | "http" | "xh" | "invoke-webrequest" | "invoke-restmethod" | "iwr" | "irm" => {
             if lower.contains("/api/atualizacao/iniciar") || lower.contains("/api/atualizacao/reiniciar") { return Some(What::Restart); }
@@ -276,11 +357,13 @@ fn judge(name: &str, args: &[String], segment: &str, whole: &str, cwd: Option<&P
     (WINDOWS.contains(&name) && !windowless).then_some(What::Window)
 }
 
-/// O texto cita a porta ou o processo do Hangar; o caminho de uma worktree em `~/.hangar` não conta.
+/// O texto cita a porta ou o processo do Hangar; o caminho de uma worktree em `~/.hangar` e o crate de um `cargo -p` não contam.
 fn cites_server(text: &str) -> bool {
+    static CRATE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     static SERVER: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let text = CRATE.get_or_init(|| regex::Regex::new(r"(?:-p|--package|--bin)[ =]hangar-[\w-]+").unwrap()).replace_all(text, "");
     SERVER.get_or_init(|| regex::Regex::new(r"(?i)\b8765\b|hangar-(?:server|launcher)(?:[^\w./]|$)|(?:^|[^\w./-])hangar(?:[^\w/-]|$)").unwrap())
-        .is_match(text)
+        .is_match(&text)
 }
 
 /// Os comandos iguais às tools que o servidor barra (`owner_only_tool`); recado, grupo, filha e leitura passam.
@@ -334,10 +417,9 @@ fn git(args: &[String], cwd: Option<&Path>, can_merge: bool) -> Option<What> {
         "branch" | "tag" => (short(args, 'd') || short(args, 'D') || has(args, &["--delete"])).then_some(What::Delete),
         "reset" => has(args, &["--hard"]).then_some(What::Delete),
         "restore" => (!(short(args, 'S') || has(args, &["--staged"])) || short(args, 'W') || has(args, &["--worktree"])).then_some(What::Delete),
-        // `--` no fim só diz que o nome é de branch.
-        "checkout" => (short(args, 'f') || has(args, &["--force", ".", "./", ":/"]) || args.iter().rev().skip(1).any(|a| a == "--")).then_some(What::Delete),
+        "checkout" => checkout_discards(args, dir.as_deref()).then_some(What::Delete),
         "switch" => (short(args, 'f') || has(args, &["--force", "--discard-changes"])).then_some(What::Delete),
-        "clean" => (short(args, 'f') || has(args, &["--force"])).then_some(What::Delete),
+        "clean" => ((short(args, 'f') || has(args, &["--force"])) && !short(args, 'n') && !has(args, &["--dry-run"])).then_some(What::Delete),
         "stash" => matches!(second, Some("drop" | "clear")).then_some(What::Delete),
         "worktree" => matches!(second, Some("remove" | "prune")).then_some(What::Delete),
         "update-ref" => short(args, 'd').then_some(What::Delete),
@@ -345,6 +427,20 @@ fn git(args: &[String], cwd: Option<&Path>, can_merge: bool) -> Option<What> {
         "rm" => short(args, 'f').then_some(What::Delete),
         _ => None,
     }
+}
+
+/// O `git checkout` que troca arquivo, não branch.
+fn checkout_discards(args: &[String], dir: Option<&Path>) -> bool {
+    // Só vale para arquivo em conflito: escolher um lado é resolver a mescla.
+    if has(args, &["--ours", "--theirs"]) { return false; }
+    // `--` no fim só diz que o nome é de branch.
+    if short(args, 'f') || has(args, &["--force", ".", "./", ":/"]) || args.iter().rev().skip(1).any(|a| a == "--") { return true; }
+    if args.iter().any(|a| a.starts_with("-b") || a.starts_with("-B") || a == "--orphan") { return false; }
+    let mut names = args.iter().filter(|a| !a.starts_with('-'));
+    let Some(first) = names.next() else { return false };
+    // Dois nomes são sempre versão e arquivo. Um só pode ser a branch com o nome de uma pasta.
+    names.next().is_some() || resolve(first, dir).is_some_and(|path| path.exists())
+        && dir.is_none_or(|dir| output(dir, &["rev-parse", "--verify", "--quiet", first]).is_none())
 }
 
 fn gh(args: &[String], lower: &str, can_merge: bool) -> Option<What> {
@@ -454,7 +550,7 @@ mod tests {
     fn everyday_work_goes_through() {
         for text in ["git push -u origin feat/x", "gh pr create --fill", "gh pr checks 7 --watch", "gh pr view 7", "rm -rf /tmp/rascunho", "rm -f /tmp/a/*.log",
             "git commit -m 'remove rm -rf'", "eas build:list", "systemctl --user status hangar", "systemctl --user restart outro", "chromium --headless --dump-dom x",
-            "cargo check", "git stash list", "git worktree list", "grep -rn 'gh pr merge' docs"] {
+            "git checkout --theirs -- a.rs", "cargo check", "git stash list", "git worktree list", "grep -rn 'gh pr merge' docs"] {
             assert_eq!(seen(text, false), None, "{text}");
         }
     }
@@ -484,9 +580,24 @@ mod tests {
             ("cat > /tmp/corpo.md <<EOF\ntexto\nEOF\ngit push --force", Some(What::ForcePush)),
             ("bash <<EOF\nrm -rf /srv/x\nEOF", Some(What::Delete)), ("ssh vps <<EOF\nreboot\nEOF", Some(What::Restart)),
             ("git commit -F - <<'EOF'\nfix: x\n\ngh pr merge 7\nrm -rf /srv/x\nEOF\ngit push -u origin feat/x", None),
-            ("git commit -m \"$(cat <<'EOF'\nfix: x\n\nrm -rf /srv/x\nEOF\n)\"", None),
+            ("git commit -m \"$(cat <<'EOF'\nfix: \"x\"; y\n\nrm -rf /srv/x\nEOF\n)\"", None),
+            ("cat <<\\EOF > /tmp/a\nrm -rf /srv/x\nEOF\ngh pr merge 7", Some(What::Merge)), ("cat <<\\EOF > /tmp/a\nrm -rf /srv/x\nEOF\nls", None),
+            ("echo $((1<<4))\ngh pr merge 7", Some(What::Merge)), ("echo $((1 << n))\ngh pr merge 7", Some(What::Merge)),
+            ("grep '<<EOF' x\ngh pr merge 7", Some(What::Merge)), ("grep \"<<EOF\" x\ngh pr merge 7", Some(What::Merge)),
             ("ssh vps 'cat > nota.txt' <<EOF\nreboot\nEOF", None),
         ] { assert_eq!(seen(text, false), what, "{text}"); }
+    }
+
+    #[test]
+    fn a_comment_and_a_redirect_are_not_arguments_and_hide_nothing() {
+        for text in ["rm -rf /tmp/rascunho # limpa o temporário", "git push -u origin feat/x # depois abre PR para main", "# gh pr merge 7\nls",
+            "git commit -m \"usa \\\"rm\\\"; gh pr merge 7\"", "rm -f /tmp/a &> /tmp/b", "rm -f /tmp/a >/tmp/b 2>&1 # it's"] {
+            assert_eq!(seen(text, false), None, "{text}");
+        }
+        for (text, what) in [
+            ("# it's\ngh pr merge 7", What::Merge), ("ls # it's\nrm -rf /srv/x", What::Delete), ("rm -rf '/srv/#x' /tmp/a", What::Delete),
+            ("bash -c '>log; rm -rf /srv/x'", What::Delete), ("rm -rf '>x'", What::Delete), ("rm -rf /srv/x 2>/dev/null", What::Delete),
+        ] { assert_eq!(seen(text, false), Some(what), "{text}"); }
     }
 
     #[test]
@@ -544,9 +655,25 @@ mod tests {
             assert_eq!(seen(text, true), Some(What::Delete), "{text}");
         }
         for text in ["git checkout feat/x", "git checkout main --", "git checkout -b feat/y origin/main", "git switch main", "git switch -c feat/z",
-            "git restore --staged src/lib.rs", "git restore -S ."] {
+            "git restore --staged src/lib.rs", "git restore -S .", "git clean -nfd", "git clean -f --dry-run"] {
             assert_eq!(seen(text, false), None, "{text}");
         }
+    }
+
+    #[test]
+    fn checking_out_a_file_waits_and_a_branch_named_like_a_folder_does_not() {
+        let repo = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| assert!(output(repo.path(), args).is_some(), "{args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        git(&["-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x"]);
+        git(&["branch", "docs"]);
+        for dir in ["src", "docs"] { std::fs::create_dir(repo.path().join(dir)).unwrap(); }
+        std::fs::write(repo.path().join("src/lib.rs"), "x").unwrap();
+        let what = |text: &str| command(text, Some(repo.path().to_owned()), true, 0).map(|(what, _)| what);
+        for text in ["git checkout src/lib.rs", "git checkout src", "git checkout HEAD~1 src/lib.rs", "cd src && git checkout lib.rs"] {
+            assert_eq!(what(text), Some(What::Delete), "{text}");
+        }
+        for text in ["git checkout docs", "git checkout main", "git checkout feat/nova", "git checkout -b src origin/main"] { assert_eq!(what(text), None, "{text}"); }
     }
 
     #[test]
@@ -555,7 +682,7 @@ mod tests {
             assert_eq!(seen(text, false), Some(What::Restart), "{text}");
         }
         for text in ["kill $PID", "kill -9 $(lsof -ti:3000)", "curl http://127.0.0.1:8765/api/health & kill $!",
-            "cd /home/x/.hangar/worktrees/hangar/feat && kill $PID"] {
+            "cd /home/x/.hangar/worktrees/hangar/feat && kill $PID", "cargo check -p hangar-server; kill $PID"] {
             assert_eq!(seen(text, false), None, "{text}");
         }
     }
@@ -575,6 +702,13 @@ mod tests {
     }
 
     #[test]
+    fn opening_the_session_browser_waits_and_using_it_does_not() {
+        assert_eq!(seen("hangar-preview open http://localhost:3000", false), Some(What::Window));
+        assert_eq!(seen("hangar-preview --sessao x open /tmp/a.html", false), Some(What::Window));
+        for text in ["hangar-preview shot", "hangar-preview click @e1", "hangar-preview text open"] { assert_eq!(seen(text, false), None, "{text}"); }
+    }
+
+    #[test]
     fn a_connector_reads_but_does_not_write_and_the_screen_is_only_looked_at() {
         let what = |tool: &str| classify(tool, &json!({}), None, true).map(|(what, _)| what);
         assert_eq!(what("mcp__claude_ai_Slack__slack_send_message"), Some(What::Message));
@@ -584,6 +718,9 @@ mod tests {
         assert_eq!(what("mcp__claude_ai_Atlassian__getJiraIssue"), None);
         assert_eq!(what("mcp__claude_ai_Atlassian__searchJiraIssuesUsingJql"), None);
         assert_eq!(what("mcp__claude_ai_Atlassian__addCommentToJiraIssue"), Some(What::Message));
+        for read in ["Atlassian__atlassianUserInfo", "Google_Drive__download_file_content", "Google_Calendar__suggest_time"] {
+            assert_eq!(what(&format!("mcp__claude_ai_{read}")), None, "{read}");
+        }
         assert_eq!(what("mcp__hangar-computer-control__objetivo"), Some(What::Window));
         assert_eq!(what("mcp__hangar-computer-control__ver_tela"), None);
         assert_eq!(what("mcp__outro__send"), None);

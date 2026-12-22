@@ -34,6 +34,13 @@ describe('a noite em curso', () => {
     expect(nightTonight([unreadable, other], MS)).toMatchObject({ id: 'n-1', endsAt: NOW + 3600, sessions: 1 });
   });
 
+  it('a hora de fim é a de quem respondeu, não a leitura guardada da máquina que caiu', () => {
+    const gone = machine('a', { status: 'offline', view: lit() });
+    const changed = machine('b', { view: lit({ ends_at: NOW + 7200 }) });
+    expect(nightTonight([gone, changed], MS)).toMatchObject({ endsAt: NOW + 7200 });
+    expect(nightTonight([gone], MS)).toMatchObject({ endsAt: NOW + 3600 });
+  });
+
   it('prazo da pergunta vira o relógio do aparelho; sessão de fora não conta', () => {
     const sessions = [session('dentro', { deadline: NOW + 130, recommended: true }), session('fora', { included: false, deadline: NOW + 130 }), session('livre')];
     const machines = [machine('a', { view: lit({ sessions }), skew: 10 })];

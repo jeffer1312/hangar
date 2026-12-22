@@ -126,13 +126,18 @@ export async function turnOnNight(endsAt: number): Promise<boolean> {
 }
 
 let updateWanted = false;
+let updating: Promise<void> = Promise.resolve();
 /** Manda o que mudou à noite em curso; mudança feita durante o envio sai logo depois, num envio só. */
-export async function updateNight(): Promise<void> {
+export function updateNight(): Promise<void> {
   updateWanted = true;
-  if (get().busy) return;
+  if (!get().busy) updating = sendUpdates();
+  return updating;
+}
+async function sendUpdates() {
   set({ busy: 'update', failures: [] });
   try {
-    while (updateWanted) {
+    // Desligar no meio troca o `busy`, e o que faltava mandar não vai mais.
+    while (updateWanted && get().busy === 'update') {
       updateWanted = false;
       const night = nightTonight(get().machines, Date.now());
       if (!night?.id || night.endsAt === null) break;
@@ -144,15 +149,17 @@ export async function updateNight(): Promise<void> {
       set((state) => ({ failures, endMinute: state.endMinute === endMinute ? null : state.endMinute,
         edits: Object.fromEntries(Object.entries(state.edits).filter(([key, edit]) => edits[key] !== edit)) }));
     }
-  } finally { set({ busy: null }); }
+  } finally { set((state) => ({ busy: state.busy === 'update' ? null : state.busy })); }
 }
 
 /** Desliga onde está ligado. Devolve se alguma desligou. */
 export async function turnOffNight(): Promise<boolean> {
-  if (get().busy) return false;
+  const { busy } = get();
+  if (busy === 'start' || busy === 'stop') return false;
   set({ busy: 'stop', failures: [] });
-  updateWanted = false;
   try {
+    // A mudança que chegasse à máquina depois do desligar ligaria a noite de novo.
+    await updating;
     const failures: NightFailure[] = [];
     const targets = get().machines.filter((machine) => nightOn(machine, Date.now()));
     const stopped = await writing(() => Promise.all(targets.map(async ({ serverId }) => {
@@ -233,4 +240,4 @@ export async function seeNight(night: NightJoined): Promise<void> {
   }));
 }
 
-export function _resetNightForTests() { writes = 0; reading = null; updateWanted = false; set(empty(), true); }
+export function _resetNightForTests() { writes = 0; reading = null; updateWanted = false; updating = Promise.resolve(); set(empty(), true); }

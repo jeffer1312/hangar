@@ -31,8 +31,10 @@ export function nightOn(machine: NightMachine, nowMs: number): boolean {
 export function nightTonight(machines: readonly NightMachine[], nowMs: number): NightTonight | null {
   const on = machines.filter((machine) => nightOn(machine, nowMs));
   if (!on.length) return null;
-  // Quem tem hora de fim fala pela noite: a de estado ilegível só diz que está ligada.
-  const lead = on.find((machine) => machine.view?.ends_at != null) ?? on[0];
+  // Quem tem hora de fim fala pela noite: a de estado ilegível só diz que está ligada. A leitura guardada da que caiu
+  // não sabe do que mudou depois.
+  const timed = on.filter((machine) => machine.view?.ends_at != null);
+  const lead = timed.find((machine) => machine.status === 'ok') ?? timed[0] ?? on[0];
   return { id: lead.view!.id, startedAt: lead.view!.started_at, endsAt: lead.view!.ends_at, skew: lead.skew,
     sessions: on.reduce((sum, machine) => sum + machine.view!.sessions.filter((session) => session.included).length, 0) };
 }

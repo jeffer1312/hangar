@@ -262,7 +262,7 @@ async fn stop(st: &Arc<AppState>) -> Response {
 fn authorized(item: &NightWaiting) -> String {
     match (&item.pr, item.kind.as_str()) {
         (Some(pr), "merge") => format!("O dono voltou e autorizou o merge do PR #{} ({}). Confira o CI e a revisão e faça o merge.", pr.number, pr.url),
-        (None, "merge") => format!("O dono voltou e autorizou o merge que o modo noite barrou: {}. Confira o CI e a revisão e faça o merge.", item.detail),
+        (None, "merge") => format!("O dono voltou e autorizou o que o modo noite barrou: {}. Confira o CI e a revisão antes de fazer.", item.detail),
         _ => format!("O dono voltou e autorizou o que o modo noite barrou: {}. Pode fazer agora.", item.detail),
     }
 }

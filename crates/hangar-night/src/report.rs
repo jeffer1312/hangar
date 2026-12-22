@@ -28,47 +28,44 @@ pub struct Finish {
     pub open: Option<OpenAsk>,
 }
 
-/// O nome do repositório como o comando o diz. Variável, marcador do CLI e id numérico não dizem o nome.
-fn named(repo: &str) -> Option<String> {
-    let repo = repo.split_once("://").map_or(repo, |(_, rest)| rest).trim_matches('/');
-    let repo = repo.strip_prefix("repos/").or_else(|| repo.strip_prefix("projects/")).unwrap_or(repo);
-    let repo = repo.trim_end_matches(".git").to_lowercase().replace("%2f", "/");
-    (repo.contains('/') && !repo.starts_with(['$', ':', '{'])).then_some(repo)
+/// O PR de um argumento: número, ou link com o repositório.
+fn cited(word: &str) -> Option<(u64, Option<&str>)> {
+    let Some((repo, rest)) = word.split_once("/-/merge_requests/").or_else(|| word.split_once("/pull/")) else {
+        return Some((word.trim_matches(['#', '!']).parse().ok()?, None));
+    };
+    Some((rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?, Some(repo)))
 }
 
-/// O PR de um link ou de um caminho da API (`repos/a/b/pulls/55/merge`).
-fn linked(word: &str) -> Option<(u64, Option<String>)> {
-    let (repo, rest) = ["/pulls/", "/pull/", "/-/merge_requests/", "/merge_requests/"].into_iter().find_map(|mark| word.split_once(mark))?;
-    Some((rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?, named(repo)))
-}
-
-/// O PR que o comando cita, com o repositório quando ele o diz.
-fn target(detail: &str) -> Option<(u64, Option<String>)> {
+/// O que o comando barrado mescla quando não é o PR da branch, para juntar as tentativas; `None` é o PR da branch. Push,
+/// API e nome de branch valem pelo comando inteiro.
+fn other_merge(detail: &str, own: Option<&NightPr>) -> Option<String> {
     let words: Vec<&str> = detail.split_whitespace().collect();
-    let program = *words.first()?;
-    if !matches!(program, "gh" | "glab") { return None; }
-    let Some(at) = words.iter().position(|word| matches!(*word, "merge" | "accept")) else { return words.iter().find_map(|word| linked(word)) };
+    let at = words.windows(2).position(|pair| matches!(pair, ["pr", "merge"] | ["mr", "merge" | "accept"]));
+    let Some(at) = at.filter(|_| matches!(words[0], "gh" | "glab")) else { return Some(detail.to_owned()) };
     // O detalhe perdeu as aspas: o texto livre de uma opção vai até a opção seguinte.
     let (mut value, mut text) = (false, false);
-    let chosen = words[at + 1..].iter().find(|word| {
+    let chosen = words[at + 2..].iter().find(|word| {
         if word.starts_with('-') {
-            text = matches!(**word, "-b" | "--body" | "-t" | "--subject" | "--message" | "--squash-message") || program == "glab" && **word == "-m";
+            text = matches!(**word, "-b" | "--body" | "-t" | "--subject" | "--message" | "--squash-message") || words[0] == "glab" && **word == "-m";
             value = matches!(**word, "-R" | "--repo" | "-A" | "--author-email" | "-F" | "--body-file" | "--match-head-commit" | "--sha");
             return false;
         }
         !text && !std::mem::take(&mut value)
-    })?;
-    if let Some(found) = linked(chosen) { return Some(found); }
-    let repo = words.windows(2).find(|pair| matches!(pair[0], "-R" | "--repo")).map(|pair| pair[1])
+    })
+    // Número no fim do texto pode ser o alvo.
+    .or_else(|| words.last().filter(|word| text && word.parse::<u64>().is_ok()));
+    let (number, link) = match chosen.map(|word| cited(word)) {
+        None => (None, None),
+        Some(Some((number, link))) => (Some(number), link),
+        Some(None) => return Some(detail.to_owned()),
+    };
+    let option = || words.windows(2).find(|pair| matches!(pair[0], "-R" | "--repo")).map(|pair| pair[1])
         .or_else(|| words.iter().find_map(|word| word.strip_prefix("--repo=")));
-    Some((chosen.trim_matches(['#', '!', '"', '\'']).parse().ok()?, repo.and_then(named)))
-}
-
-/// O PR citado que não é o da branch; `None` quando é ele ou quando o comando não diz qual é.
-fn other_pr(detail: &str, own: Option<&NightPr>) -> Option<(u64, Option<String>)> {
-    let (number, repo) = target(detail)?;
-    let repo = repo.filter(|repo| !own.is_some_and(|pr| pr.url.to_lowercase().contains(&format!("/{repo}/"))));
-    (repo.is_some() || own.is_none_or(|pr| pr.number != number)).then_some((number, repo))
+    let repo = link.or_else(option)
+        .map(|repo| repo.split_once("://").map_or(repo, |(_, rest)| rest).trim_end_matches(".git").to_lowercase())
+        .filter(|repo| !own.is_some_and(|pr| pr.url.to_lowercase().contains(&format!("/{repo}/"))));
+    let same = repo.is_none() && number.is_none_or(|number| own.is_some_and(|pr| pr.number == number));
+    (!same).then(|| format!("{number:?} {repo:?}"))
 }
 
 /// Junta o diário da noite com o retrato das sessões. A mesma ação barrada várias vezes vira uma linha só, com a hora da
@@ -99,10 +96,10 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
         let session = name(event);
         let merge = what == "merge";
         let own = of(event).and_then(|s| s.pr.as_ref()).filter(|_| merge);
-        let other = if merge { other_pr(detail, own) } else { None };
-        // Do PR de fora da branch não se sabe o estado: a linha fica com o comando, que traz o número.
+        let other = if merge { other_merge(detail, own) } else { None };
+        // Do que não é o PR da branch não se sabe o estado: a linha fica com o comando.
         let pr = own.filter(|_| other.is_none()).cloned();
-        // Um merge por PR: as tentativas e o PR parado são a mesma espera.
+        // Um merge por alvo: as tentativas e o PR parado são a mesma espera.
         let repeated = if merge { !merges.insert((session.clone(), other)) }
             else { waiting.iter().any(|w| w.session == session && w.kind == *what && w.detail == *detail) };
         if repeated { continue; }
@@ -173,19 +170,26 @@ mod tests {
     }
 
     #[test]
-    fn a_blocked_merge_belongs_to_the_pr_the_command_names() {
+    fn only_a_merge_command_for_the_branch_pr_takes_it() {
         let own = NightPr { number: 60, state: "open".into(), url: "https://github.com/dono/app/pull/60".into(), ..Default::default() };
-        let is_other = |detail: &str| other_pr(detail, Some(&own)).map(|(number, _)| number);
-        for (detail, number) in [("gh pr merge 55 --squash", 55), ("gh pr merge --squash 55", 55), ("gh pr merge -t corrige 60 --squash 55", 55),
-            ("gh pr merge https://github.com/dono/app/pull/55", 55), ("glab mr merge 7", 7), ("glab mr merge -R grupo/app 60", 60),
-            ("gh api -X PUT repos/dono/app/pulls/55/merge", 55), ("gh api -X PUT repos/dono/outro/pulls/60/merge", 60),
-            ("glab api -X PUT projects/grupo%2Fapp/merge_requests/7/merge", 7)] {
-            assert_eq!(is_other(detail), Some(number), "{detail}");
+        for detail in ["gh pr merge 55 --squash", "gh pr merge --squash 55", "gh pr merge -t corrige 60 --squash 55", "gh pr merge -b fecha 55",
+            "gh pr merge https://github.com/dono/app/pull/55", "glab mr merge 7", "glab mr merge -R grupo/app 60", "gh pr merge feat/outra",
+            "gh api -X PUT repos/dono/app/pulls/55/merge", "gh api repos/dono/app/merges -f base=main -f head=x", "git push origin HEAD:main"] {
+            assert!(other_merge(detail, Some(&own)).is_some(), "{detail}");
         }
-        for detail in ["gh pr merge --squash", "gh pr merge 60", "gh pr merge #60 -R Dono/App", "gh api -X PUT repos/{owner}/{repo}/pulls/60/merge",
-            "gh pr merge -b fecha 55", "git push origin main"] {
-            assert_eq!(is_other(detail), None, "{detail}");
+        for detail in ["gh pr merge --squash", "gh pr merge 60", "gh pr merge #60 -R Dono/App", "gh -R dono/app pr merge 60",
+            "gh pr merge https://github.com/dono/app/pull/60", "gh pr merge --squash -b texto livre", "glab mr accept"] {
+            assert_eq!(other_merge(detail, Some(&own)), None, "{detail}");
         }
+    }
+
+    #[test]
+    fn a_blocked_push_shows_its_command_and_stays_with_the_branch_pr_merged() {
+        let mut session = finish("k", "a", Outcome::Working);
+        session.pr = pr("merged");
+        let events = [event("k", 1.0, blocked("merge", "git push origin main")), event("k", 2.0, blocked("merge", "git push origin main"))];
+        let report = build(&night(), &events, &[session], 9.0);
+        assert_eq!(report.waiting.into_iter().map(|w| (w.detail, w.pr)).collect::<Vec<_>>(), [("git push origin main".to_owned(), None)]);
     }
 
     #[test]

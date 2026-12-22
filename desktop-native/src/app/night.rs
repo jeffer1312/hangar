@@ -246,6 +246,11 @@ fn failure_text(error: &Failure) -> String {
 /// Muda algo que se vê: o relógio da máquina anda em toda leitura e não conta.
 fn differs(old: Option<&NightView>, new: &NightView) -> bool { old.is_none_or(|old| NightView { now: new.now, ..old.clone() } != *new) }
 
+/// A contagem de uma pergunta espera esta leitura: a anterior (`read`) é de antes dela, e a nova pode vir igual.
+fn awaited<T: PartialOrd>(read: Option<T>, asked: impl IntoIterator<Item = T>) -> bool {
+    asked.into_iter().any(|since| read.as_ref().is_none_or(|at| *at <= since))
+}
+
 type Job = (String, Api, NightStart);
 
 async fn start_one((key, api, mut start): Job, notify: bool) -> (String, Result<NightView, Failure>) {
@@ -304,7 +309,7 @@ impl Hangar {
         if let Some(machine) = self.night.machines.iter_mut().find(|machine| machine.key == key) {
             match answer {
                 Ok(view) => {
-                    changed |= machine.trouble.is_some() || differs(machine.view.as_ref(), &view);
+                    changed |= machine.trouble.is_some() || awaited(machine.at, self.night.asked.values().copied()) || differs(machine.view.as_ref(), &view);
                     (machine.view, machine.at, machine.trouble) = (Some(view), Some(Instant::now()), None);
                 }
                 Err(error) => {
@@ -590,5 +595,11 @@ mod tests {
         let view = running(vec![]);
         assert!(!differs(Some(&view), &NightView { now: 1030., ..view.clone() }));
         assert!(differs(Some(&view), &NightView { ends_at: Some(5000.), ..view.clone() }) && differs(None, &view));
+    }
+
+    #[test]
+    fn the_first_read_after_a_question_counts_even_when_nothing_changed() {
+        assert!(awaited(Some(10), [5, 20]) && awaited(None, [20]), "a pergunta apareceu depois da última leitura");
+        assert!(!awaited(Some(30), [5, 20]) && !awaited(Some(30), []), "já lida, a leitura igual não redesenha");
     }
 }

@@ -889,11 +889,6 @@ fn is_shell(name: &str) -> bool {
 /// O corpo de um heredoc é texto (mensagem, arquivo), salvo quando vai a um shell (`bash <<EOF`): fora
 /// disso sai, e o que vem depois do terminador continua conferido. Here-string (`<<<`) é redirecionamento.
 fn strip_heredocs(command: &str) -> String {
-    strip_heredocs_unless(command, |segment| is_shell(&program(segment)))
-}
-
-/// `feeds_shell`: o comando que recebe o heredoc roda o corpo, que então fica.
-fn strip_heredocs_unless(command: &str, feeds_shell: impl Fn(&str) -> bool) -> String {
     static START: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let start_re = START.get_or_init(|| regex::Regex::new(r#"<<(-?)\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?"#).unwrap());
     let mut text = command.replace("<<<", " < ");
@@ -902,7 +897,7 @@ fn strip_heredocs_unless(command: &str, feeds_shell: impl Fn(&str) -> bool) -> S
         let whole = caps.get(0).unwrap();
         let (start, end) = (from + whole.start(), from + whole.end());
         let (indented, word) = (!caps[1].is_empty(), caps[2].to_owned());
-        let to_shell = segments(&text[..start]).last().is_some_and(|s| feeds_shell(s));
+        let to_shell = segments(&text[..start]).last().is_some_and(|s| is_shell(&program(s)));
         let body = text[end..].find('\n').map_or(text.len(), |i| end + i + 1);
         let (mut pos, mut after) = (body, text.len());
         while pos < text.len() {
