@@ -820,6 +820,17 @@ async fn secret_store_propagates_locked_key_error_without_overwriting() {
         store.get("gmail-pessoal").await.err(),
         Some(SecretStoreError::Key(SecretKeyError::Locked))
     );
+    // O cofre fechado só derruba a integração ligada que depende dele.
+    let gmail = gmail_instance("gmail-pessoal", "Gmail", "https://a.example.com/mcp");
+    assert_eq!(store.get_for(&gmail).await.err(), Some(SecretStoreError::Key(SecretKeyError::Locked)));
+    let off = IntegrationConfig { enabled: false, ..gmail.clone() };
+    let open = IntegrationConfig {
+        auth: AuthConfig::None,
+        transport: Transport::RemoteHttp { url: "https://a.example.com/mcp".to_owned(), header_names: vec![] },
+        ..gmail
+    };
+    assert!(matches!(store.get_for(&off).await, Ok(None)));
+    assert!(matches!(store.get_for(&open).await, Ok(None)));
     assert_eq!(
         store
             .set(

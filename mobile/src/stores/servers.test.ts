@@ -290,19 +290,35 @@ describe('proteção do cofre', () => {
     expect(takeWarnings()).toEqual([]);
   });
 
-  test('máquina ilegível adicionada de novo no mesmo endereço sai do cofre', async () => {
-    vault.set(VAULT_KEY, JSON.stringify({ servers: [SAVED_SERVER, { ...NOTE, token: 7 }], activeId: SAVED_SERVER.id }));
+  test('máquina ilegível só sai do cofre quando a adicionada no mesmo endereço responde', async () => {
+    const broken = { ...NOTE, token: 7 };
+    vault.set(VAULT_KEY, JSON.stringify({ servers: [SAVED_SERVER, broken], activeId: SAVED_SERVER.id }));
     await useServers.getState().load();
     const added = useServers.getState().add({ baseUrl: `${NOTE.baseUrl}/`, token: 'fresh', label: 'Notebook' });
     await settle();
+    expect(JSON.parse(vault.get(VAULT_KEY)!).servers).toEqual([SAVED_SERVER, added, broken]);
+    useServers.getState().confirmAdded(added.id);
+    await settle();
     expect(JSON.parse(vault.get(VAULT_KEY)!).servers).toEqual([SAVED_SERVER, added]);
+  });
+
+  test('adição que falha e é desfeita deixa a máquina ilegível no cofre', async () => {
+    const broken = { ...NOTE, token: 7 };
+    vault.set(VAULT_KEY, JSON.stringify({ servers: [SAVED_SERVER, broken], activeId: SAVED_SERVER.id }));
+    await useServers.getState().load();
+    const added = useServers.getState().add({ baseUrl: NOTE.baseUrl, token: 'wrong', label: 'Notebook' });
+    await settle();
+    useServers.getState().remove(added.id);
+    await settle();
+    expect(JSON.parse(vault.get(VAULT_KEY)!)).toEqual({ servers: [SAVED_SERVER, broken], activeId: SAVED_SERVER.id });
   });
 
   test('convite no mesmo endereço não tira do cofre a máquina ilegível', async () => {
     const broken = { ...NOTE, token: 7 };
     vault.set(VAULT_KEY, JSON.stringify({ servers: [SAVED_SERVER, broken], activeId: SAVED_SERVER.id }));
     await useServers.getState().load();
-    useServers.getState().addInvite({ address: NOTE.baseUrl, token: 'guest', owner: 'Ana', session: 's1' }, false);
+    const invite = useServers.getState().addInvite({ address: NOTE.baseUrl, token: 'guest', owner: 'Ana', session: 's1' }, false);
+    useServers.getState().confirmAdded(invite.id);
     await settle();
     expect(JSON.parse(vault.get(VAULT_KEY)!).servers).toContainEqual(broken);
   });
@@ -321,6 +337,7 @@ describe('proteção do cofre', () => {
         expect(SecureStore.getItemAsync).toHaveBeenCalledTimes(++reads);
       }
       expect(takeWarnings()).toEqual([{ tipo: 'vault_unread' }]);
+      expect(diag).toHaveBeenCalledTimes(1);
       vi.mocked(SecureStore.getItemAsync).mockImplementation(async (k) => vault.get(k) ?? null);
       await vi.advanceTimersByTimeAsync(60_000);
       expect(useServers.getState()).toMatchObject({ ...SAVED, vaultReadable: true });

@@ -53,6 +53,7 @@ vi.mock('../../lib/auth', async () => {
   findServer: vi.fn(() => undefined),
   // Sem desligadas nestes testes: a lista inteira é a mesma das ligadas.
   listAllServers: (...a: unknown[]) => listServers(...a),
+  unreadServers: () => [],
   listOwnServers: (...a: unknown[]) => listServers(...a),
   getActiveId: vi.fn(),
   selectServer: vi.fn(),

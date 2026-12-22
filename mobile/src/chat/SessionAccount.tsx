@@ -13,7 +13,7 @@ import { ConversationTransfer, canTransferSession } from './ConversationTransfer
 import { Icon } from '../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-type Catalog = { identity: string; loading: boolean; error: string; targets: SwitchTarget[]; credentials?: Credencial[]; credentialsError?: string; restricted?: boolean };
+type Catalog = { identity: string; loading: boolean; error: string; targets: SwitchTarget[]; credentials?: Credencial[]; credentialsError?: string; warning?: string; restricted?: boolean };
 type AccountTransition = { scope: string; source: AccountSession; destination: AccountSession };
 type Feedback = { identity: string; error: string; success: string; transition?: AccountTransition };
 const normalizedPath = (path?: string | null) => path?.replace(/\\/g, '/');
@@ -99,7 +99,7 @@ export function SessionAccount({ serverId, name }: { serverId: string; name: str
     // Sem as credenciais faltam o login e a cota de cada conta, não a troca: quem a aceita ou recusa é o servidor.
     const readCredentials = (proxyAccounts?: boolean): Promise<Pick<Catalog, 'credentials' | 'credentialsError'>> =>
       getCredentialsForServer(server, false, undefined, proxyAccounts).then(credentials => ({ credentials }), error => ({ credentialsError: readableError(error) }));
-    const load = async (): Promise<Pick<Catalog, 'targets' | 'credentials' | 'credentialsError' | 'restricted'>> => {
+    const load = async (): Promise<Pick<Catalog, 'targets' | 'credentials' | 'credentialsError' | 'warning' | 'restricted'>> => {
       if (!session.engine) {
         const [targets, read] = await Promise.all([listAccountTargets(name, server), readCredentials()]);
         return { targets: accountOptions(targets, read.credentials ?? []), ...read };
@@ -108,7 +108,8 @@ export function SessionAccount({ serverId, name }: { serverId: string; name: str
       const engine = engines.motores[session.engine];
       if (engines.arquivo_corrompido || !engine) throw new Error(m.native_invalid_response());
       if (engine.cliproxy_binding_error || engine.cliproxy_error) throw new Error(engine.cliproxy_binding_error || engine.cliproxy_error);
-      if (!engine.cliproxy_accounts?.length) return { targets: [], restricted: true };
+      const warning = engine.cliproxy_warning;
+      if (!engine.cliproxy_accounts?.length) return { targets: [], warning, restricted: true };
       const read = await readCredentials(true);
       const credentials = read.credentials ?? [];
       const targets: SwitchTarget[] = [];
@@ -122,11 +123,12 @@ export function SessionAccount({ serverId, name }: { serverId: string; name: str
         }
         if (!/^codex:./.test(account.credential_id)) continue;
         const credential = credentials.find(c => c.id === account.credential_id && c.tipo === 'codex');
-        if (!credential) continue;
+        // Sem a leitura das credenciais não dá para saber se falta login: a conta aparece e o servidor decide.
+        if (!credential && !read.credentialsError) continue;
         targets.push({ path: account.credential_id, engineAccount: account.account, engineBinding: engine.cliproxy_binding,
           label: account.label || account.email || account.account, pct: null, full: false, low: false });
       }
-      return { targets: accountOptions(targets, credentials), ...read };
+      return { targets: accountOptions(targets, credentials), warning, ...read };
     };
     void load().then(result => {
       if (active && isCurrent()) setCatalog({ identity, loading: false, error: '', ...result });
@@ -229,6 +231,7 @@ export function SessionAccount({ serverId, name }: { serverId: string; name: str
             {applying ? loading : null}
             {actionError ? <Text accessibilityRole="alert" style={styles.error}>{actionError}</Text> : null}
             {success ? <Text accessibilityRole="alert" style={styles.text}>{success}</Text> : null}
+            {current.warning ? <Text accessibilityRole="alert" style={styles.text}>{current.warning}</Text> : null}
             {current.loading ? loading : current.error ? failure(m.conta_erro_listar({ erro: current.error }))
               : current.restricted ? <Text style={styles.text}>{m.mobile_session_engine_account_unavailable()}</Text>
                 : <>

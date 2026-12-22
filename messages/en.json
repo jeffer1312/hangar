@@ -5288,7 +5288,7 @@
   "custos_limite_estado_aquecendo": "still reading its history",
   "custos_limite_estado_falhou": "read error",
   "custos_limite_estado_contas": "error reading these accounts: {contas}",
-  "custos_limite_contas_fora": "Accounts left out because their login couldn’t be read: {contas}.",
+  "custos_limite_contas_fora": "The login for {contas} couldn’t be read, so its usage was left out of the total.",
   "custos_limite_conta": "Weekly limit · {conta}",
   "custos_limite_maquinas": "adding up {n} machines",
   "custos_limite_maquina_uma": "this machine only",

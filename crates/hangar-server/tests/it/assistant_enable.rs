@@ -368,6 +368,11 @@ async fn assistant_enable_unread_catalog_entry_is_not_a_no() {
     std::fs::write(&path, r#"{"version":1,"integrations":[{"id":"quebrada","name":"Quebrada"}]}"#).unwrap();
     assert!(machine.read_integration().await.is_err());
 
+    // A que o dono tirou do Assistente não deixa dúvida nenhuma, mesmo ilegível.
+    let store = state.assistant.store(&state.hangar_dir).unwrap();
+    store.save_settings(Settings { excluded_integrations: vec!["quebrada".into()], ..Settings::default() }, now()).unwrap();
+    assert_eq!(machine.read_integration().await, Ok(false));
+
     gmail(&state, "pronta", AuthConfig::None);
     assert_eq!(machine.read_integration().await, Ok(true), "a boa segue valendo");
     state.integrations.shutdown().await;

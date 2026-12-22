@@ -1664,6 +1664,7 @@ impl Hangar {
                 self.machines.adopting = None;
                 match result {
                     Ok(token) => {
+                        self.readded.insert(servers::norm(&url));
                         self.merge_servers(vec![ServerEntry { id: servers::new_id(), label: peer_id.clone(), address: url.clone(), token, disabled: false, invite: false, lan: None, ephemeral: false, ..Default::default() }], cx);
                         // O nome já foi conferido no teste: a linha casa com o registro sem esperar outra leitura.
                         if let Some(entry) = self.servers.iter().find(|s| servers::norm(&s.address) == servers::norm(&url)) {
@@ -1796,7 +1797,7 @@ impl Hangar {
         let removed = saved_connection_path().map_or(Ok(()), |path| {
             // Remover só esta máquina não leva junto as que não deu para ler, com o token delas.
             if leave == Leave::Remove && !servers::read_saved_at(&path).map_err(std::io::Error::other)?.unread.is_empty() {
-                return save_connection(&path, "", "", &[]);
+                return save_connection(&path, "", "", &[], &HashSet::new());
             }
             match std::fs::remove_file(path) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),

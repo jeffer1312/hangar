@@ -42,16 +42,22 @@ fn read_credentials(env: &AccountEnvironment) -> Result<(Vec<(PathBuf, Value)>, 
     paths.retain(|p| p.extension().is_some_and(|e| e == "json")); paths.sort();
     let (mut records, mut skipped) = (Vec::new(), Vec::new());
     for path in paths {
-        let mut skip = |reason: &str| skipped.push(format!("{}: {reason}", path.file_name().unwrap_or_default().to_string_lossy()));
-        if path.is_symlink() { skip("credencial por link não é permitida"); continue; }
-        let Ok(bytes) = fs::read(&path) else { skip("não consegui ler o arquivo"); continue };
-        let Ok(mut data) = serde_json::from_slice::<Value>(&bytes) else { skip("JSON inválido"); continue };
-        if !data.is_object() { skip("arquivo de credencial inválido"); continue; }
-        if data.get("disabled").is_some_and(|v| !v.is_boolean()) {
-            skip("campo disabled inválido");
-            // Fica desligada, e o prefixo dela segue contando: o proxy pode atender por ele.
-            data["disabled"] = json!(true);
-        }
+        let read = match fs::read(&path).map(|bytes| serde_json::from_slice::<Value>(&bytes)) {
+            Err(_) => Err("não consegui ler o arquivo"),
+            Ok(Err(_)) => Err("JSON inválido"),
+            Ok(Ok(data)) if !data.is_object() => Err("arquivo de credencial inválido"),
+            Ok(Ok(data)) => Ok(data),
+        };
+        let fault = match &read {
+            _ if path.is_symlink() => Some("credencial por link não é permitida"),
+            Err(reason) => Some(*reason),
+            Ok(data) => data.get("disabled").is_some_and(|v| !v.is_boolean()).then_some("campo disabled inválido"),
+        };
+        if let Some(reason) = fault { skipped.push(format!("{}: {reason}", path.file_name().unwrap_or_default().to_string_lossy())); }
+        // O arquivo que não se lê o proxy também não carrega: não há prefixo dele a disputar.
+        let Ok(mut data) = read else { continue };
+        // Fica desligada, e o prefixo dela segue contando: o proxy segue o link e pode atender por ele.
+        if fault.is_some() { data["disabled"] = json!(true); }
         records.push((path, data));
     }
     if !skipped.is_empty() && crate::warn_limit::allow(None, "cliproxy_credential_skipped") {
@@ -259,29 +265,23 @@ fn associate(visible: Vec<(String,PathBuf)>, records: &[(PathBuf,Value)]) -> Ass
 pub fn resolve(accounts: &AccountService, account: &str, home: Option<&str>) -> Result<Value,String> {
     if !crate::accounts::catalog::valid_name(account) { return Err("CLIProxyAPI: identificador de conta inválido".into()); }
     let (records, skipped) = read_credentials(&accounts.env)?;
-    let mut problem = None;
-    let entries: Vec<Value> = if let Some(home) = home {
+    let mut found = if let Some(home) = home {
         let path = PathBuf::from(home);
         if home.contains(['\n','\r','\0']) || !path.is_absolute() { return Err("CLIProxyAPI: raiz Codex inválida".into()); }
-        let found = associate(vec![(account.into(),path)],&records);
-        problem = found.problems.into_iter().next().map(|(_, reason)| reason);
-        for (entry,index) in &found.entries { check_prefix(entry, *index, &records)?; }
-        found.entries.into_iter().map(|(e,_)|e).collect()
+        associate(vec![(account.into(),path)],&records)
     } else if is_proxy_only(account) {
         // Sem contas Codex na conta: a credencial continua achável depois que alguém cadastra a conta Codex dela.
         let duplicated = records.iter()
             .filter(|(_, r)| r["type"] == "codex" && r["disabled"] != true && proxy_only_id(r).as_deref() == Some(account))
             .count() > 1;
         if duplicated { return Err(format!("CLIProxyAPI: mais de uma credencial ativa para a conta {account}")); }
-        entries(Vec::new(), &records).entries.into_iter().map(|(e, _)| e).collect()
+        entries(Vec::new(), &records)
     } else {
-        let mut found = associated(accounts, &records)?;
-        drop_bad_prefixes(&mut found, &records);
-        problem = found.problems.into_iter().find(|(id, _)| id == account).map(|(_, reason)| reason);
-        found.entries.into_iter().map(|(e, _)| e).collect()
+        associated(accounts, &records)?
     };
-    if let Some(reason) = problem { return Err(reason); }
-    let entry = entries.into_iter().find(|e|e["account"] == account)
+    drop_bad_prefixes(&mut found, &records);
+    if let Some((_, reason)) = found.problems.into_iter().find(|(id, _)| id == account) { return Err(reason); }
+    let entry = found.entries.into_iter().map(|(e, _)| e).find(|e|e["account"] == account)
         .ok_or_else(|| missing(format!("CLIProxyAPI: conta {account} desconhecida, desconectada ou desativada"), &skipped))?;
     if !truthy(&entry["prefix"]) { return Err("CLIProxyAPI: conta sem prefixo; prepare as contas primeiro".into()); }
     Ok(entry)
@@ -490,6 +490,30 @@ mod tests {
         // A conta que faltou pode ser a do arquivo quebrado: a recusa aponta para ele.
         let error = resolve(&accounts, &proxy_only_id(&json!({"account_id":"acc-4"})).unwrap(), None).unwrap_err();
         assert!(error.contains("torn.json"), "{error}");
+    }
+
+    /// O proxy segue o link: a conta de lá disputa o prefixo mesmo sem ser usada aqui.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_credential_is_not_used_but_its_prefix_still_counts() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".cli-proxy-api");
+        fs::create_dir_all(&dir).unwrap();
+        let record = |id: &str, prefix: &str| json!({"type":"codex","account_id":id,"email":format!("{id}@example.test"),"prefix":prefix});
+        let (alone, twin, linked) = (record("acc-1", "ana"), record("acc-2", "bia"), record("acc-3", "bia"));
+        fs::write(dir.join("alone.json"), alone.to_string()).unwrap();
+        fs::write(dir.join("twin.json"), twin.to_string()).unwrap();
+        fs::write(home.path().join("outside"), linked.to_string()).unwrap();
+        std::os::unix::fs::symlink(home.path().join("outside"), dir.join("linked.json")).unwrap();
+        std::os::unix::fs::symlink(home.path().join("nowhere"), dir.join("dangling.json")).unwrap();
+        let accounts = AccountService::new(AccountEnvironment::from_map([("HOME".into(), home.path().to_string_lossy().into_owned())].into()));
+
+        assert_eq!(resolve_binding(&accounts, &binding_id(&alone).unwrap()).unwrap()["prefix"], "ana");
+        assert!(resolve_binding(&accounts, &binding_id(&twin).unwrap()).is_err());
+        assert!(resolve(&accounts, &proxy_only_id(&twin).unwrap(), None).is_err());
+        let (listed, problems) = list_accounts_with_problems(&accounts).unwrap();
+        assert!(listed.iter().all(|row| row["email"] != "acc-3@example.test"), "{listed:?}");
+        assert!(["linked.json", "dangling.json"].iter().all(|file| problems.iter().any(|reason| reason.contains(file))), "{problems:?}");
     }
 
     #[test]

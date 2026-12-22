@@ -86,8 +86,13 @@ fn records_path(hangar_dir: &Path) -> PathBuf {
 fn record_copy(st: &AppState, id: &str, server_id: &str, status: CopyStatus, message: Option<String>) {
     let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     change_records(&st.hangar_dir, |records| {
-        if let Entry::Read(by_machine) = records.entry(id.to_owned()).or_insert_with(|| Entry::Read(BTreeMap::new())) {
-            by_machine.insert(server_id.to_owned(), Entry::Read(CopyRecord { status, message, at }));
+        match records.entry(id.to_owned()).or_insert_with(|| Entry::Read(BTreeMap::new())) {
+            Entry::Read(by_machine) => {
+                by_machine.insert(server_id.to_owned(), Entry::Read(CopyRecord { status, message, at }));
+            }
+            Entry::Unread { reason, .. } => {
+                tracing::warn!(code = "integrations_sync_records_write_failed", integration = %id, machine = %server_id, ?status, %reason, "não gravou o resultado da cópia: os desta integração estão ilegíveis no arquivo");
+            }
         }
     });
 }
@@ -719,8 +724,11 @@ fn drop_member(st: &AppState, id: &str, member: &str) {
 }
 
 async fn token_delivery(st: &AppState, key: &str, id: &str, member: &str) -> Delivery {
-    let Ok(Some(config)) = st.integrations.registry.get(id) else {
-        return Delivery::Done(CopyStatus::Failed, None);
+    let config = match st.integrations.registry.get(id) {
+        Ok(Some(config)) => config,
+        Ok(None) => return Delivery::Done(CopyStatus::Failed, None),
+        // Não ler não é ter apagado: o token segue na fila.
+        Err(_) => return Delivery::Retry,
     };
     let Some(group) = config.login_group else {
         return Delivery::Done(CopyStatus::Failed, None);

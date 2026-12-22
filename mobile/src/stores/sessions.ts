@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { errorClass, listMachines, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseBenchEvent, parseIntegrationApprovalEvent, parseLoginExpiringEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
 import type { AccountSession, EventSourceLike, SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent, LoginExpiringEvent } from '@hangar/core';
-import { sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
+import { RETRY_DELAYS_MS, sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
 import type { Slot, ServerBucket, Aggregate } from '@hangar/core';
 import { useServers } from './servers';
 import { checkPeer } from '../features/machines/api';
@@ -99,8 +99,7 @@ const retryAt = new Map<string, number>();
 const httpFailures = new Map<string, number>();
 const httpRetryAt = new Map<string, number>();
 const lastFailureHttp = new Map<string, boolean>();
-const HTTP_RETRY_DELAYS_MS = [2000, 5000, 30000, 60000];
-// Só o próprio servidor, por `Retry-After`, estica a espera além da escada.
+// Só o próprio servidor, por `Retry-After`, estica a espera além da escada (`RETRY_DELAYS_MS`).
 const RETRY_AFTER_MAX_MS = 1_800_000;
 const MACHINE_OFF_FAILURES = 3;
 const machineLooksOff = (id: string) => (httpFailures.get(id) ?? 0) >= MACHINE_OFF_FAILURES;
@@ -801,12 +800,12 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
   const httpFailed = (retryAfter?: string | null) => {
     if (countedHttpFailure) return;
     countedHttpFailure = true;
-    const count = Math.min((httpFailures.get(s.id) ?? 0) + 1, HTTP_RETRY_DELAYS_MS.length);
+    const count = Math.min((httpFailures.get(s.id) ?? 0) + 1, RETRY_DELAYS_MS.length);
     httpFailures.set(s.id, count);
     const value = retryAfter?.trim() ?? '';
     const requested = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
     const delay = Math.min(RETRY_AFTER_MAX_MS,
-      Math.max(HTTP_RETRY_DELAYS_MS[count - 1], Number.isNaN(requested) ? 0 : requested));
+      Math.max(RETRY_DELAYS_MS[count - 1], Number.isNaN(requested) ? 0 : requested));
     httpRetryAt.set(s.id, Date.now() + delay);
   };
   const refreshRemote = () => {

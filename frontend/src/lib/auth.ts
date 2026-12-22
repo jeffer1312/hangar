@@ -16,6 +16,8 @@ const UNREAD_KEY = 'cp_servers_unread';
 const LEGACY_BASE = 'cp_base_url';
 const LEGACY_TOKEN = 'cp_token';
 
+const norm = (u: string) => u.replace(/\/+$/, '');
+
 // `null` = o que está gravado não é uma lista legível.
 function readList(key: string): unknown[] | null {
   const raw = localStorage.getItem(key);
@@ -28,30 +30,57 @@ function readList(key: string): unknown[] | null {
   }
 }
 
-function isServer(raw: unknown): raw is Server {
+// O campo que impede de ler a máquina guardada; `null` quando ela serve.
+function badField(raw: unknown): string | null {
   const s = raw as Partial<Server> | null;
-  return !!s?.id && typeof s.token === 'string' && typeof s.baseUrl === 'string';
+  if (!s?.id) return 'id';
+  if (typeof s.token !== 'string') return 'token';
+  return typeof s.baseUrl === 'string' ? null : 'baseUrl';
+}
+
+const isServer = (raw: unknown): raw is Server => badField(raw) === null;
+
+// Máquinas guardadas que não se leem: qual é e o campo, nunca o valor.
+export function unreadServers(): { label: string; field: string }[] {
+  return (readList(SERVERS_KEY) ?? []).flatMap((raw) => {
+    const field = badField(raw);
+    if (!field) return [];
+    const { label, baseUrl } = (raw ?? {}) as Partial<Server>;
+    const name = [label, baseUrl].find((v) => typeof v === 'string' && v) ?? m.native_saved_machine_unnamed();
+    return [{ label: name, field }];
+  });
+}
+
+// O que já foi ao diário: a lista é relida o tempo todo, e o registro sai uma vez por problema.
+let loggedUnread = '';
+function logUnread(stored: unknown[] | null): void {
+  const fields = stored ? stored.map(badField).filter(Boolean).join(', ') : '?';
+  if (fields === loggedUnread) return;
+  // Antes de registrar: o diário também lê a lista de máquinas.
+  loggedUnread = fields;
+  if (fields) {
+    registrarDiag({ evento: 'servidores.cofre_falhou', nivel: 'erro', tela: 'servidores',
+      codigo: 'servers_vault_corrupt', operacao: stored ? 'schema' : 'parse', detalhe: fields });
+  }
 }
 
 function readServers(): Server[] {
-  return (readList(SERVERS_KEY) ?? []).filter(isServer);
+  const stored = readList(SERVERS_KEY);
+  logUnread(stored);
+  return (stored ?? []).filter(isServer);
 }
 
-// O que não se lê volta ao armazenamento em toda gravação; só sai quando a mesma máquina é adicionada de novo.
-function writeServers(list: Server[]): void {
-  const norm = (u: string) => u.replace(/\/+$/, '');
+// O que não se lê volta ao armazenamento em toda gravação; só sai o do endereço `readded`, adicionado de novo e
+// já respondendo.
+function writeServers(list: Server[], readded?: string): void {
   const stored = readList(SERVERS_KEY);
   const unread = (stored ?? []).filter((raw) => {
     if (isServer(raw)) return false;
     const base = (raw as Partial<Server> | null)?.baseUrl;
-    return typeof base !== 'string' || !list.some((s) => !s.invite && norm(s.baseUrl) === norm(base));
+    return readded === undefined || typeof base !== 'string' || norm(base) !== norm(readded);
   });
   if (!stored) {
     localStorage.setItem(UNREAD_KEY, JSON.stringify([...(readList(UNREAD_KEY) ?? []), localStorage.getItem(SERVERS_KEY)]));
-  }
-  if (!stored || unread.length) {
-    registrarDiag({ evento: 'servidores.cofre_falhou', nivel: 'erro', tela: 'servidores',
-      codigo: 'servers_vault_corrupt', operacao: stored ? 'schema' : 'parse' });
   }
   localStorage.setItem(SERVERS_KEY, JSON.stringify([...list, ...unread]));
 }
@@ -80,7 +109,6 @@ function notifyChanged(): void {
 // normalizada); servers locais que o hub ainda nao tem sao acrescentados. Usado no login do sync
 // pra SEMEAR no hub os servers que ja existiam so no navegador (senao nunca subiam).
 export function mergeServers(remote: Server[], local: Server[]): Server[] {
-  const norm = (u: string) => u.replace(/\/+$/, '');
   const seen = new Set(remote.map((s) => norm(s.baseUrl)));
   return [...remote, ...local.filter((s) => !seen.has(norm(s.baseUrl)))];
 }
@@ -293,10 +321,10 @@ export function addServer(
   label?: string,
   // `ativar: false` = cadastro pela tela de Servidores: entra na lista sem virar o servidor
   // ativo — o app não pode pular pra máquina nova no meio da configuração de outra.
-  { ativar = true }: { ativar?: boolean } = {},
+  // `confirmada: false` = a máquina ainda não respondeu: a ilegível do mesmo endereço fica guardada.
+  { ativar = true, confirmada = true }: { ativar?: boolean; confirmada?: boolean } = {},
 ): { id: string; existed: boolean } {
   baseUrl = normalizeBaseUrl(baseUrl);
-  const norm = (u: string) => u.replace(/\/+$/, '');
   const list = readServers();
   const i = list.findIndex((s) => !s.invite && norm(s.baseUrl) === norm(baseUrl));
   let id: string;
@@ -312,7 +340,7 @@ export function addServer(
     existed = false;
     list.push({ id, label: label ?? labelFor(baseUrl), baseUrl, token });
   }
-  writeServers(list);
+  writeServers(list, confirmada ? baseUrl : undefined);
   if (ativar || !localStorage.getItem(ACTIVE_KEY)) localStorage.setItem(ACTIVE_KEY, id);
   cookieDaOrigem();
   notifyChanged();
@@ -369,12 +397,11 @@ async function runAddServerWithRollback(
   // NOVA. Só ela é revertida na falha do probe — o snapshot antigo regravava a LISTA INTEIRA e
   // revertia calado mutações concorrentes em outras entradas (remoção/troca de token durante o
   // probe pendente: outra view, sync do hub).
-  const norm = (u: string) => u.replace(/\/+$/, '');
   const prev = readServers().find((s) => norm(s.baseUrl) === norm(pareamento.base)) ?? null;
   const prevActive = getActiveId();
   let id: string;
   try {
-    id = addServer(pareamento.base, pareamento.token, label).id;
+    id = addServer(pareamento.base, pareamento.token, label, { confirmada: false }).id;
   } catch (e) {
     registrarDiag({ evento: 'login.falhou', nivel: 'erro', tela: 'login',
       codigo: 'persistencia', ms: Date.now() - inicio }, pareamento.base);
@@ -385,6 +412,8 @@ async function runAddServerWithRollback(
   const escrito = readServers().find((s) => s.id === id) ?? null;
   try {
     await probe();
+    const list = readServers();
+    if (list.some((s) => s.id === id)) writeServers(list, pareamento.base);
     registrarDiag({ evento: 'login.concluido', tela: 'login', ms: Date.now() - inicio }, pareamento.base);
     return { id, succeeded: true };
   } catch (e) {

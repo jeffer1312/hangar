@@ -73,23 +73,10 @@ struct RegistryFile {
     unread: Vec<UnreadIntegration>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct StoredFile {
     version: u32,
     integrations: Vec<Value>,
-}
-
-#[derive(Serialize)]
-struct StoredFileOut<'a> {
-    version: u32,
-    integrations: Vec<StoredEntry<'a>>,
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-enum StoredEntry<'a> {
-    Read(&'a IntegrationConfig),
-    Unread(&'a Value),
 }
 
 impl UnreadIntegration {
@@ -106,15 +93,17 @@ impl UnreadIntegration {
         let name = raw["name"].as_str().filter(|name| !name.trim().is_empty()).unwrap_or(&id).to_owned();
         Self { id, name, reason, raw }
     }
+
+    /// O erro que responde por esta entrada.
+    pub fn error(&self) -> RegistryError {
+        RegistryError::Unreadable { id: self.id.clone(), reason: self.reason.clone() }
+    }
 }
 
 impl RegistryFile {
     /// O `id` que está no arquivo mas não se leu não é "não encontrado": quem apaga o que sumiu apagaria o login dele.
     fn unread_error(&self, id: &str) -> Option<RegistryError> {
-        self.unread
-            .iter()
-            .find(|entry| entry.id == id)
-            .map(|entry| RegistryError::Unreadable { id: entry.id.clone(), reason: entry.reason.clone() })
+        self.unread.iter().find(|entry| entry.id == id).map(UnreadIntegration::error)
     }
 }
 
@@ -554,16 +543,11 @@ impl IntegrationRegistry {
             file.integrations
                 .sort_by(|left, right| left.id.cmp(&right.id));
             // A que não se leu volta ao arquivo como estava: gravar outra integração não a apaga.
-            let stored = StoredFileOut {
-                version: FORMAT_VERSION,
-                integrations: file
-                    .integrations
-                    .iter()
-                    .map(StoredEntry::Read)
-                    .chain(file.unread.iter().map(|entry| StoredEntry::Unread(&entry.raw)))
-                    .collect(),
-            };
-            let bytes = serde_json::to_vec_pretty(&stored)
+            let read = file.integrations.iter().map(serde_json::to_value);
+            let bytes = read
+                .chain(file.unread.into_iter().map(|entry| Ok(entry.raw)))
+                .collect::<Result<Vec<Value>, serde_json::Error>>()
+                .and_then(|integrations| serde_json::to_vec_pretty(&StoredFile { version: FORMAT_VERSION, integrations }))
                 .map_err(|error| RegistryError::Io(format!("serialização: {error}")))?;
             write_private_atomic(&self.path, &bytes).map_err(|error| {
                 RegistryError::Io(format!("gravação atômica: {:?}", error.kind()))

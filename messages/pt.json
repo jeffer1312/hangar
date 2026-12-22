@@ -5288,7 +5288,7 @@
   "custos_limite_estado_aquecendo": "ainda lendo o histórico",
   "custos_limite_estado_falhou": "erro na leitura",
   "custos_limite_estado_contas": "erro ao ler estas contas: {contas}",
-  "custos_limite_contas_fora": "Contas fora da soma, porque o login delas não pôde ser lido: {contas}.",
+  "custos_limite_contas_fora": "O login de {contas} não pôde ser lido, e o uso daí ficou fora da soma.",
   "custos_limite_conta": "Limite semanal · {conta}",
   "custos_limite_maquinas": "somando {n} máquinas",
   "custos_limite_maquina_uma": "só esta máquina",

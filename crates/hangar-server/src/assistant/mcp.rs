@@ -287,7 +287,7 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
     let text = json!({"type": "string"});
     let object = json!({"type": "object"});
     vec![
-        tool("integrations_list", "Integrações ligadas. A restrita a projeto vem com available=false e o motivo.", true,
+        tool("integrations_list", "Integrações ligadas. A restrita a projeto e a que não se conseguiu ler vêm com available=false e o motivo.", true,
             json!({}), &[]),
         tool("integration_tools", "Ferramentas de uma integração, cada uma com access: read (integration_call) ou propose (assistant_propose_action).", true,
             json!({"integration": text}), &["integration"]),
@@ -1712,7 +1712,7 @@ pub(crate) fn checked_preview(arguments: &Value) -> Result<String, ()> {
 }
 
 async fn integrations_list(st: &AppState, excluded: &[String]) -> Result<Value, String> {
-    let configs = st.integrations.registry.list().map_err(checked::map_registry_error)?;
+    let (configs, unread) = st.integrations.registry.load_with_unread().map_err(checked::map_registry_error)?;
     let mut out = Vec::new();
     for cfg in configs.into_iter().filter(|cfg| cfg.enabled && !excluded.contains(&cfg.id)) {
         if !cfg.projects.is_empty() {
@@ -1728,6 +1728,9 @@ async fn integrations_list(st: &AppState, excluded: &[String]) -> Result<Value, 
         };
         let tools_count = st.integrations.tools_cache.get(&cfg.id).map_or(0, |tools| tools.len());
         out.push(json!({"id": cfg.id, "name": cfg.name, "available": true, "status": status, "policy": cfg.policy, "tools_count": tools_count}));
+    }
+    for entry in unread.iter().filter(|entry| !excluded.contains(&entry.id)) {
+        out.push(json!({"id": entry.id, "name": entry.name, "available": false, "reason": checked::map_registry_error(entry.error())}));
     }
     Ok(json!({"integrations": out}))
 }

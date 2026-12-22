@@ -88,6 +88,19 @@ type SelectionState = {
 const serverScopeKey = (srv: { id: string; baseUrl: string; token?: string | null } | null | undefined) =>
   srv ? `${srv.id}::${srv.baseUrl}::${srv.token ?? ''}` : null;
 
+// Releitura automática com o conteúdo já na tela: a falha vai ao diário.
+function logRefreshFailed(e: unknown, detalhe: string, baseUrl: string) {
+  registrarDiag({
+    evento: 'integrations.refresh_failed',
+    nivel: 'aviso',
+    tela: 'integrations',
+    codigo: typeof (e as { code?: unknown } | null)?.code === 'string'
+      ? (e as { code: string }).code
+      : e instanceof Error ? e.name : 'erro',
+    detalhe,
+  }, baseUrl);
+}
+
 export default function IntegrationsScreen() {
   const server = useServers((s) => s.active());
   const serverKey = serverScopeKey(server);
@@ -171,15 +184,7 @@ export default function IntegrationsScreen() {
       .catch((e: unknown) => {
         if (!now()) return;
         if (silent && keptGet(k('found'), null) !== null) {
-          registrarDiag({
-            evento: 'integrations.refresh_failed',
-            nivel: 'aviso',
-            tela: 'integrations',
-            codigo: typeof (e as { code?: unknown } | null)?.code === 'string'
-              ? (e as { code: string }).code
-              : e instanceof Error ? e.name : 'erro',
-            detalhe: 'found_silent_refresh_failed',
-          }, current.baseUrl);
+          logRefreshFailed(e, 'found_silent_refresh_failed', current.baseUrl);
           return;
         }
         setFoundError(integrationErrorText(e));
@@ -202,15 +207,7 @@ export default function IntegrationsScreen() {
         if (!now()) return;
         // Releitura automática com a lista já na tela: a falha vai ao diário, não ao cartão.
         if (opts?.silent && keptGet(k('remote'), null) !== null) {
-          registrarDiag({
-            evento: 'integrations.refresh_failed',
-            nivel: 'aviso',
-            tela: 'integrations',
-            codigo: typeof (e as { code?: unknown } | null)?.code === 'string'
-              ? (e as { code: string }).code
-              : e instanceof Error ? e.name : 'erro',
-            detalhe: 'remote_silent_refresh_failed',
-          }, current.baseUrl);
+          logRefreshFailed(e, 'remote_silent_refresh_failed', current.baseUrl);
           return;
         }
         setRemoteError(integrationErrorText(e) || m.integrations_remote_load_error());
@@ -245,15 +242,7 @@ export default function IntegrationsScreen() {
         } else if (catalog) {
           const e = catalog.failure;
           if (silent && keptGet<IntegrationPreset[]>(k('presets'), []).length) {
-            registrarDiag({
-              evento: 'integrations.refresh_failed',
-              nivel: 'aviso',
-              tela: 'integrations',
-              codigo: typeof (e as { code?: unknown } | null)?.code === 'string'
-                ? (e as { code: string }).code
-                : e instanceof Error ? e.name : 'erro',
-              detalhe: 'catalog_silent_refresh_failed',
-            }, current.baseUrl);
+            logRefreshFailed(e, 'catalog_silent_refresh_failed', current.baseUrl);
           } else setCatalogError(`${m.integrations_catalog_load_error()} ${integrationErrorText(e)}`.trim());
         }
         setSelection((cur) => {
@@ -269,15 +258,7 @@ export default function IntegrationsScreen() {
         if (!now()) return;
         if (silent) {
           // Atualização automática em segundo plano não derruba nem polui a lista já carregada.
-          registrarDiag({
-            evento: 'integrations.refresh_failed',
-            nivel: 'aviso',
-            tela: 'integrations',
-            codigo: typeof (e as { code?: unknown } | null)?.code === 'string'
-              ? (e as { code: string }).code
-              : e instanceof Error ? e.name : 'erro',
-            detalhe: 'silent_refresh_failed',
-          }, current.baseUrl);
+          logRefreshFailed(e, 'silent_refresh_failed', current.baseUrl);
           return;
         }
         setError(integrationErrorText(e) || m.integrations_load_error());

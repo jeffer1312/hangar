@@ -971,15 +971,6 @@ impl McpClientManager {
         Ok(config)
     }
 
-    /// O chaveiro fechado não derruba a integração que não guarda segredo nenhum.
-    async fn load_secrets(&self, config: &IntegrationConfig) -> Result<IntegrationSecrets, SecretStoreError> {
-        match self.inner.secrets.get(&config.id).await {
-            Ok(secrets) => Ok(secrets.unwrap_or_default()),
-            Err(_) if !config.uses_secrets() => Ok(IntegrationSecrets::default()),
-            Err(error) => Err(error),
-        }
-    }
-
     async fn ensure_connected(
         &self,
         slot: &Arc<Slot>,
@@ -1030,8 +1021,11 @@ impl McpClientManager {
             ));
         }
         let secrets = self
-            .load_secrets(&config)
+            .inner
+            .secrets
+            .get_for(&config)
             .await
+            .map(Option::unwrap_or_default)
             .map_err(|err| {
                 (
                     ConnectFailure::Other(ClientError::Secrets(err)),
@@ -1115,8 +1109,11 @@ impl McpClientManager {
             ));
         }
         let secrets = self
-            .load_secrets(&config)
+            .inner
+            .secrets
+            .get_for(&config)
             .await
+            .map(Option::unwrap_or_default)
             .map_err(|err| {
                 (
                     ConnectFailure::Other(ClientError::Secrets(err)),

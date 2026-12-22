@@ -1216,7 +1216,8 @@ pub struct Hangar {
     address: Entity<InputState>,
     token: Entity<InputState>,
     // Endereço e token desta conexão, gravados só quando o servidor aceitar.
-    unsaved_connection: Option<(String, String)>,
+    /// Endereço, token e se a pessoa os digitou no cartão de conexão; vira entrada da lista quando a máquina responde.
+    unsaved_connection: Option<(String, String, bool)>,
     connection_focus: FocusHandle,
     root_focus: FocusHandle,
     composer: Entity<TextareaState>,
@@ -1663,6 +1664,8 @@ pub struct Hangar {
     servers: Vec<servers::ServerEntry>,
     /// Por que o arquivo das máquinas não foi lido; enquanto houver motivo, nada é gravado por cima dele.
     saved_unread: Option<String>,
+    /// Endereços que a pessoa adicionou e que responderam: só eles tiram do arquivo a entrada que não se leu.
+    readded: HashSet<String>,
     remote: HashMap<String, servers::RemoteList>,
     remote_tasks: Vec<(bool, JoinHandle<()>)>,
     remote_gen: u64,
@@ -1803,11 +1806,7 @@ impl Hangar {
         };
         if let Some(reason) = &saved_unread {
             crate::log_line(&format!("máquinas salvas não lidas; nada é gravado por cima: {reason}"));
-            let text = tr("saved_machines_unread").replace("{reason}", reason);
-            cx.defer_in(window, move |this: &mut Self, window, cx| {
-                window.push_notification(Notification::warning(text).autohide(false), cx);
-                this.retry_saved_machines(window, cx);
-            });
+            cx.defer_in(window, |this: &mut Self, window, cx| this.retry_saved_machines(window, cx));
         }
         let unread = servers::unread_notes(&stored.unread);
         cx.defer_in(window, move |_: &mut Self, window, cx| servers::show_unread(unread, window, cx));
@@ -2019,7 +2018,7 @@ impl Hangar {
             tree: tree::Tree::new(window, cx), find: find::Find::new(window, cx), ctl_search: controls::search_field(window, cx), panes, dossier: None, turn_seen: None, sent_until: None,
             new_chat: None, new_chat_focus: cx.focus_handle().tab_stop(true),
             new_chat_folders: Default::default(), pair_new_chat: None, landing: None, opening: None, agy_resend: None, side_seen: None, side_slide: None, arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false, active_token: String::new(), ready_sessions: None,
-            machine_moves: Default::default(), servers: known_servers, saved_unread, remote: HashMap::new(), remote_tasks: Vec::new(), remote_gen: 0, servers_rev: 0, invite_ended: HashSet::new(), pending_open: None, pending_remote: None,
+            machine_moves: Default::default(), servers: known_servers, saved_unread, readded: HashSet::new(), remote: HashMap::new(), remote_tasks: Vec::new(), remote_gen: 0, servers_rev: 0, invite_ended: HashSet::new(), pending_open: None, pending_remote: None,
             external_pairs: Vec::new(), outside_names: HashMap::new(), external_seen: None, attached: HashSet::new(), external_seq: 0,
             dictation: Default::default(),
             voice: voice_ui::VoiceUi { a11y_dump: Self::watch_a11y_dump(window, cx), ..Default::default() },
@@ -2341,7 +2340,7 @@ impl Hangar {
             }
         };
         // Como o `cp_active` do web: a máquina que abriu vira a da próxima abertura.
-        self.unsaved_connection = Some((address.clone(), token.clone()));
+        self.unsaved_connection = Some((address.clone(), token.clone(), false));
         self.keep_draft(cx);
         let reopen = self.selected.clone().zip(self.session_server().map(|s| servers::norm(&s)));
         // A lista da máquina que sai fica na barra até o SSE dela chegar, sem piscar vazia.
@@ -3387,7 +3386,8 @@ impl Hangar {
                 self.list_error = None;
                 self.list_down_since = None;
                 self.first_list_arrived(true, window);
-                if let Some((address, token)) = self.unsaved_connection.take() {
+                if let Some((address, token, typed)) = self.unsaved_connection.take() {
+                    if typed { self.readded.insert(servers::norm(&address)); }
                     let known = self.servers.iter().any(|s| servers::norm(&s.address) == servers::norm(&address));
                     let label = if known { String::new() } else { servers::default_label(&address) };
                     // O Connect aprendido antes de a entrada existir não passou por `remember_connect`.
@@ -10893,7 +10893,7 @@ fn load_connection() -> Option<(String, String)> { servers::read_saved().ok()?.a
 
 /// Grava a conexão ativa e as máquinas (o `cp_servers` do web). Arquivo que não se lê recusa a gravação; a máquina que
 /// não se lê volta igual, porque o token dela só existe ali.
-fn save_connection(path: &std::path::Path, address: &str, token: &str, servers: &[servers::ServerEntry]) -> std::io::Result<()> {
+fn save_connection(path: &std::path::Path, address: &str, token: &str, servers: &[servers::ServerEntry], readded: &HashSet<String>) -> std::io::Result<()> {
     let unread = servers::read_saved_at(path).map_err(std::io::Error::other)?.unread;
     let dir = path.parent().ok_or_else(|| std::io::Error::other("caminho sem pasta"))?;
     std::fs::create_dir_all(dir)?;
@@ -10905,7 +10905,7 @@ fn save_connection(path: &std::path::Path, address: &str, token: &str, servers: 
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
         options.mode(0o600);
     }
-    std::io::Write::write_all(&mut options.open(&tmp)?, servers::saved_body(address, token, servers, unread).to_string().as_bytes())?;
+    std::io::Write::write_all(&mut options.open(&tmp)?, servers::saved_body(address, token, servers, unread, readded).to_string().as_bytes())?;
     std::fs::rename(&tmp, path)
 }
 
@@ -12857,6 +12857,7 @@ impl Render for Hangar {
                 .child(Button::new("connect").primary().label(tr("connect")).on_click(cx.listener(|this, _, window, cx| {
                     this.connect(window, cx);
                     if !this.connection_dialog {
+                        if let Some((_, _, typed)) = &mut this.unsaved_connection { *typed = true; }
                         window.close_all_dialogs(cx);
                         this.root_focus.focus(window, cx);
                     }

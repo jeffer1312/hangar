@@ -539,6 +539,35 @@ describe('o que não se lê no armazenamento', () => {
     expect(saved()).not.toContainEqual(semToken);
   });
 
+  it('adição que falha deixa tudo como estava; a que responde tira a ilegível', async () => {
+    const before = saved();
+    await expect(addServerWithRollback('http://vps:8765', 'novo', async () => { throw new Error('sem resposta'); }))
+      .rejects.toThrow('sem resposta');
+    expect(saved()).toEqual(before);
+
+    await addServerWithRollback('http://vps:8765', 'novo', async () => []);
+    expect(saved()).not.toContainEqual(semToken);
+    expect(saved()).toContainEqual(semId);
+  });
+
+  it('diz qual máquina e o campo, e o diário recebe uma vez só, sem nome nem token', () => {
+    const registrar = vi.fn();
+    configureDiag({ registrar, novoReq: () => '' });
+    try {
+      expect(convite.unreadServers()).toEqual([{ label: 'VPS', field: 'token' }, { label: 'Notebook', field: 'id' }]);
+      const semNome = { token: 'segredo', baseUrl: 7 };
+      store.set('cp_servers', JSON.stringify([S('a', 'http://casa:8765'), semNome, semToken]));
+      convite.listAllServers();
+      renameServer('a', 'Casa');
+      renameServer('a', 'Casa 2');
+      expect(registrar).toHaveBeenCalledTimes(1);
+      expect(registrar.mock.calls[0][0]).toMatchObject({ evento: 'servidores.cofre_falhou', detalhe: 'id, token' });
+      expect(JSON.stringify(registrar.mock.calls)).not.toMatch(/segredo|VPS/);
+    } finally {
+      configureDiag({ registrar: () => {}, novoReq: () => '' });
+    }
+  });
+
   it('convite no mesmo endereço não apaga a máquina ilegível', () => {
     convite.addInviteServer({ token: 'tg', session: 's1', owner: 'Ana', address: 'http://vps:8765' });
     expect(saved()).toContainEqual(semToken);

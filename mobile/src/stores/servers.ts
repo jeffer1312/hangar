@@ -85,6 +85,8 @@ export interface ServersState {
   aviso: AvisoServidores | null;
   load(): Promise<void>;
   add(s: Omit<Server, 'id' | 'label'> & { label?: string }): Server;
+  /** A máquina adicionada respondeu: a guardada que não se leu no mesmo endereço sai do cofre. */
+  confirmAdded(id: string): void;
   addInvite(result: InviteRedeemResult, activate?: boolean): Server;
   appendImported(servers: Server[]): Server[];
   /** Entrada aprovada pelo Connect: cria a máquina ou renova a que já existe, sem trocar o endereço dela. */
@@ -126,6 +128,8 @@ export const useServers = create<ServersState>((set, get) => {
   let writeFailed = false;
   // As máquinas guardadas que não deu para ler, como estão no cofre: o token delas só existe ali.
   let unread: unknown[] = [];
+  // Endereços adicionados que já responderam: só eles tiram do cofre a máquina que não se leu.
+  const readded = new Set<string>();
   let readFailures = 0;
   let readRetry: ReturnType<typeof setTimeout> | null = null;
   let pending: { update: (p: Persisted) => Persisted; userAction: boolean }[] = [];
@@ -147,6 +151,7 @@ export const useServers = create<ServersState>((set, get) => {
     vaultFailed = false;
     writeFailed = false;
     unread = [];
+    readded.clear();
     readFailures = 0;
     if (readRetry) clearTimeout(readRetry);
     readRetry = null;
@@ -199,8 +204,10 @@ export const useServers = create<ServersState>((set, get) => {
     const { servers: all, activeId } = get();
     const servers = all.filter((s) => !s.ephemeral);
     if (servers.some((s) => s.id === activeId) || activeId === null) lastOwnActive = activeId;
-    // Adicionada de novo pelo mesmo endereço, a máquina boa toma o lugar da que não se leu.
-    unread = unread.filter((raw) => !servers.some((s) => !s.invite && s.baseUrl === rawText(raw, 'baseUrl').replace(/\/+$/, '')));
+    unread = unread.filter((raw) => {
+      const base = rawText(raw, 'baseUrl').replace(/\/+$/, '');
+      return !readded.has(base) || !servers.some((s) => !s.invite && s.baseUrl === base);
+    });
     const salvo = { servers: [...servers, ...unread], activeId: servers.some((s) => s.id === lastOwnActive) ? lastOwnActive : (servers[0]?.id ?? null) };
     const write = () => SecureStore.setItemAsync(KEY, JSON.stringify(salvo)).then(() => {
       writeFailed = false;
@@ -279,7 +286,7 @@ export const useServers = create<ServersState>((set, get) => {
         });
         if (changed) await persistir(manualChange);
       } catch (error: unknown) {
-        logFailure(stage, error);
+        if (!vaultFailed) logFailure(stage, error);
         set({ ready: true, vaultReadable: false });
         if (readingUserAction || !vaultFailed) warn({ tipo: 'vault_unread' });
         vaultFailed = true;
@@ -344,6 +351,12 @@ export const useServers = create<ServersState>((set, get) => {
     if (!existing && label === undefined) void resolveLabel(s);
     return s;
   },
+  confirmAdded(id) {
+    const server = get().servers.find((s) => s.id === resolveId(id));
+    if (!server || server.invite) return;
+    readded.add(server.baseUrl.replace(/\/+$/, ''));
+    if (get().vaultReadable && unread.length) void persistir(false);
+  },
   appendImported(servers) {
     let added: Server[] = [];
     change((p) => {
@@ -378,6 +391,7 @@ export const useServers = create<ServersState>((set, get) => {
       };
     });
     esquecerRota(saved.id);
+    get().confirmAdded(saved.id);
     return saved;
   },
   addInvite(result, activate = true) {

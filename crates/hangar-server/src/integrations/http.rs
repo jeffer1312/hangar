@@ -650,11 +650,10 @@ async fn saved_view(state: &AppState, config: IntegrationConfig, errors: &HashMa
     let last_error = errors.get(&config.id).cloned();
     match crate::mcp::integrations::integration_secrets(state, &config).await {
         Ok(secrets) => build_view(config, secrets.as_ref(), last_error),
-        Err(reason) => {
+        Err(error) => {
             let mut view = build_view(config, None, None);
             view.status = IntegrationStatus::Error;
-            // A tela mostra só a frase; o código antes dos dois pontos é para os agentes.
-            view.last_error = Some(reason.split_once(": ").map_or(reason.as_str(), |(_, text)| text).to_owned());
+            view.last_error = Some(crate::mcp::integrations::secret_store_reason(error).1);
             view
         }
     }

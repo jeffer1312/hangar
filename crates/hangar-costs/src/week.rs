@@ -83,28 +83,43 @@ fn read_codex_identity(home: &Path) -> std::io::Result<Option<String>> {
     Ok(raw["tokens"]["account_id"].as_str().filter(|s| !s.is_empty()).map(|id| format!("chatgpt:{id}")))
 }
 
-/// A identidade da linha de cota (`claude:<pasta>`, `codex:<pasta>`); outros provedores não têm janela semanal aqui, e
-/// a pasta de login ilegível só não entra (`unread_codex` diz qual).
-pub fn quota_identity(id: &str, home: &Path) -> Option<String> {
-    if let Some(path) = id.strip_prefix("claude:") { return claude_identity(Path::new(path), home); }
-    read_codex_identity(Path::new(id.strip_prefix("codex:")?)).ok().flatten()
+/// De quem é cada pasta do Codex (`codex:<pasta>`) desta máquina, lido uma vez por pedido: duas leituras do mesmo
+/// `auth.json` poderiam discordar no meio da conta.
+#[derive(Default)]
+pub struct CodexLogins {
+    owners: Vec<(String, String)>,
+    /// As pastas cujo `auth.json` existe e não se leu: não dá para saber de que conta elas são.
+    pub unread: Vec<String>,
 }
 
-/// As chaves de provedor das linhas de uma identidade nesta máquina. As do Claude são a própria identidade; as do
-/// Codex, `codex:<pasta>` de cada conta logada nela. A pasta de `auth.json` ilegível fica fora, e pode ser desta
-/// conta: quem não pode somar a menos confere `unread_codex` antes.
-pub fn local_keys(identity: &str, codex: &[(String, std::path::PathBuf)]) -> Vec<String> {
-    if identity.starts_with("anthropic:") { return vec![identity.to_owned()]; }
-    codex.iter().filter(|(_, home)| read_codex_identity(home).ok().flatten().as_deref() == Some(identity)).map(|(key, _)| key.clone()).collect()
-}
+impl CodexLogins {
+    pub fn read(homes: Vec<(String, std::path::PathBuf)>) -> Self {
+        let mut logins = Self::default();
+        for (key, home) in homes {
+            match read_codex_identity(&home) {
+                Ok(Some(identity)) => logins.owners.push((key, identity)),
+                Ok(None) => {}
+                Err(_) => logins.unread.push(key),
+            }
+        }
+        logins
+    }
 
-/// As chaves das pastas do Codex cujo `auth.json` existe e não se leu: não dá para saber de que conta elas são.
-pub fn unread_codex(codex: &[(String, std::path::PathBuf)]) -> Vec<String> {
-    codex.iter().filter(|(_, home)| read_codex_identity(home).is_err()).map(|(key, _)| key.clone()).collect()
-}
+    /// As chaves de provedor das linhas de uma identidade nesta máquina. As do Claude são a própria identidade; as do
+    /// Codex, a de cada pasta logada nela. Uma pasta de `unread` pode ser desta conta e não está aqui: quem não pode
+    /// somar a menos confere antes.
+    pub fn local_keys(&self, identity: &str) -> Vec<String> {
+        if identity.starts_with("anthropic:") { return vec![identity.to_owned()]; }
+        self.owners.iter().filter(|(_, owner)| owner == identity).map(|(key, _)| key.clone()).collect()
+    }
 
-/// A soma desta identidade depende de saber de quem é cada pasta do Codex.
-pub fn is_codex(identity: &str) -> bool { identity.starts_with("chatgpt:") }
+    /// A identidade da linha de cota (`claude:<pasta>`, `codex:<pasta>`); outros provedores não têm janela semanal
+    /// aqui, e a pasta de login ilegível só não entra (`unread` diz qual).
+    pub fn quota_identity(&self, id: &str, home: &Path) -> Option<String> {
+        if let Some(path) = id.strip_prefix("claude:") { return claude_identity(Path::new(path), home); }
+        self.owners.iter().find(|(key, _)| key == id).map(|(_, identity)| identity.clone())
+    }
+}
 
 /// Uma por identidade, da leitura mais nova: duas pastas na mesma conta trazem a mesma janela. Leitura guardada de uma
 /// semana que já renovou fica fora: o uso dela não é o da janela atual.
@@ -232,11 +247,18 @@ mod tests {
             (format!("codex:{}", home.display()), home)
         };
         let codex = [home("good", Some(r#"{"tokens":{"account_id":"a"}}"#)), home("torn", Some("{")), home("out", None)];
-        assert_eq!(local_keys("chatgpt:a", &codex), [codex[0].0.clone()]);
-        assert_eq!(unread_codex(&codex), [codex[1].0.clone()], "pasta sem login não é ilegível");
+        let logins = CodexLogins::read(codex.to_vec());
+        assert_eq!(logins.unread, [codex[1].0.clone()], "pasta sem login não é ilegível");
+        assert_eq!(logins.local_keys("chatgpt:a"), [codex[0].0.clone()], "a pasta legível segue na soma");
+        assert_eq!(logins.local_keys("anthropic:x"), ["anthropic:x"]);
         let quotas = Value::Array(codex.iter().map(|(id, _)| json!({"id":id,"label":"x","provedor":"codex","ts":1.0,
             "janelas":[{"rotulo":"7d","pct":10.0,"reset_ts":1000.0,"por_modelo":false}]})).collect());
-        let got = windows(&quotas, 500.0, |id| quota_identity(id, dir.path()));
+        let got = windows(&quotas, 500.0, |id| logins.quota_identity(id, dir.path()));
         assert_eq!(got.iter().map(|w| w.identity.as_str()).collect::<Vec<_>>(), ["chatgpt:a"]);
+
+        // Consertada a pasta, ela volta à soma no pedido seguinte; o que já tinha lido segue com a mesma resposta.
+        std::fs::write(codex[1].1.join("auth.json"), r#"{"tokens":{"account_id":"a"}}"#).unwrap();
+        assert_eq!(logins.local_keys("chatgpt:a"), [codex[0].0.clone()]);
+        assert_eq!(CodexLogins::read(codex.to_vec()).local_keys("chatgpt:a"), [codex[0].0.clone(), codex[1].0.clone()]);
     }
 }

@@ -452,9 +452,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Nos aplicativos, um item que não se lê sai sozinho e diz qual é; o resto segue.** Lista de máquinas do
   aparelho (`connection.json` no desktop, cofre do Expo): a ilegível fica fora da tela com o nome e o campo
   no aviso, nunca o valor, e volta inteira ao arquivo em toda gravação, porque o token dela só existe ali; só
-  sai quando a mesma máquina é adicionada de novo. Arquivo que não abriu por inteiro nunca é regravado: a
+  sai quando a pessoa adiciona de novo a mesma máquina e ela responde: entrada criada pelo app no mesmo endereço,
+  adição que falhou e convite não a tiram. Arquivo que não abriu por inteiro nunca é regravado: a
   gravação recusa e a leitura se repete (2 s crescendo até 1 min).
-  Na web a mesma regra vale para o `cp_servers`; lista inteira quebrada vai para `cp_servers_unread` antes de a
+  Na web a mesma regra vale para o `cp_servers`, com o aviso na página Máquinas e só o campo no diário, uma vez; lista inteira quebrada vai para `cp_servers_unread` antes de a
   nova ser gravada, e sair da conta apaga as duas.
   Na sessão, só o campo ilegível se perde e a linha fica como problema; evento da conversa e mensagem do
   Assistente viram um aviso no lugar deles, e o cursor passa por eles. Em tela que soma leituras (Contas,
@@ -890,9 +891,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **No servidor, o item que não se lê sai sozinho, com nome e motivo, e volta intacto a toda gravação.**
   Integração sem forma válida no `config.json` aparece na lista como erro (`transport.kind=unreadable`), não
   roda e só dá para apagar; segredo ilegível só para a integração ligada que depende dele. Credencial
-  quebrada do CLIProxy tira só a conta dela, e o motivo vai ao motor (`cliproxy_warning`). No limite semanal,
-  o login do Codex que não se lê tira só a conta dele (`contas_fora`), e máquina que a frota já viu desligada
-  tem 3 s de prazo. Ao abrir na conta Claude do Hangar, o atalho, o `settings.json` ou a memória que não
+  quebrada do CLIProxy tira só a conta dela, e o motivo vai ao motor (`cliproxy_warning`); a que é link não é
+  usada, mas o prefixo dela conta como ocupado. No limite semanal, um login do Codex que não se lê tira só a pasta
+  dele, desta ou de outra máquina, e ela vem em `contas_fora` com `login_ilegivel`; as outras contas seguem na
+  soma, e essa entrada é o que diz que as do ChatGPT podem estar sem o uso dela. O relatório por renovação de uma
+  conta do ChatGPT recusa nesse caso, em vez de sair a menos sem avisar. Máquina que a frota já viu desligada tem 3 s de prazo. Ao abrir na conta Claude do Hangar, o atalho, o `settings.json` ou a memória que não
   sincronizou vira aviso da sessão e a passada seguinte tenta de novo; `settings.json` principal quebrado não
   é copiado para a conta. Arquivo que não abriu por inteiro nunca é regravado: o da Central recusa a gravação e
   se relê a cada pedido, sem reinício. A fila de envios, o resultado das cópias, a lista das outras máquinas e o
@@ -1483,7 +1486,8 @@ a padrão e era apagada na gravação seguinte.
 Escolhas: a entrada ilegível de integração é guardada crua e regravada como estava, porque apagá-la perderia uma
 conexão que uma versão mais nova talvez leia; dois itens com o mesmo id ficam os dois de fora, porque não dá para
 saber de qual é o segredo. A conta com `disabled` fora do formato vale como desligada, mas o prefixo dela ainda
-conta para achar repetidos: ignorá-lo mandaria uma sessão para a conta errada. Na conta Claude, sem conseguir
+conta para achar repetidos: ignorá-lo mandaria uma sessão para a conta errada. O mesmo vale para a credencial que é
+link, que o proxy segue; a que nem se lê o proxy também não carrega, e não ocupa prefixo. Na conta Claude, sem conseguir
 listar o `~/.claude` nada é podado, porque todo atalho pareceria morto; e o principal quebrado não é copiado,
 porque a cópia seguiria ilegível depois de ele ser consertado. A conta em criação continua recusando na primeira
 falha, para não nascer pela metade. O prazo curto do limite semanal vale só para máquina já vista desligada: valer

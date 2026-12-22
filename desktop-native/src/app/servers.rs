@@ -28,6 +28,10 @@ pub(crate) struct ServerEntry {
     pub ephemeral: bool,
 }
 
+/// Marca do aviso de que o arquivo das máquinas ainda não foi lido.
+struct SavedMachinesToast;
+const SAVED_MACHINES_TOAST: &str = "saved-machines";
+
 pub(crate) enum RemoteUpdate { Sessions(Result<Vec<SessionInfo>, Failure>), Stream(Update) }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -85,31 +89,41 @@ pub(super) fn read_saved_at(path: &std::path::Path) -> Result<SavedMachines, Str
     Ok(SavedMachines { active, servers: Some(servers), unread })
 }
 
-/// O que vai ao arquivo. A máquina não lida sai quando a pessoa a adiciona de novo pelo mesmo endereço.
-pub(super) fn saved_body(address: &str, token: &str, servers: &[ServerEntry], unread: Vec<Value>) -> Value {
+/// O que vai ao arquivo. A máquina não lida só sai se a pessoa a adicionou de novo (`readded`): a entrada que o app cria
+/// sozinho no mesmo endereço não tem o que só ela guarda. Convite não toma o lugar de máquina própria.
+pub(super) fn saved_body(address: &str, token: &str, servers: &[ServerEntry], unread: Vec<Value>, readded: &HashSet<String>) -> Value {
     let mut list: Vec<Value> = servers.iter().map(|s| json!(s)).collect();
-    list.extend(unread.into_iter().filter(|raw| !raw["address"].as_str().is_some_and(|a| servers.iter().any(|s| norm(&s.address) == norm(a)))));
+    list.extend(unread.into_iter().filter(|raw| !raw["address"].as_str().map(norm).is_some_and(|key| readded.contains(&key)
+        && servers.iter().any(|s| norm(&s.address) == key && (!s.invite || raw["invite"] == true)))));
     json!({"address": address, "token": token, "servers": list})
 }
 
-/// O campo com problema de uma máquina não lida. O erro do serde fica fora: ele repete o valor, que pode ser o token.
-fn unread_field(raw: &Value) -> String {
-    ["id", "label", "address", "token"].into_iter().find(|field| !raw[*field].is_string()).map(str::to_owned).or_else(|| {
-        let fields = raw.as_object()?;
-        fields.keys().find(|field| {
-            let mut rest = fields.clone();
-            rest.remove(*field);
-            serde_json::from_value::<ServerEntry>(Value::Object(rest)).is_ok()
-        }).cloned()
-    }).unwrap_or_else(|| "?".into())
+/// Junta o arquivo lido tarde com o que entrou na memória enquanto isso. Em endereço repetido fica a entrada do arquivo,
+/// com o token de agora e o que faltar nela.
+fn rejoin(mut saved: Vec<ServerEntry>, known: Vec<ServerEntry>) -> Vec<ServerEntry> {
+    for entry in known {
+        let Some(found) = saved.iter_mut().find(|s| norm(&s.address) == norm(&entry.address)) else { saved.push(entry); continue };
+        // Token de convidado nunca toma o lugar do token do dono.
+        if entry.ephemeral || (entry.invite && !found.invite) { continue; }
+        if found.token != entry.token {
+            clear_connect_refusal(found);
+            found.token = entry.token;
+        }
+        (found.invite, found.disabled) = (entry.invite, entry.disabled);
+        found.lan = found.lan.take().or(entry.lan);
+        if found.connect.is_none() && entry.connect.is_some() { (found.connect, found.connect_refused) = (entry.connect, false); }
+    }
+    saved
 }
 
-/// Um aviso por máquina não lida: qual é e o campo com problema.
+/// Um aviso por máquina não lida: qual é e os campos com problema.
 pub(super) fn unread_notes(unread: &[Value]) -> Vec<String> {
     unread.iter().map(|raw| {
         let name = ["label", "address"].into_iter().find_map(|field| raw[field].as_str().filter(|s| !s.is_empty()).map(str::to_owned))
             .unwrap_or_else(|| tr("saved_machine_unnamed"));
-        tr("saved_machine_unread").replace("{nome}", &name).replace("{campo}", &unread_field(raw))
+        let fields = raw.as_object().map(|raw| api::dto::split_fields::<ServerEntry>(raw, &["id", "label", "address", "token"]).1)
+            .filter(|fields| !fields.is_empty()).unwrap_or_else(|| "?".into());
+        tr("saved_machine_unread").replace("{nome}", &name).replace("{campo}", &fields)
     }).collect()
 }
 
@@ -509,6 +523,7 @@ impl Hangar {
     /// a credencial de aparelho. A credencial que ela já tinha dado fica: revogá-la levaria junto os aparelhos que ela
     /// aprovou, às vezes a própria credencial nova.
     pub(super) fn merge_connected(&mut self, entry: ServerEntry, connect: Option<api::route::ConnectRoute>, cx: &mut Context<Self>) -> ServerEntry {
+        self.readded.insert(norm(&entry.address));
         let kept = add_connected(&mut self.servers, entry, connect);
         self.merged(cx);
         if kept.connect.is_some() { api::route::reroute(&kept.address); }
@@ -601,22 +616,35 @@ impl Hangar {
         else { self.start_remote_lists(cx); }
     }
 
-    /// Relê o arquivo das máquinas que não se leu na abertura, até conseguir; aí elas entram e a gravação volta.
+    /// Relê o arquivo das máquinas que não se leu na abertura, até conseguir; aí elas entram e a gravação volta. O aviso só
+    /// aparece se a primeira releitura também falhar, e sai quando não há mais o que esperar.
     pub(super) fn retry_saved_machines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let mut waits = [2, 5, 15, 30].into_iter();
+            let mut warned = false;
             let stored = loop {
                 cx.background_executor().timer(Duration::from_secs(waits.next().unwrap_or(60))).await;
-                if !this.update(cx, |this, _| this.saved_unread.is_some()).unwrap_or(false) { return; }
-                if let Ok(stored) = cx.background_executor().spawn(async { read_saved() }).await { break stored; }
+                if !this.update(cx, |this, _| this.saved_unread.is_some()).unwrap_or(false) { break None; }
+                match cx.background_executor().spawn(async { read_saved() }).await {
+                    Ok(stored) => break Some(stored),
+                    Err(reason) if !warned => {
+                        warned = true;
+                        let note = Notification::warning(tr("saved_machines_unread").replace("{reason}", &reason))
+                            .id1::<SavedMachinesToast>(SAVED_MACHINES_TOAST).autohide(false);
+                        let _ = this.update_in(cx, |_, window, cx| window.push_notification(note, cx));
+                    }
+                    Err(_) => {}
+                }
             };
             let _ = this.update_in(cx, |this, window, cx| {
+                window.remove_notification1::<SavedMachinesToast>(SAVED_MACHINES_TOAST, cx);
+                let Some(stored) = stored else { return };
                 this.saved_unread = None;
                 show_unread(unread_notes(&stored.unread), window, cx);
                 let mut found = stored.servers.unwrap_or_default();
                 if let Some(active) = &stored.active { include_active(&mut found, active); }
-                found.retain(|s| !this.servers.iter().any(|known| norm(&known.address) == norm(&s.address)));
-                this.servers.extend(found);
+                this.servers = rejoin(found, std::mem::take(&mut this.servers));
+                this.apply_external_pairs(cx);
                 this.merged(cx);
                 if let Some((address, _)) = stored.active.filter(|_| this.api.is_none())
                     && let Some(entry) = this.servers.iter().find(|s| norm(&s.address) == norm(&address)).cloned() {
@@ -630,14 +658,14 @@ impl Hangar {
         let active = Some((self.server.clone().unwrap_or_default(), self.active_token.clone())).filter(|(a, t)| !a.is_empty() && !t.is_empty());
         let servers = persistable(&self.servers);
         let (connection, tx) = (self.connection, self.tx.clone());
-        let unread = self.saved_unread.clone();
+        let (unread, readded) = (self.saved_unread.clone(), self.readded.clone());
         self.runtime.spawn(async move {
             let saved = tokio::task::spawn_blocking(move || {
                 if let Some(reason) = unread { return Err(reason); }
                 let path = saved_connection_path().ok_or("sem pasta de configuração")?;
                 // Sem conexão ativa a lista grava do mesmo jeito, mantendo a conexão que o arquivo já tinha.
                 let (address, token) = active.or_else(load_connection).unwrap_or_default();
-                save_connection(&path, &address, &token, &servers).map_err(|e| e.to_string())
+                save_connection(&path, &address, &token, &servers, &readded).map_err(|e| e.to_string())
             }).await;
             if let Err(error) = saved.map_err(|e| e.to_string()).and_then(|r| r) {
                 let _ = tx.send(Envelope { connection, selection: None, payload: Payload::ConnectionNotSaved(error) }).await;
@@ -777,7 +805,7 @@ mod tests {
 
     #[test]
     fn one_unreadable_machine_keeps_the_others_and_its_own_data_through_a_save() {
-        let broken = json!({"id": "nb", "label": "Notebook", "address": "https://nb.test", "token": "nb-token", "disabled": "talvez", "future": 1});
+        let broken = json!({"id": "nb", "label": "Notebook", "address": "https://nb.test", "token": "nb-token", "disabled": "talvez", "lan": 7, "future": 1});
         let (_dir, path) = saved_file(&json!({"address": "https://pc.test", "token": "pc-token", "servers": [
             {"id": "pc", "label": "PC", "address": "https://pc.test", "token": "pc-token"}, broken]}).to_string());
         let stored = read_saved_at(&path).unwrap();
@@ -785,18 +813,49 @@ mod tests {
         let mut servers = stored.servers.unwrap();
         assert_eq!(servers.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["pc"]);
         let notes = unread_notes(&stored.unread);
-        assert!(notes.len() == 1 && notes[0].contains("Notebook") && notes[0].contains("disabled"), "diz qual e o campo");
+        assert!(notes.len() == 1 && notes[0].contains("Notebook") && notes[0].contains("disabled, lan"), "diz qual e os campos");
+        assert!(unread_notes(&[json!({"label": "VPS", "address": "https://vps.test", "id": "vps"})])[0].contains("token"), "campo que falta também");
         assert!(!notes[0].contains("nb-token") && !notes[0].contains("talvez"), "o valor não vai à tela");
 
-        save_connection(&path, "https://pc.test", "pc-token", &servers).unwrap();
+        let mut readded = HashSet::new();
+        save_connection(&path, "https://pc.test", "pc-token", &servers, &readded).unwrap();
         let kept = read_saved_at(&path).unwrap();
-        assert_eq!((kept.servers.unwrap().len(), kept.unread), (1, vec![broken]), "a gravação devolve a máquina como estava");
+        assert_eq!((kept.servers.unwrap().len(), kept.unread), (1, vec![broken.clone()]), "a gravação devolve a máquina como estava");
 
-        // Adicionada de novo pelo mesmo endereço: a entrada boa toma o lugar.
-        upsert(&mut servers, ServerEntry { id: "nb2".into(), address: "https://NB.test/".into(), token: "new".into(), ..Default::default() });
-        save_connection(&path, "https://pc.test", "pc-token", &servers).unwrap();
+        // A ativa que o app põe na lista sozinho está no mesmo endereço, e mesmo assim a original fica.
+        include_active(&mut servers, &("https://NB.test/".into(), "nb-token".into()));
+        save_connection(&path, "https://nb.test", "nb-token", &servers, &readded).unwrap();
+        let kept = read_saved_at(&path).unwrap();
+        assert_eq!((kept.servers.unwrap().len(), kept.unread), (2, vec![broken.clone()]));
+
+        // Convite aceito no endereço dela não vale como adicionar a máquina de novo.
+        readded.insert(norm("https://nb.test"));
+        let invite = ServerEntry { id: "i".into(), address: "https://nb.test".into(), token: "guest".into(), invite: true, ..Default::default() };
+        assert_eq!(saved_body("", "", &[invite], vec![broken.clone()], &readded)["servers"].as_array().unwrap().len(), 2);
+
+        // Adicionada de novo pela pessoa: a entrada boa toma o lugar.
+        save_connection(&path, "https://pc.test", "pc-token", &servers, &readded).unwrap();
         let fixed = read_saved_at(&path).unwrap();
         assert_eq!((fixed.servers.unwrap().len(), fixed.unread.len()), (2, 0));
+    }
+
+    #[test]
+    fn a_late_read_keeps_the_saved_entry_and_takes_only_what_is_newer() {
+        let connect = api::route::ConnectRoute { url: "https://pc.jeff.hangar.dev.br".into(), id: "pc".into(), device_id: "d1".into(), token: "device".into() };
+        let saved = vec![
+            ServerEntry { id: "pc".into(), label: "Casa".into(), address: "https://late-pc.invalid".into(), token: "old".into(),
+                lan: Some(api::route::Lan { url: String::new(), id: "pc".into() }), ..Default::default() },
+            ServerEntry { id: "vps".into(), label: "VPS".into(), address: "https://late-vps.invalid".into(), token: "owner".into(), ..Default::default() },
+        ];
+        let known = vec![
+            ServerEntry { id: "srv-1".into(), label: "late-pc".into(), address: "https://LATE-pc.invalid/".into(), token: "new".into(), connect: Some(connect.clone()), ..Default::default() },
+            ServerEntry { id: "srv-2".into(), address: "https://late-vps.invalid".into(), token: "guest".into(), invite: true, ephemeral: true, ..Default::default() },
+            ServerEntry { id: "srv-3".into(), address: "https://late-new.invalid".into(), token: "t".into(), ..Default::default() },
+        ];
+        let list = rejoin(saved.clone(), known);
+        assert_eq!(list.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["pc", "vps", "srv-3"]);
+        assert_eq!(list[0], ServerEntry { token: "new".into(), connect: Some(connect), ..saved[0].clone() });
+        assert_eq!(list[1], saved[1], "o token de convidado não entra na máquina própria");
     }
 
     #[test]
@@ -804,7 +863,7 @@ mod tests {
         for content in ["{\"address\": \"https://pc.test\", \"tok", "[]", "{\"servers\": {\"id\": \"pc\"}}"] {
             let (_dir, path) = saved_file(content);
             assert!(read_saved_at(&path).is_err(), "{content}");
-            assert!(save_connection(&path, "https://new.test", "t", &[]).is_err(), "{content}");
+            assert!(save_connection(&path, "https://new.test", "t", &[], &HashSet::new()).is_err(), "{content}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
         }
     }
@@ -818,7 +877,7 @@ mod tests {
         std::fs::write(&path, r#"{"address": "http://127.0.0.1:8765", "token": "t"}"#).unwrap();
         let installed = read_saved_at(&path).unwrap();
         assert!(installed.active.is_some() && installed.servers.is_none());
-        save_connection(&path, "http://127.0.0.1:8765", "t", &[]).unwrap();
+        save_connection(&path, "http://127.0.0.1:8765", "t", &[], &HashSet::new()).unwrap();
         assert_eq!(read_saved_at(&path).unwrap().servers, Some(Vec::new()));
     }
 

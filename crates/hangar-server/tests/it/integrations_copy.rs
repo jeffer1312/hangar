@@ -486,6 +486,56 @@ async fn integrations_copy_says_when_the_queue_is_unreadable_and_delivers_past_a
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn integrations_copy_keeps_the_waiting_token_of_an_unreadable_integration() {
+    tokio::time::timeout(LIMIT, async {
+        let m = machines().await;
+        login_slack_app(m.dona.addr).await;
+        register(&m.dona, "mail", "https://mcp.example.com/mcp");
+        let (_, body) = copy(&m.dona, SLACK, &["destino"]).await;
+        assert_eq!(outcome(&body, "destino"), "copied", "{body}");
+        let destino_url = format!("http://{}", m.destino.addr);
+        write_peers(&m.dona_peers, &[("desk", closed_port().await)]);
+        m.dona.state.fleet.refresh(&m.dona.state).await;
+        assert_eq!(m.dona.state.integrations.oauth.refresh_access_token(SLACK).await.unwrap(), "xoxp-2");
+        let pending = m.dona.state.hangar_dir.join("integrations/pending-sync.json");
+        eventually(&m.dona, "o token espera a máquina", || async {
+            std::fs::read_to_string(&pending).is_ok_and(|text| text.contains("\"token\""))
+        })
+        .await;
+        let (_, body) = copy(&m.dona, "mail", &["destino"]).await;
+        assert_eq!(outcome(&body, "destino"), "queued", "{body}");
+
+        // A volta que entrega a cópia passa também pelo token: a entrada ilegível não o tira da fila.
+        let catalog = m.dona.state.integrations.registry.path().to_owned();
+        let set_transport = |transport: Value| {
+            let mut file: Value = serde_json::from_slice(&std::fs::read(&catalog).unwrap()).unwrap();
+            let entry = file["integrations"].as_array_mut().unwrap().iter_mut().find(|entry| entry["id"] == SLACK).unwrap();
+            let before = std::mem::replace(&mut entry["transport"], transport);
+            std::fs::write(&catalog, file.to_string()).unwrap();
+            before
+        };
+        let good = set_transport(json!({"kind": "formato_novo"}));
+        write_peers(&m.dona_peers, &[("desk", destino_url)]);
+        m.dona.state.fleet.refresh(&m.dona.state).await;
+        eventually(&m.dona, "a cópia sai da fila", || async {
+            std::fs::read_to_string(&pending).is_ok_and(|text| !text.contains("\"copy\""))
+        })
+        .await;
+        assert!(std::fs::read_to_string(&pending).unwrap().contains("\"token\""));
+
+        // A volta que acha outra entregando pula: cada conferência pede uma nova.
+        set_transport(good);
+        eventually(&m.dona, "o token chega depois do conserto", || async {
+            m.dona.state.fleet.refresh(&m.dona.state).await;
+            token(&m.destino, SLACK).await.is_some_and(|(token, _)| token == "xoxp-2")
+        })
+        .await;
+    })
+    .await
+    .expect("prazo do teste");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn integrations_copy_keeps_a_member_until_peers_json_surely_drops_it() {
     tokio::time::timeout(LIMIT, async {
         let m = machines().await;

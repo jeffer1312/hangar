@@ -92,7 +92,7 @@ impl Probe for Machine {
             let usable = configs.iter().filter(|c| c.enabled && c.projects.is_empty() && !excluded.contains(&c.id));
             let answers = join_all(usable.map(|config| checked::assistant_reads(&self.st, config, true))).await;
             // A entrada ilegível pode ser justo a que o Assistente lê: sem outra que responda, não dá para saber.
-            let mut unsure = unread.first().map(|entry| format!("integração {} ilegível no catálogo", entry.id));
+            let mut unsure = unread.iter().find(|entry| !excluded.contains(&entry.id)).map(|entry| format!("integração {} ilegível no catálogo", entry.id));
             for (_, reads) in answers {
                 match reads {
                     Ok(true) => return Ok(true),
