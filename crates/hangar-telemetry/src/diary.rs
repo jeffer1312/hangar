@@ -30,7 +30,7 @@ const SCREEN_EVENTS: &[&str] = &[
     "integrations.oauth_pending_failed", "integrations.tools_refresh_failed", "js.erro", "js.fatal", "js.promessa", "leitura", "lista.abrir",
     "lista.falhou", "lista.identificador_falhou", "lista.par_ligar_falhou", "lista.pares_falhou", "lista.reconectar",
     "lista.retentativa", "lista.voltou", "login.camera_request_failed", "login.concluido", "login.falhou", "login.iniciado", "login.restaurado",
-    "login.validacao", "machines.request_failed", "machines.warning_unreadable", "night.seen_failed", "rede.offline", "rede.voltou",
+    "login.validacao", "machines.request_failed", "machines.warning_unreadable", "night.opened", "night.seen_failed", "rede.offline", "rede.voltou",
     "rota.descoberta_falhou", "rota.escolhida", "rota.falhou", "rota.ouvinte_falhou", "servidor.checagem_falhou",
     "servidor.parado", "servidor.voltou", "servidores.cofre_falhou", "sse.abrir", "sse.caiu", "sse.conectou",
     "sse.mudo", "sse.quadro_falhou", "sse.reconectando", "sse.retentativa", "sse.voltou", "status.evento_invalido",

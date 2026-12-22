@@ -525,7 +525,7 @@ async fn run_check(st: Arc<AppState>, sid: String, at: f64, delay: Duration) {
         // Sem a marca gravada, a resposta à conferência não encerraria a parada.
         None => { release(&st, check); return; }
     }
-    let Err(code) = crate::auto_continue::send_text(&st, &check.name, CHECK).await else { return };
+    let Err(code) = crate::session_write::input::send_text(&st, &check.name, CHECK).await else { return };
     tracing::warn!(code = "owner_ask_check_failed", session = %check.name, reason = %code, "conferência da parada não entrou na sessão");
     st.diag.report("rust.owner_ask", &check.name, "owner_ask_check_failed", "conferência da parada não entrou na sessão");
     if let Some(check) = stored(&st, &check.name, move |home| take_check(home, &sid, |check| check.at == at)).await.flatten() { release(&st, check); }
