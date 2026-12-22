@@ -123,7 +123,8 @@ impl Machine {
     }
 
     async fn tick(&self) -> Result<bool, &'static str> {
-        run(&self.st, self.generation(), self.key(), &self.link()).await
+        let (more, problem) = run(&self.st, self.generation(), self.key(), &self.link()).await?;
+        problem.map_or(Ok(more), Err)
     }
 
     async fn command(&self, command: Value) -> Value {
@@ -216,7 +217,7 @@ async fn only_fleet_machines_link_and_exchange() {
     let mut peers: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     peers.as_object_mut().unwrap().remove("desktop");
     fs::write(&path, peers.to_string()).unwrap();
-    assert!(protocol::receive(&b.st, old, None, None).await.is_err());
+    assert!(protocol::receive(&b.st, old, None, false).await.is_err());
     let card = a.key().card("desktop", "notebook", &a.scope).unwrap();
     let offer = protocol::Offer {
         card: card.encode().unwrap(),
@@ -323,7 +324,7 @@ async fn receipt_cannot_be_replayed_for_another_deposit_or_a_new_pair() {
         .prepare(&a.st, a.generation(), a.key(), false)
         .await
         .unwrap();
-    let ack = protocol::receive(&b.st, data.clone(), None, None).await.unwrap();
+    let ack = protocol::receive(&b.st, data.clone(), None, false).await.unwrap();
     let (next, _, _) = pair_before
         .prepare(&a.st, a.generation(), a.key(), false)
         .await
@@ -345,7 +346,7 @@ async fn receipt_cannot_be_replayed_for_another_deposit_or_a_new_pair() {
             .receipt(a.key(), &ticket(&data).unwrap(), ack)
             .is_err()
     );
-    assert!(protocol::receive(&b.st, data, None, None).await.is_err());
+    assert!(protocol::receive(&b.st, data, None, false).await.is_err());
     assert_eq!(a.link().confirmed.seq, 0);
 }
 
@@ -395,7 +396,7 @@ async fn a_revoked_approval_stops_the_exchange_on_both_machines() {
         .unwrap();
     fs::remove_dir_all(b.st.hangar_dir.join("memory-approvals")).unwrap();
     assert!(matches!(
-        protocol::receive(&b.st, data, None, None).await,
+        protocol::receive(&b.st, data, None, false).await,
         Err(Error::UnknownProject)
     ));
     fs::remove_dir_all(a.st.hangar_dir.join("memory-approvals")).unwrap();
@@ -657,7 +658,7 @@ async fn an_unreadable_approval_stops_only_its_link_and_is_neither_dropped_nor_r
     let back = b.link();
     let (data, _, _) = back.prepare(&b.st, b.generation(), b.key(), false).await.unwrap();
     assert_eq!(back.local.scope(), a.scope);
-    assert!(protocol::receive(&a.st, data, None, None).await.is_err());
+    assert!(protocol::receive(&a.st, data, None, false).await.is_err());
     let status = a.command(json!({"op":"status"})).await;
     assert_eq!(status["links"][0]["approved"], false);
     assert_eq!(status["links"][0]["problem"], "approval");
@@ -761,7 +762,9 @@ async fn only_through_the_depot_a_refused_note_is_asked_again_when_the_probe_is_
     a.tick().await.unwrap();
     b.tick().await.unwrap();
     a.tick().await.unwrap();
-    assert_eq!(a.link().confirmed.seq, 1);
+    let link = a.link();
+    // O recibo do depósito não leva a contagem: a versão anterior, se voltar aqui, ainda o lê.
+    assert_eq!((link.confirmed.seq, link.refused), (1, 0));
 
     fs::remove_dir(&obstacle).unwrap();
     a.tick().await.unwrap();
@@ -770,6 +773,7 @@ async fn only_through_the_depot_a_refused_note_is_asked_again_when_the_probe_is_
     let mut book: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     for link in book["links"].as_array_mut().unwrap() {
         link["probed"] = json!(0);
+        link["refused"] = json!(1);
     }
     fs::write(&file, book.to_string()).unwrap();
     a.tick().await.unwrap();
@@ -781,7 +785,32 @@ async fn only_through_the_depot_a_refused_note_is_asked_again_when_the_probe_is_
     assert_eq!(b.store().search("lacre", 1).unwrap()[0].id, id);
     a.tick().await.unwrap();
     a.tick().await.unwrap();
-    assert!(a.link().pending.is_empty(), "atendido o pedido, o lote vazio não se repete");
+    let link = a.link();
+    assert!(link.pending.is_empty(), "atendido o pedido, o lote vazio não se repete");
+    assert_eq!(link.refused, 1, "sem a contagem, vale a do último contato direto");
+}
+
+#[tokio::test]
+async fn pages_keep_flowing_through_the_depot_while_the_other_machine_refuses_directly() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    let relay = Machine::new("relay").await;
+    pair(&a, &b, Some("relay")).await;
+    relay.command(json!({"op":"host","enabled":true})).await;
+    a.connect(&relay);
+    a.connect(&b);
+    settings::pause(&b.root(), &b.scope, true).unwrap();
+    for index in 0..3 {
+        a.store()
+            .save(Draft {
+                title: format!("Página {index}"),
+                body: "a".repeat(64 * 1024),
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let turn = run(&a.st, a.generation(), a.key(), &a.link()).await;
+    assert_eq!(turn, Ok((true, Some("refused"))));
 }
 
 #[tokio::test]

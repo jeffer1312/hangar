@@ -122,12 +122,9 @@ struct Link {
     pending: Vec<Pending>,
     cleanup: Vec<String>,
     problem: Option<String>,
-    /// Quantas notas daqui a outra máquina disse que não entraram lá.
+    /// Quantas notas daqui a outra máquina disse, no último contato direto, que não entraram lá.
     #[serde(default)]
     refused: usize,
-    /// Se a outra máquina entende essa contagem no recibo que recebe daqui.
-    #[serde(default)]
-    counts: bool,
     /// Quando o depósito foi usado, ou a posição mudou, pela última vez.
     #[serde(default)]
     probed: i64,
@@ -146,7 +143,6 @@ impl Link {
             cleanup: vec![],
             problem: None,
             refused: 0,
-            counts: false,
             probed: 0,
         }
     }
@@ -346,7 +342,6 @@ impl Book {
             link.epoch = link.epoch.checked_add(1).ok_or(Error::Unavailable)?;
             link.confirmed = Cursor::default();
             link.refused = 0;
-            link.counts = false;
             link.retire_pending();
         }
         link.remote = Some(remote);

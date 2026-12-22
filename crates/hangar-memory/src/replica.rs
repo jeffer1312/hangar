@@ -304,6 +304,7 @@ pub fn apply_reporting(store: &Store, channel: &str, batch: Batch) -> Result<App
         return Err(Error::Invalid);
     }
     let _guard = store.lock()?;
+    let complete = !batch.more;
     let (mut cursor, deleted, answered) = take(store, channel, batch)?;
     let mut journal = Journal::open(store)?;
     // O lote que não encaixou só devolve a posição gravada: pedir por cima prenderia um remetente que
@@ -314,7 +315,7 @@ pub fn apply_reporting(store: &Store, channel: &str, batch: Batch) -> Result<App
             cursor = journal.received(channel)?;
         }
         // Um pedido novo só depois de um lote que não era repetição: as mudanças novas não esperam.
-        if let Some(back) = journal.ask(store, channel, !answered)?
+        if let Some(back) = journal.ask(store, channel, !answered, complete)?
             && back.seq < cursor.seq
         {
             cursor = back;

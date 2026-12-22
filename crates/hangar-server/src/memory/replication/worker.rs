@@ -132,12 +132,14 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 let problem = match key.as_ref() {
                     Some(Ok(identity)) if identity.verify_local(&link.local).is_ok() => {
                         match run(&st, generation, identity, link).await {
-                            Ok(more) => {
-                                ok_peers.insert(link.local.peer().to_owned());
+                            Ok((more, problem)) => {
+                                if problem.is_none() {
+                                    ok_peers.insert(link.local.peer().to_owned());
+                                }
                                 if more {
                                     wait = Duration::from_secs(1)
                                 }
-                                None
+                                problem
                             }
                             Err(reason) => Some(reason),
                         }
@@ -321,12 +323,13 @@ fn offer_label(label: &str) -> String {
     clean
 }
 
+/// Se há mais a trocar logo e o problema que ficou apesar do que foi entregue.
 async fn run(
     st: &AppState,
     generation: u64,
     key: &Identity,
     link: &Link,
-) -> Result<bool, &'static str> {
+) -> Result<(bool, Option<&'static str>), &'static str> {
     let (data, end, more) = link
         .prepare(st, generation, key, false)
         .await
@@ -363,15 +366,18 @@ async fn run(
         })
         .await
         .map_err(|_| "storage")?;
-        let mut incoming = false;
-        if link.relay.is_some() {
-            // O caminho de volta pode estar indisponível mesmo quando o envio direto funcionou.
-            incoming = pull(st, generation, link, key).await?;
-            flush(st, generation, link, key)
-                .await
-                .map_err(|_| "relay")?;
+        let more = more || gap;
+        if link.relay.is_none() {
+            return Ok((more, None));
         }
-        return Ok(more || gap || incoming);
+        // O caminho de volta pode estar indisponível mesmo quando o envio direto funcionou.
+        return Ok(match pull(st, generation, link, key).await {
+            Ok(incoming) => {
+                let flushed = flush(st, generation, link, key).await;
+                (more || incoming, flushed.is_err().then_some("relay"))
+            }
+            Err(problem) => (more, Some(problem)),
+        });
     }
     if link.relay.is_none() {
         return Err(failure);
@@ -379,21 +385,23 @@ async fn run(
     // Mesmo sem mudanças locais a caixa pode ter uma remessa do outro lado.
     let received = pull(st, generation, link, key).await;
     let sent = push(st, generation, link, key).await;
-    match (received, sent) {
-        (Err("apply"), _) => Err("apply"),
+    let more = matches!(received, Ok(true)) || matches!(sent, Ok(true));
+    let problem = match (received, sent) {
+        (Err("apply"), _) => Some("apply"),
         // O depósito segue entregando, mas quem respondeu que não continua dizendo não.
-        _ if failure == "refused" => Err(failure),
-        (Ok(incoming), Ok(outgoing)) => Ok(incoming || outgoing),
-        (_, Err(Error::Conflict)) => Err("gap"),
-        _ => Err("relay"),
-    }
+        _ if failure == "refused" => Some(failure),
+        (Ok(_), Ok(_)) => None,
+        (_, Err(Error::Conflict)) => Some("gap"),
+        _ => Some("relay"),
+    };
+    Ok((more, problem))
 }
 
 async fn confirm(
     st: &AppState,
     generation: u64,
     link: &Link,
-    (cursor, refused): (Cursor, usize),
+    cursor: Cursor,
     expected: String,
 ) -> Result<(), Error> {
     link.access(st, generation, move |_, live| {
@@ -407,7 +415,6 @@ async fn confirm(
             live.retire_pending();
         }
         live.confirmed = cursor;
-        live.refused = refused;
         live.probed = chrono::Utc::now().timestamp();
         Ok(())
     })
@@ -483,7 +490,7 @@ async fn pull(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
         return Err("relay");
     }
     let channel = link.channel().map_err(|_| "storage")?;
-    let ack = match protocol::receive(st, data, Some(&channel), None).await {
+    let ack = match protocol::receive(st, data, Some(&channel), false).await {
         Ok(ack) => ack,
         Err(error) => {
             let (scope, peer) = (link.local.scope(), link.local.peer());
@@ -562,9 +569,9 @@ async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
             return Err(Error::Conflict);
         }
         if let Some(ack) = reply.envelope {
-            let receipt = link.receipt(key, &first.ticket, ack)?;
+            let (cursor, _) = link.receipt(key, &first.ticket, ack)?;
             // A posição menor é um pedido de repetição: a próxima volta já remonta a fila a partir dela.
-            confirm(st, generation, link, receipt, first.ticket.clone()).await?;
+            confirm(st, generation, link, cursor, first.ticket.clone()).await?;
             flush(st, generation, link, key).await?;
             return Ok(true);
         }

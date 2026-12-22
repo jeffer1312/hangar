@@ -8526,8 +8526,7 @@ e trocar só o envio do primeiro pedido mantém a autorização da indexação e
 
 ### Um item com defeito não para a sincronização (22/12/2026)
 
-Continuam tudo ou nada: assinatura, canal, idade e versão do lote, corrente de hashes, pais desconhecidos,
-`sync.json` ilegível e lote corrompido no depósito. O resto sai sozinho:
+Continuam tudo ou nada: assinatura, canal, idade e versão do lote, corrente de hashes, `sync.json` ilegível e lote corrompido no depósito. O resto sai sozinho:
 
 - **Mudança recusada por quem recebe** (texto que não confere, lugar ocupado, pasta ou atalho no lugar do
   arquivo ou da subpasta): entra só o cabeçalho e as outras do lote entram. Vale também para exclusão e
@@ -8535,10 +8534,16 @@ Continuam tudo ou nada: assinatura, canal, idade e versão do lote, corrente de 
   sem tocar em nenhum arquivo. Na exclusão, o ID fica excluído também no Git daqui e não volta em nenhuma
   máquina: criar com ele é recusado, e título igual ganha outro ID. No Desfazer, criar de novo com o mesmo ID
   viaja como versão nova. O motivo fica em `held` no `replica.json` e em `places`, no campo `refused`,
-  separado de `unreadable`, porque a nota pode abrir normal na versão de antes. A de um vínculo que não
-  existe mais sai da lista.
+  separado de `unreadable`, porque a nota pode abrir normal na versão de antes. A recusa sai quando uma
+  versão mais nova entra, quando o vínculo não existe mais e quando o remetente refez o histórico e a
+  versão não voltou nele. Referência do Git ilegível de uma nota só segura essa nota, com motivo `io`.
 - **Id inválido:** o cabeçalho não entra no diário nem segue para uma terceira máquina, que na versão
-  anterior recusaria o lote inteiro por causa dele.
+  anterior recusaria o lote inteiro por causa dele. Cada versão pulada fica em `held` com a posição dela,
+  e a versão do programa que passar a aceitar o id pede todas desde a primeira. Enquanto faltar a anterior,
+  só a nota espera. Limite: a versão anterior do programa apaga essa espera, e na volta nada avisa da nota
+  pulada até chegar outra versão dela ou o dono usar "Tentar de novo agora" em quem envia.
+- **Desfazer que espera não prende a escolha entre versões concorrentes:** o texto que ele cobre fica fora
+  da escolha, e as outras versões seguem, mesmo que ninguém repita o Desfazer.
 - **Nova tentativa:** todo lote aplicado é confirmado, também no depósito. O recibo devolvido leva a posição
   de antes da recusada quando o arquivo local muda, o servidor reinicia ou passa uma hora; na falha de disco
   (`io`), logo na primeira vez e depois a cada minuto, durante uma hora. O remetente repete a página dela e
@@ -8546,9 +8551,10 @@ Continuam tudo ou nada: assinatura, canal, idade e versão do lote, corrente de 
   diário não recua: os lotes que já estavam no depósito continuam entrando mesmo com o remetente desligado.
   Um pedido novo só sai depois de um lote que não era repetição, para a mudança nova não esperar por ele.
   Quem só fala pelo depósito manda um lote vazio por hora, para o outro lado poder pedir.
-- **O remetente sabe quantas não entraram:** o recibo leva `refused`, só para quem chama a rota com
-  `?refused=1`, porque o recibo da versão anterior recusa campo novo. A ligação com recusadas não aparece
-  em dia.
+- **O remetente sabe quantas não entraram, só no contato direto:** o recibo leva `refused` para quem chama
+  a rota com `?refused=1`, porque o recibo da versão anterior recusa campo novo. O do depósito nunca leva, já
+  que quem o lê pode ter voltado de versão: só pelo depósito, quem envia não fica sabendo das recusadas, e
+  quem recebe as mostra. A ligação com recusadas não aparece em dia.
 - **Volta para a versão anterior:** ela apaga `held` e `unread` do diário. Uma vez por partida, o servidor
   procura cabeçalho de ponta sem texto e remoção não aplicada, pede de novo a quem mandou e republica a
   nota daqui cujo texto registrado não se lê. Se ninguém tem o texto, só pergunta de novo na partida seguinte.

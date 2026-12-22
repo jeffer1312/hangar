@@ -51,7 +51,8 @@ struct Transfer {
 struct Receipt {
     ticket: String,
     cursor: Cursor,
-    /// Quantas notas do remetente não entraram. Só vai a quem disse que entende o campo.
+    /// Quantas notas do remetente não entraram. Só vai na resposta direta a quem disse que entende o campo:
+    /// o recibo do depósito pode ser lido por um remetente que voltou para a versão anterior.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refused: Option<usize>,
 }
@@ -76,7 +77,7 @@ pub(in crate::memory) async fn exchange(State(st): State<Arc<AppState>>, req: Re
         Ok(value) => value,
         Err(response) => return response,
     };
-    match receive(&st, input, None, Some(counts)).await {
+    match receive(&st, input, None, counts).await {
         Ok(ack) => json_response(StatusCode::OK, serde_json::json!(ack)),
         Err(error) => failure(error),
     }
@@ -143,13 +144,12 @@ pub(super) fn open_scope(root: &std::path::Path, scope: &str, label: &str) -> Re
     hangar_memory::project::open_store_with_label(root, scope, (!label.is_empty()).then_some(label))
 }
 
-/// `counts` diz se o remetente entende a contagem de recusadas; `None` usa o que ele disse no último
-/// contato direto.
+/// `counts`: o remetente está no contato direto e entende a contagem de recusadas.
 pub(super) async fn receive(
     st: &AppState,
     envelope: Envelope,
     expected: Option<&str>,
-    counts: Option<bool>,
+    counts: bool,
 ) -> Result<Envelope, Error> {
     if expected.is_some_and(|channel| channel != envelope.channel) {
         return Err(Error::Invalid);
@@ -189,21 +189,19 @@ pub(super) async fn receive(
     let ticket = ticket(&envelope)?;
 
     let usage_root = st.hangar_dir.join("memory");
-    let (applied, refused, forgotten) = pair
+    let (applied, forgotten) = pair
         .access(st, generation, move |store, link| {
             let applied = replica::apply_reporting(store, &envelope.channel, transfer.batch)?;
             // A nota excluída na outra máquina não deixa o uso para um ID reaproveitado aqui.
             let forgotten = hangar_memory::usage::forget_notes(&usage_root, link.local.scope(), &applied.deleted).is_ok();
-            link.counts = counts.unwrap_or(link.counts);
-            let refused = Some(applied.refused).filter(|count| link.counts && *count > 0);
-            Ok((applied, refused, forgotten))
+            Ok((applied, forgotten))
         })
         .await?;
     if !forgotten {
         super::super::usage::unrecorded(st);
     }
     st.embeddings.changed();
-    let receipt = Receipt { ticket, cursor: applied.cursor, refused };
+    let receipt = Receipt { ticket, cursor: applied.cursor, refused: counts.then_some(applied.refused) };
     key.seal(&pair.local, pair.other()?, RECEIPT, &encode(&receipt)?)
 }
 

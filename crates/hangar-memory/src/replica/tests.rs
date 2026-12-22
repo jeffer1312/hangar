@@ -22,7 +22,7 @@ fn settled(store: &Store) -> bool {
 /// Onde o remetente está: na posição que o último recibo devolveu a ele.
 fn confirmed(dest: &Store) -> Cursor {
     let mut journal = Journal::open(dest).unwrap();
-    let asked = journal.ask(dest, CHANNEL, false).unwrap();
+    let asked = journal.ask(dest, CHANNEL, false, false).unwrap();
     asked.unwrap_or_else(|| journal.received(CHANNEL).unwrap())
 }
 
@@ -1019,6 +1019,164 @@ fn a_sender_that_lost_the_asked_position_is_not_held_back_by_the_request() {
     assert_eq!(apply(&b, CHANNEL, transfer.clone()).unwrap(), transfer.end);
     assert_eq!(b.get("z").unwrap().body, "Outro histórico");
     assert_eq!(send(&rebuilt, &b), transfer.end);
+}
+
+#[test]
+fn a_rebuilt_history_drops_only_the_refusals_that_did_not_come_back() {
+    for back in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Store::new(&dir.path().join("a"));
+        let b = Store::new(&dir.path().join("b"));
+        let rebuilt = Store::new(&dir.path().join("rebuilt"));
+        edit(&a, "a", 0, "Primeira");
+        edit(&a, "b", 0, "Segunda");
+        std::fs::create_dir_all(b.root.join("b.md")).unwrap();
+        let end = send(&a, &b);
+        edit(&rebuilt, "z", 0, "Outro histórico");
+        if back {
+            send(&a, &rebuilt);
+        }
+        let transfer = batch(&rebuilt, &end, MAX_BYTES).unwrap();
+        assert_eq!(apply(&b, CHANNEL, transfer.clone()).unwrap(), transfer.end);
+        assert_eq!(refused(&b, None).unwrap().len(), usize::from(back));
+    }
+}
+
+#[test]
+fn a_refusal_leaves_when_a_later_version_enters() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "rota", 0, "Azul");
+    let mut transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
+    transfer.frames[0].content.as_mut().unwrap().title = "Outro".into();
+    apply(&b, CHANNEL, transfer).unwrap();
+    assert_eq!(refused(&b, None).unwrap().len(), 1);
+    edit(&a, "rota", 1, "Verde");
+    let end = send(&a, &b);
+    assert!(is_current(&a, &end).unwrap());
+    assert_eq!(b.get("rota").unwrap().body, "Verde");
+    assert!(refused(&b, None).unwrap().is_empty());
+}
+
+#[test]
+fn a_waiting_undo_nobody_repeats_does_not_stop_the_choice_nor_revive_its_text() {
+    let case = FailingUndo::new();
+    let (a, b) = (&case.a, &case.b);
+    send(a, b);
+    assert!(!settled(b));
+    case.repair();
+    status(b).unwrap();
+    assert!(settled(b));
+    let note = b.get(&case.id).unwrap();
+    assert_eq!(note.evidence, Some(format!("Importação {}", case.kept)));
+    let end = send(a, b);
+    assert!(is_current(a, &end).unwrap());
+    assert!(case.undone());
+}
+
+#[test]
+fn a_broken_git_reference_of_one_note_holds_back_only_that_note() {
+    for removal in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Store::new(&dir.path().join("a"));
+        let b = Store::new(&dir.path().join("b"));
+        edit(&a, "rota", 0, "Azul");
+        send(&a, &b);
+        let broken = b.root.join(".git/refs/hangar/notes/rota/deleted");
+        std::fs::write(&broken, "quebrada").unwrap();
+        if removal {
+            a.delete("rota", 1).unwrap();
+        } else {
+            edit(&a, "rota", 1, "Verde");
+        }
+        edit(&a, "fila", 0, "Entra junto");
+        send(&a, &b);
+        assert_eq!(b.get("fila").unwrap().body, "Entra junto");
+        let notes = refused(&b, None).unwrap();
+        assert_eq!((notes.len(), notes[0].id.as_str(), notes[0].reason.as_str()), (1, "rota", "io"));
+
+        std::fs::remove_file(&broken).unwrap();
+        send(&a, &b);
+        assert!(refused(&b, None).unwrap().is_empty(), "{removal}");
+        assert_eq!(b.is_deleted("rota").unwrap(), removal);
+        if !removal {
+            assert_eq!(b.get("rota").unwrap().body, "Verde");
+        }
+    }
+}
+
+/// Os cabeçalhos do lote com a posição de cada um.
+fn chained(frames: &[Frame]) -> (Vec<String>, Vec<Cursor>) {
+    let hashes: Vec<String> = frames.iter().map(|frame| digest(&frame.header).unwrap()).collect();
+    let mut positions = Vec::new();
+    let mut end = Cursor::default();
+    for hash in &hashes {
+        end = end.advance(hash).unwrap();
+        positions.push(end.clone());
+    }
+    (hashes, positions)
+}
+
+#[test]
+fn a_note_skipped_for_its_id_enters_whole_once_the_id_is_accepted() {
+    for case in ["edited", "edited again later", "deleted"] {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Store::new(&dir.path().join("a"));
+        let b = Store::new(&dir.path().join("b"));
+        edit(&a, "rota", 0, "Primeira");
+        status(&a).unwrap();
+        if case == "deleted" {
+            a.delete("rota", 1).unwrap();
+        } else {
+            edit(&a, "rota", 1, "Segunda");
+        }
+        edit(&a, "fila", 0, "Entra junto");
+        let real = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
+        assert_eq!(real.frames.len(), 3);
+        let (hashes, positions) = chained(&real.frames);
+
+        // O mesmo histórico, com um id que esta versão não aceita.
+        let mut foreign = real.clone();
+        for frame in foreign.frames.iter_mut().filter(|frame| frame.header.id == "rota") {
+            frame.header.id = "../rota".into();
+        }
+        let first = digest(&foreign.frames[0].header).unwrap();
+        for frame in foreign.frames.iter_mut().filter(|frame| !frame.header.parents.is_empty()) {
+            frame.header.parents = vec![first.clone()];
+        }
+        foreign.end = chained(&foreign.frames).1.pop().unwrap();
+        assert_eq!(apply(&b, CHANNEL, foreign.clone()).unwrap(), foreign.end, "{case}");
+        assert_eq!(b.get("fila").unwrap().body, "Entra junto");
+        assert_eq!(refused(&b, None).unwrap().len(), usize::from(case != "deleted"), "{case}");
+
+        // A versão seguinte do programa aceita o id.
+        rewrite_journal(&b, |journal| {
+            let chain: Vec<_> = positions.iter().map(|position| &position.hash).collect();
+            journal["receipts"][CHANNEL] = serde_json::json!(chain);
+            for held in journal["held"].as_array_mut().unwrap() {
+                let seq = usize::try_from(held["seq"].as_u64().unwrap()).unwrap();
+                held["id"] = serde_json::json!("rota");
+                held["hash"] = serde_json::json!(hashes[seq]);
+                held["run"] = serde_json::json!("outra");
+            }
+        });
+        if case == "edited again later" {
+            edit(&a, "rota", 2, "Terceira");
+            edit(&a, "zona", 0, "Não espera");
+        }
+        assert_eq!(send(&a, &b), Cursor::default(), "{case}");
+        assert_eq!(b.get("zona").is_ok(), case == "edited again later");
+        let end = send(&a, &b);
+        assert!(is_current(&a, &end).unwrap());
+        assert_eq!(send(&a, &b), end, "{case}");
+        assert!(refused(&b, None).unwrap().is_empty(), "{case}");
+        match case {
+            "deleted" => assert!(b.is_deleted("rota").unwrap()),
+            "edited" => assert_eq!(b.get("rota").unwrap().body, "Segunda"),
+            _ => assert_eq!(b.get("rota").unwrap().body, "Terceira"),
+        }
+    }
 }
 
 #[test]

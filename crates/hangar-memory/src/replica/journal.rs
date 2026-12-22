@@ -23,6 +23,8 @@ const RETRY_SECS: i64 = 3600;
 const PASSING_SECS: i64 = 60;
 /// Cabeçalho cuja recusa se perdeu com o diário regravado pela versão anterior do programa.
 const LOST: &str = "lost";
+/// Versão pulada sem o cabeçalho: o id não é aceito aqui ou ela aponta para uma que foi pulada.
+const BAD_ID: &str = "bad_id";
 
 /// Muda a cada partida do servidor: a versão nova pode aceitar o que a anterior recusou.
 static RUN: LazyLock<String> = LazyLock::new(|| hangar_core::ids::random_hex(4));
@@ -63,7 +65,8 @@ pub(super) struct Held {
 }
 
 impl Held {
-    /// O pedido do que se perdeu não é uma recusa: não vai para a tela.
+    /// O pedido do que se perdeu e a versão pulada que não tem mais texto não são recusas: não vão para a
+    /// tela.
     pub(super) fn listed(&self) -> bool {
         self.reason != LOST
     }
@@ -74,6 +77,10 @@ impl Held {
     }
 
     fn due(&self, now: i64, stamp: Option<&String>) -> bool {
+        // Nestas, só outra versão do programa muda o resultado.
+        if matches!(self.reason.as_str(), LOST | BAD_ID) {
+            return self.run != *RUN;
+        }
         let wait = if self.passing(now) { PASSING_SECS } else { RETRY_SECS };
         self.stamp.as_ref() != stamp
             || self.run != *RUN
@@ -281,8 +288,15 @@ impl Journal {
 
     /// Até onde o remetente deve voltar para repetir o que esta máquina recusou. O recibo gravado não
     /// recua: o que ele já mandou depois dali continua entrando. Com `due`, pede também o que já vale
-    /// tentar: o arquivo daqui mudou, o servidor reiniciou ou o prazo venceu.
-    pub(super) fn ask(&mut self, store: &Store, channel: &str, due: bool) -> Result<Option<Cursor>, Error> {
+    /// tentar: o arquivo daqui mudou, o servidor reiniciou ou o prazo venceu. Com `complete`, o histórico
+    /// do remetente chegou até o fim, e sai a recusa da versão que não está mais nele.
+    pub(super) fn ask(
+        &mut self,
+        store: &Store,
+        channel: &str,
+        due: bool,
+        complete: bool,
+    ) -> Result<Option<Cursor>, Error> {
         if self.held.is_empty() {
             return Ok(None);
         }
@@ -290,6 +304,21 @@ impl Journal {
         let mut changed = self.release(&known)?;
         let now = Utc::now().timestamp();
         let receipt = self.receipts.get(channel).map_or(&[][..], Vec::as_slice);
+        let position = |seq: usize| Cursor {
+            seq: seq as u64,
+            hash: seq.checked_sub(1).map(|last| receipt[last].clone()).unwrap_or_default(),
+        };
+        let index = |held: &Held| usize::try_from(held.seq).ok().filter(|seq| *seq < receipt.len());
+        if complete {
+            let before = self.held.len();
+            self.held.retain(|held| {
+                held.channel != channel
+                    || index(held).is_some_and(|seq| {
+                        position(seq).advance(&held.hash).is_ok_and(|next| next.hash == receipt[seq])
+                    })
+            });
+            changed |= self.held.len() != before;
+        }
         let mut back: Option<usize> = None;
         for held in self.held.iter_mut().filter(|held| held.channel == channel) {
             if due && !held.asked {
@@ -305,19 +334,16 @@ impl Journal {
             if !held.asked {
                 continue;
             }
-            match usize::try_from(held.seq).ok().filter(|seq| *seq < receipt.len()) {
+            match index(held) {
                 Some(seq) => back = Some(back.map_or(seq, |other| other.min(seq))),
-                // O remetente refez o histórico e não tem mais essa posição.
+                // O histórico refeito ainda não chegou até aqui.
                 None => {
                     held.asked = false;
                     changed = true;
                 }
             }
         }
-        let back = back.map(|seq| Cursor {
-            seq: seq as u64,
-            hash: seq.checked_sub(1).map(|last| receipt[last].clone()).unwrap_or_default(),
-        });
+        let back = back.map(position);
         if changed {
             atomic_write(&file(store, JOURNAL)?, &encode(self)?)?;
         }
@@ -505,12 +531,12 @@ impl Journal {
         // Só na primeira falha: a repetição que falha de novo espera o prazo.
         let asked = old.is_none() && reason == "io";
         let old = old.filter(|old| old.reason == reason);
-        if old.is_none() {
+        if old.is_none() && reason != LOST {
             // O id recusado pode ser qualquer texto: não vai ao diário.
             tracing::warn!(
                 code = "memory_replica_note_refused",
                 project = store.project_id().unwrap_or_default(),
-                id = if reason == "bad_id" { "" } else { id },
+                id = if reason == BAD_ID { "" } else { id },
                 reason,
                 "mudança de outra máquina recusada nesta; as outras notas do lote entraram e ela é tentada de novo"
             );
@@ -528,6 +554,40 @@ impl Journal {
             run: RUN.clone(),
             asked,
         });
+    }
+
+    /// Pula a versão cujo cabeçalho não pode entrar no diário. Cada uma espera na própria posição, também
+    /// a que veio sem texto: a seguinte aponta para ela e só entra depois dela.
+    fn skip(&mut self, store: &Store, channel: &str, seq: u64, header: &Header, hash: &str, text: bool) {
+        let id = &header.id;
+        if !matches!(header.operation, Operation::Write(_)) {
+            // Excluída ou desfeita lá, a nota não falta mais aqui.
+            for held in &mut self.held {
+                if held.channel == channel && held.id == *id && held.reason == BAD_ID {
+                    held.reason = LOST.to_owned();
+                }
+            }
+        }
+        if !text
+            && let Some(held) =
+                self.held.iter_mut().find(|held| held.channel == channel && held.hash == hash)
+        {
+            held.seq = seq;
+            return;
+        }
+        // O id passou a ser aceito e as versões de antes ainda vão ser pedidas: esta vai atrás delas.
+        let follows = store::valid_id(id)
+            && self.held.iter().any(|held| {
+                held.channel == channel
+                    && held.id == *id
+                    && held.seq < seq
+                    && matches!(held.reason.as_str(), LOST | BAD_ID)
+                    && (held.asked || held.run != *RUN)
+            });
+        self.hold(store, channel, seq, id, hash, if text { BAD_ID } else { LOST });
+        if follows && let Some(held) = self.held.last_mut() {
+            held.run.clear();
+        }
     }
 
     /// O remetente repetiu o cabeçalho sem o texto: a recusa continua esperando, na posição de agora,
@@ -562,7 +622,7 @@ impl Journal {
         if !intact {
             return Ok(Some("bad_content"));
         }
-        if let Some(reason) = store.obstacle(id)? {
+        if let Some(reason) = blocked(store, id, revision)? {
             return Ok(Some(reason));
         }
         let taken = store::deleted(store, id)?
@@ -594,17 +654,8 @@ impl Journal {
             if !store::valid_id(id) {
                 // Guardado, o cabeçalho seguiria daqui para uma terceira máquina, que na versão anterior
                 // recusa o lote inteiro por causa dele.
-                if removal || content.is_some() {
-                    self.held.retain(|held| {
-                        held.channel != channel || held.id != *id || (!removal && held.hash == hash)
-                    });
-                    if !removal {
-                        self.hold(store, channel, seq, id, &hash, "bad_id");
-                    }
-                    changed = true;
-                } else {
-                    changed |= self.resent(channel, &hash, seq);
-                }
+                self.skip(store, channel, seq, &header, &hash, !removal && content.is_some());
+                changed = true;
                 continue;
             }
             let repeated = known.contains_key(&hash);
@@ -619,7 +670,7 @@ impl Journal {
                 || header.parents.iter().any(|parent| {
                     known
                         .get(parent)
-                        .is_none_or(|&i| self.entries[i].header.id != *id)
+                        .is_some_and(|&i| self.entries[i].header.id != *id)
                 })
             {
                 return Err(Error::Invalid);
@@ -629,10 +680,15 @@ impl Journal {
             {
                 return Err(Error::Invalid);
             }
+            if header.parents.iter().any(|parent| !known.contains_key(parent)) {
+                self.skip(store, channel, seq, &header, &hash, !removal && content.is_some());
+                changed = true;
+                continue;
+            }
             let state = self.notes.entry(id.clone()).or_default();
             // O diário pode não ter registrado as revisões da nota que não conseguiu ler.
             let revision = if self.unread.contains(id) && !matches!(header.operation, Operation::Undo) {
-                let published = store::revisions(store, id)?.first().copied();
+                let published = store::revisions(store, id).ok().and_then(|all| all.first().copied());
                 state.revision.max(published.unwrap_or_default())
             } else {
                 state.revision
@@ -643,7 +699,7 @@ impl Journal {
                 (Operation::Write(expected), Some(data)) => {
                     Self::refusal(store, id, revision.checked_add(1).ok_or(Error::Unavailable)?, expected, data)?
                 }
-                _ => store.obstacle(id)?,
+                _ => blocked(store, id, revision)?,
             };
             // A nota que nunca entrou aqui não tem arquivo a apagar: basta registrar a remoção. Sem
             // conseguir ler o lugar dela, pode haver ali um texto daqui, e a remoção espera.
@@ -740,20 +796,30 @@ impl Journal {
     /// hash desempatando. As duas máquinas aplicam a mesma regra às mesmas versões, gravam a
     /// mesma entrada e convergem; a versão preterida fica no histórico da nota.
     pub(super) fn settle(mut self, store: &Store) -> Result<(), Error> {
-        // Escolher com um Desfazer na espera traria de volta, como versão nova, o texto desfeito.
-        let undoing: HashSet<&String> = self
+        // O que um Desfazer na espera já cobre não pode voltar como versão nova: a escolha fica entre as
+        // outras, mesmo que ninguém repita esse Desfazer.
+        let known = self.known();
+        let mut undone = HashSet::new();
+        let mut from: Vec<&String> = self
             .entries
             .iter()
             .filter(|entry| {
                 matches!(entry.header.operation, Operation::Undo)
                     && self.held.iter().any(|held| held.hash == entry.hash)
             })
-            .map(|entry| &entry.header.id)
+            .flat_map(|entry| &entry.header.parents)
             .collect();
+        while let Some(hash) = from.pop() {
+            if undone.insert(hash.clone())
+                && let Some(&index) = known.get(hash)
+            {
+                from.extend(&self.entries[index].header.parents);
+            }
+        }
         let conflicted: Vec<String> = self
             .notes
             .iter()
-            .filter(|(id, state)| state.conflicted() && !undoing.contains(id))
+            .filter(|(_, state)| state.conflicted())
             .map(|(id, _)| id.clone())
             .collect();
         let mut pending = Vec::new();
@@ -763,7 +829,7 @@ impl Journal {
             let revision = state.revision.checked_add(1).ok_or(Error::Unavailable)?;
             let mut unread = false;
             let mut chosen: Option<(String, Note)> = None;
-            for (hash, source) in &state.heads {
+            for (hash, source) in state.heads.iter().filter(|(hash, _)| !undone.contains(*hash)) {
                 let Ok(note) = source.read(store, &id) else {
                     unread = true;
                     continue;
@@ -782,7 +848,7 @@ impl Journal {
                 continue;
             }
             let Some((_, mut note)) = chosen else { continue };
-            if store.obstacle(&id)?.is_some() {
+            if blocked(store, &id, revision)?.is_some() {
                 continue;
             }
             note.revision = revision;
@@ -1110,6 +1176,23 @@ fn load(store: &Store) -> Result<Option<Journal>, Error> {
     serde_json::from_slice(&fs::read(path)?)
         .map(Some)
         .map_err(|_| Error::Unavailable)
+}
+
+/// O que impede trocar ou apagar a nota: o lugar do arquivo ou as referências dela no Git.
+fn blocked(store: &Store, id: &str, revision: u64) -> Result<Option<&'static str>, Error> {
+    if let Some(reason) = store.obstacle(id)? {
+        return Ok(Some(reason));
+    }
+    let refs = store::revisions(store, id)
+        .and_then(|_| store::deleted(store, id))
+        .and_then(|_| store::import_undone(store, id, revision))
+        .and_then(|_| store::git::has_revision(&store.root, id, revision));
+    if refs.is_ok() {
+        return Ok(None);
+    }
+    // O Git inteiro fora do ar não é defeito de uma nota.
+    let _ = store::current_revisions_snapshot(store)?;
+    Ok(Some("io"))
 }
 
 fn held_stamp(store: &Store, id: &str) -> Option<String> {
