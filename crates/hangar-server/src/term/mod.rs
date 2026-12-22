@@ -141,6 +141,14 @@ fn size_of(query: Option<&str>) -> Option<(u16, u16)> {
     Some(pty::clamp(number("cols", 80)?, number("rows", 24)?))
 }
 
+/// O quadro do terminal traz um Enter. Dentro da colagem (`ESC[200~` a `ESC[201~`) e no Alt+Enter ele só quebra a linha.
+fn submits(frame: &[u8]) -> bool {
+    let end = frame.windows(6).rposition(|w| w == b"\x1b[201~").map(|i| i + 6);
+    let start = frame.windows(6).position(|w| w == b"\x1b[200~").unwrap_or(if end.is_some() { 0 } else { frame.len() });
+    let enter = |typed: &[u8]| typed.iter().enumerate().any(|(i, b)| matches!(b, b'\r' | b'\n') && (i == 0 || typed[i - 1] != 0x1b));
+    enter(&frame[..start]) || enter(&frame[end.unwrap_or(frame.len())..])
+}
+
 /// Recusa antes do aceite: 403 com o motivo, que o cliente lê.
 fn refuse(reason: &'static str) -> Response {
     (StatusCode::FORBIDDEN, reason).into_response()
@@ -341,7 +349,7 @@ async fn run(st: Arc<AppState>, socket: WebSocket, target: String, cols: u16, ro
                 // Escrita parada (tmux sem ler) não pode segurar a troca de painel.
                 Some(Ok(Message::Binary(_))) if watcher.as_ref().is_some_and(|w| !w.allows_now()) => break End::Revoked,
                 Some(Ok(Message::Binary(b))) => {
-                    if guest { crate::telemetry_hooks::terminal::guest_input(&target); }
+                    if guest { crate::owner_ask::guest_typed(&st, &target, submits(&b)).await; }
                     tokio::select! {
                         sent = input.send(b) => if sent.is_err() { break End::InputGone },
                         _ = claim.stop.notified() => break End::TakenOver,

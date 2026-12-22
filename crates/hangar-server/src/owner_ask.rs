@@ -32,6 +32,13 @@ const VIEW_RECHECK: Duration = Duration::from_secs(30);
 const HISTORY_LIMIT: usize = 200;
 /// Para achar a última mensagem de uma pessoa num turno longo; a leitura tem o teto de bytes da lista.
 const PERSON_LIMIT: usize = 50_000;
+/// Escritas de convidado lembradas por sessão, e por quanto tempo: a fila pode segurar uma mensagem por horas.
+const GUEST_KEEP: usize = 40;
+const GUEST_SECS: f64 = 24.0 * 3600.0;
+/// O começo do texto que identifica a mensagem do convidado na conversa.
+const GUEST_CHARS: usize = 500;
+/// A conversa pode guardar a hora sem os milissegundos.
+const CLOCK_SLACK: f64 = 1.0;
 
 pub(crate) const CHECK_PREFIX: &str = "[painel: parada]";
 /// A resposta curta leva `[coord-interno]`: o app a esconde e ela não vira "Terminou".
@@ -54,6 +61,29 @@ struct Ask {
     #[serde(default)] pushed: bool,
     /// A última vez que a sessão o declarou; repetir com ele aberto não muda `at`.
     #[serde(default)] declared: f64,
+    /// Até que hora da conversa as mensagens de pessoas já foram conferidas.
+    #[serde(default)] read: f64,
+}
+
+/// Escrita que não é do dono (convidado, loop, tarefa agendada), à espera da mensagem dela na conversa, que não diz o autor. Sem
+/// `text` vale por qualquer mensagem.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct GuestMark { at: f64, text: Option<String> }
+
+/// Mensagem de uma pessoa na conversa, com as formas em que o texto dela aparece.
+struct Person { at: f64, said: Vec<String>, guest: bool }
+
+impl Person {
+    /// A anotação é desta mensagem. O texto usado sai dela: um lote da fila responde por várias anotações, uma vez cada. Linhas
+    /// inteiras: "sim" não casa com "sim, pode".
+    fn claim(&mut self, text: Option<&str>) -> bool {
+        let Some(text) = text else { return !std::mem::replace(&mut self.guest, true) };
+        let wanted = format!("\n{text}{}", if text.chars().count() < GUEST_CHARS { "\n" } else { "" });
+        let found = self.said.iter().any(|form| form.contains(&wanted));
+        if found { for form in &mut self.said { *form = form.replacen(&wanted, "\n", 1); } }
+        self.guest |= found;
+        found
+    }
 }
 
 /// A conferência de uma parada. `notice`: o "Terminou" que ela segura sairia pelas preferências do dono.
@@ -74,10 +104,10 @@ pub(crate) enum Hold {
     Check(String),
 }
 
-/// Por conversa.
+/// Por conversa; `guests`, pelo nome da sessão.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-struct Store { asks: BTreeMap<String, Ask>, checks: BTreeMap<String, Check> }
+struct Store { asks: BTreeMap<String, Ask>, checks: BTreeMap<String, Check>, guests: BTreeMap<String, Vec<GuestMark>> }
 
 /// O que está gravado, por home: a lista consulta a cada rodada, e só este processo escreve.
 static STORES: Mutex<BTreeMap<PathBuf, Store>> = Mutex::new(BTreeMap::new());
@@ -121,8 +151,8 @@ fn open(home: &Path, sid: &str, name: &str, reason: &str, now: f64) -> io::Resul
     update(home, |store| {
         let before = store.asks.get(sid).cloned();
         new = before.is_none();
-        let (at, pushed) = before.as_ref().map_or((now, false), |ask| (ask.at, ask.pushed));
-        let ask = Ask { name: name.to_owned(), reason: reason.to_owned(), at, pushed, declared: now };
+        let (at, pushed, read) = before.as_ref().map_or((now, false, 0.0), |ask| (ask.at, ask.pushed, ask.read));
+        let ask = Ask { name: name.to_owned(), reason: reason.to_owned(), at, pushed, declared: now, read };
         let checked = store.checks.remove(sid).is_some();
         store.asks.insert(sid.to_owned(), ask.clone());
         checked || before != Some(ask)
@@ -134,9 +164,55 @@ fn close(home: &Path, sid: &str) -> io::Result<bool> {
     update(home, |store| { let (ask, check) = (store.asks.remove(sid), store.checks.remove(sid)); ask.is_some() || check.is_some() })
 }
 
-/// Fecha só o pedido aberto em `at`: o que a sessão abriu depois dele segue de pé.
-fn close_at(home: &Path, sid: &str, at: f64) -> io::Result<bool> {
-    update(home, |store| store.asks.get(sid).is_some_and(|ask| ask.at == at) && store.asks.remove(sid).is_some())
+/// Fecha o pedido quando sobra, depois dele, mensagem de pessoa que nenhum convidado escreveu. `start`: onde a conversa lida
+/// começa; o Enter de antes dela ficou na anterior ao `/clear`.
+fn close_answered(home: &Path, sid: &str, name: &str, people: Vec<Person>, start: f64) -> io::Result<bool> {
+    let mut closed = false;
+    update(home, |store| {
+        let Some(ask) = store.asks.get_mut(sid) else { return false };
+        let mut fresh: Vec<Person> = people.into_iter().filter(|person| person.at > ask.read).collect();
+        let Some(last) = fresh.iter().map(|person| person.at).reduce(f64::max) else { return false };
+        if let Some(marks) = store.guests.get_mut(name) {
+            // Os textos primeiro: o Enter, que vale por qualquer mensagem, fica com o que sobrar.
+            marks.sort_by_key(|mark| mark.text.is_none());
+            marks.retain(|mark| {
+                if mark.text.is_none() && mark.at + CLOCK_SLACK < start { return false; }
+                let window = mark.at - CLOCK_SLACK..mark.at + GUEST_SECS;
+                !fresh.iter_mut().any(|person| window.contains(&person.at) && person.claim(mark.text.as_deref()))
+            });
+            marks.sort_by(|a, b| a.at.total_cmp(&b.at));
+            if marks.is_empty() { store.guests.remove(name); }
+        }
+        closed = fresh.iter().any(|person| !person.guest && person.at > ask.at);
+        if closed { store.asks.remove(sid); } else { ask.read = last; }
+        true
+    })?;
+    Ok(closed)
+}
+
+/// Sem o que muda entre o texto enviado e o da conversa: barra invertida, controle, espaço repetido e linha vazia.
+fn plain(text: &str) -> String {
+    let kept: String = text.replace('\r', "\n").chars().filter(|c| *c != '\\' && (!c.is_control() || matches!(c, '\n' | '\t'))).collect();
+    kept.lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+fn people_of(events: &[(f64, ChatEvent)]) -> Vec<Person> {
+    use crate::transcript::history::chaves_de_commit;
+    events.iter().filter(|(_, ev)| ev.kind == ChatKind::UserMsg).filter_map(|(at, ev)| {
+        let text = ev.text.as_deref().filter(|text| crate::auto_continue::is_person(text))?;
+        let forms = chaves_de_commit(text).into_iter().chain(ev.commit_blocks.iter().flatten().flat_map(|block| chaves_de_commit(block)));
+        Some(Person { at: *at, said: forms.map(|form| format!("\n{}\n", plain(&form))).collect(), guest: false })
+    }).collect()
+}
+
+fn note_guest(home: &Path, name: &str, mark: GuestMark) -> io::Result<bool> {
+    update(home, |store| {
+        store.guests.retain(|_, marks| { marks.retain(|old| mark.at - old.at < GUEST_SECS); !marks.is_empty() });
+        let marks = store.guests.entry(name.to_owned()).or_default();
+        marks.push(mark);
+        if marks.len() > GUEST_KEEP { marks.remove(0); }
+        true
+    })
 }
 
 /// Fecha o que a sessão `name` declarou até `until`. O pedido repetido depois disso é outro: ganha data e aviso próprios, e
@@ -183,8 +259,8 @@ fn sid_of(row: &SessionRow) -> Option<String> { row.jsonl.as_deref().filter(|j| 
 /// Põe a pendência na linha: quem espera o dono fica marcado, com o pedido no lugar da última resposta. A linha que
 /// trabalha leva só o pedido: o app avisa uma vez, na hora em que ele abre.
 pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag::DiagClient) {
-    let asks = match read(home) {
-        Ok(store) => store.asks,
+    let asks = match with_store(home, |store| Ok(store.asks.clone())) {
+        Ok(asks) => asks,
         Err(e) => {
             if crate::warn_limit::allow(None, "owner_ask_unreadable") {
                 tracing::warn!(code = "owner_ask_unreadable", kind = ?e.kind(), "pendências do dono ilegíveis");
@@ -238,10 +314,41 @@ pub(crate) async fn answered(st: &Arc<AppState>, name: &str, sent_at: f64) {
     for sid in renewed { announce(st, sid, name).await; }
 }
 
+/// O que entrou na sessão às `at` não é do dono: a mensagem não responde ao pedido dele. Grava antes da entrega, porque a
+/// conversa a recebe sem autor. Sem `text`: o servidor não sabe o texto que vai aparecer.
+pub(crate) async fn guest_wrote(st: &AppState, name: &str, text: Option<&str>, at: f64) {
+    if text.is_some_and(|text| !crate::auto_continue::is_person(text)) { return; }
+    if text.is_some_and(|text| text.trim().is_empty()) { return; }
+    // Só o anexo: cada agente mostra o marcador de um jeito.
+    let text = text.map(|text| plain(&crate::transcript::history::strip_attach(text)).chars().take(GUEST_CHARS).collect::<String>()).filter(|text| !text.is_empty());
+    let session = name.to_owned();
+    stored(st, name, move |home| note_guest(home, &session, GuestMark { at, text })).await;
+}
+
+/// A escrita anotada às `at` com certeza não virou mensagem.
+pub(crate) async fn guest_unwrote(st: &AppState, name: &str, at: f64) {
+    let session = name.to_owned();
+    stored(st, name, move |home| update(home, |store| {
+        let Some(marks) = store.guests.get_mut(&session) else { return false };
+        let before = marks.len();
+        marks.retain(|mark| mark.at != at);
+        marks.len() != before
+    })).await;
+}
+
+/// O convidado escreveu no terminal. O Enter pode ser a mensagem dele, que o servidor não lê.
+pub(crate) async fn guest_typed(st: &AppState, name: &str, enter: bool) {
+    crate::telemetry_hooks::terminal::guest_input(name);
+    if enter { guest_wrote(st, name, None, crate::state::monitor::wall_now()).await; }
+}
+
 /// A sessão fechou de vez.
 pub(crate) fn forget(st: &AppState, name: &str) {
     let name = name.to_owned();
-    in_background(st, move |home| close_named(home, &name, f64::INFINITY).map(|(changed, _)| changed));
+    in_background(st, move |home| {
+        update(home, |store| store.guests.remove(&name).is_some())?;
+        close_named(home, &name, f64::INFINITY).map(|(changed, _)| changed)
+    });
 }
 
 pub(crate) fn renamed(st: &AppState, old: &str, new: &str) {
@@ -250,6 +357,7 @@ pub(crate) fn renamed(st: &AppState, old: &str, new: &str) {
         let names = store.asks.values_mut().map(|ask| &mut ask.name).chain(store.checks.values_mut().map(|check| &mut check.name));
         let mut changed = false;
         for name in names.filter(|name| **name == old) { name.clone_from(&new); changed = true; }
+        if let Some(marks) = store.guests.remove(&old) { store.guests.insert(new.clone(), marks); changed = true; }
         changed
     }));
 }
@@ -381,22 +489,36 @@ async fn ask_jev(st: &AppState, session: &str, reply: &str) -> Option<jev::Pick>
     }
 }
 
-async fn read_stop(row: &SessionRow, limit: usize) -> Option<Stop> {
+async fn read_stop(row: &SessionRow, limit: usize) -> Option<Stop> { read_events(row, limit, stop_of).await }
+
+async fn read_events<T: Send + 'static>(row: &SessionRow, limit: usize, of: fn(&[(f64, ChatEvent)]) -> T) -> Option<T> {
     let (provider, jsonl) = (Provider::parse(&row.provider)?, PathBuf::from(row.jsonl.as_deref()?));
     tokio::task::spawn_blocking(move || {
-        Some(stop_of(&crate::list::reply::tail_events(provider, &jsonl, None, limit).ok()?))
+        Some(of(&crate::list::reply::tail_events(provider, &jsonl, None, limit).ok()?))
     }).await.ok().flatten()
 }
 
-/// Fecha a pendência que o dono respondeu pelo terminal, fora do `/input`. `true` quando fechou: a linha lida antes ainda
-/// traz o pedido.
+/// Fecha a pendência que o dono respondeu pelo terminal, fora do `/input`; a mensagem de convidado não conta. `true`
+/// quando fechou: a linha lida antes ainda traz o pedido.
 pub(crate) async fn settle_ask(st: &AppState, row: &SessionRow) -> bool {
     let Some(sid) = sid_of(row) else { return false };
-    let Some(at) = read(&st.accounts.env.home).ok().and_then(|store| store.asks.get(&sid).map(|ask| ask.at)) else { return false };
-    let mut person = read_stop(row, HISTORY_LIMIT).await.and_then(|stop| stop.person_at);
-    if person.is_none() { person = read_stop(row, PERSON_LIMIT).await.and_then(|stop| stop.person_at); }
-    if person.is_none_or(|person| person <= at) { return false; }
-    let closed = stored(st, &row.name, move |home| close_at(home, &sid, at)).await == Some(true);
+    let found = with_store(&st.accounts.env.home, |store| Ok(store.asks.get(&sid).map(|ask| {
+        let marks = store.guests.get(&row.name);
+        let oldest = marks.into_iter().flatten().map(|mark| mark.at - CLOCK_SLACK).fold(ask.at, f64::min);
+        (marks.is_some(), if ask.read > 0.0 { ask.read } else { oldest })
+    })));
+    let Ok(Some((guests, since))) = found else { return false };
+    let read_people = |limit| read_events(row, limit, |events| (events.iter().map(|(at, _)| *at).find(|at| *at > 0.0), people_of(events)));
+    let (first, mut people) = read_people(HISTORY_LIMIT).await.unwrap_or_default();
+    let mut start = 0.0;
+    // Com escrita de convidado anotada, a leitura precisa alcançar todas as mensagens ainda não conferidas.
+    let enough = if guests { first.is_some_and(|at| at <= since) } else { !people.is_empty() };
+    if !enough {
+        let (first, all) = read_people(PERSON_LIMIT).await.unwrap_or_default();
+        (start, people) = (first.unwrap_or(0.0), all);
+    }
+    let name = row.name.clone();
+    let closed = stored(st, &row.name, move |home| close_answered(home, &sid, &name, people, start)).await == Some(true);
     if closed { st.list.invalidate(); }
     closed
 }
@@ -567,14 +689,98 @@ mod tests {
 
     fn ev(kind: ChatKind, text: &str) -> ChatEvent { ChatEvent { text: Some(text.into()), ..crate::transcript::event(kind, text.into()) } }
     fn pick(choice: &str, p: f64) -> jev::Pick { jev::Pick { choice: choice.into(), p } }
+    fn person(at: f64, text: &str) -> Person { people_of(&[(at, ev(ChatKind::UserMsg, text))]).remove(0) }
+
+    /// A conversa como o Claude a grava: nada nela diz quem escreveu.
+    fn conversation(jsonl: &Path, messages: &[(u32, &str)]) {
+        let lines: String = messages.iter().map(|(second, text)| json!({"type": "user", "uuid": format!("u{second}"),
+            "timestamp": format!("2027-01-15T08:00:{second:02}.000Z"), "message": {"role": "user", "content": text}}).to_string() + "\n").collect();
+        std::fs::write(jsonl, lines).unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_reply_closes_the_ask() {
+        // 2027-01-15T08:00:00Z
+        const T0: f64 = 1_800_000_000.0;
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "fixture".into(),
+            auth_token: "fixture".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") });
+        let home = dir.path().to_string_lossy().into_owned();
+        st.accounts.env = crate::accounts::environment::AccountEnvironment::from_map([("HOME".into(), home.clone()), ("USERPROFILE".into(), home)]);
+        let jsonl = dir.path().join("conversa.jsonl");
+        let row: SessionRow = serde_json::from_value(json!({"name": "coord", "provider": "claude", "state": "idle", "jsonl": jsonl})).unwrap();
+        let sid = sid_of(&row).unwrap();
+        let is_open = || read(&st.accounts.env.home).unwrap().asks.contains_key(&sid);
+
+        open(&st.accounts.env.home, &sid, "coord", "Aprova as telas?", T0 + 10.0).unwrap();
+        guest_wrote(&st, "coord", Some("aprovado\npode seguir"), T0 + 20.0).await;
+        conversation(&jsonl, &[(5, "faz"), (21, "aprovado\npode seguir")]);
+        assert!(!settle_ask(&st, &row).await && is_open(), "o texto do convidado não responde ao dono");
+        assert!(!settle_ask(&st, &row).await && is_open(), "nem na parada seguinte, com a anotação já gasta");
+
+        guest_wrote(&st, "coord", None, T0 + 30.0).await;
+        conversation(&jsonl, &[(5, "faz"), (21, "aprovado\npode seguir"), (31, "digitado no terminal")]);
+        assert!(!settle_ask(&st, &row).await && is_open(), "nem o que ele digita no terminal");
+
+        guest_wrote(&st, "coord", Some("📎 imagem: /up/x.png"), T0 + 35.0).await;
+        conversation(&jsonl, &[(5, "faz"), (21, "aprovado\npode seguir"), (31, "digitado no terminal"), (36, "[Image #1]📎 imagem:")]);
+        assert!(!settle_ask(&st, &row).await && is_open(), "nem a imagem sem legenda");
+
+        guest_wrote(&st, "coord", None, T0 + 38.0).await;
+        guest_unwrote(&st, "coord", T0 + 38.0).await;
+        conversation(&jsonl, &[(5, "faz"), (21, "aprovado\npode seguir"), (31, "digitado no terminal"), (36, "[Image #1]📎 imagem:"), (41, "aprovado")]);
+        assert!(settle_ask(&st, &row).await && !is_open(), "a resposta do dono no terminal fecha");
+    }
+
+    #[test]
+    fn a_guest_message_is_told_apart_from_the_owner_one() {
+        let home = tempfile::tempdir().unwrap();
+        let guest = |at, text: Option<&str>| { note_guest(home.path(), "coord", GuestMark { at, text: text.map(plain) }).unwrap(); };
+        let ask = |now| { open(home.path(), "sid", "coord", "Aprova?", now).unwrap(); };
+        let closes_from = |start, people: Vec<Person>| close_answered(home.path(), "sid", "coord", people, start).unwrap();
+        let closes = |people| closes_from(0.0, people);
+
+        guest(5.0, Some("sim"));
+        ask(10.0);
+        assert!(!closes(vec![person(12.0, "sim")]), "escrita antes do pedido, saiu da fila depois dele");
+        assert!(closes(vec![person(12.0, "sim"), person(14.0, "sim")]), "o mesmo texto do dono, depois, responde");
+
+        ask(20.0);
+        guest(21.0, Some("sim"));
+        assert!(closes(vec![person(22.0, "sim, pode")]), "parecido não é o mesmo texto");
+
+        ask(30.0);
+        guest(31.0, Some("linha um\nlinha dois"));
+        assert!(!closes(vec![person(32.0, "[Image #1] outra\n\nlinha um\nlinha dois")]), "junta a outra no lote da fila");
+        for n in 0..(GUEST_KEEP as u32 * 2) {
+            let at = 40.0 + f64::from(n);
+            guest(at, Some("de novo"));
+            assert!(!closes(vec![person(at, "de novo")]), "conversa longa do convidado não fecha o pedido");
+        }
+        assert!(closes(vec![person(500.0, "aprovado")]));
+
+        ask(600.0);
+        guest(601.0, Some("azul"));
+        guest(602.0, Some("verde"));
+        assert!(!closes(vec![person(603.0, "azul\nverde")]), "duas do convidado no mesmo lote");
+        assert!(closes(vec![person(604.0, "verde")]), "e nenhuma sobra para a do dono");
+
+        guest(700.0, None);
+        ask(710.0);
+        assert!(closes_from(705.0, vec![person(712.0, "vale")]), "o Enter de antes do `/clear` não segura a conversa nova");
+
+        ask(800.0);
+        guest(801.0, Some("apro\u{0}vado  já\rsegue"));
+        assert!(!closes(vec![person(802.0, "aprovado já\nsegue")]), "o terminal tira o controle antes de digitar");
+    }
 
     #[test]
     fn an_open_ask_survives_updates_and_ends_with_the_owner() {
         let home = tempfile::tempdir().unwrap();
         assert!(open(home.path(), "sid", "coord", "Aprova as telas?", 10.0).unwrap());
         assert!(!open(home.path(), "sid", "coord", "Aprova as telas e o tour?", 20.0).unwrap(), "um aviso por pendência");
-        assert_eq!(read(home.path()).unwrap().asks["sid"], Ask { name: "coord".into(), reason: "Aprova as telas e o tour?".into(), at: 10.0, pushed: false, declared: 20.0 });
-        assert!(!close_at(home.path(), "sid", 5.0).unwrap(), "a resposta a um pedido anterior não fecha este");
+        assert_eq!(read(home.path()).unwrap().asks["sid"], Ask { name: "coord".into(), reason: "Aprova as telas e o tour?".into(), at: 10.0, pushed: false, declared: 20.0, read: 0.0 });
+        assert!(!close_answered(home.path(), "sid", "coord", vec![person(5.0, "sim")], 0.0).unwrap(), "a resposta a um pedido anterior não fecha este");
         assert!(claim_push(home.path(), "sid").unwrap().is_some());
         assert!(claim_push(home.path(), "sid").unwrap().is_none(), "um aviso no celular por pedido");
         assert_eq!(close_named(home.path(), "coord", 9.0).unwrap(), (false, vec![]), "aberto depois de a resposta sair, o pedido segue de pé");
