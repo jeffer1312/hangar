@@ -730,6 +730,7 @@ impl Hangar {
         self.costs.view = None;
         (self.worktrees.view, self.worktrees.open) = (None, None);
         self.close_reviews(window, cx);
+        self.close_night(window, cx);
         self.mission.open = false;
         // O ícone de saúde sai da tela com a página: o popover dele fecharia sem desenho e voltaria ao fechar a página.
         if std::mem::take(&mut self.health_open) { self.popup_tip_closed(); }

@@ -12,6 +12,7 @@ pub mod log;
 mod marker;
 mod memory;
 pub mod nav;
+pub mod night;
 pub mod origin;
 pub mod preview;
 mod sessions;
@@ -35,6 +36,10 @@ pub const ROSTER: &str = "roster";
 pub const INTEGRATIONS_INDEX: &str = "integrations-index.json";
 /// `~/.hangar/<INTEGRATIONS_SENT>/<session_id>.json`: a linha de integrações que cada conversa Claude já recebeu.
 pub const INTEGRATIONS_SENT: &str = "integrations-sent";
+/// `~/.hangar/<NIGHT_SENT>/<session_id>.json`: a regra do modo noite que cada conversa Claude já recebeu.
+pub const NIGHT_SENT: &str = "night-sent";
+/// As pastas do que já foi enviado a cada conversa: somem ao recomeçar o contexto e quando a conversa morre.
+pub const SENT_FOLDERS: [&str; 3] = [ROSTER, INTEGRATIONS_SENT, NIGHT_SENT];
 
 pub fn is_mode(name: &str) -> bool {
     MODES.contains(&name)
@@ -67,6 +72,11 @@ impl Context {
     /// O valor não vazio: o `os.environ.get(x) or …` do Python.
     pub fn var(&self, key: &str) -> Option<&str> {
         self.vars.get(key).map(String::as_str).filter(|value| !value.is_empty())
+    }
+
+    /// A chave de registro desta sessão, que não muda no rename.
+    pub fn session_key(&self) -> Option<&str> {
+        self.var("CP_SESSION_KEY").or_else(|| self.var("HANGAR_CANO_KEY"))
     }
 
     /// Pasta base dos marcadores: `CLAUDE_CONFIG_DIR` não vazio, senão `~/.claude`.
@@ -103,7 +113,8 @@ fn nav_hook(stdin: &[u8], context: &Context) -> Outcome {
     let roster = sessions::text(stdin, context, &panes);
     let origin = origin_text(stdin, context, &panes);
     let integrations = integrations::text(stdin, context);
-    let text = [origin, hint, roster, integrations].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+    let night = night::text(stdin, context);
+    let text = [origin, hint, roster, integrations, night].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
     nav::output(Some(text.as_str()).filter(|text| !text.is_empty()))
 }
 

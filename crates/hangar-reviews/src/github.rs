@@ -35,11 +35,11 @@ const SEARCH: &str = r#"query($q: String!, $after: String) {
   search(query: $q, type: ISSUE, first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { ...pr } }
 }"#;
 
-/// Os PRs abertos da branch; o do fork certo sai do filtro pelo repositório de origem.
+/// Os PRs da branch nos estados postos em `__STATES__`; o do fork certo sai do filtro pelo repositório de origem.
 const BRANCH: &str = r#"query($owner: String!, $name: String!, $branch: String!) {
   viewer { login }
   repository(owner: $owner, name: $name) {
-    pullRequests(headRefName: $branch, states: [OPEN], first: 20, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ...pr } }
+    pullRequests(headRefName: $branch, states: [__STATES__], first: 20, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { ...pr } }
   }
 }"#;
 
@@ -190,13 +190,16 @@ async fn search(host: &str, q: &str) -> Result<Vec<Value>, Failure> {
     }
 }
 
-/// O PR aberto da branch no repositório `repo`, vindo de `source_repo` (o próprio `repo`, ou o fork).
-pub async fn branch(host: &str, repo: &str, branch: &str, source_repo: &str) -> Result<Option<Summary>, Failure> {
+/// O PR aberto da branch no repositório `repo`, vindo de `source_repo` (o próprio `repo`, ou o fork). Com `merged`, na
+/// falta de um aberto vale o mesclado mais novo.
+pub async fn branch(host: &str, repo: &str, branch: &str, source_repo: &str, merged: bool) -> Result<Option<Summary>, Failure> {
     let (owner, name) = owner_name(repo)?;
-    let data = graphql(host, BRANCH, &[Var::Text("owner", owner), Var::Text("name", name), Var::Text("branch", branch)], cli::READ).await?;
+    let query = BRANCH.replace("__STATES__", if merged { "OPEN, MERGED" } else { "OPEN" });
+    let data = graphql(host, &query, &[Var::Text("owner", owner), Var::Text("name", name), Var::Text("branch", branch)], cli::READ).await?;
     let viewer = s(&data, &["viewer", "login"]).to_owned();
-    Ok(data.pointer("/repository/pullRequests/nodes").and_then(Value::as_array).into_iter().flatten()
-        .filter_map(|pr| summary(host, pr, &viewer)).find(|pr| pr.source_repo.eq_ignore_ascii_case(source_repo)))
+    let found = data.pointer("/repository/pullRequests/nodes").and_then(Value::as_array).into_iter().flatten()
+        .filter_map(|pr| summary(host, pr, &viewer)).filter(|pr| pr.source_repo.eq_ignore_ascii_case(source_repo));
+    Ok(model::open_first(found))
 }
 
 /// As páginas de uma conexão do PR depois da primeira, que veio junto do detalhe (`query` pede a conexão em `at`).
@@ -427,6 +430,9 @@ mod tests {
         assert_eq!(item.open_threads, Some(1));
         assert_eq!(item.conflicts, Some(false));
         assert_eq!((item.source.as_str(), item.target.as_str()), ("feat/x", "main"));
+        let mut merged = pr();
+        merged["state"] = json!("MERGED");
+        assert_eq!((item.state.as_str(), summary("github.com", &merged, "ana").unwrap().state.as_str()), ("open", "merged"));
     }
 
     #[test]

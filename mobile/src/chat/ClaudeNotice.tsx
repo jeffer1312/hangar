@@ -9,6 +9,7 @@ import { autoContinueCancellable, autoContinueText, isApiError, isAutoContinue, 
 import { fixPreview, putNoticeIgnore, reinstallPlugin, serverOf, startFix, type FixPreview, type FixRequest } from '../features/notices/api';
 import { ApiErrorBox, IgnoredLine, NoticeBody, NoticeBusy, NoticeLineView, NoticeMark, NoticePill } from './NoticeParts';
 import { NoticeFixSheet } from './NoticeFixSheet';
+import { NightChoiceLine, nightChoiceMeta } from '../features/night/NightChoiceLine';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const NO_KEYS: string[] = [];
@@ -48,6 +49,8 @@ export const ClaudeNotice = memo(function ClaudeNotice({ event, serverId, sessio
     if ((localRef.current === true && !has) || (localRef.current === false && has)) setLocal(null);
   }, [ignoredKeys, key]);
 
+  const choice = nightChoiceMeta(event);
+  if (choice) return <NightChoiceLine meta={choice} serverId={serverId} />;
   if (isAutoContinue(event)) return <AutoContinueLine event={event} serverId={serverId} sessionName={sessionName} />;
   if (isApiError(event)) return <ApiErrorBox text={plainNotice(event).trim()} />;
   if (isFixNote(event)) {

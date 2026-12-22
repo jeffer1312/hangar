@@ -1576,6 +1576,7 @@ async fn list_tools(state: &AppState, id: &str, for_machine: Option<String>, pat
         project_paths: paths,
         origin: Default::default(),
         voice_confirmed: false,
+        night: false,
     };
     if let Err(response) = super::calls::admit_peer(&config, &caller) {
         return response;

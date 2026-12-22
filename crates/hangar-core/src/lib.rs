@@ -42,6 +42,7 @@ pub mod provider_state;
 pub mod pycompat;
 pub mod qr;
 pub mod query;
+pub mod secrets;
 pub mod session_dirs;
 pub mod queue_row;
 pub mod runtime_reply;

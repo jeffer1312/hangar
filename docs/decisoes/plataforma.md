@@ -830,7 +830,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   transcript, evento, diário nem log.** As outras máquinas pedem pelos peers. Senha **pedir
   sempre** só sai com aprovação do dono num cartão; **liberada** sai direto. O agente usa por
   login preenchido no navegador da sessão, comando com variável de ambiente e saída apagada, ou
-  arquivo 0600 de vida curta. O `guard-tmux` recusa ler esse arquivo (Claude: `Bash|PowerShell|Read|Grep`;
+  arquivo 0600 de vida curta. O `guard-tmux` recusa ler esse arquivo (Claude: `Bash|PowerShell|Read|Grep` e mais;
   Kimi: `Bash`; Codex ainda não). Convidado não vê nem aprova. A aprovação não é barreira contra um
   agente decidido: ele alcança o chaveiro. Decisão e limites em
   [plataforma.md](#cofre-de-senhas-uma-máquina-dona-chave-no-chaveiro-uso-aprovado-por-senha-30102026).
@@ -1351,6 +1351,30 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     (`Store::reserve_owner_call`, tabela `zap_owner_calls`) fica gravada antes de tocar e só volta quando o zap diz que
     a ligação nem saiu (zap fora, 400, 409 ou 503, como `agente_desconectado`). 502 e prazo mantêm a vaga
     (`zap_call_owner_uncertain`), porque a ligação pode ter tocado.
+- **Modo noite (`hangar-night`, `crates/hangar-server/src/night/`): só o dono liga, e a hora de fim é obrigatória.**
+  Vai de 1 minuto a 12 horas. O estado e o diário da noite (com credencial mascarada) ficam em `~/.hangar/night/`; o servidor grava, e os hooks
+  dos agentes leem o arquivo sem depender do servidor no ar. Estado ilegível conta como ligado: a guarda continua
+  valendo e a tela deixa desligar. Ligar só responde certo depois de instalar a guarda no
+  Claude, no Codex, no Kimi e no Antigravity desta máquina, também onde ela não existia.
+- **Com o modo ligado, pergunta de rotina segue a opção marcada como recomendada depois de 2 minutos**, ou 15 quando o
+  dono escreveu naquela sessão durante a noite, ela é filha ligada ou tem papel de orquestração. Sem recomendada, a
+  sessão recebe "decida você", no máximo 5 vezes por noite. O pedido declarado pelo `notify_owner` segue a mesma regra
+  e se encerra com a resposta; responder a um formulário não o encerra, e o que sobrar aberto vai ao relatório. Senha, token e pedido de permissão nunca são respondidos.
+- **O que espera o dono é barrado no servidor e no hook, não só pedido em texto:** merge sem a chave da sessão, EAS,
+  apagar o que o git da própria branch não devolve, push forçado, reiniciar ou atualizar, abrir janela, escrever em
+  nome dele, cofre e mudar o próprio modo. A guarda é barreira contra descuido, não contra comando escondido em script.
+  Produção, mudança de escopo e tela sem mock aprovado ficam só no texto da regra. Convidado e conversa da
+  bancada nunca entram no modo.
+- **Falha da noite aparece, nunca vira silêncio.** Relatório que não fecha chega ao app (`closing_failed`), e Desligar
+  encerra a noite guardando o diário como `<id>.unreported.jsonl`. PR que não deu para consultar sai como não conferido,
+  nunca como "sem PR". Aviso de tarefa agendada, Assistente e bancada fica guardado e sai quando a noite fecha; o que cair
+  no horário de silêncio, inclusive o "Bom dia", espera ele acabar. O desktop também não avisa nem toca som por sessão que
+  está no modo. Máquina fora da noite aparece na tela com o motivo, porque ali o modo não protege.
+- **O merge liberado é por sessão, e o relatório é um por noite.** Sessão aberta depois entra sozinha, sem merge. O app
+  manda o mesmo id às máquinas próprias e junta os relatórios por ele; Autorizar e Trocar vão à máquina dona do item.
+  Trocar manda a nova escolha à sessão e não desfaz o que já foi mesclado. A atualização automática espera a noite
+  acabar. A sessão que recebeu a regra ouve uma vez que o modo acabou, e a que usa integração de outra máquina segue a
+  noite da máquina onde ela roda. [Motivo](#modo-noite-22122026).
 - **Tarefas agendadas (`hangar-scheduled-tasks`): o despachante dorme até a próxima ocorrência, o
   SQLite roda fora das threads do servidor e a execução não sobe a revisão.** Intervalo com conversa
   nova não abre outra com a anterior aberta (`skipped`); falha comprovada se repete em 1, 5 e 15 min,
@@ -1468,6 +1492,35 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Modo noite (22/12/2026)
+
+Issue #1147. O dono deixava as sessões trabalhando ao dormir e, de manhã, encontrava boa parte parada numa pergunta de
+rotina com opção recomendada, ou descobria que uma delas tinha feito algo que era dele decidir.
+
+- **Hora de fim obrigatória:** modo esquecido ligado deixaria as sessões decidindo com o dono já acordado. Doze horas
+  cobrem uma noite longa.
+- **2 e 15 minutos:** dois dão tempo a quem ainda está com o celular na mão. Quinze valem onde alguém está mesmo
+  acompanhando: o dono escreveu ali durante a noite, ou a sessão responde a um pai ou orquestrador, que tem a vez dele.
+- **Teto de 5 "decida você":** sem ele, a sessão que pergunta de novo a cada resposta gastaria a noite num laço.
+- **Guarda no hook:** a regra só em texto depende de o modelo obedecer. O hook lê o arquivo do disco, então continua
+  barrando se o servidor cair no meio da noite. Falha de leitura barra em vez de liberar pelo mesmo motivo.
+- **Relatório montado no servidor:** o app pode estar fechado quando a noite acaba. PR e pipeline vêm do que o Hangar já
+  acompanha nas revisões, sem consulta própria.
+- **Trocar não desfaz:** reverter sozinho um merge feito horas antes mexeria em trabalho de outras sessões; a sessão
+  recebe a escolha nova e ajusta numa mudança nova.
+- **Um relatório por noite, mesmo com volta:** a máquina que sai e volta na mesma noite usa o mesmo id. O relatório novo
+  entra no que já existe, senão o segundo fim apagaria o que o primeiro deixou esperando.
+- **Integração de outra máquina:** só a máquina da sessão sabe se ela está no modo e guarda o relatório dela. Ela diz isso
+  no pedido, a dona da integração recusa, e a recusa é anotada na origem.
+- **Fim avisado uma vez:** a regra fica no contexto da sessão. Sem ouvir que acabou, ela seguiria decidindo de dia.
+
+Limites: Kimi, Pi e omp recebem a regra junto de cada mensagem, porque não têm hook que a injete, e responder a pergunta
+deles é menos garantido com o painel do terminal aberto. Uma sessão de convidado com menos de cerca de 5 s ainda pode
+não estar marcada como fora. Sessão Claude aberta antes desta versão pode não reler o filtro novo dos conectores.
+Reconhecer o processo do próprio Hangar pelo PID só existe no Linux. Aviso guardado fica na memória: reiniciar o servidor
+no meio da noite o perde. A dona de uma integração em versão anterior a esta não conhece o modo e executa a escrita pedida
+por sessão de outra máquina. `git switch -c x && git push origin HEAD` saindo da `main` é barrado, porque a branch é lida antes. Falta medir o hook com cada agente em permissão total.
 
 ## Captura enxuta e faxina do Sonho (21/12/2026)
 
