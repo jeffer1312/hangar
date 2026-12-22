@@ -816,7 +816,7 @@ impl DreamPage {
                         // O servidor responde antes de a contagem acabar: o número só chega numa releitura.
                         if uncounted {
                             this.retry_later(window, cx);
-                        } else if this.error.is_none() && this.targets.iter().all(|t| t.error.is_none()) {
+                        } else if this.error.is_none() && this.dreamer_slot().is_none_or(|n| this.targets[n].error.is_none()) {
                             this.tries = 0;
                         }
                     }

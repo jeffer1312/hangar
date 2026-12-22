@@ -631,6 +631,8 @@ fn count_drops(
         let before = state.dropped.get(&key).filter(|d| d.revision == read.revision);
         let rounds = before.map_or(0, |d| d.rounds) + 1;
         if rounds < DROP_ROUNDS {
+            // No lote inteiro, a nota que ainda não chegou ao teto segue pendente quando outra chega.
+            analysis.cut.insert(id.clone());
             next.insert(key, Some(Drops { revision: read.revision, rounds }));
         } else {
             analysis.cut.remove(id);

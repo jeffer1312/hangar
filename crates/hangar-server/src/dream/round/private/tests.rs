@@ -581,12 +581,16 @@ fn dream_private_a_refused_reply_that_names_no_read_note_counts_for_the_whole_ba
         keep_drops(&mut state, drops);
         assert_eq!(state.dropped[&cursor("p", "notes/b")], Drops { revision: 2, rounds });
     }
+    // A nota que chegou depois não vira lida na primeira falha dela.
+    let mut later = sources;
+    later.insert("notes/c".to_owned(), source(1));
     let mut analysis = refused();
-    let (drops, given_up) = count_drops(&state, "p", &sources, &BTreeSet::new(), &mut analysis);
+    let (drops, given_up) = count_drops(&state, "p", &later, &BTreeSet::new(), &mut analysis);
     assert_eq!(given_up, ["notes/a", "notes/b"]);
     assert!(analysis.refused.is_none());
+    assert_eq!(analysis.cut, BTreeSet::from(["notes/c".to_owned()]));
     keep_drops(&mut state, drops);
-    assert!(state.dropped.is_empty());
+    assert_eq!(state.dropped, BTreeMap::from([(cursor("p", "notes/c"), Drops { revision: 1, rounds: 1 })]));
 }
 
 #[tokio::test]
