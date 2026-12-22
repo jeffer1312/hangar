@@ -62,9 +62,10 @@ pub fn settings() -> String {
 }
 
 /// O comando do pane: `env -i` com o mínimo do ambiente de quem lança, o login no arquivo da conta padrão, sem
-/// navegador, e o `agy` no agente da ligação.
+/// navegador, e o `agy` no agente da ligação, já com `opening` como primeira mensagem: a voz não lê o corpo do agente, só
+/// a conversa.
 #[must_use]
-pub fn pane_command(agy: &Path, inherited: &dyn Fn(&str) -> Option<String>, mic: &str) -> Vec<String> {
+pub fn pane_command(agy: &Path, inherited: &dyn Fn(&str) -> Option<String>, mic: &str, opening: &str) -> Vec<String> {
     let mut argv = vec!["env".to_owned(), "-i".to_owned()];
     for key in KEPT {
         if let Some(value) = inherited(key) {
@@ -79,7 +80,8 @@ pub fn pane_command(agy: &Path, inherited: &dyn Fn(&str) -> Option<String>, mic:
     argv.extend(process.set.into_iter().map(|(key, value)| format!("{key}={value}")));
     argv.push(format!("ANTIGRAVITY_MIC={mic}"));
     argv.push(agy.to_string_lossy().into_owned());
-    argv.extend(["--agent".to_owned(), AGENT.to_owned(), "--no-server".to_owned(), "--settings".to_owned(), settings()]);
+    argv.extend(["--agent".to_owned(), AGENT.to_owned(), "--no-server".to_owned(), "--settings".to_owned(), settings(),
+        "--prompt-interactive".to_owned(), opening.to_owned()]);
     argv
 }
 

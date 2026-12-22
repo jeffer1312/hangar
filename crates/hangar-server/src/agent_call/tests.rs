@@ -48,7 +48,7 @@ fn state_with(calls: AgentCalls) -> Arc<crate::routes::AppState> {
 
 fn state(grant: Option<(&str, Mode, Option<&str>)>) -> Arc<crate::routes::AppState> {
     let calls = AgentCalls::default();
-    *calls.grants() = grant.map(|(token, mode, round)| Grant::new(token.into(), mode, round.map(str::to_owned)).0);
+    *calls.grants() = grant.map(|(token, mode, round)| Grant::new(token.into(), mode, round.map(str::to_owned)));
     state_with(calls)
 }
 
@@ -203,7 +203,7 @@ async fn call_stop_cuts_the_request_in_flight() {
 }
 
 fn owner_call() -> CallStart {
-    CallStart { mode: CallMode::Owner, round_token: Some("round-1".into()), mic: "127.0.0.1:4100".into(), instructions: "Oi.".into() }
+    CallStart { mode: CallMode::Owner, round_token: Some("round-1".into()), mic: "127.0.0.1:4100".into(), instructions: "Oi.".into(), opening: "Ligação: oi.".into() }
 }
 
 fn prepared(hangar_dir: &Path, call: &CallStart) -> Prepared {
@@ -245,36 +245,36 @@ fn call_tmux_socket_is_per_server() {
     assert_ne!(calls.tmux_for(8765).socket, calls.tmux_for(8766).socket);
 }
 
-/// Um tmux falso: anota cada chamada em `tmux.log` e a conta ao teste pela porta (os argumentos numa conexão), e diz
-/// que não há sessão.
+/// Um tmux falso: conta cada chamada ao teste pela porta (os argumentos e um NUL numa conexão), espera o teste soltar a
+/// conexão e diz que não há sessão.
 #[cfg(unix)]
 fn fake_tmux(dir: &Path, port: u16) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
     let program = dir.join("tmux");
     let staged = dir.join("tmux.tmp");
-    let log = dir.join("tmux.log");
-    std::fs::write(&staged, format!("#!/bin/bash\nprintf '%s\\n' \"$*\" >> '{}'\nprintf '%s' \"$*\" > /dev/tcp/127.0.0.1/{port}\n\
-case \"$*\" in *has-session*) exit 1;; esac\n", log.display())).unwrap();
+    std::fs::write(&staged, format!("#!/bin/bash\nexec 3<>/dev/tcp/127.0.0.1/{port}\nprintf '%s\\0' \"$*\" >&3\nread -r -u 3\n\
+case \"$*\" in *has-session*) exit 1;; esac\n")).unwrap();
     std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).unwrap();
     // Renomeado depois de fechado: o exec de arquivo aberto para escrita dá ETXTBSY.
     std::fs::rename(&staged, &program).unwrap();
     program
 }
 
-/// Espera a chamada do tmux falso que traz `verb`, pulando as outras.
+/// Espera a chamada do tmux falso que traz `verb`, soltando as outras. Ela fica presa até o teste soltar a conexão.
 #[cfg(unix)]
-async fn tmux_called(listener: &tokio::net::TcpListener, verb: &str) {
-    use tokio::io::AsyncReadExt as _;
+async fn tmux_called(listener: &tokio::net::TcpListener, verb: &str) -> tokio::net::TcpStream {
+    use tokio::io::{AsyncBufReadExt as _, BufReader};
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut args = String::new();
-            stream.read_to_string(&mut args).await.unwrap();
-            if args.contains(verb) {
-                return;
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut args = Vec::new();
+            stream.read_until(0, &mut args).await.unwrap();
+            if String::from_utf8_lossy(&args).contains(verb) {
+                return stream.into_inner();
             }
         }
-    }).await.unwrap_or_else(|_| panic!("o tmux não recebeu {verb}"));
+    }).await.unwrap_or_else(|_| panic!("o tmux não recebeu {verb}"))
 }
 
 #[cfg(unix)]
@@ -285,48 +285,24 @@ async fn calls_with_fake_tmux(dir: &Path) -> (AgentCalls, tokio::net::TcpListene
     (calls, listener)
 }
 
-/// O `start` só termina quando o agy chega ao MCP da ligação, não quando o tmux sobe.
+/// O `start` termina com o tmux aberto, sem ninguém no MCP: o agy só o abre quando usa uma ferramenta, e esperar por ele
+/// deixava a ligação muda.
 #[cfg(unix)]
 #[tokio::test]
-async fn call_start_waits_for_the_agy_to_open_the_call_mcp() {
-    let dir = tempfile::tempdir().unwrap();
-    let (calls, listener) = calls_with_fake_tmux(dir.path()).await;
-    let st = state_with(calls);
-    let app = router(st.clone(), Assistant::default().router(""));
-    let call = CallStart { mode: CallMode::Message, ..owner_call() };
-    let prepared = prepared(dir.path(), &call);
-    let token = prepared.token.clone();
-    let agy = async {
-        tmux_called(&listener, "new-session").await;
-        post(&app, &token, LOCAL, initialize()).await
-    };
-    let (opened, (status, body)) = tokio::join!(st.agent_call.launch(prepared, call.mode, None, st.agent_call.tmux_for(8765)), agy);
-    assert_eq!(status, 200, "{body}");
-    assert!(opened.is_ok(), "o start não viu o agy abrir o MCP");
-    assert!(st.agent_call.grant_for(token.as_bytes()).is_some());
-}
-
-/// O agy que não chega ao MCP no prazo: o `start` falha e não deixa token, agente nem tmux.
-#[cfg(unix)]
-#[tokio::test(start_paused = true)]
-async fn call_start_that_never_reaches_the_mcp_fails_and_closes_everything() {
+async fn call_start_ends_with_the_agy_open_and_nobody_at_the_mcp() {
     let dir = tempfile::tempdir().unwrap();
     let (calls, listener) = calls_with_fake_tmux(dir.path()).await;
     let call = owner_call();
     let prepared = prepared(dir.path(), &call);
-    let (root, token) = (prepared.root.clone(), prepared.token.clone());
+    let token = prepared.token.clone();
     let tmux = calls.tmux_for(8765);
-    // O relógio do teste anda sozinho até o prazo enquanto ninguém chama o MCP.
-    let opened = calls.launch(prepared, call.mode, call.round_token.clone(), tmux).await;
-    assert_eq!(opened.err(), Some(super::CallError::NotReady));
-    assert!(calls.grant_for(token.as_bytes()).is_none(), "o token ficou valendo");
-    assert!(!credential_path(&root).exists() && !agent_path(&root.join(WORKSPACE)).exists());
-    // O fechamento terminou antes de o erro voltar: o tmux falso já anotou o kill-server depois da abertura.
-    let log = std::fs::read_to_string(dir.path().join("tmux.log")).unwrap();
-    let lines: Vec<&str> = log.lines().collect();
-    let opened_at = lines.iter().position(|line| line.contains("new-session")).expect("o tmux não abriu");
-    assert!(lines[opened_at..].iter().any(|line| line.contains("kill-server")), "o agy ficou aberto: {lines:?}");
-    drop(listener);
+    let (opened, ()) = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::join!(calls.launch(prepared, call.mode, call.round_token.clone(), tmux),
+            async { drop(tmux_called(&listener, "new-session").await) })
+    })
+        .await.expect("o start esperou por alguém no MCP");
+    assert!(opened.is_ok(), "o start falhou com o tmux aberto");
+    assert!(calls.grant_for(token.as_bytes()).is_some());
 }
 
 /// O chamador que desiste do `start` no meio (a ligação acabou) não deixa o token valendo nem o agy aberto.
@@ -339,11 +315,12 @@ async fn call_start_given_up_midway_revokes_the_token_and_closes_the_agy() {
     let prepared = prepared(dir.path(), &call);
     let (root, token) = (prepared.root.clone(), prepared.token.clone());
     let tmux = calls.tmux_for(8765);
-    tokio::select! {
-        _ = calls.launch(prepared, call.mode, call.round_token.clone(), tmux) => panic!("o start terminou sem o agy abrir o MCP"),
-        () = tmux_called(&listener, "new-session") => {}
-    }
+    let opening = tokio::select! {
+        _ = calls.launch(prepared, call.mode, call.round_token.clone(), tmux) => panic!("o start terminou antes da desistência"),
+        opening = tmux_called(&listener, "new-session") => opening,
+    };
     assert!(calls.grant_for(token.as_bytes()).is_none(), "o token ficou valendo");
     assert!(!credential_path(&root).exists());
-    tmux_called(&listener, "kill-server").await;
+    drop(opening);
+    drop(tmux_called(&listener, "kill-server").await);
 }

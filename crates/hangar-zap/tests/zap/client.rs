@@ -51,6 +51,17 @@ fn account_owner_is_matched_by_the_number_without_device_or_suffix() {
     assert!(!AgentAccount::default().is_owner(""), "sem dono ninguém é o dono");
 }
 
+/// O dono digitado com o nono dígito é o mesmo que o WhatsApp registra sem ele, e o contrário. O número fixo e o de outro
+/// país não perdem algarismo.
+#[test]
+fn account_owner_is_the_same_with_and_without_the_ninth_digit() {
+    let owned = |owner: &str| AgentAccount { owner: owner.to_owned(), ..AgentAccount::default() };
+    assert!(owned("5521999990011").is_owner("552199990011@s.whatsapp.net"));
+    assert!(owned("552199990011@s.whatsapp.net").is_owner("5521999990011@s.whatsapp.net"));
+    assert!(!owned("5521933330011").is_owner("552133330011@s.whatsapp.net"), "o fixo não é o celular");
+    assert!(!owned("4421999990011").is_owner("442199990011@s.whatsapp.net"), "a regra é só do Brasil");
+}
+
 #[tokio::test]
 async fn saving_the_account_sends_only_owner_allowed_and_groups() {
     let fake = FakeZap::start().await;

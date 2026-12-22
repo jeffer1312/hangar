@@ -150,8 +150,15 @@ export const zapCodeMinutesLeft = (code: Pick<ZapPairingCode, 'valid_until'>, no
 
 /** Só os algarismos do que a pessoa digitou ("+55 (21) 99123-4567" vira "5521991234567"). */
 export const zapPhoneDigits = (text: string): string => text.replace(/\D/g, '');
-/** O número com DDI e DDD tem pelo menos 10 algarismos. */
-export const zapPhoneValid = (digits: string): boolean => /^\d{10,15}$/.test(digits);
+/** O que a pessoa digitou é um número com DDI e DDD. O do Brasil sem o 55 é recusado: ele chegaria ao WhatsApp como o de
+ *  outro país. O `+` na frente diz que o DDI está ali. */
+export const zapPhoneValid = (typed: string): boolean => /^\d{10,15}$/.test(zapPhoneDigits(typed)) && !zapCountryMissing(typed);
+/** Um número do Brasil digitado sem o 55: DDD e celular com o nono dígito, ou dez algarismos. */
+const zapCountryMissing = (typed: string): boolean =>
+  !typed.trimStart().startsWith('+') && /^(\d{10}|\d[1-9]9\d{8})$/.test(zapPhoneDigits(typed));
+/** O motivo de recusar o número digitado; vazio aceita. */
+export const zapPhoneError = (typed: string): string =>
+  (zapPhoneValid(typed) ? '' : zapCountryMissing(typed) ? m.whatsapp_phone_country_missing() : m.native_whatsapp_pair_phone_invalid());
 export const phoneJid = (digits: string): string => `${digits}@s.whatsapp.net`;
 export const isGroupJid = (jid: string): boolean => jid.endsWith('@g.us');
 /** Os algarismos de um JID de telefone, sem o aparelho; vazio para grupo ou JID sem número. */
@@ -248,6 +255,23 @@ export function zapAllowedBody(a: ZapAllowed): ZapAllowed {
 export function addZapAllowed(a: ZapAllowed, jid: string): ZapAllowed | null {
   if (jid === a.owner || a.allowed.includes(jid) || a.groups.includes(jid)) return null;
   return isGroupJid(jid) ? { ...a, groups: [...a.groups, jid] } : { ...a, allowed: [...a.allowed, jid] };
+}
+
+/** O WhatsApp registra as contas antigas do Brasil sem o nono dígito, e a pessoa digita com. */
+const samePhone = (a: string, b: string): boolean => {
+  const plain = (number: string) => number.replace(/^(55\d\d)9([6-9]\d{7})$/, '$1$2');
+  return a !== '' && plain(a) === plain(b);
+};
+
+/** A lista com `jid` de dono; o dono de antes sai dela. */
+export const changeZapOwner = (a: ZapAllowed, jid: string): ZapAllowed => ({
+  ...a, owner: jid, allowed: a.allowed.filter((j) => !samePhone(jidDigits(j), jidDigits(a.owner)) && !samePhone(jidDigits(j), jidDigits(jid))),
+});
+
+/** Por que `jid` não pode virar o dono: já é ele, ou é o próprio número de agente (`agent`, só algarismos). */
+export function zapOwnerRefusal(a: ZapAllowed, agent: string | null, jid: string): 'already' | 'agent' | null {
+  if (samePhone(jidDigits(jid), jidDigits(a.owner))) return 'already';
+  return samePhone(jidDigits(jid), agent ?? '') ? 'agent' : null;
 }
 
 export const removeZapAllowed = (a: ZapAllowed, jid: string): ZapAllowed =>
