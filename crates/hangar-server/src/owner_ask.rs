@@ -337,10 +337,15 @@ pub(crate) async fn guest_unwrote(st: &AppState, name: &str, at: f64) {
     })).await;
 }
 
-/// O convidado escreveu no terminal. O Enter pode ser a mensagem dele, que o servidor não lê.
-pub(crate) async fn guest_typed(st: &AppState, name: &str, enter: bool) {
+/// O convidado escreveu no terminal. O Enter pode ser a mensagem dele, que o servidor não lê; no Codex trabalhando, o Tab a
+/// põe na fila.
+pub(crate) async fn guest_typed(st: &AppState, name: &str, enter: bool, tab: bool) {
     crate::telemetry_hooks::terminal::guest_input(name);
-    if enter { guest_wrote(st, name, None, crate::state::monitor::wall_now()).await; }
+    let queued = !enter && tab && match st.state.runtime.get() {
+        Some(runtime) => runtime.writable(name).await.is_some_and(|target| target.provider == "codex"),
+        None => false,
+    };
+    if enter || queued { guest_wrote(st, name, None, crate::state::monitor::wall_now()).await; }
 }
 
 /// A sessão fechou de vez.
@@ -707,7 +712,7 @@ mod tests {
         let mut st = AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "fixture".into(),
             auth_token: "fixture".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") });
         let home = dir.path().to_string_lossy().into_owned();
-        st.accounts.env = crate::accounts::environment::AccountEnvironment::from_map([("HOME".into(), home.clone()), ("USERPROFILE".into(), home)]);
+        st.accounts.env = crate::accounts::environment::AccountEnvironment::from_pairs([("HOME", home.clone()), ("USERPROFILE", home)]);
         let jsonl = dir.path().join("conversa.jsonl");
         let row: SessionRow = serde_json::from_value(json!({"name": "coord", "provider": "claude", "state": "idle", "jsonl": jsonl})).unwrap();
         let sid = sid_of(&row).unwrap();

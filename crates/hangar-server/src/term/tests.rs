@@ -15,8 +15,9 @@ use crate::config::Config;
 
 #[test]
 fn only_an_enter_outside_a_paste_submits() {
-    for frame in ["\r", "sim\r", "\x1b[200~a\rb\x1b[201~\r", "a\r\x1b[200~b\x1b[201~"] { assert!(submits(frame.as_bytes()), "{frame:?}"); }
-    for frame in ["", "sim", "\n", "\x1b[A", "\x1b\r", "\x1b[200~a\rb\x1b[201~", "\x1b[200~a\rb", "a\rb\x1b[201~"] { assert!(!submits(frame.as_bytes()), "{frame:?}"); }
+    for frame in ["\r", "sim\r", "\x1b[200~a\rb\x1b[201~\r", "a\r\x1b[200~b\x1b[201~"] { assert!(pressed(frame.as_bytes(), b'\r'), "{frame:?}"); }
+    for frame in ["", "sim", "\n", "\x1b[A", "\x1b\r", "\x1b[200~a\rb\x1b[201~", "\x1b[200~a\rb", "a\rb\x1b[201~"] { assert!(!pressed(frame.as_bytes(), b'\r'), "{frame:?}"); }
+    assert!(pressed(b"sim\t", b'\t') && !pressed(b"\x1b[200~a\tb\x1b[201~", b'\t'));
 }
 
 struct Tmux { _dir: tempfile::TempDir, socket: PathBuf }

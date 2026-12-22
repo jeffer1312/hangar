@@ -10047,8 +10047,8 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
   pergunta pede medir de novo.
 - **Só o dono fecha o pedido, também em sessão compartilhada.** A conversa gravada não diz quem escreveu, e a releitura na parada
   tomava a mensagem do convidado pela resposta do dono. O servidor anota em `owner-asks.json` o que o convidado escreve (texto pelas
-  rotas; Enter no terminal, na resposta de pergunta e no plano do Codex) e o que o loop e a tarefa agendada mandam, e desconta
-  isso das mensagens na parada. O formato da conversa e o da fila não mudam.
+  rotas, Enter no terminal, Tab no Codex, que põe a mensagem na fila, resposta de pergunta e plano do Codex) e o que o loop e a
+  tarefa agendada mandam, e desconta isso das mensagens na parada. O formato da conversa e o da fila não mudam.
 - **Limites:** resposta digitada direto no terminal só fecha o pedido na parada seguinte, quando a conversa é relida, e por até 24 h
   pode ser tomada pela do convidado: uma por Enter dele que não virou mensagem (num menu, por exemplo), a que tem o mesmo texto de
   uma mensagem dele que não está na conversa atual (recusada, editada ou apagada na fila, de antes do `/clear`) e a que o Claude
