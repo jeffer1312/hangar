@@ -442,8 +442,9 @@ async fn history_io_error_answers_503_with_code() {
     let r = client().get(format!("http://{srv}/api/sessions/s-io/history")).bearer_auth(OWNER)
         .header("origin", "http://outra").send().await.unwrap();
     assert_503(r, "history_io").await;
-    wait_until(|| !fake.diag().is_empty()).await;
-    let line = fake.diag().into_iter().find(|line| line["evento"] == "rust.history_failed").unwrap();
+    // O 503 também grava a linha `api.servidor`, que pode chegar antes desta.
+    let failed = |line: &Value| line["evento"] == "rust.history_failed";
+    let line = wait_diary(fake.diary_dir(), failed).await.into_iter().find(failed).unwrap();
     assert_eq!(line["sessao"], "s-io");
     assert_eq!(line["codigo"], "history_io");
     assert_eq!(line["detalhe"], "a leitura do histórico falhou");
