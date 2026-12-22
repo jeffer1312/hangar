@@ -52,6 +52,8 @@ struct Ask {
     at: f64,
     /// O celular já foi avisado; `false` enquanto o dono está com a conversa na tela.
     #[serde(default)] pushed: bool,
+    /// A última vez que a sessão o declarou; repetir com ele aberto não muda `at`.
+    #[serde(default)] declared: f64,
 }
 
 /// A conferência de uma parada. `notice`: o "Terminou" que ela segura sairia pelas preferências do dono.
@@ -120,7 +122,7 @@ fn open(home: &Path, sid: &str, name: &str, reason: &str, now: f64) -> io::Resul
         let before = store.asks.get(sid).cloned();
         new = before.is_none();
         let (at, pushed) = before.as_ref().map_or((now, false), |ask| (ask.at, ask.pushed));
-        let ask = Ask { name: name.to_owned(), reason: reason.to_owned(), at, pushed };
+        let ask = Ask { name: name.to_owned(), reason: reason.to_owned(), at, pushed, declared: now };
         let checked = store.checks.remove(sid).is_some();
         store.asks.insert(sid.to_owned(), ask.clone());
         checked || before != Some(ask)
@@ -137,14 +139,22 @@ fn close_at(home: &Path, sid: &str, at: f64) -> io::Result<bool> {
     update(home, |store| store.asks.get(sid).is_some_and(|ask| ask.at == at) && store.asks.remove(sid).is_some())
 }
 
-/// Fecha o que a sessão `name` abriu até `until`: o pedido posterior à resposta entregue é outro.
-fn close_named(home: &Path, name: &str, until: f64) -> io::Result<bool> {
-    update(home, |store| {
+/// Fecha o que a sessão `name` declarou até `until`. O pedido repetido depois disso é outro: ganha data e aviso próprios, e
+/// quem chama recebe as conversas em que falta mandá-lo.
+fn close_named(home: &Path, name: &str, until: f64) -> io::Result<(bool, Vec<String>)> {
+    let mut renewed = Vec::new();
+    let changed = update(home, |store| {
         let before = store.asks.len() + store.checks.len();
-        store.asks.retain(|_, ask| ask.name != name || ask.at > until);
+        store.asks.retain(|_, ask| ask.name != name || ask.declared > until);
         store.checks.retain(|_, check| check.name != name || check.at > until);
-        store.asks.len() + store.checks.len() != before
-    })
+        for (sid, ask) in store.asks.iter_mut().filter(|(_, ask)| ask.name == name && ask.at <= until) {
+            ask.at = ask.declared;
+            ask.pushed = false;
+            renewed.push(sid.clone());
+        }
+        !renewed.is_empty() || store.asks.len() + store.checks.len() != before
+    })?;
+    Ok((changed, renewed))
 }
 
 /// O pedido cujo aviso ainda não saiu passa a avisado e volta; `None` para os outros. Só um chamador o recebe.
@@ -221,15 +231,17 @@ fn in_background(st: &AppState, change: impl FnOnce(&Path) -> io::Result<bool> +
 
 /// A pessoa respondeu na sessão: a pendência dela acaba. Espera gravar, para o pedido que a sessão abrir em seguida ser outro.
 /// `sent_at`: a hora de antes da entrega, porque a sessão pode abrir outro pedido antes de ela voltar.
-pub(crate) async fn answered(st: &AppState, name: &str, sent_at: f64) {
+pub(crate) async fn answered(st: &Arc<AppState>, name: &str, sent_at: f64) {
     let session = name.to_owned();
-    if stored(st, name, move |home| close_named(home, &session, sent_at)).await == Some(true) { st.list.invalidate(); }
+    let Some((changed, renewed)) = stored(st, name, move |home| close_named(home, &session, sent_at)).await else { return };
+    if changed { st.list.invalidate(); }
+    for sid in renewed { announce(st, sid, name).await; }
 }
 
 /// A sessão fechou de vez.
 pub(crate) fn forget(st: &AppState, name: &str) {
     let name = name.to_owned();
-    in_background(st, move |home| close_named(home, &name, f64::INFINITY));
+    in_background(st, move |home| close_named(home, &name, f64::INFINITY).map(|(changed, _)| changed));
 }
 
 pub(crate) fn renamed(st: &AppState, old: &str, new: &str) {
@@ -263,11 +275,16 @@ pub(crate) async fn declare(st: &Arc<AppState>, row: &SessionRow, kind: Kind, re
         if !here { crate::push::send::Sender::from_state(st.clone())?.owner_ask(&row.name, crate::push::send::Notice::AllDone(reason.unwrap_or_default())); }
         return Ok(!here);
     }
-    if here {
+    Ok(announce(st, sid, &row.name).await)
+}
+
+/// Com a conversa na tela do dono, o aviso espera ele sair dela; senão vai já ao celular.
+async fn announce(st: &Arc<AppState>, sid: String, name: &str) -> bool {
+    if crate::presence::owner_view(name) == crate::presence::OwnerView::Here {
         tokio::spawn(deliver(st.clone(), sid));
-        return Ok(false);
+        return false;
     }
-    Ok(push_ask(st, sid, &row.name).await)
+    push_ask(st, sid, name).await
 }
 
 async fn push_ask(st: &Arc<AppState>, sid: String, name: &str) -> bool {
@@ -547,12 +564,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         assert!(open(home.path(), "sid", "coord", "Aprova as telas?", 10.0).unwrap());
         assert!(!open(home.path(), "sid", "coord", "Aprova as telas e o tour?", 20.0).unwrap(), "um aviso por pendência");
-        assert_eq!(read(home.path()).unwrap().asks["sid"], Ask { name: "coord".into(), reason: "Aprova as telas e o tour?".into(), at: 10.0, pushed: false });
+        assert_eq!(read(home.path()).unwrap().asks["sid"], Ask { name: "coord".into(), reason: "Aprova as telas e o tour?".into(), at: 10.0, pushed: false, declared: 20.0 });
         assert!(!close_at(home.path(), "sid", 5.0).unwrap(), "a resposta a um pedido anterior não fecha este");
         assert!(claim_push(home.path(), "sid").unwrap().is_some());
         assert!(claim_push(home.path(), "sid").unwrap().is_none(), "um aviso no celular por pedido");
-        assert!(!close_named(home.path(), "coord", 9.0).unwrap(), "aberto depois de a resposta sair, o pedido segue de pé");
-        assert!(close_named(home.path(), "coord", 11.0).unwrap());
+        assert_eq!(close_named(home.path(), "coord", 9.0).unwrap(), (false, vec![]), "aberto depois de a resposta sair, o pedido segue de pé");
+        assert_eq!(close_named(home.path(), "coord", 15.0).unwrap(), (true, vec!["sid".to_owned()]), "repetido depois da resposta, é outro pedido");
+        assert_eq!(claim_push(home.path(), "sid").unwrap().map(|ask| ask.at), Some(20.0), "e tem o aviso dele");
+        assert_eq!(close_named(home.path(), "coord", 21.0).unwrap(), (true, vec![]));
         assert_eq!(read(home.path()).unwrap(), Store::default());
     }
 
