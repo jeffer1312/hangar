@@ -1,6 +1,8 @@
-//! O topo da página: o selo da memória, o estado numa linha, a frase de propósito e as três ações.
+//! O topo da página, em duas linhas: o selo da memória, o estado com o próximo sonho (ou por que hoje não sonha) e as três
+//! ações.
 use super::*;
-use super::super::page_kit::{Look, head_meta, live_status, page_head_with_badge, press, toggle};
+use super::dream::{Quiet, quiet_night};
+use super::super::page_kit::{Look, live_status, press, toggle};
 use super::super::scope_chip_fleet;
 use chrono::{DateTime, Local, Timelike};
 use gpui_kit::component::shimmer::ShimmerText;
@@ -9,12 +11,11 @@ impl Hangar {
     pub(super) fn render_memory_hero(&mut self, panel: Option<&Entity<Panel>>, dream: Option<&Entity<DreamPage>>, on: Option<bool>,
         window: &mut Window, cx: &mut Context<Self>) -> Div {
         let failed = panel.is_none_or(|p| p.read(cx).failure().is_some());
-        let (dreaming, schedule, can_dream, organizing) = dream.map(|d| {
+        let (dreaming, schedule, can_dream, organizing, nothing) = dream.map(|d| {
             let d = d.read(cx);
-            (d.dreaming(), d.schedule(), d.ready() && d.has_projects(), d.organizing())
-        }).unwrap_or((false, None, false, None));
+            (d.dreaming(), d.schedule(), d.ready() && d.has_projects(), d.organizing(), d.nothing_to_dream())
+        }).unwrap_or((false, None, false, None, false));
         let lit = on == Some(true);
-        let mark = Page::Memory.seal(HERO_SEAL);
         let state = match on {
             Some(true) => tr_shared("memory_beta_on", &[]),
             Some(false) => tr_shared("memory_beta_off", &[]),
@@ -34,11 +35,11 @@ impl Hangar {
                     };
                     Some(ShimmerText::new(text).id("memory-page-dreaming").duration(Duration::from_millis(1400)).highlight_color(theme::text()).into_any_element())
                 } else {
-                    match schedule {
-                        Some((true, hour)) => next_dream(&hour, Local::now()).map(|text| div().child(text).into_any_element()),
-                        Some((false, _)) => Some(div().child(tr("memory_page_no_auto_dream")).into_any_element()),
-                        None => None,
-                    }
+                    schedule.and_then(|(enabled, hour)| match quiet_night(enabled, nothing, dreaming) {
+                        Some(Quiet::Off) => Some(tr("memory_page_no_auto_dream")),
+                        Some(Quiet::NoProject) => Some(tr("memory_page_tonight_no_project")),
+                        None => next_dream(&hour, Local::now()),
+                    }).map(|text| div().child(text).into_any_element())
                 };
                 parts.extend(next);
             }
@@ -52,18 +53,19 @@ impl Hangar {
             }
             None => {}
         }
-        let tagline = div().mt(px(6.)).text_size(px(13.)).text_color(theme::body_text()).whitespace_normal().child(tr("memory_page_tagline"));
         let how = press("memory-page-how-open", Look::Ghost).child(tr("memory_page_how"))
-            .on_click(cx.listener(|this, _, _, cx| this.show_memory_how(cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_memory_how(cx)));
         let blocked = !lit || !can_dream;
         let dream_entity = dream.cloned();
-        let run = press("memory-page-dream", Look::Ghost).disabled(dreaming || blocked)
-            .when(blocked && !dreaming, |el| el.opacity(0.45))
+        let run = press("memory-page-dream", if blocked || nothing || dreaming { Look::Plain } else { Look::Primary }).disabled(dreaming || blocked)
+            .when((blocked || nothing) && !dreaming, |el| el.opacity(0.45))
             .when(dreaming, |el| el.text_color(theme::body_text())
                 .child(chrome::Spinner::new("memory-page-dream-spin", IconName::LoaderCircle, px(12.), theme::text())))
             .child(tr(if dreaming { "memory_page_dreaming_button" } else { "memory_page_dream_now" }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 let Some(dream) = &dream_entity else { return };
+                // O andamento, e o aviso com "Escolher projetos" quando não há o que sonhar, moram na aba Sonho.
+                this.memory_show_tab(MemoryTab::Dream, cx);
                 if dream.read(cx).nothing_to_dream() {
                     this.memory_page_toast(tr("memory_page_dream_needs_project"), cx);
                     return;
@@ -78,9 +80,17 @@ impl Hangar {
             let _ = weak.update(cx, |this, cx| this.switch_memory(next, &panel, window, cx));
         });
         let master = popup::anchor(div().child(master), crate::tour::anchors::PRIVATE_MEMORY);
-        page_head_with_badge(mark, tr_shared("dream_title", &[]), Some(scope_chip_fleet().into_any_element()),
-            vec![head_meta(parts).into_any_element(), tagline.into_any_element()],
-            vec![how.into_any_element(), run.into_any_element(), master.into_any_element()])
+        div().w_full().flex().flex_wrap().items_center().gap(px(14.))
+            .child(Page::Memory.seal(40.))
+            .child(div().flex_1().min_w(px(280.)).flex().flex_col()
+                .child(div().flex().items_center().gap(px(10.))
+                    .child(div().text_size(px(20.)).line_height(relative(1.25)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr_shared("dream_title", &[])))
+                    .child(scope_chip_fleet()))
+                .child(div().mt(px(2.)).flex().flex_wrap().items_center().gap_x(px(10.)).text_size(px(12.5)).text_color(theme::muted()).children(parts)))
+            .child(div().flex_shrink_0().flex().items_center().gap(px(8.))
+                .child(how).child(run)
+                .child(div().mx(px(4.)).w(px(1.)).h(px(20.)).bg(theme::border_strong()))
+                .child(master))
     }
 }
 

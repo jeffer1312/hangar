@@ -1,7 +1,7 @@
 //! Configurações › Memória, no desenho aprovado pelo dono e em largura toda: o topo (estado, "Como funciona", "Sonhar
-//! agora" e o interruptor de todas as máquinas), a faixa "Como funciona", os números da semana, "O que ela guardou" e os
-//! Ajustes com a Atividade recente. O interruptor grava pelo `configure` do painel da memória, que vale para todas as
-//! máquinas.
+//! agora" e o interruptor de todas as máquinas) e cinco abas: Notas (os lugares, as notas e a nota aberta), Sonho (as
+//! noites e quando sonha), Projetos (quem sonha e quem paga), Gasto (o mês e os tetos) e Ajustes (quem anota, a busca e as
+//! máquinas). O interruptor grava pelo `configure` do painel da memória, que vale para todas as máquinas.
 mod activity;
 mod api;
 pub(in crate::app) mod detail;
@@ -9,10 +9,15 @@ mod dream;
 mod explorer;
 mod hero;
 mod how;
+mod nights;
 pub(in crate::app) mod notes;
+mod parts;
 mod places;
+mod projects;
 mod settings;
+mod spend;
 mod stats;
+mod tabs;
 mod team;
 
 use super::*;
@@ -22,26 +27,43 @@ use super::page_kit::Toast;
 use super::private_memory::Panel;
 use api::{Activity, Runs, Stats};
 use std::cell::RefCell;
+use tabs::MemoryTab;
 
 /// Os cartões que os links dos passos alcançam.
 const TARGET_SUMMARY: &str = "memory-summary";
 const TARGET_SEARCH: &str = "memory-search";
 const TARGET_DREAM: &str = "memory-dream";
-const TARGET_HOW: &str = "memory-how";
 const TARGET_SYNC: &str = "memory-sync";
 const TARGET_EXPLORER: &str = "memory-explorer";
+
+/// O cartão da peça que uma novidade aponta (`None` dentro: a peça mora no topo, sem rolar); `None` = âncora de outra página.
+fn news_place(anchor: &str) -> Option<Option<&'static str>> {
+    use crate::tour::anchors::{MEMORY_FIRST_PROMPT, MEMORY_SEMANTIC, MEMORY_SYNC, MEMORY_TEAM, PRIVATE_MEMORY};
+    Some(match anchor {
+        MEMORY_SEMANTIC | MEMORY_FIRST_PROMPT => Some(TARGET_SEARCH),
+        MEMORY_SYNC => Some(TARGET_SYNC),
+        MEMORY_TEAM => Some(TARGET_EXPLORER),
+        PRIVATE_MEMORY => None,
+        _ => return None,
+    })
+}
 
 /// O estado vivo da página; o que ela mostra da memória e do Sonho vem dos painéis deles.
 #[derive(Default)]
 pub(super) struct PageUi {
+    tab: MemoryTab,
+    /// O cartão de outra aba esperando o primeiro desenho dela para a rolagem.
+    jump: Option<&'static str>,
     /// Os números da semana e a conexão de onde vieram.
     stats: Remote<Stats>,
     stats_for: Option<u64>,
     /// Cada leitura boa dos números: eles contam de novo a partir dela.
     stats_gen: u64,
-    /// As rodadas recentes na máquina que sonha (a mais nova diz o "Último:" do Sonho) e a máquina de onde vieram.
+    /// As rodadas recentes na máquina que sonha (as noites, o "Último:" e o gasto) e a máquina de onde vieram.
     runs: Remote<Runs>,
     runs_for: Option<String>,
+    /// O que cada rodada aberta nas noites mudou, projeto a projeto.
+    run_changes: HashMap<String, Remote<Vec<nights::Change>>>,
     toast: Toast,
     /// O interruptor esperando a resposta, com o estado pedido.
     switching: Option<bool>,
@@ -56,9 +78,9 @@ pub(super) struct PageUi {
     flash: Option<(&'static str, Instant)>,
     /// Onde cada cartão alvo está na janela, medido no último desenho.
     targets: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
-    /// "O que ela guardou": os lugares, as notas e a nota aberta.
+    /// O explorador da aba Notas: os lugares, as notas e a nota aberta.
     explorer: explorer::Explorer,
-    /// Os Ajustes e o cartão do Sonho.
+    /// O que os Ajustes e as abas do Sonho guardam.
     settings: settings::SettingsUi,
     dream: dream::DreamUi,
     /// A linha do tempo, a conexão de onde veio e se mostra todas.
@@ -85,7 +107,9 @@ impl Hangar {
             (page.settings, page.dream, page.ui_for) = (Default::default(), Default::default(), Some(connection));
         }
         (page.stats_for, page.runs_for, page.switching, page.how_motion, page.scrolling, page.flash) = (None, None, None, None, None, None);
-        page.activity_for = None;
+        (page.activity_for, page.jump) = (None, None);
+        // As posições medidas eram da visita anterior, com outra rolagem.
+        page.targets.borrow_mut().clear();
         page.settings.sync_for = None;
         page.reread = true;
         self.memory_explorer_opened();
@@ -101,63 +125,74 @@ impl Hangar {
         let panel = self.private_memory_panel(window, cx);
         let dream = self.memory_dream_page(window, cx);
         if self.settings_ui.memory_page.stats_for != Some(self.connection) && self.api.is_some() { self.load_memory_stats(cx); }
-        if let Some(dream) = &dream { self.watch_memory_dream(dream, cx); }
         let panel_ok = panel.as_ref().ok().cloned();
+        // As leituras e as gravações em curso são da página, não da aba: continuam com qualquer uma aberta.
+        self.prepare_memory_explorer(window, cx);
         self.settle_memory_switch(panel_ok.as_ref(), cx);
+        self.settle_memory_saving(panel_ok.as_ref(), dream.as_ref(), cx);
+        if let Some(panel) = &panel_ok { self.save_semantic_draft(panel, window, cx); }
+        if let Some(dream) = &dream {
+            self.watch_memory_dream(dream, cx);
+            self.watch_dream_config(dream, cx);
+            self.watch_hidden_field_error(dream, window, cx);
+        }
         let on = panel_ok.as_ref().and_then(|p| p.read(cx).enabled());
         let reveal = |n: u64, window: &mut Window, cx: &App| motion::enter(SharedString::from(format!("memory-page-reveal-{n}")),
             motion::PAGE_REVEAL.after(n * motion::MEMORY_PAGE_STEP), window, cx);
-        let (r0, r1, r2, r3, r4) = (reveal(0, window, cx), reveal(1, window, cx), reveal(2, window, cx), reveal(3, window, cx), reveal(4, window, cx));
+        let (r0, r1, r2) = (reveal(0, window, cx), reveal(1, window, cx), reveal(2, window, cx));
         let still = cx.reduce_motion();
         let rise = move |el: Div, t: f32| el.relative().opacity(t).when(!still, |el| el.top(px(8. * (1. - t))));
         // Desligada, o resto da página fica apagado e fora de alcance, como no desenho.
         let dim = |el: Div| if on == Some(false) { el.relative().opacity(0.45).child(div().absolute().inset_0().occlude()) } else { el };
         let head = self.render_memory_hero(panel_ok.as_ref(), dream.as_ref(), on, window, cx);
+        let tabs = self.render_memory_tabs(dream.as_ref(), cx);
         let how = self.render_memory_how(window, cx);
-        let numbers = self.render_memory_stats(window, cx);
-        let explorer = self.render_memory_explorer(window, cx);
-        let explorer = self.memory_target(TARGET_EXPLORER, explorer, window, cx);
         let failure = panel_ok.as_ref().and_then(|p| p.read(cx).failure().map(str::to_owned)).filter(|_| self.settings_ui.memory_page.switching.is_none());
         let instead = panel.err();
-        let body = div().flex().flex_col().gap_3().children(instead)
-            .child(self.render_memory_settings(panel_ok.as_ref(), dream.as_ref(), window, cx));
+        let body = match self.settings_ui.memory_page.tab {
+            MemoryTab::Notes => self.render_memory_notes_tab(panel_ok.as_ref(), window, cx),
+            MemoryTab::Dream => self.render_memory_dream_tab(dream.as_ref(), window, cx),
+            MemoryTab::Projects => self.render_memory_projects_tab(dream.as_ref(), window, cx),
+            MemoryTab::Spend => self.render_memory_spend_tab(dream.as_ref(), window, cx),
+            MemoryTab::Settings => self.render_memory_settings_tab(panel_ok.as_ref(), window, cx),
+        };
         self.scroll_memory_page(window, cx);
+        self.settle_memory_jump(window, cx);
         self.point_memory_news(panel_ok.as_ref(), window, cx);
         let page = div().relative().w_full().flex().flex_col()
             .child(rise(div(), r0).child(head))
             .children(failure.map(|text| div().mt(px(16.)).child(settings_alert_banner(theme::Alert::Danger, text))))
-            .children(how.map(|how| rise(div().mt(px(20.)), r1).child(dim(div().child(how)))))
-            .child(rise(div().mt(px(24.)), r2).child(dim(div().child(numbers))))
-            .child(rise(div().mt(px(30.)), r3).child(dim(explorer)))
-            .child(rise(div().mt(px(30.)), r4).child(dim(body)))
+            .child(rise(div().mt(px(18.)), r1).child(tabs))
+            .children(how.map(|how| rise(div().mt(px(16.)), r1).child(dim(div().child(how)))))
+            .child(rise(div().mt(px(16.)), r2).child(dim(div().flex().flex_col().gap(px(16.)).children(instead).child(body))))
             .children(self.settings_ui.memory_page.toast.render(window, cx));
         SettingsPage::bare(page)
     }
 
-    /// A novidade da memória pedida pelo "Mostrar no app": rola até a peça e mostra o balão quando ela está na tela.
+    /// A novidade da memória pedida pelo "Mostrar no app": abre a aba, rola até a peça e mostra o balão quando ela está na
+    /// tela.
     fn point_memory_news(&mut self, panel: Option<&Entity<Panel>>, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::tour::anchors::{MEMORY_FIRST_PROMPT, MEMORY_SEMANTIC, MEMORY_SYNC, MEMORY_TEAM, PRIVATE_MEMORY};
         let Some(note) = self.settings_ui.memory_news.as_ref() else { return };
-        // O interruptor de todas as máquinas mora no topo: não precisa rolar.
-        let target = match note.anchor.as_str() {
-            MEMORY_SEMANTIC | MEMORY_FIRST_PROMPT => Some(TARGET_SEARCH),
-            MEMORY_SYNC => Some(TARGET_SYNC),
-            MEMORY_TEAM => Some(TARGET_EXPLORER),
-            PRIVATE_MEMORY => None,
-            _ => { self.settings_ui.memory_news = None; return; }
-        };
+        let Some(target) = news_place(&note.anchor) else { self.settings_ui.memory_news = None; return };
         // Espera a configuração e os lugares: antes deles a peça ainda não existe.
         let ready = panel.is_none_or(|p| !p.read(cx).busy()) && self.settings_ui.memory_page.explorer.places.value.is_some();
         if !ready { return; }
+        if let Some(tab) = target.map(MemoryTab::of_target) && self.settings_ui.memory_page.tab != tab { self.memory_show_tab(tab, cx); return; }
         let Some(note) = self.settings_ui.memory_news.take() else { return };
-        if let Some(target) = target { self.memory_jump(target, true, true, cx); }
         let owner = cx.entity().downgrade();
-        window.on_next_frame(move |_, cx| {
+        // Um quadro para medir a aba recém-aberta e outro para a rolagem começar antes do balão.
+        window.on_next_frame(move |window, cx| {
             let _ = owner.update(cx, |app, cx| {
-                if app.settings == Some(Page::Memory) && popup::anchor_peek(&note.anchor).is_some() {
-                    app.tour.show_news(note);
-                    cx.notify();
-                }
+                if let Some(target) = target { app.memory_jump(target, cx); }
+                cx.notify();
+            });
+            window.on_next_frame(move |_, cx| {
+                let _ = owner.update(cx, |app, cx| {
+                    if app.settings == Some(Page::Memory) && popup::anchor_peek(&note.anchor).is_some() {
+                        app.tour.show_news(note);
+                        cx.notify();
+                    }
+                });
             });
         });
     }
@@ -176,22 +211,15 @@ impl Hangar {
             .children(ring)
     }
 
-    /// Rola até o cartão: ao centro da janela (`center`) ou só o bastante para ele aparecer inteiro.
-    fn memory_jump(&mut self, key: &'static str, center: bool, flash: bool, cx: &mut Context<Self>) {
+    /// Rola até o cartão, ao centro da janela, e acende o contorno dele.
+    fn memory_jump(&mut self, key: &'static str, cx: &mut Context<Self>) {
         let Some(target) = self.settings_ui.memory_page.targets.borrow().get(key).copied() else { return };
         let scroll = &self.settings_ui.scroll;
         let (view, from, max) = (scroll.bounds(), f32::from(scroll.offset().y), f32::from(scroll.max_offset().y));
-        let delta = if center {
-            f32::from(target.center().y - view.center().y)
-        } else if target.top() < view.top() {
-            f32::from(target.top() - view.top())
-        } else if target.bottom() > view.bottom() {
-            f32::from((target.bottom() - view.bottom()).min(target.top() - view.top()))
-        } else { 0. };
-        let to = (from - delta).clamp(-max, 0.);
+        let to = (from - f32::from(target.center().y - view.center().y)).clamp(-max, 0.);
         let page = &mut self.settings_ui.memory_page;
         page.scrolling = (to != from).then(|| (from, to, Instant::now()));
-        if flash { page.flash = Some((key, Instant::now())); }
+        page.flash = Some((key, Instant::now()));
         cx.notify();
     }
 
@@ -256,6 +284,25 @@ impl Hangar {
         }
     }
 
+    /// Trocar de aba grava o campo que estava em foco: a recusa sai em aviso, porque o campo já não está à vista, e ele volta
+    /// ao valor gravado.
+    fn watch_hidden_field_error(&mut self, dream: &Entity<DreamPage>, window: &mut Window, cx: &mut Context<Self>) {
+        use super::memory_dream::Field;
+        let Some((field, error)) = dream.read(cx).field_error.clone() else { return };
+        let (tab, label) = match field {
+            Field::Hour => (MemoryTab::Dream, "memory_page_dream_hour"),
+            Field::MonthCap => (MemoryTab::Spend, "memory_page_dream_month_cap"),
+            Field::ProjectCap => (MemoryTab::Spend, "memory_page_dream_project_cap"),
+            Field::Key => (MemoryTab::Spend, "memory_page_dream_key"),
+        };
+        if self.settings_ui.memory_page.tab == tab { return; }
+        dream.update(cx, |d, cx| {
+            d.field_error = None;
+            d.show_config(window, cx);
+        });
+        self.memory_page_toast(format!("{}. {}: {error}", tr("memory_page_not_saved_toast"), tr(label)), cx);
+    }
+
     fn load_memory_stats(&mut self, cx: &mut Context<Self>) {
         let connection = self.connection;
         let page = &mut self.settings_ui.memory_page;
@@ -272,10 +319,11 @@ impl Hangar {
         });
     }
 
-    /// As rodadas dos últimos 14 dias na máquina que sonha: a mais nova diz o "Último:" do horário no cartão do Sonho.
+    /// As rodadas dos últimos 14 dias na máquina que sonha.
     fn load_memory_runs(&mut self, api: Api, cx: &mut Context<Self>) {
         let page = &mut self.settings_ui.memory_page;
         page.runs_for = Some(api.identity());
+        page.run_changes.clear();
         let seq = page.runs.start();
         let since = (chrono::Local::now() - chrono::Duration::days(14)).timestamp().to_string();
         let task = self.runtime.spawn(async move { api.server_read(&["dream", "runs"], &[("since", since.as_str())], 15).await });

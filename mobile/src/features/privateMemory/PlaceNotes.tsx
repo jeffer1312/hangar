@@ -133,11 +133,10 @@ export function PlaceNotes({ place, name, dir, team }: PlaceParams) {
   const count = list.kind === 'ok' && !filtered ? list.total : null;
 
   const header = <>
-    <Stack.Screen options={{ title: '' }} />
+    <Stack.Screen options={{ title: name }} />
     <View style={styles.titleRow}>
-      <Text style={[styles.big, { color: p.ink }]} accessibilityRole="header" numberOfLines={2}>{name}{count !== null
-        ? <Text style={[styles.count, { color: p.sub }]}>{`  ${count === 1 ? m.mobile_memory_notes_one() : m.mobile_memory_notes_many({ n: count.toLocaleString(locale) })}`}</Text>
-        : null}</Text>
+      {count !== null ? <Text style={[styles.count, { color: p.ink }]}>{count === 1 ? m.mobile_memory_notes_one()
+        : m.mobile_memory_notes_many({ n: count.toLocaleString(locale) })}</Text> : null}
       <Text style={[styles.lead, { color: p.sub }]}>{placeLead(place, dir)}</Text>
     </View>
     <SearchBox value={typed} onChange={setTyped} placeholder={m.mobile_memory_search_notes()} style={styles.search} />
@@ -219,8 +218,7 @@ function NoteRow({ note, first, last, onPress }: { note: MemoryPlaceNote; first:
 
 const styles = StyleSheet.create((theme) => ({
   titleRow: { gap: theme.base.space[1], marginHorizontal: theme.base.space[1.5] },
-  big: { fontSize: theme.base.text.xxl, fontWeight: theme.base.weight.bold, letterSpacing: -0.5 },
-  count: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium, letterSpacing: 0 },
+  count: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
   lead: { fontSize: theme.base.text.xs, lineHeight: 18 },
   search: { marginHorizontal: theme.base.space[1] },
   filters: { gap: theme.base.space[2], marginHorizontal: theme.base.space[1] },

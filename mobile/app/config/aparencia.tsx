@@ -275,7 +275,6 @@ export default function Aparencia() {
   return (
     <Pagina scrollRef={scroll} stickyHeaderIndices={[1]}>
       <PageHeader
-        title={m.config_modal_aparencia()}
         subtitle={m.config_aparencia_lead()}
         actions={[{ label: m.native_settings_reset(), icon: 'RotateCcw', onPress: () => ap().redefinir() }]}
       />

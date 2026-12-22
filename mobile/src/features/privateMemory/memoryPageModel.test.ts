@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as m from '@hangar/core/src/paraglide/messages';
 import type { MemoryProject } from '@hangar/core';
 import {
-  WRITERS, activityTime, capFillPercent, filterProjects, linkState, writerAvailable, writerMode, writerModels, writerOf,
+  WRITERS, activityTime, capFillPercent, filterProjects, linkState, machinesToCheck, writerAvailable, writerMode, writerModels, writerOf,
 } from './memoryPageModel';
 
 const project = (id: string, label: string, path?: string): MemoryProject =>
@@ -44,6 +44,10 @@ it('máquina: aguardando o aceite, notas esperando ou em dia', () => {
   expect(linkState({ approved: false, pending: 0, problem: null })).toEqual({ text: m.mobile_memory_machine_waiting_approval(), tone: 'warn' });
   expect(linkState({ approved: true, pending: 4, problem: 'offline' })).toEqual({ text: m.mobile_memory_machine_pending({ n: 4 }), tone: 'warn' });
   expect(linkState({ approved: true, pending: 0, problem: null })).toEqual({ text: m.mobile_memory_machine_ok(), tone: 'ok' });
+  // Desligada sem nada pendente está em dia; chave recusada não.
+  const links = [{ approved: true, pending: 0, problem: 'offline' }, { approved: true, pending: 0, problem: 'key' }, { approved: false, pending: 0, problem: null }];
+  expect(links.map((link) => linkState(link).tone)).toEqual(['ok', 'warn', 'warn']);
+  expect(machinesToCheck(links)).toBe(2);
 });
 
 describe('atividade', () => {

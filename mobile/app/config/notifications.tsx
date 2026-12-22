@@ -15,7 +15,7 @@ const KEYS = ['notify_finished', 'finish_min_seconds', 'notify_dead', 'stall_sec
 export default function Notifications() {
   const cfg = useServerConfig();
   return (
-    <ServerConfigPage title={m.native_settings_page_notifications()} cfg={cfg} extra={<>{Platform.OS === 'android' ? <DevicePush /> : null}{cfg.server ? <QuietHours server={cfg.server} /> : null}</>}>
+    <ServerConfigPage cfg={cfg} extra={<>{Platform.OS === 'android' ? <DevicePush /> : null}{cfg.server ? <QuietHours server={cfg.server} /> : null}</>}>
       <Box>{KEYS.map((k) => <ConfigRow key={k} cfg={cfg} k={k} />)}</Box>
     </ServerConfigPage>
   );
