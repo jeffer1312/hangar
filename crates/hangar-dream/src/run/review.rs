@@ -220,18 +220,20 @@ impl Analysis {
         });
     }
 
-    /// Tira o enxugamento de nota que outra ação da resposta já reescreveu: o corpo dele partiu da nota lida
-    /// e apagaria o que ela acabou de receber. `promoted_to` é o de [Self::drop_cycles].
+    /// Tira a mesclagem que apagaria o que a nota acabou de receber de outra, e o enxugamento de nota que outra
+    /// ação da resposta já reescreveu: o corpo deles partiu da nota lida. `promoted_to` é o de [Self::drop_cycles].
     pub fn drop_overwriting(&mut self, promoted_to: impl Fn(&str, &str) -> Option<String>) {
-        let mut rewritten: BTreeSet<String> = BTreeSet::new();
+        let (mut trimmed, mut received) = (BTreeSet::<String>::new(), BTreeSet::<String>::new());
         self.drop_items(|item| {
             match item.action.as_ref()? {
                 ConsolidationAction::Merge { keep_id, absorb_ids, .. } => {
-                    let first = rewritten.insert(keep_id.clone());
-                    return (absorb_ids.is_empty() && !first).then_some(REWRITTEN);
+                    if received.contains(keep_id) || (absorb_ids.is_empty() && trimmed.contains(keep_id)) {
+                        return Some(REWRITTEN);
+                    }
+                    if absorb_ids.is_empty() { &mut trimmed } else { &mut received }.insert(keep_id.clone());
                 }
                 ConsolidationAction::Promote { target_kind, topic, title, .. } => {
-                    rewritten.extend(promoted_to(target_kind, if topic.is_empty() { title } else { topic }));
+                    received.extend(promoted_to(target_kind, if topic.is_empty() { title } else { topic }));
                 }
                 _ => {}
             }
@@ -1512,9 +1514,10 @@ mod tests {
 
     #[test]
     fn dream_private_a_trim_never_overwrites_what_the_note_just_received() {
-        let mut sources = plain_notes(&["notes/a", "notes/b"]);
+        let mut sources = plain_notes(&["notes/a", "notes/b", "notes/c"]);
         sources.insert("inbox/e".into(), Source { revision: 1, kind: "inbox".into(), title: "E".into(), body: "E.".into(), ..Source::default() });
         let parse = |actions: &str| parse_reply(&sources, &format!(r#"{{"actions":[{actions}],"findings":[]}}"#)).unwrap();
+        let other = r#"{"op":"merge","keep_id":"notes/a","absorb_ids":["notes/c"],"title":"A","body":"A e C."}"#;
         let trim = r#"{"op":"merge","keep_id":"notes/a","absorb_ids":[],"title":"A","body":"Só A."}"#;
         let merge = r#"{"op":"merge","keep_id":"notes/a","absorb_ids":["notes/b"],"title":"A","body":"A e B."}"#;
         let promote = r#"{"op":"promote","source_id":"inbox/e","target_kind":"note","topic":"a","title":"E","body":"E."}"#;
@@ -1526,6 +1529,9 @@ mod tests {
         assert_eq!(left(format!("{merge},{trim}"), None), (1, vec![REWRITTEN]));
         assert_eq!(left(format!("{trim},{trim}"), None), (1, vec![REWRITTEN]));
         assert_eq!(left(format!("{promote},{trim}"), Some("notes/a")), (1, vec![REWRITTEN]));
+        // A segunda mesclagem não sabe do que a primeira, ou a promoção, já trouxe.
+        assert_eq!(left(format!("{merge},{other}"), None), (1, vec![REWRITTEN]));
+        assert_eq!(left(format!("{promote},{merge}"), Some("notes/a")), (1, vec![REWRITTEN]));
         // A mesclagem que vem depois traz o corpo inteiro, e a promoção para nota nova não toca nesta.
         assert_eq!(left(format!("{trim},{merge}"), None), (2, vec![]));
         assert_eq!(left(format!("{promote},{trim}"), None), (2, vec![]));
