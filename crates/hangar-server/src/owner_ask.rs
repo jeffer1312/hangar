@@ -502,7 +502,11 @@ async fn run_check(st: Arc<AppState>, sid: String, at: f64, delay: Duration) {
         break (check, row);
     };
     let next = match &row {
-        Some(row) => next_of(&check, watches(&st, row), read_stop(row, HISTORY_LIMIT).await.as_ref()),
+        Some(row) => {
+            let stop = read_stop(row, HISTORY_LIMIT).await;
+            // Depois da leitura, que demora: o dono pode ter desligado o Beta nela.
+            next_of(&check, watches(&st, row), stop.as_ref())
+        }
         None => Next::Release,
     };
     let key = sid.clone();
@@ -515,7 +519,12 @@ async fn run_check(st: Arc<AppState>, sid: String, at: f64, delay: Duration) {
     let marked = stored(&st, &check.name, move |home| update(home, |store| {
         store.checks.get_mut(&key).filter(|check| check.at == at).is_some_and(|check| !std::mem::replace(&mut check.sent, true))
     })).await;
-    if marked == Some(false) { return; }
+    match marked {
+        Some(true) => {}
+        Some(false) => return,
+        // Sem a marca gravada, a resposta à conferência não encerraria a parada.
+        None => { release(&st, check); return; }
+    }
     let Err(code) = crate::auto_continue::send_text(&st, &check.name, CHECK).await else { return };
     tracing::warn!(code = "owner_ask_check_failed", session = %check.name, reason = %code, "conferência da parada não entrou na sessão");
     st.diag.report("rust.owner_ask", &check.name, "owner_ask_check_failed", "conferência da parada não entrou na sessão");

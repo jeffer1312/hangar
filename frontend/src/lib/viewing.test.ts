@@ -24,5 +24,8 @@ it('a janela sem foco não conta', () => {
   focused = false;
   window.dispatchEvent(new Event('blur'));
   expect(show).toHaveBeenLastCalledWith(false);
+  focused = true;
+  window.dispatchEvent(new Event('focus'));
+  expect(show, 'o foco de volta em menos de um segundo traz a conversa de volta').toHaveBeenLastCalledWith(true);
   stop();
 });

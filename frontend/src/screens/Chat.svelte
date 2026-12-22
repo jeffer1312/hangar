@@ -2856,10 +2856,10 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
   }
 
   // Conversa à vista: o servidor sabe que a pessoa está nela (convite não informa).
-  // O chat do par abre por cima desta.
+  // O chat do par e o arquivo aberto ficam por cima desta.
   $effect(() => {
     const server = listOwnServers().find((s) => s.id === chatServerId);
-    if (!server || peerChat) return;
+    if (!server || peerChat || visorAberto) return;
     return watchAttention(viewingToggle(server, sessionName));
   });
 

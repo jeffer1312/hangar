@@ -513,7 +513,8 @@ impl Watch {
         {
             // A resposta à conferência encerra a parada que ela segurava; com trabalho de fundo, a série segue.
             if let Some(row) = &row && source.settle_check(row).await && !open {
-                source.consume(&sid, started);
+                // De volta ao trabalho durante a gravação, a série é da parada seguinte.
+                if source.marker(&sid).is_some_and(|(state, ts)| state == "idle" && ts == idle_ts) { source.consume(&sid, started); }
                 return;
             }
             {
@@ -542,14 +543,15 @@ impl Watch {
             if let (finished::Hold::Check(reply), Some(row)) = (hold, &row) { source.schedule_check(row, reply, false).await; }
             return;
         }
-        let carried = match &row { Some(row) => source.take_carried(row).await, None => false };
-        let bypass_min = carried | {
+        // Sem espera entre a conferência do marcador e a retirada da série.
+        let suppressed = {
             let mut m = self.memory.lock().unwrap_or_else(|e| e.into_inner());
             if m.started.get(&sid) != Some(&started) { return; }
             m.started.remove(&sid);
             m.coord_suppressed.remove(&sid)
         };
         self.persist();
+        let bypass_min = match &row { Some(row) => source.take_carried(row).await, None => false } || suppressed;
         let Some(row) = row else {
             tracing::warn!(code = "push_finished_row_missing", "terminou: sessão fora da lista; aviso não saiu");
             return;

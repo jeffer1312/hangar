@@ -88,7 +88,11 @@ pub(super) async fn settled(source: &dyn FinishSources, sid: &str, started: f64,
         && let Some(row) = row.as_ref().filter(|r| r.last_reply.as_deref().is_some_and(hangar_delegation::coord_marker::is_coord_only_reply))
     {
         // A resposta à conferência encerra a parada que ela segurava: a próxima volta a ter tempo mínimo.
-        if source.settle_check(row).await { source.consume(sid, started); return; }
+        if source.settle_check(row).await {
+            // De volta ao trabalho durante a gravação, a série é da parada seguinte.
+            if source.marker(sid).is_some_and(|(state, timestamp)| state == "idle" && timestamp == idle_ts) { source.consume(sid, started); }
+            return;
+        }
         source.mark_coord_suppressed(sid, started);
         return;
     }

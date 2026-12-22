@@ -16,16 +16,18 @@ export function watchAttention(show: (visible: boolean) => void): () => void {
     idle = setTimeout(() => show(false), VIEW_IDLE_MS);
     sync();
   };
+  // O foco que volta logo depois de um uso precisa desfazer o `blur` na hora.
+  const focused = () => { last = 0; used(); };
   document.addEventListener('visibilitychange', sync);
   window.addEventListener('blur', sync);
-  window.addEventListener('focus', used);
+  window.addEventListener('focus', focused);
   for (const kind of USES) window.addEventListener(kind, used, { passive: true });
   used();
   return () => {
     clearTimeout(idle);
     document.removeEventListener('visibilitychange', sync);
     window.removeEventListener('blur', sync);
-    window.removeEventListener('focus', used);
+    window.removeEventListener('focus', focused);
     for (const kind of USES) window.removeEventListener(kind, used);
     show(false);
   };
