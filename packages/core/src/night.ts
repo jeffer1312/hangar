@@ -131,7 +131,7 @@ export const canAuthorize = (w: NightWaiting) => !w.resolved && AUTHORIZABLE.inc
 export function nightKindLabel(w: Pick<NightWaiting, 'kind' | 'pr'>): string {
   if (w.kind === 'merge') return w.pr ? m.night_kind_merge_pr({ number: w.pr.number }) : m.night_kind_merge();
   const label = { eas: m.night_kind_eas, delete: m.night_kind_delete, force_push: m.night_kind_force_push, restart: m.night_kind_restart,
-    window: m.night_kind_window, message: m.night_kind_message, vault: m.night_kind_vault, mode: m.night_kind_mode,
+    'window': m.night_kind_window, message: m.night_kind_message, vault: m.night_kind_vault, mode: m.night_kind_mode,
     question: m.night_kind_question, permission: m.night_kind_permission, secret: m.night_kind_secret }[w.kind];
   // Tipo que este app não conhece: vale o detalhe que o servidor mandou.
   return label ? label() : m.night_kind_question();
