@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { NightSession, NightView } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { nextSkew, nightClosing, nightClosingFailed, nightDates, nightDayLabel, nightDeadline, nightMergeLabel, nightOn, nightOtherOptions, nightRowKey, nightRows, nightSessionsLabel,
+import { nextSkew, nightClosing, nightClosingFailed, nightDates, nightDayLabel, nightDeadline, nightLeftOut, nightMergeLabel, nightOn, nightOtherOptions, nightRowKey, nightRows, nightSessionsLabel,
   nightStarts, nightStops, nightTonight, reportToOpen, ringArcs, type NightMachine } from './model';
 
 const NOW = 1_800_000_000;
@@ -32,6 +32,12 @@ describe('a noite em curso', () => {
     expect(nightTonight([unreadable], MS)).toMatchObject({ endsAt: null });
     const other = machine('b', { view: lit({ sessions: [session('x'), session('y', { included: false })] }) });
     expect(nightTonight([unreadable, other], MS)).toMatchObject({ id: 'n-1', endsAt: NOW + 3600, sessions: 1 });
+  });
+
+  it('fora da noite em curso só está quem responde desligada enquanto outra segue ligada', () => {
+    const [on, off] = [machine('a', { view: lit() }), machine('b')];
+    expect([on, off].map((item) => nightLeftOut(item, [on, off], MS))).toEqual([false, true]);
+    expect(nightLeftOut(off, [off], MS)).toBe(false);
   });
 
   it('a hora de fim é a de quem respondeu, não a leitura guardada da máquina que caiu', () => {

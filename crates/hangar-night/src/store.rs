@@ -98,8 +98,15 @@ pub fn told(home: &Path, key: &str) {
     }
 }
 
-/// Verdadeiro uma vez por sessão que recebeu a regra.
-pub(crate) fn untold(home: &Path, key: &str) -> bool { told_path(home, key).is_some_and(|path| std::fs::remove_file(path).is_ok()) }
+/// Verdadeiro uma vez por sessão que recebeu a regra. A marca que não sai repete o aviso, que é melhor que calar o fim.
+pub(crate) fn untold(home: &Path, key: &str) -> bool {
+    let Some(path) = told_path(home, key) else { return false };
+    match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => { tracing::warn!(code = "night_told_failed", %error, "modo noite: o aviso do fim vai se repetir"); true }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

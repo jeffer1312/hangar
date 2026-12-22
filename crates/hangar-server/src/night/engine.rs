@@ -154,8 +154,7 @@ pub(super) async fn tell(st: &AppState, busy: Vec<(String, String, bool)>) {
         if let Err(code) = crate::session_write::input::send_text(st, &name, &text).await {
             return st.diag.report(super::DIARY, &name, &code, "modo noite: a regra nao chegou a sessao que trabalhava");
         }
-        let at = super::home(st);
-        let _ = tokio::task::spawn_blocking(move || hangar_night::told(&at, &key)).await;
+        super::told(&super::home(st), &key).await;
     })).await;
 }
 

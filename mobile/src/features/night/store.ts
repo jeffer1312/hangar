@@ -121,9 +121,11 @@ async function sendAll(machines: readonly NightMachine[], id: string, endsAt: nu
   const failures: NightFailure[] = [];
   const rest = nightStarts(machines, edits, id, endsAt);
   const on: string[] = [];
+  // Na que já estava nesta noite, ligada não prova que o pedido chegou.
+  const already = machines.filter((machine) => machine.view?.on && machine.view.id === id).map((machine) => machine.serverId);
   while (rest.length && !on.length) {
     const { serverId, start } = rest.shift()!;
-    if (await send(serverId, { ...start, notify: true }, failures) || await isLit(serverId, id)) on.push(serverId);
+    if (await send(serverId, { ...start, notify: true }, failures) || (!already.includes(serverId) && await isLit(serverId, id))) on.push(serverId);
   }
   await Promise.all(rest.map(async ({ serverId, start }) => { if (await send(serverId, start, failures)) on.push(serverId); }));
   return { on, failures };
@@ -165,6 +167,8 @@ async function sendUpdates() {
       // A máquina que saiu da noite, ou nunca entrou, não liga por causa de um ajuste nas outras.
       const lit = get().machines.filter((machine) => nightOn(machine, Date.now()));
       const { failures } = await writing(() => sendAll(lit, id, endsAt, edits));
+      // A hora nova não chegou à que está na noite sem responder.
+      if (endMinute !== null) failures.push(...lit.filter((machine) => machine.status !== 'ok').map(({ serverId, error }) => ({ serverId, error: error ?? m.erro_desconhecido() })));
       // Aceita ou recusada, a tela volta a mostrar o que as máquinas dizem; o que mudou no meio segue para a próxima volta.
       set((state) => ({ failures, endMinute: state.endMinute === endMinute ? null : state.endMinute,
         edits: Object.fromEntries(Object.entries(state.edits).filter(([key, edit]) => edits[key] !== edit)) }));

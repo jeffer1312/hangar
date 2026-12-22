@@ -276,17 +276,18 @@ async fn lit(api: &Api, id: &str) -> bool {
 }
 
 /// Só uma máquina manda o aviso do fim: a primeira que ligar; as outras seguem juntas, sem ele.
-async fn start_all(jobs: Vec<Job>) -> Vec<(String, Result<NightView, Failure>)> {
-    let (mut out, mut rest) = (Vec::new(), jobs.into_iter());
+/// `already` são as que já estavam nesta noite: ligada, nelas, não prova que o pedido chegou.
+async fn start_all(jobs: Vec<Job>, already: HashSet<String>) -> (Option<String>, Vec<(String, Result<NightView, Failure>)>) {
+    let (mut holder, mut out, mut rest) = (None, Vec::new(), jobs.into_iter());
     for job in rest.by_ref() {
-        let (api, id) = (job.1.clone(), job.2.id.clone());
+        let (key, api, id) = (job.0.clone(), job.1.clone(), job.2.id.clone());
         let answer = start_one(job, true).await;
-        let holds = answer.1.is_ok() || lit(&api, &id).await;
+        let holds = answer.1.is_ok() || !already.contains(&key) && lit(&api, &id).await;
         out.push(answer);
-        if holds { break; }
+        if holds { holder = Some(key); break; }
     }
     out.extend(futures::future::join_all(rest.map(|job| start_one(job, false))).await);
-    out
+    (holder, out)
 }
 
 impl Hangar {
@@ -421,15 +422,17 @@ impl Hangar {
             Some((key.clone(), apis.remove(key)?, self.night.request(machine, &id, ends_at)))
         }).collect();
         if jobs.is_empty() { return; }
+        let already = self.night.machines.iter().filter(|machine| machine.on() && machine.view.as_ref().is_some_and(|view| view.id.as_ref() == Some(&id)))
+            .map(|machine| machine.key.clone()).collect();
         // A leitura que saiu antes deste pedido traria o estado velho por cima do novo.
         (self.night.seq, self.night.pending) = (self.night.seq + 1, 0);
         (self.night.busy, self.night.dirty) = (true, false);
         self.night.errors.clear();
         self.night_redraw(cx);
-        let answers = spawn_request(&self.runtime, async move { Ok(start_all(jobs).await) });
+        let answers = spawn_request(&self.runtime, async move { Ok(start_all(jobs, already).await) });
         cx.spawn_in(window, async move |this, cx| {
-            let answers = answers.await.unwrap_or_default();
-            let _ = this.update_in(cx, |this, window, cx| this.night_answered(answers, true, window, cx));
+            let (holder, answers) = answers.await.unwrap_or_default();
+            let _ = this.update_in(cx, |this, window, cx| { this.night.holder = holder; this.night_answered(answers, window, cx); });
         }).detach();
     }
 
@@ -452,16 +455,15 @@ impl Hangar {
             let answers = answers.await.unwrap_or_default();
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Some(key) = &only && answers.iter().any(|(_, answer)| answer.is_ok()) { this.night.hand_over(key); }
-                this.night_answered(answers, false, window, cx);
+                this.night_answered(answers, window, cx);
             });
         }).detach();
     }
 
     /// A volta de ligar, mudar ou desligar: só fica ligado onde a máquina disse que ligou.
-    fn night_answered(&mut self, answers: Vec<(String, Result<NightView, Failure>)>, started: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn night_answered(&mut self, answers: Vec<(String, Result<NightView, Failure>)>, window: &mut Window, cx: &mut Context<Self>) {
         self.night.busy = false;
         self.night.joining.clear();
-        if started { self.night.holder = answers.iter().find(|(_, answer)| answer.is_ok()).map(|(key, _)| key.clone()); }
         for (key, answer) in answers {
             let Some(machine) = self.night.machines.iter_mut().find(|machine| machine.key == key) else { continue };
             match answer {

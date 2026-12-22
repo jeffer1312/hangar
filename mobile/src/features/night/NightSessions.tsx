@@ -6,10 +6,11 @@ import { fold } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
+import { useNow } from '../../ui/useNow';
 import { superficie } from '../../theme/superficie';
 import { useSettingsColors } from '../config/colors';
 import { NightFailures, NightLink, NightTop, useServerLabel } from './NightParts';
-import { nightRows, type NightRow } from './model';
+import { nightLeftOut, nightRows, type NightRow } from './model';
 import { editNightSession, refreshNight, useNight } from './store';
 
 type Section = { serverId: string; label: string; error: string | null; data: NightRow[] };
@@ -23,15 +24,17 @@ export function NightSessions({ onBack }: { onBack: () => void }) {
   const edits = useNight((s) => s.edits);
   const failures = useNight((s) => s.failures);
   const labelOf = useServerLabel();
+  const nowMs = useNow(true, 15_000);
   const [query, setQuery] = useState('');
   const wanted = fold(query.trim());
   const sections = useMemo(() => machines.flatMap((machine): Section[] => {
     const label = labelOf(machine.serverId);
-    // Fora do ar e desatualizada estão em Máquinas; aqui só a que respondeu com erro diz por que não tem sessões.
+    // Fora do ar, desatualizada e fora da noite em curso estão em Máquinas; aqui só a que respondeu com erro diz por que não tem sessões.
     if (machine.status === 'failed') return wanted ? [] : [{ serverId: machine.serverId, label, error: machine.error, data: [] }];
+    if (nightLeftOut(machine, machines, nowMs)) return [];
     const data = nightRows(machine, edits).filter((row) => fold(row.name).includes(wanted));
     return data.length ? [{ serverId: machine.serverId, label, error: null, data }] : [];
-  }), [machines, edits, labelOf, wanted]);
+  }), [machines, edits, labelOf, wanted, nowMs]);
   const reading = machines.some((machine) => machine.status === 'reading');
   const surface = superficie(theme, 0.8);
 

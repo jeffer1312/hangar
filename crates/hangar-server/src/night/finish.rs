@@ -87,14 +87,8 @@ pub(super) async fn finish(st: &Arc<AppState>, night: &Night) -> Result<(), Stri
         let journal = Journal::new(&at, &ended.id);
         let report = hangar_night::build(&ended, &journal.events()?, &sessions, ended.ends_at);
         let reports = ReportStore::new(&at);
-        let report = match reports.get(&report.id) {
-            Ok(Some(before)) => hangar_night::rejoin(before, report),
-            Ok(None) => report,
-            Err(error) => {
-                tracing::warn!(code = "night_report_unreadable", %error, "modo noite: o relatório anterior desta noite não se lê; fica só o novo");
-                report
-            }
-        };
+        // O anterior que não se lê segura o fechamento, que o app mostra: gravar por cima apagaria o que ele deixou esperando.
+        let report = match reports.get(&report.id)? { Some(before) => hangar_night::rejoin(before, report), None => report };
         reports.save(&report)?;
         Night::clear(&at)?;
         // Noite sem nada anotado não tem diário.

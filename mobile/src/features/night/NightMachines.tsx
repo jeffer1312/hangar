@@ -3,10 +3,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
+import { useNow } from '../../ui/useNow';
 import { superficie } from '../../theme/superficie';
 import { useSettingsColors } from '../config/colors';
 import { NightLink, NightTop, useServerLabel } from './NightParts';
-import type { NightMachine } from './model';
+import { nightLeftOut, type NightMachine } from './model';
 import { refreshNight, useNight } from './store';
 
 /** Quais máquinas entram e por que as outras ficam de fora. */
@@ -16,10 +17,11 @@ export function NightMachines({ onBack }: { onBack: () => void }) {
   const insets = useSafeAreaInsets();
   const machines = useNight((s) => s.machines);
   const failures = useNight((s) => s.failures);
+  const nowMs = useNow(true, 15_000);
   const label = useServerLabel();
   const failed = (id: string) => failures.find((failure) => failure.serverId === id)?.error;
   const reason = (machine: NightMachine) => machine.status === 'offline' ? m.night_machine_offline()
-    : machine.status === 'old' ? m.night_machine_outdated() : machine.status === 'failed' ? machine.error : failed(machine.serverId) ?? null;
+    : machine.status === 'old' ? m.night_machine_outdated() : machine.status === 'failed' ? machine.error : failed(machine.serverId) ?? (nightLeftOut(machine, machines, nowMs) ? m.night_outside() : null);
   const broken = machines.some((machine) => machine.status === 'offline' || machine.status === 'failed');
   return (
     <>

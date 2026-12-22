@@ -142,6 +142,12 @@ pub(crate) async fn rule_for(home: &Path, key: &str, name: &str, provider: &str,
     tokio::task::spawn_blocking(move || hangar_night::notice(&home, Some(&key), Some(&name), wall_now())).await.ok().flatten()
 }
 
+/// A sessão ainda precisa ouvir que o modo acabou.
+pub(crate) async fn told(home: &Path, key: &str) {
+    let (home, key) = (home.to_owned(), key.to_owned());
+    let _ = tokio::task::spawn_blocking(move || hangar_night::told(&home, &key)).await;
+}
+
 /// O dono escreveu nesta sessão com o modo ligado: a pergunta dela passa a esperar mais.
 pub(crate) fn owner_wrote(st: &AppState, name: &str, text: &str) {
     if !crate::session_write::input::is_relay(text) { lock(&st.night.wrote).insert(name.to_owned()); }

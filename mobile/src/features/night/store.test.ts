@@ -8,7 +8,7 @@ vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('
 vi.mock('../../stores/servers', () => ({ useServers: { getState: () => ({ servers: h.servers }) } }));
 
 import { nightRowKey } from './model';
-import { _resetNightForTests, actNight, editNightSession, loadNightReports, nightActKey, pickNightEnd, refreshNight, seeNight, turnOffNight, turnOnNight, useNight } from './store';
+import { _resetNightForTests, actNight, editNightSession, loadNightReports, nightActKey, pickNightEnd, refreshNight, seeNight, turnOffNight, turnOnNight, updateNight, useNight } from './store';
 
 const NOW = 1_800_000_000;
 const END = NOW + 6 * 3600;
@@ -126,6 +126,27 @@ describe('com o modo ligado', () => {
     await vi.waitFor(() => expect(useNight.getState().busy).toBeNull());
     expect(starts().map((item) => item.to).sort()).toEqual(['a', 'b']);
     expect(starts()[0].start.known).toEqual(['trabalho']);
+  });
+
+  it('ajuste recusado pela primeira máquina passa o aviso do fim a outra', async () => {
+    await refreshNight();
+    await turnOnNight(END);
+    h.getNight.mockImplementation(async () => lit(starts()[0].start));
+    h.startNight.mockImplementation(async (to: Server, start: NightStart) => { if (to.id === 'a') throw refusal(500, 'disco cheio'); return lit(start); });
+    const before = starts().length;
+    editNightSession('b', 'trabalho', { included: false });
+    await vi.waitFor(() => expect(useNight.getState().busy).toBeNull());
+    expect(starts().slice(before).filter((item) => item.start.notify).map((item) => item.to)).toEqual(['a', 'b']);
+  });
+
+  it('hora nova diz qual máquina da noite não a recebeu', async () => {
+    await refreshNight();
+    await turnOnNight(END);
+    h.getNight.mockImplementation(async (from: Server) => { if (from.id === 'a') throw new Error('rede'); return lit(starts()[0].start); });
+    await refreshNight();
+    pickNightEnd(300);
+    await updateNight();
+    expect(useNight.getState().failures.map((item) => item.serverId)).toEqual(['a']);
   });
 
   it('noite ligada por outro aparelho descarta o que foi marcado aqui antes dela', async () => {

@@ -1517,7 +1517,8 @@ Limites: Kimi, Pi e omp recebem a regra junto de cada mensagem, porque não têm
 deles é menos garantido com o painel do terminal aberto. Uma sessão de convidado com menos de cerca de 5 s ainda pode
 não estar marcada como fora. Sessão Claude aberta antes desta versão pode não reler o filtro novo dos conectores.
 Reconhecer o processo do próprio Hangar pelo PID só existe no Linux. Aviso guardado fica na memória: reiniciar o servidor
-no meio da noite o perde. `git switch -c x && git push origin HEAD` saindo da `main` é barrado, porque a branch é lida antes. Falta medir o hook com cada agente em permissão total.
+no meio da noite o perde. A dona de uma integração em versão anterior a esta não conhece o modo e executa a escrita pedida
+por sessão de outra máquina. `git switch -c x && git push origin HEAD` saindo da `main` é barrado, porque a branch é lida antes. Falta medir o hook com cada agente em permissão total.
 
 ## Captura enxuta e faxina do Sonho (21/12/2026)
 

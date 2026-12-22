@@ -39,6 +39,10 @@ export function nightTonight(machines: readonly NightMachine[], nowMs: number): 
     sessions: on.reduce((sum, machine) => sum + machine.view!.sessions.filter((session) => session.included).length, 0) };
 }
 
+/** Responde, mas não está na noite em curso: ajuste nenhum vale para ela. */
+export const nightLeftOut = (machine: NightMachine, machines: readonly NightMachine[], nowMs: number) =>
+  machine.status === 'ok' && !nightOn(machine, nowMs) && nightTonight(machines, nowMs) !== null;
+
 export const nightClosing = (machines: readonly NightMachine[]) => machines.some((machine) => machine.view?.closing === true && machine.status === 'ok');
 
 /** Algum relatório não saiu: o servidor segue tentando, e desligar encerra sem ele. */

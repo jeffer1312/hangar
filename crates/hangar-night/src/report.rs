@@ -153,7 +153,7 @@ pub fn rejoin(mut old: NightReport, new: NightReport) -> NightReport {
     for choice in new.choices {
         if !old.choices.iter().any(|kept| kept.id == choice.id) { old.choices.push(choice); }
     }
-    old.finished.retain(|kept| !new.working.contains(&kept.session) && !new.finished.iter().any(|f| f.session == kept.session));
+    old.finished.retain(|kept| !new.working.contains(&kept.session) && !new.finished.iter().any(|f| f.key == kept.key));
     old.finished.extend(new.finished);
     NightReport { ended_at: new.ended_at, seen: false, working: new.working, ..old }
 }
@@ -257,7 +257,7 @@ mod tests {
         let choice = |id: &str| Kind::Choice { id: id.into(), question: "Qual?".into(), answer: None, options: Vec::new() };
         let first = build(&night(), &[event("k", 1.0, blocked("eas", "eas build")), event("k", 2.0, choice("c1"))], &[finish("k", "a", Outcome::Finished("um".into()))], 3.0);
         let second = build(&Night { started_at: 5.0, ..night() }, &[event("k", 6.0, blocked("delete", "rm -rf x")), event("k", 7.0, choice("c2"))],
-            &[finish("k", "a", Outcome::Finished("dois".into()))], 9.0);
+            &[finish("k", "novo", Outcome::Finished("dois".into()))], 9.0);
         let both = rejoin(first, second.clone());
         assert_eq!((both.started_at, both.ended_at, both.choices.len(), both.finished.len()), (0.0, 9.0, 2, 1));
         assert_eq!(both.finished[0].summary, "dois");

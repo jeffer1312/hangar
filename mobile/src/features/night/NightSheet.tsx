@@ -15,7 +15,7 @@ import { NightDial } from './NightDial';
 import { NightMachines } from './NightMachines';
 import { NightFailures, NightLink, NightTop } from './NightParts';
 import { NightSessions } from './NightSessions';
-import { nightClock, nightClosing, nightClosingFailed, nightDayLabel, nightMergeLabel, nightOn, nightRows, nightSessionsLabel, nightTonight } from './model';
+import { nightClock, nightClosing, nightClosingFailed, nightDayLabel, nightLeftOut, nightMergeLabel, nightOn, nightRows, nightSessionsLabel, nightTonight } from './model';
 import { pickNightEnd, refreshNight, turnOffNight, turnOnNight, updateNight, useNight } from './store';
 
 type Page = 'home' | 'sessions' | 'machines';
@@ -71,7 +71,7 @@ function NightHome({ onClose, onPage }: { onClose: () => void; onPage: (page: Pa
   const reading = !answering.length && machines.some((machine) => machine.status === 'reading');
   const closing = !on && nightClosing(machines);
   const stuck = closing && nightClosingFailed(machines);
-  const rows = answering.flatMap((machine) => nightRows(machine, edits));
+  const rows = answering.filter((machine) => !nightLeftOut(machine, machines, nowMs)).flatMap((machine) => nightRows(machine, edits));
   const inside = on ? machines.filter((machine) => nightOn(machine, nowMs)).length : answering.length;
   // Sem hora de fim o estado da máquina não se lê: só dá para desligar.
   const readable = !on || end !== null;

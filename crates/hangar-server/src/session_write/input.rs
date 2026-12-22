@@ -606,10 +606,9 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
         text,
     )
     .await;
-    let effective_text = match crate::night::rule_for(&st.accounts.env.home, &target.key, name, &target.provider, text).await {
-        Some(rule) => format!("{effective_text}\n\n{rule}"),
-        None => effective_text,
-    };
+    let night_rule = crate::night::rule_for(&st.accounts.env.home, &target.key, name, &target.provider, text).await;
+    let night_over = night_rule.as_deref() == Some(hangar_night::ENDED);
+    let effective_text = night_rule.map_or_else(|| effective_text.clone(), |rule| format!("{effective_text}\n\n{rule}"));
     let params = Params { text, steer, terminal: target.terminal, codex: target.provider == "codex", kimi: tui_queue(&target.provider, target.terminal), operation_id: &operation_id };
     let mut payload = json!({"text": effective_text, "pre_transcript": false});
     if conversation { payload["conversation"] = json!(true); }
@@ -630,6 +629,8 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
     let inline_steer_attempted = sent_raw.as_ref().is_ok_and(|reply| reply.disposition == Disposition::Deferred && reply.payload["steer_attempted"] == true);
     let (sent, diary) = classify(&params, &sent_raw);
     report(st, name, diary);
+    // O reenvio leva o aviso de novo.
+    if night_over && !delivery_uncertain && !matches!(sent, Sent::Done { .. }) { crate::night::told(&st.accounts.env.home, &target.key).await; }
     let (mut steered, mut unconfirmed) = (inline_steered, false);
     if !inline_steered && !inline_steer_attempted && wants_steer_queue(&params, &sent) {
         let mut payload = json!({"entry_id": operation_id});
