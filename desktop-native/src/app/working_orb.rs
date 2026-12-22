@@ -256,7 +256,8 @@ impl Render for OrbLabelView {
             }
         }
         dots.sort_by(|a, b| a.z.total_cmp(&b.z));
-        let (base, lit) = (theme::muted(), theme::text());
+        // Em repouso a palavra fica no tom apagado: com o contraste do texto alto o secundário encosta no claro e a luz some.
+        let (base, lit) = (if still { theme::muted() } else { theme::faint() }, theme::text());
         let highlights = light.map(|light| lit_letters(&self.text, base, lit, |x| 1. - (text_at + x * text_width - light).abs() / LIGHT_HALF))
             .unwrap_or_default();
         let (visible, measured) = (self.visible.clone(), self.text_width.clone());
