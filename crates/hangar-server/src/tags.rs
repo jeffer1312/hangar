@@ -288,11 +288,21 @@ impl Watch {
             match self.watcher.watch(d, RecursiveMode::NonRecursive) {
                 Ok(()) => { self.armed.insert(d.clone(), ino); }
                 // Sumiu entre o stat e o watch: o aviso da pasta-mãe rearma.
-                Err(e) if matches!(e.kind, notify::ErrorKind::PathNotFound) => {}
+                Err(e) if skips_folder(&e.kind) => {}
                 Err(e) => return Err(e),
             }
         }
         Ok(())
+    }
+}
+
+/// Pasta que sumiu, ou que o Windows não deixa abrir: as outras seguem vigiadas.
+fn skips_folder(kind: &notify::ErrorKind) -> bool {
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+    match kind {
+        notify::ErrorKind::PathNotFound => true,
+        notify::ErrorKind::Io(e) => e.kind() == NotFound || (cfg!(windows) && e.kind() == PermissionDenied),
+        _ => false,
     }
 }
 
@@ -414,6 +424,17 @@ mod tests {
     fn has_account(event: &str, dir: &Path) -> bool {
         let event: Value = serde_json::from_str(event).unwrap();
         keys(&event).contains(&format!("claude:{}", dir.display()))
+    }
+
+    #[test]
+    fn a_folder_that_vanished_or_windows_keeps_closed_is_skipped() {
+        use std::io::ErrorKind::{NotFound, Other, PermissionDenied};
+        let io = |kind: std::io::ErrorKind| notify::ErrorKind::Io(kind.into());
+        assert!(skips_folder(&notify::ErrorKind::PathNotFound));
+        assert!(skips_folder(&io(NotFound)));
+        assert_eq!(skips_folder(&io(PermissionDenied)), cfg!(windows));
+        assert!(!skips_folder(&io(Other)));
+        assert!(!skips_folder(&notify::ErrorKind::MaxFilesWatch));
     }
 
     #[test]

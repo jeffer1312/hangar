@@ -303,6 +303,14 @@ pub(super) fn targets(index: &Index) -> Option<Targets> {
     Some(out)
 }
 
+/// Só uma subpasta ficou sem vigia (link em laço, sem permissão): o resto da árvore segue vigiado. Erro da raiz, sem
+/// caminho ou de limite do sistema derruba o observador.
+pub(super) fn only_subfolder_failed(error: &notify::Error, roots: &Targets) -> bool {
+    !matches!(error.kind, notify::ErrorKind::MaxFilesWatch)
+        && !error.paths.is_empty()
+        && error.paths.iter().all(|path| roots.iter().all(|(root, _)| root != path))
+}
+
 /// O que um evento do observador pede ao produtor.
 pub(super) fn wakes(event: &notify::Result<notify::Event>) -> Option<Wake> {
     let e = match event {
@@ -349,8 +357,14 @@ fn rewatch(index: &Index, tx: &Sender<Wake>, watch: &mut Watch) {
         return;
     }
     watch.watcher = None;
-    let events = tx.clone();
+    let (events, roots) = (tx.clone(), wanted.clone());
     let built = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if let Err(error) = &event && only_subfolder_failed(error, &roots) {
+            if crate::warn_limit::allow(None, "search_watch_subfolder") {
+                tracing::warn!(code = "search_watch_subfolder", %error, "busca: subpasta sem observador");
+            }
+            return;
+        }
         if let Some(wake) = wakes(&event) { let _ = events.send(wake); }
     });
     let result = built.and_then(|mut w| {

@@ -1479,3 +1479,7 @@ leitura do código e das pilhas, o Windows já tinha dado esse número à thread
 passaram a esperar o mesmo arquivo. A 8.2.0 tem o mesmo código. A 9 marca o vigia como parado antes de
 cancelar e só fecha o handle depois da espera ([notify #1051](https://github.com/notify-rs/notify/pull/1051)).
 O defeito não é só de teste: o servidor também solta vigias (lista, etiquetas, conversa, busca).
+
+A 9 também relata o que a 7 calava. No Linux, a subpasta que não dá para vigiar (link em laço, sem permissão)
+chega como erro no callback: a busca avisa no log e segue com o resto da árvore. No Windows, a pasta que não
+abre vem como `Io`, não `PathNotFound`: as etiquetas pulam só ela.

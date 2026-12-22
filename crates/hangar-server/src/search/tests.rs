@@ -982,6 +982,18 @@ fn rescan_and_new_project_folder_wake_the_producer() {
 }
 
 #[test]
+fn an_unwatchable_subfolder_does_not_take_the_watcher_down() {
+    use notify::{Error, ErrorKind, RecursiveMode};
+    let root = PathBuf::from("/h/.claude/projects");
+    let roots = vec![(root.clone(), RecursiveMode::Recursive)];
+    let denied = || Error::io(std::io::ErrorKind::PermissionDenied.into());
+    assert!(watch::only_subfolder_failed(&denied().add_path(root.join("fechada")), &roots));
+    assert!(!watch::only_subfolder_failed(&denied().add_path(root.clone()), &roots), "a própria raiz");
+    assert!(!watch::only_subfolder_failed(&denied(), &roots), "erro do observador inteiro");
+    assert!(!watch::only_subfolder_failed(&Error::new(ErrorKind::MaxFilesWatch).add_path(root.join("nova")), &roots), "limite do sistema");
+}
+
+#[test]
 fn same_inode_rewritten_from_the_start_is_reread() {
     // `cp` por cima: mesmo inode, tamanho maior que o lido, conteúdo novo desde o 1º byte.
     let env = Env::small(quiet());
