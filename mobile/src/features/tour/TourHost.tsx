@@ -7,6 +7,7 @@ import { router } from 'expo-router';
 import { runStep, stepStalled, tourListsReady, tourTarget, type TourHomeMode, type TourTarget } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
+import { listedRows } from '../bench/listedSessions';
 import { useAparencia } from '../../stores/aparencia';
 import { useTabletLandscape } from '../tablet/layout';
 import { dropStalledStep, planTour, setTipsOff, syncTour, tipSeen, tourChoice, useTour } from './store';
@@ -27,7 +28,7 @@ const REMEASURE_MS = 500;
 
 /** Quantas sessões a tela inicial mostra e o modo dela: o que decide os passos que cabem. */
 export function useTourScope(): { count: number; home: TourHomeMode } {
-  const allRows = useSessions((s) => s.rows.filter((r) => r.state !== 'dead').length);
+  const allRows = useSessions((s) => listedRows(s.rows).filter((r) => r.state !== 'dead').length);
   const homeRows = useAnchors((s) => s.homeRows);
   const tablet = useTabletLandscape();
   const homeScreen = useAparencia((s) => s.homeScreen);

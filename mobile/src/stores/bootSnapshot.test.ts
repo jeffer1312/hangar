@@ -96,6 +96,13 @@ describe('bootSnapshot', () => {
     expect(loaded!.byServer.s1.at(-1)!.name).toBe('sess-15');
   });
 
+  test('a sessão da bancada não entra: voltaria à lista sem a marca ao abrir o app', () => {
+    const storage = memoryStorage();
+    const sessions: SessionInfo[] = [{ name: 'minha', state: 'idle' }, { name: 'tarefa', state: 'working', bench_env: 'clean' }];
+    saveBootSnapshot(storage, [ownServer('s1')], new Map<string, Slot>([['s1', { sessions, error: null }]]), NOW);
+    expect(loadBootSnapshot(storage, NOW)!.byServer.s1.map((s) => s.name)).toEqual(['minha']);
+  });
+
   test('descarta snapshot expirado ou com relógio no futuro e remove a chave', () => {
     const storage = memoryStorage();
     const slots = new Map<string, Slot>([['s1', { sessions: [{ name: 'a', state: 'idle' }], error: null }]]);
@@ -116,6 +123,12 @@ describe('bootSnapshot', () => {
     expect(storage.getString(BOOT_SNAPSHOT_KEY)).toBeUndefined();
 
     storage.set(BOOT_SNAPSHOT_KEY, JSON.stringify({ v: 99, savedAt: NOW, servers: [], byServer: {} }));
+    expect(loadBootSnapshot(storage, NOW)).toBeNull();
+    expect(storage.getString(BOOT_SNAPSHOT_KEY)).toBeUndefined();
+
+    // O formato anterior não dizia quais sessões eram da bancada.
+    storage.set(BOOT_SNAPSHOT_KEY, JSON.stringify({ v: 1, savedAt: NOW, servers: [{ id: 'a', label: 'A', baseUrl: 'http://a' }],
+      byServer: { a: [{ name: 'bench-1', state: 'working' }] } }));
     expect(loadBootSnapshot(storage, NOW)).toBeNull();
     expect(storage.getString(BOOT_SNAPSHOT_KEY)).toBeUndefined();
   });

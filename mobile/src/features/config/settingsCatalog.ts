@@ -137,7 +137,7 @@ export const SERVER_PAGES: SettingsPageEntry[] = [
   { route: '/config/harnesses', page: 'harnesses', scope: 'server', title: m.native_settings_page_harnesses, rows: [] },
   { route: '/config/voice', page: 'voice', scope: 'server', title: m.native_settings_page_voice, rows: [] },
   { route: '/config/jev', page: 'jev', scope: 'server', title: m.jev_title, rows: [] },
-  { route: '/config/bench', page: 'bench', scope: 'server', anchor: 'settings-bench', title: m.native_settings_page_bench, rows: [m.native_bench_run_now, m.bench_mobile_last_run, m.native_bench_cases_review_title] },
+  { route: '/config/bench', page: 'bench', scope: 'server', anchor: 'settings-bench', title: m.native_settings_page_bench, rows: [m.bench_mobile_now, m.bench_mobile_runs, m.bench_mobile_review_title] },
   { route: '/config/notifications', page: 'notifications', scope: 'server', title: m.native_settings_page_notifications, rows: [] },
   { route: '/config/shortcuts', page: 'shortcuts', scope: 'server', title: m.native_settings_page_shortcuts, rows: [] },
   { route: '/config/attachments', page: 'attachments', scope: 'server', title: m.native_settings_page_attachments, rows: [] },

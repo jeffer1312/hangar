@@ -12,18 +12,26 @@ use serde_json::{Value, json};
 use crate::driver::{Closed, Driver, DriverError, Opened, Row};
 
 /// Casos da suíte: id, categoria, título e quantos dos quatro testes novos cada competidor resolve (`None`: a sessão
-/// cai sem nota). No geral e no back dá empate; no front, vitória do A.
-const CASES: [(&str, &str, &str, [Option<u32>; 2]); 6] = [
-    ("DEMO-1", "back", "Somar o frete no total do pedido", [Some(4), Some(4)]),
-    ("DEMO-2", "back", "Recusar cupom vencido", [Some(3), Some(4)]),
-    ("DEMO-3", "back", "Guardar o histórico de preços", [Some(2), Some(1)]),
-    ("DEMO-4", "front", "Mostrar o estoque na vitrine", [Some(4), Some(2)]),
-    ("DEMO-5", "front", "Filtro de categorias no catálogo", [Some(3), Some(1)]),
-    ("DEMO-6", "front", "Botão de favoritar produto", [Some(4), None]),
+/// cai sem nota).
+const CASES: [(&str, &str, &str, [Option<u32>; 3]); 6] = [
+    ("DEMO-1", "back", "Somar o frete no total do pedido", [Some(4), Some(4), Some(3)]),
+    ("DEMO-2", "back", "Recusar cupom vencido", [Some(3), Some(4), Some(2)]),
+    ("DEMO-3", "back", "Guardar o histórico de preços", [Some(2), Some(1), Some(2)]),
+    ("DEMO-4", "front", "Mostrar o estoque na vitrine", [Some(4), Some(2), Some(3)]),
+    ("DEMO-5", "front", "Filtro de categorias no catálogo", [Some(3), Some(1), Some(1)]),
+    ("DEMO-6", "front", "Botão de favoritar produto", [Some(4), None, Some(2)]),
 ];
 
 /// Competidores: id, nome e o modelo do transcript (preço da tabela embutida).
-const COMPETITORS: [(&str, &str, &str); 2] = [("demo-a", "Agente A (demonstração)", "claude-opus-5-5"), ("demo-b", "Agente B (demonstração)", "claude-sonnet-4-5")];
+const COMPETITORS: [(&str, &str, &str); 3] = [
+    ("demo-a", "Agente A (demonstração)", "claude-opus-5-5"),
+    ("demo-b", "Agente B (demonstração)", "claude-sonnet-4-5"),
+    (NOT_STARTING, "Agente C (demonstração)", "claude-sonnet-4-5"),
+];
+
+/// O que não inicia: recusa as duas primeiras aberturas, o que o pausa, e depois do Tentar de novo funciona.
+const NOT_STARTING: &str = "demo-c";
+const REFUSALS: u32 = 2;
 
 const NEW_TESTS: u32 = 4;
 
@@ -41,6 +49,8 @@ pub(crate) struct DemoDriver {
     sessions: Mutex<BTreeMap<String, Session>>,
     transcripts: PathBuf,
     pace: Duration,
+    /// Aberturas que ainda vão ser recusadas.
+    refusals: Mutex<u32>,
 }
 
 impl DemoDriver {
@@ -51,7 +61,7 @@ impl DemoDriver {
     }
 
     pub(crate) fn with_pace(transcripts: PathBuf, pace: Duration) -> Self {
-        Self { sessions: Mutex::new(BTreeMap::new()), transcripts, pace }
+        Self { sessions: Mutex::new(BTreeMap::new()), transcripts, pace, refusals: Mutex::new(REFUSALS) }
     }
 
     fn sessions(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Session>> {
@@ -85,6 +95,13 @@ impl Driver for DemoDriver {
         let name = body["name"].as_str().unwrap_or_default().to_owned();
         let cwd = PathBuf::from(body["cwd"].as_str().unwrap_or_default());
         let (case_index, competitor_index) = exec_of(&cwd);
+        if COMPETITORS[competitor_index].0 == NOT_STARTING {
+            let mut left = self.refusals.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *left > 0 {
+                *left -= 1;
+                return Err(DriverError::Refused { status: 409, code: None, message: "a conta deste agente está sem login".to_owned() });
+            }
+        }
         let solved = CASES[case_index].3[competitor_index];
         let jsonl = self.transcripts.join(format!("{name}.jsonl"));
         transcript(&jsonl, COMPETITORS[competitor_index].2, solved.unwrap_or(1)).map_err(|error| DriverError::Unknown(error.to_string()))?;
@@ -183,7 +200,8 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// Grava em `dir` a suíte (`suite/`), o clone do repositório (`repos/loja`) e os competidores
-/// (`competitors.toml`), e devolve o corpo pronto do `POST /api/bench/runs`.
+/// (`competitors.toml`), e devolve o corpo pronto do `POST /api/bench/runs` com os dois que iniciam; o terceiro
+/// fica no arquivo.
 ///
 /// # Errors
 ///
@@ -225,7 +243,7 @@ pub fn write_suite(dir: &Path) -> Result<Value, String> {
     let competitors_file = dir.join("competitors.toml");
     write_file(&competitors_file, &competitors)?;
     Ok(json!({
-        "suite": suite, "competitors": COMPETITORS.map(|entry| entry.0), "competitors_file": competitors_file,
+        "suite": suite, "competitors": COMPETITORS[..2].iter().map(|entry| entry.0).collect::<Vec<_>>(), "competitors_file": competitors_file,
         "repos": {"loja": clone}, "env": "clean", "repeat": 1, "parallel": 2, "request_id": "demo-1",
     }))
 }
@@ -238,7 +256,8 @@ pub fn cli(args: &[String]) -> ExitCode {
         return ExitCode::from(2);
     };
     match write_suite(Path::new(dir)) {
-        Ok(body) => {
+        Ok(mut body) => {
+            body["competitors"] = json!(COMPETITORS.map(|entry| entry.0));
             println!("suíte de demonstração em {dir}; comece a rodada com POST /api/bench/runs e este corpo:\n{body}");
             ExitCode::SUCCESS
         }
@@ -280,5 +299,32 @@ mod tests {
         assert!(detail["summary"]["cost_usd"].as_f64().unwrap() > 0.0);
         assert_eq!(detail["cases"][3]["title"], "Mostrar o estoque na vitrine");
         assert!(matches!(feed.finished.unwrap().headline, Some(crate::Headline::Tie { .. })));
+    }
+
+    /// O terceiro agente da demonstração não inicia: os outros terminam, a comparação para esperando por ele e o Tentar
+    /// de novo a leva até o fim.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_third_demo_agent_pauses_and_works_after_a_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut body = write_suite(&dir.path().join("demo")).unwrap();
+        body["competitors"] = json!(["demo-a", NOT_STARTING]);
+        body["cases"] = json!(["DEMO-1"]);
+        body["parallel"] = json!(1);
+        let service = Service::build(dir.path().join("bench"), Some(dir.path().join("work")), FAST, false, Some(dir.path().join("pricing")), Duration::from_millis(50));
+        service.bind(Arc::new(DemoDriver::with_pace(dir.path().join("transcripts"), Duration::from_millis(60))));
+        let service = Arc::new(service);
+        let run_id = service.start(serde_json::from_value::<StartRequest>(body).unwrap()).await.unwrap();
+        let mut feed = service.subscribe();
+        let ended = |phase: Phase| {
+            let run_id = run_id.clone();
+            move |feed: &Feed| feed.finished.as_ref().is_some_and(|end| end.run_id == run_id && end.state == phase)
+        };
+        tokio::time::timeout(Duration::from_secs(120), feed.wait_for(ended(Phase::Interrupted))).await.expect("parou esperando o terceiro").unwrap();
+        let summary = service.run(&run_id).unwrap()["summary"].clone();
+        assert_eq!((&summary["paused"][0]["competitor"], &summary["done"], &summary["failed"]), (&json!(NOT_STARTING), &json!(1), &json!(0)), "{summary}");
+        service.retry_competitor(&run_id, NOT_STARTING).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(120), feed.wait_for(ended(Phase::Done))).await.expect("terminou depois do Tentar de novo").unwrap();
+        let summary = service.run(&run_id).unwrap()["summary"].clone();
+        assert_eq!((&summary["paused"], &summary["done"], &summary["total"]), (&json!([]), &json!(2), &json!(2)), "{summary}");
     }
 }

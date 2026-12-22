@@ -78,6 +78,14 @@ test('Codex espera o fechamento nativo e abre o destino uma única vez', async (
   expect(boundary.push).toHaveBeenCalledExactlyOnceWith('/s/own/conversation/files');
 });
 
+test('conversa só para acompanhar: o menu não traz nada que mexa na sessão', async () => {
+  const { container } = await render(own.id, false, 'conversation', 'claude', { watchOnly: true, temPergunta: true });
+  expect(container.querySelector(`[aria-label="${m.arq_aba()}"]`)).not.toBeNull();
+  for (const label of [m.bastao_menu(), m.par_titulo(), m.compartilhar_menu(), m.askq_sua_resposta(), m.sessao_git(), m.term_titulo()]) {
+    expect(container.querySelector(`[aria-label="${label}"]`), label).toBeNull();
+  }
+});
+
 test('dispensar o menu sem escolher uma ação não abre outro destino', async () => {
   const { onClose, finishDismiss } = await render(own.id, false, 'conversation', 'codex');
   await finishDismiss();

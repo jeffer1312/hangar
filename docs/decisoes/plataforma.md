@@ -72,6 +72,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   lista em "Última rodada". O transcript que aparece depois da abertura vai para `events.jsonl` (`transcript_found`).
   Tirar teste com a última rodada da suíte por terminar (anda, para, ou interrompida ou parada com execução sem
   registro) é 409 `bench_case_run_unfinished`. Os registros da rodada são lidos fora do laço do servidor.
+  Agente que não inicia não leva nota zero: a execução volta para a fila e, na segunda falha seguida, só ele fica
+  pausado (`paused`, com o motivo) enquanto os outros seguem. `POST …/competitors/{id}/retry` o devolve à fila e
+  `…/drop` segue sem ele (`dropped`): quem saiu não entra no par do veredito enquanto sobrarem dois que ficaram.
   [Motivo](#a-rodada-da-bancada-é-do-servidor-20122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
   uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da

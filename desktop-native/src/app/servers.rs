@@ -232,6 +232,7 @@ impl Hangar {
         let same = |list: &RemoteList, sessions: &[SessionInfo]| list.loaded && list.error.is_none() && list.sessions == sessions;
         match update {
             RemoteUpdate::Sessions(Ok(sessions)) => {
+                let sessions = self.settings_ui.bench.split_sessions(&key, sessions).0;
                 changed = !same(list, &sessions);
                 gone = left_list(&list.sessions, &sessions);
                 list.sessions = sessions; list.loaded = true; list.error = None; list.unreachable = false;
@@ -268,6 +269,7 @@ impl Hangar {
                 let applied = match frame.event.as_str() {
                     "sessions" => match serde_json::from_value::<Vec<SessionInfo>>(frame.data) {
                         Ok(sessions) => {
+                            let sessions = self.settings_ui.bench.split_sessions(&key, sessions).0;
                             changed = !same(list, &sessions);
                             gone = left_list(&list.sessions, &sessions);
                             list.sessions = sessions; list.loaded = true; list.error = None; true
@@ -424,7 +426,7 @@ impl Hangar {
     /// Troca o servidor ativo sem diálogo, como o `selectServer` do web. A sessão aberta continua aberta, na máquina dela.
     pub(super) fn activate_server(&mut self, entry: ServerEntry, window: &mut Window, cx: &mut Context<Self>) {
         let target = norm(&entry.address);
-        self.ready_sessions = self.remote.get(&target).filter(|l| l.loaded).map(|l| l.sessions.clone());
+        self.ready_sessions = self.remote.get(&target).filter(|l| l.loaded).map(|l| self.settings_ui.bench.join_sessions(&target, l.sessions.clone()));
         let draft = self.selected.is_none().then(|| self.composer.read(cx).value().to_string()).filter(|d| !d.is_empty());
         self.address.update(cx, |input, cx| input.set_value(entry.address, window, cx));
         self.token.update(cx, |input, cx| input.set_value(entry.token, window, cx));

@@ -62,7 +62,12 @@ export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header
     const own = new Set(servers.filter((s) => !s.invite).map((s) => s.id));
     return rows.filter((r) => own.has(r.serverId));
   }, [rows, servers]);
-  const list = useMemo(() => mergeConversations(live, closedByServer), [live, closedByServer]);
+  const list = useMemo(() => {
+    // A da bancada entra na junção, para a entrada dela no arquivo não aparecer como fechada, e sai depois.
+    const bench = new Set(live.filter((r) => r.bench_env).map((r) => pickKey(r.serverId, r.name)));
+    const merged = mergeConversations(live, closedByServer);
+    return bench.size ? merged.filter((r) => r.kind !== 'live' || !bench.has(pickKey(r.serverId, r.name))) : merged;
+  }, [live, closedByServer]);
   // Grupo de cada conversa viva: etiqueta sempre, cor com "Cor por grupo" (o que o modo Conversas recebe da lista).
   const groupColors = useRowOptions((s) => s.options.group_colors);
 

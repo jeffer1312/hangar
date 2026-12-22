@@ -271,6 +271,11 @@ impl QuotaLine {
     }
     /// O uso da conta: a janela geral mais cheia, com a que já virou valendo zero (o `accountUsedPct` do core).
     pub(in crate::app) fn used(&self, now: f64) -> Option<f64> { hangar_quota_priority::usage(&self.priority_windows(), now) }
+    /// A janela da semana: o uso e a volta dela, quando a leitura os traz.
+    pub(in crate::app) fn week(&self, now: f64) -> Option<(f64, Option<f64>)> {
+        if self.state != "lida" { return None; }
+        self.windows().find(|(w, _)| w.label == "7d").map(|(w, pct)| if w.reset_ts.is_some_and(|r| r <= now) { (0., None) } else { (pct, w.reset_ts) })
+    }
     /// "5h 42% · 7d 18%", vazio sem leitura (`resumoCota`).
     fn summary(&self) -> String {
         if self.state != "lida" { return String::new(); }
@@ -281,7 +286,7 @@ impl QuotaLine {
 /// Cota lida com a janela geral (sessão `5h` ou semana `7d`) cheia e ainda não renovada: `Some` com a volta, a da última
 /// janela cheia (com duas, só volta quando as duas voltarem). Janela por modelo, leitura que não é `lida` ou janela cuja
 /// volta já passou não bloqueiam: a leitura é de antes da renovação.
-pub(super) fn exhausted(quota: &QuotaLine, now: f64) -> Option<Option<f64>> {
+pub(in crate::app) fn exhausted(quota: &QuotaLine, now: f64) -> Option<Option<f64>> {
     if quota.state != "lida" { return None; }
     let full: Vec<&QuotaWindow> = quota.windows()
         .filter(|(w, pct)| matches!(w.label.as_str(), "5h" | "7d") && *pct >= 100. && w.reset_ts.is_none_or(|r| r > now))

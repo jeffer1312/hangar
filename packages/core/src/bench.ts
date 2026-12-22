@@ -1,26 +1,39 @@
-// Bancada de agentes (`/api/bench`, só do dono) no celular, que só acompanha: leitura tolerante das respostas e do
-// evento `bench` da lista, e as frases do veredito e do andamento, as mesmas do desktop nativo (bench_page).
+// Bancada de agentes (`/api/bench`, só do dono) no celular, que acompanha, para e decide sobre o agente pausado: leitura
+// tolerante das respostas e do evento `bench` da lista, e as frases do veredito e do andamento.
 import { apiFetchForServer } from './api';
-import { localeAtual } from './i18n';
+import { intlLocale, localeAtual } from './i18n';
 import type { Server } from './servers';
 import * as m from './paraglide/messages';
 
 export type BenchRunState = 'running' | 'stopping' | 'interrupted' | 'stopped' | 'done' | 'unknown';
 export type BenchVerdictKind = 'tie' | 'exact' | 'win' | 'none';
 export type BenchExecState = 'queue' | 'running' | 'done' | 'failed' | 'unknown';
-export type BenchCategory = 'all' | 'front' | 'back';
 
-export interface BenchCompetitor { id: string; name: string }
-export interface BenchRunning { exec_id: string; case: string; competitor: string; since_ts: number | null }
+/** `harness`, `effort` e `mean_pct` faltam em rodada ou servidor antigo. */
+export interface BenchCompetitor { id: string; name: string; harness: string | null; effort: string | null; mean_pct?: number | null }
+/** `session`: a conversa aberta agora para a tarefa. */
+export interface BenchRunning { exec_id: string; case: string; competitor: string; since_ts: number | null; session: string | null }
+/** Agente que não conseguiu iniciar: as tarefas dele esperam o dono decidir e não viram nota zero. */
+export interface BenchPaused { competitor: string; reason: string; since_ts: number | null }
 export interface BenchRunSummary {
   run_id: string; created_ts: number; suite_name: string; suite_path: string; state: BenchRunState;
+  /** `done` conta tudo que terminou, com ou sem nota; `failed` é a parte dele sem nota. */
   total: number; done: number; failed: number; running: BenchRunning[]; cost_usd: number; estimate_usd: number | null;
+  /** Parte do gasto não tem preço conhecido: `cost_usd` é o mínimo. */
+  cost_partial?: boolean;
   competitors: BenchCompetitor[]; cases: number; env: string; error: string | null;
+  paused: BenchPaused[];
+  /** Agentes que o dono tirou no meio: o que já fizeram continua valendo. */
+  dropped: string[];
+  /** Parada pelo teto de gasto: só o Continuar do desktop, com teto novo, a faz andar. */
+  capped: boolean;
+  /** `undefined`: o servidor não manda o veredito no resumo; `null`: ainda sem base para comparar. */
+  verdict?: BenchVerdict | null;
 }
 export interface BenchSuite { path: string; name: string; cases: number; front: number; back: number }
 export interface BenchOverview {
   active: BenchRunSummary | null;
-  /** A interrompida que nenhuma rodada seguiu, com o motivo; o Continuar é do desktop. */
+  /** A interrompida que nenhuma rodada seguiu, com o motivo; o Continuar é do desktop, menos quando ela só espera um agente pausado. */
   interrupted: BenchRunSummary | null;
   runs: BenchRunSummary[]; suites: BenchSuite[];
 }
@@ -67,17 +80,20 @@ const oneOf = <T extends string>(v: unknown, options: readonly T[], fallback: T)
 const RUN_STATES = ['running', 'stopping', 'interrupted', 'stopped', 'done'] as const;
 const EXEC_STATES = ['queue', 'running', 'done', 'failed'] as const;
 
-/** Ainda é a rodada ativa do servidor: andando ou parando. A interrompida espera o Continuar do desktop. */
+/** Ainda é a rodada ativa do servidor: andando ou parando. A interrompida espera o dono. */
 export const benchRunActive = (state: BenchRunState) => state === 'running' || state === 'stopping';
 
 function summary(o: Obj): BenchRunSummary {
   return {
     run_id: str(o.run_id), created_ts: num(o.created_ts) ?? 0, suite_name: str(o.suite_name), suite_path: str(o.suite_path),
     state: oneOf(o.state, RUN_STATES, 'unknown'), total: count(o.total), done: count(o.done), failed: count(o.failed),
-    running: list(o.running, (r) => ({ exec_id: str(r.exec_id), case: str(r.case), competitor: str(r.competitor), since_ts: num(r.since_ts) })),
-    cost_usd: num(o.cost_usd) ?? 0, estimate_usd: num(o.estimate_usd),
-    competitors: list(o.competitors, (c) => ({ id: str(c.id), name: str(c.name) })),
+    running: list(o.running, (r) => ({ exec_id: str(r.exec_id), case: str(r.case), competitor: str(r.competitor), since_ts: num(r.since_ts), session: str(r.session) || null })),
+    cost_usd: num(o.cost_usd) ?? 0, cost_partial: o.cost_partial === true, estimate_usd: num(o.estimate_usd),
+    competitors: list(o.competitors, (c) => ({ id: str(c.id), name: str(c.name), harness: str(c.harness) || null, effort: str(c.effort) || null, ...('mean_pct' in c ? { mean_pct: num(c.mean_pct) } : {}) })),
     cases: count(o.cases), env: str(o.env), error: textOrJson(o.error),
+    paused: list(o.paused, (p) => ({ competitor: str(p.competitor), reason: str(p.reason), since_ts: num(p.since_ts) })).filter((p) => p.competitor),
+    dropped: strs(o.dropped), capped: o.capped === true,
+    ...('verdict' in o ? { verdict: verdict(o.verdict) } : {}),
   };
 }
 const optionalSummary = (v: unknown) => (isObj(v) ? summary(v) : null);
@@ -166,7 +182,16 @@ export const getBenchSuiteCases = (server: Server, suite: string) =>
 export const getBenchCase = (server: Server, suite: string, id: string) =>
   apiFetchForServer<unknown>(server, `${BASE}/suites/case?${query({ suite, case: id })}`).then(parseBenchCaseDetail);
 
-// ── Números e frases, como `result.rs` e `live.rs` do nativo.
+const post = (server: Server, path: string) => apiFetchForServer<unknown>(server, `${BASE}/runs/${path}`, { method: 'POST' }, SLOW_MS).then(() => undefined);
+export const stopBenchRun = (server: Server, runId: string) => post(server, `${encodeURIComponent(runId)}/stop`);
+/** Tira a pausa do agente: as tarefas dele voltam à fila. */
+export const retryBenchCompetitor = (server: Server, runId: string, competitor: string) =>
+  post(server, `${encodeURIComponent(runId)}/competitors/${encodeURIComponent(competitor)}/retry`);
+/** Segue sem o agente: o que ele não fez sai do total, o que já fez continua valendo. */
+export const dropBenchCompetitor = (server: Server, runId: string, competitor: string) =>
+  post(server, `${encodeURIComponent(runId)}/competitors/${encodeURIComponent(competitor)}/drop`);
+
+// ── Números e frases.
 
 function decimal(value: number, places: number): string {
   const text = value.toFixed(places);
@@ -194,99 +219,108 @@ export function benchCompetitorName(run: Pick<BenchRunSummary, 'competitors'>, i
   return found ? found.name || found.id : id;
 }
 
-export interface BenchChip { text: string; warn: boolean }
-export interface BenchVerdictText { pill: string; win: boolean; head: string; body: string; trust: string; chips: BenchChip[] }
+/** "1 tarefa" ou "12 tarefas". */
+export const benchTasks = (n: number) => (n === 1 ? m.bench_mobile_task_one() : m.bench_mobile_task_many({ n: String(n) }));
+/** "1 de 36 pronta" ou "2 de 36 prontas". */
+export const benchReady = (done: number, total: number) => {
+  const params = { feitas: String(done), total: String(total) };
+  return done === 1 ? m.bench_mobile_ready_one(params) : m.bench_mobile_ready_many(params);
+};
+const EFFORTS = new Map<string, () => string>(Object.entries({
+  low: m.reasoning_level_low, medium: m.reasoning_level_medium, high: m.reasoning_level_high,
+  xhigh: m.reasoning_level_xhigh, max: m.reasoning_level_max, ultra: m.reasoning_level_ultra,
+}));
+/** "esforço alto"; nível desconhecido sai como veio. */
+export const benchEffort = (level: string | null) => (level ? m.bench_mobile_effort({ nivel: EFFORTS.get(level)?.().toLowerCase() ?? level }) : '');
 
-const SCOPE: Record<BenchCategory, () => string> = { all: () => '', front: m.native_bench_scope_front, back: m.native_bench_scope_back };
-
-/** A frase do veredito. Vitória só quando o servidor diz `win`; empate diz que não dá para saber quem é melhor. */
-export function benchVerdictText(v: BenchVerdict, name: (id: string) => string, category: BenchCategory = 'all'): BenchVerdictText {
-  const [a, b] = [name(v.a), name(v.b)];
-  const recorte = SCOPE[category]();
-  const n = String(v.n_paired);
-  const [pa, pb] = [benchPct(v.mean_a), benchPct(v.mean_b)];
-  // O servidor decide a vitória antes de arredondar a diferença e põe o vencedor em `a`: `diff` 0 ainda é vitória.
-  const win = v.kind === 'win';
-  const scores = { a, b, nota_a: pa, nota_b: pb, recorte };
-  let pill: string; let head: string; let body: string; let trust: string;
-  if (v.kind === 'none') {
-    [pill, head, body, trust] = [m.native_bench_pill_none(), m.native_bench_verdict_none_head(), m.native_bench_verdict_none_body({ recorte }), m.native_bench_trust_none()];
-  } else if (v.kind === 'exact') {
-    [pill, head, body, trust] = [m.native_bench_pill_tie(), m.native_bench_verdict_exact_head(),
-      m.native_bench_verdict_exact_body({ a, b, n, recorte, nota: pa }), m.native_bench_trust_exact({ n })];
-  } else if (win) {
-    [pill, head, body, trust] = [m.native_bench_pill_win(), m.native_bench_verdict_win_head({ nome: v.diff < 0 ? b : a }),
-      m.native_bench_verdict_scores(scores), m.native_bench_trust_win()];
-  } else {
-    // Com menos de dois casos comparados o servidor não calcula margem.
-    trust = v.n_paired < 2 ? m.native_bench_trust_tie_few({ n }) : m.native_bench_trust_tie({ margem: benchPoints(v.margin) });
-    if (v.differ === 1) trust += ` ${m.native_bench_trust_differ_one()}`;
-    else if (v.differ > 1) trust += ` ${m.native_bench_trust_differ_many({ n: String(v.differ) })}`;
-    [pill, head, body] = [m.native_bench_pill_tie(), m.native_bench_verdict_tie_head(), m.native_bench_verdict_scores_tie(scores)];
-  }
-  if (v.kind !== 'none') {
-    // O servidor manda o custo somado no recorte; a frase compara por caso.
-    const perCase = (cost: number | null, total: number) => (cost !== null && cost > 0 ? (total > 0 ? cost / total : cost) : null);
-    const [ca, cb] = [perCase(v.cost_a, v.total_a), perCase(v.cost_b, v.total_b)];
-    if (ca !== null && cb !== null && ca !== cb) {
-      const [nome, low, high]: [string, number, number] = ca < cb ? [a, ca, cb] : [b, cb, ca];
-      const ratio = low / high;
-      const less = Math.round((1 - ratio) * 100);
-      const pairs = { nome, barato: benchUsd(low), caro: benchUsd(high), n: String(less) };
-      if (ratio <= 0.56) body += ` ${m.native_bench_verdict_cost_half(pairs)}`;
-      else if (less >= 1) body += ` ${m.native_bench_verdict_cost_less(pairs)}`;
-    }
-    const [ta, tb] = [v.time_a, v.time_b];
-    if (ta !== null && ta > 0 && tb !== null && tb > 0 && Math.abs(ta - tb) / Math.max(ta, tb) >= 0.1) {
-      const [nome, quick, slow]: [string, number, number] = ta < tb ? [a, ta, tb] : [b, tb, ta];
-      body += ` ${m.native_bench_verdict_time({ nome, rapido: benchMinutes(quick), lento: benchMinutes(slow) })}`;
-    }
-  }
-  const chips: BenchChip[] = [];
-  if (v.kind === 'exact') chips.push({ text: m.native_bench_chip_zero({ n }), warn: false });
-  else if (v.kind !== 'none' && v.n_paired >= 2) {
-    // O número escrito decide o plural: "0 pontos", "1 ponto", "2,5 pontos".
-    const params = { d: benchPoints(Math.abs(v.diff)), n, m: benchPoints(v.margin) };
-    chips.push({ text: params.d === '1' ? m.native_bench_chip_margin_one(params) : m.native_bench_chip_margin_many(params), warn: false });
-  }
-  if (v.kind !== 'none') chips.push({ text: m.native_bench_chip_same({ igual: String(Math.max(0, v.n_paired - v.differ)), n }), warn: false });
-  for (const [nome, graded, total] of [[a, v.graded_a, v.total_a], [b, v.graded_b, v.total_b]] as const) {
-    const missing = Math.max(0, total - graded);
-    if (missing === 0) continue;
-    const params = { nome, k: String(missing), n: String(graded) };
-    chips.push({ text: missing === 1 ? m.native_bench_chip_ungraded_one(params) : m.native_bench_chip_ungraded_many(params), warn: true });
-  }
-  return { pill, win, head, body, trust, chips };
+/** Hoje, só a hora; noutro dia, dia, mês e hora. */
+export function benchWhen(ts: number, now = new Date()): string {
+  const at = new Date(ts * 1000);
+  const time = at.toLocaleTimeString(intlLocale(), { hour: '2-digit', minute: '2-digit' });
+  if (at.toDateString() === now.toDateString()) return m.bench_mobile_today({ hora: time });
+  return `${at.toLocaleDateString(intlLocale(), { day: '2-digit', month: '2-digit' })} ${time}`;
 }
 
-/** O veredito numa linha, para a lista: "Empate" e as duas notas. */
-export function benchVerdictLine(v: BenchVerdict, name: (id: string) => string): { title: string; detail: string | null } {
-  const [a, b] = [name(v.a), name(v.b)];
-  const detail = v.kind === 'none' ? null : m.bench_mobile_line_scores({ a, b, nota_a: benchPct(v.mean_a), nota_b: benchPct(v.mean_b) });
-  if (v.kind === 'win') return { title: m.bench_mobile_line_win({ nome: v.diff < 0 ? b : a }), detail };
-  if (v.kind === 'exact') return { title: m.bench_mobile_line_exact(), detail };
-  if (v.kind === 'none') return { title: m.bench_mobile_line_none(), detail };
-  return { title: m.bench_mobile_line_tie(), detail };
+/** "Beta custou metade." e "Alfa terminou antes.": só o que é claro o bastante para dizer. */
+function advantages(v: BenchVerdict, name: (id: string) => string): { cost: string | null; time: string | null } {
+  // O servidor manda o custo somado; a frase compara por tarefa.
+  const perTask = (cost: number | null, total: number) => (cost !== null && cost > 0 ? (total > 0 ? cost / total : cost) : null);
+  const [ca, cb] = [perTask(v.cost_a, v.total_a), perTask(v.cost_b, v.total_b)];
+  let cost: string | null = null;
+  if (ca !== null && cb !== null && ca !== cb) {
+    const nome = name(ca < cb ? v.a : v.b);
+    const ratio = Math.min(ca, cb) / Math.max(ca, cb);
+    const less = Math.round((1 - ratio) * 100);
+    if (ratio >= 0.44 && ratio <= 0.56) cost = m.bench_mobile_verdict_half({ nome });
+    else if (less >= 1) cost = m.bench_mobile_verdict_less({ nome, n: String(less) });
+  }
+  const [ta, tb] = [v.time_a, v.time_b];
+  const sooner = ta !== null && ta > 0 && tb !== null && tb > 0 && Math.abs(ta - tb) / Math.max(ta, tb) >= 0.1;
+  return { cost, time: sooner ? m.bench_mobile_verdict_sooner({ nome: name(ta < tb ? v.a : v.b) }) : null };
+}
+
+const winner = (v: BenchVerdict) => (v.diff < 0 ? v.b : v.a);
+
+export interface BenchVerdictText { win: boolean; head: string; why: string[] }
+
+/** A frase do veredito e o porquê. Vitória só quando o servidor diz `win`; empate nunca nomeia quem foi melhor.
+ *  `agents`: com mais de dois, o porquê diz quais dois foram comparados. */
+export function benchVerdictText(v: BenchVerdict, name: (id: string) => string, agents = 2): BenchVerdictText {
+  // O servidor decide a vitória antes de arredondar a diferença e põe o vencedor em `a`: `diff` 0 ainda é vitória.
+  const win = v.kind === 'win';
+  if (v.kind === 'none') return { win, head: m.bench_mobile_verdict_none(), why: [m.bench_mobile_why_none()] };
+  const tasks = benchTasks(v.n_paired);
+  const { cost, time } = advantages(v, name);
+  const head = [win ? m.bench_mobile_line_win({ nome: name(winner(v)) }) + '.' : m.bench_mobile_verdict_tie(), cost, time].filter(Boolean).join(' ');
+  const why: string[] = [];
+  if (agents > 2) why.push(m.bench_mobile_why_pair({ a: name(v.a), b: name(v.b) }));
+  // O número escrito decide o plural: "0 pontos", "1 ponto", "2,5 pontos".
+  const n = benchPoints(Math.abs(v.diff));
+  const points = n === '1' ? m.bench_mobile_points_one() : m.bench_mobile_points_many({ n });
+  if (v.kind === 'exact') why.push(m.bench_mobile_why_exact({ tasks }));
+  else if (!win) why.push(v.n_paired < 2 ? m.bench_mobile_why_few({ tasks }) : m.bench_mobile_why_tie({ points, tasks }));
+  else if (n !== '0') why.push(m.bench_mobile_why_win({ points, tasks }));
+  for (const [id, missing] of [[v.a, v.total_a - v.graded_a], [v.b, v.total_b - v.graded_b]] as const) {
+    if (missing > 0) why.push(m.bench_mobile_why_ungraded({ nome: name(id), tasks: benchTasks(missing) }));
+  }
+  return { win, head, why };
+}
+
+/** O resultado numa linha, para a lista de comparações; `null` quando o servidor não manda o veredito no resumo. */
+export function benchRunLine(run: BenchRunSummary): { title: string; detail: string | null } | null {
+  if (run.state === 'stopped') return { title: m.bench_mobile_stopped(), detail: benchReady(run.done, run.total) };
+  if (run.competitors.length === 1) {
+    const mean = run.competitors[0].mean_pct;
+    if (mean === undefined) return null;
+    return { title: mean === null ? m.bench_mobile_no_grade() : benchPct(mean), detail: m.bench_mobile_alone() };
+  }
+  const v = run.verdict;
+  if (v === undefined) return null;
+  if (!v || v.kind === 'none') return { title: m.bench_mobile_line_none(), detail: null };
+  const name = (id: string) => benchCompetitorName(run, id);
+  const scores = m.bench_mobile_line_scores({ a: name(v.a), b: name(v.b), nota_a: benchPct(v.mean_a), nota_b: benchPct(v.mean_b) });
+  const { cost } = advantages(v, name);
+  return { title: v.kind === 'win' ? m.bench_mobile_line_win({ nome: name(winner(v)) }) : m.bench_mobile_line_tie(), detail: cost ? `${scores}. ${cost}` : scores };
 }
 
 /** A nota da execução que terminou com nota; a que caiu não tem. */
 const graded = (e: BenchExec) => (e.state === 'done' ? e.pct : null);
 const mean = (values: number[]) => (values.length ? values.reduce((s, v) => s + v, 0) / values.length : null);
-/** A nota das repetições como o servidor: somada em décimos inteiros e arredondada a uma casa, para o caso que ele dá
- * por igual não aparecer em "Diferenças". */
+/** A nota das repetições como o servidor: somada em décimos inteiros e arredondada a uma casa, para a tarefa
+ * que ele dá por igual não aparecer entre as diferentes. */
 const meanTenths = (values: number[]) => {
   const tenths = mean(values.map((v) => Math.round(v * 10)));
   return tenths === null ? null : Math.round(tenths) / 10;
 };
 
-/** Os competidores da rodada na ordem dela; sem a lista, na ordem em que aparecem nas execuções. */
+/** Os agentes da rodada na ordem dela; sem a lista, na ordem em que aparecem nas execuções. */
 export function benchCompetitorIds(detail: BenchRunDetail): string[] {
   const ids = detail.summary.competitors.map((c) => c.id);
   for (const e of detail.execs) if (!ids.includes(e.competitor)) ids.push(e.competitor);
   return ids;
 }
 
-/** As repetições de um competidor num caso numa célula só, como o relatório do servidor: a nota é a média das que têm
+/** As repetições de um agente numa tarefa numa célula só, como o relatório do servidor: a nota é a média das que têm
  * nota, as regressões a maior, o custo a soma e o tempo a média. Uma execução só fica como veio. */
 export function benchMergedExec(detail: BenchRunDetail, kase: string, competitor: string): BenchExec | null {
   const runs = detail.execs.filter((e) => e.case === kase && e.competitor === competitor);
@@ -304,8 +338,8 @@ export function benchMergedExec(detail: BenchRunDetail, kase: string, competitor
 
 export interface BenchCompetitorCard { id: string; mean: number | null; graded: number; execs: number; cost: number | null; time: number | null }
 
-/** Um cartão por competidor: nota média, custo e tempo por caso e quantos casos tiveram nota; as repetições de um caso
- * contam juntas. */
+/** Um cartão por agente: nota média, custo e tempo por tarefa e quantas tiveram nota; as repetições de uma tarefa contam
+ * juntas. */
 export function benchCompetitorCards(detail: BenchRunDetail): BenchCompetitorCard[] {
   const cases = [...new Set(detail.execs.map((e) => e.case))];
   return benchCompetitorIds(detail).map((id) => {
@@ -319,33 +353,58 @@ export function benchCompetitorCards(detail: BenchRunDetail): BenchCompetitorCar
   });
 }
 
-export interface BenchCaseRow { info: BenchCaseInfo; cells: (BenchExec | null)[]; differs: boolean; suspect: boolean }
+export interface BenchCaseRow { info: BenchCaseInfo; cells: (BenchExec | null)[]; suspect: boolean }
+/** `none`: ninguém teve nota ou só um dos agentes chegou a fazer. */
+export interface BenchCaseGroups { differ: BenchCaseRow[]; same: BenchCaseRow[]; none: BenchCaseRow[] }
 
-/** Os casos com a nota de cada competidor: primeiro os que diferem entre os dois primeiros, depois os sem nota, por fim os iguais. */
-export function benchCaseRows(detail: BenchRunDetail, ids: string[]): BenchCaseRow[] {
+/** As tarefas com a nota de cada agente, separadas entre as que ficaram diferentes e as iguais. Tarefa em que um teve nota
+ *  e outro caiu conta como diferente; a que um agente nem chegou a fazer não entra na conta por ele. */
+export function benchCaseGroups(detail: BenchRunDetail, ids: string[]): BenchCaseGroups {
   const cases = [...detail.cases];
   for (const e of detail.execs) if (!cases.some((c) => c.case === e.case)) cases.push({ case: e.case, title: '', repo: '', category: null });
-  const rows = cases.map((info) => {
-    const cells = ids.map((id) => benchMergedExec(detail, info.case, id));
-    const [x, y] = [cells[0] ? graded(cells[0]) : null, cells[1] ? graded(cells[1]) : null];
-    const order = x !== null && y !== null ? (x === y ? 2 : 0) : 1;
-    return { order, row: { info, cells, differs: order !== 2, suspect: detail.suspect.includes(info.case) } };
-  });
-  rows.sort((p, q) => p.order - q.order || (p.row.info.case < q.row.info.case ? -1 : p.row.info.case > q.row.info.case ? 1 : 0));
-  return rows.map((r) => r.row);
+  const groups: BenchCaseGroups = { differ: [], same: [], none: [] };
+  // Dentro das diferentes, primeiro as que têm nota de todos.
+  const dropped: BenchCaseRow[] = [];
+  for (const info of cases.sort((p, q) => (p.case < q.case ? -1 : p.case > q.case ? 1 : 0))) {
+    const row = { info, cells: ids.map((id) => benchMergedExec(detail, info.case, id)), suspect: detail.suspect.includes(info.case) };
+    const finished = row.cells.filter((e): e is BenchExec => !!e && (e.state === 'done' || e.state === 'failed'));
+    const grades = finished.map(graded).filter((pct): pct is number => pct !== null);
+    if (finished.length < 2 || !grades.length) groups.none.push(row);
+    else if (grades.length < finished.length) dropped.push(row);
+    else (grades.every((pct) => pct === grades[0]) ? groups.same : groups.differ).push(row);
+  }
+  groups.differ.push(...dropped);
+  return groups;
 }
 
-export interface BenchLiveText { finished: number; total: number; progress: number; line: string; spent: string; failed: string | null }
+/** Segundos que faltam: o tempo médio das que terminaram vezes o que resta, dividido por quem trabalha ao mesmo tempo. O
+ *  relógio desde o começo não serve, porque conta o tempo em que a comparação ficou parada. `null` sem o que medir. */
+export function benchTimeLeft(run: BenchRunSummary, execs: BenchExec[], nowSeconds: number): number | null {
+  const took = execs.flatMap((e) => (e.state === 'done' && e.agent_s !== null ? [e.agent_s] : []));
+  const each = mean(took);
+  if (run.state !== 'running' || each === null || !run.running.length) return null;
+  // As de quem saiu o servidor já tirou do total.
+  const waits = (id: string) => run.paused.some((p) => p.competitor === id);
+  const held = execs.filter((e) => e.state === 'queue' && waits(e.competitor)).length;
+  const queued = Math.max(0, run.total - run.done - run.running.length - held);
+  const working = run.running.reduce((sum, r) => sum + Math.max(0, each - (r.since_ts === null ? 0 : nowSeconds - r.since_ts)), 0);
+  return (queued * each + working) / run.running.length;
+}
 
-/** O andamento em poucas linhas: "13 de 24 · 50 min", o gasto contra o previsto e a execução que caiu. */
-export function benchLiveText(run: BenchRunSummary, nowSeconds: number): BenchLiveText {
-  const finished = run.done + run.failed;
+export interface BenchLiveText { done: number; total: number; progress: number; ready: string; left: string | null; spent: string; failed: string | null }
+
+/** O andamento em poucas linhas: "13 de 24 prontas", o que falta, o gasto contra o previsto e o que ficou sem nota. */
+export function benchLiveText(run: BenchRunSummary, execs: BenchExec[], nowSeconds: number): BenchLiveText {
   const estimate = run.estimate_usd !== null && run.estimate_usd >= 0.005 ? run.estimate_usd : null;
+  const left = benchTimeLeft(run, execs, nowSeconds);
+  const known = benchUsd(run.cost_usd);
+  const spent = run.cost_partial ? m.bench_mobile_cost_at_least({ valor: known }) : known;
   return {
-    finished, total: run.total, progress: run.total > 0 ? Math.min(1, finished / run.total) : 0,
-    line: m.bench_mobile_progress({ feitas: String(finished), total: String(run.total), tempo: benchElapsed(nowSeconds - run.created_ts) }),
-    spent: estimate === null ? m.bench_mobile_spent_only({ gasto: benchUsd(run.cost_usd) })
-      : m.bench_mobile_spent({ gasto: benchUsd(run.cost_usd), previsto: benchUsd(estimate) }),
-    failed: run.failed === 0 ? null : run.failed === 1 ? m.native_bench_live_failed_one() : m.native_bench_live_failed_many({ n: String(run.failed) }),
+    done: run.done, total: run.total, progress: run.total > 0 ? Math.min(1, run.done / run.total) : 0,
+    ready: benchReady(run.done, run.total),
+    left: left === null ? null : left < 60 ? m.bench_mobile_left_under_min() : m.bench_mobile_left({ tempo: benchElapsed(left) }),
+    spent: estimate === null ? m.bench_mobile_spent_only({ gasto: spent })
+      : m.bench_mobile_spent({ gasto: spent, previsto: benchUsd(estimate) }),
+    failed: run.failed === 0 ? null : run.failed === 1 ? m.bench_mobile_failed_one() : m.bench_mobile_failed_many({ n: String(run.failed) }),
   };
 }

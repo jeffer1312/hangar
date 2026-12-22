@@ -25,6 +25,7 @@ import { useTourAnchor } from '../src/features/tour/TourAnchor';
 import { reportTourAction } from '../src/features/tour/anchors';
 import { useServers } from '../src/stores/servers';
 import { useSessions } from '../src/stores/sessions';
+import { listedRows } from '../src/features/bench/listedSessions';
 import { useAparencia, type HomeScreen } from '../src/stores/aparencia';
 
 export default function Index() {
@@ -37,7 +38,7 @@ export default function Index() {
   // "Ver sessões ocultas" da página Sessões: a lista precisa estar à vista, com a seção já aberta.
   const hidden = Array.isArray(params.hidden) ? params.hidden[0] : params.hidden;
   const activeId = useServers((s) => s.activeId);
-  const count = useSessions((s) => s.rows.filter((row) => row.state !== 'dead' || isFallenSession(row)).length);
+  const count = useSessions((s) => listedRows(s.rows).filter((row) => row.state !== 'dead' || isFallenSession(row)).length);
   // O contador lê a lista também com a gaveta fechada e a tela de nova conversa à frente.
   useEffect(() => useSessions.getState().retain(), []);
   const { theme } = useUnistyles();
