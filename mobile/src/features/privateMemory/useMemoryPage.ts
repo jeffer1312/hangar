@@ -151,5 +151,8 @@ export function useDreamRuns(dreamer: Server | null) {
       .then((data) => { if (id === seq.current) setRuns(data.runs); }, () => { if (id === seq.current) setRuns(null); });
   }, [dreamer]);
   useFocusEffect(useCallback(() => { load(); return () => { ++seq.current; }; }, [load]));
-  return { runs, reload: load };
+  // Quem espera outra leitura antes de reler não pode voltar à máquina que valia quando o gesto começou.
+  const latest = useRef(load);
+  latest.current = load;
+  return { runs, reload: useCallback(() => latest.current(), []) };
 }
