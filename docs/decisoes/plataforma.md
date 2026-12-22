@@ -1661,7 +1661,13 @@ próximo sufixo. Quando a IA da Memória falha antes, o erro leva `memory_ai:` c
 `refused`, e o app traduz (`dream_memory_ai_*`). `GET /api/dream/status` conta as
 pendentes fora da trava, uma vez por mudança do acervo, com teto de 2 s: `new_sessions` nulo é
 contagem ainda sem número, e `count_error` é a falha só daquele projeto, que faz os apps relerem e fica no
-diário, sem aviso na tela. Faltando a contagem de um
+diário, sem aviso na tela. O registro ilegível de um projeto da noite aparece no detalhe só ele, com
+`dream_record_unreadable`, e não segura o Desfazer dos outros (o Desfazer de um projeto segue tudo ou nada); a nota perdida sai
+só ela do detalhe (`dream_note_unreadable`), e a que caiu numa trava ou no Git volta relendo (`dream_io` com `written`, que o
+da gravação da noite não tem); pasta local com
+nota que não é texto fica fora da rodada (`dream_memory_unreadable`) sem parar o projeto; a que falha por outro motivo é lida
+três vezes e, se continuar, falha só aquele projeto, com os cursores parados. A chamada que não abre fica fora da lista de "Como
+sonhou" e entra na conta `unread`. Faltando a contagem de um
 projeto ligado, os apps releem em 3, 10 e depois a cada 30 s, só com a tela aberta. Configuração ou fuso ilegível
 faz o relógio tentar de novo em 30 min.
 
@@ -8917,6 +8923,12 @@ Na sincronização vale a versão publicada no Git. Antes de a versão, a exclus
 mexer no arquivo, o ilegível é guardado como `<id>.md.unreadable-<hex>` e o editado à mão, diferente do Git,
 como `<id>.md.edited-<hex>`. Nenhum arquivo é movido antes de o lote ser registrado. A versão de um lote já
 registrado cujo número foi ocupado por outra fica em `<id>.md.received-r<revisão>`, e o lote termina.
+O histórico tolerante (`history_view`) devolve as versões boas e, em `unreadable`, as que não abrem. Usam ele a tela, o agente, o
+detalhe da noite, a importação, os dois Desfazer (da noite e da cópia que voltou da camada) e a promoção do Sonho, que olham uma
+revisão certa e recusam, ou criam outra nota, quando é ela que falta. A leitura estrita (`history`) fica para o Sonho conferir se
+uma gravação incerta valeu. O `.hangar-projects.json` que não se interpreta é aproveitado nas entradas boas,
+e só quem vai gravar o copia para o lado, como `.hangar-projects.json.unreadable-<hex>`: recusar a gravação travaria todo projeto novo.
+O original fica no caminho até o novo entrar no lugar dele, para uma queda no meio não deixar a memória sem registro.
 Falha da pasta, do Git ou do índice segue parando o projeto. Camada que falha sai da abertura e da
 busca com `memory_layer_unavailable`, sem parar o projeto.
 
@@ -8990,11 +9002,15 @@ Quem mantém as camadas são os agentes e o Sonho, sem manutenção humana arqui
   `rules/memoria-do-usuario.md` de cada conta escolhida entra na Pessoal, uma nota por seção `## `;
   o `rules/` de uma conta que é link para o de outra só é seguido dentro da home, e cada arquivo
   real é lido uma vez. A cópia que uma importação anterior deixou no projeto fica superada, com link
-  para a nota da camada. Reimportar não duplica.
+  para a nota da camada. Reimportar não duplica. Arquivo que não abre, não é texto ou passa do limite fica fora só ele
+  e volta em `skipped_notes` com o motivo; a pasta inteira só falha (`failed_sources`) sem nenhuma nota boa ou acima do
+  limite de notas. Em qualquer importação, a nota cujo ID no destino guarda algo ilegível também fica fora
+  (`destination_unreadable`): o ID conta como ocupado, também quando só o arquivo vigente está ilegível e o Git ainda tem o
+  texto, e nada é gravado sobre ele nem noutro lugar. O texto colado só sai da tela quando tudo que foi marcado entrou.
 - **Rota do dono:** `POST /api/memory/layer` com `preview`, `import` e `undo`, para trazer um
   pacote OKF ou Markdown (como a exportação do ai-memory) direto numa camada. O agente recebe 403.
   O desfazer apaga o lote da camada e devolve ao projeto as cópias que ele tinha superado, salvo a
-  cópia editada depois da troca.
+  cópia editada depois da troca. Cópia que não volta não segura as outras: sai em `not_restored`, e repetir tenta só ela.
 - **Sonho:** as camadas são revisadas como projetos e ficam ligadas enquanto o Sonho de algum
   projeto estiver, salvo se o dono desligar a camada. A revisão de um projeto recebe o catálogo das
   camadas (até 64 notas e 16 KB, as que mais dividem palavras com o lote primeiro) e pode elevar uma

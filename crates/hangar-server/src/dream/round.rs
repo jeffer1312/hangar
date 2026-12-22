@@ -5,7 +5,7 @@ pub(super) mod private;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
 use hangar_dream::budget::{self, Candidate, Limits, Plan};
@@ -24,6 +24,7 @@ use super::{load_config, load_state, peers, this_machine, Paths, RUNNING};
 use crate::routes::AppState;
 
 const RUNS_KEPT_DAYS: u64 = 30;
+const MEMORY_UNREADABLE: &str = "dream_memory_unreadable";
 pub const USER_MEMORY_PATH: &str = "rules/memoria-do-usuario.md";
 /// O arquivo global de antes e de depois da rodada: o Desfazer só volta se ninguém mexeu depois.
 pub const USER_BEFORE: &str = "memoria-do-usuario.antes.md";
@@ -500,8 +501,10 @@ async fn dream_one(
     for (machine, root) in &places {
         if machine == ctx.me {
             for dir in inventory::memory_dirs(&st.accounts.env.claude_base, ctx.account_dirs, Path::new(root)) {
-                let snap = memory::read(&dir).map_err(|e| format!("dream_memory_unreadable: {e}"))?;
-                snapshots.push((place(machine, root, Some(&dir), snap.files), snap.digest));
+                match read_local(machine, root, &dir).await? {
+                    Ok(read) => snapshots.push(read),
+                    Err(skipped) => unread.push(skipped),
+                }
             }
         } else {
             match peers::memory_get(st, machine, root).await {
@@ -517,7 +520,7 @@ async fn dream_one(
         .iter()
         .position(|(p, _)| p.machine == ctx.me)
         .or_else(|| snapshots.iter().enumerate().max_by_key(|(_, (p, _))| p.before.len()).map(|(i, _)| i))
-        .ok_or("dream_no_memory_place")?;
+        .ok_or_else(|| no_place_error(&unread))?;
     let base = snapshots[base_at].0.before.clone();
     let base_digest = snapshots[base_at].1.clone();
 
@@ -691,6 +694,47 @@ fn place(machine: &str, root: &str, dir: Option<&Path>, files: BTreeMap<String, 
     }
 }
 
+/// Leituras de uma pasta daqui antes de deixar o projeto para a próxima rodada.
+pub(super) const LOCAL_READS: usize = 3;
+const LOCAL_READ_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A memória de uma pasta desta máquina. A que tem nota que não é texto vira lugar sem leitura inteira
+/// (`Ok(Err)`): sem a nota no retrato, a gravação a apagaria. Outra falha pode passar: repete e, se
+/// ficar, falha o projeto, que tenta de novo com os cursores parados.
+pub(super) async fn read_local(machine: &str, root: &str, dir: &Path) -> Result<Result<(PlaceChange, String), PlaceChange>, String> {
+    read_local_with(machine, root, dir, memory::read).await
+}
+
+pub(super) async fn read_local_with(
+    machine: &str,
+    root: &str,
+    dir: &Path,
+    mut read: impl FnMut(&Path) -> std::io::Result<memory::Snapshot>,
+) -> Result<Result<(PlaceChange, String), PlaceChange>, String> {
+    let mut attempt = 1;
+    loop {
+        let error = match read(dir) {
+            Ok(snap) => return Ok(Ok((place(machine, root, Some(dir), snap.files), snap.digest))),
+            Err(error) => error,
+        };
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            tracing::warn!(code = "dream_memory_unreadable", reason = ?error.kind(), "pasta de memória com nota ilegível ficou fora do sonho deste projeto");
+            return Ok(Err(PlaceChange { error: Some(MEMORY_UNREADABLE.into()), ..place(machine, root, Some(dir), BTreeMap::new()) }));
+        }
+        if attempt == LOCAL_READS {
+            tracing::warn!(code = "dream_memory_unreadable", reason = ?error.kind(), "pasta de memória que não abre deixou o projeto para a próxima rodada");
+            return Err(format!("dream_io: {error}"));
+        }
+        attempt += 1;
+        tokio::time::sleep(LOCAL_READ_WAIT).await;
+    }
+}
+
+/// Sem lugar para gravar: a pasta ilegível daqui é a causa quando existe uma.
+pub(super) fn no_place_error(unread: &[PlaceChange]) -> &'static str {
+    if unread.iter().any(|p| p.error.as_deref() == Some(MEMORY_UNREADABLE)) { MEMORY_UNREADABLE } else { "dream_no_memory_place" }
+}
+
 pub(super) fn unread_place(machine: &str, root: &str) -> PlaceChange {
     PlaceChange { error: Some("dream_peer_failed".into()), ..place(machine, root, None, BTreeMap::new()) }
 }
@@ -720,17 +764,95 @@ pub(crate) fn project_name(id: &str) -> &str {
     id.rsplit(['/', ':']).next().unwrap_or(id)
 }
 
-pub(crate) fn load_records(paths: &Paths, run_id: &str) -> Result<Vec<RunRecord>, String> {
+pub(super) const RECORD_UNREADABLE: &str = "dream_record_unreadable";
+
+/// Registro de um projeto que não pôde ser lido. O arquivo fica como está.
+pub(crate) struct BadRecord {
+    stem: String,
+    at: DateTime<Utc>,
+}
+
+impl BadRecord {
+    fn new(path: &Path) -> Self {
+        let at = std::fs::metadata(path).and_then(|m| m.modified()).map_or(DateTime::UNIX_EPOCH, DateTime::<Utc>::from);
+        Self { stem: path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), at }
+    }
+
+    pub(crate) fn is_private(&self) -> bool {
+        self.private_id().is_some()
+    }
+
+    fn private_id(&self) -> Option<String> {
+        let (name, _) = self.stem.rsplit_once('-')?;
+        let id = format!("{}{}", private::PREFIX, name.strip_prefix(&sanitize(private::PREFIX))?);
+        private::project_id(&id).is_some().then_some(id)
+    }
+
+    /// O nome do arquivo traz o ID inteiro na memória privada; na antiga, só o estado diz de quem ele é.
+    pub(crate) fn project(&self, state: &State) -> String {
+        self.private_id()
+            .or_else(|| state.projects.keys().find(|id| project_stem(id) == self.stem).cloned())
+            .unwrap_or_else(|| self.stem.clone())
+    }
+
+    /// O que a tela mostra no lugar dele: o projeto sem nada gravado e o motivo.
+    pub(crate) fn shown(&self, run_id: &str, me: &str, state: &State) -> RunRecord {
+        let project = self.project(state);
+        let empty = PlaceChange { error: Some(RECORD_UNREADABLE.into()), ..place(me, &project, None, BTreeMap::new()) };
+        RunRecord {
+            run_id: run_id.into(),
+            project,
+            at: self.at,
+            cost_usd: 0.0,
+            places: vec![empty],
+            cursors_before: BTreeMap::new(),
+            last_dream_before: None,
+            deferred_before: BTreeMap::new(),
+            swept: Vec::new(),
+            dropped_before: BTreeMap::new(),
+            dropped: Vec::new(),
+            criteria_version: 0,
+        }
+    }
+}
+
+/// Os registros da rodada e os que não puderam ser lidos; com `project`, só o arquivo dele é aberto.
+pub(crate) fn load_records(paths: &Paths, run_id: &str, project: Option<&str>) -> Result<(Vec<RunRecord>, Vec<BadRecord>), String> {
     if !run::valid_input_name(run_id) {
         return Err("dream_run_not_found".into());
     }
-    let entries = std::fs::read_dir(record_dir(paths, run_id)).map_err(|_| "dream_run_not_found".to_string())?;
-    let mut out = Vec::new();
-    for entry in entries.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")) {
-        let bytes = std::fs::read(entry.path()).map_err(|e| format!("dream_io: {e}"))?;
-        out.push(serde_json::from_slice(&bytes).map_err(|e| format!("dream_io: {e}"))?);
+    let dir = record_dir(paths, run_id);
+    match project {
+        None => read_records(&dir).map_err(|_| "dream_run_not_found".to_string()),
+        Some(project) => {
+            let path = dir.join(record_file(project));
+            Ok(open_records(path.try_exists().unwrap_or(true).then_some(path)))
+        }
     }
-    Ok(out)
+}
+
+fn read_records(dir: &Path) -> std::io::Result<(Vec<RunRecord>, Vec<BadRecord>)> {
+    let entries = std::fs::read_dir(dir)?;
+    Ok(open_records(entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json"))))
+}
+
+fn open_records(paths: impl IntoIterator<Item = PathBuf>) -> (Vec<RunRecord>, Vec<BadRecord>) {
+    // A página da memória relê as pastas a cada abertura: um aviso por arquivo basta.
+    static WARNED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+    let (mut records, mut bad) = (Vec::new(), Vec::new());
+    for path in paths {
+        let read = std::fs::read(&path).map_err(|_| "io").and_then(|bytes| serde_json::from_slice::<RunRecord>(&bytes).map_err(|_| "invalid"));
+        match read {
+            Ok(record) => records.push(record),
+            Err(reason) => {
+                bad.push(BadRecord::new(&path));
+                if WARNED.lock().unwrap_or_else(|e| e.into_inner()).insert(path) {
+                    tracing::warn!(code = "dream_record_unreadable", reason, "registro de um projeto da noite não pôde ser lido; os outros seguem");
+                }
+            }
+        }
+    }
+    (records, bad)
 }
 
 /// Notas mexidas numa rodada, somadas nos projetos.
@@ -764,7 +886,7 @@ pub struct RunSummary {
 }
 
 /// As rodadas guardadas desde `since` (segundos Unix), a mais nova primeiro. Como no detalhe, só
-/// entram registros do acervo em uso; registro ilegível fica de fora e o detalhe mostra o erro.
+/// entram registros do acervo em uso; o ilegível conta como projeto e o detalhe mostra o erro dele.
 pub(crate) fn run_summaries(paths: &Paths, since: i64, private_memory: bool) -> Result<Vec<RunSummary>, String> {
     let entries = match std::fs::read_dir(paths.runs()) {
         Ok(entries) => entries,
@@ -782,9 +904,11 @@ pub(crate) fn run_summaries(paths: &Paths, since: i64, private_memory: bool) -> 
         if cutoff.is_some_and(|cut| entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < cut)) {
             continue;
         }
-        let records: Vec<RunRecord> =
-            readable_records(&entry.path()).into_iter().filter(|r| private::project_id(&r.project).is_some() == private_memory).collect();
-        let Some(at) = records.iter().map(|r| r.at.timestamp()).max() else { continue };
+        let Ok((mut records, mut bad)) = read_records(&entry.path()) else { continue };
+        records.retain(|r| private::project_id(&r.project).is_some() == private_memory);
+        bad.retain(|b| b.is_private() == private_memory);
+        let latest = records.iter().map(|r| r.at).max().or_else(|| bad.iter().map(|b| b.at).max());
+        let Some(at) = latest.map(|at| at.timestamp()) else { continue };
         if at < since {
             continue;
         }
@@ -793,19 +917,10 @@ pub(crate) fn run_summaries(paths: &Paths, since: i64, private_memory: bool) -> 
             add_record_notes(&mut notes, record);
         }
         let cost_usd = records.iter().map(|r| r.cost_usd).sum();
-        out.push(RunSummary { run_id, at, projects: records.len(), cost_usd, notes });
+        out.push(RunSummary { run_id, at, projects: records.len() + bad.len(), cost_usd, notes });
     }
     out.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| b.run_id.cmp(&a.run_id)));
     Ok(out)
-}
-
-fn readable_records(dir: &Path) -> Vec<RunRecord> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    entries
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok())
-        .collect()
 }
 
 /// Só a pasta gravada conta; a mesma memória copiada em várias máquinas conta uma vez.

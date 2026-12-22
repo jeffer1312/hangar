@@ -221,8 +221,10 @@ export function Foot({ children }: { children: ReactNode }) {
   return <Text style={[styles.foot, { color: p.ter }]}>{children}</Text>;
 }
 
-/** Texto do bloco que não tem o que mostrar: carregando, vazio ou erro, com o "Tentar de novo" quando cabe. */
-export function StateRow({ text, error, onRetry, retryLabel }: { text: string; error?: boolean; onRetry?: () => void; retryLabel?: string }) {
+/** Texto do bloco que não tem o que mostrar: carregando, vazio ou erro, com o "Tentar de novo" e o "Dispensar" quando cabem. */
+export function StateRow({ text, error, onRetry, retryLabel, onDismiss, dismissLabel }: {
+  text: string; error?: boolean; onRetry?: () => void; retryLabel?: string; onDismiss?: () => void; dismissLabel?: string;
+}) {
   const p = usePalette();
   return (
     <Group>
@@ -230,6 +232,7 @@ export function StateRow({ text, error, onRetry, retryLabel }: { text: string; e
         <Text selectable style={[styles.rd, styles.rb, { color: error ? p.danger : p.sub }]}>{text}</Text>
       </View>
       {onRetry && retryLabel ? <LinkRow label={retryLabel} onPress={onRetry} /> : null}
+      {onDismiss && dismissLabel ? <LinkRow label={dismissLabel} onPress={onDismiss} /> : null}
     </Group>
   );
 }

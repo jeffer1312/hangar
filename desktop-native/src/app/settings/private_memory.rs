@@ -282,7 +282,45 @@ struct ClaudeGlobalProjectResult {
     #[serde(default)]
     failed_sources: Vec<String>,
     #[serde(default)]
+    skipped_notes: Vec<ClaudeSkippedNote>,
+    #[serde(default)]
     error: Option<String>,
+}
+
+/// Nota que ficou fora da importação; `reason` é um código curto.
+#[derive(Deserialize)]
+struct ClaudeSkippedNote {
+    /// Pasta de origem; vazia quando quem não abriu foi o lugar no destino.
+    #[serde(default)]
+    source: String,
+    file: String,
+    reason: String,
+}
+
+const SKIPPED_MAX: usize = 5;
+
+/// "Ficaram de fora: .claude/-home-hangar/a.md (grande demais)."; `None` sem nenhum ou em servidor antigo.
+/// Contas diferentes têm arquivos de mesmo nome no mesmo projeto: a pasta de origem diz qual é.
+fn skipped_text(projects: &[ClaudeGlobalProjectResult]) -> Option<String> {
+    let all: Vec<String> = projects.iter().flat_map(|p| p.skipped_notes.iter().map(move |note| {
+        let key = format!("memory_claude_skipped_{}", note.reason);
+        let reason = t(&key);
+        // Motivo de um servidor mais novo sai como veio.
+        let from = if note.source.is_empty() { &p.project_label } else { &note.source };
+        format!("{from}/{} ({})", note.file, if reason == key { &note.reason } else { &reason })
+    })).collect();
+    if all.is_empty() { return None; }
+    let mut files = all[..all.len().min(SKIPPED_MAX)].join(", ");
+    if all.len() > SKIPPED_MAX {
+        files = tr_shared("memory_claude_skipped_more", &[("files", &files), ("n", &(all.len() - SKIPPED_MAX).to_string())]);
+    }
+    Some(tr_shared("memory_claude_skipped", &[("files", &files)]))
+}
+
+/// O mesmo aviso para a importação num lugar só.
+pub(super) fn skipped_in(label: &str, reply: &serde_json::Value) -> Option<String> {
+    let skipped_notes = serde_json::from_value(reply["skipped_notes"].clone()).unwrap_or_default();
+    skipped_text(&[ClaudeGlobalProjectResult { project_label: label.to_owned(), failed_sources: Vec::new(), skipped_notes, error: None }])
 }
 
 #[derive(Deserialize)]
@@ -589,10 +627,11 @@ impl Panel {
                     Ok(reply) => {
                         let unread: Vec<&ClaudeGlobalProjectResult> = reply.projects.iter().filter(|p| !p.failed_sources.is_empty()).collect();
                         let failed: Vec<&str> = reply.projects.iter().filter(|p| p.error.is_some()).map(|p| p.project_label.as_str()).collect();
+                        let skipped = skipped_text(&reply.projects);
                         let mut parts = Vec::new();
                         if reply.imported_notes > 0 {
                             parts.push(tr("memory_page_claude_imported").replace("{n}", &reply.imported_notes.to_string()));
-                        } else if unread.is_empty() && failed.is_empty()
+                        } else if unread.is_empty() && failed.is_empty() && skipped.is_none()
                             // Com pasta sumida fica só o aviso dela: a seleção não veio inteira.
                             && reply.missing_sources.is_empty()
                         {
@@ -604,6 +643,7 @@ impl Panel {
                             let labels: Vec<&str> = unread.iter().map(|p| p.project_label.as_str()).collect();
                             parts.push(tr_shared("memory_beta_claude_global_failed_sources", &[("count", &count.to_string()), ("projects", &labels.join(", "))]));
                         }
+                        parts.extend(skipped);
                         if !reply.missing_sources.is_empty() {
                             parts.push(tr_shared("memory_beta_claude_global_missing_sources", &[("count", &reply.missing_sources.len().to_string())]));
                         }
@@ -635,8 +675,24 @@ fn t(key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::ClaudePick;
+    use super::{ClaudeGlobalProjectResult, ClaudePick, skipped_text};
     use serde_json::json;
+
+    #[test]
+    fn the_files_left_out_come_with_the_reason_and_stop_at_five() {
+        crate::i18n::english_in_this_thread(false);
+        let project = |skipped| vec![serde_json::from_value::<ClaudeGlobalProjectResult>(
+            json!({"project_label": "hangar", "skipped_notes": skipped})).unwrap()];
+        assert_eq!(skipped_text(&project(json!([]))), None);
+        let text = skipped_text(&project(json!([{"file": "a.md", "reason": "too_large"}, {"file": "b.md", "reason": "novo"}]))).unwrap();
+        assert!(text.contains("hangar/a.md (") && !text.contains("too_large") && text.contains("hangar/b.md (novo)"), "{text}");
+        let text = skipped_text(&project(json!([{"source": ".claude/x", "file": "a.md", "reason": "io"}, {"source": ".claude-2/x", "file": "a.md", "reason": "io"},
+            {"source": "", "file": "Regra", "reason": "destination_unreadable"}]))).unwrap();
+        assert!([".claude/x/a.md (", ".claude-2/x/a.md (", "hangar/Regra ("].iter().all(|name| text.contains(name)) && !text.contains("hangar/a.md"), "{text}");
+        let many: Vec<_> = (0..7).map(|n| json!({"file": format!("{n}.md"), "reason": "io"})).collect();
+        let text = skipped_text(&project(json!(many))).unwrap();
+        assert!(text.contains("4.md") && !text.contains("5.md"), "{text}");
+    }
 
     #[test]
     fn the_claude_choice_needs_versions_from_the_server_and_drops_an_effort_the_model_lacks() {

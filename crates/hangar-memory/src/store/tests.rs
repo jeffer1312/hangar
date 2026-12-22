@@ -1125,6 +1125,32 @@ fn an_export_takes_a_note_without_a_file_from_git_or_names_it() {
 }
 
 #[test]
+fn the_shown_history_marks_the_version_that_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    for (revision, body) in ["Azul", "Verde", "Roxo"].into_iter().enumerate() {
+        store.save(draft("a", revision as u64, body)).unwrap();
+    }
+    let refs = dir.path().join(".git/refs/hangar/notes/a/rev");
+    // A versão 2 aponta para um commit que não existe mais; a 3 perde só o arquivo de trabalho.
+    std::fs::write(refs.join("2"), "1".repeat(40)).unwrap();
+    std::fs::write(dir.path().join("a.md"), [0xff, 0xfe]).unwrap();
+    let shown = |view: &super::HistoryView| -> Vec<(u64, String)> {
+        view.notes.iter().map(|note| (note.revision, note.body.clone())).collect()
+    };
+    let view = store.history_view("a").unwrap();
+    assert_eq!(shown(&view), [(3, "Roxo".to_owned()), (1, "Azul".to_owned())]);
+    assert_eq!(view.unreadable, [2]);
+    assert!(store.history("a").is_err(), "quem grava ainda recebe a falha");
+    assert_eq!(std::fs::read(dir.path().join("a.md")).unwrap(), [0xff, 0xfe]);
+
+    for revision in ["1", "3"] {
+        std::fs::write(refs.join(revision), "1".repeat(40)).unwrap();
+    }
+    assert!(matches!(store.history_view("a"), Err(Error::Unreadable(id)) if id == "a"));
+}
+
+#[test]
 fn a_failure_of_the_whole_store_is_still_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());

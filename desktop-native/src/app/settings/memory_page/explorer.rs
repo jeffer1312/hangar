@@ -2,7 +2,7 @@
 //! aberta à direita. Tudo pelas rotas do dono, sem sessão: `/api/memory/places`, `/api/memory/place` e `/api/memory/team`.
 use super::*;
 use super::super::page_kit::{HoldState, grid_columns};
-use super::api::{ListedNote, Note, PlaceList, PlaceRead, Places};
+use super::api::{ListedNote, Note, PlaceHistory, PlaceList, PlaceRead, Places};
 use super::team::TeamView;
 use crate::app::folder_picker::{folder_key, root_of};
 use crate::app::memory_card::MemoryLayer;
@@ -100,7 +100,7 @@ pub(super) struct Explorer {
     /// A nota como estava ao abrir "Corrigir": a revisão dela vai na gravação, para uma leitura
     /// que chegue depois não transformar o texto antigo editado em sobrescrita sem conflito.
     pub(super) fix_base: Option<Note>,
-    pub(super) history: Option<Result<Vec<Note>, String>>,
+    pub(super) history: Option<Result<PlaceHistory, String>>,
     pub(super) busy: Option<Busy>,
     /// O servidor disse que o projeto já tem rascunho: a nota espera "Substituir".
     pub(super) ask_replace: bool,

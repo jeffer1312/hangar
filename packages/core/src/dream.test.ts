@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
 import { dismissDreamSuggestion, dreamCallLabel, dreamCallParts, dreamCallTitle, dreamDroppedText, dreamErrorText, dreamFactsText, dreamFailure, dreamFileChanges,
-  dreamerMissingText, dreamLineDiff, dreamNextText, dreamOnlyDropped, getDreamRuns, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUncounted, dreamUndoFailures, getDreamCall, getDreamCalls,
+  dreamerMissingText, dreamLineDiff, dreamNextText, dreamNothingToUndo, dreamOnlyDropped, getDreamRuns, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUncounted, dreamUndoFailures, getDreamCall, getDreamCalls,
   getDreamConfig, getDreamRun, getDreamStatus, parseDreamCap, pickDreamer, putDreamConfig, putDreamProject, putDreamProjects, startDream, stopDream, undoDreamRun, validDreamHour,
   type DreamConfig, type DreamMachine, type DreamProgress, type DreamProject } from './dream';
 
@@ -124,6 +124,7 @@ it('manda em lotes de até 1000 ids e soma o que o servidor diz que mudou', asyn
 it('traduz o código antes do primeiro dois-pontos e passa o resto como detalhe', () => {
   expect(dreamErrorText('dream_memory_changed: vps, notebook')).toBe(m.dream_error_dream_memory_changed({ detail: 'vps, notebook' }));
   expect(dreamErrorText('dream_running')).toBe(m.dream_error_dream_running());
+  expect(dreamErrorText('dream_record_unreadable')).toBe(m.dream_error_dream_record_unreadable());
   expect(dreamErrorText('dream_io: disco cheio')).toBe(m.dream_error_generic({ detail: 'dream_io: disco cheio' }));
   expect(dreamErrorText('sem código')).toBe(m.dream_error_generic({ detail: 'sem código' }));
 });
@@ -185,6 +186,19 @@ it('só a rodada que gravou algo tem o que desfazer', () => {
   expect(dreamOnlyDropped([refused, wrote])).toBe(false);
   // Servidor de antes não manda `dropped`: o Desfazer continua como estava.
   expect(dreamOnlyDropped([{ ...base, project: 'memory:c', places: [] }])).toBe(false);
+});
+
+it('sem registro nem pasta em nenhum lugar, não há Desfazer', () => {
+  const project = (error: string | null) => ({ project: 'memory:a', at: '2026-12-22T03:00:00Z', cost_usd: 0,
+    places: [{ machine: 'nb', root: 'memory:a', dir: null, before: {}, after: {}, written: false, error }] });
+  const lost = [project('dream_record_unreadable'), project('dream_project_gone')];
+  expect(dreamNothingToUndo(lost, true)).toBe(true);
+  // No modo antigo a memória global ainda volta; sem saber o modo, o servidor responde.
+  expect(dreamNothingToUndo(lost, false)).toBe(false);
+  expect(dreamNothingToUndo(lost)).toBe(false);
+  expect(dreamNothingToUndo([project('dream_project_gone')])).toBe(true);
+  expect(dreamNothingToUndo([project('dream_project_gone'), project('dream_note_unreadable')], true)).toBe(false);
+  expect(dreamNothingToUndo([{ ...project(null), places: [] }], true)).toBe(false);
 });
 
 it('valida horário e tetos antes de gravar', () => {

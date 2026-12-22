@@ -8,7 +8,7 @@ use std::path::Path;
 use hangar_core::fs::atomic_write;
 use serde::{Deserialize, Serialize};
 
-use super::{Entry, Preview, assign_ids, content_sig, finish, import, relink, undo};
+use super::{Entry, Imported, Preview, assign_ids, content_sig, finish, import_notes, relink, undo};
 use crate::layer::{self, Layer};
 use crate::store::{Draft, Store, Validity};
 use crate::{Error, project};
@@ -62,23 +62,26 @@ pub(super) fn in_topic(mut entries: Vec<Entry>, topic: &str) -> Result<Preview, 
 /// Importa as notas marcadas na camada.
 ///
 /// # Errors
-/// [Error::Invalid] para o projeto; demais como em [import].
+/// [Error::Invalid] para o projeto; demais como em [import_notes].
 pub fn import_layer(
     memory_root: &Path,
     layer: Layer,
     preview: Preview,
     digest: &str,
     selected: Vec<String>,
-) -> Result<(String, usize), Error> {
-    import(&layer::open(memory_root, layer)?, preview, digest, selected)
+) -> Result<Imported, Error> {
+    import_notes(&layer::open(memory_root, layer)?, preview, digest, selected)
 }
 
 /// Desfaz o lote da camada e devolve ao projeto as cópias que ele tinha trocado. Cópia editada
 /// depois da troca fica como está: quem a editou já decidiu o que fazer com ela.
 ///
+/// Devolve as notas tiradas da camada e as cópias que não voltaram: uma falha não segura as outras, e
+/// repetir o pedido só mexe nas que faltam.
+///
 /// # Errors
-/// Como em [undo]; falha ao devolver uma cópia interrompe e pode ser repetida.
-pub fn undo_layer(memory_root: &Path, layer: Layer, batch: &str) -> Result<Vec<String>, Error> {
+/// Como em [undo]; recibo ilegível.
+pub fn undo_layer(memory_root: &Path, layer: Layer, batch: &str) -> Result<(Vec<String>, Vec<String>), Error> {
     let store = layer::open(memory_root, layer)?;
     let undone = undo(&store, batch)?;
     let file = store.runtime_path(&receipt(batch))?;
@@ -87,13 +90,19 @@ pub fn undo_layer(memory_root: &Path, layer: Layer, batch: &str) -> Result<Vec<S
     }
     let copies: Vec<Replaced> = match fs::read(&file) {
         Ok(data) => serde_json::from_slice(&data).map_err(|_| Error::Unavailable)?,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(undone),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok((undone, Vec::new())),
         Err(err) => return Err(err.into()),
     };
+    let mut left = Vec::new();
     for copy in copies {
-        restore(memory_root, &copy)?;
+        if let Err(err) = restore(memory_root, &copy) {
+            // O erro de nota ilegível traz o id dela, que não vai ao diário.
+            let reason = if matches!(err, Error::Unreadable(_)) { "nota ilegível".to_owned() } else { err.to_string() };
+            tracing::warn!(code = "memory_undo_copy_left", project = %copy.project, reason, "a cópia de uma nota não voltou ao projeto; as outras seguem");
+            left.push(copy.id);
+        }
     }
-    Ok(undone)
+    Ok((undone, left))
 }
 
 fn receipt(batch: &str) -> String {
@@ -113,7 +122,8 @@ fn restore(memory_root: &Path, copy: &Replaced) -> Result<(), Error> {
         return Ok(());
     }
     let previous = store
-        .history(&copy.id)?
+        .history_view(&copy.id)?
+        .notes
         .into_iter()
         .find(|note| note.revision + 1 == copy.revision)
         .ok_or(Error::Conflict)?;
@@ -220,4 +230,60 @@ pub(super) fn supersede(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::preview;
+    use super::*;
+
+    #[test]
+    fn undoing_a_layer_batch_goes_on_past_a_copy_that_fails_and_repeats_only_that_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".hangar/memory");
+        let preview = preview("# Papel\n\nPrograma em Rust.").unwrap();
+        let entry = preview.entries[0].clone();
+        let mut projects: Vec<(String, Store)> = ["alfa", "beta"]
+            .map(|name| {
+                let path = dir.path().join(name);
+                fs::create_dir_all(&path).unwrap();
+                let id = project::resolve(&root, &path).unwrap();
+                let store = project::open_store(&root, &id, Some(&path)).unwrap();
+                store
+                    .save(Draft {
+                        id: Some("notes/papel".into()),
+                        title: entry.title.clone(),
+                        body: entry.body.clone(),
+                        kind: entry.kind,
+                        ..Draft::default()
+                    })
+                    .unwrap();
+                (id, store)
+            })
+            .into();
+        // As cópias voltam na ordem do id: a quebrada é a primeira.
+        projects.sort_by(|a, b| a.0.cmp(&b.0));
+        let digest = preview.digest.clone();
+        let Imported { batch, imported, .. } =
+            import_layer(&root, Layer::Personal, preview, &digest, vec![entry.id.clone()]).unwrap();
+        assert_eq!(imported, 1);
+        let origins: Vec<(String, &Entry)> = projects.iter().map(|(id, _)| (id.clone(), &entry)).collect();
+        supersede(&root, Layer::Personal, &batch, &origins).unwrap();
+        let validity = |n: usize| projects[n].1.get("notes/papel").unwrap().validity;
+        assert_eq!([validity(0), validity(1)], [Validity::Superseded, Validity::Superseded]);
+
+        let file = projects[0].1.path().join("notes/papel.md");
+        let good = fs::read(&file).unwrap();
+        fs::write(&file, b"\xff").unwrap();
+        let (undone, left) = undo_layer(&root, Layer::Personal, &batch).unwrap();
+        assert_eq!((undone.len(), left), (1, vec!["notes/papel".to_owned()]));
+        assert_eq!(fs::read(&file).unwrap(), b"\xff");
+        let other = projects[1].1.get("notes/papel").unwrap();
+        assert_eq!(other.validity, Validity::Current);
+
+        fs::write(&file, good).unwrap();
+        assert!(undo_layer(&root, Layer::Personal, &batch).unwrap().1.is_empty());
+        assert_eq!(validity(0), Validity::Current);
+        assert_eq!(projects[1].1.get("notes/papel").unwrap().revision, other.revision);
+    }
 }
