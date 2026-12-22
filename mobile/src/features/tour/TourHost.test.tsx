@@ -58,7 +58,7 @@ function place(id: string, y: number) {
   cleanups.push(() => unregisterAnchor(anchorOf(id), view));
 }
 function publish(open: (id: string) => void, ids = Object.keys(ROUTES)) {
-  publishTips({ ids, owns: (pathname) => Object.values(ROUTES).includes(pathname), open: (id, pathname) => {
+  publishTips({ ids, at: (id) => ROUTES[id], owns: (pathname) => Object.values(ROUTES).includes(pathname), open: (id, pathname) => {
     if (ROUTES[id] !== pathname) goTo(ROUTES[id]);
     open(id);
   } });
@@ -143,6 +143,28 @@ it('peça que não aparece nunca escurece a tela: a sequência passa para a pró
   expect(container.textContent).toContain(tourText('memory-semantic').title);
   await press(m.native_tour_tip_ok());
   expect(seen()).toEqual(['mobile-tip:memory-semantic']);
+});
+
+it('com a dica desta aba já vista, não leva a pessoa sozinha para outra', async () => {
+  const open = vi.fn();
+  useTour.setState({ progress: { tips: ['mobile-tip:memory-team'] } });
+  await act(async () => { place('memory-team', 200); publish(open); });
+  await tick(5000);
+  expect(open).not.toHaveBeenCalled();
+  await act(async () => { goTo('/config/memoria/ajustes'); place('memory-semantic', 300); });
+  await tick(2000);
+  expect(container.textContent).toContain(tourText('memory-semantic').title);
+});
+
+it('sair antes de ver qualquer dica não segura as da próxima página', async () => {
+  await act(async () => { place('memory-team', 200); publish(() => {}); });
+  await tick(600);
+  expect(useTour.getState().tipRun).not.toBeNull();
+  await act(async () => { goTo('/config'); for (const clean of cleanups.splice(1)) clean(); });
+  await tick(5000);
+  expect(useTour.getState().tipRun).toBeNull();
+  expect(useTour.getState().tipsHeld).toBe(false);
+  expect(seen()).toEqual([]);
 });
 
 it('quem abre direto numa aba sem dica fica nela até ir a uma que tenha', async () => {

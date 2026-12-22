@@ -38,7 +38,8 @@ export function useMemorySync(server: Server | null, project: string | undefined
     }
   }, [server, project]);
   const reload = useCallback(() => send({ op: 'status' }), [send]);
-  useEffect(() => { setState({ kind: 'loading' }); }, [server?.id]);
+  // Memória desligada fica sem projeto: o estado de antes manteria o número na aba.
+  useEffect(() => { setState({ kind: 'loading' }); }, [server?.id, project]);
   useFocusEffect(useCallback(() => { void reload(); return () => { ++seq.current; }; }, [reload]));
   return { state, busy, send, reload };
 }

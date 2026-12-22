@@ -758,7 +758,7 @@ impl DreamPage {
     }
 
     /// Campos com o valor gravado, menos o que a pessoa está digitando agora.
-    fn show_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::app::settings) fn show_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(config) = self.config.clone() else { return };
         for (field, input) in self.inputs.clone() {
             // O texto recusado fica com o erro dele: a releitura não o troca pelo valor gravado.

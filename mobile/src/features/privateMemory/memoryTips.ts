@@ -25,6 +25,7 @@ export function memoryTipPage(ids: readonly string[], router: Go): TipPage {
   const routes = new Set(ids.map((id) => TIP_ROUTES[id]));
   return {
     ids,
+    at: (id) => TIP_ROUTES[id],
     owns: (pathname) => routes.has(pathname),
     open: (id, pathname) => {
       const route = TIP_ROUTES[id];

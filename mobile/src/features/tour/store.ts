@@ -172,11 +172,11 @@ export function tipSeen(id: string) {
 
 const recordTips = (tips: readonly TourStep[]) => record({ tips: tips.flatMap((tip) => seenTip(tip.id).tips ?? []) });
 
-function endTips() {
+function endTips(hold = true) {
   useTour.setState({ tipRun: null });
   // Só a próxima entrada na página publica de novo: a pessoa que ficou nela não é levada de volta às peças.
   publishTips(null);
-  holdTips();
+  if (hold) holdTips();
 }
 
 export function startTips(tips: TourStep[], page: TipPage | null) {
@@ -212,13 +212,16 @@ export function skipTips() {
   endTips();
 }
 
-/** A peça da vez não apareceu: a sequência segue sem ela, que continua por ver. Fora da página, encerra. */
-export function dropTip(onPage: boolean) {
+/**
+ * A peça da vez não apareceu: a sequência segue sem ela, que continua por ver. Fora da página, encerra. `gone`: a peça saiu
+ * da tela antes do balão. Quem saiu sem ver nenhuma dica não espera o intervalo para ver a da próxima página.
+ */
+export function dropTip(onPage: boolean, gone = false) {
   const { tipRun } = useTour.getState();
   if (!tipRun) return;
   const tips = tipRun.tips.filter((_, i) => i !== tipRun.index);
   if (onPage && tipRun.index < tips.length) useTour.setState({ tipRun: { ...tipRun, tips, shown: false } });
-  else endTips();
+  else endTips(tipRun.index > 0 || (onPage && !gone));
 }
 
 /** A pessoa saiu de onde o balão estava: a dica da vez conta como vista e as outras ficam para a próxima entrada. */

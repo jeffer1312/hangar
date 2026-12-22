@@ -13,7 +13,13 @@ export const useAnchors = create<{ onScreen: string[]; moved: number; homeRows: 
 }));
 
 /** Página cujas dicas moram em mais de uma aba ou tela: ela diz a ordem, leva até cada uma e reconhece as próprias rotas. */
-export interface TipPage { ids: readonly string[]; open: (id: string, pathname: string) => void; owns: (pathname: string) => boolean }
+export interface TipPage {
+  ids: readonly string[];
+  /** A rota onde a peça da dica mora. */
+  at: (id: string) => string;
+  open: (id: string, pathname: string) => void;
+  owns: (pathname: string) => boolean;
+}
 
 export function publishTips(tipPage: TipPage | null) { useAnchors.setState({ tipPage }); }
 

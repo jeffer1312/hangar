@@ -120,8 +120,8 @@ function useTipSequence({ enabled, blocked, scrolls, visible }: { enabled: boole
   const latest = useRef(found);
   latest.current = found;
   const running = !!tipRun;
-  // Quem abriu direto noutra aba (o aviso do Sonho) fica nela: a sequência espera uma tela que tenha dica.
-  const away = !!tipPage && !tipPage.owns(pathname);
+  // Ninguém é levado a outra tela sem tocar em nada: a sequência espera a pessoa estar onde mora a primeira dica por ver.
+  const away = !!tipPage && !!found.length && tipPage.at(found[0].id) !== pathname;
   useEffect(() => {
     if (blocked || running || away || !foundKey) return;
     const timer = setTimeout(() => startTips(latest.current, tipPage), TIPS_START_MS);
@@ -132,7 +132,7 @@ function useTipSequence({ enabled, blocked, scrolls, visible }: { enabled: boole
   const shown = !!tipRun?.shown;
   const page = tipRun?.page ?? null;
   const here = !!tip && visible.has(tip.anchor);
-  useEffect(() => { if (tip && page && !shown) page.open(tip.id, path.current); }, [tip?.id, page]);
+  useEffect(() => { if (enabled && tip && page && !shown) page.open(tip.id, path.current); }, [enabled, tip?.id, page]);
   useEffect(() => {
     if (!enabled || !tip || shown) return;
     const timer = setTimeout(() => dropTip(!page || page.owns(path.current)), STALL_MS);
@@ -141,7 +141,7 @@ function useTipSequence({ enabled, blocked, scrolls, visible }: { enabled: boole
   useEffect(() => {
     // Sem `page`, a peça que sumiu antes do balão não volta: nada leva a pessoa até ela.
     if (!tip || here || (!shown && page)) return;
-    const timer = setTimeout(() => (shown ? leaveTips() : dropTip(true)), TIP_LEFT_MS);
+    const timer = setTimeout(() => (shown ? leaveTips() : dropTip(true, true)), TIP_LEFT_MS);
     return () => clearTimeout(timer);
   }, [tip?.id, here, shown, page]);
   useEffect(() => { if (here && !page) addTips(latest.current); }, [here, page, foundKey]);

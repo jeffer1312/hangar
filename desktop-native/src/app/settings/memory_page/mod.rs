@@ -134,6 +134,7 @@ impl Hangar {
         if let Some(dream) = &dream {
             self.watch_memory_dream(dream, cx);
             self.watch_dream_config(dream, cx);
+            self.watch_hidden_field_error(dream, window, cx);
         }
         let on = panel_ok.as_ref().and_then(|p| p.read(cx).enabled());
         let reveal = |n: u64, window: &mut Window, cx: &App| motion::enter(SharedString::from(format!("memory-page-reveal-{n}")),
@@ -281,6 +282,25 @@ impl Hangar {
         if let Some(api) = dreamer && page.runs_for.as_deref() != Some(api.identity().as_str()) {
             self.load_memory_runs(api, cx);
         }
+    }
+
+    /// Trocar de aba grava o campo que estava em foco: a recusa sai em aviso, porque o campo já não está à vista, e ele volta
+    /// ao valor gravado.
+    fn watch_hidden_field_error(&mut self, dream: &Entity<DreamPage>, window: &mut Window, cx: &mut Context<Self>) {
+        use super::memory_dream::Field;
+        let Some((field, error)) = dream.read(cx).field_error.clone() else { return };
+        let (tab, label) = match field {
+            Field::Hour => (MemoryTab::Dream, "memory_page_dream_hour"),
+            Field::MonthCap => (MemoryTab::Spend, "memory_page_dream_month_cap"),
+            Field::ProjectCap => (MemoryTab::Spend, "memory_page_dream_project_cap"),
+            Field::Key => (MemoryTab::Spend, "memory_page_dream_key"),
+        };
+        if self.settings_ui.memory_page.tab == tab { return; }
+        dream.update(cx, |d, cx| {
+            d.field_error = None;
+            d.show_config(window, cx);
+        });
+        self.memory_page_toast(format!("{}. {}: {error}", tr("memory_page_not_saved_toast"), tr(label)), cx);
     }
 
     fn load_memory_stats(&mut self, cx: &mut Context<Self>) {
