@@ -13,6 +13,7 @@ import { StateDot } from '../../ui/StateDot';
 import { haptic } from '../../ui/haptics';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
+import { listedRows } from '../bench/listedSessions';
 import { isDemoUrl } from '../../net/demo';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { ProviderTrack } from '../create/ProviderChoice';
@@ -167,11 +168,11 @@ function MachinePart({ card, handlers }: { card: AssistantTaskSuggestion; handle
   const rows = useMemo(() => ownUpdatableServers(servers).filter((s) => !isDemoUrl(`${s.baseUrl}/`)).map((server) => {
     const offline = byServer.find((b) => b.server.id === server.id)?.error === 'offline';
     // "Tem a pasta" só quando uma sessão de lá já usou a pasta; sem isso não dá para saber.
-    const has = !!cwd && (records?.[server.id] ?? []).some((s) => !!s.cwd && samePath(s.cwd, cwd));
+    const has = !!cwd && (listedRows(records?.[server.id]) ?? []).some((s) => !!s.cwd && samePath(s.cwd, cwd));
     const ident = server.id === owner ? null : identities.get(server.id);
     const unknown = ident === undefined;
     return { server, label: machineLabel(server, tags?.[server.id] ?? null), offline, has, unknown,
-      unavailable: unknown && !reading.has(server.id), recent: recentCwds(records?.[server.id], RECENT_FOLDERS) };
+      unavailable: unknown && !reading.has(server.id), recent: recentCwds(listedRows(records?.[server.id]), RECENT_FOLDERS) };
   }).filter((r) => matches(q, r.label)), [servers, byServer, records, tags, identities, reading, owner, cwd, q]);
   return <>
     <Search value={query} onChange={setQuery} placeholder={m.assistant_suggest_search_machine()} />
@@ -196,7 +197,7 @@ function FolderPart({ card, handlers }: { card: AssistantTaskSuggestion; handler
   const { serverId, server } = useChoiceServer(choice.machine, handlers.ownerServerId);
   const tags = useSessions((s) => (serverId ? s.tags?.[serverId] ?? null : null));
   const sessions = useSessions((s) => (serverId ? s.byServerRecord?.[serverId] : undefined));
-  const recent = useMemo(() => recentCwds(sessions, RECENT_FOLDERS), [sessions]);
+  const recent = useMemo(() => recentCwds(listedRows(sessions), RECENT_FOLDERS), [sessions]);
   const { suggested, recent: others } = folderChoices(launchFromCard(card).cwd, choice.cwd, recent);
   // As pastas de projeto da máquina, como na Nova sessão: o que não é sugerido nem recente. Sem busca, as primeiras.
   const projects = useLoaded(projectsKey(server), () => loadProjects(server!));
@@ -349,7 +350,7 @@ function TargetPart({ card, handlers }: { card: AssistantTaskSuggestion; handler
   const target = useSuggestionState((s) => s.targets[card.id]) ?? card.send_to ?? '';
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
-  const rows = useSessions((s) => s.rows);
+  const rows = useSessions((s) => listedRows(s.rows));
   const servers = useServers((s) => s.servers);
   const tags = useSessions((s) => s.tags);
   const identities = useContext(SuggestionIdentities);

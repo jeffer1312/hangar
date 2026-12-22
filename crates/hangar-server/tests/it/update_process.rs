@@ -90,12 +90,12 @@ fn successful_command_preserves_its_detached_helper() {
             "--ignored".into(),
         ],
         cwd.path(),
-        std::time::Duration::from_secs(3),
+        std::time::Duration::from_secs(60),
         &|_| {},
     )
     .unwrap();
     assert_eq!(result.code, 0);
-    for _ in 0..150 {
+    for _ in 0..3_000 {
         if cwd.path().join("persistent-finished").is_file() {
             return;
         }

@@ -8,6 +8,7 @@ import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
 import { Sheet, type SheetRef } from '../../ui/Sheet';
 import { useSettingsColors } from './colors';
+import { listedRows } from '../bench/listedSessions';
 import { formatServerSessions } from './SettingsHeader';
 
 /** Folha nativa de escolha do servidor configurado: monta a lista só da abertura até o fechamento. */
@@ -78,7 +79,7 @@ function ServerSheetBody({ onClose }: { onClose: () => void }) {
           const statusText = bucket?.error
             ? null
             : bucket?.loaded
-              ? `${m.native_connected()} · ${formatServerSessions(bucket.sessions.length)}`
+              ? `${m.native_connected()} · ${formatServerSessions(listedRows(bucket.sessions).length)}`
               : m.lista_carregando();
           const a11yLabel = bucket?.error === 'offline'
             ? m.lista_servidor_offline({ label: server.label })

@@ -21,7 +21,8 @@ interface Props {
   erro?: string | null;
   escopo: 'branch' | 'nao_commitado';
   onEscopo: (e: 'branch' | 'nao_commitado') => void;
-  onEditar: () => void;
+  /** Sem ele o arquivo é só para leitura. */
+  onEditar?: () => void;
   name: string; // sessão name para fileUrl
   server?: Server;
 }
@@ -164,7 +165,7 @@ function FileViewerContent({ path, conteudo, diff, loading, erro, escopo, onEsco
         <Text style={[styles.path, { color: theme.tokens.text.primary }]} numberOfLines={1}>
           {path}
         </Text>
-        {podeEditar ? (
+        {podeEditar && onEditar ? (
           <Pressable onPress={onEditar} style={styles.editBtn} accessibilityRole="button" accessibilityLabel={m.arq_editar()}>
             <Text style={[styles.editTxt, { color: theme.tokens.accent.base }]}>{m.arq_editar()}</Text>
           </Pressable>

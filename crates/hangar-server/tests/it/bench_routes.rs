@@ -181,6 +181,13 @@ async fn a_competitor_is_added_and_removed_and_a_run_takes_only_the_chosen_cases
     let (status, gone) = f.call(Method::DELETE, "/api/bench/competitors/claude-code-modelo-teste", true, None).await;
     assert_eq!((status, code(&gone)), (404, &json!("bench_not_found")));
     assert_eq!(f.call(Method::PUT, "/api/bench/competitors/x", true, None).await.0, 405);
+    let change = json!({"harness": "claude", "model": "modelo-teste", "model_label": "Modelo Teste", "effort": "high", "account": null, "account_label": null, "from": null});
+    let (status, made) = f.call(Method::POST, "/api/bench/competitors/variant", true, Some(&change)).await;
+    assert_eq!((status, &made["name"], &made["created"]), (200, &json!("Claude Code · Modelo Teste"), &json!(true)), "{made}");
+    let (status, same) = f.call(Method::POST, "/api/bench/competitors/variant", true, Some(&change)).await;
+    assert_eq!((status, &same["id"], &same["created"]), (200, &made["id"], &json!(false)), "{same}");
+    let (status, unknown) = f.call(Method::POST, "/api/bench/runs/nada/competitors/demo-a/retry", true, None).await;
+    assert_eq!((status, code(&unknown)), (404, &json!("bench_run_not_found")));
 
     let mut estimate = f.body.clone();
     estimate.as_object_mut().unwrap().remove("request_id");
@@ -194,6 +201,10 @@ async fn a_competitor_is_added_and_removed_and_a_run_takes_only_the_chosen_cases
     let run_id = started["run_id"].as_str().unwrap().to_owned();
     let (_, overview) = f.call(Method::GET, "/api/bench/overview", true, None).await;
     assert_eq!((&overview["active"]["cases"], &overview["active"]["total"]), (&json!(["DEMO-2"]), &json!(2)), "{overview}");
+    for action in ["retry", "drop"] {
+        let (status, refused) = f.call(Method::POST, &format!("/api/bench/runs/{run_id}/competitors/demo-a/{action}"), true, None).await;
+        assert_eq!((status, code(&refused)), (409, &json!("bench_competitor_not_paused")), "{refused}");
+    }
     let file = percent(f.body["competitors_file"].as_str().unwrap());
     let (status, ran) = f.call(Method::DELETE, &format!("/api/bench/competitors/demo-a?file={file}"), true, None).await;
     assert_eq!((status, code(&ran)), (409, &json!("bench_competitor_ran")));

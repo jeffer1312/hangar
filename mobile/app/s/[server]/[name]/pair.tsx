@@ -8,6 +8,7 @@ import { fetchSessionsForServer, formataErro, fullPairsByAlias, getHistory, getP
 import type { AggSession, ChatEvent } from '@hangar/core';
 import { useServers } from '../../../../src/stores/servers';
 import { anchoredPairs, markLeavingPair, useSessions } from '../../../../src/stores/sessions';
+import { listedRows } from '../../../../src/features/bench/listedSessions';
 import { mkMarkdownStyle } from '../../../../src/chat/AssistantBubble';
 import { PairMembers } from '../../../../src/features/pair/PairMembers';
 import { PairPicker } from '../../../../src/features/pair/PairPicker';
@@ -150,9 +151,9 @@ export default function PairSheet() {
   const machines = useMemo(() => {
     const anchor = current ?? ({ serverId, name, state: 'idle' } as AggSession);
     const label = routeServer?.label ?? serverId;
-    const own = sessions.map((session): AggSession => ({ ...session, serverId, serverLabel: label, serverColor: '' }));
+    const own = sessions.filter((session) => !session.bench_env).map((session): AggSession => ({ ...session, serverId, serverLabel: label, serverColor: '' }));
     const others = byServer.filter((b) => !b.server.invite && b.server.id !== serverId)
-      .map((b) => ({ serverId: b.server.id, label: b.server.label, rows: b.sessions }));
+      .map((b) => ({ serverId: b.server.id, label: b.server.label, rows: listedRows(b.sessions) }));
     return pairCandidates(anchor, [{ serverId, label, rows: own }, ...others], identities, identitiesLoading);
   }, [current, serverId, name, routeServer, sessions, byServer, identities, identitiesLoading]);
   const members = useMemo(() => groupMembers(serverId, name, allRows, identities), [serverId, name, allRows, identities]);
