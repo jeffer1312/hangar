@@ -2,7 +2,8 @@
 """Fixture SINTÉTICA da página Custos com o limite semanal, para a galeria do nativo. Nenhuma conta, sessão ou projeto
 daqui existe de verdade; nada sai deste processo.
 
-- GET /api/costs/week: duas contas com a janela de 7 dias, cada uma com o início da semana e o uso.
+- GET /api/costs/week: duas contas com a janela de 7 dias, cada uma com o início da semana, o uso e as quatro semanas
+  anteriores até o mesmo ponto (a mais antiga sem a %, como antes de o histórico existir).
 - GET /api/costs: relatório do período pedido; com period=renovacao&inicio=..&identidade=.., só aquela conta a partir
   do dia da renovação, ecoando os dois em `applied`.
 - GET /api/uso: as áreas do mesmo recorte.
@@ -135,19 +136,48 @@ def cut(query):
     return [c for c in COMBOS if c["dia"] >= first], {"period": period}
 
 
+def spent_between(identity, start, end=None):
+    first = datetime.fromtimestamp(start, TZ).date().isoformat()
+    last = datetime.fromtimestamp(end, TZ).date().isoformat() if end else "9999"
+    rows = [c for c in COMBOS if c["provider"] == identity and first <= c["dia"] <= last]
+    spent = {f: sum(c[f] for c in rows) for f in FIELDS}
+    for f in FIELDS: spent[f"cost_{f}"] = sum(priced(c)[f"cost_{f}"] for c in rows)
+    spent["unpriced"] = 0
+    spent["sessions"] = len({c["session_id"] for c in rows if not c["subagente"]})
+    spent["subagents"] = len({c["session_id"] for c in rows if c["subagente"]})
+    return spent
+
+
+def curve(start, end, pct):
+    """Leituras a cada 6 h, crescendo até `pct` em `end` e seguindo no mesmo ritmo até o fim da janela."""
+    step = 6 * 3600
+    return [[start + i * step, round(pct * i * step / (end - start), 1)] for i in range(1, int(7 * 86400 / step) + 1)
+            if pct * i * step / (end - start) <= 100]
+
+
 def week():
-    def account(identity, start, pct):
-        rows = [c for c in COMBOS if c["provider"] == identity
-                and c["dia"] >= datetime.fromtimestamp(start, TZ).date().isoformat()]
-        spent = {f: sum(c[f] for c in rows) for f in FIELDS}
-        for f in FIELDS: spent[f"cost_{f}"] = sum(priced(c)[f"cost_{f}"] for c in rows)
-        spent["unpriced"] = 0
-        history = [[start + h * 3600 * 6, round(pct * h * 6 * 3600 / (NOW - start), 1)]
-                   for h in range(int((NOW - start) / 3600 / 6) + 1)]
+    def account(identity, start, pct, past_pcts, limits):
+        elapsed = NOW - start
+        history = [p for p in curve(start, NOW, pct) if p[0] < NOW]
+        weeks = []
+        for k, past in enumerate(past_pcts, start=1):
+            s = start - k * 7 * 86400
+            weeks.append({"inicio_ts": s, "ate_ts": s + elapsed, "uso": spent_between(identity, s, s + elapsed),
+                          "pct": past, "history": curve(s, s + elapsed, past) if past is not None else []})
         return {"id": identity, "label": LABELS[identity], "provedor": "anthropic", "pct": pct, "inicio_ts": start,
-                "reset_ts": start + 7 * 86400, "lido_ts": NOW - 300, "uso": spent, "history": history}
-    return {"contas": [account(WORK, WORK_START, 58.0), account(HOME, HOME_START, 81.0)],
-            "maquinas": [{"id": "fixture", "local": True, "estado": "ok"}], "usd_brl": 5.2}
+                "reset_ts": start + 7 * 86400, "lido_ts": NOW - 300, "uso": spent_between(identity, start), "history": history,
+                "comparar": {"atual": spent_between(identity, start, NOW), "semanas": weeks},
+                "limite": [{"inicio_ts": start, "ate_ts": NOW, "bateu_ts": None, "pct": pct, "uso": spent_between(identity, start, NOW)}]
+                + [limit(identity, start - k * 7 * 86400, *hit) for k, hit in enumerate(limits, start=1)]}
+
+    def limit(identity, s, days, final):
+        """Semana renovada até bater 100% em `days` dias; sem `days`, a semana inteira chegando a `final`."""
+        end = s + (days if days else 7) * 86400
+        return {"inicio_ts": s, "ate_ts": end, "bateu_ts": end if days else None, "pct": 100.0 if days else final,
+                "uso": spent_between(identity, s, end)}
+    return {"contas": [account(WORK, WORK_START, 58.0, [44.0, 39.0, 41.0, None], [(4.2, None), (5.0, None), (None, 88.0), (None, None)]),
+                       account(HOME, HOME_START, 81.0, [70.0, 66.0, None, None], [(3.1, None), (None, 95.0), (None, None), (None, None)])],
+            "maquinas": [{"id": "fixture", "local": True, "estado": "ok"}], "comparar_fora": [], "usd_brl": 5.2}
 
 
 SESSIONS = [{"name": "custos-fixture", "cwd": "/fixture/hangar", "jsonl": "/fixture/viva.jsonl", "provider": "claude",

@@ -53,6 +53,8 @@ vi.mock('../../stores/aparencia', () => {
     useAparencia: Object.assign((select: (s: typeof state) => unknown) => select(state), { getState: () => state }) };
 });
 vi.mock('react-native-url-polyfill/auto', () => ({}));
+// A folha de novidades carrega animações que abrem folhas: a true-sheet de verdade não roda no Node.
+vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: () => null }));
 vi.mock('../updates/pending', () => ({ dropLegacyPendingNews: () => {}, loadArrivedNews: async () => false, whatsNewHref: () => '' }));
 vi.mock('../../theme/unistyles', () => ({}));
 vi.mock('../../theme/aplicarMaterial', () => ({ aplicarMaterial: () => {} }));

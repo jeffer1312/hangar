@@ -135,6 +135,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'week-limit', anchor: 'costs-week-limit', need: 'none', screen: 'settings' },
   // O botão da conta parece só mais um detalhe do cartão: a dica diz que ele recorta a página inteira.
   { id: 'costs-week-renewal', anchor: 'costs-week-renewal', need: 'none', screen: 'settings' },
+  // "Limite das contas" mora atrás do seletor do Comparar: sem a dica, parece só outro jeito de ver o mesmo gráfico.
+  { id: 'costs-limit-compare', anchor: 'costs-limit-compare', need: 'none', screen: 'settings' },
   // A troca automática entre agentes fica na seção Servidor das configurações.
   { id: 'limit_switch', anchor: 'settings-limit-switch', need: 'none', screen: 'settings' },
   { id: 'assistant-engines', anchor: 'settings-assistant-engines', need: 'none', screen: 'settings' },
