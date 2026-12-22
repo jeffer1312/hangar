@@ -59,6 +59,7 @@ impl Hangar {
     fn render_spend_limits(&mut self, dream: &Entity<DreamPage>, config: &mem::Config, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let d = dream.read(cx);
         let busy = d.busy.contains("config");
+        let here = d.is_active();
         let field_error = d.field_error.clone();
         let (project_cap, month_cap, key_input) = (d.input(Field::ProjectCap).clone(), d.input(Field::MonthCap).clone(), d.input(Field::Key).clone());
         let error_of = |field: Field| field_error.as_ref().filter(|(f, _)| *f == field).map(|(_, e)| div().px(px(16.)).pb(px(10.)).text_size(px(12.))
@@ -75,10 +76,15 @@ impl Hangar {
         let reload_dream = dream.clone();
         let reload: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| reload_dream.update(cx, |d, cx| d.load(window, cx)));
         let unset = if config.api_key.is_empty() { tr("memory_page_no_key") } else { config.api_key.clone() };
-        let (key_row, key_error) = self.memory_key_row("memory-dream-key", Feature::MemoryDream, None, tr("memory_page_dream_key"),
-            tr_shared("api_keys_select_none", &[]), unset, false, reload, cx);
+        // O cadastro de chaves aberto aqui é o da máquina ativa: se quem sonha é outra, só a chave colada vai para ela.
+        let (key_row, key_error) = if here {
+            self.memory_key_row("memory-dream-key", Feature::MemoryDream, None, tr("memory_page_dream_key"),
+                tr_shared("api_keys_select_none", &[]), unset, false, reload, cx)
+        } else {
+            (field_row(tr("memory_page_dream_key"), Some(unset), div()), None)
+        };
         let key_focused = key_input.read(cx).focus_handle(cx).contains_focused(window, cx);
-        let manual = (!self.blocks_manual_secret(Feature::MemoryDream)).then(|| div().mx(px(16.)).mb(px(12.)).px(px(10.)).py(px(6.)).rounded(px(8.))
+        let manual = (!here || !self.blocks_manual_secret(Feature::MemoryDream)).then(|| div().mx(px(16.)).mb(px(12.)).px(px(10.)).py(px(6.)).rounded(px(8.))
             .bg(theme::page_backdrop()).shadow(focus_ring(key_focused)).text_size(px(12.5))
             .child(Input::new(&key_input).appearance(false).xsmall().disabled(busy).aria_label(tr("memory_page_dream_key"))));
         let key = div().flex().flex_col().child(key_row.px(px(16.))).children(manual).children(error_of(Field::Key))

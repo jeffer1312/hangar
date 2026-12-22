@@ -172,7 +172,7 @@ impl Hangar {
     /// "Projetos novos": os dois campos da configuração da máquina que sonha, para o projeto que aparecer sem escolha gravada.
     /// Servidor que não os manda também não os guarda: o cartão fica apagado.
     fn render_new_projects(&mut self, dream: &Entity<DreamPage>, busy: &HashSet<String>, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let saved = dream.read(cx).dreamer_config().and_then(|c| c.new_projects().map(|(on, mode)| (on, mode.to_owned())));
+        let saved = dream.read(cx).config().and_then(|c| c.new_projects().map(|(on, mode)| (on, mode.to_owned())));
         let supported = saved.is_some();
         let (on, current) = saved.unwrap_or((false, "key".to_owned()));
         let off = !supported || busy.contains(mem::NEW_PROJECTS) || busy.contains("config");

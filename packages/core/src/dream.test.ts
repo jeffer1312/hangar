@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
 import { dismissDreamSuggestion, dreamCallLabel, dreamCallParts, dreamCallTitle, dreamDroppedText, dreamErrorText, dreamFactsText, dreamFailure, dreamFileChanges,
-  dreamFirstMatch, dreamLineDiff, dreamNextText, dreamOnlyDropped, getDreamRuns, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUncounted, dreamUndoFailures, getDreamCall, getDreamCalls,
-  getDreamConfig, getDreamRun, getDreamStatus, parseDreamCap, putDreamConfig, putDreamProject, putDreamProjects, startDream, stopDream, undoDreamRun, validDreamHour,
-  type DreamProgress, type DreamProject } from './dream';
+  dreamerMissingText, dreamLineDiff, dreamNextText, dreamOnlyDropped, getDreamRuns, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUncounted, dreamUndoFailures, getDreamCall, getDreamCalls,
+  getDreamConfig, getDreamRun, getDreamStatus, parseDreamCap, pickDreamer, putDreamConfig, putDreamProject, putDreamProjects, startDream, stopDream, undoDreamRun, validDreamHour,
+  type DreamConfig, type DreamMachine, type DreamProgress, type DreamProject } from './dream';
 
 it('dá nome às chamadas pela entrada que o analisador leu', () => {
   const labels = ['s0-p0.txt', 's0-p1.txt', 's1-p0.txt', 'memory-vps-2.txt', 'organizer'];
@@ -216,11 +216,45 @@ it('diz o motivo de cada lugar que o desfazer não restaurou', () => {
   ], label)).toEqual([`NB: ${m.dream_error_dream_memory_changed({ detail: 'nb' })}`, m.dream_undo_failed({ machine: 'VPS' })]);
 });
 
-it('acha a primeira leitura que casa sem esperar as lentas', async () => {
-  const never = new Promise<number>(() => {});
-  expect(await dreamFirstMatch([never, Promise.reject(new Error('fora')), Promise.resolve(2)], (n) => n === 2)).toBe(2);
-  expect(await dreamFirstMatch([Promise.resolve(1), Promise.reject(new Error('fora'))], (n) => n === 2)).toBeNull();
-  expect(await dreamFirstMatch<number>([], () => true)).toBeNull();
+describe('máquina que sonha', () => {
+  /** A máquina `id` que respondeu apontando para `machine`; a primeira da lista faz de ativa. */
+  const says = (id: string, machine: string, enabled = true, projectsOn?: number): DreamMachine =>
+    ({ id, label: id, config: { this_machine: id, machine, enabled } as DreamConfig, projectsOn });
+  const silent = (id: string, error?: string): DreamMachine => ({ id, label: id.toUpperCase(), machineId: id, error });
+  const found = (id: string) => ({ kind: 'found', id });
+
+  it('é achada mesmo quando a ativa não sabe qual é ou guarda um valor velho', () => {
+    expect(pickDreamer([says('win', ''), says('note', 'note'), says('vps', 'note')])).toEqual(found('note'));
+    expect(pickDreamer([says('win', 'vps'), says('note', 'note'), says('vps', 'note')])).toEqual(found('note'));
+  });
+
+  it('a ativa que ainda aponta para si perde para a que as outras apontam', () => {
+    expect(pickDreamer([says('win', 'win'), says('note', 'note'), says('vps', 'note', false)])).toEqual(found('note'));
+  });
+
+  it('espera enquanto uma resposta ainda pode mudar a escolha', () => {
+    expect(pickDreamer([says('win', 'win'), silent('note'), silent('vps')])).toEqual({ kind: 'waiting' });
+    expect(pickDreamer([says('win', 'note'), says('note', 'note'), silent('vps')])).toEqual(found('note'));
+  });
+
+  it('fora do ar, diz qual é em vez de trocar pela ativa', () => {
+    const missing = (machine: string | null) => ({ kind: 'missing', machine });
+    const machines = [says('win', 'win'), says('vps', 'note'), says('pc', 'note'), silent('note', 'fora')];
+    expect(pickDreamer(machines)).toEqual(missing('note'));
+    expect(dreamerMissingText('note', machines)).toBe(m.dream_machine_missing({ machine: 'NOTE', error: 'fora' }));
+    expect(pickDreamer([says('win', ''), silent('note', 'fora')])).toEqual(missing(null));
+    expect(dreamerMissingText(null, [says('win', ''), silent('note', 'fora')])).toBe(m.dream_machine_unknown({ error: 'NOTE: fora' }));
+    expect(pickDreamer([says('win', 'old')])).toEqual(missing('old'));
+    expect(dreamerMissingText('old', [says('win', 'old')])).toBe(m.dream_machine_not_here({ machine: 'old' }));
+    expect(pickDreamer([says('win', '')])).toEqual({ kind: 'unset' });
+  });
+
+  it('duas apontando para si: a ligada, depois a com mais projetos, depois a ordem do id', () => {
+    expect(pickDreamer([says('win', 'win', false), says('note', 'note')])).toEqual(found('note'));
+    expect(pickDreamer([says('win', 'win'), says('note', 'note')])).toEqual({ kind: 'tied', ids: ['win', 'note'] });
+    expect(pickDreamer([says('win', 'win', true, 0), says('note', 'note', true, 31)])).toEqual(found('note'));
+    expect(pickDreamer([says('win', 'win', true, 2), says('note', 'note', true, 2)])).toEqual(found('note'));
+  });
 });
 
 it('pede as rodadas desde um instante, em segundos inteiros', async () => {

@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { DreamStatus, Server } from '@hangar/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dreamerMissingText, type DreamStatus, type Server } from '@hangar/core';
 
 const h = vi.hoisted(() => {
   const listeners = new Set<() => void>();
@@ -37,6 +37,7 @@ vi.mock('../../ui/haptics', () => ({ haptic: { success: vi.fn() } }));
 import { useDream, type Dream } from './useDream';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const server = h.store.active();
 const status = (sessions: number | null): DreamStatus => ({
   month: { month: '', key_usd: 0, account_usd: 0 }, running: null, suggestions: [], last_round_at: null,
   projects: [{ id: 'memory:a', name: 'a', machines: [], new_sessions: sessions, enabled: true, mode: 'key', last_dream_at: null, last_cost_usd: 0,
@@ -50,6 +51,7 @@ const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync
 beforeEach(() => {
   vi.useFakeTimers();
   h.focus.on = true;
+  h.store.servers = [server];
   h.config.mockReset().mockResolvedValue({ machine: '', this_machine: 'm' });
   h.status.mockReset();
   root = createRoot(document.createElement('div'));
@@ -88,4 +90,40 @@ it('ação que termina depois de sair da tela não deixa releitura armada', asyn
   expect(h.status).toHaveBeenCalledTimes(before + 1);
   await pass(120_000);
   expect(h.status).toHaveBeenCalledTimes(before + 1);
+});
+
+describe('com a ativa numa máquina que não é a que sonha', () => {
+  const note = { id: 's2', label: 'Notebook', baseUrl: 'https://b.test', token: 't' } as Server;
+  const vps = { id: 's3', label: 'VPS', baseUrl: 'https://c.test', token: 't' } as Server;
+  const answers = (replies: Record<string, () => Promise<unknown>>) => h.config.mockImplementation((s: Server) => replies[s.id]());
+  const points = (id: string, machine: string) => () => Promise.resolve({ this_machine: id, machine, enabled: true });
+  beforeEach(() => { h.store.servers = [server, note, vps]; h.status.mockResolvedValue(status(2)); });
+
+  it('lê o estado da que sonha mesmo quando a ativa aponta para si', async () => {
+    answers({ s1: points('win', 'win'), s2: points('note', 'note'), s3: points('vps', 'note') });
+    await act(async () => root.render(createElement(Probe)));
+    await pass(0);
+    expect(dream.dreamer).toEqual(note);
+    expect(dream.chosen).toBe('note');
+    expect(h.status.mock.calls.map(([s]) => (s as Server).id)).toEqual(['s2']);
+  });
+
+  it('com ela fora do ar diz qual é e não mostra a lista da ativa; quando volta, mostra a dela', async () => {
+    const down = new Error('fora');
+    let up = false;
+    answers({ s1: points('win', 'note'), s2: () => (up ? points('note', 'note')() : Promise.reject(down)), s3: points('vps', 'note') });
+    await act(async () => root.render(createElement(Probe)));
+    await pass(0);
+    expect(dream.status).toBeNull();
+    expect(dream.dreamer).toBeNull();
+    expect(dream.chosen).toBe('note');
+    expect(h.status).not.toHaveBeenCalled();
+    const reason = dream.failures.s2;
+    expect(dream.error).toBe(dreamerMissingText('note', [{ id: 's2', label: 'Notebook', error: reason }]));
+    up = true;
+    await pass(3_000);
+    expect(dream.dreamer).toEqual(note);
+    expect(dream.error).toBe('');
+    expect(dream.status?.projects).toHaveLength(1);
+  });
 });

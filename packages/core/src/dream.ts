@@ -321,14 +321,61 @@ export const dreamUndoFailures = (results: DreamUndoResult[], labelOf: (machine:
   results.filter((r) => !r.ok).map((r) =>
     r.error ? `${labelOf(r.machine)}: ${dreamErrorText(r.error)}` : m.dream_undo_failed({ machine: labelOf(r.machine) }));
 
-/** A primeira leitura que casa, sem esperar as lentas; `null` quando todas terminaram sem casar. Falha conta como não casar. */
-export function dreamFirstMatch<T>(reads: Promise<T>[], match: (value: T) => boolean): Promise<T | null> {
-  return new Promise((resolve) => {
-    let left = reads.length;
-    if (!left) resolve(null);
-    const miss = () => { if (--left === 0) resolve(null); };
-    for (const read of reads) read.then((value) => { if (match(value)) resolve(value); else miss(); }, miss);
-  });
+/** Uma máquina da pessoa e o que ela disse: `config` da última leitura boa, `error` da última que falhou. */
+export interface DreamMachine {
+  id: string; label: string;
+  /** Id do servidor que o app já conhecia, para dizer o nome da que ainda não respondeu. */
+  machineId?: string;
+  config?: DreamConfig; error?: string;
+  /** Projetos ligados nela, contados só para desempatar. */
+  projectsOn?: number;
+}
+/** `tied`: falta contar os projetos ligados delas. `unset`: todas responderam e nenhuma sonha. `missing`: a que sonha não
+ *  respondeu; `machine` `null` = nem se sabe qual é. */
+export type DreamerPick = { kind: 'waiting' } | { kind: 'tied'; ids: string[] } | { kind: 'found'; id: string } | { kind: 'unset' }
+  | { kind: 'missing'; machine: string | null };
+
+const machineIdOf = (x: DreamMachine) => x.config?.this_machine || x.machineId || null;
+
+/** Olha a configuração de todas as máquinas, nunca só a da ativa: a que estava desligada quando a escolha foi gravada volta
+ *  com um valor velho. Sonha a que aponta para si; entre várias, a mais apontada, depois a ligada, depois a que tem mais
+ *  projetos ligados e, por fim, a ordem do id. O app do computador segue a mesma regra (`pick_dreamer`). */
+export function pickDreamer(machines: readonly DreamMachine[]): DreamerPick {
+  const configs = machines.flatMap((x) => (x.config ? [x.config] : []));
+  const votes = (machine: string) => configs.filter((c) => c.machine === machine).length;
+  // Apontada por alguém e sem resposta própria. A que respondeu e não aponta para si não sonha, seja quem for que a aponte.
+  const silent = [...new Set(configs.map((c) => c.machine))].filter((id) => id && !configs.some((c) => c.this_machine === id))
+    .sort((a, b) => votes(b) - votes(a) || (a < b ? -1 : 1))[0] ?? null;
+  const waiting = machines.some((x) => !x.config && !x.error);
+  const own = machines.flatMap(({ id, config, projectsOn }) => (config?.machine && config.machine === config.this_machine
+    ? [{ id, machine: config.machine, votes: votes(config.machine), enabled: config.enabled, projectsOn }] : []));
+  if (!own.length) {
+    if (waiting) return { kind: 'waiting' };
+    return silent || machines.some((x) => !x.config) ? { kind: 'missing', machine: silent } : { kind: 'unset' };
+  }
+  const best = own.reduce((a, b) => (b.votes > a.votes || (b.votes === a.votes && b.enabled && !a.enabled) ? b : a));
+  // Com mais da metade apontando para ela, nenhuma resposta que falta muda a escolha.
+  if (waiting && best.votes * 2 <= machines.length) return { kind: 'waiting' };
+  if (silent && votes(silent) > best.votes && machines.some((x) => !x.config && (machineIdOf(x) ?? silent) === silent)) {
+    return { kind: 'missing', machine: silent };
+  }
+  const tied = own.filter((x) => x.votes === best.votes && x.enabled === best.enabled);
+  if (tied.length > 1 && tied.some((x) => x.projectsOn === undefined)) return { kind: 'tied', ids: tied.map((x) => x.id) };
+  tied.sort((a, b) => (b.projectsOn ?? 0) - (a.projectsOn ?? 0) || (a.machine < b.machine ? -1 : 1));
+  return { kind: 'found', id: tied[0].id };
+}
+
+/** Qual é a máquina que sonha e por que não há nada dela para mostrar. */
+export function dreamerMissingText(machine: string | null, machines: readonly DreamMachine[]): string {
+  const unread = machines.filter((x) => !x.config);
+  const reasons = (list: DreamMachine[]) => list.map((x) => `${x.label}: ${x.error ?? ''}`).join('; ');
+  if (machine === null) {
+    return machines.length === 1 ? `${m.dream_load_error()} · ${unread[0]?.error ?? ''}` : m.dream_machine_unknown({ error: reasons(unread) });
+  }
+  const known = unread.find((x) => machineIdOf(x) === machine);
+  if (known) return m.dream_machine_missing({ machine: known.label, error: known.error ?? '' });
+  const maybe = unread.filter((x) => !machineIdOf(x));
+  return maybe.length ? m.dream_machine_missing({ machine, error: reasons(maybe) }) : m.dream_machine_not_here({ machine });
 }
 
 export type DreamFileChange = { file: string; kind: 'added' | 'removed' | 'changed' };

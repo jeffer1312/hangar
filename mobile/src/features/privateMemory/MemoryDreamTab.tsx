@@ -42,31 +42,49 @@ export function MemoryDreamTab() {
         <When d={d} config={config} status={status} runs={runs} stats={page.stats} />
         {status ? <Suggestions d={d} status={status} /> : null}
       </>}</DreamReady>
+      {/* A que sonha não respondeu: ainda dá para escolher outra. */}
+      {!d.config && d.error ? <Group plain><DreamerRow d={d} /></Group> : null}
       <MemoryActivityBlock activity={page.activity} onRetry={page.reloadData} />
     </MemoryTab>
   );
 }
 
-function When({ d, config, status, runs, stats }: {
-  d: Dream; config: DreamConfig; status: DreamStatus | null; runs: DreamRunSummary[] | null; stats: Load<MemoryStats>;
-}) {
-  const machineSheet = useSheet<true>();
-  const modelPicker = useSheet<'model' | 'effort'>();
-  const fields = useDreamFields(d);
+/** Qual máquina sonha, com a folha para trocar; embaixo, a que não respondeu e a que ainda guarda outra escolha. */
+function DreamerRow({ d }: { d: Dream }) {
+  const sheet = useSheet<true>();
   // Servidores que não gravaram a última escolha de máquina: a escolha vale em todos.
   const [unconfirmed, setUnconfirmed] = useState<string[]>([]);
-  const { servers, configs, busy } = d;
-  const chooseMachine = (serverId: string) => {
+  const { servers, configs, chosen, busy } = d;
+  const choose = (serverId: string) => {
     const machine = configs[serverId]?.this_machine;
     if (!machine) return;
     void d.act(async () => {
       const results = await Promise.allSettled(servers.map((s) => putDreamConfig(s, { machine })));
-      const failed = servers.filter((_, i) => results[i].status === 'rejected').map((s) => m.dream_machine_unconfirmed({ server: s.label }));
+      const failed = servers.filter((_, i) => results[i].status === 'rejected').map((s) => s.id);
       setUnconfirmed(failed);
-      return failed.length ? failed.join('\n') : undefined;
+      return failed.length ? servers.filter((s) => failed.includes(s.id)).map((s) => m.dream_machine_unconfirmed({ server: s.label })).join('\n') : undefined;
     });
   };
-  const problems = [...unconfirmed, ...servers.filter((s) => d.failures[s.id]).map((s) => `${s.label}: ${d.failures[s.id]}`)];
+  const old = servers.filter((s) => (chosen && configs[s.id] ? configs[s.id].machine !== chosen : unconfirmed.includes(s.id)));
+  const problems = [...old.map((s) => m.dream_machine_unconfirmed({ server: s.label })),
+    ...servers.filter((s) => d.failures[s.id]).map((s) => `${s.label}: ${d.failures[s.id]}`)];
+  return <>
+    <Row title={m.dream_machine()} chevron disabled={busy} description={problems.length ? problems.join('\n') : m.mobile_memory_dream_machine_hint()}
+      right={<Value text={chosen ? d.labelOf(chosen) : '—'} />} onPress={() => sheet.show(true)} />
+    {/* Escolher de novo a mesma grava em todas: é como a máquina que ficou com a escolha velha se acerta. */}
+    {sheet.value ? <ChoiceSheet open={sheet.open} onClose={sheet.close} onGone={sheet.gone} title={m.dream_machine()}
+      options={servers.map((s) => ({ id: s.id, title: s.label, disabled: !configs[s.id], again: old.length > 0,
+        selected: !!chosen && configs[s.id]?.this_machine === chosen }))}
+      onPick={choose} /> : null}
+  </>;
+}
+
+function When({ d, config, status, runs, stats }: {
+  d: Dream; config: DreamConfig; status: DreamStatus | null; runs: DreamRunSummary[] | null; stats: Load<MemoryStats>;
+}) {
+  const modelPicker = useSheet<'model' | 'effort'>();
+  const fields = useDreamFields(d);
+  const { busy } = d;
   const claude = hasClaudeVersions(config.models) && config.model ? {
     options: config.models, model: config.model, effort: config.effort, picker: modelPicker,
     modelTitle: m.mobile_memory_dream_model(), effortTitle: m.mobile_memory_dream_effort(),
@@ -81,8 +99,7 @@ function When({ d, config, status, runs, stats }: {
         <Row title={m.mobile_memory_dream_nightly()} description={status ? lastText(runs, status) : undefined}
           right={<Switch value={config.enabled} label={m.mobile_memory_dream_nightly()} disabled={busy} onChange={(enabled) => void fields.put({ enabled })} />} />
         <Row title={m.dream_hour()} chevron disabled={busy} right={<Value text={config.hour} />} onPress={() => fields.show('hour')} />
-        <Row title={m.dream_machine()} chevron disabled={busy} description={problems.length ? problems.join('\n') : m.mobile_memory_dream_machine_hint()}
-          right={<Value text={config.machine ? d.labelOf(config.machine) : '—'} />} onPress={() => machineSheet.show(true)} />
+        <DreamerRow d={d} />
         {claude ? claudeModelRows({ ...claude, busy, note: reviewer ? m.mobile_memory_dream_model_reserve({ name: reviewer }) : undefined }) : null}
         {/* Servidor sem memória privada ainda escreve o arquivo global de preferências pelo sonho. */}
         {status && !status.private_memory ? <Row title={m.dream_user_memory()} description={m.dream_user_memory_hint()}
@@ -90,10 +107,6 @@ function When({ d, config, status, runs, stats }: {
       </Group>
       {week !== undefined ? <Foot>{week ? `${m.mobile_memory_stat_dreams()}: ${n(week.runs)} · ${m.mobile_memory_stat_dreams_detail({ n: n(week.notes_changed) })}`
         : m.mobile_memory_dreamer_offline()}</Foot> : null}
-      {machineSheet.value ? <ChoiceSheet open={machineSheet.open} onClose={machineSheet.close} onGone={machineSheet.gone} title={m.dream_machine()}
-        options={servers.map((s) => ({ id: s.id, title: s.label, disabled: !configs[s.id],
-          selected: !!config.machine && configs[s.id]?.this_machine === config.machine }))}
-        onPick={chooseMachine} /> : null}
       {claude ? <ClaudeModelSheet {...claude} defaultModel="sonnet" onChange={(patch) => void fields.put(patch)} /> : null}
       {fields.sheet}
     </Section>

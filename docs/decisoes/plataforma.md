@@ -994,7 +994,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   a pasta, que pode ser atalho das outras contas. Diário e `last_error` guardam só o código.
   O registro de cada chamada guarda os passos do modelo, nunca o que as ferramentas devolvem; o
   Parar mata as chamadas, mas nunca interrompe a gravação da memória.
-  [Medição](#sonho-da-memória-13112026). Projeto da memória privada sem escolha gravada segue
+  [Medição](#sonho-da-memória-13112026). O app acha a máquina que sonha pela configuração de todas, nunca só
+  pela da ativa: a que aponta para si; entre várias, a mais apontada, a ligada, a com mais projetos ligados e o
+  menor id (`pick_dreamer` no desktop, `pickDreamer` no `packages/core`, a mesma regra nos dois). Sem resposta
+  dela, a tela diz qual é e por quê, nunca a lista de outra; a escolha velha não é corrigida sozinha
+  ([motivo](#a-máquina-que-sonha-é-achada-pela-configuração-de-todas-22122026)). Projeto da memória privada sem escolha gravada segue
   `new_projects_enabled` e `new_projects_mode` da configuração (padrão: desligado, pela chave); trocar
   qualquer um dos dois grava antes, em cada projeto do acervo sem escolha (pausados inclusive), a que valia,
   e só o que aparecer depois segue a nova (as camadas ficam de fora, com a regra delas). Sem a memória
@@ -9885,6 +9889,17 @@ metade mudada. A escolha dos projetos novos não é retroativa: ao mudar, os pro
 recebem a que valia antes, para não ligarem nem trocarem de pagamento sem a pessoa ver. A rodada também grava a
 entrada de um projeto sem escolha com a escolha dos novos, e não com o padrão antigo (ligado, pela chave). Sem isso,
 o primeiro sonho trocaria a conta pela chave. `CLIENT_API` foi a 55.
+
+## A máquina que sonha é achada pela configuração de todas (22/12/2026)
+
+Com um PC Windows como máquina ativa, a Memória mostrou "0 de 5" e "hoje não vai sonhar", enquanto quem sonhava era o
+notebook, com 31 de 47 projetos ligados. O app procurava a que sonha só pelo `machine` da ativa e, sem achar, usava a
+própria ativa sem avisar. A escolha é gravada em cada máquina, e a que estava desligada volta com o valor velho.
+
+A escolha velha não é corrigida sozinha. A que ainda aponta para si com o sonho ligado também sonha, e trocar o valor dela
+desligaria um sonho em uso. Nas outras, o `PUT /api/dream/config` não tem condição: entre ler e gravar, outro app pode ter
+escolhido justamente aquela máquina, e ninguém sonharia. A aba Sonho mostra a que não confirmou, e escolher de novo a mesma
+máquina grava em todas.
 
 ## Assistente vê conversa de grupo no Slack (17/12/2026)
 

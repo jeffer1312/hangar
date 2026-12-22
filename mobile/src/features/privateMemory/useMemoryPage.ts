@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useFocusEffect } from 'expo-router';
 import {
   errorText, getDreamRuns, memoryActivity, memoryPlaces, memorySettings, memoryStats, type DreamRunSummary, type MemoryActivity,
@@ -142,6 +142,8 @@ export function useMemoryPage(server: Server | null, blocks: readonly MemoryBloc
 export function useDreamRuns(dreamer: Server | null) {
   const [runs, setRuns] = useState<DreamRunSummary[] | null>(null);
   const seq = useRef(0);
+  // De outra máquina, as rodadas da anterior não ficam na tela.
+  useEffect(() => setRuns(null), [dreamer?.id]);
   const load = useCallback(() => {
     if (!dreamer) return;
     const id = ++seq.current;
