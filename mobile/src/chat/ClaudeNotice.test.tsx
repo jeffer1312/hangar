@@ -10,6 +10,10 @@ const calls = vi.hoisted(() => ({ cancel: [] as unknown[][] }));
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(),
   cancelSessionAutoContinue: async (...args: unknown[]) => { calls.cancel.push(args); return true; } }));
 vi.mock('../stores/sessions', () => ({ useSessions: (select: (s: { noticeIgnores: Record<string, string[]> }) => unknown) => select({ noticeIgnores: {} }) }));
+vi.mock('../stores/servers', () => {
+  const state = { servers: [{ id: 's1', label: 'casa', baseUrl: 'http://10.0.0.1:8765', token: 'token' }] };
+  return { useServers: Object.assign((select: (s: typeof state) => unknown) => select(state), { getState: () => state }) };
+});
 vi.mock('../features/notices/api', () => ({ serverOf: (id: string) => ({ id }), fixPreview: vi.fn(), putNoticeIgnore: vi.fn(),
   reinstallPlugin: vi.fn(), startFix: vi.fn() }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -55,5 +59,28 @@ describe('nota do continuar sozinho', () => {
     act(() => { vi.advanceTimersByTime(1); });
     expect(container.textContent).not.toContain('loading');
     expect(cancelPill(container)).toBeDefined();
+  });
+});
+
+describe('nota da escolha do modo noite', () => {
+  const chosen = { kind: 'notice', id: 'n2', text: 'texto do servidor',
+    notice_meta: { kind: 'night_choice', report_id: 'r1', choice_id: 'c1', at: 1_800_000_000, question: 'Qual?', answer: 'Opção A', options: ['Opção A', 'Opção B'], changed_to: null },
+  } as unknown as ChatEvent;
+  const change = (container: HTMLElement) => [...container.querySelectorAll('button')].find((button) => button.textContent === m.night_change());
+
+  it('diz o que foi escolhido e oferece trocar', async () => {
+    const container = await render(chosen);
+    expect(container.textContent).toContain('Opção A');
+    expect(change(container)).toBeDefined();
+  });
+
+  it('trocada, diz a resposta nova no lugar', async () => {
+    const container = await render({ ...chosen, notice_meta: { ...chosen.notice_meta, changed_to: 'Opção B' } } as ChatEvent);
+    expect(container.textContent).toContain(m.night_note_changed({ answer: 'Opção B' }));
+  });
+
+  it('nota sem o que identifica a escolha cai no aviso comum, sem botão que falharia', async () => {
+    const container = await render({ ...chosen, notice_meta: { ...chosen.notice_meta, choice_id: undefined } } as unknown as ChatEvent);
+    expect(change(container)).toBeUndefined();
   });
 });

@@ -1,0 +1,236 @@
+// Modo noite em todas as máquinas próprias. O resultado fica aqui, e não na tela: falha ao ligar numa máquina ou ao
+// autorizar um item continua à vista depois de sair e voltar.
+import { create } from 'zustand';
+import { actOnNight, errorClass, getNight, getNightReports, isMissingRoute, nightEnd, newNightId, ownUpdatableServers, registrarDiag, startNight, stopNight,
+  type NightAction, type NightJoined, type NightReport, type NightStart, type NightView, type Server } from '@hangar/core';
+import { useServers } from '../../stores/servers';
+import { nextSkew, nightOn, nightRowKey, nightStarts, nightTonight, type NightEdits, type NightMachine } from './model';
+import * as m from '@hangar/core/src/paraglide/messages';
+
+export interface NightFailure { serverId: string; error: string }
+export type NightActState = { state: 'sending' } | { state: 'done' } | { state: 'failed'; error: string };
+export interface NightState {
+  machines: NightMachine[];
+  /** O que a pessoa marcou e nenhuma máquina confirmou ainda. */
+  edits: NightEdits;
+  /** Minuto do dia escolhido para terminar; `null` vale o padrão, ou a hora da noite em curso. */
+  endMinute: number | null;
+  busy: 'start' | 'stop' | 'update' | null;
+  failures: NightFailure[];
+  /** Desligado aqui: o relatório abre quando ficar pronto, sem esperar a pessoa sair e voltar ao app. */
+  awaitingReport: boolean;
+  /** A folha está na pilha: o relatório toma o lugar dela. */
+  sheetOpen: boolean;
+  reports: Record<string, NightReport[]>;
+  reportsState: 'idle' | 'loading' | 'ready';
+  reportFailures: NightFailure[];
+  acts: Record<string, NightActState>;
+}
+
+const empty = (): NightState => ({ machines: [], edits: {}, endMinute: null, busy: null, failures: [], awaitingReport: false, sheetOpen: false,
+  reports: {}, reportsState: 'idle', reportFailures: [], acts: {} });
+export const useNight = create<NightState>(empty);
+const { getState: get, setState: set } = useNight;
+
+const own = () => ownUpdatableServers(useServers.getState().servers);
+const serverOf = (id: string) => own().find((server) => server.id === id);
+
+/** O texto do erro sem o "409: " que o cliente HTTP põe na frente. */
+export const nightErrorText = (error: unknown) =>
+  (error instanceof Error ? error.message : String(error)).replace(/^\d{3}: /, '').trim() || m.erro_desconhecido();
+
+const patchMachine = (next: NightMachine) => set((state) => ({ machines: state.machines.map((item) => (item.serverId === next.serverId ? next : item)) }));
+const before = (id: string) => get().machines.find((item) => item.serverId === id) ?? null;
+
+function answered(id: string, view: NightView) {
+  const old = before(id);
+  patchMachine({ serverId: id, status: 'ok', view, error: null, skew: nextSkew(old?.view ? old.skew : null, view, Date.now()) });
+}
+function refused(id: string, error: unknown) {
+  const old = before(id);
+  const status = (error as { status?: unknown } | null)?.status;
+  const kind = isMissingRoute(error) ? 'old' : typeof status === 'number' ? 'failed' : 'offline';
+  patchMachine({ serverId: id, status: kind, view: kind === 'offline' ? old?.view ?? null : null, error: nightErrorText(error), skew: old?.skew ?? 0 });
+}
+
+// Leitura que começou antes de ligar, mudar ou desligar traz o estado de antes: não grava.
+let writes = 0;
+let reading: Promise<void> | null = null;
+
+/** Relê todas as máquinas próprias; cada uma aparece quando responde, sem esperar a que está fora do ar. `fresh` não
+ *  aproveita a leitura em curso: a que ficou aberta quando o app foi para o fundo volta como falha de rede. */
+export function refreshNight(fresh = false): Promise<void> {
+  if (reading && !fresh) return reading;
+  if (fresh) writes++;
+  const mine = read().finally(() => { if (reading === mine) reading = null; });
+  reading = mine;
+  return mine;
+}
+async function read() {
+  const servers = own();
+  const known = get().machines;
+  if (servers.length !== known.length || servers.some((server, i) => known[i].serverId !== server.id)) {
+    set({ machines: servers.map((server) => known.find((item) => item.serverId === server.id)
+      ?? { serverId: server.id, status: 'reading', view: null, error: null, skew: 0 }) });
+  }
+  const at = writes;
+  await Promise.all(servers.map((server) => getNight(server).then(
+    (view) => { if (at === writes) answered(server.id, view); },
+    (error: unknown) => { if (at === writes) refused(server.id, error); })));
+}
+
+/** Uma gravação em várias máquinas, com as leituras do meio descartadas. */
+async function writing<T>(run: () => Promise<T>): Promise<T> {
+  writes++;
+  try { return await run(); } finally { writes++; }
+}
+
+async function send(serverId: string, start: NightStart, failures: NightFailure[]): Promise<boolean> {
+  const server = serverOf(serverId);
+  if (!server) return false;
+  try {
+    answered(serverId, await startNight(server, start));
+    return true;
+  } catch (error) {
+    // A recusa (409 da noite anterior ainda fechando, hora inválida) não tira a máquina da lista.
+    if (isMissingRoute(error) || typeof (error as { status?: unknown } | null)?.status !== 'number') refused(serverId, error);
+    failures.push({ serverId, error: isMissingRoute(error) ? m.night_machine_outdated() : nightErrorText(error) });
+    return false;
+  }
+}
+
+/** Manda a mesma noite a todas; exatamente uma, a primeira que aceita, fica com o aviso do fim. */
+async function sendAll(id: string, endsAt: number, edits: NightEdits): Promise<{ on: string[]; failures: NightFailure[] }> {
+  const failures: NightFailure[] = [];
+  const rest = nightStarts(get().machines, edits, id, endsAt);
+  const on: string[] = [];
+  while (rest.length && !on.length) {
+    const { serverId, start } = rest.shift()!;
+    if (await send(serverId, { ...start, notify: true }, failures)) on.push(serverId);
+  }
+  await Promise.all(rest.map(async ({ serverId, start }) => { if (await send(serverId, start, failures)) on.push(serverId); }));
+  return { on, failures };
+}
+
+const withoutServers = (edits: NightEdits, ids: readonly string[]): NightEdits =>
+  Object.fromEntries(Object.entries(edits).filter(([key]) => !ids.includes(key.split('\n')[0])));
+
+/** Liga em todas as máquinas que respondem. Devolve se ao menos uma ligou; as que falharam ficam em `failures`. */
+export async function turnOnNight(endsAt: number): Promise<boolean> {
+  if (get().busy) return false;
+  set({ busy: 'start', failures: [] });
+  try {
+    const { on, failures } = await writing(() => sendAll(newNightId(), endsAt, get().edits));
+    set((state) => ({ failures, edits: withoutServers(state.edits, on), endMinute: on.length ? null : state.endMinute, awaitingReport: false }));
+    return on.length > 0;
+  } finally { set({ busy: null }); }
+}
+
+let updateWanted = false;
+/** Manda o que mudou à noite em curso; mudança feita durante o envio sai logo depois, num envio só. */
+export async function updateNight(): Promise<void> {
+  updateWanted = true;
+  if (get().busy) return;
+  set({ busy: 'update', failures: [] });
+  try {
+    while (updateWanted) {
+      updateWanted = false;
+      const night = nightTonight(get().machines, Date.now());
+      if (!night?.id || night.endsAt === null) break;
+      const { id } = night;
+      const { edits, endMinute } = get();
+      const endsAt = endMinute === null ? night.endsAt : nightEnd(new Date(), endMinute).getTime() / 1000;
+      const { failures } = await writing(() => sendAll(id, endsAt, edits));
+      // Aceita ou recusada, a tela volta a mostrar o que as máquinas dizem; o que mudou no meio segue para a próxima volta.
+      set((state) => ({ failures, endMinute: state.endMinute === endMinute ? null : state.endMinute,
+        edits: Object.fromEntries(Object.entries(state.edits).filter(([key, edit]) => edits[key] !== edit)) }));
+    }
+  } finally { set({ busy: null }); }
+}
+
+/** Desliga onde está ligado. Devolve se alguma desligou. */
+export async function turnOffNight(): Promise<boolean> {
+  if (get().busy) return false;
+  set({ busy: 'stop', failures: [] });
+  updateWanted = false;
+  try {
+    const failures: NightFailure[] = [];
+    const targets = get().machines.filter((machine) => nightOn(machine, Date.now()));
+    const stopped = await writing(() => Promise.all(targets.map(async ({ serverId }) => {
+      const server = serverOf(serverId);
+      if (!server) return false;
+      try { answered(serverId, await stopNight(server)); return true; }
+      catch (error) { failures.push({ serverId, error: nightErrorText(error) }); return false; }
+    })));
+    const any = stopped.some(Boolean);
+    set({ failures, edits: {}, endMinute: null, awaitingReport: any });
+    return any;
+  } finally { set({ busy: null }); }
+}
+
+/** Marca uma sessão; com o modo ligado, vale na hora. */
+export function editNightSession(serverId: string, name: string, change: { included?: boolean; canMerge?: boolean }) {
+  const key = nightRowKey(serverId, name);
+  set((state) => ({ edits: { ...state.edits, [key]: { ...state.edits[key], ...change } } }));
+  if (nightTonight(get().machines, Date.now())) void updateNight();
+}
+export const pickNightEnd = (endMinute: number) => set({ endMinute });
+
+/** Os relatórios de todas as máquinas; a que não respondeu diz por quê e as outras aparecem. */
+export async function loadNightReports(): Promise<void> {
+  set({ reportsState: 'loading' });
+  const failures: NightFailure[] = [];
+  const reports: Record<string, NightReport[]> = {};
+  await Promise.all(own().map(async (server) => {
+    try { reports[server.id] = await getNightReports(server); }
+    catch (error) {
+      if (isMissingRoute(error)) return;
+      failures.push({ serverId: server.id, error: nightErrorText(error) });
+      const kept = get().reports[server.id];
+      if (kept) reports[server.id] = kept;
+    }
+  }));
+  set({ reports, reportFailures: failures, reportsState: 'ready' });
+}
+
+const isReport = (value: unknown): value is NightReport => !!value && typeof value === 'object' && Array.isArray((value as NightReport).waiting);
+function keepReport(serverId: string, report: NightReport) {
+  set((state) => ({ reports: { ...state.reports, [serverId]: (state.reports[serverId] ?? []).map((item) => (item.id === report.id ? report : item)) } }));
+}
+
+export const nightActKey = (serverId: string, item: string) => `${serverId}\n${item}`;
+/** Autoriza ou troca, na máquina dona do item. */
+export async function actNight(serverId: string, action: Exclude<NightAction, { action: 'seen' }>): Promise<boolean> {
+  const key = nightActKey(serverId, action.item);
+  const mark = (state: NightActState) => set((all) => ({ acts: { ...all.acts, [key]: state } }));
+  if (get().acts[key]?.state === 'sending') return false;
+  const server = serverOf(serverId);
+  if (!server) { mark({ state: 'failed', error: m.chat_servidor_removido() }); return false; }
+  mark({ state: 'sending' });
+  try {
+    const answer = await actOnNight(server, action);
+    if (isReport(answer)) keepReport(serverId, answer);
+    mark({ state: 'done' });
+    return true;
+  } catch (error) {
+    mark({ state: 'failed', error: nightErrorText(error) });
+    return false;
+  }
+}
+
+/** Marca a noite como vista em todas as máquinas dela. */
+export async function seeNight(night: NightJoined): Promise<void> {
+  await Promise.all(night.serverIds.map(async (id) => {
+    const server: Server | undefined = serverOf(id);
+    if (!server) return;
+    try {
+      const report = await actOnNight(server, { action: 'seen', id: night.id });
+      if (isReport(report)) keepReport(id, report);
+    } catch (error) {
+      // Só faz o relatório abrir de novo na próxima volta.
+      registrarDiag({ evento: 'night.seen_failed', nivel: 'aviso', codigo: 'night_seen_failed', classe: errorClass(error) }, server.baseUrl);
+    }
+  }));
+}
+
+export function _resetNightForTests() { writes = 0; reading = null; updateWanted = false; set(empty(), true); }

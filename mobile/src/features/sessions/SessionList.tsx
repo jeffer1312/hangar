@@ -57,6 +57,7 @@ import { leaveExternal } from '../pair/leaveExternal';
 import { pickKey } from '../pair/groupPairs';
 import { useIdentities } from '../pair/identities';
 import { ConversationList } from './ConversationList';
+import { NightStrip } from '../night/NightStrip';
 import { KeyringNotice } from './KeyringNotice';
 import { LoginExpiringNotice } from './LoginExpiringNotice';
 import { VaultRequests } from '../vault/VaultRequests';
@@ -859,6 +860,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         {conversas ? null : <View style={styles.buscaLinha}>{campoBusca}{collapseAllControl}{groupControl}</View>}
         {conversas ? null : <FilterChips chips={chips} active={activeChip} onPick={setChip} anchorId={home ? 'filter-chips' : null} />}
         {conversas ? null : buscarDentro}
+        <NightStrip />
         {machineStatus}
         {keyringNotices}
         {loginNotices}

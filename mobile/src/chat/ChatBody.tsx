@@ -33,6 +33,7 @@ import { SessionIntegrationRequests } from '../features/integrations/Integration
 import { SessionOutboxRequests } from '../features/whatsapp/OutboxRequests';
 import { AskReopenPill } from '../features/ask/AskReopenPill';
 import { askDraftScope, readAskDraft } from '../features/ask/askDraft';
+import { NightAskCountdown, useNightAsk } from '../features/night/NightAskCountdown';
 import { OptionButtons } from './OptionButtons';
 import { PendingPlan } from './PendingPlan';
 import { SessionProblem, showsSessionProblem } from './SessionProblem';
@@ -652,10 +653,13 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       throw err;
     }
   };
+  // No modo noite, a pergunta com prazo mostra quanto falta mesmo quando a resposta é por letras, sem opções para tocar.
+  const nightAsk = useNightAsk(serverId, name);
   // O plano vem antes das ações: a pessoa lê o que vai aprovar. Sem ações, fica só o plano.
   const planPending = stateEvent?.claude_plan_pending;
-  const optionsSlot = showOptions || planPending || decidablePlan || aviso ? (
+  const optionsSlot = showOptions || planPending || decidablePlan || aviso || nightAsk ? (
     <View style={styles.slot}>
+      {nightAsk ? <NightAskCountdown serverId={serverId} name={name} /> : null}
       {planPending ? (
         <PendingPlan key={planPending.tool_use_id ?? undefined} {...planPending}
                      {...(showOptions ? { options: stateEvent!.options!, question: stateEvent!.question!, interactionId: stateEvent!.interaction_id,
