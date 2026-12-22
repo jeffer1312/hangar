@@ -951,6 +951,22 @@ async fn the_effort_travels_and_a_machine_that_does_not_know_it_does_not_erase_i
 }
 
 #[tokio::test]
+async fn a_change_cut_before_its_stamp_leaves_the_effort_of_the_current_one() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    let stamp = a.st.hangar_dir.join("memory/settings-sync.json");
+    configure(&a, json!({"enabled":true,"summary":"manual","summary_effort":"high"})).await;
+    let before = fs::read(&stamp).unwrap();
+    configure(&a, json!({"enabled":true,"summary_effort":"low"})).await;
+    fs::write(&stamp, before).unwrap();
+    crate::memory::shared::push(&a.st).await.unwrap();
+    let there = settings::read(&b.st.hangar_dir).unwrap();
+    assert_eq!(there.summary_effort.as_deref(), Some("high"));
+}
+
+#[tokio::test]
 async fn choices_made_in_the_same_millisecond_end_equal_on_both_machines() {
     let a = Machine::new("desktop").await;
     let b = Machine::new("notebook").await;

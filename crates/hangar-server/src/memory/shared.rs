@@ -100,23 +100,42 @@ struct EffortStamp {
     effort: String,
 }
 
-/// O esforço que veio com esta versão das escolhas; `None` quando ela veio sem ele.
-fn read_effort(hangar_dir: &Path, version: (i64, &str)) -> Option<String> {
-    let data = read_replaced(&hangar_dir.join("memory").join(EFFORT_FILE)).ok()?;
-    let saved: EffortStamp = serde_json::from_slice(&data).ok()?;
-    ((saved.stamp, saved.origin.as_str()) == version).then_some(saved.effort)
+impl EffortStamp {
+    fn version(&self) -> (i64, &str) {
+        (self.stamp, &self.origin)
+    }
 }
 
+fn read_efforts(hangar_dir: &Path) -> Vec<EffortStamp> {
+    read_replaced(&hangar_dir.join("memory").join(EFFORT_FILE))
+        .ok()
+        .and_then(|data| serde_json::from_slice(&data).ok())
+        .unwrap_or_default()
+}
+
+/// O esforço que veio com esta versão das escolhas; `None` quando ela veio sem ele.
+fn read_effort(hangar_dir: &Path, version: (i64, &str)) -> Option<String> {
+    read_efforts(hangar_dir)
+        .into_iter()
+        .find(|saved| saved.version() == version)
+        .map(|saved| saved.effort)
+}
+
+/// Chamar antes de gravar o carimbo. O da versão vigente fica junto: se o carimbo novo não chegar ao disco,
+/// ela continua com o esforço dela.
 fn write_effort(hangar_dir: &Path, version: (i64, &str), effort: Option<String>) -> Result<(), Error> {
     let Some(effort) = effort else { return Ok(()) };
     let dir = hangar_dir.join("memory");
     std::fs::create_dir_all(&dir)?;
-    let value = EffortStamp {
+    let current = read(hangar_dir)?;
+    let mut saved = read_efforts(hangar_dir);
+    saved.retain(|e| e.version() == current.version() && e.version() != version);
+    saved.push(EffortStamp {
         stamp: version.0,
         origin: version.1.to_owned(),
         effort,
-    };
-    let data = serde_json::to_vec(&value).map_err(|_| Error::Invalid)?;
+    });
+    let data = serde_json::to_vec(&saved).map_err(|_| Error::Invalid)?;
     Ok(atomic_write(&dir.join(EFFORT_FILE), &data)?)
 }
 

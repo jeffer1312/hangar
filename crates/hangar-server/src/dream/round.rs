@@ -527,7 +527,7 @@ async fn dream_one(
     let fallback = move |refused: &[PathBuf]| next_account(&accounts, refused).or_else(|| next_account(&all, refused));
     progress::project(idx, |p| p.calls_total = inputs.len() + 1);
     let recorder = Recorder::new(progress::calls_dir(&ctx.paths.runs(), ctx.run_id, pid), workdir.path(), idx);
-    let payer = run::Payer::new(auth, &fallback).observed(&recorder).organizing(&ctx.config.model, ctx.config.effort.as_deref());
+    let payer = run::Payer::new(auth, &fallback).observed(&recorder).organizing(&ctx.config.model, crate::memory::claude_models::accepted_effort(ctx.st, &ctx.config.model, ctx.config.effort.as_deref()));
     let job = run::Job { workdir: workdir.path(), base: &base, inputs: &inputs, cap_usd: cap, scrub: ctx.scrub };
     let outcome = run::dream_project(&job, &payer, &model).await;
     if recorder.unrecorded() {
@@ -876,7 +876,7 @@ async fn user_pass(ctx: &Ctx<'_>, state: &mut State, idx: usize) -> Result<(), S
     let fallback = move |refused: &[PathBuf]| next_account(&accounts, refused).or_else(|| next_account(&all, refused));
     progress::project(idx, |p| p.calls_total = 1);
     let recorder = Recorder::new(progress::calls_dir(&ctx.paths.runs(), ctx.run_id, progress::USER_PROJECT), workdir.path(), idx);
-    let payer = run::Payer::new(auth, &fallback).observed(&recorder).organizing(&ctx.config.model, ctx.config.effort.as_deref());
+    let payer = run::Payer::new(auth, &fallback).observed(&recorder).organizing(&ctx.config.model, crate::memory::claude_models::accepted_effort(ctx.st, &ctx.config.model, ctx.config.effort.as_deref()));
     let job = run::UserJob { workdir: workdir.path(), notes: &notes, claude_md: &claude_md, current: &current, cap_usd: cap, scrub: ctx.scrub };
     let outcome = run::dream_user(&job, &payer, &model).await;
     if recorder.unrecorded() {

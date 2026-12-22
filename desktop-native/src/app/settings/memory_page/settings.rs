@@ -262,7 +262,7 @@ pub(super) fn claude_selects(id: &'static str, pick: &ClaudePick, disabled: bool
     (model, effort)
 }
 
-/// "Sonnet · hoje é o 5.6 · padrão" para o apelido; a versão fixa mostra só o nome.
+/// O apelido mostra a família, a versão que segue e a marca de padrão; a versão fixa, só o nome.
 fn claude_label(name: &str, latest: bool, default: bool) -> String {
     if !latest { return name.to_owned(); }
     let mut parts = match name.split_once(' ') {

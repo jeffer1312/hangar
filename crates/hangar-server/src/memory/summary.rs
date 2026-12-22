@@ -1481,12 +1481,20 @@ async fn choose_harness_model(
                 return Ok(exact.to_owned());
             }
             let lower = pref.to_ascii_lowercase();
-            // Versão fixa não casa por trecho: `claude-sonnet-5` viraria `claude-sonnet-5-5`.
+            // Versão fixa só ganha o prefixo do catálogo (`conta/`): por trecho, `claude-sonnet-5` viraria
+            // `claude-sonnet-5-5`.
             let pinned = context.provider == "claude" && lower.starts_with("claude-");
+            let matches = |id: &str| {
+                if pinned {
+                    id.rsplit_once('/').is_some_and(|(_, name)| name == lower)
+                } else {
+                    id.contains(&lower)
+                }
+            };
             if let Some(matched) = models.iter().find_map(|m| {
                 m["id"]
                     .as_str()
-                    .filter(|id| !pinned && id.to_ascii_lowercase().contains(&lower))
+                    .filter(|id| matches(&id.to_ascii_lowercase()))
             }) {
                 return Ok(matched.to_owned());
             }

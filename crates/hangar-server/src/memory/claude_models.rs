@@ -13,6 +13,18 @@ pub(crate) fn options(st: &AppState) -> Vec<Value> {
     from_catalog(&st.dictation_models.last_claude(&st.accounts))
 }
 
+/// O esforço só vai ao CLI se o modelo o aceita: um app antigo troca o modelo sem limpar o nível gravado.
+/// Modelo fora do catálogo passa como veio.
+pub(crate) fn accepted_effort<'a>(st: &AppState, model: &str, effort: Option<&'a str>) -> Option<&'a str> {
+    effort.filter(|level| accepts(&st.dictation_models.last_claude(&st.accounts), model, level))
+}
+
+fn accepts(rows: &[Value], model: &str, level: &str) -> bool {
+    rows.iter()
+        .find(|row| row["value"] == model || row["resolvedModel"] == model)
+        .is_none_or(|row| efforts(row).contains(&level))
+}
+
 /// Primeiro os apelidos, que seguem a versão mais nova, depois as versões fixas. Sem catálogo ainda,
 /// só os apelidos, sem versão.
 fn from_catalog(rows: &[Value]) -> Vec<Value> {
@@ -88,6 +100,18 @@ mod tests {
         );
         assert_eq!(options[0]["efforts"], json!(["low", "max"]));
         assert_eq!(options[2]["efforts"], json!([]));
+    }
+
+    #[test]
+    fn a_level_the_model_lacks_is_not_sent() {
+        let rows = [
+            json!({"value": "sonnet", "resolvedModel": "claude-sonnet-5-6", "supportedEffortLevels": ["low", "max"]}),
+            json!({"value": "haiku", "resolvedModel": "claude-haiku-4-5"}),
+        ];
+        assert!(accepts(&rows, "sonnet", "max"));
+        assert!(!accepts(&rows, "claude-sonnet-5-6", "high"));
+        assert!(!accepts(&rows, "haiku", "low"));
+        assert!(accepts(&rows, "claude-opus-5-6", "high"));
     }
 
     #[test]
