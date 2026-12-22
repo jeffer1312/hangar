@@ -311,6 +311,9 @@ pub(crate) struct CompetitorRow {
     pub unisolated: Vec<String>,
     /// Execuções suspeitas (tentaram ler fora da cópia), com os tipos do que tentaram.
     pub suspect: Vec<Ungraded>,
+    /// O dono seguiu sem ele: o que não fez saiu da rodada.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dropped: bool,
     /// Casos da rodada sem `record.json` deste competidor (rodada interrompida).
     pub missing_cases: Vec<String>,
     /// Por caso com duas ou mais execuções com nota: a maior `pct` menos a menor.
@@ -487,7 +490,11 @@ pub(crate) fn load(run_dir: &Path) -> Result<Loaded, String> {
     crate::on_loop::note();
     let run_file = run_dir.join("run.json");
     let text = std::fs::read_to_string(&run_file).map_err(|error| format!("{}: {error}", run_file.display()))?;
-    let run: Value = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", run_file.display()))?;
+    let mut run: Value = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", run_file.display()))?;
+    let dropped = crate::service::dropped_in(run_dir);
+    if !dropped.is_empty() {
+        run["dropped"] = serde_json::json!(dropped);
+    }
     let exec_dir = run_dir.join("exec");
     let mut dirs: Vec<_> = match std::fs::read_dir(&exec_dir) {
         Ok(entries) => entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect(),
@@ -533,7 +540,20 @@ pub(crate) fn build(run_id: &str, run: &Value, execs: &[Exec], unreadable: Vec<S
     // Rodada de antes do `--repeat`: uma execução por par.
     let repeat = run["repeat"].as_u64().unwrap_or(1).max(1);
     let costs: Vec<ExecCost> = execs.iter().map(|exec| exec_cost(exec, pricing)).collect();
-    let rows = competitors.iter().map(|info| competitor_row(info, &cases, execs, &costs, repeat)).collect();
+    let dropped = strings(&run["dropped"]);
+    let rows = competitors
+        .iter()
+        .map(|info| {
+            let mut row = competitor_row(info, &cases, execs, &costs, repeat);
+            // Quem saiu da comparação não deve nada: vale o que já tinha terminado.
+            if dropped.contains(&info.id) {
+                row.dropped = true;
+                row.missing_cases.clear();
+                row.missing_repeats.clear();
+            }
+            row
+        })
+        .collect();
     let case_rows = cases.iter().map(|case| case_row(case, execs, &costs, repeat)).collect();
     let leak_suspects = execs
         .iter()
@@ -719,6 +739,7 @@ fn competitor_row(info: &CompetitorInfo, cases: &[String], execs: &[Exec], costs
                 Ungraded { case: exec.case.clone(), status: exec.status.clone(), reason: kinds.into_iter().collect::<Vec<_>>().join(", ") }
             })
             .collect(),
+        dropped: false,
         missing_cases: cases.iter().filter(|case| !mine.iter().any(|(exec, _)| exec.case == **case)).cloned().collect(),
         variation_by_case,
         variation,
@@ -822,6 +843,9 @@ pub(crate) fn text(report: &Report) -> String {
         if !row.suspect.is_empty() {
             let items: Vec<String> = row.suspect.iter().map(|item| format!("{} {}", item.case, item.reason)).collect();
             let _ = writeln!(out, "    suspeita: {} ({})", row.suspect.len(), items.join("; "));
+        }
+        if row.dropped {
+            let _ = writeln!(out, "    saiu da comparação: vale só o que já tinha terminado");
         }
         if !row.missing_cases.is_empty() {
             let _ = writeln!(out, "    sem registro: {}", row.missing_cases.join(", "));

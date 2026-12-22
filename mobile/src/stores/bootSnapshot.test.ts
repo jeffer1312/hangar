@@ -96,6 +96,13 @@ describe('bootSnapshot', () => {
     expect(loaded!.byServer.s1.at(-1)!.name).toBe('sess-15');
   });
 
+  test('a sessão da bancada não entra: voltaria à lista sem a marca ao abrir o app', () => {
+    const storage = memoryStorage();
+    const sessions: SessionInfo[] = [{ name: 'minha', state: 'idle' }, { name: 'tarefa', state: 'working', bench_env: 'clean' }];
+    saveBootSnapshot(storage, [ownServer('s1')], new Map<string, Slot>([['s1', { sessions, error: null }]]), NOW);
+    expect(loadBootSnapshot(storage, NOW)!.byServer.s1.map((s) => s.name)).toEqual(['minha']);
+  });
+
   test('descarta snapshot expirado ou com relógio no futuro e remove a chave', () => {
     const storage = memoryStorage();
     const slots = new Map<string, Slot>([['s1', { sessions: [{ name: 'a', state: 'idle' }], error: null }]]);

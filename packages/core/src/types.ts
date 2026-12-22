@@ -55,6 +55,8 @@ export type RowOption = typeof ROW_OPTIONS[number];
 export const TABS_ROW_OPTIONS = ['group_colors', 'group_rows_trim', 'row_ask_fill', 'current_tool'] as const satisfies readonly RowOption[];
 
 export interface SessionInfo {
+  /** Ambiente da comparação que abriu a sessão; preenchido, ela é da Bancada e fica fora das listas. */
+  bench_env?: string | null;
   interaction_id?: string | null;
   /** Formulário da pergunta aberta (AskUserQuestion, também a segurada pelo plugin), com o ID dele:
    *  o card responde pelo `/answer`, como o passo a passo do chat. */

@@ -104,7 +104,8 @@ export function saveBootSnapshot(
     const slot = slots.get(server.id);
     if (!slot?.sessions?.length) continue;
     const sorted = slot.sessions
-      .filter((session) => session.state !== 'dead' || isFallenSession(session))
+      // A linha do snapshot não leva `bench_env`: a da bancada reapareceria na lista ao abrir o app.
+      .filter((session) => !session.bench_env && (session.state !== 'dead' || isFallenSession(session)))
       .sort((a, b) => (b.last_activity ?? 0) - (a.last_activity ?? 0))
       .slice(0, MAX_SNAPSHOT_SESSIONS_PER_SERVER)
       .map(sanitizeSession);

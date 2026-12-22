@@ -359,7 +359,7 @@ mod tests {
             (&json!(30.0), &json!(0.5), &json!(32.0), &json!(["demo-a", "demo-b"])), "{out}");
         let listed = competitors(&root, request.competitors_file.as_deref(), Some(&request.suite));
         let ran: Vec<(&str, bool)> = listed["competitors"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap(), c["ran_suite"] == true)).collect();
-        assert_eq!(ran, [("demo-a", true), ("demo-b", false)]);
+        assert_eq!(ran, [("demo-a", true), ("demo-b", false), ("demo-c", false)]);
         assert_eq!(listed["competitors"][0]["envs"], json!(["clean", "user_no_memory", "user"]));
         assert_eq!((&listed["competitors"][0]["ran"], &listed["competitors"][1]["ran"]), (&json!(true), &json!(false)), "tirar só quem nunca rodou");
         let wide = estimate(&root, &EstimateRequest { parallel: Some(8), ..request.clone() }, &pricing, quotas(30.0)).unwrap();

@@ -80,6 +80,22 @@ pub(crate) fn work_root(bench_root: &Path) -> Result<PathBuf, String> {
     default_work_root(bench_root)
 }
 
+/// A mesma raiz, sem criar nem conferir a pasta: serve para reconhecer a conversa que rodou numa cópia.
+#[must_use]
+pub fn copies_root() -> Option<PathBuf> {
+    if let Some(custom) = std::env::var_os(WORK_ENV).filter(|value| !value.is_empty()) {
+        return std::path::absolute(PathBuf::from(custom)).ok();
+    }
+    let home = std::env::home_dir()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        Some(PathBuf::from(format!("/var/tmp/hangar-bench-{}", std::fs::metadata(home).ok()?.uid())))
+    }
+    #[cfg(not(unix))]
+    Some(home.join(".hangar").join("bench").join("work"))
+}
+
 /// `/var/tmp/hangar-bench-<uid>`: em disco (cada cópia leva um ambiente de dependências inteiro, e `/tmp` costuma ser
 /// tmpfs), só do dono.
 #[cfg(unix)]
@@ -272,6 +288,24 @@ impl EventLog {
     pub(crate) fn lost(&self) -> usize {
         self.lost.load(Ordering::Relaxed)
     }
+}
+
+/// Quando a rodada começou, em segundos desde 1970: `created_ts` ou, na rodada antiga, `created` (número ou data ISO, em
+/// UTC quando não diz o fuso). Sem nenhum, zero.
+pub(crate) fn created_ts(run: &Value) -> f64 {
+    let read = |value: &Value| value.as_f64().or_else(|| value.as_str().and_then(iso_ts));
+    read(&run["created_ts"]).or_else(|| read(&run["created"])).unwrap_or(0.0)
+}
+
+fn iso_ts(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let millis = chrono::DateTime::parse_from_rfc3339(text)
+        .map(|date| date.timestamp_millis())
+        .ok()
+        .or_else(|| ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"].iter().find_map(|format| chrono::NaiveDateTime::parse_from_str(text, format).ok()).map(|date| date.and_utc().timestamp_millis()))
+        .or_else(|| chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0).map(|date| date.and_utc().timestamp_millis()))?;
+    #[allow(clippy::cast_precision_loss, reason = "milissegundos de uma data cabem em f64")]
+    Some(millis as f64 / 1000.0)
 }
 
 /// O que os eventos já dizem de uma rodada: execuções com `recorded`, o último nome de sessão de cada uma e as
@@ -641,6 +675,24 @@ mod tests {
         assert_ne!(one, two, "o resumo separa nomes que dividem o começo");
         assert_eq!(one, session_name("a1b2c3", &long_case, &"x".repeat(40), None), "estável para a retomada");
         assert_ne!(one, session_name("a1b2c3", &long_case, &"x".repeat(40), Some(2)), "a repetição não colide no resumo");
+    }
+
+    #[test]
+    fn the_start_is_read_from_the_old_field_as_number_or_date() {
+        let read = |run: Value| created_ts(&run);
+        let day = 1_781_438_400.0;
+        for run in [
+            json!({"created_ts": day, "created": 1.0}),
+            json!({"created": day}),
+            json!({"created": "2026-06-14T12:00:00Z"}),
+            json!({"created": "2026-06-14T09:00:00-03:00"}),
+            json!({"created": "2026-06-14T12:00:00"}),
+            json!({"created": "2026-06-14 12:00:00.000"}),
+        ] {
+            assert!((read(run.clone()) - day).abs() < 1e-6, "{run}");
+        }
+        assert!((read(json!({"created": "2026-06-14"})) - (day - 43_200.0)).abs() < 1e-6);
+        assert!(read(json!({"created": "ontem"})).abs() < 1e-6 && read(json!({})).abs() < 1e-6);
     }
 
     #[test]

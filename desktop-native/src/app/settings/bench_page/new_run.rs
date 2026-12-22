@@ -1,10 +1,11 @@
-//! Aba Nova rodada: suíte, tipo de caso, competidores, ambiente, repetições e a prova final escondida, com a
-//! estimativa ao lado. As escolhas moram no rascunho do servidor, gravado pouco depois de cada mudança e relido ao
-//! abrir; o Começar manda o `request_id` desse rascunho, e dois cliques ou dois aparelhos dão uma rodada só.
+//! Aba Nova comparação: quem compete, em quais tarefas e, recolhido, o resto. Ao lado, quanto demora e se o saldo das
+//! contas dá. As escolhas moram no rascunho do servidor, gravado pouco depois de cada mudança e relido ao abrir; o
+//! Começar manda o `request_id` desse rascunho, e dois cliques ou dois aparelhos dão uma comparação só.
 use super::*;
-use super::super::page_kit::{money, seg, seg_option};
-use super::result::{bench_card, env_label, usd};
-use crate::api::bench::{CompetitorEntry, CompetitorList, Draft, Estimate, EstimateAccount, NewRunChoice, Overview};
+use super::super::page_kit::{seg, seg_option};
+use super::agents::{AgentsUi, harness_label};
+use super::result::{bench_card, fill, tasks, usd};
+use crate::api::bench::{CompetitorEntry, CompetitorList, Draft, Estimate, EstimateAccount, EstimateCompetitor, NewRunChoice, Overview, Suite};
 use gpui_kit::component::checkbox::Checkbox;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -15,9 +16,9 @@ const ENVS: [&str; 3] = ["clean", "user_no_memory", "user"];
 pub(super) const DEFAULT_ENV: &str = "user_no_memory";
 /// Cada competidor trabalha ao mesmo tempo, até este limite de sessões abertas na máquina.
 const MAX_PARALLEL: usize = 4;
-/// A partir daqui a semana da assinatura pede atenção.
-const LOW_WEEK: f64 = 85.;
-const ASIDE_WIDTH: f32 = 380.;
+/// Previsão de uso da conta a partir da qual o saldo pode acabar no meio.
+const TIGHT: f64 = 95.;
+const ASIDE_WIDTH: f32 = 312.;
 
 /// O estado da aba; o que vale está no servidor, aqui fica a cópia da tela e as esperas.
 #[derive(Default)]
@@ -40,7 +41,11 @@ pub(in crate::app) struct NewRunUi {
     estimated: Option<Value>,
     estimate_wait: u64,
     start: Remote<()>,
-    pub(super) form: super::competitor_form::CompetitorForm,
+    pub(super) agents: AgentsUi,
+    /// Os competidores que o servidor acabou de criar, até a lista dele ser relida.
+    learned: Vec<CompetitorEntry>,
+    more_open: bool,
+    cost_open: bool,
 }
 
 /// A última rodada da suíte, a mais nova primeiro na lista.
@@ -48,7 +53,7 @@ fn last_run<'a>(overview: Option<&'a Overview>, suite: &str) -> Option<&'a crate
     overview?.runs.iter().find(|run| run.suite_path == suite)
 }
 
-/// O ambiente da última rodada da suíte.
+/// O ambiente da última comparação do conjunto.
 pub(super) fn last_env(overview: Option<&Overview>, suite: &str) -> Option<String> {
     last_run(overview, suite).map(|run| run.env.clone()).filter(|env| ENVS.contains(&env.as_str()))
 }
@@ -94,7 +99,23 @@ pub(super) struct Prefill {
 
 impl NewRunUi {
     /// Voltar à aba relê o rascunho, os competidores e a estimativa do servidor.
-    pub(super) fn opened(&mut self) { (self.draft_for, self.competitors_for, self.estimate_for) = (None, None, None); }
+    pub(super) fn opened(&mut self) {
+        (self.draft_for, self.competitors_for, self.estimate_for) = (None, None, None);
+        self.agents.opened();
+    }
+
+    /// O competidor pelo id: o da lista do servidor ou, até ela ser relida, o que acabou de ser criado.
+    pub(super) fn entry(&self, id: &str) -> Option<&CompetitorEntry> {
+        self.competitors.ok().and_then(|list| list.competitors.iter().find(|c| c.id == id)).or_else(|| self.learned.iter().find(|c| c.id == id))
+    }
+
+    pub(super) fn learn(&mut self, entry: CompetitorEntry) {
+        self.learned.retain(|known| known.id != entry.id);
+        self.learned.push(entry);
+    }
+
+    /// A lista do servidor já veio e não tem este competidor.
+    pub(super) fn gone(&self, id: &str) -> bool { self.competitors.ok().is_some() && !self.competitors.loading && self.entry(id).is_none() }
 
     /// O rascunho chegou. A escolha do servidor vale, salvo mudança daqui ainda não gravada: `true` = gravar de novo
     /// sobre a versão que chegou.
@@ -123,6 +144,9 @@ impl NewRunUi {
         Some(self.save_seq)
     }
 
+    /// A escolha da tela ainda não está no servidor.
+    pub(super) fn unsaved(&self) -> bool { self.dirty || self.saving }
+
     /// O corpo do `PUT draft`, sobre a versão lida; sem rascunho lido ou sem mudança, nada.
     pub(super) fn save_body(&self) -> Option<Value> {
         let draft = self.draft.ok().filter(|_| self.dirty)?;
@@ -149,8 +173,6 @@ impl NewRunUi {
         self.save_seq += 1;
         self.save_seq
     }
-
-    pub(super) fn form_busy(&self) -> bool { self.form.busy() }
 
     /// O Escrever caso gravou o mesmo rascunho: a versão nova vale aqui também, sem mexer na escolha.
     pub(super) fn draft_moved(&mut self, draft: Draft) { install_draft(&mut self.draft, draft); }
@@ -187,16 +209,18 @@ impl PageUi {
         self.new_run.prefill(overview.as_ref(), fill)
     }
 
-    /// O Começar respondeu. Começou, ou já havia rodada neste servidor (`409 bench_run_active`): a tela vai para o
-    /// andamento dela, com o aviso devolvido.
-    pub(super) fn start_answered(&mut self, ok: bool, code: Option<&str>) -> Option<String> {
-        let text = if ok { tr("bench_new_started") } else if code == Some("bench_run_active") { tr("bench_new_already_running") } else { return None };
-        self.show_live();
-        Some(text)
+    /// O Começar respondeu, com o id da comparação ou o código da recusa. Começou, ou já havia uma andando neste
+    /// servidor (`409 bench_run_active`): a tela vai para ela, com o aviso devolvido.
+    pub(super) fn start_answered(&mut self, answer: Result<Option<String>, Option<&str>>) -> Option<String> {
+        match answer {
+            Ok(id) => { self.show_live(id); Some(tr("bench_new_started")) }
+            Err(Some("bench_run_active")) => { self.show_live(None); Some(tr("bench_new_already_running")) }
+            Err(_) => None,
+        }
     }
 }
 
-/// "1 caso escolhido: A" ou "3 casos escolhidos: A, B, C"; muitos, os primeiros e quantos faltam.
+/// "1 tarefa escolhida: A" ou "3 tarefas escolhidas: A, B, C"; muitos, os primeiros e quantos faltam.
 pub(super) fn chosen_cases(cases: &[String]) -> String {
     const SHOWN: usize = 4;
     let mut names = cases.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
@@ -205,11 +229,29 @@ pub(super) fn chosen_cases(cases: &[String]) -> String {
     tr(key).replace("{n}", &cases.len().to_string()).replace("{casos}", &names)
 }
 
-/// "~55 min" ou "~1h40".
-pub(super) fn duration(seconds: f64) -> String {
+/// "55 min" ou "1h40".
+pub(super) fn span(seconds: f64) -> String {
     let minutes = (seconds.max(0.) / 60.).round() as u64;
-    if minutes < 60 { tr("bench_about_min").replace("{n}", &minutes.max(1).to_string()) }
-    else { tr("bench_about_hours").replace("{h}", &(minutes / 60).to_string()).replace("{m}", &format!("{:02}", minutes % 60)) }
+    if minutes < 60 { tr("bench_minutes").replace("{n}", &minutes.max(1).to_string()) }
+    else { tr("bench_span_hours").replace("{h}", &(minutes / 60).to_string()).replace("{m}", &format!("{:02}", minutes % 60)) }
+}
+
+/// "~55 min" ou "~1h40".
+pub(super) fn duration(seconds: f64) -> String { format!("~{}", span(seconds)) }
+
+/// Quanto a comparação demora; com tarefa que nenhuma comparação anterior mediu, é o mínimo.
+pub(super) fn time_ahead(estimate: &Estimate) -> String {
+    match estimate.time_s.filter(|s| *s > 0.) {
+        Some(s) => fill(if estimate.time_unestimated > 0 { "bench_new_time_over" } else { "bench_new_time_about" }, &[("tempo", &span(s))]),
+        None => tr("bench_new_time_unknown"),
+    }
+}
+
+/// "hoje às 17:42" ou "26/12".
+pub(super) fn short_date(ts: f64, now: f64) -> String {
+    let local = |ts: f64| chrono::DateTime::from_timestamp(ts as i64, 0).map(|at| at.with_timezone(&chrono::Local));
+    let (Some(at), Some(now)) = (local(ts), local(now)) else { return String::new() };
+    if at.date_naive() == now.date_naive() { tr("bench_today_at").replace("{hora}", &at.format("%H:%M").to_string()) } else { at.format("%d/%m").to_string() }
 }
 
 pub(super) fn effort_label(effort: &str) -> String {
@@ -228,8 +270,7 @@ pub(super) fn competitor_label(c: &CompetitorEntry) -> String {
     if !c.name.trim().is_empty() {
         return [Some(c.name.trim().to_owned()), c.effort.as_deref().map(effort_label)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
     }
-    let harness = match c.harness.as_str() { "claude" => "Claude Code", "codex" => "Codex", "antigravity" => "Antigravity", other => other };
-    [Some(harness.to_owned()), c.engine.clone(), Some(c.model.clone()), c.effort.as_deref().map(effort_label)]
+    [Some(harness_label(&c.harness).to_owned()), c.engine.clone(), Some(c.model.clone()), c.effort.as_deref().map(effort_label)]
         .into_iter().flatten().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
@@ -239,55 +280,34 @@ fn short_account(account: &str) -> String {
     path.rsplit(['/', '\\']).next().filter(|part| !part.is_empty()).unwrap_or(path).to_owned()
 }
 
-/// "19,03", "19,03 + 1 sem base" ou "sem base".
-fn with_gaps(value: Option<String>, gaps: u32) -> String {
-    match (value, gaps) {
-        (Some(value), 0) => value,
-        (Some(value), n) => tr("bench_new_plus_gaps").replace("{valor}", &value).replace("{n}", &n.to_string()),
-        (None, _) => tr("bench_new_no_basis"),
+/// O preço de tabela de um agente; o que não tem comparação anterior para medir fica dito.
+pub(super) fn cost_line(c: &EstimateCompetitor) -> String {
+    match (c.usd > 0. || c.unestimated == 0, c.unestimated) {
+        (false, _) => tr("bench_new_cost_unknown"),
+        (true, 0) => usd(c.usd),
+        (true, _) => fill("bench_new_time_over", &[("tempo", &usd(c.usd))]),
     }
 }
 
-/// Uma linha da tabela por competidor do cartão "Antes de começar".
-#[derive(Debug, PartialEq)]
-pub(super) struct CostLine { pub name: String, pub usd: String, pub time: String }
+/// Se o saldo de uma conta dá para a comparação.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Balance { Empty, Tight, Fits, Unread }
 
-pub(super) fn cost_lines(estimate: &Estimate, name: &dyn Fn(&str) -> String) -> Vec<CostLine> {
-    estimate.competitors.iter().map(|c| {
-        let priced = (c.usd > 0. || c.unestimated == 0).then(|| money(c.usd));
-        CostLine { name: name(&c.id), usd: with_gaps(priced, c.unestimated), time: with_gaps(c.agent_s.map(duration), c.time_unestimated) }
-    }).collect()
+pub(super) fn balance(account: &EstimateAccount, empty: bool) -> Balance {
+    if empty || account.pct_now.is_some_and(|pct| pct >= 100.) { return Balance::Empty; }
+    match (account.pct_now, account.pct_after) {
+        (_, Some(after)) if after >= TIGHT => Balance::Tight,
+        (Some(now), None) if now >= TIGHT => Balance::Tight,
+        (_, Some(_)) => Balance::Fits,
+        _ => Balance::Unread,
+    }
 }
 
-/// A semana de uma assinatura no cartão.
-#[derive(Debug, PartialEq)]
-pub(super) struct WeekLine { pub label: String, pub now: Option<f64>, pub after: Option<f64>, pub text: String, pub note: Option<String>, pub warn: bool }
-
-fn when(ts: f64) -> String {
-    chrono::DateTime::from_timestamp(ts as i64, 0).map(|at| at.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string()).unwrap_or_default()
-}
-
-pub(super) fn week_line(account: &EstimateAccount) -> WeekLine {
-    let provider = match account.provider.as_deref() { Some("claude") => "Claude", Some("codex") => "Codex", Some("antigravity") => "Antigravity", _ => "" };
-    let label = if account.default && account.label.is_none() { tr("bench_week_default").replace("{provedor}", provider) }
-        else { tr("bench_week_account").replace("{conta}", &account.label.clone().unwrap_or_else(|| short_account(&account.account))) };
-    let text = match (account.pct_now, account.pct_after) {
-        (Some(now), Some(after)) => tr("bench_week_now_after").replace("{agora}", &format!("{}%", now.round())).replace("{depois}", &format!("{}%", after.round())),
-        (Some(now), None) => tr("bench_week_now_no_basis").replace("{agora}", &format!("{}%", now.round())),
-        _ => tr("bench_week_unread"),
-    };
-    let top = account.pct_after.or(account.pct_now);
-    let warn = top.is_some_and(|pct| pct >= LOW_WEEK);
-    let renews = account.reset_ts.map(when);
-    let note = if warn {
-        let left = (100. - top.unwrap_or(100.)).max(0.).round();
-        let key = if top.is_some_and(|pct| pct > 100.) { "bench_week_over" } else { "bench_week_low" };
-        let at = renews.clone().map(|at| tr("bench_week_until").replace("{quando}", &at)).unwrap_or_default();
-        Some(tr(key).replace("{n}", &left.to_string()).replace("{quando}", &at))
-    } else {
-        renews.map(|at| tr("bench_week_renews").replace("{quando}", &at))
-    };
-    WeekLine { label, now: account.pct_now, after: account.pct_after, text, note, warn }
+/// "12 tarefas · 8 de tela, 4 de servidor".
+fn suite_counts(suite: &Suite) -> String {
+    let kinds = [(suite.front, "bench_count_front"), (suite.back, "bench_count_back")].into_iter().filter(|(n, _)| *n > 0)
+        .map(|(n, key)| tr(key).replace("{n}", &n.to_string())).collect::<Vec<_>>().join(", ");
+    [tasks(suite.cases), kinds].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 fn label(text: String) -> Div {
@@ -307,17 +327,6 @@ pub(super) fn option_row(check: Checkbox, title: impl IntoElement, sub: Option<S
             .children(sub.map(|s| div().text_size(px(12.)).text_color(if warn { theme::warning_text() } else { theme::muted() }).whitespace_normal().child(s))))
 }
 
-/// A barra da semana: o que já foi e, mais claro, o que a rodada deve somar.
-fn week_meter(now: Option<f64>, after: Option<f64>, warn: bool) -> Div {
-    let color = if warn { theme::warning_text() } else { theme::accent() };
-    let share = |pct: f64| (pct / 100.).clamp(0., 1.) as f32;
-    let now = now.map(share);
-    let extra = now.zip(after.map(share)).map(|(now, after)| (now, (after - now).max(0.)));
-    div().relative().w_full().h(px(6.)).mt(px(6.)).rounded_full().bg(theme::hover())
-        .children(now.map(|now| div().absolute().left_0().top_0().h_full().w(relative(now)).rounded_full().bg(color)))
-        .children(extra.map(|(now, extra)| div().absolute().top_0().h_full().left(relative(now)).w(relative(extra)).bg(color.opacity(0.45))))
-}
-
 impl Hangar {
     pub(super) fn bench_overview(&self) -> Option<&Overview> { self.settings_ui.bench.overview.ok() }
 
@@ -334,7 +343,7 @@ impl Hangar {
     }
 
     /// Grava a escolha; uma gravação por vez, e a que chega depois de outra parte da versão que ela devolveu.
-    fn save_bench_draft(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn save_bench_draft(&mut self, cx: &mut Context<Self>) {
         if self.api.is_none() { return; }
         let page = &mut self.settings_ui.bench.new_run;
         if page.saving { return; }
@@ -349,14 +358,16 @@ impl Hangar {
                     Ok(draft) => {
                         page.saved(seq, draft.clone());
                         let again = page.dirty;
+                        let waiting = if again { None } else { page.agents.waiting.take() };
                         this.settings_ui.bench.cases.draft_moved(draft);
                         if again { this.save_bench_draft(cx); }
+                        if let Some((slot, change)) = waiting { this.change_bench_agent(slot, change, cx); }
                     }
-                    Err(_) => page.save_error = Some(tr("invalid_response")),
+                    Err(_) => (page.save_error, page.agents.waiting) = (Some(tr("invalid_response")), None),
                 },
                 // Outro aparelho gravou antes: relê e grava esta escolha por cima da versão nova.
                 Err(error) if error.code.as_deref() == Some("bench_draft_conflict") => this.load_bench_draft(cx),
-                Err(error) => page.save_error = Some(failure(&error)),
+                Err(error) => (page.save_error, page.agents.waiting) = (Some(failure(&error)), None),
             }
             cx.notify();
         });
@@ -429,9 +440,10 @@ impl Hangar {
         self.bench_send(reqwest::Method::POST, &["bench", "runs"], Some(body), cx, move |this: &mut Self, result, cx| {
             let page = &mut this.settings_ui.bench;
             let code = result.as_ref().err().and_then(|error| error.code.clone());
+            let id = result.as_ref().ok().and_then(|run| run["run_id"].as_str().map(str::to_owned));
             let ok = result.is_ok();
             if !page.new_run.start.finish(seq, result.map(|_| ()).map_err(|e| failure(&e))) { return; }
-            if let Some(text) = page.start_answered(ok, code.as_deref()) {
+            if let Some(text) = page.start_answered(if ok { Ok(id) } else { Err(code.as_deref()) }) {
                 page.toast.show(text, cx);
                 // O rascunho girou o `request_id` para a próxima rodada.
                 this.load_bench_draft(cx);
@@ -441,233 +453,229 @@ impl Hangar {
         });
     }
 
-    pub(super) fn render_bench_new_run(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, Option<AnyElement>) {
+    pub(super) fn render_bench_new_run(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let connection = self.connection;
         if self.settings_ui.bench.new_run.draft_for != Some(connection) { self.load_bench_draft(cx); }
-        let top = div().mt(px(20.)).flex().flex_col().gap(px(16.));
+        let top = div().mt(px(22.)).flex().flex_col().gap(px(16.));
         let overview = self.bench_overview().cloned();
         let page = &self.settings_ui.bench.new_run;
         let draft_error = page.draft.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !page.draft.loading).cloned();
         if let Some(error) = draft_error.filter(|_| page.draft.ok().is_none()) {
-            return (top.child(settings_alert_banner(theme::Alert::Danger, error)).child(div().flex().child(self.bench_retry("bench-retry-draft", cx))).into_any_element(), None);
+            return top.child(settings_alert_banner(theme::Alert::Danger, error)).child(div().flex().child(self.bench_retry("bench-retry-draft", cx))).into_any_element();
         }
         let Some(choice) = page.current(overview.as_ref()) else {
             let text = if overview.is_none() || page.draft.ok().is_none() { tr("loading") } else { tr("bench_new_no_suite") };
-            return (top.child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(text)).into_any_element(), None);
+            return top.child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(text)).into_any_element();
         };
         if page.competitors_for != Some((connection, choice.suite.clone())) { self.load_bench_competitors(choice.suite.clone(), cx); }
-        let body = estimate_body(&choice);
-        if let Some(body) = body.clone() && self.settings_ui.bench.new_run.estimate_for != Some((connection, body.clone())) {
+        self.ensure_bench_agents(&choice, window, cx);
+        if let Some(body) = estimate_body(&choice) && self.settings_ui.bench.new_run.estimate_for != Some((connection, body.clone())) {
             self.schedule_bench_estimate(body, cx);
         }
-        let form = self.bench_competitor_form(window, cx);
-        let left = self.bench_new_choices(&choice, overview.as_ref(), form, window, cx);
-        let aside = self.bench_new_estimate(server, &choice, body.is_some(), cx);
-        (top.child(left).into_any_element(), Some(aside))
+        let left = self.bench_new_choices(&choice, overview.as_ref(), window, cx);
+        let right = self.bench_new_summary(server, &choice, cx);
+        top.child(div().flex().flex_wrap().items_start().gap(px(32.))
+            .child(left.flex_1().min_w(px(420.))).child(right.w(px(ASIDE_WIDTH)).flex_shrink_0())).into_any_element()
     }
 
-    fn bench_new_choices(&self, choice: &NewRunChoice, overview: Option<&Overview>, form: AnyElement, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn bench_new_choices(&self, choice: &NewRunChoice, overview: Option<&Overview>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let page = &self.settings_ui.bench.new_run;
+        let list_error = page.competitors.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !page.competitors.loading).cloned();
+        let save_error = page.save_error.clone().map(|e| tr("bench_new_save_failed").replace("{erro}", &e));
+        div().flex().flex_col().gap(px(30.))
+            .children(save_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
+            .child(div().flex().flex_col().gap(px(12.))
+                .child(section(tr("bench_new_who"), Some(tr("bench_new_who_sub"))))
+                .children(list_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
+                .child(self.bench_agent_cards(choice, cx)))
+            .child(self.bench_new_tasks(choice, overview, window, cx))
+            .child(self.bench_new_more(choice, window, cx))
+    }
+
+    /// O conjunto de tarefas, com o menu dos outros, e o recorte.
+    fn bench_new_tasks(&self, choice: &NewRunChoice, overview: Option<&Overview>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let suites = overview.map(|o| o.suites.clone()).unwrap_or_default();
-        let suite_rows = suites.iter().enumerate().map(|(ix, suite)| {
-            let on = suite.path == choice.suite;
-            let path = suite.path.clone();
-            let counts = tr("bench_new_suite_counts").replace("{n}", &suite.cases.to_string()).replace("{front}", &suite.front.to_string()).replace("{back}", &suite.back.to_string());
-            let last = last_run(overview, &suite.path).map(|run| tr("bench_new_suite_last").replace("{quando}", &super::result::run_when(run.created_ts)));
-            Press::new(SharedString::from(format!("bench-new-suite-{ix}"))).selected(on).w_full().flex().items_center().gap(px(10.)).px(px(12.)).py(px(9.)).mb(px(6.))
-                .rounded(px(10.)).border_1().border_color(if on { theme::accent() } else { theme::border() }).when(on, |el| el.bg(theme::accent_dim()))
-                .cursor_pointer().hover(|s| s.bg(theme::hover())).focus_visible(|s| s.border_color(theme::accent_focus()))
-                .child(div().size(px(14.)).flex_shrink_0().rounded_full().border_1().border_color(if on { theme::accent() } else { theme::border_strong() })
-                    .flex().items_center().justify_center().when(on, |el| el.child(div().size(px(6.)).rounded_full().bg(theme::accent()))))
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-                    .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(suite.name.clone()))
-                    .child(div().text_size(px(12.)).text_color(theme::muted()).child(counts)))
-                .children(last.map(|text| div().flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child(text)))
-                .on_click(cx.listener(move |this, _, _, cx| {
+        let current = suites.iter().find(|s| s.path == choice.suite).cloned().unwrap_or_default();
+        let many = suites.len() > 1;
+        let suite = Button::new("bench-new-suite").ghost().border_1().border_color(theme::border_strong()).bg(theme::settings_card()).w_full().h_auto().px(px(16.)).py(px(13.)).rounded(px(12.))
+            .accessibility_label(format!("{}: {}", tr("bench_new_tasks"), current.name))
+            .child(div().w_full().flex().items_center().gap(px(14.))
+                .child(chrome::small_icon(IconName::ListChecks, 18., theme::text()))
+                .child(div().flex_1().min_w_0().flex().flex_col().items_start().gap(px(3.))
+                    .child(div().w_full().truncate().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(current.name.clone()))
+                    .child(div().text_size(px(12.5)).text_color(theme::muted()).child(suite_counts(&current))))
+                .when(many, |el| el.child(chrome::small_icon(IconName::ChevronDown, 15., theme::muted()))));
+        let suite = if many {
+            let (weak, picked) = (cx.entity().downgrade(), choice.suite.clone());
+            suite.dropdown_menu(move |menu, _, _| suites.iter().fold(menu, |menu, suite| {
+                let (weak, path) = (weak.clone(), suite.path.clone());
+                menu.item(PopupMenuItem::new(format!("{} · {}", suite.name, tasks(suite.cases))).checked(suite.path == picked).on_click(move |_, _, cx| {
                     let path = path.clone();
-                    this.edit_bench_choice(move |c| { c.suite = path; c.category = "all".into(); c.cases.clear(); }, cx);
+                    let _ = weak.update(cx, |this, cx| this.edit_bench_choice(move |c| { c.suite = path; c.category = "all".into(); c.cases.clear(); }, cx));
                 }))
-                .into_any_element()
-        }).collect::<Vec<_>>();
-        let current = suites.iter().find(|s| s.path == choice.suite);
-        let (all, back, front) = current.map_or((0, 0, 0), |s| (s.cases, s.back, s.front));
-        let category = seg([("all", "bench-new-cat-all", tr("bench_cat_all"), all), ("back", "bench-new-cat-back", tr("bench_cat_back"), back),
-            ("front", "bench-new-cat-front", tr("bench_cat_front"), front)].into_iter().map(|(value, id, text, n)| {
-            seg_option(SharedString::from(id), format!("{text} · {n}"), choice.category == value, n == 0 && value != "all", window, cx)
+            })).into_any_element()
+        } else {
+            suite.into_any_element()
+        };
+        let category = seg([("all", "bench-new-cat-all", tr("bench_cat_all"), current.cases), ("front", "bench-new-cat-front", tr("bench_cat_front"), current.front),
+            ("back", "bench-new-cat-back", tr("bench_cat_back"), current.back)].into_iter().map(|(value, id, text, n)| {
+            seg_option(SharedString::from(id), format!("{text} ({n})"), choice.category == value, n == 0 && value != "all", window, cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.edit_bench_choice(move |c| c.category = value.into(), cx)))
                 .into_any_element()
         }).collect());
-        let chosen = (!choice.cases.is_empty()).then(|| div().mt(px(8.)).flex().flex_wrap().items_center().gap(px(8.)).text_size(px(12.5))
+        let chosen = (!choice.cases.is_empty()).then(|| div().flex().flex_wrap().items_center().gap(px(8.)).text_size(px(12.5))
             .child(chrome::small_icon(IconName::ListChecks, 14., theme::accent_text()))
             .child(div().text_color(theme::text()).whitespace_normal().child(chosen_cases(&choice.cases)))
             .child(Press::new("bench-new-cases-clear").text_color(theme::accent_text()).cursor_pointer()
                 .hover(|s| s.text_color(theme::text())).focus_visible(|s| s.text_color(theme::text()))
                 .child(tr("bench_new_cases_clear"))
                 .on_click(cx.listener(|this, _, _, cx| this.edit_bench_choice(|c| c.cases.clear(), cx)))));
-        let estimate = page.estimate.ok();
-        let competitors = match &page.competitors.value {
-            Some(Ok(list)) if list.competitors.is_empty() => vec![div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal()
-                .child(list.error.clone().unwrap_or_else(|| tr("bench_new_no_competitors").replace("{arquivo}", &list.file))).into_any_element()],
-            Some(Ok(list)) => list.competitors.iter().enumerate().map(|(ix, c)| {
-                let on = choice.competitors.contains(&c.id);
-                let fits = c.envs.is_empty() || c.envs.contains(&choice.env);
-                let mut sub = vec![c.account.as_deref().map_or_else(|| tr("bench_new_default_account"), |a| tr("bench_new_account").replace("{conta}", &short_account(a))),
-                    tr(if c.ran_suite { "bench_new_ran_suite" } else { "bench_new_never_ran" })];
-                if !fits {
-                    let envs = c.envs.iter().map(|e| env_label(e)).collect::<Vec<_>>().join(", ");
-                    sub.push(tr("bench_new_env_only").replace("{ambientes}", &envs));
-                }
-                let gaps = estimate.filter(|_| on).and_then(|e| e.competitors.iter().find(|row| row.id == c.id)).map_or(0, |row| row.unestimated);
-                if gaps > 0 { sub.push(tr("bench_new_comp_no_basis")); }
-                let id = c.id.clone();
-                let check = Checkbox::new(SharedString::from(format!("bench-new-comp-{ix}"))).checked(on).disabled(!on && !fits)
-                    .accessibility_label(competitor_label(c))
-                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                        let (id, checked) = (id.clone(), *checked);
-                        this.edit_bench_choice(move |c| {
-                            c.competitors.retain(|known| known != &id);
-                            if checked { c.competitors.push(id); }
-                        }, cx);
-                    }));
-                let (id, name) = (c.id.clone(), competitor_label(c));
-                let remove = (!c.ran).then(|| Button::new(SharedString::from(format!("bench-new-comp-remove-{ix}"))).ghost().small()
-                    .icon(IconName::Trash).accessibility_label(tr("bench_comp_remove").replace("{nome}", &name)).tooltip(tr("bench_comp_remove").replace("{nome}", &name))
-                    .disabled(page.form_busy())
-                    .on_click(cx.listener(move |this, _, window, cx| this.ask_remove_competitor(id.clone(), name.clone(), window, cx))));
-                option_row(check, competitor_label(c), Some(sub.join(" · ")), !fits || gaps > 0).children(remove).into_any_element()
-            }).collect(),
-            Some(Err(error)) if !page.competitors.loading => vec![settings_alert_banner(theme::Alert::Danger, error.clone()).into_any_element()],
-            _ => vec![div().text_size(px(12.5)).text_color(theme::muted()).child(tr("loading")).into_any_element()],
-        };
+        div().flex().flex_col().gap(px(12.))
+            .child(section(tr("bench_new_tasks"), Some(tr("bench_new_tasks_sub"))))
+            .child(suite)
+            .map(|el| match chosen { Some(chosen) => el.child(chosen), None => el.child(div().flex().child(category)) })
+    }
+
+    /// Ambiente, repetições e a prova final escondida: quase ninguém mexe, então nasce recolhido com o resumo ao lado.
+    fn bench_new_more(&self, choice: &NewRunChoice, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let open = self.settings_ui.bench.new_run.more_open;
+        let mut sum = vec![tr(&format!("bench_new_env_sum_{}", choice.env)), if choice.repeat == 1 { tr("bench_new_repeat_sum_one") } else { tr("bench_new_repeat_sum_many").replace("{n}", &choice.repeat.to_string()) }];
+        if choice.holdout { sum.push(tr("bench_new_holdout_sum")); }
+        let fold = fold_row("bench-new-more", tr("bench_new_more"), (!open).then(|| sum.join(" · ")), open)
+            .on_click(cx.listener(|this, _, _, cx| { let page = &mut this.settings_ui.bench.new_run; page.more_open = !page.more_open; cx.notify(); }));
+        let card = div().w_full().flex().flex_col().px(px(16.)).py(px(4.)).rounded(px(12.)).border_1().border_color(theme::border()).child(fold);
+        if !open { return card; }
         let env = seg(ENVS.iter().map(|value| {
             let value = *value;
             seg_option(SharedString::from(format!("bench-new-env-{value}")), tr(&format!("bench_new_env_{value}")), choice.env == value, false, window, cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.edit_bench_choice(move |c| c.env = value.into(), cx)))
                 .into_any_element()
         }).collect()).flex_wrap().flex_shrink(1.).min_w_0();
-        let env_hint = match last_env(overview, &choice.suite) {
-            Some(last) if last == choice.env => format!("{} {}", tr("bench_new_env_same"), tr("bench_new_env_hint")),
-            _ => tr("bench_new_env_hint"),
-        };
         let repeat = seg([(1, "bench-new-repeat-1", tr("bench_new_repeat_one")), (3, "bench-new-repeat-3", tr("bench_new_repeat_three"))].into_iter().map(|(n, id, text)| {
             seg_option(SharedString::from(id), text, choice.repeat == n, false, window, cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.edit_bench_choice(move |c| c.repeat = n, cx)))
                 .into_any_element()
         }).collect());
-        let visual = option_row(Checkbox::new("bench-new-visual").checked(false).disabled(true).accessibility_label(tr("bench_new_visual")),
-            tr("bench_new_visual"), Some(tr("bench_new_visual_later")), false);
         let holdout = option_row(Checkbox::new("bench-new-holdout").checked(choice.holdout).accessibility_label(tr("bench_new_holdout"))
             .on_click(cx.listener(|this, checked: &bool, _, cx| { let on = *checked; this.edit_bench_choice(move |c| c.holdout = on, cx); })),
             tr("bench_new_holdout"), Some(tr("bench_new_holdout_sub")), false);
-        let save_error = page.save_error.clone().map(|e| tr("bench_new_save_failed").replace("{erro}", &e));
-        bench_card().child(div().px(px(20.)).pt(px(16.)).pb(px(18.)).flex().flex_col()
-            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("bench_new_what")))
-            .children(save_error.map(|e| div().mt(px(10.)).child(settings_alert_banner(theme::Alert::Danger, e))))
-            .child(label(tr("bench_new_suite")))
-            .children(suite_rows)
-            .child(label(tr("bench_new_category")))
-            .child(div().flex().child(category))
-            .children(chosen)
-            .child(label(tr("bench_new_competitors")))
-            .child(hint(tr("bench_new_competitors_hint")).mt(px(-4.)).mb(px(8.)))
-            .children(competitors)
-            .child(div().mt(px(2.)).child(form))
-            .child(label(tr("bench_new_env")))
+        card.child(div().pb(px(10.)).flex().flex_col()
+            .child(label(tr("bench_new_env")).mt(px(6.)))
             .child(div().flex().child(env))
-            .child(hint(env_hint))
+            .child(hint(tr("bench_new_env_hint")))
             .child(label(tr("bench_new_repeat")))
             .child(div().flex().child(repeat))
-            .child(label(tr("bench_new_options")))
-            .child(visual)
-            .child(holdout))
+            .child(hint(tr("bench_new_repeat_hint")))
+            .child(div().mt(px(16.)).child(holdout)))
     }
 
-    fn bench_new_estimate(&self, server: &str, choice: &NewRunChoice, asked: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// O cartão ao lado: quanto demora, se o saldo das contas dá e o Começar.
+    fn bench_new_summary(&self, server: &str, choice: &NewRunChoice, cx: &mut Context<Self>) -> Div {
         let page = &self.settings_ui.bench.new_run;
-        let names: std::collections::HashMap<String, String> = page.competitors.ok().map(|list| list.competitors.iter()
-            .map(|c| (c.id.clone(), competitor_label(c))).collect()).unwrap_or_default();
-        let name = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_owned());
-        let mut card = div().flex().flex_col().gap(px(4.))
-            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("bench_new_before")));
+        let now = chrono::Utc::now().timestamp() as f64;
+        let asked = estimate_body(choice).is_some();
         let estimate = page.estimate.ok().filter(|_| asked);
+        let failed = page.estimate.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| asked && !page.estimate.loading).cloned();
+        let no_balance = choice.competitors.iter().filter_map(|id| page.entry(id)).any(|entry| page.agents.entry_empty(entry, now));
+        let line = || div().h(px(1.)).w_full().bg(theme::border());
+        let mut card = bench_card().px(px(18.)).py(px(18.)).gap(px(14.));
         if !asked {
-            card = card.child(hint(tr("bench_new_pick_competitor")));
-        } else if let Some(Err(error)) = page.estimate.value.as_ref().filter(|_| !page.estimate.loading) {
-            card = card.child(div().mt(px(8.)).child(settings_alert_banner(theme::Alert::Danger, error.clone())));
+            card = card.child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr("bench_new_pick_agent")));
+        } else if let Some(error) = failed {
+            card = card.child(settings_alert_banner(theme::Alert::Danger, error));
         } else if let Some(e) = estimate {
-            let total = if e.total_usd <= 0. && e.unestimated > 0 { tr("bench_new_no_basis") } else { usd(e.total_usd) };
-            let mut cost_sub = tr("bench_new_cost_sub").replace("{teto}", &e.max_usd.map(usd).unwrap_or_default());
-            if e.unestimated > 0 && e.total_usd > 0. { cost_sub.push_str(&tr("bench_new_cost_gaps").replace("{n}", &e.unestimated.to_string())); }
-            let time = e.time_s.map_or_else(|| tr("bench_new_no_basis"), duration);
-            let together = tr("bench_new_parallel").replace("{n}", &e.parallel.max(1).to_string());
-            let big = |value: String, sub: String, size: f32| div().flex().flex_col().gap(px(2.))
-                .child(div().text_size(px(size)).font_weight(FontWeight::BOLD).text_color(theme::text()).child(value))
-                .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(sub));
-            // O cartão mora na coluna estreita ao lado: números e linhas empilham em vez de dividir a largura.
-            card = card.child(div().mt(px(10.)).flex().flex_col().gap(px(10.)).child(big(total, cost_sub, 26.)).child(big(time, together, 20.)));
-            let lines = cost_lines(e, &name);
-            card = card.child(div().mt(px(12.)).flex().flex_col()
-                .child(div().pb(px(6.)).border_b_1().border_color(theme::border()).text_size(px(11.5)).text_color(theme::faint())
-                    .child(format!("{} · {} · {}", tr("bench_new_col_competitor"), tr("bench_new_col_usd"), tr("bench_new_col_time"))))
-                .children(lines.into_iter().map(|line| div().flex().flex_col().gap(px(2.)).py(px(7.)).border_b_1().border_color(theme::border())
-                    .child(div().text_size(px(12.5)).text_color(theme::text()).whitespace_normal().child(line.name))
-                    .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal()
-                        .child(if line.usd.starts_with(|c: char| c.is_ascii_digit()) { format!("{} {} · {}", tr("bench_new_col_usd"), line.usd, line.time) } else { format!("{} · {}", line.usd, line.time) })))));
-            let gaps = e.unestimated > 0 || e.time_unestimated > 0;
-            card = card.child(hint(if gaps { format!("{} {}", tr("bench_new_basis_note"), tr("bench_new_no_basis_note")) } else { tr("bench_new_basis_note") }));
-            if let Some(n) = e.holdout_cases.filter(|_| choice.holdout) {
-                card = card.child(hint(tr("bench_new_holdout_note").replace("{n}", &n.to_string())));
-            }
-            card = card.child(label(tr("bench_new_week")));
-            if let Some(error) = &e.quota_error { card = card.child(hint(tr("bench_new_week_error").replace("{erro}", error))); }
-            if e.accounts.is_empty() && e.quota_error.is_none() { card = card.child(hint(tr("bench_new_week_none"))); }
-            for account in &e.accounts {
-                let line = week_line(account);
-                let color = if line.warn { theme::warning_text() } else { theme::text() };
-                card = card.child(div().mb(px(10.)).flex().flex_col()
-                    .child(div().flex().items_center().gap(px(8.)).text_size(px(12.5))
-                        .child(div().flex_1().min_w_0().truncate().text_color(theme::text()).child(line.label.clone()))
-                        .child(div().flex_shrink_0().text_color(color).child(line.text.clone())))
-                    .child(week_meter(line.now, line.after, line.warn))
-                    .children(line.note.clone().map(|note| div().mt(px(4.)).text_size(px(11.5)).whitespace_normal()
-                        .text_color(if line.warn { theme::warning_text() } else { theme::faint() }).child(note))));
-            }
+            let agents = choice.competitors.len();
+            let who = if agents == 1 { fill("bench_new_size_one", &[("tarefas", &tasks(e.cases))]) } else { fill("bench_new_size_many", &[("n", &agents.to_string()), ("tarefas", &tasks(e.cases))]) };
+            card = card.child(div().flex().flex_col().gap(px(3.))
+                    .child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("bench_new_takes")))
+                    .child(div().text_size(px(27.)).font_weight(FontWeight::BOLD).text_color(theme::text()).whitespace_normal().child(time_ahead(e)))
+                    .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(who))
+                    .children(e.holdout_cases.filter(|_| choice.holdout).map(|n| hint(tr("bench_new_holdout_note").replace("{n}", &n.to_string())))))
+                .child(line());
+            let balances = e.accounts.iter().map(|account| self.bench_balance_row(account, now)).collect::<Vec<_>>();
+            card = card.child(div().flex().flex_col().gap(px(10.))
+                .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("bench_new_balance")))
+                .children(e.quota_error.as_ref().map(|error| hint(tr("bench_new_week_error").replace("{erro}", error))))
+                .when(balances.is_empty() && e.quota_error.is_none(), |el| el.child(hint(tr("bench_new_week_none"))))
+                .children(balances));
         } else {
-            card = card.child(div().mt(px(8.)).text_size(px(13.)).text_color(theme::muted()).child(tr("loading")));
+            card = card.child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("bench_new_calculating")));
         }
         let active = self.settings_ui.bench.pill(server).is_some();
         let start_error = page.start.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !page.start.loading).cloned();
-        let ready = page.start_body(choice).is_some() && estimate.is_some() && !page.estimate.loading;
+        let ready = page.start_body(choice).is_some() && !no_balance;
         let button = if active {
             Button::new("bench-new-go-live").primary().icon(IconName::Play).label(tr("bench_new_see_live")).w_full()
-                .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.bench.show_live(); cx.notify(); }))
+                .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.bench.show_live(None); cx.notify(); }))
         } else {
             Button::new("bench-new-start").primary().icon(IconName::Play).label(tr("bench_new_start")).w_full().disabled(!ready || page.start.loading)
                 .on_click(cx.listener(|this, _, _, cx| this.start_bench_run(cx)))
         };
-        let card = card
-            .children(start_error.map(|e| div().mt(px(10.)).child(settings_alert_banner(theme::Alert::Danger, e))))
-            .child(div().mt(px(16.)).flex().child(button))
-            .child(div().mt(px(8.)).text_size(px(11.5)).text_color(theme::faint()).text_center().whitespace_normal().child(tr("bench_new_isolated")));
-        div().id("bench-new-estimate").w(px(ASIDE_WIDTH)).flex_shrink_0().h_full().overflow_y_scroll().border_l_1().border_color(theme::border())
-            .bg(theme::settings_panel()).px(px(20.)).py(px(20.)).child(card).into_any_element()
+        let (note, warn) = if active { (tr("bench_new_one_at_a_time"), false) } else if no_balance { (tr("bench_new_no_balance"), true) } else { (tr("bench_new_isolated"), false) };
+        card.children(start_error.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
+            .child(div().flex().flex_col().gap(px(8.)).child(button)
+                .child(div().w_full().text_size(px(12.)).text_center().whitespace_normal().text_color(if warn { theme::danger_text() } else { theme::faint() }).child(note)))
+            .children(estimate.map(|e| div().flex().flex_col().gap(px(8.)).child(line()).child(self.bench_new_cost(e, cx))))
+    }
+
+    fn bench_balance_row(&self, account: &EstimateAccount, now: f64) -> Div {
+        let page = &self.settings_ui.bench.new_run;
+        let entry = account.competitors.iter().find_map(|id| page.entry(id));
+        let known = entry.and_then(|entry| page.agents.account(&entry.harness, entry.account.as_deref())).map(|a| a.label.clone());
+        let name = known.or_else(|| account.label.clone()).unwrap_or_else(|| if account.default { tr("bench_agent_default_account") } else { short_account(&account.account) });
+        let state = balance(account, entry.is_some_and(|entry| page.agents.entry_empty(entry, now)));
+        let (text, color) = match state {
+            Balance::Empty => (tr("bench_balance_empty"), theme::danger_text()),
+            Balance::Tight => (tr("bench_balance_tight"), theme::warning_text()),
+            Balance::Fits => (tr("bench_balance_fits"), theme::success_text()),
+            Balance::Unread => (account.pct_now.map_or_else(|| tr("bench_week_unread"), |pct| tr("bench_agent_used").replace("{n}", &pct.round().to_string())), theme::muted()),
+        };
+        let bar = match state { Balance::Empty => theme::danger_text(), Balance::Tight => theme::warning_text(), _ => theme::accent() };
+        let used = if state == Balance::Empty { 100. } else { account.pct_now.unwrap_or(0.) };
+        div().flex().flex_col().gap(px(7.))
+            .child(div().flex().items_center().gap(px(8.)).text_size(px(13.))
+                .children(entry.map(|entry| chrome::provider_glyph(&entry.harness, 22.)))
+                .child(div().flex_1().min_w_0().truncate().text_color(theme::text()).child(name))
+                .child(div().flex_shrink_0().text_color(color).child(text)))
+            .child(thin_bar(used, account.pct_after, bar))
+            .children(account.reset_ts.filter(|_| matches!(state, Balance::Empty | Balance::Tight))
+                .map(|ts| div().text_size(px(11.5)).text_color(theme::faint()).child(tr("bench_week_renews").replace("{quando}", &short_date(ts, now)))))
+    }
+
+    /// O preço de tabela, recolhido: as contas são de assinatura e isto só serve para comparar.
+    fn bench_new_cost(&self, e: &Estimate, cx: &mut Context<Self>) -> Div {
+        let page = &self.settings_ui.bench.new_run;
+        let open = page.cost_open;
+        let fold = fold_row("bench-new-cost", tr("bench_new_cost"), None, open)
+            .on_click(cx.listener(|this, _, _, cx| { let page = &mut this.settings_ui.bench.new_run; page.cost_open = !page.cost_open; cx.notify(); }));
+        let part = div().flex().flex_col().child(fold);
+        if !open { return part; }
+        let row = |name: String, value: String, strong: bool| div().flex().items_center().gap(px(10.)).text_size(px(12.5))
+            .child(div().flex_1().min_w_0().truncate().text_color(theme::muted()).child(name))
+            .child(div().flex_shrink_0().text_color(theme::text()).when(strong, |el| el.font_weight(FontWeight::SEMIBOLD)).child(value));
+        let total = EstimateCompetitor { usd: e.total_usd, unestimated: e.unestimated, ..Default::default() };
+        part.child(div().flex().flex_col().gap(px(7.)).pt(px(4.))
+            .children(e.competitors.iter().map(|c| row(page.entry(&c.id).map_or_else(|| c.name.clone(), |entry| page.agents.model_label(entry)), cost_line(c), false)))
+            .when(e.competitors.len() > 1, |el| el.child(row(tr("bench_new_cost_total"), cost_line(&total), true)))
+            .children(e.max_usd.map(|cap| hint(tr("bench_new_cost_cap").replace("{teto}", &usd(cap)))))
+            .when(e.unestimated > 0, |el| el.child(hint(tr("bench_new_cost_gaps")))))
     }
 }
 
 #[cfg(test)]
 mod tests {
     // Sem `use super::*`: o glob traz o `test` do gpui_kit, que toma o lugar do `#[test]`.
-    use super::{CostLine, NewRunUi, Prefill, chosen_cases, cost_lines, estimate_body, week_line};
+    use super::{Balance, NewRunUi, Prefill, balance, chosen_cases, cost_line, estimate_body, short_date, time_ahead};
     use super::super::{PageUi, Tab};
     use super::super::detail::retry_one;
     use super::super::result::{Category, case_rows, differing};
-    use crate::api::bench::{CaseCheck, CaseForm, CaseInfo, CheckPhase, Competitor, Draft, Estimate, EstimateAccount, EstimateCompetitor, Exec, ExecState,
+    use crate::api::bench::{CaseCheck, CaseForm, CaseInfo, CheckPhase, Competitor, Draft, CompetitorEntry, CompetitorList, Estimate, EstimateAccount, EstimateCompetitor, Exec, ExecState,
         NewRunChoice, Overview, RunDetail, RunState, RunSummary, Suite};
     use serde_json::json;
 
     fn overview() -> Overview {
         let run = RunSummary { run_id: "r1".into(), suite_path: "/s/loja".into(), env: "clean".into(), state: RunState::Done,
-            competitors: vec![Competitor { id: "a".into(), name: "A".into() }], ..Default::default() };
+            competitors: vec![Competitor { id: "a".into(), name: "A".into(), ..Default::default() }], ..Default::default() };
         Overview { active: None, runs: vec![run], suites: vec![Suite { path: "/s/loja".into(), name: "loja".into(), cases: 6, front: 3, back: 3 }], ..Default::default() }
     }
 
@@ -811,9 +819,9 @@ mod tests {
         assert!(estimate_body(&choice).unwrap().get("cases").is_none());
         choice.cases = vec!["C-1".into(), "C-2".into()];
         assert_eq!(estimate_body(&choice).unwrap()["cases"], json!(["C-1", "C-2"]));
-        assert_eq!(chosen_cases(&["C-1".to_owned()]), "1 caso escolhido: C-1");
+        assert_eq!(chosen_cases(&["C-1".to_owned()]), "1 tarefa escolhida: C-1");
         let many: Vec<String> = (1..=6).map(|n| format!("C-{n}")).collect();
-        assert_eq!(chosen_cases(&many), "6 casos escolhidos: C-1, C-2, C-3, C-4 e mais 2");
+        assert_eq!(chosen_cases(&many), "6 tarefas escolhidas: C-1, C-2, C-3, C-4 e mais 2");
     }
 
     /// Cada entrada de fora (Rodar de novo só este, repetir só os casos que diferem, Rodar… de um caso, Salvar e
@@ -821,7 +829,7 @@ mod tests {
     #[test]
     fn every_outside_entry_only_fills_the_new_run_and_never_starts() {
         let run = RunSummary { run_id: "r1".into(), suite_path: "/s/loja".into(), env: "user".into(), state: RunState::Done,
-            competitors: vec![Competitor { id: "a".into(), name: "A".into() }, Competitor { id: "b".into(), name: "B".into() }], ..Default::default() };
+            competitors: vec![Competitor { id: "a".into(), name: "A".into(), ..Default::default() }, Competitor { id: "b".into(), name: "B".into(), ..Default::default() }], ..Default::default() };
         let exec = |case: &str, competitor: &str, pct: Option<f64>| Exec { exec_id: format!("{case}__{competitor}"), case: case.into(), competitor: competitor.into(),
             state: if pct.is_some() { ExecState::Done } else { ExecState::Failed }, pct, ..Default::default() };
         let dropped = exec("C-3", "b", None);
@@ -859,31 +867,55 @@ mod tests {
     fn an_active_run_answer_takes_the_page_to_it() {
         let mut page = PageUi::default();
         page.tab = Tab::NewRun;
-        assert_eq!(page.start_answered(false, Some("bench_estimate_refused")), None);
+        assert_eq!(page.start_answered(Err(Some("bench_estimate_refused"))), None);
         assert_eq!(page.tab, Tab::NewRun, "outra recusa fica na aba, com o motivo");
-        assert!(page.start_answered(false, Some("bench_run_active")).is_some());
-        assert_eq!(page.tab, Tab::Result);
+        assert!(page.start_answered(Err(Some("bench_run_active"))).is_some());
+        assert_eq!((page.tab, page.open_run.clone(), page.landing), (Tab::Runs, None, true), "vai para a que estiver andando");
         page.tab = Tab::NewRun;
-        assert!(page.start_answered(true, None).is_some());
-        assert_eq!(page.tab, Tab::Result);
+        assert!(page.start_answered(Ok(Some("r7".into()))).is_some());
+        assert_eq!((page.tab, page.open_run.as_deref()), (Tab::Runs, Some("r7")));
     }
 
     #[test]
-    fn the_estimate_says_without_basis_in_words() {
+    fn the_time_and_the_price_say_when_they_are_only_a_floor() {
         crate::i18n::english_in_this_thread(false);
-        let e = Estimate { competitors: vec![
-            EstimateCompetitor { id: "a".into(), usd: 19.03, unestimated: 1, agent_s: Some(3300.), ..Default::default() },
-            EstimateCompetitor { id: "b".into(), usd: 0., unestimated: 2, agent_s: None, time_unestimated: 2, ..Default::default() },
-            EstimateCompetitor { id: "c".into(), usd: 11.49, agent_s: Some(6000.), ..Default::default() },
-        ], ..Default::default() };
-        let lines = cost_lines(&e, &|id| id.to_uppercase());
-        assert_eq!(lines[0], CostLine { name: "A".into(), usd: "19,03 + 1 sem base".into(), time: "~55 min".into() });
-        assert_eq!(lines[1], CostLine { name: "B".into(), usd: "sem base".into(), time: "sem base".into() });
-        assert_eq!((lines[2].usd.as_str(), lines[2].time.as_str()), ("11,49", "~1h40"));
-        let low = week_line(&EstimateAccount { account: "codex:/h/.codex".into(), provider: Some("codex".into()), pct_now: Some(92.), pct_after: Some(93.), ..Default::default() });
-        assert!(low.warn && low.text == "92% → ~93%" && low.note.as_deref().is_some_and(|n| n.contains("~7%")), "{low:?}");
-        let unknown = week_line(&EstimateAccount { account: "claude:/h/.claude".into(), provider: Some("claude".into()), default: true, pct_now: Some(22.), ..Default::default() });
-        assert_eq!((unknown.label.as_str(), unknown.text.as_str(), unknown.warn), ("Conta Claude padrão", "22% → sem base", false));
+        let e = |time_s: Option<f64>, time_unestimated: u32| Estimate { time_s, time_unestimated, ..Default::default() };
+        assert_eq!(time_ahead(&e(Some(6000.), 2)), "mais de 1h40");
+        assert_eq!(time_ahead(&e(Some(3300.), 0)), "cerca de 55 min");
+        assert_eq!(time_ahead(&e(None, 4)), crate::i18n::tr("bench_new_time_unknown"));
+        let c = |usd: f64, unestimated: u32| EstimateCompetitor { usd, unestimated, ..Default::default() };
+        assert_eq!((cost_line(&c(19.03, 1)), cost_line(&c(11.49, 0))), ("mais de US$ 19,03".to_owned(), "US$ 11,49".to_owned()));
+        assert_eq!(cost_line(&c(0., 2)), crate::i18n::tr("bench_new_cost_unknown"));
+    }
+
+    #[test]
+    fn the_balance_says_whether_the_account_holds_the_comparison() {
+        let account = |now: Option<f64>, after: Option<f64>| EstimateAccount { pct_now: now, pct_after: after, ..Default::default() };
+        assert_eq!(balance(&account(Some(49.), Some(58.)), false), Balance::Fits);
+        assert_eq!(balance(&account(Some(80.), Some(97.)), false), Balance::Tight);
+        assert_eq!(balance(&account(Some(49.), Some(58.)), true), Balance::Empty, "a janela de agora acabou, mesmo com semana sobrando");
+        assert_eq!(balance(&account(Some(100.), None), false), Balance::Empty);
+        assert_eq!(balance(&account(Some(49.), None), false), Balance::Unread, "sem medida anterior não promete que cabe");
+    }
+
+    /// O competidor que o servidor acabou de criar aparece antes de a lista ser relida; o que saiu dela é dito.
+    #[test]
+    fn a_new_agent_shows_before_the_list_is_read_again() {
+        let mut page = NewRunUi::default();
+        let entry = |id: &str| CompetitorEntry { id: id.into(), ..Default::default() };
+        assert!(!page.gone("a"), "sem a lista ainda não dá para dizer");
+        page.competitors.set(Ok(CompetitorList { competitors: vec![entry("a")], ..Default::default() }));
+        page.learn(entry("novo"));
+        assert!(page.entry("a").is_some() && page.entry("novo").is_some());
+        assert!(!page.gone("novo") && page.gone("sumiu"));
+    }
+
+    #[test]
+    fn dates_read_as_today_or_the_day() {
+        crate::i18n::english_in_this_thread(false);
+        let now = 1_766_350_000.;
+        assert!(short_date(now, now).starts_with("hoje às "));
+        assert!(!short_date(now + 5. * 86_400., now).contains("hoje"));
     }
 
     #[test]

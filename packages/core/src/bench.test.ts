@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { overwriteGetLocale } from './paraglide/runtime';
+import * as m from './paraglide/messages';
 import {
-  benchCaseRows, benchCompetitorCards, benchElapsed, benchLiveText, benchPoints, benchRunActive, benchUsd, benchVerdictLine, benchVerdictText,
+  benchCaseGroups, benchCompetitorCards, benchElapsed, benchLiveText, benchPoints, benchRunActive, benchRunLine, benchTimeLeft, benchUsd, benchVerdictText, benchWhen,
   parseBenchCaseDetail, parseBenchEvent, parseBenchOverview, parseBenchRunDetail, parseBenchSuiteCases, type BenchVerdict,
 } from './bench';
 
@@ -27,10 +28,21 @@ describe('leitura tolerante', () => {
     });
     expect(overview.active).toMatchObject({ run_id: 'r2', state: 'running', total: 4, done: 0, cases: 2, cost_usd: 1.5, estimate_usd: null, error: '{"code":"boom"}' });
     expect(overview.active!.running).toHaveLength(1);
-    expect(overview.active!.competitors).toEqual([{ id: 'a', name: 'Alfa' }]);
+    expect(overview.active!.competitors).toEqual([{ id: 'a', name: 'Alfa', harness: null, effort: null, mean_pct: null }]);
+    // Servidor de antes do pausado: nada pausado nem fora, e sem dizer o veredito no resumo.
+    expect([overview.active!.paused, overview.active!.dropped, overview.active!.verdict]).toEqual([[], [], undefined]);
     expect(overview.runs.map((r) => [r.run_id, r.state])).toEqual([['r1', 'unknown']]);
     expect(overview.suites).toEqual([]);
     expect(parseBenchOverview(null)).toEqual({ active: null, interrupted: null, runs: [], suites: [] });
+  });
+
+  it('agente pausado, tirado e o veredito no resumo', () => {
+    const run = parseBenchOverview({ active: { run_id: 'r', state: 'running', competitors: [{ id: 'a', name: 'Alfa', harness: 'codex', effort: 'high', mean_pct: 81.5 }],
+      running: [{ exec_id: 'x', case: 'c1', competitor: 'a', session: 'bench-x' }], paused: [{ competitor: 'b', reason: 'sem login', since_ts: 7 }, 'junk'],
+      dropped: ['c', 3], verdict: null } }).active!;
+    expect(run.competitors[0]).toEqual({ id: 'a', name: 'Alfa', harness: 'codex', effort: 'high', mean_pct: 81.5 });
+    expect(run.running[0].session).toBe('bench-x');
+    expect([run.paused, run.dropped, run.verdict]).toEqual([[{ competitor: 'b', reason: 'sem login', since_ts: 7 }], ['c'], null]);
   });
 
   it('a rodada traz os casos suspeitos só com teste, e o veredito ausente fica nulo', () => {
@@ -65,66 +77,75 @@ describe('leitura tolerante', () => {
   });
 });
 
-describe('frase do veredito, a mesma do nativo', () => {
-  it('empate nunca diz que são iguais nem nomeia vencedor', () => {
+describe('frase do veredito', () => {
+  it('empate diz a qualidade e o que foi claro no custo e no tempo, sem nomear quem foi melhor', () => {
     const text = benchVerdictText(verdict('tie', 4), name);
-    expect(text.head).toBe('Empate: não dá para dizer quem é melhor.');
-    expect(text.pill).toBe('EMPATE');
     expect(text.win).toBe(false);
-    const all = `${text.head} ${text.body} ${text.trust}`;
-    expect(all).not.toContain('são iguais');
-    expect(all).not.toContain('Vitória');
-    expect(text.body).toContain('Beta custou metade');
-    expect(text.body).toContain('Alfa terminou antes');
-    expect(text.trust).toBe('Com margem de ±9 pontos, qualquer um dos dois pode ser o melhor. Só 2 casos tiveram nota diferente.');
-    expect(text.chips.some((c) => c.warn && c.text.includes('Alfa: 1 caso sem nota'))).toBe(true);
+    expect(text.head).toBe([m.bench_mobile_verdict_tie(), m.bench_mobile_verdict_half({ nome: 'Beta' }), m.bench_mobile_verdict_sooner({ nome: 'Alfa' })].join(' '));
+    expect(text.why).toEqual([
+      m.bench_mobile_why_tie({ pontos: m.bench_mobile_points_many({ n: '4' }), tarefas: m.bench_mobile_task_many({ n: '11' }) }),
+      m.bench_mobile_why_ungraded({ nome: 'Alfa', tarefas: m.bench_mobile_task_one() }),
+    ]);
   });
 
   it('tempos quase iguais não dizem quem terminou antes', () => {
-    expect(benchVerdictText(verdict('tie', 4, { time_a: 18, time_b: 19 }), name).body).not.toContain('terminou antes');
+    expect(benchVerdictText(verdict('tie', 4, { time_a: 18, time_b: 19 }), name).head).not.toContain(m.bench_mobile_verdict_sooner({ nome: 'Alfa' }));
   });
 
-  it('empate com um caso comparado não fala em margem', () => {
-    const text = benchVerdictText(verdict('tie', 5, { n_paired: 1, differ: 1, margin: 0 }), name);
-    expect(text.trust).not.toContain('±');
-    expect(text.chips.every((c) => !c.text.includes('±'))).toBe(true);
+  it('o custo é por tarefa: longe da metade sai em porcentagem', () => {
+    const head = (extra: Partial<BenchVerdict>) => benchVerdictText(verdict('tie', 4, extra), name).head;
+    expect(head({ cost_a: 10, cost_b: 2 })).toContain(m.bench_mobile_verdict_less({ nome: 'Beta', n: '80' }));
+    // A soma maior com o dobro das tarefas é o mesmo preço.
+    expect(head({ cost_a: 2, total_a: 24, cost_b: 1, total_b: 12, time_a: null })).toBe(m.bench_mobile_verdict_tie());
   });
 
-  it('o chip da diferença concorda em número com os pontos', () => {
-    const chip = (diff: number) => benchVerdictText(verdict('tie', diff), name).chips[0].text;
-    expect([chip(0), chip(1), chip(-2.5)].map((t) => t.split(';')[0])).toEqual(['Diferença de 0 pontos', 'Diferença de 1 ponto', 'Diferença de 2,5 pontos']);
-    overwriteGetLocale(() => 'en');
-    expect([chip(0), chip(1), chip(1.5)].map((t) => t.split(';')[0])).toEqual(['0 points apart', '1 point apart', '1.5 points apart']);
+  it('com uma tarefa comparada diz que é pouco, sem falar em diferença', () => {
+    const text = benchVerdictText(verdict('tie', 5, { n_paired: 1, differ: 1, margin: 0, graded_a: 12 }), name);
+    expect(text.why).toEqual([m.bench_mobile_why_few({ tarefas: m.bench_mobile_task_one() })]);
   });
 
-  it('empate exato é dito assim, no recorte', () => {
-    const text = benchVerdictText(verdict('exact', 0, { differ: 0 }), name, 'front');
-    expect(text.head).toBe('Empate exato.');
-    expect(text.body).toContain('nos casos de front');
-    expect(text.chips[0].text.startsWith('Diferença zero em 11 casos')).toBe(true);
+  it('os pontos concordam em número com o que está escrito', () => {
+    const why = (diff: number) => benchVerdictText(verdict('tie', diff), name).why[0];
+    const tarefas = m.bench_mobile_task_many({ n: '11' });
+    expect(why(1)).toBe(m.bench_mobile_why_tie({ pontos: m.bench_mobile_points_one(), tarefas }));
+    expect(why(-2.5)).toBe(m.bench_mobile_why_tie({ pontos: m.bench_mobile_points_many({ n: '2,5' }), tarefas }));
   });
 
   it('vitória só com win do servidor, para a maior média', () => {
     const text = benchVerdictText(verdict('win', -12), name);
-    expect([text.win, text.pill, text.head]).toEqual([true, 'VITÓRIA', 'Vitória do Beta.']);
+    expect(text.win).toBe(true);
+    expect(text.head).toContain(m.bench_mobile_line_win({ nome: 'Beta' }));
     expect(benchVerdictText(verdict('tie', -30), name).win).toBe(false);
     // Vitória por diferença menor que meio décimo chega com diff 0: continua de quem está em a.
     const small = benchVerdictText(verdict('win', 0, { margin: 0 }), name);
-    expect([small.win, small.head]).toEqual([true, 'Vitória do Alfa.']);
-    expect(benchVerdictLine(verdict('win', 0), name).title).toBe('Vitória do Alfa');
+    expect(small.win).toBe(true);
+    expect(small.head).toContain(m.bench_mobile_line_win({ nome: 'Alfa' }));
   });
 
-  it('sem comparação não há frase de notas', () => {
-    const text = benchVerdictText({ ...verdict('none', 0), graded_a: 0, total_a: 0, graded_b: 0, total_b: 0 }, name, 'back');
-    expect(text.head).toBe('Sem comparação ainda.');
-    expect(text.chips).toEqual([]);
-    expect(text.body).toContain('nos casos de back');
+  it('com mais de dois agentes diz quais dois foram comparados', () => {
+    const pair = m.bench_mobile_why_pair({ a: 'Alfa', b: 'Beta' });
+    expect(benchVerdictText(verdict('exact', 0), name, 3).why[0]).toBe(pair);
+    expect(benchVerdictText(verdict('exact', 0), name).why).not.toContain(pair);
   });
 
-  it('a linha da lista resume o veredito', () => {
-    expect(benchVerdictLine(verdict('tie', 2.5), name)).toEqual({ title: 'Empate', detail: 'Alfa 80% × Beta 77,5%' });
-    expect(benchVerdictLine(verdict('win', -12), name).title).toBe('Vitória do Beta');
-    expect(benchVerdictLine(verdict('none', 0), name)).toEqual({ title: 'Sem comparação', detail: null });
+  it('a linha da lista resume o fim da comparação', () => {
+    const run = (extra: object) => parseBenchOverview({ runs: [{ run_id: 'r', state: 'done', total: 4, done: 4,
+      competitors: [{ id: 'a', name: 'Alfa', mean_pct: 70 }, { id: 'b', name: 'Beta' }], ...extra }] }).runs[0];
+    const scores = m.bench_mobile_line_scores({ a: 'Alfa', b: 'Beta', nota_a: '80%', nota_b: '77,5%' });
+    expect(benchRunLine(run({ verdict: verdict('tie', 2.5) }))).toEqual({ title: m.bench_mobile_line_tie(), detail: `${scores}. ${m.bench_mobile_verdict_half({ nome: 'Beta' })}` });
+    expect(benchRunLine(run({ verdict: verdict('win', -12) }))?.title).toBe(m.bench_mobile_line_win({ nome: 'Beta' }));
+    expect(benchRunLine(run({ verdict: null }))).toEqual({ title: m.bench_mobile_line_none(), detail: null });
+    // Servidor antigo não manda o veredito no resumo: a linha não inventa "sem comparação".
+    expect(benchRunLine(run({}))).toBeNull();
+    expect(benchRunLine(run({ state: 'stopped', done: 1 }))).toEqual({ title: m.bench_mobile_stopped(), detail: m.bench_mobile_ready_one({ feitas: '1', total: '4' }) });
+    expect(benchRunLine(run({ competitors: [{ id: 'a', name: 'Alfa', mean_pct: 70 }] }))).toEqual({ title: '70%', detail: m.bench_mobile_alone() });
+  });
+
+  it('a comparação de hoje sai pela hora e a de outro dia leva a data', () => {
+    const at = new Date(2026, 4, 10, 9, 5);
+    const ts = at.getTime() / 1000;
+    expect(benchWhen(ts, new Date(2026, 4, 10, 20, 0))).toBe(m.bench_mobile_today({ hora: '09:05' }));
+    expect(benchWhen(ts, new Date(2026, 4, 11, 0, 5))).toBe('10/05 09:05');
   });
 
   it('números no formato do idioma', () => {
@@ -159,20 +180,50 @@ describe('placar e casos', () => {
     const [a, b] = benchCompetitorCards(d);
     expect([a.execs, a.graded, a.cost]).toEqual([3, 2, 5 / 3]);
     expect(b.mean).toBe((50 + 60 + 100) / 3);
-    const c1 = benchCaseRows(d, ['a', 'b']).find((r) => r.info.case === 'c1')!;
-    expect([c1.cells[0]?.pct, c1.cells[0]?.cost_usd, c1.cells[1]?.pct, c1.differs]).toEqual([33.3, 3, 100, true]);
+    const c1 = benchCaseGroups(d, ['a', 'b']).differ.find((r) => r.info.case === 'c1')!;
+    expect([c1.cells[0]?.pct, c1.cells[0]?.cost_usd, c1.cells[1]?.pct]).toEqual([33.3, 3, 100]);
   });
 
-  it('os que diferem vêm primeiro, depois os sem nota, por fim os iguais', () => {
-    const rows = benchCaseRows(detail(), ['a', 'b']);
-    expect(rows.map((r) => [r.info.case, r.differs, r.suspect])).toEqual([['c3', true, true], ['c2', true, false], ['c1', false, false]]);
+  it('separa as diferentes das iguais; a que caiu para um só vem depois das que têm nota dos dois', () => {
+    const groups = benchCaseGroups(detail(), ['a', 'b']);
+    expect(groups.differ.map((r) => [r.info.case, r.suspect])).toEqual([['c3', true], ['c2', false]]);
+    expect(groups.same.map((r) => r.info.case)).toEqual(['c1']);
+    expect(groups.none).toEqual([]);
+  });
+
+  it('a tarefa que só um agente fez não entra na comparação', () => {
+    const d = detail();
+    d.execs = d.execs.filter((e) => !(e.case === 'c3' && e.competitor === 'b'));
+    const groups = benchCaseGroups(d, ['a', 'b']);
+    expect([groups.differ, groups.same, groups.none].map((rows) => rows.map((r) => r.info.case))).toEqual([['c2'], ['c1'], ['c3']]);
+    expect(benchCaseGroups(d, ['a']).none).toHaveLength(3);
   });
 });
 
-it('o andamento conta prontas e caídas, o tempo e o gasto contra o previsto', () => {
-  const run = parseBenchOverview({ active: { run_id: 'r', state: 'running', total: 24, done: 12, failed: 1, created_ts: 1000, cost_usd: 17.78, estimate_usd: 30.5 } }).active!;
-  const live = benchLiveText(run, 1000 + 50 * 60);
-  expect(live).toEqual({ finished: 13, total: 24, progress: 13 / 24, line: '13 de 24 · 50 min', spent: 'US$ 17,78 de US$ 30,50',
-    failed: '1 execução caiu: a rodada segue, o caso fica sem nota' });
-  expect(benchLiveText({ ...run, estimate_usd: null, failed: 0 }, 1000).spent).toBe('US$ 17,78 gastos');
+describe('andamento', () => {
+  const one = (kase: string, competitor: string, state: string, agent_s: number | null = null) => ({ exec_id: `${kase}-${competitor}`, case: kase, competitor, state, agent_s });
+  const run = (extra: object = {}) => parseBenchOverview({ active: { run_id: 'r', state: 'running', total: 24, done: 12, failed: 1, created_ts: 1000,
+    cost_usd: 17.78, estimate_usd: 30.5, running: [{ exec_id: 'x', case: 'x', competitor: 'a', since_ts: 4000 }], ...extra } }).active!;
+  const execs = (...list: object[]) => parseBenchRunDetail({ summary: {}, execs: list }).execs;
+  const paced = execs(one('c1', 'a', 'done', 200), one('c1', 'b', 'done', 300), one('c2', 'a', 'failed', 900));
+
+  it('as sem nota já estão nas prontas, e o que falta sai do tempo das que terminaram', () => {
+    // 11 na fila × 250 s + o que resta da que anda há 50 s.
+    expect(benchLiveText(run(), paced, 4050)).toEqual({
+      done: 12, total: 24, progress: 0.5, ready: m.bench_mobile_ready_many({ feitas: '12', total: '24' }),
+      left: m.bench_mobile_left({ tempo: benchElapsed(11 * 250 + 200) }), spent: m.bench_mobile_spent({ gasto: 'US$ 17,78', previsto: 'US$ 30,50' }),
+      failed: m.bench_mobile_failed_one(),
+    });
+    expect(benchLiveText(run({ estimate_usd: null }), [], 1000).spent).toBe(m.bench_mobile_spent_only({ gasto: 'US$ 17,78' }));
+  });
+
+  it('o tempo que falta só aparece depois da primeira pronta e com a comparação andando', () => {
+    expect([benchTimeLeft(run(), [], 4050), benchTimeLeft(run({ running: [] }), paced, 4050), benchTimeLeft(run({ state: 'stopping' }), paced, 4050)]).toEqual([null, null, null]);
+  });
+
+  it('o tempo parado não entra na conta, nem as tarefas de quem está pausado', () => {
+    expect(benchTimeLeft(run({ created_ts: 1000 - 86400 }), paced, 4050)).toBe(11 * 250 + 200);
+    const held = execs(one('c1', 'a', 'done', 100), one('c2', 'b', 'queue'), one('c3', 'b', 'queue'));
+    expect(benchTimeLeft(run({ total: 6, done: 1, paused: [{ competitor: 'b' }] }), held, 4000)).toBe(300);
+  });
 });

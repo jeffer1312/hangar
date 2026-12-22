@@ -19,6 +19,7 @@ use crate::junit::Results;
 use crate::leak::{self, Patterns};
 use crate::quota;
 use crate::record::{EffectiveRecord, EventLog, EventSummary, FileChange, Record, RunPaths, exec_id, graded, session_name};
+use crate::standby::{Control, Paused};
 use crate::suite::{Case, Competitor, Harness, Suite};
 use crate::usage::{self, EffortCheck};
 
@@ -139,16 +140,18 @@ pub(crate) struct Summary {
     pub events_lost: usize,
     /// O teto parou a fila: nenhuma execução nova abriu depois dele, com o motivo.
     pub capped: Option<String>,
+    /// Quem não conseguiu iniciar e ainda tem execução esperando.
+    pub paused: Vec<Paused>,
 }
 
 impl Summary {
-    /// 130 no Ctrl+C; 1 com execução sem registro, sessão que não fechou ou evento perdido; senão 0.
+    /// 130 no Ctrl+C; 1 com execução sem registro ou esperando, sessão que não fechou ou evento perdido; senão 0.
     pub(crate) fn exit_code(&self) -> std::process::ExitCode {
         if self.interrupted {
             return std::process::ExitCode::from(130);
         }
         let recorded = self.results.iter().filter(|result| result.status.is_some()).count();
-        if recorded < self.results.len() || !self.left_open.is_empty() || self.events_lost > 0 || self.capped.is_some() {
+        if recorded < self.results.len() || !self.left_open.is_empty() || self.events_lost > 0 || self.capped.is_some() || !self.paused.is_empty() {
             std::process::ExitCode::from(1)
         } else {
             std::process::ExitCode::SUCCESS
@@ -336,6 +339,37 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
     out
 }
 
+/// Partidas seguidas que falharam para o competidor sair da fila: a primeira tem uma nova tentativa sozinha.
+const START_FAILURES: u32 = 2;
+
+/// As partidas que falharam em seguida de um competidor. `round` muda quando a conta recomeça: a falha de uma partida
+/// de antes não conta na nova.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Streak {
+    round: u32,
+    failures: u32,
+}
+
+impl Streak {
+    fn restart(&mut self) {
+        *self = Self { round: self.round + 1, failures: 0 };
+    }
+
+    /// Duas execuções em paralelo que falham juntas são uma falha só: nenhuma delas viu a outra.
+    fn failed(&mut self, at_launch: Self) {
+        if self.round == at_launch.round {
+            self.failures = self.failures.max(at_launch.failures + 1);
+        }
+    }
+}
+
+/// Como a tarefa de uma execução terminou.
+enum ExecEnd {
+    Finished(ExecResult),
+    /// O agente não iniciou: sem registro. `requeue` falso quando a sessão não fechou e a cópia ainda pode estar em uso.
+    NotStarted { reason: String, requeue: bool },
+}
+
 /// Roda as execuções que não estão em `skip`. `interrupt` resolvido = Ctrl+C: as tarefas caem (os processos de
 /// `setup` e nota com elas), as sessões vivas fecham e a rodada volta com `interrupted`.
 ///
@@ -344,11 +378,12 @@ pub(crate) async fn close_leftovers<D: Driver>(driver: &D, plan: &Plan, summary:
 /// `events.jsonl` que não abre.
 #[cfg(test)]
 pub(crate) async fn run<D: Driver>(driver: Arc<D>, plan: Arc<Plan>, skip: &BTreeSet<String>, interrupt: impl Future<Output = ()>) -> std::io::Result<Summary> {
-    run_capped(driver, plan, skip, interrupt, || std::future::ready(None)).await
+    run_capped(driver, plan, skip, interrupt, || std::future::ready(None), &Control::new(Vec::new(), Vec::new())).await
 }
 
 /// O [`run`] que pergunta ao `cap` antes de abrir cada execução: com um motivo, a fila para, as que já rodam
-/// terminam e o resumo volta com `capped`.
+/// terminam e o resumo volta com `capped`. As execuções de quem está pausado no `control` esperam; quando só elas
+/// sobram, a passada termina.
 ///
 /// # Errors
 ///
@@ -359,6 +394,7 @@ pub(crate) async fn run_capped<D: Driver, F>(
     skip: &BTreeSet<String>,
     interrupt: impl Future<Output = ()>,
     mut cap: impl FnMut() -> F,
+    control: &Control,
 ) -> std::io::Result<Summary>
 where
     F: Future<Output = Option<String>>,
@@ -377,33 +413,74 @@ where
     let total = queue.len();
     let mut summary = Summary::default();
     let mut set = JoinSet::new();
-    // A execução de cada tarefa, para a que cair entrar no resumo com o nome.
-    let mut tasks: std::collections::HashMap<tokio::task::Id, String> = std::collections::HashMap::new();
+    // A execução de cada tarefa, para a que não iniciou voltar à fila e a que cair entrar no resumo com o nome.
+    let mut tasks: std::collections::HashMap<tokio::task::Id, (Exec, Streak)> = std::collections::HashMap::new();
+    let mut streaks = vec![Streak::default(); plan.competitors.len()];
+    let id_of = |exec: &Exec| plan.competitors[exec.competitor].id.as_str();
+    let mut changes = control.subscribe();
     tokio::pin!(interrupt);
     loop {
-        while summary.capped.is_none() && set.len() < plan.parallel.max(1) && !queue.is_empty() {
+        loop {
+            let board = control.board();
+            // Antes das vagas: com todas ocupadas, a falha antiga de quem acabou de voltar o pausaria de novo.
+            for (streak, competitor) in streaks.iter_mut().zip(&plan.competitors) {
+                if streak.failures >= START_FAILURES && !board.is_paused(&competitor.id) {
+                    streak.restart();
+                }
+            }
+            if summary.capped.is_some() || set.len() >= plan.parallel.max(1) {
+                break;
+            }
+            queue.retain(|exec| !board.is_dropped(id_of(exec)));
+            let Some(next) = queue.iter().position(|exec| !board.is_paused(id_of(exec))) else { break };
             // O registro de quem acabou de terminar já está em disco: o gasto dele conta para a próxima.
             if let Some(reason) = cap().await {
                 eprintln!("hangar-server bench: {reason}; nenhuma execução nova abre");
                 summary.capped = Some(reason);
                 break;
             }
-            let Some(exec) = queue.pop_front() else { break };
+            let Some(exec) = queue.remove(next) else { break };
             eprintln!("hangar-server bench: começando {} (sessão {})", exec.id, exec.session);
-            let id = exec.id.clone();
-            tasks.insert(set.spawn(run_exec(shared.clone(), exec)).id(), id);
+            let launched = (exec.clone(), streaks[exec.competitor]);
+            tasks.insert(set.spawn(run_exec(shared.clone(), exec)).id(), launched);
         }
         if set.is_empty() {
-            break;
+            let waiting: BTreeSet<&str> = queue.iter().map(id_of).collect();
+            if summary.capped.is_some() || control.close(&waiting) {
+                break;
+            }
+            continue;
         }
         tokio::select! {
-            joined = set.join_next() => match joined {
-                Some(Ok(result)) => {
+            joined = set.join_next_with_id() => match joined {
+                Some(Ok((task, end))) => {
+                    let Some((exec, launched)) = tasks.remove(&task) else { continue };
+                    let result = match end {
+                        ExecEnd::Finished(result) => {
+                            streaks[exec.competitor].restart();
+                            result
+                        }
+                        ExecEnd::NotStarted { reason, requeue } => {
+                            let streak = &mut streaks[exec.competitor];
+                            streak.failed(launched);
+                            if streak.failures >= START_FAILURES {
+                                control.pause(id_of(&exec), &reason);
+                            }
+                            if requeue {
+                                eprintln!("hangar-server bench: {}: o agente não iniciou ({reason}); a execução volta para a fila", exec.id);
+                                let order = |exec: &Exec| (exec.case, exec.repeat, exec.competitor);
+                                let at = queue.partition_point(|other| order(other) < order(&exec));
+                                queue.insert(at, exec);
+                                continue;
+                            }
+                            ExecResult { exec_id: exec.id, status: None, pct: None, error: Some(reason) }
+                        }
+                    };
                     eprintln!("hangar-server bench: [{}/{total}] {}", summary.results.len() + 1, result_line(&result));
                     summary.results.push(result);
                 }
                 Some(Err(error)) => {
-                    let exec_id = tasks.get(&error.id()).cloned().unwrap_or_default();
+                    let exec_id = tasks.remove(&error.id()).map(|(exec, _)| exec.id).unwrap_or_default();
                     shared.events.emit("failed", &exec_id, json!({"phase": "panic", "error": error.to_string()}));
                     let result = ExecResult { exec_id, status: None, pct: None, error: Some(format!("a tarefa caiu: {error}")) };
                     eprintln!("hangar-server bench: [{}/{total}] {}", summary.results.len() + 1, result_line(&result));
@@ -411,6 +488,7 @@ where
                 }
                 None => {}
             },
+            _ = changes.changed() => {}
             () = &mut interrupt => {
                 eprintln!("hangar-server bench: interrompido; fechando as sessões vivas");
                 set.abort_all();
@@ -420,6 +498,8 @@ where
             }
         }
     }
+    let waiting: BTreeSet<&str> = queue.iter().map(id_of).collect();
+    summary.paused = control.board().paused.into_iter().filter(|paused| waiting.contains(paused.competitor.as_str())).collect();
     // Também as de tarefa que caiu no meio.
     let leftover: Vec<(String, String)> = shared.live().iter().map(|(name, exec)| (name.clone(), exec.clone())).collect();
     for (name, exec) in leftover {
@@ -481,6 +561,57 @@ pub(crate) fn closed_label(closed: &Closed) -> String {
 /// Problema que o Codex sem terminal mostra quando a conta bate no limite de uso.
 const CODEX_USAGE_LIMIT: &str = "codex_limite_uso";
 
+/// O que a linha mostrava quando a espera deu a sessão por parada.
+#[derive(Debug, Clone, Default)]
+struct Halt {
+    problem: Option<String>,
+    /// `dead` ou `error`; senão, parada com um problema que não passou.
+    dead: bool,
+    replied: bool,
+}
+
+/// Os problemas do servidor que dizem que o agente não iniciou, no texto que a tela mostra.
+fn start_problem(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "headless_nao_subiu" => "o programa do agente não abriu nesta máquina",
+        "headless_sem_login" | "codex_sem_login" => "a conta do agente está sem login",
+        "codex_headless_nao_subiu" | "codex_abertura_falhou" => "o Codex não abriu nesta máquina",
+        "codex_conversa_nao_abriu" => "o Codex abriu, mas a conversa não começou",
+        "codex_hooks_nao_aprovados" => "o Codex espera a aprovação dos hooks nesta máquina",
+        _ => return None,
+    })
+}
+
+/// Por que a sessão que parou nem iniciou; `None` quando o agente chegou a responder ou a parada é de outro tipo.
+/// `events`: a conversa, nula quando não se leu. A lista mostra `working` já na subida, e por isso não prova trabalho.
+fn start_failure(halt: &Halt, events: Option<&[Value]>) -> Option<String> {
+    let code = halt.problem.as_deref();
+    // Sem login, o próprio programa escreve uma resposta pedindo para entrar: só o uso de ferramenta prova trabalho.
+    let login = matches!(code, Some("headless_sem_login" | "codex_sem_login"));
+    if halt.replied && (!login || events.is_none()) {
+        return None;
+    }
+    let acted = |event: &Value| match event["kind"].as_str() {
+        Some("tool_use" | "tool_result") => true,
+        Some("assistant_msg" | "thinking") => !login,
+        _ => false,
+    };
+    if events.is_some_and(|events| events.iter().any(acted)) {
+        return None;
+    }
+    match code.and_then(start_problem) {
+        Some(reason) => Some(reason.to_owned()),
+        None if halt.dead && events.is_some() => Some("a sessão fechou antes de o agente responder".to_owned()),
+        None => None,
+    }
+}
+
+/// O motivo da recusa em uma linha curta.
+fn refusal_reason(message: &str) -> String {
+    let line: String = message.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("o servidor recusou abrir a sessão").chars().take(200).collect();
+    line.trim_end_matches('.').to_owned()
+}
+
 /// Como a espera terminou.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AgentEnd {
@@ -530,11 +661,19 @@ pub(crate) async fn settle_transcript<D: Driver>(driver: &D, name: &str, timing:
 /// No prazo, `Timeout` (com nota) só para quem trabalhou; a sessão que nem começou é erro, sem nota. Prazo que estoura
 /// com a lista falhando desde a última leitura boa também é erro, com o último erro.
 pub(crate) async fn wait<D: Driver>(driver: &D, name: &str, timeout: Duration, timing: &Timing, jsonl: &mut Option<String>) -> AgentEnd {
-    wait_watching(driver, name, timeout, timing, jsonl, &mut |_| {}).await
+    wait_watching(driver, name, timeout, timing, jsonl, &mut |_| {}, &mut None).await
 }
 
-/// O [`wait`] que avisa `found` a cada transcript novo que a linha mostra.
-async fn wait_watching<D: Driver>(driver: &D, name: &str, timeout: Duration, timing: &Timing, jsonl: &mut Option<String>, found: &mut (dyn FnMut(&str) + Send)) -> AgentEnd {
+/// O [`wait`] que avisa `found` a cada transcript novo que a linha mostra e deixa em `halt` o que ela dizia na parada.
+async fn wait_watching<D: Driver>(
+    driver: &D,
+    name: &str,
+    timeout: Duration,
+    timing: &Timing,
+    jsonl: &mut Option<String>,
+    found: &mut (dyn FnMut(&str) + Send),
+    halt: &mut Option<Halt>,
+) -> AgentEnd {
     let deadline = Instant::now() + timeout;
     let (mut worked, mut idle_since, mut problem_since, mut missing) = (false, None::<Instant>, None::<Instant>, 0_u32);
     // Falhas seguidas da lista e a última delas; zera na leitura boa.
@@ -582,6 +721,7 @@ async fn wait_watching<D: Driver>(driver: &D, name: &str, timeout: Duration, tim
                             problem_since = None;
                         }
                         state @ ("dead" | "error") => {
+                            *halt = Some(Halt { problem: row.problema.clone(), dead: true, replied: row.last_reply_at.is_some() });
                             let problem = row.problema.map_or_else(String::new, |code| format!(" ({code})"));
                             return AgentEnd::Error(format!("sessão parada em {state}{problem}"));
                         }
@@ -592,6 +732,7 @@ async fn wait_watching<D: Driver>(driver: &D, name: &str, timeout: Duration, tim
                                 idle_since = None;
                                 let since = *problem_since.get_or_insert_with(Instant::now);
                                 if since.elapsed() >= timing.problem_grace {
+                                    *halt = Some(Halt { problem: Some(code.clone()), dead: false, replied: row.last_reply_at.is_some() });
                                     return AgentEnd::Error(format!("sessão parada em {state} ({code}) por {} s", timing.problem_grace.as_secs()));
                                 }
                             } else {
@@ -645,7 +786,7 @@ async fn files_changed(copy: &PreparedCopy) -> Result<Vec<FileChange>, ExecError
 }
 
 /// Uma execução inteira. Nunca falha: o fim vira registro, ou fica sem `recorded` para a retomada.
-async fn run_exec<D: Driver>(shared: Arc<Shared<D>>, exec: Exec) -> ExecResult {
+async fn run_exec<D: Driver>(shared: Arc<Shared<D>>, exec: Exec) -> ExecEnd {
     let plan = &shared.plan;
     let case = &plan.cases[exec.case];
     let competitor = &plan.competitors[exec.competitor];
@@ -658,9 +799,12 @@ async fn run_exec<D: Driver>(shared: Arc<Shared<D>>, exec: Exec) -> ExecResult {
         cli_version: plan.versions.get(competitor.harness.as_str()).cloned().flatten(),
         ..EffectiveRecord::default()
     };
-    let mut run = ExecRun { shared: &shared, exec: &exec, case, competitor, exec_dir, work, record, keep_agent_copy: false, error: None };
+    let mut run = ExecRun { shared: &shared, exec: &exec, case, competitor, exec_dir, work, record, keep_agent_copy: false, error: None, not_started: None };
     run.go().await;
-    run.finish()
+    match run.not_started.take() {
+        Some(reason) => run.give_back(reason),
+        None => ExecEnd::Finished(run.finish()),
+    }
 }
 
 struct ExecRun<'a, D> {
@@ -674,6 +818,8 @@ struct ExecRun<'a, D> {
     /// A sessão não fechou com certeza: o agente pode seguir mexendo na cópia, que fica.
     keep_agent_copy: bool,
     error: Option<String>,
+    /// O agente não iniciou: a execução volta para a fila sem registro.
+    not_started: Option<String>,
 }
 
 impl<D: Driver> ExecRun<'_, D> {
@@ -747,7 +893,8 @@ impl<D: Driver> ExecRun<'_, D> {
         self.read_usage_and_leaks().await;
     }
 
-    /// Abre, espera, lê a resposta e fecha. `None`: a sessão nem abriu (o registro já diz por quê).
+    /// Abre, espera, lê a resposta e fecha. `None`: a sessão nem abriu (o registro já diz por quê) ou o agente não
+    /// iniciou (`not_started`).
     async fn agent(&mut self, agent: &PreparedCopy, prompt: &str) -> Option<AgentEnd> {
         let shared = self.shared;
         let plan = &shared.plan;
@@ -777,7 +924,11 @@ impl<D: Driver> ExecRun<'_, D> {
                 if !(late_open && matches!(closed, Closed::Failed(_))) {
                     locked(&shared.opening).remove(&name);
                 }
-                self.fail("open", "agent_error", &error);
+                match &error {
+                    DriverError::Refused { message, .. } => self.not_started = Some(refusal_reason(message)),
+                    // Sem resposta não se sabe se o agente iniciou.
+                    DriverError::Unknown(_) => self.fail("open", "agent_error", &error),
+                }
                 return None;
             }
         };
@@ -804,7 +955,8 @@ impl<D: Driver> ExecRun<'_, D> {
         // O transcript que só aparece depois da abertura também vai para os eventos, pelo mesmo motivo.
         let (events, exec_id) = (&shared.events, self.exec.id.as_str());
         let mut found = |path: &str| events.emit("transcript_found", exec_id, json!({"transcript": path}));
-        let end = wait_watching(shared.driver.as_ref(), &name, timeout, &plan.timing, &mut jsonl, &mut found).await;
+        let mut halt = None;
+        let end = wait_watching(shared.driver.as_ref(), &name, timeout, &plan.timing, &mut jsonl, &mut found, &mut halt).await;
         self.record.time.agent_s = Some(secs(started.elapsed()));
         let detail = match &end {
             AgentEnd::Error(detail) => Some(detail.clone()),
@@ -822,7 +974,11 @@ impl<D: Driver> ExecRun<'_, D> {
             self.emit("transcript_found", json!({"transcript": path}));
         }
         self.record.transcript = jsonl;
-        let history_error = match shared.driver.history(&name).await {
+        let history = shared.driver.history(&name).await;
+        if let Some(halt) = &halt {
+            self.not_started = start_failure(halt, history.as_deref().ok());
+        }
+        let history_error = match history {
             Ok(events) => {
                 let reply = driver::last_reply(&events);
                 match std::fs::write(self.exec_dir.join("reply.md"), reply) {
@@ -839,7 +995,7 @@ impl<D: Driver> ExecRun<'_, D> {
             self.emit("failed", json!({"phase": "history", "error": error}));
         }
         self.close(&name, false).await;
-        Some(end)
+        self.not_started.is_none().then_some(end)
     }
 
     /// Fecha e anota; sem confirmação, a cópia do agente fica e o nome segue na lista das vivas. `late_open`:
@@ -1028,6 +1184,21 @@ impl<D: Driver> ExecRun<'_, D> {
         }
     }
 
+    /// A execução que não iniciou não deixa registro nem pasta: a pasta vazia entraria no placar como registro ilegível.
+    fn give_back(self, reason: String) -> ExecEnd {
+        if !self.keep_agent_copy {
+            for dir in [&self.work, &self.exec_dir] {
+                if let Err(error) = copy::remove_entry(dir) {
+                    eprintln!("hangar-server bench: {}: a pasta {} não saiu: {error}", self.exec.id, dir.display());
+                    self.emit("failed", json!({"phase": "cleanup", "error": error.to_string()}));
+                }
+            }
+        }
+        // Por último: um evento depois dele abriria outra tentativa na leitura do andamento.
+        self.emit("start_failed", json!({"error": reason}));
+        ExecEnd::NotStarted { reason, requeue: !self.keep_agent_copy }
+    }
+
     /// Grava o registro e apaga as cópias (a do agente só depois de a sessão fechar).
     fn finish(mut self) -> ExecResult {
         let written = self.record.write(&self.exec_dir);
@@ -1146,6 +1317,8 @@ pub(crate) mod tests {
         pub(crate) hang_opened: tokio::sync::Notify,
         /// Uma sessão `hang` apareceu na segunda leitura da lista: a espera já tratou a primeira.
         pub(crate) hang_listed_twice: tokio::sync::Notify,
+        /// Aberturas que o servidor ainda vai recusar, pelo `model` pedido.
+        pub(crate) refusals: Mutex<BTreeMap<String, usize>>,
         /// As respostas de `GET /api/cotas`, em ordem; acabaram, o servidor não responde.
         pub(crate) quotas: Mutex<VecDeque<Result<Value, DriverError>>>,
     }
@@ -1153,6 +1326,17 @@ pub(crate) mod tests {
     impl FakeDriver {
         pub(crate) fn new(transcripts: PathBuf) -> Self {
             Self { transcripts, ..Self::default() }
+        }
+
+        /// As próximas `count` aberturas do modelo são recusadas; 0 volta a abrir.
+        pub(crate) fn refuse(&self, model: &str, count: usize) {
+            self.refusals.lock().unwrap().insert(model.to_owned(), count);
+        }
+
+        /// Pedidos de abertura feitos para um competidor (pelo fim do nome da sessão).
+        pub(crate) fn opens_of(&self, competitor: &str) -> usize {
+            let part = format!("-TOY-1-{competitor}");
+            self.opened.lock().unwrap().iter().filter(|body| body["name"].as_str().is_some_and(|name| name.contains(&part))).count()
         }
 
         pub(crate) fn closed(&self) -> Vec<String> {
@@ -1192,6 +1376,10 @@ pub(crate) mod tests {
         async fn open(&self, body: Value) -> Result<Opened, DriverError> {
             self.opened.lock().unwrap().push(body.clone());
             let name = body["name"].as_str().unwrap().to_owned();
+            if let Some(left) = self.refusals.lock().unwrap().get_mut(body["model"].as_str().unwrap()).filter(|left| **left > 0) {
+                *left -= 1;
+                return Err(DriverError::Refused { status: 409, code: Some("conta".into()), message: "a conta não abriu.\ndetalhe".into() });
+            }
             let model = self.override_model.lock().unwrap().clone().unwrap_or_else(|| body["model"].as_str().unwrap().to_owned());
             let jsonl = self.transcript(&name, &model, body["cwd"].as_str().unwrap_or_default());
             let mut sessions = self.sessions.lock().unwrap();
@@ -1231,6 +1419,11 @@ pub(crate) mod tests {
                     ("vanish", _) => continue,
                     // Parada desde a abertura: nunca trabalha nem responde.
                     ("stalled", _) => row.state = "idle".into(),
+                    // O processo nem subiu: a lista mostra `working` na partida e depois o problema.
+                    ("unborn", polls) if polls > 1 => {
+                        row.state = "idle".into();
+                        row.problema = Some("headless_nao_subiu".into());
+                    }
                     ("hang", _) | (_, 1) => {}
                     ("ask", _) => row.state = "awaiting_input".into(),
                     ("limit", _) => {
@@ -1255,6 +1448,9 @@ pub(crate) mod tests {
         async fn history(&self, name: &str) -> Result<Vec<Value>, DriverError> {
             let model = self.sessions.lock().unwrap().get(name).map(|session| session.model.clone());
             assert_ne!(model.as_deref(), Some("panic"), "pânico de propósito no meio da execução");
+            if model.as_deref() == Some("unborn") {
+                return Ok(vec![json!({"kind": "user_msg", "text": "faça"})]);
+            }
             Ok(vec![json!({"kind": "user_msg", "text": "faça"}), json!({"kind": "assistant_msg", "text": "pronto"})])
         }
 
@@ -1356,6 +1552,76 @@ pub(crate) mod tests {
         let run_file = run_json();
         assert_eq!((&run_file["quota"]["start"]["accounts"][0]["pct_7d"], &run_file["quota"]["end"]["accounts"][0]["pct_7d"]),
             (&json!(40.0), &json!(55.0)), "{run_file}");
+    }
+
+    /// Duas partidas seguidas que falham (a segunda é a nova tentativa sozinha) pausam o competidor: as execuções dele
+    /// esperam sem registro nem pasta, e as do outro rodam todas.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_second_start_failure_pauses_the_competitor_and_the_others_go_on() {
+        for (model, refused, reason) in [("nothing", 99, "a conta não abriu"), ("unborn", 0, "o programa do agente não abriu nesta máquina")] {
+            let toy = toy::standard();
+            let mut plan = Arc::into_inner(make_plan(&toy, vec![competitor("off", model, None), competitor("on", "solve", None)], 1, false)).unwrap();
+            plan.repeat = 2;
+            let plan = Arc::new(plan);
+            let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+            driver.refuse(model, refused);
+            let summary = run_all(&driver, &plan).await;
+            let done: Vec<&str> = summary.results.iter().map(|result| result.exec_id.as_str()).collect();
+            assert_eq!(done, ["TOY-1__on__r1", "TOY-1__on__r2"]);
+            let paused: Vec<(&str, &str)> = summary.paused.iter().map(|paused| (paused.competitor.as_str(), paused.reason.as_str())).collect();
+            assert_eq!(paused, [("off", reason)]);
+            assert_eq!(driver.opens_of("off"), 2, "uma nova tentativa sozinha e nenhuma partida depois da pausa");
+            assert!(!plan.paths.exec_dir("TOY-1__off__r1").exists() && !plan.paths.work_dir("TOY-1__off__r1").exists());
+            assert_eq!(events_of(&plan, "TOY-1__off__r1").iter().filter(|event| *event == "start_failed").count(), 2);
+            assert!(!events_of(&plan, "TOY-1__off__r1").contains(&"recorded".to_owned()));
+            assert_eq!(driver.live(), 0);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_start_failure_is_retried_alone_and_leaves_no_pause() {
+        let toy = toy::standard();
+        let plan = make_plan(&toy, vec![competitor("cc", "solve", None)], 1, false);
+        let driver = Arc::new(FakeDriver::new(toy.root.path().join("transcripts")));
+        driver.refuse("solve", 1);
+        let summary = run_all(&driver, &plan).await;
+        assert_eq!(summary.results, [ExecResult { exec_id: "TOY-1__cc".into(), status: Some("ok"), pct: Some(100.0), error: None }]);
+        assert_eq!((summary.paused.len(), driver.opens_of("cc")), (0, 2));
+    }
+
+    /// Duas execuções em paralelo que falham juntas contam uma vez, e a falha de antes de um Tentar de novo não conta.
+    #[test]
+    fn parallel_failures_count_once_and_old_ones_do_not_count_after_a_restart() {
+        let mut streak = Streak::default();
+        let first = streak;
+        streak.failed(first);
+        streak.failed(first);
+        assert_eq!(streak.failures, 1);
+        let second = streak;
+        streak.failed(second);
+        assert_eq!(streak.failures, START_FAILURES);
+        streak.restart();
+        streak.failed(second);
+        assert_eq!(streak.failures, 0);
+    }
+
+    /// Só a parada sem nenhuma resposta é partida que falhou; a queda no meio do trabalho segue como erro da execução.
+    #[test]
+    fn a_halt_is_a_start_failure_only_when_the_agent_never_answered() {
+        let halt = |problem: Option<&str>, dead: bool, replied: bool| Halt { problem: problem.map(str::to_owned), dead, replied };
+        let user = json!({"kind": "user_msg", "text": "faça"});
+        let reply = json!({"kind": "assistant_msg", "text": "entre na conta"});
+        let tool = json!({"kind": "tool_use", "tool_name": "Bash"});
+        let quiet = Some(std::slice::from_ref(&user));
+        assert!(start_failure(&halt(Some("headless_nao_subiu"), false, false), quiet).is_some());
+        assert!(start_failure(&halt(Some("headless_nao_subiu"), false, false), None).is_some(), "sem a conversa vale o problema");
+        assert_eq!(start_failure(&halt(Some("headless_nao_subiu"), false, false), Some(&[user.clone(), reply.clone()])), None);
+        assert_eq!(start_failure(&halt(Some("headless_nao_subiu"), false, true), quiet), None);
+        assert!(start_failure(&halt(Some("headless_sem_login"), false, true), Some(&[user.clone(), reply])).is_some(), "o aviso de login não é trabalho");
+        assert_eq!(start_failure(&halt(Some("headless_sem_login"), false, true), Some(&[user.clone(), tool])), None);
+        assert!(start_failure(&halt(None, true, false), quiet).is_some(), "fechou sem responder");
+        assert_eq!(start_failure(&halt(None, true, false), None), None);
+        assert_eq!(start_failure(&halt(Some("codex_sem_conexao"), false, false), quiet), None);
     }
 
     #[test]

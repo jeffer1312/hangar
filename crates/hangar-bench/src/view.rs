@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use crate::record::{self, graded};
 use crate::report;
 use crate::service::{Phase, RunState};
-use crate::verdict;
+use crate::standby::Paused;
+use crate::verdict::{self, Verdict};
 
 /// Linhas do diff no detalhe de uma execução; o resto fica no `diff.patch`.
 pub(crate) const DIFF_LINES: usize = 400;
@@ -29,6 +30,10 @@ pub(crate) struct Running {
 pub(crate) struct CompetitorBrief {
     pub id: String,
     pub name: String,
+    /// Nulo na rodada que não gravou o campo.
+    pub harness: Option<String>,
+    pub effort: Option<String>,
+    pub mean_pct: Option<f64>,
 }
 
 /// O resumo de uma rodada (`RunSummary` do contrato).
@@ -54,6 +59,12 @@ pub(crate) struct RunSummary {
     pub max_usd: Option<f64>,
     /// Interrompida pelo teto: o Continuar pede um maior.
     pub capped: bool,
+    /// Quem não conseguiu iniciar e ainda tem execução esperando.
+    pub paused: Vec<Paused>,
+    /// Quem saiu da comparação: o que não fez não conta no `total`.
+    pub dropped: Vec<String>,
+    /// O veredito geral, igual ao `verdict.all` do detalhe; nulo sem dois competidores com nota no mesmo caso.
+    pub verdict: Option<Verdict>,
 }
 
 /// O que o servidor sabe da rodada além do disco.
@@ -121,12 +132,14 @@ pub(crate) struct ExecEvents {
     pub opened: Vec<(f64, String, Option<String>)>,
 }
 
-/// Fim de tentativa sem registro: fechamento pela interrupção ou pela retomada, ou a tarefa que caiu.
+/// Fim de tentativa sem registro: fechamento pela interrupção ou pela retomada, a tarefa que caiu ou o agente que não
+/// iniciou.
 fn ends_attempt(event: &Value) -> bool {
     let phase = event["phase"].as_str().unwrap_or_default();
     match event["event"].as_str() {
         Some("session_closed") => matches!(phase, "interrupt" | "resume"),
         Some("failed") => matches!(phase, "panic" | "resume"),
+        Some("start_failed") => true,
         _ => false,
     }
 }
@@ -152,6 +165,12 @@ pub(crate) fn read_exec_events(events_file: &Path) -> BTreeMap<String, ExecEvent
                 }
             }
             Some("failed") => entry.last_error = event["error"].as_str().map(str::to_owned),
+            // O agente nem trabalhou: a sessão aberta nesta tentativa não gastou nada.
+            Some("start_failed") => {
+                if entry.since_ts.is_some_and(|since| entry.opened.last().is_some_and(|(opened, ..)| *opened >= since)) {
+                    entry.opened.pop();
+                }
+            }
             _ => {}
         }
         if ends_attempt(&event) {
@@ -230,9 +249,10 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
     });
     let hidden_cost: f64 = hidden_board.as_ref().map_or(0.0, |board| board.competitors.iter().map(|row| row.cost.total_usd).sum());
     let records = records(&run, open.into_iter().chain(secret).collect());
-    let planned = planned(&run);
     let events = read_exec_events(&dir.join("events.jsonl"));
     let recorded = |id: &str| records.contains_key(id) || events.get(id).is_some_and(|e| e.recorded);
+    let dropped = saved.map(|saved| saved.dropped.clone()).unwrap_or_default();
+    let planned: Vec<Planned> = planned(&run).into_iter().filter(|exec| recorded(&exec.id) || !dropped.contains(&exec.competitor)).collect();
     let done = planned.iter().filter(|exec| recorded(&exec.id)).count();
     let all_recorded = done == planned.len();
     let (state, error) = match saved {
@@ -257,11 +277,14 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
         })
         .collect();
     let failed = planned.iter().filter(|exec| records.get(&exec.id).is_some_and(|record| !graded(&record.status))).count();
+    let waits = |competitor: &str| planned.iter().any(|exec| exec.competitor == competitor && !recorded(&exec.id));
+    let paused: Vec<Paused> = saved.map(|saved| saved.paused.iter().filter(|paused| waits(&paused.competitor)).cloned().collect()).unwrap_or_default();
+    let verdict = Some(verdict::verdict(&board, None)).filter(|verdict| verdict.kind != verdict::Kind::None);
     let lost: f64 = saved.map_or(0.0, |saved| saved.lost.iter().filter_map(|lost| lost.usd).sum());
     let cost: f64 = board.competitors.iter().map(|row| row.cost.total_usd).sum::<f64>() + hidden_cost + lost;
     let summary = RunSummary {
         run_id: run_id.to_owned(),
-        created_ts: run["created_ts"].as_f64().unwrap_or(0.0),
+        created_ts: record::created_ts(&run),
         suite_name: suite_name(&run),
         suite_path: run["suite"]["path"].as_str().unwrap_or_default().to_owned(),
         state,
@@ -271,12 +294,25 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
         running,
         cost_usd: cost,
         estimate_usd: run["estimate"]["total_usd"].as_f64(),
-        competitors: board.competitors.iter().map(|row| CompetitorBrief { id: row.info.id.clone(), name: row.info.name.clone() }).collect(),
+        competitors: board
+            .competitors
+            .iter()
+            .map(|row| CompetitorBrief {
+                id: row.info.id.clone(),
+                name: row.info.name.clone(),
+                harness: Some(row.info.harness.clone()).filter(|harness| harness != "?"),
+                effort: row.info.effort.clone(),
+                mean_pct: row.mean_pct,
+            })
+            .collect(),
         cases: run["cases"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|case| !hidden.contains(*case)).map(str::to_owned).collect(),
         env: run["env"].as_str().unwrap_or_default().to_owned(),
         error,
         max_usd: run["estimate"]["max_usd"].as_f64(),
         capped: state == Phase::Interrupted && saved.is_some_and(|saved| saved.capped),
+        paused,
+        dropped,
+        verdict,
     };
     Ok(Loaded { run, summary, planned, events, records, report: board, hidden, holdout })
 }
@@ -294,7 +330,7 @@ pub(crate) fn run_ids(root: &Path) -> Vec<String> {
         .filter(|entry| entry.path().join("run.json").is_file())
         .filter_map(|entry| {
             let id = entry.file_name().to_string_lossy().into_owned();
-            let created = record::read_run_value(&entry.path().join("run.json")).ok()?["created_ts"].as_f64().unwrap_or(0.0);
+            let created = record::created_ts(&record::read_run_value(&entry.path().join("run.json")).ok()?);
             Some((created, id))
         })
         .collect();
@@ -448,8 +484,19 @@ pub(crate) fn exec_detail(root: &Path, run: &Value, run_id: &str, exec_id: &str,
 
 #[cfg(test)]
 mod tests {
-    use super::{leaked, token_total};
+    use super::{leaked, run_ids, token_total};
     use serde_json::json;
+
+    #[test]
+    fn runs_with_the_old_date_field_keep_their_place_in_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        for (id, run) in [("velha", json!({"created_ts": 100.0})), ("antiga", json!({"created": "2026-06-14T12:00:00Z"})), ("nova", json!({"created_ts": 1.9e9}))] {
+            let run_dir = dir.path().join("runs").join(id);
+            std::fs::create_dir_all(&run_dir).unwrap();
+            std::fs::write(run_dir.join("run.json"), run.to_string()).unwrap();
+        }
+        assert_eq!(run_ids(dir.path()), ["nova", "antiga", "velha"]);
+    }
 
     #[test]
     fn the_row_reads_tokens_and_leaks_from_the_record() {

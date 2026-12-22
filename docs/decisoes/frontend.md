@@ -27,6 +27,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   rodada, o arquivo de competidores ou o rascunho com uma suíte) esconde a página na navegação e na busca dos dois apps,
   e com ela a peça da dica; a novidade com `requer: bancada` sai das listas do servidor. Aberta por link, a página
   abre, no estado vazio. [Motivo](#recurso-de-uso-específico-aparece-só-para-quem-usa-20122026).
+- **Sessão que a bancada abriu não entra em lista de sessões: ela aparece na página da bancada, ao lado da comparação, só
+  para leitura.** O servidor marca a linha com `bench_env` e cada cliente a separa ao receber a lista. Na tela, a
+  bancada fala em agente, tarefa, conjunto de tarefas e comparação, nunca em harness, caso, suíte ou rodada.
+  [Motivo](#sessão-da-bancada-fica-na-página-da-bancada-21122026).
 - **Configurações: começou, continua; saiu e voltou, a tela mostra como está ou como terminou.** Ação em voo,
   resultado, erro e texto digitado moram fora do ciclo de abrir e sair da página: no nativo, num campo do `Hangar` ou
   numa entidade guardada pela conexão (`Hangar::kept_page`); no Expo, num store zustand pela chave do servidor, como
@@ -305,6 +309,15 @@ app antigo também não mostrar. A página aberta por link ou por `HANGAR_NATIVE
 chega por lá foi buscá-la; no nativo ela fica na barra enquanto aberta. O servidor relê o uso a cada 30 s, porque a
 rodada pelo terminal e o `competitors.toml` escrito à mão não passam por ele. A novidade que chegou quando o servidor
 ainda não usava a bancada não volta como chegada depois: quem passa a usar já achou a página, e ela fica no histórico.
+
+## Sessão da bancada fica na página da bancada (21/12/2026)
+
+Uma comparação abre uma sessão por agente e tarefa, e elas enchiam a barra lateral misturadas com as conversas da pessoa;
+no meio da lista, ninguém entendia que eram da bancada nem achava a do agente que queria ver. O dono pediu um lugar à
+parte. A conversa abre num painel ao lado da comparação, sem caixa de mensagem, porque escrever ali mudaria o resultado.
+O filtro é do cliente, na entrada da lista, e não do servidor: a página da bancada precisa das mesmas linhas para mostrar
+o que cada agente está fazendo. Na mesma leitura da tela, os termos do formato (harness, caso, suíte, rodada,
+competidor) foram o que mais confundiu: eles ficam no comando e em `docs/bench/formato.md`.
 
 ## Mock de tela nativa é a folha da galeria (19/12/2026)
 

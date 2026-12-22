@@ -137,10 +137,13 @@ Antigravity sem Fast ignoram o `default`.
 O nome da sessão leva o id com `.` trocado por `-`: dois competidores cujos ids só diferem nisso (`opus-4.5` e
 `opus-4-5`) abririam a mesma sessão, e o arquivo é recusado com o erro citando os dois.
 
-A Nova rodada da tela também cria competidor (harness, conta, modelo, esforço e nome) e tira o que nunca entrou numa
-rodada (`POST` e `DELETE /api/bench/competitors`). O id sai do nome, e nome ou combinação repetida é recusado. O
-arquivo muda por bloco `[[competitor]]`, e os comentários dos outros blocos ficam. Na primeira gravação, o arquivo de
-antes fica copiado em `competitors.toml.original`.
+Trocar o modelo, a conta ou o esforço de um agente na Nova comparação pede o competidor daquela combinação
+(`POST /api/bench/competitors/variant`): o servidor devolve o que já existe ou cria um com `auto = true` e o nome do
+modelo, somando esforço, conta ou número quando o nome já está em uso. Ao criar, saem do arquivo os `auto = true` que
+nunca entraram numa rodada e que o rascunho não usa; competidor escrito à mão nunca sai por aí. As rotas
+`POST` e `DELETE /api/bench/competitors` criam um com nome escolhido e tiram o que nunca rodou; nome ou combinação
+repetida é recusado. O arquivo muda por bloco `[[competitor]]`, e os comentários dos outros blocos ficam. Na primeira
+gravação, o arquivo de antes fica copiado em `competitors.toml.original`.
 
 ## record.json (uma execução)
 
@@ -300,10 +303,11 @@ Sem repetição, a saída do placar não muda.
 ## events.jsonl
 
 Um evento por linha, em append, com a chave `event`: `copy_ready` (com `base_sha`), `session_opened`,
-`transcript_found`, `agent_done`, `session_closed`, `graded`, `recorded`, `failed`, cada um com `exec_id` e `ts` e
+`transcript_found`, `agent_done`, `session_closed`, `graded`, `recorded`, `failed`, `start_failed`, cada um com `exec_id` e `ts` e
 campos da fase (`session`, `result`, `phase`, `error`, `outcome`, `score`). O `session_opened` leva o `transcript` que
 a abertura devolveu; quando o caminho só aparece depois, vem um `transcript_found` à parte, também com `transcript`,
-que vale para a tentativa aberta por último. A pasta da execução guarda também `setup.log`. `run --resume <run_id>` refaz
+que vale para a tentativa aberta por último. O `start_failed` (com `error`) é o agente que não chegou a iniciar: a
+execução volta para a fila, sem registro nem nota. A pasta da execução guarda também `setup.log`. `run --resume <run_id>` refaz
 só as execuções sem `recorded`. Evento que não grava não para a rodada (o `record.json` é a fonte), mas ela
 termina com saída 1 e um aviso com quantos se perderam: sem `recorded` o `--resume` refaz a execução, e sem
 `session_closed` pode deixar de fechar a sessão.

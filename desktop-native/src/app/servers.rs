@@ -232,6 +232,7 @@ impl Hangar {
         let same = |list: &RemoteList, sessions: &[SessionInfo]| list.loaded && list.error.is_none() && list.sessions == sessions;
         match update {
             RemoteUpdate::Sessions(Ok(sessions)) => {
+                let sessions = self.settings_ui.bench.split_sessions(&key, sessions).0;
                 changed = !same(list, &sessions);
                 gone = left_list(&list.sessions, &sessions);
                 list.sessions = sessions; list.loaded = true; list.error = None; list.unreachable = false;
@@ -268,6 +269,7 @@ impl Hangar {
                 let applied = match frame.event.as_str() {
                     "sessions" => match serde_json::from_value::<Vec<SessionInfo>>(frame.data) {
                         Ok(sessions) => {
+                            let sessions = self.settings_ui.bench.split_sessions(&key, sessions).0;
                             changed = !same(list, &sessions);
                             gone = left_list(&list.sessions, &sessions);
                             list.sessions = sessions; list.loaded = true; list.error = None; true

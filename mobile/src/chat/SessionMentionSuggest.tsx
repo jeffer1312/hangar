@@ -14,6 +14,7 @@ import { InlineText } from './InlineText';
 import { superficie } from '../theme/superficie';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
+import { listedRows } from '../features/bench/listedSessions';
 import { useIdentities } from '../features/pair/identities';
 import { sessionTarget } from '../features/assistant/suggestion';
 import { isDemoUrl } from '../net/demo';
@@ -75,7 +76,7 @@ export function useSessionMentionCandidates({
   allowRemote?: boolean;
   query: string | null;
 }) {
-  const rows = useSessions((s) => s.rows);
+  const rows = useSessions((s) => listedRows(s.rows));
   const byServer = useSessions((s) => s.byServer);
   const tags = useSessions((s) => s.tags);
   const servers = useServers((s) => s.servers);

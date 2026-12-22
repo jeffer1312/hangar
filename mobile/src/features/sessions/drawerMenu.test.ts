@@ -16,6 +16,10 @@ it('recentes: sem as ocultas nem a de fora presa a uma oculta', () => {
   expect(recentSessions(rows, 5).map((r) => r.name)).toEqual(['visivel']);
 });
 
+it('recentes: sem as da bancada', () => {
+  const rows = [row('minha', 'idle', 10), { ...row('tarefa', 'working', 30), bench_env: 'clean' }];
+  expect(recentSessions(rows, 5).map((r) => r.name)).toEqual(['minha']);
+});
 
 it('iniciais: duas palavras dão as duas primeiras letras; uma palavra, as duas primeiras dela', () => {
   expect(initials('Jefferson Felizardo')).toBe('JF');

@@ -21,8 +21,9 @@ use crate::estimate;
 use crate::newrun::{self, EstimateRequest};
 use crate::record::{self, RunLock};
 use crate::report;
-use crate::roster::{self, NewCompetitor, RosterError};
+use crate::roster::{self, NewCompetitor, RosterError, VariantRequest};
 use crate::runner::{self, Plan, Summary, Timing};
+use crate::standby::{Control, Lifted, Paused};
 use crate::start::{self, Allocated, NewRun, Resumed, Selection, Setup};
 use crate::suite::Category;
 use crate::usage;
@@ -95,6 +96,10 @@ pub(crate) struct RunState {
     /// Parou pelo teto: Continuar pede um teto maior.
     #[serde(default)]
     pub capped: bool,
+    #[serde(default)]
+    pub paused: Vec<Paused>,
+    #[serde(default)]
+    pub dropped: Vec<String>,
 }
 
 /// `Ok(None)`: a rodada não tem o arquivo. Ilegível é erro: quem grava por cima do padrão apagaria o Parar e o
@@ -112,6 +117,12 @@ pub(crate) fn load_state(root: &Path, run_id: &str) -> Result<Option<RunState>, 
 /// Para mostrar e contar: o ilegível aparece como a rodada que parou no meio, com o motivo.
 pub(crate) fn read_state(root: &Path, run_id: &str) -> Option<RunState> {
     load_state(root, run_id).unwrap_or_else(|error| Some(RunState { error: Some(format!("o estado da rodada não se lê ({error})")), ..RunState::default() }))
+}
+
+/// Quem saiu da comparação, para o placar e a CLI; sem o estado do servidor, ninguém.
+pub(crate) fn dropped_in(run_dir: &Path) -> Vec<String> {
+    let state = std::fs::read_to_string(run_dir.join(STATE_FILE)).ok().and_then(|text| serde_json::from_str::<RunState>(&text).ok());
+    state.map(|state| state.dropped).unwrap_or_default()
 }
 
 fn write_state(root: &Path, run_id: &str, state: &RunState) -> Result<(), String> {
@@ -147,6 +158,28 @@ fn recorded_count(root: &Path, run_id: &str) -> usize {
     view::planned(&run).iter().filter(|exec| events.get(&exec.id).is_some_and(|events| events.recorded)).count()
 }
 
+/// Execuções que ainda faltam; as de quem saiu da comparação não faltam.
+fn missing_count(root: &Path, run_id: &str, dropped: &[String]) -> usize {
+    let run = view::read_run(root, run_id).unwrap_or_default();
+    let events = view::read_exec_events(&view::run_dir(root, run_id).join("events.jsonl"));
+    view::planned(&run).iter().filter(|exec| !dropped.contains(&exec.competitor) && !events.get(&exec.id).is_some_and(|events| events.recorded)).count()
+}
+
+/// Por que a rodada parou com execução faltando: quem não iniciou, pelo nome, ou o que ficou sem registro.
+fn unfinished_reason(root: &Path, run_id: &str, paused: &[Paused], missing: usize) -> String {
+    let run = view::read_run(root, run_id).unwrap_or_default();
+    let name = |id: &str| {
+        let found = run["competitors"].as_array().into_iter().flatten().find(|competitor| competitor["id"] == id);
+        found.and_then(|competitor| competitor["name"].as_str()).unwrap_or(id).to_owned()
+    };
+    let who: Vec<String> = paused.iter().map(|paused| format!("{} não conseguiu iniciar ({})", name(&paused.competitor), paused.reason)).collect();
+    if who.is_empty() {
+        format!("{missing} execução(ões) ficaram sem registro; Continuar refaz só elas")
+    } else {
+        format!("{}; tente de novo ou siga sem ele", who.join("; "))
+    }
+}
+
 /// O que a rodada precisa do servidor, sem o tipo do driver: a tarefa roda com o HTTP, o de demonstração ou o dos testes.
 /// Antes de abrir cada execução: com um motivo, a fila para.
 pub(crate) type Cap = Box<dyn FnMut() -> Fut<Option<String>> + Send>;
@@ -166,7 +199,7 @@ pub(crate) fn cap_of(root: PathBuf, run_id: String, pricing: Arc<Pricing>, extra
 }
 
 pub(crate) trait Launch: Send + Sync + 'static {
-    fn run(&self, plan: Arc<Plan>, skip: BTreeSet<String>, cancel: Fut<()>, cap: Cap) -> Fut<std::io::Result<Summary>>;
+    fn run(&self, plan: Arc<Plan>, skip: BTreeSet<String>, cancel: Fut<()>, cap: Cap, control: Arc<Control>) -> Fut<std::io::Result<Summary>>;
     fn resume(&self, setup: Setup, run_id: String) -> Fut<Result<Resumed, String>>;
     fn quotas(&self) -> Fut<Result<Value, String>>;
     /// Fecha pelo nome as sessões que sobraram, sem suíte nem clone; volta as que não fecharam.
@@ -176,9 +209,9 @@ pub(crate) trait Launch: Send + Sync + 'static {
 struct Launcher<D>(Arc<D>);
 
 impl<D: Driver> Launch for Launcher<D> {
-    fn run(&self, plan: Arc<Plan>, skip: BTreeSet<String>, cancel: Fut<()>, cap: Cap) -> Fut<std::io::Result<Summary>> {
+    fn run(&self, plan: Arc<Plan>, skip: BTreeSet<String>, cancel: Fut<()>, cap: Cap, control: Arc<Control>) -> Fut<std::io::Result<Summary>> {
         let driver = self.0.clone();
-        Box::pin(async move { runner::run_capped(driver, plan, &skip, cancel, cap).await })
+        Box::pin(async move { runner::run_capped(driver, plan, &skip, cancel, cap, &control).await })
     }
 
     fn resume(&self, setup: Setup, run_id: String) -> Fut<Result<Resumed, String>> {
@@ -285,6 +318,8 @@ pub enum ServiceError {
     CompetitorExists(String),
     /// Tirar um competidor que já entrou numa rodada.
     CompetitorRan,
+    /// Tentar de novo ou seguir sem um competidor que não está pausado.
+    NotPaused,
     Io(String),
 }
 
@@ -323,6 +358,9 @@ struct Active {
     run_id: String,
     cancel: watch::Sender<bool>,
     task: Option<tokio::task::JoinHandle<()>>,
+    control: Arc<Control>,
+    /// Fecha quando a tarefa da rodada termina.
+    ended: watch::Receiver<()>,
 }
 
 enum Kind {
@@ -691,6 +729,13 @@ impl Service {
             set_max_usd(&self.root, run_id, max).map_err(ServiceError::Io)?;
         }
         let mut state = saved.unwrap_or_default();
+        // Continuar tenta todos de novo; o pausado que ainda não inicia volta a pausar.
+        state.paused.clear();
+        self.relaunch(run_id, state).await
+    }
+
+    /// Volta a rodada parada para a fila, com quem `state` deixa pausado ou fora. Quem chama segura a trava.
+    async fn relaunch(self: &Arc<Self>, run_id: &str, mut state: RunState) -> Result<(), ServiceError> {
         state.state = Phase::Running;
         state.error = None;
         state.capped = false;
@@ -701,6 +746,108 @@ impl Service {
         self.launch(run_id.to_owned(), Kind::Resume);
         self.publish(None).await;
         Ok(())
+    }
+
+    /// O competidor que não conseguiu iniciar volta para a fila; a rodada parada só por causa dele continua.
+    ///
+    /// # Errors
+    ///
+    /// Rodada desconhecida, competidor que não está pausado ou, com esta parada, outra rodada rodando.
+    pub async fn retry_competitor(self: &Arc<Self>, run_id: &str, competitor: &str) -> Result<(), ServiceError> {
+        self.lift(run_id, competitor, false).await
+    }
+
+    /// Segue sem o competidor que não conseguiu iniciar: o que ele não fez sai da rodada, e a que só esperava por ele
+    /// termina.
+    ///
+    /// # Errors
+    ///
+    /// Os mesmos do [`Self::retry_competitor`].
+    pub async fn drop_competitor(self: &Arc<Self>, run_id: &str, competitor: &str) -> Result<(), ServiceError> {
+        self.lift(run_id, competitor, true).await
+    }
+
+    async fn lift(self: &Arc<Self>, run_id: &str, competitor: &str, drop_out: bool) -> Result<(), ServiceError> {
+        if !view::safe_id(run_id) || !view::run_dir(&self.root, run_id).join("run.json").is_file() {
+            return Err(ServiceError::NotFound);
+        }
+        let mut waited = false;
+        loop {
+            let gate = self.gate.lock().await;
+            let running = locked(&self.active).as_ref().filter(|active| active.run_id == run_id).map(|active| (active.control.clone(), active.ended.clone()));
+            let Some((control, mut ended)) = running else { return self.lift_idle(run_id, competitor, drop_out).await };
+            match if drop_out { control.drop_out(competitor) } else { control.retry(competitor) } {
+                Lifted::Done => {
+                    self.save_board(run_id, &control).map_err(ServiceError::Io)?;
+                    drop(gate);
+                    self.publish(None).await;
+                    return Ok(());
+                }
+                Lifted::NotPaused => return Err(ServiceError::NotPaused),
+                Lifted::Closed if waited => return Err(ServiceError::Io("a rodada não terminou de fechar; tente de novo".to_owned())),
+                // A passada acabou e ainda está gravando o fim: o pedido vale sobre a rodada já parada.
+                Lifted::Closed => {
+                    drop(gate);
+                    while ended.changed().await.is_ok() {}
+                    waited = true;
+                }
+            }
+        }
+    }
+
+    /// O pedido sobre a rodada sem tarefa. Quem chama segura a trava.
+    async fn lift_idle(self: &Arc<Self>, run_id: &str, competitor: &str, drop_out: bool) -> Result<(), ServiceError> {
+        let mut state = load_state(&self.root, run_id).map_err(ServiceError::Io)?.unwrap_or_default();
+        let Some(at) = state.paused.iter().position(|paused| paused.competitor == competitor) else { return Err(ServiceError::NotPaused) };
+        if view::foreign_lock(&view::run_dir(&self.root, run_id)) {
+            return Err(ServiceError::Active { run_id: run_id.to_owned() });
+        }
+        state.paused.remove(at);
+        let save = |state: &RunState| write_state(&self.root, run_id, state).map_err(ServiceError::Io);
+        let marked = self.active_id().or_else(|| read_active(&self.root));
+        // Antes da subida: fica gravado, e a retomada dela já parte daqui.
+        let boots = marked.as_deref() == Some(run_id);
+        if drop_out {
+            state.dropped.push(competitor.to_owned());
+            if boots {
+                return save(&state);
+            }
+            let missing = missing_count(&self.root, run_id, &state.dropped);
+            if missing == 0 {
+                (state.state, state.error, state.capped) = (Phase::Done, None, false);
+                save(&state)?;
+                let end = self.ended(run_id, Phase::Done, None).await;
+                self.publish(Some(end)).await;
+                return Ok(());
+            }
+            if state.state == Phase::Interrupted && !state.capped {
+                state.error = Some(unfinished_reason(&self.root, run_id, &state.paused, missing));
+            }
+            save(&state)?;
+            self.publish(None).await;
+            return Ok(());
+        }
+        // Parada pelo dono ou pelo teto: só o Continuar a põe para andar.
+        if boots || state.state != Phase::Interrupted || state.capped {
+            save(&state)?;
+            self.publish(None).await;
+            return Ok(());
+        }
+        if self.launcher.get().is_none() {
+            return Err(ServiceError::Unavailable);
+        }
+        if let Some(run_id) = marked {
+            return Err(ServiceError::Active { run_id });
+        }
+        self.relaunch(run_id, state).await
+    }
+
+    /// Grava quem está pausado e quem saiu, para a tela e para a queda. Quem chama segura a trava.
+    fn save_board(&self, run_id: &str, control: &Control) -> Result<(), String> {
+        let mut state = load_state(&self.root, run_id)?.unwrap_or_default();
+        let board = control.board();
+        (state.paused, state.dropped) = (board.paused, board.dropped);
+        write_state(&self.root, run_id, &state)
     }
 
     /// Na subida: a rodada marcada ativa volta pelo caminho do `--resume`. Não volta quando a queda veio logo depois de
@@ -792,10 +939,16 @@ impl Service {
 
     fn launch(self: &Arc<Self>, run_id: String, kind: Kind) {
         let (cancel, cancel_rx) = watch::channel(false);
+        let (ending, ended) = watch::channel(());
+        let saved = read_state(&self.root, &run_id).unwrap_or_default();
+        let control = Arc::new(Control::new(saved.paused, saved.dropped));
         let mut slot = locked(&self.active);
-        *slot = Some(Active { run_id: run_id.clone(), cancel, task: None });
+        *slot = Some(Active { run_id: run_id.clone(), cancel, task: None, control: control.clone(), ended });
         let me = self.clone();
-        let task = tokio::spawn(async move { me.drive(run_id, kind, cancel_rx).await });
+        let task = tokio::spawn(async move {
+            let _ending = ending;
+            me.drive(run_id, kind, cancel_rx, control).await;
+        });
         if let Some(active) = slot.as_mut() {
             active.task = Some(task);
         }
@@ -811,7 +964,7 @@ impl Service {
         }
     }
 
-    async fn drive(self: Arc<Self>, run_id: String, kind: Kind, cancel_rx: watch::Receiver<bool>) {
+    async fn drive(self: Arc<Self>, run_id: String, kind: Kind, cancel_rx: watch::Receiver<bool>, control: Arc<Control>) {
         let Some(launcher) = self.launcher.get().cloned() else {
             return self.finish(&run_id, Phase::Interrupted, Some("sem como abrir sessões".to_owned()), false).await;
         };
@@ -845,13 +998,22 @@ impl Service {
                 std::future::pending::<()>().await;
             }
         });
-        let run = launcher.run(plan.clone(), skip, cancel, cap_of(self.root.clone(), run_id.clone(), self.pricing(), Vec::new()));
+        let run = launcher.run(plan.clone(), skip, cancel, cap_of(self.root.clone(), run_id.clone(), self.pricing(), Vec::new()), control.clone());
         tokio::pin!(run);
+        let mut board = control.subscribe();
         let mut tick = tokio::time::interval(self.progress_every);
         let outcome = loop {
             tokio::select! {
                 outcome = &mut run => break outcome,
                 _ = tick.tick() => self.publish(None).await,
+                _ = board.changed() => {
+                    let gate = self.gate.lock().await;
+                    if let Err(error) = self.save_board(&run_id, &control) {
+                        eprintln!("hangar-server bench: {run_id}: quem está pausado não gravou: {error}");
+                    }
+                    drop(gate);
+                    self.publish(None).await;
+                }
             }
         };
         drop(lock);
@@ -864,7 +1026,7 @@ impl Service {
             Err(error) => (Phase::Interrupted, Some(format!("events.jsonl: {error}")), false),
             Ok(summary) => {
                 let left_open = (!summary.left_open.is_empty()).then(|| format!("sessões que não fecharam: {}", summary.left_open.join(", ")));
-                let missing = view::planned(&view::read_run(&self.root, &run_id).unwrap_or_default()).len().saturating_sub(recorded_count(&self.root, &run_id));
+                let missing = missing_count(&self.root, &run_id, &control.board().dropped);
                 if summary.interrupted && stopped {
                     (Phase::Stopped, left_open, false)
                 } else if summary.interrupted {
@@ -874,7 +1036,8 @@ impl Service {
                 } else if missing == 0 {
                     (Phase::Done, left_open, false)
                 } else {
-                    (Phase::Interrupted, Some(format!("{missing} execução(ões) ficaram sem registro; Continuar refaz só elas")), false)
+                    let reason = unfinished_reason(&self.root, &run_id, &summary.paused, missing);
+                    (Phase::Interrupted, Some([Some(reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), false)
                 }
             }
         };
@@ -911,6 +1074,7 @@ impl Service {
 
     async fn finish(&self, run_id: &str, phase: Phase, error: Option<String>, capped: bool) {
         let _gate = self.gate.lock().await;
+        let board = locked(&self.active).as_ref().filter(|active| active.run_id == run_id).map(|active| active.control.board());
         // O fim que não grava é anunciado como o que o disco mostra: interrompida, com Continuar.
         let (phase, error) = match load_state(&self.root, run_id) {
             Ok(saved) => {
@@ -918,6 +1082,9 @@ impl Service {
                 state.state = phase;
                 state.error = error;
                 state.capped = capped;
+                if let Some(board) = board {
+                    (state.paused, state.dropped) = (board.paused, board.dropped);
+                }
                 match write_state(&self.root, run_id, &state) {
                     Ok(()) => (phase, state.error),
                     Err(error) => {
@@ -1030,6 +1197,21 @@ impl Service {
         };
         self.note_available();
         Ok(added)
+    }
+
+    /// `POST competitors/variant`: o competidor igual que já existe ou um novo com o nome montado aqui.
+    ///
+    /// # Errors
+    ///
+    /// Campo inválido, arquivo que não lê ou não grava.
+    pub fn variant(&self, request: &VariantRequest) -> Result<Value, ServiceError> {
+        let file = newrun::competitors_file(&self.root, request.file.as_deref());
+        let found = {
+            let _guard = locked(&self.roster);
+            roster::variant(&self.root, &file, &self.drafts.competitors(), request).map_err(ServiceError::from)?
+        };
+        self.note_available();
+        Ok(found)
     }
 
     /// `DELETE competitors/{id}`: só o competidor que nunca entrou numa rodada.
@@ -1530,7 +1712,7 @@ mod tests {
     }
 
     impl Launch for Frozen {
-        fn run(&self, _plan: Arc<Plan>, _skip: BTreeSet<String>, _cancel: Fut<()>, _cap: Cap) -> Fut<std::io::Result<Summary>> {
+        fn run(&self, _plan: Arc<Plan>, _skip: BTreeSet<String>, _cancel: Fut<()>, _cap: Cap, _control: Arc<Control>) -> Fut<std::io::Result<Summary>> {
             let ran = self.ran.clone();
             Box::pin(async move {
                 ran.notify_one();
@@ -1863,6 +2045,108 @@ mod tests {
         assert_eq!(crate::on_loop::reads(), 0, "leitura dos registros no laço do servidor");
         let _ = service.overview();
         assert!(crate::on_loop::reads() > 0, "a conta vê a leitura feita nesta thread");
+    }
+
+    /// Espera o andamento publicado mostrar o que `wanted` pede da rodada ativa.
+    async fn shown(service: &Service, wanted: impl Fn(&Value) -> bool) -> Value {
+        let mut feed = service.subscribe();
+        let feed = tokio::time::timeout(Duration::from_secs(60), feed.wait_for(|feed| wanted(&feed.event["active"]))).await.expect("o andamento chegou lá").unwrap();
+        feed.event["active"].clone()
+    }
+
+    fn paused_ids(summary: &Value) -> Vec<&str> {
+        summary["paused"].as_array().into_iter().flatten().filter_map(|paused| paused["competitor"].as_str()).collect()
+    }
+
+    /// O agente que não inicia não vira falha nem nota: os outros terminam, a rodada para esperando por ele, com o
+    /// motivo, e o Tentar de novo a continua até o fim, com o veredito no resumo.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_waiting_only_for_a_paused_agent_stops_and_retry_finishes_it() {
+        let bed = bed(&[("a", "nothing"), ("b", "solve")]);
+        bed.driver.refuse("nothing", usize::MAX);
+        let service = bed.service();
+        let run_id = service.start(bed.request("r", &["a", "b"])).await.unwrap();
+        let end = finished(&service, &run_id, Phase::Interrupted).await;
+        assert!(end.error.as_deref().is_some_and(|error| error.contains("a conta não abriu")), "{end:?}");
+        let detail = service.run(&run_id).unwrap();
+        let summary = &detail["summary"];
+        assert_eq!((&summary["done"], &summary["total"], &summary["failed"], paused_ids(summary)), (&json!(1), &json!(2), &json!(0), vec!["a"]), "{summary}");
+        assert!(summary["paused"][0]["since_ts"].as_f64().is_some_and(|ts| ts > 0.0) && summary["cost_usd"].as_f64().is_some());
+        assert_eq!((&detail["execs"][0]["state"], &summary["verdict"]), (&json!("queue"), &Value::Null), "{detail}");
+        assert!(read_state(&bed.root(), &run_id).unwrap().lost.is_empty(), "quem não iniciou não gastou");
+        assert_eq!(service.retry_competitor(&run_id, "b").await, Err(ServiceError::NotPaused));
+        assert_eq!(service.retry_competitor("outra", "a").await, Err(ServiceError::NotFound));
+
+        bed.driver.refuse("nothing", 0);
+        service.retry_competitor(&run_id, "a").await.unwrap();
+        finished(&service, &run_id, Phase::Done).await;
+        assert!(bed.record(&run_id, "TOY-1__a").is_some());
+        assert_eq!(service.retry_competitor(&run_id, "a").await, Err(ServiceError::NotPaused));
+        let detail = service.run(&run_id).unwrap();
+        let summary = &detail["summary"];
+        assert_eq!((&summary["paused"], &summary["done"]), (&json!([]), &json!(2)));
+        assert_eq!(summary["verdict"], detail["verdict"]["all"]);
+        let competitors: Vec<(&Value, &Value, &Value)> = summary["competitors"].as_array().unwrap().iter().map(|c| (&c["harness"], &c["effort"], &c["mean_pct"])).collect();
+        assert_eq!(competitors, [(&json!("claude"), &Value::Null, &json!(0.0)), (&json!("claude"), &Value::Null, &json!(100.0))]);
+    }
+
+    /// Seguir sem ele: a rodada que só esperava por ele termina, e o que ele não fez não conta como falta.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dropping_the_paused_agent_ends_the_run_without_its_executions() {
+        let bed = bed(&[("a", "nothing"), ("b", "solve")]);
+        bed.driver.refuse("nothing", usize::MAX);
+        let service = bed.service();
+        let run_id = service.start(bed.request("r", &["a", "b"])).await.unwrap();
+        finished(&service, &run_id, Phase::Interrupted).await;
+        service.drop_competitor(&run_id, "a").await.unwrap();
+        finished(&service, &run_id, Phase::Done).await;
+        assert_eq!(service.drop_competitor(&run_id, "a").await, Err(ServiceError::NotPaused));
+        let detail = service.run(&run_id).unwrap();
+        let summary = &detail["summary"];
+        assert_eq!((&summary["state"], &summary["done"], &summary["total"], &summary["error"]), (&json!("done"), &json!(1), &json!(1), &Value::Null), "{summary}");
+        assert_eq!((&summary["paused"], &summary["dropped"]), (&json!([]), &json!(["a"])));
+        assert_eq!(detail["report"]["competitors"][0]["missing_cases"], json!([]), "{detail}");
+        assert_eq!(service.resume(&run_id, None).await, Err(ServiceError::Finished));
+    }
+
+    /// Com a rodada andando, o Tentar de novo devolve as execuções para a fila sem esperar os outros terminarem.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_during_the_run_puts_the_agent_back_in_the_queue() {
+        let bed = bed(&[("a", "nothing"), ("b", "hang")]);
+        bed.driver.refuse("nothing", usize::MAX);
+        let service = bed.service();
+        let run_id = service.start(StartRequest { parallel: Some(2), ..bed.request("r", &["a", "b"]) }).await.unwrap();
+        bed.hang_opened().await;
+        shown(&service, |active| paused_ids(active) == ["a"]).await;
+        assert_eq!(bed.driver.opens_of("a"), 2);
+        bed.driver.refuse("nothing", 0);
+        service.retry_competitor(&run_id, "a").await.unwrap();
+        let active = shown(&service, |active| active["done"] == 1).await;
+        assert_eq!((&active["state"], &active["paused"]), (&json!("running"), &json!([])), "{active}");
+        service.stop(&run_id).await.unwrap();
+        finished(&service, &run_id, Phase::Stopped).await;
+    }
+
+    /// A queda no meio guarda quem está pausado e quem saiu: a subida retoma só os outros.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_crash_keeps_the_paused_and_the_dropped() {
+        let bed = bed(&[("a", "nothing"), ("c", "silent"), ("b", "hang")]);
+        bed.driver.refuse("nothing", usize::MAX);
+        bed.driver.refuse("silent", usize::MAX);
+        let first = bed.service();
+        let run_id = first.start(bed.request("r", &["a", "c", "b"])).await.unwrap();
+        bed.hang_opened().await;
+        shown(&first, |active| paused_ids(active) == ["a", "c"]).await;
+        first.drop_competitor(&run_id, "c").await.unwrap();
+        first.crash().await;
+        *bed.driver.override_model.lock().unwrap() = Some("solve".into());
+        let next = bed.service();
+        next.boot().await;
+        finished(&next, &run_id, Phase::Interrupted).await;
+        let summary = next.run(&run_id).unwrap()["summary"].clone();
+        assert_eq!((paused_ids(&summary), &summary["dropped"]), (vec!["a"], &json!(["c"])), "{summary}");
+        assert_eq!((&summary["done"], &summary["total"]), (&json!(1), &json!(2)), "{summary}");
+        assert_eq!((bed.driver.opens_of("a"), bed.driver.opens_of("c")), (2, 2), "nenhum dos dois abriu de novo");
     }
 
     /// Rodar só parte: os casos escolhidos são os da rodada; caso que não existe é recusado sem rodada nenhuma.

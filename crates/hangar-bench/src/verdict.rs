@@ -70,6 +70,14 @@ fn mean(values: &[f64]) -> Option<f64> {
     (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
 }
 
+/// Os números de um dos dois comparados.
+struct Side {
+    graded: usize,
+    total: usize,
+    cost: f64,
+    time: Option<f64>,
+}
+
 /// `category` nula = todos os casos.
 #[must_use]
 pub(crate) fn verdict(report: &Report, category: Option<&str>) -> Verdict {
@@ -85,13 +93,20 @@ pub(crate) fn verdict(report: &Report, category: Option<&str>) -> Verdict {
         .collect();
     // Estável: na mesma média fica a ordem do run.json.
     ranked.sort_by(|x, y| y.1.total_cmp(&x.1));
+    let dropped = |id: &str| report.competitors.iter().any(|row| row.dropped && row.info.id == id);
+    // Quem saiu fez poucos casos: só entra no par quando não sobram dois que ficaram.
+    if ranked.iter().filter(|(id, _)| !dropped(id)).count() >= 2 {
+        ranked.retain(|(id, _)| !dropped(id));
+    }
     let total = cases.len();
     let side = |id: &str| {
         let graded = cases.iter().filter(|case| pct(case, id).is_some()).count();
         let cost: f64 = cases.iter().filter_map(|case| case.cells.get(id).and_then(|cell| cell.cost.usd)).sum();
         #[allow(clippy::cast_precision_loss, reason = "segundos de agente")]
         let times: Vec<f64> = cases.iter().filter_map(|case| case.cells.get(id).and_then(|cell| cell.agent_s)).map(|s| s as f64).collect();
-        (graded, cent(cost), mean(&times).map(tenth))
+        // Numa comparação parada no meio, só contam os casos que ele fez: o custo por tarefa sai deste número.
+        let total = cases.iter().filter(|case| case.cells.contains_key(id)).count();
+        Side { graded, total, cost: cent(cost), time: mean(&times).map(tenth) }
     };
     let mut out = Verdict {
         kind: Kind::None,
@@ -114,15 +129,16 @@ pub(crate) fn verdict(report: &Report, category: Option<&str>) -> Verdict {
         repeat_cost_usd: 0.0,
     };
     let Some(&(first, first_mean)) = ranked.first() else { return out };
-    let (graded, cost, time) = side(first);
-    (out.a, out.mean_a, out.graded_a, out.cost_a, out.time_a) = (Some(first.to_owned()), Some(tenth(first_mean)), graded, cost, time);
+    let alone = side(first);
+    (out.a, out.mean_a) = (Some(first.to_owned()), Some(tenth(first_mean)));
+    (out.graded_a, out.total_a, out.cost_a, out.time_a) = (alone.graded, alone.total, alone.cost, alone.time);
     let Some(&(second, second_mean)) = ranked.get(1) else { return out };
     let paired: Vec<(&CaseRow, f64)> =
         cases.iter().filter_map(|case| Some((*case, pct(case, first)? - pct(case, second)?))).collect();
     let (mut a, mut b, mut means) = (first, second, (first_mean, second_mean));
     let diffs: Vec<f64> = paired.iter().map(|(_, d)| *d).collect();
     let Some(mut diff) = mean(&diffs) else {
-        return fill_b(out, second, second_mean, side(second));
+        return fill_b(out, second, second_mean, &side(second));
     };
     let n = diffs.len();
     let differ: Vec<&CaseRow> = paired.iter().filter(|(_, d)| d.abs() > 1e-9).map(|(case, _)| *case).collect();
@@ -146,8 +162,7 @@ pub(crate) fn verdict(report: &Report, category: Option<&str>) -> Verdict {
         .iter()
         .flat_map(|case| [a, b].map(|id| case.cells.get(id).and_then(|cell| cell.cost.usd).unwrap_or(0.0)))
         .sum();
-    let (graded_a, cost_a, time_a) = side(a);
-    let (graded_b, cost_b, time_b) = side(b);
+    let (side_a, side_b) = (side(a), side(b));
     Verdict {
         kind,
         a: Some(a.to_owned()),
@@ -158,21 +173,22 @@ pub(crate) fn verdict(report: &Report, category: Option<&str>) -> Verdict {
         margin: margin.map(tenth),
         n_paired: n,
         differ: differ.len(),
-        graded_a,
-        total_a: total,
-        graded_b,
-        total_b: total,
-        cost_a,
-        cost_b,
-        time_a,
-        time_b,
+        graded_a: side_a.graded,
+        total_a: side_a.total,
+        graded_b: side_b.graded,
+        total_b: side_b.total,
+        cost_a: side_a.cost,
+        cost_b: side_b.cost,
+        time_a: side_a.time,
+        time_b: side_b.time,
         repeat_cost_usd: cent(2.0 * repeat),
     }
 }
 
 /// Dois com nota, mas nenhum caso com nota dos dois: sem comparação.
-fn fill_b(mut out: Verdict, id: &str, mean_b: f64, (graded, cost, time): (usize, f64, Option<f64>)) -> Verdict {
-    (out.b, out.mean_b, out.graded_b, out.cost_b, out.time_b) = (Some(id.to_owned()), Some(tenth(mean_b)), graded, cost, time);
+fn fill_b(mut out: Verdict, id: &str, mean_b: f64, side: &Side) -> Verdict {
+    (out.b, out.mean_b) = (Some(id.to_owned()), Some(tenth(mean_b)));
+    (out.graded_b, out.total_b, out.cost_b, out.time_b) = (side.graded, side.total, side.cost, side.time);
     out
 }
 
@@ -230,6 +246,7 @@ mod tests {
             unscanned: Vec::new(),
             unisolated: Vec::new(),
             suspect: Vec::new(),
+            dropped: false,
             missing_cases: Vec::new(),
             variation_by_case: BTreeMap::new(),
             variation: None,
@@ -297,6 +314,18 @@ mod tests {
         assert_eq!((none.kind, none.n_paired), (Kind::None, 0));
         let alone = verdict(&report(&[("1", "front", Some(90.0), None)]), None);
         assert_eq!((alone.kind, alone.a.as_deref(), alone.b), (Kind::None, Some("a"), None));
+    }
+
+    #[test]
+    fn who_left_is_not_in_the_pair_while_two_stayed() {
+        let mut board = report(&[("1", "back", Some(80.0), Some(60.0)), ("2", "back", Some(70.0), Some(50.0))]);
+        board.competitors.push(CompetitorRow { dropped: true, ..row("c") });
+        board.cases[0].cells.insert("c".to_owned(), cell(Some(100.0), 1.0));
+        let kept = verdict(&board, None);
+        assert_eq!((kept.a.as_deref(), kept.b.as_deref(), kept.n_paired), (Some("a"), Some("b"), 2));
+        board.competitors.remove(1);
+        let left = verdict(&board, None);
+        assert_eq!((left.a.as_deref(), left.b.as_deref(), left.total_a), (Some("c"), Some("a"), 1), "sem outro par, quem saiu ainda aparece");
     }
 
     #[test]

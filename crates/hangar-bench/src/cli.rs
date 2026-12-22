@@ -16,6 +16,7 @@ use crate::junit::Results;
 use crate::record;
 use crate::report;
 use crate::runner::{self, Plan, Summary, Timing};
+use crate::standby::Control;
 use crate::start::{self, NewRun, Resumed, Setup};
 use crate::suite::{Case, Category, Competitor, Suite, load_case, load_case_unvalidated};
 
@@ -551,7 +552,8 @@ fn run_new(parsed: &Args, server: impl FnOnce() -> Result<(String, String), Stri
         };
         eprintln!("hangar-server bench: rodada {run_id} ({} execuções)", plan.cases.len() * plan.competitors.len() * plan.repeat as usize);
         let cap = cap_of(&plan, Vec::new());
-        finish_run(&plan, runner::run_capped(driver, plan.clone(), &BTreeSet::new(), runner::interrupted(), cap).await)
+        let control = Control::new(Vec::new(), Vec::new());
+        finish_run(&plan, runner::run_capped(driver, plan.clone(), &BTreeSet::new(), runner::interrupted(), cap, &control).await)
     })
 }
 
@@ -581,15 +583,16 @@ fn resume(run_id: &str, parsed: &Args, server: impl FnOnce() -> Result<(String, 
         eprintln!("hangar-server bench: retomando {run_id}: {} com registro, {} a refazer, {} presas", events.recorded.len(), missing, leftovers.blocked.len());
         // Antes da nova tentativa: o gasto da que caiu sem registro também conta no teto.
         let lost = crate::service::unaccounted_lost(&plan.paths.root, run_id, &plan);
-        let outcome = runner::run_capped(driver, plan.clone(), &skip, runner::interrupted(), cap_of(&plan, lost)).await;
+        let control = Control::new(Vec::new(), Vec::new());
+        let outcome = runner::run_capped(driver, plan.clone(), &skip, runner::interrupted(), cap_of(&plan, lost), &control).await;
         warn_lost_events(leftovers.events_lost, &plan.paths.run_id);
         let code = finish_run(&plan, outcome);
         if leftovers.still_open.is_empty() && leftovers.events_lost == 0 { code } else { ExitCode::from(1) }
     })
 }
 
-/// Resumo no fim: 0 com tudo registrado; 130 no Ctrl+C; 1 com execução sem registro, sessão que não fechou ou
-/// evento perdido.
+/// Resumo no fim: 0 com tudo registrado; 130 no Ctrl+C; 1 com execução sem registro ou esperando, sessão que não
+/// fechou ou evento perdido.
 fn finish_run(plan: &Plan, outcome: std::io::Result<Summary>) -> ExitCode {
     let summary = match outcome {
         Ok(summary) => summary,
@@ -605,6 +608,12 @@ fn finish_run(plan: &Plan, outcome: std::io::Result<Summary>) -> ExitCode {
         eprintln!(
             "hangar-server bench: a sessão {name} não fechou e a cópia dela ficou; hangar-server bench run --resume {} fecha a sessão e apaga a cópia",
             plan.paths.run_id
+        );
+    }
+    for paused in &summary.paused {
+        eprintln!(
+            "hangar-server bench: {} não conseguiu iniciar ({}); as execuções dele ficaram para depois: hangar-server bench run --resume {} tenta de novo",
+            paused.competitor, paused.reason, plan.paths.run_id
         );
     }
     warn_lost_events(summary.events_lost, &plan.paths.run_id);

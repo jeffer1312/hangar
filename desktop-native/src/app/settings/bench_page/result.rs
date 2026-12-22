@@ -1,9 +1,17 @@
-//! Aba Resultado de uma rodada terminada: a frase do veredito (montada aqui, do `Verdict` do servidor), os sinais de
-//! confiança, o placar por competidor e a tabela por caso, tudo no recorte Tudo/Front/Back.
+//! O resultado de uma comparação: a frase do veredito (montada aqui, do `Verdict` do servidor), um cartão por agente e
+//! as tarefas em que eles foram diferentes. Também mora aqui o que as outras partes da página dividem: o nome curto dos
+//! agentes, os textos de número e a linha de uma tarefa.
 use super::*;
 use super::super::page_kit::{money, seg, seg_option};
-use super::new_run::Prefill;
-use crate::api::bench::{CaseInfo, Exec, Holdout, RunDetail, RunState, RunSummary, Verdict, VerdictKind, Verdicts};
+use super::agents::HARNESSES;
+use super::new_run::{Prefill, effort_label};
+use crate::api::bench::{CaseInfo, Competitor, Exec, Holdout, RunDetail, RunState, RunSummary, Verdict, VerdictKind, Verdicts};
+
+/// Abaixo disto a nota aparece em vermelho.
+pub(super) const POOR: f64 = 80.;
+/// A partir daqui a conta mais barata "custou metade".
+const HALF: f64 = 0.56;
+pub(super) const AGENT_WIDTH: f32 = 158.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::app) enum Category { #[default] All, Front, Back }
@@ -12,10 +20,6 @@ impl Category {
     pub(super) fn holds(self, category: Option<&str>) -> bool {
         let is = |name: &str| category.is_some_and(|c| c.eq_ignore_ascii_case(name));
         match self { Category::All => true, Category::Front => is("front"), Category::Back => is("back") }
-    }
-
-    fn scope(self) -> String {
-        match self { Category::All => String::new(), Category::Front => tr("bench_scope_front"), Category::Back => tr("bench_scope_back") }
     }
 
     pub(super) fn verdict(self, verdicts: &Verdicts) -> Option<&Verdict> {
@@ -38,108 +42,155 @@ pub(super) fn usd(value: f64) -> String { tr("bench_usd").replace("{valor}", &mo
 pub(super) fn minutes(seconds: f64) -> String { tr("bench_minutes").replace("{n}", &decimal(seconds / 60., 1)) }
 pub(super) fn mtok(tokens: f64) -> String { tr("bench_mtok").replace("{n}", &decimal(tokens / 1e6, 1)) }
 
-/// O ambiente da rodada em palavras de quem não leu o código.
-pub(super) fn env_label(env: &str) -> String {
-    match env {
-        "clean" => tr("bench_env_clean"),
-        "user_no_memory" => tr("bench_env_user_no_memory"),
-        "user" => tr("bench_env_user"),
-        other => other.to_owned(),
-    }
+/// "1 tarefa" ou "12 tarefas".
+pub(super) fn tasks(n: u32) -> String {
+    if n == 1 { tr("bench_tasks_one") } else { tr("bench_tasks_many").replace("{n}", &n.to_string()) }
 }
 
-fn fill(key: &str, pairs: &[(&str, &str)]) -> String {
+/// "hoje às 17:42" ou "16/12 às 21:44".
+pub(super) fn when_at(ts: f64) -> String {
+    let Some(at) = chrono::DateTime::from_timestamp(ts as i64, 0).filter(|_| ts > 0.).map(|at| at.with_timezone(&chrono::Local)) else { return String::new() };
+    let hour = at.format("%H:%M").to_string();
+    if at.date_naive() == chrono::Local::now().date_naive() { return tr("bench_today_at").replace("{hora}", &hour); }
+    fill("bench_day_at", &[("dia", &at.format("%d/%m").to_string()), ("hora", &hour)])
+}
+
+/// "tela" ou "servidor".
+pub(super) fn kind_label(category: Option<&str>) -> Option<String> {
+    category.filter(|c| !c.is_empty()).map(|c| match c.to_lowercase().as_str() { "front" => tr("bench_kind_front"), "back" => tr("bench_kind_back"), _ => c.to_owned() })
+}
+
+/// O título sem o código da frente, que já aparece embaixo; tarefa sem título fica com o código.
+pub(super) fn task_title(title: &str, code: &str) -> String {
+    let title = title.trim();
+    let rest = title.strip_prefix(code).map_or(title, |rest| rest.trim_start_matches([' ', ':', '-', '–', '—', '·']));
+    if rest.is_empty() { code.to_owned() } else { rest.to_owned() }
+}
+
+/// Uma tarefa numa linha: o título e, embaixo, o código e se é de tela ou de servidor.
+pub(super) fn task_cell(title: &str, code: &str, category: Option<&str>) -> Div {
+    let title = task_title(title, code);
+    let sub = [Some(code.to_owned()).filter(|code| *code != title), kind_label(category)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    div().flex_1().min_w(px(200.)).flex().flex_col().items_start().gap(px(3.))
+        .child(div().w_full().text_size(px(14.)).text_color(theme::text()).whitespace_normal().child(title))
+        .when(!sub.is_empty(), |el| el.child(div().text_size(px(12.)).text_color(theme::faint()).child(sub)))
+}
+
+pub(super) fn fill(key: &str, pairs: &[(&str, &str)]) -> String {
     pairs.iter().fold(tr(key), |text, (name, value)| text.replace(&format!("{{{name}}}"), value))
 }
 
-#[derive(Debug, PartialEq)]
-pub(super) struct Chip { pub text: String, pub warn: bool }
+/// "Opus 5.5 (alto)" → "Opus 5.5": o esforço tem a linha dele no cartão.
+pub(super) fn strip_effort(name: &str) -> String {
+    let Some((base, tail)) = name.trim().strip_suffix(')').and_then(|name| name.rsplit_once(" (")) else { return name.trim().to_owned() };
+    const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+    if LEVELS.iter().any(|level| tail.eq_ignore_ascii_case(level) || tail.eq_ignore_ascii_case(&effort_label(level))) { base.to_owned() } else { name.trim().to_owned() }
+}
 
-#[derive(Debug, PartialEq)]
+/// Um agente da comparação, com o nome curto que a página usa em todo lugar.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Agent { pub id: String, pub name: String, pub harness: String, pub effort: Option<String> }
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Agents(pub Vec<Agent>);
+
+impl Agents {
+    /// Os agentes na ordem da comparação. O mesmo modelo duas vezes ganha o que os separa: o esforço ou o nome inteiro.
+    pub(super) fn of(run: &RunSummary, detail: Option<&RunDetail>) -> Self {
+        let ids = detail.map_or_else(|| run.competitors.iter().map(|c| c.id.clone()).collect(), |detail| competitor_ids(detail, run));
+        let known: Vec<Competitor> = ids.into_iter().map(|id| run.competitors.iter().chain(detail.into_iter().flat_map(|d| &d.summary.competitors)).find(|c| c.id == id)
+            .cloned().unwrap_or_else(|| Competitor { id, ..Default::default() })).collect();
+        let short: Vec<String> = known.iter().map(|c| if c.name.trim().is_empty() { c.id.clone() } else { strip_effort(&short_name(c.name.trim())) }).collect();
+        Self(known.iter().enumerate().map(|(ix, c)| {
+            let twins: Vec<usize> = (0..short.len()).filter(|other| short[*other] == short[ix]).collect();
+            let split = twins.iter().all(|other| *other == ix || known[*other].effort != c.effort);
+            let name = match (&c.effort, twins.len()) {
+                (_, 1) => short[ix].clone(),
+                (Some(effort), _) if split => format!("{} {}", short[ix], effort_label(effort)),
+                _ if split => short[ix].clone(),
+                _ => c.name.clone(),
+            };
+            Agent { id: c.id.clone(), name, harness: c.harness.clone(), effort: c.effort.clone() }
+        }).collect())
+    }
+
+    pub(super) fn name(&self, id: &str) -> String { self.0.iter().find(|a| a.id == id).map_or_else(|| id.to_owned(), |a| a.name.clone()) }
+
+    pub(super) fn ids(&self) -> Vec<String> { self.0.iter().map(|a| a.id.clone()).collect() }
+}
+
+/// Quem custou menos por tarefa: se foi o `a`, e quanto o preço dele é do outro (0,5 = metade).
+pub(super) fn cheaper(v: &Verdict) -> Option<(bool, f64)> {
+    // O servidor manda o custo somado; a frase compara por tarefa.
+    let per_task = |cost: Option<f64>, total: u32| cost.filter(|c| *c > 0.).map(|c| if total > 0 { c / f64::from(total) } else { c });
+    let (a, b) = (per_task(v.cost_a, v.total_a)?, per_task(v.cost_b, v.total_b)?);
+    (a != b).then(|| (a < b, a.min(b) / a.max(b)))
+}
+
+/// Quem terminou antes, quando a diferença de tempo se nota.
+fn sooner(v: &Verdict) -> Option<bool> {
+    let (a, b) = (v.time_a.filter(|t| *t > 0.)?, v.time_b.filter(|t| *t > 0.)?);
+    ((a - b).abs() / a.max(b) >= 0.1).then_some(a < b)
+}
+
+#[derive(Debug, Default, PartialEq)]
 pub(super) struct VerdictText {
-    pub pill: String,
     pub win: bool,
     pub head: String,
     pub body: String,
-    pub trust: String,
-    pub chips: Vec<Chip>,
-    /// O convite discreto de repetir só os casos que diferem, com o custo; só no empate com casos diferentes.
+    /// O convite de repetir só as tarefas que deram diferença, com o custo; só no empate.
     pub repeat: Option<String>,
 }
 
-/// A frase do veredito. Vitória só quando o servidor diz `win`; empate diz que não dá para saber quem é melhor.
-pub(super) fn verdict_text(v: &Verdict, name: &dyn Fn(&str) -> String, category: Category) -> VerdictText {
-    let (a, b) = (name(&v.a), name(&v.b));
-    let scope = category.scope();
-    let n = v.n_paired.to_string();
-    let (pa, pb) = (pct(v.mean_a), pct(v.mean_b));
-    // O servidor decide a vitória antes de arredondar a diferença e põe o vencedor em `a`: `diff` 0 ainda é vitória.
-    let win = v.kind == VerdictKind::Win;
-    let scores = |key: &str| fill(key, &[("a", &a), ("b", &b), ("nota_a", &pa), ("nota_b", &pb), ("recorte", &scope)]);
-    let (pill, head, mut body, trust) = match v.kind {
-        VerdictKind::None => (tr("bench_pill_none"), tr("bench_verdict_none_head"), fill("bench_verdict_none_body", &[("recorte", &scope)]), tr("bench_trust_none")),
-        VerdictKind::Exact => (tr("bench_pill_tie"), tr("bench_verdict_exact_head"),
-            fill("bench_verdict_exact_body", &[("a", &a), ("b", &b), ("n", &n), ("recorte", &scope), ("nota", &pa)]), fill("bench_trust_exact", &[("n", &n)])),
-        _ if win => {
-            let winner = if v.diff < 0. { &b } else { &a };
-            (tr("bench_pill_win"), fill("bench_verdict_win_head", &[("nome", winner)]), scores("bench_verdict_scores"), tr("bench_trust_win"))
-        }
-        _ => {
-            // Com menos de dois casos comparados o servidor não calcula margem.
-            let mut trust = if v.n_paired < 2 { fill("bench_trust_tie_few", &[("n", &n)]) } else { fill("bench_trust_tie", &[("margem", &points(v.margin))]) };
-            match v.differ {
-                0 => {}
-                1 => { trust.push(' '); trust.push_str(&tr("bench_trust_differ_one")); }
-                d => { trust.push(' '); trust.push_str(&fill("bench_trust_differ_many", &[("n", &d.to_string())])); }
-            }
-            (tr("bench_pill_tie"), tr("bench_verdict_tie_head"), scores("bench_verdict_scores_tie"), trust)
-        }
+/// "O GPT 6.2 Sol custou metade; o Opus 5.5 terminou antes."
+fn cost_and_time(v: &Verdict, a: &str, b: &str) -> Option<String> {
+    let who = |first: bool| if first { a } else { b };
+    let cost = cheaper(v).map(|(first, ratio)| (first, ratio, ((1. - ratio) * 100.).round())).filter(|(_, _, less)| *less >= 1.);
+    let mut text = match cost {
+        Some((first, ratio, _)) if ratio <= HALF => fill("bench_head_half", &[("nome", who(first))]),
+        Some((first, _, less)) => fill("bench_head_less", &[("nome", who(first)), ("n", &less.to_string())]),
+        None => return sooner(v).map(|first| format!("{}.", fill("bench_head_sooner", &[("nome", who(first))]))),
     };
-    if v.kind != VerdictKind::None {
-        // O servidor manda o custo somado no recorte; a frase compara por caso.
-        let per_case = |cost: Option<f64>, total: u32| cost.filter(|c| *c > 0.).map(|c| if total > 0 { c / f64::from(total) } else { c });
-        if let (Some(ca), Some(cb)) = (per_case(v.cost_a, v.total_a), per_case(v.cost_b, v.total_b)) && ca != cb {
-            let (cheap, low, high) = if ca < cb { (&a, ca, cb) } else { (&b, cb, ca) };
-            let ratio = low / high;
-            let less = ((1. - ratio) * 100.).round();
-            let pairs = [("nome", cheap.as_str()), ("barato", &usd(low)), ("caro", &usd(high)), ("n", &less.to_string())];
-            if ratio <= 0.56 { body.push(' '); body.push_str(&fill("bench_verdict_cost_half", &pairs)); }
-            else if less >= 1. { body.push(' '); body.push_str(&fill("bench_verdict_cost_less", &pairs)); }
-        }
-        if let (Some(ta), Some(tb)) = (v.time_a.filter(|t| *t > 0.), v.time_b.filter(|t| *t > 0.)) && (ta - tb).abs() / ta.max(tb) >= 0.1 {
-            let (fast, quick, slow) = if ta < tb { (&a, ta, tb) } else { (&b, tb, ta) };
-            body.push(' ');
-            body.push_str(&fill("bench_verdict_time", &[("nome", fast), ("rapido", &minutes(quick)), ("lento", &minutes(slow))]));
-        }
-    }
-    let mut chips = Vec::new();
-    match v.kind {
-        VerdictKind::None => {}
-        VerdictKind::Exact => chips.push(Chip { text: fill("bench_chip_zero", &[("n", &n)]), warn: false }),
-        _ if v.n_paired >= 2 => {
-            // O número escrito decide o plural: "0 pontos", "1 ponto", "2,5 pontos".
-            let d = points(v.diff.abs());
-            let key = if d == "1" { "bench_chip_margin_one" } else { "bench_chip_margin_many" };
-            chips.push(Chip { text: fill(key, &[("d", &d), ("n", &n), ("m", &points(v.margin))]), warn: false });
-        }
+    match (cost, sooner(v)) {
+        (Some((cheap, ..)), Some(fast)) if cheap == fast => text.push_str(&tr("bench_head_and_sooner")),
+        (_, Some(fast)) => text.push_str(&fill("bench_head_other_sooner", &[("nome", who(fast))])),
         _ => {}
     }
-    if v.kind != VerdictKind::None {
-        let same = v.n_paired.saturating_sub(v.differ).to_string();
-        chips.push(Chip { text: fill("bench_chip_same", &[("igual", &same), ("n", &n)]), warn: false });
-    }
-    for (who, graded, total) in [(&a, v.graded_a, v.total_a), (&b, v.graded_b, v.total_b)] {
-        let missing = total.saturating_sub(graded);
-        if missing == 0 { continue; }
-        let key = if missing == 1 { "bench_chip_ungraded_one" } else { "bench_chip_ungraded_many" };
-        chips.push(Chip { text: fill(key, &[("nome", who), ("k", &missing.to_string()), ("n", &graded.to_string())]), warn: true });
-    }
+    text.push('.');
+    Some(text)
+}
+
+/// A frase do veredito. Vitória só quando o servidor diz `win`; empate diz que a diferença pode ser sorte.
+pub(super) fn verdict_text(v: &Verdict, name: &dyn Fn(&str) -> String) -> VerdictText {
+    let (a, b) = (name(&v.a), name(&v.b));
+    let paired = tasks(v.n_paired);
+    if v.kind == VerdictKind::None { return VerdictText { head: tr("bench_verdict_none"), body: tr("bench_why_none"), ..Default::default() }; }
+    // O servidor decide a vitória antes de arredondar a diferença e põe o vencedor em `a`: `diff` 0 ainda é vitória.
+    let win = v.kind == VerdictKind::Win;
+    let quality = if win { fill("bench_verdict_win", &[("nome", if v.diff < 0. { &b } else { &a })]) } else { tr("bench_verdict_tie") };
+    let head = [Some(quality), cost_and_time(v, &a, &b)].into_iter().flatten().collect::<Vec<_>>().join(" ");
+    // O número escrito decide o plural: "0 pontos", "1 ponto", "2,5 pontos".
+    let d = points(v.diff.abs());
+    let gap = if d == "1" { tr("bench_points_one") } else { tr("bench_points_many").replace("{n}", &d) };
+    let why = match v.kind {
+        VerdictKind::Exact => fill("bench_why_exact", &[("tarefas", &paired)]),
+        _ if win => fill("bench_why_win", &[("pontos", &gap), ("tarefas", &paired)]),
+        // Com menos de duas tarefas comparadas o servidor não calcula margem.
+        _ if v.n_paired < 2 => fill("bench_why_few", &[("tarefas", &paired)]),
+        _ => fill("bench_why_tie", &[("pontos", &gap), ("tarefas", &paired)]),
+    };
+    let out = [(&a, v.graded_a, v.total_a), (&b, v.graded_b, v.total_b)].into_iter().filter_map(|(who, graded, total)| match total.saturating_sub(graded) {
+        0 => None,
+        1 => Some(fill("bench_why_out_one", &[("nome", who)])),
+        n => Some(fill("bench_why_out_many", &[("nome", who), ("n", &n.to_string())])),
+    });
+    let body = std::iter::once(why).chain(out).collect::<Vec<_>>().join(" ");
     let tie = v.kind == VerdictKind::Tie;
     let repeat = v.repeat_cost_usd.filter(|cost| tie && v.differ > 0 && *cost > 0.).map(|cost| {
         if v.differ == 1 { fill("bench_repeat_one", &[("custo", &usd(cost))]) }
         else { fill("bench_repeat_many", &[("n", &v.differ.to_string()), ("custo", &usd(cost))]) }
     });
-    VerdictText { pill, win, head, body, trust, chips, repeat }
+    VerdictText { win, head, body, repeat }
 }
 
 /// Os competidores da rodada na ordem dela; sem a lista, na ordem em que aparecem nas execuções.
@@ -150,10 +201,6 @@ pub(super) fn competitor_ids(detail: &RunDetail, run: &RunSummary) -> Vec<String
         if !ids.contains(&exec.competitor) { ids.push(exec.competitor.clone()); }
     }
     ids
-}
-
-fn case_category<'a>(detail: &'a RunDetail, case: &str) -> Option<&'a str> {
-    detail.cases.iter().find(|c| c.case == case).and_then(|c| c.category.as_deref())
 }
 
 fn mean(values: impl Iterator<Item = f64>) -> Option<f64> {
@@ -175,11 +222,7 @@ pub(super) struct BoardRow {
     pub mean: Option<f64>,
     pub regressions: u32,
     pub time: Option<f64>,
-    pub tokens: Option<f64>,
     pub cost: Option<f64>,
-    pub total: f64,
-    /// A semana da conta no começo e no fim da rodada; só na rodada toda.
-    pub week: Option<(Option<f64>, Option<f64>)>,
 }
 
 /// As repetições de um competidor num caso numa célula só, como o relatório do servidor: a nota é a média das que têm
@@ -203,17 +246,15 @@ pub(super) fn merged(detail: &RunDetail, case: &str, competitor: &str) -> Option
     })
 }
 
-/// O placar no recorte: médias por caso (as repetições juntas), refeitas aqui para o filtro Front/Back valer também nele.
-pub(super) fn board(detail: &RunDetail, ids: &[String], category: Category) -> Vec<BoardRow> {
+/// Os números de cada agente: médias por tarefa, com as repetições juntas.
+pub(super) fn board(detail: &RunDetail, ids: &[String]) -> Vec<BoardRow> {
     let mut cases: Vec<&str> = Vec::new();
-    for exec in detail.execs.iter().filter(|e| category.holds(case_category(detail, &e.case))) {
+    for exec in &detail.execs {
         if !cases.contains(&exec.case.as_str()) { cases.push(&exec.case); }
     }
     ids.iter().map(|id| {
         let mine: Vec<Exec> = cases.iter().filter_map(|case| merged(detail, case, id)).collect();
         let graded: Vec<&Exec> = mine.iter().filter(|e| e.graded().is_some()).collect();
-        let week = (category == Category::All).then(|| detail.report.quota.accounts.iter().find(|row| row.competitors.contains(id))
-            .map(|row| (row.start.and_then(|r| r.pct), row.end.and_then(|r| r.pct)))).flatten();
         BoardRow {
             id: id.clone(),
             execs: mine.len() as u32,
@@ -221,16 +262,14 @@ pub(super) fn board(detail: &RunDetail, ids: &[String], category: Category) -> V
             mean: mean(graded.iter().filter_map(|e| e.graded())),
             regressions: graded.iter().map(|e| e.regressions).sum(),
             time: mean(graded.iter().filter_map(|e| e.agent_s)),
-            tokens: mean(mine.iter().filter_map(|e| e.tokens)),
             cost: mean(mine.iter().filter_map(|e| e.cost_usd)),
-            total: mine.iter().filter_map(|e| e.cost_usd).sum(),
-            week,
         }
     }).collect()
 }
 
-#[derive(Debug, PartialEq)]
-pub(super) enum Gap { NoCompare, Equal, Ahead(String, f64) }
+/// Como os agentes foram numa tarefa: alguém ficou sem nota, notas diferentes ou todos iguais.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Gap { Ungraded, Differ, Equal }
 
 #[derive(Debug, PartialEq)]
 pub(super) struct CaseRow {
@@ -239,34 +278,27 @@ pub(super) struct CaseRow {
     pub gap: Gap,
     /// Todos os que tiveram nota erraram os mesmos testes: pode ser o teste, não o agente.
     pub suspect: bool,
-    pub ungraded: bool,
 }
 
-/// A tabela por caso no recorte: primeiro os que diferem, depois os sem nota, por fim os iguais.
+/// As tarefas do recorte: primeiro as que ficaram sem nota de alguém, depois as com nota diferente, por fim as iguais.
 pub(super) fn case_rows(detail: &RunDetail, ids: &[String], category: Category) -> Vec<CaseRow> {
     let mut cases: Vec<CaseInfo> = detail.cases.clone();
     for exec in &detail.execs {
         if !cases.iter().any(|c| c.case == exec.case) { cases.push(CaseInfo { case: exec.case.clone(), ..Default::default() }); }
     }
-    let mut rows: Vec<(u8, CaseRow)> = cases.into_iter().filter(|c| category.holds(c.category.as_deref())).map(|info| {
+    let mut rows: Vec<CaseRow> = cases.into_iter().filter(|c| category.holds(c.category.as_deref())).map(|info| {
         let cells: Vec<Option<Exec>> = ids.iter().map(|id| merged(detail, &info.case, id)).collect();
-        let pair = (cells.first().cloned().flatten().and_then(|e| e.graded()), cells.get(1).cloned().flatten().and_then(|e| e.graded()));
-        let gap = match pair {
-            (Some(x), Some(y)) if x == y => Gap::Equal,
-            (Some(x), Some(y)) => Gap::Ahead(if x > y { ids[0].clone() } else { ids[1].clone() }, (x - y).abs()),
-            _ => Gap::NoCompare,
-        };
-        let ungraded = cells.iter().flatten().any(|e| e.graded().is_none());
-        let order = match gap { Gap::Ahead(..) => 0, Gap::NoCompare => 1, Gap::Equal => 2 };
+        let grades: Vec<Option<f64>> = cells.iter().map(|cell| cell.as_ref().and_then(Exec::graded)).collect();
+        let gap = if grades.iter().any(Option::is_none) { Gap::Ungraded } else if grades.windows(2).any(|pair| pair[0] != pair[1]) { Gap::Differ } else { Gap::Equal };
         let suspect = detail.report.suspect_tests.iter().any(|s| s.case == info.case && !s.tests.is_empty());
-        (order, CaseRow { info, cells, gap, suspect, ungraded })
+        CaseRow { info, cells, gap, suspect }
     }).collect();
-    rows.sort_by(|(oa, a), (ob, b)| oa.cmp(ob).then_with(|| a.info.case.cmp(&b.info.case)));
-    rows.into_iter().map(|(_, row)| row).collect()
+    rows.sort_by(|a, b| (a.gap as u8).cmp(&(b.gap as u8)).then_with(|| a.info.case.cmp(&b.info.case)));
+    rows
 }
 
-/// "repetir só os casos que diferem": os casos com nota diferente entre os dois do veredito no recorte (`pair`, as duas
-/// maiores médias), com esses dois, no ambiente da rodada. Nenhum caso diferente, nada a repetir.
+/// "Repetir só as que deram diferença": as tarefas com nota diferente entre os dois do veredito no recorte (`pair`, as duas
+/// maiores médias), com esses dois, no mesmo ambiente. Nenhuma diferente, nada a repetir.
 pub(super) fn differing(run: &RunSummary, rows: &[CaseRow], ids: &[String], pair: (&str, &str)) -> Option<Prefill> {
     let (ia, ib) = (ids.iter().position(|id| id == pair.0)?, ids.iter().position(|id| id == pair.1)?);
     let grade = |row: &CaseRow, ix: usize| row.cells.get(ix).cloned().flatten().and_then(|e| e.graded());
@@ -279,11 +311,6 @@ pub(super) fn differing(run: &RunSummary, rows: &[CaseRow], ids: &[String], pair
 pub(super) fn category_counts(detail: &RunDetail) -> [usize; 3] {
     let count = |c: Category| detail.cases.iter().filter(|i| c.holds(i.category.as_deref())).count();
     [count(Category::All), count(Category::Front), count(Category::Back)]
-}
-
-/// A data da rodada no fuso daqui.
-pub(super) fn run_when(ts: f64) -> String {
-    chrono::DateTime::from_timestamp(ts as i64, 0).map(|at| at.with_timezone(&chrono::Local).format("%d/%m %H:%M").to_string()).unwrap_or_default()
 }
 
 pub(super) fn bench_card() -> Div {
@@ -305,58 +332,19 @@ pub(super) fn chip(text: String, icon: IconName, warn: bool) -> Div {
         .child(chrome::small_icon(icon, 13., color)).child(text)
 }
 
-pub(super) fn category_tag(category: Option<&str>) -> Option<Div> {
-    let category = category.filter(|c| !c.is_empty())?;
-    Some(div().flex_shrink_0().px(px(6.)).py(px(1.)).rounded(px(5.)).text_size(px(11.)).bg(theme::accent_dim()).text_color(theme::accent_text()).child(category.to_owned()))
+/// O cabeçalho de uma tabela de tarefas: uma coluna por agente.
+pub(super) fn task_head(agents: &Agents, tail: f32) -> Div {
+    div().flex().items_center().gap(px(8.)).px(px(16.)).py(px(9.)).text_size(px(12.5)).text_color(theme::muted())
+        .child(div().flex_1().min_w(px(200.)).child(tr("bench_task")))
+        .children(agents.0.iter().map(|agent| div().w(px(AGENT_WIDTH)).flex_shrink_0().flex().items_center().gap(px(7.))
+            .child(chrome::provider_glyph(&agent.harness, 21.)).child(div().min_w_0().truncate().child(agent.name.clone()))))
+        .when(tail > 0., |el| el.child(div().w(px(tail)).flex_shrink_0()))
 }
 
-/// Uma célula de número alinhada à direita, com largura fixa.
-fn num_cell(width: f32, content: impl IntoElement) -> Div { div().w(px(width)).flex_shrink_0().flex().flex_col().items_end().child(content) }
-
-const BOARD_COLUMNS: [f32; 7] = [120., 92., 92., 92., 92., 112., 112.];
+/// A largura a partir da qual a tabela rola de lado em vez de espremer.
+pub(super) fn table_width(agents: &Agents) -> Pixels { px(280. + (AGENT_WIDTH + 8.) * agents.0.len() as f32) }
 
 impl Hangar {
-    pub(super) fn render_bench_result(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, Option<AnyElement>) {
-        enum Plan { Loading, Failed(String), Empty, Live(RunSummary), Done(RunSummary) }
-        let plan = match self.settings_ui.bench.shown(server) {
-            Shown::Loading => Plan::Loading,
-            Shown::Failed(error) => Plan::Failed(error),
-            Shown::Empty => Plan::Empty,
-            Shown::Live(run) => Plan::Live(run.clone()),
-            Shown::Done(run) => Plan::Done(run.clone()),
-        };
-        let top = div().mt(px(20.)).flex().flex_col().gap(px(16.));
-        match plan {
-            Plan::Loading => (top.child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading"))).into_any_element(), None),
-            Plan::Failed(error) => (top.child(settings_alert_banner(theme::Alert::Danger, error)).child(div().flex().child(self.bench_retry("bench-retry-overview", cx))).into_any_element(), None),
-            Plan::Empty => (top.child(empty_state()).into_any_element(), None),
-            Plan::Live(run) => {
-                self.ensure_bench_run(&run.run_id, cx);
-                let bar = self.bench_run_bar(&run, None, window, cx);
-                let live = self.render_bench_live(&run, window, cx);
-                (top.child(bar).child(live).into_any_element(), None)
-            }
-            Plan::Done(run) => {
-                self.ensure_bench_run(&run.run_id, cx);
-                let detail = self.bench_detail_for(&run.run_id).cloned();
-                let bar = self.bench_run_bar(&run, detail.as_ref(), window, cx);
-                let stuck = (run.state == RunState::Interrupted).then(|| self.render_bench_interrupted(&run, window, cx));
-                let page = &self.settings_ui.bench;
-                let body = match (&detail, &page.run.value) {
-                    (Some(detail), _) => self.render_bench_done(&run, detail, window, cx),
-                    (None, Some(Err(error))) if !page.run.loading => div().flex().flex_col().gap(px(10.)).child(settings_alert_banner(theme::Alert::Danger, error.clone()))
-                        .child(div().flex().child(self.bench_retry("bench-retry-run", cx))).into_any_element(),
-                    _ => div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading")).into_any_element(),
-                };
-                let aside = detail.as_ref().and_then(|detail| {
-                    let case = self.settings_ui.bench.open_case.clone()?;
-                    Some(self.render_bench_case(&run, detail, &case, window, cx))
-                });
-                (top.child(bar).children(stuck).child(body).into_any_element(), aside)
-            }
-        }
-    }
-
     pub(super) fn ensure_bench_run(&mut self, run_id: &str, cx: &mut Context<Self>) {
         if self.settings_ui.bench.run_for.as_deref() != Some(run_id) { self.load_bench_run(run_id.to_owned(), cx); }
     }
@@ -367,54 +355,6 @@ impl Hangar {
         page.run.ok().filter(|d| d.summary.run_id == run_id || (d.summary.run_id.is_empty() && page.run_for.as_deref() == Some(run_id)))
     }
 
-    /// O seletor de rodada, o filtro Tudo/Front/Back e o ambiente.
-    pub(super) fn bench_run_bar(&self, run: &RunSummary, detail: Option<&RunDetail>, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let page = &self.settings_ui.bench;
-        let active = page.live.get(&self.active_key()).cloned();
-        let label = |r: &RunSummary, live: bool| {
-            let when = if live { tr("bench_run_now") } else { run_when(r.created_ts) };
-            let size = tr("bench_run_size").replace("{casos}", &r.cases.to_string()).replace("{competidores}", &r.competitors.len().to_string());
-            [when, r.suite_name.clone(), size].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
-        };
-        let is_live = active.as_ref().is_some_and(|a| a.run_id == run.run_id);
-        let mut options: Vec<(Option<String>, String, bool)> = Vec::new();
-        if let Some(a) = &active { options.push((None, label(a, true), is_live)); }
-        for r in page.overview.ok().map(|o| o.runs.as_slice()).unwrap_or_default() {
-            if active.as_ref().is_some_and(|a| a.run_id == r.run_id) { continue; }
-            options.push((Some(r.run_id.clone()), label(r, false), !is_live && r.run_id == run.run_id));
-        }
-        let weak = cx.entity().downgrade();
-        let picker = Button::new("bench-run-pick").outline().small().rounded(px(8.)).accessibility_label(tr("bench_run_pick"))
-            .child(div().flex().items_center().gap(px(8.)).text_size(px(12.5))
-                .child(chrome::small_icon(IconName::Clock, 14., theme::muted()))
-                .child(label(run, is_live))
-                .child(chrome::small_icon(IconName::ChevronDown, 13., theme::muted())))
-            .dropdown_menu(move |menu, _, _| options.iter().cloned().fold(menu, |menu, (id, text, on)| {
-                let weak = weak.clone();
-                menu.item(PopupMenuItem::new(text).checked(on).on_click(move |_, _, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        let page = &mut this.settings_ui.bench;
-                        (page.chosen, page.open_case) = (id.clone(), None);
-                        cx.notify();
-                    });
-                }))
-            }));
-        let filter = detail.filter(|_| !is_live).map(|detail| {
-            let [all, front, back] = category_counts(detail);
-            let current = page.category;
-            let options = [(Category::All, "bench-cat-all", tr("bench_cat_all"), all), (Category::Front, "bench-cat-front", tr("bench_cat_front"), front),
-                (Category::Back, "bench-cat-back", tr("bench_cat_back"), back)];
-            seg(options.into_iter().map(|(category, id, text, n)| {
-                seg_option(SharedString::from(id), format!("{text} · {n}"), current == category, n == 0 && category != Category::All, window, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| { this.settings_ui.bench.category = category; cx.notify(); }))
-                    .into_any_element()
-            }).collect())
-        });
-        div().flex().flex_wrap().items_center().gap(px(10.))
-            .child(picker)
-            .children(filter)
-            .child(div().ml_auto().text_size(px(12.)).text_color(theme::faint()).child(env_label(&run.env)))
-    }
 }
 
 /// A prova final escondida: só a nota total de cada competidor, sem caso a caso.
@@ -434,204 +374,161 @@ fn holdout_card(holdout: &Holdout, name: &dyn Fn(&str) -> String) -> Div {
         .child(div().pb(px(6.)))
 }
 
-fn glossary() -> Div {
-    let item = |title: &str, text: &str| div().flex().gap(px(4.)).child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr(title))).child(tr(text));
-    div().flex().flex_wrap().gap(px(16.)).px(px(4.)).text_size(px(12.)).text_color(theme::muted())
-        .child(item("bench_gloss_case_title", "bench_gloss_case"))
-        .child(item("bench_gloss_grade_title", "bench_gloss_grade"))
-        .child(item("bench_gloss_broken_title", "bench_gloss_broken"))
-        .child(item("bench_gloss_tie_title", "bench_gloss_tie"))
+/// A nota de um agente numa tarefa.
+fn score_cell(exec: Option<&Exec>) -> Div {
+    let cell = div().w(px(AGENT_WIDTH)).flex_shrink_0().flex().flex_col().items_start().gap(px(2.)).text_size(px(14.));
+    let Some(exec) = exec else { return cell.text_color(theme::faint()).child("—") };
+    let Some(grade) = exec.graded() else { return cell.text_color(theme::warning_text()).child(tr("bench_cell_ungraded")) };
+    let color = if grade >= 100. { theme::success_text() } else if grade < POOR { theme::danger_text() } else { theme::text() };
+    cell.child(div().text_color(color).child(pct(grade)))
+        .when(exec.regressions > 0, |el| el.child(div().text_size(px(11.5)).text_color(theme::faint())
+            .child(tr(if exec.regressions == 1 { "bench_broken_one" } else { "bench_broken_many" }).replace("{n}", &exec.regressions.to_string()))))
 }
 
-fn empty_state() -> Div {
-    let step = |n: &str, title: &str, text: &str| div().flex_1().min_w(px(180.)).flex().flex_col().gap(px(6.)).p(px(14.)).rounded(px(12.)).border_1().border_color(theme::border())
-        .child(div().flex().items_center().gap(px(8.))
-            .child(div().size(px(22.)).rounded_full().flex().items_center().justify_center().bg(theme::accent_dim()).text_size(px(12.)).text_color(theme::accent_text()).child(n.to_owned()))
-            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(tr(title))))
-        .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(tr(text)));
-    bench_card().items_center().px(px(32.)).py(px(36.)).gap(px(14.))
-        .child(Page::Bench.seal(56.))
-        .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("bench_empty_title")))
-        .child(div().max_w(px(640.)).text_size(px(13.5)).text_color(theme::muted()).whitespace_normal().child(tr("bench_empty_body")))
-        .child(div().w_full().max_w(px(760.)).flex().flex_wrap().gap(px(12.))
-            .child(step("1", "bench_empty_step_case", "bench_empty_step_case_text"))
-            .child(step("2", "bench_empty_step_run", "bench_empty_step_run_text"))
-            .child(step("3", "bench_empty_step_grade", "bench_empty_step_grade_text")))
-        .child(div().text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(tr("bench_empty_next")))
+/// A frase grande do resultado e o porquê, embaixo.
+fn verdict_view(v: VerdictText) -> Div {
+    div().max_w(px(820.)).flex().flex_col().gap(px(8.))
+        .child(div().text_size(px(21.)).font_weight(FontWeight::BOLD).text_color(theme::text()).whitespace_normal().child(v.head))
+        .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(v.body))
 }
 
-fn tests_label(exec: &Exec) -> String {
-    let mut text = match (exec.ok, exec.total) {
-        (Some(ok), Some(total)) => tr(if total == 1 { "bench_tests_of_one" } else { "bench_tests_of" }).replace("{ok}", &ok.to_string()).replace("{total}", &total.to_string()),
-        _ => String::new(),
-    };
-    if exec.regressions > 0 {
-        if !text.is_empty() { text.push_str(" · "); }
-        text.push_str(&tr(if exec.regressions == 1 { "bench_broken_one" } else { "bench_broken_many" }).replace("{n}", &exec.regressions.to_string()));
-    }
-    text
-}
-
-fn score_cell(exec: Option<&Exec>, best: bool) -> AnyElement {
-    let Some(exec) = exec else { return div().text_color(theme::faint()).child("—").into_any_element() };
-    let Some(grade) = exec.graded() else {
-        return div().flex().items_center().gap(px(5.)).text_size(px(12.)).text_color(theme::danger_text())
-            .child(chrome::small_icon(IconName::CircleAlert, 13., theme::danger_text())).child(tr("bench_cell_ungraded")).into_any_element();
-    };
-    div().flex().flex_col().items_end().gap(px(2.))
-        .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(if best { theme::success_text() } else { theme::text() }).child(pct(grade)))
-        .child(div().text_size(px(11.5)).text_color(theme::faint()).child(tests_label(exec)))
-        .when(exec.leak, |el| el.child(div().flex().items_center().gap(px(4.)).text_size(px(11.)).text_color(theme::muted())
-            .child(chrome::small_icon(IconName::Eye, 12., theme::muted())).child(tr("bench_leak_ok"))))
-        .into_any_element()
-}
-
-/// O cartão do veredito; `repeat` é o convite de repetir os casos que diferem, já com o clique.
-fn verdict_card(v: VerdictText, repeat: Option<AnyElement>) -> Div {
-    let color = if v.win { theme::success_text() } else if v.chips.is_empty() || v.trust == tr("bench_trust_none") { theme::muted() } else { theme::warning_text() };
-    bench_card().p(px(20.)).gap(px(12.))
-        .child(div().flex().items_start().gap(px(14.))
-            .child(div().flex_shrink_0().mt(px(1.)).px(px(10.)).py(px(4.)).rounded_full().border_1().border_color(color.opacity(0.5)).bg(color.opacity(0.1))
-                .text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(color).child(v.pill))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.)).text_size(px(14.)).whitespace_normal()
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(v.head))
-                .child(div().text_color(theme::body_text()).child(v.body))))
-        .when(!v.chips.is_empty(), |el| el.child(div().flex().flex_wrap().gap(px(8.))
-            .children(v.chips.into_iter().map(|c| chip(c.text, if c.warn { IconName::TriangleAlert } else { IconName::Dices }, c.warn)))))
-        .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).whitespace_normal().child(v.trust))
-        .child(div().flex().flex_wrap().items_center().gap(px(8.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal()
-            .child(tr("bench_margin_note")).children(repeat))
-}
-
-/// O cartão do veredito da rodada toda, sem o convite de repetir: o que a animação da novidade mostra.
+/// O veredito num cartão: o que a animação da novidade mostra.
 pub(crate) fn verdict_card_view(v: &Verdict, name: &dyn Fn(&str) -> String) -> Div {
-    verdict_card(verdict_text(v, name, Category::All), None)
+    bench_card().p(px(20.)).child(verdict_view(verdict_text(v, name)))
 }
 
-const CELL_WIDTH: f32 = 170.;
-const GAP_WIDTH: f32 = 110.;
+/// Um agente no resultado: a nota, a barra e quanto custou e demorou cada tarefa.
+fn agent_card(agent: &Agent, row: &BoardRow, dropped: bool) -> Div {
+    let line = |label: String, value: Option<String>, color: Hsla| value.map(|value| div().flex().items_center().text_size(px(13.))
+        .child(div().flex_1().text_color(theme::muted()).child(label)).child(div().font_weight(FontWeight::SEMIBOLD).text_color(color).child(value)));
+    let sub = if dropped { Some(tr("bench_agent_out")) } else { agent.effort.as_deref().map(|e| tr("bench_agent_effort_line").replace("{nivel}", &effort_label(e))) };
+    div().flex_1().min_w(px(250.)).max_w(px(340.)).flex().flex_col().gap(px(10.)).p(px(16.)).rounded(px(14.)).border_1().border_color(theme::settings_card_border()).bg(theme::settings_card())
+        .child(div().flex().items_center().gap(px(10.)).child(chrome::provider_glyph(&agent.harness, 30.))
+            .child(div().flex_1().min_w_0().flex().flex_col()
+                .child(div().truncate().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(agent.name.clone()))
+                .children(sub.map(|sub| div().text_size(px(12.)).text_color(theme::muted()).child(sub)))))
+        .child(div().text_size(px(31.)).line_height(px(38.)).font_weight(FontWeight::BOLD).text_color(theme::text()).child(row.mean.map_or_else(|| tr("bench_cell_no_grade"), pct)))
+        .child(div().text_size(px(13.)).text_color(theme::muted()).child(if row.graded == 0 { tr("bench_passed_none") } else { tr("bench_passed_in").replace("{tarefas}", &tasks(row.graded)) }))
+        .child(thin_bar(row.mean.unwrap_or(0.), None, theme::success_text()))
+        .child(div().mt(px(2.)).flex().flex_col().gap(px(8.))
+            .children(line(tr("bench_cost_per_task"), row.cost.map(usd), theme::text()))
+            .children(line(tr("bench_time_per_task"), row.time.map(minutes), theme::text()))
+            .children(line(tr("bench_broken_tests"), Some(row.regressions).filter(|n| *n > 0).map(|n| n.to_string()), theme::danger_text())))
+}
 
 impl Hangar {
-    fn render_bench_done(&mut self, run: &RunSummary, detail: &RunDetail, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let category = self.settings_ui.bench.category;
-        let ids = competitor_ids(detail, run);
-        let summary = if detail.summary.competitors.is_empty() { run } else { &detail.summary };
-        let name = |id: &str| summary.competitor_name(id);
-        let verdict = category.verdict(&detail.verdict);
-        let repeat = verdict.and_then(|v| differing(run, &case_rows(detail, &ids, category), &ids, (&v.a, &v.b)));
-        let verdict = verdict.map(|v| self.bench_verdict_card(verdict_text(v, &name, category), repeat, cx));
-        let board = self.bench_board_card(board(detail, &ids, category), &name, category);
-        let cases = self.bench_cases_card(case_rows(detail, &ids, category), &ids, &name, cx);
-        let holdout = detail.holdout.as_ref().filter(|h| h.cases > 0).map(|h| holdout_card(h, &name));
-        div().flex().flex_col().gap(px(16.)).children(verdict).child(glossary()).child(board).children(holdout).child(cases).into_any_element()
-    }
-
-    fn bench_verdict_card(&self, mut v: VerdictText, fill: Option<Prefill>, cx: &mut Context<Self>) -> Div {
-        let repeat = v.repeat.take().zip(fill).map(|(text, fill)| Press::new("bench-repeat").text_size(px(12.)).text_color(theme::faint()).cursor_pointer()
-            .hover(|s| s.text_color(theme::text())).focus_visible(|s| s.text_color(theme::text()))
-            .child(text).on_click(cx.listener(move |this, _, _, cx| this.bench_prefill(fill.clone(), cx))).into_any_element());
-        verdict_card(v, repeat)
-    }
-
-    fn bench_board_card(&self, rows: Vec<BoardRow>, name: &dyn Fn(&str) -> String, category: Category) -> Div {
-        let labels = ["bench_board_grade", "bench_board_graded", "bench_board_broken", "bench_board_time", "bench_board_tokens", "bench_board_cost", "bench_board_week"];
-        let header = div().flex().items_end().gap(px(8.)).px(px(20.)).py(px(8.)).border_b_1().border_color(theme::border()).text_size(px(11.5)).text_color(theme::faint())
-            .child(div().flex_1().min_w(px(150.)).child(tr("bench_board_competitor")))
-            .children(BOARD_COLUMNS.iter().zip(labels).map(|(w, key)| num_cell(*w, div().whitespace_normal().child(tr(key)))));
-        let dash = || div().text_color(theme::faint()).child("—");
-        let lines = rows.into_iter().map(|row| {
-            let grade = match row.mean {
-                Some(mean) => div().flex().flex_col().items_end().gap(px(4.))
-                    .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(pct(mean)))
-                    .child(div().w(px(64.)).h(px(4.)).rounded_full().bg(theme::border())
-                        .child(div().h_full().rounded_full().bg(theme::accent()).w(px(64. * (mean / 100.).clamp(0., 1.) as f32)))),
-                None => dash(),
-            };
-            let graded = tr("bench_count_of").replace("{n}", &row.graded.to_string()).replace("{total}", &row.execs.to_string());
-            let week = match (category, row.week) {
-                (Category::All, Some((Some(start), Some(end)))) => div().flex().flex_col().items_end()
-                    .child(format!("{} → {}", pct(start), pct(end)))
-                    .child(div().text_size(px(11.5)).text_color(theme::faint()).child(tr("bench_week_points").replace("{n}", &points(end - start)))),
-                (Category::All, _) => dash(),
-                _ => div().text_size(px(11.5)).text_color(theme::faint()).whitespace_normal().child(tr("bench_week_whole")),
-            };
-            div().flex().items_center().gap(px(8.)).px(px(20.)).py(px(12.)).border_b_1().border_color(theme::border()).text_size(px(13.)).text_color(theme::body_text())
-                .child(div().flex_1().min_w(px(150.)).truncate().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(name(&row.id)))
-                .child(num_cell(BOARD_COLUMNS[0], grade))
-                .child(num_cell(BOARD_COLUMNS[1], div().when(row.graded < row.execs, |el| el.text_color(theme::warning_text())).child(graded)))
-                .child(num_cell(BOARD_COLUMNS[2], row.regressions.to_string()))
-                .child(num_cell(BOARD_COLUMNS[3], row.time.map_or_else(|| dash().into_any_element(), |t| minutes(t).into_any_element())))
-                .child(num_cell(BOARD_COLUMNS[4], row.tokens.map_or_else(|| dash().into_any_element(), |t| mtok(t).into_any_element())))
-                .child(num_cell(BOARD_COLUMNS[5], match row.cost {
-                    Some(cost) => div().flex().flex_col().items_end().child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(usd(cost)))
-                        .child(div().text_size(px(11.5)).text_color(theme::faint()).child(tr("bench_cost_total").replace("{valor}", &usd(row.total)))),
-                    None => dash(),
-                }))
-                .child(num_cell(BOARD_COLUMNS[6], week))
+    pub(super) fn render_bench_done(&mut self, run: &RunSummary, detail: &RunDetail, agents: &Agents, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let ids = agents.ids();
+        let name = |id: &str| agents.name(id);
+        let alone = agents.0.len() == 1;
+        let meta = [run.suite_name.clone(), tasks(run.cases), when_at(run.created_ts)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
+        let verdict = detail.verdict.all.as_ref().or(run.verdict.as_ref());
+        let mut text = match verdict {
+            _ if alone => VerdictText { head: tr("bench_verdict_alone").replace("{nome}", &agents.0[0].name), body: tr("bench_why_alone"), ..Default::default() },
+            Some(v) => verdict_text(v, &name),
+            None => verdict_text(&Verdict::default(), &name),
+        };
+        if let Some(v) = verdict.filter(|v| agents.0.len() > 2 && v.kind != VerdictKind::None) {
+            text.body = format!("{} {}", fill("bench_why_pair", &[("a", &name(&v.a)), ("b", &name(&v.b))]), text.body);
+        }
+        for id in &run.dropped { text.body = format!("{} {}", text.body, tr("bench_why_dropped").replace("{nome}", &name(id))); }
+        let repeat = text.repeat.take().zip(verdict.and_then(|v| differing(run, &case_rows(detail, &ids, Category::All), &ids, (&v.a, &v.b)))).map(|(label, fill)|
+            Button::new("bench-repeat").outline().icon(IconName::RotateCcw).label(label).on_click(cx.listener(move |this, _, _, cx| this.bench_prefill(fill.clone(), cx))));
+        let stopped = (run.state == RunState::Stopped).then(|| {
+            let action = &self.settings_ui.bench.action;
+            let failed = action.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !action.loading).cloned();
+            let id = run.run_id.clone();
+            div().flex().flex_col().gap(px(10.))
+                .child(div().flex().flex_wrap().items_center().gap(px(12.))
+                    .child(settings_alert_banner(theme::Alert::Warning, tr("bench_stopped_note").replace("{prontas}", &super::runs::ready(run.done, run.total))).flex_1().min_w(px(240.)))
+                    .child(Button::new("bench-continue-stopped").outline().icon(IconName::Play).label(tr("bench_continue")).disabled(action.loading)
+                        .on_click(cx.listener(move |this, _, window, cx| this.ask_bench_continue(id.clone(), None, window, cx)))))
+                .children(failed.map(|e| settings_alert_banner(theme::Alert::Danger, e)))
         });
-        bench_card()
-            .child(card_head(tr("bench_board_title"), Some(tr("bench_board_sub"))))
-            .child(div().id("bench-board").overflow_x_scroll().child(div().min_w(px(860.)).child(header).children(lines)))
-            .child(div().px(px(20.)).py(px(12.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(tr("bench_board_note")))
+        let board = board(detail, &ids);
+        let cards = agents.0.iter().zip(&board).map(|(agent, row)| agent_card(agent, row, run.dropped.contains(&agent.id))).collect::<Vec<_>>();
+        let table = self.bench_tasks_section(detail, agents, window, cx);
+        let holdout = detail.holdout.as_ref().filter(|h| h.cases > 0).map(|h| holdout_card(h, &name));
+        div().flex().flex_col().gap(px(24.))
+            .child(div().flex().flex_col().gap(px(8.)).child(div().text_size(px(13.)).text_color(theme::muted()).child(meta)).child(verdict_view(text))
+                .children(repeat.map(|button| div().flex().mt(px(4.)).child(button))))
+            .children(stopped)
+            .child(div().flex().flex_wrap().gap(px(14.)).children(cards))
+            .children(holdout)
+            .child(table).into_any_element()
     }
 
-    fn bench_cases_card(&self, rows: Vec<CaseRow>, ids: &[String], name: &dyn Fn(&str) -> String, cx: &mut Context<Self>) -> Div {
-        let open = self.settings_ui.bench.open_case.clone();
-        let header = div().flex().items_end().gap(px(8.)).px(px(20.)).py(px(8.)).border_b_1().border_color(theme::border()).text_size(px(11.5)).text_color(theme::faint())
-            .child(div().flex_1().min_w(px(200.)).child(tr("bench_cases_case")))
-            .children(ids.iter().map(|id| num_cell(CELL_WIDTH, div().truncate().child(name(id)))))
-            .child(div().w(px(GAP_WIDTH)).flex_shrink_0().child(tr("bench_cases_gap")))
-            .child(div().w(px(16.)).flex_shrink_0());
-        let first = ids.first().cloned();
-        let lines = rows.into_iter().enumerate().map(|(ix, row)| {
-            let selected = open.as_deref() == Some(row.info.case.as_str());
-            let gap = match &row.gap {
-                Gap::NoCompare => div().text_color(theme::faint()).child(tr("bench_gap_none")),
-                Gap::Equal => div().text_color(theme::faint()).child(tr("bench_gap_equal")),
-                Gap::Ahead(id, d) => div().flex().gap(px(4.)).child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).truncate().child(short_name(&name(id))))
-                    .child(format!("+{}", points(*d))),
-            };
-            let best = match &row.gap { Gap::Ahead(id, _) => Some(id.clone()), _ => None };
-            let case = row.info.case.clone();
-            let first = first.clone();
-            let ids_owned: Vec<String> = ids.to_vec();
-            div().id(("bench-case", ix)).flex().items_center().gap(px(8.)).px(px(20.)).py(px(10.)).border_b_1().border_color(theme::border()).cursor_pointer()
-                .when(row.ungraded && !selected, |el| el.bg(theme::danger().opacity(0.05)))
-                .when(selected, |el| el.bg(theme::selected_row()))
-                .hover(|s| s.bg(theme::hover()))
-                .child(div().flex_1().min_w(px(200.)).flex().flex_col().gap(px(3.))
-                    .child(div().flex().items_center().gap(px(8.)).text_size(px(12.5))
-                        .child(div().font_family(theme::MONO).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(row.info.case.clone()))
-                        .children(category_tag(row.info.category.as_deref()))
-                        .when(!row.info.repo.is_empty(), |el| el.child(div().min_w_0().truncate().text_color(theme::faint()).child(row.info.repo.clone()))))
-                    .when(!row.info.title.is_empty(), |el| el.child(div().text_size(px(13.)).text_color(theme::body_text()).whitespace_normal().child(row.info.title.clone())))
-                    .when(row.suspect, |el| el.child(div().flex().items_center().gap(px(5.)).text_size(px(11.5)).text_color(theme::warning_text())
+    /// "Onde eles foram diferentes": as iguais ficam recolhidas no fim.
+    fn bench_tasks_section(&self, detail: &RunDetail, agents: &Agents, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let page = &self.settings_ui.bench;
+        let alone = agents.0.len() == 1;
+        let [all, front, back] = category_counts(detail);
+        let both = front > 0 && back > 0;
+        let category = if both { page.category } else { Category::All };
+        let (equal, differ): (Vec<CaseRow>, Vec<CaseRow>) = case_rows(detail, &agents.ids(), category).into_iter().partition(|row| row.gap == Gap::Equal && !alone);
+        // No recorte, a frase de quem foi melhor é a dele.
+        let slice = category.verdict(&detail.verdict).filter(|_| category != Category::All && !alone).map(|v| verdict_text(v, &|id| agents.name(id)).head);
+        let filter = both.then(|| seg([(Category::All, "bench-cat-all", tr("bench_cat_all"), all), (Category::Front, "bench-cat-front", tr("bench_cat_front"), front),
+            (Category::Back, "bench-cat-back", tr("bench_cat_back"), back)].into_iter().map(|(option, id, text, n)| {
+            seg_option(SharedString::from(id), format!("{text} ({n})"), category == option, false, window, cx)
+                .on_click(cx.listener(move |this, _, _, cx| { this.settings_ui.bench.category = option; cx.notify(); }))
+                .into_any_element()
+        }).collect()));
+        let title = if alone { tr("bench_tab_cases") } else { tr("bench_differ_title") };
+        let empty = differ.is_empty();
+        let open = page.same_open;
+        let same = (!equal.is_empty()).then(|| {
+            let key = if agents.0.len() == 2 { "bench_same_two" } else { "bench_same_all" };
+            let fold = fold_row("bench-same", tr(key).replace("{tarefas}", &tasks(equal.len() as u32)), None, open).px(px(16.)).border_t_1().border_color(theme::border()).bg(theme::hover().opacity(0.4))
+                .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.bench.same_open = !this.settings_ui.bench.same_open; cx.notify(); }));
+            let rows = if open { self.bench_task_rows(equal, agents, "same", cx) } else { Vec::new() };
+            div().flex().flex_col().child(fold).children(rows)
+        });
+        let rows = self.bench_task_rows(differ, agents, "differ", cx);
+        div().flex().flex_col().gap(px(12.))
+            .child(div().flex().flex_wrap().items_end().gap(px(12.))
+                .child(section(title, Some(slice.unwrap_or_else(|| tr("bench_differ_sub")))).flex_1().min_w(px(260.))).children(filter))
+            .child(bench_card().overflow_hidden().child(div().id("bench-tasks").overflow_x_scroll().child(div().min_w(table_width(agents)).flex().flex_col()
+                .child(task_head(agents, 16.))
+                .when(empty, |el| el.child(div().px(px(16.)).py(px(14.)).border_t_1().border_color(theme::border()).text_size(px(13.)).text_color(theme::muted()).child(tr("bench_differ_none"))))
+                .children(rows).children(same))))
+    }
+
+    fn bench_task_rows(&self, rows: Vec<CaseRow>, agents: &Agents, group: &'static str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let open = self.settings_ui.bench.open_case.as_deref();
+        let ids = agents.ids();
+        rows.into_iter().enumerate().map(|(ix, row)| {
+            let selected = open == Some(row.info.case.as_str());
+            let (case, ids) = (row.info.case.clone(), ids.clone());
+            Press::new(SharedString::from(format!("bench-task-{group}-{ix}"))).selected(selected).accessibility_label(task_title(&row.info.title, &row.info.case))
+                .w_full().flex().items_center().gap(px(8.)).px(px(16.)).py(px(12.)).border_t_1().border_color(theme::border()).cursor_pointer()
+                .when(selected, |el| el.bg(theme::selected_row())).hover(|s| s.bg(theme::hover())).focus_visible(|s| s.bg(theme::hover()))
+                .child(task_cell(&row.info.title, &row.info.case, row.info.category.as_deref())
+                    .when(row.suspect, |el| el.child(div().flex().items_center().gap(px(5.)).text_size(px(12.)).text_color(theme::warning_text())
                         .child(chrome::small_icon(IconName::Flag, 12., theme::warning_text())).child(tr("bench_suspect_case")))))
-                .children(row.cells.iter().zip(ids).map(|(exec, id)| num_cell(CELL_WIDTH, score_cell(exec.as_ref(), best.as_ref() == Some(id)))))
-                .child(div().w(px(GAP_WIDTH)).flex_shrink_0().text_size(px(12.5)).child(gap))
+                .children(row.cells.iter().map(|exec| score_cell(exec.as_ref())))
                 .child(div().w(px(16.)).flex_shrink_0().child(chrome::small_icon(IconName::ChevronRight, 14., theme::faint())))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let page = &mut this.settings_ui.bench;
                     page.open_case = Some(case.clone());
-                    if page.open_competitor.as_ref().is_none_or(|c| !ids_owned.contains(c)) { page.open_competitor = first.clone(); }
+                    if page.open_competitor.as_ref().is_none_or(|c| !ids.contains(c)) { page.open_competitor = ids.first().cloned(); }
                     cx.notify();
-                }))
-        });
-        bench_card()
-            .child(card_head(tr("bench_cases_title"), Some(tr("bench_cases_sub"))))
-            .child(div().id("bench-cases").overflow_x_scroll().child(div().min_w(px(200. + CELL_WIDTH * ids.len() as f32 + GAP_WIDTH + 80.)).child(header).children(lines)))
+                })).into_any_element()
+        }).collect()
     }
 }
 
-/// "Claude Code · Opus 5.5" → "Opus 5.5": a coluna estreita fica com o que distingue o competidor.
+/// "Claude Code · Opus 5.5" → "Opus 5.5": o que distingue o agente; o programa aparece no selo dele.
 pub(super) fn short_name(full: &str) -> String {
-    full.rsplit(" · ").next().unwrap_or(full).to_owned()
+    let parts: Vec<&str> = full.split(" · ").collect();
+    let harness = HARNESSES.iter().any(|(_, label)| parts[0].eq_ignore_ascii_case(label));
+    parts.get(1).filter(|_| harness).or(parts.last()).map_or_else(|| full.to_owned(), |part| (*part).to_owned())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Category, Gap, board, case_rows, differing, verdict_text};
-    use crate::api::bench::{CaseInfo, Exec, ExecState, Report, RunDetail, RunSummary, SuspectCase, Verdict, VerdictKind};
+    use super::{Agents, Category, Gap, board, case_rows, cheaper, differing, strip_effort, task_title, verdict_text};
+    use crate::api::bench::{CaseInfo, Competitor, Exec, ExecState, Report, RunDetail, RunSummary, SuspectCase, Verdict, VerdictKind};
 
     fn name(id: &str) -> String { if id == "a" { "Alfa".into() } else { "Beta".into() } }
 
@@ -641,83 +538,81 @@ mod tests {
     }
 
     #[test]
-    fn a_tie_never_says_they_are_equal_nor_names_a_winner() {
+    fn a_tie_says_it_may_be_luck_and_names_no_winner() {
         crate::i18n::english_in_this_thread(false);
-        let text = verdict_text(&verdict(VerdictKind::Tie, 4.), &name, Category::All);
-        assert_eq!(text.head, "Empate: não dá para dizer quem é melhor.");
-        assert!(!text.win);
-        let all = format!("{} {} {}", text.head, text.body, text.trust);
-        assert!(!all.contains("são iguais") && !all.contains("Vitória"), "{all}");
-        assert!(text.body.contains("Beta custou metade") && text.body.contains("Alfa terminou antes"), "{}", text.body);
-        assert!(text.chips.iter().any(|c| c.warn && c.text.contains("Alfa: 1 caso sem nota")), "{:?}", text.chips);
-        assert!(text.repeat.is_some_and(|r| r.contains("2 casos")));
+        let text = verdict_text(&verdict(VerdictKind::Tie, 2.5), &name);
+        assert_eq!(text.head, "Empate na qualidade. O Beta custou metade; o Alfa terminou antes.");
+        assert_eq!(text.body, "A diferença de 2,5 pontos é pequena demais para 11 tarefas: pode ser sorte. Uma tarefa ficou fora da conta porque a sessão do Alfa caiu.");
+        assert!(!text.win && text.repeat.is_some_and(|r| r.contains("2 tarefas")));
+        assert!(!verdict_text(&verdict(VerdictKind::Tie, -30.), &name).win, "diferença grande sem o `win` do servidor continua empate");
     }
 
     #[test]
-    fn the_gap_column_keeps_the_model_part_of_the_name() {
-        assert_eq!(super::short_name("Claude Code · Opus 5.5"), "Opus 5.5");
-        assert_eq!(super::short_name("Agente A"), "Agente A");
+    fn who_was_cheaper_and_faster_is_said_once() {
+        crate::i18n::english_in_this_thread(false);
+        let same = verdict_text(&Verdict { time_a: Some(900.), ..verdict(VerdictKind::Tie, 4.) }, &name);
+        assert_eq!(same.head, "Empate na qualidade. O Beta custou metade e terminou antes.");
+        let close = verdict_text(&Verdict { cost_b: Some(2.), total_a: 12, time_a: Some(18.), time_b: Some(19.), ..verdict(VerdictKind::Tie, 4.) }, &name);
+        assert_eq!(close.head, "Empate na qualidade.", "custo igual e tempos quase iguais não viram frase");
+        assert_eq!(cheaper(&verdict(VerdictKind::Tie, 0.)), Some((false, 0.5)));
     }
 
     #[test]
-    fn the_difference_chip_agrees_in_number_with_the_points() {
-        let chip = |diff: f64| verdict_text(&verdict(VerdictKind::Tie, diff), &name, Category::All).chips.remove(0).text;
+    fn the_gap_agrees_in_number() {
         crate::i18n::english_in_this_thread(false);
-        assert!(chip(0.).starts_with("Diferença de 0 pontos;"), "{}", chip(0.));
-        assert!(chip(1.).starts_with("Diferença de 1 ponto;"), "{}", chip(1.));
-        assert!(chip(-2.5).starts_with("Diferença de 2,5 pontos;"), "{}", chip(-2.5));
-        crate::i18n::english_in_this_thread(true);
-        assert!(chip(0.).starts_with("0 points apart"), "{}", chip(0.));
-        assert!(chip(1.).starts_with("1 point apart"), "{}", chip(1.));
-        assert!(chip(1.5).starts_with("1.5 points apart"), "{}", chip(1.5));
-        crate::i18n::english_in_this_thread(false);
+        let body = |diff: f64| verdict_text(&verdict(VerdictKind::Tie, diff), &name).body;
+        assert!(body(1.).starts_with("A diferença de 1 ponto ") && body(0.).starts_with("A diferença de 0 pontos "));
     }
 
     #[test]
-    fn nearly_equal_times_do_not_name_who_finished_first() {
+    fn too_few_tasks_do_not_talk_about_the_gap() {
         crate::i18n::english_in_this_thread(false);
-        let text = verdict_text(&Verdict { time_a: Some(18.), time_b: Some(19.), ..verdict(VerdictKind::Tie, 4.) }, &name, Category::All);
-        assert!(!text.body.contains("terminou antes"), "{}", text.body);
+        let text = verdict_text(&Verdict { n_paired: 1, differ: 1, margin: 0., ..verdict(VerdictKind::Tie, 5.) }, &name);
+        assert!(text.body.starts_with("Só 1 tarefa com nota dos dois"), "{}", text.body);
     }
 
     #[test]
-    fn a_tie_with_one_compared_case_does_not_claim_a_margin() {
+    fn an_exact_tie_has_nothing_to_repeat() {
         crate::i18n::english_in_this_thread(false);
-        let text = verdict_text(&Verdict { n_paired: 1, differ: 1, margin: 0., ..verdict(VerdictKind::Tie, 5.) }, &name, Category::All);
-        assert!(!text.trust.contains("±") && text.chips.iter().all(|c| !c.text.contains("±")), "{} {:?}", text.trust, text.chips);
-    }
-
-    #[test]
-    fn an_exact_tie_is_said_as_such_and_without_repeat() {
-        crate::i18n::english_in_this_thread(false);
-        let text = verdict_text(&Verdict { differ: 0, ..verdict(VerdictKind::Exact, 0.) }, &name, Category::Front);
-        assert_eq!(text.head, "Empate exato.");
-        assert!(text.body.contains("nos casos de front") && !text.body.contains("são iguais"), "{}", text.body);
-        assert!(text.chips[0].text.starts_with("Diferença zero em 11 casos"));
+        let text = verdict_text(&Verdict { differ: 0, ..verdict(VerdictKind::Exact, 0.) }, &name);
+        assert!(text.body.starts_with("Os dois tiraram a mesma nota em 11 tarefas."), "{}", text.body);
         assert_eq!(text.repeat, None);
     }
 
     #[test]
     fn victory_only_with_win_and_goes_to_the_higher_mean() {
         crate::i18n::english_in_this_thread(false);
-        let text = verdict_text(&verdict(VerdictKind::Win, -12.), &name, Category::All);
-        assert!(text.win);
-        assert_eq!(text.head, "Vitória do Beta.");
-        assert_eq!(text.repeat, None, "vitória não convida a repetir");
-        // A diferença grande sem `win` do servidor continua empate.
-        assert!(!verdict_text(&verdict(VerdictKind::Tie, -30.), &name, Category::All).win);
+        let text = verdict_text(&verdict(VerdictKind::Win, -12.), &name);
+        assert!(text.win && text.head.starts_with("O Beta fez melhor.") && text.repeat.is_none(), "{text:?}");
         // Vitória por diferença menor que meio décimo chega com `diff` 0: continua vitória de quem está em `a`.
-        let small = verdict_text(&Verdict { margin: 0., ..verdict(VerdictKind::Win, 0.) }, &name, Category::All);
-        assert!(small.win && small.head == "Vitória do Alfa." && small.repeat.is_none(), "{small:?}");
+        let small = verdict_text(&Verdict { margin: 0., ..verdict(VerdictKind::Win, 0.) }, &name);
+        assert!(small.win && small.head.starts_with("O Alfa fez melhor."), "{small:?}");
     }
 
     #[test]
     fn without_comparison_there_is_no_score_sentence() {
         crate::i18n::english_in_this_thread(false);
-        let text = verdict_text(&Verdict { kind: VerdictKind::None, a: "a".into(), b: "b".into(), ..Default::default() }, &name, Category::Back);
-        assert_eq!(text.head, "Sem comparação ainda.");
-        assert!(!text.win && text.chips.is_empty() && text.repeat.is_none());
-        assert!(text.body.contains("nos casos de back"));
+        let text = verdict_text(&Verdict { kind: VerdictKind::None, a: "a".into(), b: "b".into(), ..Default::default() }, &name);
+        assert_eq!(text.head, "Ainda não dá para comparar.");
+        assert!(!text.win && text.repeat.is_none());
+    }
+
+    #[test]
+    fn the_same_model_twice_is_told_apart() {
+        crate::i18n::english_in_this_thread(false);
+        let competitor = |id: &str, name: &str, effort: Option<&str>| Competitor { id: id.into(), name: name.into(), harness: "claude".into(), effort: effort.map(Into::into), ..Default::default() };
+        let names = |list: Vec<Competitor>| Agents::of(&RunSummary { competitors: list, ..Default::default() }, None).0.into_iter().map(|a| a.name).collect::<Vec<_>>();
+        assert_eq!(names(vec![competitor("a", "Claude Code · Opus 5.5 (alto)", Some("high")), competitor("b", "Codex · GPT 6.2 Sol", Some("high"))]), ["Opus 5.5", "GPT 6.2 Sol"]);
+        assert_eq!(names(vec![competitor("a", "Claude Code · Opus 5.5 (alto)", Some("high")), competitor("b", "Claude Code · Opus 5.5 (máximo)", Some("max"))]), ["Opus 5.5 alto", "Opus 5.5 máximo"]);
+        assert_eq!(names(vec![competitor("a", "Claude Code · Opus 5.5 · casa", None), competitor("b", "Claude Code · Opus 5.5 · trabalho", None)]),
+            ["Claude Code · Opus 5.5 · casa", "Claude Code · Opus 5.5 · trabalho"], "só a conta muda: o nome inteiro");
+        assert_eq!((super::short_name("Agente A"), strip_effort("Opus 5.5 (novo)")), ("Agente A".to_owned(), "Opus 5.5 (novo)".to_owned()));
+    }
+
+    #[test]
+    fn the_title_drops_the_code_already_shown_below() {
+        assert_eq!(task_title("T-12: Mostrar o rótulo", "T-12"), "Mostrar o rótulo");
+        assert_eq!((task_title("", "T-12"), task_title("Mostrar", "T-12")), ("T-12".to_owned(), "Mostrar".to_owned()));
     }
 
     fn exec(case: &str, comp: &str, pct: Option<f64>, regressions: u32, cost: f64) -> Exec {
@@ -737,13 +632,11 @@ mod tests {
     }
 
     #[test]
-    fn the_board_is_recomputed_for_the_chosen_slice() {
+    fn the_numbers_of_each_agent_are_per_task() {
         let ids = ["a".to_owned(), "b".to_owned()];
-        let all = board(&detail(), &ids, Category::All);
-        assert_eq!((all[0].execs, all[0].graded, all[0].mean), (3, 2, Some(95.)));
-        assert_eq!((all[1].regressions, all[1].total), (3, 6.));
-        let back = board(&detail(), &ids, Category::Back);
-        assert_eq!((back[0].execs, back[0].graded, back[0].mean, back[0].week), (2, 1, Some(90.), None));
+        let all = board(&detail(), &ids);
+        assert_eq!((all[0].execs, all[0].graded, all[0].mean, all[0].cost), (3, 2, Some(95.), Some(1.)));
+        assert_eq!((all[1].regressions, all[1].cost), (3, Some(2.)));
     }
 
     /// Três repetições: a célula e o placar juntam todas, como o relatório, e o caso repetido não pesa mais que os outros.
@@ -758,8 +651,8 @@ mod tests {
         let c1 = rows.iter().find(|r| r.info.case == "c1").unwrap();
         let a = c1.cells[0].as_ref().unwrap();
         assert_eq!((a.graded().map(|p| p.round()), a.regressions, a.cost_usd), (Some(33.), 2, Some(3.)));
-        assert_eq!(c1.gap, Gap::Ahead("b".into(), 100. - 33.3), "a média das três, com uma casa como o servidor");
-        let all = board(&d, &ids, Category::All);
+        assert_eq!((a.graded(), c1.gap), (Some(33.3), Gap::Differ), "a média das três, com uma casa como o servidor");
+        let all = board(&d, &ids);
         assert_eq!((all[0].execs, all[0].graded, all[0].cost), (3, 2, Some(1. + 1. + 3.).map(|t| t / 3.)), "três casos, custo do repetido somado");
         assert_eq!(all[1].mean, Some((100. + 50. + 60.) / 3.), "uma nota por caso");
     }
@@ -776,15 +669,17 @@ mod tests {
     }
 
     #[test]
-    fn cases_that_differ_come_first_and_ungraded_ones_are_marked() {
+    fn tasks_without_a_grade_come_first_then_the_ones_that_differ() {
         let ids = ["a".to_owned(), "b".to_owned()];
         let rows = case_rows(&detail(), &ids, Category::All);
-        let order: Vec<&str> = rows.iter().map(|r| r.info.case.as_str()).collect();
-        assert_eq!(order, ["c3", "c2", "c1"]);
-        assert_eq!(rows[0].gap, Gap::Ahead("a".into(), 30.));
-        assert!(rows[0].suspect);
-        assert!(rows[1].ungraded && rows[1].gap == Gap::NoCompare);
-        assert_eq!(rows[2].gap, Gap::Equal);
+        let order: Vec<(&str, Gap)> = rows.iter().map(|r| (r.info.case.as_str(), r.gap)).collect();
+        assert_eq!(order, [("c2", Gap::Ungraded), ("c3", Gap::Differ), ("c1", Gap::Equal)]);
+        assert!(rows[1].suspect);
         assert_eq!(case_rows(&detail(), &ids, Category::Front).len(), 1);
+        // O terceiro agente também conta: igual nos dois primeiros não esconde a diferença dele.
+        let mut three = detail();
+        three.execs.push(exec("c1", "c", Some(40.), 0, 1.));
+        let rows = case_rows(&three, &["a".to_owned(), "b".to_owned(), "c".to_owned()], Category::Front);
+        assert_eq!(rows[0].gap, Gap::Differ);
     }
 }

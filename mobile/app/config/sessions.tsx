@@ -12,6 +12,7 @@ import { Notice } from '../../src/features/machines/parts';
 import { setHiddenSectionOpen } from '../../src/features/sessions/hiddenSectionPref';
 import { useServers } from '../../src/stores/servers';
 import { useSessions } from '../../src/stores/sessions';
+import { listedRows } from '../../src/features/bench/listedSessions';
 import { haptic } from '../../src/ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -26,7 +27,7 @@ export default function SessionsSettings() {
   const servers = useServers((s) => s.servers);
   const ready = useServers((s) => s.ready);
   const own = useMemo(() => ownUpdatableServers(servers), [servers]);
-  const hiddenCount = useSessions((s) => s.rows.filter((r) => r.hidden_from_list && r.state !== 'dead').length);
+  const hiddenCount = useSessions((s) => listedRows(s.rows).filter((r) => r.hidden_from_list && r.state !== 'dead').length);
   useEffect(() => useSessions.getState().retain(), []);
 
   // Token trocado também é outra lista: a página zera e precisa reler.
