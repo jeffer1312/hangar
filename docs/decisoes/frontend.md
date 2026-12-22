@@ -2099,6 +2099,13 @@ em cima, corte com rolagem por dentro e moldura azul ao clicar. No nativo:
   página antes de o visível chegar à borda (`slice_top`), e cada quadro traz a rolagem em que foi tirado, que diz onde
   pintá-lo. A folga é de até 600 px e encolhe com o trecho em escala alta, senão cada passo da roda pediria outro.
   Um salto de milhares de pixels de uma vez mostra a área vazia até chegar o quadro novo.
+- **Página limitada pelo agente (`height`) ou acima do teto rola por dentro, num cartão de um trecho.** Mais alto que o
+  trecho, o fim dela ficava fora de alcance.
+- **Link para seção, foco e `scrollIntoView` levam a conversa junto.** A página não tem rolagem própria para isso: a
+  ponte manda `ui/reveal` com a posição e o quanto a página já rolou por dentro, que o cartão desconta. Só vale até 2 s
+  depois de um gesto na página, para `autofocus` não puxar a conversa ao carregar.
+- **Diálogo (`confirm`) e "carregando" ficam na parte à vista do cartão**, não no meio de uma página de 20.000 px.
+- **Na PWA, a página que cresce a cada altura recebida (`100vh` mais uma sobra) para de crescer** (`frameGrowthGuard`).
 - **O custo é o do trecho.** Medido no Linux, escala 1, com
   animação contínua ocupando a página: 60 quadros/s até 1200 px de altura, 47 em 2000 e 23 em 4000. Página parada custa
   um quadro. O lado do quadro fica em até 6000 px (`FRAME_MAX`), o que encurta o teto em escala alta; no Windows, em fator

@@ -665,6 +665,10 @@ impl Engine {
         if let Some(page) = &self.page { page.place_card(&self.view, bounds, slice, window); }
     }
 
+    /// A página informou outra altura (`Slice::resized`).
+    #[cfg(target_os = "windows")]
+    pub fn page_resized(&self) { if let Some(page) = &self.page { page.slice.resized(); } }
+
     /// Começo do trecho pintado, em px da página.
     #[cfg(target_os = "windows")]
     pub fn card_top(&self) -> f32 { self.page.as_ref().map_or(0., |page| page.slice.top()) }

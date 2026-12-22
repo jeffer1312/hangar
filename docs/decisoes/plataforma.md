@@ -4312,7 +4312,10 @@ servidor local por mockup.
   nativo Linux: biblioteca, módulo ES e fonte por CDN, `fetch`, WebGL, worker, animação e controles.
 - **Arquivo em vez de servidor local.** `browser_open`, `goto` e `hangar-preview open` aceitam o caminho absoluto de um
   `.html`, e o `html_render` aceita `path`. O servidor publica o arquivo como página da sessão, com as imagens
-  embutidas e as cores dele, e abre por ela; vale também com o app em outra máquina.
+  embutidas e as cores dele, e abre por ela; vale também com o app em outra máquina. Abrir o mesmo arquivo de novo troca
+  o conteúdo da mesma página, que não tem o prazo do rascunho. Caminho relativo é recusado (`file_page_relative`): o
+  servidor não sabe a pasta do agente. No CLI, arquivo em aba ou `batch` é recusado e indica o `open`.
+- **O print do rascunho vai em partes de até 1500 px**, senão o modelo recebe a página alta reduzida e ilegível.
 - **`goto` sem navegador aberto abre.** Recusado, derrubava em cadeia os comandos seguintes do agente: 16 recusas em 14
   dias, em 10 sessões. O `batch` do `hangar-preview` continua exigindo o navegador aberto.
 

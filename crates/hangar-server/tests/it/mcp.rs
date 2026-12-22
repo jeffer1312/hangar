@@ -980,6 +980,15 @@ async fn an_html_file_opens_and_goto_opens_a_closed_browser() {
     app.await.unwrap();
     let missing = mcp.call("browser_open", json!({"url": s.home.join("falta.html")})).await;
     assert!(failed(&missing), "{missing}");
+    let split = s.home.join("dividida.html");
+    std::fs::write(&split, r#"<link rel="stylesheet" href="style.css">"#).unwrap();
+    let split = mcp.call("browser_open", json!({"url": split})).await;
+    assert!(failed(&split) && first_text(&split).contains("style.css"), "{split}");
+    let tab = mcp.call("browser", json!({"verbo": "goto", "args": [mock], "aba": 2})).await;
+    assert!(!failed(&tab), "{tab}");
+    let sent = seen.lock().unwrap().iter().find(|b| b["verbo"] == "goto").cloned().unwrap();
+    assert!(sent["args"][0].as_str().is_some_and(|url| url.contains("/api/sessions/s0/pages/")), "a aba recebe o endereço da página: {sent}");
+    seen.lock().unwrap().clear();
 
     std::fs::remove_file(&sidecar).unwrap();
     let app = app_opens("http://novo");

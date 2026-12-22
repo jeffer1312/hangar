@@ -91,6 +91,9 @@ fn target_key(cx: &Cx<'_>) -> Result<Option<String>, Fail> {
 }
 
 async fn command(cx: &Cx<'_>, key: Option<&str>, verb: &str, args: &[String], tab: Option<i64>) -> Result<u8, Fail> {
+    if matches!(verb, "goto" | "tab-new") && let Some(file) = args.first().and_then(|arg| html_file(cx, arg)) {
+        return Err(Fail::new(format!("arquivo .html abre na aba ativa, fora do batch: hangar-preview open {file}")));
+    }
     let Reply { text, code } = call(cx, key, verb, args, tab).await?;
     cx.say(&without_token(&text));
     Ok(code)

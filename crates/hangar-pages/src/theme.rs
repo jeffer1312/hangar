@@ -41,7 +41,8 @@ const DERIVED: &str = ":where(:root){--muted:color-mix(in srgb,var(--foreground)
 /// formulário navegaria a moldura para fora da página; `method="dialog"` só fecha o próprio `<dialog>`. A janela o ouve
 /// primeiro, mas só cancela no fim (ou quando a página para a propagação): cancelado antes, `defaultPrevented` faria a
 /// biblioteca de formulário da página desistir do envio dela. `form.submit()` não dispara o evento e vira nada. No app
-/// nativo a cópia vai direto ao app: o Chromium sem janela tem área de transferência própria e o original "daria certo" lá.
+/// nativo, onde a conversa é que rola, `ui/reveal` diz a ela que parte da página mostrar (link para seção, foco,
+/// `scrollIntoView`), e a cópia vai direto ao app: o Chromium sem janela tem área de transferência própria e o original "daria certo" lá.
 const HOST: &str = r#"(()=>{const send=m=>{const s=JSON.stringify(m);if(window.hangarHost)window.hangarHost(s);
 else if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(s);else if(window.parent!==window)window.parent.postMessage(m,"*")};
 const mem=()=>{const m=new Map(),api={get length(){return m.size},key:i=>{const k=[...m.keys()][i];return k===undefined?null:k},
@@ -72,6 +73,12 @@ document.readyState==="loading"?document.addEventListener("DOMContentLoaded",wat
 document.addEventListener("click",e=>{if(!e.isTrusted)return;const a=e.target.closest&&e.target.closest("a[href]");if(!a)return;
 const u=a.href;if(!/^https?:/i.test(u))return;e.preventDefault();
 send({jsonrpc:"2.0",method:"ui/open-link",params:{url:u,ctrlKey:e.ctrlKey,metaKey:e.metaKey}})},true);
+const reveal=(e,start)=>{const r=e.getBoundingClientRect(),y=scrollY,top=Math.max(0,r.top+y);
+send({jsonrpc:"2.0",method:"ui/reveal",params:{top,bottom:Math.max(0,r.bottom+y),start,scroll:start?Math.max(0,Math.min(top,document.documentElement.scrollHeight-innerHeight)):y}})};
+document.addEventListener("click",e=>{const a=e.isTrusted&&e.target.closest&&e.target.closest("a[href^='#']");if(!a||e.defaultPrevented)return;
+let h=a.getAttribute("href").slice(1);try{h=decodeURIComponent(h)}catch(_){}const t=h?document.getElementById(h)||document.getElementsByName(h)[0]:document.documentElement;if(t)reveal(t,true)});
+document.addEventListener("focusin",e=>{if(e.target instanceof Element)requestAnimationFrame(()=>reveal(e.target,false))});
+const into=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...a){into.apply(this,a);reveal(this,true)};
 const apply=p=>{const v=(p&&p.styles&&p.styles.variables)||{};const t=p&&p.theme==="light"?"light":"dark";
 const css=Object.entries(v).filter(([k])=>/^--[a-z0-9-]+$/.test(k)).map(([k,x])=>k+":"+String(x).replace(/[;{}<]/g,"")).join(";");
 const el=document.getElementById("hangar-theme");if(el)el.textContent=":root{color-scheme:"+t+";"+(el.dataset[t]||"")+css+"}"+el.dataset.base;bare()};

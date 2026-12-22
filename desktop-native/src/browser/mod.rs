@@ -232,6 +232,9 @@ impl Slice {
             "document.documentElement.style.scrollbarWidth='none';scrollTo({{top:{want},left:0,behavior:'instant'}})"))
     }
 
+    /// O documento mudou de altura: o pedido feito com ele mais curto parou antes do lugar e vale de novo.
+    pub fn resized(&self) { self.asked.set(None); }
+
     /// Começo do trecho pintado, em px da página.
     pub fn top(&self) -> f32 { self.top.get() }
 
@@ -295,6 +298,10 @@ mod tests {
         assert_eq!(slice.follow(18000., 4000., 0., at_end), None, "o pedido em voo não se repete");
         assert_eq!(slice.follow(18000., 4000., 0., (15000., 15900.)), None, "o trecho a caminho já cobre");
         assert_eq!(slice.follow(18000., 4000., 14000., at_end), None);
+        let early = Slice::default();
+        assert!(early.follow(18000., 4000., 0., at_end).is_some());
+        early.resized();
+        assert!(early.follow(18000., 4000., 0., at_end).is_some(), "a página cresceu depois do pedido: pede de novo");
         assert!(slice.follow(18000., 4000., 0., at_end).is_some(), "a tecla rolou a página de volta: pede de novo");
     }
 

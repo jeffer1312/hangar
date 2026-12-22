@@ -1,6 +1,7 @@
 //! Páginas: publicação pelo `html_render` do MCP (no processo), leitura pelo dono e pelo convidado com
 //! login que vê a sessão. O convite da 8766 não lê.
 use std::borrow::Cow;
+use std::sync::LazyLock;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -299,7 +300,15 @@ pub(crate) async fn save_html_file(st: &AppState, name: &str, path: PathBuf) -> 
     store_file(st, name, info.session_key, jsonl, path, true).await.map(|(_, url)| url).map_err(|r| (r.status, r.msg.into_owned()))
 }
 
-/// O arquivo guardado como rascunho isolado da sessão: id e caminho da página. `inline` embute as imagens locais, só
+/// O primeiro script, estilo ou mídia citado por caminho relativo: a página roda sem pasta em volta.
+fn relative_file(html: &str) -> Option<String> {
+    static CITED: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
+        r#"(?is)<(?:link|script|img|source|video|audio|iframe)\b[^>]*?\s(?:src|href)\s*=\s*["']([^"']+)["']"#).unwrap());
+    static ELSEWHERE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)^\s*(?:[a-z][a-z0-9+.-]*:|/|#|\\)|[$<{]").unwrap());
+    CITED.captures_iter(html).map(|c| c[1].to_owned()).find(|cited| !cited.trim().is_empty() && !ELSEWHERE.is_match(cited))
+}
+
+/// O arquivo guardado como página isolada da sessão: id e caminho da página. `inline` embute as imagens locais, só
 /// quando quem escreveu o arquivo foi o agente.
 async fn store_file(st: &AppState, name: &str, key: String, jsonl: String, path: PathBuf, inline: bool) -> Result<(String, String), FilePageRefusal> {
     let not_saved = |msg| refusal(StatusCode::INTERNAL_SERVER_ERROR, "file_page_not_saved", msg);
@@ -307,11 +316,17 @@ async fn store_file(st: &AppState, name: &str, key: String, jsonl: String, path:
     let saved = tokio::task::spawn_blocking(move || {
         let mut html = read_html(&path)?;
         if inline {
+            if let Some(name) = relative_file(&html) {
+                return Err(FilePageRefusal { status: StatusCode::UNPROCESSABLE_ENTITY, code: "file_page_relative", msg: format!(
+                    "o arquivo cita \"{name}\" por caminho relativo, que não carrega aqui. Junte tudo num .html só (imagem por caminho absoluto) ou sirva a pasta em 127.0.0.1 e abra pelo endereço").into() });
+            }
             html = images::inline(&html).map_err(|e| FilePageRefusal { status: StatusCode::UNPROCESSABLE_ENTITY, code: e.code(),
                 msg: format!("{}: {}", e.code(), e.path().unwrap_or("a página com as imagens passa de 25 MiB")).into() })?;
         }
-        let page = NewPage { html, title: file_title(&path), height: None, heights: BTreeMap::new(), draft: true, own_theme: true, url: None };
-        pages.save(&key, &jsonl, &page).map_err(|e| {
+        let page = NewPage { html, title: file_title(&path), height: None, heights: BTreeMap::new(), draft: !inline, own_theme: true, url: None };
+        // O do agente fica aberto para o dono: vale enquanto a sessão existir, uma página por arquivo.
+        let saved = if inline { pages.save_file(&key, &jsonl, &path, &page) } else { pages.save(&key, &jsonl, &page) };
+        saved.map_err(|e| {
             tracing::warn!(key = %key, code = "file_page_not_saved", "página do arquivo não gravada: {e}");
             not_saved("não foi possível gravar a página")
         })
@@ -696,6 +711,11 @@ mod tests {
 
     #[test]
     fn only_html_files_become_pages() {
+        for (html, cited) in [(r#"<link rel="stylesheet" href="style.css">"#, Some("style.css")), (r#"<script defer src='./app.js'></script>"#, Some("./app.js")),
+            (r#"<img src="/abs/a.png"><script src="https://cdn.x/y.js"></script><img src="data:image/png;base64,AA"><img src="//cdn.x/a.png">"#, None),
+            (r##"<a href="outra.html">x</a><img src="C:\a.png"><script>`<img src="${u}">`</script>"##, None)] {
+            assert_eq!(relative_file(html).as_deref(), cited, "{html}");
+        }
         for yes in ["a.html", "b.HTM", "/x/y/Relatório.Html"] { assert!(is_html(std::path::Path::new(yes)), "{yes}"); }
         for no in ["a.html.txt", "a", "a.xhtml", "html", "/x/.html/a.md"] { assert!(!is_html(std::path::Path::new(no)), "{no}"); }
     }

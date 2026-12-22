@@ -176,6 +176,8 @@ struct Surface {
     slot: Mutex<Slot>,
     /// A textura foi recriada (primeiro quadro, outro tamanho): um desenho guardado ainda aponta para a antiga.
     replaced: AtomicBool,
+    /// Cartão da conversa: a rolagem do quadro diz onde pintá-lo. No painel ela muda a cada quadro e não importa.
+    card: AtomicBool,
     events: async_channel::Sender<Event>,
     /// Confirma um quadro ao Chromium. Ele só manda o próximo com poucos sem confirmação, então confirmar depois de
     /// desenhar faz a página produzir quadros no ritmo da tela, e nenhum quando a janela não desenha.
@@ -246,7 +248,7 @@ impl Surface {
 
     fn in_pool(events: async_channel::Sender<Event>, ack: Acker, pool: Arc<FramePool>) -> Arc<Self> {
         Arc::new(Surface {
-            shown: Mutex::new(None), slot: Mutex::default(), replaced: AtomicBool::new(false), events, ack, pool,
+            shown: Mutex::new(None), slot: Mutex::default(), replaced: AtomicBool::new(false), card: AtomicBool::new(false), events, ack, pool,
             #[cfg(test)] test_upload: None,
         })
     }
@@ -405,7 +407,7 @@ impl Surface {
         let mut shown = lock(&self.shown);
         // Mesma textura enquanto o tamanho e o device não mudam: a fila do wgpu ordena a escrita depois do último desenho.
         // Outro trecho da página vai em textura nova: o desenho guardado pinta a antiga no lugar antigo.
-        let reuse = shown.as_ref().filter(|s| s.device == device && s.top == top && s.texture.width() == width && s.texture.height() == height);
+        let reuse = shown.as_ref().filter(|s| s.device == device && (s.top == top || !self.card.load(Ordering::Relaxed)) && s.texture.width() == width && s.texture.height() == height);
         if reuse.is_none() { self.replaced.store(true, Ordering::SeqCst); }
         let texture = match reuse {
             Some(s) => s.texture.clone(),
@@ -1401,12 +1403,16 @@ impl Engine {
 
     /// Página inteira num cartão de qualquer altura: o quadro tem no máximo `slice` px e acompanha a parte à vista.
     pub fn place_card(&self, bounds: Bounds<Pixels>, slice: f32, window: &mut Window) {
+        self.surface.card.store(true, Ordering::Relaxed);
         let height = f32::from(bounds.size.height);
         let slice = slice.min(height);
         let shown = lock(&self.surface.shown).as_ref().map_or(0., |s| s.top);
         if let Some(script) = self.slice.follow(height, slice, shown, crate::browser::visible_part(bounds, window)) { self.evaluate(&script); }
         self.draw(Bounds { size: gpui_kit::size(bounds.size.width, gpui_kit::px(slice)), ..bounds }, true, window);
     }
+
+    /// A página informou outra altura (`Slice::resized`).
+    pub fn page_resized(&self) { self.slice.resized(); }
 
     /// Começo do trecho pintado, em px da página.
     pub fn card_top(&self) -> f32 { self.slice.top() }
@@ -2215,6 +2221,7 @@ mod tests {
                 shown: Mutex::new(None),
                 slot: Mutex::default(),
                 replaced: std::sync::atomic::AtomicBool::new(false),
+                card: std::sync::atomic::AtomicBool::new(false),
                 events,
                 ack: Box::new(move |id| ack_out.lock().unwrap().push(id)),
                 pool: pool.clone(),

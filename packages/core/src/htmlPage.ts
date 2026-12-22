@@ -104,6 +104,19 @@ export function frameHeight(ref: HtmlPageRef, width: number, reported: number | 
   return clamp(ref.height != null ? Math.min(ref.height, natural) : natural, max);
 }
 
+// Página com `100vh` e mais alguma coisa mede sempre um pouco além da moldura: crescer com ela não acaba nunca. Recusa a
+// altura quando a mesma sobra se repete logo em seguida; linha nova que o conteúdo ganha vem espaçada e passa.
+export function frameGrowthGuard(): (reported: number, frame: number, now: number) => boolean {
+  let extra = 0, times = 0, at = 0;
+  return (reported, frame, now) => {
+    const next = reported - frame;
+    times = next > 0 && next <= 64 && next === extra && now - at < 500 ? times + 1 : 0;
+    extra = next;
+    at = now;
+    return times < 2;
+  };
+}
+
 // `code` é o `detail.code` do corpo JSON da resposta: só o servidor de páginas diz `erro_pagina_expirou`;
 // um 404 genérico (convidado, rota ausente no Python) é erro, não página vencida.
 export function pageFetchState(status: number | 'network', code?: string | null): PageFetchState {

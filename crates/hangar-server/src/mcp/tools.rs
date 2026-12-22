@@ -153,6 +153,21 @@ fn image(path: &Path) -> Option<ContentBlock> {
     Some(ContentBlock::image(base64::engine::general_purpose::STANDARD.encode(bytes), mime))
 }
 
+/// Print comprido em partes: numa imagem só, o modelo o recebe reduzido e a letra some.
+fn tall_image(path: &Path) -> Vec<ContentBlock> {
+    const PART: u32 = 1500;
+    let whole = || image(path).into_iter().collect();
+    let Ok(picture) = image::open(path) else { return whole() };
+    let (width, height) = (picture.width(), picture.height());
+    if height <= PART { return whole(); }
+    let parts: Option<Vec<ContentBlock>> = (0..height).step_by(PART as usize).map(|top| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        picture.crop_imm(0, top, width, PART.min(height - top)).write_to(&mut bytes, image::ImageFormat::Png).ok()?;
+        Some(ContentBlock::image(base64::engine::general_purpose::STANDARD.encode(bytes.into_inner()), "image/png"))
+    }).collect();
+    parts.unwrap_or_else(whole)
+}
+
 fn args<T: DeserializeOwned>(tool: &str, raw: JsonObject) -> Result<T, String> {
     serde_json::from_value(Value::Object(raw)).map_err(|e| {
         let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true));
@@ -2462,9 +2477,10 @@ impl Tools {
         }
         let result = answer["result"].clone();
         // O print do rascunho volta na resposta, como o `shot` do navegador; o estruturado fica igual.
-        let shot = result["draft"]["shot"].as_str().map(PathBuf::from).filter(|p| p.is_file()).and_then(|p| image(&p));
+        let shot = result["draft"]["shot"].as_str().map(PathBuf::from).filter(|p| p.is_file());
         let Some(shot) = shot else { return Ok(dict(result)) };
-        let mut out = CallToolResult::success(vec![ContentBlock::text(dumps_unicode(&result, false)), shot]);
+        let shots = tokio::task::spawn_blocking(move || tall_image(&shot)).await.unwrap_or_default();
+        let mut out = CallToolResult::success(std::iter::once(ContentBlock::text(dumps_unicode(&result, false))).chain(shots).collect());
         out.structured_content = Some(result);
         Ok(out)
     }
@@ -2495,8 +2511,15 @@ impl Tools {
             let opened = self.open_browser(name, &home, url, remote, now_ms()).await.map(|at| format!("ok: goto {at}"));
             return with_notice(opened, notice.as_deref());
         }
+        // Numa aba, o arquivo vai pelo endereço da página dele: o app não lê caminho do disco.
+        if !remote && matches!(verb, "goto" | "tab-new") && let Some(file) = args.first().and_then(|url| crate::pages::routes::html_file(url)) {
+            let page = crate::pages::routes::save_html_file(&self.st, name, file).await.map_err(|(_, msg)| msg)?;
+            args[0] = crate::nav_requests::resolve_url(name, &page, self.st.cfg.listen, &self.st.list.nav.tickets, crate::nav_requests::now() as u64)
+                .map_err(|(_, msg)| msg.to_owned())?;
+        }
         let answer = if remote { self.host_verb(name, verb, &args, tab, timeout).await }
             else { nav::verb(&self.http, &home, name, verb, &args, tab, timeout).await.map(answered) };
+        let answer = answer.map(|a| crate::nav_requests::without_ticket(&a).into_owned());
         let answer = match answer.map_err(unavailable) { Ok(a) if !a.starts_with("erro:") => Ok(a), Ok(a) | Err(a) => Err(a) };
         with_notice(answer, notice.as_deref())
     }

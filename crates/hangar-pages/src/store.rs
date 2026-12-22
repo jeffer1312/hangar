@@ -28,7 +28,12 @@ pub struct PageMeta {
 
 pub struct NewPage { pub html: String, pub title: String, pub height: Option<u32>, pub heights: BTreeMap<u32, u32>, pub draft: bool, pub own_theme: bool, pub url: Option<String> }
 
-pub struct Store { root: PathBuf, absent_since: Mutex<HashMap<String, SystemTime>> }
+pub struct Store {
+    root: PathBuf,
+    absent_since: Mutex<HashMap<String, SystemTime>>,
+    /// Página atual de cada arquivo aberto, por sessão e caminho: abrir de novo troca a anterior.
+    files: Mutex<HashMap<(String, PathBuf), String>>,
+}
 
 fn valid(part: &str) -> bool { !part.is_empty() && part.len() <= 128 && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') }
 
@@ -40,7 +45,7 @@ fn new_id() -> String {
 }
 
 impl Store {
-    pub fn new(root: PathBuf) -> Store { Store { root, absent_since: Mutex::new(HashMap::new()) } }
+    pub fn new(root: PathBuf) -> Store { Store { root, absent_since: Mutex::new(HashMap::new()), files: Mutex::default() } }
 
     pub fn default_root() -> PathBuf {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
@@ -60,6 +65,16 @@ impl Store {
         let meta = PageMeta { title: page.title.clone(), height: page.height, heights: page.heights.clone(), created, draft: page.draft, own_theme: page.own_theme, url: page.url.clone(), original: true };
         if page.url.is_none() { write_atomic(&dir.join(format!("{id}.html")), page.html.as_bytes())?; }
         write_atomic(&dir.join(format!("{id}.json")), &serde_json::to_vec(&meta)?)?;
+        Ok(id)
+    }
+
+    /// Página de um arquivo: a que o mesmo caminho tinha nesta sessão sai do disco.
+    pub fn save_file(&self, key: &str, jsonl: &str, path: &std::path::Path, page: &NewPage) -> io::Result<String> {
+        let id = self.save(key, jsonl, page)?;
+        let old = self.files.lock().unwrap_or_else(|e| e.into_inner()).insert((key.to_owned(), path.to_owned()), id.clone());
+        if let (Some(old), Some(dir)) = (old, self.dir(key)) {
+            for ext in ["html", "json"] { let _ = std::fs::remove_file(dir.join(format!("{old}.{ext}"))); }
+        }
         Ok(id)
     }
 
@@ -159,6 +174,16 @@ pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reopening_a_file_replaces_its_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().into());
+        let open = |path: &str| store.save_file("k", "/t.jsonl", std::path::Path::new(path), &page()).unwrap();
+        let (first, other, second) = (open("/a.html"), open("/b.html"), open("/a.html"));
+        assert!(store.html("k", &first).unwrap().is_none());
+        assert!(store.html("k", &other).unwrap().is_some() && store.meta("k", &second).unwrap().is_some());
+    }
 
     fn page() -> NewPage { NewPage { html: "<p>x</p>".into(), title: "t".into(), height: None, heights: BTreeMap::new(), draft: false, own_theme: false, url: None } }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  frameHeight, htmlPageFromResult, isHtmlRenderTool, localSiteTarget, pageExpandable, pageFetchState, pageZoomKey, pageZoomLabel,
+  frameGrowthGuard, frameHeight, htmlPageFromResult, isHtmlRenderTool, localSiteTarget, pageExpandable, pageFetchState, pageZoomKey, pageZoomLabel,
   pageFileName, pageSandbox, pageUrls, parseHostMessage, reservedHeight, stepPageZoom, themedPageDocument, wheelZoom, PAGE_MAX_WEB, PAGE_ZOOM_MAX,
   PAGE_ZOOM_MIN,
 } from './htmlPage';
@@ -105,6 +105,16 @@ describe('htmlPage', () => {
     expect(reservedHeight(ref, 390)).toBe(500);
     expect(reservedHeight(ref, 700)).toBe(380);
     expect(reservedHeight({ ...ref, heights: {} }, 700)).toBe(240);
+  });
+
+  it('stops a page that only grows with its own frame', () => {
+    const accepts = frameGrowthGuard();
+    let frame = 600;
+    for (let i = 0; i < 50; i++) if (accepts(frame + 16, frame, i * 20)) frame += 16;
+    expect(frame).toBeLessThan(700);
+    expect(accepts(1400, frame, 1000)).toBe(true);
+    const spaced = frameGrowthGuard();
+    expect([0, 1, 2, 3].every((i) => spaced(640 + i * 40, 600 + i * 40, i * 2000))).toBe(true);
   });
 
   it('altura informada pela página vence, com teto do agente e limites', () => {

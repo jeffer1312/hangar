@@ -190,6 +190,14 @@ fn scrolls_inside(page: &PageRef, width: f32, reported: Option<f32>, max_height:
     natural(page, width, reported) > frame_height_capped(page, width, reported, max_height) + 0.5
 }
 
+/// Quanto a conversa rola para mostrar `top..bottom` (px da janela) entre `from` e `to`. `start` leva ao começo da área,
+/// como um link para uma seção; sem ele, só o que falta para aparecer.
+fn reveal_step((top, bottom): (f32, f32), (from, to): (f32, f32), start: bool) -> f32 {
+    let gap = 16.;
+    if start || top < from { return top - from - gap; }
+    if bottom > to { (bottom - to + gap).min(top - from - gap) } else { 0. }
+}
+
 /// Fila das páginas vivas, mais recente no fim: passou do teto, a mais antiga sai. A tela cheia ocupa uma vaga fora da
 /// fila enquanto aberta: o motor dela não é de nenhum cartão.
 #[derive(Default)]
@@ -218,10 +226,10 @@ impl Budget {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum HostMsg { Height(f32), Link(String, bool), Copy(String) }
+pub enum HostMsg { Height(f32), Link(String, bool), Copy(String), Reveal { top: f32, bottom: f32, start: bool, scroll: f32 } }
 
 /// Mensagem da página (`window.hangarHost`). Entrada não confiável: os iframes http(s) permitidos também chamam a
-/// ponte. Só os três métodos, altura finita e positiva, link só http(s), texto a copiar.
+/// ponte. Só os quatro métodos, altura finita e positiva, link só http(s), texto a copiar.
 pub fn parse_host(raw: &str) -> Option<HostMsg> {
     let message: Value = serde_json::from_str(raw).ok()?;
     let params = &message["params"];
@@ -231,6 +239,10 @@ pub fn parse_host(raw: &str) -> Option<HostMsg> {
             let url = url::Url::parse(params["url"].as_str()?).ok()?;
             let external = params["ctrlKey"] == true || params["metaKey"] == true;
             matches!(url.scheme(), "http" | "https").then(|| HostMsg::Link(url.into(), external))
+        }
+        "ui/reveal" => {
+            let side = |k: &str| params[k].as_f64().filter(|v| v.is_finite() && (0. ..=MAX as f64).contains(v)).map(|v| v as f32);
+            Some(HostMsg::Reveal { top: side("top")?, bottom: side("bottom")?, start: params["start"] == true, scroll: side("scroll")? })
         }
         "ui/copy" => params["text"].as_str().map(|text| HostMsg::Copy(text.to_owned())),
         _ => None,
@@ -439,6 +451,10 @@ struct PageView {
     focus: FocusHandle,
     gesture: Option<Instant>,
     origin: Rc<Cell<Point<Pixels>>>,
+    /// Parte do cartão que a janela mostrou na última pintura.
+    seen: Rc<Cell<(f32, f32)>>,
+    /// O cartão rola por dentro, em vez de acompanhar a rolagem da conversa.
+    inside: Cell<bool>,
     /// O botão desceu nesta página: só ela recebe a soltura de fora.
     pressed: bool,
     /// Recolhida: só o cabeçalho, sem motor nem quadro guardado, para liberar memória e CPU.
@@ -1022,7 +1038,19 @@ impl Hangar {
                 if first || replaced || !crate::motion::tick_root(cx) { self.redraw(panes::Area::Conversation, cx); }
             }
             crate::browser::Event::Host(raw) => match parse_host(&raw) {
-                Some(HostMsg::Height(height)) if view.reported != Some(height) => {
+                Some(HostMsg::Reveal { top, bottom, start, scroll }) => {
+                    // Só logo depois de um gesto na página: campo com `autofocus` não puxa a conversa ao carregar.
+                    if view.page.url.is_some() || view.gesture.is_none_or(|at| at.elapsed() >= GESTURE) { return; }
+                    // O cartão que rola por dentro já andou `scroll`: a conversa só leva ao que falta.
+                    let at = f32::from(view.origin.get().y) - if view.inside.get() { scroll } else { 0. };
+                    let area = self.list_state.viewport_bounds();
+                    let step = reveal_step((at + top, at + bottom), (f32::from(area.top()), f32::from(area.bottom())), start);
+                    self.scroll_conversation(step, cx);
+                }
+                Some(HostMsg::Height(height)) => {
+                    if let Some(running) = &view.running { running.engine.page_resized(); }
+                    // Mesma altura de antes (a página estacionada que voltou): só o trecho é pedido de novo.
+                    if view.reported == Some(height) { return self.redraw(panes::Area::Conversation, cx); }
                     #[cfg(target_os = "windows")]
                     crate::browser::frames::trace(format_args!("página pediu altura {height}"));
                     view.reported = Some(height);
@@ -1223,7 +1251,7 @@ impl Hangar {
             page: page.clone(), row: String::new(), state: ViewState::Loading, live, busy: false, html: None, reported: None,
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             running: None,
-            parked: false, last_frame: None, last_slice: (0., 0.), shot: None, no_image: false, focus: cx.focus_handle(), gesture: None, origin: Rc::default(), pressed: false, collapsed: false,
+            parked: false, last_frame: None, last_slice: (0., 0.), shot: None, no_image: false, focus: cx.focus_handle(), gesture: None, origin: Rc::default(), seen: Rc::default(), inside: Cell::default(), pressed: false, collapsed: false,
             tunnel: None, error: None,
         }).row = row;
         if let Some(view) = self.pages.views.get(&id).filter(|v| v.collapsed) {
@@ -1306,19 +1334,25 @@ impl Hangar {
             let engine = view.running.as_ref().map(|r| r.engine.clone());
             let framed = view.running.as_ref().is_some_and(|r| r.framed);
             // O site tem altura fixa e rola por dentro: a roda é sempre dele.
-            // A página limitada pelo agente também; a que passa do trecho segue a rolagem da conversa.
+            // A página limitada pelo agente ou maior que o teto também, num cartão de um trecho só: mais alto que ele, o
+            // resto da página ficaria fora de alcance.
             let slice = slice_height(scale);
-            let inside = view.page.url.is_some() || (f32::from(height) <= slice && scrolls_inside(&view.page, width, view.reported, cap));
+            let inside = view.page.url.is_some() || scrolls_inside(&view.page, width, view.reported, cap);
+            view.inside.set(inside);
+            let height = if inside && view.page.url.is_none() { height.min(px(slice)) } else { height };
             // Mostra o endereço de lá; o painel do Linux tem o SOCKS da sessão e abre o de lá, o do Windows abre o repasse.
             let site = view.page.url.clone().map(|start| view.running.as_ref().and_then(|r| r.at.as_deref()).map_or(start, |at| view.remote_url(at)));
             let panel = site.as_deref().map(|at| if cfg!(target_os = "linux") { at.to_owned() } else { view.local_url(at) });
             let (paint, origin, width_cell, mark) = (self.pages.paint.clone(), view.origin.clone(), self.pages.width.clone(), id.clone());
             let shown = if self.window_tray.hidden { None } else { engine.clone() };
             let latch = self.pages.wheel_latch.clone();
+            let (seen, floating) = (view.seen.clone(), !framed || view.running.as_ref().is_some_and(|r| r.dialog.is_some()));
             let surface = canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |bounds, hitbox, window, _| {
                 origin.set(bounds.origin);
                 record_width(&width_cell, bounds, bleed, window);
                 paint.mark(&mark, shown.as_ref());
+                let visible = crate::browser::visible_part(bounds, window);
+                if seen.replace(visible) != visible && floating { window.on_next_frame(|window, _| window.refresh()); }
                 let Some(engine) = shown else { return };
                 if inside { engine.place(bounds, window) } else { engine.place_card(bounds, slice, window) }
                 // Roda na fase de captura: antes da lista, que senão rolaria a conversa por cima da página.
@@ -1333,6 +1367,10 @@ impl Hangar {
                     });
                 }
             }).absolute().inset_0();
+            let in_sight = |el: AnyElement| {
+                let (top, tall) = sight(view.seen.get(), f32::from(height));
+                div().absolute().left_0().top(px(top)).w_full().h(px(tall)).child(el).into_any_element()
+            };
             let cover = (!framed).then(|| match view.last_frame.clone() {
                 // Tirado no tamanho em que saiu da tela: o cartão pode ter mudado desde então, e esticado ele deformava.
                 Some(frame) => {
@@ -1340,13 +1378,13 @@ impl Hangar {
                     div().absolute().left_0().top(px(top)).w_full().h(px(slice.min(f32::from(height))))
                         .child(img(frame).size_full().object_fit(ObjectFit::Contain)).into_any_element()
                 }
-                None => loading().into_any_element(),
+                None => in_sight(loading().into_any_element()),
             });
             let focused = view.focus.clone();
             let (down, up, up_out, moved, key_down, key_up) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
             let dialog = view.running.as_ref().and_then(|r| r.dialog.as_ref()).map(|d| {
                 let target = id.clone();
-                dialog_box(&id, d, cx.listener(move |this, accept: &bool, _, cx| this.answer_page_dialog(&target, *accept, cx)))
+                in_sight(dialog_box(&id, d, cx.listener(move |this, accept: &bool, _, cx| this.answer_page_dialog(&target, *accept, cx))))
             });
             // A borda sai da altura: sem somá-la, a página mede 2 px a menos, informa isso e o cartão encolhe a cada volta.
             let card = div().id(SharedString::from(format!("page-{id}"))).relative().w_full().h(height + px(2.)).overflow_hidden()
@@ -1397,6 +1435,14 @@ impl Hangar {
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         div().w_full().h(height).child(loading()).into_any_element()
     }
+}
+
+/// Onde o aviso e o diálogo ficam num cartão que pode ser bem mais alto que a janela: na parte à vista, com espaço
+/// para a caixa. Antes da primeira pintura, o cartão inteiro.
+fn sight((from, to): (f32, f32), height: f32) -> (f32, f32) {
+    if to <= from { return (0., height); }
+    let tall = (to - from).max(220.).min(height);
+    (from.min(height - tall), tall)
 }
 
 /// Sobre imagem ou desktop a página transparente perde a letra na textura: fundo liso com margem. Vale para todo
@@ -1484,6 +1530,22 @@ mod tests {
         assert!(!retried("Custos", &[call(), ev("tool_result", "b", None, Some("erro_pagina_invalida"))]));
         assert!(!retried("Custos", &[ev("user_msg", "u", None, None), call(), ev("tool_result", "b", None, Some(page))]), "outro turno");
         assert!(!retried("Custos", &[ev("tool_use", "b", Some("Bash"), None), ev("tool_result", "b", None, Some(page))]), "outra ferramenta");
+    }
+
+    #[test]
+    fn a_section_link_and_a_dialog_stay_in_sight() {
+        use super::{reveal_step, sight};
+        let area = (100., 900.);
+        assert_eq!(reveal_step((11_100., 11_140.), area, true), 10_984., "a seção vai ao começo da conversa");
+        assert_eq!(reveal_step((300., 340.), area, false), 0., "o campo à vista não rola nada");
+        assert_eq!(reveal_step((40., 80.), area, false), -76.);
+        assert_eq!(reveal_step((890., 930.), area, false), 46.);
+        assert_eq!(sight((9000., 9900.), 18_000.), (9000., 900.));
+        assert_eq!(sight((17_950., 18_000.), 18_000.), (17_780., 220.), "sobra pouco à vista: a caixa ainda cabe");
+        assert_eq!(sight((0., 0.), 500.), (0., 500.));
+        let reveal = r#"{"method":"ui/reveal","params":{"top":5,"bottom":9,"start":true,"scroll":3}}"#;
+        assert_eq!(parse_host(reveal), Some(HostMsg::Reveal { top: 5., bottom: 9., start: true, scroll: 3. }));
+        assert_eq!(parse_host(r#"{"method":"ui/reveal","params":{"top":-1,"bottom":9,"scroll":0}}"#), None);
     }
 
     #[test]
