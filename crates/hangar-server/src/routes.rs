@@ -40,7 +40,7 @@ pub struct AppState {
     pub startup: crate::startup::Readiness,
     pub startup_producers: Arc<crate::startup::Producers>,
     pub config_sync_context: Option<crate::config_sync::export::Context>,
-    settings_snapshot: std::sync::OnceLock<Result<Arc<crate::machine_peers::dotenv::SettingsSnapshot>,String>>,
+    settings_snapshot: std::sync::OnceLock<Arc<crate::machine_peers::dotenv::SettingsSnapshot>>,
     pub login_guests: Arc<crate::login_guests::Service>,
     pub omp_sync: Arc<std::sync::OnceLock<Arc<crate::omp_sync::Service>>>,
     pub codex_setup: Arc<std::sync::OnceLock<Result<Arc<crate::codex_setup::service::Service>, String>>>,
@@ -220,13 +220,22 @@ impl AppState {
     }
 
     /// O boot inicializa antes de servir; o lazy permite injetar contas nas provas isoladas.
+    /// Só a leitura que deu certo fica guardada: a que falhou é refeita no próximo uso.
     pub fn settings_snapshot(&self)->Result<Arc<crate::machine_peers::dotenv::SettingsSnapshot>,String>{
-        self.settings_snapshot.get_or_init(||{
-            crate::machine_peers::dotenv::SettingsSnapshot::capture(
-                &self.accounts.env.home,crate::session_open::cli::backend_dir_for_home(&self.accounts.env.home).as_deref(),
-                crate::machine_peers::dotenv::SettingsEnvironment::from_pairs(self.accounts.env.ordered_pairs()),
-            ).map(Arc::new)
-        }).clone()
+        if let Some(snapshot)=self.settings_snapshot.get(){return Ok(snapshot.clone());}
+        let read=crate::machine_peers::dotenv::SettingsSnapshot::capture(
+            &self.accounts.env.home,crate::session_open::cli::backend_dir_for_home(&self.accounts.env.home).as_deref(),
+            crate::machine_peers::dotenv::SettingsEnvironment::from_pairs(self.accounts.env.ordered_pairs()),
+        );
+        match read {
+            Ok(snapshot)=>Ok(self.settings_snapshot.get_or_init(||Arc::new(snapshot)).clone()),
+            Err(error)=>{
+                if crate::warn_limit::allow(Some("settings"),"settings_snapshot_unreadable") {
+                    tracing::warn!(code="settings_snapshot_unreadable",%error,"arquivo de ajustes do servidor não se leu; nova leitura no próximo uso");
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Ligação concreta das fontes das nove rotas do plugin.
@@ -2774,6 +2783,26 @@ mod tests {
             assert_eq!(hangar_memory::settings::enabled(dir.path()), enabled);
             assert!(!dir.path().join("memory/private").exists());
         }
+    }
+
+    /// A falha de leitura passa sozinha; a leitura boa é uma só até reiniciar.
+    #[test]
+    fn a_failed_settings_read_is_not_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let env = home.path().join(".hangar/config/.env");
+        std::fs::create_dir_all(&env).unwrap();
+        let mut state = AppState::new(Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(),
+            auth_token: "dono".into(), log_path: None, trusted: auth::TrustedHosts::parse("127.0.0.1") });
+        let path = home.path().to_string_lossy().into_owned();
+        state.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
+            [("HOME".into(), path.clone()), ("USERPROFILE".into(), path)].into()));
+        assert!(state.settings_snapshot().is_err());
+        std::fs::remove_dir(&env).unwrap();
+        std::fs::write(&env, "CP_AUTOMACOES=0\n").unwrap();
+        let value = || state.settings_snapshot().unwrap().value("CP_AUTOMACOES").unwrap();
+        assert_eq!(value().as_deref(), Some("0"));
+        std::fs::write(&env, "CP_AUTOMACOES=1\n").unwrap();
+        assert_eq!(value().as_deref(), Some("0"));
     }
 
     async fn test_state() -> Arc<AppState> {

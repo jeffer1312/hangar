@@ -205,31 +205,36 @@ impl Native {
         lock(&self.sub).get_or_insert_with(|| Arc::new(self.st.hub.subscribe_internal(&self.st.list, &self.st.devices, &self.st.diag))).clone()
     }
 
-    /// As linhas da lista do dono; a assinatura recém-nascida espera a primeira produção, e a lista em erro
-    /// cai na produção avulsa. `Err` com o código quando nenhuma das duas se leu.
-    async fn rows(&self) -> Result<Arc<Vec<SessionRow>>, String> {
+    /// A linha da sessão e a lista do dono; a assinatura recém-nascida espera a primeira produção, e a lista em
+    /// erro ou incompleta cai na produção avulsa. `Err` quando não se leu ou, incompleta, não traz a sessão:
+    /// só a lista inteira prova que ela acabou.
+    async fn listed(&self, name: &str) -> Result<Option<(SessionRow, Arc<Vec<SessionRow>>)>, String> {
+        let found = |rows: Arc<Vec<SessionRow>>| rows.iter().find(|row| row.name == name).cloned().map(|row| (row, rows));
         let sub = self.subscription();
         let start = tokio::time::Instant::now();
         loop {
-            if let Some(rows) = sub.rows() { return Ok(rows) }
-            if start.elapsed() >= FIRST_LIST { break }
+            if let Some(rows) = sub.rows() { return Ok(found(rows)) }
+            if sub.incomplete() || start.elapsed() >= FIRST_LIST { break }
             tokio::time::sleep(POLL).await;
         }
-        self.st.list.snapshot().await.map(|produced| produced.rows).map_err(|error| error.code.to_owned())
+        let produced = self.st.list.snapshot().await.map_err(|error| error.code.to_owned())?;
+        match found(produced.rows) {
+            None if produced.facts.unknown => Err("list_facts_unknown".to_owned()),
+            listed => Ok(listed),
+        }
     }
 
     /// Como `facts`, mas a fila que não se lê é erro: logo depois do restore não há agenda que reconfira, e
     /// sem a fila não se sabe se a pessoa deixou mensagem. O Claude com terminal restaurado ainda sem ator é
     /// adotado antes, senão a fila dele não responde.
     async fn restored_facts(&self, name: &str, since: f64) -> Result<Option<Facts>, String> {
-        let rows = self.rows().await?;
-        let Some(row) = rows.iter().find(|row| row.name == name) else { return Ok(None) };
+        let Some((row, rows)) = self.listed(name).await? else { return Ok(None) };
         if row.provider == "claude" && !row.headless && let Err(error) = self.runtime.adopt_claude_terminal(name).await {
             return Err(error.code);
         }
         let queue = self.queue(name).await?;
-        let mut facts = facts_of(row, &rows, &queue, Some(since), self.runtime.handoff_held(name));
-        facts.off |= self.switch_off(row).await?;
+        let mut facts = facts_of(&row, &rows, &queue, Some(since), self.runtime.handoff_held(name));
+        facts.off |= self.switch_off(&row).await?;
         Ok(Some(facts))
     }
 
@@ -311,12 +316,11 @@ fn loopback(host: &str) -> bool {
 impl Host for Native {
     fn facts<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Facts>, String>> {
         Box::pin(async move {
-            let rows = self.rows().await?;
-            let Some(row) = rows.iter().find(|row| row.name == name) else { return Ok(None) };
-            let queue = queue_unless_asleep(row, self.queue(name).await)?;
+            let Some((row, rows)) = self.listed(name).await? else { return Ok(None) };
+            let queue = queue_unless_asleep(&row, self.queue(name).await)?;
             let stopped_at = lock(&self.stops).get(name).map(|(at, _)| *at);
-            let mut facts = facts_of(row, &rows, &queue, stopped_at, self.runtime.handoff_held(name));
-            facts.off |= self.switch_off(row).await?;
+            let mut facts = facts_of(&row, &rows, &queue, stopped_at, self.runtime.handoff_held(name));
+            facts.off |= self.switch_off(&row).await?;
             Ok(Some(facts))
         })
     }

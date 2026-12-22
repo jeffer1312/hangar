@@ -35,7 +35,7 @@ import { AskReopenPill } from '../features/ask/AskReopenPill';
 import { askDraftScope, readAskDraft } from '../features/ask/askDraft';
 import { OptionButtons } from './OptionButtons';
 import { PendingPlan } from './PendingPlan';
-import { SessionProblem, showsSessionProblem } from './SessionProblem';
+import { listOnlyProblem, SessionProblem, showsSessionProblem } from './SessionProblem';
 import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
@@ -674,7 +674,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     </View>
   ) : undefined;
   // Antes da thread o SSE da conversa ainda não publica o problema; a lista (repetida a cada 2 s) sim.
-  const problem = codexPreThread ? currentSession.problema : stateEvent?.problema;
+  const problem = codexPreThread ? currentSession.problema : stateEvent?.problema ?? listOnlyProblem(listSession?.problema);
   const problemDetail = codexPreThread ? null : stateEvent?.problema_detalhe;
   // Mesma condição que monta o Composer (e o painel "Na fila" dentro dele), com mensagem esperando.
   const queuePanelShown = !codexPreThread && fetchedSession != null && !dead && !orq && !soLeitura && queuePanel.entries.length > 0;

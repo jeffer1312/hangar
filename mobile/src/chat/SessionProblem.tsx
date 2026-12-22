@@ -55,6 +55,7 @@ const problemLabels: Record<string, () => string> = {
   list_runtime_absent: m.problema_list_runtime_absent,
   list_facts_unavailable: m.problema_list_facts_unavailable,
   interacao_indisponivel: m.problema_interacao_indisponivel,
+  transfer_record_unreadable: m.problema_transfer_record_unreadable,
 };
 
 // Os tetos do continuar sozinho com frase própria; o `chain` e o desconhecido ficam com a geral.
@@ -76,6 +77,11 @@ export function autoContinueCappedLabel(detail: string | null | undefined): stri
 /** O texto de um código de problema conhecido; `null` para o desconhecido. */
 export function problemLabel(code: string | null | undefined): string | null {
   return code && Object.hasOwn(problemLabels, code) ? problemLabels[code]() : null;
+}
+
+/** O problema que só a linha da lista traz: a conversa em tempo real não lê o registro da troca de conversa. */
+export function listOnlyProblem(code: string | null | undefined): string | null {
+  return code === 'transfer_record_unreadable' ? code : null;
 }
 
 export function SessionProblem({ problem, detail }: Props) {

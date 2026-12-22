@@ -6,7 +6,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-import { autoContinueCappedLabel, SessionProblem, showsSessionProblem } from './SessionProblem';
+import { autoContinueCappedLabel, listOnlyProblem, SessionProblem, showsSessionProblem } from './SessionProblem';
 
 async function texto(problem: string, detail: string | null = null) {
   const container = document.createElement('div');
@@ -42,6 +42,13 @@ describe('SessionProblem', () => {
   it('sessão de terminal derrubada pelo sistema tem frase própria', async () => {
     expect(await texto('terminal_out_of_memory')).toBe(m.problema_terminal_out_of_memory());
     expect(await texto('terminal_died')).toBe(m.problema_terminal_died());
+  });
+
+  it('registro da troca de conversa ilegível vem da lista e tem frase própria', async () => {
+    expect(await texto('transfer_record_unreadable')).toBe(m.problema_transfer_record_unreadable());
+    expect(listOnlyProblem('transfer_record_unreadable')).toBe('transfer_record_unreadable');
+    expect(listOnlyProblem('terminal_died')).toBeNull();
+    expect(listOnlyProblem(null)).toBeNull();
   });
 
   it('mensagem presa sem entrega tem frase própria, não a de código desconhecido', async () => {
