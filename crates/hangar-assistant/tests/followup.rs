@@ -103,8 +103,6 @@ fn a_direct_message_sends_the_session_back_to_the_watch() {
     s.store.queue_followup(&follow.id, FollowUpEvent::Finished, "reply:1", true, now()).unwrap();
     let served = s.store.next_followup(now()).unwrap().unwrap();
     assert!(s.store.use_followup_resume(&follow.id).unwrap());
-    s.store.return_followup_resume(&follow.id).unwrap();
-    assert!(s.store.use_followup_resume(&follow.id).unwrap());
     s.store.followup_resumed(&follow.id, 1.0, now()).unwrap();
     s.store.settle_followup(&served, true, now()).unwrap();
 

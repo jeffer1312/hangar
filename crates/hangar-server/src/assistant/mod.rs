@@ -111,14 +111,9 @@ impl ActiveRound {
         self.guards.third_party_read.load(Ordering::SeqCst)
     }
 
-    /// Reserva o único recado direto da rodada; `false` se ele já saiu.
+    /// Reserva o único recado direto da rodada; `false` se ela já o tentou.
     pub(crate) fn reserve_resume(&self) -> bool {
         !self.guards.resumed.swap(true, Ordering::SeqCst)
-    }
-
-    /// O recado direto foi recusado: a rodada pode tentar outro.
-    pub(crate) fn release_resume(&self) {
-        self.guards.resumed.store(false, Ordering::SeqCst);
     }
 
     /// A rodada trouxe dado do dono para o contexto (`hangar_assistant::zap::reads_owner_data`, ou uma ação direta).

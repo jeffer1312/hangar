@@ -305,12 +305,6 @@ impl Store {
         })
     }
 
-    /// O recado direto foi recusado: não gasta a conta da ordem.
-    pub fn return_followup_resume(&self, id: &str) -> Result<(), Error> {
-        self.lock()?.execute("UPDATE session_followups SET resumes = MAX(resumes - 1, 0) WHERE id = ?1", [id])?;
-        Ok(())
-    }
-
     /// O recado direto saiu: a sessão volta a ser observada, no mesmo prazo e na mesma conta.
     pub fn followup_resumed(&self, id: &str, base_reply: f64, now: DateTime<Utc>) -> Result<(), Error> {
         self.transaction(|tx| {

@@ -62,6 +62,8 @@ const REASON_FOLLOWUP_OUTSIDE: &str = "não executou direto: esta rodada leu alg
 aprova. Cite o cartão no assistant_post.";
 const REASON_FOLLOWUP_MOVED: &str = "não executou direto: a sessão já não está parada como estava, ou não deu para conferir; virou um cartão de \
 ação que o dono aprova. Leia a sessão de novo antes de citar o cartão no assistant_post.";
+const REASON_FOLLOWUP_TRIED: &str = "não executou direto: esta rodada já tentou o recado direto dela; virou um cartão de ação que o dono aprova. \
+Cite o cartão no assistant_post.";
 const REASON_FOLLOWUP_SPENT: &str = "não executou direto: acabaram os recados diretos desta ordem do dono; virou um cartão de ação que ele aprova. \
 Cite o cartão no assistant_post.";
 const FOLLOWUP_POST_ONLY: &str = "assistant_followup_post_only: a rodada que acompanha uma sessão só fala com o dono pelo assistant_post \
@@ -1242,12 +1244,10 @@ impl Handler {
             result.content.push(ContentBlock::text("o recado pode ter chegado: não mande de novo nesta rodada"));
         }
         let id = followed.follow.id.clone();
-        if failed.is_some() {
-            if let Err(error) = super::with_store(&self.st, move |store| store.return_followup_resume(&id)).await {
-                tracing::warn!(code = error.code, round = %round.id, detail = ?error.detail, "o recado direto recusado contou no limite da ordem");
-            }
-            round.release_resume();
-        } else if let Err(error) = super::with_store(&self.st, move |store| store.followup_resumed(&id, base, Utc::now())).await {
+        // A recusa não prova que o recado não chegou: ele conta no limite, e a segunda tentativa vira cartão.
+        if failed.is_none()
+            && let Err(error) = super::with_store(&self.st, move |store| store.followup_resumed(&id, base, Utc::now())).await
+        {
             tracing::warn!(code = error.code, round = %round.id, detail = ?error.detail, "a sessão acompanhada não voltou à observação");
             result.content.push(ContentBlock::text(NOT_RECORDED));
         }
@@ -1274,7 +1274,7 @@ impl Handler {
             return Err(REASON_FOLLOWUP_OUTSIDE);
         }
         if !round.reserve_resume() {
-            return Err(REASON_FOLLOWUP_MOVED);
+            return Err(REASON_FOLLOWUP_TRIED);
         }
         let id = followed.follow.id.clone();
         match super::with_store(&self.st, move |store| store.use_followup_resume(&id)).await {

@@ -1132,7 +1132,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   relida na hora (o retrato pronto ainda mostra a pergunta recém-respondida), e o que mudou na espera volta ao observador. Ela
   recebe só a ordem, o item do diário, as instruções do dono e a sessão, não move o "desde" das novidades e nasce como leitura de terceiros: toda ação vira cartão, um
   aberto por sessão (`topic_key` `hangar:followup:<alvo>`). **A única exceção é o `send` à própria sessão
-  acompanhada**, até 3 por ordem do dono (`FOLLOWUP_RESUMES_MAX`; o recusado não conta), com ela ainda parada no mesmo desfecho `Finished` e
+  acompanhada**, até 3 por ordem do dono (`FOLLOWUP_RESUMES_MAX`; o recusado conta, porque a recusa não prova que ele não chegou), com ela ainda parada no mesmo desfecho `Finished` e
   sem a rodada ter lido nada de fora além da conversa dela (`read_outside`; o item do diário com terceiros conta).
   Pergunta, permissão, limite, queda, Antigravity e turno cuja origem não se prova viram cartão. A conclusão normal fica
   só na conversa, sem push; pergunta, permissão, limite, queda e cartão a aprovar mandam push. Nessa rodada
