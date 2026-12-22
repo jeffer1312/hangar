@@ -116,6 +116,7 @@ pub async fn run(installer: &'static Installer, home: PathBuf, hangar_dir: PathB
             // conferida de novo: o repositório pode já ter trocado o pacote.
             if SystemTime::now() >= next_check {
                 checked = true;
+                let before = status();
                 set_status(Status::Checking);
                 (pending, denied) = (None, None);
                 next_check = SystemTime::now() + CHECK_EVERY;
@@ -126,6 +127,10 @@ pub async fn run(installer: &'static Installer, home: PathBuf, hangar_dir: PathB
                     Ok(Found::Newer(candidate)) => pending = Some(candidate),
                     Err(failure) => {
                         check_failure("não consegui conferir a versão nova", failure);
+                        // O aviso de antes continua valendo: a consulta não o desmentiu.
+                        if matches!(before, Status::Failed { .. } | Status::NoPermission { .. }) {
+                            set_status(before);
+                        }
                         next_check = SystemTime::now() + RETRY_AFTER_ERROR;
                     }
                 }
@@ -356,6 +361,7 @@ async fn run_pacman(args: &[&str]) -> Result<(), Failure> {
     if status.success() {
         return Ok(());
     }
+    tracing::warn!(status = ?status.code(), "ardia: o pacman terminou com erro");
     let mut text = Vec::new();
     if let Err(error) = log.rewind().and_then(|()| log.read_to_end(&mut text)) {
         tracing::warn!(%error, "ardia: não consegui ler a saída do pacman");

@@ -439,6 +439,7 @@ async fn install_bundled_cli(home: &Path, cli_dir: &Path) -> Result<(), Failure>
             let stderr = String::from_utf8_lossy(&out.stderr);
             let stdout = String::from_utf8_lossy(&out.stdout);
             let detail = [stderr.trim(), stdout.trim()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" | ");
+            tracing::warn!(status = ?out.status.code(), "ardia: o instalador da CLI terminou com erro");
             return Err(Failure::new("ardia_cli_failed", if detail.is_empty() { "instalador da CLI falhou".into() } else { detail }));
         }
         Ok(())
