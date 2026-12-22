@@ -169,6 +169,7 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test;
 
     fn account(id: &str, provider: &str, weeks: Value) -> Value { json!({"id": id, "label": id, "provedor": provider, "reset_ts": 0., "limite": weeks}) }
 

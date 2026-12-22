@@ -323,6 +323,7 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test;
 
     #[test]
     fn initials_take_the_first_letter_of_two_words() {

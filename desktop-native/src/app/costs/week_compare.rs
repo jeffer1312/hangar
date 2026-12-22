@@ -402,6 +402,7 @@ fn verdict(cur: &Point, other: &Point, label: &str, phrase: &str) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test;
 
     #[test]
     fn the_yield_compares_tokens_per_percent_and_the_average_skips_weeks_without_pct() {
