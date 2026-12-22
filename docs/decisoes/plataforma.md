@@ -1081,8 +1081,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `default` ou `plan`; sem modo dito entra o que pergunta, não o padrão salvo), e outro modo, outro agente, terminal de
   Codex/Antigravity, `inherit: true` ou `resume` vira cartão com o motivo real. Cada ação
   direta deixa uma linha na conversa, que a próxima rodada lê e não repete. O selo no topo (`ListEvent::unseen_cards`,
-  `POST /api/assistant/seen`, `marks.cards_seen_seq`) conta apenas cartões abertos criados depois da última abertura do
-  Assistente (desktop e celular em sincronia); a lista de cartões abertos (`GET /api/assistant/cards?state=open`,
+  `POST /api/assistant/seen`, `marks.cards_seen_seq`, `unseen_pendings`) conta os cartões abertos criados depois da última abertura do
+  Assistente e as pendências abertas que nasceram, reabriram ou voltaram do adiamento e a conversa mostrou desde então, sem contar duas vezes o assunto que já conta por um cartão (desktop e celular em sincronia;
+  [motivo](#selo-do-assistente-conta-também-a-pendência-nova-22122026)); a lista de cartões abertos (`GET /api/assistant/cards?state=open`,
   `dismiss-batch`, `restore-batch`) permite ignorar um, vários ou todos com Desfazer. Cartões novos com o mesmo
   `topic_key` substituem o anterior (`state: hidden` com `superseded_by`, mantendo compatibilidade com clientes e
   binários anteriores), concluir o assunto por ação direta/`start`/`send` fecha o cartão aberto correspondente e
@@ -9959,6 +9960,19 @@ geraram aviso em uns 25 s; reiniciado o servidor com a pergunta aberta, o acompa
 avisou de novo e a queda da sessão gerou aviso e cartão; o cartão aprovado voltou a acompanhar com a ordem original; e,
 quando o dono escreveu direto na sessão, o acompanhamento parou sem mandar o segundo passo. Outra máquina não foi provada
 em uso real.
+
+## Selo do Assistente conta também a pendência nova (22/12/2026)
+
+O #1110 passou o selo a contar só cartões não vistos. No banco do dono, em 22/12, o resumo da manhã citava 17 pendências e
+havia 16 abertas, nenhuma com cartão: o selo ficou em zero, inclusive para dois recados de ligação da véspera.
+
+- **A pendência entra em `unseen_pendings` quando nasce, reabre ou volta do adiamento**, e não a cada gravação: a rodada
+  reescreve o texto das abertas, e isso não é novidade.
+- **Só conta depois que uma mensagem a cita** (`since` guarda a última mensagem de antes), porque os apps só mostram
+  pendência citada, e a rodada a registra antes de escrever: quem abrisse o Assistente no meio perderia o aviso.
+  `POST /api/assistant/seen` tira só as já mostradas. O recado de ligação conta na hora: o aviso dele sai à parte.
+- **`unseen_cards` manteve o nome no fio**: os apps já instalados mostram o número certo sem atualizar.
+- **As pendências que já existiam na atualização não contam**: a tabela nasce vazia.
 
 ## Nova coordenação (Beta): verificação pela coordenadora, supressão de push e gate no Stop (20/12/2026)
 

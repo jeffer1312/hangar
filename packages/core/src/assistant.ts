@@ -249,7 +249,7 @@ export interface AssistantStatus {
  * em curso lê agora, texto pronto do servidor ("Slack", "suas sessões"). */
 export interface AssistantListEvent {
   messages_changed: boolean; open_cards: number;
-  /** Cartões abertos criados depois da última abertura do Assistente; ausente em servidor anterior a `ASSISTANT_CARDS_INBOX_API`. */
+  /** Cartões e pendências abertos ainda não vistos desde a última abertura do Assistente; ausente em servidor anterior a `ASSISTANT_CARDS_INBOX_API`. */
   unseen_cards?: number;
   running: boolean; open_pendings?: number; pendings_rev?: number; reading?: string | null;
 }

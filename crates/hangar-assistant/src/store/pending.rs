@@ -13,6 +13,8 @@ use crate::{Error, parse_stamp, stamp};
 pub(super) const CITED_MAX: usize = 100;
 /// O contador de gravações de pendência na tabela `marks` (`ListEvent::pendings_rev`).
 const REV_MARK: &str = "pendings_rev";
+/// A última mensagem gravada: a pendência só conta no selo quando uma depois dela a cita (`TOLD`).
+const LAST_SEQ: &str = "(SELECT COALESCE(MAX(seq), 0) FROM messages)";
 
 /// O que a rodada diz de uma pendência (`assistant_pending_track`).
 #[derive(Clone, Debug, Deserialize)]
@@ -180,6 +182,13 @@ impl Store {
                 Ok((next, change))
             })()?;
             mark_urgent(tx, &tracked.0, urgent)?;
+            if matches!(tracked.1, Change::New | Change::Reopened) {
+                // O recado de ligação (sem `watch_gate`) já sai com aviso próprio na conversa.
+                tx.execute(
+                    &format!("INSERT OR REPLACE INTO unseen_pendings(id, since) VALUES(?1, CASE WHEN ?2 THEN {LAST_SEQ} END)"),
+                    params![tracked.0.id, watch_gate],
+                )?;
+            }
             Ok(tracked)
         })
     }
@@ -325,6 +334,7 @@ impl Store {
             return Ok(());
         }
         let changed = self.transaction(|tx| {
+            tx.execute(&format!("INSERT OR REPLACE INTO unseen_pendings(id, since) SELECT id, {LAST_SEQ} {DUE}"), [&now])?;
             let changed = tx.execute(&format!("UPDATE pendings SET body = json_set(body, '$.state', 'open', '$.updated_at', ?1) WHERE id IN (SELECT id {DUE})"), [&now])?;
             if changed > 0 {
                 bump(tx)?;
