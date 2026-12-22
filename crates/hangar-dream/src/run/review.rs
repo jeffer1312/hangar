@@ -181,7 +181,6 @@ pub async fn analyze_full(
             model,
             super::CallKind::Organizer,
             "memory",
-            super::ORGANIZER_MODEL,
             PROMPT,
             workdir,
             |spent| super::organizer_call_cap(cap_usd, spent),

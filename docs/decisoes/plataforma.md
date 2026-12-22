@@ -992,6 +992,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   estado; ID fora do acervo ativo é 409 `dream_memory_changed`, como no `PUT /api/dream/project`. No
   status, `path` é a pasta que o registro da memória lembra, ou `null`.
   [Motivo](#projetos-novos-e-mudança-em-lote-no-sonho-17122026).
+  `model` e `effort` da configuração são os do Claude que sonha (padrão `sonnet`, sem esforço); quando quem
+  anota é OpenRouter, API própria ou Codex, ele revê primeiro, com o modelo dele, e o do Sonho só entra se falhar
+  (`first_writer` na resposta). O esforço de quem anota fica em `memory/summary-effort.json`, fora do
+  `settings.json`: a versão anterior recusa campo desconhecido nele e a memória pararia ao voltar de versão. Entre as máquinas ele vai fora das
+  escolhas (`settings-sync-effort.json`); a máquina que recusa o campo (400) recebe as demais sem ele e
+  segue pendente até aceitar o esforço, e escolha que chega sem o campo mantém o esforço daqui.
 - **A captura guarda conhecimento, não andamento; o Sonho junta as parecidas, aposenta o andamento e
   varre o acervo antigo.** O lote da pausa (10 min sem escrita no transcript, 16 KB ou 96 eventos)
   só atualiza o resumo da sessão. O conhecimento durável sai de uma revisão à parte, no fim da conversa

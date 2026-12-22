@@ -597,7 +597,7 @@ async fn review(
         return Err("dream_stopped".into());
     }
 
-    // Tenta primeiro o provedor configurado na Memória. A chave do Sonho (DreamApi) só passa pelo
+    // Tenta primeiro o provedor configurado na Memória; sendo o Claude, com o modelo e o esforço do Sonho. A chave do Sonho (DreamApi) só passa pelo
     // pagador do Sonho, que respeita o modo do projeto, os tetos e a cobrança.
     // A mesma leitura escolhe o provedor e o pagador: uma troca para DreamApi no meio da rodada
     // não chega ao executor inline.
@@ -609,7 +609,7 @@ async fn review(
         (Ok(payload), Some(configured)) => {
             let mut stop = progress::STOP.subscribe();
             tokio::select! {
-                unified = crate::memory::summary::run_configured_prompt(ctx.st, configured, run::review::INLINE_PROMPT, &payload) => unified,
+                unified = crate::memory::summary::run_configured_prompt(ctx.st, configured, ctx.config, run::review::INLINE_PROMPT, &payload) => unified,
                 _ = stop.wait_for(|stop| *stop) => return Err("dream_stopped".into()),
             }
         }
@@ -910,7 +910,9 @@ async fn run_via_dream_payer(
         idx,
     )
     .private();
-    let payer = run::Payer::new(auth, &fallback).observed(&recorder);
+    let payer = run::Payer::new(auth, &fallback)
+        .observed(&recorder)
+        .organizing(&ctx.config.model, ctx.effort());
     let result = run::review::analyze_full(reading.sources, reading.catalog, tmp.path(), &payer, cap, model).await;
     let spent = payer.spent();
     super::charge(ctx, state, &spent);

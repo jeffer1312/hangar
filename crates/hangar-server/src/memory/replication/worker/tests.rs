@@ -917,6 +917,90 @@ async fn memory_choices_made_on_one_machine_reach_the_other() {
 }
 
 #[tokio::test]
+async fn the_effort_travels_and_a_machine_that_does_not_know_it_does_not_erase_it() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    let effort = |m: &Machine| settings::read(&m.st.hangar_dir).unwrap().summary_effort;
+    configure(&a, json!({"enabled":true,"summary":"manual","summary_effort":"high"})).await;
+    crate::memory::shared::push(&a.st).await.unwrap();
+    assert_eq!(effort(&b).as_deref(), Some("high"));
+    // A versão anterior do Hangar lê este arquivo e recusa campo que não conhece.
+    let stamp: serde_json::Value = serde_json::from_slice(
+        &fs::read(b.st.hangar_dir.join("memory/settings-sync.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(stamp["choices"].get("summary_effort").is_none());
+
+    let newer = stamp["stamp"].as_i64().unwrap() + 1;
+    let sent = |effort: Option<&str>| {
+        let mut body = json!({"stamp":newer,"origin":"antiga","choices":{"enabled":true,"summary":"manual",
+            "summary_model":null,"summary_fallback":null,"semantic":false,"first_prompt":false}});
+        if let Some(effort) = effort {
+            body["summary_effort"] = json!(effort);
+        }
+        serde_json::from_value(body).unwrap()
+    };
+    assert!(crate::memory::shared::receive(&b.st, sent(None)).await.unwrap());
+    assert_eq!(effort(&b).as_deref(), Some("high"));
+    // A mesma escolha, agora por quem conhece o esforço, completa a que veio sem ele.
+    assert!(crate::memory::shared::receive(&b.st, sent(Some("low"))).await.unwrap());
+    assert_eq!(effort(&b).as_deref(), Some("low"));
+    assert!(!crate::memory::shared::receive(&b.st, sent(Some("low"))).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_machine_updated_later_still_receives_the_effort() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    // A versão anterior recusa o campo que não conhece.
+    let st = b.st.clone();
+    let older = axum::Router::new().fallback(move |body: axum::body::Bytes| {
+        let st = st.clone();
+        async move {
+            let sent: Value = serde_json::from_slice(&body).unwrap();
+            if sent.get("summary_effort").is_some() {
+                return hangar_core::http::json_response(StatusCode::BAD_REQUEST, json!({"code":"memory_invalid"}));
+            }
+            let sent = serde_json::from_value(sent).unwrap();
+            let applied = crate::memory::shared::receive(&st, sent).await.unwrap();
+            hangar_core::http::json_response(StatusCode::OK, json!({"applied":applied}))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    a.set_route(&b, format!("http://{}", listener.local_addr().unwrap()));
+    let _older = crate::AbortOnDrop(tokio::spawn(async move {
+        axum::serve(listener, older).await.unwrap();
+    }));
+    let there = || settings::read(&b.st.hangar_dir).unwrap();
+    configure(&a, json!({"enabled":true,"summary":"manual","summary_effort":"high"})).await;
+    crate::memory::shared::push(&a.st).await.unwrap();
+    assert!(there().enabled);
+    assert!(there().summary_effort.is_none());
+
+    a.connect(&b);
+    crate::memory::shared::push(&a.st).await.unwrap();
+    assert_eq!(there().summary_effort.as_deref(), Some("high"));
+}
+
+#[tokio::test]
+async fn a_change_cut_before_its_stamp_leaves_the_effort_of_the_current_one() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    let stamp = a.st.hangar_dir.join("memory/settings-sync.json");
+    configure(&a, json!({"enabled":true,"summary":"manual","summary_effort":"high"})).await;
+    let before = fs::read(&stamp).unwrap();
+    configure(&a, json!({"enabled":true,"summary_effort":"low"})).await;
+    fs::write(&stamp, before).unwrap();
+    crate::memory::shared::push(&a.st).await.unwrap();
+    let there = settings::read(&b.st.hangar_dir).unwrap();
+    assert_eq!(there.summary_effort.as_deref(), Some("high"));
+}
+
+#[tokio::test]
 async fn choices_made_in_the_same_millisecond_end_equal_on_both_machines() {
     let a = Machine::new("desktop").await;
     let b = Machine::new("notebook").await;

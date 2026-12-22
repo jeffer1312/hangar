@@ -552,7 +552,7 @@ async fn run_harness_prompt(
     timeout: Duration,
 ) -> Result<String, &'static str> {
     let model = harness_model(st, config, context).await?;
-    harness::run_prompt(st, context, &model, system_prompt, input, timeout).await
+    harness::run_prompt(st, context, &model, None, system_prompt, input, timeout).await
 }
 
 pub(crate) async fn harness_model(

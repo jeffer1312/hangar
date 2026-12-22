@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { syncProblem, type MemorySync } from './memorySync';
-import { memoryCorrection, memorySettings, memorySemanticDescription, projectMemory } from './privateMemory';
+import { claudeModelOf, claudeModelPatch, hasClaudeVersions, memoryCorrection, memorySettings, memorySemanticDescription, projectMemory } from './privateMemory';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
 import { intlLocale } from './i18n';
@@ -10,6 +10,20 @@ import { memoryActivity, memoryActivityLine, memoryDayText, memoryEvidenceText, 
 it('corrigir preserva a revisão, evidência e classificação, sem copiar o índice', () => {
   const note = {id:'a',revision:3,title:'X',body:'antiga',pinned:true,kind:'decision' as const,validity:'current' as const,evidence:'fonte',links:['b'],backlinks:[],updated_at:'2026-12-10T12:00:00Z'};
   expect(memoryCorrection(note,'Y','nova')).toEqual({id:'a',expected_revision:3,title:'Y',body:'nova',pinned:true,kind:'decision',validity:'current',evidence:'fonte'});
+});
+
+it('modelo do Claude: servidor antigo fica sem a escolha, e trocar de modelo só mantém o esforço que o novo aceita', () => {
+  const options = [
+    { id: 'sonnet', label: 'Sonnet 5.6', name: 'Sonnet 5.6', latest: true, efforts: ['low', 'high'] },
+    { id: 'claude-haiku-4-5', label: 'Haiku 4.5', name: 'Haiku 4.5', latest: false, efforts: [] },
+  ];
+  expect(hasClaudeVersions(options)).toBe(true);
+  expect(hasClaudeVersions([{ id: 'haiku', label: 'Haiku' }])).toBe(false);
+  expect(hasClaudeVersions(undefined)).toBe(false);
+  expect(claudeModelPatch(options, 'sonnet', 'high')).toEqual({ model: 'sonnet' });
+  expect(claudeModelPatch(options, 'claude-haiku-4-5', 'high')).toEqual({ model: 'claude-haiku-4-5', effort: '' });
+  expect(claudeModelPatch(options, 'claude-haiku-4-5', null)).toEqual({ model: 'claude-haiku-4-5' });
+  expect(claudeModelOf(options, 'claude-opus-4-1')).toMatchObject({ name: 'Opus 4.1', latest: false });
 });
 
 it('confere a ativação, recusa o servidor antigo e envia a revisão correta ao salvar', async () => {

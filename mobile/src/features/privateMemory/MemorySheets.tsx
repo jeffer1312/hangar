@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Pressable, Text, TextInput, View, type KeyboardTypeOptions } from 'react-native';
+import { Pressable, ScrollView, Text, TextInput, View, type KeyboardTypeOptions } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet } from 'react-native-unistyles';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -20,32 +20,43 @@ export function useSheet<T>() {
   return { value: state?.value ?? null, open: !!state?.open, show, close, gone };
 }
 
-export type Choice = { id: string; title: string; subtitle?: string; selected: boolean; disabled?: boolean };
+/** `section`: opções seguidas com o mesmo título ficam juntas embaixo dele, e a folha passa a rolar. */
+export type Choice = { id: string; title: string; subtitle?: string; section?: string; selected: boolean; disabled?: boolean };
 
 /** Folha de escolha do mock (Modelo, Máquina que sonha): título e a lista com ✓ na escolhida. Escolher fecha. */
 export function ChoiceSheet({ open, title, options, onPick, onClose, onGone }: {
   open: boolean; title: string; options: readonly Choice[]; onPick: (id: string) => void; onClose: () => void; onGone: () => void;
 }) {
   const p = usePalette();
+  const sections = [...new Set(options.map((o) => o.section))];
+  const body = (
+    <View style={styles.body}>
+      <Text style={[styles.title, { color: p.ink }]} accessibilityRole="header">{title}</Text>
+      {sections.map((section) => (
+        <View key={section ?? ''} style={styles.section}>
+          {section ? <Text style={[styles.hint, { color: p.sub }]}>{section}</Text> : null}
+          <Group>
+            {options.filter((o) => o.section === section).map((o) => (
+              <Pressable key={o.id} disabled={o.disabled} accessibilityRole="radio" accessibilityLabel={o.title} accessibilityHint={o.subtitle}
+                accessibilityState={{ checked: o.selected, disabled: !!o.disabled }}
+                onPress={() => { haptic.selection(); onClose(); if (!o.selected) onPick(o.id); }}
+                style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.s2 }, o.disabled && styles.disabled]}>
+                <View style={styles.texts}>
+                  <Text style={[styles.rt, { color: p.ink }]}>{o.title}</Text>
+                  {o.subtitle ? <Text style={[styles.rd, { color: p.sub }]}>{o.subtitle}</Text> : null}
+                </View>
+                {o.selected ? <Icon name="Check" size={17} color={p.acc2} /> : null}
+              </Pressable>
+            ))}
+          </Group>
+        </View>
+      ))}
+    </View>
+  );
+  const scrolls = sections.length > 1;
   return (
-    <Sheet open={open} onDismiss={onGone}>
-      <View style={styles.body}>
-        <Text style={[styles.title, { color: p.ink }]} accessibilityRole="header">{title}</Text>
-        <Group>
-          {options.map((o) => (
-            <Pressable key={o.id} disabled={o.disabled} accessibilityRole="radio" accessibilityLabel={o.title} accessibilityHint={o.subtitle}
-              accessibilityState={{ checked: o.selected, disabled: !!o.disabled }}
-              onPress={() => { haptic.selection(); onClose(); if (!o.selected) onPick(o.id); }}
-              style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.s2 }, o.disabled && styles.disabled]}>
-              <View style={styles.texts}>
-                <Text style={[styles.rt, { color: p.ink }]}>{o.title}</Text>
-                {o.subtitle ? <Text style={[styles.rd, { color: p.sub }]}>{o.subtitle}</Text> : null}
-              </View>
-              {o.selected ? <Icon name="Check" size={17} color={p.acc2} /> : null}
-            </Pressable>
-          ))}
-        </Group>
-      </View>
+    <Sheet open={open} onDismiss={onGone} sizes={scrolls ? ['medium', 'large'] : undefined} scrollable={scrolls}>
+      {scrolls ? <ScrollView nestedScrollEnabled>{body}</ScrollView> : body}
     </Sheet>
   );
 }
@@ -85,6 +96,7 @@ export function InputSheet({ open, title, hint, value, placeholder, keyboardType
 const styles = StyleSheet.create((theme) => ({
   body: { paddingHorizontal: theme.base.space[4], paddingBottom: theme.base.space[8], gap: theme.base.space[2] },
   title: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, marginHorizontal: theme.base.space[0.5], marginBottom: theme.base.space[1] },
+  section: { gap: theme.base.space[1.5] },
   hint: { fontSize: theme.base.text.xs, lineHeight: 18, marginHorizontal: theme.base.space[0.5] },
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], minHeight: 48, paddingVertical: theme.base.space[3],
     paddingHorizontal: theme.base.space[3] },
