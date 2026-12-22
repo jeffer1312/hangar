@@ -3111,20 +3111,18 @@ fn the_terminal_command_stops_a_stuck_reconciliation_at_the_limit() {
     assert!(lines.iter().any(|e| e["evento"] == "conta.reconciliar.fim" && e["codigo"] == "limite"), "{lines:?}");
 }
 
-/// A reconciliação que falha recusa a abertura com o motivo dela, antes de qualquer pane.
+/// O que não deu para sincronizar na conta não impede abrir: a sessão nasce com o motivo nos avisos.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_failed_reconciliation_refuses_the_open_with_its_reason() {
+fn an_account_that_could_not_sync_everything_still_opens_and_says_why() {
     let (raw, _dir, _root) = run_contract_with("create_claude_terminal_hangar_account", |_| {}, |root| {
         std::fs::write(root.join("home/.claude/settings.json"), "{}").unwrap();
         std::fs::write(root.join("home/.claude-conta2/settings.json"), "[1]").unwrap();
     });
-    let body = &raw["steps"][0]["body"]["detail"];
-    let reason = "settings.json não é um objeto JSON — não dá pra espelhar pra conta";
-    assert_eq!((raw["steps"][0]["status"].clone(), body["code"].clone(), body["params"].clone()),
-        (json!(500), json!("erro_conta_reconciliacao_falhou"), json!({"nome_conta": "conta2", "erro": reason})), "{body}");
-    assert_eq!(body["msg"], format!("não consegui reconciliar a conta conta2: {reason}"));
-    assert!(!raw["subprocesses"].as_array().unwrap().iter().any(|p| p["argv"][0] == "new-session"), "nenhum pane");
+    let body = &raw["steps"][0]["body"];
+    assert_eq!(raw["steps"][0]["status"], 200, "{body}");
+    assert!(body["avisos"].as_array().unwrap().iter().any(|a| a.as_str().unwrap().contains("settings.json")), "{body}");
+    assert!(raw["subprocesses"].as_array().unwrap().iter().any(|p| p["argv"][0] == "new-session"), "o pane nasceu");
 }
 
 /// Conta do Hangar sem login: o Claude subiria mudo. A abertura recusa antes de qualquer pane.

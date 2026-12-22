@@ -48,11 +48,17 @@ pub(super) struct Layer {
     pub count: u64,
     #[serde(default)]
     pub unreadable: Vec<Unreadable>,
+    #[serde(default)]
+    pub refused: Vec<Refused>,
 }
 
 /// Nota que o servidor deixou fora da lista e da busca porque o arquivo não pôde ser lido.
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Unreadable { pub id: String }
+
+/// Versão de outra máquina que o servidor recusou; a nota pode abrir normal na versão de antes.
+#[derive(Clone, Debug, Deserialize)]
+pub(super) struct Refused { pub id: String, pub reason: String }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub(super) struct Team {
@@ -77,6 +83,8 @@ pub(super) struct Project {
     /// Vazio em servidor de antes.
     #[serde(default)]
     pub unreadable: Vec<Unreadable>,
+    #[serde(default)]
+    pub refused: Vec<Refused>,
 }
 
 /// Uma nota como a página mostra.
@@ -291,11 +299,13 @@ mod tests {
     fn the_server_replies_parse() {
         let places: Places = serde_json::from_value(json!({
             "layers": [{"id": "pessoal", "count": 3, "unreadable": [{"id": "notes/x", "reason": "no_header"}]}, {"id": "conhecimento", "count": 0}], "team": {"drafts": 1},
-            "projects": [{"id": "p1", "label": "hangar", "path": "/src/hangar", "dir": "/m/p1", "count": 318, "paused": false, "last_at": null}],
+            "projects": [{"id": "p1", "label": "hangar", "path": "/src/hangar", "dir": "/m/p1", "count": 318, "paused": false, "last_at": null,
+                "refused": [{"id": "notes/y", "reason": "taken"}]}],
             "storage_dir": "/m", "team_supported": true, "sync_supported": false,
         })).unwrap();
         assert_eq!((places.layers.len(), places.team.drafts, places.projects[0].count), (2, 1, 318));
         assert_eq!(places.layers[0].unreadable[0].id, "notes/x");
+        assert_eq!((places.projects[0].refused[0].id.as_str(), places.layers[0].refused.len()), ("notes/y", 0));
         assert!(places.layers[1].unreadable.is_empty() && places.projects[0].unreadable.is_empty());
         let semantic: Semantic = serde_json::from_value(json!({"state": "ready", "indexed": 5, "total": 7, "retry_at": "2030-01-02T03:00:00Z",
             "failing": ["app"]})).unwrap();

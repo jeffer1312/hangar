@@ -18,7 +18,8 @@ impl Hangar {
                     .on_click(cx.listener(|this, _, _, cx| this.load_week(cx)))));
         }
         let accounts = value["contas"].as_array().map(Vec::as_slice).unwrap_or_default();
-        if accounts.is_empty() { return state(empty_state(web("custos_limite_vazio"))); }
+        let unread = unread_accounts(value).map(hint_text);
+        if accounts.is_empty() { return state(div().flex().flex_col().child(empty_state(web("custos_limite_vazio"))).children(unread)); }
         let (summed, left) = machines(value);
         let viewing = self.costs.renewal.as_ref().map(|r| r.identity.clone());
         let motion = self.costs_motion(cx);
@@ -36,7 +37,8 @@ impl Hangar {
                 };
                 account_row(a, now, summed, motion, action, i == 0)
             }))
-            .when(!left.is_empty(), |el| el.child(hint_text(web_with("custos_limite_fora", &[("maquinas", left.join(", "))]))));
+            .when(!left.is_empty(), |el| el.child(hint_text(web_with("custos_limite_fora", &[("maquinas", left.join(", "))]))))
+            .children(unread);
         state(list)
     }
 }
@@ -270,12 +272,20 @@ pub(super) fn machines(value: &Value) -> (usize, Vec<String>) {
     let (mut summed, mut left) = (0, Vec::new());
     for m in value["maquinas"].as_array().into_iter().flatten() {
         let name = if m["local"].as_bool() == Some(true) { web("custos_limite_esta") } else { m["id"].as_str().unwrap_or_default().to_owned() };
+        let accounts: Vec<&str> = m["contas_fora"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         match m["estado"].as_str().unwrap_or_default() {
             "ok" => summed += 1,
+            _ if !accounts.is_empty() => left.push(format!("{name} ({})", web_with("custos_limite_estado_contas", &[("contas", accounts.join(", "))]))),
             state => left.push(format!("{name} ({})", web(&format!("custos_limite_estado_{state}")))),
         }
     }
     (summed, left)
+}
+
+/// As contas do servidor com login ilegível, que ficaram fora da soma.
+pub(super) fn unread_accounts(value: &Value) -> Option<String> {
+    let labels: Vec<&str> = value["contas_fora"].as_array().into_iter().flatten().filter_map(|a| a["label"].as_str()).collect();
+    (!labels.is_empty()).then(|| web_with("custos_limite_contas_fora", &[("contas", labels.join(", "))]))
 }
 
 /// O nome da conta no cartão; sem rótulo, o do provedor.
@@ -454,5 +464,20 @@ mod tests {
         assert_eq!(pace(10., 0., 1800., 1800., 7. * day), None);
         // Leitura velha com a previsão já vencida: nunca antes de agora.
         assert_eq!(pace(90., 0., 3. * day, 5. * day, 7. * day).and_then(|p| p.full), Some(5. * day));
+    }
+
+    #[test]
+    fn unread_accounts_are_named_and_the_rest_still_adds_up() {
+        let value = json!({
+            "maquinas": [{"id": "a", "estado": "ok", "local": true}, {"id": "b", "estado": "falhou", "contas_fora": ["Pessoal", "Trabalho"]}, {"id": "c", "estado": "falhou"}],
+            "contas_fora": [{"id": "codex:/x", "label": "Codex X", "provedor": "codex", "motivo": "login_ilegivel"}],
+        });
+        let (summed, left) = machines(&value);
+        assert_eq!((summed, left.len()), (1, 2));
+        assert!(left[0].starts_with("b (") && left[0].contains("Pessoal, Trabalho"), "{left:?}");
+        assert!(left[1].starts_with("c (") && !left[1].contains("Pessoal"), "{left:?}");
+        assert!(unread_accounts(&value).is_some_and(|text| text.contains("Codex X")));
+        // Servidor anterior não manda os campos.
+        assert_eq!(unread_accounts(&json!({"maquinas": []})), None);
     }
 }

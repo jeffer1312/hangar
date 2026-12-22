@@ -66,7 +66,9 @@ export async function importMachines(candidates: Server[]): Promise<MachineImpor
   // Revalida após a rede e conserva a ordem da lista, não a velocidade das respostas.
   await ensureHydrated();
   const confirmed = results.filter((server): server is Server => server !== null);
-  return { added: confirmed.length ? useServers.getState().appendImported(confirmed) : [], issues };
+  const added = confirmed.length ? useServers.getState().appendImported(confirmed) : [];
+  for (const server of added) useServers.getState().confirmAdded(server.id);
+  return { added, issues };
 }
 
 function shortHost(host: string | undefined): string {

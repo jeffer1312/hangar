@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { syncProblem, type MemorySync } from './memorySync';
-import { claudeModelOf, claudeModelPatch, hasClaudeVersions, memoryCorrection, memorySettings, memorySemanticDescription, memorySemanticFailing, memoryUnreadable, memoryClaudeSkipped, projectMemory } from './privateMemory';
+import { claudeModelOf, claudeModelPatch, hasClaudeVersions, memoryCorrection, memorySettings, memorySemanticDescription, memorySemanticFailing, memoryRefused, memoryUnreadable, memoryClaudeSkipped, projectMemory } from './privateMemory';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import { errorText } from './errosApi';
 import * as m from './paraglide/messages';
@@ -200,6 +200,13 @@ it('separa por conta o arquivo de mesmo nome; o rótulo do projeto só vale sem 
     `hangar/Regra (${m.memory_claude_skipped_destination_unreadable()})`].join(', ') }));
 });
 
+it('diz qual versão de outra máquina não entrou e por quê, e nada em servidor antigo', () => {
+  expect(memoryRefused(undefined)).toBeNull();
+  expect(memoryRefused([{ id: 'notes/a', reason: 'bad_content' }])).toBe(m.memory_refused_one({ notes: `notes/a (${m.memory_refused_bad_content()})` }));
+  const line = memoryRefused([{ id: 'notes/a', reason: 'not_a_file' }, { id: 'notes/b', reason: 'motivo_novo' }]);
+  expect(line).toBe(m.memory_refused_many({ n: 2, notes: `notes/a (${m.memory_refused_folder()}), notes/b (${m.memory_refused_other()})` }));
+});
+
 it('pede o estado da sincronização só no projeto aberto pela busca', async () => {
   const server = {id:'maquina', baseUrl:'https://memory.test', label:'Teste', token:'owner'};
   const scope = {session:'teste', lifecycle_id:'vida'};
@@ -237,6 +244,8 @@ it('mostra bloqueios reais durante a reconexão automática', () => {
   expect(syncProblem('gap')).toBeUndefined();
   expect(syncProblem('key')).toBe(m.memory_sync_key());
   expect(syncProblem('storage')).toBe(m.memory_sync_storage());
+  expect(syncProblem('refused')).toBe(m.memory_sync_refused());
+  expect(syncProblem('approval')).toBe(m.memory_sync_approval());
   expect(syncProblem('offline','capture')).toBe(m.memory_sync_capture());
   expect(syncProblem(null,'peer')).toBe(m.memory_sync_peer());
   expect(syncProblem(null)).toBeUndefined();

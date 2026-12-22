@@ -1612,6 +1612,9 @@
               {#if proxyNote}
                 <p class="hint" role={modelosCarregando ? 'status' : 'alert'}>{proxyNote}</p>
               {/if}
+              {#if selectedMotor.cliproxy_warning && !selectedMotor.cliproxy_error}
+                <p class="hint" role="alert">{selectedMotor.cliproxy_warning}</p>
+              {/if}
             </div>
           {/if}
           {#if contextAvailable && !conversaAlvo}

@@ -18,6 +18,8 @@ use zeroize::Zeroizing;
 
 use hangar_core::fs::{atomic_write, chmod, lock_exclusive, read_replaced};
 
+use crate::model::IntegrationConfig;
+
 pub const SECRET_KEY_LEN: usize = 32;
 pub const SECRETS_FORMAT_VERSION: u8 = 1;
 const NONCE_LEN: usize = 12;
@@ -219,6 +221,18 @@ impl SecretStore {
         let key = self.ensure_key_for_existing(&mut slot).await?;
         let mut doc = unseal_doc(&key, &bytes)?;
         Ok(doc.entries.remove(integration_id))
+    }
+
+    /// Os segredos de `config`. O cofre que não abre só derruba a integração ligada que depende dele.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`Self::get`], para a que depende dele.
+    pub async fn get_for(&self, config: &IntegrationConfig) -> Result<Option<IntegrationSecrets>, SecretStoreError> {
+        match self.get(&config.id).await {
+            Err(_) if !config.enabled || !config.uses_secrets() => Ok(None),
+            read => read,
+        }
     }
 
     /// Grava ou substitui os segredos de `integration_id`, inicializando a chave na primeira escrita.

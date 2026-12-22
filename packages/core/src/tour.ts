@@ -187,6 +187,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'whatsapp-numbers', anchor: 'settings-whatsapp-numbers', need: 'none', screen: 'settings' },
   // A Bancada de agentes é mais uma linha em Configurações › Agentes: quem já passou por lá não a nota.
   { id: 'bench', anchor: 'settings-bench', need: 'none', screen: 'settings' },
+  // O modo noite mora no ⋯ da inicial (no tablet, na lua da barra): ninguém procura ali o que faz as sessões seguirem sozinhas.
+  { id: 'night', anchor: 'home-night', need: 'none', screen: 'home' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

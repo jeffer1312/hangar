@@ -1256,6 +1256,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       {bindingBlocked ? <Text style={styles.error} accessibilityRole="alert">
         {engineConfig?.cliproxy_binding_error || engineConfig?.cliproxy_error || m.cliproxy_choose_connected_account()}
       </Text> : null}
+      {!retomavel && !bindingBlocked && engineConfig?.cliproxy_warning ? <Text style={styles.hint} accessibilityRole="alert">{engineConfig.cliproxy_warning}</Text> : null}
       {!retomavel && !bindingBlocked && erroModelos ? <Text style={styles.hint} accessibilityRole="alert">
         {boundAccount ? erroModelos : m.criar_abre_padrao({ erro: erroModelos } as any)}
       </Text> : null}

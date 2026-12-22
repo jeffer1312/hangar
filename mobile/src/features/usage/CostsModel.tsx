@@ -170,7 +170,9 @@ function useCostsState() {
     alerts: weekAccounts.filter((account) => account.pct >= WEEK_ALERT_PCT).length,
     cash: cashFormatter(usdBrl),
     machines: okMachines > 1 ? m.custos_limite_maquinas({ n: okMachines }) : m.custos_limite_maquina_uma(),
-    left: weekLoad.status === 'ok' ? weekLoad.data.maquinas.filter((item) => item.estado !== 'ok').map((item) => `${item.id} (${machineState(item.estado)})`) : [],
+    left: weekLoad.status === 'ok' ? weekLoad.data.maquinas.filter((item) => item.estado !== 'ok').map((item) => `${item.id} (${item.contas_fora?.length
+      ? m.custos_limite_estado_contas({ contas: item.contas_fora.join(', ') }) : machineState(item.estado)})`) : [],
+    leftAccounts: weekLoad.status === 'ok' ? (weekLoad.data.contas_fora ?? []).map((item) => item.label) : [],
     away: weekLoad.status === 'ok' ? weekLoad.data.comparar_fora ?? [] : [],
     retry: () => setWeekAttempt((n) => n + 1),
   };

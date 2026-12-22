@@ -1,7 +1,8 @@
 //! Persistência atômica do catálogo `<hangar_dir>/integrations/config.json`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -9,8 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use hangar_core::fs::{chmod, lock_file, read_replaced, replace};
+use hangar_core::warn_limit;
 
 use crate::model::{
     AuthConfig, IntegrationConfig, IntegrationShare, PermissionPolicy, Transport, ValidationError,
@@ -26,6 +29,8 @@ pub enum RegistryError {
     Validation(ValidationError),
     AlreadyExists(String),
     NotFound(String),
+    /// Só esta entrada do catálogo não se leu; as outras seguem valendo.
+    Unreadable { id: String, reason: String },
     Corrupted(String),
     Io(String),
 }
@@ -52,10 +57,54 @@ pub struct IntegrationRegistry {
     lock: Mutex<()>,
 }
 
-#[derive(Serialize, Deserialize)]
+/// Entrada do catálogo que não se leu (campo inválido, tipo de uma versão mais nova, `id` repetido): não funciona,
+/// aparece com o motivo e continua gravada como está.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnreadIntegration {
+    pub id: String,
+    pub name: String,
+    pub reason: String,
+    raw: Value,
+}
+
+#[derive(Default)]
 struct RegistryFile {
-    version: u32,
     integrations: Vec<IntegrationConfig>,
+    unread: Vec<UnreadIntegration>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct StoredFile {
+    version: u32,
+    integrations: Vec<Value>,
+}
+
+impl UnreadIntegration {
+    fn new(raw: Value, reason: String) -> Self {
+        // Sem `id` legível, um tirado do conteúdo deixa a pessoa apagar a entrada pela tela.
+        let id = raw["id"].as_str().filter(|id| !id.trim().is_empty()).map_or_else(
+            || {
+                let mut hasher = DefaultHasher::new();
+                raw.to_string().hash(&mut hasher);
+                format!("ilegivel-{:016x}", hasher.finish())
+            },
+            str::to_owned,
+        );
+        let name = raw["name"].as_str().filter(|name| !name.trim().is_empty()).unwrap_or(&id).to_owned();
+        Self { id, name, reason, raw }
+    }
+
+    /// O erro que responde por esta entrada.
+    pub fn error(&self) -> RegistryError {
+        RegistryError::Unreadable { id: self.id.clone(), reason: self.reason.clone() }
+    }
+}
+
+impl RegistryFile {
+    /// O `id` que está no arquivo mas não se leu não é "não encontrado": quem apaga o que sumiu apagaria o login dele.
+    fn unread_error(&self, id: &str) -> Option<RegistryError> {
+        self.unread.iter().find(|entry| entry.id == id).map(UnreadIntegration::error)
+    }
 }
 
 impl IntegrationRegistry {
@@ -72,19 +121,34 @@ impl IntegrationRegistry {
         &self.path
     }
 
-    /// Carrega todas as integrações cadastradas, ordenadas por `id`.
+    /// Carrega as integrações legíveis, ordenadas por `id`.
     ///
     /// # Errors
     ///
     /// Retorna [`RegistryError::Corrupted`] se `config.json` existir ilegível ou com versão
     /// desconhecida, ou [`RegistryError::Io`] em falhas de leitura do disco.
     pub fn load(&self) -> Result<Vec<IntegrationConfig>, RegistryError> {
+        Ok(self.load_with_unread()?.0)
+    }
+
+    /// As integrações legíveis e as entradas que não se leram, uma por `id`.
+    ///
+    /// # Errors
+    ///
+    /// Os de [`Self::load`].
+    pub fn load_with_unread(&self) -> Result<(Vec<IntegrationConfig>, Vec<UnreadIntegration>), RegistryError> {
+        let mut file = self.read_locked()?;
+        file.unread.sort_by(|left, right| left.id.cmp(&right.id));
+        file.unread.dedup_by(|right, left| left.id == right.id);
+        Ok((file.integrations, file.unread))
+    }
+
+    fn read_locked(&self) -> Result<RegistryFile, RegistryError> {
         let _guard = self
             .lock
             .lock()
             .map_err(|_| RegistryError::Io("trava interna indisponível".into()))?;
-        let file = self.read_unlocked()?;
-        Ok(file.integrations)
+        self.read_unlocked()
     }
 
     /// Lista as integrações cadastradas em ordem determinística por `id`.
@@ -100,10 +164,13 @@ impl IntegrationRegistry {
     ///
     /// # Errors
     ///
-    /// Propaga os erros de leitura ou corrupção de `config.json`.
+    /// Retorna [`RegistryError::Unreadable`] se a entrada existe mas não se leu, ou os erros de [`Self::load`].
     pub fn get(&self, id: &str) -> Result<Option<IntegrationConfig>, RegistryError> {
-        let integrations = self.load()?;
-        Ok(integrations.into_iter().find(|entry| entry.id == id))
+        let file = self.read_locked()?;
+        if let Some(error) = file.unread_error(id) {
+            return Err(error);
+        }
+        Ok(file.integrations.into_iter().find(|entry| entry.id == id))
     }
 
     /// Cadastra uma nova integração validada e persiste atomicamente em `config.json`.
@@ -116,6 +183,9 @@ impl IntegrationRegistry {
         config.normalize();
         config.validate_for_write(None)?;
         self.mutate(|file| {
+            if let Some(error) = file.unread_error(&config.id) {
+                return Err(error);
+            }
             if file.integrations.iter().any(|entry| entry.id == config.id) {
                 return Err(RegistryError::AlreadyExists(config.id.clone()));
             }
@@ -381,19 +451,20 @@ impl IntegrationRegistry {
         })
     }
 
-    /// Remove uma integração cadastrada pelo `id`.
+    /// Remove uma integração cadastrada pelo `id`, também a que não se leu: é a pessoa quem pede.
     ///
     /// # Errors
     ///
     /// Retorna [`RegistryError::NotFound`] se o `id` não existir, ou erros de corrupção/E/S.
-    pub fn delete(&self, id: &str) -> Result<IntegrationConfig, RegistryError> {
+    pub fn delete(&self, id: &str) -> Result<(), RegistryError> {
         self.mutate(|file| {
-            let index = file
-                .integrations
-                .iter()
-                .position(|entry| entry.id == id)
-                .ok_or_else(|| RegistryError::NotFound(id.to_owned()))?;
-            Ok((file.integrations.remove(index), true))
+            let before = file.integrations.len() + file.unread.len();
+            file.integrations.retain(|entry| entry.id != id);
+            file.unread.retain(|entry| entry.id != id);
+            if file.integrations.len() + file.unread.len() == before {
+                return Err(RegistryError::NotFound(id.to_owned()));
+            }
+            Ok(((), true))
         })
     }
 
@@ -401,31 +472,40 @@ impl IntegrationRegistry {
         let bytes = match read_replaced(&self.path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(RegistryFile {
-                    version: FORMAT_VERSION,
-                    integrations: Vec::new(),
-                });
+                return Ok(RegistryFile::default());
             }
             Err(error) => return Err(RegistryError::Io(format!("{:?}", error.kind()))),
         };
-        let mut file: RegistryFile = serde_json::from_slice(&bytes)
+        let stored: StoredFile = serde_json::from_slice(&bytes)
             .map_err(|error| RegistryError::Corrupted(format!("JSON inválido: {error}")))?;
-        if file.version != FORMAT_VERSION {
+        if stored.version != FORMAT_VERSION {
             return Err(RegistryError::Corrupted(format!(
                 "versão {} desconhecida",
-                file.version
+                stored.version
             )));
         }
-        let mut seen = HashSet::with_capacity(file.integrations.len());
-        for entry in &file.integrations {
-            entry.validate().map_err(|error| {
-                RegistryError::Corrupted(format!("integração '{}' inválida: {error}", entry.id))
-            })?;
-            if !seen.insert(entry.id.as_str()) {
-                return Err(RegistryError::Corrupted(format!(
-                    "id duplicado '{}' no catálogo",
-                    entry.id
-                )));
+        let mut ids: HashMap<String, usize> = HashMap::with_capacity(stored.integrations.len());
+        for id in stored.integrations.iter().filter_map(|raw| raw["id"].as_str()) {
+            *ids.entry(id.to_owned()).or_default() += 1;
+        }
+        let mut file = RegistryFile::default();
+        for raw in stored.integrations {
+            // O login é guardado por `id`: com dois iguais, não dá para saber de qual ele é.
+            let repeated = raw["id"].as_str().is_some_and(|id| ids[id] > 1);
+            let entry = if repeated {
+                Err("há mais de uma integração com este id".to_owned())
+            } else {
+                read_entry(&raw)
+            };
+            match entry {
+                Ok(entry) => file.integrations.push(entry),
+                Err(reason) => {
+                    let entry = UnreadIntegration::new(raw, reason);
+                    if warn_limit::allow(Some(&entry.id), "integrations_entry_unreadable") {
+                        tracing::warn!(code = "integrations_entry_unreadable", integration = %entry.id, reason = %entry.reason, "integração ilegível no catálogo; as outras seguem");
+                    }
+                    file.unread.push(entry);
+                }
             }
         }
         file.integrations
@@ -455,11 +535,19 @@ impl IntegrationRegistry {
 
         // Se o arquivo existir corrompido, falhamos antes de tocar nele para nunca apagar dados do usuário.
         let mut file = self.read_unlocked()?;
-        let (value, changed) = change(&mut file)?;
+        let (value, changed) = change(&mut file).map_err(|error| match &error {
+            RegistryError::NotFound(id) => file.unread_error(id).unwrap_or(error),
+            _ => error,
+        })?;
         if changed {
             file.integrations
                 .sort_by(|left, right| left.id.cmp(&right.id));
-            let bytes = serde_json::to_vec_pretty(&file)
+            // A que não se leu volta ao arquivo como estava: gravar outra integração não a apaga.
+            let read = file.integrations.iter().map(serde_json::to_value);
+            let bytes = read
+                .chain(file.unread.into_iter().map(|entry| Ok(entry.raw)))
+                .collect::<Result<Vec<Value>, serde_json::Error>>()
+                .and_then(|integrations| serde_json::to_vec_pretty(&StoredFile { version: FORMAT_VERSION, integrations }))
                 .map_err(|error| RegistryError::Io(format!("serialização: {error}")))?;
             write_private_atomic(&self.path, &bytes).map_err(|error| {
                 RegistryError::Io(format!("gravação atômica: {:?}", error.kind()))
@@ -478,6 +566,7 @@ impl fmt::Display for RegistryError {
             Self::Validation(error) => write!(f, "{error}"),
             Self::AlreadyExists(id) => write!(f, "integração '{id}' já existe"),
             Self::NotFound(id) => write!(f, "integração '{id}' não encontrada"),
+            Self::Unreadable { id, reason } => write!(f, "integração '{id}' ilegível no catálogo: {reason}"),
             Self::Corrupted(reason) => write!(f, "catálogo de integrações corrompido: {reason}"),
             Self::Io(reason) => write!(f, "erro de E/S no catálogo de integrações: {reason}"),
         }
@@ -490,6 +579,12 @@ impl From<ValidationError> for RegistryError {
     fn from(error: ValidationError) -> Self {
         Self::Validation(error)
     }
+}
+
+fn read_entry(raw: &Value) -> Result<IntegrationConfig, String> {
+    let entry = IntegrationConfig::deserialize(raw).map_err(|error| error.to_string())?;
+    entry.validate().map_err(|error| error.to_string())?;
+    Ok(entry)
 }
 
 /// Retorna `<hangar_dir>/integrations/config.json`.

@@ -304,6 +304,28 @@ describe('Git pela rota explícita', () => {
     if (tab === 'history') expect(el.textContent).toContain(m.native_git_no_commits());
   });
 
+  it('contador que falha vira só um aviso: arquivos, commit e branches seguem, e a releitura o tira', async () => {
+    let failing = true;
+    boundary.fetch.mockImplementation((url, init) => failing && String(url).includes('/git/log?n=1')
+      ? json({ detail: 'fixture-counter-offline' }, 503) : respond(url, init));
+    await render();
+    const alerts = el.querySelectorAll('[role="alert"]');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].textContent).toContain('fixture-counter-offline');
+    expect(button('a.ts')).toBeTruthy();
+    await fill(m.native_git_message(), 'fixture-commit');
+    expect(button(m.native_git_commit())!.disabled).toBe(false);
+    await click(m.native_git_commit());
+    expect(writes().map(([url]) => new URL(String(url)).pathname).some((path) => path.endsWith('/git/commit'))).toBe(true);
+    await click(m.git_aba_branches());
+    expect(button('main')).toBeTruthy();
+
+    failing = false;
+    await click(m.native_git_reload());
+    expect(el.querySelector('[role="alert"]')).toBeNull();
+    expect(el.textContent).toContain(m.native_git_ahead({ n: 2 }));
+  });
+
   it('não duplica a falha do repo com uma falha de histórico na releitura', async () => {
     await render(); await click(m.native_git_history());
     boundary.fetch.mockImplementation((url, init) => String(url).endsWith('/git/files') || String(url).includes('/git/log')

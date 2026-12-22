@@ -632,8 +632,8 @@ fn slack_page(integration: &str, text: &str) -> Result<Value, Error> {
 }
 
 async fn integrations(st: &AppState) -> Vec<Integration> {
-    let configs = match st.integrations.registry.list() {
-        Ok(configs) => configs,
+    let (configs, unread) = match st.integrations.registry.load_with_unread() {
+        Ok(lists) => lists,
         Err(error) => {
             tracing::warn!(code = "assistant_integrations_unreadable", "registro de integrações ilegível: {}", checked::map_registry_error(error));
             return featured(IntegrationState::Error, hangar_integrations::serves_preset);
@@ -664,6 +664,9 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
         }
     }
     out.extend(rest);
+    out.extend(unread.into_iter().map(|entry| Integration {
+        id: entry.id, name: entry.name, logo: None, status: IntegrationState::Error, readable: false, used: true,
+    }));
     out
 }
 

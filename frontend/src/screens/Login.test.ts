@@ -15,6 +15,7 @@ beforeEach(() => overwriteGetLocale(() => 'pt'));
 vi.mock('../lib/auth', () => ({
   addServerWithRollback: vi.fn(async () => ({ id: 'srv-x', succeeded: true })),
   getBaseUrl: vi.fn(() => ''),
+  unreadServers: vi.fn(() => []),
   validarPareamento: vi.fn(),
 }));
 vi.mock('@hangar/core', async (importOriginal) => ({
@@ -47,6 +48,16 @@ it('abandona o formulário sincronizado quando o servidor foi desativado após o
   await tick(); await tick();
   expect(t.el.querySelector('#base-url')).not.toBeNull();
   expect(t.el.querySelector('#sync-user')).toBeNull();
+  await unmount(t.comp);
+  t.el.remove();
+});
+
+it('diz qual máquina guardada não foi lida e segue oferecendo a entrada', async () => {
+  authMock.unreadServers.mockReturnValueOnce([{ label: 'VPS', field: 'token' }]);
+  const t = montar();
+  await tick();
+  expect(t.el.querySelector<HTMLElement>('[role="alert"]')?.innerText).toContain('VPS');
+  expect(t.el.querySelector('#base-url')).not.toBeNull();
   await unmount(t.comp);
   t.el.remove();
 });

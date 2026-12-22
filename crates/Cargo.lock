@@ -1246,6 +1246,7 @@ dependencies = [
  "chrono",
  "hangar-core",
  "hangar-delegation",
+ "hangar-night",
  "proptest",
  "regex",
  "reqwest",
@@ -1776,7 +1777,6 @@ dependencies = [
  "hangar-api",
  "hangar-core",
  "hangar-transcript",
- "regex",
  "serde",
  "serde_json",
  "sha1_smol",
@@ -2097,6 +2097,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-night"
+version = "0.1.0"
+dependencies = [
+ "hangar-api",
+ "hangar-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-notice-actions"
 version = "0.1.0"
 dependencies = [
@@ -2394,6 +2406,7 @@ dependencies = [
  "hangar-antigravity",
  "hangar-core",
  "hangar-delegation",
+ "hangar-night",
  "regex",
  "serde_json",
  "tempfile",
@@ -2616,6 +2629,7 @@ dependencies = [
  "hangar-mission",
  "hangar-mods",
  "hangar-nav-client",
+ "hangar-night",
  "hangar-notice-actions",
  "hangar-notice-ignores",
  "hangar-omp-sync",

@@ -97,6 +97,7 @@ export function EngineEditor({ keep, server, name, engine, names, onSaved, onClo
         setText(prev => ({ ...prev, base_url: url, api_key: '' }));
         setEnabled(prev => ({ ...prev, experimental_betas: true }));
         setProxyNotice(m.cliproxy_found({ url }));
+        setError(result.naming_error ?? '');
       } else if (result.error) {
         setError(result.base_url ? m.cliproxy_error({ url: result.base_url, erro: result.error }) : result.error);
       } else setProxyNotice(m.cliproxy_missing());

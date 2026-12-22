@@ -114,6 +114,52 @@ it('grava o provedor quando a pessoa o escolhe', async () => {
   expect(writes[0]).toMatchObject({ target: { kind: 'new', launch: { cwd: '/projeto', provider: 'claude' } } });
 });
 
+const failing = (...paths: string[]) => {
+  const answer = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    return paths.includes(path) ? json({ detail: `${path.slice(5)}-fora` }, 503) : answer(url, init);
+  });
+  return () => fetchMock.mockImplementation(answer);
+};
+const alerts = () => [...host.querySelectorAll('[role="alert"]')].map((node) => node.textContent ?? '').join('\n');
+
+it.each([
+  ['modelos', '/api/model-options', 'model-options-fora'],
+  ['contas', '/api/codex-contas', 'codex-contas-fora'],
+  ['agentes', '/api/providers', 'providers-fora'],
+])('a lista de %s que falha avisa e não impede salvar', async (_name, path, cause) => {
+  const recover = failing(path);
+  const launch = { cwd: '/projeto', provider: 'codex' as const, model: 'gravado' };
+  await mount({ ...task, target: { kind: 'new', launch, worktree: false } });
+  expect(alerts()).toContain(cause);
+  expect(save().disabled).toBe(false);
+  await act(async () => save().click());
+  expect(writes[0]).toMatchObject({ target: { kind: 'new', launch, worktree: false } });
+
+  recover();
+  await act(async () => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === m.scheduled_retry())!.click());
+  for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+  expect(alerts()).toBe('');
+});
+
+it('sem conseguir ler os agentes, salva sem fixar um: o servidor decide a cada execução', async () => {
+  failing('/api/providers');
+  await mount({ ...task, target: { kind: 'new', launch: { cwd: '/projeto' }, worktree: false } });
+  expect(alerts()).toContain('providers-fora');
+  await act(async () => save().click());
+  expect(writes).toHaveLength(1);
+  expect((writes[0].target as { launch: object }).launch).toEqual({ cwd: '/projeto' });
+});
+
+it('a lista de conversas que falha não impede salvar a tarefa que já tem destino', async () => {
+  failing('/api/sessions');
+  await mount();
+  expect(alerts()).toContain(m.scheduled_session());
+  await act(async () => save().click());
+  expect(writes[0]).toMatchObject({ target: { kind: 'session', name: 'destino', session_key: 'vida-original' } });
+});
+
 it('trocar de agente conserva a tarefa só de leitura', async () => {
   await mount({ ...task, target: { kind: 'new', launch: { cwd: '/projeto', provider: 'codex', model: 'gpt', read_only: true }, worktree: false } });
   const row = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label')?.startsWith(`${m.scheduled_agent()}:`))!;

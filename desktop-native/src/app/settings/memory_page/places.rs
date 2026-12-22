@@ -54,6 +54,26 @@ fn unreadable_line(notes: &[super::api::Unreadable]) -> Option<String> {
     Some(crate::i18n::tr_shared(key, &[("n", &n), ("notes", &names)]))
 }
 
+/// "A versão de outra máquina não entrou: notes/x (motivo)"; `None` sem nenhuma.
+fn refused_line(notes: &[super::api::Refused]) -> Option<String> {
+    if notes.is_empty() { return None; }
+    let mut names = notes.iter().take(3).map(|note| {
+        let reason = match note.reason.as_str() {
+            "bad_content" => "memory_refused_bad_content",
+            "bad_id" => "memory_refused_bad_id",
+            "taken" => "memory_refused_taken",
+            "folder" | "not_a_file" => "memory_refused_folder",
+            "io" => "memory_refused_io",
+            _ => "memory_refused_other",
+        };
+        format!("{} ({})", note.id, crate::i18n::tr_shared(reason, &[]))
+    }).collect::<Vec<_>>().join(", ");
+    if notes.len() > 3 { names.push('…'); }
+    let n = notes.len().to_string();
+    let key = if notes.len() == 1 { "memory_refused_one" } else { "memory_refused_many" };
+    Some(crate::i18n::tr_shared(key, &[("n", &n), ("notes", &names)]))
+}
+
 /// Um lugar da lista: nome, as linhas de baixo e a quantidade (ou o selo dos rascunhos) à direita.
 fn place_row(id: SharedString, name: String, sub: impl IntoIterator<Item = (String, bool)>, right: AnyElement, current: bool) -> Stateful<Div> {
     div().id(id).w_full().flex().items_center().gap(px(10.)).px(px(10.)).py(px(7.)).rounded(px(9.)).cursor_pointer()
@@ -62,7 +82,8 @@ fn place_row(id: SharedString, name: String, sub: impl IntoIterator<Item = (Stri
         .child(div().flex_1().min_w_0().flex().flex_col()
             .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).line_height(relative(1.25)).truncate().child(name))
             .children(sub.into_iter().map(|(text, path)| div().mt(px(1.)).text_size(px(if path { 10.5 } else { 11. })).line_height(relative(1.35))
-                .text_color(theme::faint()).truncate().when(path, |el| el.font_family(theme::MONO)).child(text))))
+                // Cortado no fim, o aviso de uma nota perderia justamente o motivo.
+                .text_color(theme::faint()).map(|el| if path { el.truncate().font_family(theme::MONO) } else { el.whitespace_normal() }).child(text))))
         .child(right)
 }
 
@@ -101,7 +122,8 @@ impl Hangar {
                 let key = PlaceKey::Project(project.id.clone());
                 let on = current.as_ref() == Some(&key);
                 // O caminho fica: é ele que separa dois projetos de mesmo nome.
-                let sub = [project.path.as_deref().map(|p| (home_short(p), true)), unreadable_line(&project.unreadable).map(|line| (line, false))]
+                let sub = [project.path.as_deref().map(|p| (home_short(p), true)), unreadable_line(&project.unreadable).map(|line| (line, false)),
+                    refused_line(&project.refused).map(|line| (line, false))]
                     .into_iter().flatten();
                 list = list.child(place_row(SharedString::from(format!("memory-place-{}", project.id)), project.label.clone(), sub,
                     count_label(project.count), on).on_click(pick(key)));
@@ -122,9 +144,11 @@ impl Hangar {
             ] {
                 let layer = places.layers.iter().find(|l| l.id == id);
                 let count = layer.map_or(0, |l| l.count);
-                let sub = layer.and_then(|l| unreadable_line(&l.unreadable)).unwrap_or_else(|| tr(sub));
+                let mut lines: Vec<(String, bool)> = layer.into_iter()
+                    .flat_map(|l| [unreadable_line(&l.unreadable), refused_line(&l.refused)]).flatten().map(|line| (line, false)).collect();
+                if lines.is_empty() { lines.push((tr(sub), false)); }
                 let on = current.as_ref() == Some(&key);
-                list = list.child(place_row(SharedString::from(format!("memory-place-{id}")), tr(name), Some((sub, false)), count_label(count), on)
+                list = list.child(place_row(SharedString::from(format!("memory-place-{id}")), tr(name), lines, count_label(count), on)
                     .on_click(pick(key)));
             }
             if places.team_supported {
@@ -169,11 +193,11 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{home_short, unreadable_line, visible_projects};
-    use super::super::api::{Project, Unreadable};
+    use super::{home_short, refused_line, unreadable_line, visible_projects};
+    use super::super::api::{Project, Refused, Unreadable};
 
     fn project(label: &str) -> Project {
-        Project { id: label.into(), label: label.into(), path: None, dir: String::new(), count: 0, unreadable: Vec::new() }
+        Project { id: label.into(), label: label.into(), path: None, dir: String::new(), count: 0, unreadable: Vec::new(), refused: Vec::new() }
     }
 
     #[test]
@@ -183,6 +207,17 @@ mod tests {
         assert!(line(&["notes/x"]).is_some_and(|text| text.contains("notes/x")));
         let many = line(&["a", "b", "c", "d"]).unwrap();
         assert!(many.contains('4') && many.contains("a, b, c…") && !many.contains("{n"), "{many}");
+    }
+
+    #[test]
+    fn a_refused_version_is_named_with_its_reason() {
+        let line = |reasons: &[&str]| refused_line(&reasons.iter().map(|reason| Refused { id: "notes/x".into(), reason: (*reason).into() }).collect::<Vec<_>>());
+        assert_eq!(line(&[]), None);
+        for reason in ["bad_content", "bad_id", "taken", "folder", "io", "motivo_novo"] {
+            let text = line(&[reason]).unwrap();
+            assert!(text.contains("notes/x (") && !text.contains("memory_refused") && !text.contains("{notes}"), "{text}");
+        }
+        assert!(line(&["io", "io"]).is_some_and(|text| text.contains('2')));
     }
 
     #[test]

@@ -469,6 +469,7 @@ export function CliproxyWizard({ server, names, onSaved, onClose }: {
           disabled={busy} onPress={() => void pick('claude')} />
         {busy ? <Text style={[styles.muted, { color: c.muted }]} accessibilityLiveRegion="polite">{m.mobile_cliproxy_wizard_starting_login()}</Text> : null}
         {stage.error ? <ErrorBox text={stage.error} /> : null}
+        {info?.naming_error ? <ErrorBox text={info.naming_error} /> : null}
       </>;
       case 'key': return <>
         <Text style={[styles.lead, { color: c.text }]}>{m.mobile_cliproxy_wizard_key_needed()}</Text>
@@ -537,6 +538,7 @@ export function CliproxyWizard({ server, names, onSaved, onClose }: {
             </View> : <>
               <Text style={[styles.muted, { color: c.muted }]}>{stage.account.provider === 'codex' && !accountPrefix(info, stage.account)
                 ? m.cliproxy_account_needs_prefix() : m.mobile_cliproxy_wizard_models_empty()}</Text>
+              {info?.naming_error ? <ErrorBox text={info.naming_error} /> : null}
               <Button label={m.mobile_cliproxy_wizard_models_reload()} disabled={busy} onPress={() => void reloadModels(stage.account)} />
             </>}
             <Text style={[styles.muted, { color: c.muted }]}>{m.mobile_cliproxy_wizard_model_desc()}</Text>

@@ -606,6 +606,9 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
         text,
     )
     .await;
+    let night_rule = crate::night::rule_for(&st.accounts.env.home, &target.key, name, &target.provider, text).await;
+    let night_over = night_rule.as_deref() == Some(hangar_night::ENDED);
+    let effective_text = night_rule.map_or_else(|| effective_text.clone(), |rule| format!("{effective_text}\n\n{rule}"));
     let params = Params { text, steer, terminal: target.terminal, codex: target.provider == "codex", kimi: tui_queue(&target.provider, target.terminal), operation_id: &operation_id };
     let mut payload = json!({"text": effective_text, "pre_transcript": false});
     if conversation { payload["conversation"] = json!(true); }
@@ -626,6 +629,8 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
     let inline_steer_attempted = sent_raw.as_ref().is_ok_and(|reply| reply.disposition == Disposition::Deferred && reply.payload["steer_attempted"] == true);
     let (sent, diary) = classify(&params, &sent_raw);
     report(st, name, diary);
+    // O reenvio leva o aviso de novo.
+    if night_over && !delivery_uncertain && !matches!(sent, Sent::Done { .. }) { crate::night::told(&st.accounts.env.home, &target.key).await; }
     let (mut steered, mut unconfirmed) = (inline_steered, false);
     if !inline_steered && !inline_steer_attempted && wants_steer_queue(&params, &sent) {
         let mut payload = json!({"entry_id": operation_id});
@@ -686,6 +691,12 @@ fn is_automatic_child_return(headers: &HeaderMap, conversation: bool) -> bool {
     conversation || headers.get("x-hangar-child-return").is_some_and(|v| v == "1")
 }
 
+/// Quem precisa saber que o dono escreveu na sessão.
+async fn owner_wrote(st: &Arc<AppState>, name: &str, text: &str, sent_at: f64) {
+    crate::night::owner_wrote(st, name, text);
+    crate::auto_continue::owner_wrote(st, name, text, sent_at).await;
+}
+
 /// No Claude, o ator terminal conduz o `/clear`; no Codex, ele é controle de conversa nova.
 pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (owner, counted) = writer(&req);
@@ -706,7 +717,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         let sent = clear_antigravity_headless_sent(&ctx.st, &ctx.name, &ctx.target, &text).await;
         let mut result = antigravity_clear_answer(&sent);
         if wants_conversation && result.0.is_success() { result.1["conversation"] = json!(false); }
-        if owner && result.0.is_success() { crate::auto_continue::owner_wrote(&st, &ctx.name, &text, sent_at).await; }
+        if owner && result.0.is_success() { owner_wrote(&st, &ctx.name, &text, sent_at).await; }
         crate::diag::record(crate::diag::diary_dir(), vec![received_line(&ctx.name, ctx.headers(), peer, &text, steer, &result)], "mensagem recebida");
         return answer(&ctx, result);
     }
@@ -773,7 +784,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         tracing::info!(target: "delivery_timing", session=%ctx.name, outcome, "decisão de entrega aplicada");
         result.1["timing_note"] = json!(outcome);
     }
-    if owner && result.0.is_success() { crate::auto_continue::owner_wrote(&st, &ctx.name, &text, sent_at).await; }
+    if owner && result.0.is_success() { owner_wrote(&st, &ctx.name, &text, sent_at).await; }
     if result.0.is_success() && let Some(commit) = rules_commit { commit.confirm(); }
     crate::diag::record(crate::diag::diary_dir(), vec![received_line(&ctx.name, ctx.headers(), peer, &text, steer, &result)], "mensagem recebida");
     answer(&ctx, result)
@@ -1225,6 +1236,14 @@ async fn queue_bound_input(st:&AppState,runtime:&crate::runtime::gateway::Runtim
 pub async fn write_input(st: &AppState, name: &str, text: &str, steer: bool) -> (StatusCode, Value) {
     let delivery = if steer { Delivery::Steer } else { Delivery::Queue };
     write_input_entry(st, name, text, delivery).await.0
+}
+
+/// O texto automático do servidor pelo `/input`. `Ok(true)`: entregue; `Ok(false)`: na fila da sessão.
+pub(crate) async fn send_text(st: &AppState, name: &str, text: &str) -> Result<bool, String> {
+    let message = MessageContext::session_automation(st, name);
+    let (status, reply) = message.scope(write_input(st, name, text, false)).await;
+    if status.is_success() { return Ok(reply["delivered"] == true); }
+    Err(reply["detail"]["code"].as_str().unwrap_or("automatic_send_refused").to_owned())
 }
 
 enum Delivery { Queue, Steer, Conversation }

@@ -247,6 +247,9 @@ pub struct CentralWidgetsResponse {
     /// Indica se os widgets nativos já tiveram sua visibilidade migrada do cliente para `hidden_widgets` por perfil.
     #[serde(default)]
     pub native_visibility_migrated: bool,
+    /// Por que a configuração gravada não se leu: a tela está no padrão e nada do que mudar se grava.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_error: Option<String>,
 }
 
 /// Corpo de `PUT /api/central/config`.

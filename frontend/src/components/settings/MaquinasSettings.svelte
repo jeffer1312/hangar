@@ -1,6 +1,6 @@
 <script lang="ts">
   import { listAllServers, getActiveId, renameServer, updateServer, removeServer, addServer, setServerDisabled,
-           onServersChanged, snapshotRemocao, removalStillMatches } from '../../lib/auth';
+           onServersChanged, snapshotRemocao, removalStillMatches, unreadServers } from '../../lib/auth';
   import { checkPeer, descobrirMaquinas, getIdentificador, setIdentificador, listarPeers, removerPeerDoisLados, tokenDoPeer,
            setPeerEnabled, type MaquinaDescoberta, type PeerView } from '../../lib/peers';
   import { registrarPeerDoisLados, type LadoState } from '../../lib/registrarPeerDoisLados';
@@ -67,6 +67,10 @@
   const servers = $derived.by(() => {
     serverVersion;   // dependência explícita do contador (listAllServers não é reativo)
     return listAllServers().filter((s) => !s.invite);
+  });
+  const unreadMachines = $derived.by(() => {
+    serverVersion;
+    return unreadServers();
   });
   // Convites moram fora das máquinas: não têm identificador, peer, alcance nem atualização.
   const convites = $derived.by(() => {
@@ -951,6 +955,7 @@
   {#if mobileView}<button type="button" class="sv-btn" onclick={openHangarApp}>{m.machine_import_open_app()}</button>{/if}
 </div>
 {#if importError}<p class="id-erro" role="alert">{importError}</p>{/if}
+{#each unreadMachines as unread}<p class="ss-aviso" role="status">{m.servers_warning_server_unread(unread)}</p>{/each}
 {#if avisoRemocao}<p class="ss-aviso" role="status">{avisoRemocao}</p>{/if}
 {#if logoutMsg}<p class="ss-aviso" role="status">{logoutMsg}</p>{/if}
 

@@ -2155,6 +2155,23 @@ describe('CreateSessionSheet Codex', () => {
     root.unmount();
   });
 
+  it('conta do CLIProxy que não se leu vira aviso e não impede criar', async () => {
+    const bound = { account: 'pro', plan: 'pro', email: 'pro@example.test', label: 'pro', credential_id: 'codex:/test/pro' };
+    calls.engines.mockResolvedValue({ motores: { local: { label: 'Motor local', model: 'sol', cliproxy_warning: 'credential-unread',
+      cliproxy_binding: 'linked-account', cliproxy_bound_account: bound, cliproxy_accounts: [bound],
+    } } });
+    calls.models.mockResolvedValue({ kind: 'engine', reduced: false, models: [{ id: 'sol', name: 'Sol' }] });
+    const { container, root } = await renderSheet(false, false);
+    await openOptions(container);
+    await act(async () => button(container, 'criar_claude_sua_conta')!.click());
+    await act(async () => button(container, 'Motor local')!.click());
+    expect(container.textContent).toContain('credential-unread');
+    await closePanel(container, 'composer_session_settings');
+    await send(container);
+    expect(calls.create.mock.calls[0][1]).toMatchObject({ engine_account: 'pro' });
+    root.unmount();
+  });
+
   it.each(['priority', 'default'])('Fast %s não vaza ao trocar para modelo sem suporte ou outro provider', async (tier) => {
     calls.providers.mockResolvedValue({ codex: { disponivel: true, default: true } });
     calls.models.mockResolvedValue({ kind: 'codex', reduced: false, models: [

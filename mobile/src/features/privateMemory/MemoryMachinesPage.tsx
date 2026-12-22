@@ -1,6 +1,6 @@
 import { Alert, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { syncProblem, type MemoryLink, type SyncCommand } from '@hangar/core';
+import { syncLeftOut, syncProblem, type MemoryLink, type SyncCommand } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { Sheet } from '../../ui/Sheet';
@@ -65,7 +65,7 @@ function Machines({ sync: { state, busy, send, reload }, labelOf }: { sync: Retu
           right={<Value tone="ok" text={m.mobile_memory_machine_ok()} />} /> : null}
         {sync.links.map((link) => {
           const s = linkState(link);
-          return <Row key={link.card} icon="Monitor" title={labelOf(link.peer)} chevron
+          return <Row key={link.card} icon="Monitor" title={labelOf(link.peer)} label={`${labelOf(link.peer)}. ${s.text}`} chevron
             description={link.problem === 'offline' ? m.mobile_memory_machine_offline() : link.peer}
             right={<Value tone={s.tone} text={s.text} />} onPress={() => sheet.show(link.card)} />;
         })}
@@ -92,11 +92,13 @@ function LinkSheet({ link, peers, busy, labelOf, send }: {
   const local = { peer, local_card: card };
   const routes: (string | null)[] = [null, ...peers.filter((machine) => machine !== peer)];
   const problem = syncProblem(link.problem, link.blocked);
+  const leftOut = approved ? syncLeftOut(link) : null;
   return (
     <View style={styles.body}>
       <Text style={[styles.title, { color: p.ink }]} accessibilityRole="header">{labelOf(peer)}</Text>
-      <Text style={[styles.text, { color: p.sub }]}>{approved ? m.memory_sync_active() : m.memory_sync_waiting()}</Text>
+      {link.problem !== 'approval' ? <Text style={[styles.text, { color: p.sub }]}>{approved ? m.memory_sync_active() : m.memory_sync_waiting()}</Text> : null}
       {problem ? <Text selectable style={[styles.text, { color: p.danger }]} accessibilityRole="alert">{problem}</Text> : null}
+      {leftOut ? <Text selectable style={[styles.text, { color: p.danger }]}>{leftOut}</Text> : null}
       {approved ? <Group>
         <Row title={m.memory_sync_progress(link)} description={m.memory_sync_delivery(link)} />
         {!link.blocked ? <Row icon="RefreshCw" accent title={m.memory_sync_retry()} description={m.memory_sync_retry_hint()} disabled={busy}
