@@ -85,10 +85,10 @@ impl LostCost {
         self.usd.is_none() || self.partial
     }
 
-    /// Sem o valor inteiro, conta o previsto, nunca menos do que já se leu.
+    /// Sem o valor inteiro, conta o previsto. O que já se leu e passou do previsto segue como parte do gasto.
     fn assume(&mut self, forecast: Option<f64>) {
-        if let Some(forecast) = forecast {
-            self.usd = Some(self.usd.map_or(forecast, |known| known.max(forecast)));
+        if let Some(forecast) = forecast.filter(|forecast| self.usd.is_none_or(|known| known < *forecast)) {
+            self.usd = Some(forecast);
             self.source = "estimate".to_owned();
             self.partial = false;
         }
@@ -114,12 +114,12 @@ pub(crate) struct RunState {
     /// Parou pelo teto: Continuar pede um teto maior.
     #[serde(default)]
     pub capped: bool,
-    /// O Continuar veio com limite novo: aceita os gastos sem valor que a retomada encontrar.
+    /// As execuções sem valor em US$ que a parada pelo teto mostrou: Continuar com um limite novo as aceita.
     #[serde(default)]
-    pub accepts_unpriced: bool,
-    /// Quantos gastos sem valor já foram aceitos; um a mais para a fila de novo.
+    pub offered_unpriced: BTreeSet<String>,
+    /// As já aceitas; outra sem valor para a fila de novo.
     #[serde(default)]
-    pub accepted_unpriced: usize,
+    pub accepted_unpriced: BTreeSet<String>,
     #[serde(default)]
     pub paused: Vec<Paused>,
     #[serde(default)]
@@ -767,7 +767,9 @@ impl Service {
         let mut state = saved.unwrap_or_default();
         // Continuar tenta todos de novo; o pausado que ainda não inicia volta a pausar.
         state.paused.clear();
-        state.accepts_unpriced = max_usd.is_some();
+        if max_usd.is_some() {
+            state.accepted_unpriced.append(&mut state.offered_unpriced);
+        }
         self.relaunch(run_id, state).await
     }
 
@@ -776,6 +778,7 @@ impl Service {
         state.state = Phase::Running;
         state.error = None;
         state.capped = false;
+        state.offered_unpriced.clear();
         state.auto_resumes = 0;
         state.recorded_at_resume = None;
         let before = load_state(&self.root, run_id).map_err(ServiceError::Io)?;
@@ -1015,16 +1018,16 @@ impl Service {
 
     async fn drive(self: Arc<Self>, run_id: String, kind: Kind, cancel_rx: watch::Receiver<bool>, control: Arc<Control>) {
         let Some(launcher) = self.launcher.get().cloned() else {
-            return self.finish(&run_id, Phase::Interrupted, Some("sem como abrir sessões".to_owned()), false).await;
+            return self.finish(&run_id, Phase::Interrupted, Some("sem como abrir sessões".to_owned()), None).await;
         };
         let setup = self.setup();
         let prepared = match kind {
             Kind::New { allocated, selection, run } => {
-                start::prepare(&setup, allocated, selection, &run).await.map(|(plan, lock)| (plan, lock, BTreeSet::new())).map_err(|message| (message, false))
+                start::prepare(&setup, allocated, selection, &run).await.map(|(plan, lock)| (plan, lock, BTreeSet::new())).map_err(CapStop::plain)
             }
             Kind::Resume => match launcher.resume(setup, run_id.clone()).await {
                 Ok(resumed) => self.budget(&run_id, resumed).await,
-                Err(message) => Err((self.close_orphans(&run_id, format!("a retomada falhou: {message}")).await, false)),
+                Err(message) => Err(CapStop::plain(self.close_orphans(&run_id, format!("a retomada falhou: {message}")).await)),
             },
             Kind::Cleanup => {
                 let error = match launcher.resume(setup, run_id.clone()).await {
@@ -1033,12 +1036,12 @@ impl Service {
                     Ok(_) => None,
                     Err(message) => Some(self.close_orphans(&run_id, format!("a retomada que fecha as sobras falhou: {message}")).await),
                 };
-                return self.finish(&run_id, Phase::Stopped, error, false).await;
+                return self.finish(&run_id, Phase::Stopped, error, None).await;
             }
         };
         let (plan, lock, skip) = match prepared {
             Ok(prepared) => prepared,
-            Err((message, capped)) => return self.finish(&run_id, Phase::Interrupted, Some(message), capped).await,
+            Err(stop) => return self.finish(&run_id, Phase::Interrupted, Some(stop.reason), stop.accepts).await,
         };
         let stop = cancel_rx.clone();
         let mut wait = cancel_rx;
@@ -1072,21 +1075,21 @@ impl Service {
         }
         let stopped = *stop.borrow();
         let (phase, error, capped) = match outcome {
-            Err(error) => (Phase::Interrupted, Some(format!("events.jsonl: {error}")), false),
+            Err(error) => (Phase::Interrupted, Some(format!("events.jsonl: {error}")), None),
             Ok(summary) => {
                 let left_open = (!summary.left_open.is_empty()).then(|| format!("sessões que não fecharam: {}", summary.left_open.join(", ")));
                 let missing = missing_count(&self.root, &run_id, &control.board().dropped);
                 if summary.interrupted && stopped {
-                    (Phase::Stopped, left_open, false)
+                    (Phase::Stopped, left_open, None)
                 } else if summary.interrupted {
-                    (Phase::Interrupted, Some("a rodada foi interrompida".to_owned()), false)
+                    (Phase::Interrupted, Some("a rodada foi interrompida".to_owned()), None)
                 } else if let Some(stop) = summary.capped {
-                    (Phase::Interrupted, Some([Some(stop.reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), stop.raisable)
+                    (Phase::Interrupted, Some([Some(stop.reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), stop.accepts)
                 } else if missing == Ok(0) {
-                    (Phase::Done, left_open, false)
+                    (Phase::Done, left_open, None)
                 } else {
                     let reason = missing.map_or_else(|error| error, |missing| unfinished_reason(&self.root, &run_id, &summary.paused, missing));
-                    (Phase::Interrupted, Some([Some(reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), false)
+                    (Phase::Interrupted, Some([Some(reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), None)
                 }
             }
         };
@@ -1095,17 +1098,13 @@ impl Service {
 
     /// Antes de retomar: o gasto das tentativas cortadas no meio entra na conta, e a rodada que já passou do teto (ou
     /// passaria com o que falta) não continua.
-    /// O erro volta com `true` quando é o teto que barra: Continuar pede um maior.
-    async fn budget(&self, run_id: &str, resumed: Resumed) -> Result<(Arc<Plan>, RunLock, BTreeSet<String>), (String, bool)> {
+    async fn budget(&self, run_id: &str, resumed: Resumed) -> Result<(Arc<Plan>, RunLock, BTreeSet<String>), CapStop> {
         let Resumed { plan, lock, skip, .. } = resumed;
-        let mut state = self.account_lost(run_id, plan.clone()).await.map_err(|error| (error, false))?;
-        if state.accepts_unpriced {
-            state = self.accept_unpriced(run_id, state.lost).await.map_err(|error| (error, false))?;
-        }
+        let state = self.account_lost(run_id, plan.clone()).await.map_err(CapStop::plain)?;
         let (root, id, checked, pricing) = (self.root.clone(), run_id.to_owned(), plan.clone(), self.pricing());
         let (refusal, skip) = tokio::task::spawn_blocking(move || (over_budget(&root, &id, &checked, &state, &skip, &pricing), skip))
             .await
-            .map_err(|error| (error.to_string(), false))?;
+            .map_err(|error| CapStop::plain(error.to_string()))?;
         if let Some(refusal) = refusal {
             return Err(refusal);
         }
@@ -1124,18 +1123,8 @@ impl Service {
         Ok(state)
     }
 
-    /// Aceita os gastos sem valor que a rodada tem agora, já com os das tentativas cortadas em `lost`.
-    async fn accept_unpriced(&self, run_id: &str, lost: Vec<LostCost>) -> Result<RunState, String> {
-        let (root, id, pricing) = (self.root.clone(), run_id.to_owned(), self.pricing());
-        let (_, unpriced) = tokio::task::spawn_blocking(move || spent(&root, &id, &lost, &pricing)).await.map_err(|error| error.to_string())??;
-        let _gate = self.gate.lock().await;
-        let mut state = load_state(&self.root, run_id)?.unwrap_or_default();
-        (state.accepts_unpriced, state.accepted_unpriced) = (false, unpriced);
-        write_state(&self.root, run_id, &state)?;
-        Ok(state)
-    }
-
-    async fn finish(&self, run_id: &str, phase: Phase, error: Option<String>, capped: bool) {
+    /// `capped`: a parada que um limite novo resolve, com as execuções sem valor que ele aceita.
+    async fn finish(&self, run_id: &str, phase: Phase, error: Option<String>, capped: Option<BTreeSet<String>>) {
         let _gate = self.gate.lock().await;
         let board = locked(&self.active).as_ref().filter(|active| active.run_id == run_id).map(|active| active.control.board());
         // O fim que não grava é anunciado como o que o disco mostra: interrompida, com Continuar.
@@ -1144,7 +1133,8 @@ impl Service {
                 let mut state = saved.unwrap_or_default();
                 state.state = phase;
                 state.error = error;
-                state.capped = capped;
+                state.capped = capped.is_some();
+                state.offered_unpriced = capped.unwrap_or_default();
                 if let Some(board) = board {
                     (state.paused, state.dropped) = (board.paused, board.dropped);
                 }
@@ -1613,14 +1603,30 @@ fn lost_attempts(root: &Path, run_id: &str, plan: &Plan, known: &[LostCost]) -> 
     out
 }
 
-/// O gasto registrado mais o das tentativas cortadas, e quantas gastaram sem preço.
-fn spent(root: &Path, run_id: &str, lost: &[LostCost], pricing: &Pricing) -> Result<(f64, usize), String> {
-    let (_, execs, _) = report::load(&view::run_dir(root, run_id))?;
-    let costs: Vec<report::ExecCost> = execs.iter().map(|exec| report::exec_cost(exec, pricing)).collect();
-    let recorded: f64 = costs.iter().filter_map(|cost| cost.usd).sum();
-    let unpriced = costs.iter().filter(|cost| cost.unpriced()).count()
-        + lost.iter().filter(|lost| lost.unpriced()).count();
+/// O gasto registrado mais o das tentativas cortadas, e as execuções que gastaram sem valor em US$.
+fn spent(root: &Path, run_id: &str, lost: &[LostCost], pricing: &Pricing) -> Result<(f64, BTreeSet<String>), String> {
+    let (run, execs, _) = report::load(&view::run_dir(root, run_id))?;
+    let costs: BTreeMap<String, report::ExecCost> =
+        view::records(&run, execs).into_iter().map(|(id, exec)| (id, report::exec_cost(&exec, pricing))).collect();
+    let recorded: f64 = costs.values().filter_map(|cost| cost.usd).sum();
+    let unpriced = costs.iter().filter(|(_, cost)| cost.unpriced()).map(|(id, _)| id.clone())
+        .chain(lost.iter().filter(|lost| lost.unpriced()).map(|lost| lost.exec_id.clone()))
+        .collect();
     Ok((recorded + lost.iter().filter_map(|lost| lost.usd).sum::<f64>(), unpriced))
+}
+
+/// Tira de `unpriced` as que a rodada já aceitou rodar ou deixar sem valor.
+fn refused(mut unpriced: BTreeSet<String>, accepted: &BTreeSet<String>, run: &Value) -> BTreeSet<String> {
+    if run["estimate"]["allow_unestimated"] == true {
+        unpriced.clear();
+    }
+    unpriced.retain(|id| !accepted.contains(id));
+    unpriced
+}
+
+/// O trecho que a parada pelo gasto ganha quando também há execução sem valor.
+fn also_unpriced(refused: &BTreeSet<String>) -> String {
+    if refused.is_empty() { String::new() } else { format!("; mais {} execução(ões) sem valor em US$, {ACCEPTS_UNPRICED}", refused.len()) }
 }
 
 /// O previsto de uma execução, pelo histórico das outras rodadas.
@@ -1630,11 +1636,10 @@ fn estimated(plan: &Plan, exec: &runner::Exec, history: &[estimate::Past]) -> Op
 }
 
 fn unread_spend(error: &str) -> CapStop {
-    CapStop { reason: format!("o gasto da rodada não leu ({error}); com teto, nenhuma execução nova abre"), raisable: false }
+    CapStop::plain(format!("o gasto da rodada não leu ({error}); com teto, nenhuma execução nova abre"))
 }
 
-/// O que o Continuar com teto novo aceita: quem decide já viu que parte do gasto não tem valor.
-const ACCEPTS_UNPRICED: &str = "Continuar com um limite novo aceita o gasto sem valor";
+const ACCEPTS_UNPRICED: &str = "que Continuar com um limite novo aceita";
 
 /// Durante a rodada, antes de abrir cada execução: o motivo de parar a fila quando o gasto já chegou ao teto ou não dá
 /// para conferir. A partida que falhou sem valor conta pelo `forecast` dela, como na retomada.
@@ -1644,27 +1649,26 @@ pub(crate) fn cap_reached(root: &Path, run_id: &str, pricing: &Pricing, extra: &
         Err(error) => return Some(unread_spend(&error)),
     };
     let max = run["estimate"]["max_usd"].as_f64()?;
-    let state = read_state(root, run_id).unwrap_or_default();
-    let refuses = |unpriced: usize| unpriced > state.accepted_unpriced && !run["estimate"]["allow_unestimated"].as_bool().unwrap_or(false);
-    let mut lost = state.lost;
+    let RunState { mut lost, accepted_unpriced: accepted, .. } = read_state(root, run_id).unwrap_or_default();
     merge_lost(&mut lost, extra.iter().cloned());
     let mut lost = with_failed_starts(lost, &view::read_exec_events(&view::run_dir(root, run_id).join("events.jsonl")));
     for lost in lost.iter_mut().filter(|lost| lost.unpriced()) {
         let forecast = forecast(&lost.exec_id);
         lost.assume(forecast);
     }
-    let raisable = |reason: String| Some(CapStop { reason, raisable: true });
-    match spent(root, run_id, &lost, pricing) {
-        Ok((spent, unpriced)) if spent >= max => {
-            let more = if refuses(unpriced) { format!(", mais {unpriced} execução(ões) sem valor em US$; {ACCEPTS_UNPRICED}") } else { String::new() };
-            raisable(format!("teto de {} atingido ({} gastos até aqui){more}", report::usd(max), report::usd(spent)))
-        }
-        Ok((_, unpriced)) if refuses(unpriced) => {
-            raisable(format!("{unpriced} execução(ões) gastaram sem valor em US$ e o teto de {} não confere; {ACCEPTS_UNPRICED}", report::usd(max)))
-        }
-        Ok(_) => None,
-        Err(error) => Some(unread_spend(&error)),
-    }
+    let (spent, unpriced) = match spent(root, run_id, &lost, pricing) {
+        Ok(found) => found,
+        Err(error) => return Some(unread_spend(&error)),
+    };
+    let refused = refused(unpriced, &accepted, &run);
+    let reason = if spent >= max {
+        format!("teto de {} atingido ({} gastos até aqui){}", report::usd(max), report::usd(spent), also_unpriced(&refused))
+    } else if refused.is_empty() {
+        return None;
+    } else {
+        format!("o teto de {} não confere: {} execução(ões) gastaram sem valor em US$, {ACCEPTS_UNPRICED}", report::usd(max), refused.len())
+    };
+    Some(CapStop { reason, accepts: Some(refused) })
 }
 
 /// O teto novo do Continuar, no `run.json` que a retomada e o runner leem.
@@ -1676,58 +1680,51 @@ fn set_max_usd(root: &Path, run_id: &str, max: f64) -> Result<(), String> {
     hangar_core::fs::atomic_write(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// O motivo de não continuar, com o teto do `run.json`; `true` quando um teto maior resolveria.
-fn over_budget(root: &Path, run_id: &str, plan: &Plan, state: &RunState, skip: &BTreeSet<String>, pricing: &Pricing) -> Option<(String, bool)> {
-    let unreadable = |error: String| Some((format!("o gasto da rodada não leu ({error}); com teto, a rodada não continua"), false));
+/// O motivo de não continuar, com o teto do `run.json`.
+fn over_budget(root: &Path, run_id: &str, plan: &Plan, state: &RunState, skip: &BTreeSet<String>, pricing: &Pricing) -> Option<CapStop> {
+    let unreadable = |error: String| Some(CapStop::plain(format!("o gasto da rodada não leu ({error}); com teto, a rodada não continua")));
     let run = match view::read_run(root, run_id) {
         Ok(run) => run,
         Err(error) => return unreadable(error),
     };
     let max = run["estimate"]["max_usd"].as_f64()?;
-    let (spent, unpriced) = match spent(root, run_id, &state.lost, pricing) {
-        Ok(spent) => spent,
+    let (spent, mut unpriced) = match spent(root, run_id, &state.lost, pricing) {
+        Ok(found) => found,
         Err(error) => return unreadable(error),
     };
-    if spent >= max {
-        return Some((
-            format!(
-                "o teto de {} já foi gasto ({} até aqui, contando as execuções cortadas no meio); a rodada não continua",
-                report::usd(max),
-                report::usd(spent)
-            ),
-            true,
-        ));
-    }
-    let remaining: Vec<(String, crate::suite::Competitor)> = runner::plan_execs(plan)
-        .into_iter()
-        .filter(|exec| !skip.contains(&exec.id))
-        .map(|exec| (plan.cases[exec.case].id.clone(), plan.competitors[exec.competitor].clone()))
-        .collect();
-    let forecast = estimate::estimate(&remaining, &estimate::load_history(root, Some(run_id)), pricing, 1);
-    // Os que um Continuar com limite novo já aceitou não barram de novo.
-    let unpriced = unpriced.saturating_sub(state.accepted_unpriced);
-    let unestimated = unpriced + forecast.unestimated;
-    if unestimated > 0 && !run["estimate"]["allow_unestimated"].as_bool().unwrap_or(false) {
-        return Some((
-            format!(
-                "{unestimated} execução(ões) sem valor em US$ (gasto sem preço ou previsão sem base) e a rodada não foi aceita sem estimativa; o teto de {} não confere e a rodada não continua{}",
-                report::usd(max),
-                if unpriced > 0 { format!("; {ACCEPTS_UNPRICED}") } else { String::new() }
-            ),
-            unpriced > 0,
-        ));
-    }
-    let forecast = forecast.total_usd;
-    (spent + forecast > max).then(|| {
-        let reason = format!(
-            "o gasto até aqui ({}) mais o previsto para as {} execuções que faltam ({}) passa do teto de {}; a rodada não continua",
+    let remaining: Vec<runner::Exec> = runner::plan_execs(plan).into_iter().filter(|exec| !skip.contains(&exec.id)).collect();
+    let pairs: Vec<(String, crate::suite::Competitor)> =
+        remaining.iter().map(|exec| (plan.cases[exec.case].id.clone(), plan.competitors[exec.competitor].clone())).collect();
+    let forecast = estimate::estimate(&pairs, &estimate::load_history(root, Some(run_id)), pricing, 1);
+    // A que falta e não tem base de previsão também não dá para conferir no teto.
+    unpriced.extend(remaining.iter().zip(&forecast.lines).filter(|(_, line)| line.usd.is_none()).map(|(exec, _)| exec.id.clone()));
+    let refused = refused(unpriced, &state.accepted_unpriced, &run);
+    let reason = if spent >= max {
+        format!(
+            "o teto de {} já foi gasto ({} até aqui, contando as execuções cortadas no meio); a rodada não continua{}",
+            report::usd(max),
+            report::usd(spent),
+            also_unpriced(&refused)
+        )
+    } else if spent + forecast.total_usd > max {
+        format!(
+            "o gasto até aqui ({}) mais o previsto para as {} execuções que faltam ({}) passa do teto de {}; a rodada não continua{}",
             report::usd(spent),
             remaining.len(),
-            report::usd(forecast),
-            report::usd(max)
-        );
-        (reason, true)
-    })
+            report::usd(forecast.total_usd),
+            report::usd(max),
+            also_unpriced(&refused)
+        )
+    } else if refused.is_empty() {
+        return None;
+    } else {
+        format!(
+            "o teto de {} não confere e a rodada não continua: {} execução(ões) sem valor em US$ (gasto sem preço ou previsão sem base), {ACCEPTS_UNPRICED}",
+            report::usd(max),
+            refused.len()
+        )
+    };
+    Some(CapStop { reason, accepts: Some(refused) })
 }
 
 #[cfg(all(test, unix))]
@@ -1963,7 +1960,7 @@ mod tests {
         let none = |_: &str| None;
         assert_eq!(cap_reached(root, "r", &pricing, &[], none), None);
         let cut = LostCost { exec_id: "A__c".into(), opened_ts: 5.0, usd: Some(1.5), source: "transcript".into(), partial: false };
-        assert!(cap_reached(root, "r", &pricing, std::slice::from_ref(&cut), none).is_some_and(|stop| stop.raisable && stop.reason.contains("teto")));
+        assert!(cap_reached(root, "r", &pricing, std::slice::from_ref(&cut), none).is_some_and(|stop| stop.accepts == Some(BTreeSet::new()) && stop.reason.contains("teto")));
         set_max_usd(root, "r", 2.0).unwrap();
         write_state(root, "r", &RunState { lost: vec![cut.clone()], ..RunState::default() }).unwrap();
         assert_eq!(cap_reached(root, "r", &pricing, &[cut], none), None, "a tentativa que o service.json já tem não conta de novo");
@@ -1977,11 +1974,14 @@ mod tests {
         let unpriced = json!({"event": "start_failed", "exec_id": "B__c", "ts": 7.0, "error": "x", "spent": true, "usd": null});
         std::fs::write(run_dir.join("events.jsonl"), [&events[0], &unpriced].map(ToString::to_string).join("\n")).unwrap();
         assert_eq!(cap_reached(root, "r", &pricing, &[], |_| Some(0.1)), None, "com previsão, a partida sem valor conta por ela");
-        assert!(cap_reached(root, "r", &pricing, &[], none).is_some_and(|stop| stop.raisable && stop.reason.contains("sem valor")), "sem previsão, a fila para");
-        write_state(root, "r", &RunState { accepted_unpriced: 1, ..RunState::default() }).unwrap();
+        assert!(cap_reached(root, "r", &pricing, &[], none).is_some_and(|stop| stop.accepts == Some(BTreeSet::from(["B__c".to_owned()]))), "sem previsão, a fila para");
+        write_state(root, "r", &RunState { accepted_unpriced: BTreeSet::from(["B__c".to_owned()]), ..RunState::default() }).unwrap();
         assert_eq!(cap_reached(root, "r", &pricing, &[], none), None, "o já aceito não para de novo");
         let other = LostCost { exec_id: "C__c".into(), opened_ts: 8.0, usd: Some(0.1), source: "transcript".into(), partial: true };
-        assert!(cap_reached(root, "r", &pricing, std::slice::from_ref(&other), none).is_some_and(|stop| stop.reason.contains("sem valor")), "um a mais para");
+        assert!(cap_reached(root, "r", &pricing, std::slice::from_ref(&other), none).is_some_and(|stop| stop.accepts == Some(BTreeSet::from(["C__c".to_owned()]))), "outra sem valor para");
+        // A tabela que passa a dar valor ao aceito não abre vaga para outro.
+        assert!(cap_reached(root, "r", &pricing, std::slice::from_ref(&other), |id| (id == "B__c").then_some(0.1)).is_some());
+        assert!(cap_reached(root, "r", &pricing, std::slice::from_ref(&other), |_| Some(0.01)).is_some(), "o que se leu passou do previsto e segue incompleto");
         let known = LostCost { usd: Some(3.0), ..other };
         assert!(cap_reached(root, "r", &pricing, &[known], |_| Some(0.1)).is_some_and(|stop| stop.reason.contains("atingido")), "a previsão não baixa o que se leu");
     }
@@ -2571,11 +2571,13 @@ mod tests {
         assert_eq!(bed.opened(), opened, "nada reabriu");
         assert_eq!(read_state(&bed.root(), &run_id).unwrap().lost[0].source, "unknown");
 
-        assert!(read_state(&bed.root(), &run_id).unwrap().capped, "a tela pede o limite novo");
+        let state = read_state(&bed.root(), &run_id).unwrap();
+        let offered = state.offered_unpriced;
+        assert!(state.capped && offered.len() == 1, "a tela pede o limite novo: {offered:?}");
         next.resume(&run_id, Some(1000.0)).await.unwrap();
         finished(&next, &run_id, Phase::Done).await;
         let state = read_state(&bed.root(), &run_id).unwrap();
-        assert_eq!((state.accepts_unpriced, state.accepted_unpriced), (false, 1), "aceitou só o que já havia");
+        assert_eq!((state.offered_unpriced, state.accepted_unpriced), (BTreeSet::new(), offered), "aceitou o que a parada mostrou");
     }
 
     /// A bancada aparece só para quem já usa: sem nada, não; o rascunho com uma suíte, o arquivo de competidores ou uma

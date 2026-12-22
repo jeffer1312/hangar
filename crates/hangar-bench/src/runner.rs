@@ -144,12 +144,18 @@ pub(crate) struct Summary {
     pub paused: Vec<Paused>,
 }
 
-/// Por que o teto parou a fila.
+/// Por que a rodada não abre mais nada.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CapStop {
     pub reason: String,
-    /// Continuar com um limite novo resolve; sem isso, o gasto não se leu.
-    pub raisable: bool,
+    /// Continuar com um limite novo resolve, e aceita estas execuções sem valor em US$; nulo quando o limite não resolve.
+    pub accepts: Option<BTreeSet<String>>,
+}
+
+impl CapStop {
+    pub(crate) const fn plain(reason: String) -> Self {
+        Self { reason, accepts: None }
+    }
 }
 
 impl Summary {

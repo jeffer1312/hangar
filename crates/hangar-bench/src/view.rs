@@ -220,7 +220,7 @@ pub(crate) fn read_run(root: &Path, run_id: &str) -> Result<Value, String> {
 }
 
 /// Os registros de uma rodada por `exec_id`.
-fn records(run: &Value, execs: Vec<report::Exec>) -> BTreeMap<String, report::Exec> {
+pub(crate) fn records(run: &Value, execs: Vec<report::Exec>) -> BTreeMap<String, report::Exec> {
     let repeat = run["repeat"].as_u64().unwrap_or(1).max(1);
     execs
         .into_iter()
