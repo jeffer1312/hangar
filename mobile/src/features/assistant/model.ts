@@ -6,7 +6,7 @@ import {
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
 import type { AttachmentSlot } from '../attachments/composerAttachments';
 
-/** Evento `assistant` da lista de cada servidor: cartões abertos, cartões novos ainda não vistos (`unseenCards`),
+/** Evento `assistant` da lista de cada servidor: cartões abertos, cartões e pendências ainda não vistos (`unseenCards`),
  * quantas vezes a conversa mudou, se a rodada roda, a revisão das pendências e o que a rodada lê agora. */
 export interface AssistantLive { openCards: number; unseenCards?: number; changes: number; running: boolean; pendingsRev: number; reading?: string | null }
 export const useAssistantLive = create<{ byServer: Record<string, AssistantLive> }>(() => ({ byServer: {} }));
@@ -88,7 +88,7 @@ export async function refreshAssistantBeta(servers: readonly Server[], activeId:
 export const ownerOpenCards = (byServer: Record<string, AssistantLive>, owner: string | null) =>
   (owner ? byServer[owner]?.openCards ?? 0 : 0);
 
-/** Cartões novos (não vistos) da dona para o badge do topo; servidor antigo sem `unseenCards` cai em `openCards`. */
+/** Cartões e pendências não vistos da dona para o badge do topo; servidor antigo sem `unseenCards` cai em `openCards`. */
 export const ownerUnseenCards = (byServer: Record<string, AssistantLive>, owner: string | null) => {
   if (!owner) return 0;
   const entry = byServer[owner];
