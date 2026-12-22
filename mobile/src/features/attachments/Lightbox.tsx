@@ -430,11 +430,11 @@ function VideoPage({ uri, headers }: { uri: string; headers?: Record<string, str
 }
 
 // O player nativo pede o arquivo aos pedaços (Range) com o header do token: toca enquanto chega, sem
-// baixar antes. Fora do iOS, o cache de reprodução guarda o que já veio. Sair do visor ou trocar de
-// mídia desmonta e libera o player; a voz ao vivo pausa, como no áudio.
+// baixar antes. Sair do visor ou trocar de mídia desmonta e libera o player; a voz ao vivo pausa, como
+// no áudio.
 function VideoStream({ uri, headers }: { uri: string; headers?: Record<string, string> }) {
-  // iOS sem cache: com URL sem extensão (`/file?path=`), o cache do expo-video lê a ficha de um arquivo
-  // e os dados de outro, e o vídeo para de tocar da segunda abertura em diante.
+  // No iOS, com URL sem extensão (`/file?path=`), o cache do expo-video mistura dois arquivos e o vídeo
+  // falha ao reabrir.
   const source = useMemo(() => ({ uri, headers, useCaching: Platform.OS !== 'ios' }), [uri, headers]);
   const player = useVideoPlayer(source, (p) => {
     if (!useVoiceAudioState.getState().voiceActive) p.play();

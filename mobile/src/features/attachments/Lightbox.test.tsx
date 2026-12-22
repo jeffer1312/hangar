@@ -2,6 +2,7 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
+import { Platform } from 'react-native';
 import type { GestureType } from 'react-native-gesture-handler';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -360,14 +361,13 @@ it('vídeo do servidor toca pelo player com o token no header, sem baixar antes'
 
 it('no iPhone o vídeo toca sem o cache do player, que falha da segunda abertura em diante', async () => {
   video.players.length = 0;
-  const { Platform } = await import('react-native');
   const os = Platform.OS;
-  Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
+  Platform.OS = 'ios';
   try {
     await render({ kind: 'video', uri: 'https://srv/api/sessions/s/file?path=%2Fv.mp4', filename: 'v.mp4' });
     expect(video.players[0].source).toMatchObject({ useCaching: false });
   } finally {
-    Object.defineProperty(Platform, 'OS', { value: os, configurable: true });
+    Platform.OS = os;
   }
 });
 
