@@ -64,9 +64,12 @@ pub(super) fn painted(call: &ChatEvent, edits: &[Edit], cx: &App) -> Painted {
         let lang = super::files::file_language(&edit.path);
         let shown = &edit.lines[..edit.lines.len().min(left)];
         left -= shown.len();
-        let upto = |number: fn(&editdiff::Line) -> Option<u32>, start: u32| shown.iter().filter_map(number).max()
-            .map_or(0, |last| last.saturating_add(1).saturating_sub(start) as usize);
-        (paint(lang, &edit.old, upto(|l| l.old, edit.start.0), &theme), paint(lang, &edit.new, upto(|l| l.new, edit.start.1), &theme))
+        // O texto das linhas do diff, já cortadas: uma linha gigante não passa inteira pelo realce.
+        let side = |other: Op| {
+            let lines: Vec<&str> = shown.iter().filter(|l| l.op != other).map(|l| l.text.as_str()).collect();
+            paint(lang, &lines.join("\n"), lines.len(), &theme)
+        };
+        (side(Op::Add), side(Op::Del))
     }).collect::<Vec<_>>();
     let sides = Rc::new(sides);
     PAINTED.with(|p| {
@@ -120,7 +123,6 @@ pub(super) fn card(call: &ChatEvent, result: Option<&ChatEvent>, cx: &App) -> Op
                 Op::Same => (Kind::Context, new_marks, line.new, edit.start.1, None),
             };
             let len = line.text.len();
-            // O realce foi medido no texto do lado; a linha do diff perde o `\r` do fim, então nada passa do tamanho dela.
             let syntax = number.and_then(|n| side.get(n.saturating_sub(start) as usize)).into_iter().flatten()
                 .filter(|(r, _)| r.start < len).map(|(r, s)| (r.start..r.end.min(len), *s));
             let words = tint.into_iter().flat_map(|tint| spans.iter().filter(|r| r.start < len).map(move |r| (r.start..r.end.min(len),

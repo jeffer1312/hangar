@@ -19,6 +19,12 @@ describe('messageAttachments', () => {
     ]);
   });
 
+  it('a progress update cites files like any answer, plain thinking does not', () => {
+    const cited = (extra: Partial<ChatEvent>) => messageAttachments(ev('thinking', 't', 'pronto: /tmp/shot.png', 1, extra)).map((x) => x.ref);
+    expect(cited({ progress_update: true })).toEqual(['/tmp/shot.png']);
+    expect(cited({})).toEqual([]);
+  });
+
   it('user: videos, photos, terminal images, then other files', () => {
     // The last photo lost its path (absorbed as a real attachment): it comes from the transcript.
     const text = 'look — 📎 arquivo: /up/v.mp4 📎 imagem: /up/a.png 📎 arquivo: /up/notes.docx 📎 imagem:';

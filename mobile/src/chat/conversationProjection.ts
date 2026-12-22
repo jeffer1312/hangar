@@ -1,6 +1,6 @@
 import {
   agruparConversa, entraNoPensamento, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
-  isHtmlRenderTool, type ChatEvent, type PensamentoTools, type QueuePanel, type VisualPair,
+  isAgentSpeech, isHtmlRenderTool, isProgressUpdate, type ChatEvent, type PensamentoTools, type QueuePanel, type VisualPair,
 } from '@hangar/core';
 import { accumulateFoldSummary, appendFoldSummary, foldConversation, updateFoldSummary, type ConversationRow, type FoldSummary } from './tools/fold';
 
@@ -168,7 +168,7 @@ export function projectConversation(before: ConversationProjection | null, input
       || (kind === 'tool_use' && input.running.has(ev.tool_use_id ?? ''))
       || (input.queuePanel && hiddenByQueuePanel(ev, input.queuePanel))) continue;
     const g = next.group;
-    if (kind === 'thinking' || (g.mode === 'thought' && kind === 'tool_use'
+    if ((kind === 'thinking' && !isProgressUpdate(ev)) || (g.mode === 'thought' && kind === 'tool_use'
       && !isHtmlRenderTool(ev.tool_name) && entraNoPensamento(input.pref, ev.tool_name))) {
       const extend = g.mode === 'thought';
       addFold(ev, extend ? `p-${g.first}` : `p-${ev.id}`, 'pensamento', extend);
@@ -331,7 +331,7 @@ export function placeVisualRows(rows: MessageRow[], pairs: readonly VisualPair[]
     const turn = starts.length - 1;
     if (turn < 0) return;
     lastRow[turn] = i;
-    if (row.type === 'event' && row.ev.kind === 'assistant_msg') lastAgent[turn] = i;
+    if (row.type === 'event' && isAgentSpeech(row.ev)) lastAgent[turn] = i;
   });
   const groups = groupVisualPairsByTurn(pairs, starts);
   const old = new Map((previous ?? []).flatMap((r) => (r.type === 'visual' ? [[r.id, r] as const] : [])));

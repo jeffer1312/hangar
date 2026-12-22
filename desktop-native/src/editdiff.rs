@@ -130,19 +130,21 @@ pub fn word_spans(old: &str, new: &str) -> Option<(Vec<Range<usize>>, Vec<Range<
     (same * 10 >= units(old).max(units(new)) * 4).then_some((del, add))
 }
 
-/// Dentro de um bloco alterado, a i-ésima removida faz par com a i-ésima adicionada.
-fn line_spans(lines: &[Line]) -> Vec<Vec<Range<usize>>> {
-    let mut out = vec![Vec::new(); lines.len()];
+/// Dentro de um bloco alterado, a i-ésima removida faz par com a i-ésima adicionada. Por linha, o que mudou nela e de
+/// onde cortar se ela for gigante.
+fn line_spans(lines: &[Line]) -> Vec<(Vec<Range<usize>>, usize)> {
+    let mut out = vec![(Vec::new(), 0); lines.len()];
     let mut i = 0;
     while i < lines.len() {
         if lines[i].op != Op::Del { i += 1; continue; }
         let dels = lines[i..].iter().take_while(|l| l.op == Op::Del).count();
         let adds = lines[i + dels..].iter().take_while(|l| l.op == Op::Add).count();
         for k in 0..dels.min(adds) {
-            if let Some((del, add)) = word_spans(&lines[i + k].text, &lines[i + dels + k].text) {
-                out[i + k] = del;
-                out[i + dels + k] = add;
-            }
+            let (old, new) = (&lines[i + k].text, &lines[i + dels + k].text);
+            let from = clip_start(old, new);
+            let (del, add) = word_spans(old, new).unwrap_or_default();
+            out[i + k] = (del, from);
+            out[i + dels + k] = (add, from);
         }
         i += dels + adds;
     }
@@ -180,11 +182,36 @@ fn edit(path: &str, old: &str, new: &str) -> Edit {
     build(path, old, new, lines, (1, 1), false)
 }
 
+/// Arquivo minificado ou JSON cabe numa linha só: desenhar centenas de milhares de letras num texto trava a tela.
+/// `old` e `new` seguem inteiros, e é deles que sai o copiar.
+const LINE_MAX: usize = 2000;
+/// Letras iguais que ficam à vista antes da mudança, quando o corte não começa no início da linha.
+const LINE_CONTEXT: usize = 200;
+
+/// De onde (em bytes) cortar um par removida/adicionada para a mudança ficar à vista.
+fn clip_start(old: &str, new: &str) -> usize {
+    if old.len().max(new.len()) <= LINE_MAX { return 0; }
+    let same = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).count();
+    if same + LINE_CONTEXT <= LINE_MAX { return 0; }
+    old.char_indices().nth(same - LINE_CONTEXT).map_or(0, |(i, _)| i)
+}
+
+fn clip_line(text: &mut String, spans: &mut Vec<Range<usize>>, from: usize) {
+    if text.len() <= LINE_MAX || !crate::conversation::clip(text, LINE_MAX).1 { return; }
+    let (shown, cut) = crate::conversation::clip(&text[from..], LINE_MAX);
+    let (lead, end) = (if from > 0 { "…" } else { "" }, from + shown.len());
+    let clipped = format!("{lead}{shown}{}", if cut { "…" } else { "" });
+    spans.retain(|r| r.end > from && r.start < end);
+    for r in spans { *r = r.start.max(from) - from + lead.len()..r.end.min(end) - from + lead.len(); }
+    *text = clipped;
+}
+
 /// Monta a edição a partir do diff: a contagem de linhas e o realce por palavra saem sempre da mesma conta.
-fn build(path: &str, old: String, new: String, lines: Vec<Line>, start: (u32, u32), patched: bool) -> Edit {
+fn build(path: &str, old: String, new: String, mut lines: Vec<Line>, start: (u32, u32), patched: bool) -> Edit {
     let added = lines.iter().filter(|l| l.op == Op::Add).count();
     let removed = lines.iter().filter(|l| l.op == Op::Del).count();
     let spans = line_spans(&lines);
+    let spans = lines.iter_mut().zip(spans).map(|(line, (mut spans, from))| { clip_line(&mut line.text, &mut spans, from); spans }).collect();
     Edit { path: path.to_owned(), old, new, lines, added, removed, start, spans, patched }
 }
 
@@ -377,6 +404,25 @@ mod tests {
     }
 
     #[test]
+    fn a_change_past_the_cut_stays_in_view_with_its_mark() {
+        let word = "ç".repeat(super::LINE_MAX + 1000);
+        let edit = super::edit("/a.txt", &format!("{word} velho"), &format!("{word} novo"));
+        let marked: Vec<&str> = edit.lines.iter().zip(&edit.spans).map(|(l, s)| &l.text[s[0].clone()]).collect();
+        assert_eq!(marked, ["velho", "novo"]);
+        assert!(edit.lines.iter().all(|l| l.text.starts_with('…') && l.text.chars().count() < super::LINE_MAX));
+    }
+
+    #[test]
+    fn a_huge_line_is_clipped_on_a_char_boundary_and_the_full_text_stays_for_the_copy() {
+        let long = format!("{}ção", "a".repeat(super::LINE_MAX - 2)).repeat(50);
+        let hunk = PatchHunk { old_start: 1, new_start: 1, lines: vec![format!("-{long}"), format!("+{long}x"), " curta".into()] };
+        let edit = from_patch("/a.json", &[hunk]).remove(0);
+        assert!(edit.lines[..2].iter().all(|l| l.text.chars().count() <= super::LINE_MAX + 2 && l.text.contains('…')));
+        assert_eq!((edit.lines[2].text.as_str(), edit.added, edit.removed), ("curta", 1, 1));
+        assert!(edit.new.starts_with(&format!("{long}x")));
+    }
+
+    #[test]
     fn word_spans_give_up_on_huge_lines() {
         let line = |last: &str| format!("{} {last}", vec!["w"; 399].join(" "));
         assert_eq!(word_spans(&line("a"), &line("b")), None);
@@ -420,7 +466,7 @@ mod tests {
         let lines = diff("let value = 4000;\nother line here", "let value = 8000;");
         let spans = line_spans(&lines);
         assert_eq!(lines.iter().map(|l| l.op).collect::<Vec<_>>(), vec![Op::Del, Op::Del, Op::Add]);
-        assert_eq!((spans[0].is_empty(), spans[1].is_empty(), spans[2].is_empty()), (false, true, false));
+        assert_eq!((spans[0].0.is_empty(), spans[1].0.is_empty(), spans[2].0.is_empty()), (false, true, false));
     }
 
     #[test]

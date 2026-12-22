@@ -3,7 +3,7 @@ import { Platform, Pressable, Text, View, type StyleProp, type ViewStyle } from 
 import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { jsonItemEntries, type JsonEntry, type JsonListItem } from '@hangar/core';
+import { clipLine, clipLongLines, DETAIL_LINE_MAX_CHARS, jsonItemEntries, type JsonEntry, type JsonListItem } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { mkMarkdownStyle } from '../AssistantBubble';
 import { onMarkdownLinkPress } from '../openTextLink';
@@ -57,7 +57,7 @@ export function Summary({ label, text }: { label: string; text: string }) {
   return (
     <View style={[styles.summary, { borderLeftColor: acc, backgroundColor: withAlpha(acc, 0.08, 'transparent') }]}>
       <Text style={[styles.summaryLabel, { color: acc }]}>{label.toLocaleUpperCase()}</Text>
-      <Text selectable style={[styles.summaryText, { color: theme.tokens.text.primary }]}>{text}</Text>
+      <Text selectable style={[styles.summaryText, { color: theme.tokens.text.primary }]}>{clipLongLines(text, DETAIL_LINE_MAX_CHARS)}</Text>
     </View>
   );
 }
@@ -76,7 +76,7 @@ export function Prose({ markdown }: { markdown: string }) {
 
 export function Mono({ children, color, accent }: { children: string; color?: string; accent?: boolean }) {
   const { theme } = useUnistyles();
-  return <Text selectable style={[styles.mono, { color: color ?? (accent ? theme.tokens.text.primary : theme.tokens.text.secondary) }]}>{children}</Text>;
+  return <Text selectable style={[styles.mono, { color: color ?? (accent ? theme.tokens.text.primary : theme.tokens.text.secondary) }]}>{clipLongLines(children, DETAIL_LINE_MAX_CHARS)}</Text>;
 }
 
 export function Caption({ children, color }: { children: string; color?: string }) {
@@ -200,7 +200,7 @@ function JsonRow({ entry }: { entry: JsonEntry }) {
     );
   }
   // Valor com quebra de linha é texto da ferramenta (log, saída, código): em mono, sem virar markdown.
-  if (entry.type === 'text') return <View style={styles.block}>{key}{entry.text.includes('\n') ? <Mono>{entry.text}</Mono> : <Prose markdown={entry.text} />}</View>;
+  if (entry.type === 'text') return <View style={styles.block}>{key}{entry.text.includes('\n') ? <Mono>{entry.text}</Mono> : <Prose markdown={clipLine(entry.text, DETAIL_LINE_MAX_CHARS)} />}</View>;
   if (entry.type === 'group') {
     return (
       <View style={styles.block}>

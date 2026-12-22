@@ -32,7 +32,7 @@
   import TerminalMobile from '../components/TerminalMobile.svelte';
   import AskQuestionCard from '../components/AskQuestionCard.svelte';
   import AskQuestionSheet from '../components/AskQuestionSheet.svelte';
-  import { proposedPlan } from '@hangar/core';
+  import { isAgentSpeech, proposedPlan, recordsPreview } from '@hangar/core';
   import { implementCodexPlan as requestCodexPlanImplementation } from '@hangar/core';
   import RunSheet from '../components/RunSheet.svelte';
   import MoreSheet from '../components/MoreSheet.svelte';
@@ -2501,6 +2501,10 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
               cancelPreviewDrop();
               previewText = '';
             }
+          } else if (recordsPreview(ev, previewText)) {
+            swapIds.add(ev.id);
+            cancelPreviewDrop();
+            previewText = '';
           }
         }
       } catch { quadroFalhou('message'); }
@@ -3087,7 +3091,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
       let seen = 0;
       for (let i = events.length - 1; i >= 0 && seen < 6; i--) {
         const e = events[i];
-        if (e.kind === 'assistant_msg' && e.text) {
+        if (isAgentSpeech(e) && e.text) {
           seen++;
           if (_norm(e.text).includes(p)) { cancelPreviewDrop(); previewText = ''; return; }
         }

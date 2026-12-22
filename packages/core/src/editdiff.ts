@@ -266,8 +266,9 @@ export function extractFilePath(input: unknown): string {
 
 export type Span = [number, number];
 export interface NumberedLine { op: EditOp; oldNum: number | null; newNum: number | null; text: string; spans: Span[] }
-/** `paths`: o arquivo de cada trecho, quando a origem sabe (edições da entrada); o patch do resultado não traz. */
-export interface NumberedDiff { hunks: NumberedLine[][]; add: number; del: number; paths?: string[] }
+/** `clipped`: alguma linha passou do teto e foi cortada.
+ * `paths`: o arquivo de cada trecho, quando a origem sabe (edições da entrada); o patch do resultado não traz. */
+export interface NumberedDiff { hunks: NumberedLine[][]; add: number; del: number; clipped?: boolean; paths?: string[] }
 
 // Palavra, espaço ou UM símbolo: `+` e `'` soltos são justamente o que muda numa troca de concatenação.
 const TOKEN_RE = /[\p{L}\p{N}_]+|\s+|[^\p{L}\p{N}_\s]/gu;
@@ -313,10 +314,84 @@ function markWords(lines: NumberedLine[]): void {
   }
 }
 
-function tally(hunks: NumberedLine[][]): NumberedDiff {
-  let add = 0, del = 0;
-  for (const h of hunks) for (const l of h) { if (l.op === 'add') add++; else if (l.op === 'del') del++; }
-  return { hunks, add, del };
+/** Arquivo minificado ou JSON cabe numa linha só: desenhar centenas de milhares de letras num texto trava a tela. */
+export const LINE_MAX_CHARS = 2000;
+/** Onde se abre a chamada para ler o texto completo: teto maior, só para a tela não travar. */
+export const DETAIL_LINE_MAX_CHARS = 20_000;
+// Letras iguais que ficam à vista antes da mudança, quando o corte não começa no início da linha.
+const LINE_CONTEXT = 200;
+
+/** Pedaço da linha que vai para a tela, a partir de `from`, sem partir um emoji ao meio. */
+function lineWindow(text: string, max: number, from: number): [number, number] {
+  if (text.length <= max) return [0, text.length];
+  const splits = (i: number) => i > 0 && i < text.length && text.charCodeAt(i - 1) >= 0xd800 && text.charCodeAt(i - 1) <= 0xdbff;
+  const start = splits(from) ? from - 1 : from;
+  const end = Math.min(start + max, text.length);
+  return [start, splits(end) ? end - 1 : end];
+}
+
+export function clipLine(text: string, max = LINE_MAX_CHARS, from = 0): string {
+  const [start, end] = lineWindow(text, max, from);
+  return `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
+}
+
+/** De onde cortar cada linha: no par removida/adicionada (o mesmo do `pairRows`), perto do que mudou; senão, do início. */
+function clipStarts(lines: readonly OpLine[], max: number): number[] {
+  const starts = lines.map(() => 0);
+  let dels: number[] = [], adds: number[] = [];
+  const pair = () => {
+    for (let k = 0; k < Math.min(dels.length, adds.length); k++) {
+      const a = lines[dels[k]].text, b = lines[adds[k]].text;
+      if (a.length <= max && b.length <= max) continue;
+      let same = 0;
+      while (same < a.length && same < b.length && a[same] === b[same]) same++;
+      if (same + LINE_CONTEXT > max) starts[dels[k]] = starts[adds[k]] = same - LINE_CONTEXT;
+    }
+    dels = []; adds = [];
+  };
+  lines.forEach((l, i) => { if (l.op === 'ctx') pair(); else (l.op === 'del' ? dels : adds).push(i); });
+  pair();
+  return starts;
+}
+
+/** O diff pronto para desenhar: linhas gigantes cortadas em volta do que mudou. As contagens não mudam. */
+export function clipDiff(diff: EditDiff, max = DETAIL_LINE_MAX_CHARS): EditDiff {
+  if (!diff.ops.some((o) => o.text.length > max)) return diff;
+  const starts = clipStarts(diff.ops, max);
+  const ops = diff.ops.map((o, i) => ({ ...o, text: clipLine(o.text, max, starts[i]) }));
+  return { ...diff, ops, rows: pairRows(ops) };
+}
+
+/** O mesmo corte em cada linha de um texto inteiro (saída de comando, JSON da entrada). */
+export function clipLongLines(text: string, max = LINE_MAX_CHARS): string {
+  // Quase nenhum texto tem linha comprida: só reparte o que tem.
+  for (let from = 0; text.length - from > max;) {
+    const end = text.indexOf('\n', from);
+    if (end < 0 || end - from > max) return text.split('\n').map((line) => clipLine(line, max)).join('\n');
+    from = end + 1;
+  }
+  return text;
+}
+
+function clipNumbered(l: NumberedLine, from: number): void {
+  const [start, end] = lineWindow(l.text, LINE_MAX_CHARS, from);
+  const shift = start > 0 ? 1 - start : 0;
+  l.spans = l.spans.filter(([a, b]) => b > start && a < end).map(([a, b]) => [Math.max(a, start) + shift, Math.min(b, end) + shift]);
+  l.text = clipLine(l.text, LINE_MAX_CHARS, from);
+}
+
+function finish(hunks: NumberedLine[][]): NumberedDiff {
+  let add = 0, del = 0, clipped = false;
+  for (const h of hunks) for (const l of h) {
+    if (l.op === 'add') add++; else if (l.op === 'del') del++;
+    clipped ||= l.text.length > LINE_MAX_CHARS;
+  }
+  if (!clipped) return { hunks, add, del };
+  for (const h of hunks) {
+    const starts = clipStarts(h, LINE_MAX_CHARS);
+    h.forEach((l, i) => { if (l.text.length > LINE_MAX_CHARS) clipNumbered(l, starts[i]); });
+  }
+  return { hunks, add, del, clipped };
 }
 
 /** Linhas numeradas pela posição real no arquivo, a partir dos trechos gravados pelo Claude Code. */
@@ -336,7 +411,7 @@ export function diffFromPatch(patch: PatchHunk[]): NumberedDiff {
     markWords(lines);
     hunks.push(lines);
   }
-  return tally(hunks);
+  return finish(hunks);
 }
 
 /** O mesmo formato a partir de old/new: numeração relativa ao trecho, um bloco por edição. */
@@ -355,7 +430,7 @@ export function diffFromEdits(edits: { oldText: string; newText: string }[], pat
     hunks.push(lines);
     if (paths) kept.push(paths[i]);
   });
-  const out = tally(hunks);
+  const out = finish(hunks);
   // Só vale quando há um caminho para cada edição; senão o desenho não sabe de quem é o trecho.
   if (paths && paths.length === edits.length) out.paths = kept;
   return out;

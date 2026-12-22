@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeEditDiff, extractEdits, extractFilePath, pairRows, diffFromPatch, diffFromEdits, numberedDiff, wordSpans, extractEditPaths } from './editdiff';
+import { computeEditDiff, extractEdits, extractFilePath, pairRows, diffFromPatch, diffFromEdits, numberedDiff, wordSpans, extractEditPaths, clipDiff, clipLine, clipLongLines, LINE_MAX_CHARS } from './editdiff';
 
 describe('computeEditDiff', () => {
   it('troca simples de 1 linha vira par alterado', () => {
@@ -354,6 +354,24 @@ describe('diffFromPatch', () => {
   });
 });
 
+describe('linha gigante', () => {
+  it('o diff corta a linha para a tela e mantém a contagem', () => {
+    const long = '{"id":1},'.repeat(80_000);
+    for (const d of [diffFromPatch([{ old_start: 1, new_start: 1, lines: [`-${long}`, `+${long}x`] }]), diffFromEdits([{ oldText: long, newText: `${long}x` }])]) {
+      expect([d.add, d.del]).toEqual([1, 1]);
+      for (const line of d.hunks[0]) expect(line.text.length).toBeLessThanOrEqual(LINE_MAX_CHARS + 1);
+    }
+  });
+
+  it('corta só a linha comprida e não parte um emoji', () => {
+    expect(clipLongLines('abcdef\nab', 4)).toBe('abcd…\nab');
+    expect(clipLongLines('ab\nabcdef', 4)).toBe('ab\nabcd…');
+    expect(clipLongLines('abcd\nabcd\n', 4)).toBe('abcd\nabcd\n');
+    expect(clipLine('abc😀d', 4)).toBe('abc…');
+    expect(clipLine('abcd', 4)).toBe('abcd');
+  });
+});
+
 describe('diffFromEdits e numberedDiff', () => {
   it('sem patch numera a partir de 1, como hoje', () => {
     const d = diffFromEdits([{ oldText: 'a\nb', newText: 'a\nc' }]);
@@ -409,5 +427,32 @@ describe('pareamento com contagens diferentes', () => {
   it('a primeira removida faz par com a adicionada e a segunda fica sem marcas', () => {
     const d = diffFromEdits([{ oldText: 'let value = 4000;\nother line here', newText: 'let value = 8000;' }]);
     expect(d.hunks[0].map((l) => [l.op, l.spans.length > 0])).toEqual([['del', true], ['del', false], ['add', true]]);
+  });
+});
+
+describe('mudança depois do corte', () => {
+  const same = 'palavra '.repeat(1000);
+  const [before, after] = [`${same}velho fim`, `${same}novo fim`];
+
+  it('o diff numerado mostra o trecho que mudou', () => {
+    const d = diffFromEdits([{ oldText: before, newText: after }]);
+    const [del, add] = d.hunks[0].map((l) => l.text);
+    expect([del.startsWith('…'), del.endsWith('velho fim'), add.endsWith('novo fim')]).toEqual([true, true, true]);
+    expect(del.length).toBeLessThan(LINE_MAX_CHARS);
+    expect(d.clipped).toBe(true);
+  });
+
+  it('o realce acompanha a janela cortada', () => {
+    const word = 'a'.repeat(3000);
+    const d = diffFromEdits([{ oldText: `${word} velho`, newText: `${word} novo` }]);
+    expect(d.hunks[0].map((l) => l.spans.map(([a, b]) => l.text.slice(a, b)))).toEqual([['velho'], ['novo']]);
+  });
+
+  it('clipDiff corta as duas visões e mantém as contagens', () => {
+    const d = clipDiff(computeEditDiff(before, after), 1000);
+    expect(d.ops.map((o) => o.text.endsWith(o.op === 'del' ? 'velho fim' : 'novo fim'))).toEqual([true, true]);
+    expect(d.rows[0].left!.text).toBe(d.ops[0].text);
+    expect(Math.max(...d.ops.map((o) => o.text.length))).toBeLessThan(1010);
+    expect([d.add, d.del]).toEqual([1, 1]);
   });
 });

@@ -55,6 +55,7 @@ import {
   unseenLivePages,
   type LivePage,
   routeWaitMs,
+  recordsPreview,
 } from '@hangar/core';
 import type { ChatEvent, StateEvent, PreviewEvent, AskQuestionPayload, StatsEvent, EventSourceLike, Server, QueuePanel, QueueEdit } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -738,7 +739,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     if (ev.kind === 'thinking' && useChatStore.getState().pensamento) limparPensamento();
     if (ev.kind === 'tool_use' && useChatStore.getState().ferramenta) limparFerramenta();
     // Swap prévia->bolha: o bloco real chegou, a prévia sai no MESMO flush.
-    if (ev.kind === 'assistant_msg' && ev.text && currentPreview()) limparPreview();
+    if (currentPreview() && ((ev.kind === 'assistant_msg' && ev.text) || recordsPreview(ev, currentPreview()))) limparPreview();
   }
 
   const echoDeadlines = new Map<string, ReturnType<typeof setTimeout>>();

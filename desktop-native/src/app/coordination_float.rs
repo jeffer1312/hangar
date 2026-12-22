@@ -506,7 +506,7 @@ impl Hangar {
                 }
                 continue;
             }
-            if ev.kind == "assistant_msg"
+            if ev.is_agent_speech()
                 && let Some(text) = ev.text.as_deref()
             {
                 if let Some(clean) = strip_update_coord_prefix(text) {
