@@ -1443,13 +1443,14 @@ impl DreamPage {
 
     /// Como [Self::open_changes], para uma rodada da "Atividade recente".
     pub(in crate::app::settings) fn open_activity_changes(&mut self, run_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(api) = self.activity_source().or_else(|| self.dreamer()) {
+        if let Some(api) = self.activity_source() {
             self.show_changes(api, run_id, None, window, cx);
         }
     }
 
-    /// A atividade vem da ativa, que lê as rodadas na máquina que ela mesma aponta ou, sem nenhuma, nela própria.
-    fn activity_source(&self) -> Option<Api> {
+    /// A atividade vem da ativa, que lê as rodadas na máquina que ela mesma aponta ou, sem nenhuma, nela própria. `None` = ainda
+    /// não se sabe qual, ou ela não está neste app.
+    pub(in crate::app::settings) fn activity_source(&self) -> Option<Api> {
         let active = self.targets.iter().find(|t| t.active)?;
         let config = active.config.as_ref()?;
         if config.machine.is_empty() {
