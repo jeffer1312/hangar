@@ -1,4 +1,4 @@
-import { memoryDayText, type MemoryConfig, type MemoryLink, type MemoryModelOption, type MemoryProject, type SummaryMode } from '@hangar/core';
+import { memoryDayText, syncProblem, type MemoryConfig, type MemoryLink, type MemoryModelOption, type MemoryProject, type SummaryMode } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { hhmm } from '../assistant/model';
 
@@ -47,11 +47,15 @@ export function filterProjects(projects: readonly MemoryProject[], query: string
 }
 
 /** Estado de uma máquina ligada na sincronização: em dia, quantas notas esperam ou o aguardo do aceite. */
-export function linkState(link: Pick<MemoryLink, 'approved' | 'pending' | 'problem'>): { text: string; tone: 'ok' | 'warn' } {
+export function linkState(link: Pick<MemoryLink, 'approved' | 'pending' | 'problem' | 'blocked'>): { text: string; tone: 'ok' | 'warn' } {
   if (!link.approved) return { text: m.mobile_memory_machine_waiting_approval(), tone: 'warn' };
   if (link.pending > 0) return { text: m.mobile_memory_machine_pending({ n: link.pending }), tone: 'warn' };
+  if (syncProblem(link.problem, link.blocked)) return { text: m.mobile_memory_machine_problem(), tone: 'warn' };
   return { text: m.mobile_memory_machine_ok(), tone: 'ok' };
 }
+
+/** Quantas máquinas não estão em dia: esperando aprovação, notas ou com problema. */
+export const machinesToCheck = (links: readonly Parameters<typeof linkState>[0][]) => links.filter((link) => linkState(link).tone === 'warn').length;
 
 /** Quantas máquinas ainda têm notas a receber. */
 export const machinesWaiting = (links: readonly Pick<MemoryLink, 'approved' | 'pending'>[]) => links.filter((link) => link.approved && link.pending > 0).length;

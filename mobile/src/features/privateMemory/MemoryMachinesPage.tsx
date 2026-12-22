@@ -6,7 +6,7 @@ import { Icon } from '../../ui/Icon';
 import { Sheet } from '../../ui/Sheet';
 import { usePalette } from '../assistant/AssistantPageParts';
 import { useMachineLabels } from '../dream/useMachineLabels';
-import { linkState, machinesWaiting } from './memoryPageModel';
+import { linkState, machinesToCheck, machinesWaiting } from './memoryPageModel';
 import { useSheet } from './MemorySheets';
 import { MemoryScreen } from './MemoryTab';
 import { Foot, Group, Row, StateRow, Switch, Value } from './pageParts';
@@ -18,6 +18,8 @@ export function machinesText(state: SyncState): { text: string; tone?: 'warn' | 
   if (state.kind === 'loading') return { text: m.comum_carregando() };
   if (state.kind === 'error') return { text: state.text, tone: 'error' };
   const waiting = machinesWaiting(state.data.links);
+  const check = machinesToCheck(state.data.links);
+  if (check > waiting) return { text: check === 1 ? m.mobile_memory_machines_check_one() : m.mobile_memory_machines_check({ n: check }), tone: 'warn' };
   if (waiting) return { text: waiting === 1 ? m.mobile_memory_machines_waiting_one() : m.mobile_memory_machines_waiting({ n: waiting }), tone: 'warn' };
   return { text: state.data.links.length ? m.mobile_memory_machines_ok() : '' };
 }

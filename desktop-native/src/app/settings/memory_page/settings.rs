@@ -291,9 +291,9 @@ impl Hangar {
 
     pub(super) fn render_memory_settings_tab(&mut self, panel: Option<&Entity<Panel>>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let Some(panel) = panel else { return div() };
-        let summary = self.render_summary(panel, window, cx);
-        let search = self.render_search(panel, window, cx);
-        let machines = self.render_machines(window, cx);
+        let summary = self.render_memory_summary_card(panel, window, cx);
+        let search = self.render_memory_search_card(panel, window, cx);
+        let machines = self.render_memory_machines_card(window, cx);
         let mut sections = vec![self.memory_target(TARGET_SUMMARY, summary, window, cx), self.memory_target(TARGET_SEARCH, search, window, cx)];
         sections.extend(machines.map(|machines| self.memory_target(TARGET_SYNC, machines, window, cx)));
         div().flex().flex_col().children(sections.into_iter().enumerate().map(|(n, el)| {
@@ -337,7 +337,7 @@ impl Hangar {
         dream.update(cx, |d, cx| act(d, window, cx));
     }
 
-    fn render_summary(&mut self, panel: &Entity<Panel>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn render_memory_summary_card(&mut self, panel: &Entity<Panel>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (title, notes) = (tr("memory_page_sum_title"), vec![tr("memory_page_sum_sub"), tr("memory_page_sum_why")]);
         let stacked = stacked(window);
         let p = panel.read(cx);
@@ -715,7 +715,7 @@ impl Hangar {
         }
     }
 
-    fn render_search(&mut self, panel: &Entity<Panel>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn render_memory_search_card(&mut self, panel: &Entity<Panel>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (title, notes) = (tr("memory_page_search_title"), vec![tr("memory_page_search_sub"), tr("memory_page_search_why")]);
         let stacked = stacked(window);
         let p = panel.read(cx);
@@ -852,7 +852,7 @@ impl Hangar {
     }
 
     /// Máquinas: só no aparelho do dono, pela sincronização do projeto aberto (ou do primeiro).
-    fn render_machines(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+    fn render_memory_machines_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let places = self.settings_ui.memory_page.explorer.places.ok()?;
         if !places.sync_supported { return None; }
         let project = match &self.settings_ui.memory_page.explorer.place {

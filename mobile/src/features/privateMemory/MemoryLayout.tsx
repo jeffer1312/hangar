@@ -7,7 +7,7 @@ import { haptic } from '../../ui/haptics';
 import { SettingsHeaderAction } from '../config/SettingsHeader';
 import { publishTips } from '../tour/anchors';
 import { MemoryProvider, useMemory } from './MemoryModel';
-import { machinesWaiting } from './memoryPageModel';
+import { machinesToCheck } from './memoryPageModel';
 import { MEMORY_ROUTES } from './memoryRoutes';
 import { memoryTipIds, memoryTipPage } from './memoryTips';
 
@@ -20,7 +20,7 @@ function MemoryTabs() {
   const { theme } = useUnistyles();
   const router = useRouter();
   const { sync } = useMemory();
-  const waiting = sync.state.kind === 'ok' ? machinesWaiting(sync.state.data.links) : 0;
+  const waiting = sync.state.kind === 'ok' ? machinesToCheck(sync.state.data.links) : 0;
   useMemoryTips();
   // O cabeçalho é da rota "memoria" da pilha: dentro de uma aba, o Stack.Screen mexeria na aba, não na pilha.
   const options = useMemo(() => ({ headerRight: () => <SettingsHeaderAction icon="CircleHelp" label={m.mobile_memory_how_title()}

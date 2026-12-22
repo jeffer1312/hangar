@@ -28,7 +28,7 @@ function texts(hero: DreamHeroState): { title: string; text: string; problem?: s
       text: !hero.projects ? m.mobile_memory_hero_done_none() : hero.projects === 1 ? m.mobile_memory_hero_done_one({ cost: hero.cost })
         : m.mobile_memory_hero_done_many({ n: hero.projects, cost: hero.cost }),
     };
-    case 'stopped': return { title: m.mobile_memory_hero_stopped(), text: m.mobile_memory_hero_stopped_hint() };
+    case 'stopped': return { title: m.mobile_memory_hero_stopped(), text: m.mobile_memory_hero_stopped_hint(), problem: hero.problem };
     case 'error': return { title: m.dream_progress_failed(), text: '', problem: hero.reason };
   }
 }
@@ -42,11 +42,12 @@ export function DreamHero({ d, status, config, onPick, onChanges }: {
   const hero = dreamHero({ status, config, progress: d.progress, finished: d.finished });
   const { title, text, problem } = texts(hero);
   const start = () => { if (dreamer) void d.act(() => startDream(dreamer)); };
+  const run = { label: hero.kind === 'error' ? m.dream_progress_retry() : m.dream_run_now(), onPress: start, disabled: busy || !dreamer };
   const action = hero.kind === 'none' ? { label: m.mobile_memory_hero_pick(), onPress: onPick, disabled: false }
     : hero.kind === 'running' ? { label: hero.stopping ? m.dream_progress_stopping() : m.dream_progress_stop(), onPress: d.stop, disabled: busy || hero.stopping }
-    : hero.kind === 'done' && hero.projects ? { label: m.mobile_memory_hero_changes(), onPress: () => onChanges(hero.run), disabled: false }
-    : { label: hero.kind === 'error' ? m.dream_progress_retry() : m.dream_run_now(), onPress: start, disabled: busy || !dreamer };
-  const primary = hero.kind !== 'running';
+    : (hero.kind === 'done' || hero.kind === 'stopped') && hero.projects
+      ? { label: m.mobile_memory_hero_changes(), onPress: () => onChanges(hero.run), disabled: false } : run;
+  const second = action !== run && (hero.kind === 'stopped' || (hero.kind === 'done' && hero.again)) ? run : null;
   const percent = hero.kind === 'running' ? Math.round(hero.fraction * 100) : 0;
   return (
     <View style={styles.hero}>
@@ -59,13 +60,19 @@ export function DreamHero({ d, status, config, onPick, onChanges }: {
         {hero.live ? <RunningFoot stage={hero.stage} live={hero.live} /> : null}
       </> : null}
       <View style={styles.action}>
-        <Tap label={action.label} disabled={action.disabled} onPress={() => { haptic.selection(); action.onPress(); }}
-          style={[styles.button, { backgroundColor: primary ? p.acc : p.s3 }, action.disabled && styles.disabled]}>
-          <Text style={[styles.buttonText, { color: primary ? p.onAcc : p.ink }]}>{action.label}</Text>
-        </Tap>
+        <HeroButton {...action} primary={hero.kind !== 'running'} />
+        {second ? <HeroButton {...second} /> : null}
       </View>
     </View>
   );
+}
+
+function HeroButton({ label, onPress, disabled, primary = false }: { label: string; onPress: () => void; disabled: boolean; primary?: boolean }) {
+  const p = usePalette();
+  return <Tap label={label} disabled={disabled} onPress={() => { haptic.selection(); onPress(); }}
+    style={[styles.button, { backgroundColor: primary ? p.acc : p.s3 }, disabled && styles.disabled]}>
+    <Text style={[styles.buttonText, { color: primary ? p.onAcc : p.ink }]}>{label}</Text>
+  </Tap>;
 }
 
 /** O passo do projeto atual e há quanto tempo a rodada anda: é o que mostra que ela não travou. */
@@ -109,7 +116,7 @@ const styles = StyleSheet.create((theme) => ({
   title: { fontSize: theme.base.text.xl, fontWeight: theme.base.weight.bold, letterSpacing: -0.4, textAlign: 'center' },
   text: { fontSize: theme.base.text.sm, lineHeight: 21, textAlign: 'center', maxWidth: 300 },
   foot: { fontSize: theme.base.text.xs, lineHeight: 18, textAlign: 'center' },
-  action: { marginTop: theme.base.space[2] },
+  action: { marginTop: theme.base.space[2], flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: theme.base.space[2] },
   button: { minHeight: 44, paddingHorizontal: theme.base.space[6], borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center' },
   buttonText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   disabled: { opacity: 0.45 },

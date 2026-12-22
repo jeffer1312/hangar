@@ -108,6 +108,8 @@ impl Hangar {
         }
         (page.stats_for, page.runs_for, page.switching, page.how_motion, page.scrolling, page.flash) = (None, None, None, None, None, None);
         (page.activity_for, page.jump) = (None, None);
+        // As posições medidas eram da visita anterior, com outra rolagem.
+        page.targets.borrow_mut().clear();
         page.settings.sync_for = None;
         page.reread = true;
         self.memory_explorer_opened();

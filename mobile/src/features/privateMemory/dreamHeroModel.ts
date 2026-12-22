@@ -9,8 +9,8 @@ export type DreamHeroState =
   | { kind: 'none' }
   | { kind: 'idle'; on: number; hour: string | null; problem: string }
   | { kind: 'running'; text: string; stage: string; fraction: number; stopping: boolean; live: DreamProgress | null }
-  | { kind: 'done'; run: string; projects: number; cost: string; problem: string }
-  | { kind: 'stopped' }
+  | { kind: 'done'; run: string; projects: number; cost: string; problem: string; again: boolean }
+  | { kind: 'stopped'; run: string; projects: number; problem: string }
   | { kind: 'error'; reason: string };
 
 const nameOf = (x: DreamProjectProgress) => (x.id === DREAM_USER_PROJECT ? m.dream_progress_user() : x.name);
@@ -41,15 +41,15 @@ export function dreamHero({ status, config, progress, finished }: {
   const done = counted.filter((x) => x.status === 'done').length;
   const failed = counted.flatMap((x) => (x.error && !isStop(x.error) ? [{ name: nameOf(x), error: x.error }] : []));
   const stopped = counted.some((x) => x.status === 'stopped' || isStop(x.error));
-  const result = (): DreamHeroState => ({
-    kind: 'done', run: finished!.run_id, projects: done, cost: cost(finished!.spent_usd), problem: problemText(failed),
-  });
-  if (finished && done && !stopped) return result();
-
   const on = status.projects.filter((x) => x.enabled);
   // Com todos desligados a rodada acabaria na hora sem ler nada; só o arquivo global de preferências ainda rende uma.
-  if (!on.length && !(!status.private_memory && config.user_memory)) return { kind: 'none' };
-  if (stopped) return { kind: 'stopped' };
+  const again = on.length > 0 || (!status.private_memory && config.user_memory);
+  const result = (): DreamHeroState => ({
+    kind: 'done', run: finished!.run_id, projects: done, cost: cost(finished!.spent_usd), problem: problemText(failed), again,
+  });
+  if (finished && done && !stopped) return result();
+  if (finished && stopped && (done || again)) return { kind: 'stopped', run: finished.run_id, projects: done, problem: problemText(failed) };
+  if (!again) return { kind: 'none' };
   if (failed.length) return { kind: 'error', reason: failed.length > 1 ? problemText(failed) : dreamErrorText(failed[0].error) };
   if (finished) return result();
   return {

@@ -54,12 +54,15 @@ describe('topo da aba Sonho', () => {
   it('terminou com o que mudou, e a falha de um projeto aparece junto', () => {
     expect(hero(status([project('a', true)]), { finished: round([step('a'), step('b')]) })).toMatchObject({ kind: 'done', run: 'r1', projects: 2, problem: '' });
     const partial = hero(status([project('a', true)]), { finished: round([step('a'), step('b', { status: 'failed', error: 'dream_timeout' })]) });
-    expect(partial).toMatchObject({ kind: 'done', projects: 1, problem: `b: ${dreamErrorText('dream_timeout')}` });
+    expect(partial).toMatchObject({ kind: 'done', projects: 1, again: true, problem: `b: ${dreamErrorText('dream_timeout')}` });
   });
 
   it('parada pela pessoa não é erro; falha mostra o motivo real', () => {
     const on = status([project('a', true)]);
-    expect(hero(on, { finished: round([step('a', { status: 'stopped', error: 'dream_stopped' })]) }).kind).toBe('stopped');
+    expect(hero(on, { finished: round([step('a', { status: 'stopped', error: 'dream_stopped' })]) })).toMatchObject({ kind: 'stopped', projects: 0, problem: '' });
+    // O que terminou antes do Parar continua à mão, e a falha de outro projeto aparece.
+    const midway = round([step('a'), step('b', { status: 'failed', error: 'dream_no_credit' }), step('c', { status: 'stopped', error: 'dream_stopped' })]);
+    expect(hero(on, { finished: midway })).toEqual({ kind: 'stopped', run: 'r1', projects: 1, problem: `b: ${dreamErrorText('dream_no_credit')}` });
     expect(hero(on, { finished: round([step('a', { status: 'failed', error: 'dream_not_logged_in' })]) }))
       .toEqual({ kind: 'error', reason: dreamErrorText('dream_not_logged_in') });
   });
@@ -68,6 +71,6 @@ describe('topo da aba Sonho', () => {
     expect(arcPoint(0).x).toBeLessThan(arcPoint(0.5).x);
     expect(arcPoint(0.5).y).toBeLessThan(arcPoint(0).y);
     expect(arcPoint(2)).toEqual(arcPoint(1));
-    expect(heroFraction({ kind: 'done', run: 'r', projects: 1, cost: '', problem: '' })).toBe(1);
+    expect(heroFraction({ kind: 'done', run: 'r', projects: 1, cost: '', problem: '', again: true })).toBe(1);
   });
 });

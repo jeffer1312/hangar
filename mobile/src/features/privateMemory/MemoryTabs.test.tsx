@@ -134,6 +134,7 @@ describe('ação do topo do Sonho', () => {
     await show(MemoryDreamTab);
     await live(round({}));
     await live(null);
+    expect(button(m.dream_run_now())).not.toBeNull();
     await press(m.mobile_memory_hero_changes());
     expect(router.push).toHaveBeenCalledWith({ pathname: '/config/memoria-run', params: { run: 'r1' } });
   });
