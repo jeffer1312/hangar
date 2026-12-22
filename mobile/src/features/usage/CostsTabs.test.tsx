@@ -88,9 +88,12 @@ let node: HTMLDivElement;
 const render = (...tabs: React.ComponentType[]) => act(async () => root.render(React.createElement(CostsProvider, null, ...tabs.map((Tab, index) => React.createElement('section', { key: index }, React.createElement(Tab))))));
 const click = async (label: string) => {
   const find = () => [...node.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label || b.getAttribute('aria-label')?.startsWith(`${label}: `) || b.textContent === label || /^\d{4}-\d{2}-\d{2}$/.test(label) && b.textContent?.startsWith(`${label}: `));
-  if (!find() && !node.querySelector('aside')) {
-    if ([m.custos_dim_provedor(), m.custos_dim_fonte(), m.custos_dim_projeto(), m.custos_dim_modelo(), m.custos_dim_maquina(), m.custos_servidores_relatorio(), m.custos_limpar_filtros(), m.custos_so_subagente(), m.custos_so_conversa()].some((value) => value === label)) await click(m.custos_filtros());
-    else if (/^\d{4}-\d{2}-\d{2}$/.test(label)) await click(m.custos_dia());
+  // Os nomes das dimensões também rotulam os seletores dos gráficos: abre o filtro antes de procurar.
+  const filterLabel = [m.custos_dim_provedor(), m.custos_dim_fonte(), m.custos_dim_projeto(), m.custos_dim_modelo(), m.custos_dim_maquina(), m.custos_servidores_relatorio(), m.custos_limpar_filtros(), m.custos_so_subagente(), m.custos_so_conversa()].includes(label);
+  const filtersOpen = () => node.querySelector(`button[aria-label="${m.custos_servidores_relatorio()}"]`);
+  if (!node.querySelector('aside')) {
+    if (filterLabel && !filtersOpen()) await click(m.custos_filtros());
+    else if (!find() && /^\d{4}-\d{2}-\d{2}$/.test(label)) await click(m.custos_dia());
   }
   const button = find();
   expect(button, label).toBeTruthy();
@@ -369,12 +372,12 @@ it.each([
     await click(m.custos_estimativa_api()); await click('R$');
     const chart = node.querySelector(`[aria-label="${m.custos_grafico_diario({ metrica: m.custos_estimativa_api() })}"]`)!;
     const axis = chart.firstElementChild!.firstElementChild!;
-    expect(axis.firstElementChild!.textContent?.replace(/ /g, ' ')).toBe(compact);
-    expect(axis.lastElementChild!.textContent?.replace(/ /g, ' ')).toBe('R$ 0');
+    expect(axis.firstElementChild!.textContent?.replace(/ /g, ' ')).toBe(compact);
+    expect(axis.lastElementChild!.textContent?.replace(/ /g, ' ')).toBe('R$ 0');
     const day = chart.querySelector<HTMLButtonElement>('button[aria-label^="2026-10-01:"]')!;
-    expect(day.getAttribute('aria-label')?.replace(/ /g, ' ')).toContain(detailed);
+    expect(day.getAttribute('aria-label')?.replace(/ /g, ' ')).toContain(detailed);
     await act(async () => day.click());
-    expect(node.querySelector('aside')?.textContent?.replace(/ /g, ' ')).toContain(detailed);
+    expect(node.querySelector('aside')?.textContent?.replace(/ /g, ' ')).toContain(detailed);
   } finally {
     formatter.mockRestore();
   }
@@ -937,11 +940,11 @@ it('limite das contas aponta quem rendeu menos e, abaixo de 10% de diferença, d
   await openLimit();
   expect(node.querySelector(`button[role="checkbox"][aria-label="Conta A"]`)?.getAttribute('aria-checked')).toBe('true');
   expect(node.querySelector(`button[role="checkbox"][aria-label="Conta B"]`)?.getAttribute('aria-checked')).toBe('true');
-  expect(node.textContent).toContain(m.custos_contas_menos_agora({ nome: 'Conta B', pct: '50%' }));
-  expect(node.textContent).toContain(m.custos_contas_sub());
-  await click(m.custos_contas_semana_anterior());
   expect(node.textContent).toContain(m.custos_contas_parecido({ pct: '5%' }));
-  expect(node.textContent).not.toContain(m.custos_contas_menos_agora({ nome: 'Conta B', pct: '50%' }));
+  expect(node.textContent).toContain(m.custos_contas_sub());
+  await click(m.custos_contas_semana_atual());
+  expect(node.textContent).toContain(m.custos_contas_menos_agora({ nome: 'Conta B', pct: '50%' }));
+  expect(node.textContent).not.toContain(m.custos_contas_parecido({ pct: '5%' }));
   await click(m.custos_contas_semana_ha({ n: 2 }));
   expect(node.textContent).toContain(m.custos_contas_menos({ nome: 'Conta B', pct: '50%' }));
 });
