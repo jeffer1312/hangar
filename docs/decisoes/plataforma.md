@@ -1081,8 +1081,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `default` ou `plan`; sem modo dito entra o que pergunta, não o padrão salvo), e outro modo, outro agente, terminal de
   Codex/Antigravity, `inherit: true` ou `resume` vira cartão com o motivo real. Cada ação
   direta deixa uma linha na conversa, que a próxima rodada lê e não repete. O selo no topo (`ListEvent::unseen_cards`,
-  `POST /api/assistant/seen`, `marks.cards_seen_seq`) conta apenas cartões abertos criados depois da última abertura do
-  Assistente (desktop e celular em sincronia); a lista de cartões abertos (`GET /api/assistant/cards?state=open`,
+  `POST /api/assistant/seen`, `marks.cards_seen_seq`, `unseen_pendings`) conta os cartões abertos criados depois da última abertura do
+  Assistente e as pendências abertas que nasceram, reabriram ou voltaram do adiamento e a conversa mostrou desde então, sem contar duas vezes o assunto que já conta por um cartão (desktop e celular em sincronia;
+  [motivo](#selo-do-assistente-conta-também-a-pendência-nova-22122026)); a lista de cartões abertos (`GET /api/assistant/cards?state=open`,
   `dismiss-batch`, `restore-batch`) permite ignorar um, vários ou todos com Desfazer. Cartões novos com o mesmo
   `topic_key` substituem o anterior (`state: hidden` com `superseded_by`, mantendo compatibilidade com clientes e
   binários anteriores), concluir o assunto por ação direta/`start`/`send` fecha o cartão aberto correspondente e
@@ -9960,6 +9961,19 @@ avisou de novo e a queda da sessão gerou aviso e cartão; o cartão aprovado vo
 quando o dono escreveu direto na sessão, o acompanhamento parou sem mandar o segundo passo. Outra máquina não foi provada
 em uso real.
 
+## Selo do Assistente conta também a pendência nova (22/12/2026)
+
+O #1110 passou o selo a contar só cartões não vistos. No banco do dono, em 22/12, o resumo da manhã citava 17 pendências e
+havia 16 abertas, nenhuma com cartão: o selo ficou em zero, inclusive para dois recados de ligação da véspera.
+
+- **A pendência entra em `unseen_pendings` quando nasce, reabre ou volta do adiamento**, e não a cada gravação: a rodada
+  reescreve o texto das abertas, e isso não é novidade.
+- **Só conta depois que uma mensagem a cita** (`since` guarda a última mensagem de antes), porque os apps só mostram
+  pendência citada, e a rodada a registra antes de escrever: quem abrisse o Assistente no meio perderia o aviso.
+  `POST /api/assistant/seen` tira só as já mostradas. O recado de ligação conta na hora: o aviso dele sai à parte.
+- **`unseen_cards` manteve o nome no fio**: os apps já instalados mostram o número certo sem atualizar.
+- **As pendências que já existiam na atualização não contam**: a tabela nasce vazia.
+
 ## Nova coordenação (Beta): verificação pela coordenadora, supressão de push e gate no Stop (20/12/2026)
 
 Antes, a sessão coordenadora recebia retornos das filhas ligadas como mensagens comuns na timeline principal, frequentemente repetia afirmações técnicas sem verificar em fonte real, e disparava push de "Terminou" no celular a cada retorno intermediário.
@@ -10007,3 +10021,37 @@ usa o Sparkle: por isso a opção é só do Linux, e a linha não aparece onde o
   desligado para ligado marca: quem já tinha o Ardia ligado escolhe a opção uma vez.
 - **Risco aceito:** pelo pacman, a versão nova entra sem ter sido testada com o Hangar.
 
+## A sessão chama o dono, e o Hangar sabe qual conversa está à vista (22/12/2026)
+
+Coordenadora que pedia algo em texto comum, sem a tool de pergunta, parava por horas sem o dono notar: a marca da
+lista só existia para opções em letras, e com o app aberto o push ficava retido enquanto o app só avisava com a janela
+em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenhum.
+
+- **`notify_owner` com `kind`.** `needs_you` abre um pedido em `~/.hangar/owner-asks.json`, que fica na linha
+  (`owner_ask`) até o dono responder na sessão (mensagem ou pergunta, não permissão nem menu), ou ela mandar `done` ou `resolved`. Recado de filha não o fecha: era assim
+  que a marca das letras sumia. Um push por pedido, sem lembrete (escolha do dono); repetir com ele aberto só troca o texto.
+- **O push do pedido sai também com o dono no PC**; só a conversa à vista o segura, e o pedido que ele deixa sem resposta avisa
+  quando ele sai dela. Mudo, silêncio e convidado seguem valendo.
+- **Conversa à vista** (`POST /api/presence/viewing`): cada aparelho conta a sua, ao mudar e a cada 30 s, e some com 75 s de
+  silêncio. No nativo e na web exige janela em foco e uso nos últimos 10 min, porque janela aberta não prova que há
+  alguém olhando; página ou chat por cima da conversa também a tira de vista. A sessão lê `owner_view` (`here`, `elsewhere`, `away`) no `who_am_i` e no retorno do `notify_owner`.
+- **Aviso dentro do nativo:** com a janela em uso e outra conversa aberta, o pedido aparece no app até o clique ou o fim da espera.
+- **Conferência da parada, só com a "Nova coordenação" do Beta:** o Hangar suspeita (texto que termina perguntando, ou o Jev com
+  `p >= 0,5`), segura o "Terminou" e, 2 min depois da parada, pergunta à própria sessão. Quem decide é ela. É opt-in porque manda
+  o fim da resposta ao Jev e gasta um turno. O fim do trabalho só é conferido em sessão que recebe recado de filha.
+- **O "Terminou" segurado não se perde.** A conferência fica no mesmo arquivo e é retomada depois de um reinício. A sessão que responde
+  sem declarar nada, o envio que falha e o Beta desligado na espera soltam o aviso, se as preferências do dono o deixariam sair.
+- **Medição, em conversas reais que ficaram fora do repositório.** Suspeita, em 215 respostas separadas do ajuste: 19 de 20 pedidos
+  achados e 3 alarmes falsos em 195, contra 2 de 20 pelas letras. Pergunta à sessão, em 114 casos escolhidos por serem difíceis:
+  64 de 65 pedidos e 5 alarmes falsos em 49, contra 63 de 65 e 14 em 49 só com o Jev. Mudar a instrução do Jev ou a
+  pergunta pede medir de novo.
+- **Só o dono fecha o pedido, também em sessão compartilhada.** A conversa gravada não diz quem escreveu, e a releitura na parada
+  tomava a mensagem do convidado pela resposta do dono. O servidor anota em `owner-asks.json` o que o convidado escreve (texto pelas
+  rotas, Enter no terminal, Tab no Codex e Alt+Enter no Pi e no omp, que põem a mensagem na fila, resposta de pergunta e plano do
+  Codex) e o que o loop e a tarefa agendada mandam, e desconta isso das mensagens na parada. O formato da conversa e o da fila não
+  mudam.
+- **Limites:** resposta digitada direto no terminal só fecha o pedido na parada seguinte, quando a conversa é relida, e por até 24 h
+  pode ser tomada pela do convidado: uma por tecla de envio dele que não virou mensagem (Enter num menu, Tab que completa no Codex)
+  ou por anexo sem texto recusado, a que tem o mesmo texto de uma mensagem dele que não está na conversa atual (recusada, editada
+  ou apagada na fila, de antes do `/clear`) e a que o Claude junta com a dele numa mensagem só. A mensagem do dono pelo app fecha na hora, menos a enviada a várias sessões de uma vez, que
+  segue a regra do terminal. Servidor anterior não recebe a conversa à vista.

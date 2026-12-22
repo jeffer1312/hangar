@@ -49,7 +49,7 @@ pub enum Sent {
     Refused { code: &'static str, msg: String, params: Value },
 }
 
-fn queued(text: &str) -> bool { !text.trim_start().starts_with('/') }
+pub(super) fn queued(text: &str) -> bool { !text.trim_start().starts_with('/') }
 
 fn failed(code: String, msg: String) -> (Sent, Diary) {
     let refused = Sent::Refused { code: "erro_envio_falhou", params: json!({"erro": msg}), msg };
@@ -316,8 +316,8 @@ pub(crate) fn scrub_lone_surrogates(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> 
 }
 
 #[derive(Debug, PartialEq)]
-struct InputBody {
-    text: String,
+pub(super) struct InputBody {
+    pub(super) text: String,
     steer: bool,
     task: Option<(String, String)>,
     /// `"delivery":"conversation"`: com a sessão trabalhando a mensagem fica na conversa e a CLI a lê na próxima
@@ -327,7 +327,7 @@ struct InputBody {
 
 /// `jev_task` e `jev_message` pedem a decisão automática; `delivery` pede a entrega na conversa. Nenhum dos
 /// dois se combina com orientação explícita nem com o outro.
-fn parse_input(bytes: &Bytes) -> Option<InputBody> {
+pub(super) fn parse_input(bytes: &Bytes) -> Option<InputBody> {
     let object = serde_json::from_slice::<Value>(&scrub_lone_surrogates(bytes)).ok()?;
     let object = object.as_object()?;
     if object.keys().any(|k| !matches!(k.as_str(), "text" | "steer" | "jev_task" | "jev_message" | "delivery")) { return None; }
@@ -698,6 +698,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     let auto_return = is_automatic_child_return(ctx.headers(), wants_conversation);
     let (text, rules_commit) = crate::groups::coord_parent::enrich_child_return(&st, &ctx.name, &text, auto_return).await;
     let noted = if owner { note_origin(&st, &ctx.name, ctx.headers(), peer, &text).await } else { None };
+    let sent_at = crate::state::monitor::wall_now();
     if is_codex_clear(&ctx.target.provider, &text) {
         return answer(&ctx, super::codex::clear(&ctx.target, &text, Some(ctx.st.term.clone())).await);
     }
@@ -705,7 +706,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         let sent = clear_antigravity_headless_sent(&ctx.st, &ctx.name, &ctx.target, &text).await;
         let mut result = antigravity_clear_answer(&sent);
         if wants_conversation && result.0.is_success() { result.1["conversation"] = json!(false); }
-        if owner && result.0.is_success() { crate::auto_continue::owner_wrote(&st, &ctx.name, &text); }
+        if owner && result.0.is_success() { crate::auto_continue::owner_wrote(&st, &ctx.name, &text, sent_at).await; }
         crate::diag::record(crate::diag::diary_dir(), vec![received_line(&ctx.name, ctx.headers(), peer, &text, steer, &result)], "mensagem recebida");
         return answer(&ctx, result);
     }
@@ -772,7 +773,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         tracing::info!(target: "delivery_timing", session=%ctx.name, outcome, "decisão de entrega aplicada");
         result.1["timing_note"] = json!(outcome);
     }
-    if owner && result.0.is_success() { crate::auto_continue::owner_wrote(&st, &ctx.name, &text); }
+    if owner && result.0.is_success() { crate::auto_continue::owner_wrote(&st, &ctx.name, &text, sent_at).await; }
     if result.0.is_success() && let Some(commit) = rules_commit { commit.confirm(); }
     crate::diag::record(crate::diag::diary_dir(), vec![received_line(&ctx.name, ctx.headers(), peer, &text, steer, &result)], "mensagem recebida");
     answer(&ctx, result)
@@ -1097,7 +1098,7 @@ pub async fn deliver_reply_entry(st: &AppState, name: &str, text: &str) -> ((Sta
 
 /// Entregue ou não, ninguém confirmou: o ator saiu depois de receber, o motor não respondeu, ou o `/clear`
 /// do Codex já foi digitado sem a conversa nova aparecer.
-fn unproven(sent: &Result<RuntimeReply, RuntimeError>) -> bool {
+pub(super) fn unproven(sent: &Result<RuntimeReply, RuntimeError>) -> bool {
     match sent {
         Ok(reply) => reply.disposition == Disposition::Unknown,
         Err(error) => error.code == crate::runtime::protocol::REPLY_LOST || error.code == super::codex::CLEAR_UNCONFIRMED,

@@ -264,7 +264,7 @@ function Header({ phase, names, supportsInbox, onBack, onOpenCards, onSettings, 
           <Icon name="ChevronLeft" size={26} color={theme.tokens.accent.base} />
         </Pressable>
         <View style={styles.avatar}>
-          {/* Parada é a marca simples; trabalhando ou com cartão novo esperando, o radar gira. */}
+          {/* Parada é a marca simples; trabalhando ou com item não visto esperando, o radar gira. */}
           <AssistantMark size={36} color={theme.tokens.text.primary} running={!!on?.status.running || unseenCards > 0} active={focused} pulse={unseenCards}
             breathe={false} />
         </View>
@@ -352,7 +352,7 @@ export function Chat({ server, status, focused, cardsInboxOpen, onCloseCardsInbo
   const running = useAssistantLive((s) => s.byServer[server.id]?.running);
   const [batchUndo, setBatchUndo] = useState<{ id: number; at: number; dismissal: string; ids: string[] } | null>(null);
   const seenUnsupported = useRef(false);
-  // Ao abrir o Assistente em foco (ou voltar a ele com cartão novo), marca visto no servidor (limpa badge em todos os aparelhos).
+  // Ao abrir o Assistente em foco (ou voltar a ele com item novo), marca visto no servidor (limpa badge em todos os aparelhos).
   useEffect(() => {
     if (!focused || seenUnsupported.current) return;
     let active = true;

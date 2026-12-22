@@ -2,6 +2,7 @@ import { useCallback, useContext, useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 import { useIsFocused, useLocalSearchParams, useNavigation, useRoute, useRouter } from 'expo-router';
 import { ChatBody } from '../../../../src/chat/ChatBody';
+import { useViewing } from '../../../../src/chat/useViewing';
 import { SessionsDrawer } from '../../../../src/features/sessions/SessionsDrawer';
 import { ServerSheet } from '../../../../src/features/sessions/ServerSheet';
 import { Screen } from '../../../../src/ui/Screen';
@@ -20,6 +21,7 @@ export default function ChatScreen() {
   const params = useLocalSearchParams<{ server: string; name: string; askFallback?: string }>();
   const serverId = Array.isArray(params.server) ? params.server[0] : (params.server ?? '');
   const name = Array.isArray(params.name) ? params.name[0] : (params.name ?? '');
+  useViewing(serverId, name, focused);
   const [serversOpen, setServersOpen] = useState(false);
   const tablet = useTabletLandscape();
   const panelOpen = useTabletPrefs(s => s.panelOpen);
