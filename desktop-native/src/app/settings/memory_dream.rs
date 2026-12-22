@@ -48,6 +48,9 @@ pub(in crate::app::settings) struct Config {
     /// Quem revê as notas antes do Claude; com ele, o modelo do Sonho só entra se esse falhar.
     #[serde(default)]
     pub(in crate::app::settings) first_writer: Option<String>,
+    /// As pastas de projetos escolhidas, com o caminho da máquina que sonha; `None` = servidor que não as guarda.
+    #[serde(default)]
+    pub(in crate::app::settings) project_folders: Option<Vec<String>>,
 }
 
 impl Config {
@@ -90,6 +93,11 @@ pub(in crate::app::settings) struct Project {
     /// A pasta que o registro da memória lembra; só aparece quando dois projetos têm o mesmo nome.
     #[serde(default)]
     pub(in crate::app::settings) path: Option<String>,
+    /// A pasta escolhida em que ele mora; `outside` = há pasta escolhida e ele não está em nenhuma.
+    #[serde(default)]
+    pub(in crate::app::settings) folder: Option<String>,
+    #[serde(default)]
+    pub(in crate::app::settings) outside: bool,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -495,6 +503,8 @@ pub(super) struct DreamPage {
     inputs: Vec<(Field, Entity<InputState>)>,
     /// "Filtrar projetos" da lista do Sonho.
     pub(in crate::app::settings) search: Entity<InputState>,
+    /// A dica posta no campo por último: a troca do texto redesenha a página.
+    pub(in crate::app::settings) search_hint: String,
     _subscriptions: Vec<Subscription>,
     /// A rodada no ar (pelo `events` da máquina que sonha) e a última que acabou com a página aberta.
     pub(in crate::app::settings) progress: Option<Progress>,
@@ -652,6 +662,7 @@ impl DreamPage {
             failed: None,
             inputs,
             search,
+            search_hint: String::new(),
             _subscriptions: subscriptions,
             progress: None,
             finished: None,
@@ -917,7 +928,7 @@ impl DreamPage {
     }
 
     pub(in crate::app::settings) fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.act("stop".into(), reqwest::Method::POST, path(&["dream", "stop"]), Vec::new(), None, |_, _, _, _| {}, window, cx);
+        self.act("stop".into(), reqwest::Method::POST, path(&["dream", "stop"]), Vec::new(), None, None, |_, _, _, _| {}, window, cx);
     }
 
     pub(in crate::app::settings) fn open_calls(&mut self, run_id: String, project: String, name: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1234,7 +1245,8 @@ impl DreamPage {
         cx.notify();
     }
 
-    /// Ação da pessoa no servidor: falha vira aviso; sucesso relê o estado.
+    /// Ação da pessoa no servidor: falha vira aviso; sucesso relê o estado. `invalid`: a frase de quando o servidor recusa o
+    /// valor da configuração.
     #[allow(clippy::too_many_arguments)]
     fn act(
         &mut self,
@@ -1243,6 +1255,7 @@ impl DreamPage {
         path: Vec<String>,
         query: Vec<(String, String)>,
         body: Option<Value>,
+        invalid: Option<&'static str>,
         done: impl FnOnce(&mut Self, Value, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1270,7 +1283,11 @@ impl DreamPage {
                     }
                     Err(error) => {
                         this.failed = Some(busy.clone());
-                        window.push_notification(Notification::error(failure_text(&error)), cx);
+                        let text = match invalid {
+                            Some(key) if error.code.as_deref() == Some("dream_invalid_config") => t(key),
+                            _ => failure_text(&error),
+                        };
+                        window.push_notification(Notification::error(text), cx);
                     }
                 }
             },
@@ -1374,12 +1391,39 @@ impl DreamPage {
         cx.notify();
     }
 
-    /// Modelo e esforço gravam na máquina que sonha: é ela que os usa. Reusa a chave "config" do andamento.
-    pub(in crate::app::settings) fn save_claude(&mut self, change: super::private_memory::ClaudeChange, window: &mut Window, cx: &mut Context<Self>) {
+    /// Grava a configuração na máquina que sonha e guarda a resposta dela. Reusa a chave "config" do andamento; `invalid` é a
+    /// frase da recusa `dream_invalid_config`.
+    fn put_dreamer_config(&mut self, body: Value, invalid: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy.contains(NEW_PROJECTS) {
+            // Nada foi enviado: sem a marca, o aviso da página diria que salvou.
+            self.failed = Some("config".into());
+            cx.notify();
             return;
         }
         let Some(machine) = self.dreamer_for("config").map(|api| api.identity()) else { return };
+        let shown = move |this: &mut Self, reply: Value, window: &mut Window, cx: &mut Context<Self>| {
+            let scan = scan_notice(&reply);
+            let Ok(config) = serde_json::from_value::<Config>(reply) else {
+                this.failed = Some("config".into());
+                window.push_notification(Notification::error(tr("invalid_response")), cx);
+                return;
+            };
+            this.store_config(&machine, config);
+            if let Some((key, incomplete)) = scan {
+                let notice = if incomplete { Notification::warning(t(key)) } else { Notification::info(t(key)) };
+                window.push_notification(notice, cx);
+            }
+        };
+        self.act("config".into(), reqwest::Method::PUT, path(&["dream", "config"]), Vec::new(), Some(body), invalid, shown, window, cx);
+    }
+
+    /// As pastas de projetos: os caminhos são da máquina que sonha.
+    pub(in crate::app::settings) fn save_folders(&mut self, folders: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_dreamer_config(json!({ "project_folders": folders }), Some("dream_folders_invalid"), window, cx);
+    }
+
+    /// Modelo e esforço: é a máquina que sonha que os usa.
+    pub(in crate::app::settings) fn save_claude(&mut self, change: super::private_memory::ClaudeChange, window: &mut Window, cx: &mut Context<Self>) {
         let mut body = serde_json::Map::new();
         if let Some(model) = change.model {
             body.insert("model".into(), json!(model));
@@ -1387,30 +1431,25 @@ impl DreamPage {
         if let Some(effort) = change.effort {
             body.insert("effort".into(), json!(effort));
         }
-        let shown = move |this: &mut Self, reply: Value, _: &mut Window, _: &mut Context<Self>| {
-            if let Ok(config) = serde_json::from_value::<Config>(reply) {
-                this.store_config(&machine, config);
-            }
-        };
-        self.act("config".into(), reqwest::Method::PUT, path(&["dream", "config"]), Vec::new(), Some(Value::Object(body)), shown, window, cx);
+        self.put_dreamer_config(Value::Object(body), None, window, cx);
     }
 
     pub(in crate::app::settings) fn run_now(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let body = project.as_ref().map_or_else(|| json!({}), |id| json!({ "project": id }));
         let busy = format!("run:{}", project.unwrap_or_default());
-        self.act(busy, reqwest::Method::POST, path(&["dream", "run"]), Vec::new(), Some(body), |_, _, _, _| {}, window, cx);
+        self.act(busy, reqwest::Method::POST, path(&["dream", "run"]), Vec::new(), Some(body), None, |_, _, _, _| {}, window, cx);
     }
 
     pub(in crate::app::settings) fn update_project(&mut self, id: &str, body: Value, window: &mut Window, cx: &mut Context<Self>) {
         let query = vec![("id".to_owned(), id.to_owned())];
-        self.act(format!("project:{id}"), reqwest::Method::PUT, path(&["dream", "project"]), query, Some(body), |_, _, _, _| {}, window, cx);
+        self.act(format!("project:{id}"), reqwest::Method::PUT, path(&["dream", "project"]), query, Some(body), None, |_, _, _, _| {}, window, cx);
     }
 
     /// Desfaz só o projeto da linha: a rodada da noite cobre vários.
     pub(in crate::app::settings) fn undo(&mut self, run_id: String, project: String, window: &mut Window, cx: &mut Context<Self>) {
         let path = path(&["dream", "runs", &run_id, "undo"]);
         let query = vec![("project".to_owned(), project.clone())];
-        self.act(undo_key(&run_id, &project), reqwest::Method::POST, path, query, None, |this, value, window, cx| {
+        self.act(undo_key(&run_id, &project), reqwest::Method::POST, path, query, None, None, |this, value, window, cx| {
             let Ok(reply) = serde_json::from_value::<UndoReply>(value) else {
                 window.push_notification(Notification::error(tr("invalid_response")), cx);
                 return;
@@ -1437,7 +1476,7 @@ impl DreamPage {
 
     pub(in crate::app::settings) fn dismiss(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let body = json!({ "index": index });
-        self.act(format!("dismiss:{index}"), reqwest::Method::POST, path(&["dream", "suggestions", "dismiss"]), Vec::new(), Some(body),
+        self.act(format!("dismiss:{index}"), reqwest::Method::POST, path(&["dream", "suggestions", "dismiss"]), Vec::new(), Some(body), None,
             |_, _, _, _| {}, window, cx);
     }
 
@@ -1522,6 +1561,11 @@ impl DreamPage {
     /// Sonhar agora em todos os projetos ligados.
     pub(super) fn run_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.run_now(None, window, cx);
+    }
+
+    /// O nome da máquina que sonha, para o seletor de pasta.
+    pub(super) fn dreamer_label(&self) -> String {
+        self.slot().map(|n| self.targets[n].label.clone()).unwrap_or_default()
     }
 
     /// Notas novas da rodada que acabou com a página aberta.
@@ -2347,6 +2391,15 @@ pub(in crate::app::settings) fn error_text(raw: &str) -> String {
     if reasons.is_empty() { text } else { format!("{text} ({})", reasons.join("; ")) }
 }
 
+/// A frase da busca de projetos nas pastas recém-salvas, e se ela deixou algo sem ler; terminada, nada a dizer.
+fn scan_notice(reply: &Value) -> Option<(&'static str, bool)> {
+    match reply["project_folders_scan"].as_str()? {
+        "running" => Some(("dream_folders_scan_running", false)),
+        "partial" => Some(("dream_folders_scan_partial", true)),
+        _ => None,
+    }
+}
+
 fn failure_text(error: &Failure) -> String {
     match error.code.as_deref() {
         // A mensagem traz o detalhe (`dream_memory_changed: vps, notebook`); o código sozinho o perde.
@@ -2461,7 +2514,7 @@ fn dropped_lines(dropped: &[String]) -> Vec<String> {
 mod tests {
     // Nomes explícitos: o `super::*` traz um `test` do gpui que encobre o `#[test]` padrão.
     use super::{
-        call_title, cap, dropped_lines, error_text, facts, file_changes, fraction, missing_text, model_name, notes_summary, pick_dreamer, reconcile_targets, retry_wait, shown_slot, span, t, tr_shared,
+        call_title, cap, dropped_lines, error_text, facts, file_changes, fraction, missing_text, model_name, notes_summary, pick_dreamer, reconcile_targets, retry_wait, scan_notice, shown_slot, span, t, tr_shared,
         uncounted, valid_hour, Api, Config, Dreamer, NoteCounts, Off, Place, Progress, ProjectProgress, Status, Target,
     };
 
@@ -2696,6 +2749,27 @@ mod tests {
         assert_eq!(parse(serde_json::json!({})).new_projects(), None);
         assert_eq!(parse(serde_json::json!({ "new_projects_enabled": true })).new_projects(), None);
         assert_eq!(parse(serde_json::json!({ "new_projects_enabled": true, "new_projects_mode": "account" })).new_projects(), Some((true, "account")));
+    }
+
+    #[test]
+    fn the_folders_of_an_older_server_are_absent_and_not_empty() {
+        let folders = |extra: serde_json::Value| {
+            let mut body = serde_json::json!({ "enabled": true, "hour": "01:00", "project_cap_usd": 1.0, "month_cap_usd": null });
+            body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<Config>(body).unwrap().project_folders
+        };
+        assert_eq!(folders(serde_json::json!({})), None);
+        assert_eq!(folders(serde_json::json!({ "project_folders": [] })), Some(Vec::new()));
+        assert_eq!(folders(serde_json::json!({ "project_folders": ["/srv/a"] })), Some(vec!["/srv/a".to_owned()]));
+    }
+
+    #[test]
+    fn only_an_unfinished_folder_scan_says_something() {
+        let notice = |state: &str| scan_notice(&serde_json::json!({ "project_folders_scan": state }));
+        assert_eq!(notice("running"), Some(("dream_folders_scan_running", false)));
+        assert_eq!(notice("partial"), Some(("dream_folders_scan_partial", true)));
+        assert_eq!(notice("done"), None);
+        assert_eq!(scan_notice(&serde_json::json!({ "project_folders": [] })), None);
     }
 
     #[test]

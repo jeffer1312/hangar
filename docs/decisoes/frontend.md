@@ -836,6 +836,8 @@ Notas em primeiro lugar por ser o que mais se abre: Notas (explorador, trazer e 
 (noites, sugestões, atividade e quando sonha), Projetos (quem sonha e quem paga), Gasto e Ajustes (quem anota, a busca e as
 máquinas). Link, novidade e resultado da busca abrem a aba do cartão que pedem (`memory_page/tabs.rs`).
 
+Em Projetos, com pastas escolhidas, a lista principal, a contagem e "Todos os projetos" usam `!outside || enabled`; o resto vai para "Fora destas pastas", e servidor sem `project_folders` não mostra nada disso ([regra](plataforma.md#pastas-de-projetos-no-sonho-22122026)).
+
 ## Configurações do nativo: painel de vidro unificado (29/11/2026)
 
 Decisão do dono, sobre o mock comparativo das propostas A, B e C (aprovada a A). Antes, o lado

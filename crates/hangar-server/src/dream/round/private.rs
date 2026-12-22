@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hangar_dream::config::Config;
 use hangar_dream::run::{
@@ -17,11 +17,12 @@ use hangar_memory::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use crate::memory::summary::CallError;
 
 use super::{
-    Auth, Ctx, Drops, Limits, NoteCounts, Plan, ProjectState, Recorder, RunRecord, State, Status, budget,
+    AppState, Auth, Ctx, Drops, Limits, NoteCounts, Plan, ProjectState, Recorder, RunRecord, State, Status, budget,
     progress, run,
 };
 
@@ -102,59 +103,152 @@ fn layers_first(list: &mut [(String, String)]) {
     list.sort_by_key(|(id, _)| layer_of(id).is_none());
 }
 
-/// Sem escolha gravada, a camada segue o padrão dela e o projeto, a escolha dos projetos novos.
-pub(in crate::dream) fn unsaved(config: &Config, pid: &str) -> ProjectState {
+/// Os projetos do acervo e a pasta que o registro lembra de cada um.
+pub(in crate::dream) type Listed = BTreeMap<String, Option<String>>;
+
+/// Sem escolha gravada, a camada segue o padrão dela e o projeto, a escolha dos projetos novos, que só
+/// vale dentro das pastas escolhidas.
+pub(in crate::dream) fn unsaved(config: &Config, pid: &str, listed: &Listed) -> ProjectState {
     if layer_of(pid).is_some() {
         ProjectState::default()
     } else {
-        config.new_project()
+        config.new_project(listed.get(pid).and_then(Option::as_deref))
     }
 }
 
 /// A entrada gravada de `pid`, criada com a escolha de partida quando ainda não existe.
-fn entry_for<'a>(state: &'a mut State, config: &Config, pid: &str) -> &'a mut ProjectState {
+fn entry_for<'a>(state: &'a mut State, pid: &str, start: &ProjectState) -> &'a mut ProjectState {
     state
         .projects
         .entry(pid.into())
-        .or_insert_with(|| unsaved(config, pid))
+        .or_insert_with(|| start.clone())
 }
 
 /// Projeto com o Sonho ligado: o gravado ou, sem escolha, o dos projetos novos. As camadas
 /// acompanham a beta: são revisadas enquanto algum projeto de `listed` (sem os pausados) for, salvo
 /// se o dono as desligou. O pausado congelado ligado não conta: ele não sonha.
-fn dreaming(state: &State, config: &Config, pid: &str, listed: &[String]) -> bool {
-    let saved = state.projects.get(pid);
-    if layer_of(pid).is_none() {
-        return saved.map_or(config.new_projects_enabled, |p| p.enabled);
-    }
-    saved.is_none_or(|p| p.enabled)
-        && listed
-            .iter()
-            .filter(|id| layer_of(id).is_none())
-            .any(|id| state.projects.get(id).map_or(config.new_projects_enabled, |p| p.enabled))
+fn dreaming(state: &State, config: &Config, pid: &str, listed: &Listed) -> bool {
+    let on = |id: &str| state.projects.get(id).map_or_else(|| unsaved(config, id, listed).enabled, |p| p.enabled);
+    on(pid) && (layer_of(pid).is_none() || listed.keys().filter(|id| layer_of(id).is_none()).any(|id| on(id)))
 }
 
-/// IDs que o acervo lista, camadas e pausados incluídos: o congelamento dos projetos novos não pode
+/// Tudo o que o acervo lista, camadas e pausados incluídos: o congelamento dos projetos novos não pode
 /// pular quem volta da pausa.
-pub(in crate::dream) fn all_ids(dir: &Path, generation: u64) -> Result<Vec<String>, String> {
-    listing(dir, generation, true).map(|list| ids_of(&list))
+pub(in crate::dream) fn all_listed(dir: &Path, generation: u64) -> Result<Listed, String> {
+    listing(dir, generation, true).map(|list| listed_of(&list))
 }
 
-fn ids_of(list: &[Listed]) -> Vec<String> {
-    list.iter().map(|p| p.id.clone()).collect()
+fn listed_of(list: &[ListedProject]) -> Listed {
+    list.iter().map(|p| (p.id.clone(), p.path.clone())).collect()
 }
 
-/// Antes de trocar a escolha dos projetos novos, os listados sem escolha ficam com a que valia:
-/// só o que aparecer depois segue a nova. As camadas têm regra própria e ficam de fora.
-pub(in crate::dream) fn freeze_new(state: &mut State, previous: &ProjectState, listed: &[String]) -> bool {
+/// Antes de trocar a escolha dos projetos novos ou as pastas, os listados sem escolha ficam com a que
+/// valia: só o que aparecer depois segue a nova. As camadas têm regra própria e ficam de fora.
+pub(in crate::dream) fn freeze_new(state: &mut State, previous: &Config, listed: &Listed) -> bool {
     let mut frozen = false;
-    for id in listed.iter().filter(|id| layer_of(id).is_none()) {
+    for id in listed.keys().filter(|id| layer_of(id).is_none()) {
         if !state.projects.contains_key(id) {
-            state.projects.insert(id.clone(), previous.clone());
+            state.projects.insert(id.clone(), unsaved(previous, id, listed));
             frozen = true;
         }
     }
     frozen
+}
+
+/// Quanto quem pede a varredura espera por ela: abaixo do prazo dos clientes.
+pub(in crate::dream) const FOLDER_SCAN_WAIT: Duration = Duration::from_secs(5);
+static FOLDER_SCAN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Descobre em `folders` onde moram os projetos que o registro guardou sem pasta e diz como acabou:
+/// `done`, `partial` (algo não foi lido) ou `running` (segue sozinha depois de `deadline`); sem pastas,
+/// nada. Falha só atrasa a descoberta até a próxima rodada, por isso não sobe como erro.
+pub(in crate::dream) async fn learn_paths(st: &Arc<AppState>, folders: Vec<String>, deadline: Instant) -> Option<&'static str> {
+    if folders.is_empty() {
+        return None;
+    }
+    let app = st.clone();
+    let scan = tokio::spawn(async move {
+        // Uma varredura por vez: a seguinte espera aqui, sem ocupar thread de bloqueio.
+        let _turn = FOLDER_SCAN.lock().await;
+        let worker = app.clone();
+        tokio::task::spawn_blocking(move || scan_paths(&worker, &folders)).await.unwrap_or_else(|_| {
+            app.diag.record_line(json!({"evento": "dream.folder_scan_failed", "nivel": "aviso", "codigo": "dream_io"}));
+            false
+        })
+    });
+    Some(match tokio::time::timeout_at(deadline, scan).await {
+        Ok(Ok(true)) => "done",
+        Ok(_) => "partial",
+        Err(_) => "running",
+    })
+}
+
+/// Antes de gravar a escolha de partida de projetos sem escolha (`ids`; sem lista, todos), procura nas
+/// pastas que valem agora os que ainda não têm pasta conhecida: sem isso, o de dentro ficaria gravado desligado.
+pub(in crate::dream) async fn learn_unsaved(st: &Arc<AppState>, ids: Option<Vec<String>>, deadline: Instant) {
+    let app = st.clone();
+    let folders = tokio::task::spawn_blocking(move || folders_to_search(&app, ids.as_deref())).await;
+    match folders {
+        Ok(Ok(folders)) => {
+            learn_paths(st, folders, deadline).await;
+        }
+        // A gravação que vem a seguir lê tudo de novo; se a falha passar até lá, só este aviso conta dela.
+        Ok(Err(error)) => tracing::warn!(code = "dream_folder_scan_failed", %error, "Projetos sem pasta não foram procurados antes de gravar a escolha"),
+        Err(error) => tracing::warn!(code = "dream_folder_scan_failed", %error, "Projetos sem pasta não foram procurados antes de gravar a escolha"),
+    }
+}
+
+fn folders_to_search(st: &AppState, ids: Option<&[String]>) -> Result<Vec<String>, String> {
+    let config = crate::dream::load_config(st)?;
+    // Com os projetos novos desligados, a escolha de partida é a mesma dentro e fora.
+    if !config.new_projects_enabled || config.project_folders.is_empty() {
+        return Ok(Vec::new());
+    }
+    let generation = settings::read(&st.hangar_dir).map_err(failure)?.generation;
+    let listed = all_listed(&st.hangar_dir, generation)?;
+    let state = crate::dream::load_state(st)?;
+    let lost = |id: &String| {
+        layer_of(id).is_none() && !state.projects.contains_key(id) && listed.get(id).is_some_and(Option::is_none)
+    };
+    let search = match ids {
+        Some(ids) => ids.iter().any(lost),
+        None => listed.keys().any(lost),
+    };
+    Ok(if search { config.project_folders } else { Vec::new() })
+}
+
+/// `true` quando leu tudo.
+fn scan_paths(st: &AppState, folders: &[String]) -> bool {
+    let dir = &st.hangar_dir;
+    let learn = || {
+        let generation = settings::read(dir)?.generation;
+        let missing = settings::with_enabled(dir, generation, project::unlocated)?;
+        if missing.ids.is_empty() {
+            return Ok(project::FolderScan::default());
+        }
+        let scan = project::scan_folders(&dir.join("memory"), folders, &missing);
+        if !scan.paths.is_empty() {
+            settings::with_enabled(dir, generation, |root| project::fill_paths(root, &scan.paths))?;
+        }
+        Ok::<_, Error>(scan)
+    };
+    match learn() {
+        Ok(scan) => {
+            for (path, cause) in &scan.failed {
+                tracing::warn!(code = "dream_folder_unreadable", path = %path.display(), %cause, "Pasta ou repositório pulado ao procurar projetos");
+            }
+            let complete = scan.failed.is_empty() && !scan.truncated;
+            if !complete {
+                st.diag.record_line(json!({"evento": "dream.folder_scan_partial", "nivel": "aviso", "codigo": "dream_folder_unreadable", "pastas": scan.failed.len(), "truncated": scan.truncated}));
+            }
+            complete
+        }
+        Err(error) => {
+            tracing::warn!(code = "dream_folder_scan_failed", %error, "A procura dos projetos nas pastas não terminou");
+            st.diag.record_line(json!({"evento": "dream.folder_scan_failed", "nivel": "aviso", "codigo": failure(error)}));
+            false
+        }
+    }
 }
 
 fn name(dir: &Path, id: &str) -> String {
@@ -164,7 +258,7 @@ fn name(dir: &Path, id: &str) -> String {
     "Projeto".to_owned()
 }
 
-struct Listed {
+struct ListedProject {
     id: String,
     name: String,
     /// A pasta do projeto, quando o registro a lembra.
@@ -173,7 +267,7 @@ struct Listed {
     notes: PathBuf,
 }
 
-fn projects(dir: &Path, generation: u64) -> Result<Vec<Listed>, String> {
+fn projects(dir: &Path, generation: u64) -> Result<Vec<ListedProject>, String> {
     listing(dir, generation, false)
 }
 
@@ -181,7 +275,7 @@ fn listing(
     dir: &Path,
     generation: u64,
     with_paused: bool,
-) -> Result<Vec<Listed>, String> {
+) -> Result<Vec<ListedProject>, String> {
     settings::with_enabled(dir, generation, |root| {
         let private = settings::private_root(root)?;
         if private.is_symlink() {
@@ -194,7 +288,7 @@ fn listing(
         for info in project::list_projects(root)? {
             let pid = format!("{PREFIX}{}", info.id);
             if project_id(&pid).is_some_and(|key| with_paused || !settings::paused(root, key)) {
-                projects.push(Listed { id: pid, name: info.label, path: info.path, notes: info.dir });
+                projects.push(ListedProject { id: pid, name: info.label, path: info.path, notes: info.dir });
             }
         }
         projects.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
@@ -253,12 +347,12 @@ pub(in crate::dream) fn status(
     config: &Config,
     machine: &str,
 ) -> Result<Vec<Value>, String> {
-    let until = Instant::now() + wait;
+    let until = std::time::Instant::now() + wait;
     let list = projects(dir, generation)?;
-    let ids = ids_of(&list);
+    let listed = listed_of(&list);
     let jobs = list
         .iter()
-        .filter(|p| dreaming(state, config, &p.id, &ids))
+        .filter(|p| dreaming(state, config, &p.id, &listed))
         .map(|p| {
             let key = project_id(&p.id).unwrap_or_default();
             counts::Job::new(Store::with_project(&p.notes, key, None), &p.id, state)
@@ -266,13 +360,13 @@ pub(in crate::dream) fn status(
         .collect();
     let mut counted = counts.of(jobs, until);
     let mut result = Vec::new();
-    for Listed { id, name, path, .. } in list {
-        let enabled = dreaming(state, config, &id, &ids);
+    for ListedProject { id, name, path, .. } in list {
+        let enabled = dreaming(state, config, &id, &listed);
         let info = state
             .projects
             .get(&id)
             .cloned()
-            .unwrap_or_else(|| unsaved(config, &id));
+            .unwrap_or_else(|| unsaved(config, &id, &listed));
         let (pending, count_error) = match counted.remove(&id).flatten() {
             Some(Ok(pending)) => (Some(pending), None),
             Some(Err(code)) => (None, Some(code)),
@@ -282,6 +376,8 @@ pub(in crate::dream) fn status(
             "id": id,
             "name": name,
             "path": path,
+            "folder": config.folder_of(path.as_deref()),
+            "outside": layer_of(&id).is_none() && !config.in_scope(path.as_deref()),
             "machines": [machine],
             "enabled": enabled,
             "mode": info.mode,
@@ -524,13 +620,17 @@ pub(super) async fn execute(
     generation: u64,
 ) -> Result<(), String> {
     let st = ctx.st;
+    // Projeto novo de pasta ainda desconhecida fica desligado até ser achado; o que já tem escolha não depende disso.
+    if opts.project.as_ref().is_none_or(|id| !state.projects.contains_key(id)) {
+        learn_paths(st, ctx.config.project_folders.clone(), Instant::now() + FOLDER_SCAN_WAIT).await;
+    }
     let all = projects(&st.hangar_dir, generation)?;
-    let ids = ids_of(&all);
+    let listed = listed_of(&all);
     let mut list: Vec<(String, String)> = all
         .into_iter()
         .filter(|p| {
             opts.project.as_ref().is_none_or(|id| *id == p.id)
-                && dreaming(state, ctx.config, &p.id, &ids)
+                && dreaming(state, ctx.config, &p.id, &listed)
         })
         .map(|p| (p.id, p.name))
         .collect();
@@ -553,7 +653,7 @@ pub(super) async fn execute(
             fallback: &fallback,
             ..*ctx
         };
-        match review(&active, state, &id, &ids, generation, idx, &model).await {
+        match review(&active, state, &id, &listed, generation, idx, &model).await {
             Ok(notes) => progress::project(idx, |p| {
                 p.status = if notes.is_some() {
                     Status::Done
@@ -564,7 +664,7 @@ pub(super) async fn execute(
             }),
             Err(error) => {
                 let code = crate::dream::code_of(&error);
-                entry_for(state, ctx.config, &id).last_error = Some(code.clone());
+                entry_for(state, &id, &unsaved(ctx.config, &id, &listed)).last_error = Some(code.clone());
                 progress::project(idx, |p| {
                     p.status = if code == "dream_stopped" {
                         Status::Stopped
@@ -664,8 +764,8 @@ fn keep_drops(state: &mut State, drops: BTreeMap<String, Option<Drops>>) {
 
 /// Marcas e recusas feitas com critérios antigos não valem: a faxina recomeça e relê o acervo no teto de
 /// cada rodada. A versão é gravada junto, então cada mudança de critério reabre uma vez só.
-fn reopen_sweep(state: &mut State, config: &Config, pid: &str) {
-    let entry = entry_for(state, config, pid);
+fn reopen_sweep(state: &mut State, config: &Config, pid: &str, listed: &Listed) {
+    let entry = entry_for(state, pid, &unsaved(config, pid, listed));
     if entry.criteria_version >= CRITERIA_VERSION {
         return;
     }
@@ -680,7 +780,7 @@ async fn review(
     ctx: &Ctx<'_>,
     state: &mut State,
     pid: &str,
-    listed: &[String],
+    listed: &Listed,
     generation: u64,
     idx: usize,
     model: &dyn Model,
@@ -689,12 +789,12 @@ async fn review(
     if !dreaming(state, ctx.config, pid, listed) {
         return Ok(None);
     }
-    reopen_sweep(state, ctx.config, pid);
+    reopen_sweep(state, ctx.config, pid, listed);
     let ps = state
         .projects
         .get(pid)
         .cloned()
-        .unwrap_or_else(|| unsaved(ctx.config, pid));
+        .unwrap_or_else(|| unsaved(ctx.config, pid, listed));
     let (sources, pending, sweep, catalog, known) = with_root_store(dir, generation, pid, false, |root, store| {
         // Absorve arquivos .md soltos em inbox/ antes de montar o lote de consolidação.
         store.ingest_inbox()?;
@@ -714,7 +814,7 @@ async fn review(
     if sources.is_empty() {
         // A faxina que chegou ao fim sem nada a ler encerra a passada.
         if ps.sweep.is_some() {
-            entry_for(state, ctx.config, pid).sweep = sweep;
+            entry_for(state, pid, &ps).sweep = sweep;
         }
         return Ok(None);
     }
@@ -979,7 +1079,7 @@ async fn review(
     if let Some((code, written)) = partial {
         if written {
             // Sem cursor novo: a próxima rodada relê, e o Desfazer desta continua possível.
-            entry_for(state, ctx.config, pid).last_run_id = Some(ctx.run_id.into());
+            entry_for(state, pid, &ps).last_run_id = Some(ctx.run_id.into());
             ctx.st.embeddings.changed();
             ctx.st.memory_sync.wake.notify_one();
         }
@@ -1009,7 +1109,7 @@ async fn review(
         record.swept = swept.iter().map(|(key, _)| key.clone()).collect();
         if super::save_record(ctx.paths, &record).is_err() {
             // O registro gravado antes já cobre as mudanças: o Desfazer segue valendo, a faxina não avança.
-            entry_for(state, ctx.config, pid).last_run_id = Some(ctx.run_id.into());
+            entry_for(state, pid, &ps).last_run_id = Some(ctx.run_id.into());
             ctx.st.embeddings.changed();
             ctx.st.memory_sync.wake.notify_one();
             return Err("dream_io".into());
@@ -1021,7 +1121,7 @@ async fn review(
     state.swept.extend(swept);
     state.dropped.retain(|key, _| !key.starts_with(&prefix) || known.contains(key));
     keep_drops(state, drops);
-    let entry = entry_for(state, ctx.config, pid);
+    let entry = entry_for(state, pid, &ps);
     entry.last_dream_at = Some(ctx.now);
     // Nota antiga que só as ações descartadas citavam ficou sem marca: a passada recomeça do início,
     // e as marcas de varrida pulam o que já foi lido.

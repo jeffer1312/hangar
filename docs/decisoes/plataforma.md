@@ -1050,6 +1050,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   estado; ID fora do acervo ativo é 409 `dream_memory_changed`, como no `PUT /api/dream/project`. No
   status, `path` é a pasta que o registro da memória lembra, ou `null`.
   [Motivo](#projetos-novos-e-mudança-em-lote-no-sonho-17122026).
+  `project_folders` (até 16 pastas da máquina que sonha; o `PUT` troca a lista inteira) limita `new_projects_*` aos
+  projetos cuja `path` está dentro de uma delas, por componente do caminho; sem pasta, vale para todos. Projeto com
+  escolha gravada segue a dele mesmo fora, e trocar as pastas congela os listados como a troca dos projetos novos. No
+  status, `folder` é a pasta escolhida em que o projeto mora e `outside` só é verdadeiro com pasta escolhida (camadas
+  nunca). Ao salvar e no começo da rodada, uma varredura (3 níveis, 512 repositórios) preenche a `path` só de
+  registro existente que não tem. Antes de gravar a escolha de partida de um projeto sem `path` (congelamento ou troca
+  só de quem paga), ela roda nas pastas que valem agora. O `PUT` aceita `~` e, quando acrescenta pasta, responde
+  `project_folders_scan`: `done`, `partial` (algo não foi lido ou bateu no teto) ou `running` (passou de 5 s e segue
+  sozinha); o `GET` nunca o traz. Sem a memória privada, a configuração não traz `project_folders`. [Motivo](#pastas-de-projetos-no-sonho-22122026).
   `model` e `effort` da configuração são os do Claude que sonha (padrão `sonnet`, sem esforço); quando quem
   anota é OpenRouter, API própria ou Codex, ele revê primeiro, com o modelo dele, e o do Sonho só entra se falhar
   (`first_writer` na resposta). O esforço de quem anota fica em `memory/summary-effort.json`, fora do
@@ -10115,6 +10124,23 @@ metade mudada. A escolha dos projetos novos não é retroativa: ao mudar, os pro
 recebem a que valia antes, para não ligarem nem trocarem de pagamento sem a pessoa ver. A rodada também grava a
 entrada de um projeto sem escolha com a escolha dos novos, e não com o padrão antigo (ligado, pela chave). Sem isso,
 o primeiro sonho trocaria a conta pela chave. `CLIENT_API` foi a 55.
+
+## Pastas de projetos no Sonho (22/12/2026)
+
+A lista de projetos misturava os de trabalho com pastas soltas em que uma sessão abriu uma vez (a pasta pessoal, `tmp`,
+provas). O dono aprovou no mock escolher uma ou mais pastas: a lista principal mostra só os projetos delas, e o resto vai
+para "Fora destas pastas", sem apagar nota nem opção. Projeto ligado fica na lista principal mesmo fora.
+
+- **Registro antigo não tem pasta**, nem o projeto que chegou de outra máquina, e ficaria "fora" sem estar. A varredura
+  usa o mesmo `resolve` das sessões e grava a raiz principal, também quando acha só uma worktree. Ela não cria registro
+  nem troca pasta gravada, e chama o Git fora da trava da memória. O `PUT` varre as pastas acrescentadas; ele e a
+  rodada esperam até 5 s ao todo, abaixo do prazo de 8 s dos clientes, e passando disso ela termina sozinha, uma por vez.
+  Pasta sem Git é achada pela chave do caminho ou pelo vínculo. Pasta já gravada no registro nem chega ao Git, salvo a
+  gravada pela chave do caminho: o `origin` acrescentado depois muda o id. O que falha é pulado, com a causa no log.
+- **Projeto sem `path` não fica de fora do congelamento**: tirar todas as pastas o ligaria sozinho. Por isso ele é
+  procurado antes de congelar, e o que não é achado em 5 s fica gravado como de fora.
+- **Pasta salva que sumiu do disco continua aceita no `PUT`**: recusá-la impediria tirar ou acrescentar outra.
+- **Sem `CLIENT_API` novo**: os campos só acrescentam, e o cliente esconde as pastas quando `project_folders` não vem.
 
 ## A máquina que sonha é achada pela configuração de todas (22/12/2026)
 

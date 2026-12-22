@@ -251,14 +251,15 @@ export function useDream() {
   /**
    * Ação da pessoa: uma por vez, toast com vibração no resultado e releitura antes de responder, para quem espera
    * já ver o valor do servidor. Texto devolvido = falha parcial. `false` = falhou ou foi recusada.
+   * `success` como função: o aviso depende da resposta, e quem chamou o mostra.
    */
-  const act = useCallback(async (action: () => Promise<unknown>, success?: string): Promise<boolean> => {
+  const act = useCallback(async (action: () => Promise<unknown>, success?: string | (() => void)): Promise<boolean> => {
     if (operation.current) return false;
     operation.current = true; setBusy(true);
     try {
       const failed = await action();
       if (typeof failed === 'string') { toast.erro(failed); return false; }
-      if (success) toast.ok(success); else haptic.success();
+      if (typeof success === 'function') success(); else if (success) toast.ok(success); else haptic.success();
       return true;
     } catch (e) {
       toast.erro(dreamFailure(e));
@@ -268,6 +269,13 @@ export function useDream() {
       await load();
     }
   }, [load]);
+
+  /** A resposta de uma gravação vale na hora, e a leitura que saiu antes dela não a desfaz. */
+  const storeConfig = useCallback((serverId: string, reply: DreamConfig) => {
+    generation.current++;
+    known.current[serverId] = { ...known.current[serverId], config: reply, error: undefined };
+    setConfigs((c) => ({ ...c, [serverId]: reply }));
+  }, []);
 
   /** A escolha vai a todas as máquinas: cada uma decide sozinha se é ela que sonha. */
   const chooseMachine = useCallback((serverId: string) => {
@@ -297,7 +305,7 @@ export function useDream() {
   }, [act]);
 
   return {
-    servers, dreamer, serverOf, labelOf, act, busy, loading, refreshing, refresh, error, outdated, reload: load, failures, reads: readCount,
+    servers, dreamer, serverOf, labelOf, act, storeConfig, busy, loading, refreshing, refresh, error, outdated, reload: load, failures, reads: readCount,
     // Com mais de uma máquina, o motivo diz de qual é.
     statusError: statusError && m.dream_status_failed({ error: servers.length > 1 && dreamer ? `${dreamer.label}: ${statusError}` : statusError }),
     configs, config, chosen, unconfirmed, chooseMachine, status, progress, finished, stop,

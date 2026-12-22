@@ -7,6 +7,7 @@ mod api;
 pub(in crate::app) mod detail;
 mod dream;
 mod explorer;
+mod folders;
 mod hero;
 mod how;
 mod nights;

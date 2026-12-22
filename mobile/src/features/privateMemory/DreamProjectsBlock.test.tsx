@@ -3,6 +3,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DreamConfig, DreamProject, Server } from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 
 const api = vi.hoisted(() => ({ one: vi.fn(), many: vi.fn(), config: vi.fn(), push: vi.fn(), refused: vi.fn() }));
@@ -213,6 +214,54 @@ describe('bloco Projetos que sonham', () => {
 
     const old = await show(fakeDream([]));
     expect(old.textContent).toBe('Nenhum projeto ligado ainda');
+  });
+
+  it('com pastas escolhidas, a lista e o "Todos" ficam só com os de dentro e os ligados', async () => {
+    api.many.mockResolvedValue({ ok: true, changed: 2 });
+    const c = await show(fakeDream([project('dentro', false, { folder: '/home/eu/Projetos' }), project('ligado', true, { outside: true }),
+      project('fora', false, { outside: true })], { project_folders: ['/home/eu/Projetos', '/home/eu/promedico'], new_projects_enabled: false, new_projects_mode: 'key' }));
+    expect(byLabel(c, 'dentro')).toHaveLength(1);
+    expect(byLabel(c, 'ligado')).toHaveLength(1);
+    expect(byLabel(c, 'fora')).toHaveLength(0);
+    expect(c.textContent).toContain('1 de 2 sonham');
+    expect(c.textContent).toContain('entram desligados, só destas pastas');
+    await press(byLabel(c, 'Sonhar todos')[0]);
+    expect(api.many).toHaveBeenCalledWith(server, ['dentro', 'ligado'], { enabled: true });
+
+    await press(byLabel(c, 'Pastas de projetos. Projetos e promedico')[0]);
+    expect(api.push).toHaveBeenLastCalledWith('/config/memoria-folders');
+    await press(byLabel(c, 'Fora destas pastas. 1')[0]);
+    expect(api.push).toHaveBeenLastCalledWith('/config/memoria-outside');
+  });
+
+  it('nenhum projeto dentro das pastas: diz isso e deixa o caminho para os de fora', async () => {
+    const c = await show(fakeDream([project('fora', false, { outside: true })], { project_folders: ['/home/eu/Projetos'] }));
+    expect(c.textContent).toContain(m.dream_folders_none_inside());
+    expect(byLabel(c, 'Sonhar todos')).toHaveLength(0);
+    expect(c.querySelector('textarea')).toBeNull();
+    expect(byLabel(c, 'Fora destas pastas. 1')).toHaveLength(1);
+  });
+
+  it('lista que esvazia com texto na busca ainda mostra o caminho para os de fora', async () => {
+    const outside = { outside: true };
+    const d = fakeDream([project('ligado', true, outside), project('fora', false, outside)], { project_folders: ['/home/eu/Projetos'] });
+    const c = await show(d);
+    await type(c, 'ligado');
+    expect(byLabel(c, 'Fora destas pastas. 1')).toHaveLength(0);
+    await reread(d, [project('ligado', false, outside), project('fora', false, outside)]);
+    expect(c.querySelector('textarea')).toBeNull();
+    expect(byLabel(c, 'Fora destas pastas. 2')).toHaveLength(1);
+  });
+
+  it('sem pasta escolhida mostra tudo e oferece escolher; servidor antigo não mostra nada de pastas', async () => {
+    const c = await show(fakeDream([project('a', false), project('b', false)], { project_folders: [] }));
+    expect(c.textContent).toContain('0 de 2 sonham');
+    expect(c.textContent).toContain('nenhuma escolhida, a lista mostra tudo');
+    expect(c.textContent).toContain('Escolher');
+    expect(c.textContent).not.toContain('Fora destas pastas');
+
+    const old = await show(fakeDream([project('a', false)]));
+    expect(old.textContent).not.toContain('Pastas de projetos');
   });
 
   it('"Projetos novos" grava na configuração e some com servidor que não conhece o campo', async () => {

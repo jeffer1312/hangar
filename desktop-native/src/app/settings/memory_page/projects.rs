@@ -1,12 +1,14 @@
 //! A aba Projetos: "Todos os projetos" muda de uma vez o que o filtro e a busca deixam à vista, "Projetos novos" diz como
 //! entra o projeto que aparecer depois, e a tabela mostra quem sonha, quem paga e o último sonho de cada um; a linha abre
-//! com o motivo da falha e o que dá para fazer com o projeto.
+//! com o motivo da falha e o que dá para fazer com o projeto. Com pastas escolhidas, a lista é só a delas e o resto fica num
+//! cartão embaixo.
 use super::*;
 use super::super::memory_dream as mem;
 use super::super::page_kit::{Day, Look, day_label, money, parse_local, s2, seg, seg_option, svg_icon, thousands, toggle_scaled, toggle_tri};
 use super::detail::small;
+use super::folders::split_outside;
 use super::notes::search_field;
-use super::parts::{dream_outdated, dream_ready, panel, quiet, rich, ruled, stacked, status_missing};
+use super::parts::{dream_outdated, dream_ready, panel, quiet, rich, ruled, set_hint, stacked, status_missing};
 use super::places::{home_short, shorten};
 use super::settings::ICON_CHEVRON;
 use chrono::Local;
@@ -83,10 +85,15 @@ impl Hangar {
         let search = dream.read(cx).search.clone();
         let query = search.read(cx).value().trim().to_lowercase();
         let ui = &self.settings_ui.memory_page.dream;
-        let (filter, show_all) = (ui.filter, ui.all_projects);
-        let visible = visible_projects(&status.projects, &notes, &query, filter);
+        let (filter, show_all, outside_open) = (ui.filter, ui.all_projects, ui.outside);
+        let (main, outside) = split_outside(&status.projects);
+        let hint = if main.len() < 2 { tr("memory_page_dream_filter") } else { tr("memory_page_places_filter").replace("{n}", &main.len().to_string()) };
+        dream.update(cx, |d, cx| set_hint(&d.search, &mut d.search_hint, hint, window, cx));
+        let visible = visible_projects(main, &notes, &query, filter);
+        let outside = visible_projects(outside, &notes, &query, DreamFilter::All);
         let filtered = !query.is_empty() || filter != DreamFilter::All;
         let bulk_busy = busy.contains("projects");
+        let folders = self.render_dream_folders(&dream, &status, cx);
         let all_card = self.render_all_projects(&dream, &visible, filtered, bulk_busy, window, cx);
         let new_card = self.render_new_projects(&dream, &busy, window, cx);
         let bulk = div().flex().gap(px(16.));
@@ -117,19 +124,25 @@ impl Hangar {
             .child(head("memory_page_table_dreams").w(px(W_SWITCH)).flex_shrink_0());
         let repeated = repeated_names(&status.projects);
         let shown = if filtered || show_all { visible.len() } else { visible.len().min(FIRST_ROWS) };
-        let rows: Vec<Div> = visible.iter().take(shown).map(|project| {
+        let row = |this: &mut Self, project: &mem::Project, window: &mut Window, cx: &mut Context<Self>| {
             let path = repeated.contains(project.name.as_str()).then(|| project.path.as_deref().map(folder_line)).flatten();
-            self.render_project_row(&dream, &status, project, notes.get(&project.id).copied(), path, &busy, bulk_busy, window, cx)
-        }).collect();
+            this.render_project_row(&dream, &status, project, notes.get(&project.id).copied(), path, &busy, bulk_busy, window, cx)
+        };
+        let rows: Vec<Div> = visible.iter().take(shown).map(|project| row(self, project, window, cx)).collect();
+        let outside_rows: Vec<Div> = outside.iter().filter(|_| outside_open).map(|project| row(self, project, window, cx)).collect();
         let hidden = visible.len() - shown;
         let more = (hidden > 0).then(|| ruled(div().px(px(9.)).py(px(7.)).child(quiet("memory-dream-more", tr("memory_page_table_more").replace("{n}", &hidden.to_string()))
             .on_click(cx.listener(|this, _, _, cx| { this.settings_ui.memory_page.dream.all_projects = true; cx.notify(); })))));
         let empty = visible.is_empty().then(|| {
-            let key = if query.is_empty() && filter == DreamFilter::On { "memory_page_dream_empty_on" } else { "memory_page_dream_empty" };
-            ruled(div().py(px(22.)).text_center().text_size(px(13.)).text_color(theme::faint()).child(tr(key)))
+            let text = if !filtered && !outside.is_empty() { tr_shared("dream_folders_none_inside", &[]) }
+                else if query.is_empty() && filter == DreamFilter::On { tr("memory_page_dream_empty_on") }
+                else { tr("memory_page_dream_empty") };
+            ruled(div().py(px(22.)).text_center().text_size(px(13.)).text_color(theme::faint()).child(text))
         });
-        div().flex().flex_col().gap(px(14.)).children(dream_outdated(&dream, cx)).child(bulk).child(tools)
+        let outside_card = (!outside.is_empty()).then(|| self.render_outside_projects(&outside, outside_rows, cx));
+        div().flex().flex_col().gap(px(14.)).children(dream_outdated(&dream, cx)).children(folders).child(bulk).child(tools)
             .child(panel().child(header).children(rows.into_iter().map(ruled)).children(empty).children(more))
+            .children(outside_card)
     }
 
     /// "Todos os projetos": o interruptor de três estados liga tudo o que está à vista, menos quando já está tudo ligado.
@@ -172,7 +185,9 @@ impl Hangar {
     /// "Projetos novos": os dois campos da configuração da máquina que sonha, para o projeto que aparecer sem escolha gravada.
     /// Servidor que não os manda também não os guarda: o cartão fica apagado.
     fn render_new_projects(&mut self, dream: &Entity<DreamPage>, busy: &HashSet<String>, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let saved = dream.read(cx).config().and_then(|c| c.new_projects().map(|(on, mode)| (on, mode.to_owned())));
+        let config = dream.read(cx).config();
+        let saved = config.and_then(|c| c.new_projects().map(|(on, mode)| (on, mode.to_owned())));
+        let only_folders = config.and_then(|c| c.project_folders.as_ref()).is_some_and(|f| !f.is_empty());
         let supported = saved.is_some();
         let (on, current) = saved.unwrap_or((false, "key".to_owned()));
         let off = !supported || busy.contains(mem::NEW_PROJECTS) || busy.contains("config");
@@ -198,6 +213,7 @@ impl Hangar {
             (true, "account") => "memory_page_dream_new_sub_account",
             _ => "memory_page_dream_new_sub_key",
         });
+        let sub = if only_folders { tr_shared("dream_folders_new_only", &[("state", &sub)]) } else { sub };
         bulk_card(tr("memory_page_dream_new_title"), sub, modes, switch).when(!supported, |el| el.opacity(0.45))
     }
 
@@ -327,9 +343,10 @@ pub(super) enum DreamFilter { #[default] All, On, Off }
 
 /// Os projetos que o filtro e a busca deixam, procurando no nome e na pasta: os com mais notas primeiro (`notes`, pelo id),
 /// e entre iguais a ordem do nome e da pasta; `query` já vem aparada e em minúsculas.
-fn visible_projects<'a>(projects: &'a [mem::Project], notes: &HashMap<String, u64>, query: &str, filter: DreamFilter) -> Vec<&'a mem::Project> {
+fn visible_projects<'a>(projects: impl IntoIterator<Item = &'a mem::Project>, notes: &HashMap<String, u64>, query: &str, filter: DreamFilter)
+    -> Vec<&'a mem::Project> {
     let home = if query.is_empty() { String::new() } else { std::env::var("HOME").unwrap_or_default() };
-    let mut out: Vec<_> = projects.iter()
+    let mut out: Vec<_> = projects.into_iter()
         .filter(|p| match filter { DreamFilter::All => true, DreamFilter::On => p.enabled, DreamFilter::Off => !p.enabled })
         .filter(|p| query.is_empty() || p.name.to_lowercase().contains(query)
             || p.path.as_deref().is_some_and(|path| shorten(&home, path).to_lowercase().contains(query)))
@@ -340,7 +357,7 @@ fn visible_projects<'a>(projects: &'a [mem::Project], notes: &HashMap<String, u6
 
 /// A pasta com a pasta pessoal trocada por "~"; a do projeto pode ser de outra máquina, então vale qualquer
 /// `/home/<pessoa>`, `/Users/<pessoa>` ou `C:\Users\<pessoa>`, como no `tildePath` do core.
-fn folder_line(path: &str) -> String {
+pub(super) fn folder_line(path: &str) -> String {
     let short = home_short(path);
     if short != path { return short; }
     let windows = path.len() > 9 && path.as_bytes()[0].is_ascii_alphabetic() && path[1..].to_ascii_lowercase().starts_with(":\\users\\");

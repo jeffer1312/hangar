@@ -260,6 +260,16 @@ export function cwdParts(cwd: string | undefined): { prefix: string; base: strin
   return i < 0 ? { prefix: '', base: p } : { prefix: p.slice(0, i + 1), base: p.slice(i + 1) };
 }
 
+// A pasta pessoal é o "sem projeto": o servidor às vezes devolve o caminho inteiro em vez de `~`.
+const HOME_DIR = /^(?:~|\/root|\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:[\\/]Users[\\/][^\\/]+)[\\/]?$/;
+export const isHomeDir = (cwd: string): boolean => HOME_DIR.test(cwd.trim());
+
+/** "Slack, GitHub e 6 sessões"; vazio sem nada na lista. */
+export function joinList(items: readonly string[]): string {
+  if (items.length < 2) return items[0] ?? '';
+  return m.assistant_page_and({ a: items.slice(0, -1).join(', '), b: items[items.length - 1] });
+}
+
 // Chave de agrupamento por PROJETO (toggle Servidor|Projeto da lista de sessões, feature #3): o cwd
 // normalizado (sem barra final) — duas sessões no MESMO caminho caem no mesmo grupo mesmo vindo de
 // servidores diferentes. Sessão sem cwd cai numa chave fixa isolada (não mistura com um projeto real).

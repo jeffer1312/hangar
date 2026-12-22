@@ -1,4 +1,4 @@
-import { pickFolderRoot, type FsEntry, type WorktreeRepo, type WorktreeStatus } from '@hangar/core';
+import { isHomeDir, pickFolderRoot, type FsEntry, type WorktreeRepo, type WorktreeStatus } from '@hangar/core';
 
 export type WorktreeRow = { entry: FsEntry; status: WorktreeStatus };
 // `visible`: worktrees que ainda importam (com sessão ou não mescladas); `merged` fica atrás de um toque.
@@ -33,11 +33,6 @@ const insidePath = (path: string, parent: string) => pickFolderRoot([{ path: par
 // Mesma pasta com outra grafia (barra final, `\`, letra da unidade).
 export const samePath = (a: string, b: string) => insidePath(b, a) && insidePath(a, b);
 
-// Pastas das sessões da máquina, da usada por último para trás, sem repetir; a pessoal (`~`) fica de fora.
-// A pasta pessoal é o "sem projeto": o servidor às vezes devolve o caminho inteiro em vez de `~`.
-const HOME_DIR = /^(?:~|\/root|\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:[\\/]Users[\\/][^\\/]+)[\\/]?$/;
-export const isHomeDir = (cwd: string): boolean => HOME_DIR.test(cwd.trim());
-
 type RecentSession = {
   cwd?: string;
   last_activity?: number | null;
@@ -46,6 +41,7 @@ type RecentSession = {
   worktree_gone?: boolean | null;
 };
 
+// Pastas das sessões da máquina, da usada por último para trás, sem repetir; a pessoal (`~`) fica de fora.
 export function recentCwds(sessions: readonly RecentSession[] | undefined, limit: number): string[] {
   const out: string[] = [];
   const ordered = [...(sessions ?? [])].sort((a, b) => (b.last_activity ?? 0) - (a.last_activity ?? 0));

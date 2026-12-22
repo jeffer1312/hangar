@@ -21,6 +21,10 @@ export interface DreamConfig {
   /** Como entra um projeto da memória privada que ainda não tem escolha (os que aparecem depois). */
   new_projects_enabled: boolean;
   new_projects_mode: DreamMode;
+  /** Pastas escolhidas para os projetos que sonham, absolutas na máquina que sonha; o PUT troca a lista inteira. Servidor antigo não manda. */
+  project_folders?: string[];
+  /** Só na resposta do PUT que acrescentou pasta: como foi a procura dos projetos delas. */
+  project_folders_scan?: 'done' | 'partial' | 'running';
   /** Modelo e esforço do Claude que sonha (`effort` `null` = padrão do modelo). Servidor antigo não manda nenhum dos quatro. */
   model?: string;
   effort?: string | null;
@@ -30,13 +34,17 @@ export interface DreamConfig {
   /** Id deste servidor, para casar a escolha com a lista de servidores do app. */
   this_machine: string;
 }
-export type DreamConfigPatch = Partial<Omit<DreamConfig, 'this_machine' | 'models' | 'first_writer'>>;
+export type DreamConfigPatch = Partial<Omit<DreamConfig, 'this_machine' | 'models' | 'first_writer' | 'project_folders_scan'>>;
 export type DreamMode = 'key' | 'account';
 export interface DreamProject {
   /** `new_sessions` `null` = contagem desconhecida; o fato fica de fora. `count_error`: por que não deu para contar. */
   /** `path`: pasta do projeto que o registro da memória lembra, absoluta; `null` quando não lembra. */
   id: string; name: string; path?: string | null; machines: string[]; new_sessions: number | null; enabled: boolean; mode: DreamMode;
   last_dream_at: string | null; last_cost_usd: number; last_run_id: string | null; last_error: string | null; needs_confirm: boolean;
+  /** A pasta escolhida em que ele mora. */
+  folder?: string | null;
+  /** Fora de todas as pastas escolhidas; sem nenhuma escolhida, nunca. */
+  outside?: boolean;
   count_error?: string | null;
 }
 export interface DreamMonth { month: string; key_usd: number; account_usd: number }
@@ -318,7 +326,10 @@ export const dreamUncounted = (status: DreamStatus): boolean =>
 /** Texto do erro lançado por uma chamada do sonho (`apiFetchForServer`). */
 export function dreamFailure(error: unknown): string {
   const e = (error ?? {}) as { code?: string; message?: string; envelope?: { msg?: unknown; params?: { field?: unknown } } };
-  if (e.code === 'dream_invalid_config') return e.envelope?.params?.field === 'hour' ? m.dream_invalid_hour() : m.dream_invalid_cap();
+  if (e.code === 'dream_invalid_config') {
+    const field = e.envelope?.params?.field;
+    return field === 'hour' ? m.dream_invalid_hour() : field === 'project_folders' ? m.dream_folders_invalid() : m.dream_invalid_cap();
+  }
   // O servidor manda `código: detalhe` no msg; sem ele, o código sozinho.
   if (e.code?.startsWith('dream_')) return dreamErrorText(typeof e.envelope?.msg === 'string' ? e.envelope.msg : e.code);
   return m.dream_error_generic({ detail: e.message || String(error) });

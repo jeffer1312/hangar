@@ -6,22 +6,11 @@ use super::super::page_kit::{Look, money, usd};
 use super::detail::small;
 use super::nights::short_moment;
 use super::notes::{counted, focus_ring};
-use super::parts::{dream_outdated, dream_ready, field_row, panel, panel_head, quiet, ruled, stacked, status_missing};
+use super::parts::{dream_outdated, dream_ready, field_row, names_line, panel, panel_head, quiet, ruled, stacked, status_missing};
 use super::settings::bar;
 
 /// Quantas rodadas aparecem antes do "Ver tudo".
 const FIRST_ROUNDS: usize = 5;
-
-/// "a, b e mais 2", com os nomes conhecidos; `total` conta também os que não se sabe.
-fn names_line(names: &[String], total: usize) -> String {
-    let shown = names.len().min(if names.len() == total && total <= 3 { 3 } else { 2 });
-    let rest = total.saturating_sub(shown);
-    match (shown, rest) {
-        (0, _) => String::new(),
-        (n, 0) => crate::app::assistant::and_list(&names[..n]),
-        (n, rest) => tr("memory_page_round_and_more").replace("{nomes}", &names[..n].join(", ")).replace("{n}", &rest.to_string()),
-    }
-}
 
 /// O gasto do mês e o teto dele.
 fn render_month(status: &mem::Status, cap: Option<f64>) -> Div {
@@ -112,25 +101,10 @@ impl Hangar {
             let names = status.names_of_run(&run.run_id);
             ruled(div().flex().items_center().gap(px(16.)).px(px(16.)).py(px(10.)).text_size(px(13.5)).text_color(theme::muted())
                 .child(div().w(px(170.)).flex_shrink_0().text_color(theme::text()).child(short_moment(run.at)))
-                .child(div().flex_1().min_w_0().truncate().child(names_line(&names, run.projects as usize)))
+                .child(div().flex_1().min_w_0().truncate().child(names_line(&names, run.projects as usize, 2)))
                 .child(div().w(px(120.)).flex_shrink_0().child(counted(run.projects, "memory_page_projects_one", "memory_page_act_projects")))
                 .child(div().w(px(90.)).flex_shrink_0().text_right().text_color(theme::text()).child(usd(run.cost_usd))))
         }).collect::<Vec<_>>();
         panel().child(panel_head(title, Some(tr("memory_page_rounds_sub")), more)).children(rows).children(empty)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::names_line;
-
-    #[test]
-    fn the_round_names_the_projects_it_knows_and_counts_the_others() {
-        crate::i18n::english_in_this_thread(false);
-        let names = |list: &[&str]| list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
-        assert_eq!(names_line(&names(&["web", "app", "ia"]), 3), "web, app e ia");
-        assert_eq!(names_line(&names(&["web", "app", "ia", "pss"]), 4), "web, app e mais 2");
-        assert_eq!(names_line(&names(&["web"]), 5), "web e mais 4");
-        assert_eq!(names_line(&[], 5), "");
     }
 }

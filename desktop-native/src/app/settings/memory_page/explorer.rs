@@ -3,6 +3,7 @@
 use super::*;
 use super::super::page_kit::{HoldState, grid_columns};
 use super::api::{ListedNote, Note, PlaceHistory, PlaceList, PlaceRead, Places};
+use super::parts::set_hint;
 use super::team::TeamView;
 use crate::app::folder_picker::{folder_key, root_of};
 use crate::app::memory_card::MemoryLayer;
@@ -349,13 +350,11 @@ impl Hangar {
         ex.inputs = Some(Inputs { filter, search, teach, topic, hints: Default::default(), _subs: subs });
     }
 
-    /// Troca a dica de um campo só quando ela mudou: trocar a cada desenho faria o campo se redesenhar sem parar.
+    /// A dica do filtro (0) ou do "Ensinar" (1).
     pub(super) fn memory_hint(&mut self, slot: usize, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(inputs) = self.settings_ui.memory_page.explorer.inputs.as_mut() else { return };
-        if inputs.hints[slot] == text { return; }
-        inputs.hints[slot] = text.clone();
-        let field = if slot == 0 { inputs.filter.clone() } else { inputs.teach.clone() };
-        field.update(cx, |input, cx| input.set_placeholder(text, window, cx));
+        let field = if slot == 0 { &inputs.filter } else { &inputs.teach };
+        set_hint(field, &mut inputs.hints[slot], text, window, cx);
     }
 
     /// POST numa rota da memória; a resposta só vale para a conexão que pediu.

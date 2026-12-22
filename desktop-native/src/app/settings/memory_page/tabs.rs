@@ -2,6 +2,7 @@
 //! resultado da busca das configurações.
 use super::*;
 use super::super::page_kit::{thousands, usd};
+use super::folders::split_outside;
 use super::parts::line;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -104,8 +105,11 @@ impl Hangar {
         let status = dream.and_then(|d| d.read(cx).status.as_ref());
         match tab {
             MemoryTab::Notes => page.stats.ok().map(|s| thousands(s.notes.total)),
-            MemoryTab::Projects => status.map(|s| tr("memory_page_tab_projects_count")
-                .replace("{on}", &s.projects.iter().filter(|p| p.enabled).count().to_string()).replace("{total}", &s.projects.len().to_string())),
+            MemoryTab::Projects => status.map(|s| {
+                let main = split_outside(&s.projects).0;
+                tr("memory_page_tab_projects_count").replace("{on}", &main.iter().filter(|p| p.enabled).count().to_string())
+                    .replace("{total}", &main.len().to_string())
+            }),
             MemoryTab::Spend => status.map(|s| usd(s.month.key_usd)),
             MemoryTab::Dream | MemoryTab::Settings => None,
         }
