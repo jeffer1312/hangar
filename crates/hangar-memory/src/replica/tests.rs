@@ -877,7 +877,6 @@ fn unblock(b: &Store) {
 fn a_removal_that_cannot_be_applied_waits_alone_and_the_rest_enters() {
     let (_dir, a, b) = with_a_blocked_removal();
     assert_eq!(b.get("fila").unwrap().body, "Verde");
-    assert!(!b.is_deleted("rota").unwrap());
     let notes = refused(&b, None).unwrap();
     assert_eq!((notes.len(), notes[0].id.as_str(), notes[0].reason.as_str()), (1, "rota", "not_a_file"));
     let end = received(&b, CHANNEL).unwrap();
@@ -885,6 +884,7 @@ fn a_removal_that_cannot_be_applied_waits_alone_and_the_rest_enters() {
     let entries = Journal::open(&b).unwrap().entries.len();
 
     unblock(&b);
+    assert!(!b.is_deleted("rota").unwrap());
     assert_ne!(send(&a, &b), end);
     assert_eq!(send(&a, &b), end);
     assert!(b.is_deleted("rota").unwrap());
