@@ -659,6 +659,16 @@ impl Engine {
         if hidden { self.report(self.view.set_visible(true)); self.asleep.set(false); }
     }
 
+    /// A página da conversa num cartão mais alto que o quadro (`Page::place_card`).
+    #[cfg(target_os = "windows")]
+    pub fn place_card(&self, bounds: Bounds<Pixels>, slice: f32, window: &mut Window) {
+        if let Some(page) = &self.page { page.place_card(&self.view, bounds, slice, window); }
+    }
+
+    /// Começo do trecho pintado, em px da página.
+    #[cfg(target_os = "windows")]
+    pub fn card_top(&self) -> f32 { self.page.as_ref().map_or(0., |page| page.slice.top()) }
+
     /// Estacionada e sem uso: escondida de verdade, o WebView2 para de compor quadros que ninguém vê.
     #[cfg(target_os = "windows")]
     pub fn sleep(&self) {

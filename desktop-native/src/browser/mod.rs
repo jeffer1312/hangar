@@ -191,6 +191,75 @@ pub fn unzoom(p: gpui_kit::Point<gpui_kit::Pixels>, zoom: f32) -> gpui_kit::Poin
 /// WebView2 desenha as letras mais nítidas do que no dobro exato (2,5 numa tela a 125%), mesmo com a redução quebrada.
 pub fn frame_scale(scale: f32) -> f32 { if cfg!(target_os = "windows") { (scale * 2.).ceil() } else { scale } }
 
+/// Página da conversa mais alta que o quadro: o motor desenha só um trecho, que acompanha o que a janela mostra.
+/// Folga acima e abaixo do visível: rolar dentro dela não espera quadro novo. Em tela de escala alta o trecho encolhe
+/// e a folga com ele, senão nenhum trecho a cobriria e cada passo pediria outro.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+const SLICE_MARGIN: f32 = 600.;
+
+/// Onde o trecho deve começar para cobrir `visible` (px da página) com a folga; `None` quando o de `shown` já cobre.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn slice_top(height: f32, slice: f32, shown: f32, (from, to): (f32, f32)) -> Option<f32> {
+    let margin = SLICE_MARGIN.min((slice - (to - from)).max(0.) * 0.35);
+    let (first, last) = ((from - margin).max(0.), (to + margin).min(height));
+    if shown <= first + 0.5 && shown + slice >= last - 0.5 { return None; }
+    // Passos de 64 px: rolagem contínua não vira um pedido por quadro.
+    let want = (((from + to - slice) / 128.).round() * 64.).clamp(0., (height - slice).max(0.)).floor();
+    ((want - shown).abs() > 1.).then_some(want)
+}
+
+/// Quanto a página estava rolada no quadro do screencast. Vem no `metadata` dele: perguntar à parte daria a de outro.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn page_top(metadata: &serde_json::Value) -> f32 {
+    metadata["scrollOffsetY"].as_f64().filter(|v| v.is_finite() && *v > 0.).map_or(0., |v| v as f32)
+}
+
+/// O último trecho pedido, para não repetir o que ainda não chegou, e onde começa o pintado.
+#[derive(Default)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub struct Slice { asked: std::cell::Cell<Option<f32>>, seen: std::cell::Cell<f32>, top: std::cell::Cell<f32> }
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+impl Slice {
+    /// A cada pintura: o script que leva a página ao trecho novo, quando o de `shown` não basta.
+    pub fn follow(&self, height: f32, slice: f32, shown: f32, visible: (f32, f32)) -> Option<String> {
+        // Chegou um trecho (o pedido, ou o que a tecla rolou na página): o pedido anterior não vale mais.
+        if self.seen.replace(shown) != shown { self.asked.set(None); }
+        let want = slice_top(height, slice, shown, visible)?;
+        // O trecho a caminho já cobre: rolagem rápida não vira um pedido por passo.
+        if self.asked.get().is_some_and(|asked| slice_top(height, slice, asked, visible).is_none()) { return None; }
+        (self.asked.replace(Some(want)) != Some(want)).then(|| format!(
+            "document.documentElement.style.scrollbarWidth='none';scrollTo({{top:{want},left:0,behavior:'instant'}})"))
+    }
+
+    /// Começo do trecho pintado, em px da página.
+    pub fn top(&self) -> f32 { self.top.get() }
+
+    /// Página que cabe no quadro: sem trecho.
+    pub fn whole(&self) { self.top.set(0.); }
+
+    /// Onde pintar, no cartão, o quadro tirado com a página rolada em `top`.
+    pub fn paint_at(&self, mut bounds: gpui_kit::Bounds<gpui_kit::Pixels>, top: f32) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+        self.top.set(top);
+        bounds.origin.y += gpui_kit::px(top);
+        bounds
+    }
+
+    /// Ponto do cartão no quadro, que é onde o motor recebe a entrada.
+    pub fn local(&self, at: gpui_kit::Point<gpui_kit::Pixels>) -> gpui_kit::Point<gpui_kit::Pixels> {
+        gpui_kit::point(at.x, at.y - gpui_kit::px(self.top.get()))
+    }
+}
+
+/// Parte do cartão que a janela mostra agora, em px a partir do topo dele.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn visible_part(bounds: gpui_kit::Bounds<gpui_kit::Pixels>, window: &gpui_kit::Window) -> (f32, f32) {
+    let mask = window.content_mask().bounds;
+    let (top, height) = (f32::from(bounds.top()), f32::from(bounds.size.height));
+    let from = (f32::from(mask.top()) - top).clamp(0., height);
+    (from, (f32::from(mask.bottom()) - top).clamp(from, height))
+}
+
 /// Retângulo em pixels inteiros da tela onde o quadro do screencast é pintado, em `size` px lógicos: posição ou
 /// largura fracionada faz a GPU reamostrar a textura e o texto perde a nitidez. Sempre no tamanho do próprio quadro, a
 /// partir do canto do cartão, que recorta o que sobra: o quadro de antes de um resize esticado até a moldura nova
@@ -208,6 +277,27 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn the_slice_follows_what_the_window_shows() {
+        use super::{Slice, slice_top};
+        assert_eq!(slice_top(1800., 1800., 0., (0., 900.)), None, "página que cabe no quadro nunca rola");
+        assert_eq!(slice_top(18000., 4000., 0., (0., 900.)), None);
+        assert_eq!(slice_top(18000., 4000., 0., (2300., 3200.)), None, "dentro da folga");
+        let moved = slice_top(18000., 4000., 0., (3400., 4300.)).unwrap();
+        assert!(moved <= 2400. && moved + 4000. >= 5300., "cobre o visível com a folga: {moved}");
+        assert_eq!(slice_top(18000., 4000., moved, (3400., 4300.)), None, "o que chegou basta");
+        assert_eq!(slice_top(18000., 4000., 0., (17500., 18000.)), Some(14000.), "para no fim da página");
+        assert_eq!(slice_top(900., 900., 3000., (0., 900.)), Some(0.), "a página encolheu: volta ao começo");
+
+        let slice = Slice::default();
+        let at_end = (17500., 18000.);
+        assert!(slice.follow(18000., 4000., 0., at_end).is_some_and(|script| script.contains("14000")));
+        assert_eq!(slice.follow(18000., 4000., 0., at_end), None, "o pedido em voo não se repete");
+        assert_eq!(slice.follow(18000., 4000., 0., (15000., 15900.)), None, "o trecho a caminho já cobre");
+        assert_eq!(slice.follow(18000., 4000., 14000., at_end), None);
+        assert!(slice.follow(18000., 4000., 0., at_end).is_some(), "a tecla rolou a página de volta: pede de novo");
+    }
+
     #[test]
     fn conversation_page_media_tracks_the_app_except_for_own_theme() {
         for (dark, expected) in [(true, "dark"), (false, "light")] {

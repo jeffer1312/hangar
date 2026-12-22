@@ -284,6 +284,16 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
             assert!(rust["inputSchema"]["properties"]["permitir_risco"].is_object(), "falta permitir_risco no browser_goal");
             continue;
         }
+        // `path` veio depois do Python: publica a página já gravada sem reescrevê-la na chamada.
+        if name == "html_render" {
+            assert_eq!(rust["outputSchema"], python["outputSchema"]);
+            assert_eq!(rust["inputSchema"]["required"], python["inputSchema"]["required"]);
+            for (key, schema) in python["inputSchema"]["properties"].as_object().unwrap() {
+                assert_eq!(&rust["inputSchema"]["properties"][key], schema, "parâmetro {key} do html_render igual ao Python");
+            }
+            assert!(rust["inputSchema"]["properties"]["path"].is_object(), "falta path no html_render");
+            continue;
+        }
         // `link` e `initial_prompt` vieram depois do Python: ligam como filha uma sessão já aberta.
         if name == "pair" {
             assert_eq!(rust["outputSchema"], python["outputSchema"]);
@@ -949,11 +959,45 @@ async fn browser_open_records_the_request_in_rust_and_waits_for_the_page() {
     assert_eq!(verbs, [json!("estado"), json!("url")]);
 }
 
+/// O arquivo do mockup abre como página da sessão, sem servidor local; `goto` sem navegador aberto também abre.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_html_file_opens_and_goto_opens_a_closed_browser() {
+    let s = scene().await;
+    let seen = desktop(&s.home, |verb| if verb == "url" { "ok: \"http://x/\"".into() } else { "ativo".into() }).await;
+    let (sidecar, pending) = (s.home.join(".hangar/nav/casa-s0.json"), s.home.join(".hangar/nav/_pendentes.json"));
+    // O app: cria o navegador quando o pedido com `part` no endereço chega.
+    let app_opens = |part: &'static str| { let (file, pending) = (sidecar.clone(), pending.clone()); tokio::spawn(async move {
+        fake::wait_until(move || std::fs::read(&pending).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+            .is_some_and(|v| v["s0"]["url"].as_str().is_some_and(|url| url.contains(part)))).await;
+        write_json(&file, json!({"chave": "casa::s0", "url": "http://x/", "ts": 4_102_444_800_000u64}));
+    }) };
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
+    let mock = s.home.join("tela.html");
+    std::fs::write(&mock, "<p>tela</p>").unwrap();
+    let app = app_opens("/api/sessions/s0/pages/");
+    let opened = mcp.call("browser_open", json!({"url": mock})).await;
+    assert!(!failed(&opened), "{opened}");
+    app.await.unwrap();
+    let missing = mcp.call("browser_open", json!({"url": s.home.join("falta.html")})).await;
+    assert!(failed(&missing), "{missing}");
+
+    std::fs::remove_file(&sidecar).unwrap();
+    let app = app_opens("http://novo");
+    let went = mcp.call("browser", json!({"verbo": "goto", "args": ["http://novo"]})).await;
+    app.await.unwrap();
+    assert!(!failed(&went) && first_text(&went).starts_with("ok: goto"), "{went}");
+    assert!(seen.lock().unwrap().iter().all(|b| b["verbo"] != "goto"), "sem navegador, o pedido é de abertura");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn html_render_publishes_for_the_caller() {
     let s = scene().await;
     let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
-    for args in [json!({"title": "t"}), json!({"title": "t", "html": "<p></p>", "url": "http://localhost:3000/"})] {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("p.html");
+    std::fs::write(&file, "<p>do arquivo</p>").unwrap();
+    for args in [json!({"title": "t"}), json!({"title": "t", "html": "<p></p>", "url": "http://localhost:3000/"}),
+        json!({"title": "t", "html": "<p></p>", "path": file})] {
         let result = mcp.call("html_render", args).await;
         assert!(failed(&result) && first_text(&result).starts_with("erro_pagina_html_ou_url"), "{result}");
     }
@@ -961,7 +1005,16 @@ async fn html_render_publishes_for_the_caller() {
     assert!(!failed(&result), "{result}");
     assert_eq!(result["structuredContent"]["hangar_page"]["title"], "Oi");
     let refused = mcp.call("html_render", json!({"title": "Oi", "html": "<p>oi</p>", "height": 5})).await;
-    assert_eq!(first_text(&refused), "erro_pagina_invalida: height fica entre 80 e 2000");
+    assert_eq!(first_text(&refused), "erro_pagina_invalida: height fica entre 80 e 20000");
+    let from_file = mcp.call("html_render", json!({"title": "Arquivo", "path": file})).await;
+    assert!(!failed(&from_file), "{from_file}");
+    assert_eq!(from_file["structuredContent"]["hangar_page"]["title"], "Arquivo");
+    let secret = dir.path().join("chave.txt");
+    std::fs::write(&secret, "x").unwrap();
+    for path in [json!(secret), json!("p.html"), json!(dir.path().join("falta.html"))] {
+        let refused = mcp.call("html_render", json!({"title": "t", "path": path})).await;
+        assert!(failed(&refused) && first_text(&refused).starts_with("erro_pagina_invalida"), "{path}: {refused}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

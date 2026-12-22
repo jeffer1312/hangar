@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   frameHeight, htmlPageFromResult, isHtmlRenderTool, localSiteTarget, pageExpandable, pageFetchState, pageZoomKey, pageZoomLabel,
-  pageFileName, pageSandbox, pageUrls, parseHostMessage, reservedHeight, stepPageZoom, themedPageDocument, wheelZoom, PAGE_ZOOM_MAX,
+  pageFileName, pageSandbox, pageUrls, parseHostMessage, reservedHeight, stepPageZoom, themedPageDocument, wheelZoom, PAGE_MAX_WEB, PAGE_ZOOM_MAX,
   PAGE_ZOOM_MIN,
 } from './htmlPage';
 
@@ -111,6 +111,9 @@ describe('htmlPage', () => {
     expect(frameHeight(ref, 728, 420)).toBe(420);
     expect(frameHeight({ ...ref, height: 300 }, 728, 420)).toBe(300);
     expect(frameHeight(ref, 728, 5000)).toBe(4000);
+    expect(frameHeight(ref, 728, 12_000, PAGE_MAX_WEB)).toBe(12_000);
+    expect(frameHeight({ ...ref, heights: { '728': 12_000 } }, 728, null, PAGE_MAX_WEB)).toBe(12_000);
+    expect(frameHeight(ref, 728, 90_000, PAGE_MAX_WEB)).toBe(PAGE_MAX_WEB);
     expect(frameHeight(ref, 728, 10)).toBe(80);
     expect(frameHeight(ref, 728, null)).toBe(380);
   });

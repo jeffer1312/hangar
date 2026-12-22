@@ -2,7 +2,7 @@ uso: hangar-preview <verbo> [args] [--sessao <nome>]
 
 Identidade: sidecar da sessão no modo sem terminal; tmux no modo com terminal.
 
-  open <url>              abre o navegador desta sessão com a url
+  open <url>              abre o navegador desta sessão com a url ou com um arquivo .html
   list                    navegadores vivos (chave, url, vivo/morto)
   snapshot [--refs] [--max n]  árvore de acessibilidade com refs @eN e estados ([checked], [disabled]...);
                           --refs só os acionáveis; corta em 24 mil caracteres com aviso (--max muda)

@@ -1,5 +1,6 @@
 //! Páginas: publicação pelo `html_render` do MCP (no processo), leitura pelo dono e pelo convidado com
 //! login que vê a sessão. O convite da 8766 não lê.
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -16,6 +17,7 @@ use serde_json::{Value, json};
 
 use super::chrome::{self, Job, Shot};
 use super::store::{NewPage, Store};
+use hangar_nav_client::is_html;
 use super::{HEIGHT_MAX, HEIGHT_MIN, HTML_MAX_CHARS, TITLE_MAX_CHARS, Theme, WIDTHS, images, theme};
 use crate::nav_requests::TICKET_PARAM;
 use crate::routes::{AppState, INFO_REASON, cors, gate, on_connect_port, on_guest_port, pass, route_failed};
@@ -127,7 +129,7 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
     let title = b.title.trim().to_owned();
     let title_chars = title.chars().count();
     if title_chars == 0 || title_chars > TITLE_MAX_CHARS { return fail("erro_pagina_invalida", "title precisa ter de 1 a 200 caracteres"); }
-    if b.height.is_some_and(|h| !(i64::from(HEIGHT_MIN)..=i64::from(HEIGHT_MAX)).contains(&h)) { return fail("erro_pagina_invalida", "height fica entre 80 e 2000"); }
+    if b.height.is_some_and(|h| !(i64::from(HEIGHT_MIN)..=i64::from(HEIGHT_MAX)).contains(&h)) { return fail("erro_pagina_invalida", &format!("height fica entre {HEIGHT_MIN} e {HEIGHT_MAX}")); }
     let height = b.height.map(|h| h as u32);
     let (shot_width, shot_theme) = match draft_view(b.draft, b.width, b.theme.as_deref()) { Ok(v) => v, Err(v) => return v };
     // Rascunho de site só confere o endereço: sem o login do Jefferson o servidor nem abriria.
@@ -184,6 +186,7 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
             (BTreeMap::new(), Vec::new())
         }
     };
+    let shot_size = rendered.as_ref().ok().and_then(|r| r.shot);
     let unpainted = rendered.as_ref().is_ok_and(|r| r.unpainted);
     let browser = rendered.as_ref().map_or_else(|e| e.status(), |_| "ok");
     let browser_reason = rendered.as_ref().err().map(|e| e.reason());
@@ -202,6 +205,10 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
             "shot": rendered.is_ok().then(|| shot.map(|p| p.display().to_string())).flatten(),
             "heights": heights, "console": console, "missing_images": missing, "browser": browser,
             "browser_reason": browser_reason}}});
+        if let Some((content, captured)) = shot_size {
+            out["result"]["draft"]["content_height"] = json!(content);
+            if captured < content { out["result"]["draft"]["shot_note"] = json!(shot_note(content, captured)); }
+        }
         if unpainted { out["result"]["draft"]["warning"] = json!(UNPAINTED); }
         return out;
     }
@@ -231,18 +238,13 @@ fn published(page: Value, console: &[chrome::ConsoleLine], browser: &str, browse
 
 /// Recusa do HTML citado aberto como página: código para o cliente e frase para quem lê o corpo.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct FilePageRefusal { pub status: StatusCode, pub code: &'static str, pub msg: &'static str }
+pub(crate) struct FilePageRefusal { pub status: StatusCode, pub code: &'static str, pub msg: Cow<'static, str> }
 
 impl FilePageRefusal {
-    fn reply(&self) -> Response { hangar_core::http::detail(self.status, self.code, self.msg, json!({})) }
+    fn reply(&self) -> Response { hangar_core::http::detail(self.status, self.code, &self.msg, json!({})) }
 }
 
-const fn refusal(status: StatusCode, code: &'static str, msg: &'static str) -> FilePageRefusal { FilePageRefusal { status, code, msg } }
-
-/// Só HTML vira página: qualquer outro tipo continua no Abrir/Baixar do cartão.
-pub(crate) fn is_html(path: &std::path::Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
-}
+const fn refusal(status: StatusCode, code: &'static str, msg: &'static str) -> FilePageRefusal { FilePageRefusal { status, code, msg: Cow::Borrowed(msg) } }
 
 /// O arquivo inteiro como texto: UTF-8 válido e no mesmo teto do `html_render`, lido no máximo até o teto em bytes.
 pub(crate) fn read_html(path: &std::path::Path) -> Result<String, FilePageRefusal> {
@@ -280,6 +282,51 @@ fn file_title(path: &std::path::Path) -> String {
     name.chars().take(TITLE_MAX_CHARS).collect()
 }
 
+/// O arquivo HTML que o agente manda abrir no navegador da sessão (`browser_open` com o caminho): caminho absoluto
+/// que não é endereço do Hangar.
+pub(crate) fn html_file(raw: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(raw.trim());
+    (path.is_absolute() && !raw.trim().starts_with("/api/") && is_html(&path)).then_some(path)
+}
+
+/// Guarda esse arquivo como página da sessão, com as imagens locais embutidas, e devolve o caminho dela em
+/// `/api/sessions`. Sem isso, mostrar um mockup pedia um servidor local por arquivo.
+pub(crate) async fn save_html_file(st: &AppState, name: &str, path: PathBuf) -> Result<String, (StatusCode, String)> {
+    let info = st.info(name).await.map_err(|_| (StatusCode::SERVICE_UNAVAILABLE, INFO_REASON.to_owned()))?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "sessão não encontrada".to_owned()))?;
+    let jsonl = info.jsonl.as_deref().map(|p| p.to_string_lossy().into_owned()).filter(|j| !j.is_empty())
+        .ok_or_else(|| (StatusCode::CONFLICT, "a sessão ainda não tem transcript".to_owned()))?;
+    store_file(st, name, info.session_key, jsonl, path, true).await.map(|(_, url)| url).map_err(|r| (r.status, r.msg.into_owned()))
+}
+
+/// O arquivo guardado como rascunho isolado da sessão: id e caminho da página. `inline` embute as imagens locais, só
+/// quando quem escreveu o arquivo foi o agente.
+async fn store_file(st: &AppState, name: &str, key: String, jsonl: String, path: PathBuf, inline: bool) -> Result<(String, String), FilePageRefusal> {
+    let not_saved = |msg| refusal(StatusCode::INTERNAL_SERVER_ERROR, "file_page_not_saved", msg);
+    let pages = st.pages.clone();
+    let saved = tokio::task::spawn_blocking(move || {
+        let mut html = read_html(&path)?;
+        if inline {
+            html = images::inline(&html).map_err(|e| FilePageRefusal { status: StatusCode::UNPROCESSABLE_ENTITY, code: e.code(),
+                msg: format!("{}: {}", e.code(), e.path().unwrap_or("a página com as imagens passa de 25 MiB")).into() })?;
+        }
+        let page = NewPage { html, title: file_title(&path), height: None, heights: BTreeMap::new(), draft: true, own_theme: true, url: None };
+        pages.save(&key, &jsonl, &page).map_err(|e| {
+            tracing::warn!(key = %key, code = "file_page_not_saved", "página do arquivo não gravada: {e}");
+            not_saved("não foi possível gravar a página")
+        })
+    }).await.unwrap_or_else(|e| {
+        tracing::error!(panic = e.is_panic(), "gravação da página do arquivo interrompida");
+        Err(not_saved("a gravação caiu no servidor"))
+    });
+    if saved.as_ref().is_err_and(|r| r.status.is_server_error()) {
+        st.diag.report("rust.file_page_failed", name, "file_page_not_saved", "página do arquivo não gravada");
+    }
+    let id = saved?;
+    let url = format!("/api/sessions/{}/pages/{id}", utf8_percent_encode(name, NON_ALPHANUMERIC));
+    Ok((id, url))
+}
+
 /// HTML citado na conversa (`POST /api/sessions/{name}/file/page`, só o dono) guardado como rascunho isolado da
 /// sessão. `target` já passou pela mesma autorização do `/file`. O arquivo vai como está: sem embutir imagens
 /// (o caminho delas no disco é arbitrário) e sem o Chromium do servidor. A resposta traz o caminho da página e o
@@ -293,28 +340,10 @@ pub(crate) async fn publish_file(st: &AppState, name: &str, target: PathBuf, cit
     let Some(jsonl) = cited_in.filter(|j| !j.is_empty()).map(str::to_owned) else {
         return refusal(StatusCode::CONFLICT, "file_page_no_transcript", "a sessão ainda não tem transcript").reply();
     };
-    let (pages, key) = (st.pages.clone(), crate::locate::session_key(&jsonl));
-    let saved = tokio::task::spawn_blocking(move || -> Result<String, Response> {
-        let html = read_html(&target).map_err(|r| r.reply())?;
-        let page = NewPage { html, title: file_title(&target), height: None, heights: BTreeMap::new(), draft: true, own_theme: true, url: None };
-        pages.save(&key, &jsonl, &page).map_err(|e| {
-            tracing::warn!(key = %key, code = "file_page_not_saved", "página do arquivo não gravada: {e}");
-            hangar_core::http::detail(StatusCode::INTERNAL_SERVER_ERROR, "file_page_not_saved", "não foi possível gravar a página", json!({}))
-        })
-    }).await;
-    let id = match saved {
-        Ok(Ok(id)) => id,
-        Ok(Err(r)) => {
-            if r.status().is_server_error() { st.diag.report("rust.file_page_failed", name, "file_page_not_saved", "página do arquivo não gravada"); }
-            return r;
-        }
-        Err(e) => {
-            tracing::error!(panic = e.is_panic(), "gravação da página do arquivo interrompida");
-            st.diag.report("rust.file_page_failed", name, "file_page_not_saved", "gravação da página interrompida");
-            return hangar_core::http::detail(StatusCode::INTERNAL_SERVER_ERROR, "file_page_not_saved", "a gravação caiu no servidor", json!({}));
-        }
+    let (id, url) = match store_file(st, name, crate::locate::session_key(&jsonl), jsonl, target, false).await {
+        Ok(saved) => saved,
+        Err(r) => return r.reply(),
     };
-    let url = format!("/api/sessions/{}/pages/{id}", utf8_percent_encode(name, NON_ALPHANUMERIC));
     match crate::nav_requests::resolve_url(name, &url, st.cfg.listen, &st.list.nav.tickets, crate::nav_requests::now() as u64) {
         Ok(open_url) => json_reply(StatusCode::OK, json!({"id": id, "url": url, "open_url": open_url})),
         Err((status, msg)) => hangar_core::http::detail(status, "file_page_bad_url", msg, json!({})),
@@ -324,6 +353,11 @@ pub(crate) async fn publish_file(st: &AppState, name: &str, target: PathBuf, cit
 /// Aviso a quem publicou: a página de tema próprio não pôs fundo, e o texto claro dela sumiria no branco.
 const UNPAINTED: &str = "own_theme sem fundo próprio: o texto claro sumia no branco e o servidor pôs o fundo escuro. \
 Ponha background e color no html/body, ou publique sem own_theme e use as variáveis do tema.";
+
+/// O print para antes do fim da página: sem dizer, o agente encolhe a página para caber no que ele vê.
+fn shot_note(content: u32, captured: u32) -> String {
+    format!("o print mostra os primeiros {captured} px de {content}; na conversa a página aparece inteira")
+}
 
 /// Largura e tema do print do rascunho: a coluna do desktop no escuro, ou o que o agente pedir para conferir a página
 /// no celular ou no tema claro. Só o rascunho tira print: na publicação os dois não mudam nada e são ignorados, porque

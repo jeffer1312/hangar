@@ -2,7 +2,7 @@
   import { onMount, untrack } from 'svelte';
   import * as m from '../paraglide/messages';
   import { baseOf, fetchPageSource, fileAuthHeader, frameHeight, isLocalMachineUrl, localSiteUrl, pageExpandable, pageFetchState, pageSandbox,
-    pageUrls, parseHostMessage, reservedHeight, themedPageDocument, type HtmlPageRef, type PageFetchState } from '@hangar/core';
+    pageUrls, PAGE_MAX_WEB, parseHostMessage, reservedHeight, themedPageDocument, type HtmlPageRef, type PageFetchState } from '@hangar/core';
   import { useSessionServer } from '../lib/sessionServer';
   import { desktop } from '../lib/desktop.svelte';
   import { openPageLink, pageGesture, pageVariables, postTheme, readScheme } from '../lib/pageHost';
@@ -25,7 +25,7 @@
   let box: HTMLDivElement | undefined = $state();
   let expanded = $state(false);
 
-  const height = $derived(width ? frameHeight(page, width, reported) : reservedHeight(page, 728));
+  const height = $derived(width ? frameHeight(page, width, reported, PAGE_MAX_WEB) : reservedHeight(page, 728, PAGE_MAX_WEB));
   // A web desktop está congelada: a tela cheia é do celular (PWA); no desktop ela mora no app nativo.
   const fullscreen = $derived(!desktop.atual && pageExpandable(page, status));
 

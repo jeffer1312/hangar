@@ -682,8 +682,22 @@ fn resumed(info: &Value, server: Option<&str>) -> CallToolResult {
 struct BrowserOpen { url: String, #[serde(default)] sessao: String }
 
 #[derive(Deserialize)]
-struct HtmlRender { title: String, html: Option<String>, url: Option<String>, height: Option<i64>, #[serde(default)] draft: bool,
+struct HtmlRender { title: String, html: Option<String>, path: Option<String>, url: Option<String>, height: Option<i64>, #[serde(default)] draft: bool,
     #[serde(default)] own_theme: bool, width: Option<i64>, theme: Option<String>, #[serde(default)] sessao: String }
+
+/// O documento do `path`: o agente que já gravou a página não a reescreve inteira na chamada nem sobe servidor para ela.
+/// Na sessão de convidado não vale: a leitura seria feita por este processo, com o acesso do dono ao disco.
+async fn page_file(path: String) -> Result<String, String> {
+    if acting_guest().is_some() { return Err("erro_pagina_invalida: na sessão de convidado passe html, não path".into()); }
+    let path = PathBuf::from(path);
+    if !path.is_absolute() || !nav::is_html(&path) {
+        return Err("erro_pagina_invalida: path precisa ser o caminho absoluto de um .html ou .htm".into());
+    }
+    match tokio::task::spawn_blocking(move || crate::pages::routes::read_html(&path)).await {
+        Ok(read) => read.map_err(|refusal| format!("erro_pagina_invalida: {}", refusal.msg)),
+        Err(_) => Err("erro_pagina_invalida: a leitura do arquivo caiu no servidor".into()),
+    }
+}
 
 #[derive(Deserialize)]
 struct Browser { verbo: String, args: Option<Value>, aba: Option<i64>, #[serde(default)] sessao: String }
@@ -2133,6 +2147,18 @@ impl Tools {
         nav::host_answer(status, &value, nav::local_app(&self.home()).unwrap_or(false)).map(answered)
     }
 
+    /// Abre ou navega o navegador da sessão em `url` (endereço ou arquivo `.html`) e devolve a URL quando ele está pronto.
+    async fn open_browser(&self, me: &str, home: &std::path::Path, url: &str, remote: bool, since: u64) -> Result<String, String> {
+        if remote {
+            // O app de lá só responde com o navegador pronto: a resposta é a URL, como a do `url`.
+            let text = self.host_verb(me, "open", &[url.to_owned()], None, Duration::from_secs(20)).await.map_err(unavailable)?;
+            return nav::ok_value(&text).ok_or(text);
+        }
+        let before = nav::url_before(home, me);
+        self.ok(Method::POST, &format!("/api/sessions/{}/nav", segment(me)), Some(json!({"url": url}))).await?;
+        nav::wait_ready(&self.http, home, me, since, before.as_deref(), url).await.map_err(unavailable)
+    }
+
     async fn browser_open(&self, headers: &HeaderMap, a: BrowserOpen) -> Outcome {
         note_browser_verb("open");
         let me = self.me(headers, &a.sessao).await?;
@@ -2140,17 +2166,7 @@ impl Tools {
         let remote = self.remote_browser(&me, &home);
         let notice = self.moved_notice(&me);
         let remote = remote.map_err(|e| noted(e, notice.as_deref()))?;
-        let opened = async {
-            if remote {
-                // O app de lá só responde com o navegador pronto: a resposta é a URL, como a do `url`.
-                let text = self.host_verb(&me, "open", std::slice::from_ref(&a.url), None, Duration::from_secs(20)).await.map_err(unavailable)?;
-                return nav::ok_value(&text).ok_or(text);
-            }
-            let before = nav::url_before(&home, &me);
-            self.ok(Method::POST, &format!("/api/sessions/{}/nav", segment(&me)), Some(json!({"url": a.url}))).await?;
-            nav::wait_ready(&self.http, &home, &me, since, before.as_deref(), &a.url).await.map_err(unavailable)
-        }.await;
-        let url = opened.map_err(|e| noted(e, notice.as_deref()))?;
+        let url = self.open_browser(&me, &home, &a.url, remote, since).await.map_err(|e| noted(e, notice.as_deref()))?;
         let mut out = json!({"ok": true, "url": url});
         let phone = crate::session_write::input::owner_on_phone(&self.st, &me).await.then(|| PHONE_BROWSER.to_owned());
         let avisos: Vec<String> = notice.into_iter().chain(phone).collect();
@@ -2420,13 +2436,17 @@ impl Tools {
     }
 
     async fn html_render(&self, headers: &HeaderMap, a: HtmlRender) -> Outcome {
-        if a.html.is_some() == a.url.is_some() {
+        if [a.html.is_some(), a.path.is_some(), a.url.is_some()].into_iter().filter(|given| *given).count() != 1 {
             fail("erro_pagina_html_ou_url");
-            return Err("erro_pagina_html_ou_url: passe html ou url, nunca os dois".into());
+            return Err("erro_pagina_html_ou_url: passe só um: html, path ou url".into());
         }
         let me = self.me(headers, &a.sessao).await?;
+        let html = match a.path {
+            Some(path) => Some(page_file(path).await.inspect_err(|_| fail("erro_pagina_invalida"))?),
+            None => a.html,
+        };
         let mut payload = json!({"session": me, "title": a.title, "draft": a.draft});
-        match (a.url, a.html) {
+        match (a.url, html) {
             (Some(url), _) => payload["url"] = json!(url),
             (None, html) => payload["html"] = json!(html),
         }
@@ -2469,6 +2489,12 @@ impl Tools {
         let remote = self.remote_browser(name, &home);
         let notice = self.moved_notice(name);
         let remote = remote.map_err(|e| noted(e, notice.as_deref()))?;
+        // `goto` sem navegador aberto, ou num arquivo, abre: recusar só custava ao agente outra chamada.
+        if let ("goto", None, Some(url)) = (verb, tab, args.first().filter(|url| !url.trim().is_empty()))
+            && (crate::pages::routes::html_file(url).is_some() || (!remote && nav::goto_opens(&home, name))) {
+            let opened = self.open_browser(name, &home, url, remote, now_ms()).await.map(|at| format!("ok: goto {at}"));
+            return with_notice(opened, notice.as_deref());
+        }
         let answer = if remote { self.host_verb(name, verb, &args, tab, timeout).await }
             else { nav::verb(&self.http, &home, name, verb, &args, tab, timeout).await.map(answered) };
         let answer = match answer.map_err(unavailable) { Ok(a) if !a.starts_with("erro:") => Ok(a), Ok(a) | Err(a) => Err(a) };
@@ -2967,6 +2993,7 @@ mod tests {
             ("contract", json!({"sessao": "x"}), voice.clone(), "http_502"),
             ("html_render", json!({"title": "t", "sessao": "x"}), voice.clone(), "erro_pagina_html_ou_url"),
             ("html_render", json!({"title": "t", "html": "", "sessao": "x"}), voice.clone(), "erro_pagina_invalida"),
+            ("html_render", json!({"title": "t", "path": "p.html", "sessao": "x"}), voice.clone(), "erro_pagina_invalida"),
         ];
         for (name, args, headers, cause) in cases {
             let call = tools.call(name, args.as_object().unwrap().clone(), &headers, None, None);

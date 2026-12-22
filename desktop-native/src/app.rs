@@ -603,20 +603,25 @@ fn conversation_metrics(user: bool) -> (f32, f32) {
     if user { (CONVERSATION_BASE_PX, 1.5) } else { (CONVERSATION_BASE_PX, 1.62) }
 }
 
+/// Tamanho em px e entrelinha com a escala escolhida em Aparência. A página do agente recebe os da resposta.
+pub(crate) fn scaled_metrics(user: bool) -> (f32, f32) {
+    let a = crate::appearance::get();
+    let (size, line) = conversation_metrics(user);
+    (size * a.text_size as f32 / 100., line * a.line_height as f32 / 100.)
+}
+
 /// Texto da conversa com a fonte, o tamanho e a entrelinha escolhidos em Aparência. Em 100% fica em 13 px
 /// (alinhado ao número exibido no seletor de Aparência).
 pub(crate) fn conversation_text(el: Div, user: bool) -> Div {
-    let a = crate::appearance::get();
-    let (size, line) = conversation_metrics(user);
-    el.font_family(if user { a.font.family() } else { theme::answer_font() })
-        .text_size(px(size * a.text_size as f32 / 100.)).line_height(relative(line * a.line_height as f32 / 100.))
+    let (size, line) = scaled_metrics(user);
+    el.font_family(if user { crate::appearance::get().font.family() } else { theme::answer_font() })
+        .text_size(px(size)).line_height(relative(line))
 }
 
 /// Altura da primeira linha do texto da conversa, em px: o ponto da pele Terminal se centra nela.
 fn conversation_line(user: bool) -> f32 {
-    let a = crate::appearance::get();
-    let (size, line) = conversation_metrics(user);
-    size * a.text_size as f32 / 100. * line * a.line_height as f32 / 100.
+    let (size, line) = scaled_metrics(user);
+    size * line
 }
 
 /// Pedido no runtime do tokio; a volta cai na entidade, se ela ainda existir.

@@ -19,7 +19,7 @@ const COMMON: &str = "--radius:10px;--font-sans:-apple-system,BlinkMacSystemFont
 /// A página que pinta o `html`/`body` com ele ganha a marca `data-hangar-bare` da ponte e também deixa a conversa aparecer.
 /// Os 8 px dos lados são folga para sombra, contorno de foco e canto de cartão não saírem cortados. Só dos lados: em
 /// cima e embaixo eles somavam a um `body` de `100vh`, e a moldura crescia sozinha até o teto.
-const BASE: &str = "html{color:var(--foreground);font:14px/1.5 var(--font-sans);\
+const BASE: &str = "html{color:var(--foreground);font:var(--font-size,14px)/var(--line-height,1.5) var(--font-sans);\
 padding:0 8px;box-sizing:border-box;-webkit-font-smoothing:antialiased;scrollbar-width:none}html::-webkit-scrollbar{display:none}body{margin:0}\
 html[data-hangar-bare],body[data-hangar-bare]{background-color:transparent}";
 /// Nomes comuns de tema de componente, derivados das cores-base: seguem o tema do app e a troca dele. Especificidade

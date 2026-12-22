@@ -10,6 +10,8 @@ export type PageFetchState = 'loading' | 'ready' | 'error' | 'expired';
 
 const MIN = 80;
 const MAX = 4000;
+// Até onde o navegador mostra a página inteira; a WebView do Expo fica no `MAX`.
+export const PAGE_MAX_WEB = 20_000;
 const FALLBACK = 240;
 // Mesma regra do `is_page_call` do nativo.
 export function isHtmlRenderTool(name: string | null | undefined): boolean {
@@ -88,18 +90,18 @@ export function addLivePage(live: readonly LivePage[], next: LivePage): readonly
   return live.some((p) => p.page.id === next.page.id) ? live : [...live, next];
 }
 
-const clamp = (n: number) => Math.min(MAX, Math.max(MIN, Math.round(n)));
+const clamp = (n: number, max: number) => Math.min(max, Math.max(MIN, Math.round(n)));
 
-export function reservedHeight(ref: HtmlPageRef, width: number): number {
+export function reservedHeight(ref: HtmlPageRef, width: number, max = MAX): number {
   const ws = Object.keys(ref.heights).map(Number).filter((w) => ref.heights[String(w)] > 0);
   if (!ws.length) return FALLBACK;
   const near = ws.reduce((a, b) => (Math.abs(b - width) < Math.abs(a - width) ? b : a));
-  return clamp(ref.heights[String(near)]);
+  return clamp(ref.heights[String(near)], max);
 }
 
-export function frameHeight(ref: HtmlPageRef, width: number, reported: number | null): number {
-  const natural = reported ?? reservedHeight(ref, width);
-  return clamp(ref.height != null ? Math.min(ref.height, natural) : natural);
+export function frameHeight(ref: HtmlPageRef, width: number, reported: number | null, max = MAX): number {
+  const natural = reported ?? reservedHeight(ref, width, max);
+  return clamp(ref.height != null ? Math.min(ref.height, natural) : natural, max);
 }
 
 // `code` é o `detail.code` do corpo JSON da resposta: só o servidor de páginas diz `erro_pagina_expirou`;

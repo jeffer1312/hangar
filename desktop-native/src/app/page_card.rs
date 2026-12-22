@@ -16,9 +16,15 @@ use site::{loopback_site, swap_origin};
 
 pub const LIVE_MAX: usize = 4;
 const MIN: u32 = 80;
-const MAX: u32 = 4000;
-/// A imagem do servidor é medida e tirada até esta altura.
-const STATIC_MAX: f32 = 2000.;
+const MAX: u32 = 20_000;
+/// A página viva mais alta que isto é desenhada por trechos.
+const SLICE_MAX: f32 = 4000.;
+/// A imagem do servidor é tirada até esta altura.
+const STATIC_MAX: f32 = 4000.;
+const VIEWPORT_MAX: f32 = 2000.;
+/// Folga lateral que a página traz (8 px do estilo do servidor e 1 px da borda de foco): o cartão passa da coluna isto
+/// de cada lado, para o texto da página alinhar com o da resposta.
+const BLEED: f32 = 9.;
 /// Lado máximo do quadro da página, em pixels: cabe na textura da placa e segura a memória em tela de escala alta.
 const FRAME_MAX: f32 = 6000.;
 const FALLBACK: f32 = 240.;
@@ -144,17 +150,19 @@ fn natural(page: &PageRef, width: f32, reported: Option<f32>) -> f32 {
 
 pub fn viewport_cap(column_height: f32) -> f32 {
     if !column_height.is_finite() || column_height <= 0. { return SITE_HEIGHT as f32; }
-    let raw = (column_height * VIEWPORT_RATIO).clamp(VIEWPORT_MIN, STATIC_MAX);
+    let raw = (column_height * VIEWPORT_RATIO).clamp(VIEWPORT_MIN, VIEWPORT_MAX);
     // Passos de 16 px evitam redimensionar o cartão a cada variação mínima da janela.
     (raw / 16.).round() * 16.
 }
 
-/// A página cresce com o conteúdo, como um trecho da resposta; só o site segue a coluna. `scale` é a da janela.
-fn card_height_cap(live: bool, site: bool, column_height: f32, scale: f32) -> f32 {
+/// A página cresce com o conteúdo, como um trecho da resposta; só o site segue a coluna.
+fn card_height_cap(live: bool, site: bool, column_height: f32) -> f32 {
     if site { return viewport_cap(column_height); }
-    if !live { return STATIC_MAX; }
-    (FRAME_MAX / crate::browser::frame_scale(scale).max(1.)).floor().min(MAX as f32)
+    if live { MAX as f32 } else { STATIC_MAX }
 }
+
+/// Altura do trecho que o motor desenha de uma vez. `scale` é a da janela.
+fn slice_height(scale: f32) -> f32 { (FRAME_MAX / crate::browser::frame_scale(scale).max(1.)).floor().min(SLICE_MAX) }
 
 pub fn frame_height_capped(page: &PageRef, width: f32, reported: Option<f32>, max_height: f32) -> f32 {
     let cap = max_height.clamp(MIN as f32, MAX as f32);
@@ -423,6 +431,8 @@ struct PageView {
     /// Saiu do orçamento: mostra o último quadro até voltar à tela.
     parked: bool,
     last_frame: Option<Arc<RenderImage>>,
+    /// Que trecho da página o último quadro mostra: onde começa e a altura.
+    last_slice: (f32, f32),
     /// Imagem estática, o tema (escuro?) e a largura do servidor em que foi tirada.
     shot: Option<(bool, u32, Arc<RenderImage>)>,
     no_image: bool,
@@ -559,8 +569,9 @@ impl Pages {
 
 /// Largura do cartão na pintura. Mudou: o próximo quadro redesenha, para a altura e a imagem seguirem a coluna (no
 /// meio da pintura o `refresh` não vale).
-fn record_width(cell: &Cell<f32>, bounds: Bounds<Pixels>, window: &mut Window) {
-    let width = f32::from(bounds.size.width);
+fn record_width(cell: &Cell<f32>, bounds: Bounds<Pixels>, bleed: f32, window: &mut Window) {
+    // A da coluna, igual para todo cartão: cada um gravando a sua, duas páginas redesenhariam sem parar.
+    let width = f32::from(bounds.size.width) - 2. * bleed;
     if (cell.replace(width) - width).abs() > 0.5 { window.on_next_frame(|window, _| window.refresh()); }
 }
 
@@ -677,7 +688,7 @@ fn palette() -> [Hsla; 12] {
 /// O que o script do tema lê do app: chave igual, script igual, sem montá-lo a cada quadro.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct ThemeKey { surface: (u8, u8, u8), dark: bool, colors: [Hsla; 12], font: &'static str, bg: Option<(u8, u8, u8)> }
+pub(super) struct ThemeKey { surface: (u8, u8, u8), dark: bool, colors: [Hsla; 12], font: &'static str, text: (f32, f32), bg: Option<(u8, u8, u8)> }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 fn theme_key(bg: Option<(u8, u8, u8)>) -> ThemeKey {
@@ -686,7 +697,7 @@ fn theme_key(bg: Option<(u8, u8, u8)>) -> ThemeKey {
         let base = theme::background();
         hsla_rgb(if look.effective_reading() == crate::appearance::Reading::Sheet { base.blend(theme::sheet()) } else { base })
     });
-    ThemeKey { surface, dark: theme::is_dark(), colors: palette(), font: look.font.family(), bg }
+    ThemeKey { surface, dark: theme::is_dark(), colors: palette(), font: look.font.family(), text: super::scaled_metrics(false), bg }
 }
 
 // O HTML pode fixar a cor do texto sem pintar o fundo. A folha do Hangar é refeita a cada
@@ -762,6 +773,8 @@ fn theme_script(key: ThemeKey) -> String {
     vars.insert("--background".into(), format!("#{r:02x}{g:02x}{b:02x}").into());
     // A da conversa em Aparência: a página fica na mesma letra da resposta ao lado.
     vars.insert("--font-sans".into(), font_stack(key.font).into());
+    vars.insert("--font-size".into(), format!("{}px", key.text.0).into());
+    vars.insert("--line-height".into(), format!("{}", key.text.1).into());
     vars.insert("--font-mono".into(), format!("\"{}\", ui-monospace, monospace", theme::MONO).into());
     let params = json!({"theme": if key.dark { "dark" } else { "light" }, "styles": {"variables": vars}});
     let foreground = hex(key.colors[0]);
@@ -901,6 +914,7 @@ impl Hangar {
     fn start_page_engine(&mut self, id: &str, cx: &mut Context<Self>) {
         let (handle, width) = (self.pages.window, self.pages.width.get());
         let Some(view) = self.pages.views.get_mut(id) else { return };
+        let width = width + 2. * bleed(&view.page);
         let (url, html) = (view.page.url.as_deref().map(|url| view.local_url(url)), view.html.clone());
         if url.is_none() && html.is_none() { return; }
         // Tema próprio nasce no branco; seguindo o app, usa o fundo sólido do cartão quando há superfície opaca atrás.
@@ -963,6 +977,7 @@ impl Hangar {
         let Some(view) = self.pages.views.get_mut(id) else { return };
         let Some(running) = view.running.take() else { return };
         view.parked = true;
+        view.last_slice = (running.engine.card_top(), slice_height(self.display_scale));
         self.pages.paint.away.borrow_mut().remove(id);
         let shot = running.engine.cdp().call("Page.captureScreenshot", json!({"format": "png"}));
         let id = id.to_owned();
@@ -1147,6 +1162,18 @@ impl Hangar {
         }).detach();
     }
 
+    /// A página na aba Navegador da sessão, pelo mesmo pedido do agente: o servidor põe o bilhete que só abre ela.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn open_page_panel(&mut self, id: &str, cx: &mut Context<Self>) {
+        let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return };
+        let (name, path) = (key.name.clone(), format!("/api/sessions/{}/pages/{id}", composer::encode_component(&key.name)));
+        let request = async move { api.server_send(reqwest::Method::POST, &["sessions", &name, "nav"], Some(json!({"url": path})), 15).await };
+        super::run_no_window(&self.runtime, request, cx, move |this, result, _| if let Err(error) = result {
+            crate::log_line(&format!("page.open_panel_failed status={:?} code={}", error.status, error.code.as_deref().unwrap_or("-")));
+            this.action_feedback.insert(key, (Self::fetch_failure(&error), true));
+        });
+    }
+
     /// Abre a página em tela cheia. Viva: motor próprio, que toma uma vaga do orçamento até o diálogo fechar.
     fn open_page_fullscreen(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return };
@@ -1196,7 +1223,7 @@ impl Hangar {
             page: page.clone(), row: String::new(), state: ViewState::Loading, live, busy: false, html: None, reported: None,
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             running: None,
-            parked: false, last_frame: None, shot: None, no_image: false, focus: cx.focus_handle(), gesture: None, origin: Rc::default(), pressed: false, collapsed: false,
+            parked: false, last_frame: None, last_slice: (0., 0.), shot: None, no_image: false, focus: cx.focus_handle(), gesture: None, origin: Rc::default(), pressed: false, collapsed: false,
             tunnel: None, error: None,
         }).row = row;
         if let Some(view) = self.pages.views.get(&id).filter(|v| v.collapsed) {
@@ -1219,7 +1246,8 @@ impl Hangar {
         let column_height = self.panes.column_height.get();
         let scale = self.display_scale;
         let Some(view) = self.pages.views.get_mut(&id) else { return div().into_any_element() };
-        let cap = card_height_cap(view.live, view.page.url.is_some(), column_height, scale);
+        let cap = card_height_cap(view.live, view.page.url.is_some(), column_height);
+        let bleed = bleed(&view.page);
         let full = expandable(view.state, view.live, view.page.url.is_some(), view.no_image);
         let title = view.page.title.clone();
         let height = px(frame_height_capped(&view.page, width, view.reported, cap));
@@ -1256,21 +1284,20 @@ impl Hangar {
             let image = view.shot.as_ref().map(|(_, _, image)| image.clone());
             let width_cell = self.pages.width.clone();
             // A imagem e a altura estimada vêm da largura real da coluna, não só da página viva.
-            let measure = canvas(|_, _, _| {}, move |bounds, _, window, _| record_width(&width_cell, bounds, window)).absolute().inset_0();
+            let measure = canvas(|_, _, _| {}, move |bounds, _, window, _| record_width(&width_cell, bounds, bleed, window)).absolute().inset_0();
             let outside = tr_shared("page_open_browser", &[]);
             let buttons = h_flex()
                 .child(Button::new(SharedString::from(format!("page-open-{id}"))).ghost().xsmall().icon(IconName::ExternalLink)
                     .tooltip(outside.clone()).accessibility_label(outside)
                     .on_click(cx.listener(move |this, _, _, cx| this.open_page_in_browser(open.clone(), cx))))
-                .children(full.then(|| fullscreen_button(&id, cx)))
-                .child(toggle_button(&id, false, cx));
+                .children(full.then(|| fullscreen_button(&id, cx)));
             let picture = match (view.state, image, view.no_image) {
                 (_, _, true) => note(tr_shared("page_no_image", &[])),
                 (_, Some(image), _) => div().w_full().h(height).child(img(image).size_full().object_fit(ObjectFit::Contain)),
                 _ => div().w_full().h(height).child(loading()),
             };
             // Medida dentro do fundo liso, como a da página viva: as duas gravam a mesma largura.
-            return page_frame(&id, buttons, backed(div().relative().w_full().child(measure).child(picture)));
+            return page_frame(&id, None, buttons, backed(div().relative().w_full().child(measure).child(picture)), bleed, cx);
         }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
@@ -1279,7 +1306,9 @@ impl Hangar {
             let engine = view.running.as_ref().map(|r| r.engine.clone());
             let framed = view.running.as_ref().is_some_and(|r| r.framed);
             // O site tem altura fixa e rola por dentro: a roda é sempre dele.
-            let inside = view.page.url.is_some() || scrolls_inside(&view.page, width, view.reported, cap);
+            // A página limitada pelo agente também; a que passa do trecho segue a rolagem da conversa.
+            let slice = slice_height(scale);
+            let inside = view.page.url.is_some() || (f32::from(height) <= slice && scrolls_inside(&view.page, width, view.reported, cap));
             // Mostra o endereço de lá; o painel do Linux tem o SOCKS da sessão e abre o de lá, o do Windows abre o repasse.
             let site = view.page.url.clone().map(|start| view.running.as_ref().and_then(|r| r.at.as_deref()).map_or(start, |at| view.remote_url(at)));
             let panel = site.as_deref().map(|at| if cfg!(target_os = "linux") { at.to_owned() } else { view.local_url(at) });
@@ -1288,10 +1317,10 @@ impl Hangar {
             let latch = self.pages.wheel_latch.clone();
             let surface = canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |bounds, hitbox, window, _| {
                 origin.set(bounds.origin);
-                record_width(&width_cell, bounds, window);
+                record_width(&width_cell, bounds, bleed, window);
                 paint.mark(&mark, shown.as_ref());
                 let Some(engine) = shown else { return };
-                engine.place(bounds, window);
+                if inside { engine.place(bounds, window) } else { engine.place_card(bounds, slice, window) }
                 // Roda na fase de captura: antes da lista, que senão rolaria a conversa por cima da página.
                 if inside {
                     window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
@@ -1306,7 +1335,11 @@ impl Hangar {
             }).absolute().inset_0();
             let cover = (!framed).then(|| match view.last_frame.clone() {
                 // Tirado no tamanho em que saiu da tela: o cartão pode ter mudado desde então, e esticado ele deformava.
-                Some(frame) => img(frame).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+                Some(frame) => {
+                    let (top, slice) = view.last_slice;
+                    div().absolute().left_0().top(px(top)).w_full().h(px(slice.min(f32::from(height))))
+                        .child(img(frame).size_full().object_fit(ObjectFit::Contain)).into_any_element()
+                }
                 None => loading().into_any_element(),
             });
             let focused = view.focus.clone();
@@ -1348,19 +1381,18 @@ impl Hangar {
                     cx.stop_propagation();
                     if let Some(engine) = this.page_engine(&key_up) { engine.key(false, &event.keystroke); }
                 }));
-            let buttons = h_flex().children(full.then(|| fullscreen_button(&id, cx))).child(toggle_button(&id, false, cx));
-            // O site mostra onde está; a página faz parte da resposta e não ganha título nem barra.
-            let Some(at) = site else {
-                return page_frame(&id, buttons, backed(card));
-            };
-            let panel = panel.unwrap_or_else(|| at.clone());
-            let strip = h_flex().gap_2()
-                .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(at))
-                .child(Button::new(SharedString::from(format!("page-panel-{id}"))).ghost().xsmall().icon(IconName::PanelRight)
-                    .label(tr("page_open_panel"))
-                    .on_click(cx.listener(move |this, _, window, cx| this.open_port_page(panel.clone(), window, cx))))
-                .child(buttons);
-            return v_flex().w_full().gap_1().child(strip).child(backed(card)).into_any_element();
+            // Do site vai o endereço; da página, o caminho que o servidor desta máquina completa com o bilhete dela.
+            let own = site.is_none() && self.session_api().is_some_and(|api| api.is_loopback());
+            let to_panel = (panel.is_some() || own).then(|| {
+                let target = id.clone();
+                Button::new(SharedString::from(format!("page-panel-{id}"))).ghost().xsmall().icon(IconName::PanelRight).label(tr("page_open_panel"))
+                    .on_click(cx.listener(move |this, _, window, cx| match panel.clone() {
+                        Some(at) => this.open_port_page(at, window, cx),
+                        None => this.open_page_panel(&target, cx),
+                    }))
+            });
+            let buttons = h_flex().gap_1().children(to_panel).children(full.then(|| fullscreen_button(&id, cx)));
+            return page_frame(&id, site, buttons, backed(card), bleed, cx);
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         div().w_full().h(height).child(loading()).into_any_element()
@@ -1376,9 +1408,28 @@ fn backed(page: impl IntoElement) -> Div {
 
 const PAGE_GROUP: &str = "page-card";
 
-/// A página com os botões dela numa faixa vazia por cima: sobre a página eles tapariam o que ela tem no canto.
-fn page_frame(id: &str, buttons: Div, page: Div) -> AnyElement {
-    v_flex().w_full().group(PAGE_GROUP).child(PageTools { id: SharedString::from(format!("page-tools-{id}")), buttons }).child(page).into_any_element()
+/// Quanto o cartão passa da coluna de cada lado. Com cor própria a página não tem texto a alinhar, e sobre imagem o
+/// fundo liso já tem margem.
+fn bleed(page: &PageRef) -> f32 {
+    if page.own_theme || page.url.is_some() || crate::appearance::get().busy_background() { 0. } else { BLEED }
+}
+
+/// A página e, no fim dela, os botões, que só aparecem com o ponteiro ou o foco: sobre a página tapariam o conteúdo. O
+/// site mostra ali o endereço. Recolher fica no clique direito.
+fn page_frame(id: &str, address: Option<String>, buttons: Div, page: Div, bleed: f32, cx: &mut Context<Hangar>) -> AnyElement {
+    let (hangar, target) = (cx.entity().downgrade(), id.to_owned());
+    v_flex().id(SharedString::from(format!("page-frame-{id}"))).w_full().group(PAGE_GROUP)
+        .child(div().mx(px(-bleed)).child(page))
+        .child(h_flex().w_full().gap_2()
+            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme::faint()).children(address))
+            .child(PageTools { id: SharedString::from(format!("page-tools-{id}")), buttons }))
+        .context_menu(move |menu, _, _| {
+            let (hangar, target) = (hangar.clone(), target.clone());
+            super::sidebar::menu_style(menu).item(PopupMenuItem::new(tr("page_collapse")).icon(IconName::ChevronDown).on_click(move |_, _, cx| {
+                let _ = hangar.update(cx, |this, cx| this.toggle_page(&target, cx));
+            }))
+        })
+        .into_any_element()
 }
 
 /// Aparecem com o ponteiro na página ou o foco do teclado num deles.
@@ -1389,7 +1440,7 @@ impl RenderOnce for PageTools {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = window.use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle()).read(cx).clone();
         let focused = focus.contains_focused(window, cx);
-        h_flex().id(self.id).track_focus(&focus).w_full().justify_end().opacity(if focused { 1. } else { 0. })
+        h_flex().id(self.id).track_focus(&focus).flex_none().opacity(if focused { 1. } else { 0. })
             .group_hover(PAGE_GROUP, |s| s.opacity(1.)).child(self.buttons)
     }
 }
@@ -1415,7 +1466,7 @@ fn toggle_button(id: &str, collapsed: bool, cx: &mut Context<Hangar>) -> Button 
 mod tests {
     // Sem `super::*`: o glob da gpui_kit traz um `test` próprio que sombreia o `#[test]` da std.
     use super::{Budget, FRAME_MAX, HostMsg, Miss, PageRef, ViewState, card_height_cap, exceptions_line, expandable, frame_height, frame_height_capped, miss, page_failure, page_from_event, page_from_result,
-        parse_host, retried, scrolls_inside, wheel_latched};
+        parse_host, retried, scrolls_inside, slice_height, wheel_latched};
 
     #[test]
     fn a_refused_page_published_in_the_same_turn_is_not_a_failure() {
@@ -1560,17 +1611,18 @@ mod tests {
         assert_eq!(frame_height(&p, 700., None), 300.);
         assert!(scrolls_inside(&p, 700., None, 2000.));
         let free = PageRef { height: None, ..p.clone() };
-        assert_eq!(frame_height(&free, 700., Some(5000.)), 4000.);
+        assert_eq!(frame_height(&free, 700., Some(18000.)), 18000., "o cartão tem a altura da página");
+        assert_eq!(frame_height(&free, 700., Some(50000.)), 20000.);
         assert!(scrolls_inside(&free, 700., Some(5000.), 2000.));
         assert!(!scrolls_inside(&free, 700., None, 2000.));
         // A página cresce com o conteúdo, qualquer que seja a janela; só o site segue a coluna.
-        let cap = card_height_cap(true, false, 800., 1.);
+        let cap = card_height_cap(true, false, 800.);
         assert_eq!(frame_height_capped(&free, 700., Some(1600.), cap), 1600.);
         assert!(!scrolls_inside(&free, 700., Some(1600.), cap));
-        assert_eq!(card_height_cap(true, true, 800., 1.), 608.);
-        assert_eq!(card_height_cap(false, false, 800., 1.), 2000.);
-        // Quadro maior que a textura da placa não existe: tela de escala alta encurta o cartão.
-        assert!(card_height_cap(true, false, 800., 3.) * 3. <= FRAME_MAX);
+        assert_eq!(card_height_cap(true, true, 800.), 608.);
+        assert_eq!(card_height_cap(false, false, 800.), 4000.);
+        // Quadro maior que a textura da placa não existe: tela de escala alta encurta o trecho.
+        assert!(slice_height(3.) * 3. <= FRAME_MAX);
         let site = PageRef { url: Some("http://localhost:3000/cidades".into()), height: None, ..p.clone() };
         assert_eq!(frame_height(&site, 700., Some(100.)), 640., "site tem moldura fixa");
         assert_eq!(frame_height(&PageRef { height: Some(900), ..site }, 700., None), 900.);

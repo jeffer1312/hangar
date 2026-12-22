@@ -323,7 +323,7 @@ pub(crate) async fn serve(st: &Arc<AppState>, req: Request) -> Response {
         return json_response(StatusCode::OK, json!({"ok": true}));
     }
     let Ok(bytes) = to_bytes(req.into_body(), BODY_LIMIT).await else { return crate::plans::routes::unprocessable_body("corpo grande demais") };
-    let body = match serde_json::from_slice::<OpenBody>(&bytes) {
+    let mut body = match serde_json::from_slice::<OpenBody>(&bytes) {
         Ok(b) if !b.url.is_empty() => b,
         Ok(_) => return crate::plans::routes::unprocessable_body("url vazia"),
         Err(e) => return crate::plans::routes::unprocessable_body(&e.to_string()),
@@ -336,6 +336,12 @@ pub(crate) async fn serve(st: &Arc<AppState>, req: Request) -> Response {
     // A comparação de prints aponta para o loopback deste servidor: no app de outra máquina ela não abre.
     if VISUAL_COMPARE.is_match(body.url.trim()) && !matches!(crate::visual::browser_elsewhere(st, &name), Ok(false)) {
         return detail(StatusCode::CONFLICT, "o navegador desta sessão está no app de outra máquina: abra a comparação pelo cartão nela");
+    }
+    if let Some(file) = crate::pages::routes::html_file(&body.url) {
+        body.url = match crate::pages::routes::save_html_file(st, &name, file).await {
+            Ok(page) => page,
+            Err((status, msg)) => return detail(status, &msg),
+        };
     }
     let url = match resolve_url(&name, &body.url, st.cfg.listen, &st.list.nav.tickets, now() as u64) {
         Ok(u) => u,
