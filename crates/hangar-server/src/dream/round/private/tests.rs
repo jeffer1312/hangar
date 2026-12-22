@@ -191,6 +191,9 @@ async fn dream_private_a_broken_note_or_layer_never_stops_the_review_of_the_proj
     store
         .save(Draft { id: Some("origin".into()), title: "Prazo".into(), body: "Dois dias.".into(), ..Draft::default() })
         .unwrap();
+    store
+        .save(Draft { id: Some("quebrada".into()), title: "Quebrada".into(), body: "Já varrida.".into(), ..Draft::default() })
+        .unwrap();
     std::fs::write(store.path().join("quebrada.md"), "sem cabeçalho").unwrap();
     let broken = layer::open(&app.hangar_dir.join("memory"), Layer::Personal).unwrap();
     std::fs::create_dir_all(broken.path()).unwrap();

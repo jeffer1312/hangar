@@ -508,18 +508,24 @@ fn root_index_lists(private: &Path, dir: &str) -> bool {
         && fs::read_to_string(&path).is_ok_and(|md| md.contains(&format!("]({dir}/index.md)")))
 }
 
-/// Pastas de `private` cujo `project.json` aponta para o projeto, com o rótulo gravado nelas, e as
-/// que não puderam ser lidas: uma pasta ilegível não esconde as que foram identificadas.
-type Found = (Vec<(String, Option<String>)>, Vec<(String, Error)>);
+/// Pastas de `private` cujo `project.json` aponta para o projeto, com o rótulo gravado nelas, e o
+/// primeiro erro de leitura: uma pasta ilegível não esconde as que foram identificadas.
+type Found = (Vec<(String, Option<String>)>, Option<Error>);
 
-fn dirs_of(private: &Path, project_id: &str) -> Result<Found, Error> {
+fn dirs_of(
+    private: &Path,
+    registry: &BTreeMap<String, ProjectRecord>,
+    project_id: &str,
+) -> Result<Found, Error> {
+    // A ilegível que o registro já dá a outro projeto ou camada não pode ser deste.
+    let owned = |name: &str| registry.iter().any(|(id, rec)| id != project_id && rec.dir == name);
     let entries = match fs::read_dir(private) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok((Vec::new(), Vec::new())),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok((Vec::new(), None)),
         Err(err) => return Err(err.into()),
     };
     let mut found = Vec::new();
-    let mut unreadable = Vec::new();
+    let mut unreadable = None;
     for entry in entries {
         let entry = entry?;
         let ft = entry.file_type()?;
@@ -536,7 +542,10 @@ fn dirs_of(private: &Path, project_id: &str) -> Result<Found, Error> {
         match read_dir_project_meta(&entry.path()) {
             Ok(Some((id, label))) if id == project_id => found.push((name, label)),
             Ok(_) => {}
-            Err(err) => unreadable.push((name, err)),
+            Err(_) if owned(&name) => {}
+            Err(err) => {
+                unreadable.get_or_insert(err);
+            }
         }
     }
     Ok((found, unreadable))
@@ -548,10 +557,8 @@ fn bundle_by_meta(
     registry: &BTreeMap<String, ProjectRecord>,
     project_id: &str,
 ) -> Result<Option<(String, Option<String>)>, Error> {
-    let (found, unreadable) = dirs_of(private, project_id)?;
-    // A ilegível que o registro já dá a outro projeto ou camada não pode ser a perdida deste.
-    let owned = |name: &str| registry.iter().any(|(id, rec)| id != project_id && rec.dir == name);
-    if let Some((_, err)) = unreadable.into_iter().find(|(name, _)| !owned(name)) {
+    let (found, unreadable) = dirs_of(private, registry, project_id)?;
+    if let Some(err) = unreadable {
         return Err(err);
     }
     let mut found = found.into_iter();
@@ -710,8 +717,8 @@ pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
             }
         }
     }
-    let (found, scan_error) = dirs_of(private, project_id)?;
-    let unreadable = unreadable.or(scan_error.into_iter().next().map(|(_, err)| err));
+    let (found, scan_error) = dirs_of(private, &registry, project_id)?;
+    let unreadable = unreadable.or(scan_error);
     dirs.extend(found.into_iter().map(|(name, _)| name));
     dirs.sort();
     dirs.dedup();
