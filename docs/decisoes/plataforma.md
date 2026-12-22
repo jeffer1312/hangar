@@ -992,6 +992,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   estado; ID fora do acervo ativo é 409 `dream_memory_changed`, como no `PUT /api/dream/project`. No
   status, `path` é a pasta que o registro da memória lembra, ou `null`.
   [Motivo](#projetos-novos-e-mudança-em-lote-no-sonho-17122026).
+  `model` e `effort` da configuração são os do Claude que sonha (padrão `sonnet`, sem esforço); quando quem
+  anota é OpenRouter, API própria ou Codex, ele revê primeiro, com o modelo dele, e o do Sonho só entra se falhar
+  (`first_writer` na resposta). O esforço de quem anota fica em `memory/summary-effort.json`, fora do
+  `settings.json`: a versão anterior recusa campo desconhecido nele e a memória pararia ao voltar de versão. Entre as máquinas ele vai fora das
+  escolhas (`settings-sync-effort.json`); a máquina que recusa o campo (400) recebe as demais sem ele e
+  segue pendente até aceitar o esforço, e escolha que chega sem o campo mantém o esforço daqui.
 - **A captura guarda conhecimento, não andamento; o Sonho junta as parecidas, aposenta o andamento e
   varre o acervo antigo.** O lote da pausa (10 min sem escrita no transcript, 16 KB ou 96 eventos)
   só atualiza o resumo da sessão. O conhecimento durável sai de uma revisão à parte, no fim da conversa
@@ -1111,6 +1117,34 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Fica atrás de `Settings::beta`: fora dele não liga sozinho nem despacha, e `POST /messages` e `/run`
   dão 409 `assistant_disabled`. A pessoa não vê o Beta: o interruptor único de Configurações › Assistente liga o Beta e o
   Assistente juntos na máquina escolhida e desliga em todas as máquinas ligadas. [Medição](#assistente-proativo-15122026).
+- **O Assistente acompanha até o desfecho a sessão que abriu ou acionou.** O `send` e o `new_session` com `initial_prompt`, por
+  ação direta, cartão aprovado ou Iniciar/Mandar do cartão de tarefa, gravam uma linha em `session_followups`
+  (`assistant.sqlite3`), uma por sessão; a ordem nova do dono para a mesma sessão recomeça prazo e conta. O observador
+  (`assistant/followup.rs`) lê a lista daqui por evento e a das outras máquinas a cada 60 s (20 s com uma parada em
+  observação), só enquanto houver sessão acompanhada nelas, e segue a vida da sessão, não só o nome. O desfecho vale
+  depois de 20 s parada (60 s no limite, na queda e no erro de turno, que se recuperam sozinhos), só quando o último turno foi pedido pelo
+  Assistente (`link_return::followed_turn`): se o dono assumiu, ele para sem avisar; se o último recado veio de outra
+  sessão (o retorno de uma filha, um par externo) ou a leitura não alcança o começo da conversa, a rodada avisa e só propõe cartão. O turno
+  que acaba num erro da API conta como parada com erro, não como conclusão; noutra máquina, o fim do `/history` (sem reabrir a
+  sessão) confere se ele não foi interrompido, porque o `/peek` só traz texto. O mesmo limite, menu ou parada só avisa de novo
+  depois que a sessão volta a trabalhar. O prazo é de
+  12 h (`FOLLOWUP_MAX_AGE_SECS`), que não corta o desfecho já na fila e, vencido, deixa uma linha na conversa; a máquina fora do ar só espera.
+  Cada desfecho pede uma rodada `RoundOrigin::SessionFollowUp` (com `RoundTrigger::Manual`: gatilho novo quebraria o
+  cliente antigo), depois do dono e do WhatsApp, uma por vez, com até 3 tentativas (a que falhou depois de falar
+  com o dono não se repete). Antes dela o desfecho é conferido de novo numa lista
+  relida na hora (o retrato pronto ainda mostra a pergunta recém-respondida), e o que mudou na espera volta ao observador. Ela
+  recebe só a ordem, o item do diário, as instruções do dono e a sessão, não move o "desde" das novidades e nasce como leitura de terceiros: toda ação vira cartão, um
+  aberto por sessão (`topic_key` `hangar:followup:<alvo>`). **A única exceção é o `send` à própria sessão
+  acompanhada**, até 3 por ordem do dono (`FOLLOWUP_RESUMES_MAX`; o recusado conta, porque a recusa não prova que ele não chegou), com ela ainda parada no mesmo desfecho `Finished` e
+  sem a rodada ter lido nada de fora além da conversa dela (`read_outside`; o item do diário com terceiros conta).
+  Limite, queda, Antigravity, pergunta em texto e turno cuja origem não se prova viram cartão. Formulário, menu e permissão
+  abertos só se respondem na sessão (recado não responde pergunta): a rodada avisa e não propõe `send`. A conclusão normal fica
+  só na conversa, sem push; pergunta, permissão, limite, queda e cartão a aprovar mandam push. Nessa rodada
+  `zap_notify`, `zap_call_owner` e pendência urgente são recusados, e a rodada que não escreve nada deixa a frase do
+  servidor dizendo como a sessão parou. Sessão em outra máquina não mostra tarefa em segundo plano nem "continuar
+  sozinho". A de terminal que cai some da lista, e a que o dono passa para outro agente ganha outra vida: nas duas o
+  acompanhamento termina sem aviso.
+  [Motivo](#assistente-acompanha-a-sessão-até-o-desfecho-21122026).
 - **O Assistente vê conversa de grupo no Slack.** Além de `to:me` e `from:me`, o pedido manda buscar o nome completo do
   dono sem @ (`"<nome>" after:<data> -from:me`, só com nome de mais de uma palavra, do GECOS ou do git) e ler as respostas
   nas conversas de grupo mais recentes em que ele falou, e cada canal de `Settings::watched_channels` (até `WATCHED_MAX` =
@@ -9868,6 +9902,30 @@ Antes, `OWNER_ACTS` só orientava a ler o mínimo, fazendo o Assistente devolver
 Decisão aprovada pelo dono:
 - **Insistir antes de desistir (`RULES` e `OWNER_ACTS`):** continuar evitando leituras de integrações externas à toa antes de agir em pedidos diretos, mas antes de responder "não consigo", "não sei" ou devolver dúvida técnica, consultar `hangar_help`, `accounts`/`machines`/`sessions`, o diário e código/sessões (`remote_list`/`remote_read`/`fleet_search`/`session_read`), sempre informando o que tentou, onde consultou e o motivo concreto quando houver bloqueio real.
 - **Esforço único nas configurações (`Settings::effort`, `EFFORT_API = 60`, `CLIENT_API = 60`):** valores `None` (padrão do motor), `"low"`, `"medium"`, `"high"` e `"max"`; repassado para Claude via `--effort` (`dream::cli::Spec::effort`) e para Codex via `-c model_reasoning_effort=...` (`"max"` mapeado para `"xhigh"`); ignorado sem erro no Antigravity ACP. Controle segmentado em Configurações › Assistente no desktop nativo (`assistant_page.rs`) e no app Expo (`AssistantPage.tsx`), exibido apenas em servidores `>= EFFORT_API`.
+
+## Assistente acompanha a sessão até o desfecho (21/12/2026)
+
+O Assistente abria ou acionava uma sessão e esquecia dela: o dono só sabia que terminou, travou ou caiu se perguntasse ou
+na rodada agendada seguinte (issue #1105).
+
+Decisão aprovada pelo dono:
+- **Recado direto com limite.** A rodada de acompanhamento lê a conversa da sessão, que é texto de terceiros, e pela
+  regra geral só proporia cartão; continuar sozinho seria impossível. O `send` à mesma sessão sai direto até 3 vezes por
+  ordem, porque ela já trabalha naquele pedido e o texto que influencia a rodada veio dela mesma. Qualquer outra leitura
+  de fora fecha essa porta.
+- **Todas as máquinas.** Consulta a cada 60 s nas outras, só com sessão acompanhada lá.
+- **Push só quando precisa do dono.** A conclusão normal fica escrita na conversa.
+
+O pedido do dono no diário (`OWNER_REQUEST_MAX`) passou de 300 para 2000 caracteres: na prova, a ordem cortada em 300 não
+deixava a rodada saber a segunda parte do pedido.
+
+Prova num servidor isolado, com o Assistente em Sonnet e a sessão em Haiku: ordem de dois passos, com o segundo só depois
+do primeiro. A rodada saiu uns 20 s depois da primeira resposta, mandou o segundo passo direto, e a rodada seguinte contou
+o resultado e fechou o item do diário, em cerca de 75 s no total. No mesmo servidor: a pergunta e a permissão da sessão
+geraram aviso em uns 25 s; reiniciado o servidor com a pergunta aberta, o acompanhamento seguiu, a mesma pergunta não
+avisou de novo e a queda da sessão gerou aviso e cartão; o cartão aprovado voltou a acompanhar com a ordem original; e,
+quando o dono escreveu direto na sessão, o acompanhamento parou sem mandar o segundo passo. Outra máquina não foi provada
+em uso real.
 
 ## Nova coordenação (Beta): verificação pela coordenadora, supressão de push e gate no Stop (20/12/2026)
 

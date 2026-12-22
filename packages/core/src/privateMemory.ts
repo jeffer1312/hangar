@@ -6,6 +6,8 @@ import * as m from './paraglide/messages';
 import type { MemorySync, SyncCommand } from './memorySync';
 import { checkedTeamStatus, teamCommand, type TeamBinding, type TeamRequest, type TeamStatus } from './memoryTeam';
 import type { Server } from './servers';
+import { EFFORT_LEVELS } from './sessionOptions';
+import { rotuloModelo } from './statusline';
 import type { AggSession } from './types';
 
 export type SummaryMode = 'manual' | 'session' | 'api' | 'dream_api' | 'openrouter'
@@ -30,6 +32,8 @@ export interface MemoryConfig {
   /** `null` = o padrão do modo; o efetivo vem em `effective_summary_model`. */
   summary_model?: string | null;
   effective_summary_model?: string | null;
+  /** `null` = o padrão do modelo. */
+  summary_effort?: string | null;
   summary_fallback?: MemorySummaryFallback | null;
   effective_summary_fallback_model?: string | null;
   summary_models?: MemorySummaryModels;
@@ -38,13 +42,16 @@ export interface MemoryConfig {
   effective_storage_dir?: string;
 }
 export interface MemorySummaryFallback { provider: string; model?: string | null }
-export interface MemoryModelOption { id: string; label: string }
+/** `latest`: apelido que segue a versão mais nova; `false`, versão fixa. Só os modelos do Claude trazem `name`, `latest` e `efforts`. */
+export interface MemoryModelOption { id: string; label: string; name?: string; latest?: boolean; efforts?: string[] }
 export type MemorySummaryModels = Partial<Record<'dream_api' | 'openrouter' | 'claude' | 'codex' | 'api', MemoryModelOption[]>>;
 export interface MemoryConfigChange {
   enabled: boolean;
   summary?: SummaryMode;
   /** Texto vazio volta ao padrão do modo. */
   summary_model?: string;
+  /** Texto vazio volta ao padrão do modelo. */
+  summary_effort?: string;
   /** `provider` vazio tira o plano B. */
   summary_fallback?: { provider: string; model?: string };
   api_id?: string;
@@ -53,6 +60,20 @@ export interface MemoryConfigChange {
   semantic?: boolean;
   first_prompt?: boolean;
 }
+
+/** Servidor antigo manda só `id` e `label`, e também não guarda o esforço. */
+export const hasClaudeVersions = (options: readonly MemoryModelOption[] | undefined): options is MemoryModelOption[] =>
+  !!options?.some((o) => o.latest !== undefined);
+
+/** O modelo gravado; o que saiu da lista é versão fixa e aceita qualquer nível. */
+export const claudeModelOf = (options: readonly MemoryModelOption[], id: string): MemoryModelOption =>
+  options.find((o) => o.id === id) ?? { id, label: rotuloModelo(id), name: rotuloModelo(id), latest: false, efforts: [...EFFORT_LEVELS.claude] };
+
+/** Trocar o modelo devolve ao padrão (`''`) o esforço que o novo não aceita. */
+export function claudeModelPatch(options: readonly MemoryModelOption[], id: string, effort: string | null | undefined): { model: string; effort?: string } {
+  return effort && !claudeModelOf(options, id).efforts?.includes(effort) ? { model: id, effort: '' } : { model: id };
+}
+
 export interface MemoryNote {
   id: string;
   revision: number;

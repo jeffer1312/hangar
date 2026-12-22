@@ -19,7 +19,8 @@ const JOURNAL_HARD_CAP_DAYS: i64 = 60;
 
 const TARGET_MAX: usize = 256;
 const PLACE_MAX: usize = 256;
-const OWNER_REQUEST_MAX: usize = 300;
+/// Cabe a ordem inteira: a rodada que acompanha a sessão só tem este texto para saber o que falta.
+const OWNER_REQUEST_MAX: usize = 2000;
 const OUTCOME_MAX: usize = 400;
 const FINDINGS_MAX: usize = 2000;
 const NEXT_STEP_MAX: usize = 500;

@@ -336,6 +336,7 @@ pub(in crate::memory) async fn call<T: DeserializeOwned>(
             .call(peer, reqwest::Method::POST, path, Some(&body))
             .await
             .map_err(|error| match error {
+                PeerError::Refused { status: 400, .. } => Error::Invalid,
                 // A máquina respondeu e recusou: está no ar, só não aceita este pedido.
                 PeerError::Refused { .. } => Error::Disabled,
                 _ => Error::Unavailable,

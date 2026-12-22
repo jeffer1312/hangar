@@ -1,8 +1,9 @@
 //! O pedido da rodada: as regras contra o conteúdo de terceiros, o `after:`, a data de agora e o resumo da manhã.
 use chrono::{TimeZone, Utc};
 use chrono_tz::Tz;
-use hangar_api::assistant::{AgentMessage, Message, MessageKind, Pending, PendingKind, PendingState, RoundOrigin, RoundTrigger, Settings, WatchedChannel};
-use hangar_assistant::prompt::{Context, is_morning, prompt};
+use hangar_api::assistant::{AgentMessage, FollowUpEvent, Message, MessageKind, Pending, PendingKind, PendingState, RoundOrigin, RoundTrigger, Settings, WatchedChannel};
+use hangar_assistant::prompt::{Context, FollowUpContext, followup_prompt, is_morning, prompt};
+use hangar_assistant::{JournalEntry, JournalKind, JournalRecord, Store};
 
 fn now() -> chrono::DateTime<Tz> {
     chrono_tz::America::Sao_Paulo.with_ymd_and_hms(2026, 12, 15, 8, 30, 0).unwrap()
@@ -572,4 +573,31 @@ fn owner_round_prompt_instructs_investigation_before_giving_up() {
     });
     assert!(text.contains("hangar_help"), "{text}");
     assert!(text.contains("o que tentou") && text.contains("motivo concreto do bloqueio"), "{text}");
+}
+
+/// A rodada de acompanhamento leva a ordem do dono e a sessão; o que o diário guardou de terceiros fica de fora.
+#[test]
+fn followup_prompt_carries_the_order_and_hides_third_party_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("assistant.sqlite3")).unwrap();
+    let entry = |third_party: bool| -> JournalEntry {
+        let record = JournalRecord {
+            kind: Some(JournalKind::SessionOpen),
+            owner_request: Some("abre e depois manda testar".into()),
+            findings: Some("texto lido de fora".into()),
+            contains_third_party: third_party,
+            ..JournalRecord::default()
+        };
+        store.record_journal(record, now().with_timezone(&Utc)).unwrap()
+    };
+    let render = |journal: &JournalEntry| {
+        followup_prompt(&FollowUpContext { now: now(), session: "pc::api", event: FollowUpEvent::Question, answered_by_message: false, journal: Some(journal), resumes_left: 2,
+            instructions: "Responda em inglês" })
+    };
+    let own = render(&entry(false));
+    for part in ["\"session\":\"pc::api\"", "\"event\":\"question\"", "\"resumes_left\":2", "abre e depois manda testar", "texto lido de fora", "Responda em inglês"] {
+        assert!(own.contains(part), "{part}: {own}");
+    }
+    let outside = render(&entry(true));
+    assert!(outside.contains("abre e depois manda testar") && !outside.contains("texto lido de fora"), "{outside}");
 }

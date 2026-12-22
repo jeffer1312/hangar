@@ -1309,7 +1309,7 @@ fn api_error(e: &ChatEvent) -> bool {
 /// Só a queda passageira com o interruptor ligado e o registro esperando a rede (ou já tendo mandado o
 /// "continue" dela) segue sozinha. Limite, login recusado, prompt longo, teto ou Cancelar nunca continuam: o
 /// erro volta ao pai, senão ele espera para sempre.
-async fn continues_alone(st: &AppState, row: &SessionRow) -> bool {
+pub(crate) async fn continues_alone(st: &AppState, row: &SessionRow) -> bool {
     if row.auto_continue_off || !matches!(Provider::parse(&row.provider), Some(Provider::Claude | Provider::ClaudeHeadless)) { return false; }
     let (Some(auto), Some(jsonl)) = (st.auto_continue.get(), row.jsonl.clone().filter(|j| !j.is_empty())) else { return false };
     let Ok(Some(key)) = blocking(move || Ok(transient_stop(Path::new(&jsonl)))).await else { return false };
@@ -1505,6 +1505,52 @@ pub(crate) fn child_turn(child: &str, provider: Provider, jsonl: &Path, reply_at
         TurnRead::Unchecked(tail) => Some((tail, false)),
         TurnRead::Unknown(_) => None,
     })
+}
+
+/// O turno em que parou uma sessão que `asker` acionou sem ser pai dela (o Assistente).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FollowedTurn {
+    /// Uma pessoa pediu o último turno.
+    NotAsked,
+    /// Pedido por `asker`, ainda sem resposta final (ou só com a de coordenação).
+    Unfinished,
+    Answered,
+    /// Pedido por `asker`, e a última resposta é um erro da API.
+    Failed,
+    /// O pedido do turno não foi achado na leitura, ou o turno veio de outra sessão (o retorno de uma filha, um recado).
+    Unknown,
+}
+
+fn followed(turn: &Turn, asker: &str, server: &str, first_counts: bool, beta: bool) -> FollowedTurn {
+    let Some(last) = turn.events.iter().rfind(|e| user_request(e)) else { return FollowedTurn::Unknown };
+    if !asked_by_parent(turn, asker, server, first_counts, beta) {
+        let relay = crate::session_write::input::is_relay(last.text.as_deref().unwrap_or_default());
+        // Um pedido só, sem o começo da conversa: pode ser o inicial, que não leva prefixo.
+        let maybe_first = first_counts && !turn.whole && turn.events.iter().filter(|e| user_request(e)).count() == 1;
+        return if relay || maybe_first { FollowedTurn::Unknown } else { FollowedTurn::NotAsked };
+    }
+    match final_answer(&turn.events) {
+        Some((answer, _)) if api_error(answer) => FollowedTurn::Failed,
+        Some((answer, _)) if !(beta && hangar_delegation::coord_marker::is_coord_only_reply(answer.text.as_deref().unwrap_or_default())) =>
+            FollowedTurn::Answered,
+        _ => FollowedTurn::Unfinished,
+    }
+}
+
+/// `FollowedTurn` pelo transcript desta máquina. Lê o disco.
+pub(crate) fn followed_turn(row: &SessionRow, asker: &str, server: &str, first_counts: bool, beta: bool) -> io::Result<FollowedTurn> {
+    let (Some(provider), Some(jsonl)) = (Provider::parse(&row.provider), row.jsonl.as_deref().filter(|path| !path.is_empty())) else {
+        return Ok(FollowedTurn::Unknown);
+    };
+    Ok(match read_child(&row.name, provider, Path::new(jsonl), row.last_reply_at, MAX_READ, beta)? {
+        TurnRead::Found(turn) => followed(&turn, asker, server, first_counts, beta),
+        TurnRead::Unchecked(_) | TurnRead::Unknown(_) => FollowedTurn::Unknown,
+    })
+}
+
+/// `FollowedTurn` pelo fim da conversa lido noutra máquina; `whole` = os eventos vêm desde o começo.
+pub(crate) fn followed_events(events: Vec<ChatEvent>, whole: bool, asker: &str, server: &str, first_counts: bool, beta: bool) -> FollowedTurn {
+    followed(&Turn { events, whole }, asker, server, first_counts, beta)
 }
 
 /// Lê o turno, decide e entrega; `returned_at` só depois da entrega: perder um retorno é pior que
@@ -1753,6 +1799,26 @@ mod tests {
         assert_eq!(signed("f", &check()), "f", "o pai daqui lê o nome cru");
         let Reply { text, .. } = reply(&signed("f", &remote), Ok(("feito", "k".into())), || true).unwrap();
         assert_eq!(text, "[de: lab::f] feito");
+    }
+
+    #[test]
+    fn a_followed_session_is_only_taken_over_by_a_person() {
+        let follow = |text: &str| followed(&turn(asked(text), true), "assistente", "casa", false, false);
+        assert_eq!(follow("[de: assistente] faz isso"), FollowedTurn::Answered);
+        assert_eq!(follow("agora é comigo"), FollowedTurn::NotAsked);
+        let failed = turn(vec![ev(ChatKind::UserMsg, "[de: assistente] faz isso"), ev(ChatKind::AssistantMsg, "API Error: 400 prompt is too long")], true);
+        assert_eq!(followed(&failed, "assistente", "casa", false, false), FollowedTurn::Failed);
+        assert_eq!(follow("[de: neta] pronto"), FollowedTurn::Unknown, "o retorno da filha dela não é o dono");
+        assert_eq!(follow("[de fora: ana::rev] olha isto"), FollowedTurn::Unknown, "nem o par de outra pessoa");
+    }
+
+    #[test]
+    fn a_cut_first_turn_of_an_opened_session_is_not_taken_over() {
+        let first = || vec![ev(ChatKind::UserMsg, "faz isso"), ev(ChatKind::AssistantMsg, "feito")];
+        let follow = |whole, opened| followed(&turn(first(), whole), "assistente", "casa", opened, false);
+        assert_eq!(follow(true, true), FollowedTurn::Answered);
+        assert_eq!(follow(false, true), FollowedTurn::Unknown);
+        assert_eq!(follow(false, false), FollowedTurn::NotAsked);
     }
 
     #[test]

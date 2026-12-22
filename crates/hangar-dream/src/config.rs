@@ -6,7 +6,11 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::run::ORGANIZER_MODEL;
 use crate::state::{Mode, ProjectState};
+
+/// Os níveis que o `--effort` do Claude Code aceita.
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {
@@ -37,6 +41,23 @@ pub struct Config {
     pub new_projects_enabled: bool,
     #[serde(default)]
     pub new_projects_mode: Mode,
+    /// Quem junta e aposenta as notas; um apelido (`sonnet`) segue a versão mais nova.
+    #[serde(default = "default_model")]
+    pub model: String,
+    /// `None` = o esforço padrão do modelo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+fn default_model() -> String {
+    ORGANIZER_MODEL.into()
+}
+
+/// O modelo vira argumento do CLI: não pode começar por `-`.
+fn valid_model(model: &str) -> bool {
+    model.len() <= 128
+        && model.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && model.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._[]".contains(&b))
 }
 
 fn is_false(v: &bool) -> bool {
@@ -64,6 +85,8 @@ impl Default for Config {
             key_cleared: false,
             new_projects_enabled: false,
             new_projects_mode: Mode::Key,
+            model: default_model(),
+            effort: None,
         }
     }
 }
@@ -104,6 +127,12 @@ impl Config {
         if self.month_cap_usd.is_some_and(|c| !(c > 0.0 && c.is_finite())) {
             return Err("month_cap_usd");
         }
+        if !valid_model(&self.model) {
+            return Err("model");
+        }
+        if self.effort.as_deref().is_some_and(|e| !EFFORTS.contains(&e)) {
+            return Err("effort");
+        }
         Ok(())
     }
 }
@@ -127,6 +156,9 @@ mod tests {
         assert_eq!(Config { hour: "1:00".into(), ..Config::default() }.validate(), Err("hour"));
         assert_eq!(Config { project_cap_usd: 0.0, ..Config::default() }.validate(), Err("project_cap_usd"));
         assert_eq!(Config { month_cap_usd: Some(-1.0), ..Config::default() }.validate(), Err("month_cap_usd"));
+        assert_eq!(Config { model: "--settings".into(), ..Config::default() }.validate(), Err("model"));
+        assert_eq!(Config { effort: Some("enorme".into()), ..Config::default() }.validate(), Err("effort"));
+        assert!(Config { model: "claude-sonnet-5-6".into(), effort: Some("high".into()), ..Config::default() }.validate().is_ok());
     }
 
     #[test]
