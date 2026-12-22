@@ -281,8 +281,8 @@ impl Hangar {
         // Na renovação o servidor não manda o período anterior: a variação sai da mesma conta no mesmo ponto da semana passada.
         let delta = match &renewal {
             _ if d.filtering => None,
-            // O limite semanal soma todas as máquinas: com alguma desligada, a variação seria de outro total.
-            Some(_) if self.chosen_machines().len() < self.report_machines().len() => None,
+            // O limite semanal soma todas as máquinas: com alguma desligada ou ainda carregando, a variação seria de outro total.
+            Some(_) if self.costs.pending > 0 || self.chosen_machines().len() < self.report_machines().len() => None,
             Some(r) => self.week_cost_change(&r.identity).map(|n| (n, web_with("custos_delta_semana", &[("n", dec(n.abs(), 0))]))),
             None => report.anterior.as_ref().filter(|p| p.cost > 0.).map(|prev| (report.totals.cost - prev.cost) / prev.cost * 100.)
                 .map(|n| (n, web_with("custos_delta_vs", &[("n", dec(n.abs(), 0)), ("rot", self.costs.period.label())]))),
