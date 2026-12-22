@@ -21,6 +21,8 @@ use super::{AppState, Change, FallbackChange, failure, replication, summary};
 
 pub(super) const PATH: &str = "/api/memory/settings/peer";
 const FILE: &str = "settings-sync.json";
+/// O esforço da mesma versão, à parte: a versão anterior do Hangar recusa campo novo no de cima.
+const EFFORT_FILE: &str = "settings-sync-effort.json";
 
 /// Carimbo da linha de base: as escolhas que uma máquina já tinha antes da atualização perdem
 /// para qualquer escolha feita depois, mesmo que ela entre na frota mais tarde.
@@ -53,9 +55,6 @@ struct Choices {
     enabled: bool,
     summary: settings::SummaryMode,
     summary_model: Option<String>,
-    /// Só viaja quando escolhido: a máquina na versão anterior recusa o campo.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    summary_effort: Option<String>,
     summary_fallback: Option<settings::SummaryFallback>,
     semantic: bool,
     first_prompt: bool,
@@ -68,7 +67,6 @@ impl Choices {
             enabled: current.enabled,
             summary: current.summary,
             summary_model: current.summary_model,
-            summary_effort: current.summary_effort,
             summary_fallback: current.summary_fallback,
             semantic,
             first_prompt,
@@ -84,12 +82,42 @@ pub(super) struct Touched {
     pub(super) semantic: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Shared {
     stamp: i64,
     origin: String,
     choices: Choices,
+    /// Vazio é o padrão do modelo; ausente, quem mandou não conhece o esforço e o daqui fica.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    summary_effort: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct EffortStamp {
+    stamp: i64,
+    origin: String,
+    effort: String,
+}
+
+/// O esforço que veio com esta versão das escolhas; `None` quando ela veio sem ele.
+fn read_effort(hangar_dir: &Path, version: (i64, &str)) -> Option<String> {
+    let data = read_replaced(&hangar_dir.join("memory").join(EFFORT_FILE)).ok()?;
+    let saved: EffortStamp = serde_json::from_slice(&data).ok()?;
+    ((saved.stamp, saved.origin.as_str()) == version).then_some(saved.effort)
+}
+
+fn write_effort(hangar_dir: &Path, version: (i64, &str), effort: Option<String>) -> Result<(), Error> {
+    let Some(effort) = effort else { return Ok(()) };
+    let dir = hangar_dir.join("memory");
+    std::fs::create_dir_all(&dir)?;
+    let value = EffortStamp {
+        stamp: version.0,
+        origin: version.1.to_owned(),
+        effort,
+    };
+    let data = serde_json::to_vec(&value).map_err(|_| Error::Invalid)?;
+    Ok(atomic_write(&dir.join(EFFORT_FILE), &data)?)
 }
 
 fn read(hangar_dir: &Path) -> Result<Stamp, Error> {
@@ -111,13 +139,19 @@ fn write(hangar_dir: &Path, value: &Stamp) -> Result<(), Error> {
 /// Marca uma escolha feita nesta máquina para ir às outras. Chamar sob a trava das escolhas.
 pub(super) fn changed(hangar_dir: &Path, machine: &str, touched: Touched) -> Result<(), Error> {
     let previous = read(hangar_dir)?;
-    let local = Choices::local(settings::read(hangar_dir)?);
+    let current = settings::read(hangar_dir)?;
+    let local_effort = current.summary_effort.clone().unwrap_or_default();
+    let local = Choices::local(current);
+    let mut effort = match previous.choices {
+        Some(_) => read_effort(hangar_dir, previous.version()),
+        None => Some(local_effort.clone()),
+    };
     let mut choices = previous.choices.unwrap_or_else(|| local.clone());
     choices.enabled = local.enabled;
     if touched.summary {
         choices.summary = local.summary;
         choices.summary_model = local.summary_model;
-        choices.summary_effort = local.summary_effort;
+        effort = Some(local_effort);
     }
     if touched.fallback {
         choices.summary_fallback = local.summary_fallback;
@@ -127,10 +161,12 @@ pub(super) fn changed(hangar_dir: &Path, machine: &str, touched: Touched) -> Res
         choices.first_prompt = local.first_prompt;
     }
     let now = chrono::Utc::now().timestamp_millis();
+    let stamp = now.max(previous.stamp.saturating_add(1));
+    write_effort(hangar_dir, (stamp, machine), effort)?;
     write(
         hangar_dir,
         &Stamp {
-            stamp: now.max(previous.stamp.saturating_add(1)),
+            stamp,
             origin: machine.to_owned(),
             pushed: BTreeMap::new(),
             choices: Some(choices),
@@ -149,15 +185,18 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
         if stamp.stamp == 0 {
             // Logo depois da atualização nenhuma máquina tem carimbo: a que tem a memória ligada
             // manda as escolhas dela sem esperar que o dono mude alguma.
-            if !settings::read(&st.hangar_dir)?.enabled {
+            let current = settings::read(&st.hangar_dir)?;
+            if !current.enabled {
                 return Ok(());
             }
+            let effort = current.summary_effort.clone().unwrap_or_default();
             stamp = Stamp {
                 stamp: BASELINE,
                 origin: st.current_server_id(),
                 pushed: BTreeMap::new(),
-                choices: Some(Choices::local(settings::read(&st.hangar_dir)?)),
+                choices: Some(Choices::local(current)),
             };
+            write_effort(&st.hangar_dir, stamp.version(), Some(effort))?;
             write(&st.hangar_dir, &stamp)?;
         }
         let missing: Vec<_> = peers
@@ -180,15 +219,23 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
             stamp: stamp.stamp,
             origin: stamp.origin.clone(),
             choices,
+            summary_effort: read_effort(&st.hangar_dir, stamp.version()),
         };
         (stamp, missing, shared)
     };
     let mut delivered = false;
     for peer in missing {
-        if replication::call::<serde_json::Value>(st, &peer, PATH, &shared)
-            .await
-            .is_ok()
-        {
+        let mut sent =
+            replication::call::<serde_json::Value>(st, &peer, PATH, &shared).await;
+        // A máquina na versão anterior recusa o campo que não conhece: as demais escolhas vão sem ele.
+        if shared.summary_effort.is_some() && matches!(sent, Err(Error::Disabled)) {
+            let known = Shared {
+                summary_effort: None,
+                ..shared.clone()
+            };
+            sent = replication::call(st, &peer, PATH, &known).await;
+        }
+        if sent.is_ok() {
             stamp.pushed.insert(peer, shared.stamp);
             delivered = true;
         }
@@ -218,7 +265,12 @@ pub(super) async fn receive_route(State(st): State<Arc<AppState>>, req: Request)
 pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, Error> {
     let _choices = st.memory_sync.choices.lock().await;
     let local = read(&st.hangar_dir)?;
-    if (shared.stamp, shared.origin.as_str()) <= local.version() {
+    let version = (shared.stamp, shared.origin.as_str());
+    // A mesma versão pode ter chegado antes por uma máquina que não conhece o esforço.
+    let completes = version == local.version()
+        && shared.summary_effort.is_some()
+        && read_effort(&st.hangar_dir, version).is_none();
+    if version <= local.version() && !completes {
         return Ok(false);
     }
     let apis = summary::available_apis(st).await;
@@ -235,9 +287,12 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
     let summary_model = summary
         .is_some()
         .then(|| choices.summary_model.clone().unwrap_or_default());
-    let summary_effort = summary
-        .is_some()
-        .then(|| choices.summary_effort.clone().unwrap_or_default());
+    // Nível que só uma versão futura conhece não segura as outras escolhas.
+    let summary_effort = shared
+        .summary_effort
+        .clone()
+        .filter(|e| e.is_empty() || hangar_dream::config::EFFORTS.contains(&e.as_str()))
+        .filter(|_| summary.is_some());
     let fallback = match &choices.summary_fallback {
         None => Some(FallbackChange {
             provider: String::new(),
@@ -286,6 +341,7 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
         .then(|| (shared.origin.clone(), shared.stamp))
         .into_iter()
         .collect();
+    write_effort(&st.hangar_dir, (shared.stamp, &shared.origin), shared.summary_effort)?;
     write(
         &st.hangar_dir,
         &Stamp {

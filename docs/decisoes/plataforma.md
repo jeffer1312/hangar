@@ -990,7 +990,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `model` e `effort` da configuração são os do Claude que sonha (padrão `sonnet`, sem esforço); quando quem
   anota é OpenRouter, API própria ou Codex, ele revê primeiro, com o modelo dele, e o do Sonho só entra se falhar
   (`first_writer` na resposta). O esforço de quem anota fica em `memory/summary-effort.json`, fora do
-  `settings.json`: a versão anterior recusa campo desconhecido nele e a memória pararia ao voltar de versão.
+  `settings.json`: a versão anterior recusa campo desconhecido nele e a memória pararia ao voltar de versão. Entre as máquinas ele vai fora das
+  escolhas (`settings-sync-effort.json`); a máquina que recusa o campo recebe as demais sem ele, e escolha que
+  chega sem o campo mantém o esforço daqui.
 - **A captura guarda conhecimento, não andamento; o Sonho junta as parecidas, aposenta o andamento e
   varre o acervo antigo.** O lote da pausa (10 min sem escrita no transcript, 16 KB ou 96 eventos)
   só atualiza o resumo da sessão. O conhecimento durável sai de uma revisão à parte, no fim da conversa

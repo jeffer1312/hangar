@@ -113,7 +113,9 @@ async fn apply_change(
     let value = tokio::task::spawn_blocking(move || {
         // Uma tela aberta antes de a memória ser desligada (aqui ou noutra máquina) não a
         // religa ao trocar a busca; ligar continua sendo um pedido só de ligar.
-        if semantic_change && settings::read(&hangar_dir)?.enabled != change.enabled {
+        if (semantic_change || change.summary_effort.is_some())
+            && settings::read(&hangar_dir)?.enabled != change.enabled
+        {
             return Err(Error::Conflict);
         }
         let summary_effort = change.summary_effort.as_deref().map(str::trim);

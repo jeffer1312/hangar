@@ -55,7 +55,7 @@ export function ChoiceSheet({ open, title, options, onPick, onClose, onGone }: {
   );
   const scrolls = sections.length > 1;
   return (
-    <Sheet open={open} onDismiss={onGone} scrollable={scrolls}>
+    <Sheet open={open} onDismiss={onGone} sizes={scrolls ? ['medium', 'large'] : undefined} scrollable={scrolls}>
       {scrolls ? <ScrollView nestedScrollEnabled>{body}</ScrollView> : body}
     </Sheet>
   );

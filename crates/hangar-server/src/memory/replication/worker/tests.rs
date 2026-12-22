@@ -917,6 +917,40 @@ async fn memory_choices_made_on_one_machine_reach_the_other() {
 }
 
 #[tokio::test]
+async fn the_effort_travels_and_a_machine_that_does_not_know_it_does_not_erase_it() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    let effort = |m: &Machine| settings::read(&m.st.hangar_dir).unwrap().summary_effort;
+    configure(&a, json!({"enabled":true,"summary":"manual","summary_effort":"high"})).await;
+    crate::memory::shared::push(&a.st).await.unwrap();
+    assert_eq!(effort(&b).as_deref(), Some("high"));
+    // A versão anterior do Hangar lê este arquivo e recusa campo que não conhece.
+    let stamp: serde_json::Value = serde_json::from_slice(
+        &fs::read(b.st.hangar_dir.join("memory/settings-sync.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(stamp["choices"].get("summary_effort").is_none());
+
+    let newer = stamp["stamp"].as_i64().unwrap() + 1;
+    let sent = |effort: Option<&str>| {
+        let mut body = json!({"stamp":newer,"origin":"antiga","choices":{"enabled":true,"summary":"manual",
+            "summary_model":null,"summary_fallback":null,"semantic":false,"first_prompt":false}});
+        if let Some(effort) = effort {
+            body["summary_effort"] = json!(effort);
+        }
+        serde_json::from_value(body).unwrap()
+    };
+    assert!(crate::memory::shared::receive(&b.st, sent(None)).await.unwrap());
+    assert_eq!(effort(&b).as_deref(), Some("high"));
+    // A mesma escolha, agora por quem conhece o esforço, completa a que veio sem ele.
+    assert!(crate::memory::shared::receive(&b.st, sent(Some("low"))).await.unwrap());
+    assert_eq!(effort(&b).as_deref(), Some("low"));
+    assert!(!crate::memory::shared::receive(&b.st, sent(Some("low"))).await.unwrap());
+}
+
+#[tokio::test]
 async fn choices_made_in_the_same_millisecond_end_equal_on_both_machines() {
     let a = Machine::new("desktop").await;
     let b = Machine::new("notebook").await;

@@ -1480,6 +1480,11 @@ async fn choose_harness_model(
             {
                 return Ok(exact.to_owned());
             }
+            // O CLI do Claude aceita apelidos e versões diretamente; procurar por trecho trocaria
+            // `claude-sonnet-5` por `claude-sonnet-5-5`.
+            if context.provider == "claude" {
+                return Ok(pref.to_owned());
+            }
             let lower = pref.to_ascii_lowercase();
             if let Some(matched) = models.iter().find_map(|m| {
                 m["id"]
@@ -1487,10 +1492,6 @@ async fn choose_harness_model(
                     .filter(|id| id.to_ascii_lowercase().contains(&lower))
             }) {
                 return Ok(matched.to_owned());
-            }
-            // O CLI do Claude aceita aliases curtos (`haiku`, `sonnet`, `opus`) diretamente.
-            if context.provider == "claude" {
-                return Ok(pref.to_owned());
             }
             // Modelo escolhido fora do catálogo desta conta: outra conta tenta, sem trocar o modelo.
             return Err("dictation_model_unavailable");
