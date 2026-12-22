@@ -1084,6 +1084,8 @@ impl Service {
                 } else if summary.interrupted {
                     (Phase::Interrupted, Some("a rodada foi interrompida".to_owned()), None)
                 } else if let Some(stop) = summary.capped {
+                    // As que estavam abertas na parada terminaram depois dela, e o gasto delas também entra no que Continuar aceita.
+                    let stop = cap_of(plan.clone(), self.pricing(), Vec::new())().await.unwrap_or(stop);
                     (Phase::Interrupted, Some([Some(stop.reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), stop.accepts)
                 } else if missing == Ok(0) {
                     (Phase::Done, left_open, None)
