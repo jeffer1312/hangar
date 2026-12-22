@@ -1,5 +1,5 @@
 import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
-import { Pressable, ScrollView, Text, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Pressable, ScrollView, Text, TextInput, View, type StyleProp, type ViewProps, type ViewStyle } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon, type IconName } from '../../ui/Icon';
@@ -283,6 +283,16 @@ export function WeekBars({ days }: { days: readonly number[] }) {
   );
 }
 
+/** Barra fina do topo de uma aba: o andamento do sonho ou o gasto dentro do teto. */
+export function Meter({ percent, ...a11y }: { percent: number } & Pick<ViewProps, 'accessibilityRole' | 'accessibilityValue'>) {
+  const p = usePalette();
+  return (
+    <View {...a11y} style={[styles.track, { backgroundColor: p.s3 }]}>
+      <View style={[styles.fill, { backgroundColor: p.acc, width: `${percent}%` }]} />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   sh: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginHorizontal: theme.base.space[1], marginBottom: theme.base.space[1.5] },
   shText: { fontSize: theme.base.text.xs },
@@ -324,6 +334,8 @@ const styles = StyleSheet.create((theme) => ({
   pillText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
   cell: { flexBasis: '45%', flexGrow: 1 },
+  track: { width: '100%', maxWidth: 260, height: 5, borderRadius: theme.base.radius.full, overflow: 'hidden', marginTop: theme.base.space[2] },
+  fill: { height: '100%', borderRadius: theme.base.radius.full },
   spark: { flexDirection: 'row', alignItems: 'flex-end', gap: theme.base.space[0.5] + 1, height: 22, marginTop: theme.base.space[1.5] },
   sparkBar: { width: 6, borderRadius: theme.base.space[0.5] },
 }));

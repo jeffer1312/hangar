@@ -131,7 +131,7 @@ impl Hangar {
         if let Some(panel) = &panel_ok { self.save_semantic_draft(panel, window, cx); }
         if let Some(dream) = &dream {
             self.watch_memory_dream(dream, cx);
-            if let Some(config) = dream.read(cx).config.clone() { self.watch_dream_config(&config, cx); }
+            self.watch_dream_config(dream, cx);
         }
         let on = panel_ok.as_ref().and_then(|p| p.read(cx).enabled());
         let reveal = |n: u64, window: &mut Window, cx: &App| motion::enter(SharedString::from(format!("memory-page-reveal-{n}")),

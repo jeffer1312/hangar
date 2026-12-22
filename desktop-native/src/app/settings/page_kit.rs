@@ -23,6 +23,9 @@ pub(in crate::app) fn money(value: f64) -> String {
     if crate::i18n::english() { text } else { text.replace('.', ",") }
 }
 
+/// "US$ 3,40".
+pub(in crate::app) fn usd(value: f64) -> String { tr("bench_usd").replace("{valor}", &money(value)) }
+
 /// "1.240" em português, "1,240" em inglês.
 pub(in crate::app) fn thousands(value: u64) -> String {
     let digits = value.to_string();
@@ -151,7 +154,7 @@ pub(in crate::app) fn toggle_tri(id: SharedString, state: Option<bool>, disabled
         .into_any_element()
 }
 
-/// O segmento pequeno (Chave/Conta, Todos/Ligados/Desligados do Sonho).
+/// O segmento pequeno (API/Assinatura, Todos/Ligados/Desligados do Sonho).
 pub(in crate::app) fn seg(options: Vec<AnyElement>) -> Div {
     div().flex().flex_shrink_0().gap(px(2.)).p(px(2.)).rounded(px(9.)).bg(theme::page_backdrop()).border_1().border_color(theme::settings_card_border())
         .children(options)

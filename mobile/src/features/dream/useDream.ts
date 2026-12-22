@@ -6,6 +6,7 @@ import { ownServers, useServers } from '../../stores/servers';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { machineLabel } from './useMachineLabels';
 
 /** `events`: quantos eventos ao vivo tinham chegado quando a leitura começou; o andamento dela só vale se nenhum chegou depois. */
 type Data = { dreamerId: string; status: DreamStatus; events: number };
@@ -141,8 +142,7 @@ export function useDream() {
     open();
     return () => { alive = false; if (retry) clearTimeout(retry); source?.close(); };
   }, [dreamerId]));
-  const labelOf = useCallback((machine: string) =>
-    servers.find((s) => configs[s.id]?.this_machine === machine)?.label ?? machine, [servers, configs]);
+  const labelOf = useCallback((machine: string) => machineLabel(servers, configs, machine), [servers, configs]);
 
   /**
    * Ação da pessoa: uma por vez, toast com vibração no resultado e releitura antes de responder, para quem espera

@@ -1,7 +1,5 @@
-import { Stack } from 'expo-router';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { Pagina } from '../config/Pagina';
-import { MemoryColumn } from './MemoryTab';
+import { MemoryScreen } from './MemoryTab';
 import { MemoryVideo } from './MemoryVideo';
 import { Foot, Group, Row, StepNumber } from './pageParts';
 
@@ -15,18 +13,15 @@ const STEPS = [
 /** "Como funciona": o vídeo e os quatro passos. */
 export function MemoryHowPage() {
   return (
-    <Pagina>
-      <Stack.Screen options={{ title: m.mobile_memory_how_title() }} />
-      <MemoryColumn>
-        <MemoryVideo />
-        <Group>
-          {STEPS.map(([title, hint], i) => (
-            <Row key={i} alignTop leading={<StepNumber n={i + 1} />} title={title()} description={hint()}
-              label={`${i + 1}. ${title()}. ${hint()}`} />
-          ))}
-        </Group>
-        <Foot>{m.mobile_memory_how_foot()}</Foot>
-      </MemoryColumn>
-    </Pagina>
+    <MemoryScreen title={m.mobile_memory_how_title()}>
+      <MemoryVideo />
+      <Group>
+        {STEPS.map(([title, hint], i) => (
+          <Row key={i} alignTop leading={<StepNumber n={i + 1} />} title={title()} description={hint()}
+            label={`${i + 1}. ${title()}. ${hint()}`} />
+        ))}
+      </Group>
+      <Foot>{m.mobile_memory_how_foot()}</Foot>
+    </MemoryScreen>
   );
 }

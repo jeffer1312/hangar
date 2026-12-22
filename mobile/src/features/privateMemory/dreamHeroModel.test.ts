@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { dreamErrorText, type DreamConfig, type DreamProgress, type DreamProject, type DreamProjectProgress, type DreamStatus } from '@hangar/core';
+import { dreamErrorText, intlLocale, type DreamConfig, type DreamProgress, type DreamProject, type DreamProjectProgress, type DreamStatus } from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { arcPoint, dreamHero, heroFraction } from './dreamHeroModel';
+import { usd } from './memoryPageModel';
 
 const project = (id: string, enabled: boolean, last_error: string | null = null): DreamProject => ({
   id, name: id, machines: [], new_sessions: null, enabled, mode: 'key', last_dream_at: null, last_cost_usd: 0, last_run_id: null, last_error, needs_confirm: false,
@@ -40,6 +42,13 @@ describe('topo da aba Sonho', () => {
     expect(live.kind === 'running' && live.text).toContain('beta');
     // Servidor que só diz que está rodando também mostra o Parar.
     expect(hero(status([project('a', true)], { running: 'r1' })).kind).toBe('running');
+  });
+
+  it('projeto que falhou conta no texto como conta na barra', () => {
+    const progress = round([step('a', { status: 'failed', error: 'dream_timeout' }), step('b', { status: 'queued', calls_done: 0 })]);
+    expect(hero(status([project('a', true)]), { progress })).toMatchObject({
+      kind: 'running', fraction: 0.5, text: m.mobile_memory_hero_running_count({ n: 2, total: 2, cost: usd(0.5, intlLocale()) }),
+    });
   });
 
   it('terminou com o que mudou, e a falha de um projeto aparece junto', () => {

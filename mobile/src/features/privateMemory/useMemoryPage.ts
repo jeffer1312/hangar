@@ -27,11 +27,15 @@ export function memoryServerNow(): Server | null {
   return owned(useServers.getState().active());
 }
 
+type MemoryBlock = 'places' | 'stats' | 'activity';
+const ALL_BLOCKS: readonly MemoryBlock[] = ['places', 'stats', 'activity'];
+
 /**
  * Ajustes, lugares, números da semana e atividade da memória no servidor ativo. Cada bloco carrega e falha por conta própria;
  * resposta de uma leitura que já não é a última não entra.
+ * `blocks`: os que a tela mostra; os outros não são lidos. Passe uma constante do módulo: lista nova a cada render relê sem parar.
  */
-export function useMemoryPage(server: Server | null) {
+export function useMemoryPage(server: Server | null, blocks: readonly MemoryBlock[] = ALL_BLOCKS) {
   const [config, setConfigState] = useState<Load<MemoryConfig>>({ kind: 'loading' });
   const configRef = useRef<Load<MemoryConfig>>(config);
   const setConfig = useCallback((next: Load<MemoryConfig>) => {
@@ -62,10 +66,10 @@ export function useMemoryPage(server: Server | null) {
         if (live()) set(next);
       });
     };
-    read(() => memoryPlaces(target), setPlaces);
-    read(() => memoryStats(target), setStats);
-    read(() => memoryActivity(target), setActivity);
-  }, []);
+    if (blocks.includes('places')) read(() => memoryPlaces(target), setPlaces);
+    if (blocks.includes('stats')) read(() => memoryStats(target), setStats);
+    if (blocks.includes('activity')) read(() => memoryActivity(target), setActivity);
+  }, [blocks]);
 
   const apply = useCallback((target: Server, next: MemoryConfig, reload = true) => {
     setConfig({ kind: 'ok', data: next });

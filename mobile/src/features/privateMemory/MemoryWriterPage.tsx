@@ -1,11 +1,9 @@
-import { Stack } from 'expo-router';
 import { hasClaudeVersions, type MemoryConfig } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { Pagina } from '../config/Pagina';
 import { ClaudeModelSheet, claudeModelRows } from './ClaudeModel';
 import { ChoiceSheet, useSheet } from './MemorySheets';
 import { ConfigReady } from './ConfigReady';
-import { MemoryColumn } from './MemoryTab';
+import { MemoryScreen } from './MemoryTab';
 import { Group, OptionRow, Row, Section, Value } from './pageParts';
 import { WRITERS, writerAvailable, writerMode, writerModels, writerOf, type WriterId } from './memoryPageModel';
 import { useMemoryPage, useMemoryServer } from './useMemoryPage';
@@ -19,16 +17,15 @@ export const WRITER_TEXT: Record<WriterId, { name: () => string; hint: () => str
   manual: { name: m.mobile_memory_writer_manual, hint: m.mobile_memory_writer_manual_hint },
 };
 
+const BLOCKS = [] as const;
+
 /** "Quem anota": quem escreve as notas depois da conversa e o modelo dele (com o esforço, no Claude). */
 export function MemoryWriterPage() {
-  const page = useMemoryPage(useMemoryServer());
+  const page = useMemoryPage(useMemoryServer(), BLOCKS);
   return (
-    <Pagina>
-      <Stack.Screen options={{ title: m.mobile_memory_writer() }} />
-      <MemoryColumn>
-        <ConfigReady page={page}>{(data) => <Writer data={data} page={page} />}</ConfigReady>
-      </MemoryColumn>
-    </Pagina>
+    <MemoryScreen title={m.mobile_memory_writer()}>
+      <ConfigReady page={page}>{(data) => <Writer data={data} page={page} />}</ConfigReady>
+    </MemoryScreen>
   );
 }
 

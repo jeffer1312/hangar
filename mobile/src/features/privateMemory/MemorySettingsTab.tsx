@@ -1,13 +1,14 @@
 import { useRouter } from 'expo-router';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { TourAnchor } from '../tour/TourAnchor';
+import { ConfigReady } from './ConfigReady';
 import { useMemory } from './MemoryModel';
 import { WRITER_TEXT } from './MemoryWriterPage';
 import { machinesText } from './MemoryMachinesPage';
 import { MEMORY_ROUTES } from './memoryRoutes';
 import { writerOf } from './memoryPageModel';
 import { MemoryTab } from './MemoryTab';
-import { Group, Row, Section, StateRow, Switch, Value } from './pageParts';
+import { Group, Row, Section, Switch, Value } from './pageParts';
 
 /** Ajustes: ligar a memória, quem anota, como os agentes buscam e as máquinas. */
 export function MemorySettingsTab() {
@@ -18,9 +19,7 @@ export function MemorySettingsTab() {
   const waiting = machinesText(sync.state);
   return (
     <MemoryTab>
-      {config.kind === 'ok' ? null : config.kind === 'error'
-        ? <StateRow error text={config.text} retryLabel={m.lista_tentar_novamente()} onRetry={() => void page.load()} />
-        : <StateRow text={m.comum_carregando()} />}
+      <ConfigReady page={page}>{() => null}</ConfigReady>
       <Group plain>
         {config.kind === 'ok' ? <Row title={m.mobile_memory_enabled()} description={d.servers.length ? machines : undefined}
           right={<Switch value={config.data.enabled} label={m.mobile_memory_toggle_label()} disabled={busy}

@@ -1,9 +1,9 @@
 //! "Últimas noites" da aba Sonho: as oito últimas, cada uma com quantos projetos sonharam, e o que a escolhida arrumou,
 //! projeto a projeto. As noites vêm de `/api/dream/runs`; o que mudou, da rodada, lida só quando a noite aparece aberta.
 use super::*;
-use super::super::memory_dream::{self as mem, NoteCounts};
+use super::super::memory_dream::{self as mem, NoteCounts, Place, RunDetail};
 use super::super::page_kit::{Look, money, press, s3, weekday};
-use super::api::{Run, RunDetail, RunPlace};
+use super::api::Run;
 use super::notes::counted;
 use super::parts::{failed, line, panel, panel_head, quiet, rich, ruled};
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
@@ -41,8 +41,8 @@ fn total(notes: NoteCounts) -> usize { notes.new + notes.changed + notes.removed
 
 /// O que a rodada mudou num projeto, como o servidor conta: só a pasta gravada, e a mesma memória copiada em várias máquinas
 /// uma vez.
-fn count(places: &[RunPlace]) -> NoteCounts {
-    let mut seen: Vec<&RunPlace> = Vec::new();
+fn count(places: &[Place]) -> NoteCounts {
+    let mut seen: Vec<&Place> = Vec::new();
     let mut sum = NoteCounts { new: 0, changed: 0, removed: 0 };
     for place in places.iter().filter(|p| p.written) {
         if seen.iter().any(|s| s.before == place.before && s.after == place.after) { continue; }
@@ -88,12 +88,14 @@ impl Hangar {
     fn load_memory_run(&mut self, api: Api, run: String, cx: &mut Context<Self>) {
         let seq = self.settings_ui.memory_page.run_changes.entry(run.clone()).or_default().start();
         let id = run.clone();
-        let task = self.runtime.spawn(async move { api.server_read(&["dream", "runs", id.as_str()], &[], 30).await });
+        // A resposta traz o texto inteiro das notas: lida e comparada aqui, não trava a tela.
+        let task = self.runtime.spawn(async move {
+            api.server_read(&["dream", "runs", id.as_str()], &[], 30).await.map_err(|e| Hangar::fetch_failure(&e))
+                .and_then(|value| serde_json::from_value::<RunDetail>(value).map_err(|_| tr("invalid_response"))).map(changes)
+        });
         cx.spawn(async move |this, cx| {
-            let result = task.await.unwrap_or_else(|error| Err(Failure::local(error.to_string())));
+            let result = task.await.unwrap_or_else(|error| Err(Hangar::fetch_failure(&Failure::local(error.to_string()))));
             let _ = this.update(cx, |this, cx| {
-                let result = result.map_err(|e| Hangar::fetch_failure(&e))
-                    .and_then(|value| serde_json::from_value::<RunDetail>(value).map_err(|_| tr("invalid_response"))).map(changes);
                 // Outra máquina passou a sonhar no meio do pedido: a rodada já não é desta lista.
                 if let Some(entry) = this.settings_ui.memory_page.run_changes.get_mut(&run) { entry.finish(seq, result); }
                 cx.notify();
@@ -103,15 +105,9 @@ impl Hangar {
 
     pub(super) fn render_dream_nights(&mut self, dream: &Entity<DreamPage>, status: &mem::Status, cx: &mut Context<Self>) -> Div {
         let title = tr("memory_page_nights");
-        let page = &self.settings_ui.memory_page;
-        let runs = match &page.runs.value {
-            Some(Ok(runs)) => runs.runs.clone(),
-            Some(Err(error)) => {
-                let (error, loading, api) = (error.clone(), page.runs.loading, dream.read(cx).dreamer());
-                return panel().child(panel_head(title, None, None)).child(ruled(div().p(px(16.)).child(self.memory_runs_failed(error, loading, api, cx))));
-            }
-            None => return panel().child(panel_head(title, None, None))
-                .child(ruled(div().p(px(16.)).text_size(px(13.)).text_color(theme::muted()).child(tr("loading")))),
+        let runs = match self.memory_runs_ready(&title, dream, cx) {
+            Ok(runs) => runs,
+            Err(instead) => return instead,
         };
         let today = Local::now().date_naive();
         let nights = nights(&runs, today);
@@ -181,7 +177,7 @@ impl Hangar {
             Some(Ok(changes)) if changes.is_empty() => return vec![quiet_line(tr_shared("dream_notes_none", &[]))],
             Some(Ok(changes)) => changes,
         };
-        let busy = dream.read(cx).busy.clone();
+        let d = dream.read(cx);
         changes.iter().enumerate().map(|(n, change)| {
             let name = project_name(status, &change.project);
             let (summary, color) = match &change.error {
@@ -197,7 +193,7 @@ impl Hangar {
                 .on_click(move |_, window, cx| d2.update(cx, |d, cx| d.open_calls(r2.clone(), p2.clone(), name2.clone(), window, cx)));
             // Desfazer só na última rodada do projeto: a de antes já foi arrumada de novo por cima.
             let last = status.projects.iter().any(|p| p.id == change.project && p.last_run_id.as_deref() == Some(run.run_id.as_str()));
-            let undo = (last && !busy.contains(&format!("undo:{}:{}", run.run_id, change.project))).then(|| {
+            let undo = (last && !d.undoing(&run.run_id, &change.project)).then(|| {
                 let (d3, r3, p3) = (dream.clone(), run.run_id.clone(), change.project.clone());
                 quiet(key("undo"), tr("memory_page_dream_undo")).on_click(move |_, window, cx| d3.update(cx, |d, cx| d.undo(r3.clone(), p3.clone(), window, cx)))
             });
@@ -208,13 +204,22 @@ impl Hangar {
         }).collect()
     }
 
-    /// As rodadas não chegaram: o motivo e o "Tentar de novo", nas noites e no gasto.
-    pub(super) fn memory_runs_failed(&self, error: String, loading: bool, api: Api, cx: &mut Context<Self>) -> Div {
-        failed(tr("memory_page_runs_failed").replace("{erro}", &error), press("memory-runs-retry", Look::Plain).disabled(loading)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.load_memory_runs(api.clone(), cx);
-                cx.notify();
-            })))
+    /// As rodadas já lidas; sem elas, o cartão com o "Carregando" ou com o motivo e o "Tentar de novo", nas noites e no gasto.
+    pub(super) fn memory_runs_ready(&self, title: &str, dream: &Entity<DreamPage>, cx: &mut Context<Self>) -> Result<Vec<Run>, Div> {
+        let runs = &self.settings_ui.memory_page.runs;
+        let body = match &runs.value {
+            Some(Ok(runs)) => return Ok(runs.runs.clone()),
+            Some(Err(error)) => {
+                let api = dream.read(cx).dreamer();
+                let retry = press("memory-runs-retry", Look::Plain).disabled(runs.loading).on_click(cx.listener(move |this, _, _, cx| {
+                    this.load_memory_runs(api.clone(), cx);
+                    cx.notify();
+                }));
+                div().p(px(16.)).child(failed(tr("memory_page_runs_failed").replace("{erro}", error), retry))
+            }
+            None => div().p(px(16.)).text_size(px(13.)).text_color(theme::muted()).child(tr("loading")),
+        };
+        Err(panel().child(panel_head(title.to_owned(), None, None)).child(ruled(body)))
     }
 }
 

@@ -1,19 +1,17 @@
 import { Alert, Text, View } from 'react-native';
-import { Stack } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 import { syncProblem, type MemoryLink, type SyncCommand } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { Sheet } from '../../ui/Sheet';
 import { usePalette } from '../assistant/AssistantPageParts';
-import { Pagina } from '../config/Pagina';
-import { useDream } from '../dream/useDream';
+import { useMachineLabels } from '../dream/useMachineLabels';
 import { linkState, machinesWaiting } from './memoryPageModel';
 import { useSheet } from './MemorySheets';
-import { MemoryColumn } from './MemoryTab';
+import { MemoryScreen } from './MemoryTab';
 import { Foot, Group, Row, StateRow, Switch, Value } from './pageParts';
 import { useMemoryPage, useMemoryServer } from './useMemoryPage';
-import { useMemorySync, type SyncState } from './useMemorySync';
+import { syncProjectOf, useMemorySync, type SyncState } from './useMemorySync';
 
 /** A linha "Máquinas" de Ajustes: a falha, quantas têm notas esperando ou tudo em dia. */
 export function machinesText(state: SyncState): { text: string; tone?: 'warn' | 'error' } {
@@ -24,24 +22,23 @@ export function machinesText(state: SyncState): { text: string; tone?: 'warn' | 
   return { text: state.data.links.length ? m.mobile_memory_machines_ok() : '' };
 }
 
+const BLOCKS = ['places'] as const;
+
 /** "Máquinas": como cada uma está na troca de notas e o depósito para quem está desligada. */
 export function MemoryMachinesPage() {
   const server = useMemoryServer();
-  const { places, reloadData } = useMemoryPage(server);
-  const { labelOf } = useDream();
-  const project = places.kind === 'ok' && places.data.sync_supported ? places.data.projects[0]?.id : undefined;
+  const { places, reloadData } = useMemoryPage(server, BLOCKS);
+  const labelOf = useMachineLabels();
+  const project = syncProjectOf(places.kind === 'ok' ? places.data : null);
   const sync = useMemorySync(server, project);
   return (
-    <Pagina>
-      <Stack.Screen options={{ title: m.mobile_memory_machines_title() }} />
-      <MemoryColumn>
-        {!server ? <StateRow text={m.mobile_memory_no_server()} />
-          : places.kind === 'off' ? <StateRow text={m.mobile_memory_off_hint()} />
-          : places.kind === 'error' ? <StateRow error text={places.text} retryLabel={m.lista_tentar_novamente()} onRetry={reloadData} />
-          : places.kind === 'ok' && !project ? <StateRow text={m.memory_sync_empty()} />
-          : <Machines sync={sync} labelOf={labelOf} />}
-      </MemoryColumn>
-    </Pagina>
+    <MemoryScreen title={m.mobile_memory_machines_title()}>
+      {!server ? <StateRow text={m.mobile_memory_no_server()} />
+        : places.kind === 'off' ? <StateRow text={m.mobile_memory_off_hint()} />
+        : places.kind === 'error' ? <StateRow error text={places.text} retryLabel={m.lista_tentar_novamente()} onRetry={reloadData} />
+        : places.kind === 'ok' && !project ? <StateRow text={m.memory_sync_empty()} />
+        : <Machines sync={sync} labelOf={labelOf} />}
+    </MemoryScreen>
   );
 }
 

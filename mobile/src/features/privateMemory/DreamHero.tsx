@@ -9,6 +9,7 @@ import { useNow } from '../../ui/useNow';
 import { Tap, usePalette } from '../assistant/AssistantPageParts';
 import type { Dream } from '../dream/useDream';
 import { ARC_START, arcPoint, dreamHero, heroFraction, type DreamHeroState } from './dreamHeroModel';
+import { Meter } from './pageParts';
 
 const MOON = 'M20 14.5A8.5 8.5 0 1 1 9.5 4a6.8 6.8 0 0 0 10.5 10.5z';
 
@@ -54,9 +55,7 @@ export function DreamHero({ d, status, config, onPick, onChanges }: {
       {text ? <Text style={[styles.text, { color: p.sub }]}>{text}</Text> : null}
       {problem ? <Text selectable style={[styles.text, { color: p.danger }]} accessibilityRole="alert">{problem}</Text> : null}
       {hero.kind === 'running' ? <>
-        <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: percent }} style={[styles.track, { backgroundColor: p.s3 }]}>
-          <View style={[styles.fill, { backgroundColor: p.acc, width: `${percent}%` }]} />
-        </View>
+        <Meter percent={percent} accessibilityRole="progressbar" accessibilityValue={{ min: 0, max: 100, now: percent }} />
         {hero.live ? <RunningFoot stage={hero.stage} live={hero.live} /> : null}
       </> : null}
       <View style={styles.action}>
@@ -109,8 +108,6 @@ const styles = StyleSheet.create((theme) => ({
   arc: { width: '100%', maxWidth: 320, aspectRatio: 340 / 146 },
   title: { fontSize: theme.base.text.xl, fontWeight: theme.base.weight.bold, letterSpacing: -0.4, textAlign: 'center' },
   text: { fontSize: theme.base.text.sm, lineHeight: 21, textAlign: 'center', maxWidth: 300 },
-  track: { width: '100%', maxWidth: 260, height: 5, borderRadius: theme.base.radius.full, overflow: 'hidden', marginTop: theme.base.space[2] },
-  fill: { height: '100%', borderRadius: theme.base.radius.full },
   foot: { fontSize: theme.base.text.xs, lineHeight: 18, textAlign: 'center' },
   action: { marginTop: theme.base.space[2] },
   button: { minHeight: 44, paddingHorizontal: theme.base.space[6], borderRadius: theme.base.radius.full, alignItems: 'center', justifyContent: 'center' },

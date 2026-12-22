@@ -1,6 +1,6 @@
 import type { MemoryConfig, MemoryPlaces } from '@hangar/core';
 import type { TipPage } from '../tour/anchors';
-import { MEMORY_ROUTES } from './memoryRoutes';
+import { isTab, MEMORY_ROUTES } from './memoryRoutes';
 
 // A ordem é a da sequência: as abas da esquerda para a direita, com a tela empilhada no meio.
 const TIP_ROUTES: Record<string, string> = {
@@ -29,8 +29,8 @@ export function memoryTipPage(ids: readonly string[], router: Go): TipPage {
     open: (id, pathname) => {
       const route = TIP_ROUTES[id];
       if (!route || route === pathname) return;
-      if (route === MEMORY_ROUTES.search) router.push(route as never);
-      else if (pathname === MEMORY_ROUTES.search) router.dismissTo(route as never);
+      if (!isTab(route)) router.push(route as never);
+      else if (!isTab(pathname)) router.dismissTo(route as never);
       else router.navigate(route as never);
     },
   };

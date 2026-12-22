@@ -27,15 +27,11 @@ export function dreamHero({ status, config, progress, finished }: {
 }): DreamHeroState {
   const cost = (value: number) => usd(value, intlLocale());
   if (progress) {
-    const list = progress.projects.filter((x) => x.status !== 'skipped');
-    const lines = dreamProgressLines(progress);
-    const current = progress.current === null ? null : progress.projects[progress.current] ?? null;
-    const at = current ? list.indexOf(current) : -1;
-    const n = at < 0 ? Math.min(list.filter((x) => x.status === 'done').length + 1, Math.max(list.length, 1)) : at + 1;
-    const count = { n, total: Math.max(list.length, 1), cost: cost(progress.spent_usd) };
+    const { n, total, project, detail, fraction } = dreamProgressLines(progress);
+    const count = { n, total, cost: cost(progress.spent_usd) };
     return {
-      kind: 'running', fraction: lines.fraction, stopping: progress.stopping, live: progress, stage: lines.detail,
-      text: current ? m.mobile_memory_hero_running_project({ ...count, project: nameOf(current) }) : m.mobile_memory_hero_running_count(count),
+      kind: 'running', fraction, stopping: progress.stopping, live: progress, stage: detail,
+      text: project !== null ? m.mobile_memory_hero_running_project({ ...count, project }) : m.mobile_memory_hero_running_count(count),
     };
   }
   // Servidor que diz só "rodando", sem o andamento.

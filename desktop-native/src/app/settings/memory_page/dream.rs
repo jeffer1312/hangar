@@ -228,12 +228,17 @@ impl Hangar {
     }
 
     /// Horário, tetos e chave gravados pelo campo (Enter ou sair dele): a troca confirmada vira aviso.
-    pub(super) fn watch_dream_config(&mut self, config: &mem::Config, cx: &mut Context<Self>) {
+    pub(super) fn watch_dream_config(&mut self, dream: &Entity<DreamPage>, cx: &mut Context<Self>) {
+        let Some(config) = &dream.read(cx).config else { return };
+        let seen = &mut self.settings_ui.memory_page.dream.seen;
+        // Roda a cada desenho de qualquer aba: só copia os campos quando um deles mudou.
+        let same = seen.as_ref().is_some_and(|(hour, project_cap, month_cap, key)| *hour == config.hour && *project_cap == config.project_cap_usd
+            && *month_cap == config.month_cap_usd && *key == config.api_key);
+        if same { return; }
         let now = (config.hour.clone(), config.project_cap_usd, config.month_cap_usd, config.api_key.clone());
-        let seen = self.settings_ui.memory_page.dream.seen.replace(now.clone());
-        let Some(before) = seen.filter(|b| *b != now) else { return };
-        let text = if before.0 != now.0 { tr("memory_page_dream_hour_saved").replace("{hora}", &now.0) }
-            else if before.3 != now.3 { tr("memory_page_dream_key_saved") }
+        let Some(before) = seen.replace(now) else { return };
+        let text = if before.0 != config.hour { tr("memory_page_dream_hour_saved").replace("{hora}", &config.hour) }
+            else if before.3 != config.api_key { tr("memory_page_dream_key_saved") }
             else { tr("memory_page_saved_toast") };
         self.memory_page_toast(text, cx);
     }

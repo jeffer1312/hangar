@@ -2,7 +2,7 @@
 use super::*;
 use super::super::api_keys::Feature;
 use super::super::memory_dream::{self as mem, Field};
-use super::super::page_kit::{Look, money};
+use super::super::page_kit::{Look, money, usd};
 use super::detail::small;
 use super::nights::short_moment;
 use super::notes::{counted, focus_ring};
@@ -33,7 +33,7 @@ impl Hangar {
         let cap = config.month_cap_usd;
         let month = panel().justify_center().p(px(20.))
             .child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("memory_page_dream_month")))
-            .child(div().mt(px(4.)).text_size(px(34.)).line_height(relative(1.2)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(format!("US$ {}", money(spent))))
+            .child(div().mt(px(4.)).text_size(px(34.)).line_height(relative(1.2)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(usd(spent)))
             .child(div().mt(px(4.)).text_size(px(12.5)).text_color(theme::muted()).child(match cap {
                 Some(cap) => tr("memory_page_dream_of").replace("{valor}", &money(cap)),
                 None => tr("memory_page_dream_no_cap"),
@@ -81,18 +81,12 @@ impl Hangar {
     }
 
     fn render_rounds(&mut self, dream: &Entity<DreamPage>, status: &mem::Status, cx: &mut Context<Self>) -> Div {
-        let page = &self.settings_ui.memory_page;
         let title = tr("memory_page_rounds");
-        let runs = match &page.runs.value {
-            Some(Ok(runs)) => runs.runs.clone(),
-            Some(Err(error)) => {
-                let (error, loading, api) = (error.clone(), page.runs.loading, dream.read(cx).dreamer());
-                return panel().child(panel_head(title, None, None)).child(ruled(div().p(px(16.)).child(self.memory_runs_failed(error, loading, api, cx))));
-            }
-            None => return panel().child(panel_head(title, None, None))
-                .child(ruled(div().p(px(16.)).text_size(px(13.)).text_color(theme::muted()).child(tr("loading")))),
+        let runs = match self.memory_runs_ready(&title, dream, cx) {
+            Ok(runs) => runs,
+            Err(instead) => return instead,
         };
-        let all = page.dream.all_rounds;
+        let all = self.settings_ui.memory_page.dream.all_rounds;
         let more = (runs.len() > FIRST_ROUNDS).then(|| quiet("memory-rounds-all", tr(if all { "memory_page_activity_less" } else { "memory_page_activity_all" }))
             .on_click(cx.listener(|this, _, _, cx| {
                 let ui = &mut this.settings_ui.memory_page.dream;
@@ -101,13 +95,12 @@ impl Hangar {
             })).into_any_element());
         let empty = runs.is_empty().then(|| ruled(div().px(px(16.)).py(px(14.)).text_size(px(13.)).text_color(theme::faint()).child(tr("memory_page_rounds_empty"))));
         let rows = runs.into_iter().take(if all { usize::MAX } else { FIRST_ROUNDS }).map(|run| {
-            // O servidor manda só quantos projetos; os nomes saem de quem sonhou por último nessa rodada.
-            let names: Vec<String> = status.projects.iter().filter(|p| p.last_run_id.as_deref() == Some(run.run_id.as_str())).map(|p| p.name.clone()).collect();
+            let names = status.names_of_run(&run.run_id);
             ruled(div().flex().items_center().gap(px(16.)).px(px(16.)).py(px(10.)).text_size(px(13.5)).text_color(theme::muted())
                 .child(div().w(px(170.)).flex_shrink_0().text_color(theme::text()).child(short_moment(run.at)))
                 .child(div().flex_1().min_w_0().truncate().child(names_line(&names, run.projects as usize)))
                 .child(div().w(px(120.)).flex_shrink_0().child(counted(run.projects, "memory_page_projects_one", "memory_page_act_projects")))
-                .child(div().w(px(90.)).flex_shrink_0().text_right().text_color(theme::text()).child(format!("US$ {}", money(run.cost_usd)))))
+                .child(div().w(px(90.)).flex_shrink_0().text_right().text_color(theme::text()).child(usd(run.cost_usd))))
         }).collect::<Vec<_>>();
         panel().child(panel_head(title, Some(tr("memory_page_rounds_sub")), more)).children(rows).children(empty)
     }

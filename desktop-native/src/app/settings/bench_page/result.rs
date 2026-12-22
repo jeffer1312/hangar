@@ -1,7 +1,8 @@
 //! Aba Resultado de uma rodada terminada: a frase do veredito (montada aqui, do `Verdict` do servidor), os sinais de
 //! confiança, o placar por competidor e a tabela por caso, tudo no recorte Tudo/Front/Back.
 use super::*;
-use super::super::page_kit::{money, seg, seg_option};
+use super::super::page_kit::{seg, seg_option};
+pub(super) use super::super::page_kit::usd;
 use super::new_run::Prefill;
 use crate::api::bench::{CaseInfo, Exec, Holdout, RunDetail, RunState, RunSummary, Verdict, VerdictKind, Verdicts};
 
@@ -34,7 +35,6 @@ pub(super) fn points(value: f64) -> String {
 }
 
 pub(super) fn pct(value: f64) -> String { format!("{}%", points(value)) }
-pub(super) fn usd(value: f64) -> String { tr("bench_usd").replace("{valor}", &money(value)) }
 pub(super) fn minutes(seconds: f64) -> String { tr("bench_minutes").replace("{n}", &decimal(seconds / 60., 1)) }
 pub(super) fn mtok(tokens: f64) -> String { tr("bench_mtok").replace("{n}", &decimal(tokens / 1e6, 1)) }
 

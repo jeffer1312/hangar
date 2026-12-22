@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
-import { errorText, memoryPlace, projectPlace, type MemorySync, type Server, type SyncCommand } from '@hangar/core';
+import { errorText, memoryPlace, projectPlace, type MemoryPlaces, type MemorySync, type Server, type SyncCommand } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../../ui/Toast';
+import type { Load } from './useMemoryPage';
 
-export type SyncState = { kind: 'loading' } | { kind: 'error'; text: string } | { kind: 'ok'; data: MemorySync };
+export type SyncState = Exclude<Load<MemorySync>, { kind: 'off' }>;
+
+/** O projeto por onde o pedido de troca passa; sem ele, este servidor não troca notas. */
+export const syncProjectOf = (places: MemoryPlaces | null) => (places?.sync_supported ? places.projects[0]?.id : undefined);
 
 /**
  * A troca de notas entre máquinas. Ela é da máquina inteira; o pedido passa por um projeto qualquer dela porque a rota

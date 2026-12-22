@@ -90,7 +90,6 @@ export function TourHost({ enabled }: { enabled: boolean }) {
   }, [enabled, waiting, pending?.id]);
 
   const scrolls = useAnchors((s) => s.scrolls);
-  const tipPage = useAnchors((s) => s.tipPage);
   const tipRun = useTour((s) => s.tipRun);
   const visible = useMemo(() => new Set(onScreen), [onScreen]);
   // Página que rola mostra as dicas em sequência; nas outras telas, uma por vez.

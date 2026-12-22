@@ -1,27 +1,24 @@
-import { Stack } from 'expo-router';
 import { intlLocale, memorySemanticDescription, type MemoryConfig, type MemorySemanticOverview, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../../ui/Toast';
 import { ApiKeyPickerRow } from '../apiKeys/ApiKeyPickerRow';
-import { Pagina } from '../config/Pagina';
 import { TourAnchor } from '../tour/TourAnchor';
 import { ConfigReady } from './ConfigReady';
-import { MemoryColumn } from './MemoryTab';
+import { MemoryScreen } from './MemoryTab';
 import { Foot, Group, OptionRow, Row, Switch } from './pageParts';
 import { useMemoryPage, useMemoryServer } from './useMemoryPage';
+
+const BLOCKS = ['places'] as const;
 
 /** "Como os agentes buscam": pelo sentido ou pelas palavras, a chave do OpenRouter e o primeiro pedido. */
 export function MemorySearchPage() {
   const server = useMemoryServer();
-  const page = useMemoryPage(server);
+  const page = useMemoryPage(server, BLOCKS);
   const overview = page.places.kind === 'ok' ? page.places.data.semantic : undefined;
   return (
-    <Pagina>
-      <Stack.Screen options={{ title: m.mobile_memory_search() }} />
-      <MemoryColumn>
-        <ConfigReady page={page}>{(data) => <Search server={server!} data={data} overview={overview} page={page} />}</ConfigReady>
-      </MemoryColumn>
-    </Pagina>
+    <MemoryScreen title={m.mobile_memory_search()}>
+      <ConfigReady page={page}>{(data) => <Search server={server!} data={data} overview={overview} page={page} />}</ConfigReady>
+    </MemoryScreen>
   );
 }
 

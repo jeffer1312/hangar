@@ -1,6 +1,6 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
 import { useDream } from '../dream/useDream';
-import { useMemorySync } from './useMemorySync';
+import { syncProjectOf, useMemorySync } from './useMemorySync';
 import { useDreamRuns, useMemoryPage, useMemoryServer } from './useMemoryPage';
 
 function useMemoryModel() {
@@ -9,7 +9,7 @@ function useMemoryModel() {
   const page = useMemoryPage(server);
   const runs = useDreamRuns(d.dreamer);
   const places = page.places.kind === 'ok' ? page.places.data : null;
-  const syncProject = places?.sync_supported ? places.projects[0]?.id : undefined;
+  const syncProject = syncProjectOf(places);
   const sync = useMemorySync(server, syncProject);
   const [refreshing, setRefreshing] = useState(false);
   const refresh = async () => {

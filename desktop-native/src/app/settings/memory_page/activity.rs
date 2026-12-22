@@ -3,12 +3,11 @@
 use super::*;
 use super::super::page_kit::{Day, Look, day_label, marked, press, s3, svg_icon};
 use super::detail::provider_name;
+use super::how::{ICON_MOON, ICON_PEN};
 use super::parts::{failed, panel, panel_head, quiet};
 use api::{Activity, ActivityItem};
 use chrono::{Local, TimeZone};
 
-const ICON_MOON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>"#;
-const ICON_PEN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>"#;
 /// Quantas aparecem antes do "Ver tudo".
 const FIRST: usize = 4;
 /// Quantas a página pede.
@@ -98,8 +97,8 @@ impl Hangar {
                 let now = Local::now();
                 let strong = HighlightStyle { color: Some(theme::text()), font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
                 let items: Vec<Div> = activity.items.iter().filter_map(|item| {
-                    let names: Vec<String> = match (&item.run_id, &status) {
-                        (Some(run), Some(status)) => status.projects.iter().filter(|p| p.last_run_id.as_ref() == Some(run)).map(|p| p.name.clone()).collect(),
+                    let names = match (&item.run_id, &status) {
+                        (Some(run), Some(status)) => status.names_of_run(run),
                         _ => Vec::new(),
                     };
                     let text = sentence(item, &names);

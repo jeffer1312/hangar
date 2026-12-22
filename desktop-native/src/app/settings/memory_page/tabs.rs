@@ -1,7 +1,7 @@
 //! As abas da página: Notas, Sonho, Projetos, Gasto e Ajustes, com as contagens, e para qual delas vai cada link, novidade e
 //! resultado da busca das configurações.
 use super::*;
-use super::super::page_kit::{money, thousands};
+use super::super::page_kit::{thousands, usd};
 use super::parts::line;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -36,10 +36,19 @@ impl MemoryTab {
             "dream_enabled" | "dream_hour" | "dream_machine" | "dream_user_memory" | "dream_suggestions" => MemoryTab::Dream,
             "dream_projects" => MemoryTab::Projects,
             "dream_key" | "dream_project_cap" | "dream_month_cap" | "dream_month_spent" => MemoryTab::Spend,
-            "memory_page_sum_title" | "memory_page_search_title" | "memory_page_machines_title" => MemoryTab::Settings,
-            _ => return None,
+            _ => return row_target(row).map(Self::of_target),
         })
     }
+}
+
+/// O cartão de um resultado da busca das configurações que tem cartão próprio para rolar até ele.
+fn row_target(row: &str) -> Option<&'static str> {
+    Some(match row {
+        "memory_page_sum_title" => TARGET_SUMMARY,
+        "memory_page_search_title" => TARGET_SEARCH,
+        "memory_page_machines_title" => TARGET_SYNC,
+        _ => return None,
+    })
 }
 
 impl Hangar {
@@ -68,13 +77,7 @@ impl Hangar {
     /// O resultado escolhido na busca das configurações abre a aba do ajuste.
     pub(in crate::app::settings) fn memory_search_result(&mut self, row: &str, cx: &mut Context<Self>) {
         if row == "memory_page_how" { self.show_memory_how(cx); return; }
-        let target = match row {
-            "memory_page_sum_title" => Some(TARGET_SUMMARY),
-            "memory_page_search_title" => Some(TARGET_SEARCH),
-            "memory_page_machines_title" => Some(TARGET_SYNC),
-            _ => None,
-        };
-        match (target, MemoryTab::of_row(row)) {
+        match (row_target(row), MemoryTab::of_row(row)) {
             (Some(target), _) => self.memory_go(target, cx),
             (None, Some(tab)) => self.memory_show_tab(tab, cx),
             (None, None) => {}
@@ -103,7 +106,7 @@ impl Hangar {
             MemoryTab::Notes => page.stats.ok().map(|s| thousands(s.notes.total)),
             MemoryTab::Projects => status.map(|s| tr("memory_page_tab_projects_count")
                 .replace("{on}", &s.projects.iter().filter(|p| p.enabled).count().to_string()).replace("{total}", &s.projects.len().to_string())),
-            MemoryTab::Spend => status.map(|s| format!("US$ {}", money(s.month.key_usd))),
+            MemoryTab::Spend => status.map(|s| usd(s.month.key_usd)),
             MemoryTab::Dream | MemoryTab::Settings => None,
         }
     }

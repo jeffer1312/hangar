@@ -4,7 +4,6 @@
 use super::super::memory_dream::NoteCounts;
 use super::super::private_memory::team::Draft;
 use serde::Deserialize;
-use std::collections::BTreeMap;
 
 /// `GET /api/memory/places`: as camadas, a equipe e os projetos, do movimento mais novo para o mais velho.
 #[derive(Clone, Debug, Deserialize)]
@@ -256,33 +255,10 @@ pub(super) struct Run {
     pub notes: Option<NoteCounts>,
 }
 
-/// `GET /api/dream/runs/{id}`: as notas de antes e de depois, projeto a projeto.
-#[derive(Debug, Deserialize)]
-pub(super) struct RunDetail { pub projects: Vec<RunProject> }
-
-#[derive(Debug, Deserialize)]
-pub(super) struct RunProject {
-    pub project: String,
-    #[serde(default)]
-    pub places: Vec<RunPlace>,
-}
-
-/// `written: false` = a rodada não gravou nessa pasta; `error` diz por quê.
-#[derive(Debug, Deserialize)]
-pub(super) struct RunPlace {
-    #[serde(default)]
-    pub before: BTreeMap<String, String>,
-    #[serde(default)]
-    pub after: BTreeMap<String, String>,
-    #[serde(default)]
-    pub written: bool,
-    #[serde(default)]
-    pub error: Option<String>,
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Activity, PlaceList, PlaceRead, Places, RunDetail, Runs, Stats, TeamDrafts, TeamPublished, TeamStatus};
+    use super::super::super::memory_dream::RunDetail;
+    use super::{Activity, PlaceList, PlaceRead, Places, Runs, Stats, TeamDrafts, TeamPublished, TeamStatus};
     use serde_json::json;
 
     #[test]

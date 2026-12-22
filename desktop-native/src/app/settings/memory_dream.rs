@@ -107,6 +107,13 @@ pub(in crate::app::settings) struct Status {
     pub(in crate::app::settings) suggestions: Vec<Suggestion>,
 }
 
+impl Status {
+    /// O servidor manda só quantos projetos a rodada teve; os nomes saem de quem sonhou por último nela.
+    pub(in crate::app::settings) fn names_of_run(&self, run: &str) -> Vec<String> {
+        self.projects.iter().filter(|p| p.last_run_id.as_deref() == Some(run)).map(|p| p.name.clone()).collect()
+    }
+}
+
 /// O andamento da rodada, como o `GET /api/dream/events` manda.
 #[derive(Clone, Deserialize)]
 pub(in crate::app::settings) struct Progress {
@@ -203,26 +210,31 @@ enum Step {
     Tool { tool: String, target: Option<String>, detail: Option<String> },
 }
 
+/// `GET /api/dream/runs/{id}`: as notas de antes e de depois, projeto a projeto.
 #[derive(Clone, Deserialize)]
-struct RunDetail {
-    projects: Vec<RunProject>,
+pub(in crate::app::settings) struct RunDetail {
+    pub(in crate::app::settings) projects: Vec<RunProject>,
 }
 
 #[derive(Clone, Deserialize)]
-struct RunProject {
-    project: String,
-    places: Vec<Place>,
+pub(in crate::app::settings) struct RunProject {
+    pub(in crate::app::settings) project: String,
+    #[serde(default)]
+    pub(in crate::app::settings) places: Vec<Place>,
 }
 
+/// `written: false` = a rodada não gravou nessa pasta; `error` diz por quê.
 #[derive(Clone, Deserialize)]
-struct Place {
+pub(in crate::app::settings) struct Place {
     machine: String,
     root: String,
     #[serde(default)]
-    before: BTreeMap<String, String>,
+    pub(in crate::app::settings) before: BTreeMap<String, String>,
     #[serde(default)]
-    after: BTreeMap<String, String>,
-    error: Option<String>,
+    pub(in crate::app::settings) after: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(in crate::app::settings) written: bool,
+    pub(in crate::app::settings) error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1068,7 +1080,7 @@ impl DreamPage {
     pub(in crate::app::settings) fn undo(&mut self, run_id: String, project: String, window: &mut Window, cx: &mut Context<Self>) {
         let path = path(&["dream", "runs", &run_id, "undo"]);
         let query = vec![("project".to_owned(), project.clone())];
-        self.act(format!("undo:{run_id}:{project}"), reqwest::Method::POST, path, query, None, |this, value, window, cx| {
+        self.act(undo_key(&run_id, &project), reqwest::Method::POST, path, query, None, |this, value, window, cx| {
             let Ok(reply) = serde_json::from_value::<UndoReply>(value) else {
                 window.push_notification(Notification::error(tr("invalid_response")), cx);
                 return;
@@ -1086,6 +1098,11 @@ impl DreamPage {
                 window.push_notification(Notification::warning(text), cx);
             }
         }, window, cx);
+    }
+
+    /// Este projeto está sendo desfeito nesta rodada.
+    pub(in crate::app::settings) fn undoing(&self, run: &str, project: &str) -> bool {
+        self.busy.contains(&undo_key(run, project))
     }
 
     pub(in crate::app::settings) fn dismiss(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1910,6 +1927,10 @@ fn t(key: &str) -> String {
     tr_shared(key, &[])
 }
 
+fn undo_key(run: &str, project: &str) -> String {
+    format!("undo:{run}:{project}")
+}
+
 fn path(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| (*p).to_owned()).collect()
 }
@@ -2138,6 +2159,7 @@ mod tests {
             root: "/r".into(),
             before: map(&[("a.md", "1"), ("b.md", "2"), ("c.md", "3")]),
             after: map(&[("a.md", "1"), ("b.md", "x"), ("d.md", "4")]),
+            written: true,
             error: None,
         };
         assert_eq!(

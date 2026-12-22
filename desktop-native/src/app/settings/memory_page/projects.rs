@@ -246,13 +246,12 @@ impl Hangar {
             .child(div().w(px(W_SWITCH)).flex_shrink_0().flex().child(switch));
         div().flex().flex_col().when(!open, |el| el.hover(|s| s.bg(s2().opacity(0.4)))).when(open, |el| el.bg(s2().opacity(0.55)))
             .child(row)
-            .when(open, |el| el.child(self.render_open_project(dream, status, project, live.as_ref(), error, busy, cx)))
+            .when(open, |el| el.child(self.render_open_project(dream, status, project, live.as_ref(), error, cx)))
     }
 
     /// Embaixo da linha aberta: por que falhou (ou se entra na próxima noite) e o que dá para fazer com o projeto.
-    #[allow(clippy::too_many_arguments)]
     fn render_open_project(&self, dream: &Entity<DreamPage>, status: &mem::Status, project: &mem::Project, live: Option<&mem::ProjectProgress>,
-        error: Option<String>, busy: &HashSet<String>, cx: &App) -> Div {
+        error: Option<String>, cx: &App) -> Div {
         let d = dream.read(cx);
         let running = d.dreaming();
         let text = match error {
@@ -276,7 +275,7 @@ impl Hangar {
             links.push(quiet(id("calls"), tr("memory_page_dream_calls"))
                 .on_click(move |_, window, cx| dream.update(cx, |d, cx| d.open_calls(run.clone(), project.clone(), name.clone(), window, cx))).into_any_element());
         }
-        if let Some(run) = project.last_run_id.clone() && !busy.contains(&format!("undo:{run}:{}", project.id)) {
+        if let Some(run) = project.last_run_id.clone() && !d.undoing(&run, &project.id) {
             let (dream, project) = (dream.clone(), project.id.clone());
             links.push(quiet(id("undo"), tr("memory_page_dream_undo"))
                 .on_click(move |_, window, cx| dream.update(cx, |d, cx| d.undo(run.clone(), project.clone(), window, cx))).into_any_element());
