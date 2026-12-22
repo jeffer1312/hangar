@@ -186,6 +186,6 @@ export function CostsProvider({ children }: { children: ReactNode }) {
 
 export function useCosts(): CostsModel {
   const model = useContext(CostsContext);
-  if (!model) throw new Error('useCosts fora do CostsProvider');
+  if (!model) throw new Error('useCosts outside CostsProvider');
   return model;
 }

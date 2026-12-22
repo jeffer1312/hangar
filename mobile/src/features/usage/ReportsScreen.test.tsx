@@ -393,12 +393,12 @@ it.each(['pt', 'en'] as const)('busca de imagens inclui rótulos exibidos e pres
 });
 
 it.each([
-  ['pt', 0, 'US$ 0,00', 'R$ 0,00'],
-  ['pt', 91.9602, 'US$ 91,96', 'R$ 459,80'],
-  ['pt', 1_234_567.8912, 'US$ 1.234.567,89', 'R$ 6.172.839,46'],
-  ['en', 0, 'US$ 0.00', 'R$0.00'],
-  ['en', 91.9602, 'US$ 91.96', 'R$459.80'],
-  ['en', 1_234_567.8912, 'US$ 1,234,567.89', 'R$6,172,839.46'],
+  ['pt', 0, 'US$ 0,00'],
+  ['pt', 91.9602, 'US$ 91,96'],
+  ['pt', 1_234_567.8912, 'US$ 1.234.567,89'],
+  ['en', 0, 'US$ 0.00'],
+  ['en', 91.9602, 'US$ 91.96'],
+  ['en', 1_234_567.8912, 'US$ 1,234,567.89'],
 ] as const)('moedas das estatísticas mantêm duas casas em %s para %s', async (locale, value, usd) => {
   configureLocale({ getLocale: () => locale });
   overwriteGetLocale(() => locale);
