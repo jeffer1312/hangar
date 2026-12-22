@@ -639,17 +639,11 @@ impl SetupWizard {
     fn apply_install(&mut self, install: Option<LocalInstall>) {
         (self.mode, self.dest) = install.as_ref().map(|i| (i.mode, i.dir.clone())).unwrap_or_else(local::fresh_here);
         // A procura roda com a tela aberta: a senha que a pessoa já começou a escolher só cede à que está instalada.
-        self.password_mode = match self.password_mode {
-            _ if install.as_ref().is_some_and(|i| i.token.is_some()) => PasswordMode::Keep,
-            PasswordMode::Choose => PasswordMode::Choose,
-            _ => PasswordMode::Generate,
-        };
+        if install.as_ref().is_some_and(|i| i.token.is_some()) { self.password_mode = PasswordMode::Keep; }
     }
 
     /// Reabrir no meio: as escolhas vêm do `state.json`, o andamento do arquivo de cada execução, lido do começo.
     fn resume(&mut self, state: SetupState, window: &mut Window, cx: &mut Context<Self>) {
-        (self.mode, self.dest) = (state.mode, state.dest);
-        self.located = true;
         self.agents = state.options.agents.iter().filter_map(|a| system::AGENTS.iter().find(|(id, _)| id == a).map(|(id, _)| *id)).collect();
         self.agents_touched = true;
         self.access = state.options.access;
@@ -661,10 +655,11 @@ impl SetupWizard {
                 cx.background_executor().spawn(async move { run::stop(record.pid, &record.started) }).detach();
             }
             run::clear_state();
-            // Nada foi instalado, e a pasta guardada pode já não ser a instalação: procura de novo, como na abertura pelo menu.
-            ((self.mode, self.dest), self.located) = (local::fresh_here(), false);
+            // Nada foi instalado, e a pasta guardada pode já não ser a instalação: o `recheck` procura de novo.
             return;
         };
+        (self.mode, self.dest) = (state.mode, state.dest);
+        self.located = true;
         let (install_pid, install_started) = (install.pid, install.started.clone());
         // O passo 0 já gravou a senha do celular: nunca uma senha nova no meio.
         self.password_mode = PasswordMode::Keep;
