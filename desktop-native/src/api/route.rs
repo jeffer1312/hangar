@@ -870,11 +870,13 @@ mod tests {
         (address, task)
     }
 
-    /// Porta sem ninguém ouvindo: conexão recusada na hora.
+    /// Porta sem ninguém ouvindo: conexão recusada na hora. Fica reservada até o fim do processo: o endereço é a chave da
+    /// tabela global, e a porta devolvida a outro teste traria a credencial deste.
     async fn closed() -> String {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let address = format!("http://{}", socket.local_addr().unwrap());
+        std::mem::forget(socket);
         address
     }
 
