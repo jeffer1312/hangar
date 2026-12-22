@@ -64,9 +64,10 @@ export type DreamStep =
   | { kind: 'tool'; tool: string; target: string | null; detail: string | null };
 export interface DreamCall { meta: DreamCallMeta; prompt: string; steps: DreamStep[] }
 export const DREAM_USER_PROJECT = 'user';
+/** `retired`: as notas de `after` que a rodada arquivou; servidor de antes não manda. */
 export interface DreamPlace {
   machine: string; root: string; dir: string | null;
-  before: Record<string, string>; after: Record<string, string>; written: boolean; error: string | null;
+  before: Record<string, string>; after: Record<string, string>; written: boolean; error: string | null; retired?: string[];
 }
 /** `dropped`: o que a conferência recusou, com o motivo; servidor de antes não manda. */
 export interface DreamRunProject { project: string; at: string; cost_usd: number; places: DreamPlace[]; dropped?: string[] }
@@ -401,15 +402,15 @@ export function dreamerMissingText(machine: string | null, machines: readonly Dr
   return maybe.length ? m.dream_machine_missing({ machine, error: reasons(maybe) }) : m.dream_machine_not_here({ machine });
 }
 
-export type DreamFileChange = { file: string; kind: 'added' | 'removed' | 'changed' };
+export type DreamFileChange = { file: string; kind: 'added' | 'removed' | 'changed' | 'archived' };
 /** Só os arquivos que mudaram, em ordem de nome. */
-export function dreamFileChanges(before: Record<string, string>, after: Record<string, string>): DreamFileChange[] {
+export function dreamFileChanges(before: Record<string, string>, after: Record<string, string>, retired: string[] = []): DreamFileChange[] {
   const files = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
   const out: DreamFileChange[] = [];
   for (const file of files) {
     if (!(file in before)) out.push({ file, kind: 'added' });
     else if (!(file in after)) out.push({ file, kind: 'removed' });
-    else if (before[file] !== after[file]) out.push({ file, kind: 'changed' });
+    else if (before[file] !== after[file]) out.push({ file, kind: retired.includes(file) ? 'archived' : 'changed' });
   }
   return out;
 }

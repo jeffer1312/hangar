@@ -48,8 +48,10 @@ fn count(places: &[Place]) -> NoteCounts {
         if seen.iter().any(|s| s.before == place.before && s.after == place.after) { continue; }
         seen.push(place);
         sum.new += place.after.keys().filter(|k| !place.before.contains_key(*k)).count();
-        sum.changed += place.after.iter().filter(|(k, v)| place.before.get(*k).is_some_and(|b| b != *v)).count();
-        sum.removed += place.before.keys().filter(|k| !place.after.contains_key(*k)).count();
+        let (retired, changed): (Vec<_>, Vec<_>) = place.after.iter()
+            .filter(|(k, v)| place.before.get(*k).is_some_and(|b| b != *v)).partition(|(k, _)| place.retired.contains(*k));
+        sum.changed += changed.len();
+        sum.removed += retired.len() + place.before.keys().filter(|k| !place.after.contains_key(*k)).count();
     }
     sum
 }
@@ -253,5 +255,14 @@ mod tests {
         assert_eq!(changes.iter().map(|c| c.project.as_str()).collect::<Vec<_>>(), ["memory:done", "memory:locked"]);
         assert_eq!((changes[0].notes.new, changes[0].notes.changed, changes[0].notes.removed), (1, 1, 1));
         assert_eq!((total(changes[1].notes), changes[1].error.as_deref()), (0, Some("dream_locked")));
+    }
+
+    #[test]
+    fn a_note_the_run_retired_counts_as_archived() {
+        let detail: RunDetail = serde_json::from_value(json!({"projects": [{"project": "memory:a", "places": [
+            {"machine": "a", "root": "r", "written": true, "error": null, "retired": ["gone", "fresh"],
+                "before": {"fixed": "1", "gone": "1"}, "after": {"fixed": "2", "gone": "2", "fresh": "1"}}]}]})).unwrap();
+        let notes = changes(detail)[0].notes;
+        assert_eq!((notes.new, notes.changed, notes.removed), (1, 1, 1));
     }
 }

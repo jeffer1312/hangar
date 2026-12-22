@@ -247,6 +247,9 @@ pub(in crate::app::settings) struct Place {
     pub(in crate::app::settings) before: BTreeMap<String, String>,
     #[serde(default)]
     pub(in crate::app::settings) after: BTreeMap<String, String>,
+    /// As notas de `after` que a rodada arquivou; servidor de antes não manda.
+    #[serde(default)]
+    pub(in crate::app::settings) retired: BTreeSet<String>,
     #[serde(default)]
     pub(in crate::app::settings) written: bool,
     pub(in crate::app::settings) error: Option<String>,
@@ -2428,6 +2431,7 @@ fn file_changes(place: &Place) -> Vec<(String, &'static str)> {
         .filter_map(|name| match (place.before.get(name), place.after.get(name)) {
             (None, Some(_)) => Some((name.clone(), "dream_file_added")),
             (Some(_), None) => Some((name.clone(), "dream_file_removed")),
+            (Some(a), Some(b)) if a != b && place.retired.contains(name) => Some((name.clone(), "native_search_badge_archived")),
             (Some(a), Some(b)) if a != b => Some((name.clone(), "dream_file_changed")),
             _ => None,
         })
@@ -2776,14 +2780,20 @@ mod tests {
         let place = Place {
             machine: "vps".into(),
             root: "/r".into(),
-            before: map(&[("a.md", "1"), ("b.md", "2"), ("c.md", "3")]),
-            after: map(&[("a.md", "1"), ("b.md", "x"), ("d.md", "4")]),
+            before: map(&[("a.md", "1"), ("b.md", "2"), ("c.md", "3"), ("e.md", "5")]),
+            after: map(&[("a.md", "1"), ("b.md", "x"), ("d.md", "4"), ("e.md", "y")]),
+            retired: ["d.md".to_owned(), "e.md".to_owned()].into(),
             written: true,
             error: None,
         };
         assert_eq!(
             file_changes(&place),
-            vec![("b.md".into(), "dream_file_changed"), ("c.md".into(), "dream_file_removed"), ("d.md".into(), "dream_file_added")]
+            vec![
+                ("b.md".into(), "dream_file_changed"),
+                ("c.md".into(), "dream_file_removed"),
+                ("d.md".into(), "dream_file_added"),
+                ("e.md".into(), "native_search_badge_archived"),
+            ]
         );
     }
 }

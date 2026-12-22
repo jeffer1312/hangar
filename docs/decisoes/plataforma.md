@@ -1089,9 +1089,23 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   pendentes. Resumo de sessão pendente entra inteiro ou espera outra rodada sem avançar o cursor, e não
   é mesclado, absorvido nem substituído. Da resposta com mais de 32 ações valem as 32 primeiras, e a
   nota citada só nas descartadas não avança cursor nem marca de faxina. O Desfazer tira as marcas de
-  faxina da rodada, e a de nota que saiu do acervo é podada. A op `retire`
+  faxina da rodada, e a de nota que saiu do acervo é podada. As marcas valem para uma versão dos
+  critérios (`review::CRITERIA_VERSION`, guardada em `ProjectState.criteria_version`; estado sem o campo é
+  versão 0): quem muda o texto de `criteria!` sobe a versão, e a primeira rodada de cada projeto apaga as
+  marcas e recusas dele e recomeça a faxina, no mesmo teto por rodada. O Sonho age em vez de só relatar:
+  aposenta andamento (a pendência sem registro de resolvida vira também achado), nota vencida (a que se declara assim ou que outra nota desmente) e registro
+  encerrado sem regra reaproveitável; a nota com um terço ou mais de estado velho misturado com regra útil é
+  enxugada por `promote`, por `merge` com outra do assunto ou, sem par, por `merge` com `absorb_ids` vazio,
+  que reescreve só a `keep_id`. Fixada, cortada e resumo de sessão viram sugestão, e o `merge` pedido com
+  absorvidas que não podem sair continua sem efeito, em vez de virar enxugada calada. Quando uma nota acabou de receber outra na
+  mesma resposta, cai a ação seguinte que a reescreve ou a tira do acervo, porque o que ela recebeu se perderia;
+  cai também a `merge` numa nota que já saiu e o segundo enxugamento da mesma nota. Nota com
+  ação descartada continua pendente mesmo que um achado sobre ela valha. Os achados `outdated`, `conflict` e
+  `decision` aceitam de 1 a 8 notas; `duplicate` e `link`, de 2 a 8. A op `retire`
   aposenta como superada, com o motivo no corpo, e o Desfazer da rodada a devolve; nota fixada e
-  resumo de sessão viram sugestão. `elevate` para a Pessoal só leva regra do dono escrita como regra
+  resumo de sessão viram sugestão. A nota que sai (aposentada, substituída, absorvida, promovida da inbox ou
+  elevada) conta em `NoteCounts.removed`, e não em `changed`, e fica em `PlaceChange.retired` no registro da rodada:
+  o histórico a mostra como arquivada, e registro sem o campo segue contando como mudada. `elevate` para a Pessoal só leva regra do dono escrita como regra
   curta. [Medição](#captura-enxuta-e-faxina-do-sonho-21122026).
 - **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada no motor da vez, enxuto, e só lê
   as integrações.** Os motores são a lista em ordem de `Settings::engines` (provedor, conta, modelo; modelo vazio é o
@@ -1649,6 +1663,33 @@ contagem ainda sem número, e `count_error` é a falha só daquele projeto, que 
 diário, sem aviso na tela. Faltando a contagem de um
 projeto ligado, os apps releem em 3, 10 e depois a cada 30 s, só com a tela aberta. Configuração ou fuso ilegível
 faz o relógio tentar de novo em 30 min.
+
+O Sonho limpava só parte (22/12/2026). Com o critério antigo, uma rodada real em 21 projetos, sonnet no esforço high,
+tirou 157 de cerca de 1.750 notas: 65 mescladas, 47 aposentadas, 32 elevadas e 13 superadas. Nos 3 primeiros, de 52
+notas ao todo: nenhum `retire`, e 11 achados `outdated` ou `conflict` recusados por citarem uma
+nota só, embora notas que se declaravam vencidas continuassem valendo. Três causas: a conferência pedia duas
+notas nesses achados e o prompt não dizia isso; o critério só mandava aposentar andamento, então a nota
+vencida virava achado, que não muda nada; e as notas já lidas ficavam marcadas como varridas, fora do
+alcance de um critério novo. Os critérios agora são um texto só (`criteria!`), usado nos dois prompts, com
+versão. As marcas são apagadas antes da leitura, e não no fim: a rodada que falha deixa a faxina aberta, e a
+seguinte continua dela. O Desfazer de uma rodada anterior à troca segue valendo: devolve cursores e tira
+marcas, mas não as recusas, contadas com os critérios antigos (`RunRecord.criteria_version`).
+
+Só o texto novo não bastou. Medido com o sonnet no esforço high em cópias de dois acervos, um passou de 0 a 4
+notas mescladas em 21, e o outro, de 23, continuou em zero: quase tudo era nota mista sem par, que nenhuma
+operação reescrevia. Daí o `merge` com `absorb_ids` vazio. A primeira versão dele reescreveu 21 de 21 notas,
+até regra curta já limpa, e o critério ganhou o piso de um terço da nota vencida. Com ele, 6
+de 21 e 5 de 23, sem mexer nas regras limpas, mas uma enxugada cortou calada uma pendência ainda aberta. O critério passou a
+pedir um achado `outdated` para a pendência que sai sem registro de resolvida, e o texto final deu 7 de 21 e 1 de 23: nas lidas
+antes e depois, regra, causa e solução ficaram, e a pendência que saiu apareceu nos achados. O número varia entre rodadas.
+
+O Desfazer continua só na última rodada do projeto, embora a limpeza leve várias noites. Conferir que as
+notas tocadas não mudaram não basta: uma noite seguinte pode substituir outra nota por uma que a noite
+anterior criou, e isso não muda a revisão da criada. Desfazer a anterior apagaria a única que valia, e a
+substituída ficaria arquivada apontando para nada, às vezes noutro projeto, quando o destino é uma camada.
+Além disso, a volta regrava a data do último sonho, as sessões adiadas e os cursores do projeto, que já são
+das noites seguintes. Abrir isso pede recusar quando algo de fora da rodada aponta para nota que sairia,
+devolver só as marcas daquela rodada e dizer aos apps quais noites ainda voltam.
 
 ## Número de agente do WhatsApp pelo zap (20/12/2026)
 

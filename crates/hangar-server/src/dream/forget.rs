@@ -87,6 +87,7 @@ mod tests {
             swept: Vec::new(),
             dropped_before: [(format!("memory:{id}/decisions/regra"), Some(Drops { revision: 3, rounds: 2 }))].into(),
             dropped: Vec::new(),
+            criteria_version: hangar_dream::run::review::CRITERIA_VERSION,
         };
         crate::dream::routes::reread_restored(&st, &[record(&a), record(&b)], true).unwrap();
         let after = State::load(&Paths::of(&st).state()).unwrap();

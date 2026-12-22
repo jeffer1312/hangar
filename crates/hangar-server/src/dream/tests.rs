@@ -164,6 +164,7 @@ async fn private_undo_checks_the_round_inside_the_restore() {
         swept: Vec::new(),
         dropped_before: Default::default(),
         dropped: Vec::new(),
+        criteria_version: 0,
     };
     save_record(&super::Paths::of(&st), &record).unwrap();
     let uri = format!("/api/dream/runs/{run_id}/undo");
@@ -280,6 +281,7 @@ fn records_of_projects_with_the_same_clean_name_do_not_overwrite_each_other() {
             swept: Vec::new(),
             dropped_before: Default::default(),
             dropped: Vec::new(),
+            criteria_version: 0,
         };
         save_record(&paths, &record).unwrap();
     }
@@ -330,6 +332,7 @@ fn a_place_left_unwritten_is_named_with_code_and_machines() {
         dir: None,
         before: Default::default(),
         after: Default::default(),
+        retired: Default::default(),
         written: error.is_none(),
         error: error.map(Into::into),
     };
@@ -432,6 +435,30 @@ fn note_counts_compare_before_and_after() {
     let before = std::collections::BTreeMap::from([("a.md".to_string(), "1".to_string()), ("b.md".to_string(), "2".to_string())]);
     let after = std::collections::BTreeMap::from([("a.md".to_string(), "1".to_string()), ("b.md".to_string(), "3".to_string()), ("c.md".to_string(), "4".to_string())]);
     assert_eq!(super::progress::NoteCounts::between(&before, &after), super::progress::NoteCounts { new: 1, changed: 1, removed: 0 });
+}
+
+#[test]
+fn a_note_the_run_retired_counts_as_archived_in_the_history() {
+    use super::round::{RunNotes, run_summaries};
+    let tmp = tempfile::tempdir().unwrap();
+    let paths = super::Paths { dir: tmp.path().to_path_buf() };
+    let write = |run_id: &str, retired: Option<Value>| {
+        let mut place = json!({"machine": "vps", "root": "/r", "dir": null, "written": true, "error": null,
+            "before": {"mudou": "1", "saiu": "1", "igual": "1"}, "after": {"mudou": "v2", "saiu": "v2", "igual": "1", "nova": "v2"}});
+        if let Some(retired) = retired {
+            place["retired"] = retired;
+        }
+        let dir = paths.runs().join(run_id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = json!({"run_id": run_id, "project": "git:a", "at": "2026-12-01T03:00:00Z", "cost_usd": 0.5, "places": [place]});
+        std::fs::write(dir.join("a.json"), record.to_string()).unwrap();
+    };
+    // A criada e arquivada na mesma rodada segue como nova: o dono nunca a teve em vigor.
+    write("20261201-030000-0002", Some(json!(["saiu", "nova"])));
+    // Registro de antes do campo: a que saiu continua contada como mudada.
+    write("20261201-030000-0001", None);
+    let notes: Vec<RunNotes> = run_summaries(&paths, 0, false).unwrap().into_iter().map(|run| run.notes).collect();
+    assert_eq!(notes, [RunNotes { new: 1, changed: 1, removed: 1 }, RunNotes { new: 1, changed: 2, removed: 0 }]);
 }
 
 #[test]
