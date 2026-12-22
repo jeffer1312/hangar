@@ -132,6 +132,11 @@ fn close(home: &Path, sid: &str) -> io::Result<bool> {
     update(home, |store| { let (ask, check) = (store.asks.remove(sid), store.checks.remove(sid)); ask.is_some() || check.is_some() })
 }
 
+/// Fecha só o pedido aberto em `at`: o que a sessão abriu depois dele segue de pé.
+fn close_at(home: &Path, sid: &str, at: f64) -> io::Result<bool> {
+    update(home, |store| store.asks.get(sid).is_some_and(|ask| ask.at == at) && store.asks.remove(sid).is_some())
+}
+
 fn close_named(home: &Path, name: &str) -> io::Result<bool> {
     update(home, |store| {
         let before = store.asks.len() + store.checks.len();
@@ -365,7 +370,7 @@ pub(crate) async fn settle_ask(st: &AppState, row: &SessionRow) -> bool {
     let mut person = read_stop(row, HISTORY_LIMIT).await.and_then(|stop| stop.person_at);
     if person.is_none() { person = read_stop(row, PERSON_LIMIT).await.and_then(|stop| stop.person_at); }
     if person.is_none_or(|person| person <= at) { return false; }
-    let closed = stored(st, &row.name, move |home| close(home, &sid)).await == Some(true);
+    let closed = stored(st, &row.name, move |home| close_at(home, &sid, at)).await == Some(true);
     if closed { st.list.invalidate(); }
     closed
 }
@@ -511,6 +516,7 @@ mod tests {
         assert!(open(home.path(), "sid", "coord", "Aprova as telas?", 10.0).unwrap());
         assert!(!open(home.path(), "sid", "coord", "Aprova as telas e o tour?", 20.0).unwrap(), "um aviso por pendência");
         assert_eq!(read(home.path()).unwrap().asks["sid"], Ask { name: "coord".into(), reason: "Aprova as telas e o tour?".into(), at: 10.0, pushed: false });
+        assert!(!close_at(home.path(), "sid", 5.0).unwrap(), "a resposta a um pedido anterior não fecha este");
         assert!(claim_push(home.path(), "sid").unwrap().is_some());
         assert!(claim_push(home.path(), "sid").unwrap().is_none(), "um aviso no celular por pedido");
         assert!(close_named(home.path(), "coord").unwrap());

@@ -633,7 +633,7 @@ async fn handle_notify_owner(st: &Arc<AppState>, name: &str, req: Request) -> Re
     match reveal_session(st, name, key, reason.clone(), true, "notify_owner").await {
         Ok(revealed) => json_response(
             StatusCode::OK,
-            json!({"ok": true, "session": name, "revealed": revealed, "reason": reason}),
+            json!({"ok": true, "session": name, "revealed": revealed, "reason": reason, "owner_view": crate::presence::owner_view(name).as_str()}),
         ),
         Err(code) => refuse(
             StatusCode::INTERNAL_SERVER_ERROR,
