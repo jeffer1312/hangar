@@ -185,7 +185,7 @@ mod tests {
         let cheap = Verdict { cost_a: Some(24.), cost_b: Some(12.), ..tie.clone() };
         assert_eq!(line(&run(RunState::Done, Some(cheap))).2, "95,3% e 93,1% · GPT 6.2 Sol custou metade");
         let win = Verdict { kind: VerdictKind::Win, ..tie };
-        assert_eq!(line(&run(RunState::Done, Some(win))), ("Opus 5.5 fez melhor".into(), Tone::Good, "95,3% e 93,1%".into()));
+        assert_eq!(line(&run(RunState::Done, Some(win))), ("Opus 5.5 foi melhor".into(), Tone::Good, "95,3% e 93,1%".into()));
         let mut alone = run(RunState::Done, None);
         alone.competitors.pop();
         assert_eq!(line(&alone), ("70,3%".into(), Tone::Quiet, "rodou sozinho, sem comparação".into()));

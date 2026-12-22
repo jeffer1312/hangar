@@ -217,7 +217,7 @@ pub const SERVER_CODES: &[&str] = &[
     "machine_move_unknown", "machine_move_unknown_machine", "machine_move_worktree_location",
     "session_machine_move_busy", "session_moved",
     "bench_case_check_active", "bench_case_exists", "bench_case_last_test", "bench_case_not_checked",
-    "bench_case_run_unfinished", "bench_competitor_exists", "bench_competitor_ran", "bench_draft_conflict",
+    "bench_case_run_unfinished", "bench_competitor_exists", "bench_competitor_not_paused", "bench_competitor_ran", "bench_draft_conflict",
     "bench_env_conflict", "bench_estimate_refused", "bench_holdout_hidden", "bench_invalid_request", "bench_io_error",
     "bench_isolation_invalid", "bench_isolation_io", "bench_isolation_unavailable", "bench_not_found",
     "bench_owner_only", "bench_run_active", "bench_run_finished", "bench_run_not_active", "bench_run_not_found",
