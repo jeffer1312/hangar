@@ -154,11 +154,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   do ⋯ da lista. O visto do celular entra na lista `tips` (`mobile-tour:done|skipped`,
   `mobile-tour-version:N`, `mobile-tip:<id>`), sem campo novo no servidor; passo novo na visão geral sobe
   `MOBILE_OVERVIEW_VERSION` e leva `since`. `tips_off` vale para PC e celular. Recurso novo com peça própria
-  no Expo também ganha dica. O balão só aparece com a peça à vista, medida contra a camada do tour
-  (`tour/placement.ts`); tela fora de foco esconde as peças dela, o que a `Pagina` já faz
-  ([motivo](#balão-do-tour-no-expo-só-com-a-peça-à-vista-22122026)).
+  no Expo também ganha dica.
+  - Página que rola (`usePageScroll`, já dentro da `Pagina`) mostra as dicas dela numa sequência só, com "Pular dicas"; a espera
+    de 2 min vale entre páginas. Dicas em mais de uma aba ou tela: a página publica a ordem e a rota de cada uma (`publishTips`).
+  - O balão só aparece com a peça à vista; antes disso a tela não escurece. O lugar dele sai de `tour/placement.ts`
+    ([motivo](#balão-do-tour-no-expo-só-com-a-peça-à-vista-22122026)).
 - **Folha de escolha no Expo é `auto` sem `scrollable`, com `SheetScroll` para lista longa, e nunca abre outra folha por cima.**
   [Motivo](#folhas-de-custos-no-tamanho-do-conteúdo-22122026).
+- **Folha do Expo fecha com `open={false}` e só desmonta no `onDismiss`.** `{open && <Sheet open>}` deixa no iPhone uma foto parada
+  dela por cima da tela. [Motivo](#folha-do-app-só-desmonta-depois-de-sair-22122026).
 - **App iOS (`mobile/`)** — interface e desempenho. Medição e exemplos em
   [frontend.md](#app-ios-mobile-interface-e-desempenho-16102026).
   - A borda esquerda (0–20 pt) é o voltar do iOS: gaveta e arrasto próprio começam mais para dentro (`SessionsDrawer` `edgeStart`).
@@ -167,6 +171,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
   - Vibração só por `src/ui/haptics.ts` (iOS): seleção ao marcar, sucesso/erro no resultado; `toast.ok`/`toast.erro` já vibram.
   - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat e rota em `formSheet` usam cabeçalho local.
+  - Em `/config` toda página tem título na barra (vem do `settingsCatalog`), voltar só com a seta e a ação à direita
+    (`SettingsHeaderAction`); o corpo não repete o título. Raiz e grupos levam o servidor embaixo do título (`SettingsHeaderTitle`).
+  - Conteúdo que abre e fecha usa altura natural e anima só a opacidade: altura medida pode ficar em zero.
   - Conteúdo sob cabeçalho transparente: ScrollView com `contentInsetAdjustmentBehavior="automatic"` no iOS; o resto recua por `useHeaderHeight`.
   - Tamanho de texto vem de `theme.base.text.*`, mínimo 11 pt; `fontScaleGuard.test.ts` barra número solto.
   - Ícone Lucide novo ganha SF Symbol em `src/ui/sfSymbols.ts` quando houver um de mesmo sentido.
@@ -823,6 +830,11 @@ padrão nem nos 1040 px do Assistente. Até 1280 px de janela os Ajustes vão pa
 funciona" para 2 × 2; até 900 px, 1 coluna (`page_kit::grid_columns`). O topo, os números da semana, o
 interruptor, o "Salvo", segurar para apagar e o aviso no pé são as mesmas peças do Assistente, num módulo comum
 (`settings/page_kit.rs`), para as duas páginas não se afastarem.
+
+Superado em 22/12/2026 na parte dos Ajustes em três colunas: a página virou cinco abas, no mock aprovado pelo dono, com
+Notas em primeiro lugar por ser o que mais se abre: Notas (explorador, trazer e levar, pasta dos arquivos), Sonho
+(noites, sugestões, atividade e quando sonha), Projetos (quem sonha e quem paga), Gasto e Ajustes (quem anota, a busca e as
+máquinas). Link, novidade e resultado da busca abrem a aba do cartão que pedem (`memory_page/tabs.rs`).
 
 ## Configurações do nativo: painel de vidro unificado (29/11/2026)
 
@@ -2314,7 +2326,7 @@ Decisão:
 - **Caso.** Em Custos, o balão aparecia longe da peça ou fora da tela. As abas nativas ficam todas montadas e a tela
   de baixo da pilha também, então peças escondidas se registravam; a peça abaixo da dobra recebia balão assim mesmo; peça
   mais alta que a tela jogava o balão para fora; e só a lista de sessões avisava a rolagem.
-- **Regra.** `Pagina` esconde as peças sem foco (`TourHidden`) e avisa a rolagem. `tour/placement.ts` recorta a peça à
+- **Regra.** `Pagina` esconde as peças sem foco (`TourHidden`) e leva a página até a peça (`usePageScroll`). `tour/placement.ts` recorta a peça à
   área visível e escolhe embaixo, em cima ou sobre ela, sempre dentro da tela. A medida desconta a origem da camada, que no
   Android não começa no mesmo ponto da janela.
 

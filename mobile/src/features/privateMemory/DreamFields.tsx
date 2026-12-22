@@ -1,0 +1,48 @@
+import { parseDreamCap, putDreamConfig, validDreamHour, type DreamConfig, type DreamConfigPatch, type DreamStatus } from '@hangar/core';
+import type { ReactNode } from 'react';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { toast } from '../../ui/Toast';
+import type { Dream } from '../dream/useDream';
+import { InputSheet, useSheet } from './MemorySheets';
+import { StateRow } from './pageParts';
+
+type Field = 'hour' | 'project_cap_usd' | 'month_cap_usd' | 'api_key';
+
+/** Conteúdo que depende do Sonho lido: enquanto carrega, ou se falhou, a linha de estado no lugar. */
+export function DreamReady({ d, children }: { d: Dream; children: (config: DreamConfig, status: DreamStatus) => ReactNode }) {
+  if (d.config && d.status) return <>{children(d.config, d.status)}</>;
+  return d.error ? <StateRow error text={d.error} retryLabel={m.lista_tentar_novamente()} onRetry={() => void d.reload()} />
+    : <StateRow text={m.comum_carregando()} />;
+}
+
+/** Os campos do Sonho que se digitam (horário, tetos, chave): `show` abre a folha do campo, `sheet` é ela. */
+export function useDreamFields(d: Dream) {
+  const field = useSheet<Field>();
+  const { dreamer, config } = d;
+  const put = (patch: DreamConfigPatch) => (dreamer ? d.act(() => putDreamConfig(dreamer, patch)) : Promise.resolve(false));
+  const save = (name: Field, text: string): Promise<boolean> | boolean => {
+    if (name === 'hour') {
+      if (!validDreamHour(text.trim())) { toast.erro(m.dream_invalid_hour()); return false; }
+      return put({ hour: text.trim() });
+    }
+    if (name === 'api_key') return text.trim() ? put({ api_key: text.trim() }) : true;
+    const value = parseDreamCap(text);
+    // Só o teto do mês aceita vazio (sem teto).
+    if (value === undefined || (value === null && name === 'project_cap_usd')) { toast.erro(m.dream_invalid_cap()); return false; }
+    return put(value !== null && name === 'project_cap_usd' ? { project_cap_usd: value } : { month_cap_usd: value });
+  };
+  const name = field.value;
+  if (!name || !config) return { put, show: field.show, sheet: null };
+  const title: Record<Field, string> = {
+    hour: m.dream_hour(), project_cap_usd: m.mobile_memory_dream_project_cap(), month_cap_usd: m.mobile_memory_dream_month_cap(), api_key: m.dream_key(),
+  };
+  const value: Record<Field, string> = {
+    hour: config.hour, project_cap_usd: String(config.project_cap_usd), month_cap_usd: config.month_cap_usd === null ? '' : String(config.month_cap_usd), api_key: '',
+  };
+  const sheet = <InputSheet open={field.open} onClose={field.close} onGone={field.gone} title={title[name]}
+    hint={name === 'month_cap_usd' ? m.dream_month_cap_hint() : name === 'api_key' ? m.dream_key_hint() : undefined}
+    value={value[name]} placeholder={name === 'api_key' ? config.api_key || undefined : name === 'hour' ? '01:00' : undefined}
+    secure={name === 'api_key'} keyboardType={name === 'hour' ? 'numbers-and-punctuation' : name === 'api_key' ? 'default' : 'decimal-pad'}
+    onSave={(text) => save(name, text)} />;
+  return { put, show: field.show, sheet };
+}

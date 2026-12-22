@@ -47,7 +47,7 @@ vi.mock('expo-router', async () => {
   return { Stack: { Screen: ({ options }: { options: { headerRight?: () => ReactNode } }) => options.headerRight?.() ?? null }, useFocusEffect: (cb: () => void | (() => void)) => { useEffect(() => cb(), [cb]); },
     useRouter: () => router, usePathname: () => calls.pathname, useLocalSearchParams: () => useSyncExternalStore(subscribe, () => calls.params) };
 });
-vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true, useHeaderHeight: () => 0 }));
+vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => true) }));
 vi.mock('react-native', async (original) => {
   const rn = await original<typeof import('react-native')>();

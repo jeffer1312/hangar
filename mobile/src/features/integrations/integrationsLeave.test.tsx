@@ -34,7 +34,7 @@ vi.mock('react-native', async (original) => {
   };
 });
 vi.mock('expo-router', () => ({ Stack: { Screen: () => null } }));
-vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true, useHeaderHeight: () => 0 }));
+vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('expo-linking', () => ({ openURL: vi.fn(async () => true) }));
 vi.mock('../../stores/oauthPending', () => ({ rememberPendingOAuth: vi.fn(), onOAuthFinished: () => () => {} }));
 vi.mock('../config/Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));

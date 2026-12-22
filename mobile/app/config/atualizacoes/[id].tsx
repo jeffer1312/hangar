@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { Text, View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { mkMarkdownStyle } from '../../../src/chat/AssistantBubble';
 import { Pagina } from '../../../src/features/config/Pagina';
@@ -30,14 +30,12 @@ export default function NewsPage() {
   const video = newsVideo(item?.video);
   const Animation = video ? null : animationFor(item?.animation ?? null);
   const tryIt = item?.try_it ?? (video ? m.update_news_video_try_tap() : null);
-  const back = <Stack.Screen options={{ headerBackTitle: m.updates_history_title() }} />;
 
-  if (state.status !== 'ok') return <Pagina>{back}<DocStatus state={state} onRetry={retry} /></Pagina>;
-  if (!item) return <Pagina>{back}<EmptyText text={m.updates_history_not_found()} /></Pagina>;
+  if (state.status !== 'ok') return <Pagina><DocStatus state={state} onRetry={retry} /></Pagina>;
+  if (!item) return <Pagina><EmptyText text={m.updates_history_not_found()} /></Pagina>;
   return (
     <ScrollWatch.Provider value={watch.value}>
     <Pagina onScroll={watch.onScroll}>
-      {back}
       <View style={styles.top}>
         <Text selectable style={[styles.date, { color: c.muted }]}>{dayLabel(item.date, true)}</Text>
         <View style={styles.titleLine}>

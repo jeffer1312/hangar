@@ -1,4 +1,4 @@
-//! "O que ela guardou": de onde ver à esquerda (as camadas, a empresa e os projetos), as notas do lugar no meio e a nota
+//! O explorador da aba Notas: de onde ver à esquerda (os projetos, as camadas e a empresa), as notas do lugar no meio e a nota
 //! aberta à direita. Tudo pelas rotas do dono, sem sessão: `/api/memory/places`, `/api/memory/place` e `/api/memory/team`.
 use super::*;
 use super::super::page_kit::{HoldState, grid_columns};
@@ -256,10 +256,12 @@ impl Hangar {
             MemoryLayer::Project => Wanted::Project { id: project, cwd },
         };
         self.settings_ui.memory_page.explorer.wanted = Some((wanted, id));
+        self.settings_ui.memory_page.tab = MemoryTab::Notes;
         self.open_settings(Page::Memory, window, cx);
     }
 
-    pub(super) fn render_memory_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// Os lugares e os campos, com qualquer aba aberta: a contagem das abas, os Projetos e os Ajustes leem os mesmos lugares.
+    pub(super) fn prepare_memory_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ex = &mut self.settings_ui.memory_page.explorer;
         // Outra conexão é outro servidor: os projetos, a nota aberta e o que esperava resposta eram do anterior.
         if ex.places_for.is_some_and(|seen| seen != self.connection) {
@@ -268,6 +270,9 @@ impl Hangar {
         }
         self.memory_explorer_inputs(window, cx);
         if self.settings_ui.memory_page.explorer.places_for != Some(self.connection) && self.api.is_some() { self.load_memory_places(cx); }
+    }
+
+    pub(super) fn render_memory_explorer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let viewport = window.viewport_size();
         let columns = grid_columns(f32::from(viewport.width));
         let tall = f32::from(viewport.height);
@@ -297,20 +302,15 @@ impl Hangar {
         let grow = |mut el: Div, by: f32| { el.style().flex_grow = Some(by); el.style().flex_basis = Some(relative(0.).into()); el.min_w_0() };
         let panes = match columns {
             3 => div().flex().h(px(pane_h.top))
-                .child(places.w(px(260.)).flex_shrink_0())
-                .child(grow(notes, 1.15).border_l_1().border_color(line))
+                .child(places.w(px(236.)).flex_shrink_0())
+                .child(grow(notes, 1.1).border_l_1().border_color(line))
                 .child(grow(detail, 1.).border_l_1().border_color(line)),
             2 => div().flex().flex_col()
                 .child(div().flex().h(px(pane_h.top)).child(places.w(px(230.)).flex_shrink_0()).child(notes.flex_1().min_w_0().border_l_1().border_color(line)))
                 .child(detail.border_t_1().border_color(line)),
             _ => div().flex().flex_col().child(places).child(notes.h(px(pane_h.top)).border_t_1().border_color(line)).child(detail.border_t_1().border_color(line)),
         };
-        div().flex().flex_col().min_w_0()
-            .child(div().mx(px(2.)).mb(px(12.)).flex().flex_wrap().items_baseline().gap_x(px(12.))
-                .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("memory_page_kept_title")))
-                .child(div().text_size(px(13.)).text_color(theme::muted()).child(tr("memory_page_kept_hint"))))
-            .child(panes.w_full().min_w_0().rounded(px(16.)).overflow_hidden().border_1().border_color(line)
-                .bg(theme::settings_card()).shadow(theme::card_shadow()))
+        super::parts::panel().child(panes.w_full().min_w_0())
     }
 
     /// Os campos nascem com a janela; a caixa "Ensinar algo" se limpa aqui depois de guardar.

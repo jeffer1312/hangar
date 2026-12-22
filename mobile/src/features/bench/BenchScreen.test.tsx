@@ -13,11 +13,11 @@ import { BenchRoute } from './BenchScreen';
 const nav = vi.hoisted(() => ({ params: {} as Record<string, string>, push: vi.fn(), title: '' }));
 const live = vi.hoisted(() => ({ byServerRecord: {} as Record<string, object[]>, retain: () => () => {} }));
 vi.mock('expo-router', () => ({
-  useLocalSearchParams: () => nav.params, useRouter: () => nav,
+  useLocalSearchParams: () => nav.params, useRouter: () => nav, useIsFocused: () => true,
   useFocusEffect: (effect: () => void) => useEffect(effect, [effect]),
   Stack: { Screen: ({ options }: { options: { title: string } }) => { nav.title = options.title; return null; } },
 }));
-vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true, useHeaderHeight: () => 0 }));
+vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('expo-secure-store', () => ({ setItemAsync: vi.fn().mockResolvedValue(undefined), getItemAsync: vi.fn().mockResolvedValue(null) }));
 vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode }) => createElement('main', null, children) }));
 vi.mock('../../stores/sessions', () => ({ useSessions: Object.assign((pick: (s: typeof live) => unknown) => pick(live), { getState: () => live }) }));

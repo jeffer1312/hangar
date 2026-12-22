@@ -218,12 +218,13 @@ export function dreamNotesText(notes: DreamProjectProgress['notes']): string {
 const isActive = (s: DreamProjectStage) => s === 'reading' || s === 'analyzing' || s === 'organizing' || s === 'writing';
 /** Projetos que contam na rodada (o pulado por falta de conversa nova sai do "N de M"). */
 const counted = (p: DreamProgress) => p.projects.filter((x) => x.status !== 'skipped');
-/** Linha de cima do bloco enquanto sonha: "projeto N de M" e o que o projeto atual está fazendo. */
-export function dreamProgressLines(p: DreamProgress): { title: string; detail: string; fraction: number } {
+/** Bloco enquanto sonha: em que projeto está (`n` de `total`), o nome dele (`null` entre um e outro) e o que está fazendo. */
+export function dreamProgressLines(p: DreamProgress): { n: number; total: number; project: string | null; detail: string; fraction: number } {
   const list = counted(p);
   const current = p.current === null ? null : p.projects[p.current] ?? null;
   const at = current ? list.indexOf(current) : -1;
   const done = list.filter((x) => !isActive(x.status) && x.status !== 'queued').length;
+  const total = Math.max(list.length, 1);
   const name = current ? (current.id === DREAM_USER_PROJECT ? m.dream_progress_user() : current.name) : '';
   const detail = !current ? ''
     : current.status === 'reading' ? m.dream_progress_reading({ project: name })
@@ -233,7 +234,9 @@ export function dreamProgressLines(p: DreamProgress): { title: string; detail: s
   // Barra: projetos acabados mais a fração das chamadas do atual.
   const share = current && current.calls_total ? current.calls_done / current.calls_total : 0;
   return {
-    title: m.dream_progress_running({ n: at < 0 ? Math.min(done + 1, Math.max(list.length, 1)) : at + 1, total: Math.max(list.length, 1) }),
+    n: at < 0 ? Math.min(done + 1, total) : at + 1,
+    total,
+    project: current && name,
     detail,
     fraction: list.length ? Math.min(1, (done + (current && isActive(current.status) ? share : 0)) / list.length) : 0,
   };

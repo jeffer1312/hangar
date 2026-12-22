@@ -12,15 +12,15 @@ export interface PageAction {
   danger?: boolean;
 }
 
-/** Topo das páginas (page_top do Rust): título, a linha que explica e as pílulas de ação embaixo. */
-export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: string; actions?: PageAction[] }) {
+/** Topo do corpo da página: a linha que explica e as pílulas de ação. `title` só onde a barra não mostra o mesmo nome. */
+export function PageHeader({ title, subtitle, actions }: { title?: string; subtitle?: string; actions?: PageAction[] }) {
   const c = useSettingsColors();
   return (
     <View style={styles.top}>
-      <View>
-        <Text style={[styles.title, { color: c.text }]} accessibilityRole="header">{title}</Text>
+      {title || subtitle ? <View style={styles.texts}>
+        {title ? <Text style={[styles.title, { color: c.text }]} accessibilityRole="header">{title}</Text> : null}
         {subtitle ? <Text style={[styles.subtitle, { color: c.muted }]}>{subtitle}</Text> : null}
-      </View>
+      </View> : null}
       {actions?.length ? (
         <View style={styles.pills}>
           {actions.map((a) => <Pill key={a.label} {...a} />)}
@@ -53,7 +53,8 @@ export function Pill({ label, icon, onPress, disabled = false, danger = false }:
 const styles = StyleSheet.create((theme) => ({
   top: { gap: theme.base.space[3], paddingHorizontal: theme.base.space[1] },
   title: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold },
-  subtitle: { marginTop: theme.base.space[1.5], fontSize: theme.base.text.sm, lineHeight: 20 },
+  texts: { gap: theme.base.space[1.5] },
+  subtitle: { fontSize: theme.base.text.sm, lineHeight: 20 },
   pills: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[2] },
   pill: {
     flexDirection: 'row',

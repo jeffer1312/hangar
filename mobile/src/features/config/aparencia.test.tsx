@@ -18,7 +18,7 @@ vi.mock('../../stores/prefs', () => ({ prefs: {
   getNumber: () => undefined,
   set: (key: string, value: string | boolean) => memory.set(key, value),
 } }));
-vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true, useHeaderHeight: () => 44 }));
+vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 44 }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('expo-image-picker', () => ({}));
 vi.mock('expo-document-picker', () => ({}));

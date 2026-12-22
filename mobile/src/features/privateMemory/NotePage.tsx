@@ -70,7 +70,7 @@ export function NotePage({ place, id, name, dir, team, serverId }: { place: Memo
 
   if (load.kind !== 'ok') {
     return <Pagina>
-      <Stack.Screen options={{ title: '' }} />
+      <Stack.Screen options={{ title: name }} />
       {!server && serverId ? <StateRow error text={m.chat_servidor_removido()} />
         : load.kind === 'loading' ? <StateRow text={m.comum_carregando()} />
         : <StateRow error text={load.text} retryLabel={m.lista_tentar_novamente()} onRetry={() => void read()} />}
@@ -114,7 +114,7 @@ export function NotePage({ place, id, name, dir, team, serverId }: { place: Memo
 
   return (
     <Pagina>
-      <Stack.Screen options={{ title: '' }} />
+      <Stack.Screen options={{ title: name }} />
       <View style={styles.head}>
         <View style={styles.tags}>
           <Tag text={tag.text} tone={tag.tone} />

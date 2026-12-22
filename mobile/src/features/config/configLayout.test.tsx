@@ -3,6 +3,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import ConfigLayout from '../../../app/config/_layout';
+import { DEVICE_PAGES, SERVER_PAGES } from './settingsCatalog';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -46,10 +47,25 @@ it('Voz tem título na barra e mantém o voltar das configurações', async () =
     expect(view.container.querySelector('[data-route="voice"]')?.getAttribute('data-title')).toBe(m.native_settings_page_voice());
     expect(view.container.querySelector('[data-route="index"]')?.getAttribute('data-title')).toBe(m.config_modal_titulo());
     expect(view.container.querySelector('[data-route="group/[id]"]')).not.toBeNull();
-    expect(view.container.querySelector('[data-route="voice"]')?.getAttribute('data-back-display')).toBe('default');
+    expect(view.container.querySelector('[data-route="voice"]')?.getAttribute('data-back-display')).toBe('minimal');
     expect(view.back('voice')).toBeNull();
     await act(async () => view.back('index')!.click());
     expect(router.back).toHaveBeenCalledOnce();
+  } finally {
+    await view.unmount();
+  }
+});
+
+it('toda página do catálogo tem o próprio nome na barra', async () => {
+  const view = await render('index');
+  try {
+    const pages = [...DEVICE_PAGES, ...SERVER_PAGES].filter((page) => page.route.startsWith('/config/'));
+    expect(pages.length).toBeGreaterThan(0);
+    for (const page of pages) {
+      const name = page.route.slice('/config/'.length);
+      const route = view.container.querySelector(`[data-route="${name}"], [data-route="${name}/index"]`);
+      expect(route?.getAttribute('data-title'), page.route).toBe(page.title());
+    }
   } finally {
     await view.unmount();
   }

@@ -26,7 +26,7 @@ vi.mock('react-native-unistyles', async original => {
     return { ...value, theme: new Proxy(value.theme, {}) };
   } };
 });
-vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true, useHeaderHeight: () => 64 }));
+vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 64 }));
 vi.mock('react-native', async original => {
   const actual = await original<typeof import('react-native')>();
   return { ...actual, Platform: { ...actual.Platform, get OS() { return boundary.os; } },

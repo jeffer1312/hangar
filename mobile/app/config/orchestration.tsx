@@ -213,7 +213,6 @@ export default function OrchestrationPage() {
 
   const header = (
     <PageHeader
-      title={m.native_settings_page_orchestration()}
       subtitle={m.native_orchestration_intro()}
       actions={server ? [{ icon: 'RefreshCw', label: m.native_orchestration_reload(), onPress: () => load() }] : undefined}
     />
