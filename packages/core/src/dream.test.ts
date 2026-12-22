@@ -164,6 +164,10 @@ it('classifica só os arquivos que mudaram, em ordem', () => {
     { file: 'a.md', kind: 'removed' }, { file: 'b.md', kind: 'changed' }, { file: 'd.md', kind: 'added' },
   ]);
   expect(dreamFileChanges({}, {})).toEqual([]);
+  // A arquivada segue gravada com outro texto; a criada e arquivada na mesma rodada é nova.
+  expect(dreamFileChanges({ a: '1', b: '1' }, { a: '2', b: '2', c: '1' }, ['b', 'c'])).toEqual([
+    { file: 'a', kind: 'changed' }, { file: 'b', kind: 'archived' }, { file: 'c', kind: 'added' },
+  ]);
 });
 
 it('mostra até oito recusas da rodada e conta o resto', () => {

@@ -46,7 +46,8 @@ pub enum ConsolidationAction {
         title: String,
         body: String,
     },
-    /// Mescla notas duplicadas em `keep_id` e marca `absorb_ids` como superadas.
+    /// Mescla notas duplicadas em `keep_id` e marca `absorb_ids` como superadas; sem nenhuma, enxuga só a
+    /// `keep_id`.
     Merge {
         keep_id: String,
         absorb_ids: Vec<String>,
@@ -110,6 +111,7 @@ pub struct Dropped {
     pub label: String,
     pub ids: Vec<String>,
     pub reason: &'static str,
+    finding: bool,
 }
 
 /// Item aceito: as linhas dele na síntese e a ação, quando há. Sem texto, não mudou nem sugeriu nada.
@@ -119,6 +121,7 @@ struct Item {
     ids: Vec<String>,
     text: String,
     action: Option<ConsolidationAction>,
+    finding: bool,
 }
 
 const OVER_LIMIT: &str = "acima do teto";
@@ -132,6 +135,7 @@ const BAD_TEXT: &str = "texto vazio, longo demais ou com caractere recusado";
 const BAD_COUNT: &str = "quantidade de notas fora do limite";
 const REPEATED: &str = "cita a mesma nota duas vezes";
 const RETIRED: &str = "a nota já saiu por outra ação da resposta";
+const REWRITTEN: &str = "outra ação da resposta já reescreveu a nota";
 const CYCLE: &str = "fecharia um ciclo de substituições";
 const CHANGED: &str = "a nota mudou ou ficou indisponível durante a revisão";
 const LAYER_CLOSED: &str = "a camada de destino não abriu";
@@ -216,10 +220,29 @@ impl Analysis {
         });
     }
 
+    /// Tira o enxugamento de nota que outra ação da resposta já reescreveu: o corpo dele partiu da nota lida
+    /// e apagaria o que ela acabou de receber. `promoted_to` é o de [Self::drop_cycles].
+    pub fn drop_overwriting(&mut self, promoted_to: impl Fn(&str, &str) -> Option<String>) {
+        let mut rewritten: BTreeSet<String> = BTreeSet::new();
+        self.drop_items(|item| {
+            match item.action.as_ref()? {
+                ConsolidationAction::Merge { keep_id, absorb_ids, .. } => {
+                    let first = rewritten.insert(keep_id.clone());
+                    return (absorb_ids.is_empty() && !first).then_some(REWRITTEN);
+                }
+                ConsolidationAction::Promote { target_kind, topic, title, .. } => {
+                    rewritten.extend(promoted_to(target_kind, if topic.is_empty() { title } else { topic }));
+                }
+                _ => {}
+            }
+            None
+        });
+    }
+
     fn drop_items(&mut self, mut refuse: impl FnMut(&Item) -> Option<&'static str>) {
         for item in std::mem::take(&mut self.items) {
             match refuse(&item) {
-                Some(reason) => self.dropped.push(Dropped { label: item.label, ids: item.ids, reason }),
+                Some(reason) => self.dropped.push(Dropped { label: item.label, ids: item.ids, reason, finding: item.finding }),
                 None => self.items.push(item),
             }
         }
@@ -237,13 +260,17 @@ impl Analysis {
         lines.extend(self.dropped.iter().filter(|d| d.reason != OVER_LIMIT).map(|d| format!("- {}", d.text())));
         self.summary_markdown = lines.join("\n");
         self.actions = self.items.iter().filter_map(|i| i.action.clone()).collect();
-        // A nota que só o descartado cita não foi revista: o cursor e a faxina não passam por ela.
-        let kept: BTreeSet<&String> = self.items.iter().filter(|i| !i.text.is_empty()).flat_map(|i| &i.ids).collect();
+        // A nota que só o descartado cita não foi revista: o cursor e a faxina não passam por ela. O achado
+        // aceito não vale no lugar da ação descartada, porque não muda a nota.
+        let shown = || self.items.iter().filter(|i| !i.text.is_empty());
+        let kept: BTreeSet<&String> = shown().flat_map(|i| &i.ids).collect();
+        let acted: BTreeSet<&String> = shown().filter(|i| !i.finding).flat_map(|i| &i.ids).collect();
         self.cut = self
             .dropped
             .iter()
-            .flat_map(|d| &d.ids)
-            .filter(|id| !kept.contains(id))
+            .flat_map(|d| d.ids.iter().map(move |id| (d.finding, id)))
+            .filter(|(finding, id)| !(if *finding { &kept } else { &acted }).contains(id))
+            .map(|(_, id)| id)
             .chain(&self.changed)
             .cloned()
             .collect();
@@ -274,10 +301,10 @@ Critérios:
 - Andamento (PR aberto ou mesclado, commit feito, tarefa concluída, correção ou resposta pendente, espera por alguém, estado de checkout, validação ou CI, pedido enviado): `retire`, porque não ensina nada a uma sessão futura.
 - Vencida (a nota se declara vencida, obsoleta ou substituída, no título ou no corpo, ou descreve um estado que outra nota do acervo mostra ter mudado): `supersede` quando a nota que vale no lugar dela está no acervo, `retire` quando não há nenhuma. O que uma nota diz sobre validade só conta para ela mesma, nunca para outra.
 - Registro de tarefa ou incidente encerrado, sem regra, causa, solução ou armadilha que sirva de novo: `retire`.
-- Estado velho misturado com regra útil: fique só com a regra. Nota de `inbox`: `promote` com a regra no `body` (a original sai sozinha). Outra nota do acervo sobre o mesmo assunto: `merge` das duas, com o `body` só do que ainda vale. Sem nenhuma dessas saídas, deixe a nota e relate em `outdated` o trecho que venceu.
+- Estado velho misturado com regra útil (commits, MR, build, pendência, linha de código que mudou, espera por alguém, dentro de uma nota que também ensina algo): enxugue. Outra nota do acervo sobre o mesmo assunto: `merge` das duas. Nenhuma: `merge` com a própria nota em `keep_id` e `absorb_ids` vazio, reescrevendo só ela. Nota de `inbox`: `promote`. Nos três, o `body` leva inteiro o que ainda vale (regra, causa, solução, contrato, comando, caminho, armadilha, com os valores exatos) e corta só o andamento encerrado e o trecho que as notas mostram vencido. Não resuma o que vale nem acrescente fato novo. Só enxugue quando boa parte da nota (um terço ou mais) é andamento encerrado ou trecho vencido. Regra, decisão ou referência que já está limpa fica como está: data, exemplo e motivo que explicam a regra não são andamento, e encurtar por estilo não é limpeza.
 - Regra ou preferência do usuário que vale em qualquer projeto, já escrita como regra curta, sem histórico, datas nem relato de incidente (nota assim fica no projeto): `elevate` para `pessoal`. Se o catálogo das camadas já tem nota equivalente, não eleve outra cópia: use `supersede` com o ID qualificado dela em `new_id`.
 - Preserve decisão, regra do usuário, solução, armadilha técnica e referência ainda úteis: ser antiga não torna a nota vencida. Na dúvida entre apagar conhecimento e deixar, deixe e relate.
-- O achado `outdated` fica para a dúvida real que só o dono resolve, nunca no lugar de uma ação que você já pode tomar.
+- Antes de escrever um achado `outdated`, veja se a própria nota dá para enxugar ou aposentar. O achado fica para a dúvida real que só o dono resolve.
 Quantidade de notas em `ids`: de 1 a 8 em `conflict`, `outdated` e `decision` (uma nota pode estar vencida sozinha); de 2 a 8 em `duplicate` e `link`.
 Use `updated_at` para saber qual afirmação é a mais recente numa contradição, e `links`/`backlinks` para achar páginas órfãs (sem conexões) e ligá-las a decisões, soluções ou notas relacionadas, sem repetir link existente."#
     };
@@ -295,7 +322,7 @@ Responda SOMENTE com um objeto JSON válido (sem texto fora do JSON) no formato:
 Onde:
 - `actions` (até 32 ações concretas de consolidação/lint, ou [] se nada precisar ser alterado):
   - `{"op":"promote","source_id":"inbox/... ou sessions/...","target_kind":"decision|solution|note","topic":"slug-curto","title":"Título claro","body":"Texto consolidado em Markdown"}` — classifica nota crua de `inbox` ou extrai conhecimento durável de um resumo de sessão.
-  - `{"op":"merge","keep_id":"id-mantido","absorb_ids":["id-duplicado"],"title":"Título consolidado","body":"Conteúdo completo mesclando as notas"}` — mescla duplicatas ou notas do mesmo assunto, de 1 a 6 IDs em `absorb_ids` (nunca colocar nota `pinned: true` em `absorb_ids`; nota com `truncated: true` veio cortada e não serve de `keep_id`).
+  - `{"op":"merge","keep_id":"id-mantido","absorb_ids":["id-duplicado"],"title":"Título consolidado","body":"Conteúdo completo mesclando as notas"}` — mescla duplicatas ou notas do mesmo assunto, de 0 a 6 IDs em `absorb_ids`; vazio (`[]`), enxuga só a nota de `keep_id` (nunca colocar nota `pinned: true` em `absorb_ids`; nota com `truncated: true` veio cortada e não serve de `keep_id`).
   - `{"op":"supersede","old_id":"id-antigo","new_id":"id-novo","reason":"Motivo curto"}` — marca nota obsoleta ou contraditada pela mais recente (`updated_at`) como superada (nunca colocar nota `pinned: true` em `old_id`).
   - `{"op":"link","from_id":"id-origem","to_id":"id-destino","reason":"Motivo curto"}` — conecta páginas órfãs ou notas relacionadas ainda sem link.
   - `{"op":"elevate","id":"id-do-projeto","layer":"pessoal|conhecimento","topic":"tema"}` — leva para a camada a nota que não é só deste projeto: preferência ou regra do usuário vai para `pessoal`; referência reutilizável vai para `conhecimento`, com `topic` obrigatório (slug curto como `rust`, `kubectl` ou `geral`). A original sai superada com link para a nova.
@@ -318,7 +345,7 @@ Responda SOMENTE com um objeto JSON válido (sem markdown nem texto fora do JSON
 {"actions":[...],"findings":[...]}
 Regras de `actions` (0 a 32 itens):
 - `{"op":"promote","source_id":"...","target_kind":"decision|solution|note","topic":"slug-curto","title":"Título","body":"Conteúdo Markdown completo"}` — promove nota de `inbox` ou extrai fato/decisão/solução durável de resumo em `sessions`.
-- `{"op":"merge","keep_id":"...","absorb_ids":["..."],"title":"Título","body":"Conteúdo completo mesclado"}` — mescla duplicatas ou notas do mesmo assunto, de 1 a 6 IDs em `absorb_ids` (nota com `truncated: true` veio cortada e não serve de `keep_id`).
+- `{"op":"merge","keep_id":"...","absorb_ids":["..."],"title":"Título","body":"Conteúdo completo mesclado"}` — mescla duplicatas ou notas do mesmo assunto, de 0 a 6 IDs em `absorb_ids`; vazio (`[]`), enxuga só a nota de `keep_id` (nota com `truncated: true` veio cortada e não serve de `keep_id`).
 - `{"op":"supersede","old_id":"...","new_id":"...","reason":"Motivo curto"}` — marca nota claramente superada por outra mais recente (`updated_at`).
 - `{"op":"link","from_id":"...","to_id":"...","reason":"Motivo curto"}` — conecta páginas órfãs ou notas diretamente relacionadas.
 - `{"op":"elevate","id":"...","layer":"pessoal|conhecimento","topic":"tema"}` — leva para a camada a nota que não é só deste projeto: preferência ou regra do usuário vai para `pessoal`; referência reutilizável vai para `conhecimento`, com `topic` obrigatório (slug curto como `rust`, `kubectl` ou `geral`). A original sai superada com link para a nova.
@@ -414,15 +441,15 @@ pub fn parse_reply_with(
     for value in &actions {
         let (label, ids) = (action_label(value), cited(value));
         match checker.action(value) {
-            Ok((lines, action)) => analysis.items.push(Item { label, ids, text: lines.join("\n"), action }),
-            Err(reason) => analysis.dropped.push(Dropped { label, ids, reason }),
+            Ok((lines, action)) => analysis.items.push(Item { label, ids, text: lines.join("\n"), action, finding: false }),
+            Err(reason) => analysis.dropped.push(Dropped { label, ids, reason, finding: false }),
         }
     }
     for value in &findings {
         let (label, ids) = (finding_label(value), cited(value));
         match checker.finding(value) {
-            Ok(text) => analysis.items.push(Item { label, ids, text, action: None }),
-            Err(reason) => analysis.dropped.push(Dropped { label, ids, reason }),
+            Ok(text) => analysis.items.push(Item { label, ids, text, action: None, finding: true }),
+            Err(reason) => analysis.dropped.push(Dropped { label, ids, reason, finding: true }),
         }
     }
     let refused = analysis.dropped.len();
@@ -433,9 +460,9 @@ pub fn parse_reply_with(
             "nenhum item da resposta passou na conferência; motivo de {times} de {refused}: {reason}"
         ));
     }
-    let over = |label: String, value: &Value| Dropped { label, ids: cited(value), reason: OVER_LIMIT };
-    analysis.dropped.extend(over_actions.iter().map(|value| over(action_label(value), value)));
-    analysis.dropped.extend(over_findings.iter().map(|value| over(finding_label(value), value)));
+    let over = |label: String, value: &Value, finding: bool| Dropped { label, ids: cited(value), reason: OVER_LIMIT, finding };
+    analysis.dropped.extend(over_actions.iter().map(|value| over(action_label(value), value, false)));
+    analysis.dropped.extend(over_findings.iter().map(|value| over(finding_label(value), value, true)));
     analysis.settle();
     Ok(analysis)
 }
@@ -546,9 +573,11 @@ impl Checker<'_> {
                 body,
             } => {
                 let keep = self.note(&keep_id)?;
-                if absorb_ids.is_empty() || absorb_ids.len() > 6 {
+                if absorb_ids.len() > 6 {
                     return Err(BAD_COUNT);
                 }
+                // Pelo pedido, e não pelo que sobrar dele: a mesclagem de absorvidas barradas não vira enxugada.
+                let trims = absorb_ids.is_empty();
                 let (title, body) = clean_text(&title, &body, 24_000)?;
                 // Uma nota superada antes no mesmo lote voltaria a valer ao receber a mesclagem.
                 if self.retired.contains(&keep_id) {
@@ -569,7 +598,8 @@ impl Checker<'_> {
                     } else {
                         "nota cortada"
                     };
-                    lines.push(format!("- Repetição com {which} — {title} ({})", refs.join(", ")));
+                    let what = if trims { "Enxugamento sugerido de" } else { "Repetição com" };
+                    lines.push(format!("- {what} {which} — {title} ({})", refs.join(", ")));
                     return Ok((lines, None));
                 }
                 let mut clean_absorb: Vec<String> = Vec::new();
@@ -596,10 +626,11 @@ impl Checker<'_> {
                         clean_absorb.push(aid);
                     }
                 }
-                if clean_absorb.is_empty() {
+                if clean_absorb.is_empty() && !trims {
                     return Ok((lines, None));
                 }
-                lines.push(format!("- Mesclagem — {title} ({})", refs.join(", ")));
+                let what = if trims { "Enxugada" } else { "Mesclagem" };
+                lines.push(format!("- {what} — {title} ({})", refs.join(", ")));
                 Ok((lines, Some(ConsolidationAction::Merge { keep_id, absorb_ids: clean_absorb, title, body })))
             }
             ConsolidationAction::Supersede {
@@ -1447,6 +1478,74 @@ mod tests {
             assert_eq!(found(kind, min - 1), Some(BAD_COUNT), "{kind}");
             assert_eq!(found(kind, 9), Some(BAD_COUNT), "{kind}");
         }
+    }
+
+    #[test]
+    fn dream_private_a_merge_without_absorbed_notes_trims_only_the_kept_one() {
+        let mut sources = plain_notes(&["notes/a", "notes/b", "notes/fixada", "notes/cortada", "sessions/resumo"]);
+        sources.get_mut("notes/fixada").unwrap().pinned = true;
+        sources.get_mut("notes/cortada").unwrap().truncated = true;
+        sources.get_mut("sessions/resumo").unwrap().kind = "summary".into();
+        let parse = |actions: &str| parse_reply(&sources, &format!(r#"{{"actions":[{actions}],"findings":[]}}"#)).unwrap();
+        let merge = |keep: &str, absorb: &str| format!(r#"{{"op":"merge","keep_id":"{keep}","absorb_ids":[{absorb}],"title":"Regra","body":"Só a regra."}}"#);
+
+        let trimmed = parse(&merge("notes/a", ""));
+        assert!(matches!(&trimmed.actions[..], [ConsolidationAction::Merge { keep_id, absorb_ids, .. }] if keep_id == "notes/a" && absorb_ids.is_empty()));
+        assert_eq!(trimmed.summary_markdown, "- Enxugada — Regra ([notes/a](/notes/a.md) v1)");
+
+        for (id, which) in [("notes/fixada", "nota fixada"), ("notes/cortada", "nota cortada"), ("sessions/resumo", "resumo de sessão")] {
+            let kept = parse(&merge(id, ""));
+            assert!(kept.actions.is_empty(), "{id}");
+            assert!(kept.summary_markdown.starts_with(&format!("- Enxugamento sugerido de {which} — Regra")), "{}", kept.summary_markdown);
+        }
+
+        // Pedida com notas que não podem sair, segue sendo uma mesclagem que não acontece.
+        let barred = parse(&merge("notes/a", r#""notes/fixada","sessions/resumo""#));
+        assert!(barred.actions.is_empty() && !barred.summary_markdown.contains("Enxugada"), "{}", barred.summary_markdown);
+        assert_eq!(refusal(&sources, &merge("notes/a", &vec![r#""notes/b""#; 7].join(","))), Some(BAD_COUNT));
+    }
+
+    fn refusal(sources: &BTreeMap<String, Source>, action: &str) -> Option<&'static str> {
+        let analysis = parse_reply_with(sources, None, &format!(r#"{{"actions":[{action}],"findings":[]}}"#)).unwrap();
+        analysis.dropped.first().map(|d| d.reason)
+    }
+
+    #[test]
+    fn dream_private_a_trim_never_overwrites_what_the_note_just_received() {
+        let mut sources = plain_notes(&["notes/a", "notes/b"]);
+        sources.insert("inbox/e".into(), Source { revision: 1, kind: "inbox".into(), title: "E".into(), body: "E.".into(), ..Source::default() });
+        let parse = |actions: &str| parse_reply(&sources, &format!(r#"{{"actions":[{actions}],"findings":[]}}"#)).unwrap();
+        let trim = r#"{"op":"merge","keep_id":"notes/a","absorb_ids":[],"title":"A","body":"Só A."}"#;
+        let merge = r#"{"op":"merge","keep_id":"notes/a","absorb_ids":["notes/b"],"title":"A","body":"A e B."}"#;
+        let promote = r#"{"op":"promote","source_id":"inbox/e","target_kind":"note","topic":"a","title":"E","body":"E."}"#;
+        let left = |actions: String, reused: Option<&str>| {
+            let mut analysis = parse(&actions);
+            analysis.drop_overwriting(|_, _| reused.map(str::to_owned));
+            (analysis.actions.len(), analysis.dropped.iter().map(|d| d.reason).collect::<Vec<_>>())
+        };
+        assert_eq!(left(format!("{merge},{trim}"), None), (1, vec![REWRITTEN]));
+        assert_eq!(left(format!("{trim},{trim}"), None), (1, vec![REWRITTEN]));
+        assert_eq!(left(format!("{promote},{trim}"), Some("notes/a")), (1, vec![REWRITTEN]));
+        // A mesclagem que vem depois traz o corpo inteiro, e a promoção para nota nova não toca nesta.
+        assert_eq!(left(format!("{trim},{merge}"), None), (2, vec![]));
+        assert_eq!(left(format!("{promote},{trim}"), None), (2, vec![]));
+    }
+
+    #[test]
+    fn dream_private_a_finding_does_not_stand_in_for_the_action_that_was_dropped() {
+        let sources = plain_notes(&["notes/a", "notes/b", "notes/c"]);
+        let reply = r#"{"actions":[
+            {"op":"apagar","id":"notes/a"},
+            {"op":"apagar","id":"notes/b"},
+            {"op":"link","from_id":"notes/b","to_id":"notes/c","reason":"Mesmo assunto"}
+        ],"findings":[
+            {"kind":"outdated","ids":["notes/a"],"detail":"Conferir o prazo."},
+            {"kind":"palpite","ids":["notes/c"],"detail":"Conferir."}
+        ]}"#;
+        let analysis = parse_reply(&sources, reply).unwrap();
+        assert!(analysis.summary_markdown.contains("Conferir o prazo."));
+        // A `notes/b` teve outra ação aceita, e a `notes/c` só perdeu um achado.
+        assert_eq!(analysis.cut.iter().collect::<Vec<_>>(), ["notes/a"]);
     }
 
     #[test]

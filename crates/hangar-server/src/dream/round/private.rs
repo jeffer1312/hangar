@@ -776,6 +776,7 @@ async fn review(
         swept: Vec::new(),
         dropped_before: BTreeMap::new(),
         dropped: Vec::new(),
+        criteria_version: CRITERIA_VERSION,
     };
     progress::project(idx, |p| p.status = Status::Writing);
     let mut cursors: BTreeMap<String, usize> = BTreeMap::new();
@@ -842,12 +843,14 @@ async fn review(
         }
         // Só aqui se sabe que a promoção pode reaproveitar uma nota lida, que entra nas cadeias. A
         // mesma regra do aplicador: só a nota que ele reaproveitaria conta.
-        analysis.drop_cycles(&sources, |target_kind, slug| {
+        let promoted_to = |target_kind: &str, slug: &str| {
             reusable_target(store, &sources, promoted_kind(target_kind), slug)
                 .ok()
                 .flatten()
                 .map(|note| note.id)
-        });
+        };
+        analysis.drop_cycles(&sources, promoted_to);
+        analysis.drop_overwriting(promoted_to);
         if !analysis.dropped.is_empty() {
             tracing::warn!(code = "dream_items_dropped", project = %pid, run = %ctx.run_id, reasons = ?analysis.drop_counts(), items = ?analysis.dropped_lines(), "itens da resposta do Sonho ficaram de fora");
         }
@@ -1503,6 +1506,7 @@ fn apply_actions(
                     updated_revisions.insert(saved.id.clone(), saved.revision);
                     live.insert(saved.id.clone(), saved);
                     counts.removed += 1;
+                    change.retired.insert(src.id);
                 }
             }
             ConsolidationAction::Merge {
@@ -1584,6 +1588,7 @@ fn apply_actions(
                     updated_revisions.insert(saved_old.id.clone(), saved_old.revision);
                     live.insert(saved_old.id.clone(), saved_old);
                     counts.removed += 1;
+                    change.retired.insert(old.id);
                 }
             }
             ConsolidationAction::Supersede {
@@ -1628,6 +1633,7 @@ fn apply_actions(
                 updated_revisions.insert(saved.id.clone(), saved.revision);
                 live.insert(saved.id.clone(), saved);
                 counts.removed += 1;
+                change.retired.insert(old.id);
             }
             ConsolidationAction::Link {
                 from_id,
@@ -1754,6 +1760,7 @@ fn apply_actions(
                 live.insert(saved.id.clone(), saved);
                 if retire {
                     counts.removed += 1;
+                    change.retired.insert(src.id);
                 } else {
                     counts.changed += 1;
                 }
@@ -1790,6 +1797,7 @@ fn apply_actions(
                 updated_revisions.insert(saved.id.clone(), saved.revision);
                 live.insert(saved.id.clone(), saved);
                 counts.removed += 1;
+                change.retired.insert(old.id);
             }
         }
     }
@@ -1847,6 +1855,7 @@ pub(in crate::dream) fn show_review(
                     before.remove(id);
                 }
             }
+            place.retired.retain(|id| after.contains_key(id));
             place.before = before;
             place.after = after;
             Ok(())

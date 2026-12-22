@@ -104,7 +104,8 @@ async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
             })
             .unwrap();
         let mut saved = State::default();
-        saved.projects.insert(project.clone(), Default::default());
+        // Na versão atual, a marca sai pela poda, e não pela troca de critérios.
+        saved.projects.insert(project.clone(), ProjectState { criteria_version: CRITERIA_VERSION, ..Default::default() });
         // Marca de faxina de uma nota que já saiu do acervo.
         saved.swept.insert(cursor(&project, "sumida"), 4);
         let config = Config {
@@ -727,7 +728,8 @@ async fn dream_private_a_run_from_before_the_new_criteria_is_still_undoable() {
         .save(Draft { id: Some("origin".into()), title: "Prazo".into(), body: "Dois dias.".into(), ..Draft::default() })
         .unwrap();
     let mut saved = State::default();
-    saved.projects.insert(project.clone(), Default::default());
+    saved.projects.insert(project.clone(), ProjectState { criteria_version: CRITERIA_VERSION, ..Default::default() });
+    saved.dropped.insert(cursor(&project, "origin"), Drops { revision: 1, rounds: 2 });
     let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
     let old = Ctx {
         st: &app,
@@ -746,6 +748,10 @@ async fn dream_private_a_run_from_before_the_new_criteria_is_still_undoable() {
     review(&old, &mut saved, &project, &[], generation, 0, &Review).await.unwrap().unwrap();
     // A rodada acima passa a ser a de um critério anterior.
     saved.projects.get_mut(&project).unwrap().criteria_version = 0;
+    let mut record = super::super::load_records(&paths, "old-criteria").unwrap().remove(0);
+    assert_eq!((record.criteria_version, record.dropped_before.len()), (CRITERIA_VERSION, 1));
+    record.criteria_version = 0;
+    super::super::save_record(&paths, &record).unwrap();
     assert!(review(&new, &mut saved, &project, &[], generation, 0, &Says(NOTHING)).await.unwrap().is_some());
     saved.save(&paths.state()).unwrap();
 
@@ -754,10 +760,70 @@ async fn dream_private_a_run_from_before_the_new_criteria_is_still_undoable() {
     assert_eq!(undone["results"][0]["ok"], true, "{undone}");
     let mut after = load_state(&app).unwrap();
     assert!(after.cursors.is_empty() && after.swept.is_empty());
+    // A recusa contada com o critério anterior não volta.
+    assert!(after.dropped.is_empty());
     assert_eq!(after.projects[&project].criteria_version, CRITERIA_VERSION);
     // O que foi desfeito é relido uma vez, e a faxina para de novo.
     assert!(review(&new, &mut after, &project, &[], generation, 0, &Says(NOTHING)).await.unwrap().is_some());
     assert!(review(&new, &mut after, &project, &[], generation, 0, &Says(NOTHING)).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn dream_private_trims_one_note_records_the_retired_one_and_undoes_both() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    for (id, body) in [("mista", "Regra útil. Falta o build."), ("encerrada", "Entregue.")] {
+        store
+            .save(Draft { id: Some(format!("notes/{id}")), title: id.into(), body: body.into(), ..Draft::default() })
+            .unwrap();
+    }
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "trim-check",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        fallback: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let model = Says(
+        r#"{"actions":[
+            {"op":"merge","keep_id":"notes/mista","absorb_ids":[],"title":"mista","body":"Regra útil."},
+            {"op":"retire","id":"notes/encerrada","reason":"Encerrada"}
+        ],"findings":[]}"#,
+    );
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.unwrap().unwrap();
+    assert_eq!((counts.changed, counts.removed), (1, 1));
+    saved.save(&paths.state()).unwrap();
+    let trimmed = store.get("notes/mista").unwrap();
+    assert_eq!((trimmed.body.as_str(), trimmed.validity), ("Regra útil.", Validity::Current));
+
+    // O histórico conta como o andamento, e o detalhe diz qual saiu.
+    let (_, runs) = call(&app, "GET", "/api/dream/runs", Value::Null).await;
+    assert_eq!((&runs["runs"][0]["notes"]["changed"], &runs["runs"][0]["notes"]["removed"]), (&json!(1), &json!(1)), "{runs}");
+    let (_, detail) = call(&app, "GET", "/api/dream/runs/trim-check", Value::Null).await;
+    let place = &detail["projects"][0]["places"][0];
+    assert_eq!(place["retired"], json!(["notes/encerrada"]), "{detail}");
+    assert_eq!(place["before"]["notes/mista"], "Regra útil. Falta o build.");
+
+    let (code, undone) = call(&app, "POST", "/api/dream/runs/trim-check/undo", Value::Null).await;
+    assert_eq!((code, &undone["results"][0]["ok"]), (200, &json!(true)), "{undone}");
+    assert_eq!(store.get("notes/mista").unwrap().body, "Regra útil. Falta o build.");
+    let back = store.get("notes/encerrada").unwrap();
+    assert_eq!((back.body.as_str(), back.validity), ("Entregue.", Validity::Current));
 }
 
 #[tokio::test]
@@ -1563,6 +1629,7 @@ fn dream_private_undo_resumes_after_restoring_an_intermediate_revision() {
         swept: Vec::new(),
         dropped_before: Default::default(),
         dropped: Vec::new(),
+        criteria_version: CRITERIA_VERSION,
     };
     let mut saved = State::default();
     saved.projects.entry(project.clone()).or_default().last_run_id = Some(run_id.into());
@@ -1795,6 +1862,7 @@ async fn dream_private_undoes_a_run_that_wrote_only_in_a_layer() {
         swept: Vec::new(),
         dropped_before: BTreeMap::new(),
         dropped: Vec::new(),
+        criteria_version: CRITERIA_VERSION,
     };
     let mut saved = State::default();
     saved.projects.entry(project).or_default().last_run_id = Some("r1".into());

@@ -56,7 +56,7 @@ export default function MemoriaRun() {
       {projects.map((p) => <SectionCard key={p.project} icon="Folder" title={status?.projects.find((s) => s.id === p.project)?.name ?? p.project}
         subtitle={dreamLastText(p.at, p.cost_usd)}>
         {p.places.map((place) => {
-          const changes = dreamFileChanges(place.before, place.after);
+          const changes = dreamFileChanges(place.before, place.after, place.retired);
           return [
             <PlainRow key={`${place.machine}:${place.root}`} title={d.labelOf(place.machine)} error={place.error ? dreamErrorText(place.error) : undefined}
               description={changes.length || place.error ? undefined : m.native_side_changes_none()} />,
