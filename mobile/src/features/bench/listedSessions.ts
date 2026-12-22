@@ -14,3 +14,7 @@ export function listedRows<T extends AggSession[] | undefined>(rows: T): T {
   }
   return out as T;
 }
+
+/** Conversa da bancada só se acompanha: o que muda a sessão ou a pasta dela mudaria a medida. */
+export const isBenchSession = (rows: readonly AggSession[], serverId: string, name: string) =>
+  !!rows.find((r) => r.serverId === serverId && r.name === name)?.bench_env;

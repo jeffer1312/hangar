@@ -72,10 +72,10 @@ export function ContextTab({ serverId, name, onPick }: { serverId: string; name:
         {status.branch ? <Text style={styles.muted} selectable>{status.branch}</Text> : null}
       </View> : null}
 
-      <View style={styles.section}>
+      {session?.bench_env ? null : <View style={styles.section}>
         <Text style={styles.label} accessibilityRole="header">{m.tablet_actions()}</Text>
         <ActionsGrid serverId={serverId} name={name} />
-      </View>
+      </View>}
     </ScrollView>
   );
 }

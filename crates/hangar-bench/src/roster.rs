@@ -309,10 +309,18 @@ pub(crate) fn variant(root: &Path, file: &Path, draft: &[String], request: &Vari
     let name = free_name(&format!("{} · {model_label}", harness_label(harness)), effort.as_deref(), account_label.as_deref(), |name| {
         kept.iter().any(|c| c.name.trim() == name)
     });
-    // Com a configuração inteira, e não só o nome: outro aparelho que recriasse o nome livre daria o mesmo id a outra conta.
-    let whole: Vec<&str> = [Some(harness_label(harness)), Some(model.as_str()), effort.as_deref(), account_label.as_deref(), engine.as_deref()].into_iter().flatten().collect();
+    // A marca da configuração separa os ids: outro aparelho que recriasse o nome livre daria o mesmo id a outra conta.
+    let mark = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        (harness.as_str(), &model, &effort, &account, &engine, &engine_account, tier.name()).hash(&mut hasher);
+        format!("{:08x}", hasher.finish() >> 32)
+    };
+    let readable = id_from_name(&[Some(harness_label(harness)), Some(model.as_str()), effort.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" "));
+    // O id é ASCII: cortar por byte não parte letra.
+    let base = format!("{} {mark}", &readable[..readable.len().min(MAX_ID - mark.len() - 1)]);
     // O id de quem já rodou e saiu do arquivo à mão juntaria os dois históricos.
-    let id = free_id(&whole.join(" "), |id| ran.contains(id) || kept.iter().any(|c| session_safe(&c.id) == session_safe(id)));
+    let id = free_id(&base, |id| ran.contains(id) || kept.iter().any(|c| session_safe(&c.id) == session_safe(id)));
     let mut entry = toml::Table::new();
     let fields = [
         ("id", Some(id.clone())),
@@ -495,6 +503,10 @@ mod tests {
         assert_eq!(names, ["Claude Code · Modelo", "Claude Code · Modelo (high)", "Claude Code · Modelo (high, casa)", "Claude Code · Modelo (high, casa) 2", "Claude Code · Modelo 2"]);
         assert_eq!(draft.iter().collect::<BTreeSet<_>>().len(), names.len(), "ids distintos: {draft:?}");
         assert!(draft.iter().all(|id| id.len() <= MAX_ID));
+        // Criado, largado e recriado com outra conta: o id não volta com outro dono, mesmo com o modelo de nome comprido.
+        let model = "m".repeat(MAX_ID);
+        let [first, second] = ["casa", "obra"].map(|account| variant(dir.path(), &file, &[], &change(&model, Some("high"), Some(account), None)).unwrap());
+        assert_eq!((first["name"] == second["name"], first["id"] == second["id"]), (true, false), "{first} {second}");
         let long = "x".repeat(MAX_ID);
         let other = free_id(&long, |id| id == long);
         assert!(other.len() <= MAX_ID && other.ends_with("-2"), "{other}");

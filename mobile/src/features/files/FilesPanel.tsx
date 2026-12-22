@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
+import { isBenchSession } from '../bench/listedSessions';
 import { filesStore, entriesOf, listaCortadaOf } from './filesStore';
 import { FileTree } from './FileTree';
 import { FileSearchBar } from './FileSearchBar';
@@ -41,8 +42,7 @@ export function FilesPanel({ serverId, name: sessionName, path: pathParam, onBac
   const [editando, setEditando] = useState(false);
   const [qBusca, setQBusca] = useState('');
   const [modoBusca, setModoBusca] = useState<'names' | 'contents'>('names');
-  // Mudar um arquivo da sessão da bancada mudaria o que ela mede.
-  const readOnly = useSessions((s) => !!s.rows.find((r) => r.serverId === serverId && r.name === sessionName)?.bench_env);
+  const readOnly = useSessions((s) => isBenchSession(s.rows, serverId, sessionName));
   const ready = useServers((s) => s.ready);
   // O painel fala com o servidor da sessão; o servidor ativo não muda aqui.
   const servidor = useServers((s) => s.servers.find((x) => x.id === serverId));

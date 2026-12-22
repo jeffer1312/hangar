@@ -140,11 +140,20 @@ fn bench_refusal(target: &str) -> String {
     format!("assistant_invalid_send_to: a sessão '{target}' é da bancada e só se acompanha; escolha outra")
 }
 
-/// Um recado no meio mudaria o que a bancada mede. A lista que não abre não barra: quem confere a entrega é a tool `send`.
+/// Um recado no meio mudaria o que a bancada mede. Sem ler a marca não dá para saber, e o Mandar espera.
+///
+/// # Errors
+///
+/// `assistant_invalid_send_to` na sessão da bancada, `assistant_unavailable` com a marca que não se leu.
 pub(crate) async fn refuse_bench(st: &Arc<AppState>, target: &str) -> Result<(), String> {
+    let unread = |reason: String| format!("assistant_unavailable: não deu para conferir a sessão '{target}' ({reason}); tente de novo");
     let bench = match target.split_once("::") {
-        Some((peer, name)) => matches!(super::followup::remote_rows(st, peer).await, Ok(rows) if rows.iter().any(|row| row.name == name && row.bench_env.is_some())),
-        None => matches!(st.list.find_row(target).await, Ok(Some(row)) if row.bench_env.is_some()),
+        Some((peer, name)) => super::followup::remote_rows(st, peer).await.map_err(|code| unread(code.to_owned()))?.iter().any(|row| row.name == name && row.bench_env.is_some()),
+        None => {
+            let (home, name) = (home(st), target.to_owned());
+            tokio::task::spawn_blocking(move || crate::session_write::relaunch::bench_env_checked(&home, &name)).await
+                .map_err(|error| unread(error.to_string()))?.map_err(|error| unread(error.to_string()))?.is_some()
+        }
     };
     if bench { Err(bench_refusal(target)) } else { Ok(()) }
 }
