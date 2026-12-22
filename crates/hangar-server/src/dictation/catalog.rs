@@ -1144,6 +1144,21 @@ mod concurrency_tests {
         );
     }
 
+    #[test]
+    fn the_last_claude_catalog_is_still_the_last_after_each_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        // Da consulta mais antiga para a mais nova, ao contrário da ordem alfabética das contas.
+        let row = |home: &str| json!({"home": root.path().join(home), "signature": [], "models": [], "raw": [{"value": home}]});
+        let path = disk_path(&service);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, json!([row("z"), row("a")]).to_string()).unwrap();
+        let first = Models::default();
+        assert_eq!(first.last_claude(&service)[0]["value"], "a");
+        first.persist();
+        assert_eq!(Models::default().last_claude(&service)[0]["value"], "a");
+    }
+
     async fn codex_catalog_while_config_changes(before: Option<&str>, after: &str) -> Result<Vec<Value>, &'static str> {
         use base64::Engine;
         let root = tempfile::tempdir().unwrap();

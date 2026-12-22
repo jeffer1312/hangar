@@ -24,7 +24,7 @@ export function claudeModelRows({ options, model, effort, modelTitle, effortTitl
     <Row key="model" title={modelTitle} description={note ? `${kind}\n${note}` : kind} chevron disabled={busy}
       right={<Value text={nameOf(current)} />} onPress={() => picker.show('model')} />,
     <Row key="effort" title={effortTitle} description={levels.length ? undefined : m.mobile_memory_effort_unsupported()} chevron
-      disabled={busy || !levels.length} right={<Value text={effort && levels.length ? effortLabel(effort) : m.mobile_memory_effort_default()} />}
+      disabled={busy || (!levels.length && !effort)} right={<Value text={effort && levels.length ? effortLabel(effort) : m.mobile_memory_effort_default()} />}
       onPress={() => picker.show('effort')} />,
   ];
 }

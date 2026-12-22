@@ -530,6 +530,8 @@ pub fn update_config(
     if !value && root.join(PENDING_RESET).try_exists()? {
         reset_sync(&root)?;
     }
+    // O esforço é de quem anota: com outro escolhido, o lido no começo não vale mais.
+    settings.summary_effort = read_effort(&root, &settings.summary);
     Ok(settings)
 }
 
@@ -1073,7 +1075,7 @@ mod tests {
         let codex = SummaryMode::Harness {
             provider: "codex".into(),
         };
-        configure(home, true, Some(codex)).unwrap();
+        assert_eq!(configure(home, true, Some(codex)).unwrap().summary_effort, None);
         assert_eq!(read(home).unwrap().summary_effort, None);
         configure(home, true, Some(claude)).unwrap();
         assert_eq!(set_summary_effort(home, None).unwrap().summary_effort, None);

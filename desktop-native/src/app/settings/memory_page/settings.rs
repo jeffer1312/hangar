@@ -244,16 +244,18 @@ pub(super) fn claude_selects(id: &'static str, pick: &ClaudePick, disabled: bool
             menu
         }).into_any_element();
     let levels = pick.current.efforts.clone();
+    // O gravado pode ser um nível que este modelo não aceita: escolher o padrão ainda precisa limpá-lo.
+    let saved = pick.effort.clone().unwrap_or_default();
     let active = pick.effort.clone().filter(|e| levels.contains(e)).unwrap_or_default();
     let name = |level: &str| if level.is_empty() { tr("memory_page_effort_default") } else { tr_shared(&format!("reasoning_level_{level}"), &[]) };
     let label = if levels.is_empty() { tr("memory_page_effort_unsupported") } else { name(&active) };
-    let effort = select(SharedString::from(format!("{id}-effort")), label, disabled || levels.is_empty())
+    let effort = select(SharedString::from(format!("{id}-effort")), label, disabled || (levels.is_empty() && saved.is_empty()))
         .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
             let mut menu = sidebar::menu_style(menu).min_w(px(200.));
             for level in std::iter::once(String::new()).chain(levels.clone()) {
-                let (on, change) = (level == active, change.clone());
+                let (on, stored, change) = (level == active, level == saved, change.clone());
                 menu = menu.item(PopupMenuItem::new(name(&level)).checked(on)
-                    .on_click(move |_, window, cx| if !on { change(ClaudeChange { model: None, effort: Some(level.clone()) }, window, cx) }));
+                    .on_click(move |_, window, cx| if !stored { change(ClaudeChange { model: None, effort: Some(level.clone()) }, window, cx) }));
             }
             menu
         }).into_any_element();

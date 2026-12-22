@@ -243,7 +243,10 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
     // Uma escolha mais nova pode ter chegado enquanto a entrega estava em andamento.
     let _choices = st.memory_sync.choices.lock().await;
     let now = read(&st.hangar_dir)?;
-    if delivered && now.version() == stamp.version() {
+    // Ou esta mesma pode ter ganhado o esforço que faltava: a entrega sem ele não conta.
+    let same = now.version() == stamp.version()
+        && read_effort(&st.hangar_dir, now.version()) == shared.summary_effort;
+    if delivered && same {
         write(&st.hangar_dir, &stamp)?;
     }
     Ok(())

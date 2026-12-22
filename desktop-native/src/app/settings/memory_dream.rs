@@ -1021,6 +1021,7 @@ impl DreamPage {
     pub(in crate::app::settings) fn save_claude(&mut self, change: super::private_memory::ClaudeChange, window: &mut Window, cx: &mut Context<Self>) {
         let machine = self.dreamer_slot().and_then(|n| self.targets[n].api.as_ref().map(Api::identity));
         let api = self.dreamer_api();
+        let chosen = self.dreamer_config().map(|c| c.machine.clone());
         if self.busy.contains(NEW_PROJECTS) || !self.busy.insert("config".into()) {
             return;
         }
@@ -1042,7 +1043,12 @@ impl DreamPage {
                 match result {
                     Ok(config) => {
                         if let Some(slot) = this.slot_now(machine.as_deref()) {
-                            this.store_config(slot, config);
+                            // A máquina que sonha mudou com a gravação no ar: a resposta traz a anterior.
+                            if this.dreamer_config_mut(slot).map(|c| c.machine.clone()) == chosen {
+                                this.store_config(slot, config);
+                            } else {
+                                this.load(window, cx);
+                            }
                         }
                     }
                     Err(error) => {
