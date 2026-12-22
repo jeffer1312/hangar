@@ -710,6 +710,9 @@ pub(in crate::app) struct NewSession {
     /// A pasta escolhida tem regra de projeto para outra máquina; com o clique, a sessão é pedida para lá.
     rule_offer: Option<super::placement::RuleOffer>,
     rule_seq: u64,
+    /// Pedidos em voo que ainda podem trocar a máquina (`rule_seq`) e a conta (`configs.seq`): o Enviar guardado espera por eles.
+    rule_pending: Option<u64>,
+    suggestion_pending: Option<u64>,
     /// A máquina onde a última criação nasceu, quando foi encaminhada pela regra: a conversa abre lá.
     born_on: Option<String>,
     /// O atalho da Central aplicado e ainda à espera das listas da máquina (conta, catálogo).
@@ -797,7 +800,7 @@ impl NewSession {
             preview_scroll: ScrollHandle::new(), resuming: false, baton, baton_by_model: false, baton_open: false,
             baton_preview: Remote::default(), assistant: None, suggested_name: String::new(), prewarm, tags: HashMap::new(),
             room: Rc::new(Cell::new([0.; 5])), recents_fit: true, placement: None, placement_seq: 0, machine_touched: false,
-            rule_offer: None, rule_seq: 0, born_on: None, wish: None,
+            rule_offer: None, rule_seq: 0, rule_pending: None, suggestion_pending: None, born_on: None, wish: None,
             _subscriptions: subscriptions,
         };
         dialog.start_prewarm(cx);
@@ -1087,6 +1090,7 @@ impl NewSession {
         if self.baton.is_some() || self.scheduled || self.pair { return; }
         let Some(cwd) = self.picked.clone().filter(|cwd| cwd != NO_PROJECT_CWD) else { return };
         let (seq, machines) = (self.rule_seq, self.link.servers.clone());
+        self.rule_pending = Some(seq);
         self.request(cx, move |api, send| Box::pin(async move {
             send(CreateReply::RuleOffer(seq, super::placement::rule_offer(api, machines, cwd).await)).await
         }));
@@ -1492,7 +1496,10 @@ impl NewSession {
             return;
         }
         let location = self.scheduled.then(|| (self.new_branch, self.base.clone()));
+        // A pasta pedida ao abrir a tela não é troca da pessoa: o Enviar guardado continua valendo.
+        let waiting = self.send_waiting;
         self.pick(folder, window, cx);
+        self.send_waiting = waiting;
         if let Some((worktree, base)) = location { self.new_branch = worktree; self.base = base; }
         self.existing = existing;
         cx.notify();
@@ -1823,8 +1830,10 @@ impl NewSession {
                     Ok(Some((key, text))) => {
                         // Depois de a pessoa mexer na tela, a troca de máquina zeraria o que ela escolheu: fica só o motivo.
                         if key != self.here_key() && !self.edited(cx) {
+                            // Troca feita pelo app: o Enviar guardado continua valendo.
+                            let waiting = self.send_waiting;
                             self.pick_machine(key.clone(), window, cx);
-                            self.machine_touched = false;
+                            (self.machine_touched, self.send_waiting) = (false, waiting);
                         }
                         self.placement = Some((key, text));
                     }
@@ -1832,6 +1841,7 @@ impl NewSession {
             }
             CreateReply::RuleOffer(seq, result) => {
                 if seq != self.rule_seq { return None; }
+                self.rule_pending = None;
                 match result {
                     Err(error) => eprintln!("[nova-conversa] máquina da pasta não lida: {}", error.detail),
                     // Máquina trocada à mão: a carga só oferece, como a regra.
@@ -1897,6 +1907,7 @@ impl NewSession {
                 self.load_models(window, cx);
                 if self.provider == "claude" && self.engine.is_empty() && !self.is_transfer() {
                     let models = self.models.seq;
+                    self.suggestion_pending = Some(seq);
                     self.request(cx, move |api, send| Box::pin(async move {
                         send(CreateReply::ConfigSuggestion(seq, models, api.server_read(&["cotas", "sugestao"], &[], 15).await)).await
                     }));
@@ -1905,6 +1916,7 @@ impl NewSession {
                 self.settle_wish(window, cx);
             }
             CreateReply::ConfigSuggestion(seq, models, result) => {
+                if self.suggestion_pending == Some(seq) { self.suggestion_pending = None; }
                 // Trocar conta, provider ou motor relê o catálogo e invalida a sugestão inicial.
                 if seq != self.configs.seq || models != self.models.seq || self.model_choice_touched || self.creating || self.account_busy
                     || self.force_account || self.provider != "claude" || !self.engine.is_empty() || self.target().is_some() { return None; }
@@ -2520,6 +2532,8 @@ fn account_mark(badge: Option<&super::tags::Badge>, provider: &str, size: f32) -
 impl NewSession {
     pub(super) fn toggle_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
         let open = self.menu.get() != Some(menu) && !self.creating;
+        // Quem abre um menu vai trocar uma escolha: o Enviar guardado não sai com ela pela metade.
+        if open { self.send_waiting = false; }
         self.access_open = false;
         let leaving_account = self.menu.get() == Some(Menu::Account) && !(open && menu == Menu::Account);
         self.menu.set(open.then_some(menu));
@@ -2634,7 +2648,7 @@ impl NewSession {
         // Branches que não vieram: o Git da pasta, com o erro e o tentar de novo, continua a um clique.
         let failed = self.checkout.value.as_ref().is_some_and(Result::is_err);
         let text = self.branch_label(cx).or_else(|| self.git_label().filter(|_| failed).map(|(git, _)| git)).filter(|_| !self.no_project())?;
-        let held = self.held_branch(cx).is_some();
+        let held = self.holds_branch(cx);
         let colors = if held { [theme::warning_text(), theme::warning_text(), theme::warning().opacity(0.14)] }
             else { [theme::muted(), theme::faint(), transparent_black()] };
         let label = format!("{}: {text}", tr("create_checkout_branch"));
@@ -3540,16 +3554,24 @@ impl NewSession {
             || (self.picked.is_none() && !picker.roots_loaded() && picker.roots_failure().is_none())
     }
 
+    /// O Enviar guardado espera também a cota, a sugestão de conta e a oferta de máquina: sem elas a conversa nasceria na conta
+    /// cheia ou na máquina errada.
+    fn settling(&self, cx: &App) -> bool {
+        self.reading(cx) || (self.quotas.loading && self.quotas.value.is_none()) || self.rule_pending == Some(self.rule_seq)
+            || self.suggestion_pending == Some(self.configs.seq)
+    }
+
     /// Por que o Enviar não sai. Lendo e sem Enviar pendente, nada: a leitura costuma acabar antes de a pessoa notar.
     fn block(&self, cx: &App) -> Option<Block> {
         let note = self.note(cx).map(|(text, warning)| Block::Note(text, warning));
-        if self.creating || self.can_create(cx) { return note; }
+        if self.creating || self.can_create(cx) { return note.or(self.send_waiting.then_some(Block::Queued)); }
         if let Some((branch, path)) = self.held_branch(cx) {
             let folder = path.as_deref().or(self.picked.as_deref()).map(basename).unwrap_or_default().to_owned();
             return Some(Block::Branch { branch, folder, here: path.is_none() });
         }
         if note.is_some() { return note; }
-        if self.reading(cx) { return self.send_waiting.then_some(Block::Queued); }
+        if self.send_waiting { return Some(Block::Queued); }
+        if self.reading(cx) { return None; }
         if self.picked.is_none() { return Some(Block::Folder); }
         if !self.codex_ready() { return Some(Block::Note(tr("new_chat_block_codex"), true)); }
         Some(Block::Unready)
@@ -3589,28 +3611,32 @@ impl NewSession {
         Some((branch, path))
     }
 
+    pub(super) fn holds_branch(&self, cx: &App) -> bool { self.held_branch(cx).is_some() }
+
+    /// O Enviar já foi dado e sai sozinho quando a leitura terminar.
+    pub(super) fn send_pending(&self) -> bool { self.send_waiting || self.send_after_agy }
+
     /// O Enter abre na pasta escolhida quando a branch pedida já está nela. Aberta em outra worktree, só o clique: pode haver
     /// outra sessão trabalhando lá.
     fn enter_resolves(&self, cx: &App) -> bool { matches!(self.held_branch(cx), Some((_, None))) }
 
     /// O botão de enviar tem o que fazer: criar ou esperar a leitura. Com a branch presa, quem resolve são os botões do aviso.
     pub(super) fn takes_send(&self, cx: &App) -> bool {
-        self.can_create(cx) || self.waits_only_for_agy_login(cx) || (!self.creating && self.reading(cx) && self.held_branch(cx).is_none())
+        self.can_create(cx) || self.waits_only_for_agy_login(cx) || (!self.creating && self.reading(cx) && !self.holds_branch(cx))
     }
 
     /// O Enviar que ainda não pode criar: resolve o que o Enter resolve ou fica guardado até as leituras voltarem.
     /// `true` quando ficou guardado.
     pub(super) fn hold_send(&mut self, cx: &mut Context<Self>) -> bool {
         if self.enter_resolves(cx) { self.open_where_branch_is(cx); }
-        if self.creating || self.can_create(cx) || !self.reading(cx) { return false; }
-        self.send_waiting = true;
+        self.send_waiting = !self.creating && !self.can_create(cx) && self.reading(cx);
         cx.notify();
-        true
+        self.send_waiting
     }
 
     /// As leituras voltaram e o Enviar guardado pode sair. Ainda barrado, ele cai e o aviso diz o motivo.
     fn take_held_send(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.send_waiting || self.reading(cx) { return false; }
+        if !self.send_waiting || self.settling(cx) { return false; }
         self.send_waiting = false;
         cx.notify();
         self.can_create(cx)
