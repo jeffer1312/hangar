@@ -1581,6 +1581,10 @@ mod tests {
             .map(|(file, reason)| SkippedNote { source: source.clone(), file: file.to_owned(), reason });
         let preview = preview_dir(home, &source).unwrap();
         assert_eq!((preview.entries.len(), preview.skipped_notes.as_slice()), (1, skipped.as_slice()));
+        // Quem importa a prévia direto também recebe o que ficou de fora na origem.
+        let (digest, selected) = (preview.digest.clone(), preview.entries.iter().map(|e| e.id.clone()).collect());
+        let direct = import_notes(&crate::store::Store::new(&home.join("direto")), preview, &digest, selected).unwrap();
+        assert_eq!((direct.imported, direct.skipped_notes.as_slice()), (1, skipped.as_slice()));
         let report = import_by_project(home, &memory_root, None).unwrap();
         assert_eq!(report.imported_notes, 1);
         assert_eq!(report.projects[0].skipped_notes, skipped);

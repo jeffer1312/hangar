@@ -286,7 +286,9 @@ pub fn import_notes(
     // Um destino ainda pendente pode ir para outro ID, então quem aponta para ele espera.
     let targets: Vec<BTreeSet<String>> = entries.iter().map(link_targets).collect();
     let mut pending: Vec<(usize, Option<String>)> = (0..entries.len()).map(|i| (i, None)).collect();
-    let mut skipped_notes = Vec::new();
+    // O que já ficou de fora na origem vai junto: quem importa por aqui só recebe este relatório.
+    let mut skipped_notes = preview.skipped_notes;
+    let from_source = skipped_notes.len();
     let mut skip = |i: usize, title: &str| {
         if chosen[i] {
             skipped_notes.push(SkippedNote {
@@ -388,11 +390,11 @@ pub fn import_notes(
             }
         }
     }
-    if !skipped_notes.is_empty() {
+    if skipped_notes.len() > from_source {
         tracing::warn!(
             code = "memory_import_notes_skipped",
             project = store.project_id().unwrap_or_default(),
-            notes = skipped_notes.len(),
+            notes = skipped_notes.len() - from_source,
             "notas ficaram fora da importação porque o lugar delas no destino não pôde ser lido"
         );
     }
@@ -540,7 +542,8 @@ fn free_id(
                 if view.notes.iter().any(|note| same(note, entry, body)) {
                     return Ok(Slot::Known(id));
                 }
-                unreadable |= !view.unreadable.is_empty();
+                // O histórico vem do Git mesmo com o arquivo estragado, e o ID continua sendo daquela nota.
+                unreadable |= !view.unreadable.is_empty() || store.is_unreadable(&id)?;
             }
             Err(Error::Unreadable(_)) => unreadable = true,
             // Sem histórico, o arquivo copiado à mão ainda ocupa o caminho.
@@ -1122,6 +1125,30 @@ mod okf_tests {
         // Repetir não cria cópia das que ficaram de fora.
         let again = run(data());
         assert_eq!((again.imported, again.batch.as_str(), again.skipped_notes.len()), (0, "", 2));
+    }
+
+    #[test]
+    fn import_never_moves_a_note_whose_file_is_broken_to_another_id() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path());
+        apply(&store, preview("# Base\n\nAntiga.").unwrap()).unwrap();
+        // O Git ainda devolve a versão publicada; só o arquivo está estragado.
+        let file = store.note_path("notes/base").unwrap();
+        fs::write(&file, [0xff, 0xfe]).unwrap();
+        assert_eq!(store.history_view("notes/base").unwrap().notes[0].body, "Antiga.");
+        let run = |text: &str| {
+            let data = preview(text).unwrap();
+            let digest = data.digest.clone();
+            let selected = data.entries.iter().map(|e| e.id.clone()).collect();
+            import_notes(&store, data, &digest, selected).unwrap()
+        };
+        let done = run("# Base\n\nNova.");
+        assert_eq!((done.imported, done.batch.as_str()), (0, ""));
+        assert_eq!(done.skipped_notes.iter().map(|n| (n.file.as_str(), n.reason)).collect::<Vec<_>>(), [("Base", "destination_unreadable")]);
+        assert_eq!(fs::read(&file).unwrap(), [0xff, 0xfe]);
+        // O texto que já está no histórico segue conhecido.
+        let known = run("# Base\n\nAntiga.");
+        assert_eq!((known.imported, known.skipped_notes.len()), (0, 0));
     }
 
     #[test]

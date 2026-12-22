@@ -66,7 +66,7 @@ export default function MemoriaRun() {
         })}
         {p.dropped?.length ? <PlainRow title={m.dream_dropped_title()} description={dreamDroppedText(p.dropped)} /> : null}
       </SectionCard>)}
-      {undone || dreamOnlyDropped(projects) || dreamNothingToUndo(projects) ? null : <MachineGroup>
+      {undone || dreamOnlyDropped(projects) || dreamNothingToUndo(projects, status?.private_memory) ? null : <MachineGroup>
         <MachineRow title={m.dream_undo()} danger disabled={d.busy || !dreamer} onPress={undo} />
       </MachineGroup>}
     </> : null}

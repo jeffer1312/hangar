@@ -54,10 +54,10 @@ fn count(places: &[Place]) -> NoteCounts {
     sum
 }
 
-/// Lugar que o servidor não conseguiu ler agora: ler de novo pode trazê-lo. O `dream_io` da gravação daquela noite vem com as
-/// notas dela e não muda relendo.
+/// Lugar que o servidor não conseguiu ler agora, inteiro ou em parte: ler de novo pode trazê-lo. O `dream_io` da gravação
+/// daquela noite vem sem `written`, com as notas dela, e não muda relendo.
 fn unread_now(place: &Place) -> bool {
-    place.error.as_deref() == Some("dream_io") && place.before.is_empty() && place.after.is_empty()
+    place.error.as_deref() == Some("dream_io") && (place.written || place.before.is_empty() && place.after.is_empty())
 }
 
 /// O que a noite fez no projeto e, junto, o que falhou nele; `true` = houve falha.
@@ -285,12 +285,13 @@ mod tests {
             {"project": "partly", "places": [place(true, Some("dream_note_unreadable"), json!({"a": "1"}))]},
             {"project": "unread", "places": [place(false, Some("dream_io"), json!({}))]},
             {"project": "unwritten", "places": [place(false, Some("dream_io"), json!({"a": "1"}))]},
+            {"project": "some", "places": [place(true, Some("dream_io"), json!({"a": "1"}))]},
         ]})).unwrap();
         let changes = changes(detail);
         let of = |project: &str| changes.iter().find(|c| c.project == project).unwrap();
         let (text, failed) = summary(of("partly"));
         assert!(failed && text.contains(&mem::notes_summary(Some(of("partly").notes))) && text.contains(&mem::error_text("dream_note_unreadable")), "{text}");
         assert_eq!(summary(of("unread")).0, mem::error_text("dream_io"));
-        assert_eq!([of("partly").again, of("unread").again, of("unwritten").again], [false, true, false]);
+        assert_eq!([of("partly").again, of("unread").again, of("unwritten").again, of("some").again], [false, true, false, true]);
     }
 }

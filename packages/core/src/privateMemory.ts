@@ -194,7 +194,8 @@ export function memoryUnreadable(notes?: readonly MemoryUnreadable[]): string | 
   return notes.length === 1 ? m.memory_unreadable_one({ notes: names }) : m.memory_unreadable_many({ n: notes.length, notes: names });
 }
 
-/** Nota que ficou fora da importação; `file` é o arquivo ou o título dela e `reason`, um código curto. */
+/** Nota que ficou fora da importação; `file` é o arquivo ou o título dela e `reason`, um código curto. `source`, a pasta de
+ *  origem, vem vazia quando quem não abriu foi o lugar no destino. */
 export interface MemorySkippedNote { source: string; file: string; reason: string }
 const SKIPPED_REASON: Record<string, () => string> = {
   too_large: () => m.memory_claude_skipped_too_large(),
@@ -204,10 +205,11 @@ const SKIPPED_REASON: Record<string, () => string> = {
   destination_unreadable: () => m.memory_claude_skipped_destination_unreadable(),
 };
 const SKIPPED_MAX = 5;
-/** "Ficaram de fora: hangar/a.md (grande demais)."; vazio sem nenhum ou em servidor antigo. */
+/** "Ficaram de fora: .claude/-home-hangar/a.md (grande demais)."; vazio sem nenhum ou em servidor antigo. Contas diferentes
+ *  têm arquivos de mesmo nome no mesmo projeto: a pasta de origem diz qual é. */
 export function memoryClaudeSkipped(projects: readonly Pick<MemoryClaudeImportedProject, 'project_label' | 'skipped_notes'>[]): string {
   const all = projects.flatMap((x) => (x.skipped_notes ?? []).map((note) =>
-    `${x.project_label}/${note.file} (${SKIPPED_REASON[note.reason]?.() ?? note.reason})`));
+    `${note.source || x.project_label}/${note.file} (${SKIPPED_REASON[note.reason]?.() ?? note.reason})`));
   if (!all.length) return '';
   const files = all.slice(0, SKIPPED_MAX).join(', ');
   const rest = all.length - SKIPPED_MAX;

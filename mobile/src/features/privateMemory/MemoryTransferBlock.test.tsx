@@ -150,5 +150,9 @@ describe('Memória › o que ficou de fora e o que não voltou', () => {
     await press(back, m.mobile_memory_undo());
     expect(calls.undo).toHaveBeenLastCalledWith('b1');
     expect(back.textContent).not.toContain(left);
+
+    // O texto que não entrou inteiro continua no rascunho.
+    await openPaste(back);
+    expect(area(back).value).toBe('# Notas');
   });
 });

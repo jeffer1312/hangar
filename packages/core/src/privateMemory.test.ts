@@ -185,10 +185,19 @@ it('diz os arquivos do Claude que ficaram de fora, com o motivo, até cinco', ()
   const skipped = (n: number, reason = 'too_large') => Array.from({ length: n }, (_, i) => ({ source: '.claude/x', file: `${i}.md`, reason }));
   expect(memoryClaudeSkipped([{ project_label: 'hangar' }])).toBe('');
   expect(memoryClaudeSkipped([{ project_label: 'hangar', skipped_notes: skipped(1) }, { project_label: 'web', skipped_notes: skipped(1, 'novo') }]))
-    .toBe(m.memory_claude_skipped({ files: `hangar/0.md (${m.memory_claude_skipped_too_large()}), web/0.md (novo)` }));
-  const files = [0, 1, 2, 3, 4].map((i) => `hangar/${i}.md (${m.memory_claude_skipped_too_large()})`).join(', ');
+    .toBe(m.memory_claude_skipped({ files: `.claude/x/0.md (${m.memory_claude_skipped_too_large()}), .claude/x/0.md (novo)` }));
+  const files = [0, 1, 2, 3, 4].map((i) => `.claude/x/${i}.md (${m.memory_claude_skipped_too_large()})`).join(', ');
   expect(memoryClaudeSkipped([{ project_label: 'hangar', skipped_notes: skipped(7) }]))
     .toBe(m.memory_claude_skipped({ files: m.memory_claude_skipped_more({ files, n: 2 }) }));
+});
+
+it('separa por conta o arquivo de mesmo nome; o rótulo do projeto só vale sem a origem', () => {
+  expect(memoryClaudeSkipped([{ project_label: 'hangar', skipped_notes: [
+    { source: '.claude/x', file: 'a.md', reason: 'io' },
+    { source: '.claude-2/x', file: 'a.md', reason: 'io' },
+    { source: '', file: 'Regra', reason: 'destination_unreadable' },
+  ] }])).toBe(m.memory_claude_skipped({ files: [`.claude/x/a.md (${m.memory_claude_skipped_io()})`, `.claude-2/x/a.md (${m.memory_claude_skipped_io()})`,
+    `hangar/Regra (${m.memory_claude_skipped_destination_unreadable()})`].join(', ') }));
 });
 
 it('pede o estado da sincronização só no projeto aberto pela busca', async () => {

@@ -361,10 +361,11 @@ export const dreamOnlyDropped = (projects: DreamRunProject[]) =>
   projects.some((p) => p.dropped?.length) && !projects.some((p) => p.places.some((place) => place.written));
 /** O registro da noite não abriu: a data e o custo que vêm no lugar não são os dela. */
 export const dreamRecordUnreadable = (project: DreamRunProject) => project.places.some((place) => place.error === 'dream_record_unreadable');
-/** Todo lugar mostrado perdeu o registro ou a pasta: o servidor recusaria o Desfazer. */
-export const dreamNothingToUndo = (projects: DreamRunProject[]) => {
+/** Nenhum lugar mostrado tem o que desfazer. O registro ilegível só conta com a memória privada ligada (`private_memory` do
+ *  status): sem ela, o Desfazer da noite ainda devolve a memória global. Modo desconhecido: quem responde é o servidor. */
+export const dreamNothingToUndo = (projects: DreamRunProject[], privateMemory?: boolean) => {
   const places = projects.flatMap((p) => p.places);
-  return !!places.length && places.every((place) => place.error === 'dream_record_unreadable' || place.error === 'dream_project_gone');
+  return !!places.length && places.every((place) => place.error === 'dream_project_gone' || (!!privateMemory && place.error === 'dream_record_unreadable'));
 };
 
 export const dreamUsd = (value: number) => value.toFixed(2);

@@ -187,9 +187,14 @@ it('só a rodada que gravou algo tem o que desfazer', () => {
 it('sem registro nem pasta em nenhum lugar, não há Desfazer', () => {
   const project = (error: string | null) => ({ project: 'memory:a', at: '2026-12-22T03:00:00Z', cost_usd: 0,
     places: [{ machine: 'nb', root: 'memory:a', dir: null, before: {}, after: {}, written: false, error }] });
-  expect(dreamNothingToUndo([project('dream_record_unreadable'), project('dream_project_gone')])).toBe(true);
-  expect(dreamNothingToUndo([project('dream_project_gone'), project('dream_note_unreadable')])).toBe(false);
-  expect(dreamNothingToUndo([{ ...project(null), places: [] }])).toBe(false);
+  const lost = [project('dream_record_unreadable'), project('dream_project_gone')];
+  expect(dreamNothingToUndo(lost, true)).toBe(true);
+  // No modo antigo a memória global ainda volta; sem saber o modo, o servidor responde.
+  expect(dreamNothingToUndo(lost, false)).toBe(false);
+  expect(dreamNothingToUndo(lost)).toBe(false);
+  expect(dreamNothingToUndo([project('dream_project_gone')])).toBe(true);
+  expect(dreamNothingToUndo([project('dream_project_gone'), project('dream_note_unreadable')], true)).toBe(false);
+  expect(dreamNothingToUndo([{ ...project(null), places: [] }], true)).toBe(false);
 });
 
 it('valida horário e tetos antes de gravar', () => {

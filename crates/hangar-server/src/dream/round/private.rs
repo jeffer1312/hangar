@@ -1799,13 +1799,15 @@ pub(in crate::dream) fn show_review(dir: &Path, generation: u64, record: &mut Ru
             Ok(shown_notes(&store, &run_id, place))
         });
         match shown {
-            Ok((before, after, skipped)) => {
+            Ok((before, after, skipped, passing)) => {
                 (place.before, place.after) = (before, after);
                 if skipped > 0 {
+                    // Com `written`, o `dream_io` é desta leitura: o gravado na noite vem sem ele.
+                    let code = if passing { "dream_io" } else { "dream_note_unreadable" };
                     if hangar_core::warn_limit::allow(Some(&place.root), "dream_note_unreadable") {
-                        tracing::warn!(code = "dream_note_unreadable", project = %place.root, run = %run_id, notes = skipped, "notas da noite que não puderam ser lidas ficaram fora do detalhe");
+                        tracing::warn!(code = "dream_note_unreadable", project = %place.root, run = %run_id, notes = skipped, reason = code, "notas da noite que não puderam ser lidas ficaram fora do detalhe");
                     }
-                    place.error.get_or_insert_with(|| "dream_note_unreadable".into());
+                    place.error.get_or_insert_with(|| code.into());
                 }
             }
             Err(error) => {
@@ -1825,22 +1827,24 @@ pub(in crate::dream) fn show_review(dir: &Path, generation: u64, record: &mut Ru
     }
 }
 
-/// Os corpos de antes e de depois, lidos do histórico, e quantas notas não puderam ser lidas. Nota
-/// esquecida sai dos dois lados.
+/// Os corpos de antes e de depois, lidos do histórico, quantas notas não puderam ser lidas e se alguma
+/// caiu numa falha que reler pode resolver (trava, Git). Nota esquecida sai dos dois lados.
 fn shown_notes(
     store: &Store,
     run_id: &str,
     place: &super::PlaceChange,
-) -> (BTreeMap<String, String>, BTreeMap<String, String>, usize) {
+) -> (BTreeMap<String, String>, BTreeMap<String, String>, usize, bool) {
     let mut before = BTreeMap::new();
     let mut after = BTreeMap::new();
     let mut skipped = 0;
+    let mut passing = false;
     for (id, text) in &place.after {
         let history = match store.history_view(id) {
             Ok(history) => history,
             Err(Error::NotFound) => continue,
-            Err(_) => {
+            Err(error) => {
                 skipped += 1;
+                passing |= !matches!(error, Error::Unreadable(_) | Error::Invalid);
                 continue;
             }
         };
@@ -1883,7 +1887,7 @@ fn shown_notes(
             before.remove(id);
         }
     }
-    (before, after, skipped)
+    (before, after, skipped, passing)
 }
 
 /// Devolve, por lugar (projeto ou camada), as notas criadas pela rodada que o Desfazer apagou.

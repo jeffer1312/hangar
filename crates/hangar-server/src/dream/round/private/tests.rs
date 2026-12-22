@@ -1772,6 +1772,56 @@ async fn dream_private_detail_keeps_the_night_when_a_project_a_note_or_a_record_
     assert_eq!(list["runs"][0]["projects"], 3, "{list}");
 }
 
+#[tokio::test]
+async fn dream_private_detail_tells_a_passing_failure_from_a_lost_note() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let project = format!("{PREFIX}{}", "a".repeat(64));
+    let store = Store::new(&app.hangar_dir.join("memory/private").join("a".repeat(64)));
+    let mut place = super::super::place("local", &project, None, BTreeMap::new());
+    for id in ["notes/boa", "notes/perdida", "notes/presa"] {
+        store
+            .save(Draft { id: Some(id.into()), title: "Nota".into(), body: "Texto.".into(), evidence: Some("Sonho r1".into()), ..Draft::default() })
+            .unwrap();
+        place.after.insert(id.into(), "v1".into());
+    }
+    place.written = true;
+    let refs = store.path().join(".git/refs/hangar/notes/notes");
+    // O único texto de uma se perdeu; o Git não responde sobre a outra.
+    std::fs::write(refs.join("perdida/rev/1"), "1".repeat(40)).unwrap();
+    std::fs::write(store.note_path("notes/perdida").unwrap(), [0xff, 0xfe]).unwrap();
+    let stuck = refs.join("presa/undone");
+    std::fs::create_dir_all(&stuck).unwrap();
+    std::fs::write(stuck.join("1"), "incompleto").unwrap();
+    let mut record = RunRecord {
+        run_id: "r1".into(),
+        project,
+        at: chrono::DateTime::UNIX_EPOCH,
+        cost_usd: 0.0,
+        places: vec![place],
+        cursors_before: BTreeMap::new(),
+        last_dream_before: None,
+        deferred_before: BTreeMap::new(),
+        swept: Vec::new(),
+        dropped_before: BTreeMap::new(),
+        dropped: Vec::new(),
+    };
+    let (recorded, readable) = (record.places.clone(), BTreeMap::from([("notes/boa".to_owned(), "Texto.".to_owned())]));
+    show_review(&app.hangar_dir, generation, &mut record);
+    assert_eq!((&record.places[0].after, record.places[0].error.as_deref()), (&readable, Some("dream_io")));
+    assert!(record.places[0].written);
+
+    // Passada a falha, sobra só a que se perdeu.
+    std::fs::remove_file(stuck.join("1")).unwrap();
+    record.places = recorded;
+    show_review(&app.hangar_dir, generation, &mut record);
+    let place = &record.places[0];
+    assert!(place.after.contains_key("notes/presa") && !place.after.contains_key("notes/perdida"));
+    assert_eq!(place.error.as_deref(), Some("dream_note_unreadable"));
+}
+
 #[test]
 fn dream_private_reviews_the_layers_before_the_projects() {
     use hangar_memory::layer::Layer;

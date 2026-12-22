@@ -291,7 +291,7 @@ fn global_index_lists_a_project_once_its_folder_exists() {
 
 #[test]
 fn an_unreadable_registry_is_kept_aside_and_stops_no_project() {
-    use super::{PROJECTS_REGISTRY, project_dir, resolve_project_location};
+    use super::{PROJECTS_REGISTRY, copy_registry_aside, project_dir, resolve_project_location};
 
     let (known, kept) = (crate::fingerprint(b"conhecido"), crate::fingerprint(b"mantido"));
     let one_bad = format!(r#"{{"{kept}":{{"dir":"mantido","label":"Mantido"}},"{known}":{{"dir":7}}}}"#);
@@ -302,6 +302,9 @@ fn an_unreadable_registry_is_kept_aside_and_stops_no_project() {
         let meta = folder(root, "private/meu-app/.hangar");
         fs::write(meta.join("project.json"), format!(r#"{{"id":"{known}","label":"meu-app"}}"#)).unwrap();
         fs::write(private.join(PROJECTS_REGISTRY), broken).unwrap();
+        // Queda entre guardar a cópia e gravar o novo: o registro segue no lugar.
+        copy_registry_aside(&private.join(PROJECTS_REGISTRY)).unwrap();
+        assert_eq!(fs::read_to_string(private.join(PROJECTS_REGISTRY)).unwrap(), broken);
 
         let fresh = crate::fingerprint(b"novo");
         let (dir, _) = resolve_project_location(&private, &fresh, Some("novo-app"), None).unwrap();

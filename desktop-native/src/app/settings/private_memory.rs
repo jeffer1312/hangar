@@ -290,19 +290,24 @@ struct ClaudeGlobalProjectResult {
 /// Nota que ficou fora da importação; `reason` é um código curto.
 #[derive(Deserialize)]
 struct ClaudeSkippedNote {
+    /// Pasta de origem; vazia quando quem não abriu foi o lugar no destino.
+    #[serde(default)]
+    source: String,
     file: String,
     reason: String,
 }
 
 const SKIPPED_MAX: usize = 5;
 
-/// "Ficaram de fora: hangar/a.md (grande demais)."; `None` sem nenhum ou em servidor antigo.
+/// "Ficaram de fora: .claude/-home-hangar/a.md (grande demais)."; `None` sem nenhum ou em servidor antigo.
+/// Contas diferentes têm arquivos de mesmo nome no mesmo projeto: a pasta de origem diz qual é.
 fn skipped_text(projects: &[ClaudeGlobalProjectResult]) -> Option<String> {
     let all: Vec<String> = projects.iter().flat_map(|p| p.skipped_notes.iter().map(move |note| {
         let key = format!("memory_claude_skipped_{}", note.reason);
         let reason = t(&key);
         // Motivo de um servidor mais novo sai como veio.
-        format!("{}/{} ({})", p.project_label, note.file, if reason == key { &note.reason } else { &reason })
+        let from = if note.source.is_empty() { &p.project_label } else { &note.source };
+        format!("{from}/{} ({})", note.file, if reason == key { &note.reason } else { &reason })
     })).collect();
     if all.is_empty() { return None; }
     let mut files = all[..all.len().min(SKIPPED_MAX)].join(", ");
@@ -681,6 +686,9 @@ mod tests {
         assert_eq!(skipped_text(&project(json!([]))), None);
         let text = skipped_text(&project(json!([{"file": "a.md", "reason": "too_large"}, {"file": "b.md", "reason": "novo"}]))).unwrap();
         assert!(text.contains("hangar/a.md (") && !text.contains("too_large") && text.contains("hangar/b.md (novo)"), "{text}");
+        let text = skipped_text(&project(json!([{"source": ".claude/x", "file": "a.md", "reason": "io"}, {"source": ".claude-2/x", "file": "a.md", "reason": "io"},
+            {"source": "", "file": "Regra", "reason": "destination_unreadable"}]))).unwrap();
+        assert!([".claude/x/a.md (", ".claude-2/x/a.md (", "hangar/Regra ("].iter().all(|name| text.contains(name)) && !text.contains("hangar/a.md"), "{text}");
         let many: Vec<_> = (0..7).map(|n| json!({"file": format!("{n}.md"), "reason": "io"})).collect();
         let text = skipped_text(&project(json!(many))).unwrap();
         assert!(text.contains("4.md") && !text.contains("5.md"), "{text}");

@@ -464,18 +464,20 @@ fn parse_registry(bytes: &[u8]) -> (BTreeMap<String, ProjectRecord>, bool) {
     (readable, false)
 }
 
-/// Guarda ao lado o registro que não se entende por inteiro, antes de gravar outro no lugar dele.
-fn set_registry_aside(path: &Path) -> Result<Option<PathBuf>, Error> {
-    match fs::read(path) {
-        Ok(bytes) if parse_registry(&bytes).1 => return Ok(None),
-        Ok(_) => {}
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+/// Copia para o lado o registro que não se entende por inteiro, antes de outro ser gravado no lugar
+/// dele. O original não sai do caminho: uma queda no meio deixaria a memória sem registro nenhum.
+fn copy_registry_aside(path: &Path) -> Result<(), Error> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) if parse_registry(&bytes).1 => return Ok(()),
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err.into()),
-    }
-    let copy = path.with_file_name(format!("{PROJECTS_REGISTRY}.unreadable-{}", hangar_core::ids::random_hex(4)));
-    fs::rename(path, &copy)?;
+    };
+    // O nome vem do conteúdo: repetir a gravação que falhou não junta cópias iguais.
+    let copy = path.with_file_name(format!("{PROJECTS_REGISTRY}.unreadable-{}", &fingerprint(&bytes)[..8]));
+    atomic_write(&copy, &bytes)?;
     tracing::warn!(code = "memory_projects_set_aside", "registro de projetos ilegível guardado ao lado antes de gravar outro");
-    Ok(Some(copy))
+    Ok(())
 }
 
 fn write_registry(
@@ -486,14 +488,8 @@ fn write_registry(
     let path = private.join(PROJECTS_REGISTRY);
     reject_symlink(&path)?;
     let data = serde_json::to_vec_pretty(registry).map_err(|_| Error::Unavailable)?;
-    let aside = set_registry_aside(&path)?;
-    if let Err(err) = atomic_write(&path, &data) {
-        // Sem o registro novo, o antigo volta: as entradas boas dele ainda valem.
-        if let Some(copy) = aside {
-            let _ = fs::rename(copy, &path);
-        }
-        return Err(err.into());
-    }
+    copy_registry_aside(&path)?;
+    atomic_write(&path, &data)?;
     Ok(())
 }
 
