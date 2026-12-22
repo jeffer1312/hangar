@@ -371,7 +371,7 @@ export function pickDreamer(machines: readonly DreamMachine[], held: string | nu
     const said = (id: string) => machines.filter((x) => x.config?.machine === id).length;
     const last = machines.flatMap((x) => (isDown(x) && pointsToItself(x.config) ? [x.config.machine] : []))
       .sort((a, b) => Number(b === held) - Number(a === held) || said(b) - said(a) || (a < b ? -1 : 1))[0] ?? null;
-    const machine = absent ?? last ?? (machines.every(isDown) ? held : null);
+    const machine = absent ?? (machines.every(isDown) ? held : null) ?? last;
     if (held !== null && early(machine, machine === null ? 0 : votes(machine))) return { kind: 'waiting' };
     return machine !== null || machines.some(isDown) ? { kind: 'missing', machine } : { kind: 'unset' };
   }

@@ -283,6 +283,8 @@ impl Hangar {
         }
         page.was_dreaming = dreaming;
         if let Some(api) = dreamer && page.runs_for.as_deref() != Some(api.identity().as_str()) {
+            // Trocou a máquina que sonha: a atividade ainda lista as rodadas da anterior.
+            if page.runs_for.is_some() { page.activity_for = None; }
             self.load_memory_runs(api, cx);
         }
     }

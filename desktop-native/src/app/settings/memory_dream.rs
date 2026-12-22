@@ -379,7 +379,7 @@ fn pick_dreamer(targets: &[Target], held: Option<&str>) -> Dreamer {
             .filter_map(Target::id)
             .max_by_key(|id| (held == Some(*id), said(*id), Reverse(*id)));
         let kept = held.filter(|_| targets.iter().all(Target::down));
-        return match absent.or(last).or(kept) {
+        return match absent.or(kept).or(last) {
             id if held.is_some() && early(id, id.map_or(0, votes)) => Dreamer::Waiting,
             None if !targets.iter().any(Target::down) => Dreamer::Unset,
             id => Dreamer::Missing(id.map(str::to_owned)),
@@ -2582,6 +2582,9 @@ mod tests {
         let all = [fell(says("w", "n", true)), silent("n", Some("fora"))];
         assert_eq!(pick_dreamer(&all, Some("n")), Dreamer::Missing(Some("n".into())));
         assert_eq!(pick_dreamer(&all, None), Dreamer::Missing(None));
+        // Uma escolha velha que aponta para si não toma o lugar dela.
+        let [w, n] = all;
+        assert_eq!(pick_dreamer(&[w, n, fell(says("b", "b", true))], Some("n")), Dreamer::Missing(Some("n".into())));
     }
 
     #[test]

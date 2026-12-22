@@ -293,6 +293,7 @@ describe('máquina que sonha', () => {
   it('com todas fora do ar, a que valia segue conhecida mesmo sem ter respondido nunca', () => {
     expect(pickDreamer([fell(says('w', 'n')), silent('n', 'fora')], 'n')).toEqual(missing('n'));
     expect(pickDreamer([fell(says('w', 'n')), silent('n', 'fora')])).toEqual(missing(null));
+    expect(pickDreamer([fell(says('w', 'n')), silent('n', 'fora'), fell(says('b', 'b'))], 'n')).toEqual(missing('n'));
   });
 
   it('com todas fora do ar, a última é a que valia ou a mais apontada', () => {
