@@ -164,7 +164,7 @@ fn startup_repairs_an_existing_python_guard_but_never_installs_one() {
     assert!(ours(&data, "PreToolUse", "guard_tmux.py").is_empty(), "{data}");
     let guard: Vec<_> = data["hooks"]["PreToolUse"].as_array().unwrap().iter()
         .filter(|block| hooks::refers(&block["hooks"][0]["command"], "guard-tmux", true)).cloned().collect();
-    assert_eq!(guard, vec![json!({"matcher": "Bash|PowerShell|Read|Grep", "hooks": [{"type": "command", "command": command(root.path(), "guard-tmux")}]})]);
+    assert_eq!(guard, vec![json!({"matcher": hangar_harness_hooks::GUARD_MATCHER, "hooks": [{"type": "command", "command": command(root.path(), "guard-tmux")}]})]);
     let fresh = tempfile::tempdir().unwrap();
     let (service, settings, repo) = claude_home(fresh.path());
     hooks::sync_installers(&service, &repo, &names).unwrap();
@@ -211,7 +211,7 @@ fn shared_config_hooks_item_runs_the_seven_installers_with_the_subcommands() {
     assert!(ours(&data, "PreToolUse", "guard_tmux.py").is_empty(), "{data}");
     let guard: Vec<_> = data["hooks"]["PreToolUse"].as_array().unwrap().iter()
         .filter(|block| hooks::refers(&block["hooks"][0]["command"], "guard-tmux", true)).cloned().collect();
-    assert_eq!(guard, vec![json!({"matcher": "Bash|PowerShell|Read|Grep", "hooks": [{"type": "command", "command": command(root.path(), "guard-tmux")}]})]);
+    assert_eq!(guard, vec![json!({"matcher": hangar_harness_hooks::GUARD_MATCHER, "hooks": [{"type": "command", "command": command(root.path(), "guard-tmux")}]})]);
     assert_eq!(ours(&data, "Stop", "state-hook"), vec![format!("{} || exit 0", command(root.path(), "state-hook"))]);
     assert_eq!(ours(&data, "MessageDisplay", "preview-hook"), vec![format!("{} || exit 0", command(root.path(), "preview-hook"))]);
     assert_eq!(ours(&data, "PostToolUseFailure", "askq-capture"), vec![format!("{} || exit 0", command(root.path(), "askq-capture"))]);

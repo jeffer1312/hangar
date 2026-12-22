@@ -614,6 +614,7 @@ impl Hangar {
         // A aba-mãe não tinha selo nem revisão: a largura fixa dela fica para o nome e o contador das filhas.
         let badges: Vec<AnyElement> = [
             session.asleep.then(|| badge(tr_shared("session_asleep_badge", &[]), theme::muted()).into_any_element()),
+            self.night_outside(&target.server, &target.name).then(|| super::night::outside_tag().into_any_element()),
             session.scheduled.as_ref().map(|mark| popup::anchor(row_pieces::scheduled_badge(format!("tab-scheduled-{id}"), mark), crate::tour::anchors::SCHEDULED_BADGE).into_any_element()),
         ].into_iter().flatten().filter(|_| !mother).collect();
         parts.put(ItemKind::Badges, (!badges.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(4.)).children(badges)));
@@ -904,6 +905,7 @@ impl Hangar {
         if session.pending_questions > 0 { label.push_str(&format!(" · ? {}", session.pending_questions)); }
         let asleep = tr_shared("session_asleep_badge", &[]);
         if session.asleep { label.push_str(&format!(" · {asleep}")); }
+        if self.night_outside(&target.server, &target.name) { label.push_str(&format!(" · {}", tr_shared("night_outside_short", &[]))); }
         if let Some(mark) = &session.scheduled { label.push_str(&format!(" · {}", row_pieces::scheduled_text(mark))); }
         if let Some(parent) = &session.orphaned_from { label.push_str(&format!(" · {}", tr_shared("session_orphaned_from", &[("name", parent)]))); }
         let review = self.work_review_badge(&target.server, &target.name);
