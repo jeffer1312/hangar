@@ -997,7 +997,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [Medição](#sonho-da-memória-13112026). O app acha a máquina que sonha pela configuração de todas, nunca só
   pela da ativa: a que aponta para si; entre várias, a mais apontada, a ligada, a com mais projetos ligados e o
   menor id (`pick_dreamer` no desktop, `pickDreamer` no `packages/core`, a mesma regra nos dois). Só conta a
-  configuração que ela respondeu agora: a guardada de quem caiu, ou está sendo relida, não vota nem disputa. A
+  configuração que ela respondeu agora: a guardada de quem caiu, ou está sendo relida, não vota nem disputa. Enquanto
+  as que caíram são relidas, só a maioria troca a que valia. A
   desligada no app fica fora da escolha. Se quem respondeu aponta mais para uma sem resposta, é ela que falta: a
   tela diz qual é e por quê, nunca a lista de outra, e a que caiu depois de lida segue à vista marcada como
   antiga. A escolha velha não é corrigida sozinha
