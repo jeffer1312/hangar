@@ -533,7 +533,7 @@ impl ListBridge {
     /// ausência não prova nada e volta `list_facts_unknown`.
     pub async fn find_row(&self, name: &str) -> Result<Option<SessionRow>, ListError> {
         let found = |rows: &[SessionRow]| rows.iter().find(|r| r.name == name).cloned();
-        if self.snapshot.try_lock().is_err() && let Some(row) = self.recent_row(name) {
+        if self.snapshot.try_lock().is_err() && let Some(row) = self.recent_row(name, LOCATE_STALE) {
             return Ok(Some(row));
         }
         if let Some(row) = found(&self.snapshot().await?.rows) {
@@ -550,9 +550,10 @@ impl ListBridge {
     /// As linhas da última rodada boa, sem pedir outra; `None` antes da primeira.
     pub(crate) fn last_rows(&self) -> Option<Arc<Vec<SessionRow>>> { lock(&self.last_good).as_ref().map(|(_, _, rows)| rows.clone()) }
 
-    fn recent_row(&self, name: &str) -> Option<SessionRow> {
+    /// A linha da última rodada boa, se nada foi invalidado desde então.
+    pub(crate) fn recent_row(&self, name: &str, max_age: Duration) -> Option<SessionRow> {
         let epoch = self.epoch.load(Ordering::SeqCst);
-        lock(&self.last_good).as_ref().filter(|(at, seen, _)| *seen == epoch && at.elapsed() < LOCATE_STALE)
+        lock(&self.last_good).as_ref().filter(|(at, seen, _)| *seen == epoch && at.elapsed() < max_age)
             .and_then(|(_, _, rows)| rows.iter().find(|r| r.name == name).cloned())
     }
 
@@ -1832,9 +1833,11 @@ mod tests {
         assert!(tokio::time::timeout(wait, bridge.find_row("b")).await.is_err(), "nome ausente espera a rodada nova");
         tokio::time::advance(LOCATE_STALE).await;
         assert!(tokio::time::timeout(wait, bridge.find_row("a")).await.is_err(), "lista velha demais não serve");
+        assert!(bridge.recent_row("a", Duration::MAX).is_some(), "sem limite de idade, ainda diz quem era");
         gate.add_permits(1);
         tick.await.unwrap().unwrap();
         bridge.invalidate();
+        assert!(bridge.recent_row("a", Duration::MAX).is_none(), "outra sessão pode ter o nome agora");
         let held = tokio::spawn({ let b = bridge.clone(); async move { b.refresh().await } });
         until_rounds(&rounds, 3).await;
         assert!(tokio::time::timeout(wait, bridge.find_row("a")).await.is_err(), "invalidada, a lista de antes não serve");

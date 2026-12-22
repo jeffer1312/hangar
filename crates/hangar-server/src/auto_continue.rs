@@ -124,8 +124,9 @@ pub(crate) fn forget(st: &AppState, name: &str) {
     if let Some(auto) = st.auto_continue.get() { auto.forget(name); }
 }
 
-pub(crate) fn renamed(st: &AppState, old: &str, new: &str) {
+pub(crate) async fn renamed(st: &AppState, old: &str, new: &str) {
     crate::owner_ask::renamed(st, old, new);
+    crate::groups::child_hold::renamed(st, old, new).await;
     if let Some(auto) = st.auto_continue.get() { auto.rename(old, new); }
 }
 

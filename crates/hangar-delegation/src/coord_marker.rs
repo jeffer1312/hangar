@@ -106,6 +106,13 @@ pub fn parse_peer_header(text: &str) -> Option<(&str, &str)> {
     Some((sender, tail.trim_start()))
 }
 
+/// O mesmo de um aviso de grupo `[grupo: <remetente>] <resto>`.
+pub fn parse_group_header(text: &str) -> Option<(&str, &str)> {
+    let (sender, tail) = text.trim_start().strip_prefix("[grupo: ")?.split_once(']')?;
+    let sender = sender.trim();
+    (!sender.is_empty()).then_some((sender, tail.trim_start()))
+}
+
 fn strip_child_channel_tag(after_header: &str) -> Option<(&'static str, &str)> {
     for tag in [CHILD_CHANNEL, CHILD_DIRECT_CHANNEL] {
         if let Some(after_tag) = after_header

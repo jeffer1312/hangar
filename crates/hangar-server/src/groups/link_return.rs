@@ -1399,7 +1399,7 @@ fn message_for(child: &str, answer: &str, key: &str, beta: bool) -> String {
 }
 
 /// Pai ocupado, reabrindo ou runtime doente passam; o resto (sessão sumida, pedido recusado) não.
-fn transient(status: StatusCode) -> bool {
+pub(super) fn transient(status: StatusCode) -> bool {
     status == StatusCode::CONFLICT || status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
 }
 
@@ -1658,7 +1658,7 @@ fn signed(child: &str, check: &Check) -> String {
 
 /// Como terminou a entrega ao pai.
 #[derive(Debug, PartialEq)]
-enum Sent {
+pub(super) enum Sent {
     Yes,
     /// Saiu daqui e a resposta não veio: pode ter chegado, e repetir daria o recado em dobro.
     Maybe,
@@ -1679,9 +1679,14 @@ async fn deliver(st: &AppState, parent: &str, reply: &Reply) -> Sent {
         };
         return if status.is_success() { Sent::Yes } else { Sent::No(status, answer) };
     };
+    deliver_remote(st, &message, server, name, &reply.remote_input(), true).await
+}
+
+/// `automatic`: retorno automático, e não recado que a filha mandou.
+pub(super) async fn deliver_remote(st: &AppState, message: &MessageContext, server: &str, name: &str, body: &serde_json::Value, automatic: bool) -> Sent {
     let path = format!("/api/sessions/{}/input", super::exit::segment(name));
-    let peers = st.peers.with_message_source(message.wire_source()).with_child_return();
-    remote_sent(peers.call_unsent(server, reqwest::Method::POST, &path, Some(&reply.remote_input())).await)
+    let peers = st.peers.with_message_source(message.wire_source());
+    remote_sent(peers.with_child_return(automatic).call_unsent(server, reqwest::Method::POST, &path, Some(body)).await)
 }
 
 fn remote_sent(result: Result<Option<serde_json::Value>, (crate::groups::peers::PeerError, bool)>) -> Sent {

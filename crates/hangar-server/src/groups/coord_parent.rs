@@ -174,6 +174,24 @@ pub(crate) fn enrich_with_rows(
     }
 }
 
+/// As filhas que o arquivo de grupo da mãe guarda, inclusive as de outra máquina, que não estão na lista daqui.
+pub(super) async fn linked_children(st: &AppState, parent_name: &str) -> Vec<String> {
+    let Some(groups) = &st.groups else { return Vec::new() };
+    match groups.link(parent_name).await {
+        Ok(Some(sidecar)) => sidecar.linked_children,
+        Ok(None) => Vec::new(),
+        Err(err) => {
+            tracing::warn!(
+                code = "coord_parent_sidecar_read_failed",
+                parent = %parent_name,
+                error = %err,
+                "falha ao ler linked_children do pai"
+            );
+            Vec::new()
+        }
+    }
+}
+
 /// Ponto de entrada usado no `/input` (incl. asleep/opening/unowned) e no `write_input_entry`.
 pub(crate) async fn enrich_child_return(
     st: &AppState,
@@ -194,25 +212,7 @@ pub(crate) async fn enrich_child_return(
             peer.contains("::")
                 || !rows.is_some_and(|all| all.iter().any(|r| r.name == peer && r.linked_by.as_deref() == Some(parent_name)))
         });
-    let linked_children = if needs_sidecar
-        && let Some(groups) = &st.groups
-    {
-        match groups.link(parent_name).await {
-            Ok(Some(sidecar)) => sidecar.linked_children,
-            Ok(None) => Vec::new(),
-            Err(err) => {
-                tracing::warn!(
-                    code = "coord_parent_sidecar_read_failed",
-                    parent = %parent_name,
-                    error = %err,
-                    "nova coordenação: falha ao ler linked_children do pai"
-                );
-                Vec::new()
-            }
-        }
-    } else {
-        Vec::new()
-    };
+    let linked_children = if needs_sidecar { linked_children(st, parent_name).await } else { Vec::new() };
     enrich_with_rows(beta, parent_name, text, rows, &linked_children, automatic_return, |life_key| {
         let seen = INJECTED_RULES
             .lock()

@@ -662,8 +662,9 @@ pub async fn queue_remove(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
 /// O X do painel com `only_waiting`, de dentro do servidor: tira a linha só se ainda espera, sem acordar a
 /// adormecida. `Ok(true)` = tirada; `Ok(false)` = já entregue ou fora da fila; `Err` = o código da falha.
 pub(crate) async fn cancel_waiting(st: &AppState, name: &str, entry_id: &str) -> Result<bool, String> {
+    if crate::groups::child_hold::cancel(st, name, entry_id).await? { return Ok(true); }
     let runtime = st.state.runtime.get().ok_or("runtime_watcher")?;
-    let cancel = || Action::Cancel { entry_id: entry_id.to_owned() };
+    let cancel = |rows: Value| Action::Cancel { entry_id: crate::groups::child_hold::queued_as(&rows, entry_id) };
     let cancelled = |done: Result<Value, RuntimeError>| done.map(|v| v == json!("cancelled")).map_err(|e| e.code);
     if runtime.waking_key(name).is_some() { return Err("asleep_waking".into()); }
     {
@@ -671,12 +672,16 @@ pub(crate) async fn cancel_waiting(st: &AppState, name: &str, entry_id: &str) ->
         let Ok(_pass) = runtime.ingress().enter(name, st.write_gate_wait).await else { return Err("busy".into()) };
         if runtime.waking_key(name).is_some() { return Err("asleep_waking".into()); }
         if runtime.writable(name).await.is_none() && let Some(mark) = runtime.asleep(name).await {
-            return cancelled(runtime.asleep_queue_action(name, &mark.key, &random_hex(16), cancel()).await);
+            let rows = runtime.asleep_queue_action(name, &mark.key, &random_hex(16), Action::Load).await.map_err(|e| e.code)?;
+            return cancelled(runtime.asleep_queue_action(name, &mark.key, &random_hex(16), cancel(rows)).await);
         }
     }
     match route_write(runtime, name, WriteRoute::QueueRemove, st.write_gate_wait).await {
         Write::Rust(held, target) => {
-            let done = target.handle.queue(random_hex(16), cancel()).await;
+            let done = match target.handle.queue(random_hex(16), Action::Load).await {
+                Ok(rows) => target.handle.queue(random_hex(16), cancel(rows)).await,
+                Err(error) => Err(error),
+            };
             drop(held);
             cancelled(done)
         }

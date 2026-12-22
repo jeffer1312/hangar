@@ -42,4 +42,5 @@ No computador, arraste a sessão para fora do grupo, ou clique com o botão dire
 ## Conversas que abrem outras
 
 Um agente pode abrir outras conversas para dividir o trabalho. Elas aparecem no painel do grupo como
-"filha de" quem as abriu, e a resposta final de cada uma volta sozinha para a conversa que pediu.
+"filha de" quem as abriu, e a resposta final de cada uma volta sozinha para a conversa que pediu. Se
+essa conversa está esperando você responder, o que as filhas mandam entra só depois da sua resposta.

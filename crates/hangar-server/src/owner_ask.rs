@@ -238,7 +238,7 @@ fn close_named(home: &Path, name: &str, until: f64) -> io::Result<bool> {
     })
 }
 
-fn sid_of(row: &SessionRow) -> Option<String> { row.jsonl.as_deref().filter(|j| !j.is_empty()).map(crate::locate::session_key) }
+pub(crate) fn sid_of(row: &SessionRow) -> Option<String> { row.jsonl.as_deref().filter(|j| !j.is_empty()).map(crate::locate::session_key) }
 
 /// Põe a pendência na linha: quem espera o dono fica marcado, com o pedido no lugar da última resposta. A linha que
 /// trabalha leva só o pedido, que o app mostra na conversa.
@@ -274,6 +274,9 @@ pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag
         }
     }
 }
+
+/// A sessão espera o dono: opções em letras ou pedido aberto.
+pub(crate) fn waits_owner(row: &SessionRow) -> bool { row.awaiting_reply || row.owner_ask.is_some() }
 
 /// A linha como o convidado a vê: o pedido é ao dono, e a resposta que ele cobria volta.
 pub(crate) fn hide(row: &mut SessionRow) {

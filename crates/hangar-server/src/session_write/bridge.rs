@@ -116,6 +116,7 @@ pub(crate) async fn close_session_guarded(st: &Arc<AppState>, name: &str, owner:
     // Também com o nome reservado: depois dele, as páginas e webhooks seriam os de uma sessão nova com o mesmo nome.
     if closed.is_ok() {
         forget_session_indexes(st, name);
+        crate::groups::child_hold::forget(st, name).await;
         st.webhooks.remove_for_session(name);
     }
     drop(closing);
@@ -399,7 +400,11 @@ pub fn other_cleanup(state:std::sync::Weak<AppState>)->crate::runtime::other_ter
         if !runtime.other_cleanup_allowed(&life).await? {return Ok(vec![json!({"code":"other_cleanup_replaced"})]);}
         // Só a saída e a marca de órfã: quem interrompe as filhas é o `DELETE` do dono, que as lê antes de fechar.
         if let Some(groups)=st.groups.clone(){warnings.extend(leave_warnings(&st,&groups,&name,"other_session_closed").await);}
-        if runtime.other_cleanup_allowed(&life).await? {crate::groups::link_orphans::closed(&st,&name).await;}
+        if runtime.other_cleanup_allowed(&life).await? {
+            crate::groups::link_orphans::closed(&st,&name).await;
+            // A que sumiu pode voltar pelo Reabrir.
+            if closed.reason==crate::runtime::other_terminal::OtherEnd::Requested {crate::groups::child_hold::forget(&st,&name).await;}
+        }
         if runtime.other_cleanup_allowed(&life).await? && let Some(share)=st.share.clone() {
             match share.store.revoke_session(&name,None) {
                 Ok(0)=>{},
@@ -523,6 +528,7 @@ pub(crate) async fn close_opened_local(
     if closed.is_ok() {
         let _ = close_shortcuts(st, name).await;
         forget_session_indexes(st, name);
+        crate::groups::child_hold::forget(st, name).await;
         st.webhooks.remove_for_session(name);
     }
     match closed {

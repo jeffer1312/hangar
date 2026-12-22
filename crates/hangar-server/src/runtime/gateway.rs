@@ -1093,9 +1093,9 @@ impl RuntimeRegistry {
     }
     /// Texto para a sessão adormecida: entra na fila da chave dela como `pre_transcript`, e a vida nova o
     /// entrega. `runtime_lease`: a vida nova já tem a fila, e o texto vai pela entrada dela.
-    pub async fn queue_asleep(&self,name:&str,key:&str,text:&str) -> Result<(),RuntimeError> {
+    pub async fn queue_asleep(&self,name:&str,key:&str,text:&str,id:Option<&str>) -> Result<(),RuntimeError> {
         let epoch_s = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64());
-        let id = crate::mods::state::random_hex(16);
+        let id = id.map_or_else(||crate::mods::state::random_hex(16),str::to_owned);
         let row = Action::Append { text:text.to_owned(),delivered:false,ts:Some(epoch_s),pre_transcript:true,entry_id:Some(id.clone()) };
         self.asleep_queue_action(name,key,&format!("append:{id}"),row).await.map(|_|())
     }

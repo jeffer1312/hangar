@@ -372,6 +372,7 @@ impl OpenHost for ServerHost {
             if let Some(share) = self.st.share.as_ref().filter(|_| !born.restored) {
                 crate::share::pair_routes::session_died(self.st.clone(), share.clone(), Arc::new(crate::share::pair_routes::Direct), &born.name).await;
             }
+            if !born.restored { crate::groups::child_hold::reused(&self.st, &born.name, born.conversation.clone()).await; }
             if let Some(jsonl) = &born.jsonl { self.st.list.seed(&born.name, jsonl); }
             self.st.list.invalidate();
             if let Some(home) = &born.codex_terminal { self.publish_codex_birth(&born.name, home).await; }
