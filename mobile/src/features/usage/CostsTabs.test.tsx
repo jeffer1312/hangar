@@ -589,10 +589,10 @@ it('semana sem a % guardada abre em barras de tokens com os dois números, e a b
   await render(CostsWeekTab);
   const card = () => panel(m.custos_semana_titulo())!.parentElement!;
   expect(card().textContent).toContain(m.mobile_costs_week_more({ n: '200', rotulo: m.custos_semana_frase_passada() }));
-  expect(plain(card())).toContain(m.mobile_costs_week_now_then({ agora: '150 Mi', antes: '50 Mi' }));
+  expect(plain(card())).toContain(m.mobile_costs_week_now_then({ agora: '150,0 Mi', antes: '50,0 Mi' }));
   const measure = card().querySelector(`[aria-label^="${m.custos_semana_tokens_novos()}, "]`)?.getAttribute('aria-label')?.replace(/\s/g, ' ');
-  expect(measure).toContain('150 Mi');
-  expect(measure).toContain('50 Mi');
+  expect(measure).toContain('150,0 Mi');
+  expect(measure).toContain(' 50,0 Mi');
   await act(async () => card().querySelector<HTMLButtonElement>(`button[aria-label^="${m.custos_semana_ha({ n: 2 })}: "]`)!.click());
   expect(card().textContent).toContain(m.mobile_costs_week_less({ n: '50', rotulo: m.custos_semana_frase_ha({ n: 2 }) }));
   await click(m.custos_semana_unid_pct());

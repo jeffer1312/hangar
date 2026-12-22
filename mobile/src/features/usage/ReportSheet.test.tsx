@@ -9,6 +9,7 @@ vi.mock('../../ui/Sheet', () => ({ Sheet: (props: SheetProps) => {
   React.useEffect(() => { native.mounted = true; return () => { native.mounted = false; }; }, []);
   return React.createElement('aside', null, props.children);
 } }));
+vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode }) => children }));
 vi.mock('../../ui/Icon', () => ({ Icon: ({ name }: { name: string }) => React.createElement('i', { 'data-icon': name }) }));
 vi.mock('../../ui/ProviderGlyph', () => ({ ProviderGlyph: () => null }));
 vi.mock('../../ui/haptics', () => ({ haptic: { selection: vi.fn(), light: vi.fn() } }));
