@@ -69,13 +69,16 @@ pub fn pct_at(series: &[(f64, f64)], start: f64, ts: f64) -> Option<f64> {
     Some(if t1 > t0 { p0 + (p1 - p0) * (ts - t0) / (t1 - t0) } else { p1 })
 }
 
-/// Semana renovada fica com a primeira leitura de cada hora: só serve para a comparação.
+/// Semana renovada fica com a primeira leitura de cada hora e com a primeira de 100%, que marca quando a conta travou.
 fn thin(points: &mut Vec<[f64; 3]>, now: f64) {
     let mut last: Option<(f64, f64)> = None;
+    let mut hit: Option<f64> = None;
     points.retain(|p| {
         if p[2] > now { return true; }
+        let first_hit = p[1] >= 100.0 && !hit.is_some_and(|w| (w - p[2]).abs() < SAME_WINDOW_SECS);
+        if first_hit { hit = Some(p[2]); }
         let slot = (p[2], (p[0] / 3600.0).floor());
-        if last.is_some_and(|l| (l.0 - slot.0).abs() < SAME_WINDOW_SECS && l.1 == slot.1) { return false; }
+        if !first_hit && last.is_some_and(|l| (l.0 - slot.0).abs() < SAME_WINDOW_SECS && l.1 == slot.1) { return false; }
         last = Some(slot);
         true
     });
@@ -146,6 +149,17 @@ mod tests {
         let readings: Vec<_> = (0..6).map(|i| ("claude:/a".to_owned(), i as f64 * 1200.0, i as f64, 9000.0)).collect();
         record(&file, &readings, 9001.0).unwrap();
         assert_eq!(History::load(&file).unwrap().series(&["claude:/a".into()], 9000.0), vec![(0.0, 0.0), (3600.0, 3.0)]);
+    }
+
+    #[test]
+    fn a_renewed_week_keeps_the_first_reading_at_100_inside_the_hour() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("quota-history.json");
+        let readings: Vec<_> = [(0.0, 0.0), (1200.0, 40.0), (2400.0, 100.0), (3000.0, 100.0)].iter()
+            .map(|&(ts, pct)| ("claude:/a".to_owned(), ts, pct, 9000.0)).collect();
+        record(&file, &readings, 9001.0).unwrap();
+        assert_eq!(History::load(&file).unwrap().series(&["claude:/a".into()], 9000.0), vec![(0.0, 0.0), (2400.0, 100.0)],
+            "a leitura de 100% marca quando a conta travou, mesmo sem ser a primeira da hora");
     }
 
     #[test]

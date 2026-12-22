@@ -13,19 +13,13 @@ impl Row {
 
 fn limit_count(accounts: &[Value]) -> usize { accounts.iter().map(|a| a["limite"].as_array().map_or(0, Vec::len)).max().unwrap_or(0) }
 
-fn account_name(a: &Value) -> String {
-    let label = a["label"].as_str().unwrap_or_default();
-    if !label.is_empty() { return label.to_owned(); }
-    match a["provedor"].as_str().unwrap_or_default() { "claude" => web("custos_claude_code"), "codex" => "Codex".to_owned(), other => other.to_owned() }
-}
-
 /// Cada conta na semana `week` dela (0 = a atual): tokens novos ou a estimativa em dinheiro até bater 100%.
 fn rows(accounts: &[&Value], week: usize, money: bool) -> Vec<Row> {
     accounts.iter().filter_map(|a| {
         let l = a["limite"].get(week)?;
         let f = |k: &str| l["uso"][k].as_f64().unwrap_or(0.);
         let value = if money { f("cost_input") + f("cost_output") + f("cost_cache_write") + f("cost_cache_read") } else { f("input") + f("cache_write") + f("output") };
-        Some(Row { id: a["id"].as_str()?.to_owned(), name: account_name(a), reset: a["reset_ts"].as_f64().unwrap_or(0.),
+        Some(Row { id: a["id"].as_str()?.to_owned(), name: super::week::account_name(a), reset: a["reset_ts"].as_f64().unwrap_or(0.),
             start: l["inicio_ts"].as_f64()?, end: l["ate_ts"].as_f64()?, hit: l["bateu_ts"].as_f64(), pct: l["pct"].as_f64(), value })
     }).collect()
 }
@@ -145,7 +139,7 @@ impl Hangar {
             let pct = a["limite"][week]["pct"].as_f64().map(|p| format!(" · {}%", dec(p, 0))).unwrap_or_default();
             let current = ids.clone();
             Some(Button::new(SharedString::from(format!("costs-limit-{id}"))).outline().small().selected(on).disabled(!on && full)
-                .label(format!("{}{pct}", account_name(a)))
+                .label(format!("{}{pct}", super::week::account_name(a)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let mut next = current.clone();
                     if let Some(at) = next.iter().position(|k| *k == id) { next.remove(at); } else if next.len() < COMPARE_MAX { next.push(id.clone()); }

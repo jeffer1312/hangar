@@ -142,7 +142,7 @@ function useCostsState() {
   useEffect(() => {
     if (!weekServer || !focused) return;
     let alive = true;
-    setWeekLoad({ status: 'loading' });
+    setWeekLoad((prev) => prev.status === 'ok' ? prev : { status: 'loading' });
     fetchCostsWeekForServer(weekServer).then(
       (data) => { if (alive) setWeekLoad({ status: 'ok', data }); },
       (error: unknown) => { if (alive) setWeekLoad(error instanceof Aquecendo ? { status: 'warming' } : { status: 'error', message: motivoDoServidor(error) ?? m.native_network_error() }); },

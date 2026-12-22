@@ -244,7 +244,7 @@ pub(crate) fn week_news(a: &Value, now: f64, rate: Option<f64>, motion: Option<u
 }
 
 /// O nome da conta no cartão; sem rótulo, o do provedor.
-fn account_name(a: &Value) -> String {
+pub(super) fn account_name(a: &Value) -> String {
     let label = a["label"].as_str().unwrap_or_default();
     if label.is_empty() { source_name(a["provedor"].as_str().unwrap_or_default()) } else { label.to_owned() }
 }

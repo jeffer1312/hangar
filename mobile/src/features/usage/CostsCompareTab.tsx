@@ -9,16 +9,14 @@ import { useSettingsColors, withAlpha } from '../config/colors';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { CostsPage } from './CostsPage';
 import { dimensionNames, useCosts } from './CostsModel';
-import { GrowFill, Pill, Segmented } from './CostsVisuals';
+import { GrowFill, Pill, Segmented, COMPARE_MAX, initials } from './CostsVisuals';
 import { axisNumber, Choice, Columns, compactNumber, Copy, number, percent } from './ReportUI';
 import { LimitCompare } from './CostsLimitCompare';
 import { TourAnchor } from '../tour/TourAnchor';
 import { comparison, dimensionBuckets, dimensions, filterCombos, groupCombos, rawTokens, type Dimension } from './costs-model';
 
-const MAX = 4;
 const INLINE = 6;
 
-const initials = (label: string) => label.split(/[\s/_·-]+/).filter(Boolean).slice(0, 2).map((word) => word[0]!.toLocaleUpperCase()).join('') || '?';
 
 export function CostsCompareTab() {
   const model = useCosts();
@@ -40,7 +38,7 @@ export function CostsCompareTab() {
   const top = Math.max(1e-9, ...entities.map((entity) => value(entity.total)));
   const ranked = [...entities].sort((a, b) => value(b.total) - value(a.total));
   const times = ranked.length >= 2 && value(ranked[1].total) > 0 ? value(ranked[0].total) / value(ranked[1].total) : null;
-  const toggle = (key: string) => setKeys(keys.includes(key) ? keys.filter((item) => item !== key) : [...keys, key].slice(0, MAX));
+  const toggle = (key: string) => setKeys(keys.includes(key) ? keys.filter((item) => item !== key) : [...keys, key].slice(0, COMPARE_MAX));
   const weekly = period === '90d' || period === 'all';
   const dateKey = (key: string) => {
     if (!weekly) return key;
@@ -68,7 +66,7 @@ export function CostsCompareTab() {
           options={[{ key: 'side', label: m.custos_contas_modo_lado() }, { key: 'limit', label: m.custos_contas_modo() }]} />
       </TourAnchor>
       {mode === 'limit' ? <LimitCompare /> : <>
-      <Copy muted>{m.custos_comparar_hint({ n: MAX })}</Copy>
+      <Copy muted>{m.custos_comparar_hint({ n: COMPARE_MAX })}</Copy>
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
         <Segmented label={m.custos_comparar_por()} value={dim} onChange={(key) => { setDim(key as Dimension); setKeys([]); }} options={dimensions.map((item) => ({ key: item, label: names[item] }))} />
       </ScrollView>
@@ -96,7 +94,7 @@ export function CostsCompareTab() {
       <View accessibilityLabel={m.custos_entidades_comparadas()} style={{ gap: SPACE[0.5] }}>
         {candidates.slice(0, INLINE).map((bucket) => {
           const on = keys.includes(bucket.key);
-          const blocked = !on && keys.length >= MAX;
+          const blocked = !on && keys.length >= COMPARE_MAX;
           return <Pressable key={bucket.key} accessibilityRole="checkbox" accessibilityLabel={`${labelOf(dim, bucket.key)}: ${show(bucket)}`} accessibilityState={{ checked: on, disabled: blocked }} disabled={blocked}
             onPress={() => { haptic.selection(); toggle(bucket.key); }}
             style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[3], paddingHorizontal: SPACE[2], borderRadius: RADIUS.md, opacity: blocked ? 0.45 : 1 }}>
@@ -105,7 +103,7 @@ export function CostsCompareTab() {
             <Text style={{ color: sc.muted, fontSize: theme.base.text.xs, fontVariant: ['tabular-nums'] }}>{show(bucket)}</Text>
           </Pressable>;
         })}
-        {candidates.length > INLINE && <Choice label={m.custos_entidades_comparadas()} options={candidates.map((bucket) => ({ key: bucket.key, label: labelOf(dim, bucket.key) }))} values={keys} max={MAX} onChange={(values) => setKeys(values.slice(0, MAX))} />}
+        {candidates.length > INLINE && <Choice label={m.custos_entidades_comparadas()} options={candidates.map((bucket) => ({ key: bucket.key, label: labelOf(dim, bucket.key) }))} values={keys} max={COMPARE_MAX} onChange={(values) => setKeys(values.slice(0, COMPARE_MAX))} />}
       </View>
       {entities.length >= 2 && view.cross && <>
         <Copy muted>{weekly ? m.custos_ponto_semana() : m.custos_ponto_dia()}</Copy>

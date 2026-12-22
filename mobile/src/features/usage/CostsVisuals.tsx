@@ -284,3 +284,9 @@ export function ForecastLine({ cumulative, daysInMonth, projected, lastMonth, la
     </Svg>
   </View>;
 }
+
+/** Quantas contas ou itens cabem lado a lado na comparação. */
+export const COMPARE_MAX = 4;
+
+/** Sigla do selo: a inicial das duas primeiras palavras do nome. */
+export const initials = (label: string) => label.split(/[\s/_·-]+/).filter(Boolean).slice(0, 2).map((word) => word[0]!.toLocaleUpperCase()).join('') || '?';

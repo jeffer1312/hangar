@@ -8,12 +8,10 @@ import { haptic } from '../../ui/haptics';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { useCosts } from './CostsModel';
-import { GrowFill, IconChip, Pill, Segmented } from './CostsVisuals';
+import { GrowFill, IconChip, Pill, Segmented, COMPARE_MAX, initials } from './CostsVisuals';
 import { Action, Copy, compactNumber, number } from './ReportUI';
 import { dayAndTime, span, weekAccountName, weekday } from './WeekLimit';
 
-const MAX = 4;
-const initials = (label: string) => label.split(/[\s/_·-]+/).filter(Boolean).slice(0, 2).map((word) => word[0]!.toLocaleUpperCase()).join('') || '?';
 const pct = (value: number) => `${number(value)}%`;
 
 /** A faixa da conclusão: renderam parecido ou quem rendeu menos por 1% do limite. */
@@ -101,7 +99,7 @@ export function LimitCompare() {
   const verdict = limitVerdict(rows);
   const top = Math.max(1e-9, ...rows.map((row) => row.value));
   const show = (value: number) => shown === 'tokens' ? compactNumber(value) : money(value);
-  const toggle = (id: string) => setIds(ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id].slice(0, MAX));
+  const toggle = (id: string) => setIds(ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id].slice(0, COMPARE_MAX));
   const weekLabel = (k: number) => k === 0 ? m.custos_contas_semana_atual() : k === 1 ? m.custos_contas_semana_anterior() : m.custos_contas_semana_ha({ n: k });
   return <View style={{ gap: SPACE[3] }}>
     <Copy muted>{m.custos_contas_hint()}</Copy>
@@ -115,7 +113,7 @@ export function LimitCompare() {
     <View accessibilityLabel={m.custos_entidades_comparadas()} style={{ gap: SPACE[0.5] }}>
       {accounts.map((account) => {
         const on = ids.includes(account.id);
-        const blocked = !on && ids.length >= MAX;
+        const blocked = !on && ids.length >= COMPARE_MAX;
         const used = account.limite?.[week0]?.pct;
         return <Pressable key={account.id} accessibilityRole="checkbox" accessibilityLabel={weekAccountName(account)} accessibilityState={{ checked: on, disabled: blocked }} disabled={blocked}
           onPress={() => { haptic.selection(); toggle(account.id); }}

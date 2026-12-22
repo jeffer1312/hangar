@@ -55,11 +55,14 @@ fn average(list: &[Point]) -> Option<Point> {
         start: list[0].start, end: list[0].end, curve: Vec::new() })
 }
 
-/// A % na reta entre as leituras vizinhas; antes da primeira, a partir do zero da renovação.
+/// A % na reta entre as leituras vizinhas; antes da primeira, a partir do zero da renovação. Mesma regra do servidor
+/// (`hangar_quota_history::pct_at`): lacuna de mais de 12 h ou leitura com mais de 2 h é "não se sabe".
 fn pct_at(points: &[(f64, f64)], start: f64, ts: f64) -> Option<f64> {
-    let next = points.iter().position(|p| p.0 >= ts)?;
+    const GAP: f64 = 12. * 3600.;
+    let Some(next) = points.iter().position(|p| p.0 >= ts) else { return points.last().filter(|p| ts - p.0 <= 2. * 3600.).map(|p| p.1) };
     let (t1, p1) = points[next];
     let (t0, p0) = if next == 0 { (start, 0.) } else { points[next - 1] };
+    if t1 - t0 > GAP { return None; }
     Some(if t1 > t0 { p0 + (p1 - p0) * (ts - t0) / (t1 - t0) } else { p1 })
 }
 
