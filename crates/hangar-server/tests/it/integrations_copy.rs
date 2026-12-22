@@ -451,6 +451,41 @@ async fn integrations_copy_new_login_on_a_lagging_machine_wins() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn integrations_copy_says_when_the_queue_is_unreadable_and_delivers_past_a_bad_item() {
+    tokio::time::timeout(LIMIT, async {
+        let m = machines().await;
+        register(&m.dona, "mail", "https://mcp.example.com/mcp");
+        let destino_url = format!("http://{}", m.destino.addr);
+        write_peers(&m.dona_peers, &[("desk", closed_port().await)]);
+        m.dona.state.fleet.refresh(&m.dona.state).await;
+        let pending = m.dona.state.hangar_dir.join("integrations/pending-sync.json");
+        std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
+
+        // Fila que não se lê: a cópia não diz que ficou esperando, e o arquivo fica como estava.
+        std::fs::write(&pending, "[torto").unwrap();
+        let (status, body) = copy(&m.dona, "mail", &["destino"]).await;
+        assert_eq!((status, outcome(&body, "destino").as_str()), (200, "failed"), "{body}");
+        assert!(body["results"][0]["message"].as_str().is_some_and(|msg| msg.contains("pending-sync.json")), "{body}");
+        assert_eq!(std::fs::read_to_string(&pending).unwrap(), "[torto");
+
+        // Consertada com um item que esta versão não lê: os outros saem, e ele continua lá.
+        let odd = json!({"server_id": "destino", "id": "agenda", "kind": "formato_novo"});
+        std::fs::write(&pending, json!([odd]).to_string()).unwrap();
+        let (_, body) = copy(&m.dona, "mail", &["destino"]).await;
+        assert_eq!(outcome(&body, "destino"), "queued", "{body}");
+        write_peers(&m.dona_peers, &[("desk", destino_url)]);
+        m.dona.state.fleet.refresh(&m.dona.state).await;
+        eventually(&m.dona, "a cópia chega e só o item ilegível fica na fila", || async {
+            m.destino.state.integrations.registry.get("mail").unwrap().is_some()
+                && std::fs::read(&pending).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()) == Some(json!([odd]))
+        })
+        .await;
+    })
+    .await
+    .expect("prazo do teste");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn integrations_copy_keeps_a_member_until_peers_json_surely_drops_it() {
     tokio::time::timeout(LIMIT, async {
         let m = machines().await;

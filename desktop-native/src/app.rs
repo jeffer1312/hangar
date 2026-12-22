@@ -1661,6 +1661,8 @@ pub struct Hangar {
     ready_sessions: Option<Vec<SessionInfo>>,
     /// Todas as máquinas conhecidas, a ativa inclusive, e a lista ao vivo de cada outra.
     servers: Vec<servers::ServerEntry>,
+    /// Por que o arquivo das máquinas não foi lido; enquanto houver motivo, nada é gravado por cima dele.
+    saved_unread: Option<String>,
     remote: HashMap<String, servers::RemoteList>,
     remote_tasks: Vec<(bool, JoinHandle<()>)>,
     remote_gen: u64,
@@ -1795,7 +1797,21 @@ impl Hangar {
         if let Some(updater) = cx.try_global::<crate::update::Handle>().map(|handle| handle.0.clone()) {
             cx.observe(&updater, |_, _, cx| cx.notify()).detach();
         }
-        let saved = load_connection();
+        let (stored, saved_unread) = match servers::read_saved() {
+            Ok(stored) => (stored, None),
+            Err(reason) => (servers::SavedMachines { servers: Some(Vec::new()), ..Default::default() }, Some(reason)),
+        };
+        if let Some(reason) = &saved_unread {
+            crate::log_line(&format!("máquinas salvas não lidas; nada é gravado por cima: {reason}"));
+            let text = tr("saved_machines_unread").replace("{reason}", reason);
+            cx.defer_in(window, move |this: &mut Self, window, cx| {
+                window.push_notification(Notification::warning(text).autohide(false), cx);
+                this.retry_saved_machines(window, cx);
+            });
+        }
+        let unread = servers::unread_notes(&stored.unread);
+        cx.defer_in(window, move |_: &mut Self, window, cx| servers::show_unread(unread, window, cx));
+        let saved = stored.active;
         // Entrada (spec "Entrada"): sem conexão salva, procura um Hangar neste computador antes do cartão; o assistente que
         // estava rodando reabre onde parou.
         let resume = setup::saved_run();
@@ -1817,13 +1833,9 @@ impl Hangar {
             None => {}
         }
         // Primeira abertura com a lista: as máquinas do app Electron entram sozinhas, como a conexão dele já entrava.
-        let (mut known_servers, adopt) = match load_servers() { Some(list) => (list, false), None => (Vec::new(), true) };
+        let (mut known_servers, adopt) = match stored.servers { Some(list) => (list, false), None => (Vec::new(), true) };
         if adopt { cx.defer_in(window, |this: &mut Self, window, cx| this.adopt_electron_servers(window, cx)); }
-        if let Some((address, token)) = &saved
-            && !known_servers.iter().any(|s| servers::norm(&s.address) == servers::norm(address)) {
-            known_servers.insert(0, servers::ServerEntry { id: servers::new_id(), label: servers::default_label(address),
-                address: address.clone(), token: token.clone(), disabled: false, invite: false, lan: None, ephemeral: false, ..Default::default() });
-        }
+        if let Some(active) = &saved { servers::include_active(&mut known_servers, active); }
         let (saved_address, saved_token) = saved.clone().unwrap_or_else(|| ("http://127.0.0.1:8765".into(), String::new()));
         let address = cx.new(|cx| InputState::new(window, cx).default_value(saved_address).placeholder(tr("server")));
         let token = cx.new(|cx| InputState::new(window, cx).masked(true).default_value(saved_token).placeholder(tr("token")));
@@ -2007,7 +2019,7 @@ impl Hangar {
             tree: tree::Tree::new(window, cx), find: find::Find::new(window, cx), ctl_search: controls::search_field(window, cx), panes, dossier: None, turn_seen: None, sent_until: None,
             new_chat: None, new_chat_focus: cx.focus_handle().tab_stop(true),
             new_chat_folders: Default::default(), pair_new_chat: None, landing: None, opening: None, agy_resend: None, side_seen: None, side_slide: None, arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false, active_token: String::new(), ready_sessions: None,
-            machine_moves: Default::default(), servers: known_servers, remote: HashMap::new(), remote_tasks: Vec::new(), remote_gen: 0, servers_rev: 0, invite_ended: HashSet::new(), pending_open: None, pending_remote: None,
+            machine_moves: Default::default(), servers: known_servers, saved_unread, remote: HashMap::new(), remote_tasks: Vec::new(), remote_gen: 0, servers_rev: 0, invite_ended: HashSet::new(), pending_open: None, pending_remote: None,
             external_pairs: Vec::new(), outside_names: HashMap::new(), external_seen: None, attached: HashSet::new(), external_seq: 0,
             dictation: Default::default(),
             voice: voice_ui::VoiceUi { a11y_dump: Self::watch_a11y_dump(window, cx), ..Default::default() },
@@ -3561,8 +3573,8 @@ impl Hangar {
                     applied
                 } else if frame.event == "sessions" {
                     notify_areas = Some(panes::AreaSet::NAV);
-                    match serde_json::from_value::<Vec<SessionInfo>>(frame.data) {
-                        Ok(sessions) => {
+                    match read_sessions(&frame.data) {
+                        Some(sessions) => {
                             let (sessions, bench_moved) = self.settings_ui.bench.split_sessions(&self.active_key(), sessions);
                             if bench_moved && self.bench_page_open() { cx.notify(); }
                             let changed = self.sessions != sessions;
@@ -3616,7 +3628,7 @@ impl Hangar {
                                 true
                             }
                         }
-                        Err(_) => { self.list_error = Some(tr("invalid_response")); false }
+                        None => { self.list_error = Some(tr("invalid_response")); false }
                     }
                 } else if frame.event == "list_error" {
                     notify_areas = Some(panes::AreaSet::NAV);
@@ -4726,10 +4738,7 @@ impl Hangar {
             }
             "queue" => {
                 // A fila inteira do Hangar, na ordem de entrega; quadro sem `entries` em lista não vale.
-                let Some(panel) = crate::queue_panel::parse(&data) else {
-                    self.error = Some(tr("invalid_response"));
-                    return (false, Changed::Screen);
-                };
+                let Some(panel) = crate::queue_panel::parse(&data) else { return self.skip_chat_frame(event) };
                 let feedback_removed = panel.entries.is_empty() && self.selected_key().is_some_and(|key| {
                     let remove = self.action_feedback.get(&key).is_some_and(|(text, _)| *text == tr("queue_jev_refused") || *text == tr("queue_jev_queued"));
                     if remove { self.action_feedback.remove(&key); }
@@ -4762,14 +4771,11 @@ impl Hangar {
                     // Só o rodapé do compositor lê as estatísticas; valor igual não redesenha.
                     Ok(stats) if self.stats == stats => (true, Changed::Nothing),
                     Ok(stats) => { self.stats = stats; (true, Changed::Bottom) }
-                    Err(_) => { self.error = Some(tr("invalid_response")); (false, Changed::Screen) }
+                    Err(_) => self.skip_chat_frame(event),
                 };
             }
             "pensamento" => {
-                let Some(text) = data.get("text").and_then(|v| v.as_str()) else {
-                    self.error = Some(tr("invalid_response"));
-                    return (false, Changed::Screen);
-                };
+                let Some(text) = data.get("text").and_then(|v| v.as_str()) else { return self.skip_chat_frame(event) };
                 Ok::<_, serde_json::Error>(ChatUpdate::Thinking(text.to_owned()))
             }
             // A ferramenta em uso já aparece na linha de trabalho e no grupo de ferramentas; o quadro ao vivo dela não
@@ -4778,7 +4784,7 @@ impl Hangar {
         };
         let update = match update {
             Ok(update) => update,
-            Err(_) => { self.error = Some(tr("invalid_response")); return (false, Changed::Screen); }
+            Err(_) => return self.skip_chat_frame(event),
         };
         if !self.in_tab_preview
             && event == "message"
@@ -4813,6 +4819,16 @@ impl Hangar {
             changed = Changed::Nothing;
         }
         (true, changed)
+    }
+
+    /// Quadro que este app não lê: fica de fora, com aviso, e o fluxo segue. Recusá-lo reabriria o fluxo, que o traria de novo.
+    fn skip_chat_frame(&mut self, event: &str) -> (bool, Changed) {
+        if let Some(api) = self.session_api() {
+            let _runtime = self.runtime.enter();
+            crate::api::diary::screen_line(&api, serde_json::json!({"evento": "sse.quadro_falhou", "nivel": "aviso", "tela": "chat"}));
+        }
+        self.error = Some(tr("frame_unreadable").replace("{tipo}", event));
+        (true, Changed::Screen)
     }
 
     /// Retido até o histórico: quadro que substitui o anterior por inteiro toma o lugar dele, sem atravessar mensagem nem
@@ -9621,6 +9637,7 @@ impl Hangar {
                     self.sidebar.reopening.contains(&target).hash(&mut h);
                     session.state.hash(&mut h);
                     session.problema.hash(&mut h);
+                    session.unread.hash(&mut h);
                     session.label.hash(&mut h);
                     session.name.hash(&mut h);
                     session.branch.hash(&mut h);
@@ -10255,6 +10272,7 @@ impl Hangar {
         let queued = selected && self.history_installed && self.pending_count() > 0;
         let state = conversation_row_state(&session, outcome, queued);
         let mut status_label = tr(&format!("sidebar_state_{state}"));
+        if let Some(note) = session.unread_note() { status_label.push_str(&format!(" · {note}")); }
         if session.asleep { status_label.push_str(&format!(" · {}", tr_shared("session_asleep_badge", &[]))); }
         if let Some(mark) = &session.scheduled { status_label.push_str(&format!(" · {}", row_pieces::scheduled_text(mark))); }
         if let Some(parent) = &session.orphaned_from { status_label.push_str(&format!(" · {}", orphan_label(parent))); }
@@ -10590,7 +10608,7 @@ impl Hangar {
 
 fn conversation_row_state(session: &SessionInfo, outcome: Option<&SendOutcome>, queued: bool) -> &'static str {
     if matches!(outcome, Some(SendOutcome::Rejected(_))) { "failed" }
-    else if session.problema.as_ref().is_some_and(|problem| !problem.trim().is_empty()) { "problem" }
+    else if session.unread.is_some() || session.problema.as_ref().is_some_and(|problem| !problem.trim().is_empty()) { "problem" }
     else if session.limited == Some(true) { "limited" }
     else if matches!(outcome, Some(SendOutcome::Uncertain)) { "uncertain" }
     else if queued { "queued" }
@@ -10871,21 +10889,12 @@ async fn try_local_token_recovery(
 
 use crate::browser::downloads::downloads_dir as downloads_folder;
 
-fn load_connection() -> Option<(String, String)> {
-    let value: Value = serde_json::from_slice(&std::fs::read(saved_connection_path()?).ok()?).ok()?;
-    let (address, token) = (value.get("address")?.as_str()?, value.get("token")?.as_str()?);
-    (!address.is_empty() && !token.is_empty()).then(|| (address.to_owned(), token.to_owned()))
-}
+fn load_connection() -> Option<(String, String)> { servers::read_saved().ok()?.active }
 
-/// As máquinas conhecidas, gravadas junto da conexão ativa (o `cp_servers` do web).
-/// `None` é o arquivo de antes da lista (ou nenhum): ainda não houve escolha de máquinas.
-fn load_servers() -> Option<Vec<servers::ServerEntry>> {
-    let value: Value = serde_json::from_slice(&std::fs::read(saved_connection_path()?).ok()?).ok()?;
-    serde_json::from_value(value.get("servers")?.clone()).ok()
-}
-
-fn save_connection(address: &str, token: &str, servers: &[servers::ServerEntry]) -> std::io::Result<()> {
-    let path = saved_connection_path().ok_or_else(|| std::io::Error::other("sem pasta de configuração"))?;
+/// Grava a conexão ativa e as máquinas (o `cp_servers` do web). Arquivo que não se lê recusa a gravação; a máquina que
+/// não se lê volta igual, porque o token dela só existe ali.
+fn save_connection(path: &std::path::Path, address: &str, token: &str, servers: &[servers::ServerEntry]) -> std::io::Result<()> {
+    let unread = servers::read_saved_at(path).map_err(std::io::Error::other)?.unread;
     let dir = path.parent().ok_or_else(|| std::io::Error::other("caminho sem pasta"))?;
     std::fs::create_dir_all(dir)?;
     let tmp = path.with_extension("tmp");
@@ -10896,8 +10905,8 @@ fn save_connection(address: &str, token: &str, servers: &[servers::ServerEntry])
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
         options.mode(0o600);
     }
-    std::io::Write::write_all(&mut options.open(&tmp)?, json!({"address": address, "token": token, "servers": servers}).to_string().as_bytes())?;
-    std::fs::rename(&tmp, &path)
+    std::io::Write::write_all(&mut options.open(&tmp)?, servers::saved_body(address, token, servers, unread).to_string().as_bytes())?;
+    std::fs::rename(&tmp, path)
 }
 
 /// Fração da altura da janela que um painel de mod acima da faixa pode ocupar.
@@ -12062,10 +12071,12 @@ impl Hangar {
                 None => line.into_any_element(),
             }
         });
+        let unread_note = self.selected.as_ref().and_then(SessionInfo::unread_note);
         let notes = div().id("bottom-notes").w_full().min_h_0().flex_shrink(1.).flex().flex_col().overflow_y_scroll()
             .children(outgoing.into_iter().map(|(text, is_sending)| in_column(div().w_full().flex().flex_col().items_end().gap_1().py_1()
                 .child(user_bubble(conversation_text(div().whitespace_normal().line_clamp(6).text_ellipsis(), true).child(text)).opacity(0.6))
                 .when(is_sending, |el| el.child(div().text_xs().text_color(theme::muted()).child(tr("sending")))))))
+            .when_some(unread_note, |el, note| el.child(in_column(div().text_sm().text_color(theme::warning()).child(note))))
             .when_some(handoff_band, |el, band| el.child(in_column(band)))
             .when_some(plan_bar, |el, bar| el.child(in_column(bar)))
             .when_some(action_note, |el, note| el.child(note))
@@ -13482,6 +13493,8 @@ mod tests {
         assert_eq!(conversation_row_state(&session, None, true), "limited");
         session.problema = Some("broken config".into());
         assert_eq!(conversation_row_state(&session, None, true), "problem");
+        let partial = SessionInfo { unread: Some("ports".into()), ..Default::default() };
+        assert_eq!(conversation_row_state(&partial, None, false), "problem");
         session.problema = Some(" ".into());
         session.limited = None;
         for (state, expected) in [("idle", "idle"), ("awaiting_input", "input"), ("dead", "dead"), ("other", "unknown")] {

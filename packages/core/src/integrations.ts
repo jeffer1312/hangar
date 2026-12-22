@@ -1064,6 +1064,17 @@ export function isUnknownIntegration(i: Pick<IntegrationView, 'transport' | 'aut
   return !KNOWN_TRANSPORTS.has(i.transport?.kind) || !KNOWN_AUTHS.has(i.auth?.kind);
 }
 
+/** Entrada do catálogo que o próprio servidor não leu (o motivo vem em `last_error`): só dá para apagar. */
+export function isUnreadableIntegration(i: Pick<IntegrationView, 'transport'>): boolean {
+  return (i.transport?.kind as string) === 'unreadable';
+}
+
+/** Por que a integração não abre neste app; `null` quando ela é de um tipo conhecido. */
+export function unknownIntegrationText(i: Pick<IntegrationView, 'transport' | 'auth'>): string | null {
+  if (isUnreadableIntegration(i)) return m.integrations_unreadable();
+  return isUnknownIntegration(i) ? m.integrations_unknown_kind() : null;
+}
+
 // Página de Integrações: agrupar a lista, faixa de atenção, catálogo, cartão do Google e miniatura do vídeo.
 
 type GroupedPreset = Pick<IntegrationPreset, 'id' | 'group' | 'hidden'>;

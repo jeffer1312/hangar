@@ -99,6 +99,7 @@ export default function IntegrationsScreen() {
   const [presets, setPresets] = useKept<IntegrationPreset[]>(k('presets'), []);
   const [loading, setLoading] = useKept(k('loading'), false);
   const [error, setError] = useKept(k('error'), '');
+  const [catalogError, setCatalogError] = useKept(k('catalogError'), '');
   const [foundAgent, setFoundAgent] = useKept<AgentMcpAgent | null>(k('foundAgent'), null);
   const [howShown, setHowShown] = useState(() => !readHowHidden());
   // Instância da folha do projeto próprio aberta; `null` fechada.
@@ -230,12 +231,31 @@ export default function IntegrationsScreen() {
     }
     loadFound(opts);
     loadRemote(opts);
-    void Promise.all([listIntegrations(current), opts?.listOnly ? null : listCatalog(current)])
+    // O catálogo só serve para adicionar: a falha dele não esconde as integrações já conectadas.
+    const readCatalog = opts?.listOnly ? null
+      : listCatalog(current).then((presets) => ({ presets, failure: null }), (failure: unknown) => ({ presets: null, failure }));
+    void Promise.all([listIntegrations(current), readCatalog])
       .then(([list, catalog]) => {
         if (!now()) return;
         setError('');
         setIntegrations(list);
-        if (catalog) setPresets(catalog);
+        if (catalog?.presets) {
+          setCatalogError('');
+          setPresets(catalog.presets);
+        } else if (catalog) {
+          const e = catalog.failure;
+          if (silent && keptGet<IntegrationPreset[]>(k('presets'), []).length) {
+            registrarDiag({
+              evento: 'integrations.refresh_failed',
+              nivel: 'aviso',
+              tela: 'integrations',
+              codigo: typeof (e as { code?: unknown } | null)?.code === 'string'
+                ? (e as { code: string }).code
+                : e instanceof Error ? e.name : 'erro',
+              detalhe: 'catalog_silent_refresh_failed',
+            }, current.baseUrl);
+          } else setCatalogError(`${m.integrations_catalog_load_error()} ${integrationErrorText(e)}`.trim());
+        }
         setSelection((cur) => {
           if (!cur || cur.serverKey !== currentKey) return cur;
           if (list.some((item) => item.id === cur.id)) {
@@ -488,7 +508,14 @@ export default function IntegrationsScreen() {
           />
 
           <SectionHead title={m.integrations_add_heading()} hint={m.integrations_add_hint()} onLayout={trackY(addY)} />
-          {!hasAddable ? <InfoNotice text={m.integrations_catalog_empty()} /> : null}
+          {catalogError ? (
+            <>
+              <Notice text={catalogError} error />
+              <MachineGroup>
+                <MachineRow title={m.integrations_retry()} action disabled={loading} onPress={() => load()} />
+              </MachineGroup>
+            </>
+          ) : !hasAddable ? <InfoNotice text={m.integrations_catalog_empty()} /> : null}
           {google ? (
             <TourAnchor id="settings-integrations-google">
               <GoogleCard

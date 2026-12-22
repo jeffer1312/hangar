@@ -308,6 +308,16 @@ impl IntegrationConfig {
         Ok(())
     }
 
+    /// Depende de algo guardado em `secrets.bin`: login, cabeçalho ou variável de ambiente.
+    pub fn uses_secrets(&self) -> bool {
+        !matches!(self.auth, AuthConfig::None)
+            || match &self.transport {
+                Transport::RemoteHttp { header_names, .. } => !header_names.is_empty(),
+                Transport::LocalStdio { env_keys, .. } => !env_keys.is_empty(),
+                Transport::Builtin { .. } => true,
+            }
+    }
+
     /// [`Self::validate`] e, para o que se grava agora, o endereço do MCP do app do Hangar: só o do preset, ou o
     /// mesmo de `previous` (a integração antes da edição), que o catálogo pode ter mudado depois.
     ///

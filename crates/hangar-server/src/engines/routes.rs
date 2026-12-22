@@ -29,10 +29,14 @@ fn visible(st: &crate::accounts::AccountService) -> Value {
                         Err(error) => item["cliproxy_binding_error"] = json!(error),
                     }
                 }
-                match accounts.get_or_insert_with(|| proxy::list_accounts(st)) {
-                    Ok(accounts) if !accounts.is_empty() => item["cliproxy_accounts"] = json!(accounts),
+                let listed = accounts.get_or_insert_with(|| proxy::list_accounts_with_problems(st));
+                // Aviso, não erro: `cliproxy_error` tira o motor de uso, e as outras contas dele seguem boas.
+                if let Ok((_, problems)) = &*listed && !problems.is_empty() { item["cliproxy_warning"] = json!(problems.join("; ")); }
+                match listed {
+                    Ok((accounts, _)) if !accounts.is_empty() => item["cliproxy_accounts"] = json!(accounts),
                     _ if item["cliproxy_bound_account"].is_object() =>
                         item["cliproxy_accounts"] = json!([item["cliproxy_bound_account"].clone()]),
+                    Ok((_, problems)) if !problems.is_empty() => item["cliproxy_error"] = json!(problems.join("; ")),
                     Ok(_) => item["cliproxy_error"] = json!("nenhuma conta ChatGPT conectada no proxy"),
                     Err(e) => item["cliproxy_error"] = json!(e),
                 }

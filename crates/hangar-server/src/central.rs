@@ -227,6 +227,8 @@ pub struct CentralWidgetService {
     connectors: Arc<hangar_connectors::Host>,
     repo_paths: Option<RepoPathsFn>,
     config: Mutex<CentralConfig>,
+    /// Por que o arquivo de configuração não se leu; enquanto houver motivo, vale o padrão e nada se grava.
+    config_error: Mutex<Option<String>>,
     cache: Arc<Mutex<BTreeMap<String, WidgetSnapshot>>>,
     /// Última tentativa que falhou, com o retrato dela: sem retrato bom em cache, é ele que vale no intervalo.
     last_failure: Arc<Mutex<HashMap<String, (i64, WidgetSnapshot)>>>,
@@ -247,8 +249,14 @@ impl CentralWidgetService {
         connectors: Arc<hangar_connectors::Host>,
         repo_paths: Option<RepoPathsFn>,
     ) -> Arc<Self> {
-        let mut config = load_json::<CentralConfig>(&hangar_dir.join(CONFIG_FILE)).unwrap_or_default();
-        config.normalize();
+        let (config, config_error) = match load_config(&hangar_dir) {
+            Ok(config) => (config, None),
+            Err(reason) => {
+                let mut config = CentralConfig::default();
+                config.normalize();
+                (config, Some(reason))
+            }
+        };
         let disk = load_json::<DiskCache>(&hangar_dir.join(CACHE_FILE)).unwrap_or_default();
         Arc::new(Self {
             hangar_dir,
@@ -257,6 +265,7 @@ impl CentralWidgetService {
             connectors,
             repo_paths,
             config: Mutex::new(config),
+            config_error: Mutex::new(config_error),
             cache: Arc::new(Mutex::new(disk.entries)),
             last_failure: Arc::new(Mutex::new(HashMap::new())),
             connector_catalogs: Arc::new(Mutex::new(HashMap::new())),
@@ -283,7 +292,23 @@ impl CentralWidgetService {
         }
     }
 
+    /// Relê a configuração que não se leu: uma falha passageira do disco se desfaz sem reiniciar o servidor.
+    fn retry_config(&self) -> Option<String> {
+        let mut error = self.config_error.lock().unwrap_or_else(|e| e.into_inner());
+        if error.is_some() {
+            *error = match load_config(&self.hangar_dir) {
+                Ok(config) => {
+                    *self.config.lock().unwrap_or_else(|e| e.into_inner()) = config;
+                    None
+                }
+                Err(reason) => Some(reason),
+            };
+        }
+        error.clone()
+    }
+
     pub fn config_snapshot(&self) -> CentralConfigSnapshot {
+        self.retry_config();
         let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
         let active = cfg.active_profile();
         CentralConfigSnapshot {
@@ -303,6 +328,10 @@ impl CentralWidgetService {
         // Adquire `save_lock` antes de ler e gravar para manter leitura, patch, disco e publicação
         // na mesma ordem entre clientes concorrentes, e só publica após a gravação ter sucesso.
         let _save_guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Gravar o padrão por cima apagaria os perfis e atalhos que ainda estão no arquivo.
+        if let Some(reason) = self.retry_config() {
+            return Err(ConfigUpdateError::Storage(reason));
+        }
         let mut next = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
         next.normalize();
 
@@ -521,6 +550,7 @@ impl CentralWidgetService {
             active_profile_id: cfg.active_profile_id,
             profiles: cfg.profiles,
             native_visibility_migrated: cfg.native_visibility_migrated,
+            config_error: self.config_error.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         }
     }
 
@@ -1262,6 +1292,24 @@ fn without_refresh_error(mut snap: WidgetSnapshot) -> WidgetSnapshot {
     snap
 }
 
+/// A configuração gravada; sem arquivo, a padrão. `Err` = o arquivo existe e não se leu.
+fn load_config(hangar_dir: &Path) -> Result<CentralConfig, String> {
+    let path = hangar_dir.join(CONFIG_FILE);
+    let read = match hangar_core::fs::read_replaced(&path) {
+        Ok(bytes) => serde_json::from_slice::<CentralConfig>(&bytes).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(CentralConfig::default()),
+        Err(e) => Err(e.to_string()),
+    };
+    let mut config = read.map_err(|reason| {
+        if crate::warn_limit::allow(None, "central_config_unreadable") {
+            tracing::warn!(code = "central_config_unreadable", %reason, "configuração da Central ilegível; o arquivo fica como está");
+        }
+        format!("não consegui ler a configuração da Central em {}: {reason}", path.display())
+    })?;
+    config.normalize();
+    Ok(config)
+}
+
 fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     let bytes = std::fs::read(path).ok()?;
     serde_json::from_slice(&bytes).ok()
@@ -1422,6 +1470,26 @@ mod tests {
         assert_eq!(loaded.trending_since, "weekly");
         assert_eq!(loaded.widget_order, vec!["github-trending", "quotas"]);
         assert_eq!(loaded.hidden_widgets, vec!["connector:demo:notas"]);
+    }
+
+    #[test]
+    fn unreadable_config_is_never_overwritten_and_recovers_without_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        std::fs::write(&path, "{quebrado").unwrap();
+        let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
+        let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
+        let weekly = || CentralConfigPatch { trending_since: Some("weekly".into()), ..Default::default() };
+
+        assert_eq!(svc.config_snapshot().active_profile_id, "default");
+        let error = svc.update_config(weekly()).unwrap_err();
+        assert!(matches!(&error, ConfigUpdateError::Storage(reason) if reason.contains(CONFIG_FILE)), "{error:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{quebrado");
+
+        std::fs::write(&path, r#"{"active_profile_id":"infra","profiles":[{"id":"infra","name":"Infra"}]}"#).unwrap();
+        assert_eq!(svc.config_snapshot().active_profile_id, "infra");
+        let saved = svc.update_config(weekly()).unwrap();
+        assert_eq!((saved.active_profile_id.as_str(), saved.trending_since.as_str()), ("infra", "weekly"));
     }
 
     #[test]

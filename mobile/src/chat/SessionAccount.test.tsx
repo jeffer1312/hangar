@@ -628,6 +628,16 @@ describe('F3 motor GPT', () => {
     expect(JSON.parse(posts()[0][1].body)).toEqual({ engine_account: 'cpa-0123456789ab' });
   });
 
+  it('sem as credenciais, a conta só do proxy segue disponível e as que dependem do login ficam de fora', async () => {
+    engineReply = async () => json({ motores: { 'local-gpt': { cliproxy_accounts: [...engineAccounts,
+      { account: 'cpa-0123456789ab', credential_id: 'cliproxy:cpa-0123456789ab', email: 'solo@test', label: 'ChatGPT solo' }] } }, arquivo_corrompido: false });
+    credentialsReply = async () => json({ detail: 'credentials-offline' }, 503);
+    const { container } = await mount();
+    expect(container.textContent).toContain('credentials-offline');
+    expect(button(container, 'ChatGPT solo')!.disabled).toBe(false);
+    expect(button(container, 'ChatGPT two')).toBeNull();
+  });
+
   it('exclui a conta por engine_account mesmo antes de conta resolvida chegar', async () => {
     setSession({ ...engineSource, conta: 'chave:local-gpt', engine_account: 'two' });
     const { container } = await mount();
@@ -757,6 +767,23 @@ describe('F1 leitura', () => {
     await click(container, m.native_retry());
     expect(button(container, 'beta')).not.toBeNull();
     expect(container.textContent).not.toContain('catalog-offline');
+  });
+
+  it('sem as credenciais ainda lista e troca de conta, com aviso e retry', async () => {
+    credentialsReply = async () => json({ detail: 'credentials-offline' }, 503);
+    const { container } = await mount();
+    expect(container.textContent).toContain('credentials-offline');
+    expect(button(container, 'beta')!.disabled).toBe(false);
+    // A cota da própria listagem continua valendo.
+    expect(button(container, 'full')!.disabled).toBe(true);
+    await click(container, 'beta');
+    await act(async () => confirm()());
+    expect(posts()).toHaveLength(1);
+
+    credentialsReply = async () => json(targets.map(t => claudeCredential(t.path, t.label)));
+    await click(container, m.native_retry());
+    expect(container.textContent).not.toContain('credentials-offline');
+    expect(button(container, 'unknown')).not.toBeNull();
   });
 
   it('link direto busca sessão ausente e usa sua conta, não o servidor ativo', async () => {

@@ -10,27 +10,42 @@ const KEY = 'cp_servers_v1';
 
 type Persisted = { servers: Server[]; activeId: string | null };
 
-function isPersisted(value: unknown): value is Persisted {
+const READ_RETRY_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
+
+function isPersisted(value: unknown): value is { servers: unknown[]; activeId: string | null } {
   if (!value || typeof value !== 'object') return false;
   const p = value as Record<string, unknown>;
-  return (p.activeId === null || typeof p.activeId === 'string')
-    && Array.isArray(p.servers)
-    && p.servers.every((s: unknown) => {
-      if (!s || typeof s !== 'object') return false;
-      const server = s as Record<string, unknown>;
-      if (!['id', 'label', 'baseUrl', 'token'].every((key) => typeof server[key] === 'string')) return false;
-      if (!['disabled', 'invite', 'inviteEnded', 'removed', 'ephemeral'].every((key) => server[key] === undefined || typeof server[key] === 'boolean')) return false;
-      if (![undefined, 'owner', 'device'].includes(server.credential as string | undefined)) return false;
-      if (!['deviceId', 'ownerToken'].every((key) => server[key] === undefined || typeof server[key] === 'string')) return false;
-      if (server.connectOff !== undefined && typeof server.connectOff !== 'boolean') return false;
-      return ['lan', 'remote', 'connect'].every((key) => {
-        if (server[key] === undefined) return true;
-        if (!server[key] || typeof server[key] !== 'object') return false;
-        const route = server[key] as Record<string, unknown>;
-        return typeof route.url === 'string' && typeof route.id === 'string';
-      });
-    });
+  return (p.activeId === null || typeof p.activeId === 'string') && Array.isArray(p.servers);
 }
+
+/** O campo que impede de ler a máquina guardada; `null` quando ela está inteira. */
+function badField(value: unknown): string | null {
+  if (!value || typeof value !== 'object') return '?';
+  const server = value as Record<string, unknown>;
+  const optional = (key: string, type: 'string' | 'boolean') => server[key] === undefined || typeof server[key] === type;
+  const checks: [string[], (key: string) => boolean][] = [
+    [['id', 'label', 'baseUrl', 'token'], (key) => typeof server[key] === 'string'],
+    [['disabled', 'invite', 'inviteEnded', 'removed', 'ephemeral', 'connectOff'], (key) => optional(key, 'boolean')],
+    [['credential'], () => [undefined, 'owner', 'device'].includes(server.credential as string | undefined)],
+    [['deviceId', 'ownerToken'], (key) => optional(key, 'string')],
+    [['lan', 'remote', 'connect'], (key) => {
+      if (server[key] === undefined) return true;
+      if (!server[key] || typeof server[key] !== 'object') return false;
+      const route = server[key] as Record<string, unknown>;
+      return typeof route.url === 'string' && typeof route.id === 'string';
+    }],
+  ];
+  for (const [keys, valid] of checks) {
+    const bad = keys.find((key) => !valid(key));
+    if (bad) return bad;
+  }
+  return null;
+}
+
+const rawText = (raw: unknown, key: 'label' | 'baseUrl') => {
+  const value = raw && typeof raw === 'object' ? (raw as Record<string, unknown>)[key] : undefined;
+  return typeof value === 'string' ? value : '';
+};
 
 // O que vem junto da credencial de aparelho não vale para outro token.
 function withPlainToken(server: Server, token: string): Server {
@@ -58,6 +73,7 @@ const REVERTED_GRACE_MS = 30_000;
 export type AvisoServidores =
   | { tipo: 'persistencia' }
   | { tipo: 'vault_unread' }
+  | { tipo: 'server_unread'; label: string; field: string }
   | { tipo: 'identification'; message: string }
   | { tipo: 'token'; label: string };
 
@@ -108,6 +124,10 @@ export const useServers = create<ServersState>((set, get) => {
   let retriedBeforeWrite = false;
   let vaultFailed = false;
   let writeFailed = false;
+  // As máquinas guardadas que não deu para ler, como estão no cofre: o token delas só existe ali.
+  let unread: unknown[] = [];
+  let readFailures = 0;
+  let readRetry: ReturnType<typeof setTimeout> | null = null;
   let pending: { update: (p: Persisted) => Persisted; userAction: boolean }[] = [];
   let warnings: AvisoServidores[] = [];
   const ids = new Map<string, string>();
@@ -126,6 +146,10 @@ export const useServers = create<ServersState>((set, get) => {
     retriedBeforeWrite = false;
     vaultFailed = false;
     writeFailed = false;
+    unread = [];
+    readFailures = 0;
+    if (readRetry) clearTimeout(readRetry);
+    readRetry = null;
     pending = [];
     warnings = [];
     set({ servers: [], activeId: null, ready: false, vaultReadable: false, aviso: null });
@@ -157,7 +181,7 @@ export const useServers = create<ServersState>((set, get) => {
 
   function warn(aviso: AvisoServidores) {
     const same = (other: AvisoServidores | null) => other?.tipo === aviso.tipo
-      && (aviso.tipo !== 'token' || (other.tipo === 'token' && other.label === aviso.label));
+      && (!('label' in aviso) || ('label' in other && other.label === aviso.label));
     if (same(get().aviso) || warnings.some(same)) return;
     if (get().aviso) warnings.push(aviso);
     else { warnings = []; set({ aviso }); }
@@ -175,7 +199,9 @@ export const useServers = create<ServersState>((set, get) => {
     const { servers: all, activeId } = get();
     const servers = all.filter((s) => !s.ephemeral);
     if (servers.some((s) => s.id === activeId) || activeId === null) lastOwnActive = activeId;
-    const salvo: Persisted = { servers, activeId: servers.some((s) => s.id === lastOwnActive) ? lastOwnActive : (servers[0]?.id ?? null) };
+    // Adicionada de novo pelo mesmo endereço, a máquina boa toma o lugar da que não se leu.
+    unread = unread.filter((raw) => !servers.some((s) => !s.invite && s.baseUrl === rawText(raw, 'baseUrl').replace(/\/+$/, '')));
+    const salvo = { servers: [...servers, ...unread], activeId: servers.some((s) => s.id === lastOwnActive) ? lastOwnActive : (servers[0]?.id ?? null) };
     const write = () => SecureStore.setItemAsync(KEY, JSON.stringify(salvo)).then(() => {
       writeFailed = false;
     }).catch((error: unknown) => {
@@ -215,6 +241,8 @@ export const useServers = create<ServersState>((set, get) => {
       return reading;
     }
     readingUserAction = userAction;
+    if (readRetry) clearTimeout(readRetry);
+    readRetry = null;
     const previousWrite = writing;
     reading = Promise.resolve().then(async () => {
       let stage: 'read' | 'parse' | 'schema' = 'read';
@@ -225,9 +253,13 @@ export const useServers = create<ServersState>((set, get) => {
         const p: unknown = raw === null ? { servers: [], activeId: null } : JSON.parse(raw);
         stage = 'schema';
         if (!isPersisted(p)) throw new Error('vault_schema');
+        const stored = p.servers.filter((s): s is Server => badField(s) === null);
+        const unreadBefore = JSON.stringify(unread);
+        unread = p.servers.filter((s) => badField(s) !== null);
+        const newlyUnread = JSON.stringify(unread) === unreadBefore ? [] : unread;
         lastOwnActive = p.activeId;
-        const ephemeral = get().servers.filter((s) => s.ephemeral && !p.servers.some((saved) => saved.id === s.id));
-        const recovered = pending.reduce((value, { update }) => update(value), { servers: [...p.servers, ...ephemeral], activeId: p.activeId });
+        const ephemeral = get().servers.filter((s) => s.ephemeral && !stored.some((saved) => saved.id === s.id));
+        const recovered = pending.reduce((value: Persisted, { update }) => update(value), { servers: [...stored, ...ephemeral], activeId: p.activeId });
         const changed = pending.length > 0;
         const manualChange = pending.some((change) => change.userAction);
         pending = [];
@@ -235,16 +267,26 @@ export const useServers = create<ServersState>((set, get) => {
           recovered.activeId = ownServers(recovered.servers)[0]?.id ?? null;
         }
         vaultFailed = false;
+        readFailures = 0;
         retriedBeforeWrite = false;
         warnings = warnings.filter((aviso) => aviso.tipo !== 'vault_unread');
         const aviso = get().aviso?.tipo === 'vault_unread' ? (warnings.shift() ?? null) : get().aviso;
         set({ ...recovered, ready: true, vaultReadable: true, aviso });
+        if (newlyUnread.length) logFailure('schema', new Error('server_entry'));
+        for (const raw of newlyUnread) warn({
+          tipo: 'server_unread', field: badField(raw) ?? '?',
+          label: rawText(raw, 'label') || rawText(raw, 'baseUrl') || m.native_saved_machine_unnamed(),
+        });
         if (changed) await persistir(manualChange);
       } catch (error: unknown) {
         logFailure(stage, error);
         set({ ready: true, vaultReadable: false });
         if (readingUserAction || !vaultFailed) warn({ tipo: 'vault_unread' });
         vaultFailed = true;
+        // Só o armazém do aparelho se recupera sozinho; conteúdo quebrado continuaria igual.
+        if (stage === 'read') {
+          readRetry = setTimeout(() => { readRetry = null; void load(false); }, READ_RETRY_MS[Math.min(readFailures++, READ_RETRY_MS.length - 1)]);
+        }
       }
     }).finally(() => { reading = null; });
     set({ vaultReadable: false });

@@ -82,7 +82,7 @@ impl Probe for Machine {
 
     fn read_integration(&self) -> BoxFuture<'_, Result<bool, String>> {
         Box::pin(async move {
-            let configs = self.st.integrations.registry.list().map_err(|error| {
+            let (configs, unread) = self.st.integrations.registry.load_with_unread().map_err(|error| {
                 let reason = checked::map_registry_error(error);
                 tracing::warn!(code = "assistant_registry_unreadable", %reason, "registro de integrações ilegível; o Assistente não liga nem desliga sozinho agora");
                 reason
@@ -91,7 +91,8 @@ impl Probe for Machine {
             let excluded = super::with_store(&self.st, |store| Ok(store.settings()?.excluded_integrations)).await.map_err(|error| error.message)?;
             let usable = configs.iter().filter(|c| c.enabled && c.projects.is_empty() && !excluded.contains(&c.id));
             let answers = join_all(usable.map(|config| checked::assistant_reads(&self.st, config, true))).await;
-            let mut unsure = None;
+            // A entrada ilegível pode ser justo a que o Assistente lê: sem outra que responda, não dá para saber.
+            let mut unsure = unread.first().map(|entry| format!("integração {} ilegível no catálogo", entry.id));
             for (_, reads) in answers {
                 match reads {
                     Ok(true) => return Ok(true),

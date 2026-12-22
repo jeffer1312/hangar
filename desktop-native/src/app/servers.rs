@@ -58,6 +58,71 @@ impl RemoteScope {
 #[derive(Default)]
 pub(crate) struct RemoteList { pub sessions: Vec<SessionInfo>, pub loaded: bool, pub online: bool, pub error: Option<String>, pub api: Option<Api>, pub(super) live_terms: Vec<super::terminal::LiveTerm>, pub(super) unreachable: bool, pub(super) scope: Option<RemoteScope> }
 
+/// O `connection.json` lido. `servers` é `None` no arquivo de antes da lista (ou sem arquivo): ainda não houve escolha de
+/// máquinas. `unread`: as máquinas que não deu para ler, como estão no arquivo.
+#[derive(Default)]
+pub(super) struct SavedMachines { pub active: Option<(String, String)>, pub servers: Option<Vec<ServerEntry>>, pub unread: Vec<Value> }
+
+pub(super) fn read_saved() -> Result<SavedMachines, String> {
+    saved_connection_path().map_or_else(|| Ok(SavedMachines::default()), |path| read_saved_at(&path))
+}
+
+/// `Err` é o arquivo inteiro sem leitura; uma máquina só com problema vai para `unread` e as outras seguem.
+pub(super) fn read_saved_at(path: &std::path::Path) -> Result<SavedMachines, String> {
+    let Some(value) = crate::appearance::read_json::<Value>(path)? else { return Ok(SavedMachines::default()) };
+    let unknown = || format!("{}: {}", path.display(), tr("saved_machines_format"));
+    if !value.is_object() { return Err(unknown()); }
+    let active = value["address"].as_str().zip(value["token"].as_str()).filter(|(a, t)| !a.is_empty() && !t.is_empty())
+        .map(|(a, t)| (a.to_owned(), t.to_owned()));
+    let list = match value.get("servers") {
+        None | Some(Value::Null) => return Ok(SavedMachines { active, ..Default::default() }),
+        Some(list) => list.as_array().ok_or_else(unknown)?,
+    };
+    let (mut servers, mut unread) = (Vec::new(), Vec::new());
+    for raw in list {
+        match <ServerEntry as serde::Deserialize>::deserialize(raw) { Ok(entry) => servers.push(entry), Err(_) => unread.push(raw.clone()) }
+    }
+    Ok(SavedMachines { active, servers: Some(servers), unread })
+}
+
+/// O que vai ao arquivo. A máquina não lida sai quando a pessoa a adiciona de novo pelo mesmo endereço.
+pub(super) fn saved_body(address: &str, token: &str, servers: &[ServerEntry], unread: Vec<Value>) -> Value {
+    let mut list: Vec<Value> = servers.iter().map(|s| json!(s)).collect();
+    list.extend(unread.into_iter().filter(|raw| !raw["address"].as_str().is_some_and(|a| servers.iter().any(|s| norm(&s.address) == norm(a)))));
+    json!({"address": address, "token": token, "servers": list})
+}
+
+/// O campo com problema de uma máquina não lida. O erro do serde fica fora: ele repete o valor, que pode ser o token.
+fn unread_field(raw: &Value) -> String {
+    ["id", "label", "address", "token"].into_iter().find(|field| !raw[*field].is_string()).map(str::to_owned).or_else(|| {
+        let fields = raw.as_object()?;
+        fields.keys().find(|field| {
+            let mut rest = fields.clone();
+            rest.remove(*field);
+            serde_json::from_value::<ServerEntry>(Value::Object(rest)).is_ok()
+        }).cloned()
+    }).unwrap_or_else(|| "?".into())
+}
+
+/// Um aviso por máquina não lida: qual é e o campo com problema.
+pub(super) fn unread_notes(unread: &[Value]) -> Vec<String> {
+    unread.iter().map(|raw| {
+        let name = ["label", "address"].into_iter().find_map(|field| raw[field].as_str().filter(|s| !s.is_empty()).map(str::to_owned))
+            .unwrap_or_else(|| tr("saved_machine_unnamed"));
+        tr("saved_machine_unread").replace("{nome}", &name).replace("{campo}", &unread_field(raw))
+    }).collect()
+}
+
+pub(super) fn show_unread(notes: Vec<String>, window: &mut Window, cx: &mut App) {
+    for note in notes { window.push_notification(Notification::warning(note).autohide(false), cx); }
+}
+
+/// A conexão ativa que a lista ainda não tem entra na frente.
+pub(super) fn include_active(list: &mut Vec<ServerEntry>, (address, token): &(String, String)) {
+    if list.iter().any(|s| norm(&s.address) == norm(address)) { return; }
+    list.insert(0, ServerEntry { id: new_id(), label: default_label(address), address: address.clone(), token: token.clone(), ..Default::default() });
+}
+
 /// Mesma máquina escrita de dois jeitos (barra final, maiúsculas) é o mesmo servidor.
 pub(crate) fn norm(address: &str) -> String { address.trim().trim_end_matches('/').to_ascii_lowercase() }
 
@@ -267,14 +332,14 @@ impl Hangar {
             }
             RemoteUpdate::Stream(Update::Frame(frame)) => {
                 let applied = match frame.event.as_str() {
-                    "sessions" => match serde_json::from_value::<Vec<SessionInfo>>(frame.data) {
-                        Ok(sessions) => {
+                    "sessions" => match read_sessions(&frame.data) {
+                        Some(sessions) => {
                             let sessions = self.settings_ui.bench.split_sessions(&key, sessions).0;
                             changed = !same(list, &sessions);
                             gone = left_list(&list.sessions, &sessions);
                             list.sessions = sessions; list.loaded = true; list.error = None; true
                         }
-                        Err(_) => { list.error = Some(tr("invalid_response")); false }
+                        None => { list.error = Some(tr("invalid_response")); false }
                     },
                     "list_error" => {
                         changed = super::apply_list_error(!list.sessions.is_empty(), &mut list.error, &frame.data, crate::log_line);
@@ -536,15 +601,43 @@ impl Hangar {
         else { self.start_remote_lists(cx); }
     }
 
+    /// Relê o arquivo das máquinas que não se leu na abertura, até conseguir; aí elas entram e a gravação volta.
+    pub(super) fn retry_saved_machines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut waits = [2, 5, 15, 30].into_iter();
+            let stored = loop {
+                cx.background_executor().timer(Duration::from_secs(waits.next().unwrap_or(60))).await;
+                if !this.update(cx, |this, _| this.saved_unread.is_some()).unwrap_or(false) { return; }
+                if let Ok(stored) = cx.background_executor().spawn(async { read_saved() }).await { break stored; }
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.saved_unread = None;
+                show_unread(unread_notes(&stored.unread), window, cx);
+                let mut found = stored.servers.unwrap_or_default();
+                if let Some(active) = &stored.active { include_active(&mut found, active); }
+                found.retain(|s| !this.servers.iter().any(|known| norm(&known.address) == norm(&s.address)));
+                this.servers.extend(found);
+                this.merged(cx);
+                if let Some((address, _)) = stored.active.filter(|_| this.api.is_none())
+                    && let Some(entry) = this.servers.iter().find(|s| norm(&s.address) == norm(&address)).cloned() {
+                    this.activate_server(entry, window, cx);
+                }
+            });
+        }).detach();
+    }
+
     pub(super) fn persist_servers(&self) {
         let active = Some((self.server.clone().unwrap_or_default(), self.active_token.clone())).filter(|(a, t)| !a.is_empty() && !t.is_empty());
         let servers = persistable(&self.servers);
         let (connection, tx) = (self.connection, self.tx.clone());
+        let unread = self.saved_unread.clone();
         self.runtime.spawn(async move {
             let saved = tokio::task::spawn_blocking(move || {
+                if let Some(reason) = unread { return Err(reason); }
+                let path = saved_connection_path().ok_or("sem pasta de configuração")?;
                 // Sem conexão ativa a lista grava do mesmo jeito, mantendo a conexão que o arquivo já tinha.
                 let (address, token) = active.or_else(load_connection).unwrap_or_default();
-                save_connection(&address, &token, &servers).map_err(|e| e.to_string())
+                save_connection(&path, &address, &token, &servers).map_err(|e| e.to_string())
             }).await;
             if let Err(error) = saved.map_err(|e| e.to_string()).and_then(|r| r) {
                 let _ = tx.send(Envelope { connection, selection: None, payload: Payload::ConnectionNotSaved(error) }).await;
@@ -672,6 +765,61 @@ mod tests {
         assert_ne!(base, key("m", Some("/home/u/.claude"), None, false), "sem pasta, a lista da conta");
         assert_ne!(base, key("m", Some("/home/u/.claude"), Some("/p"), true), "sem terminal some o que é da TUI");
         assert_ne!(base, key("n", Some("/home/u/.claude"), Some("/p"), false), "outra máquina");
+    }
+
+    /// Pasta temporária com o `connection.json` dado.
+    fn saved_file(content: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connection.json");
+        std::fs::write(&path, content).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn one_unreadable_machine_keeps_the_others_and_its_own_data_through_a_save() {
+        let broken = json!({"id": "nb", "label": "Notebook", "address": "https://nb.test", "token": "nb-token", "disabled": "talvez", "future": 1});
+        let (_dir, path) = saved_file(&json!({"address": "https://pc.test", "token": "pc-token", "servers": [
+            {"id": "pc", "label": "PC", "address": "https://pc.test", "token": "pc-token"}, broken]}).to_string());
+        let stored = read_saved_at(&path).unwrap();
+        assert_eq!(stored.active, Some(("https://pc.test".into(), "pc-token".into())));
+        let mut servers = stored.servers.unwrap();
+        assert_eq!(servers.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["pc"]);
+        let notes = unread_notes(&stored.unread);
+        assert!(notes.len() == 1 && notes[0].contains("Notebook") && notes[0].contains("disabled"), "diz qual e o campo");
+        assert!(!notes[0].contains("nb-token") && !notes[0].contains("talvez"), "o valor não vai à tela");
+
+        save_connection(&path, "https://pc.test", "pc-token", &servers).unwrap();
+        let kept = read_saved_at(&path).unwrap();
+        assert_eq!((kept.servers.unwrap().len(), kept.unread), (1, vec![broken]), "a gravação devolve a máquina como estava");
+
+        // Adicionada de novo pelo mesmo endereço: a entrada boa toma o lugar.
+        upsert(&mut servers, ServerEntry { id: "nb2".into(), address: "https://NB.test/".into(), token: "new".into(), ..Default::default() });
+        save_connection(&path, "https://pc.test", "pc-token", &servers).unwrap();
+        let fixed = read_saved_at(&path).unwrap();
+        assert_eq!((fixed.servers.unwrap().len(), fixed.unread.len()), (2, 0));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_never_overwritten() {
+        for content in ["{\"address\": \"https://pc.test\", \"tok", "[]", "{\"servers\": {\"id\": \"pc\"}}"] {
+            let (_dir, path) = saved_file(content);
+            assert!(read_saved_at(&path).is_err(), "{content}");
+            assert!(save_connection(&path, "https://new.test", "t", &[]).is_err(), "{content}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        }
+    }
+
+    #[test]
+    fn a_missing_file_or_one_without_the_list_is_a_first_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connection.json");
+        let first = read_saved_at(&path).unwrap();
+        assert!(first.active.is_none() && first.servers.is_none() && first.unread.is_empty());
+        std::fs::write(&path, r#"{"address": "http://127.0.0.1:8765", "token": "t"}"#).unwrap();
+        let installed = read_saved_at(&path).unwrap();
+        assert!(installed.active.is_some() && installed.servers.is_none());
+        save_connection(&path, "http://127.0.0.1:8765", "t", &[]).unwrap();
+        assert_eq!(read_saved_at(&path).unwrap().servers, Some(Vec::new()));
     }
 
     #[test]

@@ -971,6 +971,15 @@ impl McpClientManager {
         Ok(config)
     }
 
+    /// O chaveiro fechado não derruba a integração que não guarda segredo nenhum.
+    async fn load_secrets(&self, config: &IntegrationConfig) -> Result<IntegrationSecrets, SecretStoreError> {
+        match self.inner.secrets.get(&config.id).await {
+            Ok(secrets) => Ok(secrets.unwrap_or_default()),
+            Err(_) if !config.uses_secrets() => Ok(IntegrationSecrets::default()),
+            Err(error) => Err(error),
+        }
+    }
+
     async fn ensure_connected(
         &self,
         slot: &Arc<Slot>,
@@ -1021,9 +1030,7 @@ impl McpClientManager {
             ));
         }
         let secrets = self
-            .inner
-            .secrets
-            .get(integration_id)
+            .load_secrets(&config)
             .await
             .map_err(|err| {
                 (
@@ -1032,8 +1039,7 @@ impl McpClientManager {
                     Some(config_fp),
                     None,
                 )
-            })?
-            .unwrap_or_default();
+            })?;
         // Confirma que a configuração não trocou de destino entre as leituras de config e segredos.
         let confirmed_cfg = self
             .load_enabled_config(integration_id)
@@ -1109,9 +1115,7 @@ impl McpClientManager {
             ));
         }
         let secrets = self
-            .inner
-            .secrets
-            .get(integration_id)
+            .load_secrets(&config)
             .await
             .map_err(|err| {
                 (
@@ -1120,8 +1124,7 @@ impl McpClientManager {
                     Some(config_fp),
                     None,
                 )
-            })?
-            .unwrap_or_default();
+            })?;
         // Confirma que a configuração não trocou de destino entre as leituras de config e segredos.
         let confirmed_cfg = self
             .load_enabled_config(integration_id)

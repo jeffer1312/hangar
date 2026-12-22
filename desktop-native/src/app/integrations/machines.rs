@@ -154,7 +154,7 @@ pub(super) fn local_only(item: &IntegrationItem) -> bool {
     match &item.transport {
         Transport::LocalStdio { .. } => true,
         Transport::RemoteHttp { url, .. } => is_loopback_http_url(url),
-        Transport::Builtin { .. } | Transport::Unknown => false,
+        Transport::Builtin { .. } | Transport::Unreadable | Transport::Unknown => false,
     }
 }
 

@@ -235,17 +235,6 @@ describe('proteção do cofre', () => {
     ['lista no lugar do objeto', '[]', false],
     ['servers ausente', '{"activeId":null}', false],
     ['servers não é array', '{"servers":{},"activeId":null}', false],
-    ['servidor nulo', '{"servers":[null],"activeId":null}', false],
-    ['token ausente', JSON.stringify({ ...SAVED, servers: [{ ...SAVED_SERVER, token: undefined }] }), false],
-    ['id inválido', JSON.stringify({ ...SAVED, servers: [{ ...SAVED_SERVER, id: 3 }] }), false],
-    ['label inválido', JSON.stringify({ ...SAVED, servers: [{ ...SAVED_SERVER, label: null }] }), false],
-    ['baseUrl inválida', JSON.stringify({ ...SAVED, servers: [{ ...SAVED_SERVER, baseUrl: false }] }), false],
-    ...['disabled', 'invite', 'inviteEnded', 'removed', 'ephemeral'].map((field) => [
-      `${field} inválido`, JSON.stringify({ ...SAVED, servers: [{ ...SAVED_SERVER, [field]: 'false' }] }), false,
-    ] as const),
-    ['lan nula', JSON.stringify({ ...SAVED, servers: [{ ...SAVED_SERVER, lan: null }] }), false],
-    ['lan sem URL', JSON.stringify({ ...SAVED, servers: [{ ...SAVED_SERVER, lan: { id: 'machine' } }] }), false],
-    ['lan sem id', JSON.stringify({ ...SAVED, servers: [{ ...SAVED_SERVER, lan: { url: '' } }] }), false],
     ['activeId inválido', JSON.stringify({ ...SAVED, activeId: 3 }), false],
     ['activeId ausente', JSON.stringify({ servers: [] }), false],
   ] as const)('%s conserva estado e bloqueia todas as escritas mesmo após limpar aviso', async (_name, raw, rejected) => {
@@ -272,6 +261,71 @@ describe('proteção do cofre', () => {
       expect(SecureStore.deleteItemAsync).not.toHaveBeenCalled();
       expect(vault.get(VAULT_KEY)).toBe(raw);
     }
+  });
+
+  const NOTE = { id: 'note', label: 'Notebook', baseUrl: 'http://10.0.0.9:8765', token: 'note-secret' };
+  test.each([
+    ['máquina nula', null, '?'],
+    ['token ausente', { ...NOTE, token: undefined }, 'token'],
+    ['id inválido', { ...NOTE, id: 3 }, 'id'],
+    ['label inválido', { ...NOTE, label: null }, 'label'],
+    ['baseUrl inválida', { ...NOTE, baseUrl: false }, 'baseUrl'],
+    ...['disabled', 'invite', 'inviteEnded', 'removed', 'ephemeral', 'connectOff'].map((field) => [`${field} inválido`, { ...NOTE, [field]: 'false' }, field] as const),
+    ['lan nula', { ...NOTE, lan: null }, 'lan'],
+    ['lan sem URL', { ...NOTE, lan: { id: 'machine' } }, 'lan'],
+    ['lan sem id', { ...NOTE, lan: { url: '' } }, 'lan'],
+  ] as const)('%s tira só essa máquina, avisa qual e a devolve igual ao cofre', async (_name, raw, field) => {
+    const kept = JSON.parse(JSON.stringify(raw)) as unknown;
+    vault.set(VAULT_KEY, JSON.stringify({ servers: [raw, SAVED_SERVER], activeId: 'note' }));
+    await useServers.getState().load();
+
+    expect(useServers.getState()).toMatchObject({ servers: [SAVED_SERVER], activeId: SAVED_SERVER.id, vaultReadable: true });
+    expect(takeWarnings()).toEqual([{ tipo: 'server_unread', field, label: expect.any(String) }]);
+    expect(JSON.stringify(diag.mock.calls)).not.toContain('note-secret');
+
+    const added = useServers.getState().add({ baseUrl: 'http://10.0.0.3:8765', token: 'new-token', label: 'nova' });
+    await settle();
+    expect(JSON.parse(vault.get(VAULT_KEY)!)).toEqual({ servers: [SAVED_SERVER, added, kept], activeId: added.id });
+    await useServers.getState().load();
+    expect(takeWarnings()).toEqual([]);
+  });
+
+  test('máquina ilegível adicionada de novo no mesmo endereço sai do cofre', async () => {
+    vault.set(VAULT_KEY, JSON.stringify({ servers: [SAVED_SERVER, { ...NOTE, token: 7 }], activeId: SAVED_SERVER.id }));
+    await useServers.getState().load();
+    const added = useServers.getState().add({ baseUrl: `${NOTE.baseUrl}/`, token: 'fresh', label: 'Notebook' });
+    await settle();
+    expect(JSON.parse(vault.get(VAULT_KEY)!).servers).toEqual([SAVED_SERVER, added]);
+  });
+
+  test('convite no mesmo endereço não tira do cofre a máquina ilegível', async () => {
+    const broken = { ...NOTE, token: 7 };
+    vault.set(VAULT_KEY, JSON.stringify({ servers: [SAVED_SERVER, broken], activeId: SAVED_SERVER.id }));
+    await useServers.getState().load();
+    useServers.getState().addInvite({ address: NOTE.baseUrl, token: 'guest', owner: 'Ana', session: 's1' }, false);
+    await settle();
+    expect(JSON.parse(vault.get(VAULT_KEY)!).servers).toContainEqual(broken);
+  });
+
+  test('cofre que não respondeu é lido de novo sozinho, com espera crescente até um minuto', async () => {
+    vi.useFakeTimers();
+    try {
+      vault.set(VAULT_KEY, JSON.stringify(SAVED));
+      vi.mocked(SecureStore.getItemAsync).mockRejectedValue(new Error('bloqueado'));
+      await useServers.getState().load();
+      let reads = 1;
+      for (const delay of [2_000, 5_000, 15_000, 30_000, 60_000, 60_000]) {
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(SecureStore.getItemAsync).toHaveBeenCalledTimes(reads);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(SecureStore.getItemAsync).toHaveBeenCalledTimes(++reads);
+      }
+      expect(takeWarnings()).toEqual([{ tipo: 'vault_unread' }]);
+      vi.mocked(SecureStore.getItemAsync).mockImplementation(async (k) => vault.get(k) ?? null);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(useServers.getState()).toMatchObject({ ...SAVED, vaultReadable: true });
+      expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
   });
 
   test('add antes da primeira leitura sobrevive, junta o salvo e deduplica load em voo', async () => {

@@ -355,6 +355,24 @@ async fn assistant_enable_reads_only_integrations_with_a_valid_login() {
     state.integrations.shutdown().await;
 }
 
+/// A integração que não se leu no catálogo pode ser a que o Assistente usa: sem outra pronta, ele não se desliga por ela.
+#[tokio::test]
+async fn assistant_enable_unread_catalog_entry_is_not_a_no() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = app_state(dir.path());
+    state.integrations = Arc::new(IntegrationsService::with_key_store(dir.path(), Arc::new(MemoryKeyStore::new())));
+    let state = Arc::new(state);
+    let machine = Machine { st: state.clone() };
+    let path = state.integrations.registry.path().to_owned();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"version":1,"integrations":[{"id":"quebrada","name":"Quebrada"}]}"#).unwrap();
+    assert!(machine.read_integration().await.is_err());
+
+    gmail(&state, "pronta", AuthConfig::None);
+    assert_eq!(machine.read_integration().await, Ok(true), "a boa segue valendo");
+    state.integrations.shutdown().await;
+}
+
 /// O login OAuth que venceu de madrugada não é certeza de que não há o que ler: o Assistente fica ligado e a rodada
 /// diz que não conseguiu ler.
 #[tokio::test]

@@ -1793,9 +1793,15 @@ impl Hangar {
     /// ficou; aí nada muda na tela além do aviso.
     fn forget_connection(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.machines.leave_error = None;
-        let removed = saved_connection_path().map_or(Ok(()), |path| match std::fs::remove_file(path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
+        let removed = saved_connection_path().map_or(Ok(()), |path| {
+            // Remover só esta máquina não leva junto as que não deu para ler, com o token delas.
+            if leave == Leave::Remove && !servers::read_saved_at(&path).map_err(std::io::Error::other)?.unread.is_empty() {
+                return save_connection(&path, "", "", &[]);
+            }
+            match std::fs::remove_file(path) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            }
         });
         if removed.is_err() {
             let key = match leave { Leave::SignOut => "machines_sign_out_error", Leave::Remove => "machines_remove_error" };
@@ -1803,6 +1809,7 @@ impl Hangar {
             cx.notify();
             return false;
         }
+        self.saved_unread = None;
         self.drop_connection(window, cx);
         (self.api, self.server, self.unsaved_connection) = (None, None, None);
         self.reset_device(window, cx);

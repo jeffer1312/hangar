@@ -83,31 +83,37 @@ fn read_codex_identity(home: &Path) -> std::io::Result<Option<String>> {
     Ok(raw["tokens"]["account_id"].as_str().filter(|s| !s.is_empty()).map(|id| format!("chatgpt:{id}")))
 }
 
-/// A identidade da linha de cota (`claude:<pasta>`, `codex:<pasta>`); outros provedores não têm janela semanal aqui.
-pub fn quota_identity(id: &str, home: &Path) -> std::io::Result<Option<String>> {
-    if let Some(path) = id.strip_prefix("claude:") { return Ok(claude_identity(Path::new(path), home)); }
-    id.strip_prefix("codex:").map_or(Ok(None), |path| read_codex_identity(Path::new(path)))
+/// A identidade da linha de cota (`claude:<pasta>`, `codex:<pasta>`); outros provedores não têm janela semanal aqui, e
+/// a pasta de login ilegível só não entra (`unread_codex` diz qual).
+pub fn quota_identity(id: &str, home: &Path) -> Option<String> {
+    if let Some(path) = id.strip_prefix("claude:") { return claude_identity(Path::new(path), home); }
+    read_codex_identity(Path::new(id.strip_prefix("codex:")?)).ok().flatten()
 }
 
 /// As chaves de provedor das linhas de uma identidade nesta máquina. As do Claude são a própria identidade; as do
-/// Codex, `codex:<pasta>` de cada conta logada nela. Um `auth.json` ilegível é erro: a pasta pode ser desta conta.
-pub fn local_keys(identity: &str, codex: &[(String, std::path::PathBuf)]) -> std::io::Result<Vec<String>> {
-    if identity.starts_with("anthropic:") { return Ok(vec![identity.to_owned()]); }
-    let mut keys = Vec::new();
-    for (key, home) in codex {
-        if read_codex_identity(home)?.as_deref() == Some(identity) { keys.push(key.clone()); }
-    }
-    Ok(keys)
+/// Codex, `codex:<pasta>` de cada conta logada nela. A pasta de `auth.json` ilegível fica fora, e pode ser desta
+/// conta: quem não pode somar a menos confere `unread_codex` antes.
+pub fn local_keys(identity: &str, codex: &[(String, std::path::PathBuf)]) -> Vec<String> {
+    if identity.starts_with("anthropic:") { return vec![identity.to_owned()]; }
+    codex.iter().filter(|(_, home)| read_codex_identity(home).ok().flatten().as_deref() == Some(identity)).map(|(key, _)| key.clone()).collect()
 }
+
+/// As chaves das pastas do Codex cujo `auth.json` existe e não se leu: não dá para saber de que conta elas são.
+pub fn unread_codex(codex: &[(String, std::path::PathBuf)]) -> Vec<String> {
+    codex.iter().filter(|(_, home)| read_codex_identity(home).is_err()).map(|(key, _)| key.clone()).collect()
+}
+
+/// A soma desta identidade depende de saber de quem é cada pasta do Codex.
+pub fn is_codex(identity: &str) -> bool { identity.starts_with("chatgpt:") }
 
 /// Uma por identidade, da leitura mais nova: duas pastas na mesma conta trazem a mesma janela. Leitura guardada de uma
 /// semana que já renovou fica fora: o uso dela não é o da janela atual.
-pub fn windows(quotas: &Value, now: f64, identity: impl Fn(&str) -> std::io::Result<Option<String>>) -> std::io::Result<Vec<Window>> {
+pub fn windows(quotas: &Value, now: f64, identity: impl Fn(&str) -> Option<String>) -> Vec<Window> {
     let mut out: Vec<Window> = Vec::new();
     for row in quotas.as_array().into_iter().flatten() {
         let Some((pct, reset_ts)) = hangar_quota_history::week_window(row).filter(|(_, ts)| *ts > now) else { continue };
         let Some(row_id) = row["id"].as_str() else { continue };
-        let Some(id) = identity(row_id)? else { continue };
+        let Some(id) = identity(row_id) else { continue };
         let read_ts = row["ts"].as_f64();
         let window = Window { label: row["label"].as_str().unwrap_or_default().to_owned(),
             provider: row["provedor"].as_str().unwrap_or_default().to_owned(), pct, reset_ts, read_ts, identity: id, rows: vec![row_id.to_owned()] };
@@ -119,7 +125,7 @@ pub fn windows(quotas: &Value, now: f64, identity: impl Fn(&str) -> std::io::Res
             None => out.push(window),
         }
     }
-    Ok(out)
+    out
 }
 
 /// O minuto de `start` (segundos), em microssegundos: o índice soma as linhas por minuto, e o minuto da renovação entra
@@ -210,9 +216,27 @@ mod tests {
             {"id":"codex:/c","label":"C","provedor":"codex","ts":5.0,"janelas":[{"rotulo":"Fable","pct":9.0,"reset_ts":7.0,"por_modelo":true}]},
             {"id":"codex:/d","label":"D","provedor":"codex","ts":30.0,"janelas":[{"rotulo":"7d","pct":100.0,"reset_ts":400.0,"por_modelo":false}]},
         ]);
-        let got = windows(&quotas, 500.0, |id| Ok(Some(if id == "codex:/c" { "chatgpt:c".into() } else { "anthropic:x".into() }))).unwrap();
+        let got = windows(&quotas, 500.0, |id| Some(if id == "codex:/c" { "chatgpt:c".into() } else { "anthropic:x".into() }));
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].label.as_str(), got[0].pct, got[0].start()), ("B", 31.0, 1000.0 - WEEK_SECS));
         assert_eq!(got[0].rows, ["claude:/a", "claude:/b"], "o gráfico junta as leituras das duas pastas");
+    }
+
+    #[test]
+    fn an_unread_codex_login_leaves_only_its_own_folder_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = |name: &str, auth: Option<&str>| {
+            let home = dir.path().join(name);
+            std::fs::create_dir_all(&home).unwrap();
+            if let Some(auth) = auth { std::fs::write(home.join("auth.json"), auth).unwrap(); }
+            (format!("codex:{}", home.display()), home)
+        };
+        let codex = [home("good", Some(r#"{"tokens":{"account_id":"a"}}"#)), home("torn", Some("{")), home("out", None)];
+        assert_eq!(local_keys("chatgpt:a", &codex), [codex[0].0.clone()]);
+        assert_eq!(unread_codex(&codex), [codex[1].0.clone()], "pasta sem login não é ilegível");
+        let quotas = Value::Array(codex.iter().map(|(id, _)| json!({"id":id,"label":"x","provedor":"codex","ts":1.0,
+            "janelas":[{"rotulo":"7d","pct":10.0,"reset_ts":1000.0,"por_modelo":false}]})).collect());
+        let got = windows(&quotas, 500.0, |id| quota_identity(id, dir.path()));
+        assert_eq!(got.iter().map(|w| w.identity.as_str()).collect::<Vec<_>>(), ["chatgpt:a"]);
     }
 }

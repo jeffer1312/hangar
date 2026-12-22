@@ -1478,7 +1478,7 @@ describe('recusas e recuperação da lista', () => {
     fetchMock.mockRejectedValue(new TypeError('offline'));
     let rel = useSessions.getState().retain();
     await settle();
-    for (const [index, delay] of [2000, 5000, 30000, 60000, 120000, 240000, 300000].entries()) {
+    for (const [index, delay] of [2000, 5000, 30000, 60000, 60000].entries()) {
       created[index].onerror?.({});
       if (index === 1) {
         rel();
@@ -1494,26 +1494,26 @@ describe('recusas e recuperação da lista', () => {
     }
     created.at(-1)!.trigger('ping', '');
     created.at(-1)!.onerror?.({});
-    await advance(599999);
-    expect(created).toHaveLength(8);
+    await advance(59_999);
+    expect(created).toHaveLength(6);
     await advance(1);
-    expect(created).toHaveLength(9);
+    expect(created).toHaveLength(7);
     rel();
   });
 
-  test('inativo sem resposta respeita sequência persistida de 2s até teto de 30min, uma queda por tentativa', async () => {
+  test('inativo sem resposta respeita sequência persistida de 2s até teto de 1min, uma queda por tentativa', async () => {
     useServers.setState({ activeId: null });
     fetchMock.mockRejectedValue(new TypeError('offline'));
     const rel = useSessions.getState().retain();
     await settle();
-    const delays = [2000, 5000, 30000, 60000, 120000, 240000, 300000, 600000, 1800000, 1800000];
+    const delays = [2000, 5000, 30000, 60000, 60000, 60000];
     for (const [index, delay] of delays.entries()) {
       if (index < 3) {
         created[index].onerror?.({});
         created[index].onerror?.({});
       }
       expect(retryAfterMs('srv1')).toBe(delay);
-      expect(JSON.parse(prefs.getString(outageKey)!).srv1.failures).toBe(Math.min(index + 1, 9));
+      expect(JSON.parse(prefs.getString(outageKey)!).srv1.failures).toBe(Math.min(index + 1, 4));
       const attempts = fetchMock.mock.calls.length;
       await advance(delay - 1);
       expect(fetchMock).toHaveBeenCalledTimes(attempts);
@@ -1995,7 +1995,7 @@ describe('recusas e recuperação da lista', () => {
     });
   });
 
-  test('volta ao app não reinicia a espera de inativo depois de três falhas seguidas', async () => {
+  test('volta ao app tenta na hora mesmo depois de três falhas seguidas', async () => {
     useServers.setState({ activeId: null });
     registrarSucesso('srv1');
     fetchMock.mockRejectedValue(new TypeError('offline'));
@@ -2010,7 +2010,40 @@ describe('recusas e recuperação da lista', () => {
     useSessions.getState().setForeground(false);
     useSessions.getState().setForeground(true);
     await settle();
-    expect(fetchMock).toHaveBeenCalledTimes(attempts);
+    expect(fetchMock).toHaveBeenCalledTimes(attempts + 1);
+    // Ainda fora: a contagem não recomeçou, e a próxima automática espera o teto.
+    await advance(59_999);
+    expect(fetchMock).toHaveBeenCalledTimes(attempts + 1);
+    await advance(1);
+    expect(fetchMock).toHaveBeenCalledTimes(attempts + 2);
+    rel();
+  });
+
+  test('uma máquina que volta da queda de rede chama na hora as outras que esperavam', async () => {
+    const first = useServers.getState().servers[0];
+    useServers.setState({ servers: [first, second], activeId: null });
+    let network = false;
+    fetchMock.mockImplementation(async () => {
+      if (!network) throw new TypeError('offline');
+      return response([]);
+    });
+    const rel = useSessions.getState().retain();
+    await settle();
+    for (const delay of [2000, 5000, 30000]) {
+      for (const url of ['8765', '8766']) created.filter((es) => es.url.includes(url)).at(-1)?.onerror?.({});
+      await advance(delay);
+    }
+    network = true;
+    const attempts = () => fetchMock.mock.calls.filter(([url]) => String(url).startsWith(second.baseUrl)).length;
+    const before = attempts();
+    // Só a primeira é chamada; a volta dela é que solta a segunda.
+    registrarSucesso('srv1');
+    await settle();
+    expect(attempts()).toBe(before);
+    created.filter((es) => es.url.includes('8765')).at(-1)!.trigger('sessions', '[]');
+    await settle();
+    expect(attempts()).toBe(before + 1);
+    expect(useSessions.getState().byServer.map((b) => b.error)).toEqual([null, null]);
     rel();
   });
 
@@ -2025,15 +2058,13 @@ describe('recusas e recuperação da lista', () => {
     rel();
   });
 
-  test('prazo guardado sobrevive à recarga, pausa e retain; expirar não comprova recuperação', async () => {
+  test('prazo guardado sobrevive à recarga e ao retain; expirar não comprova recuperação', async () => {
     useServers.setState({ activeId: null });
     prefs.set(outageKey, JSON.stringify({ srv1: { failures: 4, retryAt: Date.now() + 60_000 } }));
     let rel = useSessions.getState().retain();
     await settle();
     expect(fetchMock).not.toHaveBeenCalled();
-    useSessions.getState().setForeground(false);
     await advance(10_000);
-    useSessions.getState().setForeground(true);
     rel();
     rel = useSessions.getState().retain();
     await advance(49_999);
@@ -2042,7 +2073,7 @@ describe('recusas e recuperação da lista', () => {
     fetchMock.mockRejectedValue(new TypeError('offline'));
     await advance(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(prefs.getString(outageKey)!).srv1.failures).toBe(5);
+    expect(JSON.parse(prefs.getString(outageKey)!).srv1.failures).toBe(4);
     rel();
   });
 
@@ -2072,7 +2103,7 @@ describe('recusas e recuperação da lista', () => {
     rel();
   });
 
-  test('volta tenta ativo/recente na hora, antigo espera; fundo ignora falhas e não grava', async () => {
+  test('volta tenta todas na hora; fundo ignora falhas e não grava', async () => {
     const first = useServers.getState().servers[0];
     const third = { ...second, id: 'srv3', baseUrl: 'http://localhost:8767' };
     useServers.setState({ servers: [first, second, third] });
@@ -2097,8 +2128,9 @@ describe('recusas e recuperação da lista', () => {
       'http://localhost:8766/api/sessions',
       'http://localhost:8765/api/sessions',
       'http://localhost:8766/api/sessions',
+      'http://localhost:8767/api/sessions',
     ]);
-    expect(retryAfterMs('srv3')).toBe(55_000);
+    expect(retryAfterMs('srv3')).toBe(0);
     rel();
   });
 
@@ -2224,12 +2256,12 @@ describe('recusas e recuperação da lista', () => {
 
   test.each([
     ['REST', false], ['SSE', false], ['REST', true], ['SSE', true],
-  ] as const)('503 %s contínuo, ativo=%s, progride até 30min sem ping/recuperação core zerarem recuo HTTP', async (transport, active) => {
+  ] as const)('503 %s contínuo, ativo=%s, progride até 1min sem ping/recuperação core zerarem recuo HTTP', async (transport, active) => {
     useServers.setState({ activeId: active ? 'srv1' : null });
     fetchMock.mockResolvedValue(response(transport === 'REST' ? {} : [], transport === 'REST' ? 503 : 200));
     const rel = useSessions.getState().retain();
     await settle();
-    const delays = [2000, 5000, 30000, 60000, 120000, 240000, 300000, 600000, 1800000, 1800000];
+    const delays = [2000, 5000, 30000, 60000, 60000, 60000];
     for (const [index, delay] of delays.entries()) {
       if (transport === 'SSE') {
         created[index].trigger('ping', '');
@@ -2249,7 +2281,7 @@ describe('recusas e recuperação da lista', () => {
     }
     if (transport === 'REST') {
       fetchMock.mockResolvedValue(response([]));
-      await advance(1800000);
+      await advance(60_000);
     }
     const calls = fetchMock.mock.calls.length;
     created.at(-1)!.trigger('sessions', '[]');
@@ -2287,10 +2319,8 @@ describe('recusas e recuperação da lista', () => {
     rel();
   });
 
-  test('voltaforeground ignora prazo HTTP uma vez sem zerar a contagem nem antecipar o core de outra máquina', async () => {
-    const first = useServers.getState().servers[0];
-    useServers.setState({ servers: [first, second], activeId: null });
-    prefs.set(outageKey, JSON.stringify({ srv2: { failures: 4, retryAt: Date.now() + 60_000 } }));
+  test('voltaforeground ignora prazo HTTP uma vez sem zerar a contagem', async () => {
+    useServers.setState({ activeId: null });
     fetchMock.mockResolvedValue(response({}, 503));
     const rel = useSessions.getState().retain();
     await settle();
@@ -2301,7 +2331,6 @@ describe('recusas e recuperação da lista', () => {
     await settle();
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(created).toHaveLength(0);
-    expect(retryAfterMs('srv2')).toBe(59_500);
     await advance(4999);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await advance(1);
@@ -2363,11 +2392,11 @@ describe('recusas e recuperação da lista', () => {
         rel = useSessions.getState().retain();
       }
       await settle();
-      expect(fetchMock).toHaveBeenCalledTimes(!offline && resume === 'foreground' ? 2 : 1);
-      expect(created).toHaveLength(failure === 'constructor' ? 0 : 1);
+      expect(fetchMock).toHaveBeenCalledTimes(resume === 'foreground' ? 2 : 1);
+      expect(created).toHaveLength(failure === 'constructor' ? 0 : offline && resume === 'foreground' ? 2 : 1);
       expect(useSessions.getState().byServer[0].error).toBe(error);
       expect(estaDesligado('srv1')).toBe(offline);
-      expect(retryAfterMs('srv1')).toBe(offline ? 1500 : 0);
+      expect(retryAfterMs('srv1')).toBe(offline ? resume === 'foreground' ? 2000 : 1500 : 0);
       rel();
     },
   );

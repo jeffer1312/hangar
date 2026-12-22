@@ -158,6 +158,7 @@ impl Hangar {
         if !away.is_empty() { out = out.child(hint_text(web_with("custos_semana_fora", &[("maquinas", away)]))); }
         let (_, left) = super::week::machines(value);
         if !left.is_empty() { out = out.child(hint_text(web_with("custos_limite_fora", &[("maquinas", left.join(", "))]))); }
+        out = out.children(super::week::unread_accounts(value).map(hint_text));
         if money_unit && chosen.iter().any(|a| a["limite"][week]["uso"]["unpriced"].as_f64().unwrap_or(0.) > 0.) {
             out = out.child(hint_text(web("custos_limite_sem_preco")));
         }

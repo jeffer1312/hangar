@@ -959,7 +959,7 @@ impl Hangar {
                     query.extend(hit.config_dir.as_deref().map(|d| ("config_dir", d)));
                     query.extend(hit.codex_account.as_deref().map(|a| ("codex_account", a)));
                     api.server_read(&["archive", &hit.project, &hit.session_id, "history"], &query, 30).await
-                        .and_then(|v| serde_json::from_value::<Vec<ChatEvent>>(v).map_err(|_| Failure::local("invalid_response")))
+                        .and_then(|v| read_events(&v).ok_or_else(|| Failure::local("invalid_response")))
                 }
             }
         });

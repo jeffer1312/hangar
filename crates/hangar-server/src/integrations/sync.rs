@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::http::{invalid_body, not_found_integration, now_unix_secs, registry_error, secret_store_error};
-use super::remote::encode;
+use super::remote::{Entry, encode};
 use crate::fleet::FleetMachine;
 use crate::groups::peers::{MAX_BODY, PeerError, json_body};
 use crate::routes::AppState;
@@ -77,7 +77,7 @@ pub(crate) struct CopyRecord {
 }
 
 /// Por integração, por `server_id`.
-type CopyRecords = BTreeMap<String, BTreeMap<String, CopyRecord>>;
+type CopyRecords = BTreeMap<String, Entry<BTreeMap<String, Entry<CopyRecord>>>>;
 
 fn records_path(hangar_dir: &Path) -> PathBuf {
     hangar_dir.join("integrations").join("copy-results.json")
@@ -86,7 +86,9 @@ fn records_path(hangar_dir: &Path) -> PathBuf {
 fn record_copy(st: &AppState, id: &str, server_id: &str, status: CopyStatus, message: Option<String>) {
     let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     change_records(&st.hangar_dir, |records| {
-        records.entry(id.to_owned()).or_default().insert(server_id.to_owned(), CopyRecord { status, message, at });
+        if let Entry::Read(by_machine) = records.entry(id.to_owned()).or_insert_with(|| Entry::Read(BTreeMap::new())) {
+            by_machine.insert(server_id.to_owned(), Entry::Read(CopyRecord { status, message, at }));
+        }
     });
 }
 
@@ -109,24 +111,40 @@ pub(crate) fn forget(hangar_dir: &Path, id: &str) {
     change_records(hangar_dir, |records| {
         records.remove(id);
     });
-    change_pending(hangar_dir, |queue| queue.retain(|item| item.id != id));
+    // A falha já saiu no log; o envio de uma integração apagada termina sozinho na próxima volta que ler a fila.
+    let _ = change_pending(hangar_dir, |queue| {
+        queue.retain(|item| match item {
+            Entry::Read(item) => item.id != id,
+            Entry::Unread { raw, .. } => raw["id"] != id,
+        });
+    });
 }
 
-/// `copies` da integração na visão dos apps: `[{"server_id", "status", "message"?, "at"}]`.
+/// `copies` da integração na visão dos apps: `[{"server_id", "status", "message"?, "at"}]`. O resultado que não se lê
+/// aparece como falha, com o motivo.
 pub(crate) fn copy_records(hangar_dir: &Path) -> BTreeMap<String, Vec<Value>> {
     let records: CopyRecords = super::remote::read_json(&records_path(hangar_dir)).unwrap_or_default();
     records
         .into_iter()
-        .map(|(id, by_machine)| {
+        .filter_map(|(id, by_machine)| {
+            let Entry::Read(by_machine) = by_machine else { return None };
             let list = by_machine
                 .into_iter()
                 .map(|(server_id, record)| {
+                    let record = match record {
+                        Entry::Read(record) => record,
+                        Entry::Unread { raw, reason } => CopyRecord {
+                            status: CopyStatus::Failed,
+                            message: Some(format!("não deu para ler o resultado guardado: {reason}")),
+                            at: raw["at"].as_str().unwrap_or_default().to_owned(),
+                        },
+                    };
                     let mut item = serde_json::to_value(&record).unwrap_or_default();
                     item["server_id"] = json!(server_id);
                     item
                 })
                 .collect();
-            (id, list)
+            Some((id, list))
         })
         .collect()
 }
@@ -158,27 +176,28 @@ fn pending_path(hangar_dir: &Path) -> PathBuf {
 
 static DISK: Mutex<()> = Mutex::new(());
 
-fn read_pending(hangar_dir: &Path) -> Result<BTreeSet<Pending>, ()> {
+fn read_pending(hangar_dir: &Path) -> std::io::Result<Vec<Entry<Pending>>> {
     super::remote::read_json(&pending_path(hangar_dir))
 }
 
-/// Muda a fila sob a trava; fila ilegível fica como está (quem grava não apaga o que não leu).
-fn change_pending(hangar_dir: &Path, change: impl FnOnce(&mut BTreeSet<Pending>)) {
+/// Muda a fila sob a trava; fila ilegível fica como está (quem grava não apaga o que não leu). A falha sai no log
+/// aqui e volta a quem precisa responder por ela.
+fn change_pending(hangar_dir: &Path, change: impl FnOnce(&mut Vec<Entry<Pending>>)) -> std::io::Result<()> {
     let _guard = DISK.lock().unwrap_or_else(PoisonError::into_inner);
-    let Ok(mut queue) = read_pending(hangar_dir) else {
-        return;
-    };
+    let mut queue = read_pending(hangar_dir)?;
     change(&mut queue);
-    if let Err(error) = super::remote::write_json(&pending_path(hangar_dir), &queue) {
+    super::remote::write_json(&pending_path(hangar_dir), &queue).inspect_err(|error| {
         tracing::warn!(code = "integrations_sync_queue_write_failed", %error, "não gravou a fila de envios às outras máquinas");
-    }
+    })
 }
 
-fn enqueue(st: &AppState, server_id: &str, id: &str, kind: Kind) {
+fn enqueue(hangar_dir: &Path, server_id: &str, id: &str, kind: Kind) -> std::io::Result<()> {
     let item = Pending { server_id: server_id.to_owned(), id: id.to_owned(), kind };
-    change_pending(&st.hangar_dir, |queue| {
-        queue.insert(item);
-    });
+    change_pending(hangar_dir, |queue| {
+        if !queue.iter().any(|saved| saved.read() == Some(&item)) {
+            queue.push(Entry::Read(item));
+        }
+    })
 }
 
 /// Transporte que só existe nesta máquina: comando local ou endereço de loopback.
@@ -259,10 +278,10 @@ pub(crate) async fn copy(st: &Arc<AppState>, id: &str, body: CopyBody) -> Respon
             let sent = if machine.online { send_copy(st, &machine.id, id, &target).await } else { Delivery::Retry };
             match sent {
                 Delivery::Done(status, message) => (target, status, message),
-                Delivery::Retry => {
-                    enqueue(st, &target, id, Kind::Copy);
-                    (target, CopyStatus::Queued, None)
-                }
+                Delivery::Retry => match enqueue(&st.hangar_dir, &target, id, Kind::Copy) {
+                    Ok(()) => (target, CopyStatus::Queued, None),
+                    Err(error) => (target, CopyStatus::Failed, Some(format!("a máquina não atendeu e o envio não ficou guardado: {error}"))),
+                },
             }
         }))
         .await;
@@ -380,7 +399,8 @@ async fn send_to_members(st: &AppState, config: &IntegrationConfig) {
             None => Delivery::Retry,
         };
         if matches!(sent, Delivery::Retry) {
-            enqueue(st, member, &config.id, Kind::Token);
+            // Sem a fila, o membro ainda pega o token daqui antes de renovar o dele (`fetch_newer`).
+            let _ = enqueue(&st.hangar_dir, member, &config.id, Kind::Token);
         }
     }
     if !gone.is_empty() {
@@ -692,7 +712,7 @@ fn drop_member(st: &AppState, id: &str, member: &str) {
         tracing::warn!(code = "integrations_sync_members_failed", integration = %id, %error, "grupo de login não gravou");
     }
     change_records(&st.hangar_dir, |records| {
-        if let Some(by_machine) = records.get_mut(id) {
+        if let Some(Entry::Read(by_machine)) = records.get_mut(id) {
             by_machine.remove(member);
         }
     });
@@ -753,7 +773,9 @@ pub(crate) async fn deliver_pending(st: Arc<AppState>, machines: Vec<FleetMachin
     let Ok(_busy) = st.integrations.sync.busy.try_lock() else {
         return;
     };
-    let queue = read_pending(&st.hangar_dir).unwrap_or_default();
+    // Fila ilegível: nada sai agora, e a próxima volta da frota a relê.
+    let queue: BTreeSet<Pending> =
+        read_pending(&st.hangar_dir).unwrap_or_default().iter().filter_map(Entry::read).cloned().collect();
     let online: BTreeMap<&str, &str> = machines
         .iter()
         .filter(|m| m.online && !m.this_machine)
@@ -796,10 +818,9 @@ pub(crate) async fn deliver_pending(st: Arc<AppState>, machines: Vec<FleetMachin
         }
     }
     if !delivered.is_empty() {
-        change_pending(&st.hangar_dir, |queue| {
-            for item in &delivered {
-                queue.remove(item);
-            }
+        // Sem gravar, o envio se repete na próxima volta: o destino aceita de novo a mesma cópia e o mesmo token.
+        let _ = change_pending(&st.hangar_dir, |queue| {
+            queue.retain(|item| item.read().is_none_or(|item| !delivered.contains(item)));
         });
     }
     st.integrations.sync.round_done();
@@ -992,7 +1013,64 @@ pub(crate) fn install(state: &Arc<AppState>) {
 
 #[cfg(test)]
 mod tests {
-    use super::points_here;
+    use super::*;
+
+    fn saved(path: &Path) -> Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn an_unreadable_pending_item_stays_in_the_queue_and_the_others_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = pending_path(dir.path());
+        let odd = json!({"server_id": "destino", "id": "mail", "kind": "formato_novo"});
+        super::super::remote::write_json(&path, &json!([odd, {"server_id": "destino", "id": "doc", "kind": "copy"}])).unwrap();
+
+        enqueue(dir.path(), "destino", "agenda", Kind::Token).unwrap();
+        enqueue(dir.path(), "destino", "agenda", Kind::Token).unwrap();
+        let queue = saved(&path);
+        assert_eq!(queue.as_array().unwrap().len(), 3, "{queue}");
+        assert!(queue.as_array().unwrap().contains(&odd), "{queue}");
+
+        // Apagar a integração leva também o envio dela que não se lê.
+        forget(dir.path(), "doc");
+        assert!(saved(&path).as_array().unwrap().contains(&odd));
+        forget(dir.path(), "mail");
+        assert_eq!(saved(&path), json!([{"server_id": "destino", "id": "agenda", "kind": "token"}]));
+    }
+
+    #[test]
+    fn an_unreadable_queue_is_never_written_over_and_works_again_once_fixed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = pending_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "[torto").unwrap();
+        let error = enqueue(dir.path(), "destino", "mail", Kind::Copy).unwrap_err();
+        assert!(error.to_string().contains("pending-sync.json"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[torto");
+
+        std::fs::write(&path, "[]").unwrap();
+        enqueue(dir.path(), "destino", "mail", Kind::Copy).unwrap();
+        assert_eq!(saved(&path)[0]["id"], "mail");
+    }
+
+    #[test]
+    fn an_unreadable_copy_result_shows_why_and_stays_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = records_path(dir.path());
+        let odd = json!({"status": "formato_novo", "at": "2026-01-01T00:00:00Z"});
+        let good = json!({"status": "copied", "at": "2026-01-01T00:00:00Z"});
+        super::super::remote::write_json(&path, &json!({"mail": {"nova": odd, "destino": good}, "doc": {"destino": good}})).unwrap();
+
+        let copies = copy_records(dir.path());
+        let of = |server_id: &str| copies["mail"].iter().find(|item| item["server_id"] == server_id).unwrap().clone();
+        assert_eq!(of("destino")["status"], "copied");
+        assert_eq!(of("nova")["status"], "failed");
+        assert!(of("nova")["message"].as_str().is_some_and(|message| message.contains("formato_novo")));
+
+        forget(dir.path(), "doc");
+        assert_eq!(saved(&path), json!({"mail": {"nova": odd, "destino": good}}));
+    }
 
     #[test]
     fn loopback_addresses_only_exist_on_this_machine() {

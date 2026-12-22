@@ -162,6 +162,8 @@ semeadura do `.claude.json` sem `oauthAccount` na criação) é do Rust:
   a versão que acabou de guardar; erro de disco na criação Claude diz o motivo e o caminho (antes
   "operação de conta Codex recusada" ou "ocupada"); a gaveta copia quando o `rename` falha entre
   montagens, como o `shutil.move`.
+- Desde 22/12/2026, fora da criação, o que não sincroniza vira aviso e o resto segue, com saída 0: a recusa
+  total impedia abrir a sessão por um link. Seguem recusando pasta que não é conta, projeto inválido e trava presa.
 - Diferenças aceitas: texto do erro do sistema dentro das mensagens (o caminho fica); falha
   inesperada vira erro com código em vez de traceback; trava da conta real no Windows; LF no
   Windows; avisos de memória em ordem de projeto; diário em `diario/hangar-conta/` (comando) e

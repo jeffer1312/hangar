@@ -11,7 +11,8 @@ const PARKED_KEY = 'hangar_servidores_parados';
 type Estado = { failures: number; retryAt: number };
 // As duas primeiras esperas são curtas: queda isolada (backend reiniciando) volta em segundos,
 // e só quem falha três vezes seguidas passa a esperar de verdade.
-const RETRY_DELAYS_MS = [2_000, 5_000, 30_000, 60_000, 120_000, 240_000, 300_000, 600_000, 1_800_000];
+const RETRY_DELAYS_MS = [2_000, 5_000, 30_000, 60_000];
+const MAX_RETRY_DELAY_MS = 60_000;
 // Máquina que respondeu há menos disto está ligada: a falha dela vem do aparelho (o iOS mata o
 // socket na suspensão, a VPN demora a acordar), então a espera para em 30 s.
 const RESPONDEU_RECENTE_MS = 24 * 60 * 60_000;
@@ -137,7 +138,9 @@ function carregar(): void {
       for (const [id, value] of Object.entries(saved)) {
         if (!value || !Number.isInteger(value.failures) || value.failures < 1 ||
           !Number.isFinite(value.retryAt)) continue;
-        if ((estados.get(id)?.retryAt ?? 0) <= value.retryAt) estados.set(id, value);
+        // Prazo gravado por versão com teto maior não segura a máquina além do teto de hoje.
+        const retryAt = Math.min(value.retryAt, Date.now() + MAX_RETRY_DELAY_MS);
+        if ((estados.get(id)?.retryAt ?? 0) <= retryAt) estados.set(id, { failures: value.failures, retryAt });
       }
     }
     // Marca do teste de adicionar gravada por versão anterior: apaga, não só ignora.

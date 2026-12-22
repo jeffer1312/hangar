@@ -272,7 +272,24 @@ pub struct SessionInfo {
     #[serde(default)] pub description_suggestion: Option<String>,
     /// Só no app: a linha é a sessão de outra pessoa posta dentro do grupo local; nunca vem do servidor.
     #[serde(skip)] pub outside: Option<OutsideMark>,
+    /// Campos que este app não leu e ficaram de fora desta linha (`read_session`).
+    #[serde(skip)] pub unread: Option<String>,
 }
+
+/// Uma linha da lista. O campo que este app não lê sai sozinho e fica em `unread`: sem a linha, a sessão viva passaria
+/// por fechada. `None` só quando falta o nome.
+fn read_session(raw: &Value) -> Option<SessionInfo> {
+    if let Ok(session) = SessionInfo::deserialize(raw) { return Some(session); }
+    let name = raw.get("name")?.as_str()?;
+    let (good, bad): (serde_json::Map<String, Value>, serde_json::Map<String, Value>) = raw.as_object()?.clone().into_iter()
+        .partition(|(key, value)| SessionInfo::deserialize(serde_json::json!({"name": name, (key): value})).is_ok());
+    let mut session = SessionInfo::deserialize(Value::Object(good)).ok()?;
+    session.unread = Some(bad.keys().map(String::as_str).collect::<Vec<_>>().join(", "));
+    Some(session)
+}
+
+/// A lista de sessões, linha a linha; `None` quando não veio uma lista.
+pub fn read_sessions(list: &Value) -> Option<Vec<SessionInfo>> { Some(list.as_array()?.iter().filter_map(read_session).collect()) }
 
 /// A sessão de fora dentro do grupo: `own` é a chave do servidor próprio onde mora o par, e é lá que ele se desfaz.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -316,6 +333,10 @@ pub struct CliProxyAccount {
 pub struct PairExternal { pub alias: String, pub owner: String, pub session: String }
 
 impl SessionInfo {
+    /// O aviso de que parte desta linha não foi lida, com os campos.
+    pub fn unread_note(&self) -> Option<String> {
+        self.unread.as_ref().map(|fields| crate::i18n::tr("session_unread_fields").replace("{campos}", fields))
+    }
     /// Onde o git da sessão roda: a worktree do agente, ou o cwd.
     pub fn git_dir(&self) -> Option<&str> { self.git_cwd.as_deref().or(self.cwd.as_deref()) }
     pub fn uses_engine_account(&self) -> bool {
@@ -664,6 +685,23 @@ pub struct OrqDeliveryChecks {
     #[serde(default)] pub failing: Vec<u32>,
 }
 
+/// O aviso que fica no lugar do evento que este app não lê. `fallback` identifica o que veio sem `id`.
+pub fn unreadable_event(raw: &Value, fallback: &str) -> ChatEvent {
+    ChatEvent {
+        kind: "notice".into(),
+        id: raw["id"].as_str().map_or_else(|| format!("unreadable-{fallback}"), str::to_owned),
+        ts: raw["ts"].as_f64(),
+        text: Some(crate::i18n::tr("event_unreadable").replace("{tipo}", raw["kind"].as_str().unwrap_or("?"))),
+        ..Default::default()
+    }
+}
+
+/// Os eventos de uma conversa, um a um: o ilegível vira aviso e os outros seguem. `None` quando não veio uma lista.
+pub fn read_events(list: &Value) -> Option<Vec<ChatEvent>> {
+    Some(list.as_array()?.iter().enumerate()
+        .map(|(n, raw)| ChatEvent::deserialize(raw).unwrap_or_else(|_| unreadable_event(raw, &n.to_string()))).collect())
+}
+
 /// O que o desktop tira de uma mensagem; o formato em si é o do `hangar-api`.
 pub trait ChatEventExt {
     fn queued(&self) -> bool;
@@ -947,8 +985,34 @@ pub struct WorkReviewSummary {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChatEvent, ChatEventExt, OrqEntry, OrqLine, OrqPanel, SessionInfo, SessionState, plan_pending};
+    use super::{ChatEvent, ChatEventExt, OrqEntry, OrqLine, OrqPanel, SessionInfo, SessionState, plan_pending, read_events, read_sessions};
     use serde_json::json;
+
+    #[test]
+    fn a_session_with_an_unreadable_field_stays_in_the_list_and_says_which() {
+        let list = read_sessions(&json!([
+            {"name": "api", "state": "idle", "provider": "claude"},
+            {"name": "web", "state": "working", "provider": "codex", "queue_waiting": "muitas", "ports": 3},
+            {"state": "idle"},
+        ])).unwrap();
+        assert_eq!(list.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["api", "web"], "sem nome não há linha");
+        assert!(list[0].unread_note().is_none());
+        assert_eq!((list[1].state.as_str(), list[1].provider.as_str(), list[1].queue_waiting), ("working", "codex", 0));
+        let note = list[1].unread_note().unwrap();
+        assert!(note.contains("queue_waiting") && note.contains("ports") && !note.contains("muitas"));
+        assert!(read_sessions(&json!({"detail": "x"})).is_none());
+    }
+
+    #[test]
+    fn an_unreadable_event_becomes_a_notice_in_its_place() {
+        let events = read_events(&json!([
+            {"kind": "user_msg", "id": "1", "text": "oi"},
+            {"kind": "tool_use", "id": "2", "ts": 3.0, "text": {"novo": true}},
+            {"kind": "assistant_msg", "id": "3", "text": "pronto"},
+        ])).unwrap();
+        assert_eq!(events.iter().map(|e| (e.id.as_str(), e.kind.as_str())).collect::<Vec<_>>(), [("1", "user_msg"), ("2", "notice"), ("3", "assistant_msg")]);
+        assert!(events[1].ts == Some(3.0) && events[1].body().contains("tool_use"));
+    }
 
     #[test]
     fn session_info_without_plugin_servers_reads_empty() {

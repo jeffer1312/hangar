@@ -40,7 +40,7 @@ pub use oauth::{
     DEFAULT_STATE_TTL, LoginSync, OAUTH_CALLBACK_PATH, OAuthCallbackResult, OAuthError, OAuthManager,
     OAuthOrigin, OAuthStartInput, OAuthStartOutcome, compute_status, loopback_redirect_uri,
 };
-pub use registry::{IntegrationRegistry, IntegrationUpdate, RegistryError, config_path};
+pub use registry::{IntegrationRegistry, IntegrationUpdate, RegistryError, UnreadIntegration, config_path};
 pub use secrets::{
     IntegrationSecrets, MemoryKeyStore, OAuthTokens, SECRET_KEY_LEN, SECRETS_FORMAT_VERSION,
     SecretKey, SecretKeyError, SecretKeyStore, SecretStore, SecretStoreError, TokenGeneration, secrets_path,

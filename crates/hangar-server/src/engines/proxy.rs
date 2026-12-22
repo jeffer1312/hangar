@@ -27,28 +27,51 @@ pub fn local(env: &AccountEnvironment) -> Result<Option<Local>, String> {
 pub fn is_local(env: &AccountEnvironment, base: &str) -> Result<bool, String> { Ok(serves(local(env)?.as_ref(), base)) }
 pub fn serves(local: Option<&Local>, base: &str) -> bool { local.is_some_and(|l| store::normalize_base(base.trim()) == l.base_url) }
 
-pub fn credentials(env: &AccountEnvironment) -> Result<Vec<(PathBuf, Value)>, String> {
+pub fn credentials(env: &AccountEnvironment) -> Result<Vec<(PathBuf, Value)>, String> { Ok(read_credentials(env)?.0) }
+
+/// As credenciais legíveis e, de cada arquivo que ficou de fora, o nome dele e o motivo.
+fn read_credentials(env: &AccountEnvironment) -> Result<(Vec<(PathBuf, Value)>, Vec<String>), String> {
     let error = || "CLIProxyAPI: não consegui ler as credenciais locais".to_string();
     // As contas ficam onde o `auth-dir` do config manda; config ilegível já aparece em `local` com a causa.
     use hangar_cliproxy_setup::config;
     let dir = config::accounts_dir(&env.home, config::read(&env.home).ok().flatten().as_ref());
     let mut paths: Vec<_> = match fs::read_dir(&dir) {
         Ok(entries) => entries.map(|e| e.map(|e| e.path())).collect::<Result<Vec<_>, _>>().map_err(|_| error())?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()), Err(_) => return Err(error()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), Vec::new())), Err(_) => return Err(error()),
     };
     paths.retain(|p| p.extension().is_some_and(|e| e == "json")); paths.sort();
-    paths.into_iter().map(|p| {
-        if p.is_symlink() { return Err("CLIProxyAPI: credencial por link não é permitida".into()); }
-        let data: Value = serde_json::from_slice(&fs::read(&p).map_err(|_| error())?).map_err(|_| error())?;
-        if !data.is_object() { return Err("CLIProxyAPI: arquivo de credencial inválido".into()); }
-        if data.get("disabled").is_some_and(|v| !v.is_boolean()) { return Err("CLIProxyAPI: campo disabled inválido".into()); }
-        Ok((p, data))
-    }).collect()
+    let (mut records, mut skipped) = (Vec::new(), Vec::new());
+    for path in paths {
+        let mut skip = |reason: &str| skipped.push(format!("{}: {reason}", path.file_name().unwrap_or_default().to_string_lossy()));
+        if path.is_symlink() { skip("credencial por link não é permitida"); continue; }
+        let Ok(bytes) = fs::read(&path) else { skip("não consegui ler o arquivo"); continue };
+        let Ok(mut data) = serde_json::from_slice::<Value>(&bytes) else { skip("JSON inválido"); continue };
+        if !data.is_object() { skip("arquivo de credencial inválido"); continue; }
+        if data.get("disabled").is_some_and(|v| !v.is_boolean()) {
+            skip("campo disabled inválido");
+            // Fica desligada, e o prefixo dela segue contando: o proxy pode atender por ele.
+            data["disabled"] = json!(true);
+        }
+        records.push((path, data));
+    }
+    if !skipped.is_empty() && crate::warn_limit::allow(None, "cliproxy_credential_skipped") {
+        tracing::warn!(code = "cliproxy_credential_skipped", count = skipped.len(), "CLIProxyAPI: credencial ilegível ficou de fora; as outras seguem");
+    }
+    Ok((records, skipped))
 }
 
-pub fn associated(accounts: &AccountService, records: &[(PathBuf, Value)]) -> Result<Vec<(Value, usize)>, String> {
+/// A conta que faltou pode ser justo a do arquivo que não se leu: a recusa diz os dois.
+fn missing(message: String, skipped: &[String]) -> String {
+    if skipped.is_empty() { message } else { format!("{message}; credencial que não consegui usar: {}", skipped.join("; ")) }
+}
+
+/// As contas que o proxy atende (com o índice da credencial) e, de cada conta que ficou de fora, o motivo.
+#[derive(Default)]
+struct Associated { entries: Vec<(Value, usize)>, problems: Vec<(String, String)> }
+
+fn associated(accounts: &AccountService, records: &[(PathBuf, Value)]) -> Result<Associated, String> {
     let visible = accounts.visible_codex_accounts().map_err(|e| e.message)?.into_iter().map(|a| (a.id,a.home)).collect();
-    entries(visible, records)
+    Ok(entries(visible, records))
 }
 
 /// Conta ChatGPT conectada só no proxy, sem conta Codex no Hangar.
@@ -108,22 +131,22 @@ pub fn quota_identity(env: &AccountEnvironment, binding: &str) -> Result<(String
 pub fn quota_id(binding: &str) -> String { format!("cliproxy-binding:{binding}") }
 
 pub fn resolve_binding(accounts: &AccountService, binding: &str) -> Result<Value, String> {
-    let records = credentials(&accounts.env)?;
-    let (index, _, record) = binding_record(&records, binding)?;
+    let (records, skipped) = read_credentials(&accounts.env)?;
+    let (index, _, record) = binding_record(&records, binding).map_err(|error| missing(error, &skipped))?;
     let prefix = record["prefix"].as_str().filter(|p| PREFIX.is_match(p)).ok_or("CLIProxyAPI: conta vinculada sem prefixo válido")?;
     if records.iter().enumerate().any(|(i, (_, row))| i != index && row["prefix"] == prefix) {
         return Err("CLIProxyAPI: prefixo da conta vinculada compartilhado".into());
     }
-    let entries = match associated(accounts, &records) {
-        Ok(entries) => entries,
+    let found = match associated(accounts, &records) {
+        Ok(found) => found,
         Err(_) => {
             if crate::warn_limit::allow(None, "cliproxy_native_association") {
                 tracing::warn!("CLIProxyAPI: login Codex ilegível; a conta vinculada foi conferida no proxy");
             }
-            entries(Vec::new(), &records)?
+            entries(Vec::new(), &records)
         }
     };
-    entries.into_iter().find_map(|(entry, i)| (i == index).then_some(entry))
+    found.entries.into_iter().find_map(|(entry, i)| (i == index).then_some(entry))
         .ok_or_else(|| "CLIProxyAPI: não consegui resolver a conta vinculada".into())
 }
 
@@ -153,9 +176,9 @@ pub fn engine_account(accounts: &AccountService, engine: &str, requested: Option
 }
 
 /// As contas Codex do Hangar que casam com uma credencial, e as credenciais que sobram como contas só do proxy.
-pub fn entries(visible: Vec<(String,PathBuf)>, records: &[(PathBuf,Value)]) -> Result<Vec<(Value,usize)>,String> {
-    let mut result = associate(visible, records)?;
-    let taken: std::collections::HashSet<usize> = result.iter().map(|(_, i)| *i).collect();
+fn entries(visible: Vec<(String,PathBuf)>, records: &[(PathBuf,Value)]) -> Associated {
+    let mut result = associate(visible, records);
+    let taken: std::collections::HashSet<usize> = result.entries.iter().map(|(_, i)| *i).collect();
     let loose: Vec<(String, usize)> = records.iter().enumerate()
         .filter(|(i, (_, r))| !taken.contains(i) && r["type"] == "codex" && r["disabled"] != true)
         .filter_map(|(i, (_, r))| proxy_only_id(r).map(|id| (id, i))).collect();
@@ -173,63 +196,93 @@ pub fn entries(visible: Vec<(String,PathBuf)>, records: &[(PathBuf,Value)]) -> R
         let email = record["email"].as_str().unwrap_or("");
         let prefix = record["prefix"].as_str().filter(|p| PREFIX.is_match(p)
             && !records.iter().enumerate().any(|(j, (_, r))| j != *i && r["prefix"] == *p));
-        result.push((json!({"account":id,"credential_id":format!("cliproxy:{id}"),"email":email,"label":if email.is_empty() { id.as_str() } else { email },"prefix":prefix,"plan":record["plan_type"]}), *i));
+        result.entries.push((json!({"account":id,"credential_id":format!("cliproxy:{id}"),"email":email,"label":if email.is_empty() { id.as_str() } else { email },"prefix":prefix,"plan":record["plan_type"]}), *i));
     }
-    Ok(result)
+    result
 }
 
-fn checked_prefixes(entries: &[(Value, usize)], records: &[(PathBuf, Value)]) -> Result<(), String> {
-    for (entry, index) in entries {
-        if entry["prefix"].is_null() || entry["credential_id"].as_str().is_some_and(|c| c.starts_with("cliproxy:")) { continue; }
-        let prefix = entry["prefix"].as_str().filter(|s| PREFIX.is_match(s)).ok_or("CLIProxyAPI: conta sem prefixo válido; prepare as contas primeiro")?;
-        if records.iter().enumerate().any(|(i, (_, r))| i != *index && r["prefix"] == prefix) { return Err("CLIProxyAPI: prefixo compartilhado entre credenciais; prepare as contas primeiro".into()); }
-    }
+fn check_prefix(entry: &Value, index: usize, records: &[(PathBuf, Value)]) -> Result<(), &'static str> {
+    let prefix = entry["prefix"].as_str().filter(|s| PREFIX.is_match(s)).ok_or("CLIProxyAPI: conta sem prefixo válido; prepare as contas primeiro")?;
+    if records.iter().enumerate().any(|(i, (_, r))| i != index && r["prefix"] == prefix) { return Err("CLIProxyAPI: prefixo compartilhado entre credenciais; prepare as contas primeiro"); }
     Ok(())
 }
 
-fn associate(visible: Vec<(String,PathBuf)>, records: &[(PathBuf,Value)]) -> Result<Vec<(Value,usize)>,String> {
-    let mut result = Vec::new();
+/// A conta de prefixo inválido ou repetido fica sem prefixo: o pedido dela poderia cair na conta de outra pessoa.
+fn drop_bad_prefixes(found: &mut Associated, records: &[(PathBuf, Value)]) {
+    for (entry, index) in &mut found.entries {
+        if entry["prefix"].is_null() || entry["credential_id"].as_str().is_some_and(|c| c.starts_with("cliproxy:")) { continue; }
+        if let Err(reason) = check_prefix(entry, *index, records) {
+            found.problems.push((entry["account"].as_str().unwrap_or_default().to_owned(), reason.to_owned()));
+            entry["prefix"] = Value::Null;
+        }
+    }
+}
+
+fn associate(visible: Vec<(String,PathBuf)>, records: &[(PathBuf,Value)]) -> Associated {
+    let mut result = Associated::default();
+    let mut matched: Vec<(String, PathBuf, usize)> = Vec::new();
     for (account_id, account_home) in visible {
-        let bad = || format!("CLIProxyAPI: login Codex ilegível na conta {}", account_id);
-        let data: Value = match fs::read(account_home.join("auth.json")) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| bad())?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue, Err(_) => return Err(bad()),
+        let auth = match fs::read(account_home.join("auth.json")) {
+            Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue, Err(_) => None,
+        };
+        let Some(data) = auth else {
+            let reason = format!("CLIProxyAPI: login Codex ilegível na conta {account_id}");
+            result.problems.push((account_id, reason));
+            continue;
         };
         let Some(id) = data["tokens"]["account_id"].as_str().filter(|s| !s.is_empty()) else { continue };
-        let matches: Vec<_> = records.iter().enumerate().filter(|(_, (_, r))| r["type"] == "codex" && r["account_id"] == id && r["disabled"] != true).collect();
-        if matches.len() > 1 { return Err(format!("CLIProxyAPI: mais de uma credencial ativa para a conta {}", account_id)); }
-        let Some(&(i, (_, record))) = matches.first() else { continue };
-        if result.iter().any(|(_, previous)| *previous == i) { return Err("CLIProxyAPI: a mesma credencial corresponde a mais de uma conta Hangar".into()); }
+        let mut matches = records.iter().enumerate().filter(|(_, (_, r))| r["type"] == "codex" && r["account_id"] == id && r["disabled"] != true).map(|(i, _)| i);
+        let Some(i) = matches.next() else { continue };
+        if matches.next().is_some() {
+            let reason = format!("CLIProxyAPI: mais de uma credencial ativa para a conta {account_id}");
+            result.problems.push((account_id, reason));
+            continue;
+        }
+        matched.push((account_id, account_home, i));
+    }
+    for (account_id, account_home, i) in &matched {
+        let i = *i;
+        if matched.iter().filter(|(_, _, other)| *other == i).count() > 1 {
+            result.problems.push((account_id.clone(), format!("CLIProxyAPI: a mesma credencial corresponde a mais de uma conta Hangar (uma delas é {account_id})")));
+            continue;
+        }
+        let record = &records[i].1;
         let email = record["email"].as_str().unwrap_or("");
         let prefix = if truthy(&record["prefix"]) { record["prefix"].clone() } else { Value::Null };
-        let home = crate::accounts::catalog::resolved(&account_home);
-        result.push((json!({"account":account_id,"credential_id":format!("codex:{}",home.display()),"email":email,"label":if email.is_empty() { &account_id } else { email },"prefix":prefix,"plan":record["plan_type"]}), i));
+        let home = crate::accounts::catalog::resolved(account_home);
+        result.entries.push((json!({"account":account_id,"credential_id":format!("codex:{}",home.display()),"email":email,"label":if email.is_empty() { account_id.as_str() } else { email },"prefix":prefix,"plan":record["plan_type"]}), i));
     }
-    Ok(result)
+    result
 }
 
 pub fn resolve(accounts: &AccountService, account: &str, home: Option<&str>) -> Result<Value,String> {
     if !crate::accounts::catalog::valid_name(account) { return Err("CLIProxyAPI: identificador de conta inválido".into()); }
-    let entries = if let Some(home) = home {
+    let (records, skipped) = read_credentials(&accounts.env)?;
+    let mut problem = None;
+    let entries: Vec<Value> = if let Some(home) = home {
         let path = PathBuf::from(home);
         if home.contains(['\n','\r','\0']) || !path.is_absolute() { return Err("CLIProxyAPI: raiz Codex inválida".into()); }
-        let records = credentials(&accounts.env)?;
-        let entries = associate(vec![(account.into(),path)],&records)?;
-        for (entry,index) in &entries {
-            let prefix = entry["prefix"].as_str().filter(|p| PREFIX.is_match(p)).ok_or("CLIProxyAPI: conta sem prefixo válido; prepare as contas primeiro")?;
-            if records.iter().enumerate().any(|(i,(_,r))| i != *index && r["prefix"] == prefix) { return Err("CLIProxyAPI: prefixo compartilhado entre credenciais; prepare as contas primeiro".into()); }
-        }
-        entries.into_iter().map(|(e,_)|e).collect()
+        let found = associate(vec![(account.into(),path)],&records);
+        problem = found.problems.into_iter().next().map(|(_, reason)| reason);
+        for (entry,index) in &found.entries { check_prefix(entry, *index, &records)?; }
+        found.entries.into_iter().map(|(e,_)|e).collect()
     } else if is_proxy_only(account) {
         // Sem contas Codex na conta: a credencial continua achável depois que alguém cadastra a conta Codex dela.
-        let records = credentials(&accounts.env)?;
         let duplicated = records.iter()
             .filter(|(_, r)| r["type"] == "codex" && r["disabled"] != true && proxy_only_id(r).as_deref() == Some(account))
             .count() > 1;
         if duplicated { return Err(format!("CLIProxyAPI: mais de uma credencial ativa para a conta {account}")); }
-        entries(Vec::new(), &records)?.into_iter().map(|(e, _)| e).collect()
-    } else { list_accounts(accounts)? };
-    let entry = entries.into_iter().find(|e|e["account"] == account).ok_or_else(||format!("CLIProxyAPI: conta {account} desconhecida, desconectada ou desativada"))?;
+        entries(Vec::new(), &records).entries.into_iter().map(|(e, _)| e).collect()
+    } else {
+        let mut found = associated(accounts, &records)?;
+        drop_bad_prefixes(&mut found, &records);
+        problem = found.problems.into_iter().find(|(id, _)| id == account).map(|(_, reason)| reason);
+        found.entries.into_iter().map(|(e, _)| e).collect()
+    };
+    if let Some(reason) = problem { return Err(reason); }
+    let entry = entries.into_iter().find(|e|e["account"] == account)
+        .ok_or_else(|| missing(format!("CLIProxyAPI: conta {account} desconhecida, desconectada ou desativada"), &skipped))?;
     if !truthy(&entry["prefix"]) { return Err("CLIProxyAPI: conta sem prefixo; prepare as contas primeiro".into()); }
     Ok(entry)
 }
@@ -254,27 +307,33 @@ pub fn prefix_model(model: &str, prefix: &str) -> Result<String,String> {
     Ok(format!("{prefix}/{model}"))
 }
 
-pub fn list_accounts(accounts: &AccountService) -> Result<Vec<Value>, String> { list_with_bindings(accounts, false) }
+pub fn list_accounts(accounts: &AccountService) -> Result<Vec<Value>, String> { Ok(list_with_bindings(accounts, false)?.0) }
 
-pub(crate) fn list_quota_accounts(accounts: &AccountService) -> Result<Vec<Value>, String> { list_with_bindings(accounts, true) }
+/// As contas para o seletor e, em frases, o que ficou de fora e por quê.
+pub(crate) fn list_accounts_with_problems(accounts: &AccountService) -> Result<(Vec<Value>, Vec<String>), String> { list_with_bindings(accounts, false) }
 
-fn list_with_bindings(accounts: &AccountService, quota_only: bool) -> Result<Vec<Value>, String> {
-    let records = credentials(&accounts.env)?;
-    let associated = match associated(accounts, &records) {
-        Ok(entries) => entries,
+pub(crate) fn list_quota_accounts(accounts: &AccountService) -> Result<Vec<Value>, String> { Ok(list_with_bindings(accounts, true)?.0) }
+
+fn list_with_bindings(accounts: &AccountService, quota_only: bool) -> Result<(Vec<Value>, Vec<String>), String> {
+    let (records, skipped) = read_credentials(&accounts.env)?;
+    let mut found = match associated(accounts, &records) {
+        Ok(found) => found,
         Err(_) if quota_only => {
             if crate::warn_limit::allow(None, "cliproxy_quota_native_association") {
                 tracing::warn!("CLIProxyAPI: associação Codex indisponível; cotas seguem pela identidade do proxy");
             }
-            entries(Vec::new(), &records)?
+            entries(Vec::new(), &records)
         }
         Err(error) => return Err(error),
     };
-    if !quota_only { checked_prefixes(&associated, &records)?; }
-    Ok(associated.into_iter().map(|(mut e, i)| {
+    if !quota_only { drop_bad_prefixes(&mut found, &records); }
+    let listed = found.entries.into_iter().map(|(mut e, i)| {
         e["binding"] = json!(binding_id(&records[i].1));
         e
-    }).collect())
+    }).collect();
+    let problems = skipped.into_iter().map(|file| format!("CLIProxyAPI: credencial fora de uso, {file}"))
+        .chain(found.problems.into_iter().map(|(_, reason)| reason)).collect();
+    Ok((listed, problems))
 }
 
 fn management_path(env: &AccountEnvironment) -> PathBuf { env.home.join(".claude").join("cliproxy-management.key") }
@@ -289,7 +348,7 @@ pub fn set_management_key(env: &AccountEnvironment, key: &str) -> Result<(), Str
 
 fn unnamed(accounts: &AccountService) -> Result<Vec<(Value, PathBuf)>, String> {
     let records = credentials(&accounts.env)?;
-    Ok(associated(accounts, &records)?.into_iter().filter(|(e,_)| !truthy(&e["prefix"]) || e["prefix"].as_str().is_some_and(|s| LEGACY.is_match(s)))
+    Ok(associated(accounts, &records)?.entries.into_iter().filter(|(e,_)| !truthy(&e["prefix"]) || e["prefix"].as_str().is_some_and(|s| LEGACY.is_match(s)))
         .map(|(e,i)| (e,records[i].0.clone())).collect())
 }
 
@@ -346,6 +405,10 @@ async fn name_accounts(accounts: &AccountService) -> Result<(), String> {
 pub async fn naming(accounts: &AccountService) -> Value {
     let mut error = name_accounts(accounts).await.err();
     let count = match unnamed(accounts) { Ok(entries) => Some(entries.len()), Err(e) => { if error.is_none() { error = Some(e); } None } };
+    // A tela já mostra este motivo: por ele a pessoa sabe qual conta ficou de fora, com as outras nomeadas.
+    if let Ok((_, problems)) = list_accounts_with_problems(accounts) && !problems.is_empty() {
+        error = Some(error.into_iter().chain(problems).collect::<Vec<_>>().join("; "));
+    }
     json!({"unnamed_accounts":count,"management_key_set":management_key(&accounts.env).is_some(),"naming_error":error})
 }
 
@@ -398,6 +461,61 @@ mod tests {
         assert_eq!(env["ANTHROPIC_MODEL"], "pro/gpt-6.2-sol");
         assert!(store::put(&accounts, "gpt-pro", json!({"subagent_model":"gpt-unknown"}).as_object().unwrap().clone(), Some(&models)).is_err());
         assert_eq!(store::state(&accounts.env).0["gpt-pro"]["cliproxy_binding"], pro_binding);
+    }
+
+    #[test]
+    fn a_broken_credential_file_leaves_the_other_accounts_working_and_says_which_one() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".cli-proxy-api");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("config.yaml"), "host: 127.0.0.1\nport: 8317\napi-keys:\n  - dummy\n").unwrap();
+        let good = json!({"type":"codex","account_id":"acc-1","email":"ana@example.test","prefix":"ana"});
+        // `disabled` ilegível não prova que o proxy a ignora: o prefixo dela segue ocupado.
+        let odd = json!({"type":"codex","account_id":"acc-2","email":"bia@example.test","prefix":"bia","disabled":"sim"});
+        let twin = json!({"type":"codex","account_id":"acc-3","email":"caio@example.test","prefix":"bia"});
+        fs::write(dir.join("good.json"), good.to_string()).unwrap();
+        fs::write(dir.join("odd.json"), odd.to_string()).unwrap();
+        fs::write(dir.join("twin.json"), twin.to_string()).unwrap();
+        fs::write(dir.join("torn.json"), "{\"type\":\"codex\"").unwrap();
+        let accounts = AccountService::new(AccountEnvironment::from_map([("HOME".into(), home.path().to_string_lossy().into_owned())].into()));
+
+        let binding = binding_id(&good).unwrap();
+        assert_eq!(resolve_binding(&accounts, &binding).unwrap()["prefix"], "ana");
+        assert!(resolve_binding(&accounts, &binding_id(&twin).unwrap()).is_err());
+        assert!(quota_bindings(&accounts.env).unwrap().iter().any(|(id, _)| *id == binding));
+        let (listed, problems) = list_accounts_with_problems(&accounts).unwrap();
+        assert!(listed.iter().any(|row| row["email"] == "ana@example.test" && row["prefix"] == "ana"));
+        assert!(listed.iter().all(|row| row["email"] != "bia@example.test"));
+        assert!(["odd.json", "torn.json"].iter().all(|file| problems.iter().any(|reason| reason.contains(file))), "{problems:?}");
+        // A conta que faltou pode ser a do arquivo quebrado: a recusa aponta para ele.
+        let error = resolve(&accounts, &proxy_only_id(&json!({"account_id":"acc-4"})).unwrap(), None).unwrap_err();
+        assert!(error.contains("torn.json"), "{error}");
+    }
+
+    #[test]
+    fn a_broken_codex_account_never_takes_the_others_out() {
+        let home = tempfile::tempdir().unwrap();
+        let account = |name: &str, auth: &str| {
+            let dir = home.path().join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("auth.json"), auth).unwrap();
+            (name.to_owned(), dir)
+        };
+        let login = |id: &str| json!({"tokens":{"account_id":id}}).to_string();
+        let record = |id: &str, prefix: &str| json!({"type":"codex","account_id":id,"email":format!("{prefix}@example.test"),"prefix":prefix});
+        let records = [record("acc-good", "good"), record("acc-twice", "twice"), record("acc-both", "both"), record("acc-both", "both2")]
+            .map(|row| (PathBuf::from("x.json"), row));
+        let found = entries(vec![
+            account("good", &login("acc-good")), account("torn", "{"),
+            account("twice-a", &login("acc-twice")), account("twice-b", &login("acc-twice")), account("both", &login("acc-both")),
+        ], &records);
+        assert!(found.entries.iter().any(|(entry, i)| entry["account"] == "good" && *i == 0));
+        let mut out: Vec<_> = found.problems.iter().map(|(id, _)| id.as_str()).collect();
+        out.sort_unstable();
+        assert_eq!(out, ["both", "torn", "twice-a", "twice-b"]);
+        assert!(found.entries.iter().all(|(entry, _)| !out.iter().any(|id| entry["account"] == *id)));
+        // A credencial em dúvida segue utilizável como conta só do proxy.
+        assert!(found.entries.iter().any(|(entry, i)| *i == 1 && is_proxy_only(entry["account"].as_str().unwrap())));
     }
 
     #[test]

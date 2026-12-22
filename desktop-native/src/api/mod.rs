@@ -553,7 +553,10 @@ impl Api {
             .map_err(|_| { diary::list_failed(self, LIST, "conexao"); Failure::transport(false) })?;
         let r = self.checked(r, false).await
             .inspect_err(|failure| if let Some(status) = failure.status { diary::list_failed(self, LIST, &status.to_string()) })?;
-        r.json().await.map_err(|_| { diary::list_failed(self, LIST, "json_invalido"); Failure::local("invalid_response") })
+        let sessions = r.json::<Value>().await.ok().and_then(|list| dto::read_sessions(&list))
+            .ok_or_else(|| { diary::list_failed(self, LIST, "json_invalido"); Failure::local("invalid_response") })?;
+        if sessions.iter().any(|s| s.unread.is_some()) { diary::list_failed(self, LIST, "campo_ilegivel"); }
+        Ok(sessions)
     }
 
     pub async fn history(&self, name: &str, limit: usize, etag: Option<&str>) -> Result<History, Failure> {
@@ -580,7 +583,9 @@ impl Api {
         let etag = r.headers().get(header::ETAG).and_then(|h| h.to_str().ok()).map(str::to_owned);
         let body = r.bytes().await.map_err(|_| Failure::local("invalid_response"))?;
         if !no_reopen { open_trace(|| format!("history body {} bytes", body.len())); }
-        let events: Vec<ChatEvent> = serde_json::from_slice(&body).map_err(|_| Failure::local("invalid_response"))?;
+        // Item a item só depois da falha: o histórico inteiro lido direto não monta a árvore de valores.
+        let events: Vec<ChatEvent> = serde_json::from_slice(&body)
+            .or_else(|_| serde_json::from_slice::<Value>(&body).ok().and_then(|list| dto::read_events(&list)).ok_or_else(|| Failure::local("invalid_response")))?;
         if !no_reopen { open_trace(|| format!("history parsed {} events", events.len())); }
         Ok(History { events: Some(events), etag })
     }

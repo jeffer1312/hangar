@@ -1719,7 +1719,13 @@ async fn integrations_list(st: &AppState, excluded: &[String]) -> Result<Value, 
             out.push(json!({"id": cfg.id, "name": cfg.name, "available": false, "reason": RESTRICTED}));
             continue;
         }
-        let status = checked::integration_status(st, &cfg).await?;
+        let status = match checked::integration_status(st, &cfg).await {
+            Ok(status) => status,
+            Err(reason) => {
+                out.push(json!({"id": cfg.id, "name": cfg.name, "available": false, "reason": reason}));
+                continue;
+            }
+        };
         let tools_count = st.integrations.tools_cache.get(&cfg.id).map_or(0, |tools| tools.len());
         out.push(json!({"id": cfg.id, "name": cfg.name, "available": true, "status": status, "policy": cfg.policy, "tools_count": tools_count}));
     }

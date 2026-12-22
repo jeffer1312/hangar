@@ -4,7 +4,7 @@ use eventsource_stream::Eventsource;
 use futures::{FutureExt, StreamExt};
 use serde_json::Value;
 use tokio::sync::oneshot;
-use super::{Api, Failure, diary, dto::{ChatEvent, ChatEventExt}};
+use super::{Api, Failure, diary, dto::{ChatEvent, ChatEventExt, unreadable_event}};
 
 pub struct Frame {
     pub event: String,
@@ -50,13 +50,22 @@ fn parse_item(
     pinged: &mut bool,
     started: &mut bool,
 ) -> Result<(Value, Option<String>), Failure> {
-    let Ok(data) = serde_json::from_str::<Value>(&item.data) else {
-        if name.is_none() && item.event == "sessions" { diary::list_failed(api, diary::LIST_EVENTS, "json_invalido"); }
-        return Err(Failure::local("invalid_response"));
+    let is_message = item.event == "message" || item.event == "queue_confirmed";
+    let mut data = match serde_json::from_str::<Value>(&item.data) {
+        Ok(data) => data,
+        Err(_) if is_message => Value::Null,
+        Err(_) => {
+            if name.is_none() && item.event == "sessions" { diary::list_failed(api, diary::LIST_EVENTS, "json_invalido"); }
+            return Err(Failure::local("invalid_response"));
+        }
     };
-    let chat_event = if item.event == "message" || item.event == "queue_confirmed" {
-        Some(serde_json::from_value::<ChatEvent>(data.clone()).map_err(|_| Failure::local("invalid_response"))?)
-    } else { None };
+    // Recusar a mensagem derrubaria o fluxo, e a reabertura pelo mesmo cursor a traria de novo, para sempre.
+    let chat_event = is_message.then(|| <ChatEvent as serde::Deserialize>::deserialize(&data).unwrap_or_else(|_| {
+        diary::screen_line(api, serde_json::json!({"evento": "sse.quadro_falhou", "nivel": "aviso", "tela": "chat"}));
+        let shown = unreadable_event(&data, &item.id);
+        data = serde_json::to_value(&shown).unwrap_or_default();
+        shown
+    }));
     let candidate = if name.is_some() && item.event == "message" && item.id != *wire_id
         && valid_cursor(&item.id) && chat_event.as_ref().is_some_and(|event| !event.queued()) {
         Some(item.id.clone())
@@ -355,6 +364,20 @@ mod tests {
         stream.abort();
         server.abort();
         assert_eq!(reopened.as_deref(), Some("s:20"), "o quadro aplicado não volta na reabertura");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_message_becomes_a_notice_and_the_cursor_moves_past_it() {
+        let api = Api::new("http://127.0.0.1:1", "").unwrap();
+        let (mut wire_id, mut pinged, mut started) = (String::new(), true, true);
+        for (data, id) in [(r#"{"id":"2","kind":"tool_use","text":{"novo":1}}"#, "2"), ("{\"id\":", "unreadable-s:20")] {
+            wire_id.clear();
+            let item = eventsource_stream::Event { event: "message".into(), data: data.into(), id: "s:20".into(), retry: None };
+            let (shown, cursor) = parse_item(&api, Some("s"), &item, &mut wire_id, &mut pinged, &mut started).ok().unwrap();
+            let shown: ChatEvent = serde_json::from_value(shown).unwrap();
+            assert_eq!((shown.kind.as_str(), shown.id.as_str()), ("notice", id));
+            assert_eq!(cursor.as_deref(), Some("s:20"), "a reabertura não a pede de novo");
+        }
     }
 
     #[tokio::test]

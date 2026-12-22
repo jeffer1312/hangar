@@ -510,6 +510,52 @@ describe('servidor de convite', () => {
   });
 });
 
+describe('o que não se lê no armazenamento', () => {
+  const saved = () => JSON.parse(store.get('cp_servers')!) as unknown[];
+  const semToken = { id: 'vps', label: 'VPS', baseUrl: 'http://vps:8765/', deviceId: 'd1' };
+  const semId = { label: 'Notebook', baseUrl: 'http://note:8765', token: 'tn' };
+  beforeEach(() => {
+    store.clear(); convite.setEphemeralServers([]);
+    store.set('cp_servers', JSON.stringify([S('a', 'http://casa:8765'), semToken, semId]));
+    store.set('cp_active', 'a');
+  });
+
+  it.each([
+    ['renomear', () => renameServer('a', 'Casa')],
+    ['adicionar outra', () => { addServer('http://nova:8765', 'novo'); }],
+    ['remover a única legível', () => removeServer('a')],
+    ['receber a lista do cofre', () => convite.setServers([S('b', 'http://outra:8765')])],
+  ])('%s mantém inteira a máquina sem token e a sem id, fora da lista', (_nome, gravar) => {
+    gravar();
+    expect(saved()).toEqual(expect.arrayContaining([semToken, semId]));
+    expect(convite.listAllServers().map((s) => s.label)).not.toContain('VPS');
+    expect(convite.listAllServers().map((s) => s.label)).not.toContain('Notebook');
+  });
+
+  it('adicionar de novo pelo mesmo endereço troca só a ilegível daquela máquina', () => {
+    addServer('http://vps:8765', 'novo');
+    expect(saved()).toHaveLength(3);
+    expect(saved()).toContainEqual(semId);
+    expect(saved()).not.toContainEqual(semToken);
+  });
+
+  it('convite no mesmo endereço não apaga a máquina ilegível', () => {
+    convite.addInviteServer({ token: 'tg', session: 's1', owner: 'Ana', address: 'http://vps:8765' });
+    expect(saved()).toContainEqual(semToken);
+  });
+
+  it('JSON quebrado fica guardado inteiro, até na segunda vez, e sair apaga tudo', () => {
+    store.set('cp_servers', '[{"id":"a","token":"ta"');
+    addServer('http://nova:8765', 'novo');
+    expect(convite.listAllServers().map((s) => s.baseUrl)).toEqual(['http://nova:8765']);
+    store.set('cp_servers', '{"id":"b"}');
+    addServer('http://outra:8765', 'novo');
+    expect(JSON.parse(store.get('cp_servers_unread')!)).toEqual(['[{"id":"a","token":"ta"', '{"id":"b"}']);
+    convite.clearCredentials();
+    expect(store.size).toBe(0);
+  });
+});
+
 describe('entrada temporária de par externo', () => {
   const P = { id: 'pair-a', label: 'Par · Ana', baseUrl: 'https://ana.ts.net:8443', token: 'tp', invite: true, ephemeral: true };
   beforeEach(() => { store.clear(); convite.setEphemeralServers([]); });

@@ -207,9 +207,12 @@ fn renewal_applied(start: f64, identity: &str) -> report_costs::Applied {
     report_costs::Applied { period: RENEWAL.into(), inicio: Some(start), identidade: Some(identity.into()) }
 }
 
-/// A conta é traduzida nesta máquina para as chaves de provedor dela, como no limite semanal.
+/// A conta é traduzida nesta máquina para as chaves de provedor dela, como no limite semanal. O relatório é só dela: com
+/// uma pasta do Codex que pode ser sua e não se leu, ele sairia a menos sem avisar.
 fn renewal_keys(state: &AppState, identity: &str) -> Result<Vec<String>, FailureReason> {
-    week::local_keys(identity, &codex_keys(state)?).map_err(|_| FailureReason::Accounts)
+    let codex = codex_keys(state)?;
+    if week::is_codex(identity) && !week::unread_codex(&codex).is_empty() { return Err(FailureReason::Accounts); }
+    Ok(week::local_keys(identity, &codex))
 }
 
 /// Um dia antes do instante: o `dia` do índice só serve de pré-filtro, o corte fino é pelo minuto.
@@ -385,35 +388,37 @@ fn codex_keys(state: &AppState) -> Result<Vec<(String, std::path::PathBuf)>, Fai
         .collect())
 }
 
-enum WeekLocal { Warming(usize, usize), Ready(Vec<(String, week::Spent)>, Vec<(String, week::Spent)>) }
+/// `Ready`: o gasto por identidade, o de cada trecho e as pastas do Codex de login ilegível, que ficaram fora dos dois.
+enum WeekLocal { Warming(usize, usize), Ready(Vec<(String, week::Spent)>, Vec<(String, week::Spent)>, Vec<String>) }
 
 /// O gasto desta máquina por identidade, cada uma a partir do próprio início, e o de cada trecho pedido.
 fn week_local(state: &AppState, asks: &[(String, f64)], ranges: &[Range]) -> Result<WeekLocal, FailureReason> {
     if let Ready::Warming { read, total } = state.costs.prepare_blocking(false).map_err(|error| error_reason(&error))? {
         return Ok(WeekLocal::Warming(read, total));
     }
+    let codex = codex_keys(state)?;
+    let unread = week::unread_codex(&codex);
+    if !unread.is_empty() {
+        state.diag.report("rust.costs_week_login_unread", "costs_week", "codex_login_unread", "login do Codex ilegível: a conta fica fora do limite semanal");
+    }
     let starts = asks.iter().map(|(_, start)| *start).chain(ranges.iter().map(|r| r.start));
-    let Some(first) = starts.reduce(f64::min) else { return Ok(WeekLocal::Ready(Vec::new(), Vec::new())) };
+    let Some(first) = starts.reduce(f64::min) else { return Ok(WeekLocal::Ready(Vec::new(), Vec::new(), unread)) };
     // Um dia antes: o `dia` do índice é o do fuso da máquina, e o filtro fino é pelo instante.
     let since = LocalTs(((first - 86400.0) * 1e6) as i64).day();
     let rows = state.costs.read_costs(Some(&since)).map_err(|error| error_reason(&error))?;
-    let codex = codex_keys(state)?;
     let pricing = state.costs.pricing();
-    let spent = asks.iter().map(|(id, start)| {
-        let keys = week::local_keys(id, &codex).map_err(|_| FailureReason::Accounts)?;
-        Ok((id.clone(), week::spent(&rows, &keys, *start, None, &pricing)))
-    }).collect::<Result<Vec<_>, FailureReason>>()?;
+    let spent: Vec<_> = asks.iter()
+        .map(|(id, start)| (id.clone(), week::spent(&rows, &week::local_keys(id, &codex), *start, None, &pricing)))
+        .collect();
     // A semana atual entra na comparação e no limite com o mesmo trecho: soma uma vez só.
     let mut done: std::collections::HashMap<&str, week::Spent> = std::collections::HashMap::new();
-    let ranged = ranges.iter().map(|r| {
-        if let Some(s) = done.get(r.key.as_str()) { return Ok((r.key.clone(), *s)); }
-        let keys = week::local_keys(&r.identity, &codex).map_err(|_| FailureReason::Accounts)?;
-        let s = week::spent(&rows, &keys, r.start, Some(r.end), &pricing);
-        done.insert(&r.key, s);
-        Ok((r.key.clone(), s))
-    }).collect::<Result<Vec<_>, FailureReason>>()?;
+    let ranged: Vec<_> = ranges.iter().map(|r| {
+        let s = *done.entry(r.key.as_str())
+            .or_insert_with(|| week::spent(&rows, &week::local_keys(&r.identity, &codex), r.start, Some(r.end), &pricing));
+        (r.key.clone(), s)
+    }).collect();
     if spent.iter().chain(&ranged).any(|(_, s)| !s.finite()) { return Err(FailureReason::NonFinite); }
-    Ok(WeekLocal::Ready(spent, ranged))
+    Ok(WeekLocal::Ready(spent, ranged, unread))
 }
 
 /// `GET /api/costs/week/local`: o gasto desta máquina, pedido pela máquina que monta o limite semanal.
@@ -429,8 +434,10 @@ pub async fn week_machine(
     let worker = state.clone();
     let result = blocking(move || match week_local(&worker, &asks, &ranges)? {
         WeekLocal::Warming(read, total) => Ok(Prepared::Warming(read, total)),
-        WeekLocal::Ready(spent, ranged) => {
+        WeekLocal::Ready(spent, ranged, unread) => {
+            // Com uma pasta do Codex ilegível, as contas dele não vão: quem pediu trata a que falta, e não soma a menos.
             let map = |list: Vec<(String, week::Spent)>| list.into_iter()
+                .filter(|(id, _)| unread.is_empty() || !week::is_codex(id))
                 .map(|(id, s)| (id, serde_json::to_value(s).unwrap_or_default())).collect::<serde_json::Map<_, _>>();
             Ok(Prepared::Body(serde_json::json!({"contas": map(spent), "janelas": map(ranged)}).to_string().into_bytes()))
         }
@@ -438,8 +445,40 @@ pub async fn week_machine(
     finish(&state, request, "costs_week_local", result).await
 }
 
+/// A máquina que a última ronda da frota viu desligada só ganha a chance de ter voltado: sem este prazo, ela seguraria o
+/// cartão inteiro até o da conexão.
+const OFFLINE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn known_offline(fleet: Option<&crate::fleet::FleetSnapshot>, id: &str) -> bool {
+    fleet.is_some_and(|fleet| fleet.machines.iter().any(|m| !m.this_machine && m.id == id && !m.online))
+}
+
+/// `None` = a que estava desligada não respondeu a tempo.
+async fn answer_in_time<T>(offline: bool, call: impl Future<Output = T>) -> Option<T> {
+    if !offline { return Some(call.await); }
+    tokio::time::timeout(OFFLINE_WAIT, call).await.ok()
+}
+
+fn decode_spent(value: Option<&serde_json::Value>) -> Option<week::Spent> {
+    value.and_then(|v| serde_json::from_value::<week::Spent>(v.clone()).ok()).filter(week::Spent::finite)
+}
+
+/// Soma as contas que a outra máquina mandou e devolve as que faltaram.
+fn add_accounts(spent: &mut [(String, week::Spent)], theirs: &serde_json::Value) -> Vec<String> {
+    let mut missing = Vec::new();
+    for (id, total) in spent {
+        match decode_spent(theirs.get(id.as_str())) {
+            Some(s) => total.add(&s),
+            None => missing.push(id.clone()),
+        }
+    }
+    missing
+}
+
 /// `GET /api/costs/week`: cada conta com a janela de 7 dias lida aqui, com o uso desde a renovação nesta máquina e nas
-/// outras do `peers.json`. Máquina que não respondeu fica fora da soma e vem em `maquinas` com o motivo.
+/// outras do `peers.json`. Máquina que não respondeu fica fora da soma e vem em `maquinas` com o motivo; a que mandou só
+/// parte das contas soma essa parte, vem como `falhou` e diz em `contas_fora` as que faltaram. O `contas_fora` de fora
+/// são as contas desta máquina com login ilegível.
 pub async fn week(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>,
@@ -460,7 +499,7 @@ pub async fn week(
     let local = tokio::task::spawn_blocking(move || {
         let home = worker.accounts.env.home.clone();
         let now = chrono::Utc::now().timestamp() as f64;
-        let windows = week::windows(&quotas, now, |id| week::quota_identity(id, &home)).map_err(|_| FailureReason::Accounts)?;
+        let windows = week::windows(&quotas, now, |id| week::quota_identity(id, &home));
         let asks: Vec<_> = windows.iter().map(|w| (w.identity.clone(), w.start())).collect();
         // Sem histórico legível o gráfico fica só com a leitura atual; o resto do cartão continua certo.
         let history = hangar_quota_history::History::load(&hangar_quota_history::path(&worker.accounts.quota_path()))
@@ -478,11 +517,18 @@ pub async fn week(
             .flat_map(|((w, s), curves)| limit_ranges(&w.identity, s, now, w.pct, curves)).collect();
         let all: Vec<Range> = ranges.iter().cloned().chain(limits.iter().map(|l| l.range.clone())).collect();
         let local = week_local(&worker, &asks, &all)?;
-        Ok((windows, series, all, limits, local))
+        let unread: Vec<_> = match &local {
+            WeekLocal::Warming(..) => Vec::new(),
+            WeekLocal::Ready(_, _, unread) => unread.iter().map(|id| {
+                let label = quotas.as_array().into_iter().flatten().find(|row| row["id"] == *id).and_then(|row| row["label"].as_str());
+                serde_json::json!({"id": id, "label": label.unwrap_or(id), "provedor": "codex", "motivo": "login_ilegivel"})
+            }).collect(),
+        };
+        Ok((windows, series, all, limits, local, unread))
     }).await.map_err(|_| FailureReason::WorkerJoin).and_then(|r| r);
-    let (windows, series, ranges, limits, mut spent, mut ranged) = match local {
-        Ok((_, _, _, _, WeekLocal::Warming(read, total))) => return finish(&state, request, "costs_week", Ok(Prepared::Warming(read, total))).await,
-        Ok((windows, series, ranges, limits, WeekLocal::Ready(spent, ranged))) => (windows, series, ranges, limits, spent, ranged),
+    let (windows, series, ranges, limits, mut spent, mut ranged, unread) = match local {
+        Ok((_, _, _, _, WeekLocal::Warming(read, total), _)) => return finish(&state, request, "costs_week", Ok(Prepared::Warming(read, total))).await,
+        Ok((windows, series, ranges, limits, WeekLocal::Ready(spent, ranged, _), unread)) => (windows, series, ranges, limits, spent, ranged, unread),
         Err(reason) => return finish(&state, request, "costs_week", Err(reason)).await,
     };
     let path = {
@@ -493,37 +539,41 @@ pub async fn week(
         query.finish()
     };
     let peers: Vec<String> = state.peers.enabled_ids().into_iter().filter(|id| *id != state.server_id).collect();
-    let answers = futures_util::future::join_all(peers.iter().map(|id| state.peers.call_status(id, reqwest::Method::GET, &path, None))).await;
+    let fleet = state.fleet.cached(&state.hangar_dir).await;
+    let answers = futures_util::future::join_all(peers.iter().map(|id| {
+        answer_in_time(known_offline(fleet.as_ref(), id), state.peers.call_status(id, reqwest::Method::GET, &path, None))
+    })).await;
     let mut machines = vec![serde_json::json!({"id": state.server_id, "estado": "ok", "local": true})];
     // Máquina sem os trechos (versão antiga) entra no limite e fica fora da comparação, dos dois lados.
     let mut compare_out = Vec::new();
-    let decode = |body: &serde_json::Value, field: &str, list: &[(String, week::Spent)]| -> Option<Vec<week::Spent>> {
-        list.iter().map(|(key, _)| body[field].get(key.as_str()).and_then(|v| serde_json::from_value::<week::Spent>(v.clone()).ok()).filter(week::Spent::finite))
-            .collect()
-    };
     for (id, answer) in peers.iter().zip(answers) {
+        let mut missing = Vec::new();
         let status = match answer {
-            Ok((202, _)) => "aquecendo",
-            Ok((_, Some(body))) => {
-                // Uma conta que não veio ou não decodifica derruba a máquina inteira: somar só parte dela esconderia uso.
-                match decode(&body, "contas", &spent) {
-                    Some(theirs) => {
-                        spent.iter_mut().zip(&theirs).for_each(|((_, total), t)| total.add(t));
-                        match decode(&body, "janelas", &ranged) {
-                            Some(theirs) => ranged.iter_mut().zip(&theirs).for_each(|((_, total), t)| total.add(t)),
-                            None => compare_out.push(id.clone()),
-                        }
-                        "ok"
-                    }
-                    None => "falhou",
+            None => "fora",
+            Some(Ok((202, _))) => "aquecendo",
+            Some(Ok((_, Some(body)))) => {
+                missing = add_accounts(&mut spent, &body["contas"]);
+                // Os trechos entram todos ou nenhum: a comparação põe uma semana ao lado da outra, com as mesmas máquinas.
+                let theirs: Option<Vec<_>> = ranged.iter().map(|(key, _)| decode_spent(body["janelas"].get(key.as_str()))).collect();
+                match theirs {
+                    Some(theirs) if missing.is_empty() => ranged.iter_mut().zip(&theirs).for_each(|((_, total), t)| total.add(t)),
+                    _ if missing.len() < spent.len() || spent.is_empty() => compare_out.push(id.clone()),
+                    _ => {}
                 }
+                if missing.is_empty() { "ok" } else { "falhou" }
             }
-            Ok((_, None)) => "falhou",
-            Err(error) if error.missing_route() => "sem_versao",
-            Err(error) if error.is_transport() => "fora",
-            Err(_) => "falhou",
+            Some(Ok((_, None))) => "falhou",
+            Some(Err(error)) if error.missing_route() => "sem_versao",
+            Some(Err(error)) if error.is_transport() => "fora",
+            Some(Err(_)) => "falhou",
         };
-        machines.push(serde_json::json!({"id": id, "estado": status}));
+        let mut machine = serde_json::json!({"id": id, "estado": status});
+        // Nenhuma conta veio: a máquina toda está fora, e o estado já diz.
+        if !missing.is_empty() && missing.len() < spent.len() {
+            let labels: Vec<&str> = windows.iter().filter(|w| missing.contains(&w.identity)).map(|w| w.label.as_str()).collect();
+            machine["contas_fora"] = serde_json::json!(labels);
+        }
+        machines.push(machine);
     }
     let per_window = hangar_quota_history::PAST_WEEKS + 1;
     let (ranged, limit_used) = ranged.split_at(ranged.len() - limits.len());
@@ -545,7 +595,7 @@ pub async fn week(
             "comparar": {"atual": weeks[0].1, "semanas": compare}, "limite": limit,
         })
     }).collect();
-    let body = serde_json::json!({"contas": contas, "maquinas": machines, "comparar_fora": compare_out, "usd_brl": state.fx.usd_brl()});
+    let body = serde_json::json!({"contas": contas, "contas_fora": unread, "maquinas": machines, "comparar_fora": compare_out, "usd_brl": state.fx.usd_brl()});
     finish(&state, request, "costs_week", Ok(Prepared::Body(body.to_string().into_bytes()))).await
 }
 
@@ -788,6 +838,29 @@ mod tests {
         assert_eq!((limits[2].range.end, limits[2].pct), (start - w, Some(64.0)), "não bateu: a semana inteira, com a última %");
         assert_eq!((limits[3].range.end, limits[3].pct), (start - 2.0 * w, None), "sem histórico: semana inteira e % desconhecida");
         assert_eq!(limits[4].pct, None, "a última leitura, dias antes do fim, não diz onde a semana terminou");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_machine_already_seen_off_gets_the_short_wait() {
+        let machine = |id: &str, online: bool, this_machine: bool| crate::fleet::FleetMachine { id: id.into(), online, this_machine, ..Default::default() };
+        let fleet = crate::fleet::FleetSnapshot { machines: vec![machine("off", false, false), machine("on", true, false)], ..Default::default() };
+        assert!(known_offline(Some(&fleet), "off"));
+        assert!(!known_offline(Some(&fleet), "on") && !known_offline(Some(&fleet), "nova") && !known_offline(None, "off"));
+
+        assert_eq!(answer_in_time(true, std::future::pending::<()>()).await, None);
+        assert_eq!(answer_in_time(true, async { 1 }).await, Some(1), "voltou: entra na soma");
+        let slow = async { tokio::time::sleep(OFFLINE_WAIT * 3).await; 2 };
+        assert_eq!(answer_in_time(false, slow).await, Some(2), "lenta e ligada segue esperada");
+    }
+
+    #[test]
+    fn the_accounts_a_machine_could_not_read_do_not_drop_the_others() {
+        let mine = week::Spent { input: 1, ..Default::default() };
+        let mut spent = vec![("anthropic:a".to_owned(), mine), ("chatgpt:b".to_owned(), mine)];
+        let theirs = serde_json::json!({"anthropic:a": week::Spent { input: 10, ..Default::default() }});
+        assert_eq!(add_accounts(&mut spent, &theirs), ["chatgpt:b"]);
+        assert_eq!((spent[0].1.input, spent[1].1.input), (11, 1));
+        assert_eq!(add_accounts(&mut spent, &serde_json::Value::Null).len(), 2);
     }
 
     #[test]

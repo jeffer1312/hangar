@@ -10,27 +10,50 @@ export type { Server };
 
 const SERVERS_KEY = 'cp_servers';
 const ACTIVE_KEY = 'cp_active';
+// Lista que não abriu, guardada inteira quando uma nova toma o lugar: os tokens só existem ali.
+const UNREAD_KEY = 'cp_servers_unread';
 // Chaves legadas do modelo single-server: migradas pra lista uma vez.
 const LEGACY_BASE = 'cp_base_url';
 const LEGACY_TOKEN = 'cp_token';
 
-function readServers(): Server[] {
+// `null` = o que está gravado não é uma lista legível.
+function readList(key: string): unknown[] | null {
+  const raw = localStorage.getItem(key);
+  if (!raw) return [];
   try {
-    const raw = localStorage.getItem(SERVERS_KEY);
-    if (raw) {
-      const arr = JSON.parse(raw);
-      if (Array.isArray(arr)) {
-        return arr.filter((s) => s && s.id && typeof s.token === 'string');
-      }
-    }
+    const arr: unknown = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : null;
   } catch {
-    /* JSON corrompido -> trata como vazio */
+    return null;
   }
-  return [];
 }
 
+function isServer(raw: unknown): raw is Server {
+  const s = raw as Partial<Server> | null;
+  return !!s?.id && typeof s.token === 'string' && typeof s.baseUrl === 'string';
+}
+
+function readServers(): Server[] {
+  return (readList(SERVERS_KEY) ?? []).filter(isServer);
+}
+
+// O que não se lê volta ao armazenamento em toda gravação; só sai quando a mesma máquina é adicionada de novo.
 function writeServers(list: Server[]): void {
-  localStorage.setItem(SERVERS_KEY, JSON.stringify(list));
+  const norm = (u: string) => u.replace(/\/+$/, '');
+  const stored = readList(SERVERS_KEY);
+  const unread = (stored ?? []).filter((raw) => {
+    if (isServer(raw)) return false;
+    const base = (raw as Partial<Server> | null)?.baseUrl;
+    return typeof base !== 'string' || !list.some((s) => !s.invite && norm(s.baseUrl) === norm(base));
+  });
+  if (!stored) {
+    localStorage.setItem(UNREAD_KEY, JSON.stringify([...(readList(UNREAD_KEY) ?? []), localStorage.getItem(SERVERS_KEY)]));
+  }
+  if (!stored || unread.length) {
+    registrarDiag({ evento: 'servidores.cofre_falhou', nivel: 'erro', tela: 'servidores',
+      codigo: 'servers_vault_corrupt', operacao: stored ? 'schema' : 'parse' });
+  }
+  localStorage.setItem(SERVERS_KEY, JSON.stringify([...list, ...unread]));
 }
 
 // Listeners de mutacao local: o sync empurra pro hub, as views reconciliam seus streams SSE. E
@@ -612,6 +635,7 @@ export async function withServer<T>(serverId: string, fn: () => Promise<T>): Pro
 // Logout total: limpa todos os servidores.
 export function clearCredentials(): void {
   localStorage.removeItem(SERVERS_KEY);
+  localStorage.removeItem(UNREAD_KEY);
   localStorage.removeItem(ACTIVE_KEY);
   localStorage.removeItem(LEGACY_BASE);
   localStorage.removeItem(LEGACY_TOKEN);

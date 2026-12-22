@@ -1458,7 +1458,7 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
 
         scene.shutdown().await;
 
-        // Chaveiro falhando NÃO pode ser mascarado em `integrations_list` nem `integration_tools`.
+        // Chaveiro falhando aparece na integração que depende dele em `integrations_list` e recusa `integration_tools`.
         // Semeia `secrets.bin` em disco para exercitar leitura real de chave perdida.
         let bad_keys_dir = crate::physical_tempdir();
         hangar_integrations::SecretStore::new(
@@ -1501,11 +1501,12 @@ async fn mcp_integrations_list_tools_and_error_states_preserve_auth_and_secrets_
         });
         let mut bad_mcp =
             McpClient::open(bad_keys_scene.addr, &[("x-hangar-key", &pane_key("s0"))]).await;
-        let list_err = bad_mcp.call("integrations_list", json!({})).await;
-        assert!(
-            is_error(&list_err) && first_text(&list_err).starts_with("integration_secrets_key_lost:"),
-            "{list_err}"
-        );
+        let listed = bad_mcp.call("integrations_list", json!({})).await;
+        assert!(!is_error(&listed), "{listed}");
+        let body = structured(&listed);
+        let item = &body["integrations"][0];
+        assert_eq!(item["status"], "error", "{listed}");
+        assert!(item["last_error"].as_str().is_some_and(|reason| reason.starts_with("integration_secrets_key_lost:")), "{listed}");
         let tools_key_err = bad_mcp
             .call("integration_tools", json!({"integration": "bearer-key-lost"}))
             .await;

@@ -489,6 +489,18 @@ it('escolha de máquinas e período é compartilhada com as estatísticas, sem c
   expect(net.usage).not.toHaveBeenCalled();
 });
 
+it('limite semanal diz quais contas ficaram fora, na máquina ativa e na outra, e soma o resto', async () => {
+  fakeWeekClock();
+  useServers.setState({ servers: [a] });
+  net.week.mockResolvedValue({ usd_brl: 5, contas: [felizardo],
+    contas_fora: [{ id: 'codex:/x', label: 'Codex X', provedor: 'codex', motivo: 'login_ilegivel' }],
+    maquinas: [{ id: 'a', estado: 'ok', local: true }, { id: 'b', estado: 'falhou', contas_fora: ['Pessoal', 'Trabalho'] }] });
+  await render(CostsWeekTab);
+  expect(node.textContent).toContain(m.custos_limite_contas_fora({ contas: 'Codex X' }));
+  expect(node.textContent).toContain(m.custos_limite_fora({ maquinas: `b (${m.custos_limite_estado_contas({ contas: 'Pessoal, Trabalho' })})` }));
+  expect(node.textContent).toContain('Felizardo');
+});
+
 it('limite semanal mostra cada conta e o detalhe aberto diz quanto sobra, quando acaba e para onde foi o uso', async () => {
   fakeWeekClock();
   useServers.setState({ servers: [a] });
