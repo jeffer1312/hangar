@@ -201,7 +201,7 @@ describe('ação do topo do Sonho', () => {
     await live(null);
     expect(button(m.dream_run_now())).not.toBeNull();
     await press(m.mobile_memory_hero_changes());
-    expect(router.push).toHaveBeenCalledWith({ pathname: '/config/memoria-run', params: { run: 'r1' } });
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/config/memoria-run', params: { run: 'r1', server: server.id } });
   });
 
   it('falhou: mostra o motivo e deixa tentar de novo', async () => {

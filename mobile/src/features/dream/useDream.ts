@@ -288,13 +288,16 @@ export function useDream() {
     });
   }, [act, servers]);
 
+  /** A máquina de onde uma rodada foi aberta: ela só existe lá, mesmo que outra passe a sonhar. */
+  const serverOf = (id: string | undefined): Server | null => servers.find((s) => s.id === id) ?? dreamer;
+
   const stop = useCallback(() => {
     const server = dreamerRef.current;
     if (server) void act(() => stopDream(server));
   }, [act]);
 
   return {
-    servers, dreamer, labelOf, act, busy, loading, refreshing, refresh, error, outdated, reload: load, failures, reads: readCount,
+    servers, dreamer, serverOf, labelOf, act, busy, loading, refreshing, refresh, error, outdated, reload: load, failures, reads: readCount,
     // Com mais de uma máquina, o motivo diz de qual é.
     statusError: statusError && m.dream_status_failed({ error: servers.length > 1 && dreamer ? `${dreamer.label}: ${statusError}` : statusError }),
     configs, config, chosen, unconfirmed, chooseMachine, status, progress, finished, stop,

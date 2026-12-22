@@ -358,6 +358,9 @@ export function pickDreamer(machines: readonly DreamMachine[], held: string | nu
   });
   const best = own.length ? own.reduce((a, b) => (b.votes > a.votes || (b.votes === a.votes && b.enabled && !a.enabled) ? b : a)) : null;
   // Com mais da metade das que podem responder apontando para ela, nenhuma resposta que falta muda a escolha.
+  // Com respostas ainda por chegar, outra só toma o lugar da que valia com a maioria.
+  const able = machines.filter((x) => !isDown(x) || x.pending).length;
+  const early = (machine: string | null, count: number) => machines.some((x) => x.pending) && machine !== held && count * 2 <= able;
   const reachable = machines.filter((x) => !isDown(x));
   if (reachable.some((x) => !freshConfig(x)) && (!best || best.votes * 2 <= reachable.length)) return { kind: 'waiting' };
   // Apontada e sem resposta: caiu, está desligada no app ou não está nele.
@@ -368,16 +371,17 @@ export function pickDreamer(machines: readonly DreamMachine[], held: string | nu
     const said = (id: string) => machines.filter((x) => x.config?.machine === id).length;
     const last = machines.flatMap((x) => (isDown(x) && pointsToItself(x.config) ? [x.config.machine] : []))
       .sort((a, b) => Number(b === held) - Number(a === held) || said(b) - said(a) || (a < b ? -1 : 1))[0] ?? null;
-    const machine = absent ?? last;
+    const machine = absent ?? last ?? (machines.every(isDown) ? held : null);
+    if (held !== null && early(machine, machine === null ? 0 : votes(machine))) return { kind: 'waiting' };
     return machine !== null || machines.some(isDown) ? { kind: 'missing', machine } : { kind: 'unset' };
   }
-  if (absent !== null && votes(absent) > best.votes) return { kind: 'missing', machine: absent };
+  if (absent !== null && votes(absent) > best.votes) {
+    return held !== null && early(absent, votes(absent)) ? { kind: 'waiting' } : { kind: 'missing', machine: absent };
+  }
   const tied = own.filter((x) => x.votes === best.votes && x.enabled === best.enabled);
   if (tied.length > 1 && tied.some((x) => x.projectsOn === undefined)) return { kind: 'tied', ids: tied.map((x) => x.id) };
   tied.sort((a, b) => (b.projectsOn ?? 0) - (a.projectsOn ?? 0) || (a.machine < b.machine ? -1 : 1));
-  // A que caiu e está sendo relida pode desmentir a primeira que respondeu: só a maioria troca a escolha antes dela.
-  const able = machines.filter((x) => !isDown(x) || x.pending).length;
-  if (machines.some((x) => x.pending) && tied[0].machine !== held && best.votes * 2 <= able) return { kind: 'waiting' };
+  if (early(tied[0].machine, best.votes)) return { kind: 'waiting' };
   return { kind: 'found', id: tied[0].id };
 }
 

@@ -37,7 +37,7 @@ export function MemoryDreamTab() {
     <MemoryTab>
       <DreamReady d={d}>{(config, status) => <>
         {status ? <DreamHero d={d} status={status} config={config} onPick={() => router.navigate(MEMORY_ROUTES.projects as never)}
-          onChanges={(run) => router.push({ pathname: '/config/memoria-run', params: { run } } as never)} /> : <DreamStatusRow d={d} />}
+          onChanges={(run) => router.push({ pathname: '/config/memoria-run', params: { run, server: d.dreamer?.id } } as never)} /> : <DreamStatusRow d={d} />}
         <When d={d} config={config} status={status} runs={runs} stats={page.stats} />
         {status ? <Suggestions d={d} status={status} /> : null}
       </>}</DreamReady>

@@ -119,7 +119,7 @@ impl Hangar {
                     let styled = StyledText::new(plain).with_highlights(styles);
                     let line: AnyElement = match changes {
                         Some((range, run, dream)) => InteractiveText::new(SharedString::from(format!("memory-activity-{run}")), styled)
-                            .on_click(vec![range], move |_, window, cx| dream.update(cx, |d, cx| d.open_changes(run.clone(), None, window, cx)))
+                            .on_click(vec![range], move |_, window, cx| dream.update(cx, |d, cx| d.open_activity_changes(run.clone(), window, cx)))
                             .into_any_element(),
                         None => styled.into_any_element(),
                     };

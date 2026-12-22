@@ -282,6 +282,19 @@ describe('máquina que sonha', () => {
     expect(pickDreamer([says('w', 'w'), says('b', 'w'), rereading(fell(says('n', 'n')))], 'n')).toEqual(found('w'));
   });
 
+  it('depois de uma queda, a primeira resposta que aponta para outra ausente também espera', () => {
+    const back = [says('w', 'v'), rereading(fell(says('n', 'n'))), rereading(fell(says('b', 'n')))];
+    expect(pickDreamer(back, 'n')).toEqual({ kind: 'waiting' });
+    expect(pickDreamer([says('w', ''), ...back.slice(1)], 'b')).toEqual({ kind: 'waiting' });
+    expect(pickDreamer([says('w', 'v'), says('b', 'v'), rereading(fell(says('n', 'n')))], 'n')).toEqual(missing('v'));
+    expect(pickDreamer([says('w', 'v'), fell(says('n', 'n')), fell(says('b', 'n'))], 'n')).toEqual(missing('v'));
+  });
+
+  it('com todas fora do ar, a que valia segue conhecida mesmo sem ter respondido nunca', () => {
+    expect(pickDreamer([fell(says('w', 'n')), silent('n', 'fora')], 'n')).toEqual(missing('n'));
+    expect(pickDreamer([fell(says('w', 'n')), silent('n', 'fora')])).toEqual(missing(null));
+  });
+
   it('com todas fora do ar, a última é a que valia ou a mais apontada', () => {
     const all = [fell(says('a', 'a')), fell(says('n', 'n')), fell(says('b', 'n'))];
     expect(pickDreamer(all)).toEqual(missing('n'));

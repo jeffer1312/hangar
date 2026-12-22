@@ -358,6 +358,9 @@ fn pick_dreamer(targets: &[Target], held: Option<&str>) -> Dreamer {
     let rank = |n: usize| targets[n].fresh().filter(|c| c.points_to_itself()).map(|c| (votes(&c.machine), c.enabled));
     let top = (0..targets.len()).filter_map(rank).max();
     // Com mais da metade das que podem responder apontando para ela, nenhuma resposta que falta muda a escolha.
+    // Com respostas ainda por chegar, outra só toma o lugar da que valia com a maioria.
+    let able = targets.iter().filter(|t| !t.down() || t.pending).count();
+    let early = |id: Option<&str>, votes: usize| targets.iter().any(|t| t.pending) && id != held && votes * 2 <= able;
     let reachable = targets.iter().filter(|t| !t.down()).count();
     if targets.iter().any(Target::waiting) && top.is_none_or(|(votes, _)| votes * 2 <= reachable) {
         return Dreamer::Waiting;
@@ -375,22 +378,22 @@ fn pick_dreamer(targets: &[Target], held: Option<&str>) -> Dreamer {
             .filter(|t| t.down() && t.config.as_ref().is_some_and(Config::points_to_itself))
             .filter_map(Target::id)
             .max_by_key(|id| (held == Some(*id), said(*id), Reverse(*id)));
-        return match absent.or(last) {
+        let kept = held.filter(|_| targets.iter().all(Target::down));
+        return match absent.or(last).or(kept) {
+            id if held.is_some() && early(id, id.map_or(0, votes)) => Dreamer::Waiting,
             None if !targets.iter().any(Target::down) => Dreamer::Unset,
             id => Dreamer::Missing(id.map(str::to_owned)),
         };
     };
     if let Some(id) = absent.filter(|id| votes(*id) > top.0) {
-        return Dreamer::Missing(Some(id.to_owned()));
+        return if held.is_some() && early(Some(id), votes(id)) { Dreamer::Waiting } else { Dreamer::Missing(Some(id.to_owned())) };
     }
     let tied: Vec<usize> = (0..targets.len()).filter(|n| rank(*n) == Some(top)).collect();
     if tied.len() > 1 && tied.iter().any(|n| targets[*n].projects_on.is_none()) {
         return Dreamer::Tied(tied);
     }
     let Some(n) = tied.into_iter().max_by_key(|n| (targets[*n].projects_on, Reverse(targets[*n].id()))) else { return Dreamer::Unset };
-    // A que caiu e está sendo relida pode desmentir a primeira que respondeu: só a maioria troca a escolha antes dela.
-    let able = targets.iter().filter(|t| !t.down() || t.pending).count();
-    if targets.iter().any(|t| t.pending) && targets[n].id() != held && top.0 * 2 <= able {
+    if early(targets[n].id(), top.0) {
         return Dreamer::Waiting;
     }
     Dreamer::At(n)
@@ -1322,7 +1325,7 @@ impl DreamPage {
         let Some(api) = self.dreamer_for(NEW_PROJECTS) else { return };
         let machine = api.identity();
         let Some(config) = self.config_mut(&machine).filter(|c| c.new_projects().is_some()) else { return };
-        let before = config.clone();
+        let before = (config.new_projects_enabled, config.new_projects_mode.clone());
         let mut body = serde_json::Map::new();
         if let Some(on) = enabled {
             config.new_projects_enabled = Some(on);
@@ -1350,8 +1353,9 @@ impl DreamPage {
                         this.settle(window, cx);
                     }
                     Err(error) => {
+                        // Só os dois campos: a máquina escolhida pode ter mudado durante a gravação.
                         if let Some(config) = this.config_mut(&machine) {
-                            *config = before;
+                            (config.new_projects_enabled, config.new_projects_mode) = before;
                         }
                         this.failed = Some(NEW_PROJECTS.into());
                         window.push_notification(Notification::error(failure_text(&error)), cx);
@@ -1432,7 +1436,29 @@ impl DreamPage {
 
     /// `project` `None` = a rodada inteira (o bloco "Sonhou").
     pub(in crate::app::settings) fn open_changes(&mut self, run_id: String, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(api) = self.dreamer() else { return };
+        if let Some(api) = self.dreamer() {
+            self.show_changes(api, run_id, project, window, cx);
+        }
+    }
+
+    /// Como [Self::open_changes], para uma rodada da "Atividade recente".
+    pub(in crate::app::settings) fn open_activity_changes(&mut self, run_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(api) = self.activity_source().or_else(|| self.dreamer()) {
+            self.show_changes(api, run_id, None, window, cx);
+        }
+    }
+
+    /// A atividade vem da ativa, que lê as rodadas na máquina que ela mesma aponta ou, sem nenhuma, nela própria.
+    fn activity_source(&self) -> Option<Api> {
+        let active = self.targets.iter().find(|t| t.active)?;
+        let config = active.config.as_ref()?;
+        if config.machine.is_empty() {
+            return active.api.clone();
+        }
+        self.targets.iter().find(|t| t.id() == Some(config.machine.as_str()))?.api.clone()
+    }
+
+    fn show_changes(&mut self, api: Api, run_id: String, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let runtime = self.runtime.clone();
         let labels = self
             .targets
@@ -2536,6 +2562,26 @@ mod tests {
         assert_eq!(pick_dreamer(&back, Some("w")), Dreamer::At(0));
         let most = [says("w", "w", true), says("b", "w", true), rereading(fell(says("n", "n", true)))];
         assert_eq!(pick_dreamer(&most, Some("n")), Dreamer::At(0));
+    }
+
+    #[test]
+    fn the_first_answer_after_a_fall_pointing_to_another_absent_machine_waits_too() {
+        let missing = |id: &str| Dreamer::Missing(Some(id.into()));
+        let fallen = || (rereading(fell(says("n", "n", true))), rereading(fell(says("b", "n", true))));
+        let (n, b) = fallen();
+        assert_eq!(pick_dreamer(&[says("w", "v", true), n, b], Some("n")), Dreamer::Waiting);
+        let (n, b) = fallen();
+        assert_eq!(pick_dreamer(&[says("w", "", true), n, b], Some("b")), Dreamer::Waiting);
+        let (n, _) = fallen();
+        assert_eq!(pick_dreamer(&[says("w", "v", true), says("b", "v", true), n], Some("n")), missing("v"));
+        assert_eq!(pick_dreamer(&[says("w", "v", true), fell(says("n", "n", true)), fell(says("b", "n", true))], Some("n")), missing("v"));
+    }
+
+    #[test]
+    fn with_all_down_the_held_one_stays_known_even_if_it_never_answered() {
+        let all = [fell(says("w", "n", true)), silent("n", Some("fora"))];
+        assert_eq!(pick_dreamer(&all, Some("n")), Dreamer::Missing(Some("n".into())));
+        assert_eq!(pick_dreamer(&all, None), Dreamer::Missing(None));
     }
 
     #[test]
