@@ -514,6 +514,10 @@ fn stop_headless_answer(sent: &Result<RuntimeReply, RuntimeError>) -> Answer {
     }
 }
 
+fn typed_key(key: Option<&str>) -> crate::owner_ask::Typed {
+    crate::owner_ask::Typed { enter: usize::from(key == Some("Enter")), tab: usize::from(key == Some("Tab")), ..Default::default() }
+}
+
 pub async fn keys(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let guest = crate::telemetry_routes::guest(&req);
     let (ctx, bytes) = match admit(&st, peer, req, WriteRoute::Keys).await {
@@ -521,7 +525,7 @@ pub async fn keys(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
         Err(response) => return response,
     };
     let Some(key) = parse_key(&bytes).filter(|_| json_content_type(ctx.headers())) else { return invalid_body(ctx.headers()) };
-    if guest { crate::telemetry_hooks::terminal::guest_input(&ctx.name); }
+    if guest { crate::owner_ask::guest_typed(&st, &ctx.name, typed_key(Some(&key))).await; }
     let result = match &ctx.target.handle {
         EntryHandle::Terminal { handle, .. } => control_step_answer(&handle.control(random_hex(16), "navigation_key".into(), json!({"key": key})).await),
         // Codex com terminal: o pane é do Rust também, pelo mesmo escritor de teclas.
@@ -544,7 +548,12 @@ pub async fn term_input(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
         Err(refused) => refused,
         Ok(steps) => {
             let mut done = ok();
-            if guest && !steps.is_empty() { crate::telemetry_hooks::terminal::guest_input(&ctx.name); }
+            if guest && !steps.is_empty() {
+                // Texto com quebra de linha entra como colagem, e nela o Tab não é tecla.
+                let mut typed = typed_key(key.as_deref());
+                typed.tab += text.as_deref().filter(|text| !text.contains('\n')).map_or(0, |text| text.matches('\t').count());
+                crate::owner_ask::guest_typed(&st, &ctx.name, typed).await;
+            }
             for (control, payload) in steps {
                 let step = match &ctx.target.handle {
                     EntryHandle::Terminal { handle, .. } => control_step_answer(&handle.control(random_hex(16), control.into(), payload).await),

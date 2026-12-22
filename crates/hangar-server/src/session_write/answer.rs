@@ -16,7 +16,7 @@ pub(crate) use hangar_interaction_policy::answer::one_line;
 
 use super::control::{expected, panel_open_refusal};
 use crate::interactions::ExpectedInteraction;
-use super::input::{answer as respond, json_content_type};
+use super::input::{answer as respond, json_content_type, unproven};
 use super::{Ctx, WriteRoute, admit, detail_body, invalid_body};
 use crate::mods::state::random_hex;
 use crate::routes::AppState;
@@ -26,16 +26,19 @@ use crate::runtime::terminal::TerminalHandle;
 
 type Answer = (StatusCode, Value);
 
-async fn terminal(ctx: &Ctx, body: &Body, expected: &ExpectedInteraction, handle: &TerminalHandle) -> Answer {
+async fn terminal(ctx: &Ctx, body: &Body, expected: &ExpectedInteraction, handle: &TerminalHandle, sent_at: f64) -> Answer {
     let (kind, payload) = match terminal_plan(body, expected, ctx.st.term.is_active(&ctx.name)) {
         Err(refusal) => return refusal,
         Ok(Plan::Control(payload)) => ("answer_questions", payload),
         Ok(Plan::Chat(payload)) => ("answer_chat", payload),
     };
     let chat = kind == "answer_chat";
+    if !ctx.owner { crate::owner_ask::guest_wrote(&ctx.st, &ctx.name, None, sent_at).await; }
     let sent = handle.control(random_hex(16), kind.into(), payload).await;
     if sent.as_ref().is_ok_and(|reply| terminal_message(chat, reply)) {
         ctx.message.accepted(&ctx.st, &ctx.target.provider, ctx.target.terminal, false);
+    } else if !ctx.owner && !unproven(&sent) {
+        crate::owner_ask::guest_unwrote(&ctx.st, &ctx.name, sent_at).await;
     }
     if chat { chat_answer(&sent) } else { control_answer(&sent) }
 }
@@ -67,18 +70,22 @@ pub async fn answer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     }
     let sent_at = crate::state::monitor::wall_now();
     let result = match &ctx.target.handle {
-        EntryHandle::Terminal { handle, .. } => terminal(&ctx, &body, &expected, handle).await,
+        EntryHandle::Terminal { handle, .. } => terminal(&ctx, &body, &expected, handle, sent_at).await,
         headless => {
             let payload = headless_command(&body);
             let steer = payload["steer"] == true;
-            let sent = headless.command(RuntimeCommand { operation_id: random_hex(16), kind: OperationKind::AnswerQuestions, payload }).await;
             let codex = ctx.target.provider == "codex";
+            // Pergunta assíncrona do Codex cria um turno, orienta ou reserva a mensagem na fila.
+            let becomes_message = codex && expected.native_id(None).is_ok_and(|id| id.as_str().is_some_and(|s| s.starts_with("async:")));
+            if becomes_message && !ctx.owner { crate::owner_ask::guest_wrote(&st, &ctx.name, None, sent_at).await; }
+            let sent = headless.command(RuntimeCommand { operation_id: random_hex(16), kind: OperationKind::AnswerQuestions, payload }).await;
             if codex { super::codex::log_outcome(&ctx.name, "answer", &sent, "resposta da pergunta do Codex não aceita"); }
             let result = headless_answer(codex, &sent);
-            // Pergunta assíncrona do Codex cria um turno, orienta ou reserva a mensagem na fila.
-            if codex && ctx.message.enabled() && sent.as_ref().is_ok_and(async_answer_accepted)
-                && expected.native_id(None).is_ok_and(|id| id.as_str().is_some_and(|s| s.starts_with("async:"))) {
+            if becomes_message && sent.as_ref().is_ok_and(async_answer_accepted) {
                 ctx.message.accepted(&st, &ctx.target.provider, ctx.target.terminal, steer);
+            } else if becomes_message && !ctx.owner && (!unproven(&sent) || sent.as_ref().is_ok_and(|reply| reply.payload["reserved"] == true)) {
+                // A repetição devolve a reserva que já existia, com a anotação dela.
+                crate::owner_ask::guest_unwrote(&st, &ctx.name, sent_at).await;
             }
             result
         }
