@@ -19,7 +19,8 @@ use crate::memory::INDEX;
 use crate::state::Suggestion;
 
 pub const ANALYZER_MODEL: &str = "claude-haiku-5-5";
-pub const ORGANIZER_MODEL: &str = "claude-sonnet-5-5";
+/// O padrão de quem junta as notas; a configuração do Sonho pode trocá-lo.
+pub const ORGANIZER_MODEL: &str = "sonnet";
 /// Abaixo das 200 linhas que o Claude Code carrega: sobra folga para o que as sessões gravam entre
 /// uma noite e outra.
 pub const INDEX_MAX_LINES: usize = 160;
@@ -49,7 +50,9 @@ pub enum Auth {
 }
 
 pub struct Call<'a> {
-    pub model: &'static str,
+    pub model: &'a str,
+    /// `None` = o esforço padrão do modelo.
+    pub effort: Option<&'a str>,
     pub prompt: String,
     pub workdir: &'a Path,
     pub budget_usd: f64,
@@ -170,6 +173,8 @@ pub struct Payer<'a> {
     /// A conta de mais folga fora as que já recusaram; `None` = nenhuma.
     fallback: &'a (dyn Fn(&[PathBuf]) -> Option<Auth> + Sync),
     observer: &'a dyn Observer,
+    /// Modelo e esforço de quem junta as notas; o analisador tem o dele.
+    organizer: (&'a str, Option<&'a str>),
 }
 
 struct Ledger {
@@ -204,11 +209,15 @@ pub struct Spent {
 impl<'a> Payer<'a> {
     pub fn new(auth: Auth, fallback: &'a (dyn Fn(&[PathBuf]) -> Option<Auth> + Sync)) -> Self {
         let ledger = Ledger { auth, key_usd: 0.0, account_usd: 0.0, refused: Vec::new(), key_refused: false, dead: None };
-        Self { ledger: Mutex::new(ledger), fallback, observer: &Silent }
+        Self { ledger: Mutex::new(ledger), fallback, observer: &Silent, organizer: (ORGANIZER_MODEL, None) }
     }
 
     pub fn observed(self, observer: &'a dyn Observer) -> Self {
         Self { observer, ..self }
+    }
+
+    pub fn organizing(self, model: &'a str, effort: Option<&'a str>) -> Self {
+        Self { organizer: (model, effort), ..self }
     }
 
     pub fn spent(&self) -> Spent {
@@ -221,11 +230,14 @@ impl<'a> Payer<'a> {
         model: &dyn Model,
         kind: CallKind,
         label: &str,
-        name: &'static str,
         prompt: &str,
         workdir: &Path,
         budget: impl Fn(f64) -> f64,
     ) -> Result<Reply, DreamError> {
+        let choice = match kind {
+            CallKind::Analyzer => (ANALYZER_MODEL, None),
+            CallKind::Organizer | CallKind::User => self.organizer,
+        };
         {
             let l = self.ledger.lock().unwrap();
             if let Some(dead) = &l.dead {
@@ -235,9 +247,9 @@ impl<'a> Payer<'a> {
                 return Err(DreamError::Deferred);
             }
         }
-        let id = self.observer.started(kind, label, name, prompt);
+        let id = self.observer.started(kind, label, choice.0, prompt);
         let on_line = |line: &str| self.observer.line(id, line);
-        let result = self.call_paying(model, name, prompt, workdir, budget, &on_line).await;
+        let result = self.call_paying(model, choice, prompt, workdir, budget, &on_line).await;
         let cost = match &result {
             Ok(reply) => Some(reply.cost_usd),
             Err(DreamError::Model(ModelError::Budget { cost_usd } | ModelError::Timeout { cost_usd } | ModelError::Stopped { cost_usd })) => Some(*cost_usd),
@@ -250,7 +262,7 @@ impl<'a> Payer<'a> {
     async fn call_paying(
         &self,
         model: &dyn Model,
-        name: &'static str,
+        (name, effort): (&str, Option<&str>),
         prompt: &str,
         workdir: &Path,
         budget: impl Fn(f64) -> f64,
@@ -264,7 +276,7 @@ impl<'a> Payer<'a> {
             if budget_usd <= 0.0 {
                 return Err(DreamError::Model(ModelError::Budget { cost_usd: 0.0 }));
             }
-            let call = Call { model: name, prompt: prompt.to_string(), workdir, budget_usd, auth: auth.clone(), on_line };
+            let call = Call { model: name, effort, prompt: prompt.to_string(), workdir, budget_usd, auth: auth.clone(), on_line };
             match model.call(call).await {
                 Ok(reply) => {
                     self.ledger.lock().unwrap().add(&auth, reply.cost_usd);
@@ -378,7 +390,7 @@ pub async fn dream_project(job: &Job<'_>, payer: &Payer<'_>, model: &dyn Model) 
             let input = &job.inputs[i];
             let prompt = ANALYZER.replace("{input}", &format!("inputs/{}", input.name));
             Box::pin(async move {
-                let result = payer.call(model, CallKind::Analyzer, &input.name, ANALYZER_MODEL, &prompt, job.workdir, move |spent| analyzer_call_cap(cap, spent, inputs_total)).await;
+                let result = payer.call(model, CallKind::Analyzer, &input.name, &prompt, job.workdir, move |spent| analyzer_call_cap(cap, spent, inputs_total)).await;
                 (i, result)
             })
         })
@@ -416,7 +428,7 @@ pub async fn dream_project(job: &Job<'_>, payer: &Payer<'_>, model: &dyn Model) 
         .replace("{notes_before}", &before.to_string())
         .replace("{notes_cap}", &notes_cap(before).to_string())
         .replace("{large_notes}", &oversized(&mem)?);
-    let reply = payer.call(model, CallKind::Organizer, "organizer", ORGANIZER_MODEL, &prompt, job.workdir, |spent| organizer_call_cap(cap, spent)).await?;
+    let reply = payer.call(model, CallKind::Organizer, "organizer", &prompt, job.workdir, |spent| organizer_call_cap(cap, spent)).await?;
     let (files, retired) = collect(job.workdir, job.scrub)?;
     Ok(Outcome { files, retired, organizer_reply: reply.text, deferred, analyzer_usd, analyzed_chars })
 }
@@ -487,7 +499,7 @@ pub async fn dream_user(job: &UserJob<'_>, payer: &Payer<'_>, model: &dyn Model)
     fs::write(inputs.join("CLAUDE.md"), (job.scrub)(job.claude_md))?;
     fs::write(job.workdir.join(USER_MEMORY_FILE), job.current)?;
     let cap = job.cap_usd;
-    payer.call(model, CallKind::User, "user", ORGANIZER_MODEL, USER_MEMORY, job.workdir, |spent| organizer_call_cap(cap, spent)).await?;
+    payer.call(model, CallKind::User, "user", USER_MEMORY, job.workdir, |spent| organizer_call_cap(cap, spent)).await?;
     let content = fs::read_to_string(job.workdir.join(USER_MEMORY_FILE))?;
     if content.lines().count() > USER_MEMORY_MAX_LINES {
         return Err(DreamError::Rejected(format!("{USER_MEMORY_FILE} com {} linhas", content.lines().count())));
@@ -899,7 +911,7 @@ mod tests {
                 "start Analyzer s1.txt claude-haiku-5-5",
                 "line passo",
                 "end Some(0.1) None",
-                "start Organizer organizer claude-sonnet-5-5",
+                "start Organizer organizer sonnet",
                 "line passo",
                 "end Some(0.1) None",
             ]
@@ -912,6 +924,23 @@ mod tests {
         let job = Job { workdir: tmp.path(), base: &base, inputs: &inputs, cap_usd: 15.0, scrub: &redact };
         assert!(dream_project(&job, &payer, &model).await.is_err());
         assert_eq!(failed.0.lock().unwrap().last().unwrap(), "end Some(0.5) Some(\"dream_budget_exhausted\")");
+    }
+
+    #[tokio::test]
+    async fn the_chosen_model_and_effort_reach_the_organizer_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let model = fake(|call, _| {
+            let expected = if call.prompt.contains("inputs/s") { (ANALYZER_MODEL, None) } else { ("claude-opus-5-6", Some("high")) };
+            assert_eq!((call.model, call.effort), expected);
+            agents(call);
+            ok(0.1)
+        });
+        let none = |_: &[PathBuf]| None;
+        let payer = Payer::new(Auth::Key, &none).organizing("claude-opus-5-6", Some("high"));
+        let (inputs, base) = (inputs(), base());
+        let job = Job { workdir: tmp.path(), base: &base, inputs: &inputs, cap_usd: 15.0, scrub: &redact };
+        dream_project(&job, &payer, &model).await.unwrap();
+        assert_eq!(model.calls.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]

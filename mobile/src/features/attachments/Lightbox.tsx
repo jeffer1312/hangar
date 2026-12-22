@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, StatusBar, Text, View, type AccessibilityActionEvent } from 'react-native';
+import { ActivityIndicator, FlatList, Platform, Pressable, StatusBar, Text, View, type AccessibilityActionEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Image } from 'expo-image';
 import { VideoView, useVideoPlayer, type VideoPlayerStatus } from 'expo-video';
@@ -430,10 +430,12 @@ function VideoPage({ uri, headers }: { uri: string; headers?: Record<string, str
 }
 
 // O player nativo pede o arquivo aos pedaços (Range) com o header do token: toca enquanto chega, sem
-// baixar antes. O cache de reprodução guarda o que já veio. Sair do visor ou trocar de mídia desmonta
-// e libera o player; a voz ao vivo pausa, como no áudio.
+// baixar antes. Sair do visor ou trocar de mídia desmonta e libera o player; a voz ao vivo pausa, como
+// no áudio.
 function VideoStream({ uri, headers }: { uri: string; headers?: Record<string, string> }) {
-  const source = useMemo(() => ({ uri, headers, useCaching: true }), [uri, headers]);
+  // No iOS, com URL sem extensão (`/file?path=`), o cache do expo-video mistura dois arquivos e o vídeo
+  // falha ao reabrir.
+  const source = useMemo(() => ({ uri, headers, useCaching: Platform.OS !== 'ios' }), [uri, headers]);
   const player = useVideoPlayer(source, (p) => {
     if (!useVoiceAudioState.getState().voiceActive) p.play();
   });
