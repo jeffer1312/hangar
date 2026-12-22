@@ -1658,7 +1658,7 @@ fn signed(child: &str, check: &Check) -> String {
 
 /// Como terminou a entrega ao pai.
 #[derive(Debug, PartialEq)]
-enum Sent {
+pub(super) enum Sent {
     Yes,
     /// Saiu daqui e a resposta não veio: pode ter chegado, e repetir daria o recado em dobro.
     Maybe,
@@ -1667,7 +1667,7 @@ enum Sent {
 
 /// O pai de outra máquina recebe pela API de lá, como o recado `servidor::sessao`. Lá fora do ar (a conexão
 /// nem abriu) é falha passageira: tenta de novo até a resposta passar de `MAX_AGE`.
-async fn deliver(st: &AppState, parent: &str, reply: &Reply) -> Sent {
+pub(super) async fn deliver(st: &AppState, parent: &str, reply: &Reply) -> Sent {
     use crate::session_write::input;
     // Só o dono pode ligar uma filha, inclusive entre as máquinas dele.
     let message = MessageContext::automation(st, true);
@@ -1703,7 +1703,7 @@ fn delivered_line(child: &str) -> serde_json::Value {
 
 /// O que segue ao pai; `dropped` = a resposta não foi inteira, com o código e o motivo do diário.
 #[derive(Debug, PartialEq)]
-struct Reply { text: String, key: String, dropped: Option<(&'static str, &'static str)> }
+pub(super) struct Reply { pub(super) text: String, pub(super) key: String, pub(super) dropped: Option<(&'static str, &'static str)> }
 
 impl Reply {
     // O pai pode estar esperando o resultado no próprio turno. Avisos continuam na fila comum.

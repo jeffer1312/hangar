@@ -691,6 +691,16 @@ fn is_automatic_child_return(headers: &HeaderMap, conversation: bool) -> bool {
     conversation || headers.get("x-hangar-child-return").is_some_and(|v| v == "1")
 }
 
+/// A resposta ao recado de filha que fica guardado porque a sessão espera o dono; `None` = segue o caminho comum.
+pub(super) async fn hold_child(st: &AppState, name: &str, peer: SocketAddr, headers: &HeaderMap, bytes: &Bytes) -> Option<Response> {
+    let InputBody { text, steer, conversation, .. } = parse_input(bytes).filter(|_| json_content_type(headers))?;
+    let (result, _) = crate::groups::child_hold::hold(st, name, &text, is_automatic_child_return(headers, conversation)).await?;
+    crate::diag::record(crate::diag::diary_dir(), vec![received_line(name, headers, peer, &text, steer, &result)], "mensagem recebida");
+    let mut response = json_response(result.0, result.1);
+    cors(headers, response.headers_mut());
+    Some(response)
+}
+
 /// Quem precisa saber que o dono escreveu na sessão.
 async fn owner_wrote(st: &Arc<AppState>, name: &str, text: &str, sent_at: f64) {
     crate::night::owner_wrote(st, name, text);
@@ -1249,13 +1259,18 @@ pub(crate) async fn send_text(st: &AppState, name: &str, text: &str) -> Result<b
 enum Delivery { Queue, Steer, Conversation }
 
 async fn write_input_entry(st: &AppState, name: &str, text: &str, delivery: Delivery) -> ((StatusCode, Value), Option<String>) {
-    let (enriched, rules_commit) = crate::groups::coord_parent::enrich_child_return(
-        st,
-        name,
-        text,
-        matches!(delivery, Delivery::Conversation),
-    )
-    .await;
+    let automatic = matches!(delivery, Delivery::Conversation);
+    if let Some((answer, id)) = crate::groups::child_hold::hold(st, name, text, automatic).await { return (answer, Some(id)); }
+    write_now(st, name, text, delivery, automatic).await
+}
+
+/// O recado da filha que esperou o dono responder. Vai na conversa: na fila, entraria no fim do turno, por cima da próxima pergunta.
+pub(crate) async fn deliver_held(st: &AppState, name: &str, text: &str, automatic: bool) -> (StatusCode, Value) {
+    write_now(st, name, text, Delivery::Conversation, automatic).await.0
+}
+
+async fn write_now(st: &AppState, name: &str, text: &str, delivery: Delivery, automatic: bool) -> ((StatusCode, Value), Option<String>) {
+    let (enriched, rules_commit) = crate::groups::coord_parent::enrich_child_return(st, name, text, automatic).await;
     let text = enriched.as_str();
     let steer = matches!(delivery, Delivery::Steer);
     let route = match st.state.runtime.get() {

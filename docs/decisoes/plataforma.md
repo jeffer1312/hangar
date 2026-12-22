@@ -85,7 +85,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   do nativo (`hangar_api::lettered::awaits_reply`) lê o texto cru da última resposta sem pedido do dono depois; a
   marca só fica na sessão parada, sem fila nem pergunta, fora de filha ligada e de orquestração
   (`list::reply::only_free`). Clientes a contam como "Esperando você"; o push manda "aguardando" no lugar do
-  "terminou", sem o tempo mínimo. Nunca `awaiting_input`: seguraria fila, retorno da filha, loop e sono.
+  "terminou", sem o tempo mínimo. Nunca `awaiting_input`: seguraria fila, loop e sono.
+  O que vem de filha espera à parte (`groups/child_hold.rs`).
   [Decisão](#resposta-com-letras-espera-o-dono-na-lista-10122026).
 - **Qual conversa é a da sessão é o Rust que decide** (`locate.rs`, a descoberta da lista), e a
   troca de transcript só vale lida duas vezes seguidas; provider, modo do Codex ou outra vida da
@@ -409,7 +410,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `[de: <id B>::filha]`, pela rede, com a mesma fila de 2 h; só Claude e Codex), por uma assinatura
   interna da lista que não conta como app aberto. A resposta final usa "Na conversa" tanto no
   pai local quanto no remoto, para entrar no turno sem interrompê-lo. Se o pai não puder
-  recebê-la no turno, a entrada fica na fila. Avisos de resposta descartada seguem na fila. A pergunta
+  recebê-la no turno, a entrada fica na fila. Avisos de resposta descartada seguem na fila. **Com o pai esperando o dono
+  (opções em letras ou pedido do `notify_owner`), nada da filha entra:** resposta, aviso, pergunta, recado e aviso de grupo
+  ficam em `~/.hangar/child-holds.json` na máquina do pai, na ordem, e entram na conversa quando o dono responde ou dispensa
+  ([motivo](#recado-de-filha-espera-o-dono-responder-22122026)). A pergunta
   (`AskUserQuestion`) da filha desta máquina chega ao pai uma vez por `interaction_id` e é respondida
   por `child_answer` (sem a tool no catálogo, por `hangar-send --responder`, que chama a mesma função pela rota
   `POST /api/sessions/{name}/child-answer` do roteador do MCP); a mesma chamada avisada de novo com outro ID
@@ -2088,7 +2092,8 @@ ou relato com itens em letras seguido de texto.
 
 Por que não `awaiting_input`: esse estado segura a entrega da fila, o retorno da filha ligada, o loop e o
 adormecer. A resposta com letras é um fim de turno comum, e quem fala com a sessão (fila, pai, condutor) tem de
-vê-la livre; por isso a marca é um campo à parte, lido só pela lista, pelos clientes e pelo push.
+vê-la livre; por isso a marca é um campo à parte, lido pela lista, pelos clientes e pelo push. Desde 22/12/2026 ela também
+[segura o que vem de filha](#recado-de-filha-espera-o-dono-responder-22122026).
 
 ## Túnel do Connect em Rust no lugar do `frpc` (10/12/2026)
 
@@ -10347,3 +10352,22 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
   ou por anexo sem texto recusado, a que tem o mesmo texto de uma mensagem dele que não está na conversa atual (recusada, editada
   ou apagada na fila, de antes do `/clear`) e a que o Claude junta com a dele numa mensagem só. A mensagem do dono pelo app fecha na hora, também a do "Direto" (`/steer`), menos a enviada a várias sessões de uma vez, que
   segue a regra do terminal. Servidor anterior não recebe a conversa à vista.
+
+## Recado de filha espera o dono responder (22/12/2026)
+
+Caso do dono: a coordenadora perguntou com opções em letras e, menos de um minuto depois, entrou nela o aviso
+"a resposta não voltou sozinha: respostas demais em 10 minutos" de uma filha. O aviso abriu um turno, a pergunta subiu na
+conversa e a marca "Esperando você" sumiu enquanto ele respondia. Ele escolheu segurar tudo o que vem da filha até responder.
+
+- **Quem segura é a máquina do pai, na entrada do `/input` e do envio por dentro** (`groups/child_hold.rs`). É ela que sabe se o
+  pai espera o dono, e assim valem a filha de outra máquina e a de versão antiga. Para a filha o recado foi aceito: a resposta
+  volta com `held: true`, sem nova tentativa e sem o descarte por idade de 2 h.
+- **Fora da fila da sessão.** Fila com item apaga a marca da lista (`may_await`) e entrega assim que a sessão para, que é a hora
+  da pergunta.
+- **Entra na conversa, não na fila,** no Claude e no Codex: na fila esperaria o fim do turno que a resposta do dono abriu e cairia em cima
+  da pergunta seguinte.
+- **Só com a pergunta já aberta.** Recado que já estava na fila do pai quando ele perguntou ainda entra no fim do turno. Segurar
+  também com o pai trabalhando prenderia recado por horas: com subagente em segundo plano a linha segue `working`, e a fila
+  libera a entrega mesmo assim.
+- **O pai só sabe do andamento da filha depois da resposta.** Aceito pelo dono. `child_status` continua lendo a filha na hora.
+- Falha ao gravar entrega na hora e vai ao diário: atropelar a pergunta é menos grave do que perder o recado.

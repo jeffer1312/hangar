@@ -118,6 +118,7 @@ pub(crate) async fn admit(st: &Arc<AppState>, peer: SocketAddr, req: Request, ro
     }
     let (parts, body) = req.into_parts();
     let Ok(bytes) = to_bytes(body, BODY_LIMIT).await else { return Err(too_large(&parts.headers)) };
+    if route == WriteRoute::Input && let Some(response) = input::hold_child(st, &name, peer, &parts.headers, &bytes).await { return Err(response); }
     // Aqui passam todas as rotas de texto, também para a sessão que abre ou dorme.
     let text = match route {
         WriteRoute::Input | WriteRoute::Steer => input::parse_input(&bytes).map(|body| body.text),

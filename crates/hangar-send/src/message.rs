@@ -338,7 +338,9 @@ pub(crate) fn report_delivery(response: &[u8], target: &str, out: &mut dyn Write
         let _ = writeln!(err, "erro: resposta ilegível do envio para {target} — não dá para dizer se foi entregue; confira com hangar-send --list");
         return 1;
     };
-    let line = if truthy(result.get("native")) {
+    let line = if truthy(result.get("held")) {
+        format!("guardado -> {target} (tem pergunta aberta ao dono; entra depois que ele responder, não reenvie)")
+    } else if truthy(result.get("native")) {
         format!("entregue agora -> {target} (no socket do Claude dele, entra no meio do turno; retenção ou recusa pela política de lá chega depois como aviso [painel: entrega de recado])")
     } else if truthy(result.get("steered")) {
         format!("entregue agora -> {target}")
