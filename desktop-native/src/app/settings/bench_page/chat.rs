@@ -122,7 +122,9 @@ impl Hangar {
                 // A sessão que acabou de nascer ou de fechar ainda não tem conversa para ler.
                 Err(error) if error.status == Some(404) => chat.error.take().is_some(),
                 Err(error) => {
-                    chat.error = Some(Hangar::fetch_failure(&error));
+                    let text = Hangar::fetch_failure(&error);
+                    if chat.error.as_ref() != Some(&text) { crate::log_line(&format!("bench: conversa de {asked} não foi lida: {text}")); }
+                    chat.error = Some(text);
                     true
                 }
             };
@@ -191,7 +193,7 @@ impl Hangar {
                     Piece::Tools(tools) => tools_line(&chat.events, tools),
                 });
             }
-            // A releitura que falha com a conversa na tela tenta de novo sozinha: a falha fica no diário.
+            // A releitura que falha com a conversa na tela tenta de novo sozinha: a falha fica no log.
             body = body.child(div().flex().items_center().gap(px(8.)).text_size(px(12.5)).text_color(theme::muted())
                 .child(chrome::Spinner::new("bench-chat-working", IconName::LoaderCircle, px(14.), theme::muted())).child(tr("bench_chat_working")));
         }
