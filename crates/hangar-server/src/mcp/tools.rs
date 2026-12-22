@@ -958,7 +958,9 @@ impl Tools {
             Ok(guest) => guest,
             Err(Unknown::Caller(msg)) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
             // Sessão identificada sem saber de quem é: corromper o arquivo não a leva ao que é do dono.
-            Err(Unknown::Guests(_)) if matches!(name, "who_am_i" | "sessions" | "html_render" | "hangar_help") => None,
+            Err(Unknown::Guests(_)) if matches!(name, "who_am_i" | "sessions" | "hangar_help")
+                // O `path` leria o disco com o acesso do dono.
+                || name == "html_render" && raw.get("path").is_none_or(Value::is_null) => None,
             Err(Unknown::Guests(msg)) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
         };
         if guest.is_some() && !guest_tool(name) {
@@ -2507,12 +2509,12 @@ impl Tools {
         let remote = remote.map_err(|e| noted(e, notice.as_deref()))?;
         // `goto` sem navegador aberto, ou num arquivo, abre: recusar só custava ao agente outra chamada.
         if let ("goto", None, Some(url)) = (verb, tab, args.first().filter(|url| !url.trim().is_empty()))
-            && (crate::pages::routes::html_file(url).is_some() || (!remote && nav::goto_opens(&home, name))) {
+            && (!matches!(crate::pages::routes::html_file(url), Ok(None)) || (!remote && nav::goto_opens(&home, name))) {
             let opened = self.open_browser(name, &home, url, remote, now_ms()).await.map(|at| format!("ok: goto {at}"));
             return with_notice(opened, notice.as_deref());
         }
         // Numa aba, o arquivo vai pelo endereço da página dele: o app não lê caminho do disco.
-        if !remote && matches!(verb, "goto" | "tab-new") && let Some(file) = args.first().and_then(|url| crate::pages::routes::html_file(url)) {
+        if !remote && matches!(verb, "goto" | "tab-new") && let Some(file) = args.first().map_or(Ok(None), |url| crate::pages::routes::html_file(url))? {
             let page = crate::pages::routes::save_html_file(&self.st, name, file).await.map_err(|(_, msg)| msg)?;
             args[0] = crate::nav_requests::resolve_url(name, &page, self.st.cfg.listen, &self.st.list.nav.tickets, crate::nav_requests::now() as u64)
                 .map_err(|(_, msg)| msg.to_owned())?;

@@ -65,18 +65,19 @@ const cb=navigator.clipboard,direct=t=>{ask(t);return Promise.resolve()};
 if(cb&&cb.writeText){const w=cb.writeText.bind(cb);try{Object.defineProperty(cb,"writeText",{configurable:true,value:window.hangarHost?direct:t=>w(t).catch(()=>ask(t))})}catch(_){}}
 else try{Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:direct}})}catch(_){}
 const ask=t=>send({jsonrpc:"2.0",method:"ui/copy",params:{text:String(t)}});
-let last=0;const size=()=>{const d=document.documentElement,b=document.body;if(!d)return;
+let last=0,inner=innerHeight;const size=()=>{const d=document.documentElement,b=document.body;if(!d)return;
 const h=Math.ceil(d.scrollHeight>d.clientHeight?d.scrollHeight:Math.max(d.getBoundingClientRect().height,b?b.getBoundingClientRect().height:0));
-if(h!==last){last=h;send({jsonrpc:"2.0",method:"ui/notifications/size-changed",params:{height:h}})}};
+const viewport=innerHeight!==inner;inner=innerHeight;
+if(h!==last){last=h;send({jsonrpc:"2.0",method:"ui/notifications/size-changed",params:{height:h,viewport}})}};
 const watch=()=>{const r=new ResizeObserver(size);r.observe(document.documentElement);if(document.body)r.observe(document.body);size()};
-document.readyState==="loading"?document.addEventListener("DOMContentLoaded",watch):watch();addEventListener("load",size);
+document.readyState==="loading"?document.addEventListener("DOMContentLoaded",watch):watch();addEventListener("load",size);addEventListener("resize",size);
 document.addEventListener("click",e=>{if(!e.isTrusted)return;const a=e.target.closest&&e.target.closest("a[href]");if(!a)return;
 const u=a.href;if(!/^https?:/i.test(u))return;e.preventDefault();
 send({jsonrpc:"2.0",method:"ui/open-link",params:{url:u,ctrlKey:e.ctrlKey,metaKey:e.metaKey}})},true);
 const reveal=(e,start)=>{const r=e.getBoundingClientRect(),y=scrollY,top=Math.max(0,r.top+y);
 send({jsonrpc:"2.0",method:"ui/reveal",params:{top,bottom:Math.max(0,r.bottom+y),start,scroll:start?Math.max(0,Math.min(top,document.documentElement.scrollHeight-innerHeight)):y}})};
-document.addEventListener("click",e=>{const a=e.isTrusted&&e.target.closest&&e.target.closest("a[href^='#']");if(!a||e.defaultPrevented)return;
-let h=a.getAttribute("href").slice(1);try{h=decodeURIComponent(h)}catch(_){}const t=h?document.getElementById(h)||document.getElementsByName(h)[0]:document.documentElement;if(t)reveal(t,true)});
+document.addEventListener("click",e=>{const a=e.isTrusted&&e.target.closest&&e.target.closest("a[href^='#']");if(a)setTimeout(()=>{if(e.defaultPrevented)return;
+let h=a.getAttribute("href").slice(1);try{h=decodeURIComponent(h)}catch(_){}const t=h?document.getElementById(h)||document.getElementsByName(h)[0]:document.documentElement;if(t)reveal(t,true)})});
 document.addEventListener("focusin",e=>{if(e.target instanceof Element)requestAnimationFrame(()=>reveal(e.target,false))});
 const into=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...a){into.apply(this,a);reveal(this,true)};
 const apply=p=>{const v=(p&&p.styles&&p.styles.variables)||{};const t=p&&p.theme==="light"?"light":"dark";
@@ -248,7 +249,7 @@ mod tests {
     }
 
     fn meta(original: bool, own_theme: bool) -> PageMeta {
-        PageMeta { title: "t".into(), height: None, heights: Default::default(), created: 0, draft: false, own_theme, url: None, original }
+        PageMeta { title: "t".into(), height: None, heights: Default::default(), created: 0, draft: false, own_theme, url: None, original, file: None }
     }
 
     #[test]

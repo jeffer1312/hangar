@@ -25,7 +25,7 @@ pub(super) struct Page {
     cast: Rc<Cast>,
     pressed: Cell<bool>,
     zoom: Cell<f32>,
-    /// Trecho da página no cartão da conversa.
+    /// O quadro tem limite de altura: da página alta só um trecho é desenhado.
     pub(super) slice: crate::browser::Slice,
     /// O zoom mudou e o próximo `place` agenda o reinício do screencast depois de assentar.
     zoomed: Cell<bool>,

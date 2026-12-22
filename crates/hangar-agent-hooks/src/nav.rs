@@ -245,7 +245,7 @@ pub fn text(url: Option<&str>, jev: bool) -> String {
             "[hangar] Esta sessão tem o navegador embutido do Hangar aberto em {url}. Pra ver, ler, clicar, testar ou tirar print dessa página, use as tools `browser`/`browser_batch` do MCP hangar (sem elas: `hangar-preview` no shell; skill hangar-preview), não agent-browser nem ver-front.{jev}"
         ),
         None => format!(
-            "[hangar] Pra ver, testar ou tirar print de uma página, use o navegador embutido do Hangar: tools `browser_open`/`browser`/`browser_batch` do MCP hangar (sem elas: `hangar-preview open <url>` no shell; skill hangar-preview). Não use agent-browser nem ver-front. Mockup que você fez abre ali pelo caminho do `.html`; gráfico, comparação e plano vão só na conversa, por `html_render`.{jev}"
+            "[hangar] Pra ver, testar ou tirar print de uma página, use o navegador embutido do Hangar: tools `browser_open`/`browser`/`browser_batch` do MCP hangar (sem elas: `hangar-preview open <url>` no shell; skill hangar-preview). Não use agent-browser nem ver-front. Mockup que você fez abre ali pelo caminho do `.html` (com o dono no celular, `html_render`); gráfico, comparação e plano vão só na conversa, por `html_render`.{jev}"
         ),
     }
 }

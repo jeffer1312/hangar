@@ -22,11 +22,12 @@ const SLICE_MAX: f32 = 4000.;
 /// A imagem do servidor é tirada até esta altura.
 const STATIC_MAX: f32 = 4000.;
 const VIEWPORT_MAX: f32 = 2000.;
-/// Folga lateral que a página traz (8 px do estilo do servidor e 1 px da borda de foco): o cartão passa da coluna isto
-/// de cada lado, para o texto da página alinhar com o da resposta.
+/// O cartão passa da coluna isto de cada lado, para o texto da página alinhar com o da resposta.
 const BLEED: f32 = 9.;
 /// Lado máximo do quadro da página, em pixels: cabe na textura da placa e segura a memória em tela de escala alta.
 const FRAME_MAX: f32 = 6000.;
+/// Teto de textura que toda placa atual aceita: até ele, o quadro cresce para cobrir uma janela mais alta que o trecho.
+const TEXTURE_MAX: f32 = 8192.;
 const FALLBACK: f32 = 240.;
 /// Fração da coluna visível que limita o site: ele tem moldura fixa e rola por dentro.
 const VIEWPORT_RATIO: f32 = 0.75;
@@ -161,8 +162,11 @@ fn card_height_cap(live: bool, site: bool, column_height: f32) -> f32 {
     if live { MAX as f32 } else { STATIC_MAX }
 }
 
-/// Altura do trecho que o motor desenha de uma vez. `scale` é a da janela.
-fn slice_height(scale: f32) -> f32 { (FRAME_MAX / crate::browser::frame_scale(scale).max(1.)).floor().min(SLICE_MAX) }
+/// Altura do trecho que o motor desenha de uma vez. `scale` é a da janela, e `shown` a altura da conversa à vista.
+fn slice_height(scale: f32, shown: f32) -> f32 {
+    let fits = |side: f32| (side / crate::browser::frame_scale(scale).max(1.)).floor();
+    fits(FRAME_MAX).min(SLICE_MAX).max(shown.ceil().min(fits(TEXTURE_MAX)))
+}
 
 pub fn frame_height_capped(page: &PageRef, width: f32, reported: Option<f32>, max_height: f32) -> f32 {
     let cap = max_height.clamp(MIN as f32, MAX as f32);
@@ -241,7 +245,7 @@ pub fn parse_host(raw: &str) -> Option<HostMsg> {
             matches!(url.scheme(), "http" | "https").then(|| HostMsg::Link(url.into(), external))
         }
         "ui/reveal" => {
-            let side = |k: &str| params[k].as_f64().filter(|v| v.is_finite() && (0. ..=MAX as f64).contains(v)).map(|v| v as f32);
+            let side = |k: &str| params[k].as_f64().filter(|v| v.is_finite() && *v >= 0.).map(|v| v as f32);
             Some(HostMsg::Reveal { top: side("top")?, bottom: side("bottom")?, start: params["start"] == true, scroll: side("scroll")? })
         }
         "ui/copy" => params["text"].as_str().map(|text| HostMsg::Copy(text.to_owned())),
@@ -990,10 +994,11 @@ impl Hangar {
     /// Fora do orçamento: guarda a tela atual como imagem e fecha o motor (o `Drop` fecha alvo e contexto).
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn park_page(&mut self, id: &str, cx: &mut Context<Self>) {
+        let slice = slice_height(self.display_scale, f32::from(self.list_state.viewport_bounds().size.height));
         let Some(view) = self.pages.views.get_mut(id) else { return };
         let Some(running) = view.running.take() else { return };
         view.parked = true;
-        view.last_slice = (running.engine.card_top(), slice_height(self.display_scale));
+        view.last_slice = (running.engine.card_top(), slice);
         self.pages.paint.away.borrow_mut().remove(id);
         let shot = running.engine.cdp().call("Page.captureScreenshot", json!({"format": "png"}));
         let id = id.to_owned();
@@ -1042,7 +1047,9 @@ impl Hangar {
                     // Só logo depois de um gesto na página: campo com `autofocus` não puxa a conversa ao carregar.
                     if view.page.url.is_some() || view.gesture.is_none_or(|at| at.elapsed() >= GESTURE) { return; }
                     // O cartão que rola por dentro já andou `scroll`: a conversa só leva ao que falta.
-                    let at = f32::from(view.origin.get().y) - if view.inside.get() { scroll } else { 0. };
+                    let scrolled = if view.inside.get() { scroll } else { 0. };
+                    let (top, bottom) = ((top - scrolled).clamp(0., MAX as f32), (bottom - scrolled).clamp(0., MAX as f32));
+                    let at = f32::from(view.origin.get().y);
                     let area = self.list_state.viewport_bounds();
                     let step = reveal_step((at + top, at + bottom), (f32::from(area.top()), f32::from(area.bottom())), start);
                     self.scroll_conversation(step, cx);
@@ -1336,7 +1343,7 @@ impl Hangar {
             // O site tem altura fixa e rola por dentro: a roda é sempre dele.
             // A página limitada pelo agente ou maior que o teto também, num cartão de um trecho só: mais alto que ele, o
             // resto da página ficaria fora de alcance.
-            let slice = slice_height(scale);
+            let slice = slice_height(scale, f32::from(self.list_state.viewport_bounds().size.height));
             let inside = view.page.url.is_some() || scrolls_inside(&view.page, width, view.reported, cap);
             view.inside.set(inside);
             let height = if inside && view.page.url.is_none() { height.min(px(slice)) } else { height };
@@ -1684,7 +1691,10 @@ mod tests {
         assert_eq!(card_height_cap(true, true, 800.), 608.);
         assert_eq!(card_height_cap(false, false, 800.), 4000.);
         // Quadro maior que a textura da placa não existe: tela de escala alta encurta o trecho.
-        assert!(slice_height(3.) * 3. <= FRAME_MAX);
+        assert!(slice_height(3., 900.) * crate::browser::frame_scale(3.) <= FRAME_MAX);
+        assert_eq!(slice_height(1., 900.), 4000.);
+        assert_eq!(slice_height(1., 4600.), 4600., "janela mais alta que o trecho: ele a cobre inteira");
+        assert!(slice_height(3., 9000.) * crate::browser::frame_scale(3.) <= 8192.);
         let site = PageRef { url: Some("http://localhost:3000/cidades".into()), height: None, ..p.clone() };
         assert_eq!(frame_height(&site, 700., Some(100.)), 640., "site tem moldura fixa");
         assert_eq!(frame_height(&PageRef { height: Some(900), ..site }, 700., None), 900.);

@@ -191,9 +191,7 @@ pub fn unzoom(p: gpui_kit::Point<gpui_kit::Pixels>, zoom: f32) -> gpui_kit::Poin
 /// WebView2 desenha as letras mais nítidas do que no dobro exato (2,5 numa tela a 125%), mesmo com a redução quebrada.
 pub fn frame_scale(scale: f32) -> f32 { if cfg!(target_os = "windows") { (scale * 2.).ceil() } else { scale } }
 
-/// Página da conversa mais alta que o quadro: o motor desenha só um trecho, que acompanha o que a janela mostra.
-/// Folga acima e abaixo do visível: rolar dentro dela não espera quadro novo. Em tela de escala alta o trecho encolhe
-/// e a folga com ele, senão nenhum trecho a cobriria e cada passo pediria outro.
+/// Folga acima e abaixo do visível: rolar dentro dela não espera quadro novo.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 const SLICE_MARGIN: f32 = 600.;
 
@@ -239,7 +237,7 @@ impl Slice {
     pub fn top(&self) -> f32 { self.top.get() }
 
     /// Página que cabe no quadro: sem trecho.
-    pub fn whole(&self) { self.top.set(0.); }
+    pub fn whole(&self) { self.top.set(0.); self.asked.set(None); }
 
     /// Onde pintar, no cartão, o quadro tirado com a página rolada em `top`.
     pub fn paint_at(&self, mut bounds: gpui_kit::Bounds<gpui_kit::Pixels>, top: f32) -> gpui_kit::Bounds<gpui_kit::Pixels> {
@@ -248,9 +246,10 @@ impl Slice {
         bounds
     }
 
-    /// Ponto do cartão no quadro, que é onde o motor recebe a entrada.
+    /// Ponto do cartão na janela da página, que é onde o motor recebe a entrada. Com um trecho pedido, a página já rolou
+    /// até ele quando a entrada chega, mesmo com o quadro antigo ainda na tela.
     pub fn local(&self, at: gpui_kit::Point<gpui_kit::Pixels>) -> gpui_kit::Point<gpui_kit::Pixels> {
-        gpui_kit::point(at.x, at.y - gpui_kit::px(self.top.get()))
+        gpui_kit::point(at.x, at.y - gpui_kit::px(self.asked.get().unwrap_or(self.top.get())))
     }
 }
 
@@ -297,6 +296,8 @@ mod tests {
         assert!(slice.follow(18000., 4000., 0., at_end).is_some_and(|script| script.contains("14000")));
         assert_eq!(slice.follow(18000., 4000., 0., at_end), None, "o pedido em voo não se repete");
         assert_eq!(slice.follow(18000., 4000., 0., (15000., 15900.)), None, "o trecho a caminho já cobre");
+        let click = gpui_kit::point(gpui_kit::px(10.), gpui_kit::px(17600.));
+        assert_eq!(f32::from(slice.local(click).y), 3600., "o clique antes do quadro novo já vai ao trecho pedido");
         assert_eq!(slice.follow(18000., 4000., 14000., at_end), None);
         let early = Slice::default();
         assert!(early.follow(18000., 4000., 0., at_end).is_some());

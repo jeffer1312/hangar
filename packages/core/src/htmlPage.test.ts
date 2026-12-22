@@ -110,11 +110,11 @@ describe('htmlPage', () => {
   it('stops a page that only grows with its own frame', () => {
     const accepts = frameGrowthGuard();
     let frame = 600;
-    for (let i = 0; i < 50; i++) if (accepts(frame + 16, frame, i * 20)) frame += 16;
+    for (let i = 0; i < 50; i++) if (accepts(frame + 16, frame, true)) frame += 16;
     expect(frame).toBeLessThan(700);
-    expect(accepts(1400, frame, 1000)).toBe(true);
-    const spaced = frameGrowthGuard();
-    expect([0, 1, 2, 3].every((i) => spaced(640 + i * 40, 600 + i * 40, i * 2000))).toBe(true);
+    expect(accepts(1400, frame, false)).toBe(true);
+    const rows = frameGrowthGuard();
+    expect([0, 1, 2, 3].every((i) => rows(616 + i * 16, 600 + i * 16, false)), 'linha nova do conteúdo sempre passa').toBe(true);
   });
 
   it('altura informada pela página vence, com teto do agente e limites', () => {
@@ -201,8 +201,8 @@ describe('tela cheia da página', () => {
 
   it('mensagem da página: só altura finita positiva e link http(s)', () => {
     const size = (h: unknown) => ({ jsonrpc: '2.0', method: 'ui/notifications/size-changed', params: { height: h } });
-    expect(parseHostMessage(size(320))).toEqual({ kind: 'height', height: 320 });
-    expect(parseHostMessage(JSON.stringify(size(320)))).toEqual({ kind: 'height', height: 320 });
+    expect(parseHostMessage(size(320))).toEqual({ kind: 'height', height: 320, viewport: false });
+    expect(parseHostMessage(JSON.stringify(size(320)))).toEqual({ kind: 'height', height: 320, viewport: false });
     expect(parseHostMessage(size(-1))).toBeNull();
     expect(parseHostMessage(size('x'))).toBeNull();
     const link = (url: unknown) => ({ method: 'ui/open-link', params: { url } });

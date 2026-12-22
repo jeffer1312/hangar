@@ -96,7 +96,8 @@ node scripts/test-pi-hangar-state.mjs          # hangar-state.ts: fork de subage
   tela, clicar, rodar o fluxo). Pedido o completo: `npm run check` na raiz e `vitest` inteiro.
 - **Subagente nunca compila nem testa.**
 
-**Quem trava o PR é o CI (`merge-gate`), não a máquina**; push não exige nada local. O PR leva `## Revisão local` na
+**Quem trava o PR é o CI (`merge-gate`), não a máquina**; o push não é bloqueado aqui, e os testes acima
+continuam devidos. O PR leva `## Revisão local` na
 descrição e diz o que foi conferido e o que ficou sem prova, inclusive o que o CI dele não roda: Rust e PowerShell
 no Windows e os `scripts/test-*` fora dos workflows. Regra que a máquina confere ganha trava no portão; a que pede
 julgamento é checagem do CodeRabbit (`.coderabbit.yaml`), que só avisa. A marca `HANGAR_<REGRA>_AUTORIZADO: <motivo>`

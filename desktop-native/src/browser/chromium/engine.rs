@@ -573,7 +573,7 @@ pub struct Engine {
     page_scale: Option<f32>,
     /// Zoom da tela cheia: a página vê `1/zoom` do espaço em densidade `zoom` vezes maior; o quadro não muda de tamanho.
     zoom: Cell<f32>,
-    /// Trecho da página no cartão da conversa.
+    /// O quadro tem limite de altura: da página alta só um trecho é desenhado.
     slice: crate::browser::Slice,
     /// Popups anunciados por esta página e ainda vivos: fecham junto com ela, mesmo se ninguém os adotou.
     announced: Popups,

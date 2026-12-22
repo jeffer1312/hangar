@@ -284,10 +284,15 @@ fn file_title(path: &std::path::Path) -> String {
 }
 
 /// O arquivo HTML que o agente manda abrir no navegador da sessão (`browser_open` com o caminho): caminho absoluto
-/// que não é endereço do Hangar.
-pub(crate) fn html_file(raw: &str) -> Option<PathBuf> {
-    let path = PathBuf::from(raw.trim());
-    (path.is_absolute() && !raw.trim().starts_with("/api/") && is_html(&path)).then_some(path)
+/// que não é endereço do Hangar. Caminho relativo é erro: viraria o endereço de um site (`http://mock.html`).
+pub(crate) fn html_file(raw: &str) -> Result<Option<PathBuf>, &'static str> {
+    let raw = raw.trim();
+    let path = PathBuf::from(raw);
+    if raw.starts_with("/api/") || raw.contains("://") || !is_html(&path) { return Ok(None); }
+    if path.is_absolute() { return Ok(Some(path)); }
+    let host = raw.split(['/', '\\']).next().unwrap_or_default();
+    let site = host == "localhost" || (host.contains(['.', ':']) && !host.starts_with('.') && !is_html(std::path::Path::new(host)));
+    if site { Ok(None) } else { Err("passe o caminho absoluto do .html") }
 }
 
 /// Guarda esse arquivo como página da sessão, com as imagens locais embutidas, e devolve o caminho dela em
@@ -300,12 +305,17 @@ pub(crate) async fn save_html_file(st: &AppState, name: &str, path: PathBuf) -> 
     store_file(st, name, info.session_key, jsonl, path, true).await.map(|(_, url)| url).map_err(|r| (r.status, r.msg.into_owned()))
 }
 
-/// O primeiro script, estilo ou mídia citado por caminho relativo: a página roda sem pasta em volta.
+/// O primeiro script, estilo ou mídia citado por caminho relativo: a página roda sem pasta em volta. Comentário e corpo de
+/// script não carregam nada.
 fn relative_file(html: &str) -> Option<String> {
+    static COMMENT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?s)<!--.*?-->").unwrap());
+    static SCRIPT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?is)(<script\b[^>]*>).*?</script\s*>").unwrap());
     static CITED: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
-        r#"(?is)<(?:link|script|img|source|video|audio|iframe)\b[^>]*?\s(?:src|href)\s*=\s*["']([^"']+)["']"#).unwrap());
+        r#"(?is)<(?:link|script|img|source|video|audio|iframe)\b[^>]*?\s(?:src|href)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'>]+))"#).unwrap());
     static ELSEWHERE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)^\s*(?:[a-z][a-z0-9+.-]*:|/|#|\\)|[$<{]").unwrap());
-    CITED.captures_iter(html).map(|c| c[1].to_owned()).find(|cited| !cited.trim().is_empty() && !ELSEWHERE.is_match(cited))
+    let html = SCRIPT.replace_all(html, "$1");
+    let html = COMMENT.replace_all(&html, "");
+    CITED.captures_iter(&html).filter_map(|c| c.iter().skip(1).flatten().next().map(|m| m.as_str().to_owned())).find(|cited| !cited.trim().is_empty() && !ELSEWHERE.is_match(cited))
 }
 
 /// O arquivo guardado como página isolada da sessão: id e caminho da página. `inline` embute as imagens locais, só
@@ -713,8 +723,14 @@ mod tests {
     fn only_html_files_become_pages() {
         for (html, cited) in [(r#"<link rel="stylesheet" href="style.css">"#, Some("style.css")), (r#"<script defer src='./app.js'></script>"#, Some("./app.js")),
             (r#"<img src="/abs/a.png"><script src="https://cdn.x/y.js"></script><img src="data:image/png;base64,AA"><img src="//cdn.x/a.png">"#, None),
-            (r##"<a href="outra.html">x</a><img src="C:\a.png"><script>`<img src="${u}">`</script>"##, None)] {
+            (r##"<a href="outra.html">x</a><img src="C:\a.png"><script>`<img src="${u}">`</script>"##, None),
+            ("<script src=app.js></script>", Some("app.js")), ("<!-- <script src=\"./old.js\"></script> --><p>x</p>", None),
+            ("<script>const t = '<img src=\"a.png\">'</script>", None)] {
             assert_eq!(relative_file(html).as_deref(), cited, "{html}");
+        }
+        for relative in ["./mock.html", "../a/mock.html", "mock.html", "docs/mock.html", "~/mock.html"] { assert!(html_file(relative).is_err(), "{relative}"); }
+        for site in ["https://a.dev/x.html", "localhost:5173/x.html", "localhost/x.html", "a.dev/x.html", "/api/sessions/s/pages/x.html", "a.dev"] {
+            assert_eq!(html_file(site), Ok(None), "{site}");
         }
         for yes in ["a.html", "b.HTM", "/x/y/Relatório.Html"] { assert!(is_html(std::path::Path::new(yes)), "{yes}"); }
         for no in ["a.html.txt", "a", "a.xhtml", "html", "/x/.html/a.md"] { assert!(!is_html(std::path::Path::new(no)), "{no}"); }

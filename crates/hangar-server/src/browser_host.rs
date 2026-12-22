@@ -146,7 +146,7 @@ fn text_response(text: String) -> Response {
 async fn elsewhere(st: &Arc<AppState>, name: &str, body: &mut serde_json::Map<String, Value>) -> Result<(), Response> {
     let Some(mut raw) = body.get("args").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_str).map(str::to_owned) else { return Ok(()) };
     let refuse = |code: &str, msg: &str| hangar_core::http::detail(StatusCode::UNPROCESSABLE_ENTITY, code, msg, json!({}));
-    if let Some(file) = crate::pages::routes::html_file(&raw) {
+    if let Some(file) = crate::pages::routes::html_file(&raw).map_err(|msg| refuse("browser_bad_file", msg))? {
         raw = crate::pages::routes::save_html_file(st, name, file).await.map_err(|(_, msg)| refuse("browser_bad_file", &msg))?;
     }
     if let Some(why) = crate::nav_requests::unreachable_elsewhere(&raw, |port| st.connect_previews.refused(port)).await {

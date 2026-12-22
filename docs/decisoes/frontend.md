@@ -2106,7 +2106,10 @@ em cima, corte com rolagem por dentro e moldura azul ao clicar. No nativo:
   ponte manda `ui/reveal` com a posição e o quanto a página já rolou por dentro, que o cartão desconta. Só vale até 2 s
   depois de um gesto na página, para `autofocus` não puxar a conversa ao carregar.
 - **Diálogo (`confirm`) e "carregando" ficam na parte à vista do cartão**, não no meio de uma página de 20.000 px.
-- **Na PWA, a página que cresce a cada altura recebida (`100vh` mais uma sobra) para de crescer** (`frameGrowthGuard`).
+- **No Expo ficam pendentes** a margem e a letra da resposta e o `ui/reveal`: lá a página é um WebView com teto de 4000 px,
+  que rola por dentro, então link e foco já funcionam sem a conversa se mexer.
+- **Na PWA, a página que cresce a cada altura recebida (`100vh` mais uma sobra) para de crescer** (`frameGrowthGuard`): a
+  ponte diz se foi a moldura que mexeu na altura (`viewport`), e conteúdo novo sempre passa.
 - **O custo é o do trecho.** Medido no Linux, escala 1, com
   animação contínua ocupando a página: 60 quadros/s até 1200 px de altura, 47 em 2000 e 23 em 4000. Página parada custa
   um quadro. O lado do quadro fica em até 6000 px (`FRAME_MAX`), o que encurta o teto em escala alta; no Windows, em fator

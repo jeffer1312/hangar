@@ -549,6 +549,8 @@ async fn an_unreadable_guests_file_keeps_an_identified_session_off_the_owner_too
     assert!(!failed(&me), "{me}");
     let page = mcp.call("html_render", json!({"title": "Oi", "html": "<p>oi</p>"})).await;
     assert!(!failed(&page), "{page}");
+    let read = mcp.call("html_render", json!({"title": "Oi", "path": "/tmp/dono.html"})).await;
+    assert!(failed(&read) && first_text(&read).starts_with("sessions_guests_unreadable"), "ler arquivo do disco é do dono: {read}");
     let sent = mcp.call("send", json!({"alvo": "s1", "texto": "oi"})).await;
     assert!(failed(&sent) && first_text(&sent).contains("convidados"), "{sent}");
     // Corromper o arquivo não leva a sessão identificada ao que é do dono.

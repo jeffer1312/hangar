@@ -79,7 +79,7 @@
   function onMessage(e: MessageEvent) {
     if (!frame || e.source !== frame.contentWindow) return;
     const msg = parseHostMessage(e.data);
-    if (msg?.kind === 'height') { if (grows(msg.height, height, performance.now())) reported = msg.height; }
+    if (msg?.kind === 'height') { if (grows(msg.height, height, msg.viewport)) reported = msg.height; }
     else if (msg?.kind === 'link') openPageLink(msg.url);
     // Só com gesto do leitor na própria página: sozinha ela não troca a área de transferência.
     else if (msg?.kind === 'copy' && pageGesture(frame)) void copyText(msg.text);

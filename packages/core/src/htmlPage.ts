@@ -105,14 +105,13 @@ export function frameHeight(ref: HtmlPageRef, width: number, reported: number | 
 }
 
 // Página com `100vh` e mais alguma coisa mede sempre um pouco além da moldura: crescer com ela não acaba nunca. Recusa a
-// altura quando a mesma sobra se repete logo em seguida; linha nova que o conteúdo ganha vem espaçada e passa.
-export function frameGrowthGuard(): (reported: number, frame: number, now: number) => boolean {
-  let extra = 0, times = 0, at = 0;
-  return (reported, frame, now) => {
+// mesma sobra repetida, só quando foi a moldura que mexeu na altura (`viewport`): conteúdo novo sempre passa.
+export function frameGrowthGuard(): (reported: number, frame: number, viewport: boolean) => boolean {
+  let extra = 0, times = 0;
+  return (reported, frame, viewport) => {
     const next = reported - frame;
-    times = next > 0 && next <= 64 && next === extra && now - at < 500 ? times + 1 : 0;
+    times = viewport && next > 0 && next <= 64 && next === extra ? times + 1 : 0;
     extra = next;
-    at = now;
     return times < 2;
   };
 }
@@ -235,7 +234,7 @@ export function pageExpandable(ref: HtmlPageRef, state: PageFetchState): boolean
   return !ref.url && state === 'ready';
 }
 
-export type HostMessage = { kind: 'height'; height: number } | { kind: 'link'; url: string } | { kind: 'copy'; text: string };
+export type HostMessage = { kind: 'height'; height: number; viewport: boolean } | { kind: 'link'; url: string } | { kind: 'copy'; text: string };
 
 // A ponte que o servidor injeta segura o envio de formulário na página (`form.submit()` vira nada); a de servidor
 // anterior não, e o envio trocaria a página da moldura por outra. O trecho é o mesmo que o teste do servidor confere
@@ -255,10 +254,10 @@ export function parseHostMessage(data: unknown): HostMessage | null {
     try { d = JSON.parse(d); } catch { return null; }
   }
   if (!d || typeof d !== 'object') return null;
-  const { method, params } = d as { method?: unknown; params?: { height?: unknown; url?: unknown; text?: unknown } };
+  const { method, params } = d as { method?: unknown; params?: { height?: unknown; viewport?: unknown; url?: unknown; text?: unknown } };
   const h = params?.height;
   if (method === 'ui/notifications/size-changed' && typeof h === 'number' && Number.isFinite(h) && h > 0) {
-    return { kind: 'height', height: h };
+    return { kind: 'height', height: h, viewport: params?.viewport === true };
   }
   const url = params?.url;
   if (method === 'ui/open-link' && typeof url === 'string' && /^https?:\/\//i.test(url)) return { kind: 'link', url };

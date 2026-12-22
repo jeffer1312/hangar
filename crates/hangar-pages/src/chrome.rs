@@ -275,7 +275,7 @@ fn arg_text(a: &Value) -> String {
 /// Exceção ou valor que não é número não vira a altura mínima: a página sairia cortada calada.
 fn measured(eval: &Value) -> Result<u32, ChromeError> {
     match eval["result"]["value"].as_f64() {
-        Some(h) if eval.get("exceptionDetails").is_none() && h.is_finite() => Ok((h as u32).clamp(super::HEIGHT_MIN, super::HEIGHT_MAX)),
+        Some(h) if eval.get("exceptionDetails").is_none() && h.is_finite() => Ok((h as u32).max(super::HEIGHT_MIN)),
         _ => Err(ChromeError::Failed("altura não medida")),
     }
 }
@@ -329,7 +329,7 @@ async fn drive(url: &str, html: &str, jobs: &[Job], own_theme: bool) -> Result<R
         tokio::time::sleep(Duration::from_millis(150)).await;
         let h = cdp.call(s, "Runtime.evaluate", json!({"expression": MEASURE, "returnByValue": true})).await?;
         let height = measured(&h)?;
-        if !draft { heights.insert(job.width, height); }
+        if !draft { heights.insert(job.width, height.min(super::HEIGHT_MAX)); }
         if let Some(Shot { path, .. }) = &job.shot {
             if !own_theme {
                 let (r, g, b, a) = if draft { let (r, g, b) = job.theme.backdrop(); (r, g, b, 1) } else { (0, 0, 0, 0) };
@@ -540,7 +540,7 @@ mod tests {
         assert_eq!(corner_alpha(&png), 0, "fundo do print não é transparente");
     }
 
-    /// Cortada em 2000 sem aviso, a página longa chegava ao agente como se terminasse ali.
+    /// Sem o aviso do corte, o agente lê o print como a página inteira.
     #[tokio::test]
     #[ignore = "sobe o Chrome da máquina"]
     async fn a_long_page_keeps_its_real_height_and_says_where_the_shot_stops() {
