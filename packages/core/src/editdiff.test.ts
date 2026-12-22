@@ -454,5 +454,7 @@ describe('mudança depois do corte', () => {
     expect(d.rows[0].left!.text).toBe(d.ops[0].text);
     expect(Math.max(...d.ops.map((o) => o.text.length))).toBeLessThan(1010);
     expect([d.add, d.del]).toEqual([1, 1]);
+    const small = clipDiff(computeEditDiff(before, after), 100);
+    expect(small.ops.map((o) => /velho|novo/.exec(o.text)?.[0])).toEqual(['velho', 'novo']);
   });
 });

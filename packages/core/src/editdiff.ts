@@ -338,6 +338,8 @@ export function clipLine(text: string, max = LINE_MAX_CHARS, from = 0): string {
 /** De onde cortar cada linha: no par removida/adicionada (o mesmo do `pairRows`), perto do que mudou; senão, do início. */
 function clipStarts(lines: readonly OpLine[], max: number): number[] {
   const starts = lines.map(() => 0);
+  // Numa janela pequena o contexto não pode ocupar o lugar da própria mudança.
+  const context = Math.min(LINE_CONTEXT, Math.floor(max / 2));
   let dels: number[] = [], adds: number[] = [];
   const pair = () => {
     for (let k = 0; k < Math.min(dels.length, adds.length); k++) {
@@ -345,7 +347,7 @@ function clipStarts(lines: readonly OpLine[], max: number): number[] {
       if (a.length <= max && b.length <= max) continue;
       let same = 0;
       while (same < a.length && same < b.length && a[same] === b[same]) same++;
-      if (same + LINE_CONTEXT > max) starts[dels[k]] = starts[adds[k]] = same - LINE_CONTEXT;
+      if (same + context > max) starts[dels[k]] = starts[adds[k]] = same - context;
     }
     dels = []; adds = [];
   };

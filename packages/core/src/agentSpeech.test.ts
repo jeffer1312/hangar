@@ -13,6 +13,8 @@ it('andamento gravado tira a própria prévia e deixa a de outra resposta', () =
   const update = said('**Publicado.** Agora vou rodar os testes.', true);
   expect(recordsPreview(update, 'Publicado. Agora vou')).toBe(true);
   expect(recordsPreview(update, 'O resultado final é este aqui')).toBe(false);
+  expect(recordsPreview(update, 'Publi')).toBe(false);
+  expect(recordsPreview(said('- Publicado.', true), 'Publicado.')).toBe(true);
   expect(recordsPreview(update, '')).toBe(false);
   expect(recordsPreview(said('Publicado.'), 'Publicado.')).toBe(false);
 });
