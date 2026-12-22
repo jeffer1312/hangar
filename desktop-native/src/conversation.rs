@@ -53,7 +53,7 @@ impl View {
         self
     }
 
-    /// `[coord-interno]` fica oculto mesmo sem a Nova coordenação: a conferência automática do servidor também o usa.
+    /// `[coord-interno]` fica oculto mesmo sem a Nova coordenação: conversa gravada com a antiga conferência automática também o traz.
     pub fn with_internal_replies(mut self, show_internal: bool) -> Self {
         self.show_internal = show_internal;
         self
@@ -85,7 +85,7 @@ pub const COORD_CHILD_CHANNEL: &str = "filha";
 pub const COORD_CHILD_DIRECT_CHANNEL: &str = "filha-recado";
 pub const COORD_INTERNAL_PREFIX: &str = "[coord-interno]";
 pub const COORD_UPDATE_PREFIX: &str = "[coord-update]";
-/// Remetente da conferência automática (`[painel: parada]`): é do servidor para a sessão, e o dono não tem o que fazer com ela.
+/// Remetente da antiga conferência automática (`[painel: parada]`), que as conversas gravadas ainda trazem.
 const STOP_CHECK_PANEL: &str = "parada";
 
 /// `true` quando o canal de um `[de: ...]` é de filha ligada (retorno automático ou recado direto).

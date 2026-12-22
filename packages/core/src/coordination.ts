@@ -173,7 +173,7 @@ function isStopCheck(text: string): boolean {
   return peer?.scope === 'panel' && peer.from === 'parada';
 }
 
-/** A conferência automática e a resposta `[coord-interno]` ficam ocultas mesmo sem a Nova coordenação. */
+/** A antiga conferência automática, ainda nas conversas gravadas, e a resposta `[coord-interno]` ficam ocultas mesmo sem a Nova coordenação. */
 export function isHiddenInternalMessage(ev: Pick<ChatEvent, 'kind' | 'text' | 'progress_update'>): boolean {
   if (typeof ev.text !== 'string') return false;
   return ev.kind === 'user_msg' ? isStopCheck(ev.text) : isAgentSpeech(ev) && isInternalCoordReply(ev.text);

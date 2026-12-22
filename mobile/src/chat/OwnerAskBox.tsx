@@ -19,12 +19,17 @@ export const OwnerAskBox = memo(function OwnerAskBox({ serverId, name, disabled,
   serverId: string;
   name: string;
   disabled: boolean;
-  onReply: (text: string) => void;
+  /** Devolve se a resposta saiu. */
+  onReply: (text: string) => Promise<boolean>;
 }) {
   const { theme } = useUnistyles();
   const ask = useSessions((s) => ownerAskOf(s, serverId, name));
   const [dismissing, setDismissing] = useState(false);
+  // O pedido só sai da lista na rodada seguinte: até lá um segundo toque mandaria outra resposta.
+  const [answeredAt, setAnsweredAt] = useState<number | null>(null);
   if (!ask) return null;
+  const blocked = disabled || answeredAt === ask.at;
+  const answer = (reply: string) => void onReply(reply).then((sent) => { if (sent) setAnsweredAt(ask.at); });
   const replies = ask.replies ?? [];
   const dismiss = () => {
     const server = useServers.getState().servers.find((s) => s.id === serverId);
@@ -51,8 +56,8 @@ export const OwnerAskBox = memo(function OwnerAskBox({ serverId, name, disabled,
         {replies.map((reply, i) => {
           const primary = i === replies.length - 1;
           return (
-            <Pressable key={reply} onPress={() => onReply(reply)} disabled={disabled} accessibilityRole="button" accessibilityState={{ disabled }}
-              style={({ pressed }) => [styles.reply, primary && styles.primary, pressed && (primary ? styles.primaryPressed : styles.pressed), disabled && styles.off]}>
+            <Pressable key={reply} onPress={() => answer(reply)} disabled={blocked} accessibilityRole="button" accessibilityState={{ disabled: blocked }}
+              style={({ pressed }) => [styles.reply, primary && styles.primary, pressed && (primary ? styles.primaryPressed : styles.pressed), blocked && styles.off]}>
               <Text style={[styles.replyText, primary && styles.primaryText]}>{reply}</Text>
             </Pressable>
           );

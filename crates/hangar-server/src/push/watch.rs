@@ -99,11 +99,6 @@ pub(crate) fn suppress_finished(name: &str) {
     map.insert(name.to_owned(), now);
 }
 
-/// O mesmo de `take_suppressed_finished`, sem consumir a marca.
-fn finish_suppressed(name: &str, started: f64) -> bool {
-    suppressed_finished().lock().unwrap_or_else(|e| e.into_inner()).get(name).is_some_and(|at| *at >= started)
-}
-
 /// `true` quando o aviso `Scheduled` aconteceu durante ou após o início desta série (`started`),
 /// consumindo a marca; se a série atual começou depois do aviso, descarta a marca antiga e devolve `false`.
 pub(super) fn take_suppressed_finished(name: &str, started: f64) -> bool {
@@ -352,12 +347,12 @@ pub fn undelivered(claude: &Path, name: &str) -> bool {
 
 /// Fim de turno que espera a escolha do dono. No Claude decide só o transcript lido agora (`scanned`: a resposta crua ainda
 /// sem pedido depois), porque a linha pode ser de antes da resposta do dono; nos outros, a marca da lista. `orq`: os grupos
-/// de `list::reply::orq_groups`.
+/// de `list::reply::orq_groups`. Com pedido aberto não há aviso das letras: ele não notifica.
 pub fn awaits_choice(row: &hangar_api::session::SessionRow, scanned: Option<Option<&str>>, orq: &[String]) -> bool {
     match scanned {
         Some(reply) => reply.is_some_and(|text| {
             !hangar_delegation::coord_marker::is_coord_only_reply(text) && hangar_api::lettered::awaits_reply(text)
-        }) && crate::list::reply::may_await(row, orq),
+        }) && row.owner_ask.is_none() && crate::list::reply::may_await(row, orq),
         None => crate::list::reply::awaits_letters(row),
     }
 }
@@ -523,12 +518,6 @@ impl Watch {
         if crate::coordination_beta::enabled(&self.st)
             && settled_reply.is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)
         {
-            // A resposta à conferência encerra a parada que ela segurava; com trabalho de fundo, a série segue.
-            if let Some(row) = &row && source.settle_check(row).await && !open {
-                // De volta ao trabalho durante a gravação, a série é da parada seguinte.
-                if source.marker(&sid).is_some_and(|(state, ts)| state == "idle" && ts == idle_ts) { source.consume(&sid, started); }
-                return;
-            }
             {
                 let mut m = self.memory.lock().unwrap_or_else(|e| e.into_inner());
                 if m.started.get(&sid) != Some(&started) { return; }
@@ -548,13 +537,9 @@ impl Watch {
         let raw = scanned.then(|| reply.as_deref().filter(|_| !answered));
         let choice = row.as_ref().is_some_and(|row| turn_notices(&row.provider) && awaits_choice(row, raw, &orq));
         // Monitor ou build em segundo plano segura o "Terminou", nunca o pedido ao dono.
-        let hold = match &row { Some(row) => source.holds_finish(row, started, choice).await, None => finished::Hold::No };
-        // A leitura da parada pode levar segundos: se a sessão voltou a trabalhar, a série segue para a parada seguinte.
+        if open && !choice { return; }
+        // A leitura da conversa pode demorar: se a sessão voltou a trabalhar, a série segue para a parada seguinte.
         if !source.marker(&sid).is_some_and(|(state, ts)| state == "idle" && ts == idle_ts) { return; }
-        if open && !(choice && hold == finished::Hold::No) {
-            if let (finished::Hold::Check(reply), Some(row)) = (hold, &row) { source.schedule_check(row, reply, false).await; }
-            return;
-        }
         // Sem espera entre a conferência do marcador e a retirada da série.
         let suppressed = {
             let mut m = self.memory.lock().unwrap_or_else(|e| e.into_inner());
@@ -563,14 +548,13 @@ impl Watch {
             m.coord_suppressed.remove(&sid)
         };
         self.persist();
-        let bypass_min = match &row { Some(row) => source.take_carried(row).await, None => false } || suppressed;
+        let bypass_min = suppressed;
         let Some(row) = row else {
             tracing::warn!(code = "push_finished_row_missing", "terminou: sessão fora da lista; aviso não saiu");
             return;
         };
         if !turn_notices(&row.provider) { return; }
         // Resposta que termina em opções com letras espera o dono: vai como "aguardando", sem o tempo mínimo do "terminou".
-        if hold == finished::Hold::Silent { return; }
         if choice {
             source.awaiting(&row.name, summary(reply.as_deref().or(row.last_reply.as_deref())));
             return;
@@ -586,7 +570,6 @@ impl Watch {
         };
         crate::orchestration::codec::discard(enabled);
         crate::orchestration::codec::discard(minimum);
-        if let finished::Hold::Check(reply) = hold && source.schedule_check(&row, reply, allowed == Ok(true)).await { return; }
         match allowed {
             Ok(true) => {}, Ok(false) => return,
             Err(code) => {source.failure(&sid, code); return;}
@@ -740,7 +723,6 @@ pub fn start(st: Arc<AppState>) -> Vec<tokio::task::JoinHandle<()>> {
     let memory_path = Memory::path(&st.accounts.env.home);
     let w = Arc::new(Watch { #[cfg(test)] finish_source: None, sender, config, frozen, memory: Mutex::new(Memory::load(&memory_path)),
         memory_path, saved: Mutex::default(), hooks: Mutex::new(HookStates::default()), st });
-    crate::owner_ask::resume(&w.st);
     vec![tokio::spawn(w.clone().transitions()), tokio::spawn(w.sweep())]
 }
 

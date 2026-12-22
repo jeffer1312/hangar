@@ -208,7 +208,8 @@ hangar-send --tasks [list|create|update|enable|disable|delete|run] ...
 hangar-send --avisar [--kind needs_you|done|resolved] ["<motivo>"]
                                  pedido ao dono (reserva da tool notify_owner), sem notificação:
                                  needs_you marca a sessão e mostra o pedido inteiro, com as opções, junto do
-                                 campo de mensagem até ele responder ou dispensar; done diz que tudo terminou;
+                                 campo de mensagem até ele escrever qualquer mensagem ou dispensar (não reabra
+                                 pedido que ele deixou para trás); done diz que tudo terminou;
                                  resolved fecha o pedido aberto. Sem --kind, revela ESTA sessão oculta e
                                  avisa o celular.
                                  A resposta traz owner_view: here (ele está nesta conversa), elsewhere ou away.

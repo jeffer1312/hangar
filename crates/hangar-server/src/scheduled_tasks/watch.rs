@@ -564,7 +564,10 @@ struct NotifyOwnerBody {
 
 /// `None` quando a sugestão não cabe num botão: cortada, ela diria outra coisa.
 fn clean_replies(raw: &[String]) -> Option<Vec<String>> {
-    let replies: Vec<String> = raw.iter().map(|reply| reply.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|reply| !reply.is_empty()).collect();
+    let mut replies: Vec<String> = Vec::new();
+    for reply in raw.iter().map(|reply| reply.split_whitespace().collect::<Vec<_>>().join(" ")) {
+        if !reply.is_empty() && !replies.contains(&reply) { replies.push(reply); }
+    }
     (replies.len() <= REPLIES_MAX && replies.iter().all(|reply| reply.chars().count() <= REPLY_MAX_CHARS)).then_some(replies)
 }
 

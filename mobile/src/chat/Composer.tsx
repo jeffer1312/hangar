@@ -772,14 +772,21 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   }, [serverId, name, firstInputId, draft, chat, persistText, deliveryTiming, sendToPair, pairPeers]);
 
   // Só a resposta pronta sai: o rascunho e os anexos do campo ficam onde estão.
-  const answerOwnerAsk = useCallback((reply: string) => {
-    if (sendingRef.current || isSubmitting(origin.serverId, origin.name)) return;
+  const answerOwnerAsk = useCallback(async (reply: string): Promise<boolean> => {
+    if (sendingRef.current || isSubmitting(origin.serverId, origin.name)) return false;
     sendingRef.current = true;
     setSending(true);
-    void sendText(reply, undefined, true)
-      .then(() => setError(''))
-      .catch((e: unknown) => setError(e instanceof Error ? e.message : m.composer_falha_envio()))
-      .finally(() => { sendingRef.current = false; setSending(false); });
+    try {
+      await sendText(reply, undefined, true);
+      setError('');
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : m.composer_falha_envio());
+      return false;
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
   }, [sendText, origin]);
 
   const handleSend = useCallback(async (voiceReady = false) => {

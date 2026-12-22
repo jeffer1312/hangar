@@ -24,6 +24,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.row.owner_ask = { reason: 'Posso encerrar os dois?', at: 1, replies: ['Não encerra', 'Pode encerrar'] };
   h.dismiss.mockResolvedValue(undefined);
+  h.reply.mockResolvedValue(true);
   host = document.createElement('div');
   document.body.appendChild(host);
   root = createRoot(host);
@@ -37,10 +38,11 @@ const render = (disabled = false) => act(() => root.render(createElement(OwnerAs
 const button = (text: string) => [...host.querySelectorAll<HTMLButtonElement>('button')]
   .find((b) => b.textContent === text || b.getAttribute('aria-label') === text)!;
 
-it('mostra a pergunta e manda a resposta pronta que a pessoa tocou', async () => {
+it('mostra a pergunta e manda uma vez a resposta pronta que a pessoa tocou', async () => {
   render();
   expect(host.textContent).toContain('Posso encerrar os dois?');
   await act(async () => button('Pode encerrar').click());
+  await act(async () => button('Não encerra').click());
   expect(h.reply).toHaveBeenCalledExactlyOnceWith('Pode encerrar');
 });
 

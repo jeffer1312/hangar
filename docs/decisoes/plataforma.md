@@ -10093,33 +10093,29 @@ lista só existia para opções em letras, e com o app aberto o push ficava reti
 em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenhum.
 
 - **`notify_owner` com `kind`.** `needs_you` abre um pedido em `~/.hangar/owner-asks.json`, que fica na linha
-  (`owner_ask`) até o dono responder na sessão (mensagem ou pergunta, não permissão nem menu), ou ela mandar `done` ou `resolved`. Recado de filha não o fecha: era assim
-  que a marca das letras sumia. Repetir com ele aberto só troca o texto e as respostas.
+  (`owner_ask`) até o dono escrever na sessão ou responder a uma pergunta dela (permissão e menu não contam), ou ela mandar `done` ou `resolved`.
+  Recado de filha não o fecha: era assim que a marca das letras sumia. Repetir o mesmo pedido com ele aberto só troca as respostas.
+- **Qualquer mensagem do dono encerra o pedido, mesmo que não o responda**, como já era com as opções em letras. Quem mudou de
+  assunto não quer a pergunta velha de volta: a descrição da tool manda a sessão não reabrir o que ele deixou para trás.
+- **O Hangar não escreve na sessão para saber se ela precisa do dono.** A conferência automática fazia isso e
+  [saiu no mesmo dia](superado.md#conferência-automática-da-sessão-parada-22122026).
 - **O pedido não notifica.** `needs_you` e `done` só mexem na lista e na conversa: nada de push, aviso do sistema ou aviso no app.
   Nasceu notificando, e o dono mandou tirar no primeiro dia: a notificação ficava parada na tela e repetia o que a lista já mostrava.
   Opção de ligar e desligar foi feita e descartada por ele. O "Terminou" do fim do turno e, no celular, a pergunta com cartão seguem avisando
-  pelas preferências; o desktop avisa a pergunta da conversa aberta e as opções em letras de qualquer sessão, como antes. A exceção é a tarefa
-  agendada oculta, que ninguém vê na lista: ela avisa ao se revelar, e o turno que declarou `done` não passa pela conferência.
+  pelas preferências; o desktop avisa a pergunta da conversa aberta e as opções em letras de qualquer sessão, como antes. Com pedido aberto, as letras
+  não avisam: a parada sai só como "Terminou". A exceção é a tarefa
+  agendada oculta, que ninguém vê na lista: ela avisa ao se revelar.
 - **Conversa à vista** (`POST /api/presence/viewing`): cada aparelho conta a sua, ao mudar e a cada 30 s, e some com 75 s de
   silêncio. No nativo e na web exige janela em foco e uso nos últimos 10 min, porque janela aberta não prova que há
   alguém olhando; página ou chat por cima da conversa também a tira de vista. A sessão lê `owner_view` (`here`, `elsewhere`, `away`) no `who_am_i` e no retorno do `notify_owner`.
 - **A pergunta aparece ao entrar na sessão.** Nativo e Expo desenham o pedido dentro da caixa de mensagem: o texto, até três respostas
   prontas (`replies`, 60 caracteres cada) e o X. Antes, o `reason` só saía na lista e no aviso: o dono abria a sessão marcada e achava
-  a mensagem da conferência e `[coord-interno] conferido`, e nenhuma pergunta. A resposta pronta sai sozinha, sem tocar no rascunho.
-- **O X dispensa o pedido** (`DELETE /api/sessions/{name}/notify-owner?at=<hora do pedido>`) e tira a marca em todos os aparelhos. Ele fica gravado como
-  dispensado, senão a conferência da mesma parada o traria de volta; o trabalho que começa depois volta a ser conferido. O `at` evita
+  mensagens internas, e nenhuma pergunta. A resposta pronta sai sozinha, sem tocar no rascunho.
+- **O X dispensa o pedido** (`DELETE /api/sessions/{name}/notify-owner?at=<hora do pedido>`) e tira a marca em todos os aparelhos. O `at` evita
   dispensar um pedido que o dono não viu: outro texto é outro pedido, com outra hora.
 - **O texto do pedido vai até 1.500 caracteres**, e não 240: o corte comia as opções, e o dono respondia sem saber o que escolhia.
 - **`[painel: parada]` e `[coord-interno]` não aparecem na conversa** do nativo e do Expo ("Mostrar tudo na conversa" os mostra).
-- **Conferência da parada, só com a "Nova coordenação" do Beta:** o Hangar suspeita (texto que termina perguntando, ou o Jev com
-  `p >= 0,5`), segura o "Terminou" e, 2 min depois da parada, pergunta à própria sessão. Quem decide é ela. É opt-in porque manda
-  o fim da resposta ao Jev e gasta um turno. O fim do trabalho só é conferido em sessão que recebe recado de filha.
-- **O "Terminou" segurado não se perde.** A conferência fica no mesmo arquivo e é retomada depois de um reinício. A sessão que responde
-  à conferência, tendo declarado algo ou não, o envio que falha e o Beta desligado na espera soltam o aviso, se as preferências do dono o deixariam sair.
-- **Medição, em conversas reais que ficaram fora do repositório.** Suspeita, em 215 respostas separadas do ajuste: 19 de 20 pedidos
-  achados e 3 alarmes falsos em 195, contra 2 de 20 pelas letras. Pergunta à sessão, em 114 casos escolhidos por serem difíceis:
-  64 de 65 pedidos e 5 alarmes falsos em 49, contra 63 de 65 e 14 em 49 só com o Jev. Mudar a instrução do Jev ou a
-  pergunta pede medir de novo.
+  O primeiro só existe em conversa gravada por versão anterior.
 - **Só o dono fecha o pedido, também em sessão compartilhada.** A conversa gravada não diz quem escreveu, e a releitura na parada
   tomava a mensagem do convidado pela resposta do dono. O servidor anota em `owner-asks.json` o que o convidado escreve (texto pelas
   rotas, Enter no terminal, Tab no Codex e Alt+Enter no Pi e no omp, que põem a mensagem na fila, resposta de pergunta e plano do
