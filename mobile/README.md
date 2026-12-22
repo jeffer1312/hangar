@@ -179,8 +179,8 @@ telemetria recebe só `native_crash` com o sinal. Um fatal do JS que termina em 
 relatório só. Vale em binário a partir do `native-8` (`modules/native-crash-report`); o Android não tem.
 
 `npm run typecheck` e `npm test` (em `mobile/`) rodam sob a trava `/tmp/hangar-verificacao.lock`,
-compartilhada com as outras sessões da máquina. No repositório, testes e typecheck só rodam
-quando pedidos; não contorne a trava.
+compartilhada com as outras sessões da máquina. O typecheck roda uma vez, no fim; testes, só
+quando pedidos. Não contorne a trava.
 
 ## Fronteira de manutenção
 
