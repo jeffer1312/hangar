@@ -276,7 +276,7 @@ pub(super) struct Run {
 #[cfg(test)]
 mod tests {
     use super::super::super::memory_dream::RunDetail;
-    use super::{Activity, PlaceList, PlaceRead, Places, Runs, Stats, TeamDrafts, TeamPublished, TeamStatus};
+    use super::{Activity, PlaceList, PlaceRead, Places, Runs, Semantic, Stats, TeamDrafts, TeamPublished, TeamStatus};
     use serde_json::json;
 
     #[test]
