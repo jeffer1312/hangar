@@ -252,7 +252,7 @@ pub(crate) struct Asked(BTreeMap<String, Option<f64>>);
 impl Asked {
     const KEPT_S: f64 = 86_400.0;
 
-    /// O rascunho que cita `draft` está gravado.
+    /// Um rascunho gravado cita, ou citava até agora, os de `draft`.
     pub(crate) fn saved(&mut self, draft: &[String], now: f64) {
         for id in draft {
             if let Some(seen) = self.0.get_mut(id) {
@@ -269,8 +269,11 @@ impl Asked {
         draft
     }
 
-    pub(crate) fn note(&mut self, id: Option<&str>) {
-        self.0.extend(id.map(|id| (id.to_owned(), None)));
+    /// Pedido de novo, o que um rascunho já gravou ganha outro prazo em vez de esperar gravação para sempre.
+    pub(crate) fn note(&mut self, id: Option<&str>, now: f64) {
+        if let Some(id) = id {
+            self.0.entry(id.to_owned()).and_modify(|seen| *seen = seen.map(|_| now)).or_insert(None);
+        }
     }
 }
 
@@ -491,7 +494,7 @@ mod tests {
         let mut ask = |model: &str, draft: &[&String], now: f64| {
             let keep = asked.kept(draft.iter().map(|id| (*id).clone()).collect(), now);
             let made = variant(dir.path(), &file, &keep, &change(model, None, None, None)).unwrap();
-            asked.note(made["id"].as_str());
+            asked.note(made["id"].as_str(), now);
             made["id"].as_str().unwrap().to_owned()
         };
         let ids = || Competitor::load_all(&file).unwrap().into_iter().map(|c| c.id).collect::<Vec<_>>();
@@ -502,6 +505,21 @@ mod tests {
         assert_eq!(ids(), [first, second.clone(), third.clone(), fourth.clone()], "o que o rascunho largou agora fica");
         let fifth = ask("m5", &[&third], 10.0 + Asked::KEPT_S);
         assert_eq!(ids(), [second, third, fourth, fifth]);
+    }
+
+    /// O prazo conta de quando o rascunho largou o competidor, e pedir de novo o que ele já gravou só o renova.
+    #[test]
+    fn the_day_counts_from_when_the_draft_left_the_variant() {
+        let (mut asked, x) = (Asked::default(), vec!["x".to_owned()]);
+        let day = Asked::KEPT_S;
+        asked.note(Some("x"), 0.0);
+        assert_eq!(asked.kept(Vec::new(), 9.0 * day), x, "nenhum rascunho o gravou");
+        asked.saved(&x, 10.0 * day);
+        asked.saved(&x, 15.0 * day);
+        assert_eq!(asked.kept(Vec::new(), 15.5 * day), x);
+        asked.note(Some("x"), 15.5 * day);
+        assert_eq!(asked.kept(Vec::new(), 16.4 * day), x);
+        assert!(asked.kept(Vec::new(), 16.5 * day).is_empty());
     }
 
     /// A troca acha o competidor igual que já está no arquivo, com a velocidade e o motor do trocado.

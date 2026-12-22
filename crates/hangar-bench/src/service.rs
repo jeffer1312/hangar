@@ -22,7 +22,7 @@ use crate::newrun::{self, EstimateRequest};
 use crate::record::{self, RunLock};
 use crate::report;
 use crate::roster::{self, NewCompetitor, RosterError, VariantRequest};
-use crate::runner::{self, Plan, Summary, Timing};
+use crate::runner::{self, CapStop, Plan, Summary, Timing};
 use crate::standby::{Control, Lifted, Paused};
 use crate::start::{self, Allocated, NewRun, Resumed, Selection, Setup};
 use crate::suite::Category;
@@ -75,6 +75,24 @@ pub(crate) struct LostCost {
     pub usd: Option<f64>,
     /// `transcript` (lido da conversa), `estimate` (sem conversa legível, o previsto) ou `unknown`.
     pub source: String,
+    /// `usd` é só a parte que se leu.
+    #[serde(default)]
+    pub partial: bool,
+}
+
+impl LostCost {
+    pub(crate) const fn unpriced(&self) -> bool {
+        self.usd.is_none() || self.partial
+    }
+
+    /// Sem o valor inteiro, conta o previsto, nunca menos do que já se leu.
+    fn assume(&mut self, forecast: Option<f64>) {
+        if let Some(forecast) = forecast {
+            self.usd = Some(self.usd.map_or(forecast, |known| known.max(forecast)));
+            self.source = "estimate".to_owned();
+            self.partial = false;
+        }
+    }
 }
 
 /// `runs/<id>/service.json`: o que o servidor sabe da rodada além do que ela grava.
@@ -96,6 +114,12 @@ pub(crate) struct RunState {
     /// Parou pelo teto: Continuar pede um teto maior.
     #[serde(default)]
     pub capped: bool,
+    /// O Continuar veio com limite novo: aceita os gastos sem valor que a retomada encontrar.
+    #[serde(default)]
+    pub accepts_unpriced: bool,
+    /// Quantos gastos sem valor já foram aceitos; um a mais para a fila de novo.
+    #[serde(default)]
+    pub accepted_unpriced: usize,
     #[serde(default)]
     pub paused: Vec<Paused>,
     #[serde(default)]
@@ -187,7 +211,7 @@ fn unfinished_reason(root: &Path, run_id: &str, paused: &[Paused], missing: usiz
 
 /// O que a rodada precisa do servidor, sem o tipo do driver: a tarefa roda com o HTTP, o de demonstração ou o dos testes.
 /// Antes de abrir cada execução: com um motivo, a fila para.
-pub(crate) type Cap = Box<dyn FnMut() -> Fut<Option<String>> + Send>;
+pub(crate) type Cap = Box<dyn FnMut() -> Fut<Option<CapStop>> + Send>;
 
 /// O [`cap_reached`] de cada pergunta, lido fora do laço do servidor. `extra`: tentativas cortadas que o
 /// `service.json` ainda não tem (a retomada pelo terminal não o grava).
@@ -738,16 +762,12 @@ impl Service {
             return Err(ServiceError::Finished);
         }
         if let Some(max) = max_usd {
-            let (root, id, lost, pricing) = (self.root.clone(), run_id.to_owned(), saved.as_ref().map(|saved| saved.lost.clone()).unwrap_or_default(), self.pricing());
-            let accept = tokio::task::spawn_blocking(move || has_unpriced(&root, &id, lost, &pricing))
-                .await
-                .unwrap_or_else(|error| Err(error.to_string()))
-                .map_err(ServiceError::Io)?;
-            set_max_usd(&self.root, run_id, max, accept).map_err(ServiceError::Io)?;
+            set_max_usd(&self.root, run_id, max).map_err(ServiceError::Io)?;
         }
         let mut state = saved.unwrap_or_default();
         // Continuar tenta todos de novo; o pausado que ainda não inicia volta a pausar.
         state.paused.clear();
+        state.accepts_unpriced = max_usd.is_some();
         self.relaunch(run_id, state).await
     }
 
@@ -1060,8 +1080,8 @@ impl Service {
                     (Phase::Stopped, left_open, false)
                 } else if summary.interrupted {
                     (Phase::Interrupted, Some("a rodada foi interrompida".to_owned()), false)
-                } else if let Some(reason) = summary.capped {
-                    (Phase::Interrupted, Some([Some(reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), true)
+                } else if let Some(stop) = summary.capped {
+                    (Phase::Interrupted, Some([Some(stop.reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), stop.raisable)
                 } else if missing == Ok(0) {
                     (Phase::Done, left_open, false)
                 } else {
@@ -1078,7 +1098,10 @@ impl Service {
     /// O erro volta com `true` quando é o teto que barra: Continuar pede um maior.
     async fn budget(&self, run_id: &str, resumed: Resumed) -> Result<(Arc<Plan>, RunLock, BTreeSet<String>), (String, bool)> {
         let Resumed { plan, lock, skip, .. } = resumed;
-        let state = self.account_lost(run_id, plan.clone()).await.map_err(|error| (error, false))?;
+        let mut state = self.account_lost(run_id, plan.clone()).await.map_err(|error| (error, false))?;
+        if state.accepts_unpriced {
+            state = self.accept_unpriced(run_id, state.lost).await.map_err(|error| (error, false))?;
+        }
         let (root, id, checked, pricing) = (self.root.clone(), run_id.to_owned(), plan.clone(), self.pricing());
         let (refusal, skip) = tokio::task::spawn_blocking(move || (over_budget(&root, &id, &checked, &state, &skip, &pricing), skip))
             .await
@@ -1097,6 +1120,17 @@ impl Service {
         let _gate = self.gate.lock().await;
         let mut state = load_state(&self.root, run_id)?.unwrap_or_default();
         merge_lost(&mut state.lost, found);
+        write_state(&self.root, run_id, &state)?;
+        Ok(state)
+    }
+
+    /// Aceita os gastos sem valor que a rodada tem agora, já com os das tentativas cortadas em `lost`.
+    async fn accept_unpriced(&self, run_id: &str, lost: Vec<LostCost>) -> Result<RunState, String> {
+        let (root, id, pricing) = (self.root.clone(), run_id.to_owned(), self.pricing());
+        let (_, unpriced) = tokio::task::spawn_blocking(move || spent(&root, &id, &lost, &pricing)).await.map_err(|error| error.to_string())??;
+        let _gate = self.gate.lock().await;
+        let mut state = load_state(&self.root, run_id)?.unwrap_or_default();
+        (state.accepts_unpriced, state.accepted_unpriced) = (false, unpriced);
         write_state(&self.root, run_id, &state)?;
         Ok(state)
     }
@@ -1236,10 +1270,10 @@ impl Service {
     pub fn variant(&self, request: &VariantRequest) -> Result<Value, ServiceError> {
         let file = newrun::competitors_file(&self.root, request.file.as_deref());
         let found = {
-            let mut asked = locked(&self.roster);
-            let keep = asked.kept(self.drafts.competitors(), record::now_ts());
+            let (mut asked, now) = (locked(&self.roster), record::now_ts());
+            let keep = asked.kept(self.drafts.competitors(), now);
             let found = roster::variant(&self.root, &file, &keep, request).map_err(ServiceError::from)?;
-            asked.note(found["id"].as_str());
+            asked.note(found["id"].as_str(), now);
             found
         };
         self.note_available();
@@ -1322,9 +1356,11 @@ impl Service {
         self.fresh_draft()?;
         let put = {
             let mut asked = locked(&self.roster);
+            let mut cited = self.drafts.competitors();
             let put = self.drafts.put(update);
             if put.is_ok() {
-                asked.saved(&self.drafts.competitors(), record::now_ts());
+                cited.extend(self.drafts.competitors());
+                asked.saved(&cited, record::now_ts());
             }
             put
         };
@@ -1533,9 +1569,9 @@ fn merge_lost(into: &mut Vec<LostCost>, found: impl IntoIterator<Item = LostCost
 /// `lost` mais as partidas que falharam com uso e que ele ainda não tem: durante a rodada elas só estão nos eventos.
 pub(crate) fn with_failed_starts(mut lost: Vec<LostCost>, events: &BTreeMap<String, view::ExecEvents>) -> Vec<LostCost> {
     merge_lost(&mut lost, events.iter().flat_map(|(exec_id, found)| {
-        found.failed_starts.iter().map(|(opened_ts, usd)| {
-            let source = if usd.is_some() { "transcript" } else { "unknown" };
-            LostCost { exec_id: exec_id.clone(), opened_ts: *opened_ts, usd: *usd, source: source.to_owned() }
+        found.failed_starts.iter().map(|failed| {
+            let source = if failed.usd.is_some() { "transcript" } else { "unknown" };
+            LostCost { exec_id: exec_id.clone(), opened_ts: failed.opened_ts, usd: failed.usd, source: source.to_owned(), partial: failed.partial }
         })
     }));
     lost
@@ -1555,23 +1591,23 @@ fn lost_attempts(root: &Path, run_id: &str, plan: &Plan, known: &[LostCost]) -> 
     let mut out = Vec::new();
     for exec in runner::plan_execs(plan) {
         let Some(found) = events.get(&exec.id) else { continue };
-        for (opened_ts, transcript, at_start) in found.unrecorded() {
+        for (opened_ts, transcript, failed) in found.unrecorded() {
             if known.iter().any(|lost| lost.exec_id == exec.id && lost.opened_ts.total_cmp(&opened_ts).is_eq()) {
                 continue;
             }
             let competitor = &plan.competitors[exec.competitor];
-            let read = at_start.or_else(|| {
-                let path = Path::new(transcript?);
+            // A conversa com linha cortada daria de novo só a parte que se leu, com cara de inteira.
+            let partial = failed.is_some_and(|failed| failed.partial);
+            let usd = failed.and_then(|failed| failed.usd).or_else(|| {
+                let path = Path::new(transcript.filter(|_| !partial)?);
                 usage::read(competitor.harness, path, competitor.engine.is_some(), &plan.pricing).ok()?.cost.usd
             });
-            let (usd, source) = match read {
-                Some(usd) => (Some(usd), "transcript"),
-                None => match estimated(plan, &exec, &history) {
-                    Some(usd) => (Some(usd), "estimate"),
-                    None => (None, "unknown"),
-                },
-            };
-            out.push(LostCost { exec_id: exec.id.clone(), opened_ts, usd, source: source.to_owned() });
+            let source = if usd.is_some() { "transcript" } else { "unknown" };
+            let mut lost = LostCost { exec_id: exec.id.clone(), opened_ts, usd, source: source.to_owned(), partial };
+            if lost.unpriced() {
+                lost.assume(estimated(plan, &exec, &history));
+            }
+            out.push(lost);
         }
     }
     out
@@ -1583,7 +1619,7 @@ fn spent(root: &Path, run_id: &str, lost: &[LostCost], pricing: &Pricing) -> Res
     let costs: Vec<report::ExecCost> = execs.iter().map(|exec| report::exec_cost(exec, pricing)).collect();
     let recorded: f64 = costs.iter().filter_map(|cost| cost.usd).sum();
     let unpriced = costs.iter().filter(|cost| cost.unpriced()).count()
-        + lost.iter().filter(|lost| lost.usd.is_none()).count();
+        + lost.iter().filter(|lost| lost.unpriced()).count();
     Ok((recorded + lost.iter().filter_map(|lost| lost.usd).sum::<f64>(), unpriced))
 }
 
@@ -1593,8 +1629,8 @@ fn estimated(plan: &Plan, exec: &runner::Exec, history: &[estimate::Past]) -> Op
     estimate::estimate(&pair, history, &plan.pricing, 1).lines.first().and_then(|line| line.usd)
 }
 
-fn unread_spend(error: &str) -> String {
-    format!("o gasto da rodada não leu ({error}); com teto, nenhuma execução nova abre")
+fn unread_spend(error: &str) -> CapStop {
+    CapStop { reason: format!("o gasto da rodada não leu ({error}); com teto, nenhuma execução nova abre"), raisable: false }
 }
 
 /// O que o Continuar com teto novo aceita: quem decide já viu que parte do gasto não tem valor.
@@ -1602,43 +1638,40 @@ const ACCEPTS_UNPRICED: &str = "Continuar com um limite novo aceita o gasto sem 
 
 /// Durante a rodada, antes de abrir cada execução: o motivo de parar a fila quando o gasto já chegou ao teto ou não dá
 /// para conferir. A partida que falhou sem valor conta pelo `forecast` dela, como na retomada.
-pub(crate) fn cap_reached(root: &Path, run_id: &str, pricing: &Pricing, extra: &[LostCost], forecast: impl Fn(&str) -> Option<f64>) -> Option<String> {
+pub(crate) fn cap_reached(root: &Path, run_id: &str, pricing: &Pricing, extra: &[LostCost], forecast: impl Fn(&str) -> Option<f64>) -> Option<CapStop> {
     let run = match view::read_run(root, run_id) {
         Ok(run) => run,
         Err(error) => return Some(unread_spend(&error)),
     };
     let max = run["estimate"]["max_usd"].as_f64()?;
-    let accepted = run["estimate"]["allow_unestimated"].as_bool().unwrap_or(false);
-    let mut lost = read_state(root, run_id).map(|state| state.lost).unwrap_or_default();
+    let state = read_state(root, run_id).unwrap_or_default();
+    let refuses = |unpriced: usize| unpriced > state.accepted_unpriced && !run["estimate"]["allow_unestimated"].as_bool().unwrap_or(false);
+    let mut lost = state.lost;
     merge_lost(&mut lost, extra.iter().cloned());
     let mut lost = with_failed_starts(lost, &view::read_exec_events(&view::run_dir(root, run_id).join("events.jsonl")));
-    for lost in lost.iter_mut().filter(|lost| lost.usd.is_none()) {
-        lost.usd = forecast(&lost.exec_id);
+    for lost in lost.iter_mut().filter(|lost| lost.unpriced()) {
+        let forecast = forecast(&lost.exec_id);
+        lost.assume(forecast);
     }
+    let raisable = |reason: String| Some(CapStop { reason, raisable: true });
     match spent(root, run_id, &lost, pricing) {
-        Ok((spent, _)) if spent >= max => Some(format!("teto de {} atingido ({} gastos até aqui)", report::usd(max), report::usd(spent))),
-        Ok((_, unpriced)) if unpriced > 0 && !accepted => {
-            Some(format!("{unpriced} execução(ões) gastaram sem valor em US$ e o teto de {} não confere; {ACCEPTS_UNPRICED}", report::usd(max)))
+        Ok((spent, unpriced)) if spent >= max => {
+            let more = if refuses(unpriced) { format!(", mais {unpriced} execução(ões) sem valor em US$; {ACCEPTS_UNPRICED}") } else { String::new() };
+            raisable(format!("teto de {} atingido ({} gastos até aqui){more}", report::usd(max), report::usd(spent)))
+        }
+        Ok((_, unpriced)) if refuses(unpriced) => {
+            raisable(format!("{unpriced} execução(ões) gastaram sem valor em US$ e o teto de {} não confere; {ACCEPTS_UNPRICED}", report::usd(max)))
         }
         Ok(_) => None,
         Err(error) => Some(unread_spend(&error)),
     }
 }
 
-/// Já houve gasto sem valor em US$ na rodada.
-fn has_unpriced(root: &Path, run_id: &str, lost: Vec<LostCost>, pricing: &Pricing) -> Result<bool, String> {
-    let lost = with_failed_starts(lost, &view::read_exec_events(&view::run_dir(root, run_id).join("events.jsonl")));
-    spent(root, run_id, &lost, pricing).map(|(_, unpriced)| unpriced > 0)
-}
-
-/// O teto novo do Continuar, no `run.json` que a retomada e o runner leem; `accept` aceita o gasto sem valor.
-fn set_max_usd(root: &Path, run_id: &str, max: f64, accept: bool) -> Result<(), String> {
+/// O teto novo do Continuar, no `run.json` que a retomada e o runner leem.
+fn set_max_usd(root: &Path, run_id: &str, max: f64) -> Result<(), String> {
     let path = view::run_dir(root, run_id).join("run.json");
     let mut run = record::read_run_value(&path)?;
     run["estimate"]["max_usd"] = json!(max);
-    if accept {
-        run["estimate"]["allow_unestimated"] = json!(true);
-    }
     let bytes = serde_json::to_vec_pretty(&run).map_err(|error| error.to_string())?;
     hangar_core::fs::atomic_write(&path, &bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
@@ -1671,6 +1704,8 @@ fn over_budget(root: &Path, run_id: &str, plan: &Plan, state: &RunState, skip: &
         .map(|exec| (plan.cases[exec.case].id.clone(), plan.competitors[exec.competitor].clone()))
         .collect();
     let forecast = estimate::estimate(&remaining, &estimate::load_history(root, Some(run_id)), pricing, 1);
+    // Os que um Continuar com limite novo já aceitou não barram de novo.
+    let unpriced = unpriced.saturating_sub(state.accepted_unpriced);
     let unestimated = unpriced + forecast.unestimated;
     if unestimated > 0 && !run["estimate"]["allow_unestimated"].as_bool().unwrap_or(false) {
         return Some((
@@ -1927,9 +1962,9 @@ mod tests {
         let pricing = Pricing::load(&root.join("pricing"));
         let none = |_: &str| None;
         assert_eq!(cap_reached(root, "r", &pricing, &[], none), None);
-        let cut = LostCost { exec_id: "A__c".into(), opened_ts: 5.0, usd: Some(1.5), source: "transcript".into() };
-        assert!(cap_reached(root, "r", &pricing, std::slice::from_ref(&cut), none).is_some_and(|reason| reason.contains("teto")));
-        set_max_usd(root, "r", 2.0, false).unwrap();
+        let cut = LostCost { exec_id: "A__c".into(), opened_ts: 5.0, usd: Some(1.5), source: "transcript".into(), partial: false };
+        assert!(cap_reached(root, "r", &pricing, std::slice::from_ref(&cut), none).is_some_and(|stop| stop.raisable && stop.reason.contains("teto")));
+        set_max_usd(root, "r", 2.0).unwrap();
         write_state(root, "r", &RunState { lost: vec![cut.clone()], ..RunState::default() }).unwrap();
         assert_eq!(cap_reached(root, "r", &pricing, &[cut], none), None, "a tentativa que o service.json já tem não conta de novo");
         let events = [
@@ -1937,15 +1972,18 @@ mod tests {
             json!({"event": "start_failed", "exec_id": "B__c", "ts": 7.0, "error": "x", "spent": true, "usd": 0.6}),
         ];
         std::fs::write(run_dir.join("events.jsonl"), events.each_ref().map(ToString::to_string).join("\n")).unwrap();
-        assert!(cap_reached(root, "r", &pricing, &[], none).is_some_and(|reason| reason.contains("teto")), "a partida que falhou com uso conta já na rodada");
+        assert!(cap_reached(root, "r", &pricing, &[], none).is_some_and(|stop| stop.reason.contains("teto")), "a partida que falhou com uso conta já na rodada");
 
         let unpriced = json!({"event": "start_failed", "exec_id": "B__c", "ts": 7.0, "error": "x", "spent": true, "usd": null});
         std::fs::write(run_dir.join("events.jsonl"), [&events[0], &unpriced].map(ToString::to_string).join("\n")).unwrap();
         assert_eq!(cap_reached(root, "r", &pricing, &[], |_| Some(0.1)), None, "com previsão, a partida sem valor conta por ela");
-        assert!(cap_reached(root, "r", &pricing, &[], none).is_some_and(|reason| reason.contains("sem valor")), "sem previsão, a fila para");
-        assert_eq!(has_unpriced(root, "r", Vec::new(), &pricing), Ok(true));
-        set_max_usd(root, "r", 2.0, true).unwrap();
-        assert_eq!(cap_reached(root, "r", &pricing, &[], none), None, "o limite novo do Continuar aceita o gasto sem valor");
+        assert!(cap_reached(root, "r", &pricing, &[], none).is_some_and(|stop| stop.raisable && stop.reason.contains("sem valor")), "sem previsão, a fila para");
+        write_state(root, "r", &RunState { accepted_unpriced: 1, ..RunState::default() }).unwrap();
+        assert_eq!(cap_reached(root, "r", &pricing, &[], none), None, "o já aceito não para de novo");
+        let other = LostCost { exec_id: "C__c".into(), opened_ts: 8.0, usd: Some(0.1), source: "transcript".into(), partial: true };
+        assert!(cap_reached(root, "r", &pricing, std::slice::from_ref(&other), none).is_some_and(|stop| stop.reason.contains("sem valor")), "um a mais para");
+        let known = LostCost { usd: Some(3.0), ..other };
+        assert!(cap_reached(root, "r", &pricing, &[known], |_| Some(0.1)).is_some_and(|stop| stop.reason.contains("atingido")), "a previsão não baixa o que se leu");
     }
 
     /// Outro aparelho gravou o rascunho sem o competidor que este ainda mostra: a troca seguinte não o apaga, nem o que
@@ -2533,11 +2571,13 @@ mod tests {
         assert_eq!(bed.opened(), opened, "nada reabriu");
         assert_eq!(read_state(&bed.root(), &run_id).unwrap().lost[0].source, "unknown");
 
-        run["estimate"]["allow_unestimated"] = json!(true);
-        std::fs::write(&run_file, run.to_string()).unwrap();
-        next.resume(&run_id, None).await.unwrap();
+        assert!(read_state(&bed.root(), &run_id).unwrap().capped, "a tela pede o limite novo");
+        next.resume(&run_id, Some(1000.0)).await.unwrap();
         finished(&next, &run_id, Phase::Done).await;
+        let state = read_state(&bed.root(), &run_id).unwrap();
+        assert_eq!((state.accepts_unpriced, state.accepted_unpriced), (false, 1), "aceitou só o que já havia");
     }
+
     /// A bancada aparece só para quem já usa: sem nada, não; o rascunho com uma suíte, o arquivo de competidores ou uma
     /// rodada ligam o `available` do evento e do overview.
     #[test]

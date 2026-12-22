@@ -132,18 +132,26 @@ pub(crate) struct ExecEvents {
     pub last_error: Option<String>,
     /// `session_opened` de cada tentativa: `(ts, sessão, transcript)`; o transcript é o último que a tentativa mostrou.
     pub opened: Vec<(f64, String, Option<String>)>,
-    /// As tentativas de `opened` que falharam na partida com uso: `(ts da abertura, US$)`.
-    pub failed_starts: Vec<(f64, Option<f64>)>,
+    /// As tentativas de `opened` que falharam na partida com uso.
+    pub failed_starts: Vec<FailedStart>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FailedStart {
+    pub opened_ts: f64,
+    pub usd: Option<f64>,
+    /// A conversa tinha linha cortada: `usd` é só o que se leu.
+    pub partial: bool,
 }
 
 impl ExecEvents {
-    /// As aberturas fora do registro, cortadas ou com partida que falhou com uso: `(ts, transcript, US$ lido na falha)`.
+    /// As aberturas fora do registro, cortadas ou com partida que falhou com uso: `(ts, transcript, a falha)`.
     /// A última é a do registro, menos quando falhou na partida: a refeita pode ter registrado sem abrir sessão.
-    pub(crate) fn unrecorded(&self) -> impl Iterator<Item = (f64, Option<&str>, Option<f64>)> {
+    pub(crate) fn unrecorded(&self) -> impl Iterator<Item = (f64, Option<&str>, Option<FailedStart>)> {
         let cut = self.opened.len().saturating_sub(usize::from(self.recorded));
         self.opened.iter().enumerate().filter_map(move |(index, (ts, _, transcript))| {
-            let failed = self.failed_starts.iter().find(|(opened, _)| opened.total_cmp(ts).is_eq());
-            (index < cut || failed.is_some()).then(|| (*ts, transcript.as_deref(), failed.and_then(|(_, usd)| *usd)))
+            let failed = self.failed_starts.iter().find(|failed| failed.opened_ts.total_cmp(ts).is_eq()).copied();
+            (index < cut || failed.is_some()).then(|| (*ts, transcript.as_deref(), failed))
         })
     }
 }
@@ -185,7 +193,9 @@ pub(crate) fn read_exec_events(events_file: &Path) -> BTreeMap<String, ExecEvent
             Some("start_failed") => {
                 let opened = entry.opened.last().map(|(opened, ..)| *opened).filter(|opened| entry.since_ts.is_some_and(|since| *opened >= since));
                 match opened {
-                    Some(opened) if event["spent"] == true => entry.failed_starts.push((opened, event["usd"].as_f64())),
+                    Some(opened) if event["spent"] == true => {
+                        entry.failed_starts.push(FailedStart { opened_ts: opened, usd: event["usd"].as_f64(), partial: event["partial"] == true });
+                    }
                     Some(_) => drop(entry.opened.pop()),
                     None => {}
                 }
@@ -304,7 +314,7 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
     let paused: Vec<Paused> = saved.map(|saved| saved.paused.iter().filter(|paused| waits(&paused.competitor)).cloned().collect()).unwrap_or_default();
     let verdict = Some(verdict::verdict(&board, None)).filter(|verdict| verdict.kind != verdict::Kind::None);
     let lost = crate::service::with_failed_starts(saved.map(|saved| saved.lost.clone()).unwrap_or_default(), &events);
-    let cost_partial = lost.iter().any(|lost| lost.usd.is_none()) || records.values().any(|record| report::exec_cost(record, pricing).unpriced());
+    let cost_partial = lost.iter().any(crate::service::LostCost::unpriced) || records.values().any(|record| report::exec_cost(record, pricing).unpriced());
     let lost: f64 = lost.iter().filter_map(|lost| lost.usd).sum();
     let cost: f64 = board.competitors.iter().map(|row| row.cost.total_usd).sum::<f64>() + hidden_cost + lost;
     let summary = RunSummary {
@@ -510,7 +520,7 @@ pub(crate) fn exec_detail(root: &Path, run: &Value, run_id: &str, exec_id: &str,
 
 #[cfg(test)]
 mod tests {
-    use super::{ExecEvents, leaked, read_exec_events, run_ids, token_total};
+    use super::{ExecEvents, FailedStart, leaked, read_exec_events, run_ids, token_total};
     use serde_json::json;
 
     #[test]
@@ -548,7 +558,7 @@ mod tests {
         std::fs::write(&file, lines.join("\n")).unwrap();
         let events = read_exec_events(&file);
         assert_eq!((events["livre"].opened.len(), events["gasta"].opened.len()), (0, 1));
-        assert_eq!((events["livre"].failed_starts.len(), &events["gasta"].failed_starts), (0, &vec![(2.0, Some(0.5))]));
+        assert_eq!((events["livre"].failed_starts.len(), &events["gasta"].failed_starts), (0, &vec![FailedStart { opened_ts: 2.0, usd: Some(0.5), partial: false }]));
         assert_eq!((events["livre"].since_ts, events["gasta"].since_ts), (None, None));
     }
 
@@ -557,10 +567,11 @@ mod tests {
     #[test]
     fn a_billed_failed_start_stays_unrecorded_after_the_retry_records() {
         let opened = |ts: f64| (ts, "s".to_owned(), Some("/t".to_owned()));
-        let failed = ExecEvents { recorded: true, opened: vec![opened(2.0)], failed_starts: vec![(2.0, Some(0.6))], ..ExecEvents::default() };
-        assert_eq!(failed.unrecorded().collect::<Vec<_>>(), [(2.0, Some("/t"), Some(0.6))]);
+        let start = FailedStart { opened_ts: 2.0, usd: Some(0.6), partial: false };
+        let failed = ExecEvents { recorded: true, opened: vec![opened(2.0)], failed_starts: vec![start], ..ExecEvents::default() };
+        assert_eq!(failed.unrecorded().collect::<Vec<_>>(), [(2.0, Some("/t"), Some(start))]);
         let retried = ExecEvents { opened: vec![opened(1.0), opened(2.0), opened(3.0)], ..failed };
-        assert_eq!(retried.unrecorded().collect::<Vec<_>>(), [(1.0, Some("/t"), None), (2.0, Some("/t"), Some(0.6))]);
+        assert_eq!(retried.unrecorded().collect::<Vec<_>>(), [(1.0, Some("/t"), None), (2.0, Some("/t"), Some(start))]);
     }
 
     #[test]

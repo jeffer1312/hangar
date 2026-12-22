@@ -139,9 +139,17 @@ pub(crate) struct Summary {
     /// Eventos que não gravaram em `events.jsonl`.
     pub events_lost: usize,
     /// O teto parou a fila: nenhuma execução nova abriu depois dele, com o motivo.
-    pub capped: Option<String>,
+    pub capped: Option<CapStop>,
     /// Quem não conseguiu iniciar e ainda tem execução esperando.
     pub paused: Vec<Paused>,
+}
+
+/// Por que o teto parou a fila.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CapStop {
+    pub reason: String,
+    /// Continuar com um limite novo resolve; sem isso, o gasto não se leu.
+    pub raisable: bool,
 }
 
 impl Summary {
@@ -402,7 +410,7 @@ pub(crate) async fn run_capped<D: Driver, F>(
     control: &Control,
 ) -> std::io::Result<Summary>
 where
-    F: Future<Output = Option<String>>,
+    F: Future<Output = Option<CapStop>>,
 {
     let events = EventLog::open(&plan.paths.events_file())?;
     let shared = Arc::new(Shared {
@@ -440,9 +448,9 @@ where
             queue.retain(|exec| !board.is_dropped(id_of(exec)));
             let Some(next) = queue.iter().position(|exec| !board.is_paused(id_of(exec))) else { break };
             // O registro de quem acabou de terminar já está em disco: o gasto dele conta para a próxima.
-            if let Some(reason) = cap().await {
-                eprintln!("hangar-server bench: {reason}; nenhuma execução nova abre");
-                summary.capped = Some(reason);
+            if let Some(stop) = cap().await {
+                eprintln!("hangar-server bench: {}; nenhuma execução nova abre", stop.reason);
+                summary.capped = Some(stop);
                 break;
             }
             let Some(exec) = queue.remove(next) else { break };
@@ -1195,17 +1203,17 @@ impl<D: Driver> ExecRun<'_, D> {
         }
     }
 
-    /// O gasto da partida que falhou, que conta no teto e no custo da rodada: se houve uso e quanto custou (nulo sem preço).
-    async fn start_spent(&self) -> (bool, Option<f64>) {
-        let Some(path) = self.record.transcript.clone().map(PathBuf::from) else { return (false, None) };
+    /// O gasto da partida que falhou, que conta no teto e no custo da rodada.
+    async fn start_spent(&self) -> StartSpend {
+        let Some(path) = self.record.transcript.clone().map(PathBuf::from) else { return StartSpend::default() };
         let (harness, engine, pricing) = (self.competitor.harness, self.competitor.engine.is_some(), self.shared.plan.pricing.clone());
         let read = tokio::task::spawn_blocking(move || start_usage(harness, &path, engine, &pricing)).await.unwrap_or_else(|error| Err(std::io::Error::other(error)));
         match read {
             Ok(spent) => spent,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (false, None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => StartSpend::default(),
             Err(error) => {
                 eprintln!("hangar-server bench: {}: o uso da partida que falhou não se leu: {error}", self.exec.id);
-                (true, None)
+                StartSpend { spent: true, ..StartSpend::default() }
             }
         }
     }
@@ -1213,7 +1221,7 @@ impl<D: Driver> ExecRun<'_, D> {
     /// A execução que não iniciou não deixa registro nem pasta: a pasta vazia entraria no placar como registro ilegível.
     async fn give_back(self, reason: String) -> ExecEnd {
         // Antes de apagar a pasta: a conversa do Codex isolado mora dentro dela.
-        let (spent, usd) = self.start_spent().await;
+        let StartSpend { spent, usd, partial } = self.start_spent().await;
         if self.keep_agent_copy {
             locked(&self.shared.returned).insert(self.exec.id.clone());
         } else {
@@ -1225,7 +1233,7 @@ impl<D: Driver> ExecRun<'_, D> {
             }
         }
         // Por último: um evento depois dele abriria outra tentativa na leitura do andamento.
-        self.emit("start_failed", json!({"error": reason, "spent": spent, "usd": usd}));
+        self.emit("start_failed", json!({"error": reason, "spent": spent, "usd": usd, "partial": partial}));
         ExecEnd::NotStarted { reason, requeue: !self.keep_agent_copy }
     }
 
@@ -1297,13 +1305,19 @@ pub(crate) fn harnesses(competitors: &[Competitor]) -> BTreeSet<&'static str> {
     competitors.iter().map(|competitor| competitor.harness.as_str()).collect()
 }
 
-/// O gasto da conversa de uma partida que falhou: se houve uso e quanto custou.
-fn start_usage(harness: Harness, transcript: &Path, engine: bool, pricing: &Pricing) -> std::io::Result<(bool, Option<f64>)> {
+/// O gasto de uma partida que falhou: se houve uso, quanto custou (nulo sem preço) e se o valor é só parte dele.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct StartSpend {
+    spent: bool,
+    usd: Option<f64>,
+    partial: bool,
+}
+
+fn start_usage(harness: Harness, transcript: &Path, engine: bool, pricing: &Pricing) -> std::io::Result<StartSpend> {
     let cost = usage::read(harness, transcript, engine, pricing)?.cost;
-    if has_broken_line(transcript)? {
-        return Ok((true, None));
-    }
-    Ok((cost.usd.map_or_else(|| !crate::report::without_use(cost.null_reason), |usd| usd > 0.0), cost.usd))
+    let partial = has_broken_line(transcript)?;
+    let spent = partial || cost.usd.map_or_else(|| !crate::report::without_use(cost.null_reason), |usd| usd > 0.0);
+    Ok(StartSpend { spent, usd: cost.usd, partial })
 }
 
 /// A leitura do uso pula a linha que não é JSON: cortada no meio, ela pode ser justo a do uso.
@@ -2097,8 +2111,7 @@ pub(crate) mod tests {
         assert_eq!((record["isolation"].as_str(), record["status"].as_str(), record["suspect"].as_bool()), (Some("bwrap"), Some("ok"), Some(false)));
     }
 
-    /// Conversa sem uso não gastou; com uma linha cortada, o uso pode estar nela e o gasto fica desconhecido, mesmo que
-    /// outra linha tenha uso.
+    /// Conversa sem uso não gastou; com uma linha cortada, o uso pode estar nela e o que se leu é só parte do gasto.
     #[test]
     fn a_broken_transcript_of_a_failed_start_counts_as_unknown_spend() {
         let dir = tempfile::tempdir().unwrap();
@@ -2106,15 +2119,17 @@ pub(crate) mod tests {
         let pricing = Pricing::load(dir.path());
         let user = json!({"type": "user", "timestamp": "2026-12-14T11:59:00.000Z", "message": {"role": "user", "content": "faça"}}).to_string();
         std::fs::write(&transcript, format!("{user}\n\n")).unwrap();
-        assert_eq!(start_usage(Harness::Claude, &transcript, false, &pricing).unwrap(), (false, None));
+        let read = || start_usage(Harness::Claude, &transcript, false, &pricing).unwrap();
+        assert_eq!(read(), StartSpend::default());
         let cut = "{\"type\":\"assistant\",\"message\":{\"usage\":";
         let priced = json!({"type": "assistant", "timestamp": "2026-12-14T12:00:00.000Z", "requestId": "req_1", "message": {"id": "msg_1", "model": "claude-opus-5-5",
             "role": "assistant", "content": [], "usage": {"input_tokens": 10, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 100}}}).to_string();
-        for before in [&user, &priced] {
-            std::fs::write(&transcript, format!("{before}\n{cut}")).unwrap();
-            assert_eq!(start_usage(Harness::Claude, &transcript, false, &pricing).unwrap(), (true, None), "{before}");
-        }
+        std::fs::write(&transcript, format!("{user}\n{cut}")).unwrap();
+        assert_eq!(read(), StartSpend { spent: true, usd: None, partial: true });
         std::fs::write(&transcript, &priced).unwrap();
-        assert!(matches!(start_usage(Harness::Claude, &transcript, false, &pricing).unwrap(), (true, Some(usd)) if usd > 0.0));
+        let whole = read();
+        assert!(whole.spent && !whole.partial && whole.usd.is_some_and(|usd| usd > 0.0), "{whole:?}");
+        std::fs::write(&transcript, format!("{priced}\n{cut}")).unwrap();
+        assert_eq!(read(), StartSpend { partial: true, ..whole });
     }
 }
