@@ -7,7 +7,6 @@ mod mcp;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use hangar_antigravity::call::{CallTmux, McpCommand, Pane, agent_path};
 use hangar_mcp_stdio::call::{Credential, Mode};
@@ -26,8 +25,6 @@ const WORKSPACE: &str = "workspace";
 /// A pasta só do dono (0700) com o arquivo do token.
 const SECRET: &str = "credential";
 const CREDENTIAL: &str = "mcp-call.json";
-/// Quanto o `agy` tem para subir e abrir o MCP da ligação.
-const READY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// O que abre o `agy` de uma ligação.
 #[derive(Clone, Debug)]
@@ -39,6 +36,8 @@ pub struct CallStart {
     pub mic: String,
     /// O contexto da conversa, que vai ao corpo do agente antes da lista das ferramentas.
     pub instructions: String,
+    /// A primeira mensagem da conversa, com o papel da voz.
+    pub opening: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -49,8 +48,6 @@ pub enum CallError {
     NoAgy,
     /// O pane começa por `env -i`, que o psmux do Windows não tem.
     Unsupported,
-    /// O `agy` não abriu o MCP da ligação no prazo.
-    NotReady,
     /// A pasta, o arquivo ou o tmux da ligação falharam.
     Io(String),
 }
@@ -61,7 +58,6 @@ impl std::fmt::Display for CallError {
             Self::Busy => f.write_str("agent_call_busy: já há uma ligação no agy"),
             Self::NoAgy => f.write_str("agent_call_no_agy: o agy não está instalado nesta máquina"),
             Self::Unsupported => f.write_str("agent_call_unsupported: o agy da ligação ainda não roda no Windows"),
-            Self::NotReady => f.write_str("agent_call_not_ready: o agy não abriu o MCP da ligação no prazo"),
             Self::Io(reason) => write!(f, "agent_call_failed: {reason}"),
         }
     }
@@ -73,16 +69,10 @@ pub(crate) struct CallGrant {
     pub mode: Mode,
     /// O token da rodada para onde a ligação com o dono segue; `None` no recado.
     pub round: Option<String>,
+    /// O motor é o `agy`, que troca a resposta grande por um arquivo: ela vai encurtada.
+    pub short_answers: bool,
     /// Fecha no fim da ligação: o pedido em voo para de encaminhar.
     pub ended: watch::Receiver<()>,
-    ready: Arc<watch::Sender<bool>>,
-}
-
-impl CallGrant {
-    /// O `agy` abriu o MCP da ligação: o `start` que espera por isso termina.
-    pub fn mark_ready(&self) {
-        self.ready.send_replace(true);
-    }
 }
 
 struct Grant {
@@ -93,12 +83,11 @@ struct Grant {
 }
 
 impl Grant {
-    /// A permissão e o aviso de que o `agy` abriu o MCP dela. O token da rodada só vale na ligação com o dono.
-    fn new(token: String, mode: Mode, round: Option<String>) -> (Self, watch::Receiver<bool>) {
+    /// O token da rodada só vale na ligação com o dono.
+    fn new(token: String, mode: Mode, round: Option<String>, short_answers: bool) -> Self {
         let round = round.filter(|_| mode == Mode::Owner);
         let (end, ended) = watch::channel(());
-        let (ready, opened) = watch::channel(false);
-        (Self { token, access: CallGrant { mode, round, ended, ready: Arc::new(ready) }, _end: end }, opened)
+        Self { token, access: CallGrant { mode, round, short_answers, ended }, _end: end }
     }
 }
 
@@ -114,12 +103,11 @@ pub struct AgentCalls {
     /// Preso do começo ao fim do `start` e do `stop`: a segunda ligação espera a vez e então vê a primeira.
     live: tokio::sync::Mutex<Option<Live>>,
     tmux: CallTmux,
-    ready_timeout: Duration,
 }
 
 impl Default for AgentCalls {
     fn default() -> Self {
-        Self { grant: Mutex::new(None), live: tokio::sync::Mutex::new(None), tmux: CallTmux::default(), ready_timeout: READY_TIMEOUT }
+        Self { grant: Mutex::new(None), live: tokio::sync::Mutex::new(None), tmux: CallTmux::default() }
     }
 }
 
@@ -132,12 +120,13 @@ struct Prepared {
 }
 
 impl AgentCalls {
-    /// Abre o `agy` da ligação e espera ele chegar ao MCP dela. O token nasce aqui e vale até o `stop`.
+    /// Abre o `agy` da ligação, sem esperar que ele responda: ele só abre o MCP dela quando usa uma ferramenta, e quem
+    /// liga a voz confere isso pelo microfone. O token nasce aqui e vale até o `stop`.
     ///
     /// # Errors
     ///
-    /// `Unsupported` no Windows, `Busy` com outra ligação aberta, `NoAgy` sem o programa, `NotReady` quando o `agy` não
-    /// abre o MCP no prazo e `Io` quando a pasta ou o tmux falham. Em todos nada fica aberto, nem com o `start`
+    /// `Unsupported` no Windows, `Busy` com outra ligação aberta, `NoAgy` sem o programa e `Io`
+    /// quando a pasta ou o tmux falham. Em todos nada fica aberto, nem com o `start`
     /// descartado no meio.
     pub async fn start(&self, st: &AppState, call: CallStart) -> Result<(), CallError> {
         if cfg!(windows) {
@@ -161,7 +150,7 @@ impl AgentCalls {
                 return Err(CallError::Io(error.to_string()));
             }
         };
-        // Sem ela o agy para no "Do you trust the contents of this project?" e nunca abre o MCP. Só a pasta da ligação
+        // Sem ela o agy para no "Do you trust the contents of this project?" e a voz não liga. Só a pasta da ligação
         // entra na lista da conta padrão; o resto do arquivo é do dono.
         let settings = hangar_antigravity::Account::default().settings_path(&st.accounts.env.home);
         if let Err(error) = hangar_antigravity::settings::trust_workspace(&settings, &prepared.workspace) {
@@ -172,11 +161,9 @@ impl AgentCalls {
         Ok(())
     }
 
-    /// Dá o token, abre o tmux e espera o `initialize` do `agy` no `/mcp/call/`: o tmux de pé não quer dizer que o
-    /// `agy` subiu.
+    /// Dá o token e abre o tmux.
     async fn launch(&self, prepared: Prepared, mode: CallMode, round_token: Option<String>, tmux: CallTmux) -> Result<Live, CallError> {
-        let (grant, mut opened) = Grant::new(prepared.token, grant_mode(mode), round_token);
-        *self.grants() = Some(grant);
+        *self.grants() = Some(Grant::new(prepared.token, grant_mode(mode), round_token, true));
         let pending = Pending { calls: self, root: prepared.root, tmux: tmux.clone(), opening: Arc::default(), armed: true };
         let pane = match pending.open(prepared.workspace, prepared.command).await {
             Ok(pane) => pane,
@@ -185,11 +172,6 @@ impl AgentCalls {
                 return Err(error);
             }
         };
-        let ready = tokio::time::timeout(self.ready_timeout, opened.wait_for(|ready| *ready)).await.is_ok_and(|waited| waited.is_ok());
-        if !ready {
-            pending.abandon().await;
-            return Err(CallError::NotReady);
-        }
         pending.keep();
         Ok(Live { tmux, pane })
     }
@@ -230,7 +212,7 @@ impl AgentCalls {
                 return Err(CallError::Io(format!("o token da ligação não gravou: {error}")));
             }
         };
-        *self.grants() = Some(Grant::new(token, grant_mode(mode), round_token).0);
+        *self.grants() = Some(Grant::new(token, grant_mode(mode), round_token, false));
         Ok(mcp)
     }
 
@@ -299,7 +281,7 @@ struct Opening {
     pane: Mutex<Option<Pane>>,
 }
 
-/// O `start` entre dar o token e o `agy` responder. Descartado antes disso (o chamador desistiu), revoga o token e
+/// O `start` entre dar o token e o tmux abrir. Descartado antes disso (o chamador desistiu), revoga o token e
 /// fecha o que abriu.
 struct Pending<'a> {
     calls: &'a AgentCalls,
@@ -407,7 +389,7 @@ fn prepare(hangar_dir: &Path, port: u16, server: &Path, agy: &Path, inherited: &
     }
     let tools = hangar_mcp_stdio::call::tools(grant_mode(call.mode));
     hangar_core::fs::atomic_write(&agent, hangar_antigravity::call::agent_markdown(&mcp, &call.instructions, tools).as_bytes())?;
-    let command = hangar_antigravity::call::pane_command(agy, inherited, &call.mic);
+    let command = hangar_antigravity::call::pane_command(agy, inherited, &call.mic, &call.opening);
     Ok(Prepared { root, workspace, token, command })
 }
 

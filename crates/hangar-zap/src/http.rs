@@ -352,6 +352,9 @@ async fn start_account(zap: &ZapManager, body: &Value) -> Response {
     let Some(owner) = body["owner"].as_str().map(str::trim).filter(|o| !o.is_empty()).map(str::to_owned) else {
         return refused(StatusCode::BAD_REQUEST, "zap_bad_request", "owner é o número do dono");
     };
+    if crate::types::lacks_country_code(&owner) {
+        return refused(StatusCode::BAD_REQUEST, "zap_owner_country_code", "o número do dono vai com o código do país, como +55 64 99999-1234");
+    }
     if install::current(&zap.ctx.paths).is_none() {
         return not_installed();
     }

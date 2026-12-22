@@ -243,11 +243,24 @@ fn should_poll(state: &WaState, awaiting_pair: bool) -> bool {
     matches!(view_of(state), View::Working | View::Pairing) || (awaiting_pair && view_of(state) == View::Unpaired)
 }
 
-/// Só algarismos, de 10 a 15 (código do país, DDD e número); o `+`, espaços e traços somem.
+/// Só algarismos, de 10 a 15 (código do país, DDD e número); o `+`, espaços e traços somem. O número do Brasil digitado
+/// sem o 55 é recusado: ele chegaria ao WhatsApp como o de outro país. O `+` na frente diz que o código está ali.
 fn phone_digits(text: &str) -> Option<String> {
     let digits: String = text.chars().filter(char::is_ascii_digit).collect();
     let other = text.chars().any(|c| !c.is_ascii_digit() && !matches!(c, '+' | ' ' | '-' | '(' | ')' | '.'));
-    (!other && (10..=15).contains(&digits.len())).then_some(digits)
+    (!other && !country_missing(text) && (10..=15).contains(&digits.len())).then_some(digits)
+}
+
+/// Um número do Brasil digitado sem o 55: DDD e celular com o nono dígito, ou dez algarismos.
+fn country_missing(text: &str) -> bool {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    let local = digits.len() == 10 || (digits.len() == 11 && !digits[1..].starts_with('0') && digits[2..].starts_with('9'));
+    local && !text.trim_start().starts_with('+')
+}
+
+/// O erro do número que `phone_digits` recusou: sem o código do país, ou o texto do campo.
+fn phone_error(text: &str, invalid: &str) -> String {
+    if country_missing(text) { tr_shared("whatsapp_phone_country_missing", &[]) } else { tr(invalid) }
 }
 
 fn seconds_since(at: &str) -> Option<f64> {
@@ -497,9 +510,10 @@ impl Hangar {
 
     fn whatsapp_request_code(&mut self, cx: &mut Context<Self>) {
         let Some(input) = &self.whatsapp.phone else { return };
-        match phone_digits(&input.read(cx).value()) {
+        let typed = input.read(cx).value();
+        match phone_digits(&typed) {
             Some(phone) => { self.whatsapp.phone_error = None; self.whatsapp_pair(Some(phone), cx); }
-            None => { self.whatsapp.phone_error = Some(tr("whatsapp_pair_phone_invalid")); cx.notify(); }
+            None => { self.whatsapp.phone_error = Some(phone_error(&typed, "whatsapp_pair_phone_invalid")); cx.notify(); }
         }
     }
 
@@ -1216,6 +1230,10 @@ mod tests {
     fn phone_keeps_only_digits_in_range() {
         assert_eq!(phone_digits("+55 (64) 99999-1234"), Some("5564999991234".into()));
         assert_eq!(phone_digits("64 9999"), None);
+        assert_eq!(phone_digits("(64) 99999-1234"), None, "sem o código do país");
+        assert_eq!(phone_digits("6499991234"), None, "sem o código do país nem o nono dígito");
+        assert_eq!(phone_digits("+51 987 654 321"), Some("51987654321".into()), "o + traz o código do país");
+        assert_eq!(phone_digits("1 212 555 0123"), Some("12125550123".into()));
         assert_eq!(phone_digits("5564abc99991234"), None);
         assert_eq!(phone_digits("1234567890123456"), None);
     }

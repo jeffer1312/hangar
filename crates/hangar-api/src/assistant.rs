@@ -479,9 +479,51 @@ pub struct Round {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum RoundOrigin {
     Whatsapp { messages: Vec<AgentMessage> },
+    /// A sessão que o Assistente abriu ou acionou parou: `session` é o alvo (`nome` ou `servidor::nome`) e `followup`, o
+    /// acompanhamento dela.
+    #[serde(rename = "session_followup")]
+    SessionFollowUp { followup: String, session: String, event: FollowUpEvent },
     /// Origem que esta versão não conhece: a rodada ainda se lê.
     #[serde(other)]
     Other,
+}
+
+/// Por que a sessão acompanhada pelo Assistente pediu uma rodada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowUpEvent {
+    Finished,
+    Question,
+    Permission,
+    Limited,
+    Stalled,
+    Died,
+    /// Motivo que esta versão não conhece: a rodada ainda se lê.
+    #[serde(other)]
+    Unknown,
+}
+
+impl FollowUpEvent {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Finished => "finished",
+            Self::Question => "question",
+            Self::Permission => "permission",
+            Self::Limited => "limited",
+            Self::Stalled => "stalled",
+            Self::Died => "died",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        [Self::Finished, Self::Question, Self::Permission, Self::Limited, Self::Stalled, Self::Died]
+            .into_iter()
+            .find(|event| event.as_str() == raw)
+            .unwrap_or(Self::Unknown)
+    }
 }
 
 /// Uma mensagem que chegou ao número de agente do WhatsApp; `seq` é o da fila do zap.

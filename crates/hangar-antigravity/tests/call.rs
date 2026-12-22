@@ -68,7 +68,7 @@ fn inherited(name: &str) -> Option<String> {
 
 #[test]
 fn call_pane_starts_agy_with_a_clean_environment_and_the_fake_microphone() {
-    let argv = pane_command(Path::new("/usr/bin/agy"), &inherited, "127.0.0.1:4100");
+    let argv = pane_command(Path::new("/usr/bin/agy"), &inherited, "127.0.0.1:4100", "Ligação: atenda.");
     assert_eq!(&argv[..2], ["env", "-i"]);
     let at = argv.iter().position(|arg| arg == "/usr/bin/agy").expect("agy no comando");
     let env: Vec<&str> = argv[2..at].iter().map(String::as_str).collect();
@@ -81,7 +81,7 @@ fn call_pane_starts_agy_with_a_clean_environment_and_the_fake_microphone() {
         assert!(!env.iter().any(|pair| pair.starts_with(&format!("{gone}="))), "{gone} herdado: {env:?}");
     }
     assert_eq!(&argv[at + 1..at + 4], ["--agent", AGENT, "--no-server"]);
-    assert_eq!(argv[at + 4..], ["--settings".to_owned(), settings()]);
+    assert_eq!(argv[at + 4..], ["--settings".to_owned(), settings(), "--prompt-interactive".to_owned(), "Ligação: atenda.".to_owned()]);
 }
 
 /// O tmux da ligação de verdade, com um `agy` falso que conta ao teste o ambiente e os argumentos que recebeu.
@@ -118,7 +118,7 @@ fn call_tmux_runs_the_pane_in_its_own_server_and_stop_closes_it() {
         let _ = seen.send(text);
     });
     let inherited = |name: &str| (name == "PATH").then(|| "/usr/bin:/bin".to_owned()).or_else(|| Some(format!("herdado-{name}")));
-    let pane = tmux.start(&dir, &pane_command(&fake, &inherited, "127.0.0.1:4100")).unwrap();
+    let pane = tmux.start(&dir, &pane_command(&fake, &inherited, "127.0.0.1:4100", "Ligação: atenda.")).unwrap();
     let text = report.recv_timeout(Duration::from_secs(20)).expect("o agy falso não rodou no pane");
     reader.join().unwrap();
     let (head, env) = text.split_once("---\n").unwrap();
