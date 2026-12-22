@@ -102,8 +102,9 @@ pub(super) fn parts(form: &Value) -> Vec<Part> {
 }
 
 pub(super) fn cut(text: &str) -> String {
-    let text = text.trim();
-    if text.chars().count() <= QUESTION_CHARS { return text.to_owned(); }
+    // O texto vai ao diário e ao relatório, que ficam em disco.
+    let text = hangar_core::secrets::scrub(text.trim());
+    if text.chars().count() <= QUESTION_CHARS { return text.into_owned(); }
     text.chars().take(QUESTION_CHARS).chain(['…']).collect()
 }
 

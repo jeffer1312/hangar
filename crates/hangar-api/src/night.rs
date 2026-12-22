@@ -47,6 +47,9 @@ pub struct NightStart {
     /// Só uma máquina manda o aviso do fim.
     #[serde(default)]
     pub notify: bool,
+    /// Os nomes que o app viu: a sessão que mudou de nome depois disso fica como estava.
+    #[serde(default)]
+    pub known: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -107,6 +110,7 @@ pub struct NightChoice {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NightFinished {
+    pub key: String,
     pub session: String,
     pub summary: String,
     pub pr: Option<NightPr>,

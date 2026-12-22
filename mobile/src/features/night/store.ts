@@ -6,7 +6,7 @@ import { actOnNight, errorClass, getNight, getNightReports, isMissingRoute, nigh
 import { errorText } from '../../net/errorText';
 import { useServers } from '../../stores/servers';
 import { errorStatus } from '../assistant/model';
-import { nextSkew, nightRowKey, nightStarts, nightStops, nightTonight, type NightEdits, type NightMachine } from './model';
+import { nextSkew, nightOn, nightRowKey, nightStarts, nightStops, nightTonight, type NightEdits, type NightMachine } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export interface NightFailure { serverId: string; error: string }
@@ -65,6 +65,12 @@ export function refreshNight(fresh = false): Promise<void> {
   reading = mine;
   return mine;
 }
+/** Ligada por outro aparelho: o que foi marcado aqui era de uma noite que não começou. */
+function wasRead(id: string, view: NightView) {
+  const off = !nightTonight(get().machines, Date.now());
+  answered(id, view);
+  if (off && view.on) set({ endMinute: null, edits: {} });
+}
 async function read() {
   const servers = own();
   const known = get().machines;
@@ -74,7 +80,7 @@ async function read() {
   }
   const at = writes;
   await Promise.all(servers.map((server) => getNight(server).then(
-    (view) => { if (at === writes) answered(server.id, view); },
+    (view) => { if (at === writes) wasRead(server.id, view); },
     (error: unknown) => { if (at === writes) refused(server.id, error); })));
 }
 
@@ -98,14 +104,26 @@ async function send(serverId: string, start: NightStart, failures: NightFailure[
   }
 }
 
-/** Manda a mesma noite a todas; exatamente uma, a primeira que aceita, fica com o aviso do fim. */
-async function sendAll(id: string, endsAt: number, edits: NightEdits): Promise<{ on: string[]; failures: NightFailure[] }> {
+/** A resposta pode ter se perdido com o modo já ligado lá: outra dona do aviso do fim mandaria um segundo. */
+async function isLit(serverId: string, id: string): Promise<boolean> {
+  const server = serverOf(serverId);
+  if (!server) return false;
+  try {
+    const view = await getNight(server);
+    if (!view.on || view.id !== id) return false;
+    answered(serverId, view);
+    return true;
+  } catch { return false; }
+}
+
+/** Manda a mesma noite a `machines`; exatamente uma, a primeira que aceita, fica com o aviso do fim. */
+async function sendAll(machines: readonly NightMachine[], id: string, endsAt: number, edits: NightEdits): Promise<{ on: string[]; failures: NightFailure[] }> {
   const failures: NightFailure[] = [];
-  const rest = nightStarts(get().machines, edits, id, endsAt);
+  const rest = nightStarts(machines, edits, id, endsAt);
   const on: string[] = [];
   while (rest.length && !on.length) {
     const { serverId, start } = rest.shift()!;
-    if (await send(serverId, { ...start, notify: true }, failures)) on.push(serverId);
+    if (await send(serverId, { ...start, notify: true }, failures) || await isLit(serverId, id)) on.push(serverId);
   }
   await Promise.all(rest.map(async ({ serverId, start }) => { if (await send(serverId, start, failures)) on.push(serverId); }));
   return { on, failures };
@@ -119,7 +137,7 @@ export async function turnOnNight(endsAt: number): Promise<boolean> {
   if (get().busy) return false;
   set({ busy: 'start', failures: [] });
   try {
-    const { on, failures } = await writing(() => sendAll(newNightId(), endsAt, get().edits));
+    const { on, failures } = await writing(() => sendAll(get().machines, newNightId(), endsAt, get().edits));
     set((state) => ({ failures, edits: withoutServers(state.edits, on), endMinute: on.length ? null : state.endMinute, awaitingReport: false }));
     return on.length > 0;
   } finally { set({ busy: null }); }
@@ -144,7 +162,9 @@ async function sendUpdates() {
       const { id } = night;
       const { edits, endMinute } = get();
       const endsAt = endMinute === null ? night.endsAt : nightEnd(new Date(), endMinute).getTime() / 1000;
-      const { failures } = await writing(() => sendAll(id, endsAt, edits));
+      // A máquina que saiu da noite, ou nunca entrou, não liga por causa de um ajuste nas outras.
+      const lit = get().machines.filter((machine) => nightOn(machine, Date.now()));
+      const { failures } = await writing(() => sendAll(lit, id, endsAt, edits));
       // Aceita ou recusada, a tela volta a mostrar o que as máquinas dizem; o que mudou no meio segue para a próxima volta.
       set((state) => ({ failures, endMinute: state.endMinute === endMinute ? null : state.endMinute,
         edits: Object.fromEntries(Object.entries(state.edits).filter(([key, edit]) => edits[key] !== edit)) }));

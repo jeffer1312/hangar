@@ -2,30 +2,23 @@
 //! lista de sessões; nos outros, em todo prompt.
 use std::collections::BTreeMap;
 
-use hangar_night::Reading;
+use hangar_night::{ENDED, Reading};
 
 use crate::{Context, input, sessions};
 
-const ENDED: &str = "[hangar] O modo noite acabou: volte a perguntar ao dono o que for dele.";
-
 pub(crate) fn text(stdin: &[u8], context: &Context) -> Option<String> {
     sessions::person_prompt(stdin)?;
-    let reading = hangar_night::read(context.home.as_ref()?);
-    // A trava segue barrando com o estado ilegível: dizer que o modo acabou seria o contrário dela.
-    if reading == Reading::Unreadable { return None; }
-    let lines: BTreeMap<String, String> = rule_in(&reading, context, input::now()).map(|rule| ("night".to_owned(), rule)).into_iter().collect();
+    if hangar_night::read(context.home.as_ref()?) == Reading::Unreadable { return None; }
+    let said = notice(context, input::now());
+    let ended = said.as_deref() == Some(ENDED);
+    let lines: BTreeMap<String, String> = said.filter(|_| !ended).map(|rule| ("night".to_owned(), rule)).into_iter().collect();
     sessions::unsent(stdin, context, crate::NIGHT_SENT, &lines, |lines| lines.values().cloned().collect(),
-        |_, now| now.values().next().cloned().unwrap_or_else(|| ENDED.to_owned()))
+        |_, now| now.values().next().cloned().unwrap_or_else(|| ENDED.to_owned())).or_else(|| ended.then(|| ENDED.to_owned()))
 }
 
-/// A regra desta sessão, quando o modo vale para ela agora.
-pub fn rule(context: &Context, now: f64) -> Option<String> {
-    rule_in(&hangar_night::read(context.home.as_ref()?), context, now)
-}
-
-fn rule_in(reading: &Reading, context: &Context, now: f64) -> Option<String> {
-    let Reading::On(night) = reading else { return None };
-    hangar_night::member(night, context.session_key(), context.var("CP_SESSION_NAME"), now).map(|(_, member)| hangar_night::rule(member.can_merge))
+/// A regra desta sessão, quando o modo vale para ela agora, ou o fim dele.
+pub fn notice(context: &Context, now: f64) -> Option<String> {
+    hangar_night::notice(context.home.as_ref()?, context.session_key(), context.var("CP_SESSION_NAME"), now)
 }
 
 #[cfg(test)]
@@ -38,14 +31,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut context = Context { home: Some(home.path().to_owned()), ..Context::default() };
         context.vars.insert("CP_SESSION_KEY".into(), "k1".into());
-        assert_eq!(rule(&context, 5.0), None);
+        assert_eq!(notice(&context, 5.0), None);
         let member = Member { name: "a".into(), excluded: false, can_merge: true };
         Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 10.0, notify: false, sessions: BTreeMap::from([("k1".to_owned(), member)]) }
             .save(home.path()).unwrap();
-        assert_eq!(rule(&context, 5.0), Some(hangar_night::rule(true)));
-        assert_eq!(rule(&context, 10.0), None);
+        assert_eq!(notice(&context, 5.0), Some(hangar_night::rule(true)));
+        assert_eq!((notice(&context, 10.0).as_deref(), notice(&context, 10.0)), (Some(ENDED), None));
         context.vars.insert("CP_SESSION_KEY".into(), "k2".into());
-        assert_eq!(rule(&context, 5.0), Some(hangar_night::rule(false)));
+        assert_eq!(notice(&context, 5.0), Some(hangar_night::rule(false)));
     }
 
     #[test]
@@ -63,5 +56,11 @@ mod tests {
         assert_eq!(text(prompt, &context), None, "a marca ficou: a regra não vai de novo");
         Night::clear(home.path()).unwrap();
         assert_eq!(text(prompt, &context), Some(ENDED.to_owned()));
+        assert_eq!(text(prompt, &context), None);
+        context.vars.insert("CP_PROVIDER".into(), "codex".into());
+        night.save(home.path()).unwrap();
+        assert_eq!((text(prompt, &context), text(prompt, &context)), (Some(hangar_night::rule(false)), Some(hangar_night::rule(false))));
+        Night::clear(home.path()).unwrap();
+        assert_eq!((text(prompt, &context).as_deref(), text(prompt, &context)), (Some(ENDED), None));
     }
 }

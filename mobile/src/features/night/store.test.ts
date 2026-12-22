@@ -8,7 +8,7 @@ vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('
 vi.mock('../../stores/servers', () => ({ useServers: { getState: () => ({ servers: h.servers }) } }));
 
 import { nightRowKey } from './model';
-import { _resetNightForTests, actNight, editNightSession, loadNightReports, nightActKey, refreshNight, seeNight, turnOffNight, turnOnNight, useNight } from './store';
+import { _resetNightForTests, actNight, editNightSession, loadNightReports, nightActKey, pickNightEnd, refreshNight, seeNight, turnOffNight, turnOnNight, useNight } from './store';
 
 const NOW = 1_800_000_000;
 const END = NOW + 6 * 3600;
@@ -52,6 +52,18 @@ describe('ligar', () => {
     expect([machine('b')?.view?.on, machine('c')?.view?.on]).toEqual([true, true]);
     // O aviso passa para a primeira que aceitou.
     expect(starts().filter((item) => item.to !== 'a' && item.start.notify)).toHaveLength(1);
+  });
+
+  it('resposta perdida com o modo já ligado lá não gera um segundo aviso do fim', async () => {
+    await refreshNight();
+    h.startNight.mockImplementation(async (to: Server, start: NightStart) => {
+      if (to.id !== 'a') return lit(start);
+      h.getNight.mockImplementation(async () => lit(start));
+      throw new Error('rede');
+    });
+    expect(await turnOnNight(END)).toBe(true);
+    expect(starts().filter((item) => item.start.notify).map((item) => item.to)).toEqual(['a']);
+    expect(machine('a')?.view?.on).toBe(true);
   });
 
   it('nenhuma ligou: devolve falso e guarda o que a pessoa marcou', async () => {
@@ -101,6 +113,28 @@ describe('com o modo ligado', () => {
     for (const { start } of starts()) expect(start).toMatchObject({ id, ends_at: END });
     expect(starts().filter((item) => item.start.notify)).toHaveLength(1);
     expect(starts().find((item) => item.to === 'b')?.start.excluded).toEqual(['trabalho']);
+  });
+
+  it('ajuste não religa a máquina que saiu da noite', async () => {
+    await refreshNight();
+    await turnOnNight(END);
+    const { id } = starts()[0].start;
+    h.getNight.mockImplementation(async (from: Server) => (from.id === 'c' ? view() : lit({ id, ends_at: END })));
+    await refreshNight();
+    h.startNight.mockClear();
+    editNightSession('a', 'trabalho', { included: false });
+    await vi.waitFor(() => expect(useNight.getState().busy).toBeNull());
+    expect(starts().map((item) => item.to).sort()).toEqual(['a', 'b']);
+    expect(starts()[0].start.known).toEqual(['trabalho']);
+  });
+
+  it('noite ligada por outro aparelho descarta o que foi marcado aqui antes dela', async () => {
+    await refreshNight();
+    pickNightEnd(300);
+    editNightSession('a', 'trabalho', { included: false });
+    h.getNight.mockImplementation(async () => lit({ id: 'n-1', ends_at: END }));
+    await refreshNight();
+    expect(useNight.getState()).toMatchObject({ endMinute: null, edits: {} });
   });
 
   it('desligar durante o envio de uma mudança espera por ele e desliga', async () => {

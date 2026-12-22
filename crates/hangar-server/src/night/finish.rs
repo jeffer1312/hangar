@@ -10,9 +10,12 @@ use hangar_reviews::Failure;
 use super::asks;
 use crate::groups::link_state::blocking;
 use crate::routes::AppState;
+use crate::state::monitor::wall_now;
 
 /// O provedor de PR fora do ar não segura o relatório.
 const PR_DEADLINE: Duration = Duration::from_secs(20);
+/// Quanto a noite vencida espera a lista ficar completa, em segundos.
+const LIST_GRACE: f64 = 120.0;
 
 /// A sessão que terminou algo depois de o modo ligar. Pergunta aberta não é fim.
 fn outcome(row: &SessionRow, started_at: f64, open: bool) -> Outcome {
@@ -57,14 +60,17 @@ async fn snapshot(night: &Night, key: String, row: SessionRow, noted: bool, know
     if let Err(error) = &found {
         tracing::warn!(code = "night_pr_unchecked", session = %row.name, cause = error.code, error = %error.message, "modo noite: o PR não foi conferido");
     }
-    Finish { can_merge: night.of(&key).can_merge, name: row.name, key, outcome, pr_unchecked: found.is_err(), pr: found.ok().flatten(), open }
+    Finish { can_merge: night.of(&key, &row.name).can_merge, name: row.name, key, outcome, pr_unchecked: found.is_err(), pr: found.ok().flatten(), open }
 }
 
 pub(super) async fn finish(st: &Arc<AppState>, night: &Night) -> Result<(), String> {
-    let rows = st.list.snapshot().await.map_err(|error| error.code.to_owned())?.rows;
+    let produced = st.list.snapshot().await.map_err(|error| error.code.to_owned())?;
+    // Logo depois de o servidor subir, a lista ainda não diz qual sessão é de convidado.
+    if produced.facts.unknown && wall_now() < night.ends_at + LIST_GRACE { return Ok(()); }
+    let rows = produced.rows;
     let at = super::home(st);
     let events: Vec<Event> = blocking({ let (at, id) = (at.clone(), night.id.clone()); move || Journal::new(&at, &id).events() }).await.map_err(|e| e.to_string())?;
-    let members = super::keyed(st, &rows).await.into_iter().filter(|(key, row)| super::mine(row) && !night.of(key).excluded)
+    let members = super::keyed(st, Some(night), &rows).await.into_iter().filter(|(key, row)| super::mine(row) && !night.of(key, &row.name).excluded)
         .map(|(key, row)| {
             let noted = events.iter().any(|event| event.key == key);
             let known = super::lock(&st.night.asks).get(&key).cloned();
@@ -80,7 +86,16 @@ pub(super) async fn finish(st: &Arc<AppState>, night: &Night) -> Result<(), Stri
         // A escolha trocada durante a montagem ainda entra.
         let journal = Journal::new(&at, &ended.id);
         let report = hangar_night::build(&ended, &journal.events()?, &sessions, ended.ends_at);
-        ReportStore::new(&at).save(&report)?;
+        let reports = ReportStore::new(&at);
+        let report = match reports.get(&report.id) {
+            Ok(Some(before)) => hangar_night::rejoin(before, report),
+            Ok(None) => report,
+            Err(error) => {
+                tracing::warn!(code = "night_report_unreadable", %error, "modo noite: o relatório anterior desta noite não se lê; fica só o novo");
+                report
+            }
+        };
+        reports.save(&report)?;
         Night::clear(&at)?;
         // Noite sem nada anotado não tem diário.
         if let Err(error) = journal.remove() && error.kind() != std::io::ErrorKind::NotFound { tracing::warn!(%error, "modo noite: diário não removido"); }

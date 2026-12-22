@@ -37,6 +37,8 @@ pub struct Mode {
     wrote: Mutex<HashSet<String>>,
     /// Quantas vezes cada sessão já ouviu "decida você" nesta noite.
     decided: Mutex<HashMap<String, u8>>,
+    /// A noite a que `decided` pertence; outra (ou nenhuma, na subida) manda refazê-lo pelo diário.
+    following: Mutex<Option<String>>,
     /// Ligar, desligar e fechar a noite mexem no mesmo arquivo.
     changing: tokio::sync::Mutex<()>,
     /// A noite cujo relatório não fechou na última tentativa, e por quê.
@@ -64,10 +66,19 @@ async fn key_of(st: &AppState, row: &SessionRow) -> String {
     crate::session_description::row_key(&st.list.env().mux, row).await.unwrap_or_else(|| format!("n:{}", row.name))
 }
 
-async fn keyed(st: &AppState, rows: &[SessionRow]) -> Vec<(String, SessionRow)> {
+async fn keyed(st: &AppState, night: Option<&Night>, rows: &[SessionRow]) -> Vec<(String, SessionRow)> {
     // Em paralelo: cada falta no cache é um processo do multiplexador.
-    futures_util::future::join_all(rows.iter().filter(|row| row.provider != "orq")
-        .map(|row| async move { (key_of(st, row).await, row.clone()) })).await
+    let rows = futures_util::future::join_all(rows.iter().filter(|row| row.provider != "orq")
+        .map(|row| async move { (key_of(st, row).await, row.clone()) })).await;
+    match night { Some(night) => settled(night, rows), None => rows }
+}
+
+/// A chave que não se leu desta vez é a que a noite já guarda para o mesmo nome.
+fn settled(night: &Night, mut rows: Vec<(String, SessionRow)>) -> Vec<(String, SessionRow)> {
+    for (key, row) in rows.iter_mut().filter(|(key, _)| key.starts_with("n:")) {
+        if let Some((known, _)) = night.sessions.iter().find(|(known, member)| !known.starts_with("n:") && member.name == row.name) { key.clone_from(known); }
+    }
+    rows
 }
 
 /// O modo vale agora nesta máquina. Estado ilegível vale como ligado: soltar no escuro perderia a trava.
@@ -95,7 +106,7 @@ const HELD: usize = 20;
 
 /// Guarda o aviso até a noite fechar.
 pub(crate) fn hold(st: &AppState, out: Outgoing) {
-    tracing::info!(code = "night_notice_held", session = %out.session, "modo noite: aviso guardado até a noite fechar");
+    tracing::info!(code = "night_notice_held", session = %out.session, "modo noite: aviso guardado");
     let old = keep(&mut lock(&st.night.held), out);
     if let Some(old) = old { dropped(&old.session); }
 }
@@ -108,24 +119,27 @@ fn keep(held: &mut Vec<Outgoing>, out: Outgoing) -> Option<Outgoing> {
     (held.len() > HELD).then(|| held.remove(0))
 }
 
-fn release(st: &Arc<AppState>) {
+async fn release(st: &Arc<AppState>) {
     if lock(&st.night.held).is_empty() { return; }
-    match Sender::from_state(st.clone()) {
-        Ok(sender) => { let held = std::mem::take(&mut *lock(&st.night.held)); held.into_iter().for_each(|out| sender.release(out)); }
-        Err(code) => if crate::warn_limit::allow(None, "night_release_failed") {
-            tracing::warn!(code = "night_release_failed", why = code, "modo noite: avisos guardados ainda não saíram");
+    let sender = match Sender::from_state(st.clone()) {
+        Ok(sender) => sender,
+        Err(code) => {
+            if crate::warn_limit::allow(None, "night_release_failed") {
+                tracing::warn!(code = "night_release_failed", why = code, "modo noite: avisos guardados ainda não saíram");
+            }
+            return;
         }
-    }
+    };
+    if sender.quiet().await { return; }
+    let held = std::mem::take(&mut *lock(&st.night.held));
+    held.into_iter().for_each(|out| sender.release(out));
 }
 
-/// A regra que acompanha a mensagem de quem não tem hook de contexto.
+/// O que acompanha a mensagem de quem não tem hook de contexto: a regra e, uma vez, o fim dela.
 pub(crate) async fn rule_for(home: &Path, key: &str, name: &str, provider: &str, text: &str) -> Option<String> {
     if !matches!(provider, "kimi" | "pi" | "omp") || text.trim_start().starts_with('/') { return None; }
     let (home, key, name) = (home.to_owned(), key.to_owned(), name.to_owned());
-    tokio::task::spawn_blocking(move || {
-        let Reading::On(night) = hangar_night::read(&home) else { return None };
-        hangar_night::member(&night, Some(&key), Some(&name), wall_now()).map(|(_, member)| hangar_night::rule(member.can_merge))
-    }).await.ok().flatten()
+    tokio::task::spawn_blocking(move || hangar_night::notice(&home, Some(&key), Some(&name), wall_now())).await.ok().flatten()
 }
 
 /// O dono escreveu nesta sessão com o modo ligado: a pergunta dela passa a esperar mais.
@@ -144,9 +158,19 @@ pub(crate) async fn refuse(st: &AppState, session: &str, what: &'static str, det
         };
         let now = wall_now();
         let Some(who) = hangar_night::member(&night, None, Some(&name), now) else { return Ok(None) };
-        Ok(Some(hangar_night::block(&home, &night, who, what, detail, now)))
+        Ok(Some(hangar_night::block(&home, &night, who, what, &detail, now)))
     }).await.unwrap_or(Some(false))?;
     Some(hangar_night::refusal("night_mode: o dono está dormindo e isto espera por ele", noted))
+}
+
+/// A sessão está no modo agora: a máquina dona de uma integração não tem como saber isso da sessão daqui.
+pub(crate) async fn includes(st: &AppState, session: &str) -> bool {
+    let (home, name) = (home(st), session.to_owned());
+    tokio::task::spawn_blocking(move || match hangar_night::read(&home) {
+        Reading::Off => false,
+        Reading::Unreadable => true,
+        Reading::On(night) => hangar_night::member(&night, None, Some(&name), wall_now()).is_some(),
+    }).await.unwrap_or(true)
 }
 
 /// Ação do dono pedida por quem não se identificou: com o modo ligado, pode ser uma sessão da noite.
@@ -192,8 +216,8 @@ pub(crate) async fn view(st: &AppState) -> std::io::Result<NightView> {
         Err(error) => return Err(std::io::Error::other(error.code)),
     };
     let mut sessions = Vec::new();
-    for (key, row) in keyed(st, &rows).await.into_iter().filter(|(_, row)| mine(row)) {
-        let member = night.map(|night| night.of(&key)).unwrap_or_default();
+    for (key, row) in keyed(st, night, &rows).await.into_iter().filter(|(_, row)| mine(row)) {
+        let member = night.map(|night| night.of(&key, &row.name)).unwrap_or_default();
         let ask = lock(&st.night.asks).get(&key).filter(|ask| on && !member.excluded && ask.counts_down()).map(|ask| (ask.deadline(), ask.recommended));
         sessions.push(NightSession { name: row.name, included: !member.excluded, can_merge: member.can_merge,
             deadline: ask.map(|(deadline, _)| deadline), recommended: ask.is_some_and(|(_, recommended)| recommended) });
@@ -223,7 +247,10 @@ pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         (Some("stop"), true) => stop(&st).await,
         (Some("reports"), false) => {
             let at = home(&st);
-            blocking(move || ReportStore::new(&at).list()).await.map_or_else(|e| unreadable(&e), |list| json_response(StatusCode::OK, json!(list)))
+            match blocking(move || ReportStore::new(&at).list()).await {
+                Ok(list) => json_response(StatusCode::OK, json!(renamed(&st, list).await)),
+                Err(error) => unreadable(&error),
+            }
         }
         (Some("reports"), true) => match serde_json::from_slice::<NightAction>(&body) { Ok(action) => act(&st, action).await, Err(_) => invalid() },
         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
@@ -244,10 +271,16 @@ fn accepted(wanted: &NightStart, now: f64) -> bool {
 }
 
 /// As sessões da noite pela chave; a de convidado entra como desmarcada, para a trava e a regra não a alcançarem.
-fn members(rows: &[(String, SessionRow)], wanted: &NightStart) -> std::collections::BTreeMap<String, Member> {
+/// O nome que o app ainda não tinha visto (rename, sessão recém-aberta) fica como estava.
+fn members(rows: &[(String, SessionRow)], wanted: &NightStart, previous: Option<&Night>) -> std::collections::BTreeMap<String, Member> {
     rows.iter().map(|(key, row)| {
-        let excluded = !mine(row) || wanted.excluded.contains(&row.name);
-        (key.clone(), Member { name: row.name.clone(), excluded, can_merge: !excluded && wanted.can_merge.contains(&row.name) })
+        let unseen = wanted.known.as_ref().is_some_and(|known| !known.contains(&row.name));
+        let (excluded, can_merge) = if unseen {
+            let before = previous.map(|night| night.of(key, &row.name)).unwrap_or_default();
+            (before.excluded, before.can_merge)
+        } else { (wanted.excluded.contains(&row.name), wanted.can_merge.contains(&row.name)) };
+        let excluded = excluded || !mine(row);
+        (key.clone(), Member { name: row.name.clone(), excluded, can_merge: !excluded && can_merge })
     }).collect()
 }
 
@@ -256,7 +289,7 @@ async fn install_guard(st: &AppState) -> Result<(), Response> {
     let accounts = st.accounts.clone();
     let guarded = tokio::task::spawn_blocking(move || {
         let repo = crate::install_root::root(&accounts.env.home).ok_or_else(|| vec!["raiz da instalação não encontrada".to_owned()])?;
-        crate::harness_setup::hooks::sync_installers(&accounts, &repo, &["ensure_guard_hooks_installed"]).map(crate::orchestration::codec::discard)
+        crate::harness_setup::sync_guards(&accounts, &repo)
     }).await;
     if matches!(guarded, Ok(Ok(()))) { return Ok(()); }
     tracing::warn!(code = "night_guard_failed", ?guarded, "modo noite: a trava dos agentes não foi instalada");
@@ -282,12 +315,13 @@ async fn start(st: &Arc<AppState>, wanted: NightStart) -> Response {
     }
     // O app repete o pedido a cada ajuste da noite em curso, que já passou por aqui.
     if previous.is_none() && let Err(refusal) = install_guard(st).await { return refusal; }
-    let rows = match st.list.snapshot().await { Ok(produced) => keyed(st, &produced.rows).await,
-        Err(_) => return failure(StatusCode::SERVICE_UNAVAILABLE, "erro_lista_indisponivel", "a lista de sessões não respondeu") };
+    // Sem os fatos da lista não se sabe qual sessão é de convidado.
+    let rows = match st.list.snapshot().await { Ok(produced) if !produced.facts.unknown => keyed(st, previous.as_ref(), &produced.rows).await,
+        _ => return failure(StatusCode::SERVICE_UNAVAILABLE, "erro_lista_indisponivel", "a lista de sessões não respondeu") };
     let night = Night {
         id: previous.as_ref().map_or_else(|| wanted.id.clone(), |night| night.id.clone()),
         started_at: previous.as_ref().map_or(now, |night| night.started_at),
-        ends_at: wanted.ends_at, notify: wanted.notify, sessions: members(&rows, &wanted),
+        ends_at: wanted.ends_at, notify: wanted.notify, sessions: members(&rows, &wanted, previous.as_ref()),
     };
     let saved = night.clone();
     if let Err(error) = blocking(move || saved.save(&at)).await { return unreadable(&error); }
@@ -295,8 +329,9 @@ async fn start(st: &Arc<AppState>, wanted: NightStart) -> Response {
         lock(&st.night.asks).clear();
         lock(&st.night.wrote).clear();
         lock(&st.night.decided).clear();
-        let busy: Vec<(String, bool)> = rows.iter().filter(|(_, row)| row.state == "working" && row.linked_by.is_none() && row.orq_arbiter.is_none())
-            .filter_map(|(key, row)| night.sessions.get(key).filter(|m| !m.excluded).map(|m| (row.name.clone(), m.can_merge))).collect();
+        *lock(&st.night.following) = Some(night.id.clone());
+        let busy: Vec<(String, String, bool)> = rows.iter().filter(|(_, row)| row.state == "working" && row.linked_by.is_none() && row.orq_arbiter.is_none())
+            .filter_map(|(key, row)| night.sessions.get(key).filter(|m| !m.excluded).map(|m| (key.clone(), row.name.clone(), m.can_merge))).collect();
         let st = st.clone();
         tokio::spawn(async move { engine::tell(&st, busy).await });
     }
@@ -340,7 +375,7 @@ fn authorized(item: &NightWaiting) -> String {
 }
 
 fn changed(choice: &NightChoice, answer: &str) -> String {
-    let followed = choice.answer.as_ref().map_or_else(|| "do que você decidiu".to_owned(), |old| format!("de “{old}”"));
+    let followed = choice.changed_to.as_ref().or(choice.answer.as_ref()).map_or_else(|| "do que você decidiu".to_owned(), |old| format!("de “{old}”"));
     format!("O dono trocou uma escolha feita no modo noite. Na pergunta “{}”, siga “{answer}” em vez {followed}. Ajuste o que já foi feito; o que \
 já foi mesclado se corrige numa mudança nova.", choice.question)
 }
@@ -377,6 +412,8 @@ async fn act(st: &AppState, action: NightAction) -> Response {
 async fn change(st: &AppState, id: String, item: String, answer: String, report: Option<NightReport>) -> Response {
     let answer = answer.trim().to_owned();
     if answer.is_empty() || answer.chars().count() > ANSWER_CHARS { return invalid(); }
+    // A máquina que voltou na mesma noite já tem um relatório, sem as escolhas feitas depois dele.
+    let report = report.filter(|report| report.choices.iter().any(|choice| choice.id == item));
     let found = match &report {
         Some(report) => report.choices.iter().find(|choice| choice.id == item).cloned(),
         None if !hangar_night::valid_id(&id) => return invalid(),
@@ -404,17 +441,44 @@ async fn change(st: &AppState, id: String, item: String, answer: String, report:
 
 async fn choice_tonight(st: &AppState, night: &str, item: &str) -> std::io::Result<Option<NightChoice>> {
     let (at, night, item) = (home(st), night.to_owned(), item.to_owned());
-    blocking(move || Ok(Journal::new(&at, &night).events()?.into_iter().find_map(|event| match event.kind {
-        Kind::Choice { id, question, answer, options } if id == item => Some(NightChoice { id, key: event.key, session: event.session, at: event.at,
-            question, answer, options, changed_to: None }),
-        _ => None,
-    }))).await
+    blocking(move || Ok(chosen(Journal::new(&at, &night).events()?, &item))).await
+}
+
+/// A escolha como está agora, com a última troca.
+fn chosen(events: Vec<Event>, item: &str) -> Option<NightChoice> {
+    let mut found: Option<NightChoice> = None;
+    for event in events {
+        match event.kind {
+            Kind::Choice { id, question, answer, options } if id == item => found = Some(NightChoice { id, key: event.key, session: event.session,
+                at: event.at, question, answer, options, changed_to: None }),
+            Kind::Changed { id, answer } if id == item => if let Some(choice) = &mut found { choice.changed_to = Some(answer); },
+            _ => {}
+        }
+    }
+    found
 }
 
 /// Grava o relatório e o devolve como o app o recebe.
 async fn saved(st: &AppState, report: NightReport) -> std::io::Result<Value> {
-    let (at, body) = (home(st), json!(report));
-    blocking(move || ReportStore::new(&at).save(&report)).await.map(|()| body)
+    let (at, copy) = (home(st), report.clone());
+    blocking(move || ReportStore::new(&at).save(&copy)).await?;
+    Ok(json!(renamed(st, vec![report]).await.pop()))
+}
+
+/// O relatório guarda o nome da hora em que fechou; quem o abre precisa do de agora. Sem a lista, ficam os guardados.
+async fn renamed(st: &AppState, mut reports: Vec<NightReport>) -> Vec<NightReport> {
+    if reports.is_empty() { return reports; }
+    let Ok(produced) = st.list.snapshot().await else { return reports };
+    let names: HashMap<String, String> = keyed(st, None, &produced.rows).await.into_iter().map(|(key, row)| (key, row.name)).collect();
+    reports.iter_mut().for_each(|report| rename(report, &names));
+    reports
+}
+
+fn rename(report: &mut NightReport, names: &HashMap<String, String>) {
+    let sessions = report.waiting.iter_mut().map(|w| (&w.key, &mut w.session))
+        .chain(report.choices.iter_mut().map(|c| (&c.key, &mut c.session)))
+        .chain(report.finished.iter_mut().map(|f| (&f.key, &mut f.session)));
+    for (key, session) in sessions { if let Some(name) = names.get(key) { session.clone_from(name); } }
 }
 
 /// Manda à sessão pela chave, que segue o rename; devolve o nome de agora.
@@ -422,7 +486,8 @@ async fn deliver(st: &AppState, key: &str, name: &str, text: &str) -> Result<Str
     let rows = st.list.snapshot().await
         .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE, "erro_lista_indisponivel", "a lista de sessões não respondeu"))?.rows;
     let own: Vec<SessionRow> = rows.iter().filter(|row| mine(row)).cloned().collect();
-    let current = keyed(st, &own).await.into_iter().find(|(k, row)| k == key || (key.is_empty() || key.starts_with("n:")) && row.name == name)
+    let current = keyed(st, None, &own).await.into_iter()
+        .find(|(k, row)| k == key || (key.is_empty() || key.starts_with("n:") || k.starts_with("n:")) && row.name == name)
         .map(|(_, row)| row.name)
         .ok_or_else(|| failure(StatusCode::NOT_FOUND, "erro_night_session_gone", "a sessão foi fechada; abra outra para continuar"))?;
     crate::session_write::input::send_text(st, &current, text).await.map_err(|code| {
@@ -438,7 +503,12 @@ fn refreshed(night: &Night, rows: &[(String, SessionRow)]) -> Option<Night> {
     for (key, row) in rows {
         match next.sessions.get_mut(key) {
             Some(member) => member.name.clone_from(&row.name),
-            None => { next.sessions.insert(key.clone(), Member { name: row.name.clone(), excluded: !mine(row), can_merge: false }); }
+            None => {
+                // Entrou pelo nome, quando a chave não se leu.
+                let before = next.sessions.remove(&format!("n:{}", row.name)).unwrap_or_default();
+                let excluded = before.excluded || !mine(row);
+                next.sessions.insert(key.clone(), Member { name: row.name.clone(), excluded, can_merge: !excluded && before.can_merge });
+            }
         }
     }
     (next != *night).then_some(next)
@@ -463,7 +533,7 @@ mod tests {
         let rows = vec![("a".to_owned(), row(json!({"name": "a"}))), ("b".to_owned(), row(json!({"name": "b", "owner": "ana"}))),
             ("c".to_owned(), row(json!({"name": "c"}))), ("d".to_owned(), row(json!({"name": "d", "bench_env": "limpo"})))];
         let wanted = NightStart { excluded: vec!["c".into()], can_merge: vec!["a".into(), "b".into(), "c".into()], ..NightStart::default() };
-        let found = members(&rows, &wanted);
+        let found = members(&rows, &wanted, None);
         let state = |key: &str| (found[key].excluded, found[key].can_merge);
         assert_eq!((state("a"), state("b"), state("c")), ((false, true), (true, false), (true, false)));
         assert!(found["d"].excluded);
@@ -474,8 +544,46 @@ mod tests {
         let night = Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 10.0, notify: false,
             sessions: [("a".to_owned(), Member { name: "velho".into(), excluded: true, can_merge: false })].into() };
         let next = refreshed(&night, &[("a".to_owned(), row(json!({"name": "novo"}))), ("b".to_owned(), row(json!({"name": "b"})))]).unwrap();
-        assert_eq!((next.of("a").name.as_str(), next.of("a").excluded, next.of("b").excluded), ("novo", true, false));
+        assert_eq!((next.of("a", "").name.as_str(), next.of("a", "").excluded, next.of("b", "").excluded), ("novo", true, false));
         assert!(refreshed(&next, &[("a".to_owned(), row(json!({"name": "novo"})))]).is_none());
+    }
+
+    #[test]
+    fn an_adjustment_sent_with_the_old_name_keeps_the_renamed_session_as_it_was() {
+        let before = night(10.0);
+        let rows = [("a".to_owned(), row(json!({"name": "a"}))), ("b".to_owned(), row(json!({"name": "novo"})))];
+        let wanted = |known: Option<Vec<String>>| NightStart { can_merge: vec!["a".into()], known, ..NightStart::default() };
+        let found = members(&rows, &wanted(Some(vec!["a".into(), "b".into()])), Some(&before));
+        assert_eq!((found["a"].can_merge, found["b"].excluded), (true, true));
+        assert!(!members(&rows, &wanted(None), Some(&before))["b"].excluded, "app sem a lista de nomes");
+    }
+
+    #[test]
+    fn an_unreadable_key_never_splits_a_session_in_two() {
+        let mut before = night(10.0);
+        let unread = vec![("n:b".to_owned(), row(json!({"name": "b"}))), ("n:c".to_owned(), row(json!({"name": "c"})))];
+        assert_eq!(settled(&before, unread).into_iter().map(|(key, _)| key).collect::<Vec<_>>(), ["b", "n:c"]);
+        before.sessions.insert("n:c".into(), Member { name: "c".into(), excluded: true, can_merge: false });
+        let next = refreshed(&before, &[("k".to_owned(), row(json!({"name": "c"})))]).unwrap();
+        assert!(next.sessions["k"].excluded && !next.sessions.contains_key("n:c"));
+    }
+
+    #[test]
+    fn a_second_change_starts_from_the_first_one() {
+        let event = |kind| Event { at: 1.0, key: "a".into(), session: "a".into(), kind };
+        let events = vec![event(Kind::Choice { id: "c1".into(), question: "Qual base?".into(), answer: Some("main".into()), options: Vec::new() }),
+            event(Kind::Changed { id: "c1".into(), answer: "dev".into() }), event(Kind::Changed { id: "c2".into(), answer: "outra".into() })];
+        let choice = chosen(events, "c1").unwrap();
+        assert_eq!(choice.changed_to.as_deref(), Some("dev"));
+        assert!(changed(&choice, "beta").contains("de “dev”"));
+    }
+
+    #[test]
+    fn the_report_shows_the_current_name_of_each_session() {
+        let mut report = NightReport { waiting: vec![NightWaiting { key: "a".into(), session: "velho".into(), ..Default::default() }],
+            finished: vec![hangar_api::night::NightFinished { key: "z".into(), session: "fechada".into(), ..Default::default() }], ..Default::default() };
+        rename(&mut report, &[("a".to_owned(), "novo".to_owned())].into());
+        assert_eq!((report.waiting[0].session.as_str(), report.finished[0].session.as_str()), ("novo", "fechada"));
     }
 
     fn night(ends_at: f64) -> Night {

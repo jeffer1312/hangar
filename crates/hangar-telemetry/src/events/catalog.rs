@@ -354,7 +354,7 @@ pub const WARN_CODES: &[&str] = &[
     "night_abandoned", "night_caller_unknown", "night_finish_failed", "night_guard_failed", "night_journal_failed",
     "night_notice_dropped", "night_notice_held", "night_pr_unchecked", "night_release_failed", "night_report_unreadable",
     "night_reports_unreadable", "night_restoration_timeout", "night_round_panicked", "night_state_unreadable",
-    "night_state_write_failed", "night_unavailable", "no_safe_delivery",
+    "night_state_write_failed", "night_told_failed", "night_unavailable", "no_safe_delivery",
     "no_safe_delivery_cleared", "omp_context_configuration_failed", "omp_plugin_rollback_failed",
     "omp_sync_join_failed", "open_limit_switch_config_unreadable", "open_quota_no_room", "open_quota_read_failed", "open_quota_read_timeout",
     "open_quota_switch_refused", "open_quota_unknown", "opencode_cookie_write_failed",

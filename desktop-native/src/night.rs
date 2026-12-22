@@ -76,7 +76,7 @@ pub fn duration(seconds: f64) -> String {
     }
 }
 
-/// "22 de dezembro".
+/// Dia e mês por extenso.
 fn day(date: NaiveDate) -> String {
     let months = tr("guide_months");
     tr("guide_day").replace("{day}", &date.day().to_string()).replace("{month}", months.split(',').nth(date.month0() as usize).unwrap_or_default())
@@ -92,7 +92,7 @@ pub fn day_word(date: NaiveDate, today: NaiveDate) -> String {
     }
 }
 
-/// "Noite de 21 para 22 de dezembro, das 23:40 às 06:00".
+/// De que dia para que dia foi a noite, com as horas; o mês igual aparece uma vez.
 pub fn period<Tz: TimeZone>(start: &DateTime<Tz>, end: &DateTime<Tz>) -> String {
     let (from, to) = (start.naive_local(), end.naive_local());
     let (since, until) = (clock(&from), clock(&to));

@@ -74,7 +74,7 @@ export function nightStarts(machines: readonly NightMachine[], edits: NightEdits
     .sort((a, b) => Number(b.view?.on ?? false) - Number(a.view?.on ?? false))
     .map((machine) => {
       const rows = nightRows(machine, edits);
-      return { serverId: machine.serverId, start: { id, ends_at: endsAt, notify: false,
+      return { serverId: machine.serverId, start: { id, ends_at: endsAt, notify: false, known: rows.map((row) => row.name),
         excluded: rows.filter((row) => !row.included).map((row) => row.name), can_merge: rows.filter((row) => row.canMerge).map((row) => row.name) } };
     });
 }
@@ -109,7 +109,7 @@ export function nightDayLabel(at: Date, now: Date): string {
   return at.toLocaleDateString(intlLocale(), { day: 'numeric', month: 'long' });
 }
 
-/** "Noite de 21 para 22 de dezembro"; noite que começou e acabou no mesmo dia diz só o dia. */
+/** De que dia para que dia foi a noite; a que começou e acabou no mesmo dia diz só o dia. */
 export function nightDates(night: Pick<NightJoined, 'started_at' | 'ended_at'>): string {
   const [from, to] = [new Date(night.started_at * 1000), new Date(night.ended_at * 1000)];
   const locale = intlLocale();

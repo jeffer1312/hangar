@@ -19,7 +19,7 @@ import { NightFinishedCard } from './NightItems';
 function shown(more: Partial<NightFinished>): string {
   const container = document.createElement('div');
   const root = createRoot(container);
-  const item = { serverId: 'a', session: 'trabalho', summary: '', pr: null, pr_unchecked: false, ...more };
+  const item = { serverId: 'a', key: '', session: 'trabalho', summary: '', pr: null, pr_unchecked: false, ...more };
   act(() => root.render(createElement(NightFinishedCard, { item, many: false })));
   const text = container.textContent ?? '';
   act(() => root.unmount());

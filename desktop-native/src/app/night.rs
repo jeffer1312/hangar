@@ -211,6 +211,8 @@ impl Night {
         if self.busy || self.dirty { return; }
         let on = self.on();
         if on {
+            // Ligada por outro aparelho: a hora marcada aqui era de uma noite que não começou.
+            if !self.was_on { self.minute = None; }
             for machine in self.machines.iter().filter(|machine| machine.on()) {
                 for session in machine.sessions() {
                     let target = Target::new(&machine.key, &session.name);
@@ -231,7 +233,7 @@ impl Night {
     fn request(&self, machine: &Machine, id: &str, ends_at: f64) -> NightStart {
         let names = |pick: &dyn Fn(&str) -> bool| machine.sessions().iter().map(|s| s.name.clone()).filter(|name| pick(name)).collect();
         NightStart { id: id.to_owned(), ends_at, excluded: names(&|name| self.excludes(&machine.key, name)),
-            can_merge: names(&|name| self.merges(&machine.key, name)), notify: false }
+            can_merge: names(&|name| self.merges(&machine.key, name)), notify: false, known: Some(names(&|_| true)) }
     }
 }
 
@@ -268,12 +270,18 @@ async fn start_one((key, api, mut start): Job, notify: bool) -> (String, Result<
     (key, answer.and_then(decode))
 }
 
+/// A resposta pode ter se perdido com o modo já ligado lá: outra dona do aviso do fim mandaria um segundo.
+async fn lit(api: &Api, id: &str) -> bool {
+    api.server_read(&["night"], &[], 10).await.and_then(decode::<NightView>).is_ok_and(|view| view.on && view.id.as_deref() == Some(id))
+}
+
 /// Só uma máquina manda o aviso do fim: a primeira que ligar; as outras seguem juntas, sem ele.
 async fn start_all(jobs: Vec<Job>) -> Vec<(String, Result<NightView, Failure>)> {
     let (mut out, mut rest) = (Vec::new(), jobs.into_iter());
     for job in rest.by_ref() {
+        let (api, id) = (job.1.clone(), job.2.id.clone());
         let answer = start_one(job, true).await;
-        let holds = answer.1.is_ok();
+        let holds = answer.1.is_ok() || lit(&api, &id).await;
         out.push(answer);
         if holds { break; }
     }
@@ -543,6 +551,16 @@ mod tests {
         night.machines[0].view = Some(NightView { closing: true, ..running(vec![]) });
         night.absorb();
         assert!(!night.on() && night.excluded.is_empty() && night.can_merge.is_empty());
+    }
+
+    #[test]
+    fn a_night_turned_on_elsewhere_drops_the_hour_picked_here() {
+        let mut night = Night { machines: vec![machine("a", running(vec![]))], minute: Some(300), ..Default::default() };
+        night.absorb();
+        assert_eq!(night.minute, None);
+        night.minute = Some(420);
+        night.absorb();
+        assert_eq!(night.minute, Some(420), "mudada com o modo ligado, ela espera o envio");
     }
 
     #[test]

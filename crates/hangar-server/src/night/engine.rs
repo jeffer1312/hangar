@@ -1,11 +1,12 @@
 //! O relógio do modo: olha as sessões, segue a pergunta que venceu e fecha a noite na hora.
+use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::FutureExt;
 use hangar_api::session::SessionRow;
-use hangar_night::{Kind, Night, Reading};
+use hangar_night::{Event, Journal, Kind, Night, Reading};
 
 use super::asks::{self, Ask, What};
 use crate::groups::link_state::blocking;
@@ -41,7 +42,7 @@ pub(crate) fn spawn(st: Arc<AppState>, restoration: crate::startup::Readiness) -
 async fn round(st: &Arc<AppState>, list: &mut Option<InternalSubscription>) -> bool {
     let at = super::home(st);
     let night = match blocking(move || Ok(hangar_night::read(&at))).await {
-        Ok(Reading::Off) => { super::release(st); return false }
+        Ok(Reading::Off) => { super::release(st).await; return false }
         Ok(Reading::On(night)) => night,
         Ok(Reading::Unreadable) | Err(_) => {
             if crate::warn_limit::allow(None, "night_state_unreadable") {
@@ -51,7 +52,7 @@ async fn round(st: &Arc<AppState>, list: &mut Option<InternalSubscription>) -> b
         }
     };
     if wall_now() >= night.ends_at {
-        super::release(st);
+        super::release(st).await;
         let failed = AssertUnwindSafe(super::finish::finish(st, &night)).catch_unwind().await
             .unwrap_or_else(|_| Err("a montagem do relatório caiu".to_owned())).err();
         if let Some(why) = &failed && crate::warn_limit::allow(Some(why), "night_finish_failed") {
@@ -60,16 +61,41 @@ async fn round(st: &Arc<AppState>, list: &mut Option<InternalSubscription>) -> b
         *super::lock(&st.night.unfinished) = failed.map(|why| (night.id.clone(), why));
         return true;
     }
+    resume(st, &night).await;
     let sub = list.get_or_insert_with(|| st.hub.subscribe_internal(&st.list, &st.devices, &st.diag));
     let Some(rows) = sub.wait_rows(FIRST_LIST).await else { return true };
-    let rows = super::keyed(st, &rows).await;
+    let rows = super::keyed(st, Some(&night), &rows).await;
     remember(st, &night, &rows).await;
     // A sessão fechada durante a noite sai das perguntas em espera.
     super::lock(&st.night.asks).retain(|key, _| rows.iter().any(|(found, _)| found == key));
-    for (key, row) in rows.iter().filter(|(key, row)| super::mine(row) && !night.of(key).excluded) {
+    for (key, row) in rows.iter().filter(|(key, row)| super::mine(row) && !night.of(key, &row.name).excluded) {
         follow(st, &night, key, row).await;
     }
     true
+}
+
+/// O servidor que voltou no meio da noite conta pelo diário o que cada sessão já decidiu.
+async fn resume(st: &AppState, night: &Night) {
+    if super::lock(&st.night.following).as_ref() == Some(&night.id) { return; }
+    let (at, id) = (super::home(st), night.id.clone());
+    match blocking(move || Journal::new(&at, &id).events()).await {
+        Ok(events) => {
+            *super::lock(&st.night.decided) = decided(&events);
+            *super::lock(&st.night.following) = Some(night.id.clone());
+        }
+        Err(error) => if crate::warn_limit::allow(None, "night_journal_failed") {
+            tracing::warn!(code = "night_journal_failed", %error, "modo noite: diário sem leitura; a conta do que cada sessão decidiu recomeça");
+        }
+    }
+}
+
+fn decided(events: &[Event]) -> HashMap<String, u8> {
+    let mut found: HashMap<String, u8> = HashMap::new();
+    for event in events.iter().filter(|event| matches!(event.kind, Kind::Choice { answer: None, .. })) {
+        let count = found.entry(event.key.clone()).or_default();
+        *count = count.saturating_add(1);
+    }
+    found
 }
 
 /// Nome trocado, sessão nova e convidado novo entram no arquivo que os hooks leem.
@@ -122,11 +148,26 @@ async fn follow(st: &Arc<AppState>, night: &Night, key: &str, row: &SessionRow) 
 
 /// A sessão no meio do turno só leria a regra no pedido seguinte, que ninguém vai fazer. Todas de uma vez: a entrega lenta
 /// de uma deixaria as outras trabalhando sem a regra.
-pub(super) async fn tell(st: &AppState, busy: Vec<(String, bool)>) {
-    futures_util::future::join_all(busy.into_iter().map(|(name, can_merge)| async move {
+pub(super) async fn tell(st: &AppState, busy: Vec<(String, String, bool)>) {
+    futures_util::future::join_all(busy.into_iter().map(|(key, name, can_merge)| async move {
         let text = format!("{}\n\nSiga o que já estava fazendo; se já terminou, não comece trabalho novo.", hangar_night::rule(can_merge));
         if let Err(code) = crate::session_write::input::send_text(st, &name, &text).await {
-            st.diag.report(super::DIARY, &name, &code, "modo noite: a regra nao chegou a sessao que trabalhava");
+            return st.diag.report(super::DIARY, &name, &code, "modo noite: a regra nao chegou a sessao que trabalhava");
         }
+        let at = super::home(st);
+        let _ = tokio::task::spawn_blocking(move || hangar_night::told(&at, &key)).await;
     })).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_journal_tells_how_many_times_each_session_decided_alone() {
+        let choice = |key: &str, answer: Option<&str>| Event { at: 1.0, key: key.into(), session: key.into(),
+            kind: Kind::Choice { id: "c".into(), question: String::new(), answer: answer.map(str::to_owned), options: Vec::new() } };
+        let found = decided(&[choice("a", None), choice("a", Some("main")), choice("b", None), choice("b", None)]);
+        assert_eq!((found["a"], found["b"], found.len()), (1, 2, 2));
+    }
 }

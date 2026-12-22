@@ -44,8 +44,11 @@ pub struct Night {
 }
 
 impl Night {
-    /// Sessão que o arquivo não conhece abriu depois: entra, sem merge liberado.
-    pub fn of(&self, key: &str) -> Member { self.sessions.get(key).cloned().unwrap_or_default() }
+    /// Sessão que o arquivo não conhece abriu depois: entra, sem merge liberado. A que entrou com a chave ilegível está
+    /// guardada pelo nome.
+    pub fn of(&self, key: &str, name: &str) -> Member {
+        self.sessions.get(key).or_else(|| self.sessions.get(&format!("n:{name}"))).cloned().unwrap_or_default()
+    }
 
     pub fn save(&self, home: &Path) -> io::Result<()> { write(&state_path(home), &serde_json::to_vec(self)?) }
 
@@ -72,7 +75,7 @@ pub fn member(night: &Night, key: Option<&str>, name: Option<&str>, now: f64) ->
     if now >= night.ends_at { return None; }
     let found = match (key, name) {
         (Some(key), name) => {
-            let mut member = night.of(key);
+            let mut member = night.of(key, name.unwrap_or_default());
             if member.name.is_empty() { member.name = name.unwrap_or(key).to_owned(); }
             (key.to_owned(), member)
         }
@@ -82,6 +85,21 @@ pub fn member(night: &Night, key: Option<&str>, name: Option<&str>, now: f64) ->
     };
     (!found.1.excluded).then_some(found)
 }
+
+fn told_path(home: &Path, key: &str) -> Option<PathBuf> {
+    let safe = !key.is_empty() && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    safe.then(|| dir(home).join("told").join(key))
+}
+
+/// Marca que a sessão recebeu a regra: quando o modo acabar, ela precisa ouvir isso.
+pub fn told(home: &Path, key: &str) {
+    if let Some(path) = told_path(home, key).filter(|path| !path.exists()) && let Err(error) = write(&path, b"") {
+        tracing::warn!(code = "night_told_failed", %error, "modo noite: a sessão pode não saber quando o modo acabar");
+    }
+}
+
+/// Verdadeiro uma vez por sessão que recebeu a regra.
+pub(crate) fn untold(home: &Path, key: &str) -> bool { told_path(home, key).is_some_and(|path| std::fs::remove_file(path).is_ok()) }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -217,6 +235,31 @@ mod tests {
     }
 
     #[test]
+    fn a_session_saved_by_name_is_the_same_when_its_key_shows_up() {
+        let mut night = night();
+        night.sessions.insert("n:d".into(), Member { name: "d".into(), excluded: true, can_merge: false });
+        assert_eq!(member(&night, Some("k4"), Some("d"), 150.0), None);
+    }
+
+    #[test]
+    fn who_heard_the_rule_hears_the_end_once_and_who_did_not_hears_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        night().save(home.path()).unwrap();
+        let said = |key, now| crate::notice(home.path(), Some(key), None, now);
+        assert_eq!(said("k1", 150.0), Some(crate::rule(true)));
+        assert_eq!((said("k1", 200.0).as_deref(), said("k1", 201.0)), (Some(crate::ENDED), None));
+        assert_eq!(said("k2", 200.0), None);
+    }
+
+    #[test]
+    fn a_blocked_command_is_noted_without_its_credential() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(crate::block(home.path(), &night(), ("k1".into(), Member::default()), "message", "envia password=hunter2 ao grupo", 1.0));
+        let events = Journal::new(home.path(), "noite-0001").events().unwrap();
+        assert!(matches!(&events[0].kind, Kind::Blocked { detail, .. } if detail.starts_with("envia") && !detail.contains("hunter2")));
+    }
+
+    #[test]
     fn the_mode_ends_at_its_hour_even_with_the_file_there_and_never_reaches_an_agent_outside_hangar() {
         assert_eq!(member(&night(), Some("k1"), None, 200.0), None);
         assert_eq!(member(&night(), None, None, 150.0), None);
@@ -277,7 +320,7 @@ mod tests {
         assert_eq!(journal.set_aside().unwrap(), None);
         std::fs::create_dir_all(&journal.0).unwrap();
         assert!(journal.append(&event).unwrap_err().to_string().contains("noite-0001.jsonl"));
-        assert!(!crate::block(home.path(), &night(), ("k1".into(), Member::default()), "eas", "eas build".into(), 1.0));
+        assert!(!crate::block(home.path(), &night(), ("k1".into(), Member::default()), "eas", "eas build", 1.0));
         std::fs::remove_dir(&journal.0).unwrap();
         journal.append(&event).unwrap();
         let kept = journal.set_aside().unwrap().unwrap();

@@ -19,15 +19,16 @@ pub fn lettered(markdown: &str) -> Option<(String, Vec<String>)> {
     let cuts = hangar_api::lettered::cuts(markdown);
     let (mut start, mut reply, mut chosen) = (0, Vec::new(), Vec::new());
     for (end, question) in &cuts {
-        let mut options: Vec<(char, String)> = Vec::new();
+        // A marca só vale na linha da opção: a frase solta depois da última ("eu iria de A (recomendada)") não é dela.
+        let mut options: Vec<(char, String, String)> = Vec::new();
         for line in markdown.get(start..*end)?.lines() {
             match hangar_api::lettered::option_letter(line.trim_start()) {
-                Some(letter) if question.letters.contains(&letter) => options.push((letter, line.trim().to_owned())),
-                _ => if let Some((_, text)) = options.last_mut() { text.push(' '); text.push_str(line.trim()); },
+                Some(letter) if question.letters.contains(&letter) => options.push((letter, line.trim().to_owned(), line.trim().to_owned())),
+                _ => if let Some((.., text)) = options.last_mut() { text.push(' '); text.push_str(line.trim()); },
             }
         }
         start = *end;
-        let (letter, text) = &options[pick(options.iter().map(|(_, text)| text.as_str()))?];
+        let (letter, _, text) = &options[pick(options.iter().map(|(_, line, _)| line.as_str()))?];
         reply.push(question.number.map_or_else(|| letter.to_string(), |n| format!("{n}{letter}")));
         chosen.push(text.replace("**", "").trim_start_matches(['-', '*', '+', ' ']).trim().to_owned());
     }
@@ -52,5 +53,6 @@ mod tests {
         assert_eq!(lettered(text).map(|(reply, _)| reply), Some("1A 2B".into()));
         assert_eq!(lettered(&text.replace("Sim (Recomendado)", "Sim")), None);
         assert_eq!(lettered("Terminei."), None);
+        assert_eq!(lettered("- **A) Corrigir** — aqui\n- **B) Apagar** — do zero\nEu iria de A (recomendada).\n"), None);
     }
 }

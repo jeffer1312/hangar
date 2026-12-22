@@ -230,7 +230,7 @@ fn agy_inject(host: &dyn Host, value: &Value, home: &Path) -> Vec<String> {
         Some("PreInvocation") if value["invocationNum"] == 0 => {
             let prompt = value["lastUserInput"].as_str().unwrap_or_default();
             let context = hangar_agent_hooks::Context::from_process();
-            hangar_agent_hooks::nav::hint_for(prompt, &context).into_iter().chain(hangar_agent_hooks::night::rule(&context, timestamp())).collect()
+            hangar_agent_hooks::nav::hint_for(prompt, &context).into_iter().chain(hangar_agent_hooks::night::notice(&context, timestamp())).collect()
         }
         _ => Vec::new(),
     }

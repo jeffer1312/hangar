@@ -132,10 +132,30 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
                 Outcome::Quiet if s.pr_unchecked && s.open.is_none() => String::new(),
                 _ => return None,
             };
-            Some(NightFinished { session: s.name.clone(), summary, pr: s.pr.clone(), pr_unchecked: s.pr_unchecked })
+            Some(NightFinished { key: s.key.clone(), session: s.name.clone(), summary, pr: s.pr.clone(), pr_unchecked: s.pr_unchecked })
         }).collect(),
         working: sessions.iter().filter(|s| s.outcome == Outcome::Working).map(|s| s.name.clone()).collect(),
     }
+}
+
+/// A máquina que saiu do modo e voltou na mesma noite já tem um relatório com este id: o novo entra nele. Juntar o mesmo
+/// relatório outra vez não repete nada.
+pub fn rejoin(mut old: NightReport, new: NightReport) -> NightReport {
+    let same = |a: &NightWaiting, b: &NightWaiting| (&a.key, &a.kind, &a.detail) == (&b.key, &b.kind, &b.detail) && (!a.resolved || a.at == b.at);
+    for mut item in new.waiting {
+        if let Some(kept) = old.waiting.iter_mut().find(|kept| same(kept, &item)) {
+            if item.pr.is_some() { kept.pr = item.pr; }
+            continue;
+        }
+        while old.waiting.iter().any(|kept| kept.id == item.id) { item.id.push('b'); }
+        old.waiting.push(item);
+    }
+    for choice in new.choices {
+        if !old.choices.iter().any(|kept| kept.id == choice.id) { old.choices.push(choice); }
+    }
+    old.finished.retain(|kept| !new.working.contains(&kept.session) && !new.finished.iter().any(|f| f.session == kept.session));
+    old.finished.extend(new.finished);
+    NightReport { ended_at: new.ended_at, seen: false, working: new.working, ..old }
 }
 
 #[cfg(test)]
@@ -230,6 +250,20 @@ mod tests {
             finish("d", "d", Outcome::Finished("feito".into())), finish("e", "e", Outcome::Quiet)];
         let report = build(&night(), &[], &sessions, 9.0);
         assert_eq!(report.finished.iter().map(|f| (f.session.as_str(), f.pr_unchecked)).collect::<Vec<_>>(), [("a", true), ("b", true), ("d", false)]);
+    }
+
+    #[test]
+    fn a_machine_that_left_and_came_back_keeps_both_parts_of_the_night() {
+        let choice = |id: &str| Kind::Choice { id: id.into(), question: "Qual?".into(), answer: None, options: Vec::new() };
+        let first = build(&night(), &[event("k", 1.0, blocked("eas", "eas build")), event("k", 2.0, choice("c1"))], &[finish("k", "a", Outcome::Finished("um".into()))], 3.0);
+        let second = build(&Night { started_at: 5.0, ..night() }, &[event("k", 6.0, blocked("delete", "rm -rf x")), event("k", 7.0, choice("c2"))],
+            &[finish("k", "a", Outcome::Finished("dois".into()))], 9.0);
+        let both = rejoin(first, second.clone());
+        assert_eq!((both.started_at, both.ended_at, both.choices.len(), both.finished.len()), (0.0, 9.0, 2, 1));
+        assert_eq!(both.finished[0].summary, "dois");
+        let ids: BTreeSet<&str> = both.waiting.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!((both.waiting.len(), ids.len()), (2, 2));
+        assert_eq!(rejoin(both.clone(), second), both);
     }
 
     #[test]

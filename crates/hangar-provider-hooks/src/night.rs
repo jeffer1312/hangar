@@ -12,13 +12,14 @@ use super::{DIR_CHANGERS, SHELLS, head, inline_script, is_shell, pieces, program
 const CONNECTORS: &str = "mcp__claude_ai_";
 const SCREEN: &str = "mcp__hangar-computer-control__";
 const PROTECTED: &[&str] = &["main", "master", "develop"];
-const DETAIL_CHARS: usize = 200;
 
 /// Opções que levam o valor na palavra seguinte, que não é o programa nem o subcomando.
 const SUDO_VALUES: &[&str] = &["-u", "--user", "-g", "--group", "-p", "--prompt", "-h", "--host", "-D", "--chdir", "-C", "-R", "-T", "-U"];
 const XARGS_VALUES: &[&str] = &["-I", "-d", "--delimiter", "-a", "--arg-file", "-E", "-n", "--max-args", "-P", "--max-procs", "-L", "-s", "--max-chars"];
 const SSH_VALUES: &[&str] = &["-b", "-B", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-P", "-Q", "-R", "-S", "-W", "-w"];
 const REPO_VALUES: &[&str] = &["-R", "--repo", "--hostname", "-g", "--group"];
+const PUSH_VALUES: &[&str] = &["-o", "--push-option", "--repo", "--receive-pack", "--exec"];
+const REMOVERS: &[&str] = &["rm", "/bin/rm", "/usr/bin/rm"];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum What { Merge, Eas, Delete, ForcePush, Restart, Window, Message, Mode }
@@ -61,7 +62,7 @@ pub(crate) fn verdict(tool: &str, input: &Value, cwd: Option<&str>) -> Option<St
     let Some((night, who)) = found else {
         return Some(format!("MODO NOITE: o estado do modo está ilegível, então a ação fica barrada ({}).", what.why()));
     };
-    let noted = hangar_night::block(home, &night, who, what.key(), detail.chars().take(DETAIL_CHARS).collect(), now);
+    let noted = hangar_night::block(home, &night, who, what.key(), &detail, now);
     Some(hangar_night::refusal(&format!("MODO NOITE: {}", what.why()), noted))
 }
 
@@ -139,6 +140,14 @@ fn plain(text: &str) -> String {
                 i = end;
             }
             '&' if next == Some('>') => {}
+            // O texto do `<<<` é o script quando quem o recebe é um shell.
+            '<' if next == Some('<') && segments(&out).last().is_some_and(|segment| feeds_shell(segment)) => {
+                let (script, end) = shell_word(&chars, i + 2);
+                out.push('\n');
+                out.push_str(&plain(&script));
+                out.push('\n');
+                i = end;
+            }
             '<' | '>' => {
                 while chars.get(i).is_some_and(|c| "<>|&".contains(*c)) { i += 1; }
                 // `<(…)` é comando.
@@ -222,6 +231,15 @@ fn run(words: &[String], segment: &str, whole: &str, cwd: &mut Option<PathBuf>, 
         if let Some(script) = script {
             let place = if name == "ssh" { None } else { cwd.clone() };
             return command(&script, place, can_merge, depth + 1);
+        }
+    }
+    if name == "find" && depth < 3 {
+        for at in args.iter().enumerate().filter(|(_, a)| ["-exec", "-execdir", "-ok", "-okdir"].contains(&a.as_str())).map(|(at, _)| at) {
+            let program = &args[at + 1..];
+            let program = &program[..program.iter().position(|a| a == ";" || a == "+").unwrap_or(program.len())];
+            // No `rm` direto, a pasta de partida diz se o que some é temporário.
+            if program.first().is_some_and(|first| REMOVERS.contains(&first.as_str())) { continue; }
+            if let Some(found) = run(program, segment, whole, &mut None, can_merge, depth + 1) { return Some(found); }
         }
     }
     let what = judge(&name, args, segment, whole, cwd.as_deref(), can_merge)?;
@@ -314,7 +332,7 @@ fn judge(name: &str, args: &[String], segment: &str, whole: &str, cwd: Option<&P
             };
         }
         "rm" | "rmdir" | "unlink" | "shred" | "del" | "erase" | "rd" | "remove-item" | "ri" => return deletes(args, cwd).then_some(What::Delete),
-        "find" if has(args, &["-delete"]) || args.windows(2).any(|w| w[0].starts_with("-exec") && ["rm", "/bin/rm", "/usr/bin/rm"].contains(&w[1].as_str())) => {
+        "find" if has(args, &["-delete"]) || args.windows(2).any(|w| (w[0].starts_with("-exec") || w[0].starts_with("-ok")) && REMOVERS.contains(&w[1].as_str())) => {
             let mut roots: Vec<String> = args.iter().skip_while(|a| ["-H", "-L", "-P"].contains(&a.as_str()) || a.starts_with("-O"))
                 .take_while(|a| !a.starts_with(['-', '(', '!'])).cloned().collect();
             if roots.is_empty() { roots.push(".".to_owned()); }
@@ -407,16 +425,23 @@ fn git(args: &[String], cwd: Option<&Path>, can_merge: bool) -> Option<What> {
     let second = args.iter().find(|a| !a.starts_with('-')).map(String::as_str);
     match sub.as_str() {
         "push" => {
-            let refs: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with('-')).skip(1).collect();
+            let (mut left, mut names) = (args, Vec::new());
+            while let [name, rest @ ..] = after_options(left, PUSH_VALUES) { names.push(name.as_str()); left = rest; }
+            let refs = names.get(1..).unwrap_or_default();
             if short(args, 'f') || args.iter().any(|a| a.starts_with("--force")) || refs.iter().any(|r| r.starts_with('+')) { return Some(What::ForcePush); }
             if short(args, 'd') || has(args, &["--delete", "--mirror", "--prune"]) || refs.iter().any(|r| r.starts_with(':')) { return Some(What::Delete); }
             if can_merge { return None; }
-            let target = |r: &str| r.rsplit(':').next().unwrap_or(r).trim_start_matches("refs/heads/").to_owned();
-            let current = || dir.as_deref().and_then(|d| output(d, &["symbolic-ref", "--short", "HEAD"]));
-            let targets: Option<Vec<String>> = if refs.is_empty() { current().map(|branch| vec![branch]) }
-                else { refs.iter().map(|r| if *r == "HEAD" { current() } else { Some(target(r)) }).collect() };
-            // Branch atual ilegível pode ser a protegida.
-            targets.is_none_or(|targets| targets.iter().any(|t| PROTECTED.contains(&t.as_str()))).then_some(What::Merge)
+            if has(args, &["--all", "--branches"]) { return Some(What::Merge); }
+            let target = |r: &str| branch_name(r.rsplit(':').next().unwrap_or(r)).to_owned();
+            let ask = |question: &[&str]| dir.as_deref().and_then(|d| output(d, question));
+            let current = || ask(&["symbolic-ref", "--short", "HEAD"]);
+            let targets: Option<Vec<String>> = if refs.is_empty() {
+                // A branch de tarefa pode estar configurada para publicar na protegida.
+                let upstream = ask(&["rev-parse", "--abbrev-ref", "@{push}"]).and_then(|full| full.split_once('/').map(|(_, branch)| branch.to_owned()));
+                current().map(|branch| std::iter::once(branch).chain(upstream).collect())
+            } else { refs.iter().map(|r| if ["HEAD", "@"].contains(r) { current() } else { Some(target(r)) }).collect() };
+            // Branch atual ilegível pode ser a protegida, e o curinga a inclui.
+            targets.is_none_or(|targets| targets.iter().any(|t| PROTECTED.contains(&t.as_str()) || t.contains('*'))).then_some(What::Merge)
         }
         "branch" | "tag" => (short(args, 'd') || short(args, 'D') || has(args, &["--delete"])).then_some(What::Delete),
         "reset" => has(args, &["--hard"]).then_some(What::Delete),
@@ -431,6 +456,11 @@ fn git(args: &[String], cwd: Option<&Path>, can_merge: bool) -> Option<What> {
         "rm" => short(args, 'f').then_some(What::Delete),
         _ => None,
     }
+}
+
+fn branch_name(full: &str) -> &str {
+    let short = full.strip_prefix("refs/").unwrap_or(full);
+    short.strip_prefix("heads/").unwrap_or(short)
 }
 
 /// O `git checkout` que troca arquivo, não branch.
@@ -470,10 +500,18 @@ fn api(args: &[String], lower: &str, can_merge: bool) -> Option<What> {
     let fields = || args.iter().any(|a| ["-f", "-F", "--field", "--raw-field", "--input", "--form"].iter().any(|option| a.starts_with(option)));
     let writes = method.as_deref().map_or_else(fields, |m| m != "GET");
     // Só o endereço conta: `body=/merge` é texto de comentário.
-    let route = args.iter().filter_map(|a| a.split('?').next()).any(|a| !a.contains(['=', ' ']) && (a.ends_with("/merge") || a.ends_with("/merges")));
+    let routes: Vec<String> = args.iter().filter_map(|a| a.split('?').next()).filter(|a| !a.contains(['=', ' '])).map(|a| a.to_ascii_lowercase().replace("%2f", "/")).collect();
+    let merge = routes.iter().any(|a| a.ends_with("/merge") || a.ends_with("/merges"));
+    let moves = routes.iter().any(|a| a.split_once("/git/refs/heads/").is_some_and(|(_, branch)| PROTECTED.contains(&branch)));
+    let commits = routes.iter().any(|a| a.contains("/contents/") || a.ends_with("/repository/commits") || a.contains("/repository/files/"));
+    // Sem a branch escrita, o commit vai para a padrão.
+    let mut branches = args.iter().filter_map(|a| a.split_once("branch=")).filter(|(before, _)| before.is_empty() || before.starts_with('-'))
+        .map(|(_, branch)| branch_name(branch)).peekable();
+    let publishes = commits && (branches.peek().is_none() || branches.any(|branch| PROTECTED.contains(&branch)));
     let mutation = lower.contains("graphql")
-        && ["mergepullrequest", "enablepullrequestautomerge", "enqueuepullrequest", "mergerequestaccept"].iter().any(|m| lower.contains(m));
-    (writes && (route || mutation) && !can_merge).then_some(What::Merge)
+        && ["mergepullrequest", "enablepullrequestautomerge", "enqueuepullrequest", "mergerequestaccept", "createcommitonbranch", "updateref"].iter()
+            .any(|m| lower.contains(m));
+    (writes && (merge || moves || publishes || mutation) && !can_merge).then_some(What::Merge)
 }
 
 /// Algum caminho não é temporário nem volta pelo git. Sem caminho à vista (variável, `xargs`, curinga fora do temporário), barra.
@@ -594,6 +632,41 @@ mod tests {
             command("git push", Some(repo.path().to_owned()), false, 0).map(|(what, _)| what)
         };
         assert_eq!((push("feat/x"), push("develop")), (None, Some(What::Merge)));
+    }
+
+    #[test]
+    fn every_way_of_publishing_to_a_protected_branch_waits() {
+        for text in ["git push origin --all", "git push --branches", "git push origin 'refs/heads/*:refs/heads/*'", "git push origin x:heads/main",
+            "gh api -X PATCH repos/dono/app/git/refs/heads/main -f sha=abc123", "gh api -X PUT repos/dono/app/contents/README.md -f branch=main -f message=x",
+            "gh api -X PUT repos/dono/app/contents/README.md -f message=x", "glab api -X POST projects/1/repository/commits -f branch=develop"] {
+            assert_eq!(seen(text, false), Some(What::Merge), "{text}");
+        }
+        for text in ["git push -o ci.skip origin feat/x", "gh api -X PATCH repos/dono/app/git/refs/heads/feat/x -f sha=abc123",
+            "gh api -X PUT repos/dono/app/contents/README.md -f branch=feat/x -f message=x", "gh api repos/dono/app/contents/README.md"] {
+            assert_eq!(seen(text, false), None, "{text}");
+        }
+        let repo = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| assert!(output(repo.path(), args).is_some(), "{args:?}");
+        git(&["init", "-q", "-b", "main"]);
+        let what = |text: &str| command(text, Some(repo.path().to_owned()), false, 0).map(|(what, _)| what);
+        for text in ["git push origin @", "git push -o ci.skip origin"] { assert_eq!(what(text), Some(What::Merge), "{text}"); }
+        git(&["-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x"]);
+        git(&["checkout", "-q", "-b", "feat/x"]);
+        assert_eq!(what("git push"), None);
+        for config in [["remote.origin.url", "https://exemplo.com/x.git"], ["remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"],
+            ["branch.feat/x.remote", "origin"], ["branch.feat/x.merge", "refs/heads/develop"], ["push.default", "upstream"]] { git(&["config", config[0], config[1]]); }
+        git(&["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+        assert_eq!(what("git push"), Some(What::Merge));
+    }
+
+    #[test]
+    fn a_script_given_by_here_string_or_find_exec_is_read() {
+        for text in ["bash <<< \"rm -rf /srv/x\"", "bash <<<'rm -rf /srv/x'; ls", "find /srv/x -exec sh -c 'rm -rf \"$1\"' _ {} \\;", "find /srv/x -ok rm {} \\;"] {
+            assert_eq!(seen(text, false), Some(What::Delete), "{text}");
+        }
+        for text in ["cat <<< 'rm -rf /srv/x'", "bash <<< 'ls'", "find /srv/x -name '*.rs' -exec grep -n a {} +", "find /tmp/obra -name a -exec rm {} \\;"] {
+            assert_eq!(seen(text, false), None, "{text}");
+        }
     }
 
     #[test]

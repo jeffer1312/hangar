@@ -170,6 +170,16 @@ pub fn sync_agy_statusline(env: &AccountEnvironment) {
     }
 }
 
+/// A trava dos comandos em todos os agentes desta máquina; a subida só conserta a que já existe.
+pub fn sync_guards(service: &AccountService, repo: &Path) -> Result<(), Vec<String>> {
+    let mut errors = hooks::sync_installers(service, repo, &["ensure_guard_hooks_installed"]).map(crate::orchestration::codec::discard).err().unwrap_or_default();
+    let mut check = |agent: &str, done: Result<Vec<String>, String>| if let Err(error) = done { errors.push(format!("{agent}: {error}")); };
+    check("Kimi", kimi_hooks::sync(&service.env, repo));
+    check("Antigravity", agy_hooks::sync_hooks_only(&service.env.home));
+    for home in codex_homes(service) { check("Codex", codex_hooks::sync_checked(&home, &service.env.home, cfg!(windows))); }
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
 pub fn sync_hooks(service: &AccountService, repo: &Path) -> Value {
     let mut result = hooks::sync(service, repo);
     match kimi_hooks::sync(&service.env, repo) {

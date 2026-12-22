@@ -1350,9 +1350,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     a ligação nem saiu (zap fora, 400, 409 ou 503, como `agente_desconectado`). 502 e prazo mantêm a vaga
     (`zap_call_owner_uncertain`), porque a ligação pode ter tocado.
 - **Modo noite (`hangar-night`, `crates/hangar-server/src/night/`): só o dono liga, e a hora de fim é obrigatória.**
-  Vai de 1 minuto a 12 horas. O estado e o diário da noite ficam em `~/.hangar/night/`; o servidor grava, e os hooks
+  Vai de 1 minuto a 12 horas. O estado e o diário da noite (com credencial mascarada) ficam em `~/.hangar/night/`; o servidor grava, e os hooks
   dos agentes leem o arquivo sem depender do servidor no ar. Estado ilegível conta como ligado: a guarda continua
-  valendo e a tela deixa desligar. Ligar só responde certo depois de instalar a guarda dos agentes.
+  valendo e a tela deixa desligar. Ligar só responde certo depois de instalar a guarda no
+  Claude, no Codex, no Kimi e no Antigravity desta máquina, também onde ela não existia.
 - **Com o modo ligado, pergunta de rotina segue a opção marcada como recomendada depois de 2 minutos**, ou 15 quando o
   dono escreveu naquela sessão durante a noite, ela é filha ligada ou tem papel de orquestração. Sem recomendada, a
   sessão recebe "decida você", no máximo 5 vezes por noite. O pedido declarado pelo `notify_owner` segue a mesma regra
@@ -1364,12 +1365,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   bancada nunca entram no modo.
 - **Falha da noite aparece, nunca vira silêncio.** Relatório que não fecha chega ao app (`closing_failed`), e Desligar
   encerra a noite guardando o diário como `<id>.unreported.jsonl`. PR que não deu para consultar sai como não conferido,
-  nunca como "sem PR". Aviso de tarefa agendada, Assistente e bancada fica guardado e sai quando a noite fecha. O
-  desktop também não avisa nem toca som por sessão que está no modo.
+  nunca como "sem PR". Aviso de tarefa agendada, Assistente e bancada fica guardado e sai quando a noite fecha; o que cair
+  no horário de silêncio, inclusive o "Bom dia", espera ele acabar. O desktop também não avisa nem toca som por sessão que
+  está no modo. Máquina fora da noite aparece na tela com o motivo, porque ali o modo não protege.
 - **O merge liberado é por sessão, e o relatório é um por noite.** Sessão aberta depois entra sozinha, sem merge. O app
   manda o mesmo id às máquinas próprias e junta os relatórios por ele; Autorizar e Trocar vão à máquina dona do item.
   Trocar manda a nova escolha à sessão e não desfaz o que já foi mesclado. A atualização automática espera a noite
-  acabar. [Motivo](#modo-noite-22122026).
+  acabar. A sessão que recebeu a regra ouve uma vez que o modo acabou, e a que usa integração de outra máquina segue a
+  noite da máquina onde ela roda. [Motivo](#modo-noite-22122026).
 - **Tarefas agendadas (`hangar-scheduled-tasks`): o despachante dorme até a próxima ocorrência, o
   SQLite roda fora das threads do servidor e a execução não sobe a revisão.** Intervalo com conversa
   nova não abre outra com a anterior aberta (`skipped`); falha comprovada se repete em 1, 5 e 15 min,
@@ -1504,6 +1507,11 @@ rotina com opção recomendada, ou descobria que uma delas tinha feito algo que 
   acompanha nas revisões, sem consulta própria.
 - **Trocar não desfaz:** reverter sozinho um merge feito horas antes mexeria em trabalho de outras sessões; a sessão
   recebe a escolha nova e ajusta numa mudança nova.
+- **Um relatório por noite, mesmo com volta:** a máquina que sai e volta na mesma noite usa o mesmo id. O relatório novo
+  entra no que já existe, senão o segundo fim apagaria o que o primeiro deixou esperando.
+- **Integração de outra máquina:** só a máquina da sessão sabe se ela está no modo e guarda o relatório dela. Ela diz isso
+  no pedido, a dona da integração recusa, e a recusa é anotada na origem.
+- **Fim avisado uma vez:** a regra fica no contexto da sessão. Sem ouvir que acabou, ela seguiria decidindo de dia.
 
 Limites: Kimi, Pi e omp recebem a regra junto de cada mensagem, porque não têm hook que a injete, e responder a pergunta
 deles é menos garantido com o painel do terminal aberto. Uma sessão de convidado com menos de cerca de 5 s ainda pode

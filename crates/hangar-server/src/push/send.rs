@@ -628,6 +628,16 @@ impl Sender {
         self.urgent(Outgoing::night(server_id.to_owned(), report_id.to_owned()), AtNight::Passes, "preferências incompatíveis; aviso do modo noite segurado");
     }
 
+    /// O horário de silêncio vale agora. Preferência ilegível fica para o envio, que a relata.
+    pub(crate) async fn quiet(&self) -> bool {
+        let dir = self.dir();
+        tokio::task::spawn_blocking(move || store::prefs(&dir).is_ok_and(|prefs| {
+            let quiet = store::in_quiet_hours(&prefs, chrono::Local::now().time()).unwrap_or(false);
+            crate::orchestration::codec::discard(prefs);
+            quiet
+        })).await.unwrap_or(false)
+    }
+
     /// Aviso que o modo noite guardou, com a noite já fechada.
     pub(crate) fn release(self: &Arc<Self>, out: Outgoing) {
         self.urgent(out, AtNight::Passes, "preferências incompatíveis; aviso guardado pelo modo noite segurado");
@@ -654,6 +664,8 @@ impl Sender {
             crate::orchestration::codec::discard(prefs);
             match quiet {
                 Ok(false) => {}
+                // O modo noite costuma acabar dentro do silêncio: o aviso dele sai quando o silêncio acabar.
+                Ok(true) if at_night == AtNight::Passes => return crate::night::hold(&me.st, out),
                 Ok(true) => return tracing::info!(code = "push_quiet_hours", session, "horário de silêncio: aviso não saiu"),
                 Err(_) => return held(),
             }
