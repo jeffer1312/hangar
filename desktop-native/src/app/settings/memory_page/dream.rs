@@ -4,7 +4,7 @@ use super::*;
 use super::super::memory_dream::{self as mem, Field, RoundState};
 use super::super::page_kit::{Day, Look, day_label, money, parse_local, s2, toggle};
 use super::detail::small;
-use super::parts::{dream_ready, field_row, line, panel, panel_head, quiet, rich, ruled, stacked};
+use super::parts::{dream_ready, field_row, line, panel, panel_head, quiet, rich, ruled, stacked, status_missing};
 use super::settings::{bar, claude_selects, select};
 use chrono::{Local, NaiveDate, TimeZone};
 use serde_json::json;
@@ -125,17 +125,20 @@ impl Hangar {
             let text = tr(match reason { Quiet::NoProject => "memory_page_quiet_no_project", Quiet::Off => "memory_page_quiet_off" });
             strip(Some(theme::warning()), dot(theme::warning()), &tr("memory_page_quiet_title"), &text, String::new(), action)
         });
-        let nights = self.render_dream_nights(&dream, &status, cx);
-        let settings = self.render_dream_settings(&dream, &config, &status, window, cx);
+        let news: Vec<Div> = match &status {
+            Some(status) => vec![self.render_dream_nights(&dream, status, cx)].into_iter().chain(render_suggestions(&dream, status)).collect(),
+            None => vec![status_missing(&dream, cx)],
+        };
+        let settings = self.render_dream_settings(&dream, &config, status.as_ref(), window, cx);
         let settings = self.memory_target(TARGET_DREAM, div().child(settings), window, cx);
-        let main = div().min_w_0().flex().flex_col().gap(px(16.)).child(nights).children(render_suggestions(&dream, &status)).child(activity);
+        let main = div().min_w_0().flex().flex_col().gap(px(16.)).children(news).child(activity);
         let columns = if stacked(window) { div().flex().flex_col().gap(px(16.)).child(main).child(settings) }
             else { div().flex().items_start().gap(px(16.)).child(main.flex_1()).child(settings.w(px(340.)).flex_shrink_0()) };
         div().flex().flex_col().gap(px(16.)).children(round).children(quiet_strip).child(columns)
     }
 
     /// Quando, onde e com que modelo sonha.
-    fn render_dream_settings(&mut self, dream: &Entity<DreamPage>, config: &mem::Config, status: &mem::Status, window: &mut Window,
+    fn render_dream_settings(&mut self, dream: &Entity<DreamPage>, config: &mem::Config, status: Option<&mem::Status>, window: &mut Window,
         cx: &mut Context<Self>) -> Div {
         let d = dream.read(cx);
         let busy_config = d.busy.contains("config");
@@ -163,8 +166,9 @@ impl Hangar {
         let hour = div().w(px(72.)).px(px(10.)).py(px(4.)).rounded(px(8.)).bg(s2()).border_1()
             .border_color(if hour_focused { theme::accent() } else { theme::border_strong() }).text_size(px(13.)).text_color(theme::text())
             .child(Input::new(&hour_input).appearance(false).xsmall().disabled(busy_config).aria_label(tr("memory_page_dream_hour")));
-        let last = last_line(self.settings_ui.memory_page.runs.ok(), &status.projects);
-        let hour_row = div().flex().flex_col().child(field_row(tr("memory_page_dream_hour"), Some(last), hour)).children(hour_error.map(danger));
+        // Sem o estado não se sabe se já sonhou.
+        let last = status.map(|s| last_line(self.settings_ui.memory_page.runs.ok(), &s.projects));
+        let hour_row = div().flex().flex_col().child(field_row(tr("memory_page_dream_hour"), last, hour)).children(hour_error.map(danger));
         // A máquina que não respondeu aparece no menu, apagada, e o motivo fica embaixo da linha.
         let unreachable: Vec<Div> = targets.iter().filter_map(|(label, _, _, error)| error.as_ref().map(|e| div().px(px(16.)).pb(px(8.)).text_size(px(12.))
             .text_color(theme::faint()).whitespace_normal().child(format!("{label}: {e}")))).collect();
@@ -211,7 +215,7 @@ impl Hangar {
             }));
             [field_row(tr("memory_page_dream_model"), Some(desc), model), field_row(tr("memory_page_dream_effort"), None, effort)]
         });
-        let user_memory = (!status.private_memory).then(|| {
+        let user_memory = status.is_some_and(|s| !s.private_memory).then(|| {
             let (weak, dream) = (cx.entity().downgrade(), dream.clone());
             field_row(tr("memory_page_dream_user_memory"), Some(tr("memory_page_dream_user_memory_sub")), toggle("memory-dream-user".into(), config.user_memory, busy_config,
                 tr("memory_page_dream_user_memory"), window, cx, move |next, window, cx| {

@@ -3,7 +3,7 @@
 //! das notas. Toda troca grava sozinha e avisa no pé da janela; só a pasta tem "Salvar".
 use super::*;
 use super::super::api_keys::Feature;
-use super::super::page_kit::{Look, marked, press, s2, s3, svg_icon, toggle};
+use super::super::page_kit::{Look, marked, parse_local, press, s2, s3, svg_icon, toggle};
 use super::super::private_memory::{Choices, ClaudeChange, ClaudePick, Config, Mark};
 use super::detail::small;
 use super::explorer::PlaceKey;
@@ -175,6 +175,20 @@ pub(super) fn hint(text: String) -> Div {
     let (plain, ranges) = marked(&text, "`");
     div().mt(px(8.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal()
         .child(StyledText::new(plain).with_highlights(ranges.into_iter().map(move |r| (r, code))))
+}
+
+/// Em que projetos a busca pelo sentido está falhando e quando o servidor tenta de novo.
+fn semantic_failing(state: &super::api::Semantic) -> Option<String> {
+    let names: Vec<&str> = state.failing.iter().take(3).map(|p| p.label.as_str()).collect();
+    if names.is_empty() { return None; }
+    let mut projects = names.join(", ");
+    let more = state.failing.len() - names.len();
+    if more > 0 { projects = tr_shared("memory_semantic_failing_more", &[("projects", &projects), ("n", &more.to_string())]); }
+    let at = state.retry_at.as_deref().and_then(parse_local).filter(|at| *at > chrono::Local::now());
+    Some(match at {
+        Some(at) => tr_shared("memory_semantic_failing_at", &[("projects", &projects), ("time", &at.format("%H:%M").to_string())]),
+        None => tr_shared("memory_semantic_failing", &[("projects", &projects)]),
+    })
 }
 
 /// A barra de 6 px (`.bar2`), cheia até `fraction`.
@@ -809,7 +823,7 @@ impl Hangar {
         div().mt(px(8.)).child(rows(items))
     }
 
-    /// O preparo da busca pelo sentido somando os projetos: "N de M" com a barra; pronta, o total.
+    /// O preparo da busca pelo sentido somando os projetos: "N de M" com a barra; pronta, o total. Embaixo, quem está falhando.
     fn render_semantic_progress(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let state = self.settings_ui.memory_page.explorer.places.ok().and_then(|p| p.semantic.clone())?;
         let indexing = state.state == "indexing";
@@ -825,12 +839,14 @@ impl Hangar {
             }).detach();
         }
         let number = |n: u64| super::super::page_kit::thousands(n);
+        let failing = semantic_failing(&state);
         let (title, right, fraction, color) = match state.state.as_str() {
             "indexing" => (tr("memory_page_semantic_preparing"),
                 tr("memory_page_semantic_of").replace("{n}", &number(state.indexed)).replace("{total}", &number(state.total)),
                 if state.total > 0 { state.indexed as f32 / state.total as f32 } else { 0. }, None),
-            "ready" => (tr("memory_page_semantic_ready"), tr("memory_page_semantic_notes").replace("{n}", &number(state.total)), 1., None),
+            "ready" => (tr("memory_page_semantic_ready"), tr("memory_page_semantic_notes").replace("{n}", &number(state.indexed)), 1., None),
             "off" => return None,
+            "suspended" | "unavailable" if failing.is_some() => (failing.clone().unwrap_or_default(), String::new(), 0., Some(theme::danger_text())),
             other => {
                 let key = match other {
                     "no_key" => "memory_semantic_no_key",
@@ -848,7 +864,8 @@ impl Hangar {
             .child(div().when(color.is_none(), |el| el.mb(px(8.))).flex().justify_between().gap(px(10.))
                 .child(div().flex_1().min_w_0().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(color.unwrap_or_else(theme::text)).whitespace_normal().child(title))
                 .when(!right.is_empty(), |el| el.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(right))))
-            .when(color.is_none(), |el| el.child(bar(fraction))))
+            .when(color.is_none(), |el| el.child(bar(fraction))
+                .children(failing.map(hint))))
     }
 
     /// Máquinas: só no aparelho do dono, pela sincronização do projeto aberto (ou do primeiro).

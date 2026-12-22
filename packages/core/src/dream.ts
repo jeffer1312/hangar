@@ -33,10 +33,11 @@ export interface DreamConfig {
 export type DreamConfigPatch = Partial<Omit<DreamConfig, 'this_machine' | 'models' | 'first_writer'>>;
 export type DreamMode = 'key' | 'account';
 export interface DreamProject {
-  /** `new_sessions` `null` = contagem desconhecida; o fato fica de fora. */
+  /** `new_sessions` `null` = contagem desconhecida; o fato fica de fora. `count_error`: por que não deu para contar. */
   /** `path`: pasta do projeto que o registro da memória lembra, absoluta; `null` quando não lembra. */
   id: string; name: string; path?: string | null; machines: string[]; new_sessions: number | null; enabled: boolean; mode: DreamMode;
   last_dream_at: string | null; last_cost_usd: number; last_run_id: string | null; last_error: string | null; needs_confirm: boolean;
+  count_error?: string | null;
 }
 export interface DreamMonth { month: string; key_usd: number; account_usd: number }
 export interface DreamSuggestion { text: string; conflicts_with: string }

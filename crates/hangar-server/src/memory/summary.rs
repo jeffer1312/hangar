@@ -196,12 +196,28 @@ pub(super) fn model_options(dictation_model: Option<&str>, claude: Vec<Value>) -
 }
 
 const TICK: Duration = Duration::from_secs(30);
-const RETRY: Duration = Duration::from_secs(600);
+/// Espera depois de cada falha seguida da mesma conversa; a última vale para as demais.
+const BACKOFF: [Duration; 4] = [
+    Duration::from_secs(60),
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(15 * 60),
+    Duration::from_secs(60 * 60),
+];
 const TIMEOUT: Duration = Duration::from_secs(60);
 /// Com esforço escolhido o modelo pensa antes de responder.
 const EFFORT_TIMEOUT: Duration = Duration::from_secs(180);
 /// A revisão do Sonho lê e responde muito mais que um resumo.
 const DREAM_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Prazo e tamanho da resposta de uma chamada direta à API.
+#[derive(Clone, Copy)]
+struct ApiLimits {
+    timeout: Duration,
+    max_tokens: u32,
+}
+
+const SUMMARY_LIMITS: ApiLimits = ApiLimits { timeout: TIMEOUT, max_tokens: 4096 };
+const DREAM_LIMITS: ApiLimits = ApiLimits { timeout: DREAM_TIMEOUT, max_tokens: 16_000 };
 
 /// Modelo, esforço e prazo de uma chamada pela CLI de uma conta.
 #[derive(Clone, Copy)]
@@ -226,6 +242,57 @@ impl<'a> HarnessChoice<'a> {
         };
         Self { model, effort, timeout: DREAM_TIMEOUT }
     }
+}
+
+struct Wait {
+    until: Duration,
+    failures: usize,
+}
+
+/// Conversas que falharam: cada uma espera por si, sem segurar as outras.
+#[derive(Default)]
+struct Retries(HashMap<String, Wait>);
+
+impl Retries {
+    fn waiting(&self, key: &str, now: Duration) -> bool {
+        self.0.get(key).is_some_and(|wait| now < wait.until)
+    }
+
+    fn postpone(&mut self, key: &str, now: Duration) -> Duration {
+        let wait = self.0.entry(key.to_owned()).or_insert(Wait { until: now, failures: 0 });
+        let delay = BACKOFF[wait.failures.min(BACKOFF.len() - 1)];
+        wait.failures += 1;
+        wait.until = now + delay;
+        delay
+    }
+
+    fn done(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+
+    /// Sai quem deixou de ser tentado; quem ainda falha volta antes disso com a contagem.
+    fn prune(&mut self, now: Duration) {
+        let kept = BACKOFF[BACKOFF.len() - 1] * 2;
+        self.0.retain(|_, wait| now.saturating_sub(wait.until) < kept);
+    }
+}
+
+/// Relógio que só anda para a frente, contado do primeiro uso.
+fn uptime() -> Duration {
+    static BORN: OnceLock<Instant> = OnceLock::new();
+    BORN.get_or_init(Instant::now).elapsed()
+}
+
+/// Deixa a conversa para a próxima tentativa e registra qual e por quê.
+fn postpone(retry: &mut Retries, key: &str, session: &str, error: &Error) {
+    let wait = retry.postpone(key, uptime());
+    tracing::info!(
+        code = "memory_summary_postponed",
+        session,
+        reason = %error,
+        wait_s = wait.as_secs(),
+        "resumo da conversa adiado; as outras seguem"
+    );
 }
 
 #[derive(PartialEq, Eq)]
@@ -361,7 +428,7 @@ struct Project {
 pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut seen: HashMap<String, Stamp> = HashMap::new();
-        let mut retry: HashMap<String, Instant> = HashMap::new();
+        let mut retry = Retries::default();
         loop {
             tokio::time::sleep(TICK).await;
             let Ok(settings) = settings::read(&st.hangar_dir) else {
@@ -369,7 +436,7 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             };
             if !active(&settings) {
                 seen.clear();
-                retry.clear();
+                retry = Retries::default();
                 continue;
             }
             let Ok(rows) = st.list.discover(None).await else {
@@ -383,12 +450,12 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             pending::drain(&st, &settings, &mut retry).await;
             let now = SystemTime::now();
             seen.retain(|life, _| rows.iter().any(|r| r.lifecycle_id.as_ref() == Some(life)));
-            retry.retain(|_, until| *until > Instant::now());
+            retry.prune(uptime());
             for row in rows.iter() {
                 let (Some(life), Some(path)) = (&row.lifecycle_id, &row.jsonl) else {
                     continue;
                 };
-                if internal.contains(path) || retry.contains_key(life) {
+                if internal.contains(path) || retry.waiting(life, uptime()) {
                     continue;
                 }
                 let Ok(metadata) = std::fs::metadata(path) else {
@@ -413,15 +480,15 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 }
                 match process(&st, row, &settings, flush, None).await {
                     Ok(true) => {
+                        retry.done(life);
                         seen.insert(life.clone(), stamp);
                     }
                     Ok(false) => {
+                        retry.done(life);
                         seen.remove(life);
                     }
                     Err(Error::UnknownProject | Error::Disabled | Error::NotFound) => {}
-                    Err(_) => {
-                        retry.insert(life.clone(), Instant::now() + RETRY);
-                    }
+                    Err(error) => postpone(&mut retry, life, &row.name, &error),
                 }
             }
         }
@@ -526,6 +593,8 @@ async fn read(
     let directory = st.hangar_dir.clone();
     let since = settings.capture_since;
     let closed_start = pending.map(|job| job.created);
+    // O que entrou depois do fechamento pode ser de outra vida que retomou o mesmo arquivo.
+    let closed_size = pending.filter(|_| tail.is_none()).map(|job| job.size);
     let mut initial = row.clone();
     initial.transfer_id.clone_from(&authorized.transfer);
     if let Some(old) = tail {
@@ -573,6 +642,7 @@ async fn read(
             created,
             since,
             earlier.as_ref(),
+            closed_size,
         )?;
         Ok::<_, Error>((authorized, project, batch, flush || boundary, boundary, switched))
     })
@@ -629,6 +699,9 @@ async fn read(
         (false, Err(error)) => {
             if let Some(old) = tail {
                 give_up(st, &life_key, &old.path).await?;
+            } else if pending.is_some() {
+                // A posição perdida num arquivo já fechado não volta a aparecer.
+                return Err(Error::NotFound);
             }
             return Err(error);
         }
@@ -653,6 +726,7 @@ async fn read(
     revalidate(st, row, &authorized, pending).await?;
     let directory = st.hangar_dir.clone();
     let provider = row.provider.clone();
+    let session = row.name.clone();
     let committed = conversation.clone();
     let (authorized, project, (finished, review)) = tokio::task::spawn_blocking(move || {
         let conversation = committed;
@@ -672,7 +746,23 @@ async fn read(
                     (false, false)
                 }
                 Err(Error::Invalid) => {
-                    batch.reject(&directory)?;
+                    let again = batch.reject(&directory)?;
+                    tracing::warn!(
+                        code = "memory_summary_rejected",
+                        session = session.as_str(),
+                        provider = provider.as_str(),
+                        again,
+                        "resposta do modelo para o resumo recusada"
+                    );
+                    if again {
+                        return Err(Error::Unavailable);
+                    }
+                    if batch.full() {
+                        // Só este lote fica de fora. O seguinte sai pela espera: um modelo que só
+                        // devolve texto inválido não pode queimar a conversa inteira de uma vez.
+                        batch.pass(store, &directory, since, &provider, &conversation)?;
+                        return Err(Error::Unavailable);
+                    }
                     (true, false)
                 }
                 Err(error) => return Err(error),
@@ -711,6 +801,7 @@ fn gather(
     created: f64,
     since: u64,
     tail: Option<&summary::Transcript>,
+    until: Option<u64>,
 ) -> Result<(Project, Capture, bool, bool), Error> {
     let (project, mut batch) = in_scope(directory, authorized, None, |store| {
         Capture::begin(store, key, &reading.name)
@@ -737,7 +828,7 @@ fn gather(
         summary::follow_transcript(directory, key, current)?;
     }
     batch.resume_skipped(directory, since)?;
-    let boundary = read_events(&mut batch, reading, home, claude, created, project.resumed)?;
+    let boundary = read_events(&mut batch, reading, home, claude, created, project.resumed, until)?;
     Ok((project, batch, boundary, switched))
 }
 
@@ -772,7 +863,8 @@ async fn durable(
     let provider = row.provider.clone();
     let conversation = conversation.to_owned();
     let (authorized, project) = (authorized.clone(), project.clone());
-    let reason = if output.is_err() { "provider" } else { "reply" };
+    let session = row.name.clone();
+    let reason = if output.is_err() { "unusable" } else { "reply" };
     let again = tokio::task::spawn_blocking(move || {
         in_scope(&directory, &authorized, Some(&project), |store| {
             match output.and_then(|text| review.commit(store, &provider, &conversation, &text)) {
@@ -792,6 +884,7 @@ async fn durable(
                     let again = review.failed(&directory, now)?;
                     tracing::warn!(
                         code = "memory_review_invalid",
+                        session = session.as_str(),
                         reason,
                         again,
                         "resposta da revisão durável recusada"
@@ -819,7 +912,12 @@ fn in_scope<T>(
     action: impl FnOnce(&Store) -> Result<T, Error>,
 ) -> Result<(Project, T), Error> {
     settings::with_enabled(dir, scope.generation, |root| {
-        let id = project::resolve(root, &scope.cwd)?;
+        // Pasta apagada depois do fechamento (worktree descartada): vale o projeto já provado na origem.
+        let id = if matches!(scope.cwd.try_exists(), Ok(false)) {
+            scope.project.clone()
+        } else {
+            project::resolve(root, &scope.cwd)?
+        };
         let project = Project {
             id: id.clone(),
             resumed: settings::resume_since(root, &id),
@@ -901,10 +999,10 @@ async fn generate(
     use crate::accounts::Provider;
     let _slot = rename_suggestion::BACKGROUND_LIGHT_SLOTS
         .try_acquire()
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(|_| call_failed("local", "", "busy"))?;
     let config = dictation::routes::configuration(st)
         .await
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(|_| call_failed("local", "", "configuration_unreadable"))?;
     let context = match &settings.summary {
         SummaryMode::Manual => return Err(Error::Disabled),
         SummaryMode::DreamApi | SummaryMode::OpenRouter | SummaryMode::Api => {
@@ -922,9 +1020,7 @@ async fn generate(
             .await;
             match api_result {
                 Ok(text) => return Ok(text),
-                Err(Error::Unavailable | Error::Disabled)
-                    if settings.summary_fallback.is_some() =>
-                {
+                Err(Error::Unavailable) if settings.summary_fallback.is_some() => {
                     let fb = settings.summary_fallback.as_ref().unwrap();
                     tracing::info!(
                         provider = fb.provider.as_str(),
@@ -964,30 +1060,31 @@ async fn generate(
         }
         SummaryMode::Session => {
             if !matches!(row.provider.as_str(), "claude" | "codex") || row.limited {
-                return Err(Error::Unavailable);
+                return Err(call_failed(&row.provider, "", "session_cannot_answer").into());
             }
             let request = dictation::model::OrganizationRequest {
                 session: Some(row.name.clone()),
                 harness_allowed: true,
                 ..Default::default()
             };
-            dictation::context::for_row(st, row, &request).map_err(|_| Error::Unavailable)?
+            dictation::context::for_row(st, row, &request)
+                .map_err(|code| call_failed(&row.provider, "", code))?
         }
         SummaryMode::Account { provider, account } => {
             let target = match provider.as_str() {
                 "claude" => Provider::Claude,
                 "codex" => Provider::Codex,
-                _ => return Err(Error::Invalid),
+                _ => return Err(call_failed(provider, "", "provider_unsupported").into()),
             };
             if !hangar_core::ids::valid_config_name(account) {
-                return Err(Error::Invalid);
+                return Err(call_failed(provider, "", "account_invalid").into());
             }
             let chosen = st
                 .accounts
                 .resolve(target, account)
-                .map_err(|_| Error::Unavailable)?;
+                .map_err(|_| call_failed(provider, "", "account_missing"))?;
             dictation::context::account(provider, &chosen.home, &st.accounts.env)
-                .map_err(|_| Error::Unavailable)?
+                .map_err(|code| call_failed(provider, "", code))?
         }
     };
     // O modelo do modo sessão sai da lista do Claude e não serve a uma sessão do Codex.
@@ -999,14 +1096,15 @@ async fn generate(
     // O catálogo pode aguardar uma vaga. A autorização precisa valer na hora do envio.
     let model = choose_harness_model(st, &config, &context, choice.model)
         .await
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(|code| call_failed(&context.provider, choice.model.unwrap_or_default(), code))?;
     revalidate(st, row, authorized, pending).await?;
     if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed {
         return Err(Error::Disabled);
     }
-    dictation::harness::run_prompt(st, &context, &model, choice.effort, prompt, input, choice.timeout)
-        .await
-        .map_err(provider_error)
+    let result =
+        dictation::harness::run_prompt(st, &context, &model, choice.effort, prompt, input, choice.timeout)
+            .await;
+    Ok(answered(&context.provider, &model, result)?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1021,6 +1119,7 @@ async fn generate_via_api(
     input: &str,
     pending: Option<&pending::Job>,
 ) -> Result<String, Error> {
+    // Sem chave ou destino, a conversa espera: `Disabled` fica só para a memória desligada ou em pausa.
     match &settings.summary {
         SummaryMode::DreamApi => {
             let state = st.clone();
@@ -1029,7 +1128,7 @@ async fn generate_via_api(
             })
             .await
             .map_err(|_| Error::Unavailable)?
-            .ok_or(Error::Disabled)?;
+            .ok_or_else(|| call_failed("anthropic", "", "api_key_missing"))?;
             revalidate(st, row, authorized, pending).await?;
             if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed
             {
@@ -1041,7 +1140,7 @@ async fn generate_via_api(
                 .map(str::trim)
                 .filter(|m| !m.is_empty())
                 .unwrap_or(DEFAULT_ANTHROPIC_MODEL);
-            run_anthropic_messages(&api_key, model, prompt, input, TIMEOUT).await
+            Ok(run_anthropic_messages(&api_key, model, prompt, input, SUMMARY_LIMITS).await?)
         }
         SummaryMode::OpenRouter => {
             let state = st.clone();
@@ -1049,7 +1148,7 @@ async fn generate_via_api(
                 tokio::task::spawn_blocking(move || crate::api_keys::openrouter_key(&state))
                     .await
                     .map_err(|_| Error::Unavailable)?
-                    .ok_or(Error::Disabled)?;
+                    .ok_or_else(|| call_failed("openrouter", "", "api_key_missing"))?;
             revalidate(st, row, authorized, pending).await?;
             if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed
             {
@@ -1061,13 +1160,13 @@ async fn generate_via_api(
                 .map(str::trim)
                 .filter(|m| !m.is_empty())
                 .unwrap_or(DEFAULT_OPENROUTER_MODEL);
-            run_openrouter_chat(&api_key, model, prompt, input, TIMEOUT).await
+            Ok(run_openrouter_chat(&api_key, model, prompt, input, SUMMARY_LIMITS).await?)
         }
         SummaryMode::Api => {
             if settings.api_destination.is_none()
                 || settings.api_destination != destination(config).map(|(id, _)| id)
             {
-                return Err(Error::Disabled);
+                return Err(call_failed("api", "", "destination_changed").into());
             }
             revalidate(st, row, authorized, pending).await?;
             if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed
@@ -1083,9 +1182,9 @@ async fn generate_via_api(
             {
                 api_cfg.llm_model = custom.to_owned();
             }
-            dictation::service::run_external_prompt(st, &api_cfg, prompt, input, TIMEOUT)
-                .await
-                .map_err(provider_error)
+            let result =
+                dictation::service::run_external_prompt(st, &api_cfg, prompt, input, TIMEOUT).await;
+            Ok(answered("api", &api_cfg.llm_model, result)?)
         }
         _ => Err(Error::Disabled),
     }
@@ -1244,45 +1343,80 @@ async fn run_best_harness_account(
     input: &str,
     pending: Option<&pending::Job>,
 ) -> Result<String, Error> {
-    if !matches!(provider, "claude" | "codex") {
-        return Err(Error::Invalid);
-    }
-    let homes = ordered_harness_homes(st, provider).await;
-    if homes.is_empty() {
-        return Err(Error::Unavailable);
-    }
-    let mut last_err = Error::Unavailable;
-    for home in homes.into_iter().take(3) {
-        let Ok(context) = dictation::context::account(provider, &home, &st.accounts.env) else {
-            continue;
-        };
-        let Ok(model) = choose_harness_model(st, config, &context, choice.model).await else {
+    for home in candidate_homes(st, provider).await? {
+        let Some((context, model)) = account_ready(st, config, provider, &home, choice.model).await else {
             continue;
         };
         revalidate(st, row, authorized, pending).await?;
         if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed {
             return Err(Error::Disabled);
         }
-        match dictation::harness::run_prompt(st, &context, &model, choice.effort, prompt, input, choice.timeout)
-            .await
-        {
-            Ok(text) => return Ok(text),
-            Err(code) => {
-                last_err = provider_error(code);
-                if matches!(
-                    code,
-                    "dictation_catalog_rate_limited"
-                        | "dictation_account_busy"
-                        | "dictation_organization_failed"
-                        | "dictation_context_unavailable"
-                ) {
-                    continue;
-                }
-                return Err(last_err);
-            }
+        if let Some(result) = ask_account(st, &context, &model, choice, prompt, input).await {
+            return Ok(result?);
         }
     }
-    Err(last_err)
+    Err(Error::Unavailable)
+}
+
+/// As contas a tentar nesta chamada, da maior folga para a menor.
+async fn candidate_homes(
+    st: &Arc<AppState>,
+    provider: &str,
+) -> Result<Vec<std::path::PathBuf>, CallError> {
+    if !matches!(provider, "claude" | "codex") {
+        return Err(call_failed(provider, "", "provider_unsupported"));
+    }
+    let mut homes = ordered_harness_homes(st, provider).await;
+    homes.truncate(3);
+    if homes.is_empty() {
+        return Err(call_failed(provider, "", "no_account"));
+    }
+    Ok(homes)
+}
+
+/// Contexto e modelo da conta; `None` passa para a próxima.
+async fn account_ready(
+    st: &AppState,
+    config: &dictation::model::OrganizationConfig,
+    provider: &str,
+    home: &Path,
+    preferred: Option<&str>,
+) -> Option<(dictation::context::Context, String)> {
+    let failed = |code: &'static str| call_failed(provider, preferred.unwrap_or_default(), code);
+    let context = dictation::context::account(provider, home, &st.accounts.env)
+        .map_err(failed)
+        .ok()?;
+    let model = choose_harness_model(st, config, &context, preferred)
+        .await
+        .map_err(failed)
+        .ok()?;
+    Some((context, model))
+}
+
+/// `None` quando a falha é da conta e outra ainda pode responder.
+async fn ask_account(
+    st: &AppState,
+    context: &dictation::context::Context,
+    model: &str,
+    choice: HarnessChoice<'_>,
+    prompt: &str,
+    input: &str,
+) -> Option<Result<String, CallError>> {
+    let result =
+        dictation::harness::run_prompt(st, context, model, choice.effort, prompt, input, choice.timeout)
+            .await;
+    let next = match &result {
+        Ok(text) => text.trim().is_empty(),
+        Err(code) => matches!(
+            *code,
+            "dictation_catalog_rate_limited"
+                | "dictation_account_busy"
+                | "dictation_organization_failed"
+                | "dictation_context_unavailable"
+        ),
+    };
+    let answer = answered(&context.provider, model, result);
+    (answer.is_ok() || !next).then_some(answer)
 }
 
 /// Executa um prompt (como a consolidação do Sonho) usando o mesmo provedor, modelo e plano B
@@ -1296,10 +1430,10 @@ pub(crate) async fn run_configured_prompt(
     dream: &hangar_dream::config::Config,
     system_prompt: &str,
     input: &str,
-) -> Option<Result<String, Error>> {
+) -> Option<Result<String, CallError>> {
     let config = match dictation::routes::configuration(st).await {
         Ok(cfg) => cfg,
-        Err(_) => return Some(Err(Error::Unavailable)),
+        Err(_) => return Some(Err(call_failed("local", "", "configuration_unreadable"))),
     };
     let primary = match &settings.summary {
         SummaryMode::Manual | SummaryMode::Session => return None,
@@ -1318,9 +1452,9 @@ pub(crate) async fn run_configured_prompt(
                         .map(str::trim)
                         .filter(|m| !m.is_empty())
                         .unwrap_or(DEFAULT_ANTHROPIC_MODEL);
-                    run_anthropic_messages(&api_key, model, system_prompt, input, TIMEOUT).await
+                    run_anthropic_messages(&api_key, model, system_prompt, input, DREAM_LIMITS).await
                 }
-                _ => Err(Error::Disabled),
+                _ => Err(call_failed("anthropic", "", "api_key_missing")),
             }
         }
         SummaryMode::OpenRouter => {
@@ -1334,9 +1468,9 @@ pub(crate) async fn run_configured_prompt(
                         .map(str::trim)
                         .filter(|m| !m.is_empty())
                         .unwrap_or(DEFAULT_OPENROUTER_MODEL);
-                    run_openrouter_chat(&api_key, model, system_prompt, input, TIMEOUT).await
+                    run_openrouter_chat(&api_key, model, system_prompt, input, DREAM_LIMITS).await
                 }
-                _ => Err(Error::Disabled),
+                _ => Err(call_failed("openrouter", "", "api_key_missing")),
             }
         }
         // Destino trocado não recebe o texto; o plano B local continua valendo.
@@ -1344,7 +1478,7 @@ pub(crate) async fn run_configured_prompt(
             if settings.api_destination.is_none()
                 || settings.api_destination != destination(&config).map(|(id, _)| id) =>
         {
-            Err(Error::Disabled)
+            Err(call_failed("api", "", "destination_changed"))
         }
         SummaryMode::Api => {
             let mut api_cfg = config.clone();
@@ -1356,9 +1490,15 @@ pub(crate) async fn run_configured_prompt(
             {
                 api_cfg.llm_model = custom.to_owned();
             }
-            dictation::service::run_external_prompt(st, &api_cfg, system_prompt, input, TIMEOUT)
-                .await
-                .map_err(provider_error)
+            let result = dictation::service::run_external_prompt(
+                st,
+                &api_cfg,
+                system_prompt,
+                input,
+                DREAM_TIMEOUT,
+            )
+            .await;
+            answered("api", &api_cfg.llm_model, result)
         }
         SummaryMode::Harness { provider } => {
             return Some(
@@ -1377,23 +1517,21 @@ pub(crate) async fn run_configured_prompt(
             let target = match provider.as_str() {
                 "claude" => crate::accounts::Provider::Claude,
                 "codex" => crate::accounts::Provider::Codex,
-                _ => return Some(Err(Error::Invalid)),
+                _ => return Some(Err(call_failed(provider, "", "provider_unsupported"))),
             };
             let Ok(chosen) = st.accounts.resolve(target, account) else {
-                return Some(Err(Error::Unavailable));
-            };
-            let Ok(context) = dictation::context::account(provider, &chosen.home, &st.accounts.env)
-            else {
-                return Some(Err(Error::Unavailable));
+                return Some(Err(call_failed(provider, "", "account_missing")));
             };
             let choice = HarnessChoice::dream(provider, dream, settings.summary_model.as_deref());
-            let Ok(model) = choose_harness_model(st, &config, &context, choice.model).await else {
-                return Some(Err(Error::Unavailable));
+            let Some((context, model)) =
+                account_ready(st, &config, provider, &chosen.home, choice.model).await
+            else {
+                return Some(Err(CallError::Provider));
             };
             return Some(
-                dictation::harness::run_prompt(st, &context, &model, choice.effort, system_prompt, input, choice.timeout)
+                ask_account(st, &context, &model, choice, system_prompt, input)
                     .await
-                    .map_err(provider_error),
+                    .unwrap_or(Err(CallError::Provider)),
             );
         }
     };
@@ -1423,42 +1561,16 @@ async fn run_best_harness_prompt(
     choice: HarnessChoice<'_>,
     system_prompt: &str,
     input: &str,
-) -> Result<String, Error> {
-    if !matches!(provider, "claude" | "codex") {
-        return Err(Error::Invalid);
-    }
-    let homes = ordered_harness_homes(st, provider).await;
-    if homes.is_empty() {
-        return Err(Error::Unavailable);
-    }
-    let mut last_err = Error::Unavailable;
-    for home in homes.into_iter().take(3) {
-        let Ok(context) = dictation::context::account(provider, &home, &st.accounts.env) else {
+) -> Result<String, CallError> {
+    for home in candidate_homes(st, provider).await? {
+        let Some((context, model)) = account_ready(st, config, provider, &home, choice.model).await else {
             continue;
         };
-        let Ok(model) = choose_harness_model(st, config, &context, choice.model).await else {
-            continue;
-        };
-        match dictation::harness::run_prompt(st, &context, &model, choice.effort, system_prompt, input, choice.timeout)
-            .await
-        {
-            Ok(text) => return Ok(text),
-            Err(code) => {
-                last_err = provider_error(code);
-                if matches!(
-                    code,
-                    "dictation_catalog_rate_limited"
-                        | "dictation_account_busy"
-                        | "dictation_organization_failed"
-                        | "dictation_context_unavailable"
-                ) {
-                    continue;
-                }
-                return Err(last_err);
-            }
+        if let Some(result) = ask_account(st, &context, &model, choice, system_prompt, input).await {
+            return result;
         }
     }
-    Err(last_err)
+    Err(CallError::Provider)
 }
 
 async fn choose_harness_model(
@@ -1527,7 +1639,7 @@ async fn choose_harness_model(
 
 /// Espera após recusa de saldo ou autenticação na API externa de resumo, evitando bater a cada
 /// nova conversa numa conta sem crédito e saturar o log enquanto o plano B local assume.
-const API_REFUSAL_COOLDOWN: Duration = Duration::from_secs(6 * 60 * 60);
+const API_REFUSAL_COOLDOWN: Duration = Duration::from_secs(30 * 60);
 /// Teto do corpo de erro lido só para classificar saldo/autenticação sem guardar texto livre.
 const ERROR_BODY_LIMIT: usize = 8192;
 
@@ -1600,13 +1712,9 @@ impl ApiCooldown {
     }
 }
 
-fn api_cooldown_state() -> (&'static Instant, &'static Mutex<ApiCooldown>) {
-    static BORN: OnceLock<Instant> = OnceLock::new();
+fn api_cooldown() -> &'static Mutex<ApiCooldown> {
     static COOLDOWN: OnceLock<Mutex<ApiCooldown>> = OnceLock::new();
-    (
-        BORN.get_or_init(Instant::now),
-        COOLDOWN.get_or_init(Default::default),
-    )
+    COOLDOWN.get_or_init(Default::default)
 }
 
 fn api_key_hash(api_key: &str) -> String {
@@ -1614,15 +1722,13 @@ fn api_key_hash(api_key: &str) -> String {
 }
 
 fn api_is_paused(provider: &'static str, key_hash: &str) -> bool {
-    let (born, lock) = api_cooldown_state();
-    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    guard.is_paused(provider, key_hash, born.elapsed())
+    let guard = api_cooldown().lock().unwrap_or_else(|e| e.into_inner());
+    guard.is_paused(provider, key_hash, uptime())
 }
 
 fn api_pause(provider: &'static str, key_hash: String) {
-    let (born, lock) = api_cooldown_state();
-    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    guard.pause(provider, key_hash, born.elapsed());
+    let mut guard = api_cooldown().lock().unwrap_or_else(|e| e.into_inner());
+    guard.pause(provider, key_hash, uptime());
 }
 
 async fn read_error_prefix(mut response: reqwest::Response) -> Vec<u8> {
@@ -1637,48 +1743,160 @@ async fn read_error_prefix(mut response: reqwest::Response) -> Vec<u8> {
     out
 }
 
+/// Por que uma chamada não trouxe texto que sirva.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CallError {
+    /// Rede, cota, login, recusa do servidor ou corpo sem texto: outra hora pode dar certo.
+    Provider,
+    /// O teto de tokens cortou a resposta.
+    Cut,
+    /// O modelo se recusou a responder a este conteúdo.
+    Refused,
+}
+
+impl From<CallError> for Error {
+    // Só o que o modelo respondeu conta contra o lote; a falha do provedor o deixa para depois.
+    fn from(error: CallError) -> Self {
+        match error {
+            CallError::Provider => Self::Unavailable,
+            CallError::Cut | CallError::Refused => Self::Invalid,
+        }
+    }
+}
+
+const REPLY_CUT: &str = "reply_cut";
+const REPLY_REFUSED: &str = "reply_refused";
+const PROVIDER_ERROR: &str = "provider_error";
+
+/// Registra a tentativa que falhou, sem conteúdo nem chave.
+fn call_failed(provider: &str, model: &str, reason: &str) -> CallError {
+    tracing::warn!(
+        code = "memory_provider_failed",
+        provider,
+        model,
+        reason,
+        "o provedor não devolveu uma resposta que sirva à memória"
+    );
+    match reason {
+        REPLY_CUT => CallError::Cut,
+        REPLY_REFUSED => CallError::Refused,
+        _ => CallError::Provider,
+    }
+}
+
+/// Resultado da CLI ou da API do Ditado; texto vazio também é falha do provedor.
+fn answered(
+    provider: &str,
+    model: &str,
+    result: Result<String, &'static str>,
+) -> Result<String, CallError> {
+    let reason = match result {
+        Ok(text) if !text.trim().is_empty() => return Ok(text),
+        Ok(_) => "empty_text",
+        Err(code) => code,
+    };
+    Err(call_failed(provider, model, reason))
+}
+
+fn unreachable_reason(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() { "timeout" } else { "unreachable" }
+}
+
 async fn record_api_error(
     provider: &'static str,
-    label: &'static str,
     key_hash: String,
     model: &str,
     response: reqwest::Response,
-) -> Error {
+) -> CallError {
     let status = response.status().as_u16();
     let err_body = read_error_prefix(response).await;
-    if let Some(refusal) = classify_api_refusal(provider, status, &err_body) {
+    let refusal = classify_api_refusal(provider, status, &err_body);
+    if refusal.is_some() {
         api_pause(provider, key_hash);
-        tracing::warn!(
-            status,
-            model,
-            reason = refusal.as_str(),
-            "API {label} de resumo respondeu com erro"
-        );
-    } else {
-        tracing::warn!(status, model, "API {label} de resumo respondeu com erro");
     }
-    Error::Unavailable
+    tracing::warn!(
+        code = "memory_provider_failed",
+        provider,
+        model,
+        status,
+        reason = refusal.map_or("http_error", ApiRefusal::as_str),
+        "o provedor não devolveu uma resposta que sirva à memória"
+    );
+    CallError::Provider
 }
 
-pub(super) async fn run_anthropic_messages(
+fn anthropic_text(body: &[u8]) -> Result<String, &'static str> {
+    let parsed: Value = serde_json::from_slice(body).map_err(|_| "body_unreadable")?;
+    match parsed["stop_reason"].as_str() {
+        Some("max_tokens") => return Err(REPLY_CUT),
+        Some("refusal") => return Err(REPLY_REFUSED),
+        _ => {}
+    }
+    let text = parsed["content"]
+        .as_array()
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|b| b["type"] == "text")
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    if text.trim().is_empty() {
+        return Err("empty_text");
+    }
+    Ok(text)
+}
+
+fn openrouter_text(body: &[u8]) -> Result<String, &'static str> {
+    let parsed: Value = serde_json::from_slice(body).map_err(|_| "body_unreadable")?;
+    let choice = &parsed["choices"][0];
+    // O OpenRouter também devolve o erro do provedor com HTTP 200.
+    if !parsed["error"].is_null() || !choice["error"].is_null() {
+        return Err(PROVIDER_ERROR);
+    }
+    match choice["finish_reason"].as_str() {
+        Some("length") => return Err(REPLY_CUT),
+        Some("content_filter") => return Err(REPLY_REFUSED),
+        Some("error") => return Err(PROVIDER_ERROR),
+        _ => {}
+    }
+    let text = choice["message"]["content"].as_str().unwrap_or_default();
+    if text.trim().is_empty() {
+        return Err("empty_text");
+    }
+    Ok(text.to_owned())
+}
+
+/// Recusa de saldo ou de chave que veio no corpo de um HTTP 200.
+fn refusal_in_body(body: &[u8]) -> Option<ApiRefusal> {
+    let parsed: Value = serde_json::from_slice(body).ok()?;
+    let status = u16::try_from(parsed["error"]["code"].as_u64()?).ok()?;
+    classify_api_refusal("openrouter", status, body)
+}
+
+async fn run_anthropic_messages(
     api_key: &str,
     model: &str,
     system_prompt: &str,
     input: &str,
-    timeout: Duration,
-) -> Result<String, Error> {
+    limits: ApiLimits,
+) -> Result<String, CallError> {
     let key_hash = api_key_hash(api_key);
+    // A recusa que pausou a chave já foi registrada.
     if api_is_paused("anthropic", &key_hash) {
-        return Err(Error::Unavailable);
+        return Err(CallError::Provider);
     }
+    let failed = |reason: &str| call_failed("anthropic", model, reason);
     let client = crate::http_client()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
+        .timeout(limits.timeout)
         .build()
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(|_| failed("client_unavailable"))?;
     let body = json!({
         "model": model,
-        "max_tokens": 4096,
+        "max_tokens": limits.max_tokens,
         "temperature": 0,
         "system": system_prompt,
         "messages": [{"role": "user", "content": input}],
@@ -1692,48 +1910,37 @@ pub(super) async fn run_anthropic_messages(
         .body(body.to_string())
         .send()
         .await
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(|error| failed(unreachable_reason(&error)))?;
     if !response.status().is_success() {
-        return Err(record_api_error("anthropic", "Anthropic", key_hash, model, response).await);
+        return Err(record_api_error("anthropic", key_hash, model, response).await);
     }
-    let bytes = response.bytes().await.map_err(|_| Error::Unavailable)?;
-    let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
-    let text = parsed["content"]
-        .as_array()
-        .map(|blocks| {
-            blocks
-                .iter()
-                .filter(|b| b["type"] == "text")
-                .filter_map(|b| b["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default();
-    if text.trim().is_empty() {
-        return Err(Error::Invalid);
-    }
-    Ok(text)
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| failed(unreachable_reason(&error)))?;
+    anthropic_text(&bytes).map_err(failed)
 }
 
-pub(super) async fn run_openrouter_chat(
+async fn run_openrouter_chat(
     api_key: &str,
     model: &str,
     system_prompt: &str,
     input: &str,
-    timeout: Duration,
-) -> Result<String, Error> {
+    limits: ApiLimits,
+) -> Result<String, CallError> {
     let key_hash = api_key_hash(api_key);
     if api_is_paused("openrouter", &key_hash) {
-        return Err(Error::Unavailable);
+        return Err(CallError::Provider);
     }
+    let failed = |reason: &str| call_failed("openrouter", model, reason);
     let client = crate::http_client()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(timeout)
+        .timeout(limits.timeout)
         .build()
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(|_| failed("client_unavailable"))?;
     let mut body = json!({
         "model": model,
-        "max_tokens": 4096,
+        "max_tokens": limits.max_tokens,
         "temperature": 0,
         "messages": [
             {"role": "system", "content": system_prompt},
@@ -1751,28 +1958,21 @@ pub(super) async fn run_openrouter_chat(
         .body(body.to_string())
         .send()
         .await
-        .map_err(|_| Error::Unavailable)?;
+        .map_err(|error| failed(unreachable_reason(&error)))?;
     if !response.status().is_success() {
-        return Err(record_api_error("openrouter", "OpenRouter", key_hash, model, response).await);
+        return Err(record_api_error("openrouter", key_hash, model, response).await);
     }
-    let bytes = response.bytes().await.map_err(|_| Error::Unavailable)?;
-    let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?;
-    let text = parsed
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    if text.trim().is_empty() {
-        return Err(Error::Invalid);
-    }
-    Ok(text)
-}
-
-fn provider_error(code: &str) -> Error {
-    match code {
-        "dictation_api_invalid_response" | "dictation_organization_failed" => Error::Invalid,
-        _ => Error::Unavailable,
-    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| failed(unreachable_reason(&error)))?;
+    openrouter_text(&bytes).map_err(|reason| {
+        let refusal = refusal_in_body(&bytes);
+        if refusal.is_some() {
+            api_pause("openrouter", key_hash);
+        }
+        failed(refusal.map_or(reason, ApiRefusal::as_str))
+    })
 }
 
 /// Onde a posição já resumida apareceu na última leitura de cada transcript: a volta seguinte começa
@@ -1782,6 +1982,8 @@ static RESUME_AT: std::sync::LazyLock<Mutex<HashMap<std::path::PathBuf, u64>>> =
 const RESUME_LIMIT: usize = 4096;
 
 struct Reading {
+    /// Tamanho do arquivo no fechamento: o que vem depois só serve para achar a posição já resumida.
+    until: Option<u64>,
     prefixes: Vec<String>,
     since: f64,
     resumed: u64,
@@ -1794,9 +1996,10 @@ struct Reading {
 }
 
 impl Reading {
-    fn new(since: f64, resumed: u64) -> Self {
+    fn new(since: f64, resumed: u64, until: Option<u64>) -> Self {
         let prefixes = crate::search::internal_prefixes();
         Self {
+            until,
             prefixes,
             since,
             resumed,
@@ -1827,9 +2030,13 @@ impl Reading {
     }
 
     fn see(&mut self, batch: &mut Capture, ts: f64, event: &hangar_api::chat::ChatEvent) {
-        // Antes do início da captura ou durante a pausa, o evento só serve para achar a posição
-        // já resumida; o texto dele não vai ao resumidor.
-        if ts < self.since || (self.resumed > 0 && ts.floor() <= self.resumed as f64) {
+        // Antes do início da captura, durante a pausa ou depois do fechamento, o evento só serve para
+        // achar a posição já resumida; o texto dele não vai ao resumidor.
+        let after_close = self.until.zip(event.offset).is_some_and(|(until, at)| at >= until);
+        if after_close
+            || ts < self.since
+            || (self.resumed > 0 && ts.floor() <= self.resumed as f64)
+        {
             batch.skip_paused(&event.id);
             return;
         }
@@ -1864,13 +2071,15 @@ fn scan(
     from: u64,
     since: f64,
     resumed: u64,
+    until: Option<u64>,
 ) -> Result<Reading, Error> {
-    let mut reading = Reading::new(since, resumed);
+    let mut reading = Reading::new(since, resumed, until);
     history::each_dated_event(request, from, |ts, event| reading.observe(batch, ts, event))?;
     Ok(reading)
 }
 
 // O horário de certas mensagens do Codex está na linha do rollout e não no ChatEvent.
+#[allow(clippy::too_many_arguments)]
 fn read_events(
     batch: &mut Capture,
     row: &SessionRow,
@@ -1878,6 +2087,7 @@ fn read_events(
     claude: &Path,
     since: f64,
     resumed: u64,
+    until: Option<u64>,
 ) -> Result<bool, Error> {
     let mut info = crate::locate::info_of(row, claude);
     info.provider = row.provider.clone();
@@ -1890,19 +2100,20 @@ fn read_events(
             usize::MAX,
         )?
         .ok_or(Error::UnknownProject)?;
-        let mut reading = Reading::new(since, resumed);
+        // O histórico composto junta arquivos, e a posição nele não é a do arquivo fechado.
+        let mut reading = Reading::new(since, resumed, None);
         for event in events {
             reading.observe(batch, event.ts.unwrap_or(since), event);
         }
         reading
     } else {
-        let request = info.history_request(None).ok_or(Error::UnknownProject)?;
+        let request = info.history_request(None).ok_or(Error::NotFound)?;
         let resume = || RESUME_AT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let from = if batch.waiting() { resume().get(&request.jsonl).copied().unwrap_or(0) } else { 0 };
-        let mut reading = scan(batch, &request, from, since, resumed)?;
+        let mut reading = scan(batch, &request, from, since, resumed, until)?;
         // Transcript regravado: a posição já não está depois do ponto lembrado.
         if from > 0 && batch.waiting() {
-            reading = scan(batch, &request, 0, since, resumed)?;
+            reading = scan(batch, &request, 0, since, resumed, until)?;
         }
         let mut resume = resume();
         if resume.len() >= RESUME_LIMIT {
@@ -1919,8 +2130,9 @@ fn read_events(
         }
         reading
     };
+    // Conversa do próprio Hangar: nunca haverá o que ler nela.
     if reading.internal {
-        return Err(Error::UnknownProject);
+        return Err(Error::NotFound);
     }
     Ok(reading.boundary)
 }
@@ -1945,15 +2157,110 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn memory_summary_rejects_bad_responses_and_retries_transient_failures() {
-        assert!(matches!(
-            provider_error("dictation_api_invalid_response"),
-            Error::Invalid
-        ));
-        assert!(matches!(
-            provider_error("dictation_api_rate_limited"),
-            Error::Unavailable
-        ));
+    fn memory_summary_only_a_reply_of_the_model_counts_against_the_batch() {
+        for code in [
+            "dictation_api_invalid_response",
+            "dictation_organization_failed",
+            "dictation_api_rate_limited",
+        ] {
+            let failed = answered("claude", "haiku", Err(code)).unwrap_err();
+            assert_eq!(failed, CallError::Provider, "{code}");
+            assert!(matches!(Error::from(failed), Error::Unavailable), "{code}");
+        }
+        assert_eq!(answered("api", "modelo", Ok(" \n".into())), Err(CallError::Provider));
+        // O texto que o modelo devolveu segue para a validação do lote, mesmo que não preste.
+        assert_eq!(answered("api", "modelo", Ok("não é json".into())).unwrap(), "não é json");
+        assert!(matches!(Error::from(CallError::Cut), Error::Invalid));
+        assert!(matches!(Error::from(CallError::Refused), Error::Invalid));
+    }
+
+    #[test]
+    fn a_success_status_without_text_is_a_provider_failure_and_a_cut_reply_is_told_apart() {
+        let anthropic = |value: Value| anthropic_text(value.to_string().as_bytes());
+        let openrouter = |value: Value| openrouter_text(value.to_string().as_bytes());
+        let blocks = json!([{"type":"text","text":"parte"}]);
+        assert_eq!(
+            anthropic(json!({"stop_reason":"end_turn","content":blocks})).unwrap(),
+            "parte"
+        );
+        assert_eq!(anthropic(json!({"stop_reason":"max_tokens","content":blocks})), Err(REPLY_CUT));
+        assert_eq!(anthropic(json!({"stop_reason":"refusal","content":[]})), Err(REPLY_REFUSED));
+        assert_eq!(anthropic(json!({"stop_reason":"end_turn","content":[]})), Err("empty_text"));
+        assert_eq!(anthropic_text(b"<html>"), Err("body_unreadable"));
+        let choice = |finish: &str, text: &str| {
+            json!({"choices":[{"finish_reason":finish,"message":{"content":text}}]})
+        };
+        assert_eq!(openrouter(choice("stop", "inteira")).unwrap(), "inteira");
+        // O raciocínio pode gastar o teto inteiro antes do texto.
+        assert_eq!(openrouter(choice("length", "")), Err(REPLY_CUT));
+        assert_eq!(openrouter(choice("error", "meia")), Err(PROVIDER_ERROR));
+        assert_eq!(openrouter(choice("stop", "")), Err("empty_text"));
+        assert_eq!(
+            openrouter(json!({"error":{"code":502,"message":"upstream"}})),
+            Err(PROVIDER_ERROR)
+        );
+        assert_eq!(openrouter_text(b""), Err("body_unreadable"));
+        assert_eq!(call_failed("openrouter", "modelo", REPLY_CUT), CallError::Cut);
+        assert_eq!(call_failed("openrouter", "modelo", PROVIDER_ERROR), CallError::Provider);
+        // Falta de saldo que veio com HTTP 200 pausa a chave como a do status 402.
+        assert_eq!(
+            refusal_in_body(br#"{"error":{"code":402,"message":"Insufficient credits"}}"#),
+            Some(ApiRefusal::Billing)
+        );
+        assert_eq!(refusal_in_body(br#"{"error":{"code":502,"message":"upstream"}}"#), None);
+    }
+
+    #[test]
+    fn a_failing_conversation_waits_longer_each_time_without_holding_the_others() {
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+        let mut retry = Retries::default();
+        let mut now = Duration::ZERO;
+        for expected in [1, 5, 15, 60, 60] {
+            assert!(!retry.waiting("a", now));
+            assert_eq!(retry.postpone("a", now), minutes(expected));
+            assert!(retry.waiting("a", now + minutes(expected) - Duration::from_secs(1)));
+            assert!(!retry.waiting("b", now));
+            now += minutes(expected);
+            retry.prune(now);
+        }
+        // Deu certo: a próxima falha recomeça do primeiro degrau.
+        retry.done("a");
+        assert!(!retry.waiting("a", now));
+        assert_eq!(retry.postpone("a", now), minutes(1));
+        // Conversa que deixou de ser tentada sai da lista.
+        retry.prune(now + minutes(121));
+        assert!(retry.0.is_empty());
+    }
+
+    #[test]
+    fn memory_summary_of_a_closed_session_stops_at_the_size_it_had() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(&dir.path().join("store"));
+        let path = dir.path().join("claude.jsonl");
+        let line = |id: &str, minute: u32, text: &str| {
+            let time = format!("2026-01-01T00:{minute:02}:00Z");
+            json!({"type":"user","uuid":id,"timestamp":time,"message":{"role":"user","content":text}})
+                .to_string()
+        };
+        let row: SessionRow =
+            serde_json::from_value(json!({"name":"tema","provider":"claude","jsonl":path})).unwrap();
+        let before = format!("{}\n", line("a", 1, "pedido de antes"));
+        let after = line("b", 2, "pedido de outra vida");
+        std::fs::write(&path, format!("{before}{after}\n")).unwrap();
+        let read = |until: Option<u64>| {
+            let mut batch = Capture::begin(&store, "key", "tema").unwrap();
+            batch.resume_skipped(dir.path(), 7).unwrap();
+            read_events(&mut batch, &row, dir.path(), dir.path(), 1.0, 0, until).unwrap();
+            batch
+        };
+        let closed = read(Some(before.len() as u64));
+        assert!(closed.input().contains("pedido de antes"));
+        assert!(!closed.input().contains("outra vida"));
+        // A posição já resumida depois do fechamento ainda é achada, e não sobra nada a resumir.
+        read(None).skip(dir.path(), 7, "claude", "conversa").unwrap();
+        let done = read(Some(before.len() as u64));
+        assert!(!done.waiting() && !done.has_events());
+        assert!(!done.ready(true).unwrap());
     }
 
     #[test]
@@ -2017,7 +2324,7 @@ mod tests {
                 serde_json::from_value(json!({"name":"tema","provider":"claude","jsonl":reading}))
                     .unwrap();
             let (_, batch, _, switched) =
-                gather(dir, &authorized(sid, path), "life", &row, dir, dir, 1.0, 0, tail).unwrap();
+                gather(dir, &authorized(sid, path), "life", &row, dir, dir, 1.0, 0, tail, None).unwrap();
             (batch, switched)
         };
         let commit = |sid: &str, path: &Path, batch: &Capture| {
@@ -2121,7 +2428,7 @@ mod tests {
                 serde_json::from_value(json!({"name":"tema","provider":provider,"jsonl":path}))
                     .unwrap();
             let mut batch = Capture::begin(&store, "key", "tema").unwrap();
-            read_events(&mut batch, &row, dir.path(), dir.path(), 1.0, 0).unwrap();
+            read_events(&mut batch, &row, dir.path(), dir.path(), 1.0, 0, None).unwrap();
             assert!(batch.input().contains("pedido"), "{provider}");
         }
     }
@@ -2141,14 +2448,14 @@ mod tests {
             serde_json::from_value(json!({"name":"tema","provider":"claude","jsonl":path}))
                 .unwrap();
         let mut first = Capture::begin(&store, "key", "tema").unwrap();
-        read_events(&mut first, &row, dir.path(), dir.path(), 1.0, 0).unwrap();
+        read_events(&mut first, &row, dir.path(), dir.path(), 1.0, 0, None).unwrap();
         first.skip(dir.path(), 7, "claude", "conversa").unwrap();
         let new = line("b", "2026-01-01T00:01:00Z", "pedido novo");
         std::fs::write(&path, format!("{old}\n{new}\n")).unwrap();
         let mut batch = Capture::begin(&store, "key", "tema").unwrap();
         batch.resume_skipped(dir.path(), 7).unwrap();
         // A troca de modelo levou o início da captura para depois da posição salva.
-        read_events(&mut batch, &row, dir.path(), dir.path(), 1_767_225_601.0, 0).unwrap();
+        read_events(&mut batch, &row, dir.path(), dir.path(), 1_767_225_601.0, 0, None).unwrap();
         assert!(batch.ready(true).unwrap());
         assert!(batch.input().contains("pedido novo"));
         assert!(!batch.input().contains("pedido antigo"));
@@ -2173,13 +2480,13 @@ mod tests {
                 .unwrap();
         std::fs::write(&path, format!("{padding}\n{old}\n{a}\n")).unwrap();
         let mut first = Capture::begin(&store, "key", "tema").unwrap();
-        read_events(&mut first, &row, dir.path(), dir.path(), 1.0, 0).unwrap();
+        read_events(&mut first, &row, dir.path(), dir.path(), 1.0, 0, None).unwrap();
         first.skip(dir.path(), 7, "claude", "conversa").unwrap();
         let read = |text: &str| {
             std::fs::write(&path, text).unwrap();
             let mut batch = Capture::begin(&store, "key", "tema").unwrap();
             batch.resume_skipped(dir.path(), 7).unwrap();
-            read_events(&mut batch, &row, dir.path(), dir.path(), 1.0, 0).map(|_| batch.input())
+            read_events(&mut batch, &row, dir.path(), dir.path(), 1.0, 0, None).map(|_| batch.input())
         };
         let input = read(&format!("{padding}\n{old}\n{a}\n{b}\n")).unwrap();
         assert!(input.contains("pedido b") && !input.contains("pedido a"));
@@ -2253,6 +2560,8 @@ mod tests {
         let mut cooldown = ApiCooldown::default();
         let t = Duration::ZERO;
         assert!(!cooldown.is_paused("anthropic", "k1", t));
+        // Recarregado o crédito, o resumo volta em até meia hora.
+        assert_eq!(API_REFUSAL_COOLDOWN, Duration::from_secs(30 * 60));
         cooldown.pause("anthropic", "k1".into(), t);
         assert!(cooldown.is_paused("anthropic", "k1", t + Duration::from_secs(60)));
         assert!(cooldown.is_paused("anthropic", "k1", t + API_REFUSAL_COOLDOWN - Duration::from_secs(1)));

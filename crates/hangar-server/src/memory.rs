@@ -797,9 +797,15 @@ fn exposes(result: &Value) -> bool {
         || result["context"].as_str().is_some_and(|t| !t.is_empty())
 }
 
-/// Notas vigentes de uma camada; camada nunca usada não cria pasta.
-fn layer_notes(root: &Path, layer: Layer) -> Result<Vec<hangar_memory::store::Note>, Error> {
-    hangar_memory::layer::current_notes(&hangar_memory::layer::open(root, layer)?)
+/// Notas vigentes de uma camada para a abertura; camada nunca usada não cria pasta, e a que falha
+/// não tira o contexto do projeto.
+fn layer_notes(root: &Path, layer: Layer) -> Vec<hangar_memory::store::Note> {
+    hangar_memory::layer::open(root, layer)
+        .and_then(|store| hangar_memory::layer::current_notes(&store))
+        .unwrap_or_else(|error| {
+            hangar_memory::layer::left_out(layer, &error);
+            Vec::new()
+        })
 }
 
 async fn execute(
@@ -985,8 +991,8 @@ async fn execute(
             };
             let result = if matches!(other, Action::Brief) {
                 let notes = store.search("", hangar_memory::brief::MAX_NOTES + 1)?;
-                let personal = layer_notes(&root, Layer::Personal)?;
-                let knowledge = layer_notes(&root, Layer::Knowledge)?;
+                let personal = layer_notes(&root, Layer::Personal);
+                let knowledge = layer_notes(&root, Layer::Knowledge);
                 let matched = hangar_memory::layer::detect_topics(&path);
                 let (context, refs) =
                     hangar_memory::brief::layered(&notes, &personal, &knowledge, &matched);

@@ -353,7 +353,7 @@ impl Capture {
         }
     }
 
-    // Uma resposta inválida não deve consumir cota de novo pelo mesmo lote após reinício.
+    // Resposta inválida consome cota no máximo duas vezes pelo mesmo lote, também após reinício.
     fn rejection(&self, dir: &Path) -> Result<(std::path::PathBuf, String), Error> {
         let folder = dir.join("memory/rejected");
         let path = folder.join(&self.key_hash);
@@ -363,7 +363,8 @@ impl Capture {
         let data = json!([
             self.conversation,
             self.revision,
-            self.observed,
+            // No lote cheio, o que chega depois não muda o que o modelo leu.
+            self.events.last().map(|event| &event.id),
             self.events.first().map(|event| &event.id)
         ]);
         Ok((path, fingerprint(data.to_string().as_bytes())))
@@ -380,13 +381,49 @@ impl Capture {
         }
     }
 
+    /// Conta a resposta inválida e diz se o lote ainda tem outra tentativa. Na segunda, o lote
+    /// parcial espera eventos novos; o cheio nunca mudaria, e quem chama segue com [`Self::pass`].
+    ///
     /// # Errors
-    /// Propaga falhas de persistência da marca de resposta inválida.
-    pub fn reject(&self, dir: &Path) -> Result<(), Error> {
+    /// Propaga falhas de leitura e de persistência da marca de resposta inválida.
+    pub fn reject(&self, dir: &Path) -> Result<bool, Error> {
         let (path, stamp) = self.rejection(dir)?;
-        std::fs::create_dir_all(dir.join("memory/rejected"))?;
-        atomic_write(&path, stamp.as_bytes())?;
-        Ok(())
+        let first = format!("{stamp}:1");
+        let again = match std::fs::read(&path) {
+            Ok(bytes) => bytes != first.as_bytes() && bytes != stamp.as_bytes(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+            Err(err) => return Err(err.into()),
+        };
+        if again || !self.more {
+            let mark = if again { first } else { stamp };
+            std::fs::create_dir_all(dir.join("memory/rejected"))?;
+            atomic_write(&path, mark.as_bytes())?;
+        }
+        Ok(again)
+    }
+
+    /// O lote chegou ao teto: há conversa depois dele.
+    pub fn full(&self) -> bool {
+        self.more
+    }
+
+    /// Segue para depois do lote sem resumi-lo, como no lote trivial.
+    ///
+    /// # Errors
+    /// Recusa revisão concorrente e propaga falhas de armazenamento.
+    pub fn pass(
+        &self,
+        store: &Store,
+        dir: &Path,
+        since: u64,
+        provider: &str,
+        conversation: &str,
+    ) -> Result<(), Error> {
+        let trivial = r#"{"skip":true}"#;
+        match self.commit_outcome(store, provider, conversation, trivial)? {
+            CommitOutcome::Saved => Ok(()),
+            CommitOutcome::Skipped => self.skip(dir, since, provider, conversation),
+        }
     }
 
     fn skipped_path(&self, dir: &Path) -> Result<std::path::PathBuf, Error> {

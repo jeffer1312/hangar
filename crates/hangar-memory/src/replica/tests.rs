@@ -502,3 +502,46 @@ fn versions_left_in_conflict_are_settled_by_an_empty_batch() {
     apply(&b, CHANNEL, empty).unwrap();
     assert!(settled(&b));
 }
+
+#[test]
+fn a_note_that_became_unreadable_neither_stops_the_others_nor_travels_as_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "rota", 0, "Azul");
+    edit(&a, "fila", 0, "Inicial");
+    std::fs::write(a.root.join("rota.md"), "Sem cabeçalho.").unwrap();
+    // O diário nasce com a nota já ilegível: vai a versão publicada.
+    send(&a, &b);
+    assert_eq!(b.get("rota").unwrap().body, "Azul");
+    edit(&a, "fila", 1, "Nova");
+    send(&a, &b);
+    assert_eq!(b.get("fila").unwrap().body, "Nova");
+    assert_eq!(b.get("rota").unwrap().body, "Azul");
+    assert!(!b.is_deleted("rota").unwrap());
+    assert!(!a.is_deleted("rota").unwrap());
+}
+
+#[test]
+fn a_version_from_the_other_machine_keeps_the_local_unreadable_file_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "rota", 0, "Azul");
+    send(&a, &b);
+    std::fs::write(b.root.join("rota.md"), "Edição só daqui.").unwrap();
+    edit(&a, "rota", 1, "Verde");
+    edit(&a, "fila", 0, "Outra");
+    send(&a, &b);
+    assert_eq!(b.get("rota").unwrap().body, "Verde");
+    assert_eq!(b.get("fila").unwrap().body, "Outra");
+    assert!(b.unreadable_notes().unwrap().is_empty());
+    let kept: Vec<_> = std::fs::read_dir(&b.root)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("rota.md.ilegivel-"))
+        .collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(std::fs::read_to_string(kept[0].path()).unwrap(), "Edição só daqui.");
+}
+

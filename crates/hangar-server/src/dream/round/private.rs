@@ -1,6 +1,8 @@
 //! Consolidação do acervo privado da máquina escolhida, sem tocar nas pastas do Claude.
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use hangar_dream::config::Config;
 use hangar_dream::run::{
@@ -16,10 +18,15 @@ use hangar_memory::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::memory::summary::CallError;
+
 use super::{
     Auth, Ctx, Limits, NoteCounts, Plan, ProjectState, Recorder, RunRecord, State, Status, budget,
     progress, run,
 };
+
+mod counts;
+pub(in crate::dream) use counts::{COUNTS, Counts, STATUS_WAIT};
 
 pub(in crate::dream) const PREFIX: &str = "memory:";
 const NOTE_PREFIX: &str = "dream-";
@@ -131,8 +138,8 @@ pub(in crate::dream) fn all_ids(dir: &Path, generation: u64) -> Result<Vec<Strin
     listing(dir, generation, true).map(|list| ids_of(&list))
 }
 
-fn ids_of(list: &[(String, String, Option<String>)]) -> Vec<String> {
-    list.iter().map(|(id, ..)| id.clone()).collect()
+fn ids_of(list: &[Listed]) -> Vec<String> {
+    list.iter().map(|p| p.id.clone()).collect()
 }
 
 /// Antes de trocar a escolha dos projetos novos, os listados sem escolha ficam com a que valia:
@@ -155,11 +162,16 @@ fn name(dir: &Path, id: &str) -> String {
     "Projeto".to_owned()
 }
 
-/// `(id, nome, pasta do projeto)`; a pasta é a que o registro lembra, quando lembra.
-fn projects(
-    dir: &Path,
-    generation: u64,
-) -> Result<Vec<(String, String, Option<String>)>, String> {
+struct Listed {
+    id: String,
+    name: String,
+    /// A pasta do projeto, quando o registro a lembra.
+    path: Option<String>,
+    /// Onde ficam as notas dele.
+    notes: PathBuf,
+}
+
+fn projects(dir: &Path, generation: u64) -> Result<Vec<Listed>, String> {
     listing(dir, generation, false)
 }
 
@@ -167,7 +179,7 @@ fn listing(
     dir: &Path,
     generation: u64,
     with_paused: bool,
-) -> Result<Vec<(String, String, Option<String>)>, String> {
+) -> Result<Vec<Listed>, String> {
     settings::with_enabled(dir, generation, |root| {
         let private = settings::private_root(root)?;
         if private.is_symlink() {
@@ -180,10 +192,10 @@ fn listing(
         for info in project::list_projects(root)? {
             let pid = format!("{PREFIX}{}", info.id);
             if project_id(&pid).is_some_and(|key| with_paused || !settings::paused(root, key)) {
-                projects.push((pid, info.label, info.path));
+                projects.push(Listed { id: pid, name: info.label, path: info.path, notes: info.dir });
             }
         }
-        projects.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
+        projects.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
         Ok(projects)
     })
     .map_err(failure)
@@ -228,38 +240,51 @@ fn open_checked(root: &Path, pid: &str, allow_paused: bool) -> Result<Store, Err
     project::open_store(root, key, None)
 }
 
+/// Os projetos e o que cada um tem a rever. Sob a trava da memória só a lista: ler as notas seguraria a
+/// memória dos agentes. A contagem que não chega em `wait` sai `null` e vem numa leitura seguinte.
 pub(in crate::dream) fn status(
+    counts: &Arc<Counts>,
+    wait: Duration,
     dir: &Path,
     generation: u64,
     state: &State,
     config: &Config,
     machine: &str,
 ) -> Result<Vec<Value>, String> {
-    let mut result = Vec::new();
+    let until = Instant::now() + wait;
     let list = projects(dir, generation)?;
     let ids = ids_of(&list);
-    for (id, label, path) in list {
+    let jobs = list
+        .iter()
+        .filter(|p| dreaming(state, config, &p.id, &ids))
+        .map(|p| {
+            let key = project_id(&p.id).unwrap_or_default();
+            counts::Job::new(Store::with_project(&p.notes, key, None), &p.id, state)
+        })
+        .collect();
+    let mut counted = counts.of(jobs, until);
+    let mut result = Vec::new();
+    for Listed { id, name, path, .. } in list {
         let enabled = dreaming(state, config, &id, &ids);
         let info = state
             .projects
             .get(&id)
             .cloned()
             .unwrap_or_else(|| unsaved(config, &id));
-        let pending = enabled
-            .then(|| {
-                with_store(dir, generation, &id, false, |store| {
-                    Ok(inputs(store, state, &id)?.pending.len())
-                })
-            })
-            .transpose()?;
+        let (pending, count_error) = match counted.remove(&id).flatten() {
+            Some(Ok(pending)) => (Some(pending), None),
+            Some(Err(code)) => (None, Some(code)),
+            None => (None, None),
+        };
         result.push(json!({
             "id": id,
-            "name": label,
+            "name": name,
             "path": path,
             "machines": [machine],
             "enabled": enabled,
             "mode": info.mode,
             "new_sessions": pending,
+            "count_error": count_error,
             "last_dream_at": info.last_dream_at,
             "last_cost_usd": info.last_cost_usd,
             "last_run_id": info.last_run_id,
@@ -354,6 +379,15 @@ fn same_body(note: &Note, read: &Source) -> bool {
     } else {
         note.body == read.body
     }
+}
+
+/// A nota segue como o modelo a leu.
+fn same_reading(note: &Note, read: &Source) -> bool {
+    note.revision == read.revision
+        && note.title == read.title
+        && same_body(note, read)
+        && note.pinned == read.pinned
+        && note.evidence == read.evidence
 }
 
 /// Notas parecidas pelo título, para a duplicata antiga entrar na mesma rodada que a nova.
@@ -492,11 +526,11 @@ pub(super) async fn execute(
     let ids = ids_of(&all);
     let mut list: Vec<(String, String)> = all
         .into_iter()
-        .filter(|(id, ..)| {
-            opts.project.as_ref().is_none_or(|p| p == id)
-                && dreaming(state, ctx.config, id, &ids)
+        .filter(|p| {
+            opts.project.as_ref().is_none_or(|id| *id == p.id)
+                && dreaming(state, ctx.config, &p.id, &ids)
         })
-        .map(|(id, label, _)| (id, label))
+        .map(|p| (p.id, p.name))
         .collect();
     layers_first(&mut list);
     progress::begin(ctx.run_id, list.clone());
@@ -527,7 +561,8 @@ pub(super) async fn execute(
                 p.notes = notes;
             }),
             Err(error) => {
-                let code = crate::dream::code_of(&error);
+                // A que traz o motivo da IA da Memória já foi montada só com códigos.
+                let code = if error.contains(MEMORY_AI_FAILED) { error } else { crate::dream::code_of(&error) };
                 entry_for(state, ctx.config, &id).last_error = Some(code.clone());
                 progress::project(idx, |p| {
                     p.status = if code == "dream_stopped" {
@@ -549,6 +584,28 @@ pub(super) async fn execute(
     state
         .save(&ctx.paths.state())
         .map_err(|_| "dream_state_unwritable".into())
+}
+
+const MEMORY_AI_FAILED: &str = "a IA da Memória falhou antes";
+
+fn memory_ai_failure(error: CallError) -> &'static str {
+    match error {
+        CallError::Provider => "provedor não respondeu",
+        CallError::Cut => "resposta cortada",
+        CallError::Refused => "modelo se recusou a responder",
+    }
+}
+
+/// O erro do pagador do Sonho com o motivo da primeira falha: só o segundo esconderia a causa.
+fn after_memory_ai(error: String, why: Option<&str>) -> String {
+    match why {
+        Some(why) if error != "dream_stopped" => {
+            let code = crate::dream::code_of(&error);
+            let sep = if code.contains(':') { ";" } else { ":" };
+            format!("{code}{sep} {MEMORY_AI_FAILED} ({why})")
+        }
+        _ => error,
+    }
 }
 
 async fn review(
@@ -573,12 +630,14 @@ async fn review(
         // Absorve arquivos .md soltos em inbox/ antes de montar o lote de consolidação.
         store.ingest_inbox()?;
         let current = inputs(store, state, pid)?;
-        // As notas vigentes do projeto: a marca de faxina de nota que saiu do acervo é podada.
-        let known: BTreeSet<String> = current.notes.iter().map(|n| cursor(pid, &n.id)).collect();
+        // As notas vigentes do projeto: a marca de faxina de nota que saiu do acervo é podada. A
+        // ilegível continua no acervo e volta com a marca dela.
+        let mut known: BTreeSet<String> = current.notes.iter().map(|n| cursor(pid, &n.id)).collect();
+        known.extend(store.unreadable_notes()?.iter().map(|n| cursor(pid, &n.id)));
         let Selection { sources, pending, sweep } = select(store, current, ps.sweep.as_deref())?;
         // Só a revisão de um projeto recebe o catálogo e pode elevar; a de uma camada, não.
         let catalog = match layer_of(pid) {
-            None if !sources.is_empty() => Some(catalog(root, &sources)?),
+            None if !sources.is_empty() => Some(catalog(root, &sources)),
             _ => None,
         };
         Ok((sources, pending, sweep, catalog, known))
@@ -618,97 +677,111 @@ async fn review(
     if progress::stopping() {
         return Err("dream_stopped".into());
     }
-    let (analysis, cost) = match unified {
+    let (mut analysis, cost) = match unified {
         Some(Ok(raw)) => {
             let parsed = run::review::parse_reply_with(&sources, catalog.as_ref(), &raw)
                 .map_err(|e| e.to_string())?;
             (parsed, 0.0)
         }
-        Some(Err(_)) | None => {
+        failed => {
+            let why = failed.and_then(Result::err).map(memory_ai_failure);
+            if let Some(why) = why {
+                tracing::warn!(code = "dream_memory_ai_failed", project = %pid, run = %ctx.run_id, reason = why, "a IA da Memória não respondeu à revisão; o Sonho segue pelo pagador dele");
+            }
             let reading = Reading { sources: &sources, catalog: catalog.as_ref() };
-            run_via_dream_payer(ctx, state, pid, idx, &ps, reading, model).await?
+            run_via_dream_payer(ctx, state, pid, idx, &ps, reading, model)
+                .await
+                .map_err(|error| after_memory_ai(error, why))?
         }
     };
-    // Só aqui se sabe que a promoção pode reaproveitar uma nota lida, que entra nas cadeias.
-    let chains = with_store(dir, generation, pid, false, |store| {
-        // A mesma regra do aplicador: só a nota que ele reaproveitaria entra na cadeia.
-        Ok(run::review::check_chains(&sources, &analysis.actions, |target_kind, slug| {
-            reusable_target(store, &sources, promoted_kind(target_kind), slug)
-                .ok()
-                .flatten()
-                .map(|note| note.id)
-        }))
-    })?;
-    chains.map_err(|e| e.to_string())?;
-
-    let mut cursors: BTreeMap<_, _> = sources
-        .iter()
-        .filter(|(id, _)| pending.contains(*id) && !analysis.cut.contains(*id))
-        .map(|(id, n)| {
-            Ok((
-                cursor(pid, id),
-                usize::try_from(n.revision).map_err(|_| "dream_io")?,
-            ))
-        })
-        .collect::<Result<_, &str>>()?;
     let mut record = RunRecord {
         run_id: ctx.run_id.into(),
         project: pid.into(),
         at: ctx.now,
         cost_usd: cost,
         places: Vec::new(),
-        cursors_before: cursors
-            .keys()
-            .map(|k| (k.clone(), state.cursors.get(k).copied()))
-            .collect(),
+        cursors_before: BTreeMap::new(),
         last_dream_before: ps.last_dream_at,
         deferred_before: Default::default(),
         swept: Vec::new(),
     };
     progress::project(idx, |p| p.status = Status::Writing);
+    let mut cursors: BTreeMap<String, usize> = BTreeMap::new();
     let (counts, updated_revisions, partial) = with_root_store(dir, generation, pid, false, |root, store| {
         if progress::stopping() {
             return Err(Error::Disabled);
         }
         let current = inputs(store, state, pid)?;
-        // Outra máquina pode ter concluído a mesma revisão enquanto o modelo trabalhava.
-        if !pending.is_subset(&current.pending) {
-            return Err(Error::Conflict);
-        }
+        let still_pending = current.pending;
         let mut live: BTreeMap<String, Note> = current
             .notes
             .into_iter()
             .map(|n| (n.id.clone(), n))
             .collect();
-        for (id, read) in &sources {
-            let note = live.get(id).ok_or(Error::Conflict)?;
-            if note.revision != read.revision
-                || note.title != read.title
-                || !same_body(note, read)
-                || note.pinned != read.pinned
-                || note.evidence != read.evidence
-            {
-                return Err(Error::Conflict);
-            }
-        }
+        // A nota que mudou, sumiu ou outra máquina já reviu enquanto o modelo trabalhava leva junto só
+        // o que a cita; o resto da resposta, já paga, vale.
+        let mut changed: BTreeSet<String> = sources
+            .iter()
+            .filter(|(id, read)| {
+                live.get(*id).is_none_or(|note| !same_reading(note, read))
+                    || (pending.contains(*id) && !still_pending.contains(*id))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
         // O destino de camada citado pelo modelo ainda é a versão que o catálogo mostrou.
         for target in analysis.actions.iter().filter_map(layer_target) {
             let Some(read) = catalog.as_ref().and_then(|c| c.get(target)) else {
-                return Err(Error::Conflict);
+                changed.insert(target.to_owned());
+                continue;
             };
             let (which, local) = layer::split(target);
-            match layer::open(root, which)?.get(local) {
-                Ok(note) if note.revision == read.revision && note.validity == Validity::Current => {}
-                Ok(_) | Err(Error::NotFound) => return Err(Error::Conflict),
-                Err(error) => return Err(error),
+            // Camada que não abre agora conta como mudada: a ação volta na próxima rodada.
+            let unchanged = layer::open(root, which)
+                .and_then(|store| store.get(local))
+                .is_ok_and(|note| note.revision == read.revision && note.validity == Validity::Current);
+            if !unchanged {
+                changed.insert(target.to_owned());
             }
         }
-        // A pendente que só as ações descartadas citavam continua pendente na próxima rodada.
-        let versions = pending
-            .iter()
-            .filter(|id| !analysis.cut.contains(*id))
-            .map(|id| replica::version_hash(&live[id]))
-            .collect::<Result<Vec<_>, _>>()?;
+        // A camada que não abre leva junto só o que iria para ela.
+        for action in &analysis.actions {
+            if let ConsolidationAction::Elevate { id, layer: name, .. } = action
+                && let Some(which) = Layer::parse(name)
+                && layer::open(root, which).and_then(|store| layer::current_notes(&store)).is_err()
+            {
+                changed.insert(id.clone());
+            }
+        }
+        if !changed.is_empty() {
+            analysis.drop_citing(&changed);
+        }
+        // Só aqui se sabe que a promoção pode reaproveitar uma nota lida, que entra nas cadeias. A
+        // mesma regra do aplicador: só a nota que ele reaproveitaria conta.
+        analysis.drop_cycles(&sources, |target_kind, slug| {
+            reusable_target(store, &sources, promoted_kind(target_kind), slug)
+                .ok()
+                .flatten()
+                .map(|note| note.id)
+        });
+        if !analysis.dropped.is_empty() {
+            tracing::warn!(code = "dream_items_dropped", project = %pid, run = %ctx.run_id, reasons = ?analysis.drop_counts(), "itens da resposta do Sonho ficaram de fora");
+        }
+        let read: Vec<&String> = pending.iter().filter(|id| !analysis.cut.contains(*id)).collect();
+        // Nada sobrou para aplicar nem para dar por lido: a rodada inteira volta na próxima.
+        if !changed.is_empty() && analysis.keeps_nothing() && read.is_empty() {
+            return Err(Error::Conflict);
+        }
+        // A pendente que só o descartado citava, ou que mudou, continua pendente na próxima rodada.
+        let mut versions = Vec::new();
+        for id in read {
+            versions.push(replica::version_hash(&live[id])?);
+            let revision = usize::try_from(live[id].revision).map_err(|_| Error::Unavailable)?;
+            cursors.insert(cursor(pid, id), revision);
+        }
+        record.cursors_before = cursors
+            .keys()
+            .map(|k| (k.clone(), state.cursors.get(k).copied()))
+            .collect();
 
         let mut counts = NoteCounts::default();
         let mut updated_revisions: BTreeMap<String, u64> = BTreeMap::new();
@@ -978,11 +1051,19 @@ impl Layers<'_> {
 
 /// Catálogo das camadas para a revisão de um projeto: as notas que mais dividem palavras com os
 /// títulos do lote vêm primeiro, dentro do teto de entradas e de bytes.
-fn catalog(root: &Path, sources: &BTreeMap<String, Source>) -> Result<BTreeMap<String, CatalogEntry>, Error> {
+/// Camada que não abre ou não lê fica de fora: ela não pode parar a revisão dos projetos.
+fn catalog(root: &Path, sources: &BTreeMap<String, Source>) -> BTreeMap<String, CatalogEntry> {
     let words: BTreeSet<String> = sources.values().flat_map(|s| terms(&s.title)).collect();
     let mut found = Vec::new();
-    for (which, store) in layer::existing(root)? {
-        for note in store.current_notes()? {
+    for (which, store) in layer::available(root) {
+        let notes = match store.current_notes() {
+            Ok(notes) => notes,
+            Err(error) => {
+                layer::left_out(which, &error);
+                continue;
+            }
+        };
+        for note in notes {
             if !matches!(note.kind, Kind::Decision | Kind::Solution | Kind::Note) {
                 continue;
             }
@@ -1014,7 +1095,7 @@ fn catalog(root: &Path, sources: &BTreeMap<String, Source>) -> Result<BTreeMap<S
         bytes += size;
         out.insert(id, entry);
     }
-    Ok(out)
+    out
 }
 
 fn terms(text: &str) -> impl Iterator<Item = String> + '_ {

@@ -231,7 +231,7 @@ fn memory_summary_after_clear_starts_new_context_but_a_gap_still_fails() {
 }
 
 #[test]
-fn memory_summary_rejection_survives_restart_until_new_events() {
+fn memory_summary_rejection_allows_one_retry_and_survives_restart_until_new_events() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
     let prepare = || {
@@ -241,11 +241,60 @@ fn memory_summary_rejection_survives_restart_until_new_events() {
     };
     let batch = prepare();
     assert!(!batch.rejected(dir.path()).unwrap());
-    batch.reject(dir.path()).unwrap();
+    // A primeira resposta inválida deixa o lote para mais uma tentativa.
+    assert!(batch.reject(dir.path()).unwrap());
     let mut next = prepare();
-    assert!(next.rejected(dir.path()).unwrap());
+    assert!(!next.rejected(dir.path()).unwrap());
+    assert!(!next.reject(dir.path()).unwrap());
+    assert!(prepare().rejected(dir.path()).unwrap());
     next.observe("b", Role::User, "Novo pedido");
     assert!(!next.rejected(dir.path()).unwrap());
+    // Com evento novo o lote é outro, e a contagem recomeça.
+    assert!(next.reject(dir.path()).unwrap());
+}
+
+#[test]
+fn memory_summary_passes_only_the_full_batch_the_model_cannot_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(&dir.path().join("store"));
+    let long = "texto comum ".repeat(MAX_BYTES / 12 - 1);
+    let prepare = |extra: bool| {
+        let mut batch = Capture::begin(&store, "life", "tema").unwrap();
+        batch.follow_conversation("claude", "conv");
+        batch.resume_skipped(dir.path(), 1).unwrap();
+        batch.observe("a", Role::User, &long);
+        batch.observe("b", Role::User, "pedido seguinte da conversa");
+        if extra {
+            batch.observe("c", Role::User, "pedido que chegou depois");
+        }
+        batch
+    };
+    let first = prepare(false);
+    assert!(first.full());
+    assert!(first.reject(dir.path()).unwrap());
+    // O que chega depois do lote cheio não abre outra conta de tentativas.
+    let second = prepare(true);
+    assert!(!second.reject(dir.path()).unwrap());
+    second.pass(&store, dir.path(), 1, "claude", "conv").unwrap();
+    let next = prepare(true);
+    assert!(next.ready(true).unwrap());
+    let input = next.input();
+    assert!(!input.contains("texto comum"));
+    assert!(input.contains("pedido seguinte") && input.contains("chegou depois"));
+    // Com um resumo gravado, pular outro lote conserva o texto dele.
+    next.commit(&store, "claude", "conv", r#"{"summary":"Resumo","sources":[1]}"#)
+        .unwrap();
+    let last = {
+        let mut batch = prepare(true);
+        batch.observe("d", Role::User, "pedido recusado");
+        batch
+    };
+    last.pass(&store, dir.path(), 1, "claude", "conv").unwrap();
+    let mut after = prepare(true);
+    after.observe("d", Role::User, "pedido recusado");
+    after.observe("e", Role::User, "pedido final");
+    assert!(after.input().contains("Resumo") && after.input().contains("pedido final"));
+    assert!(!after.input().contains("pedido recusado"));
 }
 
 #[test]
@@ -374,9 +423,10 @@ fn memory_summary_distinguishes_reused_ids_across_antigravity_conversations() {
     prepare("a", "Decidi manter a fila")
         .commit(&store, "antigravity", "a", output)
         .unwrap();
-    prepare("b", "Decidi revisar o prazo")
-        .reject(dir.path())
-        .unwrap();
+    let refused = prepare("b", "Decidi revisar o prazo");
+    assert!(refused.reject(dir.path()).unwrap());
+    assert!(!refused.reject(dir.path()).unwrap());
+    assert!(refused.rejected(dir.path()).unwrap());
     let batch = prepare("c", "Decidi ajustar a busca");
     assert!(!batch.rejected(dir.path()).unwrap());
     batch.commit(&store, "antigravity", "c", output).unwrap();

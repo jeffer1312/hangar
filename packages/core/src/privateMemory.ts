@@ -95,6 +95,8 @@ export interface MemorySemantic {
   total: number;
   profile: string;
   consent_id: string;
+  /** Quando o servidor tenta de novo o lote que falhou (RFC 3339, UTC). */
+  retry_at?: string;
 }
 export interface MemoryResults {
   notes: MemoryNote[];
@@ -178,6 +180,15 @@ export type MemoryLayerId = 'pessoal' | 'conhecimento';
 export type MemoryPlaceId = MemoryLayerId | `projeto:${string}`;
 export const projectPlace = (id: string): `projeto:${string}` => `projeto:${id}`;
 
+/** Nota que o servidor deixou fora da lista e da busca; `reason` é um código curto. */
+export interface MemoryUnreadable { id: string; reason: string }
+/** "1 nota não pôde ser lida: notes/x"; `null` sem nenhuma ou em servidor antigo. */
+export function memoryUnreadable(notes?: readonly MemoryUnreadable[]): string | null {
+  if (!notes?.length) return null;
+  const names = notes.slice(0, 3).map((note) => note.id).join(', ') + (notes.length > 3 ? '…' : '');
+  return notes.length === 1 ? m.memory_unreadable_one({ notes: names }) : m.memory_unreadable_many({ n: notes.length, notes: names });
+}
+
 export interface MemoryProject {
   id: string;
   label: string;
@@ -187,13 +198,31 @@ export interface MemoryProject {
   count: number;
   paused: boolean;
   last_at: string | null;
+  unreadable?: MemoryUnreadable[];
 }
-/** A busca por significado de todos os projetos: o pior estado entre eles e as notas somadas. */
-export interface MemorySemanticOverview { state: MemorySemantic['state']; indexed: number; total: number }
+/** A busca por significado de todos os projetos: o estado da maior parte, as notas somadas e quem está falhando. */
+export interface MemorySemanticOverview {
+  state: MemorySemantic['state'];
+  indexed: number;
+  total: number;
+  failing?: { id: string; label: string; state: MemorySemantic['state'] }[];
+  /** A tentativa mais próxima entre os que falham. */
+  retry_at?: string;
+}
+
+/** Em que projetos a busca por significado está falhando e quando o servidor tenta de novo; `null` sem falha. */
+export function memorySemanticFailing({ failing, retry_at }: MemorySemanticOverview): string | null {
+  if (!failing?.length) return null;
+  const names = failing.slice(0, 3).map((p) => p.label).join(', ');
+  const projects = failing.length > 3 ? m.memory_semantic_failing_more({ projects: names, n: failing.length - 3 }) : names;
+  const at = new Date(retry_at ?? NaN);
+  if (!(at.getTime() > Date.now())) return m.memory_semantic_failing({ projects });
+  return m.memory_semantic_failing_at({ projects, time: at.toLocaleTimeString(intlLocale(), { hour: '2-digit', minute: '2-digit' }) });
+}
 /** Um vínculo com a memória de uma empresa; `org_name` = o identificador quando o Connect não responde. */
 export interface MemoryTeamOrg { org: string; org_name: string; name: string }
 export interface MemoryPlaces {
-  layers: { id: MemoryLayerId; count: number }[];
+  layers: { id: MemoryLayerId; count: number; unreadable?: MemoryUnreadable[] }[];
   team: { drafts: number; orgs: MemoryTeamOrg[] };
   semantic: MemorySemanticOverview;
   /** Do movimento mais novo para o mais velho. */

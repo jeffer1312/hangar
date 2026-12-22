@@ -131,6 +131,30 @@ pub fn existing(memory_root: &Path) -> Result<Vec<(Layer, Store)>, Error> {
     Ok(layers)
 }
 
+/// Como [existing], sem a camada que não abre: ela não pode derrubar o projeto nem a outra.
+pub fn available(memory_root: &Path) -> Vec<(Layer, Store)> {
+    Layer::EXTRA
+        .into_iter()
+        .filter_map(|layer| match open(memory_root, layer) {
+            Ok(store) => store.path().is_dir().then_some((layer, store)),
+            Err(error) => {
+                left_out(layer, &error);
+                None
+            }
+        })
+        .collect()
+}
+
+/// Registra a camada que ficou fora de uma leitura.
+pub fn left_out(layer: Layer, error: &Error) {
+    tracing::warn!(
+        code = "memory_layer_unavailable",
+        layer = layer.name(),
+        %error,
+        "camada da memória ficou fora desta leitura"
+    );
+}
+
 /// Link OKF relativo de `from` até `to`. Fora do mesmo store, sobe até `private/` e entra na
 /// pasta da camada de destino; o projeto não tem pasta fixa, então não é destino entre camadas.
 pub fn link(from_layer: Layer, from: &str, to_layer: Layer, to: &str) -> Option<String> {

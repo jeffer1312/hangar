@@ -73,6 +73,9 @@ pub(in crate::app::settings) struct Project {
     pub(in crate::app::settings) last_cost_usd: f64,
     pub(in crate::app::settings) last_run_id: Option<String>,
     pub(in crate::app::settings) last_error: Option<String>,
+    /// Por que as notas novas dele não foram contadas.
+    #[serde(default)]
+    pub(in crate::app::settings) count_error: Option<String>,
     #[serde(default)]
     pub(in crate::app::settings) needs_confirm: bool,
     /// A pasta que o registro da memória lembra; só aparece quando dois projetos têm o mesmo nome.
@@ -301,6 +304,17 @@ pub(super) struct DreamPage {
     pub(in crate::app::settings) loading: bool,
     load_seq: u64,
     pub(in crate::app::settings) error: Option<String>,
+    /// Por que o estado (projetos, gasto, sugestões) não veio; a configuração segue valendo sem ele.
+    pub(in crate::app::settings) status_error: Option<String>,
+    /// A máquina de onde veio `status`.
+    status_from: Option<String>,
+    /// A leitura e a máquina do último pedido de estado: resposta de outro não vale, e o mesmo não se repete.
+    asked: Option<(u64, String)>,
+    /// Página à vista: fora dela, o que falhou não se relê sozinho.
+    open: bool,
+    /// Releituras automáticas desde a última pedida.
+    tries: usize,
+    retry: Option<Task<()>>,
     pub(in crate::app::settings) busy: HashSet<String>,
     pub(in crate::app::settings) field_error: Option<(Field, String)>,
     pub(in crate::app::settings) unconfirmed: Vec<String>,
@@ -449,6 +463,12 @@ impl DreamPage {
             loading: false,
             load_seq: 0,
             error: None,
+            status_error: None,
+            status_from: None,
+            asked: None,
+            open: true,
+            tries: 0,
+            retry: None,
             busy: HashSet::new(),
             field_error: None,
             unconfirmed: Vec::new(),
@@ -469,50 +489,76 @@ impl DreamPage {
     }
 
     pub(in crate::app::settings) fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.error, self.status_error) = (None, None);
+        (self.tries, self.retry) = (0, None);
+        self.read(window, cx);
+    }
+
+    /// Configuração e estado entram cada um quando chega: o que falha não esconde o outro.
+    fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_seq += 1;
         let seq = self.load_seq;
         self.loading = true;
-        self.error = None;
         let api = self.api.clone();
         run(
             &self.runtime,
-            async move {
-                let (config, status) =
-                    futures::join!(api.server_read(&["dream", "config"], &[], 20), api.server_read(&["dream", "status"], &[], 20));
-                Ok((parse::<Config>(config), parse::<Status>(status)))
-            },
+            async move { parse::<Config>(api.server_read(&["dream", "config"], &[], 20).await) },
             window,
             cx,
-            move |this, result: Result<_, Failure>, window, cx| {
+            move |this, result, window, cx| {
                 if seq != this.load_seq {
                     return;
                 }
                 this.loading = false;
                 match result {
-                    Ok((Ok(config), Ok(status))) => {
-                        if let Some(target) = this.targets.iter_mut().find(|t| t.active) {
-                            target.config = Some(config.clone());
-                        }
-                        this.config = Some(config);
-                        this.status = Some(status);
+                    Ok(config) => {
+                        this.error = None;
+                        this.store_config(None, config);
                         this.show_config(window, cx);
                         this.load_status(window, cx);
                         this.watch(window, cx);
                     }
-                    Ok((Err(error), _) | (_, Err(error))) | Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
+                    Err(error) => {
+                        this.error = Some(Hangar::fetch_failure(&error));
+                        this.retry_later(window, cx);
+                    }
                 }
             },
         );
+        self.load_status(window, cx);
         cx.notify();
+    }
+
+    /// Relê sozinho o que falhou, enquanto a página está à vista.
+    fn retry_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
+        let wait = retry_wait(self.tries);
+        self.retry = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Com uma gravação no ar, a releitura poderia trazer o valor de antes dela.
+                if this.busy.is_empty() {
+                    this.tries += 1;
+                    this.read(window, cx);
+                } else {
+                    this.retry_later(window, cx);
+                }
+            });
+        }));
     }
 
     /// Volta à página: relê todas as máquinas, inclusive a ativa (outro cliente pode ter mudado o Sonho), com a lista de
     /// agora; os campos digitados ficam.
     pub(in crate::app::settings) fn reopened(&mut self, targets: Vec<Target>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = true;
         self.targets = reconcile_targets(std::mem::take(&mut self.targets), targets);
         // Com uma gravação no ar, quem relê a configuração é a resposta dela.
         if !self.busy.contains("config") {
             self.load(window, cx);
+        } else if self.error.is_some() || self.status_error.is_some() {
+            self.retry_later(window, cx);
         }
         self.load_machines(window, cx);
     }
@@ -528,6 +574,7 @@ impl DreamPage {
 
     /// Saiu da página: a chave colada e não gravada sai do campo; os outros campos, a gravação em curso e o erro ficam.
     pub(in crate::app::settings) fn left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.open, self.retry) = (false, None);
         self.input(Field::Key).clone().update(cx, |state, cx| state.set_value("", window, cx));
     }
 
@@ -710,45 +757,63 @@ impl DreamPage {
         }
     }
 
-    /// Projetos e configuração da máquina que sonha, quando ela não é a ativa (a ativa já veio no `load`); trocar de
-    /// máquina passa por aqui e traz o "Projetos novos" dela.
+    /// O estado da máquina que sonha (a ativa, enquanto não se sabe qual é) e, se ela não é a ativa, a configuração dela:
+    /// trocar de máquina passa por aqui e traz o "Projetos novos" dela.
     fn load_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let api = self.dreamer_api();
-        if self.dreamer_slot().is_none() || api.identity() == self.api.identity() {
+        let ask = (self.load_seq, api.identity());
+        if self.asked.as_ref() == Some(&ask) {
             return;
         }
-        let (seq, machine) = (self.load_seq, api.identity());
+        self.asked = Some(ask.clone());
+        if api.identity() != self.api.identity() {
+            let (api, ask) = (api.clone(), ask.clone());
+            run(
+                &self.runtime,
+                async move { parse::<Config>(api.server_read(&["dream", "config"], &[], 20).await) },
+                window,
+                cx,
+                move |this, result, window, cx| {
+                    if this.asked.as_ref() != Some(&ask) {
+                        return;
+                    }
+                    let Some(Some(n)) = this.slot_now(Some(ask.1.as_str())) else { return };
+                    match result {
+                        Ok(config) => {
+                            this.targets[n].error = None;
+                            this.store_config(Some(n), config);
+                        }
+                        Err(error) => {
+                            this.targets[n].error = Some(Hangar::fetch_failure(&error));
+                            this.retry_later(window, cx);
+                        }
+                    }
+                },
+            );
+        }
         run(
             &self.runtime,
-            async move {
-                let (config, status) =
-                    futures::join!(api.server_read(&["dream", "config"], &[], 20), api.server_read(&["dream", "status"], &[], 20));
-                Ok((parse::<Config>(config), parse::<Status>(status)))
-            },
+            async move { parse::<Status>(api.server_read(&["dream", "status"], &[], 20).await) },
             window,
             cx,
-            move |this, result: Result<_, Failure>, _, cx| {
-                if seq != this.load_seq {
+            move |this, result, window, cx| {
+                if this.asked.as_ref() != Some(&ask) {
                     return;
                 }
                 match result {
-                    Ok((config, status)) => {
-                        match config {
-                            Ok(config) => {
-                                if let Some(slot) = this.slot_now(Some(machine.as_str())) {
-                                    this.store_config(slot, config);
-                                }
-                            }
-                            Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
-                        }
-                        match status {
-                            Ok(status) => this.status = Some(status),
-                            Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
-                        }
+                    Ok(status) => {
+                        (this.status, this.status_error) = (Some(status), None);
+                        this.status_from = Some(ask.1);
                     }
-                    Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
+                    Err(error) => {
+                        // O que está na tela só fica se for da mesma máquina.
+                        if this.status_from.as_deref() != Some(ask.1.as_str()) {
+                            this.status = None;
+                        }
+                        this.status_error = Some(Hangar::fetch_failure(&error));
+                        this.retry_later(window, cx);
+                    }
                 }
-                cx.notify();
             },
         );
     }
@@ -1935,6 +2000,15 @@ fn path(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| (*p).to_owned()).collect()
 }
 
+/// Quanto esperar para reler sozinho o que falhou; da terceira vez em diante, sempre o maior.
+fn retry_wait(tries: usize) -> Duration {
+    Duration::from_secs(match tries {
+        0 => 3,
+        1 => 10,
+        _ => 30,
+    })
+}
+
 fn parse<T: DeserializeOwned>(value: Result<Value, Failure>) -> Result<T, Failure> {
     value.and_then(|v| serde_json::from_value(v).map_err(|_| Failure::local(tr("invalid_response"))))
 }
@@ -2049,8 +2123,8 @@ fn file_changes(place: &Place) -> Vec<(String, &'static str)> {
 mod tests {
     // Nomes explícitos: o `super::*` traz um `test` do gpui que encobre o `#[test]` padrão.
     use super::{
-        call_title, cap, error_text, facts, file_changes, fraction, model_name, notes_summary, reconcile_targets, span, t, tr_shared, valid_hour, Api,
-        Config, NoteCounts, Place, Progress, ProjectProgress, Target,
+        call_title, cap, error_text, facts, file_changes, fraction, model_name, notes_summary, reconcile_targets, retry_wait, span, t, tr_shared, valid_hour, Api,
+        Config, NoteCounts, Place, Progress, ProjectProgress, Status, Target,
     };
 
     #[test]
@@ -2132,6 +2206,22 @@ mod tests {
         assert_eq!(merged.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(), ["novo", "vps"], "a máquina adicionada entra no seletor");
         assert!(merged[0].config.is_none() && merged[0].error.is_none());
         assert_eq!(merged[1].config.as_ref().map(|c| c.this_machine.as_str()), Some("vps-id"), "a que ficou guarda o que já foi lido");
+    }
+
+    #[test]
+    fn what_failed_is_read_again_by_itself_and_never_gives_up() {
+        assert_eq!([0, 1, 2, 3, 50].map(|tries| retry_wait(tries).as_secs()), [3, 10, 30, 30, 30]);
+    }
+
+    #[test]
+    fn a_project_that_could_not_be_counted_arrives_with_its_own_reason() {
+        let status: Status = serde_json::from_value(serde_json::json!({ "running": null, "projects": [
+            { "id": "a", "name": "a", "enabled": true, "mode": "key", "new_sessions": 2 },
+            { "id": "b", "name": "b", "enabled": true, "mode": "key", "new_sessions": null, "count_error": "dream_io" }
+        ] }))
+        .unwrap();
+        let read: Vec<_> = status.projects.iter().map(|p| (p.new_sessions, p.count_error.as_deref())).collect();
+        assert_eq!(read, [(Some(2), None), (None, Some("dream_io"))]);
     }
 
     #[test]

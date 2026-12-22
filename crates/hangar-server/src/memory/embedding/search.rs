@@ -142,7 +142,7 @@ async fn run(
         Err(e) => {
             // A consulta explícita não é reenviada pelo trabalhador.
             let failure = match e {
-                openrouter::Failure::Rejected | openrouter::Failure::Unconfirmed => {
+                openrouter::Failure::Rejected(_) | openrouter::Failure::Unconfirmed => {
                     openrouter::Failure::Unavailable
                 }
                 other => other,

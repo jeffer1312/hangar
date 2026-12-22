@@ -10,6 +10,8 @@ import { machineLabel } from './useMachineLabels';
 
 /** `events`: quantos eventos ao vivo tinham chegado quando a leitura começou; o andamento dela só vale se nenhum chegou depois. */
 type Data = { dreamerId: string; status: DreamStatus; events: number };
+/** Espera antes de reler sozinho o que falhou; da terceira vez em diante, sempre a última. */
+const RETRY_MS = [3_000, 10_000, 30_000];
 
 /**
  * Configuração, estado e ações do sonho valem na máquina que sonha: o servidor ativo só diz qual é.
@@ -20,12 +22,15 @@ export function useDream() {
   const servers = useMemo(() => ownServers(all), [all]);
   const active = useServers((s) => s.active());
   const [data, setData] = useState<Data | null>(null);
+  // Conhecida pela configuração, antes do estado: com o estado fora do ar, os ajustes dela seguem à mão.
+  const [dreamerId, setDreamerId] = useState<string | null>(null);
   const [configs, setConfigs] = useState<Record<string, DreamConfig>>({});
   // Motivo de cada máquina cuja configuração não veio: não é o mesmo que "sem sonho configurado".
   const [failures, setFailures] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
+  const [statusError, setStatusError] = useState('');
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const operation = useRef(false);
@@ -34,14 +39,26 @@ export function useDream() {
   const eventCount = useRef(0);
   // Leituras completas que deram certo: quem gravou sabe se a tela já tem o que veio depois da gravação.
   const readCount = useRef(0);
+  const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tries = useRef(0);
+  const loadRef = useRef<(quiet?: boolean) => Promise<void>>(async () => {});
 
-  const load = useCallback(async () => {
+  /** `quiet`: releitura sozinha, que deixa o erro à vista até dar certo. */
+  const load = useCallback(async (quiet = false) => {
     const g = ++generation.current;
     const live = () => g === generation.current;
+    if (retry.current) clearTimeout(retry.current);
+    retry.current = null;
+    const again = () => {
+      retry.current = setTimeout(() => void loadRef.current(true), RETRY_MS[Math.min(tries.current++, RETRY_MS.length - 1)]);
+    };
     if (!active || active.invite) { setLoading(false); setError(m.dream_load_error()); return; }
     // Releitura com a tela já montada é calada: nada de "carregando" nem de girar o puxar.
-    if (!loaded.current) setLoading(true);
-    setError('');
+    if (!quiet) {
+      if (!loaded.current) setLoading(true);
+      setError(''); setStatusError('');
+      tries.current = 0;
+    }
     // As outras máquinas entram conforme respondem; uma lenta ou fora do ar não segura a tela.
     const reads = servers.filter((s) => s.id !== active.id).map((s) => getDreamConfig(s).then((config) => {
       if (live()) {
@@ -53,24 +70,44 @@ export function useDream() {
       if (live()) setFailures((f) => ({ ...f, [s.id]: dreamFailure(e) }));
       return null;
     }));
+    let dreaming = active;
     try {
       const own = await getDreamConfig(active);
       if (!live()) return;
       setConfigs((c) => ({ ...c, [active.id]: own }));
+      setError('');
       // Máquina escolhida que o app não conhece (ou ainda nenhuma): o ativo responde por ela.
-      const dreamer = !own.machine || own.machine === own.this_machine ? active
-        : (await dreamFirstMatch(reads, (r) => r?.config.this_machine === own.machine))?.server ?? active;
-      const events = eventCount.current;
-      const status = await getDreamStatus(dreamer);
-      if (live()) { loaded.current = true; readCount.current++; setData({ dreamerId: dreamer.id, status, events }); }
+      if (own.machine && own.machine !== own.this_machine) {
+        dreaming = (await dreamFirstMatch(reads, (r) => r?.config.this_machine === own.machine))?.server ?? active;
+        if (!live()) return;
+      }
     } catch (e) {
-      if (live()) setError(`${m.dream_load_error()} · ${dreamFailure(e)}`);
+      if (live()) { setError(`${m.dream_load_error()} · ${dreamFailure(e)}`); setLoading(false); again(); }
+      return;
+    }
+    const { id } = dreaming;
+    // Trocar de máquina espera o estado da nova: a lista de uma nunca aparece com as ações da outra.
+    setDreamerId((known) => known ?? id);
+    try {
+      const events = eventCount.current;
+      const status = await getDreamStatus(dreaming);
+      if (!live()) return;
+      loaded.current = true; readCount.current++;
+      setDreamerId(id); setStatusError(''); setData({ dreamerId: id, status, events });
+    } catch (e) {
+      if (!live()) return;
+      setDreamerId(id); setStatusError(m.dream_status_failed({ error: dreamFailure(e) }));
+      again();
     } finally {
       if (live()) setLoading(false);
     }
   }, [active, servers]);
+  loadRef.current = load;
 
-  useFocusEffect(useCallback(() => { void load(); return () => { generation.current++; }; }, [load]));
+  useFocusEffect(useCallback(() => {
+    void load();
+    return () => { generation.current++; if (retry.current) clearTimeout(retry.current); retry.current = null; };
+  }, [load]));
 
   /** Só o gesto de puxar gira o indicador. */
   const refresh = useCallback(async () => {
@@ -78,7 +115,9 @@ export function useDream() {
     try { await load(); } finally { setRefreshing(false); }
   }, [load]);
 
-  const dreamer: Server | null = data ? servers.find((s) => s.id === data.dreamerId) ?? null : null;
+  // De quem é o estado na tela; sem estado da máquina que sonha, também não há andamento a acompanhar.
+  const statusId = data?.dreamerId === dreamerId ? dreamerId : null;
+  const dreamer: Server | null = dreamerId ? servers.find((s) => s.id === dreamerId) ?? null : null;
 
   // Andamento ao vivo da máquina que sonha, só com a tela em foco. `finished` guarda o retrato da rodada
   // que acabou enquanto a tela estava aberta: é ele que mostra "Sonhou há…" ou "O sonho parou".
@@ -90,11 +129,10 @@ export function useDream() {
   const ended = useRef<string | null>(null);
   // Outra máquina sonhando: nada da rodada da anterior vale para ela. Vem antes do efeito do status, que roda
   // em seguida no mesmo commit e aplica o andamento da máquina nova.
-  const dreamerId = data?.dreamerId;
   useEffect(() => {
     latest.current = null; ended.current = null;
     setProgress(null); setFinished(null);
-  }, [dreamerId]);
+  }, [statusId]);
   // Por leitura, não por valor: dois status seguidos com `null` aplicam os dois.
   useEffect(() => {
     if (!data || data.events !== eventCount.current) return;
@@ -105,14 +143,12 @@ export function useDream() {
   }, [data]);
   const dreamerRef = useRef(dreamer);
   dreamerRef.current = dreamer;
-  const loadRef = useRef(load);
-  loadRef.current = load;
   useFocusEffect(useCallback(() => {
     const server = dreamerRef.current;
-    if (!server) return;
+    if (!server || !statusId) return;
     let alive = true;
     let attempt = 0;
-    let retry: ReturnType<typeof setTimeout> | null = null;
+    let reopen: ReturnType<typeof setTimeout> | null = null;
     let source: EventSourceLike | null = null;
     const onEvent = (next: DreamProgress | null) => {
       attempt = 0;
@@ -130,18 +166,18 @@ export function useDream() {
       source.onerror = () => {
         source?.close();
         source = null;
-        if (!alive || retry) return;
-        retry = setTimeout(() => {
-          retry = null;
+        if (!alive || reopen) return;
+        reopen = setTimeout(() => {
+          reopen = null;
           if (!alive) return;
-          void loadRef.current();
+          void loadRef.current(true);
           open();
         }, [1000, 2000, 5000, 10000][Math.min(attempt++, 3)]);
       };
     };
     open();
-    return () => { alive = false; if (retry) clearTimeout(retry); source?.close(); };
-  }, [dreamerId]));
+    return () => { alive = false; if (reopen) clearTimeout(reopen); source?.close(); };
+  }, [statusId]));
   const labelOf = useCallback((machine: string) => machineLabel(servers, configs, machine), [servers, configs]);
 
   /**
@@ -171,8 +207,8 @@ export function useDream() {
   }, [act]);
 
   return {
-    servers, dreamer, labelOf, act, busy, loading, refreshing, refresh, error, reload: load, failures, reads: readCount,
-    configs, config: dreamer ? configs[dreamer.id] ?? null : null, status: data?.status ?? null,
+    servers, dreamer, labelOf, act, busy, loading, refreshing, refresh, error, statusError, reload: load, failures, reads: readCount,
+    configs, config: dreamer ? configs[dreamer.id] ?? null : null, status: data && statusId ? data.status : null,
     progress, finished, stop,
   };
 }

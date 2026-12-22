@@ -920,3 +920,159 @@ fn note_path_points_at_the_markdown_and_refuses_bad_ids() {
     assert!(path.is_file());
     assert!(matches!(store.note_path("../fora"), Err(Error::Invalid)));
 }
+
+fn ids(store: &Store) -> Vec<String> {
+    let mut ids: Vec<String> = store.current_notes().unwrap().into_iter().map(|n| n.id).collect();
+    ids.sort();
+    ids
+}
+
+fn unreadable(store: &Store) -> Vec<(String, String)> {
+    store.unreadable_notes().unwrap().into_iter().map(|n| (n.id, n.reason)).collect()
+}
+
+fn named(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter().map(|(id, reason)| ((*id).to_owned(), (*reason).to_owned())).collect()
+}
+
+#[test]
+fn an_unreadable_note_leaves_only_itself_out_and_returns_when_repaired() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("a", 0, "Fila azul")).unwrap();
+    store.save(draft("b", 0, "Fila verde")).unwrap();
+    assert_eq!(ids(&store), ["a", "b"]);
+    let path = dir.path().join("a.md");
+    let original = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, "Texto sem cabeçalho.").unwrap();
+
+    let hits = store.search("fila", 10).unwrap();
+    assert_eq!(hits.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["b"]);
+    assert_eq!(unreadable(&store), named(&[("a", "no_header")]));
+
+    // Um .md solto numa pasta também não derruba a remontagem do índice.
+    std::fs::create_dir_all(dir.path().join("notes")).unwrap();
+    std::fs::write(dir.path().join("notes/solto.md"), "# Solto\n").unwrap();
+    store.rebuild().unwrap();
+    assert_eq!(ids(&store), ["b"]);
+    assert_eq!(unreadable(&store), named(&[("a", "no_header"), ("notes/solto", "no_header")]));
+    let page = store.list(None, super::Order::Recent, 0, 10, |_| Ok(Default::default())).unwrap();
+    assert_eq!(page.total, 1);
+
+    store.save(draft("c", 0, "Fila nova")).unwrap();
+    assert_eq!(ids(&store), ["b", "c"]);
+    assert!(matches!(store.get("a"), Err(Error::Unavailable)));
+    assert!(!store.is_deleted("a").unwrap());
+
+    std::fs::write(&path, original).unwrap();
+    assert_eq!(unreadable(&store), named(&[("notes/solto", "no_header")]));
+    assert_eq!(ids(&store), ["a", "b", "c"]);
+    assert_eq!(store.get("a").unwrap().body, "Fila azul");
+}
+
+#[test]
+fn each_broken_file_tells_its_own_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("boa", 0, "Inteira")).unwrap();
+    store.save(draft("outra", 0, "Revisão trocada")).unwrap();
+    let path = dir.path().join("outra.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("revision: 1", "revision: 9")).unwrap();
+    std::fs::write(dir.path().join("cabecalho.md"), "---\ntype: Note\n---\n\nTexto\n").unwrap();
+    std::fs::write(dir.path().join("bytes.md"), [0xff, 0xfe, 0x00]).unwrap();
+    std::fs::write(dir.path().join("grande.md"), vec![b'a'; 128 * 1024 + 1]).unwrap();
+    std::fs::create_dir(dir.path().join("pasta.md")).unwrap();
+    store.rebuild().unwrap();
+    assert_eq!(ids(&store), ["boa"]);
+    assert_eq!(
+        unreadable(&store),
+        named(&[
+            ("bytes", "not_text"),
+            ("cabecalho", "bad_header"),
+            ("grande", "too_large"),
+            ("outra", "revision_mismatch"),
+            ("pasta", "not_a_file"),
+        ])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_redirected_file_is_left_out_without_following_the_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("boa", 0, "Inteira")).unwrap();
+    std::os::unix::fs::symlink(other.path().join("fora.md"), dir.path().join("atalho.md")).unwrap();
+    store.rebuild().unwrap();
+    assert_eq!(ids(&store), ["boa"]);
+    assert_eq!(unreadable(&store), named(&[("atalho", "not_a_file")]));
+}
+
+#[test]
+fn a_permanently_broken_note_does_not_rewrite_the_index_on_every_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("a", 0, "Azul")).unwrap();
+    store.save(draft("b", 0, "Verde")).unwrap();
+    std::fs::write(dir.path().join("a.md"), "Sem cabeçalho.").unwrap();
+    assert_eq!(ids(&store), ["b"]);
+    let stamp = store.index_stamp();
+    assert!(stamp.is_some());
+    for _ in 0..3 {
+        assert_eq!(ids(&store), ["b"]);
+        assert_eq!(unreadable(&store).len(), 1);
+    }
+    assert_eq!(store.index_stamp(), stamp);
+}
+
+#[test]
+fn a_file_taken_away_and_put_back_returns_to_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("a", 0, "Azul")).unwrap();
+    store.save(draft("b", 0, "Verde")).unwrap();
+    assert_eq!(ids(&store), ["a", "b"]);
+    let path = dir.path().join("a.md");
+    let original = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(ids(&store), ["b"]);
+    assert!(unreadable(&store).is_empty());
+    std::fs::write(&path, original).unwrap();
+    assert_eq!(ids(&store), ["a", "b"]);
+}
+
+#[test]
+fn an_unreadable_file_is_never_overwritten_nor_left_out_of_an_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("a", 0, "Azul")).unwrap();
+    store.save(draft("b", 0, "Verde")).unwrap();
+    let path = dir.path().join("a.md");
+    let original = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, "Edição só daqui.").unwrap();
+    assert!(matches!(store.save(draft("a", 1, "Nova")), Err(Error::Unavailable)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "Edição só daqui.");
+    assert!(crate::portable::export(&store).is_err());
+    assert!(crate::portable::export_okf(&store).is_err());
+
+    std::fs::write(&path, original).unwrap();
+    assert!(crate::portable::export(&store).unwrap().contains("Azul"));
+    assert_eq!(store.save(draft("a", 1, "Nova")).unwrap().revision, 2);
+}
+
+#[test]
+fn a_failure_of_the_whole_store_is_still_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("a", 0, "Azul")).unwrap();
+    let refs = dir.path().join(".git/packed-refs");
+    std::fs::write(&refs, [0xff, 0xfe]).unwrap();
+    assert!(store.current_notes().is_err());
+    assert!(store.rebuild().is_err());
+    std::fs::remove_file(&refs).unwrap();
+    assert_eq!(ids(&store), ["a"]);
+    assert!(unreadable(&store).is_empty());
+}
+

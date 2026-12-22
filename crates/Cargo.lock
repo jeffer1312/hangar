@@ -2044,6 +2044,7 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror 2.0.21",
+ "tracing",
  "unicode-normalization",
  "x25519-dalek",
  "zeroize",

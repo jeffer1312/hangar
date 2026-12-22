@@ -1,4 +1,4 @@
-import { intlLocale, memorySemanticDescription, type MemoryConfig, type MemorySemanticOverview, type Server } from '@hangar/core';
+import { intlLocale, memorySemanticDescription, memorySemanticFailing, type MemoryConfig, type MemorySemanticOverview, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../../ui/Toast';
 import { ApiKeyPickerRow } from '../apiKeys/ApiKeyPickerRow';
@@ -50,13 +50,18 @@ function Search({ server, data, overview, page: { busy, change, load } }: {
   </>;
 }
 
-/** Como está a busca pelo sentido: preparando (N de M) ou o problema; pronta ou desligada não ocupa linha. */
+/** Como está a busca pelo sentido: preparando (N de M), o problema ou os projetos falhando; pronta em todos ou desligada não ocupa linha. */
 function semanticState(overview: MemorySemanticOverview): { title: string; description: string } | null {
-  if (overview.state === 'ready' || overview.state === 'off') return null;
+  const failing = memorySemanticFailing(overview);
+  if (overview.state === 'off' || (overview.state === 'ready' && !failing)) return null;
   const locale = intlLocale();
   if (overview.state === 'indexing') {
-    return { title: m.mobile_memory_semantic_preparing(),
-      description: m.mobile_memory_semantic_progress({ indexed: overview.indexed.toLocaleString(locale), total: overview.total.toLocaleString(locale) }) };
+    const progress = m.mobile_memory_semantic_progress({ indexed: overview.indexed.toLocaleString(locale), total: overview.total.toLocaleString(locale) });
+    return { title: m.mobile_memory_semantic_preparing(), description: failing ? `${progress}\n${failing}` : progress };
+  }
+  // Chave e cota valem para todos: o aviso delas vem no lugar dos nomes.
+  if (failing && ['ready', 'suspended', 'unavailable'].includes(overview.state)) {
+    return { title: m.mobile_memory_search_meaning(), description: failing };
   }
   return { title: m.mobile_memory_search_meaning(),
     description: memorySemanticDescription({ ...overview, enabled: true, available: true, profile: '', consent_id: '' }) };

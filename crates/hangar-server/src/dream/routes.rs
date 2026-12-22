@@ -385,10 +385,11 @@ async fn status(st: &Arc<AppState>) -> Response {
         });
         let dir = st.hangar_dir.clone();
         return match tokio::task::spawn_blocking(move || {
-            private::status(&dir, memory.generation, &state, &config, &me).map(|projects| (state,projects))
+            private::status(&private::COUNTS, private::STATUS_WAIT, &dir, memory.generation, &state, &config, &me).map(|projects| (state,projects))
         }).await {
             Ok(Ok((state,projects))) => status_response(state,projects,false,cap),
-            _ => failure("dream_io"),
+            Ok(Err(e)) => failure(&e),
+            Err(_) => failure("dream_io"),
         };
     }
     let index = st.search.path().to_owned();

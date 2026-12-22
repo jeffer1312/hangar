@@ -143,7 +143,11 @@ impl Journal {
         if let Operation::Write(expected) = &header.operation
             && let Some(source) = state.heads.get(&entry.hash)
         {
-            let data = Content::from_note(&source.read(store, &header.id)?);
+            let mut data = Content::from_note(&source.read(store, &header.id)?);
+            if digest(&data)? != *expected {
+                // O arquivo pode ter sido consertado à mão depois de o diário ler a versão do Git.
+                data = Content::from_note(&source.committed(store, &header.id)?);
+            }
             if digest(&data)? != *expected {
                 return Err(Error::Unavailable);
             }
@@ -332,7 +336,6 @@ impl Journal {
     }
 
     fn capture(&mut self, store: &Store, id: &str) -> Result<(), Error> {
-        let _ = store.note_path(id)?;
         let state = self.notes.get(id);
         if state.is_some_and(|s| s.deleted) {
             return Ok(());
@@ -348,10 +351,17 @@ impl Journal {
             if state.is_none_or(|s| s.revision != revision || s.undone != undone) {
                 // Mesmo antes da primeira sincronização, o desfazer tem uma origem específica.
                 if undone && state.is_none_or(|s| s.revision != revision) {
-                    let original = store::read_revision(store, id, revision)?;
+                    let original = store::read_committed_revision(store, id, revision)?;
                     self.record(id, revision, Some(&original), false)?;
                 }
-                let note = (!undone).then(|| store.latest(id)).transpose()?;
+                // O arquivo ilegível não é exclusão nem prende as outras: vale a versão publicada.
+                let note = (!undone)
+                    .then(|| {
+                        store
+                            .latest(id)
+                            .or_else(|_| store::read_committed_revision(store, id, revision))
+                    })
+                    .transpose()?;
                 self.record(id, revision, note.as_ref(), false)?;
             }
         }
@@ -407,6 +417,11 @@ impl Journal {
         } else {
             for action in &pending {
                 action.validate(store)?;
+            }
+            for action in &pending {
+                if let Publish::Write(note) = action {
+                    store.set_aside_unreadable(&note.id)?;
+                }
             }
             atomic_write(&file(store, STAGING)?, &encode(&(self, &pending))?)?;
             self.finish(store, &pending, sync_directory)?;
@@ -548,7 +563,14 @@ impl State {
 
 impl Source {
     fn read(&self, store: &Store, id: &str) -> Result<Note, Error> {
-        let mut note = store::read_revision(store, id, self.revision)?;
+        let mut note = store::read_revision(store, id, self.revision)
+            .or_else(|_| store::read_committed_revision(store, id, self.revision))?;
+        note.validity = self.validity;
+        Ok(note)
+    }
+
+    fn committed(&self, store: &Store, id: &str) -> Result<Note, Error> {
+        let mut note = store::read_committed_revision(store, id, self.revision)?;
         note.validity = self.validity;
         Ok(note)
     }

@@ -1,12 +1,17 @@
 //! O fechamento reserva só os metadados da leitura. Nenhuma chamada ao modelo segura o fechamento.
-use super::{AppState, Error, HashMap, Instant, RETRY, Scope, SessionRow, Settings, SystemTime};
+use super::{AppState, Error, Retries, Scope, SessionRow, Settings, settings, uptime};
 use hangar_core::fs::atomic_write;
+use hangar_memory::{forget, privacy};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
+    io::{ErrorKind, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+/// Fim do trecho já escrito no fechamento que prova que o arquivo só cresceu desde então.
+const PROOF_BYTES: u64 = 4096;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Job {
@@ -14,8 +19,18 @@ pub(super) struct Job {
     pub created: f64,
     row: SessionRow,
     resumed: u64,
-    modified: SystemTime,
-    size: u64,
+    pub size: u64,
+    /// Impressão do fim do arquivo até `size`; as pendências antigas não a têm.
+    #[serde(default)]
+    proof: Option<String>,
+}
+
+fn proof(file: &Path, size: u64) -> std::io::Result<String> {
+    let mut source = fs::File::open(file)?;
+    source.seek(SeekFrom::Start(size.saturating_sub(PROOF_BYTES)))?;
+    let mut end = Vec::new();
+    source.take(size.min(PROOF_BYTES)).read_to_end(&mut end)?;
+    Ok(hangar_core::ids::sha256_hex(&end))
 }
 
 fn location(dir: &Path) -> Result<PathBuf, Error> {
@@ -28,15 +43,60 @@ fn location(dir: &Path) -> Result<PathBuf, Error> {
 }
 
 impl Job {
-    fn validate(&self, dir: &Path) -> Result<(), Error> {
+    /// Por que o transcript do fechamento não existe mais; `None` quando ele está lá, inteiro ou só
+    /// com linhas a mais, que o agente costuma escrever ao sair.
+    fn lost(&self) -> Result<Option<&'static str>, Error> {
         let file = Path::new(
             self.scope
                 .transcript
                 .as_deref()
                 .ok_or(Error::UnknownProject)?,
         );
-        let info = fs::symlink_metadata(file).map_err(|_| Error::UnknownProject)?;
-        if !info.is_file() || info.len() != self.size || info.modified()? != self.modified {
+        let info = match fs::symlink_metadata(file) {
+            Ok(info) => info,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Some("transcript_gone")),
+            Err(error) => return Err(error.into()),
+        };
+        let kept = info.is_file()
+            && info.len() >= self.size
+            && match &self.proof {
+                Some(expected) => proof(file, self.size)? == *expected,
+                None => true,
+            };
+        Ok((!kept).then_some("transcript_replaced"))
+    }
+
+    /// Motivo definitivo para desistir da pendência; `None` quando a falha ainda pode passar.
+    fn settled(&self, dir: &Path) -> Option<&'static str> {
+        if let Ok(Some(reason)) = self.lost() {
+            return Some(reason);
+        }
+        let root = dir.join("memory");
+        let project = &self.scope.project;
+        if forget::forgotten(&root, project).unwrap_or(false) {
+            Some("project_forgotten")
+        } else if settings::resume_since(&root, project) != self.resumed {
+            Some("project_paused")
+        } else if privacy::excluded(dir, self.scope.identity()) {
+            Some("shared_session")
+        } else {
+            None
+        }
+    }
+
+    /// Trocar só o modelo ou a pasta muda a geração e mantém a autorização. Religar a memória ou
+    /// trocar o destino recomeça a captura, e a conversa fechada antes disso fica de fora.
+    fn renew(&mut self, current: &Settings) -> bool {
+        let authorized = self.scope.generation == current.generation
+            || self.created > current.capture_since as f64;
+        if authorized {
+            self.scope.generation = current.generation;
+        }
+        authorized
+    }
+
+    fn validate(&self, dir: &Path) -> Result<(), Error> {
+        if self.lost()?.is_some() {
             return Err(Error::UnknownProject);
         }
         let (project, _) = super::in_scope(dir, &self.scope, None, |_| Ok(()))?;
@@ -47,12 +107,16 @@ impl Job {
     }
 
     pub(super) async fn check(&self, st: &AppState) -> Result<(), Error> {
+        // Outra sessão pode já usar o mesmo nome: só a própria, ainda de pé, segura a pendência.
         if st
             .list
             .fresh_session(&self.scope.name)
             .await
             .map_err(|_| Error::Unavailable)?
-            .is_some()
+            .is_some_and(|(row, _)| {
+                row.lifecycle_id.as_ref() == Some(&self.scope.life)
+                    || row.jsonl == self.scope.transcript
+            })
         {
             return Err(Error::Conflict);
         }
@@ -104,13 +168,15 @@ pub(super) async fn enqueue(
         let folder = location(&dir)?;
         fs::create_dir_all(&folder)?;
         let path = folder.join(hangar_core::ids::sha256_hex(key.as_bytes()));
+        let size = info.len();
+        let proof = Some(proof(Path::new(file), size)?);
         let job = Job {
             scope,
             created,
             row,
             resumed: project.resumed,
-            modified: info.modified()?,
-            size: info.len(),
+            proof,
+            size,
         };
         atomic_write(
             &path,
@@ -124,8 +190,8 @@ pub(super) async fn enqueue(
 
 pub(super) async fn drain(
     st: &Arc<AppState>,
-    settings: &Settings,
-    retry: &mut HashMap<String, Instant>,
+    current: &Settings,
+    retry: &mut Retries,
 ) {
     let Ok(folder) = location(&st.hangar_dir) else {
         return;
@@ -136,28 +202,52 @@ pub(super) async fn drain(
     for entry in entries.flatten() {
         let path = entry.path();
         let key = format!("closed:{}", entry.file_name().to_string_lossy());
-        if path.is_symlink() || retry.get(&key).is_some_and(|time| *time > Instant::now()) {
+        if path.is_symlink() || retry.waiting(&key, uptime()) {
             continue;
         }
-        let Ok(bytes) = fs::read(&path) else { continue };
-        let Ok(job) = serde_json::from_slice::<Job>(&bytes) else {
-            continue;
+        let read = fs::read(&path).map_err(Error::from).and_then(|bytes| {
+            let job = serde_json::from_slice::<Job>(&bytes).map_err(|_| Error::Invalid)?;
+            Ok((bytes, job))
+        });
+        let (bytes, mut job) = match read {
+            Ok(read) => read,
+            Err(error) => {
+                super::postpone(retry, &key, "", &error);
+                continue;
+            }
         };
-        let result = super::process(st, &job.row, settings, true, Some(&job)).await;
-        match result {
-            Ok(true) | Err(Error::Disabled | Error::UnknownProject | Error::NotFound) => {
-                if fs::read(&path).ok().as_ref() == Some(&bytes) && fs::remove_file(&path).is_err()
-                {
-                    tracing::warn!(
-                        code = "memory_pending_cleanup",
-                        "não foi possível retirar a pendência de resumo"
-                    );
+        let reason = if job.renew(current) {
+            match super::process(st, &job.row, current, true, Some(&job)).await {
+                Ok(true) => "done",
+                Ok(false) => {
+                    retry.done(&key);
+                    continue;
                 }
+                Err(Error::NotFound) => "transcript_unreadable",
+                Err(error) => match job.settled(&st.hangar_dir) {
+                    Some(reason) => reason,
+                    None => {
+                        super::postpone(retry, &key, &job.scope.name, &error);
+                        continue;
+                    }
+                },
             }
-            Ok(false) => {}
-            Err(_) => {
-                retry.insert(key, Instant::now() + RETRY);
-            }
+        } else {
+            "memory_disabled"
+        };
+        retry.done(&key);
+        tracing::info!(
+            code = "memory_pending_dropped",
+            session = job.scope.name.as_str(),
+            reason,
+            "pendência de resumo encerrada"
+        );
+        if fs::read(&path).ok().as_ref() == Some(&bytes) && fs::remove_file(&path).is_err() {
+            tracing::warn!(
+                code = "memory_pending_cleanup",
+                "não foi possível retirar a pendência de resumo"
+            );
+            retry.postpone(&key, uptime());
         }
     }
 }
@@ -165,12 +255,9 @@ pub(super) async fn drain(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hangar_memory::settings;
 
-    #[test]
-    fn memory_summary_pending_survives_restart_but_rejects_a_changed_file_or_pause() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path();
+    /// Uma conversa fechada com 13 bytes no transcript.
+    fn closed(dir: &Path) -> (Job, PathBuf) {
         let key = "a";
         let cwd = dir.join("work");
         fs::create_dir(&cwd).unwrap();
@@ -178,9 +265,9 @@ mod tests {
         let current = settings::configure(dir, true, Some(settings::SummaryMode::Session)).unwrap();
         super::super::remember_project(dir, key, &cwd);
         let project = hangar_memory::project::resolve(&dir.join("memory"), &cwd).unwrap();
-        let transcript = cwd.join("file.jsonl");
+        let transcript = dir.join("file.jsonl");
         fs::write(&transcript, "linha privada").unwrap();
-        let meta = fs::metadata(&transcript).unwrap();
+        let size = fs::metadata(&transcript).unwrap().len();
         let job = Job {
             scope: Scope {
                 provider: "claude".to_owned(),
@@ -189,26 +276,96 @@ mod tests {
                 life: "k:a".into(),
                 public_life: "k:a".into(),
                 sid: Some("file".into()),
-                project: project.clone(),
+                project,
                 cwd,
                 generation: current.generation,
                 claude_terminal: false,
                 transfer: None,
                 transcript: Some(transcript.to_string_lossy().into_owned()),
             },
-            created: 1.0,
+            created: current.capture_since as f64 + 1.0,
             resumed: 0,
-            size: meta.len(),
-            modified: meta.modified().unwrap(),
+            size,
+            proof: Some(proof(&transcript, size).unwrap()),
             row: serde_json::from_value(serde_json::json!({"name":"nome"})).unwrap(),
         };
+        (job, transcript)
+    }
+
+    #[test]
+    fn memory_summary_pending_survives_restart_and_a_transcript_that_only_grew() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let (job, transcript) = closed(dir);
         let text = serde_json::to_string(&job).unwrap();
         assert!(!text.contains("linha privada"));
         let restored: Job = serde_json::from_str(&text).unwrap();
         restored.validate(dir).unwrap();
-        settings::pause(&dir.join("memory"), &project, true).unwrap();
+        // O agente escreve mais uma linha ao sair.
+        fs::write(&transcript, "linha privada\nresumo de custo\n").unwrap();
+        restored.validate(dir).unwrap();
+        assert_eq!(restored.settled(dir), None);
+        // Mesmo tamanho e outro conteúdo, arquivo menor e arquivo apagado não são mais a conversa.
+        fs::write(&transcript, "linha trocada").unwrap();
         assert!(matches!(restored.validate(dir), Err(Error::UnknownProject)));
-        fs::write(&transcript, "outra linha com tamanho distinto").unwrap();
+        assert_eq!(restored.settled(dir), Some("transcript_replaced"));
+        fs::write(&transcript, "linha").unwrap();
         assert!(restored.validate(dir).is_err());
+        assert_eq!(restored.settled(dir), Some("transcript_replaced"));
+        fs::remove_file(&transcript).unwrap();
+        assert!(restored.validate(dir).is_err());
+        assert_eq!(restored.settled(dir), Some("transcript_gone"));
+    }
+
+    #[test]
+    fn memory_summary_pending_written_by_the_previous_version_is_still_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let (job, transcript) = closed(dir);
+        let mut old = serde_json::to_value(&job).unwrap();
+        old.as_object_mut().unwrap().remove("proof");
+        old["modified"] = serde_json::json!({"secs_since_epoch":1,"nanos_since_epoch":0});
+        let old: Job = serde_json::from_value(old).unwrap();
+        fs::write(&transcript, "linha privada\nmais uma\n").unwrap();
+        old.validate(dir).unwrap();
+        fs::write(&transcript, "linha").unwrap();
+        assert!(old.validate(dir).is_err());
+    }
+
+    #[test]
+    fn memory_summary_pending_is_only_dropped_for_reasons_that_do_not_pass() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let (job, _) = closed(dir);
+        let root = dir.join("memory");
+        let project = job.scope.project.clone();
+        // Projeto que não se resolve agora: a pendência falha e fica.
+        let mut elsewhere = job.clone();
+        elsewhere.scope.cwd = dir.join("file.jsonl");
+        assert!(matches!(elsewhere.validate(dir), Err(Error::UnknownProject)));
+        assert_eq!(elsewhere.settled(dir), None);
+        // A pasta apagada depois do fechamento não tira a conversa do projeto dela.
+        fs::remove_dir(&job.scope.cwd).unwrap();
+        job.validate(dir).unwrap();
+        settings::pause(&root, &project, true).unwrap();
+        assert!(matches!(job.validate(dir), Err(Error::UnknownProject)));
+        assert_eq!(job.settled(dir), Some("project_paused"));
+        forget::add(&root, std::slice::from_ref(&project)).unwrap();
+        assert_eq!(job.settled(dir), Some("project_forgotten"));
+    }
+
+    #[test]
+    fn memory_summary_pending_follows_a_new_model_but_not_a_new_authorization() {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut job, _) = closed(temp.path());
+        let mut current = settings::read(temp.path()).unwrap();
+        current.generation += 1;
+        assert!(job.renew(&current));
+        assert_eq!(job.scope.generation, current.generation);
+        // Religar ou trocar o destino recomeça a captura depois desta conversa.
+        current.generation += 1;
+        current.capture_since += 60;
+        assert!(!job.renew(&current));
+        assert_ne!(job.scope.generation, current.generation);
     }
 }

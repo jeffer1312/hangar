@@ -22,7 +22,7 @@ pub(super) struct Places {
     pub semantic: Option<Semantic>,
 }
 
-/// `state`: o pior entre os projetos (`indexing`, `ready`, `off`, `no_key`...).
+/// `state`: o da maior parte dos projetos (`indexing`, `ready`, `off`, `no_key`...).
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Semantic {
     pub state: String,
@@ -30,11 +30,29 @@ pub(super) struct Semantic {
     pub indexed: u64,
     #[serde(default)]
     pub total: u64,
+    /// Só os projetos com a busca falhando.
+    #[serde(default)]
+    pub failing: Vec<SemanticFailing>,
+    /// A tentativa mais próxima entre os que falham.
+    #[serde(default)]
+    pub retry_at: Option<String>,
 }
+
+#[derive(Clone, Debug, Deserialize)]
+pub(super) struct SemanticFailing { pub label: String }
 
 /// `pessoal` ou `conhecimento`.
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct Layer { pub id: String, pub count: u64 }
+pub(super) struct Layer {
+    pub id: String,
+    pub count: u64,
+    #[serde(default)]
+    pub unreadable: Vec<Unreadable>,
+}
+
+/// Nota que o servidor deixou fora da lista e da busca porque o arquivo não pôde ser lido.
+#[derive(Clone, Debug, Deserialize)]
+pub(super) struct Unreadable { pub id: String }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub(super) struct Team {
@@ -56,6 +74,9 @@ pub(super) struct Project {
     /// Pasta dos .md na máquina do servidor.
     pub dir: String,
     pub count: u64,
+    /// Vazio em servidor de antes.
+    #[serde(default)]
+    pub unreadable: Vec<Unreadable>,
 }
 
 /// Uma nota como a página mostra.
@@ -264,11 +285,18 @@ mod tests {
     #[test]
     fn the_server_replies_parse() {
         let places: Places = serde_json::from_value(json!({
-            "layers": [{"id": "pessoal", "count": 3}, {"id": "conhecimento", "count": 0}], "team": {"drafts": 1},
+            "layers": [{"id": "pessoal", "count": 3, "unreadable": [{"id": "notes/x", "reason": "no_header"}]}, {"id": "conhecimento", "count": 0}], "team": {"drafts": 1},
             "projects": [{"id": "p1", "label": "hangar", "path": "/src/hangar", "dir": "/m/p1", "count": 318, "paused": false, "last_at": null}],
             "storage_dir": "/m", "team_supported": true, "sync_supported": false,
         })).unwrap();
         assert_eq!((places.layers.len(), places.team.drafts, places.projects[0].count), (2, 1, 318));
+        assert_eq!(places.layers[0].unreadable[0].id, "notes/x");
+        assert!(places.layers[1].unreadable.is_empty() && places.projects[0].unreadable.is_empty());
+        let semantic: Semantic = serde_json::from_value(json!({"state": "ready", "indexed": 5, "total": 7, "retry_at": "2030-01-02T03:00:00Z",
+            "failing": [{"id": "p1", "label": "app", "state": "suspended"}]})).unwrap();
+        assert_eq!((semantic.failing[0].label.as_str(), semantic.retry_at.is_some()), ("app", true));
+        let old: Semantic = serde_json::from_value(json!({"state": "suspended"})).unwrap();
+        assert!(old.failing.is_empty() && old.retry_at.is_none());
 
         let note = json!({"id": "n", "revision": 2, "title": "t", "body": "b", "kind": "decision", "validity": "current", "pinned": false,
             "updated_at": "2026-12-16T00:00:00Z", "evidence": null});

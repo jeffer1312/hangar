@@ -39,7 +39,7 @@ vi.mock('../../ui/Sheet', () => ({ Sheet: ({ open, children }: { open?: boolean;
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
 vi.mock('../../ui/haptics', () => ({ haptic: { selection: vi.fn(), success: vi.fn(), error: vi.fn(), light: vi.fn() } }));
 
-import { dreamErrorText } from '@hangar/core';
+import { dreamErrorText, dreamFailure } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
 import { MemoryDreamTab } from './MemoryDreamTab';
@@ -109,6 +109,41 @@ it('Projetos mostra a lista assim que o Sonho responde', async () => {
   await show(MemoryProjectsTab);
   expect(button('a')?.getAttribute('aria-checked')).toBe('true');
   expect(button('b')?.getAttribute('aria-checked')).toBe('false');
+});
+
+describe('leitura do Sonho que falha', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); await settle(); });
+  const failure = new Error('rede caiu');
+  const statusFailed = () => m.dream_status_failed({ error: dreamFailure(failure) });
+
+  it('sem o estado, os ajustes seguem na tela com o motivo no lugar dele, e a releitura vem sozinha', async () => {
+    api.status.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    await show(MemoryDreamTab);
+    expect(container.textContent).toContain('03:00');
+    expect(container.textContent).toContain(statusFailed());
+    expect(button(m.dream_run_now())).toBeNull();
+    await wait(3_000);
+    expect(api.status).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain(statusFailed());
+    await wait(9_999);
+    expect(api.status).toHaveBeenCalledTimes(2);
+    await wait(1);
+    expect(api.status).toHaveBeenCalledTimes(3);
+    expect(container.textContent).not.toContain(statusFailed());
+    expect(button(m.dream_run_now())).not.toBeNull();
+  });
+
+  it('sem a configuração, a aba diz por quê e volta sozinha', async () => {
+    api.config.mockRejectedValueOnce(failure);
+    await show(MemoryProjectsTab);
+    expect(container.textContent).toContain(dreamFailure(failure));
+    expect(api.status).not.toHaveBeenCalled();
+    await wait(3_000);
+    expect(button('a')?.getAttribute('aria-checked')).toBe('true');
+    expect(container.textContent).not.toContain(dreamFailure(failure));
+  });
 });
 
 describe('ação do topo do Sonho', () => {

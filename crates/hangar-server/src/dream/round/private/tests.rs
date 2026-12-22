@@ -179,6 +179,58 @@ async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
 }
 
 #[tokio::test]
+async fn dream_private_a_broken_note_or_layer_never_stops_the_review_of_the_project() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    store
+        .save(Draft { id: Some("origin".into()), title: "Prazo".into(), body: "Dois dias.".into(), ..Draft::default() })
+        .unwrap();
+    std::fs::write(store.path().join("quebrada.md"), "sem cabeçalho").unwrap();
+    let broken = layer::open(&app.hangar_dir.join("memory"), Layer::Personal).unwrap();
+    std::fs::create_dir_all(broken.path()).unwrap();
+    std::fs::write(broken.path().join(".hangar"), "no lugar da pasta").unwrap();
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    saved.swept.insert(cursor(&project, "quebrada"), 4);
+    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "private-broken",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        fallback: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &Review).await.unwrap();
+    assert_eq!(counts.unwrap().new, 1);
+    assert_eq!(saved.cursors.get(&cursor(&project, "origin")), Some(&1));
+    // Consertada, a nota volta com a marca da faxina que já tinha.
+    assert_eq!(saved.swept.get(&cursor(&project, "quebrada")), Some(&4));
+}
+
+#[test]
+fn dream_private_the_stored_error_keeps_why_the_memory_ai_failed_first() {
+    let cut = Some(memory_ai_failure(CallError::Cut));
+    let stored = after_memory_ai("dream_no_budget".into(), cut);
+    assert!(stored.starts_with("dream_no_budget: ") && stored.contains("resposta cortada"), "{stored}");
+    let refused = after_memory_ai("dream_rejected: sem JSON".into(), cut);
+    assert!(refused.starts_with("dream_rejected: sem JSON") && refused.contains("resposta cortada"), "{refused}");
+    assert_eq!(after_memory_ai("dream_stopped".into(), cut), "dream_stopped");
+    assert_eq!(after_memory_ai("dream_no_budget".into(), None), "dream_no_budget");
+}
+
+#[tokio::test]
 async fn dream_private_reply_over_the_cap_leaves_the_notes_it_dropped_pending() {
     struct Long;
     impl Model for Long {
@@ -329,6 +381,104 @@ async fn dream_private_rejects_a_changed_source_without_advancing_the_cursor() {
     assert!(saved.cursors.is_empty());
     assert_eq!(model.0.current_notes().unwrap().len(), 1);
     assert_eq!(model.0.get("origin").unwrap().body, "Três dias.");
+}
+
+#[tokio::test]
+async fn dream_private_applies_the_rest_when_one_source_changed_and_one_item_was_bad() {
+    /// Edita a `notes/mudou` e apaga a `notes/sumiu` enquanto "pensa".
+    struct EditsAndErrs(Store);
+    impl Model for EditsAndErrs {
+        fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
+            self.0
+                .save(Draft {
+                    id: Some("notes/mudou".into()),
+                    expected_revision: 1,
+                    title: "Mudou".into(),
+                    body: "Texto novo.".into(),
+                    ..Draft::default()
+                })
+                .unwrap();
+            self.0.delete("notes/sumiu", 1).unwrap();
+            let text = json!({
+                "actions": [
+                    {"op":"retire","id":"notes/pronta","reason":"Tarefa encerrada"},
+                    {"op":"retire","id":"notes/mudou","reason":"Texto antigo"},
+                    {"op":"link","from_id":"notes/vizinha","to_id":"notes/sumiu","reason":"Mesmo assunto"},
+                    {"op":"retire","id":"notes/inventada","reason":"Não existe"}
+                ],
+                "findings": [{"kind":"decision","ids":["notes/livre"],"detail":"Conservar o prazo."}]
+            })
+            .to_string();
+            Box::pin(async move { Ok(Reply { cost_usd: 0.1, text }) })
+        }
+    }
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&app.hangar_dir.join("memory/private").join(&key));
+    for id in ["pronta", "mudou", "vizinha", "sumiu", "livre"] {
+        store
+            .save(Draft {
+                id: Some(format!("notes/{id}")),
+                title: id.into(),
+                body: format!("Corpo de {id}."),
+                ..Draft::default()
+            })
+            .unwrap();
+    }
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let config = Config {
+        api_key: "teste".into(),
+        machine: "local".into(),
+        ..Config::default()
+    };
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "partial-1",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        fallback: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let model = EditsAndErrs(Store::new(store.path()));
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.unwrap().unwrap();
+    // A síntese e a nota aposentada; a mudada fica como a pessoa deixou.
+    assert_eq!((counts.new, counts.changed), (1, 1));
+    assert_eq!(store.get("notes/pronta").unwrap().validity, Validity::Superseded);
+    let edited = store.get("notes/mudou").unwrap();
+    assert_eq!((edited.body.as_str(), edited.validity), ("Texto novo.", Validity::Current));
+    assert_eq!(store.get("notes/vizinha").unwrap().revision, 1);
+
+    let summary = store.current_notes().unwrap().into_iter().find(|n| is_dream_note(&n.id)).unwrap().body;
+    assert!(summary.contains("- Aposentada — Tarefa encerrada") && summary.contains("Conservar o prazo."), "{summary}");
+    // O que não foi feito aparece só como descartado, com a nota e o motivo.
+    assert!(!summary.contains("Texto antigo") && !summary.contains("- Ligação"), "{summary}");
+    assert!(summary.contains("- Descartada (retire) — cita nota que não está na leitura (`notes/inventada`)"), "{summary}");
+    assert!(summary.contains("- Descartada (retire) — a nota mudou ou ficou indisponível durante a revisão (`notes/mudou`)"), "{summary}");
+
+    // As citadas só no descartado voltam na próxima rodada; as revistas, não.
+    let pending = inputs(&store, &saved, &project).unwrap().pending;
+    assert_eq!(pending.iter().collect::<Vec<_>>(), ["notes/mudou", "notes/vizinha"]);
+    assert!(!saved.cursors.contains_key(&cursor(&project, "notes/sumiu")));
+    assert_eq!(saved.projects[&project].last_error, None);
+
+    saved.save(&paths.state()).unwrap();
+    let (code, undone) = call(&app, "POST", "/api/dream/runs/partial-1/undo", Value::Null).await;
+    assert_eq!(code, 200, "{undone}");
+    assert_eq!(undone["results"][0]["ok"], true, "{undone}");
+    assert_eq!(store.get("notes/pronta").unwrap().validity, Validity::Current);
+    assert_eq!(store.get("notes/mudou").unwrap().body, "Texto novo.");
+    assert!(load_state(&app).unwrap().cursors.is_empty());
 }
 
 #[tokio::test]

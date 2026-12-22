@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use hangar_core::fs::atomic_write;
 
@@ -12,11 +12,11 @@ use super::query::{
     CandidateScore, ParsedQuery, QueryTerm, damerau_levenshtein, fts_clause, is_confident,
     parse_query, prefix_upper_bound, score_candidate,
 };
-use super::{Note, Relation, Store, Validity, valid_id};
+use super::{ABSENT, Fault, Note, Reading, Relation, Store, Unreadable, Validity, valid_id};
 use crate::Error;
 
-const FILE: &str = "index.sqlite3";
-const SCHEMA_VERSION: i32 = 4;
+pub(super) const FILE: &str = "index.sqlite3";
+const SCHEMA_VERSION: i32 = 5;
 const SCHEMA: &str = "
     CREATE VIRTUAL TABLE notes USING fts5(
         id, title, body, evidence, pinned UNINDEXED, updated UNINDEXED, kind UNINDEXED,
@@ -26,7 +26,8 @@ const SCHEMA: &str = "
     CREATE TABLE links(source TEXT, target TEXT, kind TEXT, PRIMARY KEY(source, target, kind));
     CREATE INDEX incoming ON links(target, source, kind);
     CREATE TABLE pending(id TEXT PRIMARY KEY);
-    PRAGMA user_version=4;
+    CREATE TABLE unreadable(id TEXT PRIMARY KEY, reason TEXT NOT NULL, stamp TEXT);
+    PRAGMA user_version=5;
 ";
 
 pub(super) struct SearchOutcome {
@@ -90,8 +91,8 @@ pub(super) fn invalidate(store: &Store, id: &str) -> Result<Vec<Relation>, Error
         let incoming = backlinks(db, id)?;
         let tx = db.transaction()?;
         tx.execute("INSERT INTO pending VALUES (?)", [id])?;
-        tx.execute("DELETE FROM notes WHERE id=?", [id])?;
-        tx.execute("DELETE FROM links WHERE source=?", [id])?;
+        tx.execute("DELETE FROM unreadable WHERE id=?", [id])?;
+        drop_rows(&tx, id)?;
         tx.commit()?;
         Ok(incoming)
     })
@@ -106,8 +107,8 @@ pub(super) fn invalidate_batch(store: &Store, ids: &[String]) -> Result<(), Erro
         let tx = db.transaction()?;
         for id in ids {
             tx.execute("INSERT OR IGNORE INTO pending VALUES (?)", [id])?;
-            tx.execute("DELETE FROM notes WHERE id=?", [id])?;
-            tx.execute("DELETE FROM links WHERE source=?", [id])?;
+            tx.execute("DELETE FROM unreadable WHERE id=?", [id])?;
+            drop_rows(&tx, id)?;
         }
         tx.commit()?;
         Ok(())
@@ -123,8 +124,8 @@ pub(super) fn index_batch(store: &Store, notes: &[Note]) -> Result<(), Error> {
         let tx = db.transaction()?;
         for note in notes {
             tx.execute("DELETE FROM pending WHERE id=?", [&note.id])?;
-            tx.execute("DELETE FROM notes WHERE id=?", [&note.id])?;
-            tx.execute("DELETE FROM links WHERE source=?", [&note.id])?;
+            tx.execute("DELETE FROM unreadable WHERE id=?", [&note.id])?;
+            drop_rows(&tx, &note.id)?;
             if note.validity == Validity::Current {
                 insert_note(&tx, note)?;
             }
@@ -132,6 +133,99 @@ pub(super) fn index_batch(store: &Store, notes: &[Note]) -> Result<(), Error> {
         tx.commit()?;
         Ok(())
     })
+}
+
+fn drop_rows(db: &Connection, id: &str) -> Result<(), Error> {
+    db.execute("DELETE FROM notes WHERE id=?", [id])?;
+    db.execute("DELETE FROM links WHERE source=?", [id])?;
+    Ok(())
+}
+
+pub(super) fn unreadable(db: &Connection) -> Result<Vec<Unreadable>, Error> {
+    let mut rows = db.prepare("SELECT id, reason FROM unreadable WHERE reason<>? ORDER BY id")?;
+    Ok(rows
+        .query_map([ABSENT], |row| {
+            Ok(Unreadable {
+                id: row.get(0)?,
+                reason: row.get(1)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
+/// Lê a nota do disco. A ilegível sai da busca e fica anotada com o motivo, sem derrubar as outras.
+pub(super) fn read_or_mark(
+    db: &Connection,
+    store: &Store,
+    id: &str,
+) -> Result<Option<Note>, Error> {
+    let found = match store.inspect(id)? {
+        Reading::Unreadable(fault) => {
+            drop_rows(db, id)?;
+            mark(db, store, id, &fault)?;
+            return Ok(None);
+        }
+        Reading::Missing => {
+            drop_rows(db, id)?;
+            let fault = Fault {
+                reason: ABSENT,
+                stamp: Some(ABSENT.to_owned()),
+            };
+            mark(db, store, id, &fault)?;
+            return Ok(None);
+        }
+        Reading::Note(note) => Some(note),
+        Reading::Gone => {
+            drop_rows(db, id)?;
+            None
+        }
+    };
+    db.execute("DELETE FROM unreadable WHERE id=?", [id])?;
+    Ok(found)
+}
+
+// Repetir o mesmo defeito não grava nem registra: o aviso sai uma vez por mudança.
+fn mark(db: &Connection, store: &Store, id: &str, fault: &Fault) -> Result<(), Error> {
+    let known: Option<(String, Option<String>)> = db
+        .query_row(
+            "SELECT reason, stamp FROM unreadable WHERE id=?",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let same_reason = known.as_ref().is_some_and(|(reason, _)| reason == fault.reason);
+    if same_reason && known.is_some_and(|(_, stamp)| stamp == fault.stamp) {
+        return Ok(());
+    }
+    db.execute(
+        "INSERT OR REPLACE INTO unreadable VALUES (?, ?, ?)",
+        params![id, fault.reason, fault.stamp],
+    )?;
+    if !same_reason && fault.reason != ABSENT {
+        tracing::warn!(
+            code = "memory_note_unreadable",
+            project = store.project_id().unwrap_or_default(),
+            id,
+            reason = fault.reason,
+            "nota ilegível ficou fora da lista e da busca"
+        );
+    }
+    Ok(())
+}
+
+// Só volta a ler a que mudou no disco ou cuja falha pode ter passado sozinha.
+fn retryable(db: &Connection, store: &Store) -> Result<Vec<String>, Error> {
+    let marked = db
+        .prepare("SELECT id, stamp FROM unreadable")?
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(marked
+        .into_iter()
+        .filter(|(id, stamp)| stamp.is_none() || *stamp != store.note_stamp(id))
+        .map(|(id, _)| id)
+        .collect())
 }
 
 pub(super) fn backlinks(db: &Connection, id: &str) -> Result<Vec<Relation>, Error> {
@@ -397,28 +491,30 @@ fn recover(store: &Store, path: &Path) -> Result<Connection, Error> {
     if db.query_row("PRAGMA user_version", [], |row| row.get::<_, i32>(0))? != SCHEMA_VERSION {
         return Err(Error::Unavailable);
     }
-    let ids = db
+    let pending = db
         .prepare("SELECT id FROM pending")?
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
-    if !ids.is_empty() {
+    let retry = retryable(&db, store)?;
+    if !pending.is_empty() || !retry.is_empty() {
         let tx = db.transaction()?;
-        for id in ids {
-            index_current(&tx, store, &id)?;
+        for id in pending.iter().chain(retry.iter().filter(|id| !pending.contains(*id))) {
+            index_current(&tx, store, id)?;
         }
-        tx.execute("DELETE FROM pending", [])?;
+        // Sem pendente, o DELETE gravaria o arquivo à toa e mudaria o carimbo do índice.
+        if !pending.is_empty() {
+            tx.execute("DELETE FROM pending", [])?;
+        }
         tx.commit()?;
     }
     Ok(db)
 }
 
 fn index_current(db: &Connection, store: &Store, id: &str) -> Result<(), Error> {
-    let note = match store.latest(id) {
-        Ok(note) if note.validity == Validity::Current => note,
-        Ok(_) | Err(Error::NotFound) => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    insert_note(db, &note)
+    match read_or_mark(db, store, id)? {
+        Some(note) if note.validity == Validity::Current => insert_note(db, &note),
+        _ => Ok(()),
+    }
 }
 
 fn insert_note(db: &Connection, note: &Note) -> Result<(), Error> {
