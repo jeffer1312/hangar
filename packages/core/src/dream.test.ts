@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import * as m from './paraglide/messages';
 import { dismissDreamSuggestion, dreamCallLabel, dreamCallParts, dreamCallTitle, dreamDroppedText, dreamErrorText, dreamFactsText, dreamFailure, dreamFileChanges,
-  dreamerMissingText, dreamFirstMatch, dreamLineDiff, dreamNextText, dreamNothingToUndo, dreamOnlyDropped, getDreamRuns, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUncounted, dreamUndoFailures, getDreamCall, getDreamCalls,
+  dreamerMissingText, dreamLineDiff, dreamNextText, dreamNothingToUndo, dreamOnlyDropped, getDreamRuns, dreamProgressLines, dreamRowState, dreamRunWhen, dreamSpan, dreamUncounted, dreamUndoFailures, getDreamCall, getDreamCalls,
   getDreamConfig, getDreamRun, getDreamStatus, parseDreamCap, pickDreamer, putDreamConfig, putDreamProject, putDreamProjects, startDream, stopDream, undoDreamRun, validDreamHour,
   type DreamConfig, type DreamMachine, type DreamProgress, type DreamProject } from './dream';
 

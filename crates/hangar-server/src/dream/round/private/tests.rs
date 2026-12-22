@@ -748,7 +748,7 @@ async fn dream_private_a_run_from_before_the_new_criteria_is_still_undoable() {
     review(&old, &mut saved, &project, &Listed::new(), generation, 0, &Review).await.unwrap().unwrap();
     // A rodada acima passa a ser a de um critério anterior.
     saved.projects.get_mut(&project).unwrap().criteria_version = 0;
-    let mut record = super::super::load_records(&paths, "old-criteria").unwrap().remove(0);
+    let mut record = super::super::load_records(&paths, "old-criteria", None).unwrap().0.remove(0);
     assert_eq!((record.criteria_version, record.dropped_before.len()), (CRITERIA_VERSION, 1));
     record.criteria_version = 0;
     super::super::save_record(&paths, &record).unwrap();
