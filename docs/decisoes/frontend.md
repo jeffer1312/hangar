@@ -204,6 +204,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   junto a sessão do `webContents.debugger` (`Not attached to an active page`, e o navegador só
   volta com `close` + `open`). Quem for navegar abre a janela `navegando(true)` ANTES do
   `loadURL` e fecha no `did-stop-loading`.
+- **No Ardia, print sem resposta é pedido de novo, no `Wire::request` do pipe.** Só no Ardia e só no
+  `Page.captureScreenshot`: 250 ms, dobrando, até 5 reenvios, e vale a primeira resposta. Print novo passa por
+  `Session::call` ou `Port::call`, que já reenviam; não repita a espera em quem chama.
+  [Medição](#print-do-ardia-é-reenviado-21122026).
 - **Endereço de app da máquina vai ao sistema, sem perguntar e sem exigir clique, e a página não sai do lugar.** Só os
   esquemas de `model::SYSTEM_SCHEMES` (`mailto:`, `tel:`, `slack:`, `zoommtg:`, `msteams:`…) abrem, no máximo uma vez
   a cada 2 s por aba; qualquer outro fora do navegador (`ms-msdt:`, `smb:`, `c:/…`) só é cancelado. Deixado ao
@@ -1395,6 +1399,28 @@ layout, `snapshot` e `shot` de uma tela sem dimensão.
 `setDeviceMetricsOverride` direto). `layout desktop` NÃO serve — ele cai no ramo que limpa a
 emulação e devolve o tamanho real, que é zero. Confira com `eval 'innerWidth'` antes de concluir
 que a página está vazia.
+
+## Print do Ardia é reenviado (21/12/2026)
+
+Com o Ardia Beta ligado (0.2.52, Chromium 159), o `shot` do navegador da sessão falhava com "não produziu quadro"
+depois de 15 s, em cerca de metade dos prints de uma página parada. O `Page.captureScreenshot` fica sem resposta uma
+vez sim, outra não, até com uma página vazia; `chrome-headless-shell` 157 e Google Chrome 159, com as mesmas opções de
+abertura e a mesma sequência de comandos, não falharam. A página criada no perfil padrão nasce `hidden` no Ardia e
+`visible` nos outros dois, e `Page.bringToFront` não muda isso. Está relatado em ardia-browser/ardia#8219, ainda
+aberto, e a 0.2.53-nightly.3 falha igual.
+
+Um segundo pedido solta o primeiro. Reenviando, 120 prints em quatro rodadas não falharam nem trouxeram imagem velha,
+com mediana de 0,28 s e pior caso de 2 s. O intervalo que dobra dá o mesmo tempo que o fixo de 250 ms com menos pedidos
+no pior caso (3 contra 7).
+
+O que não resolveu: nenhuma das opções de abertura testadas (GPU, oclusão, vsync, `--headless=new`, tirar a
+`--disable-background-networking`), criar o alvo sem `newWindow`, com `focus` ou com `background: false`, ativar o
+alvo, minimizar e restaurar. Página em contexto próprio
+(`Target.createBrowserContext`) nasce visível e não falha, mas fica sem os logins do perfil. Quando o Ardia corrigir, o
+reenvio deixa de disparar sozinho, porque a resposta chega antes dos 250 ms.
+
+O `native.log` diz o motor do painel e a versão a cada Chromium que sobe, e cada print que passa do prazo entra nele como
+`verb_stuck verb=shot`.
 
 ## Navegador embutido com janela estreita
 

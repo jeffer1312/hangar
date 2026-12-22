@@ -1461,6 +1461,7 @@ impl<P: Page> Controller<P> {
             params = json!({"format": "png", "captureBeyondViewport": true, "clip": {"x": 0, "y": 0, "width": w, "height": h, "scale": 1}});
         }
         let Some(r) = within(&self.page, SHOT_MS, self.call("Page.captureScreenshot", params)).await else {
+            note_stuck("shot", Some("Page.captureScreenshot"), SHOT_MS);
             return Ok(Reply::Error("no_frame", "erro: o navegador desta sessao nao produziu quadro — text/snapshot/click funcionam".into()));
         };
         let data = r.map_err(|e| format!("captureScreenshot falhou: {e}"))?;

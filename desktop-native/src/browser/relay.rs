@@ -337,7 +337,12 @@ async fn call(bytes: &[u8], key: &str, requests: &async_channel::Sender<Request>
     }
     let answer = answer.clone();
     tokio::spawn(async move {
-        let reply = match tokio::time::timeout(Duration::from_secs(REPLY_SECS), rx).await {
+        // O espectador saiu: largar o `rx` avisa a interface, que para de esperar o print.
+        let waited = tokio::select! {
+            waited = tokio::time::timeout(Duration::from_secs(REPLY_SECS), rx) => waited,
+            () = answer.closed() => return,
+        };
+        let reply = match waited {
             Ok(Ok(Ok(result))) => json!({"id": id, "result": result}),
             Ok(Ok(Err(message))) => json!({"id": id, "error": {"code": -32000, "message": message}}),
             _ => json!({"id": id, "error": {"code": -32000, "message": "o navegador nao respondeu"}}),
@@ -548,6 +553,20 @@ mod tests {
         assert_eq!(bounded_text(&mut client).await.1["params"]["reason"], "target_closed");
         assert_eq!(bounded_text(&mut client).await.0, 8);
         assert!(tokio::time::timeout(Duration::from_secs(2), relay).await.unwrap().unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_viewer_that_left_stops_waiting_for_the_screenshot() {
+        let (mut client, mut server) = tokio::io::duplex(1024);
+        let (requests, ui) = async_channel::unbounded();
+        let (_viewer, received) = Viewer::pair(1);
+        let relay = tokio::spawn(async move { pump(&mut server, "proof::native", received, &requests).await });
+        client.write_all(&client_text(r#"{"id":1,"method":"Page.captureScreenshot"}"#)).await.unwrap();
+        let Request::Cdp { mut reply, .. } = tokio::time::timeout(Duration::from_secs(5), ui.recv()).await.unwrap().unwrap()
+            else { panic!("esperava captura") };
+        drop(client);
+        tokio::time::timeout(Duration::from_secs(5), reply.cancellation()).await.expect("a espera do print continuou");
+        assert!(tokio::time::timeout(Duration::from_secs(5), relay).await.unwrap().unwrap().is_err());
     }
 
     #[tokio::test(start_paused = true)]

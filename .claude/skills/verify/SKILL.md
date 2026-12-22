@@ -1,11 +1,11 @@
 ---
 name: verify
-description: Prova de uma mudança no hangar pelo uso real (servidor, front, desktop ou celular) antes de dizer que terminou. Use ao concluir uma alteração no hangar ou quando pedirem para verificar, rodar ou provar a mudança.
+description: Prova de uma mudança no hangar pelo uso real (servidor, front, desktop ou celular) compilando e subindo o que mudou. Use só quando o dono pedir para rodar, testar ou ver a mudança funcionando na máquina dele; sem pedido, vale a conferência do AGENTS.md.
 ---
 
 # Verificar uma mudança no hangar
 
-A prova é o uso real, como manda o `AGENTS.md` ("A verificação da tarefa é o uso real"). Teste automatizado só roda quando o usuário pede.
+Só com pedido do dono na mensagem do turno: esta skill compila e sobe servidor ou app. Pedido ver funcionando, a prova é o uso real; teste automatizado roda se ele pedir teste.
 
 1. Suba só o que a mudança toca, da raiz do checkout, em segundo plano, e confira que respondeu:
    - servidor: `scripts/cargo-pinned build -p hangar-server` (um build por vez na máquina). O Hangar instalado já ocupa a 8765 e o `hangar-server-command` prefere o binário instalado, então suba o recém-compilado numa porta livre e guarde o token: `tok=$(openssl rand -hex 24); CP_RUST_SERVER_BIN="$PWD/crates/target/debug/hangar-server" CP_PORT=<porta livre> CP_AUTH_TOKEN=$tok CP_LAN_BIND_IP=127.0.0.1 ./scripts/hangar-server-command`. Entre na tela com esse token;

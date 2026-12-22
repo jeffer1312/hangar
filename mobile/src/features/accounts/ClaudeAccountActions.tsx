@@ -101,7 +101,7 @@ export function ClaudeAccountActions({ server, credential, onChanged }: ClaudeAc
       {removable ? <Pill label={m.comum_apagar()} disabled={busy} onPress={() => confirm(true)} /> : null}
     </View>
     {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-    {login ? <ClaudeAccountLogin server={server} label={credential.nome_natural} onComplete={onChanged} onClose={() => setLogin(false)} /> : null}
+    {login ? <ClaudeAccountLogin server={server} label={credential.nome_natural} email={credential.login?.email} onComplete={onChanged} onClose={() => setLogin(false)} /> : null}
   </View>;
 }
 const styles = StyleSheet.create(theme => ({

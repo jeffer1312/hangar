@@ -253,6 +253,12 @@ impl Models {
             self.persist();
         }
     }
+    /// O que o CLI do Claude devolveu na última consulta de alguma conta, sem abrir o CLI. Vazio = nenhuma ainda.
+    pub fn last_claude(&self, service: &AccountService) -> Vec<Value> {
+        self.load(service);
+        let cache = self.cache.lock().unwrap();
+        cache.values().filter(|row| row.durable).max_by_key(|row| row.at).map(|row| row.raw.clone()).unwrap_or_default()
+    }
     pub async fn get(
         &self,
         service: &AccountService,
@@ -1136,6 +1142,21 @@ mod concurrency_tests {
                 .0[0]["id"],
             "new-model"
         );
+    }
+
+    #[test]
+    fn the_last_claude_catalog_is_still_the_last_after_each_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let service = service(root.path());
+        // Da consulta mais antiga para a mais nova, ao contrário da ordem alfabética das contas.
+        let row = |home: &str| json!({"home": root.path().join(home), "signature": [], "models": [], "raw": [{"value": home}]});
+        let path = disk_path(&service);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, json!([row("z"), row("a")]).to_string()).unwrap();
+        let first = Models::default();
+        assert_eq!(first.last_claude(&service)[0]["value"], "a");
+        first.persist();
+        assert_eq!(Models::default().last_claude(&service)[0]["value"], "a");
     }
 
     async fn codex_catalog_while_config_changes(before: Option<&str>, after: &str) -> Result<Vec<Value>, &'static str> {

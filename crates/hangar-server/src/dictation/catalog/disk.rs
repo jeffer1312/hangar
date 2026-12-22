@@ -1,7 +1,7 @@
 //! O catálogo do Claude gravado em disco: sem ele, cada subida do servidor abre o CLI de novo em toda conta.
 use super::{Cached, Models, disk_path};
 use crate::accounts::catalog::AccountService;
-use std::{collections::BTreeMap, path::PathBuf, time::Instant};
+use std::{collections::BTreeMap, path::PathBuf, time::{Duration, Instant}};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Saved {
@@ -16,9 +16,10 @@ pub(super) fn durable_count(cache: &BTreeMap<(String, PathBuf), Cached>) -> usiz
 }
 
 fn durable_rows(cache: &BTreeMap<(String, PathBuf), Cached>) -> Vec<Saved> {
-    cache
-        .iter()
-        .filter(|(_, row)| row.durable)
+    let mut rows: Vec<_> = cache.iter().filter(|(_, row)| row.durable).collect();
+    // Da consulta mais antiga para a mais nova: `load` refaz a ordem pela posição.
+    rows.sort_by_key(|(_, row)| row.at);
+    rows.into_iter()
         .map(|((_, home), row)| Saved {
             home: home.clone(),
             signature: row.signature.clone(),
@@ -45,10 +46,11 @@ impl Models {
                 }
             };
             let mut cache = self.cache.lock().unwrap();
-            for row in saved {
+            let now = Instant::now();
+            for (order, row) in (0u64..).zip(saved) {
                 cache.entry(("claude".into(), row.home)).or_insert(Cached {
                     signature: row.signature,
-                    at: Instant::now(),
+                    at: now + Duration::from_micros(order),
                     models: row.models,
                     raw: row.raw,
                     version: String::new(),
