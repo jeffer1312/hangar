@@ -134,7 +134,7 @@ fn transfers_follow_the_record_files() {
         }
         let rows: Vec<SessionRow> = case["rows"].as_array().unwrap().iter()
             .map(|r| serde_json::from_value(expand(r, &home)).unwrap()).collect();
-        let local_transfers::Transfers { rows: touched, frozen, skipped } = local_transfers::transfers(&rows, &dirs(&home_path)).unwrap();
+        let local_transfers::Transfers { rows: touched, frozen, skipped, .. } = local_transfers::transfers(&rows, &dirs(&home_path)).unwrap();
         if case["error"] == true {
             assert!(touched.is_empty() && frozen.is_empty(), "{}", case["case"]);
             assert_eq!(skipped, [local_transfers::Skipped { session: Some(rows[0].name.clone()),
