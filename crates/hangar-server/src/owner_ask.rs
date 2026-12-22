@@ -231,7 +231,16 @@ fn sid_of(row: &SessionRow) -> Option<String> { row.jsonl.as_deref().filter(|j| 
 /// Põe a pendência na linha: quem espera o dono fica marcado, com o pedido no lugar da última resposta. A linha que
 /// trabalha leva só o pedido, que o app mostra na conversa.
 pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag::DiagClient) {
-    let asks = match with_store(home, |store| Ok(store.asks.clone())) {
+    let current = with_store(home, |store| {
+        // Renomeada fora do Hangar, a sessão ainda é a do pedido: o X e a mensagem do dono o procuram pelo nome.
+        if !store.asks.is_empty() {
+            for row in rows.iter() {
+                if let Some(ask) = sid_of(row).and_then(|sid| store.asks.get_mut(&sid)) && ask.name != row.name { ask.name.clone_from(&row.name); }
+            }
+        }
+        Ok(store.asks.clone())
+    });
+    let asks = match current {
         Ok(asks) => asks,
         Err(e) => {
             if crate::warn_limit::allow(None, "owner_ask_unreadable") {
@@ -572,6 +581,9 @@ mod tests {
         assert_eq!(shown(), None);
         open(home.path(), &sid, "coord", "E o tour?", vec![], 30.0).unwrap();
         assert_eq!(shown(), Some((30.0, true)), "a sessão pediu outra coisa");
+        open(home.path(), &sid, "nome antigo", "Posso seguir?", vec![], 40.0).unwrap();
+        assert_eq!(shown(), Some((40.0, true)));
+        assert!(dismiss_named(home.path(), "coord", 40.0).unwrap(), "renomeada fora do Hangar, o X ainda acha o pedido");
     }
 
     #[test]
