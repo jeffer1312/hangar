@@ -438,6 +438,8 @@ impl Credential {
     fn engine_name(&self) -> Option<&str> { self.id.strip_prefix("chave:") }
     /// A exclusão recebe o nome da pasta: o `nome_natural` de uma conta Claude já vem com o apelido.
     fn claude_folder(&self) -> Option<&str> { claude_folder_name(self.id.strip_prefix("claude:")?) }
+    /// Email do login ou, na conta desconectada, o último conhecido: a tela de conexão diz qual login ela espera.
+    fn known_email(&self) -> Option<String> { self.login.as_ref()?.email.clone().filter(|e| !e.is_empty()) }
     fn logged_in(&self) -> Option<bool> { self.login.as_ref().filter(|l| l.state == "ok").and_then(|l| l.logged_in) }
     fn expired(&self) -> bool { self.quota.as_ref().is_some_and(|q| q.state == "expirada") }
     /// Dias até o login vencer (arredonda para cima, como o CLI). Sem prazo no arquivo, nada.
@@ -902,7 +904,7 @@ impl Hangar {
                         let tag = active_tags.and_then(|t| t.accounts.get(&c.id)).map(|b| b.name.clone());
                         let name = tag
                             .or_else(|| c.alias.clone().filter(|a| !a.is_empty()))
-                            .or_else(|| c.login.as_ref().and_then(|l| l.email.clone()).filter(|e| !e.is_empty()))
+                            .or_else(|| c.known_email().filter(|_| c.logged_in() == Some(true)))
                             .unwrap_or_else(|| c.name.clone());
                         let (mut window_label, mut pct_7d, mut reset_days, mut note) = ("7d".to_owned(), None, None, None);
                         match built.quota {
@@ -944,9 +946,9 @@ impl Hangar {
         }
     }
 
-    /// Página aberta: lê do servidor (a lista anterior fica na tela enquanto chega) e liga o relógio do "há X".
+    /// Página aberta: lê do servidor (a lista anterior fica na tela enquanto chega) e liga o relógio do "há X". O resultado
+    /// da última ação fica até a próxima: pode ter chegado com a página fechada.
     pub(super) fn accounts_opened(&mut self, cx: &mut Context<Self>) {
-        self.accounts.outcome = None;
         if !self.accounts.list.loading { self.load_accounts(false, cx); }
         if !self.accounts.agy.loading { self.load_agy_accounts(cx); }
         if !self.accounts.engines.loading { self.load_engines(cx); }
@@ -1231,7 +1233,7 @@ impl Hangar {
             AccountsReply::Renamed(seq, result) => {
                 let Some(rename) = accounts.rename.as_mut().filter(|r| r.seq == seq) else { return };
                 match result {
-                    Ok(_) => { accounts.rename = None; self.root_focus.focus(window, cx); }
+                    Ok(_) => { accounts.rename = None; if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); } }
                     Err(error) => (rename.saving, rename.error) = (false, Some(if error.uncertain { tr("accounts_rename_uncertain") } else { Self::failure(&error) })),
                 }
                 // Deu certo, falhou ou ficou incerto: a lista relida mostra o nome que o servidor guardou.
@@ -1981,6 +1983,16 @@ mod tests {
         assert!(Filter::Other.holds(&rows[3]) && !Filter::Claude.holds(&rows[3]) && Filter::All.holds(&rows[3]));
         assert_eq!(rows[0].email.as_deref(), Some("Rafael@exemplo.com"));
         assert!(!rows[0].subtitle.0.contains("Rafael@exemplo.com") && !rows[0].subtitle.0.starts_with("Claude"));
+    }
+
+    #[test]
+    fn signed_out_account_shows_its_last_email_only_when_connecting() {
+        let account = |email: Option<&str>| credential(json!({"id": "claude:/h/.claude-b", "tipo": "claude", "nome": "b",
+            "login": {"estado": "ok", "loggedIn": false, "email": email}}));
+        let known = account(Some("b@exemplo.com"));
+        assert_eq!(build_row(&known, &HashMap::new(), false, 0.).email, None);
+        assert_eq!(known.known_email().as_deref(), Some("b@exemplo.com"));
+        assert_eq!(account(None).known_email(), None);
     }
 
     #[test]

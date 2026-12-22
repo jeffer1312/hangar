@@ -12,12 +12,14 @@ fn after(argv: &[String], pair: [&str; 2]) -> usize {
 
 #[test]
 fn request_refuses_a_relative_path_and_a_hidden_folder_over_home() {
-    let root = PathBuf::from("/srv/x");
-    let home = PathBuf::from("/home/u");
-    assert_eq!(request(&root, vec![PathBuf::from("/srv/suite")]).check(&home), Ok(()));
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    let root = base.join("x");
+    let home = base.join("home/u");
+    assert_eq!(request(&root, vec![base.join("suite")]).check(&home), Ok(()));
     let relative = Request { copy: PathBuf::from("agent"), ..request(&root, Vec::new()) };
     assert!(relative.check(&home).unwrap_err().contains("bench_isolation.copy"));
-    let over_home = request(&root, vec![PathBuf::from("/home")]);
+    let over_home = request(&root, vec![base.join("home")]);
     assert!(over_home.check(&home).unwrap_err().contains("cobre a pasta do usuário"));
     let parsed: Request = serde_json::from_value(serde_json::json!({"copy": "/a", "scratch": "/b", "history": "/c"})).unwrap();
     assert!(parsed.hide.is_empty());

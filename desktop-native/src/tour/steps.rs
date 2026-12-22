@@ -149,7 +149,7 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
 /// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 71] = [
+pub const TIPS: [Tip; 76] = [
     sighted(step("tutorials", anchors::TUTORIAL_FIRST_CHAT, "tour_tip_tutorials_title", "tour_tip_tutorials_body")),
     sighted(step("tutorial-gallery", anchors::TUTORIAL_GALLERY, "tour_tip_gallery_title", "tour_tip_gallery_body")),
     sighted(step("my-messages", anchors::MY_MESSAGES, "tour_tip_my_messages_title", "tour_tip_my_messages_body")),
@@ -196,6 +196,7 @@ pub const TIPS: [Tip; 71] = [
     sighted(step("codex-hooks", anchors::CODEX_HOOKS, "tour_tip_codex_hooks_title", "tour_tip_codex_hooks_body")),
     sighted(step("agy-account", anchors::CREATE_AGY_ACCOUNT, "tour_tip_agy_account_title", "tour_tip_agy_account_body")),
     sighted(step("costs-week", anchors::COSTS_WEEK, "tour_tip_costs_week_title", "tour_tip_costs_week_body")),
+    sighted(step("costs-week-renewal", anchors::COSTS_WEEK_RENEWAL, "tour_tip_costs_renewal_title", "tour_tip_costs_renewal_body")),
     sighted(step("health-icon", anchors::HEALTH_ICON, "tour_tip_health_icon_title", "tour_tip_health_icon_body")),
     sighted(step("health-machines", anchors::HEALTH_MACHINES, "tour_tip_health_machines_title", "tour_tip_health_machines_body")),
     sighted(step("status-tabs", anchors::STATUS_TABS, "tour_tip_status_tabs_title", "tour_tip_status_tabs_body")),
@@ -221,6 +222,10 @@ pub const TIPS: [Tip; 71] = [
     sighted(step("add-root", anchors::ADD_ROOT, "tour_tip_add_root_title", "tour_tip_add_root_body")),
     sighted(step("settings-groups", anchors::SETTINGS_GROUPS, "tour_tip_settings_groups_title", "tour_tip_settings_groups_body")),
     sighted(step("api-keys", anchors::API_KEYS, "tour_tip_api_keys_title", "tour_tip_api_keys_body")),
+    sighted(step("whatsapp-numbers", anchors::WHATSAPP_NUMBERS, "tour_tip_whatsapp_numbers_title", "tour_tip_whatsapp_numbers_body")),
+    sighted(step("bench", anchors::BENCH, "tour_tip_bench_title", "tour_tip_bench_body")),
+    sighted(step("topbar-bench", anchors::TOPBAR_BENCH, "tour_tip_topbar_bench_title", "tour_tip_topbar_bench_body")),
+    sighted(step("coord-float", anchors::COORD_FLOAT, "tour_tip_coord_float_title", "tour_tip_coord_float_body")),
 ];
 
 pub fn tip(id: &str) -> Option<Step> { TIPS.into_iter().find(|tip| tip.step.id == id).map(|tip| tip.step) }

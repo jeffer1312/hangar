@@ -1,30 +1,57 @@
 import { create } from 'zustand';
 import {
   assistantBetaMachine, discoverAssistant, featuredApps, readsApp, type AssistantIntegration, type AssistantMessage,
-  type AssistantPending, type AssistantPlace, type AssistantStatus, type Server,
+  type AssistantPending, type AssistantPlace, type AssistantSessionMention, type AssistantStatus, type Server,
 } from '@hangar/core';
 import { getLocale } from '@hangar/core/src/paraglide/runtime';
 import type { AttachmentSlot } from '../attachments/composerAttachments';
 
-/** Evento `assistant` da lista de cada servidor: cartões abertos, quantas vezes a conversa mudou, se a rodada roda, a
- * revisão das pendências (sobe a cada gravação; servidor antigo não manda: 0) e o que a rodada lê agora. */
-export interface AssistantLive { openCards: number; changes: number; running: boolean; pendingsRev: number; reading?: string | null }
+/** Evento `assistant` da lista de cada servidor: cartões abertos, cartões novos ainda não vistos (`unseenCards`),
+ * quantas vezes a conversa mudou, se a rodada roda, a revisão das pendências e o que a rodada lê agora. */
+export interface AssistantLive { openCards: number; unseenCards?: number; changes: number; running: boolean; pendingsRev: number; reading?: string | null }
 export const useAssistantLive = create<{ byServer: Record<string, AssistantLive> }>(() => ({ byServer: {} }));
 
 /** Frame torto ou repetido mantém o último. */
 export function applyAssistantEvent(serverId: string, data: string): void {
   let raw: unknown;
   try { raw = JSON.parse(data); } catch { return; }
-  const { open_cards: open, messages_changed: changed, running, pendings_rev: rev, reading } = (raw ?? {}) as {
-    open_cards?: unknown; messages_changed?: unknown; running?: unknown; pendings_rev?: unknown; reading?: unknown;
+  const { open_cards: open, unseen_cards: unseen, messages_changed: changed, running, pendings_rev: rev, reading } = (raw ?? {}) as {
+    open_cards?: unknown; unseen_cards?: unknown; messages_changed?: unknown; running?: unknown; pendings_rev?: unknown; reading?: unknown;
   };
   if (typeof open !== 'number' || !Number.isFinite(open)) return;
   const prev = useAssistantLive.getState().byServer[serverId];
-  const next = { openCards: Math.max(0, open), changes: (prev?.changes ?? 0) + (changed === true ? 1 : 0), running: running === true,
-    pendingsRev: typeof rev === 'number' && Number.isFinite(rev) ? rev : 0, reading: typeof reading === 'string' && reading ? reading : null };
-  if (prev && prev.openCards === next.openCards && prev.changes === next.changes && prev.running === next.running
-    && prev.pendingsRev === next.pendingsRev && (prev.reading ?? null) === next.reading) return;
+  const unseenCards = typeof unseen === 'number' && Number.isFinite(unseen) ? Math.max(0, unseen) : undefined;
+  const next: AssistantLive = {
+    openCards: Math.max(0, open),
+    unseenCards,
+    changes: (prev?.changes ?? 0) + (changed === true ? 1 : 0),
+    running: running === true,
+    pendingsRev: typeof rev === 'number' && Number.isFinite(rev) ? rev : 0,
+    reading: typeof reading === 'string' && reading ? reading : null,
+  };
+  if (prev && prev.openCards === next.openCards && prev.unseenCards === next.unseenCards && prev.changes === next.changes
+    && prev.running === next.running && prev.pendingsRev === next.pendingsRev && (prev.reading ?? null) === next.reading) return;
   useAssistantLive.setState((s) => ({ byServer: { ...s.byServer, [serverId]: next } }));
+}
+
+/** Atualiza localmente `openCards`/`unseenCards` após `POST /seen` ou descarte/restauração em lote. */
+export function setAssistantCounts(serverId: string, openCards: number, unseenCards: number): void {
+  useAssistantLive.setState((s) => {
+    const prev = s.byServer[serverId];
+    return {
+      byServer: {
+        ...s.byServer,
+        [serverId]: {
+          openCards: Math.max(0, openCards),
+          unseenCards: Math.max(0, unseenCards),
+          changes: prev?.changes ?? 0,
+          running: prev?.running ?? false,
+          pendingsRev: prev?.pendingsRev ?? 0,
+          reading: prev?.reading ?? null,
+        },
+      },
+    };
+  });
 }
 
 /** A máquina aceitou o "Rodar agora": marca rodando até o evento dizer que acabou. Um evento que chegou durante o pedido
@@ -32,7 +59,15 @@ export function applyAssistantEvent(serverId: string, data: string): void {
 export function markAssistantRunning(serverId: string, seen: AssistantLive | undefined): void {
   const byServer = useAssistantLive.getState().byServer;
   if (byServer[serverId] !== seen) return;
-  useAssistantLive.setState({ byServer: { ...byServer, [serverId]: { openCards: seen?.openCards ?? 0, changes: seen?.changes ?? 0, running: true, pendingsRev: seen?.pendingsRev ?? 0 } } });
+  useAssistantLive.setState({
+    byServer: {
+      ...byServer,
+      [serverId]: {
+        ...(seen ?? { openCards: 0, changes: 0, pendingsRev: 0 }),
+        running: true,
+      },
+    },
+  });
 }
 
 /** O Beta da máquina do Assistente (ou da ativa): desligado, o botão, a tela e a abertura não aparecem. `owner` é o id do
@@ -53,8 +88,16 @@ export async function refreshAssistantBeta(servers: readonly Server[], activeId:
 export const ownerOpenCards = (byServer: Record<string, AssistantLive>, owner: string | null) =>
   (owner ? byServer[owner]?.openCards ?? 0 : 0);
 
+/** Cartões novos (não vistos) da dona para o badge do topo; servidor antigo sem `unseenCards` cai em `openCards`. */
+export const ownerUnseenCards = (byServer: Record<string, AssistantLive>, owner: string | null) => {
+  if (!owner) return 0;
+  const entry = byServer[owner];
+  if (!entry) return 0;
+  return entry.unseenCards !== undefined ? entry.unseenCards : entry.openCards;
+};
+
 /** O rascunho do campo de uma máquina: `sending` vale para a conversa que remonta no meio do envio. */
-export interface AssistantDraft { text: string; sending: boolean }
+export interface AssistantDraft { text: string; mentions: AssistantSessionMention[]; sending: boolean }
 /** Os anexos do rascunho e o nome publicado de cada um (pela uri da cópia), que o envio reaproveita ao tentar de novo. */
 export interface AssistantDraftFiles { slot: AttachmentSlot; published: Map<string, string> }
 
@@ -98,7 +141,7 @@ export function mergeAssistantPendings(serverId: string, list: readonly Assistan
   });
 }
 
-const EMPTY_DRAFT: AssistantDraft = { text: '', sending: false };
+const EMPTY_DRAFT: AssistantDraft = { text: '', mentions: [], sending: false };
 export const useAssistantDraft = (serverId: string) => useAssistantSnapshot((s) => s.drafts[serverId] ?? EMPTY_DRAFT);
 export const assistantDraft = (serverId: string) => useAssistantSnapshot.getState().drafts[serverId] ?? EMPTY_DRAFT;
 export function patchAssistantDraft(serverId: string, patch: Partial<AssistantDraft>): void {

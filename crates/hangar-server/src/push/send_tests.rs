@@ -133,6 +133,29 @@ fn the_assistant_push_opens_the_message_with_the_subscription_server() {
     assert_eq!(long["body"], json!(format!("{}…", "a".repeat(159))));
 }
 
+/// O fim da rodada da bancada leva o id da rodada: o app abre a página da bancada da máquina pelo aviso. A frase sai
+/// no idioma da inscrição, com os nomes e o motivo como o servidor os tem.
+#[test]
+fn the_bench_push_names_the_run_for_the_app() {
+    let end = |state: hangar_bench::Phase, headline: Option<hangar_bench::Headline>, error: Option<&str>| hangar_bench::Finished {
+        run_id: "r-1".into(), state, headline, error: error.map(str::to_owned), serial: 1,
+    };
+    let tie = hangar_bench::Headline::Tie { a: "A".into(), b: "B".into(), points: 2.0, margin: Some(5.0) };
+    let done = Outgoing::bench("casa".into(), end(hangar_bench::Phase::Done, Some(tie), None));
+    let p = done.payload(&json!({"serverId": "notebook", "locale": "pt"})).unwrap();
+    assert_eq!((&p["title"], &p["body"], &p["url"], &p["tag"]),
+        (&json!("claude · Bancada"), &json!("Bancada terminou. Empate entre A e B: a diferença de 2.0 pontos cabe na margem de 5.0"), &json!("/"), &json!("cp-bench")));
+    assert_eq!((&p["server_id"], &p["bench_run_id"]), (&json!("notebook"), &json!("r-1")));
+    let en = done.payload(&json!({"locale": "en"})).unwrap();
+    assert_eq!((&en["title"], &en["body"]), (&json!("claude · Agent bench"), &json!("Bench finished. Tie between A and B: the 2.0-point difference is within the 5.0 margin")));
+    let win = hangar_bench::Headline::Win { winner: "A".into(), loser: "B".into(), points: 12.5, cases: 3 };
+    assert_eq!((Outgoing::bench("casa".into(), end(hangar_bench::Phase::Done, Some(win), None)).body)("en"), "Bench finished. A beat B by 12.5 points in 3 cases");
+    let braces = hangar_bench::Headline::Win { winner: "A{b}".into(), loser: "B".into(), points: 1.0, cases: 2 };
+    assert_eq!((Outgoing::bench("casa".into(), end(hangar_bench::Phase::Done, Some(braces), None)).body)("pt"), "Bancada terminou. A{b} venceu B por 1.0 pontos em 2 casos", "o nome não vira modelo");
+    let cut = Outgoing::bench("casa".into(), end(hangar_bench::Phase::Interrupted, None, Some("teto atingido")));
+    assert_eq!(((cut.body)("pt"), (cut.body)("en")), ("Bancada interrompida: teto atingido".to_owned(), "Bench interrupted: teto atingido".to_owned()));
+}
+
 #[test]
 fn assistant_push_shows_plain_text() {
     let text = "**Bom dia!**\n\n- [Revisar o PR 12](assistant-card:abc) pede **você**\n* Ler o Slack\n2. Responder o Bob";

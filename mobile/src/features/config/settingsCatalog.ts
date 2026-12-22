@@ -129,13 +129,15 @@ export const SERVER_PAGES: SettingsPageEntry[] = [
     rows: [m.vault_app_where, m.vault_app_add] },
   { route: WHATSAPP_ROUTE, page: 'whatsapp', scope: 'server', title: m.native_settings_page_whatsapp,
     rows: [m.native_whatsapp_intro_title, m.native_whatsapp_risk_title, m.native_whatsapp_pair_title,
-      m.native_whatsapp_media_title, m.native_whatsapp_usage_title, m.native_whatsapp_remove] },
+      m.native_whatsapp_media_title, m.native_whatsapp_usage_title, m.native_whatsapp_remove, m.whatsapp_number_agent,
+      m.whatsapp_watched_title, m.whatsapp_agent_who_title, m.whatsapp_agent_call_title] },
   { route: '/config/resource-catalog', page: 'resource_catalog', scope: 'server', title: m.native_settings_page_resource_catalog, rows: [] },
   { route: '/config/orchestration', page: 'orchestration', scope: 'server', title: m.native_settings_page_orchestration, rows: [] },
   { route: '/config/orchestration-history', page: 'orchestration_history', scope: 'server', title: m.orq_history_title, rows: [] },
   { route: '/config/harnesses', page: 'harnesses', scope: 'server', title: m.native_settings_page_harnesses, rows: [] },
   { route: '/config/voice', page: 'voice', scope: 'server', title: m.native_settings_page_voice, rows: [] },
   { route: '/config/jev', page: 'jev', scope: 'server', title: m.jev_title, rows: [] },
+  { route: '/config/bench', page: 'bench', scope: 'server', anchor: 'settings-bench', title: m.native_settings_page_bench, rows: [m.native_bench_run_now, m.bench_mobile_last_run, m.native_bench_cases_review_title] },
   { route: '/config/notifications', page: 'notifications', scope: 'server', title: m.native_settings_page_notifications, rows: [] },
   { route: '/config/shortcuts', page: 'shortcuts', scope: 'server', title: m.native_settings_page_shortcuts, rows: [] },
   { route: '/config/attachments', page: 'attachments', scope: 'server', title: m.native_settings_page_attachments, rows: [] },
@@ -143,11 +145,15 @@ export const SERVER_PAGES: SettingsPageEntry[] = [
   { route: '/config/placement', page: 'placement', scope: 'server', title: m.native_settings_page_placement,
     rows: [m.native_placement_when, m.native_placement_limits, m.native_placement_projects, m.native_placement_schedules, m.native_placement_clone] },
   { route: '/config/advanced', page: 'advanced', scope: 'server', title: m.native_settings_page_advanced, rows: [] },
+  { route: '/config/beta', page: 'beta', scope: 'server', title: m.native_settings_page_beta,
+    rows: [m.native_settings_coordination_beta] },
 ];
 
-export function availablePages(docsVisible: boolean): Map<SettingsPageId, SettingsPageEntry> {
+/** `benchAvailable`: a Bancada é de uso específico e só aparece no servidor que já a usa (o `available` do evento `bench`). */
+export function availablePages(docsVisible: boolean, benchAvailable: boolean): Map<SettingsPageId, SettingsPageEntry> {
   const device = docsVisible ? DEVICE_PAGES : DEVICE_PAGES.filter((p) => p.route !== UPDATES_ROUTE && p.route !== MANUAL_ROUTE);
-  return new Map<SettingsPageId, SettingsPageEntry>([...device, ...SERVER_PAGES].map((p) => [p.page, p]));
+  const server = benchAvailable ? SERVER_PAGES : SERVER_PAGES.filter((p) => p.page !== 'bench');
+  return new Map<SettingsPageId, SettingsPageEntry>([...device, ...server].map((p) => [p.page, p]));
 }
 
 export function groupPages(id: Group, available: ReadonlyMap<SettingsPageId, SettingsPageEntry>): SettingsPageEntry[] {

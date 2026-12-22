@@ -1,4 +1,6 @@
-import { currentActivity } from './format';
+import { stripCoordReplyPrefix } from './coordination';
+import { currentActivity, shownState } from './format';
+import * as m from './paraglide/messages';
 import type { SessionInfo } from './types';
 
 export type RowSummaryKind = 'reply' | 'question' | 'working';
@@ -13,6 +15,14 @@ export interface KeptRowSummary {
   summary: RowSummary;
 }
 
+export interface RowSummaryOptions {
+  current_tool: boolean;
+  /** Beta "Nova coordenação" ligado no servidor da sessão. */
+  coordination?: boolean;
+  /** Filhas ligadas a esta sessão que ainda trabalham ou esperam resposta. */
+  waitingChildren?: number;
+}
+
 export function rowSummaryKey(session: { serverId: string; name: string; outside?: unknown }): string {
   return `${session.serverId}::${session.name}${session.outside ? '::outside' : ''}`;
 }
@@ -22,8 +32,8 @@ export function rowSummaryKey(session: { serverId: string; name: string; outside
  * Textos vazios ou só com espaços são descartados para não apagar a segunda linha guardada.
  */
 export function freshRowSummary(
-  session: Pick<SessionInfo, 'state' | 'question' | 'label' | 'last_reply' | 'current_tool'>,
-  options: { current_tool: boolean },
+  session: Pick<SessionInfo, 'state' | 'question' | 'label' | 'last_reply' | 'current_tool'> & Partial<Pick<SessionInfo, 'awaiting_reply'>>,
+  options: RowSummaryOptions,
 ): RowSummary | null {
   const question = session.question?.trim();
   if (question) return { text: question, kind: 'question' };
@@ -32,7 +42,12 @@ export function freshRowSummary(
     return working ? { text: working, kind: 'working' } : null;
   }
   if (session.state === 'idle') {
-    const reply = session.last_reply?.trim();
+    const waiting = options.coordination && shownState(session) === 'idle' ? options.waitingChildren ?? 0 : 0;
+    if (waiting > 0) {
+      return { text: waiting === 1 ? m.coord_row_waiting_one() : m.coord_row_waiting_many({ n: waiting }), kind: 'working' };
+    }
+    const raw = session.last_reply?.trim();
+    const reply = raw && options.coordination ? stripCoordReplyPrefix(raw).trim() : raw;
     return reply ? { text: reply, kind: 'reply' } : null;
   }
   return null;

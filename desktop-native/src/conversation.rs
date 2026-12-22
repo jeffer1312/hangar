@@ -22,10 +22,10 @@ pub enum Item {
 /// Terminal): chamadas seguidas viram grupo de qualquer tamanho, para a linha dobrada somá-las como o Claude Code.
 /// `thinking_capsule`: agrupa pensamentos e chamadas intercaladas do turno num grupo quando há pelo menos um pensamento.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct View { pub thinking: ThinkingTools, pub tasks: bool, pub merge_thinking: bool, pub every_run_groups: bool, pub thinking_capsule: bool }
+pub struct View { pub thinking: ThinkingTools, pub tasks: bool, pub merge_thinking: bool, pub every_run_groups: bool, pub thinking_capsule: bool, pub filter_child_chatter: bool }
 
 impl Default for View {
-    fn default() -> Self { Self { thinking: ThinkingTools::Search, tasks: false, merge_thinking: false, every_run_groups: false, thinking_capsule: false } }
+    fn default() -> Self { Self { thinking: ThinkingTools::Search, tasks: false, merge_thinking: false, every_run_groups: false, thinking_capsule: false, filter_child_chatter: false } }
 }
 
 impl View {
@@ -42,7 +42,14 @@ impl View {
             merge_thinking: look == ToolLook::Tree,
             every_run_groups: matches!(look, ToolLook::Terminal | ToolLook::ClaudeDesktop),
             thinking_capsule,
+            filter_child_chatter: false,
         }
+    }
+
+    /// Ativa ou desativa o filtro O(1) de trocas internas da Nova coordenação (`[filha]` e `[coord-interno]`).
+    pub fn with_child_filter(mut self, filter_child_chatter: bool) -> Self {
+        self.filter_child_chatter = filter_child_chatter;
+        self
     }
 }
 
@@ -67,13 +74,100 @@ fn interim_notification(text: &str) -> bool {
         .is_some_and(|(summary, _)| summary.contains("is waiting on its own background work"))
 }
 
-fn hidden_message(event: &ChatEvent) -> bool {
+pub const COORD_CHILD_CHANNEL: &str = "filha";
+pub const COORD_CHILD_DIRECT_CHANNEL: &str = "filha-recado";
+pub const COORD_INTERNAL_PREFIX: &str = "[coord-interno]";
+pub const COORD_UPDATE_PREFIX: &str = "[coord-update]";
+
+/// `true` quando o canal de um `[de: ...]` é de filha ligada (retorno automático ou recado direto).
+pub fn is_coord_child_channel(canal: Option<&str>) -> bool {
+    matches!(canal, Some(COORD_CHILD_CHANNEL | COORD_CHILD_DIRECT_CHANNEL))
+}
+
+/// `true` quando a resposta do assistente começa com o marcador interno da coordenadora.
+pub fn is_internal_coord_reply(text: &str) -> bool {
+    text.trim_start().starts_with(COORD_INTERNAL_PREFIX)
+}
+
+/// `true` quando a resposta do assistente é um boletim periódico de andamento da coordenadora.
+pub fn is_update_coord_reply(text: &str) -> bool {
+    text.trim_start().starts_with(COORD_UPDATE_PREFIX)
+}
+
+/// `true` quando a resposta pertence apenas ao painel de coordenação (`[coord-interno]` ou `[coord-update]`).
+pub fn is_coord_only_reply(text: &str) -> bool {
+    is_internal_coord_reply(text) || is_update_coord_reply(text)
+}
+
+fn strip_coord_tag<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let mut rest = text.trim_start().strip_prefix(prefix)?;
+    // Remove separadores na mesma linha após o prefixo; preserva `-` em números negativos ou flags (`-5%`, `--foo`).
+    loop {
+        rest = rest.trim_start_matches([' ', '\t']);
+        if let Some(after) = rest
+            .strip_prefix(':')
+            .or_else(|| rest.strip_prefix('—'))
+            .or_else(|| rest.strip_prefix('–'))
+        {
+            rest = after;
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix('-')
+            && (after.is_empty() || after.starts_with([' ', '\t', '\r', '\n']))
+        {
+            rest = after;
+            continue;
+        }
+        break;
+    }
+    Some(rest.trim_start_matches(['\r', '\n']))
+}
+
+/// Remove `[coord-interno]` do começo para exibição limpa no painel flutuante.
+pub fn strip_internal_coord_prefix(text: &str) -> Option<&str> {
+    strip_coord_tag(text, COORD_INTERNAL_PREFIX)
+}
+
+/// Remove `[coord-update]` do começo para exibição limpa na aba Atualizações.
+pub fn strip_update_coord_prefix(text: &str) -> Option<&str> {
+    strip_coord_tag(text, COORD_UPDATE_PREFIX)
+}
+
+/// Remove `[coord-interno]` ou `[coord-update]` do começo da resposta.
+pub fn strip_coord_reply_prefix(text: &str) -> Option<&str> {
+    strip_internal_coord_prefix(text).or_else(|| strip_update_coord_prefix(text))
+}
+
+/// Durante streaming ao vivo, segura a prévia enquanto só chegou espaço/quebra inicial
+/// ou enquanto o começo casa com prefixo incompleto de `[coord-interno]` ou `[coord-update]`.
+pub fn needs_coord_prefix_buffer(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    if trimmed.is_empty() {
+        return !text.is_empty() && text.len() < 32;
+    }
+    if !trimmed.starts_with('[') {
+        return false;
+    }
+    [COORD_INTERNAL_PREFIX, COORD_UPDATE_PREFIX]
+        .iter()
+        .any(|prefix| trimmed.len() < prefix.len() && prefix.starts_with(trimmed))
+}
+
+fn hidden_message(event: &ChatEvent, filter_child_chatter: bool, known_children: &HashSet<String>) -> bool {
     let text = event.text.as_deref().or(event.result.as_deref()).unwrap_or("");
     match event.kind.as_str() {
-        "assistant_msg" => text.trim().is_empty() && event.tool_input.is_none() && event.orq.is_none()
-            && event.image_count.unwrap_or(0) == 0 && event.is_error != Some(true),
-        "user_msg" => crate::cards::peer_message(text).is_some_and(|peer|
-            peer.scope == crate::cards::PeerScope::Panel && peer.from.eq_ignore_ascii_case("revisão do PR")),
+        "assistant_msg" => {
+            if filter_child_chatter && is_coord_only_reply(text) { return true; }
+            text.trim().is_empty() && event.tool_input.is_none() && event.orq.is_none()
+                && event.image_count.unwrap_or(0) == 0 && event.is_error != Some(true)
+        }
+        "user_msg" => crate::cards::peer_message(text).is_some_and(|peer| {
+            (peer.scope == crate::cards::PeerScope::Panel && peer.from.eq_ignore_ascii_case("revisão do PR"))
+                || (filter_child_chatter
+                    && peer.scope == crate::cards::PeerScope::Peer
+                    && (is_coord_child_channel(peer.canal.as_deref())
+                        || (peer.canal.is_none() && known_children.contains(peer.from.as_str()))))
+        }),
         _ => false,
     }
 }
@@ -156,6 +250,11 @@ pub(crate) fn has_visible_thinking(events: &[ChatEvent], tools: &[Tool]) -> bool
 
 /// `pinned`: chamadas de agente ainda rodando. Saem do meio da conversa (e do grupo) porque o cartão delas fica fixo no fim.
 pub fn build(events: &[ChatEvent], view: View, pinned: &HashSet<usize>) -> Vec<Item> {
+    build_with_children(events, view, pinned, &HashSet::new())
+}
+
+/// Variante de `build` que também oculta recados diretos sem etiqueta (`[de: <filha>] ...`) de filhas conhecidas.
+pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<usize>, known_children: &HashSet<String>) -> Vec<Item> {
     let (paired, orphans) = pair_results(events);
     let mut items = Vec::new();
     let mut run: Vec<Tool> = Vec::new();
@@ -212,7 +311,7 @@ pub fn build(events: &[ChatEvent], view: View, pinned: &HashSet<usize>) -> Vec<I
             continue;
         }
         flush_run(&mut run, &mut items);
-        if !hidden_message(event) {
+        if !hidden_message(event, view.filter_child_chatter, known_children) {
             items.push(if event.kind == "tool_result" { Item::Orphan(i) } else { Item::Event(i) });
         }
     }
@@ -1380,5 +1479,36 @@ mod tests {
         let reply = ChatEvent { kind: "assistant_msg".into(), id: "m1".into(), text: Some("ok".into()), ts: Some(15.0), ..Default::default() };
         let after_reply = fold_activity(&[spawn, reply]);
         assert!(!after_reply.agents[0].running);
+    }
+
+    #[test]
+    fn child_chatter_filter_hides_only_filha_recado_coord_prefixes_and_matches_incremental() {
+        let events = vec![
+            ChatEvent { kind: "user_msg".into(), id: "u1".into(), text: Some("Pergunta do dono".into()), ..Default::default() },
+            ChatEvent { kind: "user_msg".into(), id: "u2".into(), text: Some("[de: dev-api] [filha] Rota pronta".into()), ..Default::default() },
+            ChatEvent { kind: "user_msg".into(), id: "u2b".into(), text: Some("[de: dev-api] [filha-recado] ANDAMENTO P1".into()), ..Default::default() },
+            ChatEvent { kind: "user_msg".into(), id: "u2c".into(), text: Some("[de: dev-web] ANDAMENTO W1 sem tag".into()), ..Default::default() },
+            call("c1", "k1", "Read"),
+            answered("r1", "k1", "ok"),
+            ChatEvent { kind: "assistant_msg".into(), id: "a1".into(), text: Some("[coord-interno] conferindo".into()), ..Default::default() },
+            ChatEvent { kind: "assistant_msg".into(), id: "a1b".into(), text: Some("[coord-update] C5 conferido".into()), ..Default::default() },
+            ChatEvent { kind: "user_msg".into(), id: "u3".into(), text: Some("[de: par] [contrato] aviso horizontal".into()), ..Default::default() },
+            ChatEvent { kind: "user_msg".into(), id: "u4".into(), text: Some("[de: colega] recado horizontal sem tag".into()), ..Default::default() },
+            ChatEvent { kind: "assistant_msg".into(), id: "a2".into(), text: Some("Resposta verificada ao dono.".into()), ..Default::default() },
+        ];
+        let known: HashSet<String> = ["dev-web".to_owned()].into_iter().collect();
+        let view = View::for_look_with_capsule(ToolLook::Classic, ThinkingTools::Search, false, true).with_child_filter(true);
+        let built = super::build_with_children(&events, view, &HashSet::new(), &known);
+        let ids: Vec<String> = built.iter().map(|i| i.id(&events)).collect();
+        assert_eq!(ids, vec!["u1", "c1", "u3", "u4", "a2"]);
+
+        let mut inc = super::incremental::Incremental::default();
+        inc.set_known_children(known.clone());
+        inc.update(&events, events.len(), view);
+        assert_eq!(inc.items, built, "builder incremental precisa bater com build_with_children");
+
+        let unfiltered = super::build_with_children(&events, view.with_child_filter(false), &HashSet::new(), &known);
+        let all_ids: Vec<String> = unfiltered.iter().map(|i| i.id(&events)).collect();
+        assert_eq!(all_ids, vec!["u1", "u2", "u2b", "u2c", "c1", "a1", "a1b", "u3", "u4", "a2"]);
     }
 }

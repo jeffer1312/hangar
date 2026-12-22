@@ -35,7 +35,17 @@ export type CodeRef = {
   comment: string;
 };
 
-export type ContextRef = QuoteRef | ElementRef | CodeRef;
+export type SessionRef = {
+  kind: "session";
+  target: string;
+  name: string;
+  machine: string;
+  machineLabel: string;
+  token: string;
+  comment: string;
+};
+
+export type ContextRef = QuoteRef | ElementRef | CodeRef | SessionRef;
 
 export type ContextSegment = { text: string } | { ref: ContextRef };
 
@@ -127,6 +137,15 @@ const readRef = (rawAttrs: string, body: string): ContextRef | null => {
       comment: (children.get("comment") ?? "").trim(),
     };
   }
+  if (kind === "session") {
+    const children = readChildren(body, ["comment"]);
+    if (!children || !attr("target") || !attr("name")) return null;
+    return {
+      kind, target: attr("target"), name: attr("name"), machine: attr("machine"),
+      machineLabel: attr("machinelabel"), token: attr("token"),
+      comment: (children.get("comment") ?? "").trim(),
+    };
+  }
   return null;
 };
 
@@ -186,9 +205,15 @@ const codeLabel = (ref: CodeRef): string => {
   return ref.start === ref.end ? `${name} L${ref.start}` : `${name} L${ref.start}–L${ref.end}`;
 };
 
+const sessionLabel = (ref: SessionRef): string => {
+  const place = ref.machineLabel.trim() || ref.machine.trim();
+  return place ? `@${ref.name} · ${place}` : `@${ref.name}`;
+};
+
 const refLines = (ref: ContextRef): string[] => {
   if (ref.kind === "quote") return compactQuote(ref.text).map((line) => `> ${line}`);
   if (ref.kind === "code") return [`Código: ${codeLabel(ref)}`, ...compactQuote(ref.text).map((line) => `> ${line}`)];
+  if (ref.kind === "session") return [`Sessão: ${sessionLabel(ref)} (${ref.target})`];
   return [`Elemento: ${elementLabel(ref)} — ${ref.url}`];
 };
 

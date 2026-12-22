@@ -1694,6 +1694,20 @@ it('custos da tela inicial pedem a visão resumida; a tela de Custos continua co
   expect(full.searchParams.get('fresco')).toBe('1');
 });
 
+it('desde a renovação, custos e uso levam o instante e a conta', async () => {
+  const { fetchCostsForServer, fetchUsoForServer } = await import('./api');
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"applied":{"period":"renovacao"}}'));
+  const renovacao = { inicio: 1797552272, identidade: 'anthropic:u 1' };
+  await fetchCostsForServer(server, 'renovacao', false, false, renovacao);
+  await fetchUsoForServer(server, 'renovacao', {}, false, renovacao);
+  for (const url of fetchMock.mock.calls.map(([url]) => new URL(String(url)))) {
+    expect(url.searchParams.get('period')).toBe('renovacao');
+    expect(url.searchParams.get('inicio')).toBe('1797552272');
+    expect(url.searchParams.get('identidade')).toBe('anthropic:u 1');
+  }
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
 it('503 de custos vira a frase traduzida com o código; sem envelope fica o status', async () => {
   const { fetchCostsForServer, fetchUsoForServer, motivoDoServidor } = await import('./index');
   const envelope = { ok: false, error_code: 'costs_no_disk', message: 'índice de custos indisponível',

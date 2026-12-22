@@ -11,12 +11,28 @@ use std::{io, net::SocketAddr, path::Path, sync::Arc};
 
 pub async fn news(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
     let admission = reader_gate(&state, peer, &request, owner_only);
-    serve(&state, admission, "news_unavailable", |root| Ok(json!({"news": hangar_docs::history(root, std::env::consts::OS)?}))).await
+    let bench = state.bench.clone();
+    serve(&state, admission, "news_unavailable", move |root| {
+        let mut news = hangar_docs::history(root, std::env::consts::OS)?;
+        crate::update_notes::drop_unused(&mut news, bench.available());
+        Ok(json!({"news": news}))
+    }).await
 }
 
 pub async fn manual(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
     let admission = reader_gate(&state, peer, &request, owner_only);
-    serve(&state, admission, "manual_unavailable", |root| hangar_docs::manual(root, std::env::consts::OS)).await
+    let bench = state.bench.clone();
+    serve(&state, admission, "manual_unavailable", move |root| {
+        let mut manual = hangar_docs::manual(root, std::env::consts::OS)?;
+        // O "Mudou recentemente" de cada artigo também é lista de novidades.
+        let articles = manual.get_mut("categories").and_then(Value::as_array_mut).into_iter().flatten()
+            .filter_map(|category| category.get_mut("articles").and_then(Value::as_array_mut)).flatten();
+        let bench = bench.available();
+        for news in articles.filter_map(|article| article.get_mut("news").and_then(Value::as_array_mut)) {
+            crate::update_notes::drop_unused(news, bench);
+        }
+        Ok(manual)
+    }).await
 }
 
 /// 403 com código próprio, como o `/api/update/notes`: o `routes::owner_gate` daria 401 ao convidado.

@@ -83,6 +83,9 @@ pub(in crate::app) struct Computer {
     error: Option<String>,
     note: Option<String>,
     target_dialog: Option<Entity<TargetDialog>>,
+    /// O interruptor, a pasta e a configuração que o servidor tinha quando o formulário foi preenchido. Fica à parte
+    /// de `state`: uma releitura com erro não pode fazer o rascunho parecer intocado.
+    baseline: Option<(bool, String, String)>,
 }
 
 #[derive(Clone, Copy)]
@@ -308,11 +311,16 @@ impl Hangar {
         }
     }
 
+    /// Página aberta: relê o estado. A pasta e a configuração digitadas e não salvas ficam, e também o resultado e o erro
+    /// da última ação, até a próxima.
     pub(super) fn computer_opened(&mut self, cx: &mut Context<Self>) {
-        if self.computer.busy.is_none() {
-            (self.computer.error, self.computer.note) = (None, None);
-            self.load_computer(true, cx);
-        }
+        if self.computer.busy.is_none() { self.load_computer(!self.computer_typed(cx), cx); }
+    }
+
+    /// O interruptor ou os campos diferem do que o servidor tinha quando o formulário foi preenchido.
+    fn computer_typed(&self, cx: &App) -> bool {
+        let (Some(form), Some((enabled, project_dir, agent_config))) = (&self.computer.form, &self.computer.baseline) else { return false };
+        self.computer.enabled != *enabled || *form.project_dir.read(cx).value() != *project_dir || *form.agent_config.read(cx).value() != *agent_config
     }
 
     fn load_computer(&mut self, refill: bool, cx: &mut Context<Self>) {
@@ -325,6 +333,7 @@ impl Hangar {
 
     fn fill_computer(&mut self, state: &ComputerState, window: &mut Window, cx: &mut Context<Self>) {
         self.computer.enabled = state.enabled;
+        self.computer.baseline = Some((state.enabled, state.project_dir.clone(), state.agent_config.clone()));
         let form = self.computer.form.get_or_insert_with(|| {
             let project_dir = cx.new(|cx| InputState::new(window, cx));
             let agent_config = cx.new(|cx| InputState::new(window, cx));
@@ -566,7 +575,7 @@ impl Hangar {
             Some(Err(error)) => return SettingsPage::new(header, page.child(div().flex().flex_col().items_start().gap(px(10.))
                 .child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("computer-load-error").role(Role::Alert))
                 .child(Button::new("computer-retry").outline().small().label(tr("server_retry"))
-                    .on_click(cx.listener(|this, _, _, cx| { this.computer.error = None; this.load_computer(true, cx); }))))),
+                    .on_click(cx.listener(|this, _, _, cx| { this.computer.error = None; let refill = !this.computer_typed(cx); this.load_computer(refill, cx); }))))),
             None => return SettingsPage::new(header, page),
         };
         let Some(form) = &self.computer.form else { return SettingsPage::new(header, page) };

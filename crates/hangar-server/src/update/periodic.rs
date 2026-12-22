@@ -365,6 +365,7 @@ mod tests {
         let ended = |codigo: &str| Fake { state: json!({"fase": "pronto", "ok": false, "codigo": codigo, "ts": "2026-10-24T11:00:00-03:00"}), ..Fake::default() };
         assert_eq!(launches(ended(crate::update::INTERRUPTED)).await, 1);
         assert_eq!(launches(ended("update_index_unreachable")).await, 1, "504 do GitHub no índice");
+        assert_eq!(launches(ended("update_download_unreachable")).await, 1, "conexão caída no meio do pacote");
         assert_eq!(launches(ended("update_index_unavailable")).await, 0, "índice quebrado na publicação segura 24 h");
         assert_eq!(launches(ended("update_restart_wmi_unavailable")).await, 1, "reinício que o WMI recusou antes de parar algo");
         assert_eq!(launches(ended("update_restart_failed")).await, 0, "reinício que falhou por outro motivo segura 24 h");

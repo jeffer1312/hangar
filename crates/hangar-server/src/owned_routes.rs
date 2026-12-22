@@ -13,6 +13,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if path == "/api/memory/place" { return *method == Method::POST; }
     if path == "/api/memory/stats" || path == "/api/memory/activity" { return *method == Method::GET; }
     if path == "/api/memory/team" { return *method == Method::POST; }
+    if path == "/api/memory/forget" { return *method == Method::POST; }
     if path == "/api/memory" { return *method == Method::POST; }
     if crate::auxiliary::owns_path(path) { return true; }
     let workflow = path.strip_prefix("/api/sessions/").and_then(|rest| rest.split_once('/'))
@@ -29,14 +30,15 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || hangar_shortcut_transfer::owns_path(path)
         || crate::central::owns_path(path)
         || crate::assistant::http::matches(path)
+        || hangar_bench::http::owns_path(path)
         || matches!(path, "/api/config-sync/apply" | "/api/update-channel") { return true; }
     if *method == Method::GET && matches!(path, "/api/config-sync/manifest" | "/api/config-sync/bundle") { return true; }
     if crate::ui::matches(method, path) || crate::dictation::http::matches(method, path)
         || crate::speech::http::matches(method, path) { return true; }
     // O serviço MCP responde também aos métodos recusados, sem repasse ao Python.
-    if matches!(path, "/mcp" | "/mcp/" | "/mcp/assistant" | "/mcp/assistant/") { return true; }
+    if matches!(path, "/mcp" | "/mcp/" | "/mcp/assistant" | "/mcp/assistant/" | "/mcp/call" | "/mcp/call/") { return true; }
     if *method == Method::GET && matches!(path, "/api/whoami" | "/api/resource-catalog") { return true; }
-    if matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/auto-report" | "/api/session-defaults" | "/api/session-options" | "/api/tags" | "/api/notice-ignores" | "/api/tour-progress" | "/api/web-ui" | "/api/session-auto-hide" | "/api/telemetry") { return true; }
+    if matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/auto-report" | "/api/session-defaults" | "/api/session-options" | "/api/coordination/beta" | "/api/tags" | "/api/notice-ignores" | "/api/tour-progress" | "/api/web-ui" | "/api/session-auto-hide" | "/api/telemetry") { return true; }
     if (*method == Method::GET && path == "/api/telemetry/owner") || (*method == Method::POST && path == "/api/telemetry") { return true; }
     if (matches!(*method, Method::GET | Method::PUT) && path == "/api/update-channel") { return true; }
     if (*method == Method::GET && path == "/api/atualizacao")
@@ -63,6 +65,8 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if crate::vault::http::matches(method, path) { return true; }
     // Integrações MCP (`integrations::http`): nunca repassado.
     if crate::integrations::http::matches(method, path) { return true; }
+    // Navegador Ardia (Beta): detecção, preferência e instalação automática.
+    if crate::ardia::routes::matches(method, path) { return true; }
     // Relatório de diagnóstico (`diag_report::report_route`): só o dono, nunca repassado.
     if *method == Method::POST && path == "/api/diag/report" { return true; }
     if *method == Method::POST && matches!(path, "/api/update/accept" | "/api/update/arrived/seen") { return true; }
@@ -152,6 +156,10 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     }
     // Ocultar da lista (`session_visibility`): só o dono, nunca repassada.
     if matches!(*method, Method::PUT | Method::DELETE) && tail == Some("hidden") {
+        return true;
+    }
+    // Aviso ao dono a partir de sessão oculta (`scheduled_tasks::watch`): só o dono, nunca repassada.
+    if *method == Method::POST && tail == Some("notify-owner") {
         return true;
     }
     // Continuar sozinho depois de queda (`auto_continue`): interruptor e Cancelar, só do dono, nunca repassada.
@@ -316,6 +324,9 @@ mod tests {
             assert!(rust_route(&method, path), "{method} {path}");
         }
         assert!(!rust_route(&Method::GET, "/api/api-keys/ak_1"));
+        // Bancada (`hangar_bench::http`), montada fora do texto lido acima.
+        assert!(rust_route(&Method::GET, "/api/bench/overview") && rust_route(&Method::POST, "/api/bench/runs/x/stop")
+            && rust_route(&Method::GET, "/api/bench/runs/x/execs/y") && !rust_route(&Method::GET, "/api/benchx"));
         assert!(!rust_route(&Method::POST, "/api/api-keys/bindings/memory_semantic"));
     }
 

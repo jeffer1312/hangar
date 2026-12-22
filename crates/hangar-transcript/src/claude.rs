@@ -71,7 +71,7 @@ const COMMAND_META_PREFIXES: [&str; 12] = [
     "Base directory for this skill:", "<task-notification>", "<system-reminder>",
 ];
 
-const WINDOW_S: f64 = 60.0;
+pub(crate) const WINDOW_S: f64 = 60.0;
 
 /// `RewriteFilter` (transcript.py:315): descarta o que o `claude --resume` regravou.
 #[derive(Default)]

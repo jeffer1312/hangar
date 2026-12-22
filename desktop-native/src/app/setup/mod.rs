@@ -1,5 +1,5 @@
 //! Assistente de instalação (spec `2026-10-06-instalador-grafico-design.md`): a entrada que acha o Hangar deste computador e
-//! as seis telas que o instalam pelos scripts de sempre no modo `--app`. Só Linux e Windows; no macOS o app segue no cartão
+//! as cinco etapas que o instalam pelos scripts de sempre no modo `--app`. Só Linux e Windows; no macOS o app segue no cartão
 //! de endereço + token.
 use super::*;
 
@@ -29,6 +29,13 @@ pub(crate) use report::{Secrets, scrub};
 /// O `CP_AUTH_TOKEN` da instalação desta máquina, para esconder o valor mesmo sem rótulo. Roda `systemctl`/PowerShell e
 /// lê o `.env`: só fora da janela.
 pub(crate) fn local_token() -> Option<String> { local::find_install().and_then(|install| install.token) }
+
+/// Porta e `CP_AUTH_TOKEN` da instalação desta máquina: vincula a recuperação automática de 401 à porta local certa,
+/// nunca a um túnel loopback apontando para outro servidor.
+pub(crate) fn local_install_token() -> Option<(u16, String)> {
+    let install = local::find_install()?;
+    Some((install.port, install.token?))
+}
 
 /// O assistente existe onde há script de instalação com modo `--app`.
 pub(super) fn supported() -> bool { cfg!(any(target_os = "linux", target_os = "windows")) }

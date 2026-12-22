@@ -30,7 +30,7 @@ fn h14_codex_state_hook_entries_leave_every_event() {
     let touched = codex_hooks::reconcile(&mut data, Path::new(PROGRAM), ALLOW, false);
     assert!(touched.contains(&"SessionStart".to_owned()) && touched.contains(&"Stop".to_owned()));
     assert!(data["hooks"].get("SessionStart").is_none(), "{data}");
-    assert_eq!(data["hooks"]["Stop"], json!([personal]));
+    assert_eq!(commands(&data, "Stop"), vec!["notify-send stop".to_owned(), codex_hooks::command(Path::new(PROGRAM), "coord-stop-hook", false, false)]);
 }
 
 /// Formas do comando por plataforma. POSIX: `|| exit 0`, guarda sem sufixo; Windows
@@ -60,7 +60,7 @@ fn h68_h70_codex_rewrites_our_entries_in_place_and_settles() {
             ]}],
         }});
         let touched = codex_hooks::reconcile(&mut data, Path::new(PROGRAM), ALLOW, windows);
-        assert_eq!(touched, vec!["UserPromptSubmit".to_owned(), "PreToolUse".to_owned()], "windows={windows}");
+        assert_eq!(touched, vec!["UserPromptSubmit".to_owned(), "PreToolUse".to_owned(), "Stop".to_owned()], "windows={windows}");
         assert_eq!(commands(&data, "UserPromptSubmit"), vec!["echo antes".to_owned(), codex_hooks::command(Path::new(PROGRAM), "nav-hook", windows, false)]);
         assert_eq!(data["hooks"]["PreToolUse"][0], review);
         if windows {
@@ -125,7 +125,7 @@ fn codex_personal_script_named_like_an_old_hook_stays() {
         "UserPromptSubmit": [{"hooks": [{"type": "command", "command": nav}]}],
     }});
     codex_hooks::reconcile(&mut data, Path::new(PROGRAM), ALLOW, false);
-    assert_eq!(commands(&data, "Stop"), vec![state.to_owned()]);
+    assert_eq!(commands(&data, "Stop"), vec![state.to_owned(), codex_hooks::command(Path::new(PROGRAM), "coord-stop-hook", false, false)]);
     assert_eq!(commands(&data, "UserPromptSubmit"), vec![nav.to_owned(), codex_hooks::command(Path::new(PROGRAM), "nav-hook", false, false)]);
 }
 

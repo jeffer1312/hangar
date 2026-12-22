@@ -225,7 +225,7 @@ pub fn service_client(timeout: Duration) -> Option<ConnectClient<ReqwestTranspor
 /// Base do serviço já conferida por [`service_base`], com a chave desta máquina no lugar da sessão da conta.
 pub fn machine_session(linked: &Linked) -> Result<AccountSession, ConnectError> {
     let base = service_base(&linked.service_url)?;
-    Ok(AccountSession { service_url: base.as_str().trim_end_matches('/').to_owned(), token: linked.machine_key.clone(), device: None })
+    Ok(AccountSession { service_url: base.as_str().trim_end_matches('/').to_owned(), token: linked.machine_key.clone(), name: None, device: None })
 }
 
 fn service_refused(status: u16) -> ConnectError {
@@ -260,11 +260,18 @@ fn service_failed(error: hangar_connect_client::Error) -> ConnectError {
     }
 }
 
+fn login_email(raw: &str) -> bool {
+    let s = raw.trim();
+    s.len() <= 254 && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+        && s.split_once('@').is_some_and(|(local, domain)| !local.is_empty() && !domain.contains('@') && domain.contains('.'))
+}
+
 /// Entra na conta (ou a cria, com `create_account`) e registra a máquina. O serviço troca a chave a cada registro: quem chama precisa gravar o resultado.
 /// `signed_in`: a conta aceitou e falta registrar a máquina.
 pub async fn register(request: &LinkRequest, signed_in: impl FnOnce()) -> Result<Linked, ConnectError> {
     let base = service_base(&request.service_url)?;
-    if !valid_label(&request.account) || !valid_label(&request.machine_name) {
+    let account_ok = if request.create_account { valid_label(&request.account) } else { valid_label(&request.account) || login_email(&request.account) };
+    if !account_ok || !valid_label(&request.machine_name) {
         return Err(ConnectError::new(StatusCode::BAD_REQUEST, "connect_name_invalid", "nome de conta ou de máquina inválido"));
     }
     let client = service_client(SERVICE_TIMEOUT)
@@ -277,9 +284,10 @@ pub async fn register(request: &LinkRequest, signed_in: impl FnOnce()) -> Result
         client.sign_in(&service_url, &request.account, &request.password).await
     };
     let session = session.map_err(service_failed)
-        .map_err(|error| if request.create_account && error.status == StatusCode::CONFLICT {
+        .map_err(|error| if request.create_account && error.status == StatusCode::CONFLICT && error.code != "connect_email_taken" {
             ConnectError::new(StatusCode::CONFLICT, "connect_account_taken", "já existe uma conta com esse nome")
         } else { error })?;
+    let account = session.name.clone().unwrap_or_else(|| request.account.clone());
     signed_in();
     let machine = client.register_machine(&session, &request.machine_name).await.map_err(service_failed)
         // A conta nasceu: criar de novo daria nome já usado, então quem chama passa a entrar nela.
@@ -289,7 +297,7 @@ pub async fn register(request: &LinkRequest, signed_in: impl FnOnce()) -> Result
     let hook_host = machine.hook_host.or_else(|| derive_hook_host(&machine.host));
     let linked = Linked {
         service_url,
-        account: request.account.clone(),
+        account,
         machine_id: machine.machine_id,
         machine_key: machine.machine_key,
         host: machine.host,
@@ -318,5 +326,15 @@ mod tests {
         assert_eq!(code(Code::ConnectEmailTaken, 409), "connect_email_taken");
         assert_eq!(code(Code::ConnectEmailInvalid, 422), "connect_email_invalid");
         assert_eq!(code(Code::ConnectEmailUnavailable, 503), "connect_email_unavailable");
+    }
+
+    #[test]
+    fn login_email_accepts_emails_and_rejects_noise() {
+        assert!(super::login_email("ana@exemplo.com"));
+        assert!(super::login_email(" Ana.Souza+1@Mail.BR "));
+        assert!(!super::login_email("acme"));
+        assert!(!super::login_email("@exemplo.com"));
+        assert!(!super::login_email("ana@exemplo"));
+        assert!(!super::login_email("ana @exemplo.com"));
     }
 }

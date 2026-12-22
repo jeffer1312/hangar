@@ -378,7 +378,8 @@ impl Hangar {
         if self.accounts.codex.as_ref().is_some_and(|f| f.busy || f.opening) { return; }
         self.accounts.codex = None;
         self.load_accounts(false, cx);
-        self.root_focus.focus(window, cx);
+        // A resposta pode chegar com outra página aberta: o foco é de quem digita nela.
+        if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); }
         cx.notify();
     }
 

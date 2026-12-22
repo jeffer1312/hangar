@@ -9,7 +9,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -268,6 +268,11 @@ struct AccountSync {
     devices: Arc<Store>,
     /// A falha já foi registrada: serviço fora por horas daria uma linha por minuto.
     failing: Arc<AtomicBool>,
+    /// Incrementado a cada recusa da máquina; leitura iniciada antes da última recusa nunca desfaz a suspensão.
+    refusal_gen: Arc<AtomicU64>,
+    /// Recusa e liberação passam por aqui: sem isso, uma leitura antiga que já conferiu a geração ainda
+    /// desfaria a suspensão de uma recusa que terminou entre a conferência e a liberação.
+    transition: Arc<Mutex<()>>,
     /// A última leitura da conta foi boa. Vira `true` na primeira leitura boa da ligação e na que vem depois
     /// de uma falha: quem depende da conta (o diretório de convidados) publica de novo aí.
     read: watch::Sender<bool>,
@@ -290,25 +295,71 @@ impl AccountSync {
         self.pass_since(linked, None).await
     }
 
+    /// Aplica uma lista já lida da conta: limpa a suspensão apenas se nenhuma recusa aconteceu desde `started_gen`.
+    async fn apply_read(&self, rows: &[account_devices::AccountDevice], started_gen: u64) {
+        if self.refusal_gen.load(Ordering::Acquire) != started_gen { return; }
+        match account_devices::apply_revocations_from(rows, &self.devices).await {
+            Ok(()) => self.lift_if_current(started_gen),
+            Err(failure) => {
+                let error = ConnectError::from(failure);
+                tracing::warn!(code = error.code, "revogação lida da conta não aplicada nesta máquina: {}", error.msg);
+            }
+        }
+    }
+
+    /// Libera os aparelhos da conta se nenhuma recusa aconteceu desde `started_gen`.
+    fn lift_if_current(&self, started_gen: u64) {
+        let _turn = self.transition.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.refusal_gen.load(Ordering::Acquire) != started_gen { return; }
+        self.devices.suspend_account_devices(false);
+        self.failing.store(false, Ordering::Relaxed);
+        self.read.send_if_modified(|good| !std::mem::replace(good, true));
+    }
+
+    fn record_refusal(&self, suspended_before: Option<bool>) -> bool {
+        let _turn = self.transition.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.read.send_if_modified(|good| { *good = false; false });
+        self.refusal_gen.fetch_add(1, Ordering::AcqRel);
+        let was = self.devices.suspend_account_devices(true);
+        !suspended_before.unwrap_or(was)
+    }
+
+    /// Leitura que falhou sem recusa: a conta deixa de contar como lida, na mesma vez das liberações.
+    fn mark_unread(&self) {
+        let _turn = self.transition.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.read.send_if_modified(|good| { *good = false; false });
+    }
+
+    /// A suspensão da subida conta como recusa para leitura iniciada antes dela: só a leitura nova libera.
+    fn suspend_for_start(&self) -> (bool, u64) {
+        let _turn = self.transition.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let generation = self.refusal_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        (self.devices.suspend_account_devices(true), generation)
+    }
+
+    /// Devolve a suspensão de antes da subida, salvo se uma recusa veio depois dela.
+    fn restore_after_start(&self, suspended_before: bool, start_gen: u64) {
+        let _turn = self.transition.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.refusal_gen.load(Ordering::Acquire) == start_gen {
+            self.devices.suspend_account_devices(suspended_before);
+        }
+    }
+
     /// `suspended_before`: a suspensão de antes da subida, que já a ligou; o aviso no log sai quando ela começa.
     async fn pass_since(&self, linked: &Linked, suspended_before: Option<bool>) -> Pass {
+        let started_gen = self.refusal_gen.load(Ordering::Acquire);
         let failure = match account_devices::apply_revocations(linked, &self.devices).await {
             Ok(()) => {
-                self.devices.suspend_account_devices(false);
-                self.failing.store(false, Ordering::Relaxed);
-                self.read.send_if_modified(|good| !std::mem::replace(good, true));
+                self.lift_if_current(started_gen);
                 return Pass::Read;
             }
             Err(failure) => failure,
         };
-        // Sem avisar: só a volta a `true` interessa a quem escuta.
-        self.read.send_if_modified(|good| { *good = false; false });
         let refused = failure.machine_refused();
         let error = ConnectError::from(failure);
-        let newly_suspended = refused && {
-            let was = self.devices.suspend_account_devices(true);
-            !suspended_before.unwrap_or(was)
-        };
+        // `read` volta a `false` sem avisar (só a volta a `true` interessa a quem escuta), sob a mesma trava das liberações.
+        if !refused { self.mark_unread(); }
+        let newly_suspended = refused && self.record_refusal(suspended_before);
         let outcome = if refused { Pass::Refused } else { Pass::Failed };
         if self.failing.swap(true, Ordering::Relaxed) && !newly_suspended {
             return outcome;
@@ -323,9 +374,9 @@ impl AccountSync {
 
     /// A primeira leitura de uma subida, junto com o túnel: os aparelhos da conta esperam suspensos por ela, e a
     /// falha que não é recusa da conta os devolve como estavam antes, como faria a leitura antes do túnel.
-    async fn first_pass(&self, linked: &Linked, suspended_before: bool) {
+    async fn first_pass(&self, linked: &Linked, suspended_before: bool, start_gen: u64) {
         if self.pass_since(linked, Some(suspended_before)).await == Pass::Failed {
-            self.devices.suspend_account_devices(suspended_before);
+            self.restore_after_start(suspended_before, start_gen);
         }
     }
 }
@@ -360,7 +411,7 @@ pub(super) async fn off_thread<T: Send + 'static>(op: impl FnOnce() -> Result<T,
 impl Supervisor {
     pub fn new(dir: PathBuf, log_dir: PathBuf, devices: Arc<Store>, main_port: u16) -> Self {
         let live = Live { port_error: (main_port == CONNECT_PORT).then(main_port_message), ..Live::default() };
-        let account_sync = AccountSync { devices: devices.clone(), failing: Arc::default(), read: watch::channel(false).0 };
+        let account_sync = AccountSync { devices: devices.clone(), failing: Arc::default(), refusal_gen: Arc::default(), transition: Arc::default(), read: watch::channel(false).0 };
         Self { dir, log_dir, main_port, devices, account_sync, programs: None, package: None, reach: None, live: Arc::new(Mutex::new(live)),
             stages: Stages::new(), bound: watch::channel(false).0,
             guest_port: watch::channel(false).0, preview_port: watch::channel(false).0, hook_port: watch::channel(false).0,
@@ -624,7 +675,7 @@ impl Supervisor {
         self.stages.at(ConnectStep::DownloadingCaddy);
         // Suspensos antes do túnel e até a primeira leitura, que corre junto com a subida: aparelho revogado na conta
         // com a máquina desligada não entra nem por um minuto, e a subida não espera o serviço responder.
-        let suspended_before = self.devices.suspend_account_devices(true);
+        let (suspended_before, start_gen) = self.account_sync.suspend_for_start();
         // A falha aparece na hora, sem esperar a leitura da conta que corre junto.
         let launch = async {
             let launched = self.launch(linked).await;
@@ -633,7 +684,7 @@ impl Supervisor {
             }
             launched
         };
-        let ((), launched) = tokio::join!(self.account_sync.first_pass(linked, suspended_before), launch);
+        let ((), launched) = tokio::join!(self.account_sync.first_pass(linked, suspended_before, start_gen), launch);
         *run = Some(launched?);
         Ok(())
     }
@@ -874,6 +925,17 @@ impl Supervisor {
     /// Uma leitura dos aparelhos da conta, a mesma que o laço faz a cada `ACCOUNT_SYNC_EVERY`.
     pub async fn sync_account_devices(&self, linked: &Linked) {
         let _ = self.account_sync.pass(linked).await;
+    }
+
+    /// Geração atual de recusas da conta: capturada antes de `account_devices::list` para não aplicar resposta antiga.
+    pub fn account_refusal_gen(&self) -> u64 {
+        self.account_sync.refusal_gen.load(Ordering::Acquire)
+    }
+
+    /// Aproveita uma leitura boa feita pela rota da tela para liberar os aparelhos da conta na hora, desde que
+    /// iniciada após a última recusa (`started_gen`).
+    pub async fn note_account_devices(&self, rows: &[account_devices::AccountDevice], started_gen: u64) {
+        self.account_sync.apply_read(rows, started_gen).await;
     }
 
     /// Muda para `true` quando a conta passa a ser lida: Connect ligado depois da subida ou PC liberado na conta.
@@ -2638,5 +2700,59 @@ mod tests {
         stop.send_replace(true);
         task.await.unwrap();
         assert!(passes.try_recv().is_err(), "nada depois da parada");
+    }
+
+    #[tokio::test]
+    async fn note_account_devices_lifts_suspension_immediately() {
+        let dir = tempfile_dir("note-account-devices");
+        let devices = Arc::new(Store::new(dir.path().to_path_buf(), None));
+        let supervisor = Supervisor::new(dir.path().to_path_buf(), dir.path().to_path_buf(), devices.clone(), 8765);
+        // Máquina recém-ligada numa conta existente nasce suspensa até a primeira leitura boa.
+        assert!(!devices.suspend_account_devices(true));
+        let mut read = supervisor.account_read();
+        assert!(!*read.borrow_and_update());
+        let rows: Vec<account_devices::AccountDevice> = serde_json::from_value(serde_json::json!([
+            {"device_id": "phone-1", "name": "iPhone", "status": "approved", "created_at": 1.0}
+        ])).expect("aparelho da conta");
+        let started_gen = supervisor.account_refusal_gen();
+        supervisor.note_account_devices(&rows, started_gen).await;
+        // Suspensão levantada na hora e sinal de conta lida publicado, sem esperar o laço de 60 s.
+        assert!(!devices.suspend_account_devices(false), "a suspensão já devia estar desligada");
+        assert!(*read.borrow_and_update());
+    }
+
+    #[tokio::test]
+    async fn stale_account_devices_read_does_not_lift_newer_refusal() {
+        let dir = tempfile_dir("stale-account-devices");
+        let devices = Arc::new(Store::new(dir.path().to_path_buf(), None));
+        let supervisor = Arc::new(Supervisor::new(dir.path().to_path_buf(), dir.path().to_path_buf(), devices.clone(), 8765));
+        let rows: Vec<account_devices::AccountDevice> = serde_json::from_value(serde_json::json!([
+            {"device_id": "phone-1", "name": "iPhone", "status": "approved", "created_at": 1.0}
+        ])).expect("aparelho da conta");
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+
+        // 1. Consulta iniciada antes da recusa captura a geração antiga e fica retida em outra tarefa.
+        let started_gen = supervisor.account_refusal_gen();
+        let sup_bg = Arc::clone(&supervisor);
+        let rows_bg = rows.clone();
+        let delayed = tokio::spawn(async move {
+            let _ = release_rx.await;
+            sup_bg.note_account_devices(&rows_bg, started_gen).await;
+        });
+
+        // 2. Recusa da máquina chega enquanto a leitura antiga ainda está em voo.
+        assert!(supervisor.account_sync.record_refusal(None));
+        supervisor.account_sync.read.send_if_modified(|good| { *good = false; false });
+
+        // 3. Resposta antiga é liberada: não pode desfazer a suspensão nem publicar `read = true`.
+        let _ = release_tx.send(());
+        delayed.await.unwrap();
+        assert!(devices.suspend_account_devices(true), "a suspensão criada pela recusa mais recente devia continuar ativa");
+        assert!(!*supervisor.account_read().borrow());
+
+        // 4. Só uma leitura iniciada depois da recusa levanta a suspensão.
+        let fresh_gen = supervisor.account_refusal_gen();
+        supervisor.note_account_devices(&rows, fresh_gen).await;
+        assert!(!devices.suspend_account_devices(false), "leitura posterior à recusa levanta a suspensão");
     }
 }

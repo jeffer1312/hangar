@@ -6,7 +6,9 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
+use hangar_core::config_lock::{ConfigLock, LockError, lock_config_within, lock_path};
 use hangar_core::orq_codec::codec;
 use serde_json::{Value, json};
 
@@ -20,12 +22,32 @@ pub const TOOL_TIMEOUT_S: u64 = 900;
 /// Só as ferramentas de recado: `Bash(hangar-send:*)` ou `mcp__hangar__*` liberariam também criar
 /// sessão em bypass, e uma sessão que pede aprovação escaparia por ela.
 const PERMISSIONS: [&str; 4] = ["mcp__hangar__send", "mcp__hangar__group", "mcp__hangar__sessions", "mcp__hangar__who_am_i"];
+/// Passa do prazo em que a trava largada por um processo morto vence (10 s): o instalador espera o
+/// servidor ou o Claude Code largar o arquivo em vez de virar pendência.
+const LOCK_WAIT: Duration = Duration::from_secs(12);
+
+/// A trava do Claude Code no arquivo de verdade, a mesma que o servidor pega: sem ela, quem leu antes
+/// regrava a cópia dele por cima da nossa.
+fn lock(target: &Path, wait: Duration) -> Result<ConfigLock, String> {
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir).map_err(|error| files::os_error(&error, dir))?;
+    }
+    lock_config_within(target, wait).map_err(|error| match error {
+        LockError::Io(error) => files::os_error(&error, &lock_path(target)),
+        busy => busy.to_string(),
+    })
+}
 
 pub fn cli(args: &[String]) -> ExitCode {
     crate::cli(args, "mcp-register", false, run)
 }
 
 pub fn run(invocation: &Invocation, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    run_with_lock_wait(invocation, out, err, LOCK_WAIT)
+}
+
+/// `run` com a espera da trava dada por quem chama: o teste prova a trava ocupada sem esperar a do instalador.
+pub fn run_with_lock_wait(invocation: &Invocation, out: &mut dyn Write, err: &mut dyn Write, lock_wait: Duration) -> u8 {
     let env_path = files::env_file(invocation);
     let env = match files::read_env(&env_path) {
         Ok(env) => env,
@@ -50,8 +72,8 @@ pub fn run(invocation: &Invocation, out: &mut dyn Write, err: &mut dyn Write) ->
     let entry = json!({"type": "http", "url": url, "headersHelper": helper.to_string_lossy(), "timeout": TOOL_TIMEOUT_S * 1000});
     // Com `--home` a casa não é a do processo: o `CLAUDE_CONFIG_DIR` dele apontaria para fora dela.
     let config_dir = invocation.home_arg.is_none().then(|| invocation.vars.get("CLAUDE_CONFIG_DIR")).flatten();
-    let claude_ok = claude(&home, config_dir.map(String::as_str), &entry, out, err);
-    let settings_ok = claude_permissions(&home.join(".claude").join("settings.json"), out, err);
+    let claude_ok = claude(&home, config_dir.map(String::as_str), &entry, lock_wait, out, err);
+    let settings_ok = claude_permissions(&home.join(".claude").join("settings.json"), lock_wait, out, err);
     let codex_ok = codex(&home, &codex_block(&url, token), out, err);
     let launcher = home.join(".local").join("bin").join(if invocation.windows { "hangar-mcp-stdio.cmd" } else { "hangar-mcp-stdio" });
     let agy_ok = agy(&home, &launcher, out, err);
@@ -170,10 +192,10 @@ fn claude_accounts(home: &Path, config_dir: Option<&str>) -> Vec<PathBuf> {
     std::iter::once(main).chain((!listed).then_some(default)).chain(accounts).collect()
 }
 
-fn claude(home: &Path, config_dir: Option<&str>, entry: &Value, out: &mut dyn Write, err: &mut dyn Write) -> bool {
+fn claude(home: &Path, config_dir: Option<&str>, entry: &Value, lock_wait: Duration, out: &mut dyn Write, err: &mut dyn Write) -> bool {
     let mut all_ok = true;
     for file in claude_accounts(home, config_dir) {
-        if let Err(detail) = claude_account(&file, entry, out, err) {
+        if let Err(detail) = claude_account(&file, entry, lock_wait, out, err) {
             let _ = writeln!(err, "erro: {}: MCP hangar não registrado: {detail}", file.display());
             all_ok = false;
         }
@@ -181,9 +203,10 @@ fn claude(home: &Path, config_dir: Option<&str>, entry: &Value, out: &mut dyn Wr
     all_ok
 }
 
-fn claude_account(file: &Path, entry: &Value, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), String> {
+fn claude_account(file: &Path, entry: &Value, lock_wait: Duration, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), String> {
     // Link segue link: grava-se no arquivo de verdade, com o modo dele.
     let target = files::through_links(file);
+    let _lock = lock(&target, lock_wait)?;
     let exists = target.exists();
     let mut data = if exists {
         let bytes = std::fs::read(&target).map_err(|error| files::os_error(&error, file))?;
@@ -231,7 +254,14 @@ pub fn with_permissions(data: &mut Value) -> Option<bool> {
 }
 
 /// Só o settings.json principal: o espelho do `hangar-conta` leva às contas, e a cópia delas é refeita.
-fn claude_permissions(file: &Path, out: &mut dyn Write, err: &mut dyn Write) -> bool {
+fn claude_permissions(file: &Path, lock_wait: Duration, out: &mut dyn Write, err: &mut dyn Write) -> bool {
+    let _lock = match lock(&files::through_links(file), lock_wait) {
+        Ok(held) => held,
+        Err(detail) => {
+            let _ = writeln!(err, "erro: {}: liberação do recado não gravada: {detail}", file.display());
+            return false;
+        }
+    };
     let mut data = if file.exists() {
         let parsed = std::fs::read(file).ok()
             .and_then(|bytes| String::from_utf8(bytes).ok())

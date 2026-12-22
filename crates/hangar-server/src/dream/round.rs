@@ -71,6 +71,9 @@ pub struct RunRecord {
     /// As sessões que esperavam antes desta rodada: o Desfazer as devolve com os cursores.
     #[serde(default)]
     pub deferred_before: BTreeMap<String, DateTime<Utc>>,
+    /// Marcas de faxina (`State.swept`) que a rodada gravou: o Desfazer as tira.
+    #[serde(default)]
+    pub swept: Vec<String>,
 }
 
 /// Solta a marca de rodada em andamento mesmo se a tarefa cair no meio.
@@ -572,6 +575,7 @@ async fn dream_one(
         cursors_before,
         last_dream_before: ps.last_dream_at,
         deferred_before: ps.deferred.clone(),
+        swept: Vec::new(),
     };
     save_record(ctx.paths, &record)?;
 

@@ -1,11 +1,12 @@
 //! Rotas `/api/assistant/*` das telas: conversa, cartões, rodadas, configuração e notas. Só o dono; o
 //! convidado recebe 403 `assistant_owner_only`. O Aprovar de um cartão de ação é a aprovação da escrita: envia
 //! pela mesma admissão da `integration_call` (`mcp::integrations::admit_and_send`), sem outro pedido. O cartão de uma
-//! tool do Hangar (`mcp::HANGAR`) roda a tool como o Assistente.
+//! tool do Hangar (`mcp::HANGAR`) roda a tool como o Assistente. `/whatsapp` traz os números da semana do WhatsApp do
+//! agente, grava os contatos vigiados de cada número e tira alguém dos recusados.
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 
 use axum::Router;
 use axum::extract::{ConnectInfo, Request, State};
@@ -14,8 +15,8 @@ use axum::response::Response;
 use axum::routing::any;
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{
-    Card, CardBody, CardState, DismissReason, Integration, Opened, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, Round, RoundStatus, RoundTrigger,
-    Settings, Status,
+    Card, CardBody, CardState, DismissReason, Integration, Opened, IntegrationLogo, IntegrationState, MAX_ATTACHMENTS, MAX_MENTIONS, Round, RoundStatus,
+    RoundTrigger, SessionMention, Settings, Status, WatchMode, WatchedContact, WhatsappNumber,
 };
 use hangar_assistant::{Error, Next, Store, next_round, stamp};
 use hangar_integrations::{DiscoveredTool, IntegrationConfig, IntegrationStatus, Transport, brand_for, config_fingerprint};
@@ -47,10 +48,30 @@ pub fn matches(path: &str) -> bool {
 }
 
 pub fn router(st: Arc<AppState>, api: Router, tools: Arc<crate::mcp::tools::Tools>) -> Router {
+    let routes = Arc::new(Routes { st: st.clone(), api, tools });
+    st.assistant.set_cards(CardDesk(Arc::downgrade(&routes)));
     Router::new()
         .route("/api/assistant", any(route))
         .route("/api/assistant/{*rest}", any(route))
-        .with_state(Arc::new(Routes { st, api, tools }))
+        .with_state(routes)
+}
+
+/// O Aprovar e o Descartar das rotas para a decisão que chega por fora delas (a resposta do dono no WhatsApp do
+/// agente): o mesmo caminho, com as mesmas conferências. Fraco: o roteador é quem guarda as rotas.
+#[derive(Clone)]
+pub(crate) struct CardDesk(Weak<Routes>);
+
+impl CardDesk {
+    pub(crate) async fn approve(&self, id: &str) -> Result<Value, Error> {
+        let routes = self.0.upgrade().ok_or_else(Error::unavailable)?;
+        approve_detached(&routes, id.to_owned()).await
+    }
+
+    /// O "Agora não": só esconde, sem resolver a pendência nem entrar no "não sugira".
+    pub(crate) async fn dismiss(&self, id: &str) -> Result<Value, Error> {
+        let routes = self.0.upgrade().ok_or_else(Error::unavailable)?;
+        dismiss_card(&routes.st, id.to_owned(), DismissReason::Later, None).await
+    }
 }
 
 async fn route(State(routes): State<Arc<Routes>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
@@ -87,7 +108,11 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
         ("GET", []) => status(st).await,
         ("GET", ["messages"]) => {
             let tasks = st.scheduled_tasks.published();
-            with_store(st, move |store| messages(store, &query, tasks.as_deref().map(Vec::as_slice))).await
+            let (value, expired) = with_store(st, move |store| messages(store, &query, tasks.as_deref().map(Vec::as_slice))).await?;
+            if expired > 0 {
+                st.assistant.mark_changed();
+            }
+            Ok(value)
         }
         ("GET", ["slack", "channels"]) => slack_channels(routes).await,
         ("POST", ["messages"]) => {
@@ -99,12 +124,16 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
                 /// Nomes devolvidos por `POST /uploads`; só os que estão no cofre do Assistente.
                 #[serde(default)]
                 attachments: Vec<String>,
+                /// Sessões mencionadas com `@` pelo dono, com o alvo canônico delas.
+                #[serde(default)]
+                mentions: Vec<SessionMention>,
             }
             let post: Post = body(req).await?;
             check_attachments(st, &post.attachments).await?;
+            let mentions = normalize_mentions(st, post.mentions).await?;
             let message = with_store(st, move |store| {
                 active(store)?;
-                store.add_owner_message(&post.text, post.attachments, Utc::now())
+                store.add_owner_message_with_mentions(&post.text, post.attachments, mentions, Utc::now())
             })
             .await?;
             st.assistant.mark_changed();
@@ -115,7 +144,99 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             }
             Ok(json!(message))
         }
-        ("POST", ["cards", id, "hide"]) => change(st, id, CardState::Hidden).await,
+        ("POST", ["seen"]) => {
+            #[derive(Default, Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Seen {
+                #[serde(default)]
+                up_to_seq: Option<i64>,
+            }
+            let Seen { up_to_seq } = optional_body(req).await?;
+            let (seen_seq, open_cards, unseen_cards, expired) = with_store(st, move |store| {
+                let expired = store.expire_due_cards(Utc::now())?;
+                let seen_seq = store.mark_cards_seen(up_to_seq)?;
+                Ok((seen_seq, store.open_card_count()?, store.unseen_open_card_count()?, expired))
+            })
+            .await?;
+            if expired > 0 {
+                st.assistant.mark_changed();
+            } else {
+                st.assistant.mark_counts_changed();
+            }
+            Ok(json!({"seen_seq": seen_seq, "open_cards": open_cards, "unseen_cards": unseen_cards}))
+        }
+        ("GET", ["cards"]) => {
+            let state = form_urlencoded::parse(query.as_bytes())
+                .find(|(k, _)| k == "state")
+                .map(|(_, v)| v.into_owned());
+            if let Some(state) = state.as_deref().filter(|s| !s.is_empty() && *s != "open") {
+                return Err(Error::invalid(format!("filtro state='{state}' inválido; use state=open")));
+            }
+            let tasks = st.scheduled_tasks.published();
+            let (value, expired) = with_store(st, move |store| open_cards_list(store, tasks.as_deref().map(Vec::as_slice))).await?;
+            if expired > 0 {
+                st.assistant.mark_changed();
+            }
+            Ok(value)
+        }
+        ("POST", ["cards", "dismiss-batch"]) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct DismissBatch {
+                ids: Vec<String>,
+                #[serde(default)]
+                reason: Option<DismissReason>,
+                #[serde(default)]
+                dismissal: Option<String>,
+            }
+            let DismissBatch { ids, reason, dismissal } = body(req).await?;
+            let (dismissal, cards, open_cards, unseen_cards) = with_store(st, move |store| {
+                let (dismissal, cards) = store.dismiss_cards_batch(&ids, reason, dismissal.as_deref(), Utc::now())?;
+                Ok((dismissal, cards, store.open_card_count()?, store.unseen_open_card_count()?))
+            })
+            .await?;
+            st.assistant.mark_changed();
+            Ok(json!({"dismissal": dismissal, "cards": cards, "open_cards": open_cards, "unseen_cards": unseen_cards}))
+        }
+        ("POST", ["cards", "restore-batch"]) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct RestoreBatch {
+                ids: Vec<String>,
+                dismissal: String,
+            }
+            let RestoreBatch { ids, dismissal } = body(req).await?;
+            let (cards, open_cards, unseen_cards) = with_store(st, move |store| {
+                let cards = store.restore_cards_batch(&ids, &dismissal, Utc::now())?;
+                Ok((cards, store.open_card_count()?, store.unseen_open_card_count()?))
+            })
+            .await?;
+            st.assistant.mark_changed();
+            Ok(json!({"cards": cards, "open_cards": open_cards, "unseen_cards": unseen_cards}))
+        }
+        ("POST", ["cards", id, "hide"]) => {
+            #[derive(Default, Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Hide {
+                #[serde(default)]
+                dismissal: Option<String>,
+            }
+            let Hide { dismissal } = optional_body(req).await?;
+            let id = (*id).to_owned();
+            let result = with_store(st, move |store| store.hide_card(&id, dismissal.as_deref(), Utc::now())).await;
+            match result {
+                Ok(card) => {
+                    st.assistant.mark_changed();
+                    Ok(json!(card))
+                }
+                Err(err) => {
+                    if err.code == "assistant_card_expired" {
+                        st.assistant.mark_changed();
+                    }
+                    Err(err)
+                }
+            }
+        }
         ("POST", ["cards", id, "start"]) => {
             // Corpo opcional: cliente antigo inicia sem dizer a sessão.
             #[derive(Default, Deserialize)]
@@ -143,10 +264,7 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
                 dismissal: Option<String>,
             }
             let Dismiss { reason, dismissal } = body(req).await?;
-            let id = (*id).to_owned();
-            let card = with_store(st, move |store| store.dismiss_card(&id, reason, dismissal.as_deref(), Utc::now())).await?;
-            st.assistant.mark_changed();
-            Ok(json!(card))
+            dismiss_card(st, (*id).to_owned(), reason, dismissal).await
         }
         ("POST", ["cards", id, "restore"]) => {
             #[derive(Deserialize)]
@@ -157,9 +275,19 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             }
             let Restore { dismissal } = body(req).await?;
             let id = (*id).to_owned();
-            let card = with_store(st, move |store| store.restore_card(&id, &dismissal, Utc::now())).await?;
-            st.assistant.mark_changed();
-            Ok(json!(card))
+            let result = with_store(st, move |store| store.restore_card(&id, &dismissal, Utc::now())).await;
+            match result {
+                Ok(card) => {
+                    st.assistant.mark_changed();
+                    Ok(json!(card))
+                }
+                Err(err) => {
+                    if err.code == "assistant_card_expired" {
+                        st.assistant.mark_changed();
+                    }
+                    Err(err)
+                }
+            }
         }
         ("POST", ["cards", id, "send"]) => {
             #[derive(Deserialize)]
@@ -172,10 +300,7 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             let id = (*id).to_owned();
             detached(routes, id.clone(), move |routes| async move { send_card(&routes, &id, &session).await }).await
         }
-        ("POST", ["cards", id, "approve"]) => {
-            let id = (*id).to_owned();
-            detached(routes, id.clone(), move |routes| async move { approve(&routes, &id).await }).await
-        }
+        ("POST", ["cards", id, "approve"]) => approve_detached(routes, (*id).to_owned()).await,
         ("POST", ["cards", id, "edit"]) => {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
@@ -228,6 +353,52 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             .await?;
             st.assistant.mark_pendings_changed();
             Ok(json!(pending))
+        }
+        ("GET", ["whatsapp"]) => with_store(st, |store| store.whatsapp_overview(Utc::now())).await.map(|overview| json!(overview)),
+        ("PUT", ["whatsapp", "watched"]) => {
+            // O número do topo vale para todos: o do contato é opcional e, vindo, tem de ser o mesmo.
+            #[derive(Deserialize)]
+            struct Contact {
+                #[serde(default)]
+                number: Option<WhatsappNumber>,
+                jid: String,
+                #[serde(default)]
+                name: String,
+                mode: WatchMode,
+            }
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Watched {
+                number: WhatsappNumber,
+                contacts: Vec<Contact>,
+            }
+            let Watched { number, contacts } = body(req).await?;
+            if contacts.iter().any(|contact| contact.number.is_some_and(|own| own != number)) {
+                return Err(Error::invalid("Os contatos vigiados vão no número do pedido."));
+            }
+            let contacts: Vec<WatchedContact> =
+                contacts.into_iter().map(|contact| WatchedContact { number, jid: contact.jid, name: contact.name, mode: contact.mode }).collect();
+            let overview = with_store(st, move |store| {
+                let now = Utc::now();
+                store.set_watched_contacts(number, contacts, now)?;
+                store.whatsapp_overview(now)
+            })
+            .await?;
+            Ok(json!(overview))
+        }
+        ("POST", ["whatsapp", "unignore"]) => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Unignore {
+                jid: String,
+            }
+            let Unignore { jid } = body(req).await?;
+            let overview = with_store(st, move |store| {
+                store.unignore_contact(&jid)?;
+                store.whatsapp_overview(Utc::now())
+            })
+            .await?;
+            Ok(json!(overview))
         }
         ("GET", ["rounds", id]) => {
             let id = (*id).to_owned();
@@ -283,6 +454,18 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
         }
         _ => Err(Error::new(404, "not_found", "rota do Assistente desconhecida")),
     }
+}
+
+/// O Descartar de um cartão: o da tela e o "2 <código>" do dono no WhatsApp do agente.
+async fn dismiss_card(st: &Arc<AppState>, id: String, reason: DismissReason, dismissal: Option<String>) -> Result<Value, Error> {
+    let card = with_store(st, move |store| store.dismiss_card(&id, reason, dismissal.as_deref(), Utc::now())).await?;
+    st.assistant.mark_changed();
+    Ok(json!(card))
+}
+
+/// O Aprovar de um cartão: o da tela e o "1 <código>" do dono no WhatsApp do agente.
+async fn approve_detached(routes: &Arc<Routes>, id: String) -> Result<Value, Error> {
+    detached(routes, id.clone(), move |routes| async move { approve(&routes, &id).await }).await
 }
 
 /// O `GET /api/assistant`, também a resposta do `PUT /beta`.
@@ -370,8 +553,8 @@ const SLACK_CHANNEL_PAGES: usize = 20;
 /// Canais por página: a resposta da integração é cortada em 64 KiB, e um JSON cortado não se lê.
 const SLACK_CHANNEL_PAGE_SIZE: u64 = 300;
 
-/// Os canais do Slack que o dono pode marcar para o Assistente acompanhar, pela integração do Slack que ele usa: sem
-/// arquivados, por nome. Sem Slack ligado, 404 `assistant_slack_missing`; a leitura que falha, 503 com o motivo.
+/// Os canais do Slack que o dono pode marcar para o Assistente acompanhar, pela integração do Slack que ele usa: só os
+/// canais em que ele está, sem arquivados, por nome. Sem Slack ligado, 404 `assistant_slack_missing`; a leitura que falha, 503 com o motivo.
 async fn slack_channels(routes: &Routes) -> Result<Value, Error> {
     let st = &*routes.st;
     let excluded = {
@@ -402,13 +585,7 @@ async fn slack_channels(routes: &Routes) -> Result<Value, Error> {
         let Some(listed) = page["channels"].as_array() else {
             return Err(Error::new(503, "assistant_slack_unreadable", "o Slack respondeu fora do formato: sem a lista de canais"));
         };
-        let mut unreadable = 0usize;
-        for channel in listed.iter().filter(|channel| channel["is_archived"] != true) {
-            match serde_json::from_value(channel.clone()) {
-                Ok(channel) => channels.push(channel),
-                Err(_) => unreadable += 1,
-            }
-        }
+        let unreadable = listed_channels(listed, &mut channels);
         if unreadable > 0 {
             tracing::warn!(code = "assistant_slack_channel_unreadable", count = unreadable, "canais do Slack sem id ou nome ficaram fora da lista");
         }
@@ -425,6 +602,18 @@ async fn slack_channels(routes: &Routes) -> Result<Value, Error> {
         tracing::warn!(code = "assistant_watched_rename_failed", detail = ?error.detail, "nome novo dos canais acompanhados não gravou");
     }
     Ok(json!({"integration": config.id, "channels": channels, "complete": cursor.is_none()}))
+}
+
+fn listed_channels(listed: &[Value], channels: &mut Vec<hangar_api::assistant::SlackChannel>) -> usize {
+    let mut unreadable = 0usize;
+    // Só o falso explícito sai: integração de Slack que não manda `is_member` não pode esvaziar a lista.
+    for channel in listed.iter().filter(|channel| channel["is_archived"] != true && channel["is_member"] != false) {
+        match hangar_api::assistant::SlackChannel::deserialize(channel) {
+            Ok(channel) => channels.push(channel),
+            Err(_) => unreadable += 1,
+        }
+    }
+    unreadable
 }
 
 /// Uma página de `list_channels` lida do texto que a chamada devolve, que vem com o aviso de conteúdo externo na frente.
@@ -477,7 +666,35 @@ async fn integrations(st: &AppState) -> Vec<Integration> {
     out
 }
 
-fn messages(store: &Store, query: &str, tasks: Option<&[hangar_scheduled_tasks::Task]>) -> Result<Value, Error> {
+fn refresh_hangar_preview(card: &mut Card, tasks: Option<&[hangar_scheduled_tasks::Task]>) {
+    if card.state != CardState::Open {
+        return;
+    }
+    if let CardBody::Action { integration, tool, preview, arguments, .. } = &mut card.body
+        && integration == super::mcp::HANGAR
+    {
+        let current = super::mcp::current_task_name(tasks, tool, arguments);
+        match hangar_assistant::proposal_preview(tool, arguments, current.as_deref()) {
+            Some(text) => *preview = text,
+            // Fica a prévia crua (os clientes a mostram como código); o registro diz qual ferramenta ficou sem frase.
+            None => tracing::info!(code = "assistant_hangar_preview_raw", tool = %tool, card = %card.id, "cartão do Hangar sem frase na prévia"),
+        }
+    }
+}
+
+fn open_cards_list(store: &Store, tasks: Option<&[hangar_scheduled_tasks::Task]>) -> Result<(Value, usize), Error> {
+    let now = Utc::now();
+    let expired = store.expire_due_cards(now)?;
+    let mut items = store.open_card_items(now)?;
+    for item in &mut items {
+        refresh_hangar_preview(&mut item.card, tasks);
+    }
+    let open_cards = items.len();
+    let unseen_cards = store.unseen_open_card_count()?;
+    Ok((json!({"cards": items, "open_cards": open_cards, "unseen_cards": unseen_cards}), expired))
+}
+
+fn messages(store: &Store, query: &str, tasks: Option<&[hangar_scheduled_tasks::Task]>) -> Result<(Value, usize), Error> {
     let (mut before, mut after, mut limit) = (None, None, PAGE);
     for (key, value) in form_urlencoded::parse(query.as_bytes()) {
         match key.as_ref() {
@@ -487,27 +704,23 @@ fn messages(store: &Store, query: &str, tasks: Option<&[hangar_scheduled_tasks::
             _ => {}
         }
     }
+    if before.is_some() && after.is_some() {
+        return Err(Error::invalid("use before ou after, não os dois"));
+    }
+    let expired = store.expire_due_cards(Utc::now())?;
     let mut messages = match (before, after) {
-        (Some(_), Some(_)) => return Err(Error::invalid("use before ou after, não os dois")),
         (None, Some(after)) => store.messages_after(&after, limit)?,
         (before, None) => store.messages(before.as_deref(), limit)?,
+        (Some(_), Some(_)) => unreachable!(),
     };
     // O cartão de ação do Hangar gravado antes da prévia em frase traz os argumentos crus: a frase vem na leitura. Só o
     // aberto: o já resolvido guarda a prévia que o dono viu, e a tarefa dele pode nem existir mais.
-    for card in messages.iter_mut().filter_map(|message| message.card.as_mut()).filter(|card| card.state == CardState::Open) {
-        if let CardBody::Action { integration, tool, preview, arguments, .. } = &mut card.body
-            && integration == super::mcp::HANGAR {
-            let current = super::mcp::current_task_name(tasks, tool, arguments);
-            match hangar_assistant::proposal_preview(tool, arguments, current.as_deref()) {
-                Some(text) => *preview = text,
-                // Fica a prévia crua (os clientes a mostram como código); o registro diz qual ferramenta ficou sem frase.
-                None => tracing::info!(code = "assistant_hangar_preview_raw", tool = %tool, card = %card.id, "cartão do Hangar sem frase na prévia"),
-            }
-        }
+    for card in messages.iter_mut().filter_map(|message| message.card.as_mut()) {
+        refresh_hangar_preview(card, tasks);
     }
     let cited: Vec<String> = messages.iter().flat_map(|message| message.pendings.iter().cloned()).collect();
     let pendings = store.pendings(&cited, Utc::now())?;
-    Ok(json!({"messages": messages, "pendings": pendings}))
+    Ok((json!({"messages": messages, "pendings": pendings}), expired))
 }
 
 /// `GET /pendings?ids=a,b`: as destes ids, no estado de agora (o id que não existe fica de fora).
@@ -542,13 +755,6 @@ fn snooze_until(until: SnoozeFor, now: DateTime<Utc>, zone: &chrono_tz::Tz) -> D
     }
 }
 
-async fn change(st: &Arc<AppState>, id: &str, next: CardState) -> Result<Value, Error> {
-    let id = id.to_owned();
-    let card = with_store(st, move |store| store.set_card_state(&id, next, None)).await?;
-    st.assistant.mark_changed();
-    Ok(json!(card))
-}
-
 /// As conferências que não enviam nada vêm antes de aprovar: a falha nelas dá 409 `assistant_card_stale` (a
 /// integração não aceita mais a ação como foi proposta) ou 503 `assistant_unavailable` (registro ilegível,
 /// autenticação local ou descoberta das ferramentas), e o cartão continua aberto para outro clique. Depois o cartão
@@ -556,11 +762,28 @@ async fn change(st: &Arc<AppState>, id: &str, next: CardState) -> Result<Value, 
 /// `uncertain`; a configuração que muda entre a conferência e o envio dá `failed` e 409 `assistant_card_stale`.
 async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
     let id = id.to_owned();
-    let card = {
+    let (card, expired) = {
         let id = id.clone();
-        with_store(&routes.st, move |store| store.card(&id)).await?
+        with_store(&routes.st, move |store| {
+            let expired = store.expire_due_cards(Utc::now())?;
+            Ok((store.card(&id)?, expired))
+        })
+        .await?
     };
-    // A conferência pode ir à rede: cartão já usado responde antes dela, como o `set_card_state` responderia.
+    if expired > 0 {
+        routes.st.assistant.mark_changed();
+    }
+    // A conferência pode ir à rede: cartão já usado, vencido ou substituído responde antes dela.
+    if card.is_expired() {
+        return Err(Error::new(409, "assistant_card_expired", "Este cartão venceu sem aprovação."));
+    }
+    if card.is_superseded() {
+        return Err(Error::new(
+            409,
+            "assistant_card_superseded",
+            "Este cartão já foi substituído por outro mais recente ou concluído por outro caminho.",
+        ));
+    }
     if card.state != CardState::Open {
         return Err(Error::new(409, "assistant_card_not_open", "Este cartão já foi usado ou escondido."));
     }
@@ -574,7 +797,15 @@ async fn approve(routes: &Routes, id: &str) -> Result<Value, Error> {
         return approve_hangar(routes, id, tool, arguments).await;
     }
     let (config, tool, fingerprint) = admission(&routes.st, &routes.api, &integration, &tool, &proposed).await?;
-    let card = with_store(&routes.st, move |store| store.set_card_state(&id, CardState::Approved, None)).await?;
+    let card = match with_store(&routes.st, move |store| store.set_card_state_at(&id, CardState::Approved, None, Utc::now())).await {
+        Ok(card) => card,
+        Err(err) => {
+            if err.code == "assistant_card_expired" {
+                routes.st.assistant.mark_changed();
+            }
+            return Err(err);
+        }
+    };
     routes.st.assistant.mark_changed();
     let (st, api) = (routes.st.clone(), routes.api.clone());
     let approved = card.clone();
@@ -684,7 +915,15 @@ async fn send_card(routes: &Routes, id: &str, session: &str) -> Result<Value, Er
 
 /// Roda a tool do Hangar do cartão como o Assistente. A recusa dela termina o cartão em `failed` com o motivo.
 async fn approve_hangar(routes: &Routes, id: String, tool: String, arguments: Value) -> Result<Value, Error> {
-    let card = with_store(&routes.st, move |store| store.set_card_state(&id, CardState::Approved, None)).await?;
+    let card = match with_store(&routes.st, move |store| store.set_card_state_at(&id, CardState::Approved, None, Utc::now())).await {
+        Ok(card) => card,
+        Err(err) => {
+            if err.code == "assistant_card_expired" {
+                routes.st.assistant.mark_changed();
+            }
+            return Err(err);
+        }
+    };
     routes.st.assistant.mark_changed();
     let Value::Object(raw) = arguments else {
         let card = finish_card(&routes.st, &card, CardState::Failed, Some("argumentos inválidos".into())).await;
@@ -692,6 +931,15 @@ async fn approve_hangar(routes: &Routes, id: String, tool: String, arguments: Va
     };
     if super::help::is_help(&tool) {
         return Ok(json!(run_help(routes, card, tool, raw).await));
+    }
+    if tool == "assistant_memory_save" {
+        return Ok(json!(run_memory_save(routes, card, raw).await));
+    }
+    if tool == hangar_assistant::zap::ZAP_REPLY {
+        return Ok(json!(run_zap_reply(routes, card, raw).await));
+    }
+    if tool == hangar_assistant::zap::NEWCOMER {
+        return Ok(json!(run_zap_allow(routes, card, raw).await));
     }
     let dropped = "A ação caiu no meio. Confira no Hangar antes de repetir.";
     Ok(json!(run_approved(routes, card, tool, raw, "a tool recusou", dropped).await))
@@ -734,6 +982,110 @@ async fn run_help(routes: &Routes, approved: Card, tool: String, raw: serde_json
         Err(error) => {
             tracing::warn!(code = "assistant_send_failed", card = %approved.id, %error, "o cartão do Help caiu no meio");
             let reason = "O pedido ao Help caiu no meio. Confira no Help antes de repetir.".to_owned();
+            finish_card(&routes.st, &approved, CardState::Uncertain, Some(reason)).await.unwrap_or_else(|card| card)
+        }
+    }
+}
+
+/// A pessoa nova que o dono aprovou entra na lista do número de agente (`/conta` do zap): só o `jid` do cartão, que é
+/// quem escreveu.
+async fn run_zap_allow(routes: &Routes, approved: Card, raw: serde_json::Map<String, Value>) -> Card {
+    let jid = raw.get("jid").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let dropped = "A gravação da lista caiu no meio. Confira em Configurações › WhatsApp antes de repetir.";
+    run_zap_card(routes, approved, "a lista do WhatsApp do agente caiu no meio", dropped, move |bridge, _| async move {
+        bridge.allow_contact(&jid).await
+    })
+    .await
+}
+
+/// A resposta do WhatsApp do agente que o dono aprovou sai pelo número de agente. O que pode ter saído fica incerto, e o
+/// cartão não oferece mandar de novo.
+async fn run_zap_reply(routes: &Routes, approved: Card, raw: serde_json::Map<String, Value>) -> Card {
+    let dropped = "O envio caiu no meio. Confira no WhatsApp antes de repetir.";
+    run_zap_card(routes, approved, "a resposta do WhatsApp do agente caiu no meio", dropped, move |bridge, card| async move {
+        bridge.send_approved(&card, &Value::Object(raw)).await
+    })
+    .await
+}
+
+/// Roda `op` com a ponte do zap e fecha o cartão pelo desfecho: o que pode ter saído fica incerto.
+async fn run_zap_card<F, Fut>(routes: &Routes, approved: Card, dropped_log: &'static str, dropped: &str, op: F) -> Card
+where
+    F: FnOnce(Arc<super::zap::ZapBridge>, String) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), super::zap::ReplyFailure>> + Send + 'static,
+{
+    let (st, card) = (routes.st.clone(), approved.clone());
+    let ran = tokio::spawn(async move {
+        let done = match st.assistant.zap() {
+            Some(bridge) => op(bridge, card.id.clone()).await,
+            None => Err(super::zap::ReplyFailure::NotSent(super::zap::ZAP_OFF.to_owned())),
+        };
+        let (state, reason) = match done {
+            Ok(()) => (CardState::Sent, None),
+            Err(failure) => (if failure.uncertain() { CardState::Uncertain } else { CardState::Failed }, Some(failure.reason().to_owned())),
+        };
+        finish_card(&st, &card, state, reason).await
+    })
+    .await;
+    match ran {
+        Ok(Ok(card) | Err(card)) => card,
+        Err(error) => {
+            tracing::warn!(code = "assistant_send_failed", card = %approved.id, %error, "{dropped_log}");
+            finish_card(&routes.st, &approved, CardState::Uncertain, Some(dropped.to_owned())).await.unwrap_or_else(|card| card)
+        }
+    }
+}
+
+/// Grava na Memória do Hangar a nota aprovada em cartão (`assistant_memory_save`) e registra a linha na conversa.
+async fn run_memory_save(routes: &Routes, approved: Card, raw: serde_json::Map<String, Value>) -> Card {
+    let (st, card) = (routes.st.clone(), approved.clone());
+    let ran = tokio::spawn(async move {
+        let title = raw.get("title").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let body = raw.get("body").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let layer_str = raw.get("layer").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+        let layer = match layer_str {
+            None | Some("pessoal") => Ok(hangar_memory::layer::Layer::Personal),
+            Some("conhecimento") => Ok(hangar_memory::layer::Layer::Knowledge),
+            Some(other) => Err(format!("camada '{other}' inválida")),
+        };
+        let (Some(title), Some(body), Ok(which)) = (title, body, layer) else {
+            return finish_card(&st, &card, CardState::Failed, Some("argumentos inválidos para salvar na Memória".into())).await;
+        };
+        let layer_name = if which == hangar_memory::layer::Layer::Knowledge { "conhecimento" } else { "pessoal" };
+        let call = hangar_api::assistant::RoundCall {
+            tool: "assistant_memory_save".to_owned(),
+            arguments: json!({"title": title, "layer": layer_name}),
+            failed: false,
+            unread: false,
+            file: None,
+        };
+        match super::memory::save_in_layer(st.hangar_dir.clone(), which, title, body).await {
+            Ok(saved) => {
+                if saved.get("unchanged").and_then(Value::as_bool) != Some(true)
+                    && let Some(done) = hangar_assistant::done_action(&call, Some(&saved), None)
+                {
+                    if let Err(error) = with_store(&st, move |store| store.add_done(None, done, Utc::now())).await {
+                        tracing::warn!(code = "assistant_action_note_unsaved", card = %card.id, %error, "a nota salva na Memória ficou sem linha na conversa");
+                    }
+                    st.assistant.mark_changed();
+                }
+                finish_card(&st, &card, CardState::Sent, None).await
+            }
+            Err(error) => {
+                if let Some(done) = hangar_assistant::done_action(&call, None, Some(&error)) {
+                    let _ = with_store(&st, move |store| store.add_done(None, done, Utc::now())).await;
+                    st.assistant.mark_changed();
+                }
+                finish_card(&st, &card, CardState::Failed, Some(error)).await
+            }
+        }
+    })
+    .await;
+    match ran {
+        Ok(Ok(card) | Err(card)) => card,
+        Err(error) => {
+            tracing::warn!(code = "assistant_send_failed", card = %approved.id, %error, "o cartão de Memória caiu no meio");
+            let reason = "A gravação na Memória caiu no meio. Confira na Memória antes de repetir.".to_owned();
             finish_card(&routes.st, &approved, CardState::Uncertain, Some(reason)).await.unwrap_or_else(|card| card)
         }
     }
@@ -891,6 +1243,27 @@ fn active(store: &Store) -> Result<(), Error> {
     }
 }
 
+/// Normaliza o `target` de cada menção de sessão contra a frota desta máquina (`nome` local ou `<peer_id>::<nome>`).
+/// Não exige que a sessão ainda esteja viva no instante do POST: se acabou de fechar, o Assistente vê o alvo exato e avisa.
+async fn normalize_mentions(st: &Arc<AppState>, mentions: Vec<SessionMention>) -> Result<Vec<SessionMention>, Error> {
+    if mentions.len() > MAX_MENTIONS {
+        return Err(Error::invalid(format!("A mensagem leva até {MAX_MENTIONS} menções de sessão.")));
+    }
+    let mut out = Vec::with_capacity(mentions.len());
+    for mut mention in mentions {
+        let target = super::suggest::session_target(st, &mention.target).await.map_err(Error::invalid)?;
+        let (machine, name) = match target.split_once("::") {
+            Some((peer, name)) => (Some(peer.to_owned()), name.to_owned()),
+            None => (mention.machine.take(), target.clone()),
+        };
+        mention.target = target;
+        mention.machine = machine;
+        mention.name = name;
+        out.push(mention);
+    }
+    Ok(out)
+}
+
 /// `POST /api/assistant/uploads` (o arquivo cru no corpo, o nome em `X-Filename` ou `?name=`) e
 /// `GET|HEAD /api/assistant/uploads/{nome}` (`?w=` miniatura, `?download=1`). O cofre, o teto, o nome publicado e a
 /// poda são os do anexo de sessão; o anexo do Assistente não tem sessão, por isso a rota é outra.
@@ -996,6 +1369,22 @@ mod tests {
         let cut = hangar_integrations::wrap_external_result("slack-1", &"x".repeat(hangar_integrations::MAX_RESPONSE_BYTES + 1));
         assert_eq!(slack_page("slack-1", &cut).map_err(|e| e.code), Err("assistant_slack_unreadable"), "página cortada é falha");
         assert!(slack_page("slack-1", &hangar_integrations::wrap_external_result("slack-1", "{}")).is_err(), "sem channels é falha");
+    }
+
+    #[test]
+    fn the_channel_list_keeps_only_the_channels_the_owner_is_in() {
+        let listed = [
+            json!({"id": "C1", "name": "geral", "is_private": false, "is_member": true, "num_members": 40}),
+            json!({"id": "C2", "name": "alheio", "is_private": false, "is_member": false}),
+            json!({"id": "C3", "name": "antigo", "is_private": false, "is_member": true, "is_archived": true}),
+            json!({"id": "G4", "name": "lideres", "is_private": true}),
+            json!({"id": "C5", "is_member": true}),
+        ];
+        let mut channels = Vec::new();
+        let unreadable = listed_channels(&listed, &mut channels);
+        let ids: Vec<&str> = channels.iter().map(|channel| channel.id.as_str()).collect();
+        assert_eq!(ids, ["C1", "G4"], "fora: canal em que ele não está e arquivado; privado sem o campo fica");
+        assert_eq!(unreadable, 1);
     }
 
     #[test]

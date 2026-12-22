@@ -457,6 +457,8 @@ fn base_letters(c: char) -> &'static str {
     }
 }
 
+const NAME_RETRIES: usize = 5;
+
 /// Nome único: limpo como no backend e, se já existir, com `-2`, `-3`…
 pub(super) fn unique_name(base: &str, taken: &HashSet<String>) -> String {
     let clean = Some(sanitize(base)).filter(|s| !s.is_empty()).unwrap_or_else(|| "sessao".into());
@@ -1661,6 +1663,10 @@ impl NewSession {
         }
         // Nome digitado diferente do da reserva: o servidor a descartaria, então ela fica para a próxima.
         let adopting_inflight = inflight_client.is_some() && default_name && baton.is_none();
+        let auto_name = default_name && named.is_none() && !adopting_inflight;
+        let branch_follows_name = self.new_branch && typed_empty && baton.is_none();
+        let listed: HashSet<String> = self.sessions.ok().map(|list| list.iter().map(|s| s.name.clone()).collect()).unwrap_or_default();
+        let name_base = if self.compact { name.clone() } else { self.picked.as_deref().map(basename).unwrap_or_default().to_owned() };
         if let Some((id, _)) = reserve.as_ref().filter(|_| named.is_some()) {
             body["prewarm"] = json!(id);
         } else if adopting_inflight && let Some(client) = inflight_client {
@@ -1684,12 +1690,14 @@ impl NewSession {
         self.request(cx, move |api, send| Box::pin(async move {
             // Onde a sessão nasce: lá ficam o nome livre, a etapa da criação, a lista e a primeira mensagem.
             let born = there.unwrap_or_else(|| api.clone());
+            let mut taken = listed;
             if first.is_some() && named.is_none() && !adopting_inflight {
                 let sessions = match born.sessions().await {
                     Ok(sessions) => sessions,
                     Err(error) => { send(CreateReply::Created(seq, Err(Hangar::fetch_failure(&error)))).await; return; }
                 };
-                name = unique_name(&name, &sessions.into_iter().map(|session| session.name).collect());
+                taken = sessions.into_iter().map(|session| session.name).collect();
+                name = unique_name(&name, &taken);
                 body["name"] = json!(name);
                 if branch_is_name {
                     body["branch"] = json!(name);
@@ -1719,7 +1727,22 @@ impl NewSession {
                 None => {
                     // Noutra máquina a criação pode clonar o repositório lá: o prazo é o do pior caso (`hangar-send` CREATE_TIMEOUT).
                     let wait = if body.get("machine").and_then(|m| m.as_str()).is_some_and(|s| !s.is_empty()) { 900 } else { 120 };
-                    let result = api.server_send(reqwest::Method::POST, &["sessions"], Some(body), wait).await;
+                    // O servidor confere o que a lista não mostra (sobra de sessão fechada, terminal sem linha): o nome que o
+                    // app escolheu passa ao seguinte, como no celular.
+                    let mut retries = if auto_name { NAME_RETRIES } else { 0 };
+                    let result = loop {
+                        let result = api.server_send(reqwest::Method::POST, &["sessions"], Some(body.clone()), wait).await;
+                        if retries == 0 || !result.as_ref().is_err_and(|error| error.code.as_deref() == Some("erro_nome_em_uso")) { break result; }
+                        retries -= 1;
+                        taken.insert(name.clone());
+                        name = unique_name(&name_base, &taken);
+                        body["name"] = json!(name);
+                        if branch_follows_name {
+                            let branch = branch_from_name(&name);
+                            body["branch"] = json!(branch);
+                            requested_branch = Some(branch);
+                        }
+                    };
                     poll.abort();
                     // Na adoção em voo o nome é o da reserva, que o cliente não sabe: achar pelo nome local pegaria outra sessão.
                     opened(&born, result, &name, &cwd, requested_branch.as_deref(), !adopting_inflight).await

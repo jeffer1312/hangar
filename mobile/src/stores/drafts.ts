@@ -140,6 +140,24 @@ export const writeRecoverableDraft = (serverId: string, name: string, value: Con
   writeAt(recoverableKeyOf(serverId, name), value);
 export const clearRecoverableDraft = (serverId: string, name: string) => clearAt(recoverableKeyOf(serverId, name));
 
+export const mergeAttachments = (a: readonly DraftAttachment[], b: readonly DraftAttachment[]) =>
+  [...a, ...b.filter((x) => !a.some((y) => y.uri === x.uri))];
+export const mergeRecordings = (a: ConversationDraft['recordings'] = [], b: ConversationDraft['recordings'] = []) =>
+  [...a, ...b.filter((recording) => !a.some((existing) => existing.id === recording.id))];
+export const joinDrafts = (before: string, after: string) => (before.trim() && after.trim() ? `${before}\n${after}` : before.trim() ? before : after);
+
+// Guarda o antigo antes de a sessão recriada gravar; um pendente de outra recriação é somado, nunca trocado.
+export function keepRecoverable(serverId: string, name: string, old: ConversationDraft): ConversationDraft {
+  const pending = readRecoverableDraft(serverId, name);
+  // Sem transcript, duas sessões podem ter a mesma revisão: só a vida separa o pendente desta do da outra.
+  if (pending && pending.transcript === old.transcript && pending.revision === old.revision
+    && (old.transcript !== null || sameLifeOwner(pending.life, old.life))) return pending;
+  const value = pending ? { ...old, text: joinDrafts(pending.text, old.text), attachments: mergeAttachments(pending.attachments, old.attachments),
+    recordings: mergeRecordings(pending.recordings, old.recordings) } : old;
+  writeRecoverableDraft(serverId, name, value);
+  return value;
+}
+
 function readAt(key: string): ConversationDraft | null {
   let raw: string | undefined;
   try { raw = prefs.getString(key); } catch {

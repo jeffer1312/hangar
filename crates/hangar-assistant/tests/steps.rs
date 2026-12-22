@@ -455,3 +455,24 @@ fn a_slack_attachment_is_a_slack_read_not_whatsapp() {
     let other = call("assistant_media", json!({"integration": "notion", "file_id": "F1"}));
     assert_eq!(steps(&[other], &[]), vec![line(RoundStepApp::Other, "Anexos em Notion", None)], "fora do Slack, o nome da integração");
 }
+
+#[test]
+fn journal_read_key_keeps_distinct_ids_and_queries_separate() {
+    let calls = vec![
+        failed("assistant_journal_read", json!({"id": "j-a"})),
+        call("assistant_journal_read", json!({"id": "j-b"})),
+    ];
+    assert_eq!(steps(&calls, &[]), vec![
+        line(RoundStepApp::Hangar, "Diário do Assistente", None),
+        line(RoundStepApp::Hangar, "Diário do Assistente", Some("não conseguiu ler")),
+    ], "ler j-b não apaga a falha ao ler j-a");
+
+    let retried = vec![
+        failed("assistant_journal_read", json!({"id": "j-a"})),
+        call("assistant_journal_read", json!({"id": "j-a"})),
+    ];
+    assert_eq!(steps(&retried, &[]), vec![line(RoundStepApp::Hangar, "Diário do Assistente", None)], "repetir j-a limpa a falha");
+
+    let names = HashMap::new();
+    assert_eq!(reading_source(&calls[1], &names).as_deref(), Some("seu diário"));
+}

@@ -50,6 +50,15 @@ pub(crate) struct Closed { pub body: Value }
 /// O fechamento inteiro pelo nome, depois das conferências de quem pede: também o da mudança de máquina.
 /// `line`: a linha do diário de quem pediu, gravada quando a sessão fecha. Falha vai ao diário com o código.
 pub(crate) async fn close_session(st: &Arc<AppState>, name: &str, owner: bool, line: Option<Value>) -> Result<Closed, crate::runtime::protocol::RuntimeError> {
+    close_session_guarded(st, name, owner, line, None).await
+}
+
+/// Conferência de quem fecha em nome do dono: roda antes de agir e de novo com o nome reservado; `false` desiste.
+pub(crate) type CloseGuard<'a> = &'a (dyn Fn() -> futures_util::future::BoxFuture<'static, bool> + Send + Sync);
+
+pub(crate) async fn close_session_guarded(st: &Arc<AppState>, name: &str, owner: bool, line: Option<Value>, guard: Option<CloseGuard<'_>>)
+    -> Result<Closed, crate::runtime::protocol::RuntimeError> {
+    let refused = || crate::runtime::protocol::RuntimeError::new("close_guard_refused", "a sessão mudou antes do fechamento; nada foi encerrado");
     let failed = |error: crate::runtime::protocol::RuntimeError| {
         st.diag.report("rust.close_failed", name, &error.code, "o fechamento da sessão falhou");
         error
@@ -62,6 +71,8 @@ pub(crate) async fn close_session(st: &Arc<AppState>, name: &str, owner: bool, l
     let (children, unchecked) = children_to_stop(st, name, owner).await;
     // A chave antes do kill (depois dele o pane não a diz mais); os arquivos do cofre saem só no sucesso.
     let vault_files = crate::vault::files::before_close(st, name).await;
+    // Pi/omp/Kimi fecham pelo ator, sem a reserva do nome: a conferência fica colada nele.
+    if let Some(guard) = guard && !guard().await { return Err(refused()); }
     if let Some(closed) = runtime.close_other(name).await {
         match closed {
             Ok(body) => {
@@ -83,6 +94,7 @@ pub(crate) async fn close_session(st: &Arc<AppState>, name: &str, owner: bool, l
     runtime.wait_watcher().await.map_err(failed)?;
     // O nome e a porta de entrada antes de qualquer encerramento: abertura e escrita do mesmo nome esperam.
     let closing = runtime.begin_close(st.list.env().dirs.as_ref().map(|dirs| dirs.home.clone()), name).await.map_err(failed)?;
+    if let Some(guard) = guard && !guard().await { drop(closing); return Err(refused()); }
     // Claude aberto aqui (com ou sem terminal) também fecha aqui: só matar pelo nome deixava a entrada da
     // vida morta presa ao nome, e a próxima sessão com ele herdava a conversa dela.
     let closed = match runtime.kill_codex_terminal(name).await {

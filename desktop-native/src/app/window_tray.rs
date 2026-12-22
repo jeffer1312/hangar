@@ -228,9 +228,22 @@ impl Hangar {
         {
             let tx = self.tx.clone();
             let connection = self.connection;
+            let address = self.address.read(cx).value().to_string();
+            let token = self.active_token.clone();
+            let invite = self.active_invite();
             self.list_task = Some(self.runtime.spawn(async move {
                 api::route::ensure(&api).await;
                 let result = api.sessions().await;
+                if let Err(error) = &result
+                    && let Some((fresh_token, sessions)) = try_local_token_recovery(&api, &address, &token, invite, error, setup::local_install_token).await
+                {
+                    let _ = tx.send(Envelope {
+                        connection,
+                        selection: None,
+                        payload: Payload::LocalTokenRecovered { address, token: fresh_token, sessions },
+                    }).await;
+                    return;
+                }
                 let fatal = result.as_ref().err().is_some_and(|e| matches!(e.status, Some(401 | 403 | 410)));
                 if tx.send(Envelope { connection, selection: None, payload: Payload::Sessions(result) }).await.is_err() || fatal { return; }
                 forward_stream(api, None, connection, None, tx).await;
@@ -239,7 +252,8 @@ impl Hangar {
         if std::mem::take(&mut self.window_tray.remote_paused) {
             self.start_remote_lists(cx);
         }
-        if std::mem::take(&mut self.window_tray.list_dirty) {
+        let had_list_dirty = std::mem::take(&mut self.window_tray.list_dirty);
+        if had_list_dirty {
             let list = self.sessions.clone();
             let mut gone = std::mem::take(&mut self.window_tray.closed_sessions);
             let had_closed = !gone.is_empty();
@@ -276,8 +290,9 @@ impl Hangar {
             self.tour_dirty = true;
         }
         let remote_dirty = std::mem::take(&mut self.window_tray.remote_dirty);
+        let had_remote_dirty = !remote_dirty.is_empty();
         let mut remote_closed = std::mem::take(&mut self.window_tray.remote_closed);
-        if !remote_dirty.is_empty() {
+        if had_remote_dirty {
             self.sync_updater_offline(cx);
             for key in remote_dirty {
                 self.remote_changed(&key, window, cx);
@@ -290,6 +305,13 @@ impl Hangar {
                     self.forget_closed(&key, &gone, cx);
                 }
             }
+        }
+        // Filhas locais ou remotas recebidas com a janela oculta precisam atualizar o filtro antes da primeira pintura.
+        if (had_list_dirty || had_remote_dirty)
+            && self.should_filter_child_chatter()
+            && self.coord_known_children() != *self.conversation.known_children()
+        {
+            self.sync_rows(cx);
         }
         for (key, mut gone) in remote_closed {
             if let Some(list) = self.remote.get(&key) {

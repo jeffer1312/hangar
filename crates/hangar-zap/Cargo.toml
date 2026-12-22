@@ -1,0 +1,38 @@
+[package]
+name = "hangar-zap"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Mesmas features do hangar-core e do hangar-server: sem elas, compilar este crate sozinho guarda outra
+# cópia de cada dependência no target.
+[dependencies]
+axum = { workspace = true }
+chrono = { workspace = true }
+eventsource-stream = { workspace = true }
+futures-util = { workspace = true }
+hangar-core.workspace = true
+hangar-managed-binary.workspace = true
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+percent-encoding = { workspace = true }
+serde = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+thiserror.workspace = true
+toml = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
+tokio-tungstenite = { workspace = true }
+tracing = { workspace = true }
+
+[features]
+# `CallLine::standalone`: a linha de um motor de voz sem a ponte, para os testes dos motores.
+test-support = []
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tower = { version = "=0.5.3", default-features = false, features = ["util"] }

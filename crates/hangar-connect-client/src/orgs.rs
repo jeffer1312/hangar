@@ -335,7 +335,7 @@ mod tests {
     use crate::fake::{Fake, body, json as fake_json, route};
 
     fn session() -> AccountSession {
-        AccountSession { service_url: "https://connect.hangar.dev.br".into(), token: "tok".into(), device: None }
+        AccountSession { service_url: "https://connect.hangar.dev.br".into(), token: "tok".into(), name: None, device: None }
     }
 
     #[tokio::test]

@@ -383,6 +383,29 @@ async fn direct_contact_does_not_erase_later_deposits_and_a_one_way_route_still_
 }
 
 #[tokio::test]
+async fn a_revoked_approval_stops_the_exchange_on_both_machines() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    pair(&a, &b, None).await;
+    a.save();
+    let link = a.link();
+    let (data, _, _) = link
+        .prepare(&a.st, a.generation(), a.key(), false)
+        .await
+        .unwrap();
+    fs::remove_dir_all(b.st.hangar_dir.join("memory-approvals")).unwrap();
+    assert!(matches!(
+        protocol::receive(&b.st, data, None).await,
+        Err(Error::UnknownProject)
+    ));
+    fs::remove_dir_all(a.st.hangar_dir.join("memory-approvals")).unwrap();
+    assert!(matches!(
+        link.prepare(&a.st, a.generation(), a.key(), false).await,
+        Err(Error::Disabled)
+    ));
+}
+
+#[tokio::test]
 async fn capture_pause_disables_recovery_and_keeps_the_last_receipt() {
     let a = Machine::new("desktop").await;
     let b = Machine::new("notebook").await;
@@ -574,6 +597,40 @@ async fn fleet_machines_link_every_scope_without_approval() {
         project::label(&b.root(), &hangar_core::ids::sha256_hex(b"so-aqui")),
         "so-aqui"
     );
+}
+
+#[tokio::test]
+async fn an_unreadable_approval_of_another_link_does_not_undo_a_delivered_batch() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    a.save();
+    hangar_memory::layer::open(&a.root(), hangar_memory::layer::Layer::Personal)
+        .unwrap()
+        .save(Draft {
+            title: "Resposta direta".into(),
+            body: "Responder primeiro o que foi perguntado.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    let links: Vec<Link> = Book::read(&a.root(), a.generation())
+        .unwrap()
+        .links
+        .into_iter()
+        .filter(|link| link.remote.is_some() && link.local.peer() == "notebook")
+        .collect();
+    let project = links.iter().find(|link| link.local.scope() == a.scope).unwrap();
+    let other = links.iter().find(|link| link.local.scope() != a.scope).unwrap();
+    let approval = crate::memory::replication::authorization(&a.root(), other).unwrap();
+    fs::remove_file(&approval).unwrap();
+    fs::create_dir(&approval).unwrap();
+    run(&a.st, a.generation(), a.key(), project).await.unwrap();
+    let book = Book::read_all(&a.root(), a.generation()).unwrap();
+    let live = book.links.iter().find(|link| link.local == project.local).unwrap();
+    assert!(live.confirmed.seq > project.confirmed.seq);
+    assert!(book.links.iter().any(|link| link.local == other.local));
 }
 
 #[tokio::test]
@@ -927,4 +984,198 @@ fn unavailable_gate_reports_once_per_window_and_resets_when_peer_recovers() {
     gate.clear_recovered(&ok, &HashSet::new());
     assert!(gate.should_report("notebook", "memory_sync_unavailable", t + UNAVAILABLE_REPEAT + Duration::from_secs(46)));
     assert!(!gate.should_report("desktop", "memory_sync_unavailable", t + Duration::from_secs(90)));
+}
+
+fn approvals(m: &Machine) -> usize {
+    fs::read_dir(m.st.hangar_dir.join("memory-approvals")).map_or(0, |dir| dir.count())
+}
+
+fn listed(m: &Machine, scope: &str) -> bool {
+    project::list_projects(&m.root()).unwrap().iter().any(|p| p.id == scope)
+}
+
+#[tokio::test]
+async fn a_forgotten_scope_is_not_recreated_by_a_batch_from_the_other_machine() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    pair(&a, &b, None).await;
+    a.connect(&b);
+    b.connect(&a);
+    a.save();
+    a.tick().await.unwrap();
+    assert!(listed(&b, &b.scope));
+    hangar_memory::forget::add(&b.root(), &[b.scope.clone()]).unwrap();
+    hangar_memory::forget::forget_local(&b.root(), &b.scope).unwrap();
+    a.save();
+    let _ = a.tick().await;
+    assert!(!listed(&b, &b.scope), "o lote da outra máquina não recria a pasta");
+}
+
+#[tokio::test]
+async fn an_offer_for_a_forgotten_scope_is_refused_and_registers_nothing() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    a.save();
+    hangar_memory::forget::add(&b.root(), &[a.scope.clone()]).unwrap();
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    assert!(!listed(&b, &a.scope));
+    let registry = fs::read_to_string(b.root().join("private/.hangar-projects.json")).unwrap_or_default();
+    assert!(!registry.contains(&a.scope), "a oferta recusada não grava o registro");
+    let book = Book::read(&a.root(), a.generation()).unwrap();
+    assert!(!book.links.iter().any(|link| link.local.scope() == a.scope && link.remote.is_some()));
+}
+
+#[tokio::test]
+async fn the_fleet_loop_does_not_offer_a_forgotten_scope() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    b.connect(&a);
+    a.save();
+    hangar_memory::forget::add(&a.root(), &[a.scope.clone()]).unwrap();
+    link_fleet(&a.st, a.generation()).await.unwrap();
+    let book = Book::read(&a.root(), a.generation()).unwrap();
+    assert!(!book.links.iter().any(|link| link.local.scope() == a.scope));
+    assert!(!listed(&b, &a.scope));
+}
+
+#[tokio::test]
+async fn forgetting_removes_the_links_and_their_approvals() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    pair(&a, &b, None).await;
+    a.save();
+    assert!(approvals(&a) > 0);
+    hangar_memory::forget::add(&a.root(), &[a.scope.clone()]).unwrap();
+    assert_eq!(super::super::forget(&a.st, a.generation()).await.unwrap(), 0, "nenhum id falhou");
+    let book = Book::read(&a.root(), a.generation()).unwrap();
+    assert!(!book.links.iter().any(|link| link.local.scope() == a.scope));
+    assert_eq!(approvals(&a), 0);
+    assert!(!listed(&a, &a.scope));
+}
+
+fn agent_project(m: &Machine, name: &str) -> String {
+    let id = hangar_core::ids::sha256_hex(name.as_bytes());
+    project::open_store_with_label(&m.root(), &id, Some("agent"))
+        .unwrap()
+        .save(Draft {
+            title: "Rodada".into(),
+            body: "Nota da bancada.".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    id
+}
+
+#[tokio::test]
+async fn forgetting_on_one_machine_reaches_and_cleans_the_other() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    pair(&a, &b, None).await;
+    a.connect(&b);
+    b.connect(&a);
+    a.save();
+    a.tick().await.unwrap();
+    assert!(listed(&b, &b.scope));
+    crate::memory::forget::learn(&a.st, vec![a.scope.clone()]).await.unwrap();
+    crate::memory::forget::sweep(&a.st, a.generation()).await.unwrap();
+    assert!(!listed(&a, &a.scope));
+    crate::memory::forget::push(&a.st).await.unwrap();
+    crate::memory::forget::sweep(&b.st, b.generation()).await.unwrap();
+    assert!(!listed(&b, &b.scope), "a outra máquina apagou a pasta");
+    assert!(hangar_memory::forget::forgotten(&b.root(), &b.scope).unwrap());
+    let book = Book::read(&b.root(), b.generation()).unwrap();
+    assert!(!book.links.iter().any(|link| link.local.scope() == b.scope));
+    assert_eq!(approvals(&b), 0);
+    let sent = hangar_memory::forget::read(&a.root()).unwrap().pushed;
+    assert_eq!(sent.get("notebook"), Some(&1));
+}
+
+#[tokio::test]
+async fn a_machine_that_was_offline_gets_the_list_on_a_later_round() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    let id = agent_project(&b, "rodada-1");
+    a.set_route(&b, "http://127.0.0.1:1".into());
+    crate::memory::forget::learn(&a.st, vec![id.clone()]).await.unwrap();
+    crate::memory::forget::push(&a.st).await.unwrap();
+    assert!(listed(&b, &id));
+    assert!(!hangar_memory::forget::read(&a.root()).unwrap().pushed.contains_key("notebook"));
+    a.connect(&b);
+    crate::memory::forget::push(&a.st).await.unwrap();
+    crate::memory::forget::sweep(&b.st, b.generation()).await.unwrap();
+    assert!(!listed(&b, &id));
+}
+
+#[tokio::test]
+async fn a_list_bigger_than_one_request_arrives_whole() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    a.connect(&b);
+    let ids: Vec<String> = (1..=8000u32).map(|i| format!("{i:064x}")).collect();
+    crate::memory::forget::learn(&a.st, ids.clone()).await.unwrap();
+    crate::memory::forget::push(&a.st).await.unwrap();
+    assert_eq!(hangar_memory::forget::read(&b.root()).unwrap().ids.len(), ids.len());
+    let sent = hangar_memory::forget::read(&a.root()).unwrap().pushed;
+    assert_eq!(sent.get("notebook"), Some(&ids.len()));
+}
+
+#[tokio::test]
+async fn a_list_with_a_layer_or_a_bad_id_is_refused_whole() {
+    let b = Machine::new("notebook").await;
+    let good = hangar_core::ids::sha256_hex(b"rodada-1");
+    let personal = hangar_memory::layer::Layer::Personal.id().unwrap();
+    for bad in [personal, "curto".to_owned()] {
+        let request = Request::post("/api/memory/forget/peer")
+            .extension(ConnectInfo("127.0.0.1:12345".parse::<std::net::SocketAddr>().unwrap()))
+            .body(Body::from(json!({"ids": [good.clone(), bad]}).to_string()))
+            .unwrap();
+        let response = memory::router(b.st.clone()).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    assert!(hangar_memory::forget::read(&b.root()).unwrap().ids.is_empty());
+}
+
+#[tokio::test]
+async fn with_memory_off_the_list_is_kept_and_cleaned_when_it_turns_on() {
+    let b = Machine::new("notebook").await;
+    let id = agent_project(&b, "rodada-1");
+    settings::set(&b.st.hangar_dir, false).unwrap();
+    crate::memory::forget::learn(&b.st, vec![id.clone()]).await.unwrap();
+    assert!(hangar_memory::forget::forgotten(&b.root(), &id).unwrap());
+    assert!(listed(&b, &id), "desligada, a memória não mexe nas notas");
+    settings::set(&b.st.hangar_dir, true).unwrap();
+    crate::memory::forget::sweep(&b.st, b.generation()).await.unwrap();
+    assert!(!listed(&b, &id));
+}
+
+#[tokio::test]
+async fn a_forgotten_project_cannot_be_reopened_and_a_leftover_folder_is_cleaned() {
+    let b = Machine::new("notebook").await;
+    let id = hangar_core::ids::sha256_hex(b"rodada-1");
+    crate::memory::forget::learn(&b.st, vec![id.clone()]).await.unwrap();
+    assert!(matches!(project::open_store_with_label(&b.root(), &id, Some("agent")), Err(Error::Disabled)));
+    // A pasta que uma remoção anterior não conseguiu tirar continua sendo limpa.
+    let leftover = b.root().join("private").join(&id).join(".hangar");
+    fs::create_dir_all(&leftover).unwrap();
+    fs::write(leftover.join("project.json"), json!({"id": id}).to_string()).unwrap();
+    assert!(listed(&b, &id));
+    crate::memory::forget::sweep(&b.st, b.generation()).await.unwrap();
+    assert!(!listed(&b, &id));
+}
+
+#[tokio::test]
+async fn a_project_that_cannot_be_removed_does_not_hold_back_the_others() {
+    let b = Machine::new("notebook").await;
+    let stuck = agent_project(&b, "rodada-torta");
+    let fine = agent_project(&b, "rodada-boa");
+    let path = b.root().join("private/.hangar-projects.json");
+    let mut registry: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    registry[&stuck]["dir"] = json!("fora/do/lugar");
+    fs::write(&path, registry.to_string()).unwrap();
+    crate::memory::forget::learn(&b.st, vec![stuck.clone(), fine.clone()]).await.unwrap();
+    crate::memory::forget::sweep(&b.st, b.generation()).await.unwrap();
+    assert!(!listed(&b, &fine), "o projeto que dá para apagar sai mesmo com o outro falhando");
 }

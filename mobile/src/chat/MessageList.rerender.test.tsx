@@ -13,7 +13,12 @@ vi.mock('../ui/Sheet', () => ({ Sheet: ({ children }: { children: ReactNode }) =
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, set: () => {}, remove: () => {} }) }));
-vi.mock('../stores/servers', () => ({ useServers: { getState: () => ({ servers: [] }) } }));
+vi.mock('../stores/servers', () => ({
+  useServers: Object.assign(
+    (select: (s: { servers: unknown[] }) => unknown) => select({ servers: [] }),
+    { getState: () => ({ servers: [] }) },
+  ),
+}));
 const aparencia = vi.hoisted(() => ({ tarefas: false }));
 vi.mock('../stores/aparencia', () => ({
   useAparencia: (select: (s: unknown) => unknown) => select({ pensamentoTools: 'busca', ferramentas: 'tree', tarefas: aparencia.tarefas }),

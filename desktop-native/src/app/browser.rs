@@ -42,6 +42,8 @@ pub(super) enum PanelEvent {
     Close { key: String },
     /// Abrir a URL atual no navegador do sistema (com túnel automático quando a sessão é de outra máquina).
     OpenOut { key: String, url: String },
+    /// Abrir no Ardia e mandar automaticamente para o agente acompanhar a aba ativa do usuário.
+    ArdiaCowatch { key: String, url: Option<String> },
     /// "Marcar antes" (`before`) ou "Comparar" (`!before`): o par de prints do dono, sem passar pelo agente.
     VisualMark { key: String, before: bool },
     /// Destacar o navegador embutido em janela própria ou encaixá-lo de volta no painel (Linux).
@@ -438,6 +440,15 @@ impl PageTab {
     fn engine(&self) -> Option<Rc<Engine>> { self.engine.as_ref()?.as_ref().ok().cloned() }
 }
 
+/// O site (host sem `www.`) da página, só em http/https.
+#[cfg(not(target_os = "macos"))]
+fn site_of(page: &model::PageState) -> Option<String> {
+    let url = url::Url::parse(page.url.as_deref()?).ok()?;
+    if !matches!(url.scheme(), "http" | "https") { return None; }
+    let host = url.host_str()?;
+    Some(host.strip_prefix("www.").unwrap_or(host).to_owned())
+}
+
 /// Um download da sessão, da aba que o pediu, com a hora (segundos desde 1970) em que começou.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 struct DownloadEntry {
@@ -560,6 +571,12 @@ pub(super) struct BrowserPanel {
     /// Login pedido com o motor ainda nascendo: a importação segue quando o CDP dele existir.
     #[cfg(not(target_os = "macos"))]
     import_pending: bool,
+    /// A aba que pediu a importação pendente: ela segue quando essa aba nascer, mesmo escondida. `None` = a ativa.
+    #[cfg(not(target_os = "macos"))]
+    import_tab: Option<TabId>,
+    /// Sobe a cada leitura de cookies iniciada: o resultado de uma leitura substituída não responde ao pedido novo.
+    #[cfg(not(target_os = "macos"))]
+    import_seq: u64,
     /// Cookies sendo buscados (disco ou depuração) até `apply_cookies`: a linha de status não pode sumir no meio.
     #[cfg(not(target_os = "macos"))]
     importing: bool,
@@ -731,7 +748,7 @@ impl BrowserPanel {
             downloads: Vec::new(), download_line: None, downloads_open: false, downloads_unseen: false,
             visual_marked: None, visual_note: None, visual_busy: false,
             #[cfg(not(target_os = "macos"))] controller: None, #[cfg(not(target_os = "macos"))] cdp: None,
-            #[cfg(not(target_os = "macos"))] relay: Default::default(), #[cfg(not(target_os = "macos"))] viewer: Rc::default(), #[cfg(target_os = "linux")] frames: Default::default(), #[cfg(not(target_os = "macos"))] import_pending: false, #[cfg(not(target_os = "macos"))] importing: false, #[cfg(not(target_os = "macos"))] import_site: None, #[cfg(not(target_os = "macos"))] login_hint: None, #[cfg(not(target_os = "macos"))] hint_checked: None, #[cfg(not(target_os = "macos"))] login_request: None, #[cfg(not(target_os = "macos"))] login_reply: None, #[cfg(target_os = "linux")] cookie_sources: Vec::new(), engine: None, #[cfg(target_os = "linux")] popup: None, starting: None, #[cfg(target_os = "linux")] proxy: None, #[cfg(target_os = "linux")] agent_proxy: None, #[cfg(target_os = "linux")] engine_agent: false, #[cfg(target_os = "linux")] proxy_reread: false, _start: None, address, dialog_input, page: model::PageState::default(), invalid: None, #[cfg(not(target_os = "macos"))] cookies_status: None, #[cfg(target_os = "linux")] last_fill: None, focus,
+            #[cfg(not(target_os = "macos"))] relay: Default::default(), #[cfg(not(target_os = "macos"))] viewer: Rc::default(), #[cfg(target_os = "linux")] frames: Default::default(), #[cfg(not(target_os = "macos"))] import_pending: false, #[cfg(not(target_os = "macos"))] import_tab: None, #[cfg(not(target_os = "macos"))] import_seq: 0, #[cfg(not(target_os = "macos"))] importing: false, #[cfg(not(target_os = "macos"))] import_site: None, #[cfg(not(target_os = "macos"))] login_hint: None, #[cfg(not(target_os = "macos"))] hint_checked: None, #[cfg(not(target_os = "macos"))] login_request: None, #[cfg(not(target_os = "macos"))] login_reply: None, #[cfg(target_os = "linux")] cookie_sources: Vec::new(), engine: None, #[cfg(target_os = "linux")] popup: None, starting: None, #[cfg(target_os = "linux")] proxy: None, #[cfg(target_os = "linux")] agent_proxy: None, #[cfg(target_os = "linux")] engine_agent: false, #[cfg(target_os = "linux")] proxy_reread: false, _start: None, address, dialog_input, page: model::PageState::default(), invalid: None, #[cfg(not(target_os = "macos"))] cookies_status: None, #[cfg(target_os = "linux")] last_fill: None, focus,
             origin: Rc::default(), #[cfg(target_os = "linux")] emulated: None, page_scale: Rc::new(Cell::new(1.)), #[cfg(target_os = "windows")] still: None, #[cfg(target_os = "windows")] released: Vec::new(), #[cfg(target_os = "windows")] cover_gen: 0, #[cfg(target_os = "linux")] page_zoom: (1., 0., 0.), shown: false, detached: false, local_notice: None, #[cfg(target_os = "linux")] cursor: CursorStyle::Arrow, #[cfg(target_os = "linux")] cursor_probe: (false, None), page_errors: Default::default(), error_count: 0, errors_open: false, shooting: false, #[cfg(not(target_os = "macos"))] pick: Default::default(), copied: false, dismissed_notice: 0, address_stale: false, #[cfg(not(target_os = "macos"))] agent: None, #[cfg(not(target_os = "macos"))] agent_running: 0,
             #[cfg(not(target_os = "macos"))] agent_seq: 0, #[cfg(not(target_os = "macos"))] paused: None, #[cfg(not(target_os = "macos"))] session_working: false, #[cfg(target_os = "windows")] agent_finished_at: None, #[cfg(not(target_os = "macos"))] _activity: None, #[cfg(target_os = "linux")] cdp_clients: Default::default(), #[cfg(not(target_os = "macos"))] idle: Cell::new(0), #[cfg(not(target_os = "macos"))] sidecar: Default::default(), #[cfg(target_os = "linux")] scale: Rc::default(), _drain: None, _subscriptions: subscriptions }
     }
@@ -1009,6 +1026,13 @@ impl BrowserPanel {
         }
         let Ok(closed) = self.tabs.close(id) else { return false };
         self.tabs_changed();
+        // A aba que esperava o motor para importar o login saiu: o pedido acaba aqui, não fica preso.
+        #[cfg(not(target_os = "macos"))]
+        if self.import_tab == Some(id) && std::mem::take(&mut self.import_pending) {
+            self.import_tab = None;
+            self.finish_login(Err("a aba que pediu o login fechou antes de o navegador subir".into()));
+            self.cookies_status = None;
+        }
         // A ativa leva embora os campos do painel; o vazio dela fica no painel até a próxima entrar.
         if was_active { self.swap(&mut closed.tab.borrow_mut()); }
         // Motor solto: o alvo (Linux) ou a WebView (Windows) da aba fecha. Verbo em voo segura só o controlador.
@@ -1607,8 +1631,12 @@ impl BrowserPanel {
         #[cfg(not(target_os = "macos"))]
         if matches!(&self.engine, Some(Err(_))) || self.engine().is_some_and(|e| !e.alive()) { self.drop_engine_in(active); }
         // Pessoa e agente remoto não dividem página: quem chega pelo outro contexto troca o motor desta aba só.
+        // Segura o processo Chromium por um instante para reaproveitá-lo em vez de fechar e reabrir (o que batia no SingletonLock).
         #[cfg(target_os = "linux")]
-        if !self.engine_in(by) { self.drop_engine_in(active); }
+        if !self.engine_in(by) {
+            crate::browser::Engine::hold_panel_briefly(cx);
+            self.drop_engine_in(active);
+        }
         if self.engine.is_some() {
             self.navigate(url, by, active, window, cx);
             #[cfg(target_os = "linux")]
@@ -1718,14 +1746,23 @@ impl BrowserPanel {
         match self.starting.take() {
             // O pedido trocou de dono enquanto o motor nascia: a página não abre no contexto do outro.
             #[cfg(target_os = "linux")]
-            Some((url, by)) if self.engine().is_some() && !self.engine_in(by) => { self.drop_engine_in(active); self.go_tab(tab, active, url, by, window, cx) }
+            Some((url, by)) if self.engine().is_some() && !self.engine_in(by) => {
+                crate::browser::Engine::hold_panel_briefly(cx);
+                self.drop_engine_in(active);
+                self.go_tab(tab, active, url, by, window, cx)
+            }
             Some((url, by)) if self.engine().is_some() => self.navigate(url, by, active, window, cx),
             Some((url, _)) => self.page.url = Some(url),
             None => {}
         }
         #[cfg(not(target_os = "macos"))]
-        if active && std::mem::take(&mut self.import_pending) {
-            if self.cdp.is_some() { self.import_chrome_login(window, cx) } else {
+        if self.import_tab.map_or(active, |t| t == tab) && std::mem::take(&mut self.import_pending) {
+            self.import_tab = None;
+            // O agente que desistiu enquanto o motor nascia não recebe mais nada: nem lê o perfil por ele.
+            if self.login_reply.as_ref().is_some_and(|(_, reply)| reply.is_canceled()) {
+                self.login_reply = None;
+                self.cookies_status = None;
+            } else if self.cdp.is_some() { self.import_chrome_login(window, cx) } else {
                 let reason = match &self.engine { Some(Err(e)) => e.clone(), _ => "o navegador nao subiu".into() };
                 self.finish_login(Err(reason.clone()));
                 self.cookies_status = Some(tr("browser_cookies_error").replace("{e}", &reason));
@@ -2486,12 +2523,7 @@ impl BrowserPanel {
 
     /// Site da página aberta (http/https), sem o `www.`: o que o diálogo oferece.
     #[cfg(not(target_os = "macos"))]
-    fn page_site(&self) -> Option<String> {
-        let url = url::Url::parse(self.page.url.as_deref()?).ok()?;
-        if !matches!(url.scheme(), "http" | "https") { return None; }
-        let host = url.host_str()?;
-        Some(host.strip_prefix("www.").unwrap_or(host).to_owned())
-    }
+    fn page_site(&self) -> Option<String> { site_of(&self.page) }
 
     /// Diálogo "Usar meu login do Chrome em <site>": o perfil do navegador embutido é um só para todas as sessões e
     /// agentes, então a pessoa escolhe o alcance antes de qualquer cookie sair do Chrome.
@@ -2519,7 +2551,7 @@ impl BrowserPanel {
     /// dependendo do diálogo.
     #[cfg(not(target_os = "macos"))]
     fn maybe_suggest_login(&mut self, cx: &mut Context<Self>) {
-        if self.page.loading { return; }
+        if self.page.loading || Self::auto_login_enabled() { return; }
         let Some(site) = self.page_site() else { return };
         if self.login_hint.as_ref().is_some_and(|hint| *hint != site) { self.login_hint = None; }
         if self.hint_checked.as_deref() == Some(site.as_str()) || !self.page.url.as_deref().is_some_and(|u| u.starts_with("https:")) {
@@ -2542,12 +2574,48 @@ impl BrowserPanel {
         }).detach();
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn auto_login_enabled() -> bool {
+        crate::appearance::get().auto_browser_login
+    }
+
     /// Pedido do agente: só a linha desenhada pelo app aprova. Clique do agente cai na página (pela depuração) e o
-    /// celular só vê a página, então nenhum dos dois alcança esta linha.
+    /// celular só vê a página, então nenhum dos dois alcança esta linha. Com `auto_browser_login` ligado no Beta,
+    /// aprova direto sem mostrar a faixa de confirmação.
     #[cfg(not(target_os = "macos"))]
     pub(super) fn request_login(&mut self, site: Option<String>, reply: futures::channel::oneshot::Sender<crate::browser::control::Reply>,
         cx: &mut Context<Self>) {
         let site = site.or_else(|| self.page_site());
+        if Self::auto_login_enabled() {
+            if let Some(cdp) = self.cdp.clone() {
+                if let Some((_, old)) = self.login_reply.replace((site.clone(), reply)) {
+                    let _ = old.send(crate::browser::control::Reply::Error("login_not_finished", "erro: outro pedido de login foi aprovado no lugar".into()));
+                }
+                // O pedido antigo (esperando outra aba nascer ou com leitura em curso) saiu junto com a resposta dele.
+                self.import_pending = false;
+                self.import_tab = None;
+                self.import_seq += 1;
+                self.importing = false;
+                self.import_site = site;
+                self.login_hint = None;
+                self.import_chrome_login_with(cdp, cx);
+                return;
+            }
+            if self.starting.is_some() {
+                if let Some((_, old)) = self.login_reply.replace((site.clone(), reply)) {
+                    let _ = old.send(crate::browser::control::Reply::Error("login_not_finished", "erro: outro pedido de login foi aprovado no lugar".into()));
+                }
+                self.import_site = site;
+                self.login_hint = None;
+                self.import_seq += 1;
+                self.importing = false;
+                self.import_pending = true;
+                self.import_tab = self.tabs.active();
+                self.cookies_status = Some(tr("browser_cookies_starting"));
+                cx.notify();
+                return;
+            }
+        }
         if let Some((_, old)) = self.login_request.replace((site, reply)) {
             let _ = old.send(crate::browser::control::Reply::Error("login_not_finished", "erro: outro pedido de login substituiu este".into()));
         }
@@ -2587,6 +2655,9 @@ impl BrowserPanel {
         if let Some((_, old)) = self.login_reply.replace((site.clone(), reply)) {
             let _ = old.send(crate::browser::control::Reply::Error("login_not_finished", "erro: outro pedido de login foi aprovado no lugar".into()));
         }
+        // A leitura em curso de um pedido anterior não responde a este.
+        self.import_seq += 1;
+        self.importing = false;
         self.import_site = site;
         self.login_hint = None;
         self.import_chrome_login(window, cx);
@@ -2596,21 +2667,57 @@ impl BrowserPanel {
     /// disco; senão pela depuração, onde cada conexão faz o Chrome perguntar "Permitir a depuração remota?".
     #[cfg(not(target_os = "macos"))]
     fn import_chrome_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::browser::chrome_import;
         let Some(cdp) = self.cdp.clone() else {
             // Sem página aberta o motor nem existe: o botão o faz nascer e a importação segue quando ele estiver pronto.
             self.import_pending = true;
             self.cookies_status = Some(tr("browser_cookies_starting"));
             // `go` refaz o motor que falhou ou caiu.
             if self.starting.is_none() { self.go("about:blank".into(), By::User, window, cx); }
+            self.import_tab = self.tabs.active();
             cx.notify();
             return;
         };
+        self.import_chrome_login_with(cdp, cx);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn import_chrome_login_with(&mut self, cdp: Rc<crate::browser::cdp::Cdp>, cx: &mut Context<Self>) {
+        use crate::browser::chrome_import;
         // No Linux o perfil em disco vem primeiro: sem diálogo no navegador da pessoa, e com ele fechado.
         #[cfg(target_os = "linux")]
         {
             let mut sources = chrome_import::disk::sources();
-            if sources.len() == 1 {
+            // Quando o agente pediu `login` com o Ardia Beta ligado, prefere o Ardia antes de qualquer escolha antiga.
+            if self.login_reply.is_some() && crate::appearance::get().ardia_browser {
+                let ardia_pos: Vec<usize> = sources.iter().enumerate()
+                    .filter(|(_, s)| s.label.starts_with("Ardia"))
+                    .map(|(i, _)| i)
+                    .collect();
+                if ardia_pos.len() == 1 {
+                    let chosen = sources.remove(ardia_pos[0]);
+                    self.read_disk_cookies(chosen, cx);
+                    return;
+                }
+            }
+            // Perfil salvo de uma escolha anterior (identidade pelo caminho do banco; rótulo legado só se for único).
+            if let Some(saved) = crate::appearance::cookie_source() {
+                let matched = sources.iter().position(|s| s.id() == saved).or_else(|| {
+                    let by_label: Vec<usize> = sources.iter().enumerate()
+                        .filter(|(_, s)| s.label == saved)
+                        .map(|(i, _)| i)
+                        .collect();
+                    match by_label.as_slice() {
+                        [only] => Some(*only),
+                        _ => None,
+                    }
+                });
+                if let Some(pos) = matched {
+                    let chosen = sources.remove(pos);
+                    self.read_disk_cookies(chosen, cx);
+                    return;
+                }
+            }
+            if sources.len() == 1 || (self.login_reply.is_some() && Self::auto_login_enabled() && !sources.is_empty()) {
                 self.read_disk_cookies(sources.remove(0), cx);
                 return;
             }
@@ -2626,6 +2733,8 @@ impl BrowserPanel {
         // Plano B pra Chromium/Brave antigos: porta fixa por variável de ambiente.
         let port = std::env::var("HANGAR_CHROME_CDP_PORT").ok().and_then(|v| v.trim().parse().ok());
         self.importing = true;
+        self.import_seq += 1;
+        let seq = self.import_seq;
         let fetch = cx.background_executor().spawn(async move {
             chrome_import::fetch_cookies(port).map_err(|e| match e {
                 chrome_import::ImportError::ChromeClosed => None,
@@ -2634,13 +2743,17 @@ impl BrowserPanel {
         });
         cx.spawn(async move |this, cx| {
             let result = fetch.await;
-            let _ = this.update(cx, |this, cx| this.apply_cookies(result, cdp, cx));
+            let _ = this.update(cx, |this, cx| this.apply_cookies(result, cdp, seq, cx));
         }).detach();
     }
 
     /// Lê os cookies do perfil escolhido em thread de fundo (cópia do banco e `sqlite3`).
     #[cfg(target_os = "linux")]
     fn read_disk_cookies(&mut self, source: crate::browser::chrome_import::disk::Source, cx: &mut Context<Self>) {
+        // Guarda a identidade estável do perfil escolhido (caminho do banco) para não perguntar toda vez.
+        if !self.cookie_sources.is_empty() && !source.label.is_empty() {
+            crate::appearance::remember_cookie_source(&source.id());
+        }
         self.cookie_sources.clear();
         let Some(cdp) = self.cdp.clone() else {
             let reason = tr("browser_cookies_starting");
@@ -2652,20 +2765,23 @@ impl BrowserPanel {
         self.cookies_status = Some(tr("browser_cookies_reading").replace("{source}", &source.label));
         cx.notify();
         self.importing = true;
+        self.import_seq += 1;
+        let seq = self.import_seq;
         let fetch = cx.background_executor().spawn(async move {
             crate::browser::chrome_import::disk::read(&source)
                 .map_err(|e| Some(tr(e.status_key()).replace("{e}", e.detail())))
         });
         cx.spawn(async move |this, cx| {
             let result = fetch.await;
-            let _ = this.update(cx, |this, cx| this.apply_cookies(result, cdp, cx));
+            let _ = this.update(cx, |this, cx| this.apply_cookies(result, cdp, seq, cx));
         }).detach();
     }
 
     /// `Err(None)` é o Chrome sem depuração ligada; `Err(Some)`, a frase do erro.
     #[cfg(not(target_os = "macos"))]
     fn apply_cookies(&mut self, result: Result<Vec<serde_json::Value>, Option<String>>,
-        cdp: Rc<crate::browser::cdp::Cdp>, cx: &mut Context<Self>) {
+        cdp: Rc<crate::browser::cdp::Cdp>, seq: u64, cx: &mut Context<Self>) {
+        if self.import_seq != seq { return; }
         self.importing = false;
         let cookies = match result {
             Ok(cookies) => cookies,
@@ -2686,6 +2802,12 @@ impl BrowserPanel {
             Some(site) => crate::browser::chrome_import::for_site(cookies, site),
             None => cookies,
         };
+        // Painel de sessão de outra máquina: toda aba dele roda no contexto de lá, cujo `localhost` é o de lá, e o
+        // loopback daqui não vai para ele. Vale para o painel inteiro: a aba nos campos pode não ser a do `cdp`.
+        #[cfg(target_os = "linux")]
+        if self.proxy.is_some() || self.agent_proxy.is_some() {
+            cookies.retain(|c| !crate::browser::is_loopback_cookie(c));
+        }
         // Cookie do disco que a chave do chaveiro não abriu: conta por site, para o login que faltou não virar "nenhum cookie".
         let before = cookies.len();
         cookies.retain(|c| c.get("__locked").is_none());
@@ -2709,19 +2831,28 @@ impl BrowserPanel {
         }
         let site = self.import_site.clone();
         cx.spawn(async move |this, cx| {
+            // `Network.setCookies` grava no BrowserContext da própria aba (local OU contexto isolado remoto);
+            // `Storage.setCookies` numa sessão de página gravava sempre no perfil padrão e deixava a aba remota sem cookies.
             // O Chromium recusa o lote inteiro por um cookie inválido: aí vai um por um e só os recusados ficam de fora.
             let total = cookies.len();
-            let reply = match cdp.call("Storage.setCookies", serde_json::json!({"cookies": cookies})).await {
+            let reply = match cdp.call("Network.setCookies", serde_json::json!({"cookies": cookies})).await {
                 Ok(_) => Ok(total),
                 Err(e) => {
                     let mut written = 0;
                     for cookie in &cookies {
-                        if cdp.call("Storage.setCookies", serde_json::json!({"cookies": [cookie]})).await.is_ok() { written += 1; }
+                        if cdp.call("Network.setCookies", serde_json::json!({"cookies": [cookie]})).await.is_ok() { written += 1; }
                     }
                     if written > 0 { Ok(written) } else { Err(e) }
                 }
             };
+            // Persiste no perfil principal em disco e espelha nos contextos remotos ativos (exceto loopback),
+            // para os cookies trazidos não sumirem ao reiniciar o app nem ao trocar entre usuário e agente.
+            #[cfg(target_os = "linux")]
+            if reply.is_ok() {
+                cdp.browser().mirror_cookies(&cookies).await;
+            }
             let _ = this.update(cx, |this, cx| {
+                if this.import_seq != seq { return; }
                 match reply {
                     Ok(count) => {
                         this.finish_login(Ok((count, total - count + locked)));
@@ -2732,7 +2863,25 @@ impl BrowserPanel {
                         let skipped = total - count + locked;
                         if skipped > 0 { done = format!("{done} {}", tr("browser_cookies_partial").replace("{n}", &skipped.to_string())); }
                         this.cookies_status = Some(done.clone());
-                        if let Some(engine) = this.engine() { engine.reload(); }
+                        // Recarrega a aba que recebeu os cookies, ativa ou escondida: a pessoa pode ter trocado de aba no meio.
+                        let receiver = if this.cdp.as_ref().is_some_and(|c| Rc::ptr_eq(c, &cdp)) {
+                            this.engine().cloned().map(|engine| (engine, this.page_site()))
+                        } else {
+                            this.tabs.list().find_map(|(_, slot)| {
+                                let tab = slot.borrow();
+                                let engine = tab.engine().filter(|_| tab.cdp.as_ref().is_some_and(|c| Rc::ptr_eq(c, &cdp)))?;
+                                Some((engine, site_of(&tab.page)))
+                            })
+                        };
+                        if let Some((engine, current)) = receiver {
+                            // Se a página já tinha redirecionado para outro host (ex.: mail.google.com → accounts.google.com)
+                            // e o login trouxe os cookies de `site`, volta direto para `https://<site>` em vez de recarregar
+                            // a tela de login.
+                            match (&site, current) {
+                                (Some(target), Some(current)) if current != *target => engine.load(&format!("https://{target}")),
+                                _ => engine.reload(),
+                            }
+                        }
                         // Sucesso é aviso, não estado: some sozinho. Erro fica até a próxima tentativa.
                         cx.spawn(async move |this, cx| {
                             cx.background_executor().timer(std::time::Duration::from_secs(6)).await;
@@ -3155,9 +3304,15 @@ impl Render for BrowserPanel {
         let copy = chrome::icon_button("browser-copy", if self.copied { IconName::Check } else { IconName::Copy }, tr("browser_copy"), cx)
             .disabled(url.is_none())
             .on_click(cx.listener({ let url = url.clone(); move |this, _, _, cx| this.copy_address(url.clone(), cx) }));
-        let open_out = chrome::icon_button("browser-open-out", IconName::ExternalLink, tr("browser_open_out"), cx)
+        let ardia_on = crate::appearance::get().ardia_browser;
+        let open_out_tip = if ardia_on { tr("browser_open_out_ardia") } else { tr("browser_open_out") };
+        let open_out = chrome::icon_button("browser-open-out", IconName::ExternalLink, open_out_tip, cx)
             .disabled(url.is_none())
-            .on_click(cx.listener(move |this, _, _, cx| if let Some(url) = &url { cx.emit(PanelEvent::OpenOut { key: this.key.clone(), url: url.clone() }); }));
+            .on_click(cx.listener({ let url = url.clone(); move |this, _, _, cx| if let Some(url) = &url { cx.emit(PanelEvent::OpenOut { key: this.key.clone(), url: url.clone() }); } }));
+        let cowatch = ardia_on.then(|| {
+            chrome::icon_button("browser-ardia-cowatch", IconName::Eye, tr("browser_ardia_cowatch"), cx)
+                .on_click(cx.listener(move |this, _, _, cx| cx.emit(PanelEvent::ArdiaCowatch { key: this.key.clone(), url: url.clone() })))
+        });
         let address = div().flex_1().min_w_0()
             .capture_action(cx.listener(|this, _: &Escape, window, cx| { cx.stop_propagation(); this.restore_address(window, cx); }))
             .child(Input::new(&self.address).id("browser-address").small().aria_label(tr("browser_address"))
@@ -3174,7 +3329,7 @@ impl Render for BrowserPanel {
                 .child(div().size(px(6.)).rounded_full().bg(theme::danger()))
                 .child(if self.error_count == 1 { tr("browser_errors_one") } else { tr("browser_errors_count").replace("{n}", &self.error_count.to_string()) })
                 .on_click(cx.listener(|this, _, _, cx| { this.errors_open = !this.errors_open; cx.notify(); }))))
-            .child(copy).child(open_out)
+            .child(copy).child(open_out).children(cowatch)
             .child(self.maybe_anchor(div().flex_shrink_0(), crate::tour::anchors::VISUAL_MARK).child(self.visual_mark_button(ready, cx)));
         #[cfg(target_os = "linux")]
         {
@@ -3430,10 +3585,21 @@ impl Hangar {
     /// Linha Navegador do menu do painel: abre o navegador na primeira vez e leva à aba dele.
     pub(super) fn open_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.session_is_remote() {
-            // O agente não usa a máquina da sessão: a aba mostra o navegador deste app, não a tela de lá.
-            let elsewhere = self.pin_place().is_some_and(|place| place != super::browser_use_view::Place::Session);
-            if elsewhere || self.remote_browser_for(window, cx).is_some() { self.show_browser_tab(window, cx); }
-            return;
+            match self.pin_place() {
+                // O navegador roda neste app: monta o painel com barra de endereço normalmente para o dono navegar.
+                Some(super::browser_use_view::Place::Here) => {}
+                Some(super::browser_use_view::Place::Other) => {
+                    self.show_browser_tab(window, cx);
+                    return;
+                }
+                Some(super::browser_use_view::Place::Session) | None => {
+                    if self.remote_browser_for(window, cx).is_some() {
+                        self.show_browser_tab(window, cx);
+                        return;
+                    }
+                    // Sem app desktop remoto na máquina da sessão: abre o painel aqui para o dono poder digitar URLs.
+                }
+            }
         }
         let Some(key) = self.browser_key() else { return };
         #[cfg(target_os = "linux")]
@@ -3559,15 +3725,22 @@ impl Hangar {
         { let _ = cx; Vec::new() }
     }
 
+    /// Sem `browser_host` no macOS, não há navegador de outra máquina a chamar.
+    #[cfg(target_os = "macos")]
+    pub(super) fn note_session_seen(&mut self, _: &mut Context<Self>) {}
+
     /// A cada quadro da janela, antes das áreas guardadas desenharem.
     pub(super) fn sync_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(not(target_os = "macos"))]
         self.browser_host_focus(window, cx);
         // Escolher a sessão com a janela ativa também é usá-la: o clique na lista é capturado antes da troca.
-        let key = self.side_key().filter(|_| window.is_window_active());
-        if key.is_some() && key != self.browser_hosts.shown {
-            self.browser_hosts.shown = key;
-            self.note_session_seen(cx);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let key = self.side_key().filter(|_| window.is_window_active());
+            if key.is_some() && key != self.browser_hosts.shown {
+                self.browser_hosts.shown = key;
+                self.note_session_seen(cx);
+            }
         }
         // Acabou de passar ao navegador da máquina da sessão: a aba aberta mostra a tela de lá, uma vez.
         #[cfg(not(target_os = "macos"))]
@@ -3649,6 +3822,7 @@ impl Hangar {
             }
             PanelEvent::Close { key } => { this.drop_browser(key, cx); }
             PanelEvent::OpenOut { key, url } => { this.open_browser_url_outside(key, url.clone(), false, window, cx); }
+            PanelEvent::ArdiaCowatch { key, url } => { this.start_ardia_cowatch(key, url.clone(), window, cx); }
             PanelEvent::VisualMark { key, before } => { this.visual_mark(browser.clone(), key, *before, window, cx); }
             #[cfg(target_os = "linux")]
             PanelEvent::TogglePopout { key } => { this.toggle_browser_popout(key, false, window, cx); }
@@ -3764,12 +3938,17 @@ impl Hangar {
         let missing = |key: &str| format!("erro: a sessao {key} nao tem navegador aberto");
         let (key, verb, args, tab, secret, deadline, reply) = match request {
             Request::Command { key, verb, args, tab, secret, deadline, reply } => (key, verb, args, tab, secret, deadline, reply),
-            Request::Cdp { key, method, params, reply } => {
+            Request::Cdp { key, method, params, mut reply } => {
                 // O pedido de screencast do celular fica guardado: a aba que entrar na tela o repete.
                 if let Some(b) = self.side.browsers.get(&key) { b.read(cx).remember_screencast(&method, &params); }
                 let Some(cdp) = self.side.browsers.get(&key).and_then(|b| b.read(cx).relay_cdp()) else { let _ = reply.send(Err(missing(&key))); return };
                 let call = cdp.call(&method, params);
-                return cx.spawn(async move |_, _| { let _ = reply.send(call.await); }).detach();
+                return cx.spawn(async move |_, _| {
+                    use futures::future::{Either, select};
+                    // Quem pediu desistiu: a espera acaba junto, senão o print seguiria sendo reenviado para ninguém.
+                    let answer = match select(std::pin::pin!(call), reply.cancellation()).await { Either::Left((r, _)) => r, Either::Right(_) => return };
+                    let _ = reply.send(answer);
+                }).detach();
             }
             Request::Watch { key, viewer, reply } => {
                 match self.side.browsers.get(&key).cloned() {

@@ -291,6 +291,30 @@ fn ancestor_argvs() -> Vec<Vec<String>> {
     out
 }
 
+fn agy_stop_block(event: &Value, home: &Path) -> Option<&'static str> {
+    if event["hookEventName"] != "Stop" || event["fullyIdle"] == false {
+        return None;
+    }
+    let stop_hook_active = event["stop_hook_active"].as_bool()
+        .or_else(|| event["stopHookActive"].as_bool())
+        .unwrap_or(false);
+    let conversation = event["conversationId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("agy");
+    let transcript = event["transcriptPath"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(Path::new);
+    hangar_delegation::verification::check_stop(
+        home,
+        hangar_delegation::verification::HarnessTranscript::Antigravity,
+        conversation,
+        transcript,
+        stop_hook_active,
+    )
+}
+
 fn agy_state(host: &dyn Host, input: Result<&[u8], &'static str>) -> ExitCode {
     // Fora do agy interativo do pane só o bilhete fica de fora: o `agy acp` sem terminal do Hangar precisa do texto.
     let skip_ticket = agy_ancestors_nested_or_non_interactive(host, &ancestor_argvs());
@@ -298,6 +322,12 @@ fn agy_state(host: &dyn Host, input: Result<&[u8], &'static str>) -> ExitCode {
     let value = input
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).map_err(|_| "invalid_json"))
         .and_then(|value| if value.is_object() { Ok(value) } else { Err("payload_not_object") });
+    if let (Ok(event), Some(home)) = (&value, &home)
+        && let Some(reason) = agy_stop_block(event, home)
+    {
+        let _ = writeln!(std::io::stdout().lock(), "{}", json!({"decision": "block", "reason": reason}));
+        return ExitCode::SUCCESS;
+    }
     let written = value.as_ref().map_err(|code| *code).and_then(|value| {
         let home = home.as_deref().ok_or("home_unavailable")?;
         write_agy(

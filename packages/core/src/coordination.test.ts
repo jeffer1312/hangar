@@ -1,0 +1,222 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildCoordinationFeed,
+  collectKnownCoordinationChildren,
+  isCoordOnlyReply,
+  isHiddenCoordinationEvent,
+  isInternalCoordReply,
+  isUpdateCoordReply,
+  linkedChildrenForParent,
+  needsCoordPrefixBuffer,
+  parseChildPeerMessage,
+  stripCoordReplyPrefix,
+  stripInternalCoordPrefix,
+  stripUpdateCoordPrefix,
+} from './coordination';
+import type { ChatEvent } from './types';
+
+describe('coordination markers and O(1) filter', () => {
+  it('detects and strips [coord-interno] and [coord-update] and buffers partial prefixes during streaming', () => {
+    expect(isInternalCoordReply('[coord-interno] aguardando irmãs')).toBe(true);
+    expect(isInternalCoordReply('  [coord-interno]: conferindo')).toBe(true);
+    expect(isInternalCoordReply('Resposta final verificada.')).toBe(false);
+
+    expect(isUpdateCoordReply('[coord-update] C5 conferido no código')).toBe(true);
+    expect(isUpdateCoordReply('  [coord-update]: resumo')).toBe(true);
+    expect(isUpdateCoordReply('[coord-interno] nota')).toBe(false);
+
+    expect(isCoordOnlyReply('[coord-interno] nota')).toBe(true);
+    expect(isCoordOnlyReply('[coord-update] boletim')).toBe(true);
+    expect(isCoordOnlyReply('Entrega final')).toBe(false);
+
+    expect(stripInternalCoordPrefix('[coord-interno] aguardando irmãs')).toBe('aguardando irmãs');
+    expect(stripInternalCoordPrefix('[coord-interno]: conferindo')).toBe('conferindo');
+    expect(stripUpdateCoordPrefix('[coord-update] — C5 pronto')).toBe('C5 pronto');
+    expect(stripUpdateCoordPrefix('[coord-update]\n- C5 conferido\n- C6 rodando')).toBe('- C5 conferido\n- C6 rodando');
+    expect(stripCoordReplyPrefix('[coord-update] C5 pronto')).toBe('C5 pronto');
+    expect(stripCoordReplyPrefix('[coord-interno] checando')).toBe('checando');
+
+    expect(needsCoordPrefixBuffer('[')).toBe(true);
+    expect(needsCoordPrefixBuffer('[coord-')).toBe(true);
+    expect(needsCoordPrefixBuffer('[coord-updat')).toBe(true);
+    expect(needsCoordPrefixBuffer('   ')).toBe(true);
+    expect(needsCoordPrefixBuffer('[coord-interno]')).toBe(false);
+    expect(needsCoordPrefixBuffer('[coord-update]')).toBe(false);
+    expect(needsCoordPrefixBuffer('[outro]')).toBe(false);
+    expect(needsCoordPrefixBuffer('Olá')).toBe(false);
+  });
+
+  it('parses [filha], [filha-recado] and untagged known children while ignoring horizontal peers', () => {
+    const raw = '[de: dev-api] [filha] Rota pronta.\n\n[regras de coordenação]\n- Regra\n[coord: nenhuma outra filha ativa aqui]';
+    expect(parseChildPeerMessage(raw)).toEqual({
+      sender: 'dev-api',
+      body: 'Rota pronta.',
+      direct: false,
+    });
+    const direct = '[de: dev-web] [filha-recado] ANDAMENTO W1 pronto\n\n[coord: nenhuma outra filha ativa aqui]';
+    expect(parseChildPeerMessage(direct)).toEqual({
+      sender: 'dev-web',
+      body: 'ANDAMENTO W1 pronto',
+      direct: true,
+    });
+    const untagged = '[de: dev-web] ANDAMENTO W1 sem tag';
+    expect(parseChildPeerMessage(untagged)).toBeNull();
+    expect(parseChildPeerMessage(untagged, new Set(['dev-web']))).toEqual({
+      sender: 'dev-web',
+      body: 'ANDAMENTO W1 sem tag',
+      direct: true,
+    });
+    expect(parseChildPeerMessage('[de: par] [contrato] Mensagem horizontal', new Set(['dev-web']))).toBeNull();
+    expect(parseChildPeerMessage('[de: par] recado horizontal', new Set(['dev-web']))).toBeNull();
+  });
+
+  it('hides child messages, [coord-interno] and [coord-update] without hiding peers or owner replies', () => {
+    const known = new Set(['dev-web']);
+    expect(isHiddenCoordinationEvent({ kind: 'user_msg', text: '[de: dev-api] [filha] ok' }, known)).toBe(true);
+    expect(isHiddenCoordinationEvent({ kind: 'user_msg', text: '[de: dev-web] [filha-recado] ANDAMENTO' }, known)).toBe(true);
+    expect(isHiddenCoordinationEvent({ kind: 'user_msg', text: '[de: dev-web] ANDAMENTO sem tag' }, known)).toBe(true);
+    expect(isHiddenCoordinationEvent({ kind: 'assistant_msg', text: '[coord-interno] checando' }, known)).toBe(true);
+    expect(isHiddenCoordinationEvent({ kind: 'assistant_msg', text: '[coord-update] boletim' }, known)).toBe(true);
+    expect(isHiddenCoordinationEvent({ kind: 'user_msg', text: '[de: par] [contrato] oi' }, known)).toBe(false);
+    expect(isHiddenCoordinationEvent({ kind: 'user_msg', text: '[de: par] oi' }, known)).toBe(false);
+    expect(isHiddenCoordinationEvent({ kind: 'assistant_msg', text: 'Entrega final' }, known)).toBe(false);
+    expect(isHiddenCoordinationEvent({ kind: 'tool_use', text: 'Read' }, known)).toBe(false);
+  });
+
+  it('builds bilateral feed, separates direct messages and reverses updates newest-first', () => {
+    const events: ChatEvent[] = [
+      {
+        id: '1',
+        kind: 'tool_use',
+        tool_name: 'mcp__hangar__new_session',
+        tool_input: { nome: 'api', initial_prompt: 'Confira a rota' },
+        ts: 100,
+      },
+      {
+        id: '2',
+        kind: 'user_msg',
+        text: '[de: api] [filha] Corrigi o erro em src/routes.rs e nenhum teste falhou.\n\n[coord: nenhuma outra filha ativa aqui]',
+        ts: 110,
+      },
+      {
+        id: '2b',
+        kind: 'user_msg',
+        text: '[de: api] ANDAMENTO C1 entregue',
+        ts: 115,
+      },
+      {
+        id: '3',
+        kind: 'tool_use',
+        tool_name: 'mcp__hangar__send',
+        tool_input: { alvo: 'api', texto: 'Adicione teste de borda' },
+        ts: 120,
+      },
+      {
+        id: '4',
+        kind: 'tool_use',
+        tool_name: 'mcp__hangar__child_answer',
+        tool_use_id: 'ans-1',
+        tool_input: { alvo: 'remota::ui', interaction_id: 'q1', answers: [{ kind: 'choice', labels: ['Omita o campo'] }] },
+        ts: 125,
+      },
+      {
+        id: '4r',
+        kind: 'tool_result',
+        tool_use_id: 'ans-1',
+        is_error: false,
+        result: 'ok',
+        ts: 126,
+      },
+      {
+        id: '5',
+        kind: 'assistant_msg',
+        text: '[coord-interno] aguardando irmã',
+        ts: 130,
+      },
+      {
+        id: '6',
+        kind: 'assistant_msg',
+        text: '[coord-update] Primeiro boletim',
+        ts: 135,
+      },
+      {
+        id: '7',
+        kind: 'assistant_msg',
+        text: '[coord-update] Segundo boletim',
+        ts: 145,
+      },
+    ];
+    expect(collectKnownCoordinationChildren(events, new Set())).toEqual(new Set(['api', 'remota::ui']));
+
+    const { items, updates, hiddenCount, directCount } = buildCoordinationFeed(events, new Set());
+    expect(hiddenCount).toBe(5);
+    expect(directCount).toBe(1);
+    expect(updates.map((u) => [u.id, u.text])).toEqual([
+      ['upd-7', 'Segundo boletim'],
+      ['upd-6', 'Primeiro boletim'],
+    ]);
+    expect(items.map((i) => [i.kind, i.child, i.text, i.alert])).toEqual([
+      ['to_child', 'api', 'Confira a rota', undefined],
+      ['from_child', 'api', 'Corrigi o erro em src/routes.rs e nenhum teste falhou.', undefined],
+      ['direct_from_child', 'api', 'ANDAMENTO C1 entregue', undefined],
+      ['to_child', 'api', 'Adicione teste de borda', undefined],
+      ['to_child', 'remota::ui', 'Omita o campo', undefined],
+      ['internal', undefined, 'aguardando irmã', undefined],
+    ]);
+  });
+
+  it('discovers both local and remote linked children across servers', () => {
+    const rows = [
+      { name: 'local-api', linked_by: 'pai', serverId: 's1' },
+      { name: 'rem-ui', linked_by: 'notebook::pai', serverId: 's2' },
+      { name: 'other-child', linked_by: 'outro', serverId: 's2' },
+    ];
+    const idents = new Map([['s1', 'notebook'], ['s2', 'casa']]);
+    const found = linkedChildrenForParent(rows, { serverId: 's1', serverIdent: 'notebook', name: 'pai' }, idents);
+    expect(found.map((c) => c.displayName)).toEqual(['casa::rem-ui', 'local-api']);
+  });
+
+  it('preserves negative numbers and CLI flags after coord prefixes', () => {
+    expect(stripUpdateCoordPrefix('[coord-update] -5% de memória')).toBe('-5% de memória');
+    expect(stripUpdateCoordPrefix('[coord-update] --foo bar')).toBe('--foo bar');
+    expect(stripUpdateCoordPrefix('[coord-update] - conferindo')).toBe('conferindo');
+    expect(stripUpdateCoordPrefix('[coord-update] — conferindo')).toBe('conferindo');
+    expect(stripUpdateCoordPrefix('[coord-update]\n- item 1')).toBe('- item 1');
+  });
+
+  it('requires a confirmed non-error tool_result before trusting child_answer as link proof', () => {
+    const events: ChatEvent[] = [
+      {
+        id: '1',
+        kind: 'tool_use',
+        tool_name: 'mcp__hangar__child_answer',
+        tool_use_id: 'call-refused',
+        tool_input: { alvo: 'par-recusado', answers: ['sim'] },
+      },
+      {
+        id: '2',
+        kind: 'tool_result',
+        tool_use_id: 'call-refused',
+        is_error: true,
+        result: 'erro_nao_ligada: par-recusado não é filha ligada',
+      },
+      {
+        id: '3',
+        kind: 'tool_use',
+        tool_name: 'mcp__hangar__child_answer',
+        tool_use_id: 'call-ok',
+        tool_input: { alvo: 'filha-ok', answers: ['sim'] },
+      },
+      {
+        id: '4',
+        kind: 'tool_result',
+        tool_use_id: 'call-ok',
+        is_error: false,
+        result: 'ok',
+      },
+    ];
+    const known = collectKnownCoordinationChildren(events, new Set());
+    expect(known.has('par-recusado')).toBe(false);
+    expect(known.has('filha-ok')).toBe(true);
+  });
+});

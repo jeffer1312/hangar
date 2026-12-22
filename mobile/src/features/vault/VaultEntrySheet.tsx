@@ -6,6 +6,7 @@ import { addVaultEntry, deleteVaultEntry, revealVaultPassword, updateVaultEntry,
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { MachineSheet, Notice } from '../machines/parts';
 import { useSettingsColors } from '../config/colors';
+import { useKept } from '../config/keptState';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { vaultErrorText } from './errors';
@@ -20,23 +21,25 @@ export function PolicyRows({ value, onChange, disabled }: { value: VaultPolicy; 
   </>;
 }
 
-/** `null` em `entry` cadastra uma nova; a senha só sai do servidor ao tocar em Mostrar ou Copiar. */
-export function VaultEntrySheet({ server, entry, onClose, onChanged }: {
+/** `null` em `entry` cadastra uma nova; a senha só sai do servidor ao tocar em Mostrar ou Copiar.
+ *  `keep`: chave do keptState em que os campos, a gravação em curso e o erro sobrevivem à tela; as senhas não. */
+export function VaultEntrySheet({ server, keep, entry, onClose, onChanged }: {
   server: Server;
+  keep: string;
   entry: VaultEntry | null;
   onClose: () => void;
   onChanged: () => void;
 }) {
   const c = useSettingsColors();
-  const [name, setName] = useState(entry?.name ?? '');
-  const [username, setUsername] = useState(entry?.username ?? '');
-  const [url, setUrl] = useState(entry?.url ?? '');
-  const [notes, setNotes] = useState(entry?.notes ?? '');
+  const [name, setName] = useKept(`${keep}:name`, entry?.name ?? '');
+  const [username, setUsername] = useKept(`${keep}:username`, entry?.username ?? '');
+  const [url, setUrl] = useKept(`${keep}:url`, entry?.url ?? '');
+  const [notes, setNotes] = useKept(`${keep}:notes`, entry?.notes ?? '');
   const [password, setPassword] = useState('');
-  const [policy, setPolicy] = useState<VaultPolicy>(entry?.policy ?? 'ask');
+  const [policy, setPolicy] = useKept<VaultPolicy>(`${keep}:policy`, entry?.policy ?? 'ask');
   const [shown, setShown] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [busy, setBusy] = useKept(`${keep}:busy`, false);
+  const [error, setError] = useKept(`${keep}:error`, '');
   // Resposta que chega depois de o app ir para o fundo não pode pôr a senha de volta na tela.
   const revealGeneration = useRef(0);
 
@@ -77,6 +80,8 @@ export function VaultEntrySheet({ server, entry, onClose, onChanged }: {
     }
     setPassword('');
     toast.ok(m.vault_app_saved());
+    // Livre antes de fechar: a página só limpa a folha que não tem nada em curso.
+    setBusy(false);
     onChanged();
     onClose();
   });
@@ -102,6 +107,7 @@ export function VaultEntrySheet({ server, entry, onClose, onChanged }: {
       { text: m.comum_cancelar(), style: 'cancel' },
       { text: m.vault_app_delete(), style: 'destructive', onPress: () => void run(async () => {
         await deleteVaultEntry(server, entry.id);
+        setBusy(false);
         onChanged();
         onClose();
       }) },

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { keptKey, serverScope, useKept, useKeptPage } from '../config/keptState';
 import { Pressable, Text, View } from 'react-native';
 import { getConfigForServer, type Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
@@ -13,18 +14,23 @@ import { discoverSavedMachines } from './importMachines';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 type Added = { warnings: string[]; directions?: Directions; registered: boolean };
+const ownerScope = (owner: Server | null) => (owner ? serverScope(owner) : '');
+/** Chaves do keptState desta folha: nome, endereço, a busca e o resultado voltam com ela; o token não. Ficam com a
+ *  máquina que recebe o registro: outra máquina começa do zero, e a busca feita na anterior não cai nesta. */
+export const addMachineKey = (owner: Server | null, field: string) => keptKey('machine-add-sheet', ownerScope(owner), field);
 export function AddMachineSheet({ owner, onClose, onQr }: { owner: Server | null; onClose: () => void; onQr: () => void }) {
   const c = useSettingsColors();
-  const [label, setLabel] = useState('');
-  const [address, setAddress] = useState('');
+  const k = useKeptPage('machine-add-sheet', ownerScope(owner));
+  const [label, setLabel] = useKept(k('label'), '');
+  const [address, setAddress] = useKept(k('address'), '');
   const [token, setToken] = useState('');
-  const [both, setBoth] = useState(false);
-  const [discovered, setDiscovered] = useState<Discovered[] | null>(null);
-  const [added, setAdded] = useState<Added | null>(null);
-  const action = useMachineAction();
+  const [both, setBoth] = useKept(k('both'), false);
+  const [discovered, setDiscovered] = useKept<Discovered[] | null>(k('discovered'), null);
+  const [added, setAdded] = useKept<Added | null>(k('added'), null);
+  const action = useMachineAction(k('action'));
   const off = action.busy || !!added;
   const searchGap = discovered?.[0]?.connect_error;
-  const save = () => action.run(async (signal) => {
+  const save = () => action.run(async (signal, live) => {
     const baseUrl = normalizeUrl(address);
     const credential = token.trim();
     if (!credential) throw new Error(m.mobile_machines_token_required());
@@ -42,6 +48,8 @@ export function AddMachineSheet({ owner, onClose, onQr }: { owner: Server | null
       if (!identifier && !label.trim()) throw new Error(m.mobile_machines_invalid_response());
     } catch (error) { ensureActive(signal); warnings.push(reason(error)); }
     ensureActive(signal);
+    // Trocou de servidor com a folha fechada: a máquina nova não toma o lugar do que a pessoa escolheu.
+    if (!live()) throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
     const typedLabel = label.trim();
     const saved = useServers.getState().add({ baseUrl, token: credential, label: typedLabel || identifier || m.native_settings_group_server() });
     if (typedLabel && saved.label !== typedLabel) useServers.getState().update(saved.id, { label: typedLabel });

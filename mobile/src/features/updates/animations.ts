@@ -3,6 +3,7 @@ import { KimiPermissionsAnimation } from './kimi-permissions-animation';
 import { AssistantEnginesAnimation } from './AssistantEnginesAnimation';
 import { VisualPageAnimation } from './VisualPageAnimation';
 import { ScheduledTasksAnimation } from './ScheduledTasksAnimation';
+import { ScheduledHiddenAnimation } from './ScheduledHiddenAnimation';
 import { ScheduledSessionAnimation } from './ScheduledSessionAnimation';
 import { ScheduledMachinesAnimation } from './ScheduledMachinesAnimation';
 import { ReviewsAnimation } from './reviews-animation';
@@ -69,6 +70,7 @@ import { LimitSwitchAnimation } from './LimitSwitchAnimation';
 import { LetteredAnswersAnimation } from './LetteredAnswersAnimation';
 import { SessionOrderAnimation } from './SessionOrderAnimation';
 import { WeekLimitAnimation } from './WeekLimitAnimation';
+import { CostsRenewalAnimation } from './CostsRenewalAnimation';
 import { CompanyConnectAnimation } from './CompanyConnectAnimation';
 import { VisualCardDismissAnimation } from './VisualCardDismissAnimation';
 import { VisualScreensAnimation } from './VisualScreensAnimation';
@@ -81,14 +83,20 @@ import { NewFolderRootAnimation } from './NewFolderRootAnimation';
 import { PendingQuestionPillAnimation } from './PendingQuestionPillAnimation';
 import { ApiKeysAnimation } from './ApiKeysAnimation';
 import { LoginExpiringAnimation } from './LoginExpiringAnimation';
+import { NewCoordinationAnimation } from './NewCoordinationAnimation';
 import { AssistantAnimation } from './AssistantAnimation';
+import { AgentCallAnimation, AgentNumberAnimation } from './AgentNumberAnimation';
+import { BenchAnimation } from './BenchAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
   'api-keys': ApiKeysAnimation,
   assistente: AssistantAnimation,
+  'numero-de-agente': AgentNumberAnimation,
+  'ligacao-do-assistente': AgentCallAnimation,
   'kimi-permissions': KimiPermissionsAnimation,
   'limite-semanal': WeekLimitAnimation,
+  'custos-desde-renovacao': CostsRenewalAnimation,
   'assistente-motores': AssistantEnginesAnimation,
   'ajustes-sessao-abas': SessionSettingsAnimation,
   antigravity: AntigravityAnimation,
@@ -97,6 +105,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'provedores-do-claude': ClaudeProvidersAnimation,
   'revisoes-mobile': ReviewsAnimation,
   'scheduled-tasks': ScheduledTasksAnimation,
+  'tarefas-agendadas-ocultas': ScheduledHiddenAnimation,
   'sessao-da-tarefa-agendada': ScheduledSessionAnimation,
   'tarefas-de-todas-as-maquinas': ScheduledMachinesAnimation,
   'adormecer-ocultas': SleepHiddenAnimation,
@@ -172,6 +181,8 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'nova-pasta-raiz': NewFolderRootAnimation,
   'pergunta-na-pilula': PendingQuestionPillAnimation,
   'aviso-login-vencendo': LoginExpiringAnimation,
+  'bancada-de-agentes': BenchAnimation,
+  'nova-coordenacao': NewCoordinationAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

@@ -9,13 +9,13 @@ use std::{
     process::Child,
     rc::{Rc, Weak},
     sync::{
-        Arc, Mutex, OnceLock, PoisonError,
+        Arc, Condvar, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
 
-use futures::future::{FutureExt, LocalBoxFuture, Shared};
+use futures::{StreamExt, future::{Either, FutureExt, LocalBoxFuture, Shared, select}};
 use gpui_kit::{BackgroundExecutor, ForegroundExecutor, Task};
 use serde_json::{Value, json};
 
@@ -24,19 +24,26 @@ use crate::browser::{downloads, model};
 
 type Reply = Result<Value, String>;
 type Handler = Rc<RefCell<dyn FnMut(Value)>>;
+type Done = Box<dyn FnOnce(Reply) + Send>;
 /// Consome um evento na própria thread de leitura (o quadro do painel, entregue sem passar pela interface).
 pub type Sink = Box<dyn Fn(Value) + Send>;
 /// Confirma ao Chromium o quadro de screencast com este número, de qualquer thread.
 pub type Acker = Box<dyn Fn(Value) + Send + Sync>;
 type Ready = Shared<LocalBoxFuture<'static, Result<(), String>>>;
 const LAUNCH_WAIT: Duration = Duration::from_secs(10);
+const SHOT: &str = "Page.captureScreenshot";
+/// Espera antes de reenviar o primeiro print sem resposta; dobra a cada reenvio, até `SHOT_RESENDS`.
+const SHOT_RESEND: Duration = Duration::from_millis(250);
+const SHOT_RESENDS: u32 = 5;
 
 /// O lado que qualquer thread usa: escrever e casar respostas.
 struct Wire {
+    /// Só no Ardia: relógio do reenvio do print (`request`).
+    resend: Option<BackgroundExecutor>,
     writer: Mutex<std::io::PipeWriter>,
     next: AtomicU64,
     /// id → (sessão, quem espera).
-    pending: Mutex<HashMap<u64, (Option<String>, Box<dyn FnOnce(Reply) + Send>)>>,
+    pending: Mutex<HashMap<u64, (Option<String>, Done)>>,
     /// Sessões cuja página caiu: o Chromium aceita o comando e nunca responde, então ele falha já.
     /// ponytail: só cresce; uma entrada por página caída.
     fallen: Mutex<HashSet<String>>,
@@ -60,8 +67,8 @@ struct Tapped {
 }
 
 impl Wire {
-    fn new(writer: std::io::PipeWriter, child: Option<Child>) -> Arc<Wire> {
-        Arc::new(Wire { writer: Mutex::new(writer), next: AtomicU64::new(1), pending: Mutex::default(), fallen: Mutex::default(), sinks: Mutex::default(),
+    fn new(writer: std::io::PipeWriter, child: Option<Child>, resend: Option<BackgroundExecutor>) -> Arc<Wire> {
+        Arc::new(Wire { resend, writer: Mutex::new(writer), next: AtomicU64::new(1), pending: Mutex::default(), fallen: Mutex::default(), sinks: Mutex::default(),
             taps: Mutex::default(), child: Mutex::new(child), gone: OnceLock::new(), asked: AtomicBool::new(false) })
     }
 
@@ -74,15 +81,15 @@ impl Wire {
         true
     }
 
-    fn send(&self, session: Option<&str>, method: &str, params: Value, done: Option<Box<dyn FnOnce(Reply) + Send>>) {
+    fn send(&self, session: Option<&str>, method: &str, params: Value, done: Option<Done>) -> Option<u64> {
         // Processo que já saiu: a escrita poderia até passar (pipe ainda aberto por um instante) e ninguém responderia.
         if let Some(gone) = self.gone.get() {
             if let Some(done) = done { done(Err(gone.clone())); }
-            return;
+            return None;
         }
         if session.is_some_and(|s| lock(&self.fallen).contains(s)) {
             if let Some(done) = done { done(Err("a pagina fechou".into())); }
-            return;
+            return None;
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let mut message = json!({"id": id, "method": method, "params": params});
@@ -94,12 +101,55 @@ impl Wire {
             // Sem o pipe não haverá resposta: quem espera recebe o erro agora.
             if let Some((_, done)) = lock(&self.pending).remove(&id) { done(Err(format!("{EXITED}: o Chromium fechou: {e}"))); }
         }
+        Some(id)
     }
+
+    /// Envia já; o futuro só espera a resposta. O Ardia deixa prints de página parada sem resposta, e um novo pedido
+    /// solta o anterior: o print é reenviado, e vale a primeira resposta.
+    fn request(self: &Arc<Self>, session: Option<&str>, method: &str, params: Value) -> impl Future<Output = Reply> + Send + use<> {
+        let (tx, mut replies) = futures::channel::mpsc::unbounded();
+        let done = move || -> Done { let tx = tx.clone(); Box::new(move |reply| { let _ = tx.unbounded_send(reply); }) };
+        let first = done();
+        let mut resend = self.resend.as_ref().filter(|_| method == SHOT)
+            .map(|clock| (clock.clone(), Shots { wire: Arc::downgrade(self), ids: Vec::new() }, session.map(str::to_owned), session.is_some_and(|s| self.tapped(s)), params.clone(), done));
+        let id = self.send(session, method, params, Some(first));
+        if let Some((_, shots, ..)) = &mut resend { shots.ids.extend(id); }
+        async move {
+            // Vive até o fim da espera: solta os pedidos que ficaram sem resposta.
+            let mut shots = None;
+            if let Some((clock, sent, session, client, params, done)) = resend {
+                let shots = shots.insert(sent);
+                for n in 0..SHOT_RESENDS {
+                    let timer = clock.timer(SHOT_RESEND * 2u32.pow(n));
+                    if let Either::Left((Some(reply), _)) = select(replies.next(), timer).await { return reply; }
+                    let Some(wire) = shots.wire.upgrade() else { break };
+                    // O cliente de fora desconectou: nada novo sai na sessão que era dele.
+                    if client && !session.as_deref().is_some_and(|s| wire.tapped(s)) { return Err("o cliente saiu".into()); }
+                    shots.ids.extend(wire.send(session.as_deref(), SHOT, params.clone(), Some(done())));
+                }
+            }
+            replies.next().await.unwrap_or_else(|| Err("o Chromium fechou".into()))
+        }
+    }
+
+    /// A sessão é de um cliente CDP de fora.
+    fn tapped(&self, session: &str) -> bool { lock(&self.taps).values().any(|t| t.scope.contains(session)) }
 
     /// Sessão que caiu não responde o que já estava em curso: quem espera por ela recebe o erro agora.
     fn fail(&self, session: &str) {
         let gone: Vec<_> = lock(&self.pending).extract_if(|_, (s, _)| s.as_deref() == Some(session)).collect();
         for (_, (_, done)) in gone { done(Err("a pagina fechou".into())); }
+    }
+}
+
+/// Os pedidos de um print com reenvio: respondido um, ou descartada a espera, os outros saem de `pending`.
+struct Shots { wire: std::sync::Weak<Wire>, ids: Vec<u64> }
+
+impl Drop for Shots {
+    fn drop(&mut self) {
+        let Some(wire) = self.wire.upgrade() else { return };
+        let mut pending = lock(&wire.pending);
+        for id in &self.ids { pending.remove(id); }
     }
 }
 
@@ -115,6 +165,7 @@ fn reply_of(message: &Value) -> Reply {
 
 pub struct Browser {
     wire: Arc<Wire>,
+    kind: Kind,
     /// Escala do processo (`--force-device-scale-factor`): a de todo quadro do screencast.
     scale: f32,
     /// `true` quando o binário é `chrome-headless-shell` (sem barra de janela, `decoration = 0`).
@@ -132,6 +183,8 @@ pub struct Browser {
     crashed: RefCell<HashSet<String>>,
     /// Aperto de mão do processo que nasceu sem travar a interface; `None` quando já respondeu.
     ready: RefCell<Option<Ready>>,
+    /// Sincronização inicial dos cookies do Ardia no perfil do painel (`None` quando desnecessária).
+    ardia_sync: RefCell<Option<Shared<LocalBoxFuture<'static, ()>>>>,
     /// Resposta de `Browser.getVersion` guardada no aperto de mão para configurar o User-Agent antes da 1ª navegação.
     version: RefCell<Value>,
     /// Sessões temporárias criadas pelo `Target.setAutoAttach` (targetId → sessionId) para aplicar o User-Agent antes
@@ -221,6 +274,45 @@ fn download_behavior(staging: Option<&str>, watch: bool, context: Option<&str>) 
     params
 }
 
+/// Cookie de `localhost` / loopback nunca é copiado entre máquinas: cada servidor remoto preserva o próprio `localhost`.
+pub fn is_loopback_cookie(cookie: &Value) -> bool {
+    let host = match cookie["domain"].as_str() {
+        Some(d) => d.trim_start_matches('.').trim_end_matches('.').to_ascii_lowercase(),
+        None => match cookie["url"].as_str().and_then(|u| url::Url::parse(u).ok()).and_then(|u| u.host_str().map(str::to_owned)) {
+            Some(h) => h.trim_end_matches('.').to_ascii_lowercase(),
+            None => return false,
+        },
+    };
+    let clean = host.trim_start_matches('[').trim_end_matches(']');
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || clean.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.to_canonical().is_loopback())
+}
+
+/// Sobe a cada gravação dos cookies do Ardia no perfil: o contexto remoto que leu o perfil antes dela lê de novo.
+pub(super) static ARDIA_WRITES: AtomicU64 = AtomicU64::new(0);
+
+/// Grava `cookies` num contexto do Chromium pelo endpoint do Browser (`None` = perfil padrão em disco); devolve quantos
+/// o Chromium aceitou.
+async fn set_context_cookies(browser: &Browser, context: Option<&str>, cookies: &[Value]) -> usize {
+    if cookies.is_empty() { return 0; }
+    let mut batch = json!({"cookies": cookies});
+    if let Some(ctx) = context { batch["browserContextId"] = ctx.into(); }
+    if let Err(err) = browser.call(None, "Storage.setCookies", batch).await {
+        let mut written = 0usize;
+        for cookie in cookies {
+            let mut one = json!({"cookies": [cookie]});
+            if let Some(ctx) = context { one["browserContextId"] = ctx.into(); }
+            if browser.call(None, "Storage.setCookies", one).await.is_ok() { written += 1; }
+        }
+        if written == 0 {
+            eprintln!("[nav] cookies: falha ao gravar {} cookie(s) no contexto ({err})", cookies.len());
+        }
+        return written;
+    }
+    cookies.len()
+}
+
 /// A pasta Downloads e a de preparo deste processo (`downloads::staging_dirs`). Sem ela, o download é negado.
 fn staging_dirs() -> Result<(PathBuf, PathBuf), String> {
     match downloads::staging_dirs() {
@@ -267,13 +359,66 @@ fn settle(dest: &Path, name: &str, from: &Path, diary: fn(&str)) -> model::Downl
 
 /// Segura o Chromium das páginas após a última sair, evitando cold start ao trocar de conversa.
 const PAGES_IDLE_HOLD: Duration = Duration::from_secs(45);
+/// Segura o Chromium do painel por um instante ao trocar de motor (usuário ↔ agente), evitando fechar e subir outro.
+const PANEL_SWAP_HOLD: Duration = Duration::from_secs(15);
+
+/// Thread que espera o Chromium anterior soltar o `SingletonLock` do perfil; um `spawn` imediato aguarda ela antes de
+/// abrir outro processo na mesma pasta (evita saída com código 21 `RESULT_CODE_PROFILE_IN_USE`).
+static EXITING: Mutex<[Option<Arc<Exit>>; 2]> = Mutex::new([None, None]);
+
+/// A saída de um Chromium que todos os `Starter::browser` do mesmo perfil esperam, não só o primeiro.
+#[derive(Default)]
+struct Exit { done: Mutex<bool>, cv: Condvar }
+
+impl Exit {
+    fn wait(&self) {
+        let mut done = lock(&self.done);
+        while !*done { done = self.cv.wait(done).unwrap_or_else(PoisonError::into_inner); }
+    }
+
+    fn finish(&self) {
+        *lock(&self.done) = true;
+        self.cv.notify_all();
+    }
+}
+
+/// Marca a saída como terminada em qualquer caminho da thread, inclusive pânico.
+struct Finish(Arc<Exit>);
+impl Drop for Finish { fn drop(&mut self) { self.0.finish(); } }
 
 thread_local! {
     static SHARED: RefCell<[Weak<Browser>; 2]> = RefCell::new([Weak::new(), Weak::new()]);
     static PAGES_HOLD: RefCell<Option<(Rc<Browser>, Task<()>)>> = const { RefCell::new(None) };
+    static PANEL_HOLD: RefCell<Option<(Rc<Browser>, Task<()>)>> = const { RefCell::new(None) };
 }
 
 impl Browser {
+    /// Aguarda fora da thread da UI um processo anterior do mesmo perfil soltar o `SingletonLock`.
+    pub async fn wait_previous_exit(kind: Kind, background: &BackgroundExecutor) {
+        let prev = lock(&EXITING)[kind as usize].clone();
+        if let Some(exit) = prev {
+            background.spawn(async move { exit.wait() }).await;
+        }
+    }
+
+    /// Segura o processo `Kind::Panel` por `PANEL_SWAP_HOLD` para sobreviver à troca de motor da única aba aberta.
+    pub fn hold_panel_briefly(executor: &ForegroundExecutor, background: &BackgroundExecutor) {
+        let Some(browser) = Self::current(Kind::Panel) else { return };
+        let weak = Rc::downgrade(&browser);
+        let timer = background.timer(PANEL_SWAP_HOLD);
+        let task = executor.spawn(async move {
+            timer.await;
+            let expired = PANEL_HOLD.with(|slot| {
+                let matches = slot.borrow().as_ref()
+                    .is_some_and(|(held, _)| weak.upgrade().is_some_and(|b| Rc::ptr_eq(held, &b)));
+                matches.then(|| slot.borrow_mut().take()).flatten()
+            });
+            drop(expired);
+        });
+        let old = PANEL_HOLD.with(|slot| slot.borrow_mut().replace((browser, task)));
+        drop(old);
+    }
+
     /// Segura o processo `Kind::Pages` por `PAGES_IDLE_HOLD` se ainda estiver vivo; renova o prazo a cada chamada.
     pub fn hold_pages_idle(executor: &ForegroundExecutor, background: &BackgroundExecutor) {
         let Some(browser) = Self::current(Kind::Pages) else { return };
@@ -292,10 +437,12 @@ impl Browser {
         drop(old);
     }
 
-    /// Solta o processo `Kind::Pages` retido em ociosidade (ex.: janela escondida na bandeja).
+    /// Solta o processo `Kind::Pages` (e eventual retenção curta do `Kind::Panel`) em ociosidade/saída.
     pub fn drop_pages_idle() {
         let old = PAGES_HOLD.with(|slot| slot.borrow_mut().take());
         drop(old);
+        let panel = PANEL_HOLD.with(|slot| slot.borrow_mut().take());
+        drop(panel);
     }
 
     /// O Chromium em uso, ou um novo, sem esperar o processo responder: o aperto de mão corre sozinho e `ready` o
@@ -320,20 +467,29 @@ impl Browser {
                 return Ok(browser);
             }
         }
-        // As páginas da conversa não fazem login: usam o shell leve quando instalado, mesmo com `full_chrome` ligado.
-        let full = kind == Kind::Panel && crate::appearance::get().full_chrome;
-        let bin = launch::find_for(full)?;
+        // As páginas da conversa não fazem login: usam o shell leve quando instalado, mesmo com `full_chrome`/`ardia_browser` ligado.
+        let bin = if kind == Kind::Panel { launch::find_panel()? } else { launch::find_for(false)?.to_path_buf() };
         let profile = Self::profile(kind)?;
         // Cookies trazidos do Chrome são do perfil do painel; o das páginas nem guarda login.
         let carry = (kind == Kind::Panel).then(|| super::carry::prepare(&profile)).flatten();
-        let browser = Self::spawn(bin, &profile, kind, scale, executor)?;
-        let handshake = browser.handshake(bin, background, kind).boxed_local().shared();
+        let ardia = (kind == Kind::Panel).then(|| super::carry::prepare_ardia(&profile)).flatten();
+        let browser = Self::spawn(&bin, &profile, kind, scale, executor, background)?;
+        let handshake = browser.handshake(&bin, background, kind).boxed_local().shared();
         if let Some(copy) = carry {
-            let (ready, weak, background) = (handshake.clone(), Rc::downgrade(&browser), background.clone());
+            let (ready, weak, profile, background) = (handshake.clone(), Rc::downgrade(&browser), profile.clone(), background.clone());
             executor.spawn(async move {
                 if ready.await.is_err() { return; }
                 if let Some(browser) = weak.upgrade() { super::carry::run(browser, profile, copy, background).await; }
             }).detach();
+        }
+        if let Some((ardia_db, stamp)) = ardia {
+            let (ready, weak, background) = (handshake.clone(), Rc::downgrade(&browser), background.clone());
+            let sync = async move {
+                if ready.await.is_err() { return; }
+                if let Some(browser) = weak.upgrade() { super::carry::sync_ardia(browser, profile, ardia_db, stamp, background).await; }
+            }.boxed_local().shared();
+            *browser.ardia_sync.borrow_mut() = Some(sync.clone());
+            executor.spawn(sync).detach();
         }
         // Corre mesmo sem ninguém esperar: quem só aquece o processo não fica olhando.
         executor.spawn(handshake.clone()).detach();
@@ -346,6 +502,12 @@ impl Browser {
     pub fn ready(&self) -> impl Future<Output = Result<(), String>> + use<> {
         let pending = self.ready.borrow().clone();
         async move { match pending { Some(ready) => ready.await, None => Ok(()) } }
+    }
+
+    /// Resolve quando a sincronização inicial de cookies do Ardia terminou (na hora quando não há pendência).
+    pub fn ardia_sync(&self) -> impl Future<Output = ()> + use<> {
+        let pending = self.ardia_sync.borrow().clone();
+        async move { if let Some(sync) = pending { sync.await; } }
     }
 
     fn current(kind: Kind) -> Option<Rc<Browser>> { SHARED.with(|s| s.borrow()[kind as usize].upgrade()).filter(|b| b.alive()) }
@@ -371,6 +533,7 @@ impl Browser {
             let answers = async {
                 let version = version.await?;
                 let (_, targets, _) = (discover.await?, targets.await?, downloads.await?);
+                if kind == Kind::Panel { diary_line(&format!("[nav] motor do painel: {bin} ({})", version["product"].as_str().unwrap_or("?"))); }
                 if let Some(browser) = weak.upgrade() {
                     let needs_override = kind == Kind::Panel
                         && crate::browser::control::desktop_agent(&version)["userAgent"].as_str().is_some_and(|u| !u.is_empty());
@@ -408,19 +571,19 @@ impl Browser {
     }
 
     /// Processo, thread de leitura e entrega dos eventos; nenhuma espera pelo CDP.
-    fn spawn(bin: &Path, profile: &Path, kind: Kind, scale: f32, executor: &ForegroundExecutor) -> Result<Rc<Browser>, String> {
+    fn spawn(bin: &Path, profile: &Path, kind: Kind, scale: f32, executor: &ForegroundExecutor, background: &BackgroundExecutor) -> Result<Rc<Browser>, String> {
         let launched = launch::spawn(bin, profile, scale, kind == Kind::Panel)
             .map_err(|e| format!("o Chromium ({}) nao abriu: {e}", bin.display()))?;
-        let wire = Wire::new(launched.writer, Some(launched.child));
+        let wire = Wire::new(launched.writer, Some(launched.child), launch::is_ardia(bin).then(|| background.clone()));
         let (events, received) = async_channel::unbounded::<Value>();
         let reading = wire.clone();
         std::thread::Builder::new().name("chromium-pipe".into())
             .spawn(move || read(launched.reader, &reading, &events))
             .map_err(|e| e.to_string())?;
         let browser = Rc::new(Browser {
-            wire, scale, is_shell: launch::is_shell(bin), handlers: RefCell::default(), watchers: RefCell::default(),
+            wire, kind, scale, is_shell: launch::is_shell(bin), handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(), ready: RefCell::new(None),
-            version: RefCell::new(Value::Null), auto_sessions: RefCell::default(), proxied: RefCell::default(),
+            ardia_sync: RefCell::new(None), version: RefCell::new(Value::Null), auto_sessions: RefCell::default(), proxied: RefCell::default(),
             downloads: RefCell::new(Downloads::new()), _drain: RefCell::new(None),
         });
         let weak = Rc::downgrade(&browser);
@@ -450,27 +613,75 @@ impl Browser {
     }
 
     /// O contexto com o SOCKS em `port` e o `bypass` daquele listener (cada porta é de um modo só). Aberturas
-    /// simultâneas esperam a mesma criação; a que falhou sai do mapa para a próxima tentar de novo.
-    pub fn proxied_context(self: &Rc<Self>, port: u16, bypass: &'static str) -> impl Future<Output = Result<String, String>> + use<> {
+    /// simultâneas esperam a mesma criação (incluindo semeadura dos cookies); a que falhou sai do mapa para a próxima
+    /// tentar de novo.
+    pub fn proxied_context(self: &Rc<Self>, port: u16, bypass: &'static str, background: &BackgroundExecutor) -> impl Future<Output = Result<String, String>> + use<> {
         let shared = self.proxied.borrow_mut().entry(port).or_insert_with(|| {
             let call = self.call(None, "Target.createBrowserContext",
                 json!({"proxyServer": format!("socks5://127.0.0.1:{port}"), "proxyBypassList": bypass}));
             let weak = Rc::downgrade(self);
+            let bg = background.clone();
             async move {
                 let created = call.await.and_then(|r| r["browserContextId"].as_str().map(str::to_owned).ok_or_else(|| "createBrowserContext sem id".into()));
                 if created.is_err() && let Some(browser) = weak.upgrade() { browser.proxied.borrow_mut().remove(&port); }
-                // O download é por contexto: o do servidor remoto não herda o do perfil. A pasta é lida agora: ela pode ter
-                // voltado enquanto o contexto nascia.
                 if let Ok(context) = &created && let Some(browser) = weak.upgrade() {
                     let staging = browser.downloads.borrow().dirs.as_ref().and_then(|(_, staging)| staging.to_str().map(str::to_owned));
                     let behavior = browser.call(None, "Browser.setDownloadBehavior", download_behavior(staging.as_deref(), true, Some(context.as_str())));
-                    drop(browser);
                     if let Err(e) = behavior.await { diary_line(&format!("[nav] download no contexto do servidor remoto: {e}")); }
+                    // Máquinas do próprio dono (convidados/pares externos nunca recebem o canal do navegador):
+                    // herdam os logins externos (exceto loopback) do perfil principal antes da 1ª aba abrir.
+                    let _ = futures::future::select(std::pin::pin!(browser.ardia_sync()), std::pin::pin!(bg.timer(Duration::from_secs(2)))).await;
+                    // O Ardia que gravar enquanto este contexto ainda não resolveu fica fora do `seed_resolved_proxied`:
+                    // relê o perfil até não mudar. Sem `await` entre a conferência e o fim do futuro, nada escapa às duas.
+                    loop {
+                        let seen = ARDIA_WRITES.load(Ordering::Acquire);
+                        match browser.call(None, "Storage.getCookies", json!({})).await {
+                            Ok(reply) => {
+                                let cookies: Vec<Value> = reply["cookies"].as_array().into_iter().flatten()
+                                    .map(crate::browser::chrome_import::to_param)
+                                    .filter(|c| !is_loopback_cookie(c))
+                                    .collect();
+                                set_context_cookies(&browser, Some(context), &cookies).await;
+                            }
+                            Err(e) => { eprintln!("[nav] cookies: falha ao ler perfil para o contexto remoto: {e}"); break; }
+                        }
+                        if ARDIA_WRITES.load(Ordering::Acquire) == seen { break; }
+                    }
                 }
                 created
             }.boxed_local().shared()
         }).clone();
         shared
+    }
+
+    /// Propaga cookies externos (exceto loopback) para contextos remotos já prontos (`peek`, sem espera circular).
+    pub async fn seed_resolved_proxied(&self, cookies: &[Value]) {
+        let external: Vec<Value> = cookies.iter().filter(|c| !is_loopback_cookie(c)).cloned().collect();
+        if external.is_empty() { return; }
+        let contexts: Vec<String> = self.proxied.borrow().values()
+            .filter_map(|c| c.peek()?.as_ref().ok().cloned())
+            .collect();
+        for ctx in contexts {
+            set_context_cookies(self, Some(&ctx), &external).await;
+        }
+    }
+
+    /// Espelha cookies trazidos manualmente (exceto loopback) no perfil principal em disco e nos contextos remotos
+    /// ativos, para que nunca se percam ao reiniciar o app nem ao alternar entre usuário e agente.
+    pub async fn mirror_cookies(self: &Rc<Self>, cookies: &[Value]) {
+        let external: Vec<Value> = cookies.iter().filter(|c| !is_loopback_cookie(c)).cloned().collect();
+        if external.is_empty() { return; }
+        let kept = set_context_cookies(self, None, &external).await;
+        if kept < external.len() {
+            // A aba já tem os cookies; o que o perfil recusou some ao reiniciar o app e não chega aos contextos remotos novos.
+            diary_line(&format!("[nav] cookies: {} de {} trazidos não ficaram no perfil do painel", external.len() - kept, external.len()));
+        }
+        let contexts: Vec<_> = self.proxied.borrow().values().cloned().collect();
+        for fut in contexts {
+            if let Ok(ctx) = fut.await {
+                set_context_cookies(self, Some(&ctx), &external).await;
+            }
+        }
     }
 
     /// Este Chromium não serve mais (morreu no meio de uma abertura, não consegue criar página): sai já de cena, para o
@@ -732,9 +943,7 @@ impl Browser {
 
     /// Envia já; o futuro só espera a resposta. Descartar o futuro não cancela o comando.
     pub fn call(&self, session: Option<&str>, method: &str, params: Value) -> impl Future<Output = Reply> + use<> {
-        let (tx, rx) = futures::channel::oneshot::channel();
-        self.wire.send(session, method, params, Some(Box::new(move |reply| { let _ = tx.send(reply); })));
-        async move { rx.await.map_err(|_| "o Chromium fechou".to_string())? }
+        self.wire.request(session, method, params)
     }
 
     pub fn on(&self, session: &str, event: &str, f: impl FnMut(Value) + 'static) {
@@ -753,7 +962,7 @@ impl Browser {
 
     pub fn acker(&self, session: &str) -> Acker {
         let (wire, session) = (self.wire.clone(), session.to_owned());
-        Box::new(move |id| wire.send(Some(&session), "Page.screencastFrameAck", json!({"sessionId": id}), None))
+        Box::new(move |id| { wire.send(Some(&session), "Page.screencastFrameAck", json!({"sessionId": id}), None); })
     }
 
     fn forget(&self, session: &str) {
@@ -776,8 +985,15 @@ impl Drop for Browser {
         self.wire.asked.store(true, Ordering::SeqCst);
         self.wire.send(None, "Browser.close", json!({}), None);
         let Some(mut child) = lock(&self.wire.child).take() else { return };
-        // A espera (até 2 s) fora da thread da tela, que fechava o painel congelada.
+        let kind = self.kind;
+        let exit = Arc::new(Exit::default());
+        // A espera (até 2 s) fora da thread da tela; encadeia qualquer saída pendente e fica em `EXITING` para que todo
+        // `Starter::browser` seguinte aguarde fora da UI antes de subir outro processo no mesmo perfil.
+        let prev = lock(&EXITING)[kind as usize].replace(exit.clone());
+        let finish = Finish(exit);
         let waited = std::thread::Builder::new().name("chromium-exit".into()).spawn(move || {
+            let _finish = finish;
+            if let Some(prev) = prev { prev.wait(); }
             for _ in 0..40 {
                 if !matches!(child.try_wait(), Ok(None)) { return; }
                 std::thread::sleep(Duration::from_millis(50));
@@ -785,6 +1001,7 @@ impl Drop for Browser {
             let _ = child.kill();
             let _ = child.wait();
         });
+        // Sem thread, o fecho cai junto com o `Err`: o `Finish` dentro dele solta quem espera.
         if let Err(e) = waited { eprintln!("[nav] sem thread para fechar o Chromium: {e}"); }
     }
 }
@@ -902,9 +1119,7 @@ pub struct Port(Arc<Wire>);
 
 impl Port {
     pub fn call(&self, session: Option<&str>, method: &str, params: Value) -> impl Future<Output = Reply> + Send + use<> {
-        let (tx, rx) = futures::channel::oneshot::channel();
-        self.0.send(session, method, params, Some(Box::new(move |reply| { let _ = tx.send(reply); })));
-        async move { rx.await.map_err(|_| "o Chromium fechou".to_string())? }
+        self.0.request(session, method, params)
     }
 
     /// Registra um cliente; `out` é fechado (para todos os remetentes) quando o Chromium cai.
@@ -934,7 +1149,7 @@ impl Port {
     #[cfg(test)]
     pub(in crate::browser) fn launch(profile: &Path) -> (Port, Child) {
         let launched = launch::spawn(launch::find().unwrap(), profile, 1.0, true).unwrap();
-        let wire = Wire::new(launched.writer, None);
+        let wire = Wire::new(launched.writer, None, None);
         // O processo fica com o teste; o fim dele não vai ao diário de quem roda.
         wire.asked.store(true, Ordering::SeqCst);
         let (events, received) = async_channel::unbounded();
@@ -983,9 +1198,9 @@ impl Session {
     pub(crate) fn contract_peer(id: &str) -> (Rc<Self>, std::io::PipeReader) {
         let (wire, reader) = tests::wire();
         let browser = Rc::new(Browser {
-            wire, scale: 1.0, is_shell: true, handlers: RefCell::default(), watchers: RefCell::default(),
+            wire, kind: Kind::Panel, scale: 1.0, is_shell: true, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(),
-            ready: RefCell::default(), version: RefCell::new(Value::Null), auto_sessions: RefCell::default(),
+            ready: RefCell::default(), ardia_sync: RefCell::default(), version: RefCell::new(Value::Null), auto_sessions: RefCell::default(),
             proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), _drain: RefCell::default(),
         });
         (Rc::new(Self { browser, id: id.into(), viewport: Viewport::default() }), reader)
@@ -1073,7 +1288,7 @@ mod tests {
 
     pub(super) fn wire() -> (Arc<Wire>, std::io::PipeReader) {
         let (reader, writer) = std::io::pipe().unwrap();
-        (Wire::new(writer, None), reader)
+        (Wire::new(writer, None, None), reader)
     }
 
     #[test]
@@ -1134,6 +1349,84 @@ mod tests {
         assert!(lock(&wire.pending).is_empty());
     }
 
+    fn ardia_wire(cx: &::gpui::TestAppContext) -> (Arc<Wire>, std::io::PipeReader) {
+        let (reader, writer) = std::io::pipe().unwrap();
+        (Wire::new(writer, None, Some(cx.executor())), reader)
+    }
+
+    fn ids(wire: &Wire) -> Vec<u64> {
+        let mut ids: Vec<u64> = lock(&wire.pending).keys().copied().collect();
+        ids.sort();
+        ids
+    }
+
+    #[::gpui::test]
+    fn an_unanswered_screenshot_is_sent_again_and_the_first_reply_wins(cx: &mut ::gpui::TestAppContext) {
+        let (wire, _reader) = ardia_wire(cx);
+        let (events, _received) = async_channel::unbounded();
+        let shot = cx.executor().spawn(wire.request(Some("S"), "Page.captureScreenshot", json!({"format": "png"})));
+        let other = cx.executor().spawn(wire.request(Some("S"), "Runtime.evaluate", json!({})));
+        cx.run_until_parked();
+        assert_eq!(ids(&wire), [1, 2]);
+        cx.executor().advance_clock(SHOT_RESEND);
+        cx.run_until_parked();
+        assert_eq!(ids(&wire), [1, 2, 3], "só o print sai de novo");
+        route(json!({"id": 3, "result": {"data": "x"}}), &wire, &events);
+        cx.run_until_parked();
+        assert_eq!(shot.now_or_never(), Some(Ok(json!({"data": "x"}))));
+        cx.executor().advance_clock(SHOT_RESEND * 2u32.pow(SHOT_RESENDS));
+        cx.run_until_parked();
+        assert_eq!(ids(&wire), [2], "respondido, não sai mais e solta o pedido sem resposta");
+        route(json!({"id": 1, "result": {"data": "tarde"}}), &wire, &events);
+        drop(other);
+    }
+
+    #[::gpui::test]
+    fn a_client_that_left_gets_no_new_screenshot(cx: &mut ::gpui::TestAppContext) {
+        let (wire, _reader) = ardia_wire(cx);
+        let port = Port(wire.clone());
+        let tap = port.tap(async_channel::unbounded().0);
+        port.adopt(tap, "S");
+        let _shot = cx.executor().spawn(port.call(Some("S"), SHOT, json!({})));
+        cx.run_until_parked();
+        cx.executor().advance_clock(SHOT_RESEND);
+        cx.run_until_parked();
+        assert_eq!(ids(&wire), [1, 2], "ligado, o print é reenviado");
+        port.untap(tap);
+        cx.executor().advance_clock(SHOT_RESEND * 2);
+        cx.run_until_parked();
+        assert!(ids(&wire).is_empty(), "sem reenvio e sem pedido preso");
+    }
+
+    #[::gpui::test]
+    fn a_page_that_never_answers_gets_a_bounded_number_of_screenshots(cx: &mut ::gpui::TestAppContext) {
+        let (wire, _reader) = ardia_wire(cx);
+        let shot = cx.executor().spawn(wire.request(Some("S"), "Page.captureScreenshot", json!({})));
+        for n in 0..SHOT_RESENDS + 3 {
+            cx.run_until_parked();
+            cx.executor().advance_clock(SHOT_RESEND * 2u32.pow(n));
+        }
+        cx.run_until_parked();
+        assert_eq!(ids(&wire).len() as u32, 1 + SHOT_RESENDS);
+        wire.fail("S");
+        cx.run_until_parked();
+        assert_eq!(shot.now_or_never(), Some(Err("a pagina fechou".into())));
+        let abandoned = wire.request(Some("S"), SHOT, json!({}));
+        assert_eq!(ids(&wire).len(), 1);
+        drop(abandoned);
+        assert!(ids(&wire).is_empty(), "quem desiste não deixa pedido para trás");
+        let late = cx.executor().spawn(wire.request(Some("S"), SHOT, json!({})));
+        for n in 0..SHOT_RESENDS {
+            cx.run_until_parked();
+            cx.executor().advance_clock(SHOT_RESEND * 2u32.pow(n));
+        }
+        cx.run_until_parked();
+        assert_eq!(ids(&wire).len() as u32, 1 + SHOT_RESENDS);
+        drop(late);
+        cx.run_until_parked();
+        assert!(ids(&wire).is_empty(), "nem depois do último reenvio");
+    }
+
     #[test]
     fn a_dropped_session_fails_only_its_own_calls() {
         let (wire, _reader) = wire();
@@ -1153,7 +1446,7 @@ mod tests {
         let child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         let pid = child.id() as i32;
         let (_theirs, writer) = std::io::pipe().unwrap();
-        let wire = Wire::new(writer, Some(child));
+        let wire = Wire::new(writer, Some(child), None);
         // Sem ir ao diário de verdade de quem roda o teste.
         wire.asked.store(true, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
@@ -1190,7 +1483,7 @@ mod tests {
         let bin = launch::find_for(false).unwrap();
         let profile = std::env::temp_dir().join(format!("hangar-page-proof-{}", std::process::id()));
         let launched = launch::spawn(bin, &profile, 1.0, false).unwrap();
-        let wire = Wire::new(launched.writer, None);
+        let wire = Wire::new(launched.writer, None, None);
         wire.asked.store(true, Ordering::SeqCst);
         let (events, _received) = async_channel::unbounded();
         let reading = wire.clone();
@@ -1489,9 +1782,9 @@ mod tests {
     fn auto_attached_popup_gets_hangar_user_agent_before_resuming_and_detaches_on_release() {
         let (wire, reader) = wire();
         let browser = Browser {
-            wire: wire.clone(), scale: 1.0, is_shell: true, handlers: RefCell::default(), watchers: RefCell::default(),
+            wire: wire.clone(), kind: Kind::Panel, scale: 1.0, is_shell: true, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(),
-            ready: RefCell::default(),
+            ready: RefCell::default(), ardia_sync: RefCell::default(),
             version: RefCell::new(json!({
                 "product": "HeadlessChrome/157.0.8103.78",
                 "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.8103.78 Safari/537.36",
@@ -1534,5 +1827,23 @@ mod tests {
         let ua = sent[0]["params"]["userAgent"].as_str().unwrap();
         assert!(!ua.contains("HeadlessChrome") && ua.contains(&format!("Hangar/{}", env!("CARGO_PKG_VERSION"))));
         assert_eq!(sent[2]["params"]["sessionId"], "S-pop");
+    }
+
+    #[test]
+    fn loopback_cookies_are_excluded_from_cross_context_sync() {
+        assert!(is_loopback_cookie(&json!({"domain": "localhost"})));
+        assert!(is_loopback_cookie(&json!({"domain": ".localhost"})));
+        assert!(is_loopback_cookie(&json!({"domain": "localhost."})));
+        assert!(is_loopback_cookie(&json!({"url": "http://localhost:3000/"})));
+        assert!(is_loopback_cookie(&json!({"url": "http://127.0.0.1:8765/"})));
+        assert!(is_loopback_cookie(&json!({"url": "http://127.0.0.2:8765/"})));
+        assert!(is_loopback_cookie(&json!({"url": "http://[::1]:5173/"})));
+        assert!(is_loopback_cookie(&json!({"domain": "app.localhost"})));
+        assert!(!is_loopback_cookie(&json!({"domain": ".google.com"})));
+        assert!(!is_loopback_cookie(&json!({"url": "https://mail.google.com/"})));
+        assert!(is_loopback_cookie(&json!({"url": "http://[::ffff:127.0.0.1]:3000/"})));
+        assert!(is_loopback_cookie(&json!({"domain": "[::ffff:7f00:1]"})));
+        assert!(is_loopback_cookie(&json!({"domain": "::ffff:127.0.0.5"})));
+        assert!(!is_loopback_cookie(&json!({"domain": "[::ffff:8.8.8.8]"})));
     }
 }

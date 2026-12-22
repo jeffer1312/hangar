@@ -172,6 +172,11 @@ impl AccountService {
             .map_err(|_| AccountError::codex(500, "codex_account_marker_failed", Some(name)))?;
             Self::persist(&self.result_path(&key)?, &idle_sync())?;
         }
+        // Pasta apagada por fora do Hangar: a conta nova de mesmo nome não herda o email da antiga.
+        match fs::remove_file(self.email_file(&key)?) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(AccountError::io()),
+            _ => {}
+        }
         seed(&path)?;
         let marker = if provider == Provider::Codex {
             storage::CODEX_MARKER
@@ -308,11 +313,15 @@ impl AccountService {
         storage::remove_tree(&current.home).map_err(|_| {
             AccountError::codex(500, "codex_account_delete_failed", Some(&account.id))
         })?;
+        if provider == Provider::Claude {
+            self.claude_logins.forget_finished(&key);
+        }
         self.preparations.lock().unwrap().remove(&key);
         for path in [
             self.preparation_path(&key)?,
             self.result_path(&key)?,
             self.force_path(&key)?,
+            self.email_file(&key)?,
         ] {
             match fs::remove_file(path) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {

@@ -12,6 +12,8 @@ pub(super) struct SignIn {
     /// Nome no disco: é ele que vai para as rotas, nunca o apelido.
     label: String,
     name: String,
+    /// Último email conhecido da conta; `None` na que nunca entrou.
+    email: Option<String>,
     /// Número da tentativa: resposta de outra tentativa não mexe nesta.
     attempt: u64,
     /// O servidor tem (ou pode ter, depois de um início incerto) uma tentativa aberta nesta conta.
@@ -106,9 +108,8 @@ pub(in crate::app) enum ChangeKind { SignOut, Remove }
 /// Sair ou remover em voo.
 pub(super) struct Change { pub(super) id: String, pub(super) kind: ChangeKind }
 
-/// Começar e confirmar levam de volta se a tentativa ainda tinha dono na tela. Sem dono (página fechada, ou a
-/// resposta de uma conexão antiga descartada no caminho, que derruba o remetente), a própria tarefa fecha a
-/// tentativa no servidor dela.
+/// Começar e confirmar levam de volta se a tentativa ainda tem dono. Sem dono (trocou de servidor, ou a resposta de uma
+/// conexão antiga descartada no caminho, que derruba o remetente), a própria tarefa fecha a tentativa no servidor dela.
 pub(in crate::app) enum ActionReply {
     Started(u64, Result<Value, Failure>, oneshot::Sender<bool>),
     Step(u64, Result<Value, Failure>),
@@ -311,6 +312,7 @@ impl Hangar {
         if self.accounts_busy() { return; }
         let Some(row) = self.find_row(&id) else { return };
         let (label, name) = (row.label.clone(), row.name.clone());
+        let email = self.accounts.list.ok().and_then(|list| list.iter().find(|c| c.id == id)).and_then(Credential::known_email);
         let code = cx.new(|cx| InputState::new(window, cx).placeholder(tr("accounts_login_code_placeholder")));
         let subscription = cx.subscribe_in(&code, window, |this: &mut Hangar, input, event: &InputEvent, _, cx| match event {
             InputEvent::Change => {
@@ -324,7 +326,7 @@ impl Hangar {
         self.accounts.outcome = None;
         self.accounts.login_attempt += 1;
         let attempt = self.accounts.login_attempt;
-        self.accounts.sign_in = Some(SignIn { label: label.clone(), name, attempt, open: false, starting: false, sending: false, stopping: false,
+        self.accounts.sign_in = Some(SignIn { label: label.clone(), name, email, attempt, open: false, starting: false, sending: false, stopping: false,
             failed: false, url: None, copied: false, step_failed: false, error: None, done: None, code, has_code: false, poll: None,
             _subscription: subscription, choosing: Some(Choosing::Loading), target: None, browser: None, view: None, view_focus: cx.focus_handle(), manual: false, server_machine: None });
         let Some(api) = self.api.clone() else { return };
@@ -437,7 +439,8 @@ impl Hangar {
     fn close_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_login_view(window, cx);
         self.accounts.sign_in = None;
-        self.root_focus.focus(window, cx);
+        // A resposta pode chegar com outra página aberta: o foco é de quem digita nela.
+        if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); }
         cx.notify();
     }
 
@@ -485,7 +488,8 @@ impl Hangar {
             && let Some(mut view) = s.view.take()
         {
             if let Some(frame) = view.frame.take() { cx.drop_image(frame, None); }
-            self.root_focus.focus(window, cx);
+            // A resposta que fecha a transmissão pode chegar com Contas fechada: aí o foco fica onde a pessoa está.
+            if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); }
         }
         cx.notify();
     }
@@ -544,22 +548,31 @@ impl Hangar {
         self.load_accounts(true, cx);
     }
 
-    /// A tentativa perdeu a tela (outra página, página fechada, outro servidor): o estado sai. Parada no meio, fecha
-    /// aqui, no servidor atual, na vez da conta. Começando ou com o código em voo, a própria tarefa fecha pela resposta.
-    pub(in crate::app) fn accounts_page_left(&mut self) {
-        // O que estava sendo digitado sai com a página; uma gravação em voo termina sozinha e relê as listas. O painel do
-        // Codex para de ler (como o web ao desmontar): a tentativa e a importação seguem no servidor. A redefinição
-        // pedida fica com a chave dela: voltar e repetir tem de ser a mesma tentativa, e a resposta ainda acha quem pediu.
+    /// Saída da página (outra página ou Configurações fechadas): login, criação e gravação seguem, e a volta mostra onde
+    /// pararam. Só o código, a chave e o cookie digitados se apagam. A transmissão da janela do login para (cada quadro
+    /// passa por duas máquinas) e volta pelo botão dela.
+    pub(in crate::app) fn accounts_page_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_login_view(window, cx);
+        if let Some(s) = self.accounts.sign_in.as_mut() {
+            s.code.update(cx, |input, cx| input.set_value("", window, cx));
+            s.has_code = false;
+        }
+        self.keys_page_left(window, cx);
+        self.agy_page_left(window, cx);
+    }
+
+    /// Troca de servidor: as tentativas abertas são do servidor que sai, e é nele que se cancelam. Parada no meio, fecha
+    /// aqui, na vez da conta. Começando ou com o código em voo, a própria tarefa fecha pela resposta. A redefinição pedida
+    /// fica com a chave dela: voltar e repetir tem de ser a mesma tentativa.
+    pub(in crate::app) fn leave_accounts(&mut self) {
         (self.accounts.form, self.accounts.cookie, self.accounts.codex) = (None, None, None);
         self.agy_left();
+        self.accounts.reset = None;
         let Some(s) = self.accounts.sign_in.take() else { return };
         let Some(api) = self.api.clone().filter(|_| s.open && !s.starting && !s.sending) else { return };
         let (label, turn) = (s.label.clone(), login_turn(&api, &s.label));
         self.runtime.spawn(async move { let _turn = turn.lock().await; cancel_unseen(&api, &label).await; });
     }
-
-    /// Troca de servidor: a tentativa aberta é do servidor que sai, e é nele que se cancela.
-    pub(in crate::app) fn leave_accounts(&mut self) { self.accounts_page_left(); self.accounts.reset = None; }
 
     pub(super) fn confirm_change(&mut self, id: String, kind: ChangeKind, window: &mut Window, cx: &mut Context<Self>) {
         if self.accounts_busy() { return; }
@@ -645,7 +658,6 @@ impl Hangar {
     }
 
     pub(super) fn receive_action(&mut self, reply: ActionReply, window: &mut Window, cx: &mut Context<Self>) {
-        let page_open = self.settings == Some(Page::Accounts);
         match reply {
             ActionReply::Targets(attempt, result) => {
                 let Some(s) = self.accounts.sign_in.as_mut().filter(|s| s.attempt == attempt && s.choosing.is_some()) else { return };
@@ -703,7 +715,7 @@ impl Hangar {
                 }
             }
             ActionReply::Started(attempt, result, owner) => {
-                let s = self.accounts.sign_in.as_mut().filter(|s| s.attempt == attempt && page_open);
+                let s = self.accounts.sign_in.as_mut().filter(|s| s.attempt == attempt);
                 let _ = owner.send(s.is_some());
                 let Some(s) = s else { return };
                 s.starting = false;
@@ -714,7 +726,6 @@ impl Hangar {
                 }
             }
             ActionReply::Step(attempt, result) => {
-                if !page_open { self.accounts_page_left(); return; }
                 let Some(s) = self.accounts.sign_in.as_mut().filter(|s| s.attempt == attempt && s.open && !s.failed) else { return };
                 match result {
                     Ok(step) if step.get("etapa").and_then(Value::as_str) == Some("concluido") => {
@@ -749,7 +760,7 @@ impl Hangar {
                 }
             }
             ActionReply::Code(attempt, result, owner) => {
-                let s = self.accounts.sign_in.as_mut().filter(|s| s.attempt == attempt && s.done.is_none() && page_open);
+                let s = self.accounts.sign_in.as_mut().filter(|s| s.attempt == attempt && s.done.is_none());
                 let _ = owner.send(s.is_some());
                 let Some(s) = s else {
                     // Sem tela: a tarefa fecha a tentativa se precisar; a lista só muda se a conta entrou.
@@ -819,7 +830,7 @@ impl Hangar {
                 if ok && let Some(Ok(list)) = self.accounts.list.value.as_mut() {
                     match kind {
                         ChangeKind::SignOut => for c in list.iter_mut().filter(|c| c.id == id) {
-                            c.login = Some(Login { state: "ok".into(), logged_in: Some(false), email: None, plan: None, reason: None, refresh_expires_at: None });
+                            c.login = Some(Login { state: "ok".into(), logged_in: Some(false), email: c.known_email(), plan: None, reason: None, refresh_expires_at: None });
                             c.quota = None;
                             if c.kind == "codex" { c.auth_method = Some("none".into()); }
                         },
@@ -922,9 +933,15 @@ impl Hangar {
         let avatar = div().size(px(36.)).flex_shrink_0().rounded(px(10.)).bg(color.opacity(0.16)).flex().items_center().justify_center()
             .children(chrome::provider_logo("claude", 20., color));
         let title = if s.done.is_some() { tr("accounts_login_connected") } else { tr("accounts_login_title").replace("{name}", &s.name) };
+        // Conectada, o email confirmado aparece no corpo.
+        let email = s.done.is_none().then(|| match &s.email {
+            Some(email) => div().text_color(theme::text()).child(email.clone()),
+            None => div().text_color(theme::muted()).child(tr_shared("contas_login_sem_email", &[])),
+        }.min_w_0().truncate().text_size(px(13.)));
         let head = div().flex().items_center().gap(px(12.)).child(avatar)
             .child(div().flex().flex_col().gap(px(2.)).min_w_0()
                 .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .children(email)
                 .child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("accounts_login_server").replace("{server}", &self.server_label(cx)))));
         let line = |text: String, color: Hsla| div().text_size(px(13.)).whitespace_normal().child(div().text_color(color).child(text));
         let footer = || div().mt(px(4.)).flex().justify_end().gap(px(8.));

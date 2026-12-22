@@ -49,7 +49,7 @@ pub(crate) fn identity(d: &Map<String, Value>, msg: &Map<String, Value>) -> Opti
 pub(crate) fn text<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> { obj.get(key).and_then(Value::as_str) }
 
 type RowKey = [String; 8];
-type Group = (String, String, String, bool);
+type Group = (String, String, String, bool, i64);
 
 #[derive(Default)]
 pub(crate) struct Sum<'a> {
@@ -74,6 +74,8 @@ pub struct Accumulator {
     prompt_id: Value,
     requested_agent: bool,
     pub(crate) day: String,
+    #[serde(default)]
+    pub(crate) minute: i64,
     pub(crate) cwd: String,
     pub(crate) model: String,
     turns: Vec<Vec<ToolReg>>,
@@ -85,7 +87,7 @@ impl Default for Accumulator {
     fn default() -> Self {
         Self { rows: IndexMap::new(), tools: IndexMap::new(), seen: IndexSet::new(), pending_skill: None,
             loads: vec![], loaded: IndexMap::new(), prompt_id: Value::Null, requested_agent: false,
-            day: String::new(), cwd: String::new(), model: String::new(), turns: vec![vec![]], responses: IndexMap::new() }
+            day: String::new(), minute: 0, cwd: String::new(), model: String::new(), turns: vec![vec![]], responses: IndexMap::new() }
     }
 }
 
@@ -309,7 +311,7 @@ impl Accumulator {
         let write = py_int(usage.get("cache_creation_input_tokens"));
         let hour = usage.get("cache_creation").and_then(Value::as_object)
             .map_or(0, |c| py_int(c.get("ephemeral_1h_input_tokens")).max(0).min(write));
-        self.responses.insert(key, (turn, (self.day.clone(), self.cwd.clone(), self.model.clone(), text(usage, "speed") == Some("fast")),
+        self.responses.insert(key, (turn, (self.day.clone(), self.cwd.clone(), self.model.clone(), text(usage, "speed") == Some("fast"), self.minute),
             [py_int(usage.get("input_tokens")), py_int(usage.get("output_tokens")), write, py_int(usage.get("cache_read_input_tokens")), hour]));
     }
 
@@ -334,7 +336,7 @@ impl Accumulator {
         }
         AreaEntries { header: AreaHeader { fonte: None, session_id: None, subagente: None },
             turns: sums.into_iter().map(|(turn, groups)| (self.turns[turn].clone(), groups.into_iter()
-                .map(|((dia, cwd, model, fast), values)| Unit { dia, cwd, model, fast, values }).collect())).collect() }
+                .map(|((dia, cwd, model, fast, minuto), values)| Unit { dia, cwd, model, fast, values, minuto }).collect())).collect() }
     }
 
     pub fn lines_without_area(&self) -> Vec<UsoLinha> {

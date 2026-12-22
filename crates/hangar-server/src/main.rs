@@ -52,6 +52,11 @@ fn main() -> std::process::ExitCode {
     }
     // A bancada de agentes: casos, rodadas e notas; endereço e senha só para os comandos que abrem sessão.
     if args.first().map(String::as_str) == Some("bench") {
+        // A suíte de brinquedo só existe no build de demonstração.
+        #[cfg(feature = "bench-demo")]
+        if args.get(1).map(String::as_str) == Some("demo-suite") {
+            return hangar_bench::demo::cli(&args[2..]);
+        }
         return hangar_bench::cli(&args[1..], hangar_server::connectors_cli::local_server);
     }
     if args.first().map(String::as_str) == Some("peers") {

@@ -237,7 +237,10 @@ function Restart-HangarTask([string]$name, [int]$port, [string]$directory, [swit
     $locked = $false
     try {
         try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
-        if (-not $locked) { throw "Outra recuperacao de $name esta em andamento" }
+        if (-not $locked) {
+            if ($name -eq 'hangar-backend') { Write-Output 'hangar-reinicio: recusado antes de parar' }
+            throw "Outra recuperacao de $name esta em andamento"
+        }
         $task = Get-ScheduledTask -TaskName $name -ErrorAction Stop
         if (-not $task.Settings.Enabled) { throw "A tarefa $name esta desabilitada" }
         # Nada parou ainda: com a linha fixa, o atualizador volta sem reiniciar o backend que segue no ar.
@@ -356,7 +359,11 @@ function Restart-HangarTasks([string]$raiz, [int]$portaBack, [int]$portaFront) {
     $locked = $false
     try {
         try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
-        if (-not $locked) { throw 'Instalacao ou recuperacao em andamento; tente de novo em instantes' }
+        # Nada parou: com a linha fixa, o atualizador volta sem reiniciar e tenta de novo na rodada seguinte.
+        if (-not $locked) {
+            Write-Output 'hangar-reinicio: recusado antes de parar'
+            throw 'Instalacao ou recuperacao em andamento; tente de novo em instantes'
+        }
         Restart-HangarTask 'hangar-backend' $portaBack (Join-Path $raiz 'backend')
         if ($portaFront -gt 0 -and (Get-ScheduledTask -TaskName 'hangar-frontend' -ErrorAction SilentlyContinue)) {
             # Com o backend novo de pe, erro aqui faria o atualizador desfazer uma versao boa.

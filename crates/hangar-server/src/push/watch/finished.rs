@@ -11,8 +11,11 @@ pub(super) trait FinishSources: Sources {
     fn row<'a>(&'a self, sid: &'a str) -> BoxFuture<'a, Result<Option<SessionRow>, String>>;
     fn kimi_working(&self, row: &SessionRow) -> bool;
     fn settings(&self) -> Result<(Value, Value), String>;
-    fn notify_finished(&self, name: &str);
+    fn notify_finished(&self, name: &str, started: f64);
     fn failure(&self, sid: &str, code: &str);
+    fn coordination_beta(&self) -> bool { false }
+    fn mark_coord_suppressed(&self, _sid: &str, _started: f64) {}
+    fn take_coord_suppressed(&self, _sid: &str) -> bool { false }
 }
 
 pub(super) fn permitted(enabled: &Value, threshold: &Value, elapsed: f64) -> Result<bool, &'static str> {
@@ -73,21 +76,34 @@ pub(super) async fn settled(source: &dyn FinishSources, sid: &str, started: f64,
         Ok(row) => row,
         Err(code) => { source.failure(sid, &code); return; }
     };
+    // Suprime `[coord-interno]` e `[coord-update]` ANTES de consumir a série (evita matar o push final).
+    if source.coordination_beta()
+        && row.as_ref().and_then(|r| r.last_reply.as_deref()).is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)
+    {
+        source.mark_coord_suppressed(sid, started);
+        return;
+    }
     if !source.consume(sid, started) { return; }
+    let bypass_min = source.take_coord_suppressed(sid);
     // Resposta que termina em opções com letras espera o dono: vai como "aguardando", sem o tempo mínimo do "terminou".
     if let Some(row) = row.filter(|row| row.awaiting_reply) {
         source.awaiting(&row.name, super::summary(row.last_reply.as_deref()));
         return;
     }
     let allowed = source.settings().and_then(|(enabled, minimum)| {
-        let result = permitted(&enabled, &minimum, timestamp - started).map_err(str::to_owned);
+        let result = match permitted(&enabled, &minimum, timestamp - started) {
+            Ok(true) => Ok(true),
+            Ok(false) if bypass_min => permitted(&enabled, &serde_json::json!(0), timestamp - started),
+            other => other,
+        }
+        .map_err(str::to_owned);
         crate::orchestration::codec::discard(enabled);
         crate::orchestration::codec::discard(minimum);
         result
     });
     match allowed {
         Ok(true) => match source.row(sid).await {
-            Ok(Some(row)) => source.notify_finished(&row.name),
+            Ok(Some(row)) => source.notify_finished(&row.name, started),
             Ok(None) => {},
             Err(code) => source.failure(sid, &code),
         },
@@ -121,12 +137,38 @@ impl FinishSources for super::Watch {
     fn settings(&self) -> Result<(Value, Value), String> {
         Ok((self.config.get("notify_finished"), self.config.get("finish_min_seconds")))
     }
-    fn notify_finished(&self, name: &str) { self.sender.notify(name, super::Notice::Finished(None)); }
+    fn notify_finished(&self, name: &str, started: f64) {
+        if self.st.scheduled_tasks.is_silencing_finished(name) || super::take_suppressed_finished(name, started) {
+            return;
+        }
+        self.sender.notify(name, super::Notice::Finished(None));
+    }
     fn failure(&self, sid: &str, code: &str) {
         let (code, reason) = if code == "push_list_unavailable" {
             ("push_list_unavailable", "lista indisponível impediu o aviso de trabalho concluído")
         } else { ("push_finish_config_invalid", "configuração inválida impediu o aviso de trabalho concluído") };
         self.st.diag.report("rust.push_finish_failed", sid, code, reason);
+    }
+    fn coordination_beta(&self) -> bool {
+        crate::coordination_beta::enabled(&self.st)
+    }
+    fn mark_coord_suppressed(&self, sid: &str, started: f64) {
+        let marked = {
+            let mut memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
+            if memory.started.get(sid) != Some(&started) {
+                return;
+            }
+            memory.coord_suppressed.insert(sid.to_owned());
+            true
+        };
+        if marked {
+            self.persist();
+        }
+    }
+    fn take_coord_suppressed(&self, sid: &str) -> bool {
+        let had = self.memory.lock().unwrap_or_else(|e| e.into_inner()).coord_suppressed.remove(sid);
+        if had { self.persist(); }
+        had
     }
 }
 
@@ -157,7 +199,7 @@ mod tests {
         })}
         fn kimi_working(&self,_:&SessionRow)->bool {self.sleeps.lock().unwrap().iter().filter(|duration|**duration==5.0).count()<self.rechecks}
         fn settings(&self)->Result<(Value,Value),String> {Ok((json!(self.scenario!="disabled"),json!(45)))}
-        fn notify_finished(&self,name:&str){self.notices.lock().unwrap().push(json!([name]));}
+        fn notify_finished(&self,name:&str,_started:f64){self.notices.lock().unwrap().push(json!([name]));}
         fn failure(&self,_:&str,code:&str){self.failures.lock().unwrap().push(code.into());}
     }
     #[tokio::test]
@@ -248,6 +290,74 @@ mod tests {
             let sent = source.notices.lock().unwrap().clone();
             assert_eq!(sent.iter().any(|notice| notice["awaiting"] == "session"), awaiting, "{sent:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn coord_internal_suppresses_without_consuming_series_and_bypasses_min_on_final() {
+        struct CoordFake {
+            beta: bool,
+            reply: Mutex<Option<String>>,
+            series: Mutex<std::collections::BTreeMap<String, f64>>,
+            suppressed: Mutex<std::collections::BTreeSet<String>>,
+            notices: Mutex<Vec<String>>,
+            idle_ts: Mutex<f64>,
+        }
+        impl Sources for CoordFake {
+            fn question(&self, _: &SessionRow) -> Option<String> { None }
+            fn pane<'a>(&'a self, _: &'a SessionRow) -> BoxFuture<'a, Result<crate::terminal_state::PaneAnalysis, &'static str>> { Box::pin(async { unreachable!() }) }
+            fn sleep(&self, _: std::time::Duration) -> BoxFuture<'_, ()> { Box::pin(async {}) }
+            fn awaiting(&self, _: &str, _: Option<String>) {}
+        }
+        impl FinishSources for CoordFake {
+            fn marker(&self, _: &str) -> Option<(String, f64)> { Some(("idle".into(), *self.idle_ts.lock().unwrap())) }
+            fn same_series(&self, sid: &str, started: f64) -> bool { self.series.lock().unwrap().get(sid) == Some(&started) }
+            fn consume(&self, sid: &str, started: f64) -> bool {
+                let mut s = self.series.lock().unwrap();
+                if s.get(sid) != Some(&started) { return false; }
+                s.remove(sid);
+                true
+            }
+            fn row<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<SessionRow>, String>> {
+                let last = self.reply.lock().unwrap().clone();
+                Box::pin(async move {
+                    Ok(Some(serde_json::from_value(json!({
+                        "name": "coord", "provider": "antigravity", "jsonl": "f.jsonl", "last_reply": last
+                    })).unwrap()))
+                })
+            }
+            fn kimi_working(&self, _: &SessionRow) -> bool { false }
+            fn settings(&self) -> Result<(Value, Value), String> { Ok((json!(true), json!(45))) }
+            fn notify_finished(&self, name: &str, _: f64) { self.notices.lock().unwrap().push(name.to_owned()); }
+            fn failure(&self, _: &str, _: &str) {}
+            fn coordination_beta(&self) -> bool { self.beta }
+            fn mark_coord_suppressed(&self, sid: &str, started: f64) {
+                if self.series.lock().unwrap().get(sid) == Some(&started) {
+                    self.suppressed.lock().unwrap().insert(sid.to_owned());
+                }
+            }
+            fn take_coord_suppressed(&self, sid: &str) -> bool { self.suppressed.lock().unwrap().remove(sid) }
+        }
+
+        let fake = CoordFake {
+            beta: true,
+            reply: Mutex::new(Some("[coord-interno] aguardando filhas".into())),
+            series: Mutex::new([("sid".to_owned(), 1000.0)].into()),
+            suppressed: Default::default(),
+            notices: Default::default(),
+            idle_ts: Mutex::new(1060.0),
+        };
+        settled(&fake, "sid", 1000.0, 1060.0).await;
+        assert!(fake.notices.lock().unwrap().is_empty(), "não dispara push em [coord-interno]");
+        assert_eq!(fake.series.lock().unwrap().get("sid"), Some(&1000.0), "não consome a série");
+        assert!(fake.suppressed.lock().unwrap().contains("sid"), "marca supressão para liberar o tempo mínimo");
+
+        // Série nova e curta, abaixo do tempo mínimo, depois do `SERIES_GAP`, com a resposta final real.
+        fake.series.lock().unwrap().insert("sid".into(), 4000.0);
+        *fake.idle_ts.lock().unwrap() = 4010.0;
+        *fake.reply.lock().unwrap() = Some("Entrega final verificada.".into());
+        settled(&fake, "sid", 4000.0, 4010.0).await;
+        assert_eq!(*fake.notices.lock().unwrap(), vec!["coord".to_owned()], "push final sai mesmo em série curta");
+        assert!(!fake.suppressed.lock().unwrap().contains("sid"), "marca limpa após envio final");
     }
 
     proptest::proptest! {

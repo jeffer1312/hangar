@@ -18,11 +18,13 @@ export function accountInFilter(c: Pick<Credencial, 'tipo'>, filter: AccountFilt
   return filter === 'all' || accountFilterOf(c) === filter;
 }
 
-/** Busca sem acento e sem caixa no nome, no nome natural e no email do login. */
+/** Busca sem acento e sem caixa no nome, no nome natural e no email do login. O da conta desconectada fica fora: a linha
+ *  não o mostra. */
 export function accountMatches(c: Pick<Credencial, 'nome' | 'nome_natural' | 'login'>, term: string): boolean {
   const t = fold(term.trim());
   if (!t) return true;
-  return [c.nome, c.nome_natural, c.login?.email ?? ''].some((s) => fold(s).includes(t));
+  const email = c.login?.loggedIn === false ? '' : c.login?.email ?? '';
+  return [c.nome, c.nome_natural, email].some((s) => fold(s).includes(t));
 }
 
 /** Minúsculas e sem acento, para a busca achar "Aparência" digitando "aparencia". */

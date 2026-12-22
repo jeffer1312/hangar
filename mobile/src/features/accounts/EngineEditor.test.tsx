@@ -44,7 +44,7 @@ async function click(container: HTMLElement, label: string) {
 async function show(engine?: Motor, names = ['saved']) {
   const container = document.createElement('div'); const root = createRoot(container); roots.push(root);
   const onSaved = vi.fn(); const onClose = vi.fn();
-  const render = (target = server) => act(async () => root.render(createElement(EngineEditor, { server: target, name: engine ? 'saved' : undefined, engine, names, onSaved, onClose })));
+  const render = (target = server) => act(async () => root.render(createElement(EngineEditor, { keep: 'engine-test', server: target, name: engine ? 'saved' : undefined, engine, names, onSaved, onClose })));
   await render();
   return { container, root, onSaved, onClose, render };
 }
@@ -257,7 +257,7 @@ describe('editor de motores', () => {
     expect(calls.put.mock.calls[0][0]).toEqual(server);
   });
 
-  it('trava duplo toque e descarta conclusão depois de sair da máquina', async () => {
+  it('trava duplo toque; gravação que termina com a tela fechada conclui', async () => {
     let done!: (value: { motores: Record<string, Motor> }) => void;
     calls.put.mockImplementation(() => new Promise(resolve => { done = resolve; }));
     const view = await show(existing);
@@ -267,6 +267,22 @@ describe('editor de motores', () => {
     expect(calls.put).toHaveBeenCalledTimes(1);
     await act(async () => view.root.unmount()); roots.splice(roots.indexOf(view.root), 1);
     await act(async () => done({ motores: {} }));
-    expect(view.onSaved).not.toHaveBeenCalled();
+    expect(view.onSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it('sair e voltar: a falha da gravação e o formulário voltam, a chave de API não', async () => {
+    let fail!: (e: Error) => void;
+    calls.put.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    const view = await show(existing);
+    await fill(view.container, 'Modelo', 'model-b');
+    await fill(view.container, 'Chave de API', 'secret-typed');
+    await click(view.container, 'Salvar motor');
+    await act(async () => view.root.unmount()); roots.splice(roots.indexOf(view.root), 1);
+    await act(async () => fail(new Error('provedor recusou')));
+
+    const back = await show(existing);
+    expect(back.container.querySelector('[role="alert"]')?.textContent).toContain('provedor recusou');
+    expect(input(back.container, 'Modelo').value).toBe('model-b');
+    expect(input(back.container, 'Chave de API').value).toBe('');
   });
 });

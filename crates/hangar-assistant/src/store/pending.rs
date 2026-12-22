@@ -38,6 +38,27 @@ pub struct Track {
     pub reply_card: Option<String>,
     #[serde(default)]
     pub task_card: Option<String>,
+    /// Não pode esperar o dono abrir o app: com `Settings::call_owner_urgent`, o `zap_call_owner` liga para ele. O que a
+    /// rodada diz agora vale, também para tirar a marca.
+    #[serde(default)]
+    pub urgent: bool,
+}
+
+/// Se o `zap_call_owner` pode ligar pela pendência, e por que não.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerCallGate {
+    /// A vaga da pendência ficou com esta ligação.
+    Reserved,
+    /// O dono não ligou "Ligar quando urgente" (`Settings::call_owner_urgent`).
+    Off,
+    /// A pendência não existe.
+    Unknown,
+    /// Não está marcada como urgente.
+    NotUrgent,
+    /// Fechada, dispensada ou adiada: não pede o dono agora.
+    NotOpen,
+    /// Já houve uma ligação por ela.
+    AlreadyCalled,
 }
 
 /// O que o `track` fez com a pendência.
@@ -61,86 +82,105 @@ impl Store {
     /// - `assistant_pending_unwatched` (409) para tipo que o dono desligou (`Settings::watch_*`).
     /// - `assistant_not_found` para cartão que não existe.
     pub fn track_pending(&self, track: Track, now: DateTime<Utc>) -> Result<(Pending, Change), Error> {
+        self.track(track, now, true)
+    }
+
+    /// O recado de uma ligação do número de agente: vira pendência mesmo com o acompanhamento do tipo desligado, porque
+    /// é tudo o que a ligação de outra pessoa deixa ao dono (D5).
+    ///
+    /// # Errors
+    ///
+    /// Os de `track_pending`, menos o `assistant_pending_unwatched`.
+    pub fn track_call_message(&self, track: Track, now: DateTime<Utc>) -> Result<(Pending, Change), Error> {
+        self.track(track, now, false)
+    }
+
+    fn track(&self, track: Track, now: DateTime<Utc>, watch_gate: bool) -> Result<(Pending, Change), Error> {
         check_track(&track)?;
         let at = parse_stamp(&track.at).ok_or_else(|| Error::invalid("`at` precisa ser uma data RFC 3339."))?;
+        let urgent = track.urgent;
         self.transaction(|tx| {
-            if !watched(&read_settings(tx)?, track.kind) {
-                return Err(Error::new(409, "assistant_pending_unwatched", "O dono desligou o acompanhamento deste tipo de pendência."));
-            }
-            check_card(tx, track.reply_card.as_deref(), false)?;
-            check_card(tx, track.task_card.as_deref(), true)?;
-            let Some(old) = by_key(tx, &track.key)? else {
-                let state = if works(track.kind, track.session.as_deref()) { PendingState::Working } else { PendingState::Open };
-                let pending = Pending {
-                    id: hangar_core::ids::random_hex(16),
-                    key: track.key.clone(),
-                    kind: track.kind,
-                    source: track.source,
-                    who: track.who,
-                    title: track.title,
-                    why: track.why,
-                    quote: track.quote,
-                    link: track.link,
-                    at: stamp(at),
-                    state,
-                    session: track.session,
-                    reply_card: track.reply_card,
-                    task_card: track.task_card,
-                    snooze_until: None,
-                    resolved_reason: None,
-                    resolved_by_card: None,
-                    resolved_from: None,
-                    created_at: stamp(now),
-                    updated_at: stamp(now),
+            let tracked = (|| -> Result<(Pending, Change), Error> {
+                if watch_gate && !watched(&read_settings(tx)?, track.kind) {
+                    return Err(Error::new(409, "assistant_pending_unwatched", "O dono desligou o acompanhamento deste tipo de pendência."));
+                }
+                check_card(tx, track.reply_card.as_deref(), false)?;
+                check_card(tx, track.task_card.as_deref(), true)?;
+                let Some(old) = by_key(tx, &track.key)? else {
+                    let state = if works(track.kind, track.session.as_deref()) { PendingState::Working } else { PendingState::Open };
+                    let pending = Pending {
+                        id: hangar_core::ids::random_hex(16),
+                        key: track.key.clone(),
+                        kind: track.kind,
+                        source: track.source,
+                        who: track.who,
+                        title: track.title,
+                        why: track.why,
+                        quote: track.quote,
+                        link: track.link,
+                        at: stamp(at),
+                        state,
+                        session: track.session,
+                        reply_card: track.reply_card,
+                        task_card: track.task_card,
+                        snooze_until: None,
+                        resolved_reason: None,
+                        resolved_by_card: None,
+                        resolved_from: None,
+                        created_at: stamp(now),
+                        updated_at: stamp(now),
+                    };
+                    tx.execute("INSERT INTO pendings(id, key, body) VALUES(?1, ?2, ?3)", params![pending.id, pending.key, serde_json::to_string(&pending)?])?;
+                    bump(tx)?;
+                    return Ok((pending, Change::New));
                 };
-                tx.execute("INSERT INTO pendings(id, key, body) VALUES(?1, ?2, ?3)", params![pending.id, pending.key, serde_json::to_string(&pending)?])?;
-                bump(tx)?;
-                return Ok((pending, Change::New));
-            };
-            let newer = parse_stamp(&old.at).is_none_or(|before| at > before);
-            let reopen = match old.state {
-                PendingState::Dismissed => return Ok((old, Change::Unchanged)),
-                PendingState::Resolved | PendingState::Snoozed if !newer => return Ok((old, Change::Unchanged)),
-                PendingState::Resolved | PendingState::Snoozed => true,
-                PendingState::Open | PendingState::Working => false,
-            };
-            let mut next = old.clone();
-            next.kind = track.kind;
-            next.source = track.source;
-            next.who = track.who.or(next.who);
-            next.title = track.title;
-            next.why = track.why;
-            next.quote = track.quote.or(next.quote);
-            next.link = track.link.or(next.link);
-            if newer {
-                next.at = stamp(at);
-            }
-            if reopen {
-                // A reaberta pede ação de novo: sessão e cartões antigos (já enviados ou iniciados) não valem mais.
-                next.session = track.session;
-                next.reply_card = track.reply_card;
-                next.task_card = track.task_card;
-                next.snooze_until = None;
-                next.resolved_reason = None;
-                next.resolved_by_card = None;
-                next.resolved_from = None;
-                next.state = PendingState::Open;
-            } else {
-                next.session = track.session.or(next.session);
-                next.reply_card = track.reply_card.or(next.reply_card);
-                next.task_card = track.task_card.or(next.task_card);
-            }
-            if next.state == PendingState::Open && works(next.kind, next.session.as_deref()) {
-                next.state = PendingState::Working;
-            }
-            let change = match (reopen, next == old) {
-                (true, _) => Change::Reopened,
-                (false, true) => return Ok((old, Change::Unchanged)),
-                (false, false) => Change::Updated,
-            };
-            next.updated_at = stamp(now);
-            write(tx, &next)?;
-            Ok((next, change))
+                let newer = parse_stamp(&old.at).is_none_or(|before| at > before);
+                let reopen = match old.state {
+                    PendingState::Dismissed => return Ok((old, Change::Unchanged)),
+                    PendingState::Resolved | PendingState::Snoozed if !newer => return Ok((old, Change::Unchanged)),
+                    PendingState::Resolved | PendingState::Snoozed => true,
+                    PendingState::Open | PendingState::Working => false,
+                };
+                let mut next = old.clone();
+                next.kind = track.kind;
+                next.source = track.source;
+                next.who = track.who.or(next.who);
+                next.title = track.title;
+                next.why = track.why;
+                next.quote = track.quote.or(next.quote);
+                next.link = track.link.or(next.link);
+                if newer {
+                    next.at = stamp(at);
+                }
+                if reopen {
+                    // A reaberta pede ação de novo: sessão e cartões antigos (já enviados ou iniciados) não valem mais.
+                    next.session = track.session;
+                    next.reply_card = track.reply_card;
+                    next.task_card = track.task_card;
+                    next.snooze_until = None;
+                    next.resolved_reason = None;
+                    next.resolved_by_card = None;
+                    next.resolved_from = None;
+                    next.state = PendingState::Open;
+                } else {
+                    next.session = track.session.or(next.session);
+                    next.reply_card = track.reply_card.or(next.reply_card);
+                    next.task_card = track.task_card.or(next.task_card);
+                }
+                if next.state == PendingState::Open && works(next.kind, next.session.as_deref()) {
+                    next.state = PendingState::Working;
+                }
+                let change = match (reopen, next == old) {
+                    (true, _) => Change::Reopened,
+                    (false, true) => return Ok((old, Change::Unchanged)),
+                    (false, false) => Change::Updated,
+                };
+                next.updated_at = stamp(now);
+                write(tx, &next)?;
+                Ok((next, change))
+            })()?;
+            mark_urgent(tx, &tracked.0, urgent)?;
+            Ok(tracked)
         })
     }
 
@@ -342,6 +382,41 @@ impl Store {
         }
     }
 
+    /// Reserva a única ligação ao dono pela pendência `id`: só com "Ligar quando urgente" ligado e a pendência urgente e
+    /// aberta ou em andamento. A vaga fica gravada: a mesma pendência não liga duas vezes, nem em outra rodada.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn reserve_owner_call(&self, id: &str, now: DateTime<Utc>) -> Result<OwnerCallGate, Error> {
+        self.expire_due(now)?;
+        self.transaction(|tx| {
+            if !read_settings(tx)?.call_owner_urgent {
+                return Ok(OwnerCallGate::Off);
+            }
+            let Some(pending) = by_id(tx, id)? else { return Ok(OwnerCallGate::Unknown) };
+            let urgent = tx.query_row("SELECT 1 FROM urgent_pendings WHERE id = ?1", [id], |_| Ok(())).optional()?.is_some();
+            if !urgent {
+                return Ok(OwnerCallGate::NotUrgent);
+            }
+            if !matches!(pending.state, PendingState::Open | PendingState::Working) {
+                return Ok(OwnerCallGate::NotOpen);
+            }
+            let reserved = tx.execute("INSERT OR IGNORE INTO zap_owner_calls(pending, at) VALUES(?1, ?2)", params![id, now.timestamp()])?;
+            Ok(if reserved == 0 { OwnerCallGate::AlreadyCalled } else { OwnerCallGate::Reserved })
+        })
+    }
+
+    /// Devolve a vaga da ligação que não chegou a tocar (o zap sem a ponte de áudio): a próxima rodada pode ligar.
+    ///
+    /// # Errors
+    ///
+    /// `assistant_unavailable` quando o banco falha.
+    pub fn release_owner_call(&self, id: &str) -> Result<(), Error> {
+        self.lock()?.execute("DELETE FROM zap_owner_calls WHERE pending = ?1", [id])?;
+        Ok(())
+    }
+
     fn change_pending(&self, id: &str, change: impl FnOnce(&mut Pending) -> Result<(), Error>) -> Result<Pending, Error> {
         self.transaction(|tx| {
             let mut pending = by_id(tx, id)?.ok_or_else(|| Error::missing("A pendência"))?;
@@ -537,6 +612,16 @@ fn by_key(connection: &Connection, key: &str) -> Result<Option<Pending>, Error> 
 
 fn by_id(connection: &Connection, id: &str) -> Result<Option<Pending>, Error> {
     read_bodies(connection, "SELECT body FROM pendings WHERE id=?1", [id]).map(|mut found: Vec<Pending>| found.pop())
+}
+
+/// A marca de urgente da pendência, que só a aberta ou em andamento guarda.
+fn mark_urgent(tx: &Transaction<'_>, pending: &Pending, urgent: bool) -> Result<(), Error> {
+    if urgent && matches!(pending.state, PendingState::Open | PendingState::Working) {
+        tx.execute("INSERT OR IGNORE INTO urgent_pendings(id) VALUES(?1)", [&pending.id])?;
+    } else {
+        tx.execute("DELETE FROM urgent_pendings WHERE id = ?1", [&pending.id])?;
+    }
+    Ok(())
 }
 
 /// Toda gravação de pendência sobe o contador.

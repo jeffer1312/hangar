@@ -33,6 +33,11 @@ impl LocalTs {
         self.local().format("%Y-%m-%d").to_string()
     }
 
+    /// Início do minuto, em segundos Unix.
+    pub fn minute(&self) -> i64 {
+        self.0.div_euclid(60_000_000) * 60
+    }
+
     pub fn from_iso(s: &str) -> Option<Self> {
         let text = s.replace('Z', "+00:00");
         let (micros, offset) = hangar_transcript::py::fromisoformat(&text)

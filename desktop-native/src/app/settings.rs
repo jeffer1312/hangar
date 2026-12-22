@@ -18,6 +18,9 @@ mod beta_page;
 mod private_memory;
 pub(crate) mod memory_dream;
 pub(super) mod memory_page;
+mod bench_page;
+// As partes que a animação da novidade `bancada-de-agentes` desenha.
+pub(crate) use bench_page::{pill_view as bench_pill_view, verdict_card_view as bench_verdict_card_view};
 pub(super) mod page_kit;
 pub(super) mod page_seal;
 mod guide;
@@ -48,7 +51,7 @@ pub(super) enum PageScope {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     General, Appearance, Sessions, Assistant, Beta, Updates, Manual, Diary, About,
-    Servers, Sync, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Placement, Advanced,
+    Servers, Sync, Guests, Connect, Webhooks, Company, Devices, SharedConfig, Accounts, LimitSwitch, Status, Plugins, Scheduled, Memory, ApiKeys, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Placement, Advanced, Bench,
 }
 
 impl Page {
@@ -56,8 +59,8 @@ impl Page {
     // O Assistente e a Memória também: o interruptor de cada um vale para todas as máquinas.
     const DEVICE: [Page; 9] = [Page::General, Page::Appearance, Page::Sessions, Page::Assistant, Page::Memory, Page::Beta, Page::Updates, Page::Manual, Page::About];
     // O diário é do servidor escolhido no seletor ("O registro de uso de <servidor>"), não do aparelho.
-    const SERVER: [Page; 30] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
-        Page::Voice, Page::Jev, Page::Windows, Page::Notifications, Page::Shortcuts, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
+    const SERVER: [Page; 31] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Webhooks, Page::Company, Page::Devices, Page::SharedConfig, Page::Accounts, Page::LimitSwitch, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::ApiKeys, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
+        Page::Voice, Page::Jev, Page::Bench, Page::Windows, Page::Notifications, Page::Shortcuts, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
 
     /// Onde a configuração faz efeito: só neste computador, em todas as máquinas ou no servidor ativo.
     pub(super) fn scope(self) -> PageScope {
@@ -76,7 +79,7 @@ impl Page {
             Page::General => "general", Page::Appearance => "appearance", Page::Sessions => "sessions", Page::Assistant => "assistant", Page::Beta => "beta", Page::Updates => "updates", Page::Manual => "manual", Page::Diary => "diary", Page::About => "about",
             Page::Servers => "servers", Page::Sync => "sync", Page::Guests => "guests", Page::Connect => "connect", Page::Webhooks => "webhooks", Page::Company => "company", Page::Devices => "devices", Page::SharedConfig => "shared_config", Page::Accounts => "accounts", Page::LimitSwitch => "limit_switch", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::ApiKeys => "api_keys", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
             Page::Harnesses => "harnesses", Page::Voice => "voice", Page::Jev => "jev", Page::Windows => "windows", Page::Notifications => "notifications",
-            Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced",
+            Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced", Page::Bench => "bench",
         }
     }
 
@@ -86,7 +89,7 @@ impl Page {
         match self {
             Page::Status | Page::Servers | Page::Webhooks => PageWidth::Wide,
             Page::Accounts | Page::Harnesses if roomy => PageWidth::Wide,
-            Page::Assistant | Page::Memory | Page::Integrations => PageWidth::Full,
+            Page::Assistant | Page::Memory | Page::Integrations | Page::Bench => PageWidth::Full,
             _ => PageWidth::Comfortable,
         }
     }
@@ -95,7 +98,7 @@ impl Page {
     pub(super) fn area(self) -> SealArea {
         match self {
             Page::General | Page::Manual | Page::About | Page::Advanced => SealArea::Graphite,
-            Page::Assistant | Page::Orchestration | Page::Harnesses | Page::Voice | Page::Jev => SealArea::Violet,
+            Page::Assistant | Page::Orchestration | Page::Harnesses | Page::Voice | Page::Jev | Page::Bench => SealArea::Violet,
             Page::Memory | Page::Diary | Page::Sync | Page::SharedConfig => SealArea::Teal,
             Page::Webhooks | Page::Plugins | Page::ResourceCatalog | Page::Integrations => SealArea::Amber,
             Page::Updates | Page::Servers | Page::Guests | Page::Connect | Page::Company | Page::Devices => SealArea::Blue,
@@ -122,6 +125,7 @@ impl Page {
             Page::Jev => Glyph::Icon(IconName::Zap), Page::Windows => Glyph::Icon(IconName::AppWindow), Page::Notifications => Glyph::Icon(IconName::Bell),
             Page::Shortcuts => Glyph::Icon(IconName::Keyboard), Page::Attachments => Glyph::Icon(IconName::Paperclip), Page::Worktrees => Glyph::Icon(IconName::GitBranch),
             Page::Placement => Glyph::Icon(IconName::PanelsTopLeft), Page::Advanced => Glyph::Icon(IconName::SlidersHorizontal),
+            Page::Bench => Glyph::Icon(IconName::FlaskConical),
         }
     }
 
@@ -169,6 +173,27 @@ const APPEARANCE_ROWS: [(&str, Option<&str>); 45] = [
     ("settings_session_order", Some("settings_session_order_hint")),
 ];
 
+#[cfg(not(target_os = "macos"))]
+const BETA_ROWS: &[(&str, Option<&str>)] = &[
+    ("settings_central_beta", Some("settings_central_beta_hint")),
+    ("settings_conversation_beta", Some("settings_conversation_beta_hint")),
+    ("settings_code_mode", Some("settings_code_mode_hint")),
+    ("settings_ardia_beta", Some("settings_ardia_beta_hint")),
+    ("settings_ardia_update", Some("settings_ardia_update_hint")),
+    ("settings_coordination_beta", Some("settings_coordination_beta_hint")),
+    ("settings_auto_browser_login", Some("settings_auto_browser_login_desc")),
+];
+
+#[cfg(target_os = "macos")]
+const BETA_ROWS: &[(&str, Option<&str>)] = &[
+    ("settings_central_beta", Some("settings_central_beta_hint")),
+    ("settings_conversation_beta", Some("settings_conversation_beta_hint")),
+    ("settings_code_mode", Some("settings_code_mode_hint")),
+    ("settings_ardia_beta", Some("settings_ardia_beta_hint")),
+    ("settings_ardia_update", Some("settings_ardia_update_hint")),
+    ("settings_coordination_beta", Some("settings_coordination_beta_hint")),
+];
+
 /// Linhas das outras páginas prontas, no mesmo formato.
 const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
     // As entradas de Máquinas do web (`BuscaConfig.svelte`); a busca só abre a página, sem abrir o detalhe.
@@ -190,7 +215,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("settings_delivery_mode", Some("settings_delivery_mode_search")),
         ("settings_tray", Some("settings_tray_desc")), ("settings_chrome_autofill", Some("settings_chrome_autofill_desc")),
         ("settings_full_chrome", Some("settings_full_chrome_desc"))]),
-    (Page::Beta, &[("settings_central_beta", Some("settings_central_beta_hint")), ("settings_conversation_beta", Some("settings_conversation_beta_hint")), ("settings_code_mode", Some("settings_code_mode_hint"))]),
+    (Page::Beta, BETA_ROWS),
     (Page::Assistant, &[("assistant_page_instructions_title", Some("assistant_page_instructions_sub")), ("assistant_page_where_title", Some("assistant_page_where_sub")),
         ("assistant_page_apps_title", None), ("assistant_page_when_title", None), ("assistant_page_model_title", None), ("assistant_engines_title", Some("assistant_engines_sub")), ("assistant_page_activity_title", None)]),
     (Page::Sessions, &[("settings_auto_hide_label", None), ("settings_sleep_title", Some("settings_sleep_hint"))]),
@@ -223,6 +248,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
     (Page::Shortcuts, &[("shortcuts_add", Some("shortcuts_lead")), ("shortcuts_restore", Some("shortcuts_restore_help")),
         ("keyboard_title", Some("keyboard_lead")), ("keyboard_hold_title", Some("keyboard_hold_help"))]),
     (Page::Harnesses, &[("agents_subtitle", None)]),
+    (Page::Bench, &[("bench_tab_result", Some("bench_subtitle")), ("bench_tab_new", None), ("bench_tab_cases", None)]),
     // Cada bloco da Status: a busca rola até ele, pela mesma marca do pulo da lista de atenção.
     (Page::Status, &[("status_memory", None), ("status_cpu", None), ("status_days_title", Some("status_legend_crash")),
         ("status_machines_title", Some("status_machines_hint")), ("status_sessions_title", None), ("status_slow_title", Some("status_slow_legend")),
@@ -503,6 +529,8 @@ pub(super) struct SettingsUi {
     pub(super) engines_news: Option<crate::tour::Note>,
     /// O estado vivo da página Memória.
     memory_page: memory_page::PageUi,
+    /// O estado vivo da Bancada de agentes, também fora da página: a pílula e o aviso do fim moram nele.
+    bench: bench_page::PageUi,
     session_options: Option<(u64, Option<crate::api::SessionOptions>)>,
     /// Leitura ou gravação das opções que falhou, mostrada na linha do Code Mode.
     session_options_error: Option<String>,
@@ -510,6 +538,22 @@ pub(super) struct SettingsUi {
     session_options_saving: Option<u64>,
     /// Conversa nova escolhida aqui que o servidor daquela conexão ainda não recebeu.
     conversation_pending: Option<(u64, bool)>,
+    /// Flag Beta "Nova coordenação" no servidor (`/api/coordination/beta`), por conexão; `None` dentro = ainda lendo.
+    coordination_beta: Option<(u64, Option<bool>)>,
+    /// Falha na leitura ou gravação da Nova coordenação, mostrada na linha dela na página Beta.
+    pub(super) coordination_beta_error: Option<String>,
+    /// Conexão com gravação da Nova coordenação em voo.
+    coordination_beta_saving: Option<u64>,
+    /// Estado do Ardia (Beta) no servidor (`GET /api/ardia`), por conexão; `None` dentro = carregando.
+    ardia_status: Option<(u64, Option<beta_page::ArdiaStatus>)>,
+    /// Erro da última consulta, gravação ou instalação do Ardia, mostrado na linha do Beta.
+    ardia_error: Option<(u64, String)>,
+    /// Gravação ou pedido de instalação do Ardia em voo nesta conexão.
+    ardia_saving: Option<u64>,
+    /// Polling de 1 s enquanto uma instalação do Ardia está em andamento no servidor.
+    ardia_poll: Option<Task<()>>,
+    /// Sequência monotônica das consultas/gravações do Ardia para descartar respostas fora de ordem.
+    ardia_seq: u64,
     _subscriptions: Vec<Subscription>,
     _disk_watch: Task<()>,
 }
@@ -650,21 +694,22 @@ impl SettingsUi {
             if matches!(event, InputEvent::PressEnter { .. }) { this.confirm_save_theme(window, cx); }
         }));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("settings_search")));
-        subscriptions.push(cx.subscribe_in(&search, window, |this: &mut Hangar, state, event: &InputEvent, _, cx| match event {
+        subscriptions.push(cx.subscribe_in(&search, window, |this: &mut Hangar, state, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
-                // Atualizações e Manual somem para o convidado; a busca também não os acha.
-                let found = find(&state.read(cx).value()).into_iter().filter(|f| this.guide_visible(f.page)).collect();
+                // Atualizações e Manual somem para o convidado, e a Bancada no servidor que nunca a usou; a busca também não os acha.
+                let shown = this.settings_shown(None);
+                let found = find(&state.read(cx).value()).into_iter().filter(|f| shown.keeps(f.page)).collect();
                 let ui = &mut this.settings_ui;
                 ui.found = found;
                 (ui.pick, ui.hit) = (0, None);
                 cx.notify();
             }
-            InputEvent::PressEnter { .. } => this.search_go(None, cx),
+            InputEvent::PressEnter { .. } => this.search_go(None, window, cx),
             _ => {}
         }));
         Self { navigation: Default::default(), sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
             accent_picker, tint_picker, theme_save_open: false, theme_save_name, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
-            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
+            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, memory_epoch: 0, memory_news: None, engines_news: None, memory_page: Default::default(), bench: Default::default(), session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, ardia_status: None, ardia_error: None, ardia_saving: None, ardia_poll: None, ardia_seq: 0, coordination_beta: None, coordination_beta_error: None, coordination_beta_saving: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }
 
@@ -688,8 +733,6 @@ impl Hangar {
         // A navegação entre páginas também passa por aqui; o que é por abertura só roda saindo de fechadas.
         let opening = self.settings.replace(page).is_none();
         self.settings_ui.navigation.select(page);
-        // O Cofre relê a cada abertura, e a senha revelada não passa para a próxima.
-        self.vault_page = None;
         self.api_keys.notice = None;
         self.api_keys.error = None;
         self.api_keys.error_feature = None;
@@ -699,8 +742,6 @@ impl Hangar {
                 self.api_keys.snapshot = None;
             }
         }
-        self.integrations_page = None;
-        self.plugins_page = None;
         self.settings_ui.live = false;
         self.settings_ui.memory_news = None;
         self.settings_ui.engines_news = None;
@@ -717,7 +758,7 @@ impl Hangar {
         self.close_recent();
         // Na troca de página, as bolinhas do que chegou ficam até a próxima abertura.
         if opening { self.guide_settings_opened(cx); }
-        self.settings_opened(page, cx);
+        self.settings_opened(page, window, cx);
         cx.notify();
     }
 
@@ -747,20 +788,45 @@ impl Hangar {
             self.tour.dismiss_news_for(crate::tour::anchors::API_KEYS);
             self.tour.dismiss_news_for(crate::tour::anchors::TUTORIAL_GALLERY);
             self.keyboard.cancel_edit();
-            self.vault_page = None;
-            self.integrations_page = None;
-            self.plugins_page = None;
-            self.accounts_page_left();
-            self.sync_page_left();
-            self.guests_page_left();
-            self.connect_page_left();
-            self.webhooks_page_left();
-            self.status_left();
-            self.whatsapp_page_left();
+            self.settings_pages_left(None, window, cx);
             let ui = &mut self.settings_ui;
             (ui.live, ui.hit, ui.drag) = (false, None, None);
             self.root_focus.focus(window, cx);
             cx.notify();
+        }
+    }
+
+    /// As páginas que a pessoa deixou (todas, com `staying` vazio): o que estava em andamento segue e a volta mostra como
+    /// ficou; saem só os segredos digitados, a senha revelada do Cofre e o que é só de tela.
+    pub(super) fn settings_pages_left(&mut self, staying: Option<Page>, window: &mut Window, cx: &mut Context<Self>) {
+        let left = |page: Page| staying != Some(page);
+        if left(Page::Vault) && let Some((_, page)) = self.vault_page.clone() { page.update(cx, |page, cx| page.left(window, cx)); }
+        if left(Page::Memory) && let Some((_, page)) = self.settings_ui.memory_page.dream_page.clone() { page.update(cx, |page, cx| page.left(window, cx)); }
+        if left(Page::Accounts) { self.accounts_page_left(window, cx); }
+        if left(Page::Sync) { self.sync_page_left(window, cx); }
+        if left(Page::Guests) { self.guests_page_left(window, cx); }
+        if left(Page::Connect) { self.connect_page_left(window, cx); }
+        if left(Page::Shortcuts) { self.shortcuts_page_left(window, cx); }
+        if left(Page::Webhooks) { self.webhooks_page_left(); }
+        if left(Page::Status) { self.status_left(); }
+        if left(Page::WhatsApp) { self.whatsapp_page_left(); }
+    }
+
+    /// A página guardada, se ela é da conexão (ou da chave) atual: sair das Configurações não a descarta, trocar de
+    /// servidor sim.
+    pub(super) fn kept_page<K: PartialEq, T: Clone>(slot: &Option<(K, T)>, key: &K) -> Option<T> {
+        slot.as_ref().filter(|(at, _)| at == key).map(|(_, page)| page.clone())
+    }
+
+    /// Volta a uma página que ficou viva: relê do servidor por baixo do que está na tela, sem apagar o resultado da
+    /// última ação. Na primeira abertura ela ainda não existe e nasce lendo.
+    pub(super) fn kept_page_reopened(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        match page {
+            Page::Plugins => if let Some((_, page)) = self.plugins_page.clone() { page.update(cx, |page, cx| page.reopened(window, cx)); },
+            Page::Integrations => if let Some((_, page)) = self.integrations_page.clone() { page.update(cx, |page, cx| page.reopened(window, cx)); },
+            Page::Vault => if let Some((_, page)) = self.vault_page.clone() { page.update(cx, |page, cx| page.reopened(window, cx)); },
+            Page::Memory => self.memory_dream_reopened(window, cx),
+            _ => {}
         }
     }
 
@@ -782,7 +848,7 @@ impl Hangar {
 
     /// Leva ao resultado escolhido (ou ao marcado pelas setas): abre a página, rola até a linha e a destaca.
     /// O foco fica na busca para as setas continuarem escolhendo.
-    fn search_go(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+    fn search_go(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let ui = &mut self.settings_ui;
         let Some(&found) = ui.found.get(index.unwrap_or(ui.pick)) else { return };
         if let Some(n) = index { ui.pick = n; }
@@ -796,19 +862,16 @@ impl Hangar {
         }
         self.settings = Some(found.page);
         if opened {
-            // Como no `open_settings`: a senha revelada não sobrevive à saída da página.
-            self.vault_page = None;
-            self.integrations_page = None;
-            self.plugins_page = None;
             if matches!(found.page, Page::ApiKeys | Page::Memory | Page::Jev | Page::Voice) {
                 self.api_keys.stale = true;
                 if matches!(self.api_keys.snapshot, Some(Err(_))) {
                     self.api_keys.snapshot = None;
                 }
             }
-            self.settings_opened(found.page, cx);
+            self.settings_opened(found.page, window, cx);
         }
         if found.page == Page::Status && let Some(row) = found.row { self.status_search_result(row); }
+        if found.page == Page::Bench && let Some(row) = found.row { self.settings_ui.bench.search_result(row); }
         cx.notify();
     }
 
@@ -1184,12 +1247,7 @@ impl Hangar {
                         .size(px(7.)).flex_shrink_0().rounded_full().bg(color))))
                 .when_some(status_dot.clone().filter(|_| page_item == Page::Status), |el, (_, text)| el.tooltip(text))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_settings(page_item, window, cx)))
-                .map(|button| div().relative().flex_shrink_0().when(page_item == Page::Scheduled, |el| popup::anchor(el, crate::tour::anchors::SCHEDULED_TASKS))
-                    .when(page_item == Page::ResourceCatalog, |el| popup::anchor(el, crate::tour::anchors::RESOURCE_CATALOG))
-                    .when(page_item == Page::LimitSwitch, |el| popup::anchor(el, crate::tour::anchors::LIMIT_SWITCH))
-                    .when(page_item == Page::ApiKeys, |el| popup::anchor(el, crate::tour::anchors::API_KEYS))
-                    .when(page_item == Page::Company, |el| popup::anchor(el, crate::tour::anchors::COMPANY))
-                    .when(page_item == Page::Webhooks, |el| popup::anchor(el, crate::tour::anchors::WEBHOOKS))
+                .map(|button| div().relative().flex_shrink_0().when_some(navigation::nav_anchor(page_item), |el, id| popup::anchor(el, id))
                     .child(button)
                     .when(reveal_here_item, |el| el.child(navigation::reveal_nav_item(nav_scroll.clone(), nav_reveal.clone(), page_item))))
         };
@@ -1197,7 +1255,8 @@ impl Hangar {
             self.render_found(&server_scope, cx).into_any_element()
         } else {
             let viewport_height = f32::from(window.viewport_size().height);
-            let blocks = self.settings_ui.navigation.blocks(page, guides, viewport_height);
+            let shown = self.settings_shown(Some(page));
+            let blocks = self.settings_ui.navigation.blocks(page, shown, viewport_height);
             let mut list = div().id("settings-nav").h_full().overflow_y_scroll()
                 .track_scroll(&nav_scroll).flex().flex_col().pr(px(2.)).gap(px(2.));
             for block in &blocks {
@@ -1266,10 +1325,11 @@ impl Hangar {
             Page::ApiKeys => self.render_api_keys(window, cx),
             Page::Vault => self.render_vault(window, cx),
             Page::Integrations => self.render_integrations(window, cx),
-            Page::WhatsApp => self.render_whatsapp(cx),
+            Page::WhatsApp => self.render_whatsapp(window, cx),
             Page::Plugins => self.render_plugins(window, cx),
             Page::Scheduled => self.render_scheduled(window, cx),
             Page::Memory => self.render_memory_page(window, cx),
+            Page::Bench => self.render_bench_page(window, cx),
             Page::ResourceCatalog => self.render_resource_catalog(window, cx),
             Page::Orchestration => self.render_orchestration(cx),
             Page::Shortcuts => self.render_shortcuts_page(cx),
@@ -1296,7 +1356,7 @@ impl Hangar {
             (None, PageWidth::Comfortable) => page_column(div()),
         };
         let open_top = matches!(width, PageWidth::Full);
-        let SettingsPage { header, body, footer, sidebar } = view;
+        let SettingsPage { header, body, footer, sidebar, aside } = view;
         let scope_badge = self.render_page_scope_badge(page, &server_scope);
         let server_bar = (page.scope() == PageScope::Server).then(|| self.render_page_server_bar(&server_scope, cx.entity().downgrade(), cx)).flatten();
         // O cabeçalho tem teto relativo ao painel e rola sozinho: numa janela baixa o corpo nunca fica sem altura.
@@ -1312,7 +1372,7 @@ impl Hangar {
             .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
             .child(motion::fade_quick(column().map(|el| if open_top { el.pt(px(28.)).pb(px(80.)) } else { el.pt(px(20.)).pb(px(36.)) }), body_in).child(body));
         // A prévia fica fora da rolagem, ao lado dentro do mesmo painel: continua à vista enquanto a página desce.
-        let middle = div().flex_1().min_h_0().flex().children(sidebar).child(scroll)
+        let middle = div().flex_1().min_h_0().flex().children(sidebar).child(scroll).children(aside)
             .when(wide, |el| el.child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll()
                 .border_l_1().border_color(theme::border()).px(px(20.)).pt(px(20.)).pb(px(36.)).child(self.render_appearance_aside(cx))));
         // Teto do rodapé, como o do cabeçalho: falhas acumuladas (uma por máquina) não tiram a altura do corpo.
@@ -1358,11 +1418,16 @@ impl Hangar {
                     .child(found.page.icon().render(14., icon_color))
                     .child(div().flex_1().min_w_0().text_size(px(12.5)).whitespace_normal().child(found.label()))
                     .children(scope_tag))
-                .on_click(cx.listener(move |this, _, _, cx| this.search_go(Some(n), cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.search_go(Some(n), window, cx)))
         }))
     }
 
     pub(super) fn search_hit(&self, key: &str) -> bool { self.settings_ui.hit == Some(key) }
+
+    /// As páginas que dependem do servidor ativo; `open`, a aberta agora, fica na barra mesmo sem a bancada (aberta por link).
+    fn settings_shown(&self, open: Option<Page>) -> navigation::Shown {
+        navigation::Shown { guides: self.guide_visible(Page::Updates), bench: open == Some(Page::Bench) || self.settings_ui.bench.available(&self.active_key()) }
+    }
 
     /// Atalho de seção de outras páginas: rola até a linha marcada com `key`.
     pub(super) fn jump_to(&mut self, key: &'static str) {
@@ -1638,20 +1703,24 @@ pub(crate) struct SettingsPage {
     body: AnyElement,
     footer: Option<AnyElement>,
     sidebar: Option<AnyElement>,
+    aside: Option<AnyElement>,
 }
 
 impl SettingsPage {
     pub(crate) fn new(header: PageHeader, body: impl IntoElement) -> Self {
-        Self { header: Some(header), body: body.into_any_element(), footer: None, sidebar: None }
+        Self { header: Some(header), body: body.into_any_element(), footer: None, sidebar: None, aside: None }
     }
 
     /// Só o corpo, sem a faixa fixa do título: a página desenha o topo dela, centralizado.
     pub(crate) fn bare(body: impl IntoElement) -> Self {
-        Self { header: None, body: body.into_any_element(), footer: None, sidebar: None }
+        Self { header: None, body: body.into_any_element(), footer: None, sidebar: None, aside: None }
     }
 
     /// A lista de máquinas do Status rola independente do corpo.
     pub(super) fn sidebar(mut self, rail: AnyElement) -> Self { self.sidebar = Some(rail); self }
+
+    /// O painel à direita do corpo, fora da rolagem dele (o detalhe de um caso da Bancada).
+    pub(super) fn aside(mut self, panel: AnyElement) -> Self { self.aside = Some(panel); self }
 
     /// O rodapé fixo, fora da rolagem; o conteúdo dele costuma ser um `settings_footer`.
     pub(crate) fn footer(mut self, footer: impl IntoElement) -> Self { self.footer = Some(footer.into_any_element()); self }
@@ -1928,6 +1997,37 @@ fn segment_button(id: &str, n: usize, count: usize, label: &str, on: bool, enabl
 #[cfg(test)]
 mod tests {
     use super::{fold, matching};
+
+    #[test]
+    fn the_bench_is_a_full_width_server_page_found_by_search() {
+        use super::{Page, PageWidth, find};
+        crate::i18n::english_in_this_thread(false);
+        assert!(Page::SERVER.contains(&Page::Bench));
+        assert_eq!(Page::sections().filter(|p| p.key() == "bench").count(), 1);
+        assert!(matches!(Page::Bench.width(false), PageWidth::Full));
+        assert_eq!(Page::Bench.title(), "Bancada de agentes");
+        assert!(find("bancada").iter().any(|hit| hit.page == Page::Bench && hit.row.is_none()));
+        assert!(find("nova rodada").iter().any(|hit| hit.page == Page::Bench && hit.row == Some("bench_tab_new")));
+    }
+
+    /// A busca segue a mesma regra da barra: no servidor que nunca usou a bancada, nem a página nem as abas dela.
+    #[test]
+    fn search_finds_the_bench_only_where_the_server_uses_it() {
+        use super::{Page, find, navigation::Shown};
+        crate::i18n::english_in_this_thread(false);
+        let hits = |bench: bool| find("bancada").into_iter().chain(find("nova rodada")).filter(|f| Shown { guides: true, bench }.keeps(f.page))
+            .filter(|f| f.page == Page::Bench).count();
+        assert_eq!(hits(false), 0);
+        assert!(hits(true) >= 2);
+    }
+
+    #[test]
+    fn a_kept_page_survives_leaving_and_goes_with_the_connection() {
+        let slot = Some((3u64, "plugins"));
+        assert_eq!(super::Hangar::kept_page(&slot, &3), Some("plugins"), "sair e voltar acha a mesma página");
+        assert_eq!(super::Hangar::kept_page(&slot, &4), None, "outro servidor começa do zero");
+        assert_eq!(super::Hangar::kept_page::<u64, &str>(&None, &3), None);
+    }
 
     #[test]
     fn tutorial_search_keeps_the_old_manual_name() {

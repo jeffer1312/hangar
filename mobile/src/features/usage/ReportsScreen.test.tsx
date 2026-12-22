@@ -59,7 +59,6 @@ const click = async (label: string) => {
   const find = () => [...node.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label || b.getAttribute('aria-label')?.startsWith(`${label}: `) || b.textContent === label || /^\d{4}-\d{2}-\d{2}$/.test(label) && b.textContent?.startsWith(`${label}: `));
   if (!find() && !node.querySelector('aside')) {
     if ([m.custos_dim_provedor(), m.custos_dim_fonte(), m.custos_dim_projeto(), m.custos_dim_modelo(), m.custos_dim_maquina(), m.custos_servidores_relatorio(), m.custos_limpar_filtros(), m.custos_so_subagente(), m.custos_so_conversa()].some((value) => value === label)) await click(m.custos_filtros());
-    else if ([m.custos_periodo_1d(), m.custos_periodo_7d(), m.custos_periodo_30d(), m.custos_periodo_90d(), m.custos_periodo_tudo()].some((value) => value === label)) await click(m.custos_periodo());
     else if (/^\d{4}-\d{2}-\d{2}$/.test(label)) await click(m.custos_dia());
   }
   const button = find();
@@ -143,8 +142,8 @@ it('topo de Custos prioriza período abrangência e indicadores e conserva conte
   expect(node.textContent).not.toContain(m.custos_usd_brl({ taxa: '5' }));
   expect(node.textContent).not.toContain(m.custos_preco_tabela());
   expect(node.textContent).toContain(`${m.custos_periodo_30d()} · ${m.custos_somando_maquinas({ n: 2, m: 2 })}`);
-  const period = node.querySelector<HTMLButtonElement>(`button[aria-label="${m.custos_periodo()}"]`)!;
-  expect(period.textContent).toBe(m.custos_periodo_30d());
+  const period = node.querySelector(`[aria-label="${m.custos_periodo()}"]`)!;
+  expect(period.querySelector('button[aria-checked="true"]')!.textContent).toBe(m.custos_periodo_30d());
   expect(net.screen.mock.calls.at(-1)![0].headerRight).toBeTypeOf('function');
   await click(m.uso_painel_titulo());
   expect(net.push).toHaveBeenCalledWith('/stats');

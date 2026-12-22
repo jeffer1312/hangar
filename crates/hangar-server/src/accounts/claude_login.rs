@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs, io,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak, atomic::{AtomicUsize, Ordering}},
     time::Duration,
 };
 use tokio::sync::Mutex as AsyncMutex;
@@ -19,7 +19,21 @@ use tokio::sync::Mutex as AsyncMutex;
 pub struct ClaudeLogins {
     attempts: Arc<AsyncMutex<HashMap<AccountKey, Arc<Attempt>>>>,
     gates: super::locks::KeyedGates,
+    /// Prazo da tentativa sem conclusão; `None` = `LOGIN_ABANDONED`. Os testes passam zero.
+    abandon_after: Option<Duration>,
+    /// Login que o relógio concluiu sem ninguém lendo o passo: a próxima leitura ainda recebe `concluido`, não `idle`.
+    finished: Arc<Mutex<HashMap<AccountKey, Value>>>,
+    /// Primeira espera do relógio entre tentativas de fechar; `None` = 5 s. Os testes passam zero.
+    retry_after: Option<Duration>,
 }
+impl ClaudeLogins {
+    /// A conta apagada e recriada com o mesmo nome tem a mesma chave: não pode herdar o login da anterior.
+    pub(super) fn forget_finished(&self, key: &AccountKey) {
+        self.finished.lock().unwrap().remove(key);
+    }
+}
+/// Sair da página não cancela o login: passado este prazo, a tentativa fecha e solta a trava da conta.
+const LOGIN_ABANDONED: Duration = Duration::from_secs(10 * 60);
 struct Attempt {
     account: Account,
     key: AccountKey,
@@ -30,6 +44,14 @@ struct Attempt {
     browser: Mutex<Option<Value>>,
     dispatch: Mutex<Option<tokio::task::AbortHandle>>,
     channel: Option<Arc<dyn BrowserChannel>>,
+    /// Confirmações em curso (com prazo próprio): o prazo de abandono espera por elas.
+    confirming: AtomicUsize,
+    /// Abertura ou última leitura do passo: a tela que acompanha o login (o 2FA pode passar do prazo) não é abandono.
+    last_seen: Mutex<std::time::Instant>,
+}
+/// Quanto falta para a tentativa contar como abandonada; `None` = já venceu.
+fn abandon_left(last_seen: std::time::Instant, limit: Duration, now: std::time::Instant) -> Option<Duration> {
+    limit.checked_sub(now.saturating_duration_since(last_seen)).filter(|left| !left.is_zero())
 }
 /// Prazos da abertura e da consulta; os testes encurtam.
 #[derive(Clone, Copy)]
@@ -323,6 +345,7 @@ impl AccountService {
             AccountKey::new(Provider::Claude, &account.home).map_err(|_| AccountError::io())?;
         let gate = self.claude_logins.gates.gate(&key);
         let _gate = gate.lock().await;
+        self.claude_logins.finished.lock().unwrap().remove(&key);
         let previous = self.claude_logins.attempts.lock().await.get(&key).cloned();
         if let Some(previous) = previous {
             // A tela que abriu a anterior pode ter sumido sem cancelar: pedir de novo é a saída.
@@ -387,6 +410,8 @@ impl AccountService {
             browser: Mutex::new(no_script),
             dispatch: Mutex::new(None),
             channel: target.as_ref().map(|login| login.channel.clone()),
+            confirming: AtomicUsize::new(0),
+            last_seen: Mutex::new(std::time::Instant::now()),
         });
         self.claude_logins
             .attempts
@@ -422,7 +447,74 @@ impl AccountService {
             let task = tokio::spawn(self.clone().dispatch_browser(attempt.clone(), login, url_file));
             *attempt.dispatch.lock().unwrap() = Some(task.abort_handle());
         }
+        // Quem lê o passo fecha a vencida na hora; o relógio cobre o app que parou de ler (celular fora da tela).
+        let limit = self.claude_logins.abandon_after.unwrap_or(LOGIN_ABANDONED);
+        let watched = (Arc::downgrade(&self.claude_logins.attempts), Arc::downgrade(&attempt));
+        let mut service = self.clone();
+        service.claude_logins.attempts = Arc::default();
+        tokio::spawn(service.expire_abandoned(watched, client, limit));
         Ok(json!({"ok":true}))
+    }
+    /// A espera guarda só referências fracas: com o serviço encerrado, a tentativa (e a trava da conta) não fica presa
+    /// a ela.
+    async fn expire_abandoned(mut self, (attempts, attempt): (Weak<AsyncMutex<HashMap<AccountKey, Arc<Attempt>>>>, Weak<Attempt>),
+        client: WindowClient, limit: Duration) {
+        let mut next = limit;
+        let mut unread = 0;
+        let mut wait = self.claude_logins.retry_after.unwrap_or(Duration::from_secs(5));
+        loop {
+            tokio::time::sleep(next).await;
+            let (Some(map), Some(attempt)) = (attempts.upgrade(), attempt.upgrade()) else { return };
+            self.claude_logins.attempts = map;
+            let watched;
+            {
+                let gate = self.claude_logins.gates.gate(&attempt.key);
+                let _gate = gate.lock().await;
+                if !self.current_attempt(&attempt).await { return; }
+                // Lido há pouco: volta a esperar só o que falta a partir da última leitura.
+                watched = abandon_left(*attempt.last_seen.lock().unwrap(), limit, std::time::Instant::now());
+                if watched.is_none() && attempt.confirming.load(Ordering::Acquire) == 0 {
+                    // O token pode ter chegado sem ninguém ler o passo: aí o login conclui (boas-vindas, cache) em vez de fechar.
+                    let close = match self.observe_attempt(&attempt, &client, false).await {
+                        Ok(Some(done)) => {
+                            self.claude_logins.finished.lock().unwrap().insert(attempt.key.clone(), done);
+                            return;
+                        }
+                        Ok(None) => {
+                            tracing::warn!(code = "claude_login_abandoned", "tentativa de login sem conclusão fechada pelo prazo");
+                            true
+                        }
+                        // Com o token novo já validado, a falha pode ter sido só a da janela: repete a conclusão antes de desistir dela.
+                        Err(error) if unread < 12 => {
+                            unread += 1;
+                            tracing::warn!(code = "claude_login_abandoned_unreadable", reason = error.code, "tentativa vencida sem leitura da conta; tentando de novo");
+                            false
+                        }
+                        Err(error) => {
+                            tracing::warn!(code = "claude_login_abandoned_unreadable", reason = error.code, "tentativa vencida sem leitura da conta; fechando");
+                            true
+                        }
+                    };
+                    if close {
+                        match self.close_attempt(&attempt, &client).await {
+                            Ok(()) => return,
+                            // A máquina do login pode estar fora: insiste até fechar, porque só o fechamento solta a trava da conta.
+                            Err(error) => tracing::warn!(code = "claude_login_abandoned_close_failed", reason = error.code, "a tentativa vencida não fechou; tentando de novo"),
+                        }
+                    }
+                }
+            }
+            self.claude_logins.attempts = Arc::default();
+            drop(attempt);
+            next = match watched {
+                Some(left) => left,
+                None => {
+                    let retry = wait;
+                    wait = (wait * 2).min(Duration::from_secs(60));
+                    retry
+                }
+            };
+        }
     }
     /// Máquina e operação da tentativa com navegador escolhido; fora da trava da conta, porque a
     /// transmissão chama a outra máquina várias vezes por segundo.
@@ -538,6 +630,9 @@ impl AccountService {
             .call(&attempt.key, &attempt.operation, "close", None)
             .await?;
         self.complete_claude_onboarding(&attempt.account);
+        if let Some(email) = state["email"].as_str().filter(|email| !email.is_empty()) {
+            self.remember_email(&attempt.account, email);
+        }
         self.claude_auth.invalidate(&attempt.key);
         self.quick_renewals.clear(&attempt.key);
         self.login_needed.clear(&attempt.key);
@@ -566,12 +661,25 @@ impl AccountService {
             let key = AccountKey::new(Provider::Claude, &account.home).map_err(|_| AccountError::io())?;
             let gate = service.claude_logins.gates.gate(&key); let _gate = gate.lock().await;
             let Some(attempt) = service.claude_logins.attempts.lock().await.get(&key).cloned() else {
-                return Ok(json!({"etapa":"idle","url":null,"email":null,"plano":null}));
+                let done = service.claude_logins.finished.lock().unwrap().remove(&key);
+                return Ok(match done {
+                    Some(done) => json!({"etapa":"concluido","url":null,"email":done["email"],"plano":done["plano"]}),
+                    None => json!({"etapa":"idle","url":null,"email":null,"plano":null}),
+                });
             };
+            // A vencida ainda fecha na leitura que volta tarde; a leitura em dia renova o prazo.
+            let seen = std::mem::replace(&mut *attempt.last_seen.lock().unwrap(), std::time::Instant::now());
             let result = async {
                 let pane = client.call(&key, &attempt.operation, "read", None).await?;
                 if let Some(done) = service.observe_attempt(&attempt, &client, false).await? {
                     return Ok(json!({"etapa":"concluido","url":null,"email":done["email"],"plano":done["plano"]}));
+                }
+                // Com um código em confirmação, quem decide é o prazo dela.
+                let limit = service.claude_logins.abandon_after.unwrap_or(LOGIN_ABANDONED);
+                if abandon_left(seen, limit, std::time::Instant::now()).is_none() && attempt.confirming.load(Ordering::Acquire) == 0 {
+                    tracing::warn!(code = "claude_login_abandoned", "tentativa de login sem conclusão fechada pelo prazo");
+                    service.close_attempt(&attempt, &client).await?;
+                    return Ok(json!({"etapa":"idle","url":null,"email":null,"plano":null}));
                 }
                 let browser = attempt.browser.lock().unwrap().clone();
                 let mut step = json!({"etapa":"aguardando","url":pane["url"],"email":null,"plano":null});
@@ -597,6 +705,7 @@ impl AccountService {
                 AccountKey::new(Provider::Claude, &account.home).map_err(|_| AccountError::io())?;
             let gate = service.claude_logins.gates.gate(&key);
             let attempt;
+            let _confirming;
             {
                 let _gate = gate.lock().await;
                 attempt = service
@@ -607,6 +716,7 @@ impl AccountService {
                     .get(&key)
                     .cloned()
                     .ok_or_else(|| cancelled(&label))?;
+                _confirming = Confirming::start(&attempt);
                 if let Err(error) = client
                     .call(&key, &attempt.operation, "code", Some(&code))
                     .await
@@ -654,6 +764,7 @@ impl AccountService {
                 AccountKey::new(Provider::Claude, &account.home).map_err(|_| AccountError::io())?;
             let gate = service.claude_logins.gates.gate(&key);
             let _gate = gate.lock().await;
+            service.claude_logins.finished.lock().unwrap().remove(&key);
             let attempt = service
                 .claude_logins
                 .attempts
@@ -682,6 +793,7 @@ impl AccountService {
                 AccountKey::new(Provider::Claude, &account.home).map_err(|_| AccountError::io())?;
             let gate = service.claude_logins.gates.gate(&key);
             let _gate = gate.lock().await;
+            service.claude_logins.finished.lock().unwrap().remove(&key);
             let attempt = service
                 .claude_logins
                 .attempts
@@ -702,6 +814,20 @@ impl AccountService {
         })
         .await
         .map_err(|_| AccountError::io())?
+    }
+}
+/// Uma confirmação em curso. Toda saída dela solta a marca, também quando o fechamento falha: a tentativa que sobrou
+/// volta ao prazo de abandono.
+struct Confirming(Arc<Attempt>);
+impl Confirming {
+    fn start(attempt: &Arc<Attempt>) -> Self {
+        attempt.confirming.fetch_add(1, Ordering::AcqRel);
+        Self(attempt.clone())
+    }
+}
+impl Drop for Confirming {
+    fn drop(&mut self) {
+        self.0.confirming.fetch_sub(1, Ordering::AcqRel);
     }
 }
 fn timeout(label: &str) -> AccountError {
@@ -869,6 +995,168 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_abandoned_login_closes_and_frees_the_account_after_the_limit() {
+        let (_root, mut service, key) = logged_out_service();
+        service.claude_logins.abandon_after = Some(Duration::ZERO);
+        let (client, mut observed) = recorder();
+        service.start_claude_login("work", client.clone()).await.unwrap();
+        assert_eq!(action(&mut observed).await.as_deref(), Some("open"));
+        assert_eq!(service.claude_step("work", client.clone()).await.unwrap()["etapa"], "idle", "a tentativa vencida não espera mais");
+        // A leitura e o relógio correm juntos com prazo zero: quem chegar antes fecha, e só uma vez.
+        let mut seen = Vec::new();
+        while seen.last().map(String::as_str) != Some("close") { seen.push(action(&mut observed).await.unwrap()); }
+        assert!(seen.iter().all(|a| a == "read" || a == "close"), "{seen:?}");
+        assert!(service.claude_logins.attempts.lock().await.get(&key).is_none());
+        assert!(service.locks.try_acquire(&key, GuardMode::Exclusive).is_ok(), "a trava da conta ficou presa");
+    }
+
+    #[tokio::test]
+    async fn the_abandon_limit_counts_from_the_last_step_read() {
+        let limit = Duration::from_secs(600);
+        let opened = std::time::Instant::now();
+        let at = |secs| opened + Duration::from_secs(secs);
+        assert_eq!(abandon_left(opened, limit, at(660)), None, "sem leitura, vence no prazo");
+        assert_eq!(abandon_left(at(600), limit, at(660)), Some(Duration::from_secs(540)), "a leitura recente adia o fim");
+        assert_eq!(abandon_left(opened, Duration::ZERO, opened), None);
+    }
+
+    #[tokio::test]
+    async fn reading_the_step_renews_the_abandon_limit() {
+        let (_root, mut service, key) = logged_out_service();
+        service.claude_logins.abandon_after = Some(Duration::from_secs(3600));
+        let (client, _observed) = recorder();
+        service.start_claude_login("work", client.clone()).await.unwrap();
+        let attempt = service.claude_logins.attempts.lock().await[&key].clone();
+        let old = std::time::Instant::now() - Duration::from_secs(1);
+        *attempt.last_seen.lock().unwrap() = old;
+        assert_eq!(service.claude_step("work", client).await.unwrap()["etapa"], "aguardando");
+        assert!(*attempt.last_seen.lock().unwrap() > old, "a leitura do passo não renovou o prazo");
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_login_closes_by_itself_when_nobody_reads_the_step() {
+        let (_root, mut service, key) = logged_out_service();
+        service.claude_logins.abandon_after = Some(Duration::ZERO);
+        let (client, mut observed) = recorder();
+        service.start_claude_login("work", client).await.unwrap();
+        assert_eq!(action(&mut observed).await.as_deref(), Some("open"));
+        let closed = tokio::time::timeout(Duration::from_secs(10), action(&mut observed)).await.expect("a tentativa vencida não fechou");
+        assert_eq!(closed.as_deref(), Some("close"));
+        // O "close" sai de dentro do fechamento, com a vez da conta presa: ela só solta depois que a tentativa saiu do mapa.
+        drop(service.claude_logins.gates.gate(&key).lock().await);
+        assert!(service.claude_logins.attempts.lock().await.get(&key).is_none());
+        assert!(service.locks.try_acquire(&key, GuardMode::Exclusive).is_ok(), "a trava da conta ficou presa");
+    }
+
+    #[tokio::test]
+    async fn a_login_the_clock_concluded_is_reported_to_the_next_read() {
+        let (_root, mut service, account) = logged_in_service();
+        // O relógio da abertura não chega a disparar: a espera roda aqui, com prazo zero, sem corrida com a leitura.
+        service.claude_logins.abandon_after = Some(Duration::from_secs(3600));
+        let key = AccountKey::new(Provider::Claude, &account.home).unwrap();
+        let (client, _observed) = recorder();
+        service.start_claude_login("work", client.clone()).await.unwrap();
+        fs::write(account.home.join(".credentials.json"), json!({"claudeAiOauth":{"accessToken":"new"}}).to_string()).unwrap();
+        let attempt = service.claude_logins.attempts.lock().await[&key].clone();
+        let watched = (Arc::downgrade(&service.claude_logins.attempts), Arc::downgrade(&attempt));
+        drop(attempt);
+        service.clone().expire_abandoned(watched, client.clone(), Duration::ZERO).await;
+        assert!(service.claude_logins.attempts.lock().await.get(&key).is_none(), "o relógio concluiu o login");
+        assert_eq!(service.claude_step("work", client.clone()).await.unwrap()["etapa"], "concluido");
+        assert_eq!(service.claude_step("work", client).await.unwrap()["etapa"], "idle", "o resultado vale para uma leitura só");
+    }
+
+    #[tokio::test]
+    async fn a_confirmation_whose_close_fails_hands_the_attempt_back_to_the_clock() {
+        /// Janela que abre e recusa o código e o fechamento, como a máquina do login fora do ar.
+        struct Down(tokio::sync::mpsc::UnboundedSender<String>);
+        impl super::super::claude_window::WindowBackend for Down {
+            fn call<'a>(&'a self, _key: &'a AccountKey, _operation: &'a str, action: &'a str, _code: Option<&'a str>)
+                -> BoxFuture<'a, Result<Value, &'static str>> {
+                self.0.send(action.to_owned()).unwrap();
+                let reply = if action == "open" { Ok(json!({"ok":true,"url":null})) } else { Err("fora") };
+                Box::pin(async move { reply })
+            }
+            fn sweep(&self) -> BoxFuture<'_, ()> { Box::pin(async {}) }
+        }
+        let (_root, mut service, key) = logged_out_service();
+        service.claude_logins.abandon_after = Some(Duration::from_secs(3600));
+        let (actions, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        let client = WindowClient::with(Arc::new(Down(actions)));
+        service.start_claude_login("work", client.clone()).await.unwrap();
+        assert!(service.confirm_claude("work", "synthetic-code".into(), client).await.is_err());
+        let mut seen = Vec::new();
+        while let Ok(action) = observed.try_recv() { seen.push(action); }
+        assert_eq!(seen, ["open", "code", "close"]);
+        let attempt = service.claude_logins.attempts.lock().await[&key].clone();
+        assert_eq!(attempt.confirming.load(Ordering::Acquire), 0, "o prazo de abandono ficaria esperando para sempre");
+    }
+
+    /// Janela cujo fechamento falha as próximas `n` vezes, como a máquina do login fora por um tempo.
+    struct FlakyClose(AtomicUsize);
+    impl super::super::claude_window::WindowBackend for FlakyClose {
+        fn call<'a>(&'a self, _key: &'a AccountKey, _operation: &'a str, action: &'a str, _code: Option<&'a str>)
+            -> BoxFuture<'a, Result<Value, &'static str>> {
+            let down = action == "close" && self.0.fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| left.checked_sub(1)).is_ok();
+            Box::pin(async move { if down { Err("fora") } else { Ok(json!({"ok":true,"url":null})) } })
+        }
+        fn sweep(&self) -> BoxFuture<'_, ()> { Box::pin(async {}) }
+    }
+
+    #[tokio::test]
+    async fn the_clock_retries_a_login_whose_window_failed_to_close() {
+        let (_root, mut service, account) = logged_in_service();
+        service.claude_logins.abandon_after = Some(Duration::from_secs(3600));
+        service.claude_logins.retry_after = Some(Duration::ZERO);
+        let key = AccountKey::new(Provider::Claude, &account.home).unwrap();
+        let backend = Arc::new(FlakyClose(AtomicUsize::new(0)));
+        let client = WindowClient::with(backend.clone());
+        service.start_claude_login("work", client.clone()).await.unwrap();
+        fs::write(account.home.join(".credentials.json"), json!({"claudeAiOauth":{"accessToken":"new"}}).to_string()).unwrap();
+        // O token já valeu; só a janela não fechou na primeira vez.
+        backend.0.store(1, Ordering::Release);
+        let attempt = service.claude_logins.attempts.lock().await[&key].clone();
+        let watched = (Arc::downgrade(&service.claude_logins.attempts), Arc::downgrade(&attempt));
+        drop(attempt);
+        service.clone().expire_abandoned(watched, client.clone(), Duration::ZERO).await;
+        assert!(service.claude_logins.attempts.lock().await.get(&key).is_none());
+        assert_eq!(service.claude_step("work", client).await.unwrap()["etapa"], "concluido", "o login válido virou abandono");
+    }
+
+    #[tokio::test]
+    async fn the_clock_keeps_closing_an_abandoned_login_until_the_window_closes() {
+        let (_root, mut service, key) = logged_out_service();
+        service.claude_logins.abandon_after = Some(Duration::from_secs(3600));
+        service.claude_logins.retry_after = Some(Duration::ZERO);
+        let backend = Arc::new(FlakyClose(AtomicUsize::new(0)));
+        let client = WindowClient::with(backend.clone());
+        service.start_claude_login("work", client.clone()).await.unwrap();
+        backend.0.store(20, Ordering::Release);
+        let attempt = service.claude_logins.attempts.lock().await[&key].clone();
+        let watched = (Arc::downgrade(&service.claude_logins.attempts), Arc::downgrade(&attempt));
+        drop(attempt);
+        service.clone().expire_abandoned(watched, client, Duration::ZERO).await;
+        assert_eq!(backend.0.load(Ordering::Acquire), 0);
+        assert!(service.claude_logins.attempts.lock().await.get(&key).is_none());
+        assert!(service.locks.try_acquire(&key, GuardMode::Exclusive).is_ok(), "a trava da conta ficou presa");
+    }
+
+    #[tokio::test]
+    async fn deleting_the_account_drops_a_login_the_clock_concluded() {
+        let (_root, service, key) = logged_out_service();
+        service.claude_logins.finished.lock().unwrap().insert(key.clone(), json!({"ok":true,"email":"old@example.test","plano":"pro"}));
+        let account = service.claude_by_label("work").unwrap();
+        let guard = service.locks.try_acquire(&key, GuardMode::Exclusive).unwrap();
+        let facts: super::super::UsageFacts =
+            serde_json::from_value(json!({"complete":true,"sessions":[],"pids":[],"holders":[]})).unwrap();
+        service.delete(Provider::Claude, &account, &guard, &facts, false).unwrap();
+        drop(guard);
+        service.create(Provider::Claude, "work", |_| Ok(())).unwrap();
+        let (client, _observed) = recorder();
+        assert_eq!(service.claude_step("work", client).await.unwrap()["etapa"], "idle", "a conta nova herdou o login da apagada");
+    }
+
+    #[tokio::test]
     async fn cancelling_during_the_wait_never_delivers_and_clears_the_files() {
         let cli = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = cli.local_addr().unwrap().port();
@@ -887,8 +1175,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn completed_login_remembers_the_target_and_a_login_without_one_keeps_it() {
+    /// Serviço com uma CLI falsa que responde a conta logada.
+    fn logged_in_service() -> (tempfile::TempDir, AccountService, Account) {
         let root = tempfile::tempdir().unwrap();
         let fixture = root.path().join("native");
         let script = fixture.join("node_modules/@anthropic-ai/claude-code/cli.js");
@@ -908,6 +1196,12 @@ mod tests {
         ));
         service.claude_auth.cli_timeout = Some(Duration::from_secs(3600));
         let account = service.create(Provider::Claude, "work", |_| Ok(())).unwrap();
+        (root, service, account)
+    }
+
+    #[tokio::test]
+    async fn completed_login_remembers_the_target_and_a_login_without_one_keeps_it() {
+        let (_root, service, account) = logged_in_service();
         let token = |value: &str| {
             fs::write(account.home.join(".credentials.json"), json!({"claudeAiOauth":{"accessToken":value}}).to_string()).unwrap();
         };

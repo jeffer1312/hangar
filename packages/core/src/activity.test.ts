@@ -192,6 +192,10 @@ describe('activity — agente em primeiro plano sem tool_result', () => {
     expect(s.agents[0].running).toBe(true);
   });
 
+  it('guarda a hora do lançamento para o relógio dos subagentes', () => {
+    expect(run([{ ...launch('tf3'), ts: 1_700 }]).agents[0].ts).toBe(1_700);
+  });
+
   it('agente em background NAO fecha pela fala do pai, só pela notificação', () => {
     const f = createActivityFolder();
     f.reset([launch('tf3'), launched('tf3', 'ab33'), asst('Lancei, sigo aqui.')]);

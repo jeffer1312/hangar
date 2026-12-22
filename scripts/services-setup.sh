@@ -139,7 +139,8 @@ if [[ "$BACKEND_ONLY" == 0 && -z "$SERVE" ]]; then
     # Instalacao existente: NAO pergunta e NAO muda. Mexer aqui trocaria a porta de quem ja usa.
     SERVE=preview
     log "Frontend ja instalado — mantendo o servico no 5173 (use CP_SERVE=backend pra trocar)."
-  elif [[ -t 0 ]]; then
+  elif [[ -t 0 && -t 1 ]]; then
+    # Sem terminal na saida ninguem ve a pergunta (o install.sh chama com ela em /dev/null).
     echo
     echo "  Quem serve a interface?"
     echo "    1) o backend, no 8765 — um servico so, um endereco so (recomendado)"

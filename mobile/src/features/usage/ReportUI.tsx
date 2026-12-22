@@ -1,4 +1,4 @@
-import { Children, Fragment as ReactFragment, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Children, Fragment as ReactFragment, useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { create } from 'zustand';
@@ -98,7 +98,7 @@ export function Choice({ label, options, values, onChange, max, closeOnSelect = 
   </>;
 }
 
-export function ReportFrame({ title, back, sibling, onSibling, children, compact = false }: { title: string; back: () => void; sibling: string; onSibling: () => void; children: ReactNode; compact?: boolean }) {
+export function ReportFrame({ title, back, sibling, onSibling, children, compact = false, scrollRef }: { title: string; back: () => void; sibling: string; onSibling: () => void; children: ReactNode; compact?: boolean; scrollRef?: RefObject<ScrollView | null> }) {
   const router = useRouter();
   const header = useGlassHeader();
   const canGoBack = router.canGoBack();
@@ -108,7 +108,7 @@ export function ReportFrame({ title, back, sibling, onSibling, children, compact
   }), [header, title, canGoBack, back, headerSibling, sibling]);
   return <>
     <Stack.Screen options={headerOptions} />
-    <Pagina>
+    <Pagina scrollRef={scrollRef}>
       {compact ? <View style={{ gap: SPACE[2] }}>{children}</View> : <><Action label={sibling} icon="ChartNoAxesCombined" onPress={onSibling} />{children}</>}
     </Pagina>
   </>;

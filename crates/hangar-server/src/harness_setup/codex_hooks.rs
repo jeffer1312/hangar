@@ -132,6 +132,8 @@ pub fn reconcile(data: &mut Value, program: &Path, allow: &str, windows: bool) -
     mark("UserPromptSubmit", sync_hook_any(data, "UserPromptSubmit", Some(&nav), None, &["backend/hooks/nav_hook.py", "nav-hook"], windows));
     let guard = command(program, "guard-tmux", windows, true);
     mark("PreToolUse", sync_hook_any(data, "PreToolUse", Some(&guard), Some("Bash"), &["backend/hooks/guard_tmux.py", "guard-tmux"], windows));
+    let coord_stop = command(program, "coord-stop-hook", windows, false);
+    mark("Stop", sync_hook_any(data, "Stop", Some(&coord_stop), None, &["coord-stop-hook"], windows));
     for (event, changed) in repair_foreign(data, allow, windows) {
         mark(&event, changed);
     }

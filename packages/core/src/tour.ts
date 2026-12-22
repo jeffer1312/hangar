@@ -133,6 +133,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'session-description', anchor: 'session-description', need: 'none', screen: 'chat' },
   { id: 'codex-hooks', anchor: 'codex-hooks', need: 'none', screen: 'settings' },
   { id: 'week-limit', anchor: 'costs-week-limit', need: 'none', screen: 'settings' },
+  // O botão da conta parece só mais um detalhe do cartão: a dica diz que ele recorta a página inteira.
+  { id: 'costs-week-renewal', anchor: 'costs-week-renewal', need: 'none', screen: 'settings' },
   // A troca automática entre agentes fica na seção Servidor das configurações.
   { id: 'limit_switch', anchor: 'settings-limit-switch', need: 'none', screen: 'settings' },
   { id: 'assistant-engines', anchor: 'settings-assistant-engines', need: 'none', screen: 'settings' },
@@ -179,6 +181,10 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'new-folder', anchor: 'create-folder', need: 'none', screen: 'home' },
   // O botão do Assistente é só a marca, sem nome: a dica diz o que ele faz e o que o número conta.
   { id: 'assistant', anchor: 'home-assistant', need: 'none', screen: 'home' },
+  // O número de agente mora no seletor "Número" de WhatsApp: quem já usa o pessoal não o nota.
+  { id: 'whatsapp-numbers', anchor: 'settings-whatsapp-numbers', need: 'none', screen: 'settings' },
+  // A Bancada de agentes é mais uma linha em Configurações › Agentes: quem já passou por lá não a nota.
+  { id: 'bench', anchor: 'settings-bench', need: 'none', screen: 'settings' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

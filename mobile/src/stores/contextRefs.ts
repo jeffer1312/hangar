@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { clampContextRefComment, type ContextRef } from '@hangar/core';
+import { clampContextRefComment, reconcileSessionMentions, type ContextRef } from '@hangar/core';
 
 // Citações esperando envio, por conversa (`<servidor>::<sessão>`). Só em memória, como na PWA: o
 // toque em "Citar" da resposta põe aqui, a bandeja do Composer lê e o envio tira o que foi.
@@ -41,6 +41,27 @@ function set(key: string, next: (refs: DraftContextRef[]) => DraftContextRef[]) 
 
 export function addContextRef(key: string, ref: ContextRef) {
   set(key, (refs) => [...refs, { ...ref, draftId: `cref-${++nextId}` }]);
+}
+
+/** Põe ou atualiza uma menção de sessão na bandeja (deduplicada pelo `target`). */
+export function addSessionContextRef(key: string, ref: Extract<ContextRef, { kind: 'session' }>) {
+  set(key, (refs) => {
+    const idx = refs.findIndex((r) => r.kind === 'session' && r.target === ref.target);
+    if (idx >= 0) return refs.map((r, i) => (i === idx ? { ...ref, draftId: r.draftId } : r));
+    return [...refs, { ...ref, draftId: `cref-${++nextId}` }];
+  });
+}
+
+/** Mantém na bandeja só as menções de sessão cujo `@token` completo continua reconhecido no texto digitado. */
+export function reconcileSessionContextRefs(key: string, text: string) {
+  const current = useContextRefs.getState().drafts[key];
+  if (!current?.some((r) => r.kind === 'session' && r.token)) return;
+  const sessionMentions = current
+    .filter((r): r is Extract<DraftContextRef, { kind: 'session' }> => r.kind === 'session' && Boolean(r.token))
+    .map((r) => ({ token: r.token, target: r.target, name: r.name, machine: r.machine || null, machine_label: r.machineLabel || null }));
+  const presentTargets = new Set(reconcileSessionMentions(text, sessionMentions).map((m) => m.target));
+  const next = current.filter((r) => r.kind !== 'session' || !r.token || presentTargets.has(r.target));
+  if (next.length !== current.length) set(key, () => next);
 }
 
 export function removeContextRef(key: string, index: number) {

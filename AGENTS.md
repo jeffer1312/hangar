@@ -159,6 +159,9 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   `HANGAR_SEM_NOVIDADE` no próprio commit, só para o que a pessoa não percebe); toda âncora de `tour/anchors.rs` tem passo
   ou dica em `tour/steps.rs` (`every_anchor_has_a_tour_step_or_a_tip`). Quem escreve é a skill
   `hangar-novidade`. [Motivo](docs/decisoes/frontend.md#novidade-barra-o-portão-e-peça-nova-ganha-dica-28112026).
+- **Mock de tela nativa é a folha da galeria (`desktop-native/tools/galeria.sh`); HTML só na primeira direção.**
+  Prints aprovados ficam em `desktop-native/mocks/<tela>/<estado>.png`; PR que muda tela com mock aprovado traz a folha mock × app.
+  [Regra](docs/decisoes/frontend.md#mock-de-tela-nativa-é-a-folha-da-galeria-19122026) · [Guia](desktop-native/tools/galeria.md).
 
 **Antes de mexer numa tela** (`desktop-native/`, `mobile/`, `frontend/`, `packages/core`, `messages/`):
 **leia em "Regras vigentes" de `docs/decisoes/frontend.md` a parte dela** — [Todas as interfaces](docs/decisoes/frontend.md#todas-as-interfaces)
@@ -222,7 +225,7 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   descrição reexecuta o check sem commit novo (`pr-description.yml`). No Claude Code, o hook do
   `gh pr create` avisa antes, recusando a abertura sem a seção ou com trava do diff falhando; o pre-push só avisa. No PR, o app CodeRabbit revisa sozinho (`.coderabbit.yaml`) e o autor trata as conversas dele
   até ficarem resolvidas; PR aberto antes da instalação só com o comentário `@coderabbitai review`. CodeRabbit
-  sem cota (check NEUTRAL) não segura o merge: vale a revisão local do head. Quem mescla corrige
+  sem cota (check NEUTRAL) ou que pulou o PR por filtro de caminho (check SKIPPED) não segura o merge: vale a revisão local do head. Quem mescla corrige
   na branch do PR o que achar com razão (conversa do CodeRabbit, CI que falha por causa do PR, conflito
   com a `main`), publica e mescla; só decisão de produto ou de rumo vira comentário para o autor. A CLI local do
   CodeRabbit continua fora deste repositório. [Motivo](docs/decisoes/plataforma.md#o-pr-nasce-pronto-para-mesclar-04122026).
@@ -269,9 +272,10 @@ diverge, vale a `rust-crate-architecture`.
 
 ### Issue tracker
 
-Markdown versionado, não GitHub Issues: spec em `docs/superpowers/specs/`, tickets como Tasks de um
-plano em `docs/superpowers/plans/` — que é de onde `crates/hangar-server/src/list/plan.rs` lê a barra
-de progresso e de onde `skills/orquestrar` recorta a Task do executor. O formato de `### Task N:`
+Markdown versionado, não GitHub Issues: spec em `docs/specs/`, tickets como Tasks de um plano em
+`docs/planos/` — que é de onde `crates/hangar-server/src/list/plan.rs` lê a barra de progresso e de
+onde `skills/orquestrar` recorta a Task do executor. Os dois também leem `docs/superpowers/plans/`,
+a pasta padrão do plugin Superpowers. O formato de `### Task N:`
 e `- [ ] **Step N: …**` é casado por regex e não é livre. Ver
 [`docs/agents/issue-tracker.md`](docs/agents/issue-tracker.md).
 

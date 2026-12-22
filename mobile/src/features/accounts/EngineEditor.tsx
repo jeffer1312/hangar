@@ -6,6 +6,7 @@ import { Sheet } from '../../ui/Sheet';
 import { PageHeader, Pill } from '../config/PageHeader';
 import { SettingsRow } from '../config/SettingsRow';
 import { useSettingsColors } from '../config/colors';
+import { keptGet, useKept } from '../config/keptState';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const flags = ['bundled_skills', 'experimental_betas', 'prompt_caching', 'adaptive_thinking', 'tool_search',
@@ -14,33 +15,49 @@ const numbers = ['context_window', 'auto_compact_window', 'max_output_tokens'] a
 type Flag = typeof flags[number];
 type NumberField = typeof numbers[number];
 type TextField = 'name' | 'label' | 'base_url' | 'api_key' | 'model' | 'subagent_model' | NumberField;
+type Texts = Record<TextField, string>;
 
-export function EngineEditor({ server, name, engine, names, onSaved, onClose, onCliproxy }: {
+export function EngineEditor({ keep, server, name, engine, names, onSaved, onClose, onCliproxy }: {
+  /** Prefixo do keptState deste editor: o formulário (menos a chave de API) e a gravação em curso voltam com a tela. */
+  keep: string;
   server: Server; name?: string; engine?: Motor; names: string[]; onSaved: () => void; onClose: () => void;
   /** Com ele, "usar CLIProxy" troca este formulário pelo assistente de instalação e login. */
   onCliproxy?: () => void;
 }) {
   const c = useSettingsColors();
-  const [text, setText] = useState<Record<TextField, string>>(() => ({
-    name: name ?? '', label: engine?.label ?? name ?? '', base_url: engine?.base_url ?? '', api_key: '',
+  const kept = (field: string) => `${keep}:${field}`;
+  const [initialText] = useState<Omit<Texts, 'api_key'>>(() => ({
+    name: name ?? '', label: engine?.label ?? name ?? '', base_url: engine?.base_url ?? '',
     model: engine?.model ?? '', subagent_model: engine?.subagent_model ?? '',
     context_window: engine?.context_window?.toString() ?? '', auto_compact_window: engine?.auto_compact_window?.toString() ?? '',
     max_output_tokens: engine?.max_output_tokens?.toString() ?? '',
   }));
-  const [enabled, setEnabled] = useState<Record<Flag, boolean>>(() => Object.fromEntries(flags.map(flag => [flag,
+  // A chave de API é segredo: fica só nesta tela e some ao sair.
+  const [keptText, setKeptText] = useKept(kept('text'), initialText);
+  const [apiKey, setApiKey] = useState('');
+  const apiKeyNow = useRef(apiKey);
+  const text: Texts = { ...keptText, api_key: apiKey };
+  const setText = (update: (prev: Texts) => Texts) => {
+    const { api_key, ...rest } = update({ ...keptGet(kept('text'), initialText), api_key: apiKeyNow.current });
+    apiKeyNow.current = api_key;
+    setApiKey(api_key);
+    setKeptText(rest);
+  };
+  const [initialEnabled] = useState<Record<Flag, boolean>>(() => Object.fromEntries(flags.map(flag => [flag,
     engine?.[flag] ?? (flag === 'prompt_caching' || flag === 'adaptive_thinking'),
   ])) as Record<Flag, boolean>);
-  const [vision, setVision] = useState<boolean | null>(engine?.vision ?? null);
-  const [binding, setBinding] = useState<string | null | undefined>(engine?.cliproxy_binding);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [proxyUrl, setProxyUrl] = useState<string | null>(null);
-  const [proxyNotice, setProxyNotice] = useState('');
-  const [detecting, setDetecting] = useState(false);
-  const detectingNow = useRef(false);
-  const saving = useRef(false);
+  const [enabled, setEnabled] = useKept(kept('enabled'), initialEnabled);
+  const [vision, setVision] = useKept<boolean | null>(kept('vision'), engine?.vision ?? null);
+  const [binding, setBinding] = useKept<string | null | undefined>(kept('binding'), engine?.cliproxy_binding);
+  const [busy, setBusy] = useKept(kept('busy'), false);
+  const [error, setError] = useKept(kept('error'), '');
+  const [proxyUrl, setProxyUrl] = useKept<string | null>(kept('proxyUrl'), null);
+  const [proxyNotice, setProxyNotice] = useKept(kept('proxyNotice'), '');
+  const [detecting, setDetecting] = useKept(kept('detecting'), false);
+  // O estado do render chega atrasado: dois toques seguidos passariam pela checagem dele.
+  const detectingNow = () => keptGet(kept('detecting'), false);
+  const saving = () => keptGet(kept('busy'), false);
   const locked = busy || detecting;
-  const alive = useRef(true);
   const identity = JSON.stringify([server.id, server.baseUrl, server.token]);
   const currentIdentity = useRef(identity);
   const openingIdentity = useRef(identity);
@@ -52,10 +69,6 @@ export function EngineEditor({ server, name, engine, names, onSaved, onClose, on
     closed.current = true;
     if (!closeNotified.current) { closeNotified.current = true; onClose(); }
   }
-  useEffect(() => {
-    alive.current = true;
-    return () => { alive.current = false; };
-  }, []);
   useEffect(() => { if (closed.current) close(); }, [identity, onClose]);
 
   const labels: Record<TextField | Flag, string> = {
@@ -69,11 +82,12 @@ export function EngineEditor({ server, name, engine, names, onSaved, onClose, on
     auth_via_api_key: m.mobile_accounts_engine_auth_via_api_key(),
   };
   async function detectProxy() {
-    if (name || proxyUrl || detectingNow.current || saving.current || !alive.current || closed.current) return;
+    if (name || proxyUrl || detectingNow() || saving() || closed.current) return;
     const target = server;
     const requestIdentity = identity;
-    const valid = () => alive.current && !closed.current && currentIdentity.current === requestIdentity;
-    detectingNow.current = true; setDetecting(true); setError(''); setProxyNotice('');
+    // Sair da tela não invalida: a resposta fica guardada para a volta. Fechar o editor ou trocar de máquina, sim.
+    const valid = () => !closed.current && currentIdentity.current === requestIdentity;
+    setDetecting(true); setError(''); setProxyNotice('');
     try {
       const result = await engineCliproxyForServer(target);
       if (!valid()) return;
@@ -89,13 +103,12 @@ export function EngineEditor({ server, name, engine, names, onSaved, onClose, on
     } catch (cause) {
       if (valid()) setError(cause instanceof Error ? cause.message : m.erro_desconhecido());
     } finally {
-      detectingNow.current = false;
-      if (valid()) setDetecting(false);
+      setDetecting(false);
     }
   }
   async function save() {
-    if (saving.current || detectingNow.current || !alive.current || closed.current) return;
-    const value = Object.fromEntries(Object.entries(text).map(([key, value]) => [key, value.trim()])) as Record<TextField, string>;
+    if (saving() || detectingNow() || closed.current) return;
+    const value = Object.fromEntries(Object.entries(text).map(([key, value]) => [key, value.trim()])) as Texts;
     const id = name ?? value.name;
     const baseUrl = proxyUrl ?? value.base_url;
     if (!id || !value.label || !baseUrl || !value.model || (!proxyUrl && !engine?.api_key_definida && !value.api_key)) {
@@ -119,16 +132,15 @@ export function EngineEditor({ server, name, engine, names, onSaved, onClose, on
     else if (value.api_key) payload.api_key = value.api_key;
     const target = server;
     const requestIdentity = identity;
-    const valid = () => alive.current && !closed.current && currentIdentity.current === requestIdentity;
-    saving.current = true; setBusy(true); setError('');
+    const valid = () => !closed.current && currentIdentity.current === requestIdentity;
+    setBusy(true); setError('');
     try {
       await putEngineForServer(target, id, payload);
       if (valid()) onSaved();
     } catch (cause) {
       if (valid()) setError(cause instanceof Error ? cause.message : m.erro_desconhecido());
     } finally {
-      saving.current = false;
-      if (valid()) setBusy(false);
+      setBusy(false);
     }
   }
   const field = (key: TextField) => (

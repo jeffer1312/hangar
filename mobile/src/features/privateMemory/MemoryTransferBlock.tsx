@@ -13,11 +13,14 @@ import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { usePalette } from '../assistant/AssistantPageParts';
+import { keptClear, keptGet, serverScope, useKept, useKeptPage } from '../config/keptState';
 import { ChoiceSheet, useSheet } from './MemorySheets';
 import { CLAUDE_BRAND, Group, Pill, Row, Section, StateRow } from './pageParts';
 import { claudeImportFailures, claudeNewNotes, claudeSummary, importTargets, undoTargets } from './transferModel';
 
 type Sources = { kind: 'loading' } | { kind: 'error'; text: string } | { kind: 'ok'; groups: MemoryClaudeGroup[] };
+// O andamento da folha de colar, à parte do rascunho (`markdown`, `topic`), que só sai quando entra na memória.
+const PASTE_FLOW = ['open', 'step', 'chosen', 'busy', 'error'];
 
 /** "Trazer e levar": memórias do Claude Code, colar Markdown num lugar e exportar um lugar em Markdown. */
 export function MemoryTransferBlock({ server, places, onChanged }: { server: Server; places: MemoryPlaces; onChanged: () => void }) {
@@ -25,6 +28,15 @@ export function MemoryTransferBlock({ server, places, onChanged }: { server: Ser
   const claude = useSheet<true>();
   const paste = useSheet<true>();
   const exporting = useSheet<true>();
+  // A folha de colar volta aberta, com a importação em curso ou como ela terminou.
+  const pasteKey = useKeptPage('memory-paste', serverScope(server));
+  const [pasteOpen, setPasteOpen] = useKept(pasteKey('open'), false);
+  useEffect(() => { if (pasteOpen && !paste.value) paste.show(true); }, [pasteOpen, paste.value, paste.show]);
+  // Fechada sem nada em curso, abre limpa da próxima vez; o rascunho fica.
+  const leavePaste = () => {
+    if (keptGet(pasteKey('busy'), false)) setPasteOpen(false);
+    else for (const field of PASTE_FLOW) keptClear(pasteKey(field));
+  };
   const seq = useRef(0);
   const load = useCallback(() => {
     const id = ++seq.current;
@@ -53,15 +65,15 @@ export function MemoryTransferBlock({ server, places, onChanged }: { server: Ser
       <Group>
         <Row glyph="✳" iconColor={CLAUDE_BRAND} title={m.mobile_memory_claude()} description={claudeText} chevron
           disabled={sources.kind !== 'ok' || !sources.groups.length} onPress={() => claude.show(true)} />
-        <Row glyph="M↓" title={m.mobile_memory_paste()} chevron onPress={() => paste.show(true)} />
+        <Row glyph="M↓" title={m.mobile_memory_paste()} chevron onPress={() => { setPasteOpen(true); paste.show(true); }} />
         <Row glyph="⤓" title={m.mobile_memory_export()} chevron onPress={() => exporting.show(true)} />
       </Group>
       {sources.kind === 'error' ? <StateRow error text={sources.text} retryLabel={m.lista_tentar_novamente()} onRetry={load} /> : null}
       {claude.value && sources.kind === 'ok' ? <Sheet open={claude.open} onDismiss={claude.gone} sizes={['large']} scrollable>
         <ClaudeImport server={server} groups={sources.groups} onClose={claude.close} onDone={() => { load(); onChanged(); }} />
       </Sheet> : null}
-      {paste.value ? <Sheet open={paste.open} onDismiss={paste.gone} sizes={['large']} scrollable>
-        <PasteImport server={server} places={places} onClose={paste.close} onDone={onChanged} />
+      {paste.value ? <Sheet open={paste.open} onDismiss={() => { leavePaste(); paste.gone(); }} sizes={['large']} scrollable>
+        <PasteImport server={server} places={places} onClose={() => { leavePaste(); paste.close(); }} onDone={onChanged} />
       </Sheet> : null}
       {exporting.value ? <ChoiceSheet open={exporting.open} onClose={exporting.close} onGone={exporting.gone} title={m.mobile_memory_export_where()}
         options={targets.map((t) => ({ id: t.place, title: t.name, subtitle: t.hint, selected: false }))}
@@ -144,11 +156,17 @@ type PasteStep = { step: 'where' } | { step: 'text'; place: MemoryPlaceId } | { 
 /** Colar Markdown: o lugar, o texto e a revisão do que entra. */
 function PasteImport({ server, places, onClose, onDone }: { server: Server; places: MemoryPlaces; onClose: () => void; onDone: () => void }) {
   const p = usePalette();
-  const [state, setState] = useState<PasteStep>({ step: 'where' });
-  const [markdown, setMarkdown] = useState('');
-  const [topic, setTopic] = useState('');
-  const [chosen, setChosen] = useState<Set<string>>(new Set());
-  const [busy, setBusy] = useState(false);
+  // O texto colado e o tema voltam com a folha até entrarem na memória; a etapa, a escolha, a importação em curso e o
+  // erro dela também, para sair e voltar mostrar como ela está ou como terminou.
+  const draft = useKeptPage('memory-paste', serverScope(server));
+  const [state, setState] = useKept<PasteStep>(draft('step'), { step: 'where' });
+  const [markdown, setMarkdown] = useKept(draft('markdown'), '');
+  const [topic, setTopic] = useKept(draft('topic'), '');
+  const [chosenIds, setChosenIds] = useKept<string[]>(draft('chosen'), []);
+  const chosen = new Set(chosenIds);
+  const toggleChosen = (id: string) => setChosenIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
+  const [busy, setBusy] = useKept(draft('busy'), false);
+  const [error, setError] = useKept(draft('error'), '');
   const source = () => ({ markdown, ...(state.step !== 'where' && state.place === 'conhecimento' ? { topic: topic.trim() } : {}) });
 
   if (state.step === 'where') {
@@ -166,11 +184,13 @@ function PasteImport({ server, places, onClose, onDone }: { server: Server; plac
     if (!markdown.trim()) { toast.erro(m.mobile_memory_paste_empty()); return; }
     if (state.place === 'conhecimento' && !topic.trim()) { toast.erro(m.mobile_memory_topic_required()); return; }
     setBusy(true);
+    setError('');
     try {
       const preview = await api.preview(source());
-      setChosen(new Set(preview.entries.map((e) => e.id)));
+      setChosenIds(preview.entries.map((e) => e.id));
       setState({ step: 'review', place: state.place, preview });
     } catch (e) {
+      setError(errorText(e));
       toast.erro(errorText(e));
     } finally {
       setBusy(false);
@@ -179,8 +199,13 @@ function PasteImport({ server, places, onClose, onDone }: { server: Server; plac
   const importNow = async () => {
     if (state.step !== 'review') return;
     setBusy(true);
+    setError('');
+    const sent = { markdown, topic };
     try {
       const { batch, imported } = await api.import(source(), state.preview.digest, [...chosen]);
+      // Só o rascunho que foi importado: o que a pessoa editou enquanto a importação corria fica.
+      if (keptGet(draft('markdown'), '') === sent.markdown && keptGet(draft('topic'), '') === sent.topic) keptClear(draft(''));
+      else for (const field of PASTE_FLOW) keptClear(draft(field));
       onClose();
       onDone();
       toast.notice(m.mobile_memory_imported_in({ n: imported, name }), '', {
@@ -188,8 +213,8 @@ function PasteImport({ server, places, onClose, onDone }: { server: Server; plac
         onPress: () => { api.undo(batch).then(() => { toast.ok(m.mobile_memory_undone()); onDone(); }, (e: unknown) => toast.erro(errorText(e))); },
       });
     } catch (e) {
+      setError(errorText(e));
       toast.erro(errorText(e));
-    } finally {
       setBusy(false);
     }
   };
@@ -203,6 +228,7 @@ function PasteImport({ server, places, onClose, onDone }: { server: Server; plac
             style={[styles.field, { backgroundColor: p.s2, color: p.ink }]} /> : null}
           <TextInput value={markdown} onChangeText={setMarkdown} multiline textAlignVertical="top" placeholder={m.mobile_memory_paste_placeholder()}
             placeholderTextColor={p.ter} accessibilityLabel={m.mobile_memory_paste()} style={[styles.field, styles.area, { backgroundColor: p.s2, color: p.ink }]} />
+          {error ? <StateRow error text={error} /> : null}
           <View style={styles.buttons}>
             <Pill label={m.comum_cancelar()} onPress={onClose} />
             <Pill label={m.mobile_memory_paste_review()} primary disabled={busy || !markdown.trim()} onPress={() => void review()} />
@@ -211,8 +237,9 @@ function PasteImport({ server, places, onClose, onDone }: { server: Server; plac
           <Text style={[styles.text, { color: p.sub }]}>{m.mobile_memory_paste_found({ n: state.preview.entries.length })}</Text>
           {state.preview.entries.length ? <Group>
             {state.preview.entries.map((e) => <Check key={e.id} on={chosen.has(e.id)} title={e.title} disabled={busy}
-              onPress={() => setChosen((s) => { const next = new Set(s); if (next.has(e.id)) next.delete(e.id); else next.add(e.id); return next; })} />)}
+              onPress={() => toggleChosen(e.id)} />)}
           </Group> : <StateRow text={m.mobile_memory_paste_nothing()} />}
+          {error ? <StateRow error text={error} /> : null}
           <View style={styles.buttons}>
             <Pill label={m.comum_cancelar()} onPress={onClose} />
             <Pill label={m.mobile_memory_paste_import()} primary disabled={busy || !chosen.size} onPress={() => void importNow()} />

@@ -1,0 +1,18 @@
+[package]
+name = "hangar-webrtc"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Crate folha: o desktop nativo o compila, então não depende do hangar-core (mesma exceção do hangar-themes). As
+# versões são as fixadas do nativo: WebRTC sans-IO (cripto aws-lc-rs, a mesma do rustls) e Opus, em Rust puro.
+[dependencies]
+async-channel = "=2.5.0"
+opus-rs = "=0.1.37"
+serde_json = "=1.0.151"
+str0m = "=0.24.1"
+tokio = { version = "=1.53.4", features = ["sync"] }
+
+[dev-dependencies]
+# `start_paused` no teste que precisa de um instante de origem.
+tokio = { version = "=1.53.4", features = ["sync", "rt", "macros", "test-util"] }

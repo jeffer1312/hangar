@@ -22,6 +22,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Markdown NUNCA aparece cru.** Todo `.md` exibido passa por `renderMarkdown`. Um `<pre>` com
   `**` e `##` à mostra é bug, não estilo.
 - **Tela ou lista nova trata os quatro estados: carregando, vazio, erro e sucesso.**
+- **Recurso de uso específico aparece só para quem usa: a página, a busca, a dica e a novidade seguem um campo de
+  disponibilidade do servidor.** Hoje a Bancada de agentes: o `available` do evento `bench` e do overview (alguma
+  rodada, o arquivo de competidores ou o rascunho com uma suíte) esconde a página na navegação e na busca dos dois apps,
+  e com ela a peça da dica; a novidade com `requer: bancada` sai das listas do servidor. Aberta por link, a página
+  abre, no estado vazio. [Motivo](#recurso-de-uso-específico-aparece-só-para-quem-usa-20122026).
+- **Configurações: começou, continua; saiu e voltou, a tela mostra como está ou como terminou.** Ação em voo,
+  resultado, erro e texto digitado moram fora do ciclo de abrir e sair da página: no nativo, num campo do `Hangar` ou
+  numa entidade guardada pela conexão (`Hangar::kept_page`); no Expo, num store zustand pela chave do servidor, como
+  `features/plugins/store.ts`. Abrir relê do servidor por baixo do que está na tela, sem apagar o resultado da última
+  ação; sair apaga só senha, código, chave e cookie digitados e a senha revelada; trocar de servidor zera. Ação que não
+  pode seguir sem a tela avisa antes de sair.
+  [Decisão](#configurações-começou-continua-saiu-e-voltou-a-tela-mostra-17122026).
 - **As linhas de "O que ele conferiu" (`Round.steps`) são texto do servidor em pt-BR e não viram
   chave**, como as mensagens do Assistente: título e detalhe chegam prontos e os clientes só
   desenham. O que é da tela em volta delas (rótulos, "Detalhes técnicos") continua em `m.<chave>()`.
@@ -118,6 +130,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   janela). Sem ícone de pé ou sem hospedeiro de bandeja, fechar encerra: o app nunca fica vivo e
   invisível. No Wayland esconder troca os objetos xdg na mesma superfície; só desmapear com
   buffer nulo não volta no Hyprland.
+- **Mock de tela nativa é a folha da galeria (`desktop-native/tools/galeria.sh`), não HTML.**
+  HTML só entra na primeira rodada de direção visual; a partir da implementação, a referência
+  aprovada são os prints reais do app em `desktop-native/mocks/<tela>/<estado>.png`, gerados pela
+  galeria com dados falsos, PNG + vídeo curto por estado (em `libx264rgb` lossless → `yuv420p`
+  BT.709, num monitor sem foco) e folhas lado a lado. PR que muda uma tela com mock aprovado traz
+  a folha mock × app na descrição e atualiza os prints aprovados quando a mudança for intencional.
+  [Decisão](#mock-de-tela-nativa-é-a-folha-da-galeria-19122026) · [Como usar e adicionar tela](../../desktop-native/tools/galeria.md).
 
 ### App Expo
 
@@ -181,6 +200,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   junto a sessão do `webContents.debugger` (`Not attached to an active page`, e o navegador só
   volta com `close` + `open`). Quem for navegar abre a janela `navegando(true)` ANTES do
   `loadURL` e fecha no `did-stop-loading`.
+- **No Ardia, print sem resposta é pedido de novo, no `Wire::request` do pipe.** Só no Ardia e só no
+  `Page.captureScreenshot`: 250 ms, dobrando, até 5 reenvios, e vale a primeira resposta. Print novo passa por
+  `Session::call` ou `Port::call`, que já reenviam; não repita a espera em quem chama.
+  [Medição](#print-do-ardia-é-reenviado-21122026).
 - **Endereço de app da máquina vai ao sistema, sem perguntar e sem exigir clique, e a página não sai do lugar.** Só os
   esquemas de `model::SYSTEM_SCHEMES` (`mailto:`, `tel:`, `slack:`, `zoommtg:`, `msteams:`…) abrem, no máximo uma vez
   a cada 2 s por aba; qualquer outro fora do navegador (`ms-msdt:`, `smb:`, `c:/…`) só é cancelado. Deixado ao
@@ -273,6 +296,66 @@ bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts
   também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
   arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
   [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
+
+## Recurso de uso específico aparece só para quem usa (20/12/2026)
+
+O dono não quer a Bancada de agentes para todo mundo: ela compara agentes gastando dinheiro e horas em tarefas
+montadas à mão, e quem nunca montou uma suíte só veria mais uma página, uma dica e uma novidade sobre algo que não vai
+usar. Ela aparece para quem já usa, e "já usa" é o que fica no disco do servidor: uma rodada, o arquivo de competidores
+ou o rascunho apontando uma suíte. A leitura só olha arquivos, sem montar o placar, para caber no evento que a lista
+manda na conexão. O campo é do servidor, não do aparelho: a bancada mora no servidor, e o mesmo dono vê o mesmo nos dois
+apps. Servidor sem o campo (versão anterior) conta como sem bancada. A novidade sai no servidor, e não no app, para o
+app antigo também não mostrar. A página aberta por link ou por `HANGAR_NATIVE_OPEN` continua abrindo, porque quem
+chega por lá foi buscá-la; no nativo ela fica na barra enquanto aberta. O servidor relê o uso a cada 30 s, porque a
+rodada pelo terminal e o `competitors.toml` escrito à mão não passam por ele. A novidade que chegou quando o servidor
+ainda não usava a bancada não volta como chegada depois: quem passa a usar já achou a página, e ela fica no histórico.
+
+## Mock de tela nativa é a folha da galeria (19/12/2026)
+
+Na implementação do assistente de instalação (PR #1096), o mock aprovado estava só em HTML
+(`mock-autocontido.html`). A primeira entrega compilou e passou nos 175 testes unitários, mas ao
+abrir na DELPHI-02 faltavam layout, ícones, linha contínua, botões em pílula e animações — e uma
+regra silenciosa do `ButtonCustomVariant` no `gpui-component` diluía botões primários a 20% de
+opacidade (e `.hover(...)` duplicado em `Button` só deu panic rodando a tela real).
+
+Por isso o fluxo de tela nativa mudou: HTML serve só para a primeira rodada de direção visual;
+a referência viva de toda tela aprovada é a folha da galeria (`desktop-native/tools/galeria.sh`),
+com os prints aprovados versionados em `desktop-native/mocks/<tela>/<estado>.png` e vídeo curto
+compilado por rodada.
+
+Duas armadilhas da captura medidas na mesma rodada e travadas no script:
+- **Foco e mouse:** chamar `focusmonitor`/`focus workspace` puxava o cursor do dono. O script agora
+  escolhe um monitor sem foco (preferindo `sdrSaturation == 1`) e abre a janela com
+  `silent; noinitialfocus; nodim`.
+- **Cor do vídeo:** o `wf-recorder` padrão gravava em `yuvj420p` (`color_range=pc`,
+  `color_space=unknown`), deslocando o preto real `srgb(18,16,19)` (medido no PNG e na janela real)
+  para cinza lavado `srgb(32,29,32)`. Gravando em `libx264rgb` (`crf=0`) e convertendo uma vez com
+  `ffmpeg` (`scale=in_range=full:out_range=tv:out_color_matrix=bt709,format=yuv420p` e tags BT.709),
+  o quadro decodificado voltou a medir `srgb(16,13,17)` (diferença de 0 a 2 canais contra o PNG).
+
+Medição da rodada completa com 15 estados (PNG + vídeo + folhas): `1m 45s` editando 1 arquivo de
+tela (`54.2s` build incremental + `41.4s` captura + `9.3s` folhas) e `2m 17s` editando vários
+arquivos + mensagens (`82.4s` build + `47.0s` captura + `7.3s` folhas).
+
+## Configurações: começou, continua; saiu e voltou, a tela mostra (17/12/2026)
+
+Issue #1076. No nativo, Plugins, Integrações e Cofre eram descartados a cada troca de página e renasciam vazios, e as
+outras páginas zeravam o próprio estado ao abrir ou ao sair. Reproduzido num app e num servidor isolados: instalar um
+plugin, ir a Geral e voltar trazia "Carregando plugins…", sem sinal da instalação, com a aba e o filtro perdidos. O
+servidor terminava o trabalho; a resposta chegava a uma página que não existia mais. No Integrações, o "Conectar" criava
+o item e o login não abria, porque o segundo passo dependia da resposta do primeiro na página descartada.
+
+O que mudou: as três páginas ficam vivas pela conexão e, ao voltar, relêem por baixo do que está na tela, sem apagar
+resultado e erro; Contas, Convidados, Máquinas, Sessões, Diário, Connect, Sincronização, Atalhos, Orquestração, Computador e Memória
+deixaram de zerar ao abrir ou sair. Sair apaga só segredos digitados e a senha revelada do Cofre.
+
+Login do Claude e do Antigravity: sair da página deixou de cancelar, por decisão do dono. O Antigravity já se encerra em
+10 min no servidor. O Claude segura uma trava exclusiva da conta e uma janela escondida do CLI, sem prazo; ganhou o mesmo
+prazo de 10 min (`LOGIN_ABANDONED` em `claude_login.rs`), que espera a confirmação de um código já enviado. Fecha
+pela leitura do passo, quando alguém lê, e por um relógio no servidor, porque o celular para de ler ao sair da tela. O
+relógio guarda só referências fracas: a primeira versão guardava uma cópia do serviço e prendia a tentativa (e a trava
+da conta) depois de o serviço acabar.
+Trocar de servidor continua cancelando.
 
 ## O que ele conferiu é texto do servidor em pt-BR (17/12/2026)
 
@@ -1304,6 +1387,28 @@ layout, `snapshot` e `shot` de uma tela sem dimensão.
 emulação e devolve o tamanho real, que é zero. Confira com `eval 'innerWidth'` antes de concluir
 que a página está vazia.
 
+## Print do Ardia é reenviado (21/12/2026)
+
+Com o Ardia Beta ligado (0.2.52, Chromium 159), o `shot` do navegador da sessão falhava com "não produziu quadro"
+depois de 15 s, em cerca de metade dos prints de uma página parada. O `Page.captureScreenshot` fica sem resposta uma
+vez sim, outra não, até com uma página vazia; `chrome-headless-shell` 157 e Google Chrome 159, com as mesmas opções de
+abertura e a mesma sequência de comandos, não falharam. A página criada no perfil padrão nasce `hidden` no Ardia e
+`visible` nos outros dois, e `Page.bringToFront` não muda isso. Está relatado em ardia-browser/ardia#8219, ainda
+aberto, e a 0.2.53-nightly.3 falha igual.
+
+Um segundo pedido solta o primeiro. Reenviando, 120 prints em quatro rodadas não falharam nem trouxeram imagem velha,
+com mediana de 0,28 s e pior caso de 2 s. O intervalo que dobra dá o mesmo tempo que o fixo de 250 ms com menos pedidos
+no pior caso (3 contra 7).
+
+O que não resolveu: nenhuma das opções de abertura testadas (GPU, oclusão, vsync, `--headless=new`, tirar a
+`--disable-background-networking`), criar o alvo sem `newWindow`, com `focus` ou com `background: false`, ativar o
+alvo, minimizar e restaurar. Página em contexto próprio
+(`Target.createBrowserContext`) nasce visível e não falha, mas fica sem os logins do perfil. Quando o Ardia corrigir, o
+reenvio deixa de disparar sozinho, porque a resposta chega antes dos 250 ms.
+
+O `native.log` diz o motor do painel e a versão a cada Chromium que sobe, e cada print que passa do prazo entra nele como
+`verb_stuck verb=shot`.
+
 ## Navegador embutido com janela estreita
 
 22/09/2026. Em uma janela Electron de 758×366 com outra conversa aberta, `hangar-preview open`
@@ -1697,7 +1802,7 @@ também sai no campo `cdp_local` do sidecar da sessão.
 
 ## Página da conversa no Windows: WebView2 fora da tela (14/10/2026)
 
-Prova da Task 9 de `docs/superpowers/plans/2026-10-07-paginas-na-conversa.md`, na DELPHI-02
+Prova da Task 9 de `docs/planos/2026-10-07-paginas-na-conversa.md`, na DELPHI-02
 (Windows Server 2025, VM sem GPU, WebView2 155.0.4283.45), pelo navegador da sessão do app nativo
 e pelo `/cdp` da tela remota (os mesmos `Page.startScreencast`/`screencastFrameAck` e
 `Input.dispatchMouseEvent` que o modo página usaria):
@@ -1823,7 +1928,8 @@ com `chrome-headless-shell` e página real de 2000 px de altura (`column: 100`, 
   - Quando há superfície sólida atrás do cartão (`busy_background()` → `page_backdrop()`, `Backdrop::Plain` sem
     Folha → `background()`, e no palco da tela cheia → `page_backdrop()`), o Chromium recebe essa cor opaca em
     `Emulation.setDefaultBackgroundColorOverride`, evitando o artefato de straight alpha e melhorando a fonte.
-  - A altura do cartão na conversa é limitada a ~75% de `column_height` (quantizada em passos de 16 px; 608 px
+  - (Só para o site da conversa desde 21/12/2026: ver "Página da conversa faz parte da resposta".)
+    A altura do cartão na conversa é limitada a ~75% de `column_height` (quantizada em passos de 16 px; 608 px
     em 800 px de coluna, 752 px em 1000 px), ativando `scrolls_inside` automaticamente — com 1450×800 em
     `1,25×`, o intervalo cai de ~339 ms (3 fps) para ~52 ms (~19 fps) com ~105 MB de RAM.
   - Tema e fontes entram antes do 1º quadro; mudanças discretas de tamanho (`HostMsg::Height`) aplicam na hora
@@ -1940,6 +2046,7 @@ linhas e refazia a conversa na frente da pessoa, sem ganho de memória medido.
 
 ## Página da conversa sobre imagem ou desktop: fundo liso e a fonte da conversa (12/11/2026)
 
+(Desde 21/12/2026 `--background` é a cor real da conversa: ver "Página da conversa faz parte da resposta".)
 A página do `html_render` é transparente por contrato (`--background: transparent`). Com imagem ou
 desktop atrás, o texto dela ficava ilegível no cartão e nítido na tela cheia. Recortes ampliados
 4× da mesma frase nos dois lugares, no app nativo em escala 1,25, deram letras praticamente
@@ -1964,6 +2071,36 @@ textura de trás.
   que os TTFs.
 - Trocar a Geist pela Inter não mudaria a legibilidade: a 14 px as duas quase não se distinguem.
   A Inter é opção de Aparência, não a fonte padrão.
+
+## Página da conversa faz parte da resposta (21/12/2026)
+
+O dono achava a página do `html_render` um corpo estranho no meio da conversa: faixa cinza em volta, título e barra
+em cima, corte com rolagem por dentro e moldura azul ao clicar. No nativo:
+
+- **O fundo da página é o da conversa.** Medido em 21/12: conversa em `rgb(0,0,0)` e página em `rgb(18,18,18)`. Com
+  `color-scheme: dark` e a página transparente, o Chromium pinta o cinza dele por cima da cor pedida em
+  `setDefaultBackgroundColorOverride`. Com fundo liso, o `PAGE_CONTRAST` pinta o `html` transparente com a cor da conversa.
+- **`--background` é sempre a cor real, nunca `transparent`.** A página também a usa em texto: na Textura, os números
+  escritos com `color:var(--background)` dentro das barras de um gráfico sumiam. Vale no servidor (padrões e print do
+  rascunho), no nativo, no Expo e na PWA; quem deixa a conversa aparecer atrás é o CSS base, que não pinta o `html`. O
+  `html`/`body` que se pinta com essa cor é marcado pela ponte (`data-hangar-bare`) e também fica transparente.
+- **A folga de 8 px do `html` é só nos lados.** Em cima e embaixo, somava a um `body` de `100vh`: a página pedia mais
+  altura a cada resize e a moldura crescia até o teto.
+- **Sem título nem barra.** Tela cheia e recolher ficam numa faixa vazia acima da página e aparecem com o ponteiro na
+  página ou o foco do teclado neles; sobre a página, tapavam o botão que ela tivesse no canto. O site (modo `url`) mantém a faixa, que diz o endereço. A moldura de foco só aparece pelo teclado.
+- **A página cresce com o conteúdo, até 4000 px; só o site segue os 75% da coluna.** Medido no Linux, escala 1, com
+  animação contínua ocupando a página: 60 quadros/s até 1200 px de altura, 47 em 2000 e 23 em 4000. Página parada custa
+  um quadro. O lado do quadro fica em até 6000 px (`FRAME_MAX`), o que encurta o teto em escala alta; no Windows, em fator
+  inteiro, a taxa não foi medida. No Expo e na PWA o teto também é 4000; no Expo, o que passar dele rola por dentro, em
+  vez de ficar cortado. O servidor continua medindo e tirando o print até 2000.
+- **`--surface` é a caixa da conversa (`theme::boxed`)**, não a cor da barra lateral, que no tema de contraste é preta e
+  apagava os cartões da página.
+- **Falha seguida da página de mesmo título no mesmo turno não vira aviso**: o agente já corrigiu, e a chamada recusada fica
+  como linha comum.
+- Com imagem ou área de trabalho no fundo continua o fundo liso com margem da decisão de 12/11/2026.
+
+Conferido no app nativo com propostas, diagrama, gráfico e simulação interativa, nos temas escuro de contraste,
+claro e Tokyo Night (Folha sobre Textura), e com imagem no fundo.
 
 ## Envio que não saiu e envio incerto (27/11/2026)
 
@@ -2122,3 +2259,9 @@ Decisão:
   app sem parar.
 - **Fica de fora.** O iframe de outro site que navega sozinho (outro alvo, sem o script) e o iframe com `src` externo
   escrito no HTML. Não testado no Windows. Cada documento de site paga mais uma pausa do `Fetch` (fase de resposta).
+
+## Nova coordenação (Beta): filtro O(1) e pílula flutuante no Desktop e Expo (20/12/2026)
+
+- **Filtro puramente local O(1) por evento:** com o Beta ligado e "Mostrar tudo na conversa" desligado na sessão, oculta `user_msg` de filha ligada (`[de: <filha>] [filha]`, `[de: <filha>] [filha-recado]` e recados diretos sem etiqueta `[de: <filha>]` cujo remetente está no conjunto de filhas conhecidas da sessão) e `assistant_msg` iniciado por `[coord-interno]` ou `[coord-update]` (`conversation.rs`, `packages/core/src/coordination.ts`). Não faz classificação retroativa de turno (que esconderia respostas ao dono quando `[de:]` entra no meio via `gentle()`/`turn/steer`) e mantém `incremental == build`. Prévia ao vivo segura a exibição apenas enquanto o início coincide com prefixo incompleto de `[coord-interno]` ou `[coord-update]`.
+- **Pílula flutuante e painel largo com abas (atualizado em 21/12/2026):** no desktop (`desktop-native/src/app/coordination_float.rs`), pílula no canto inferior esquerdo (`left: 16 px`, `54 px` com `MessageRail`, `bottom: 10 px`) abrindo painel para cima até `860×580 px` (Proposta B aprovada pelo dono, com abas **Atualizações**, **Recados**, **Todas** e cada filha sem truncamento prematuro; boletins `[coord-update]` renderizados em Markdown selecionável e selos `Recado`/`Retorno` na linha do tempo), com reserva para `jump-latest` (`+46 px`) e desvio/minimização do plugin flutuante externo (`ext_float`); no Expo (`mobile/src/chat/CoordinationFloat.tsx`), pílula a `24 pt` da esquerda abrindo folha inferior até `86%` com as mesmas abas e Markdown nativo. Absorve a faixa `linked_children` / `LinkedChildren` para relações pai-filha mantendo pares horizontais e grupos mistos.
+

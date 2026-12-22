@@ -113,7 +113,11 @@ impl Proxy {
     /// Repassa sem esperar: a resposta entra na fila quando chegar, e o comando seguinte já pode sair.
     fn forward(&self, id: Value, session: Option<String>, method: &str, params: Value) {
         let (call, answers) = (self.port.call(session.as_deref(), method, params), self.answers.clone());
-        tokio::spawn(async move { let _ = answers.send(reply(&id, session.as_deref(), call.await)).await; });
+        tokio::spawn(async move {
+            // O cliente saiu: largar a espera solta os pedidos de print que ninguém vai ler.
+            let result = tokio::select! { result = call => result, () = answers.closed() => return };
+            let _ = answers.send(reply(&id, session.as_deref(), result)).await;
+        });
     }
 
     async fn command(&mut self, v: Value) {
@@ -339,6 +343,20 @@ mod tests {
             assert_eq!((message["method"].as_str(), message["params"]["sessionId"].as_str()), (Some("Target.detachFromTarget"), Some(session)));
         }
         assert!(port.inject(json!({"method": "Runtime.consoleAPICalled", "sessionId": "C1", "params": {}})).is_some(), "cliente saiu: nada mais vai a ele");
+    }
+
+    #[tokio::test]
+    async fn a_client_that_left_ends_the_wait_of_its_command() {
+        let (port, _reader) = Port::test();
+        let (answers, out) = async_channel::unbounded();
+        let proxy = Proxy { port, tap: 0, target: "T".into(), answers: answers.clone(), attached: None, contexts: Vec::new(), next_context: 1, closing: false };
+        let idle = answers.sender_count();
+        proxy.forward(json!(1), Some("C1".into()), "Page.captureScreenshot", json!({}));
+        assert_eq!(answers.sender_count(), idle + 1, "a espera segura a fila do cliente");
+        drop(out);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while answers.sender_count() > idle { tokio::task::yield_now().await; }
+        }).await.expect("a espera continuou depois da saida");
     }
 
     #[tokio::test(flavor = "multi_thread")]

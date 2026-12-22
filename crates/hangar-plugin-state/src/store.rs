@@ -133,6 +133,10 @@ struct Session {
     suggestion: String,
     plan: Option<PlanNotice>,
     agents: HashMap<String, AgentLife>,
+    /// Subagentes que o plugin disse lançados em primeiro plano: a chamada do pai espera por eles.
+    foreground: HashSet<String>,
+    /// Fim do último turno da conversa principal (`idle` do plugin), em ms de época.
+    turn_ended_ms: Option<i64>,
     agent_waits: HashMap<String, (String, oneshot::Sender<AgentSend>)>,
     /// Pedidos que passaram do prazo sem resposta: a confirmação ainda pode chegar.
     agent_late: VecDeque<(String, String)>,
@@ -149,6 +153,13 @@ struct Session {
 /// o mesmo critério da prova (`proof`) e do `pull_status`.
 fn session_ended(s: &Session) -> bool {
     s.ended.is_some_and(|ended| s.owner.as_ref().is_none_or(|owner| ended >= owner.pulled))
+}
+
+/// Subagente de primeiro plano não sobrevive ao turno do pai: o que já rodava quando o turno acabou parou, mesmo sem o
+/// aviso de fim (Esc no meio dele). Decidido na leitura, sem gravar fim: a retomada mais nova volta a contar.
+fn outlived_turn(s: &Session, id: &str, life: &AgentLife) -> bool {
+    let since = life.since.as_deref().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
+    s.foreground.contains(id) && s.turn_ended_ms.zip(since).is_some_and(|(ended, since)| since.timestamp_millis() < ended)
 }
 
 /// Ciclo de vida de um subagente, como o Claude Code o sinaliza ao plugin.
@@ -183,6 +194,11 @@ fn target(id: &str) -> InteractionTarget {
 }
 fn unavailable() -> ServiceError { ServiceError("plugin_store_unavailable") }
 fn changed() -> ServiceError { ServiceError("erro_interacao_desatualizada") }
+/// Um `/pull` aberto ou uma batida recente.
+fn plugin_alive(s: &Session, now: Instant) -> bool {
+    s.waiter.is_some() || s.heartbeat.is_some_and(|at| now.saturating_duration_since(at) < ALIVE)
+}
+
 fn session<'a>(memory: &'a mut Memory, binding: &InteractionBinding) -> Result<&'a mut Session, ServiceError> {
     memory.sessions.get_mut(&binding.key).filter(|s| s.binding == *binding).ok_or_else(changed)
 }
@@ -245,7 +261,7 @@ impl Store {
         memory.sessions.insert(binding.key.clone(), Session { binding: binding.clone(), owner: None, waiter: None,
             waiter_arrived: Arc::new(Notify::new()),
             heartbeat: None, publication: None, questions: BTreeMap::new(), closed: HashMap::new(), state: None, state_revision: 0, suggestion: String::new(), plan: None,
-            agents: HashMap::new(), agent_waits: HashMap::new(), agent_late: VecDeque::new(), agent_outbox: VecDeque::new(), agent_next: 0, ended: None, reported: None });
+            agents: HashMap::new(), foreground: HashSet::new(), turn_ended_ms: None, agent_waits: HashMap::new(), agent_late: VecDeque::new(), agent_outbox: VecDeque::new(), agent_next: 0, ended: None, reported: None });
         self.notify(&binding.key);
         Ok(())
     }
@@ -612,8 +628,7 @@ impl Store {
     }
     pub fn alive(&self, binding: &InteractionBinding, now: Instant) -> Result<bool, ServiceError> {
         let mut memory = self.memory.lock().map_err(|_| unavailable())?;
-        let s = session(&mut memory, binding)?;
-        Ok(s.waiter.is_some() || s.heartbeat.is_some_and(|at| now.saturating_duration_since(at) < ALIVE))
+        Ok(plugin_alive(session(&mut memory, binding)?, now))
     }
     /// O plugin prova que a conversa do vínculo é a atual: um `/pull` aberto agora, que só entra com o
     /// `session_id` dela, e nenhum `session.end` (`fim`, o `/clear` incluso) depois de ele começar.
@@ -667,6 +682,7 @@ impl Store {
             s.ended = Some(now);
             s.waiter_arrived.notify_waiters();
         }
+        if state == "idle" { s.turn_ended_ms = Some(chrono::Utc::now().timestamp_millis()); }
         s.state = Some((now, state, reason));
         s.state_revision += 1;
         self.notify(&binding.key);
@@ -705,8 +721,9 @@ impl Store {
         if s.plan.as_ref().is_some_and(|p| p.tool_use_id == tool_use_id) { s.plan = None; self.notify(&binding.key); }
         Ok(())
     }
-    /// `running` reabre um subagente encerrado (retomada pelo `SendMessage`) e apaga o fim.
-    pub fn record_agent(&self, binding: &InteractionBinding, agent_id: &str, state: AgentState, at_ms: Option<i64>) -> Result<(), ServiceError> {
+    /// `running` reabre um subagente encerrado (retomada pelo `SendMessage`) e apaga o fim. `foreground`: lançado em
+    /// primeiro plano; a retomada não é, porque pode seguir depois do turno do pai.
+    pub fn record_agent(&self, binding: &InteractionBinding, agent_id: &str, state: AgentState, at_ms: Option<i64>, foreground: bool) -> Result<(), ServiceError> {
         if agent_id.is_empty() || agent_id.len() > 128 { return Err(ServiceError("plugin_body_invalid")); }
         let at = match at_ms {
             Some(ms) => chrono::DateTime::from_timestamp_millis(ms).ok_or(ServiceError("plugin_body_invalid"))?,
@@ -725,6 +742,7 @@ impl Store {
         }
         let stamp = at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let (ended_at, since) = if state == AgentState::Running { (None, Some(stamp)) } else { (Some(stamp), None) };
+        if state == AgentState::Running && foreground { s.foreground.insert(agent_id.to_owned()); } else { s.foreground.remove(agent_id); }
         // ponytail: sem teto por conversa; a memória some com a vida da sessão.
         s.agents.insert(agent_id.to_owned(), AgentLife { state, ended_at, since });
         self.notify(&binding.key);
@@ -733,6 +751,16 @@ impl Store {
     pub fn agent_lives(&self, binding: &InteractionBinding) -> Result<HashMap<String, AgentLife>, ServiceError> {
         let mut memory = self.memory.lock().map_err(|_| unavailable())?;
         Ok(session(&mut memory, binding)?.agents.clone())
+    }
+    /// Só os que rodam, copiados sob a trava: a lista consulta a cada rodada e o histórico da sessão não tem poda.
+    /// Com o plugin calado, nenhum: o Claude pode ter saído sem o `SubagentStop`, com o tmux de pé. Nem o de primeiro
+    /// plano que o fim do turno do pai já encerrou (`outlived_turn`).
+    pub fn running_agents(&self, binding: &InteractionBinding, now: Instant) -> Result<HashMap<String, AgentLife>, ServiceError> {
+        let mut memory = self.memory.lock().map_err(|_| unavailable())?;
+        let s = session(&mut memory, binding)?;
+        if !plugin_alive(s, now) { return Ok(HashMap::new()); }
+        Ok(s.agents.iter().filter(|(id, life)| life.state == AgentState::Running && !outlived_turn(s, id, life))
+            .map(|(id, life)| (id.clone(), life.clone())).collect())
     }
     /// Plugin vivo que declarou saber entregar a subagentes.
     pub fn can_message_agents(&self, binding: &InteractionBinding, now: Instant) -> bool {
@@ -817,6 +845,7 @@ impl Store {
                 let stamp = at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                 let latest = s.agents.get(&agent).and_then(|life| life.ended_at.as_deref().or(life.since.as_deref()));
                 if latest.is_none_or(|latest| latest < stamp.as_str()) {
+                    s.foreground.remove(&agent);
                     s.agents.insert(agent, AgentLife { state: AgentState::Running, ended_at: None, since: Some(stamp) });
                     self.notify(&binding.key);
                 }
@@ -1413,16 +1442,16 @@ mod tests {
     #[test]
     fn agent_lifecycle_finishes_fails_and_resume_reopens() {
         let (store, binding) = setup();
-        store.record_agent(&binding, "a1", AgentState::Running, Some(1_791_900_500_000)).unwrap();
+        store.record_agent(&binding, "a1", AgentState::Running, Some(1_791_900_500_000), false).unwrap();
         assert_eq!(store.agent_lives(&binding).unwrap()["a1"].state, AgentState::Running);
-        store.record_agent(&binding, "a1", AgentState::Finished, Some(1_791_900_509_038)).unwrap();
+        store.record_agent(&binding, "a1", AgentState::Finished, Some(1_791_900_509_038), false).unwrap();
         assert_eq!(store.agent_lives(&binding).unwrap()["a1"].ended_at.as_deref(), Some("2026-10-13T14:08:29.038Z"));
-        store.record_agent(&binding, "a1", AgentState::Running, None).unwrap();
+        store.record_agent(&binding, "a1", AgentState::Running, None, false).unwrap();
         let resumed = &store.agent_lives(&binding).unwrap()["a1"];
         assert_eq!((&resumed.state, &resumed.ended_at, resumed.since.is_some()), (&AgentState::Running, &None, true), "retomada");
-        store.record_agent(&binding, "a2", AgentState::Failed, None).unwrap();
+        store.record_agent(&binding, "a2", AgentState::Failed, None, false).unwrap();
         assert!(store.agent_lives(&binding).unwrap()["a2"].ended_at.is_some());
-        assert_eq!(store.record_agent(&binding, "", AgentState::Running, None).unwrap_err().0, "plugin_body_invalid");
+        assert_eq!(store.record_agent(&binding, "", AgentState::Running, None, false).unwrap_err().0, "plugin_body_invalid");
         // Outra vida da sessão começa sem os sinais da anterior.
         let next = InteractionBinding { generation: 3, ..binding.clone() };
         store.interactions.bind(&next).unwrap();
@@ -1431,21 +1460,56 @@ mod tests {
         assert!(store.agent_lives(&binding).is_err());
     }
 
+    #[test]
+    fn running_agents_count_only_while_the_plugin_is_alive() {
+        let (store, binding) = setup();
+        store.record_agent(&binding, "a1", AgentState::Running, None, false).unwrap();
+        store.record_agent(&binding, "a2", AgentState::Finished, None, false).unwrap();
+        assert!(store.running_agents(&binding, Instant::now()).unwrap().is_empty(), "plugin que nunca pediu");
+        let poll = store.begin_pull(&binding, pull("i"), Instant::now()).unwrap();
+        assert_eq!(store.running_agents(&binding, Instant::now()).unwrap().keys().collect::<Vec<_>>(), ["a1"]);
+        drop(poll);
+        let now = Instant::now();
+        assert_eq!(store.running_agents(&binding, now).unwrap().len(), 1, "batida recente");
+        assert!(store.running_agents(&binding, now + ALIVE).unwrap().is_empty(), "o Claude saiu sem o SubagentStop");
+    }
+
+    /// O fim do turno vem do relógio do servidor: começos em 1970 ficam antes dele, e em 2096, depois.
+    #[test]
+    fn a_foreground_agent_stops_counting_when_the_parent_turn_ends() {
+        let (store, binding) = setup();
+        let _poll = store.begin_pull(&binding, pull("i"), Instant::now()).unwrap();
+        let (before, after) = (Some(1_000), Some(4_000_000_000_000));
+        let running = |store: &Store| { let mut ids: Vec<_> = store.running_agents(&binding, Instant::now()).unwrap().into_keys().collect(); ids.sort(); ids };
+        store.record_agent(&binding, "fg", AgentState::Running, before, true).unwrap();
+        store.record_agent(&binding, "bg", AgentState::Running, before, false).unwrap();
+        store.record_state(&binding, "awaiting_input".into(), None, Instant::now()).unwrap();
+        assert_eq!(running(&store), ["bg", "fg"], "pergunta no meio não é fim de turno");
+        store.record_state(&binding, "idle".into(), None, Instant::now()).unwrap();
+        assert_eq!(running(&store), ["bg"], "interrompido com Esc, sem o fim dele");
+        assert_eq!(store.agent_lives(&binding).unwrap()["fg"].state, AgentState::Running, "nada gravado: a gaveta decide pelo arquivo");
+        // Retomado depois do turno volta a contar, e o de primeiro plano lançado no turno seguinte também.
+        store.record_agent(&binding, "fg", AgentState::Running, after, false).unwrap();
+        store.record_agent(&binding, "fg2", AgentState::Running, after, true).unwrap();
+        store.record_state(&binding, "idle".into(), None, Instant::now()).unwrap();
+        assert_eq!(running(&store), ["bg", "fg", "fg2"], "fim de turno antes do começo não corta");
+    }
+
     /// O `/agent` com prazo pode chegar depois do aviso seguinte: o fim mais velho não cobre a retomada mais nova.
     #[test]
     fn a_stale_end_does_not_cover_a_newer_run() {
         let (store, binding) = setup();
-        store.record_agent(&binding, "a1", AgentState::Running, Some(2_000_000)).unwrap();
-        store.record_agent(&binding, "a1", AgentState::Finished, Some(1_000_000)).unwrap();
+        store.record_agent(&binding, "a1", AgentState::Running, Some(2_000_000), false).unwrap();
+        store.record_agent(&binding, "a1", AgentState::Finished, Some(1_000_000), false).unwrap();
         assert_eq!(store.agent_lives(&binding).unwrap()["a1"].state, AgentState::Running);
-        store.record_agent(&binding, "a1", AgentState::Finished, Some(3_000_000)).unwrap();
+        store.record_agent(&binding, "a1", AgentState::Finished, Some(3_000_000), false).unwrap();
         assert_eq!(store.agent_lives(&binding).unwrap()["a1"].state, AgentState::Finished);
     }
 
     #[tokio::test]
     async fn agent_message_round_trip_through_the_open_pull_marks_running() {
         let (store, binding) = setup();
-        store.record_agent(&binding, "a1", AgentState::Finished, Some(1_000)).unwrap();
+        store.record_agent(&binding, "a1", AgentState::Finished, Some(1_000), false).unwrap();
         let poll = store.begin_pull(&binding, agent_pull(), Instant::now()).unwrap();
         assert!(store.can_message_agents(&binding, Instant::now()));
         let mut send = Box::pin(store.send_agent(&binding, "a1", "olá"));
@@ -1470,7 +1534,7 @@ mod tests {
         let id = msg_id(&poll.wait().await);
         let requested_ns = id.strip_prefix("agent-msg-").unwrap().split_once('-').unwrap().0.parse::<i64>().unwrap();
         let finished = requested_ns / 1_000_000 + 1;
-        store.record_agent(&binding, "a1", AgentState::Finished, Some(finished)).unwrap();
+        store.record_agent(&binding, "a1", AgentState::Finished, Some(finished), false).unwrap();
         store.agent_sent(&binding, &id, true, None, None).unwrap();
         assert_eq!(send.await.unwrap(), AgentSend::Delivered);
         assert_eq!(store.agent_lives(&binding).unwrap()["a1"].state, AgentState::Finished);
@@ -1542,7 +1606,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn agent_confirmation_after_the_deadline_still_marks_running() {
         let (store, binding) = setup();
-        store.record_agent(&binding, "a1", AgentState::Finished, Some(1_000)).unwrap();
+        store.record_agent(&binding, "a1", AgentState::Finished, Some(1_000), false).unwrap();
         let poll = store.begin_pull(&binding, agent_pull(), Instant::now()).unwrap();
         let (sent, got) = tokio::join!(store.send_agent(&binding, "a1", "x"), poll.wait());
         assert_eq!(sent.unwrap(), AgentSend::NoAnswer);
@@ -1598,7 +1662,7 @@ mod tests {
     #[test]
     fn agent_end_with_an_invalid_timestamp_is_refused() {
         let (store, binding) = setup();
-        assert_eq!(store.record_agent(&binding, "a1", AgentState::Finished, Some(i64::MAX)).unwrap_err().0, "plugin_body_invalid");
+        assert_eq!(store.record_agent(&binding, "a1", AgentState::Finished, Some(i64::MAX), false).unwrap_err().0, "plugin_body_invalid");
         assert!(store.agent_lives(&binding).unwrap().is_empty());
     }
 

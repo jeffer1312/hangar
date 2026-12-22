@@ -59,7 +59,7 @@ const RECOVERY_MIN: usize = 12;
 #[derive(Clone, Debug)]
 struct Peer { id: String }
 
-/// Campos da cópia de segurança e da restauração; nascem com a página e somem com ela.
+/// Campos da cópia de segurança e da restauração; as senhas se apagam ao sair da página.
 struct BackupFields {
     recovery: Entity<InputState>,
     confirm: Entity<InputState>,
@@ -111,6 +111,8 @@ pub(super) struct VaultPage {
     seq: u64,
     /// Apagar e salvar releem a lista sem refazer a leitura inteira: só a resposta mais nova vale.
     entries_seq: u64,
+    /// Sobe quando uma gravação devolve o estado: a leitura que saiu antes dela não volta a mostrar o anterior.
+    status_seq: u64,
     status: Option<Result<Status, String>>,
     entries: Option<Result<Vec<Entry>, String>>,
     peers: Vec<Peer>,
@@ -129,6 +131,8 @@ pub(super) struct VaultPage {
     restore_peer: Option<String>,
     restore_busy: bool,
     restore_error: Option<String>,
+    /// Sobe ao sair da página: a senha pedida antes não entra em `revealed` com a página fechada.
+    reveal_seq: u64,
 }
 
 impl VaultPage {
@@ -140,9 +144,9 @@ impl VaultPage {
             restore_password: masked(tr("vault_recovery_password"), window, cx),
             restore_server: cx.new(|cx| InputState::new(window, cx).placeholder(tr("vault_restore_server_hint"))),
         };
-        let mut page = Self { api, runtime, hangar, seq: 0, entries_seq: 0, status: None, entries: None, peers: Vec::new(), peers_error: None, writer: None,
+        let mut page = Self { api, runtime, hangar, seq: 0, entries_seq: 0, status_seq: 0, status: None, entries: None, peers: Vec::new(), peers_error: None, writer: None,
             revealed: HashMap::new(), copied: None, busy: HashSet::new(), config_busy: false, error: None, fields, recovery_busy: false,
-            recovery_saved: false, recovery_error: None, restore_peer: None, restore_busy: false, restore_error: None };
+            recovery_saved: false, recovery_error: None, restore_peer: None, restore_busy: false, restore_error: None, reveal_seq: 0 };
         page.load(window, cx);
         page
     }
@@ -150,11 +154,30 @@ impl VaultPage {
     fn status_ok(&self) -> Option<&Status> { self.status.as_ref().and_then(|s| s.as_ref().ok()) }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.seq += 1;
-        let seq = self.seq;
         (self.status, self.entries, self.writer, self.error, self.peers_error) = (None, None, None, None, None);
         self.peers.clear();
         self.revealed.clear();
+        self.read(window, cx);
+    }
+
+    /// Saída da página: a senha revelada e as digitadas não esperam a volta. Ação em voo segue e o resultado fica.
+    pub(super) fn left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.revealed, self.copied) = (HashMap::new(), None);
+        self.reveal_seq += 1;
+        for input in [self.fields.recovery.clone(), self.fields.confirm.clone(), self.fields.restore_password.clone()] {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+    }
+
+    /// Volta à página: relê por baixo do que está na tela, sem apagar o resultado ou o erro da última ação.
+    pub(super) fn reopened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.status.is_none() { return; }
+        self.read(window, cx);
+    }
+
+    fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.seq += 1;
+        let (seq, status_seq) = (self.seq, self.status_seq);
         let api = self.api.clone();
         // A dona pode esperar o chaveiro antes de responder.
         run(&self.runtime, async move { api.server_read(&["vault", "status"], &[], 45).await }, window, cx, move |this: &mut Self, result, window, cx| {
@@ -169,7 +192,7 @@ impl VaultPage {
                 };
                 if status.state == "open" { this.load_entries(window, cx); }
             }
-            this.status = Some(status);
+            if status_seq == this.status_seq { this.status = Some(status); }
         });
         // As outras máquinas só servem às listas de escolha (dona, cópia, restauração): pedidas junto com o estado.
         self.load_peers(window, cx);
@@ -192,7 +215,10 @@ impl VaultPage {
             if seq != this.seq { return; }
             match result {
                 Ok(value) => match value.as_array() {
-                    Some(list) => this.peers = list.iter().filter_map(|p| Some(Peer { id: p.get("id")?.as_str()?.to_owned() })).collect(),
+                    Some(list) => {
+                        this.peers = list.iter().filter_map(|p| Some(Peer { id: p.get("id")?.as_str()?.to_owned() })).collect();
+                        this.peers_error = None;
+                    }
                     None => this.peers_error = Some(tr("invalid_response")),
                 },
                 Err(error) => this.peers_error = Some(vault_failure(&error)),
@@ -219,7 +245,7 @@ impl VaultPage {
     /// Estado que a rota devolveu no lugar do atual, sem reler a lista.
     fn take_status(&mut self, value: Value) {
         match serde_json::from_value::<Status>(value) {
-            Ok(status) => self.status = Some(Ok(status)),
+            Ok(status) => (self.status, self.status_seq) = (Some(Ok(status)), self.status_seq + 1),
             Err(_) => self.error = Some(tr("invalid_response")),
         }
     }
@@ -305,11 +331,11 @@ impl VaultPage {
         let Some(api) = self.writer.clone() else { return };
         if !self.busy.insert(id.clone()) { return; }
         (self.error, self.copied) = (None, None);
-        let (seq, path) = (self.seq, id.clone());
+        let (seq, reveal_seq, path) = (self.seq, self.reveal_seq, id.clone());
         run(&self.runtime, async move { api.server_read(&["vault", "entries", &path, "password"], &[], 45).await }, window, cx,
             move |this: &mut Self, result, _, cx| {
                 this.busy.remove(&id);
-                if seq != this.seq { return; }
+                if seq != this.seq || reveal_seq != this.reveal_seq { return; }
                 match result.map(|v| v.get("password").and_then(Value::as_str).map(str::to_owned)) {
                     Ok(Some(password)) if copy => this.copy(id, password, cx),
                     Ok(Some(password)) => { this.revealed.insert(id, password); }
@@ -692,19 +718,17 @@ impl Render for VaultForm {
 }
 
 impl Hangar {
-    /// A página é refeita a cada abertura e a cada conexão: nada revelado sobrevive à saída.
+    /// A página nasce na primeira abertura e só é refeita com outra conexão; a senha revelada sai junto com a página
+    /// (`VaultPage::left`).
     pub(super) fn render_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         let Some(api) = self.api.clone() else {
             return SettingsPage::new(PageHeader::new(Page::Vault.title()).lead(tr("vault_intro")), muted(tr("settings_offline")));
         };
-        if self.vault_page.as_ref().is_none_or(|(connection, _)| *connection != self.connection) {
+        let page = Self::kept_page(&self.vault_page, &self.connection).unwrap_or_else(|| {
             let (runtime, hangar) = (self.runtime.clone(), cx.entity().downgrade());
-            let page = cx.new(|cx| VaultPage::new(api, runtime, hangar, window, cx));
-            self.vault_page = Some((self.connection, page));
-        }
-        let Some(page) = self.vault_page.as_ref().map(|(_, page)| page.clone()) else {
-            return SettingsPage::new(PageHeader::new(Page::Vault.title()), div());
-        };
+            cx.new(|cx| VaultPage::new(api, runtime, hangar, window, cx))
+        });
+        self.vault_page = Some((self.connection, page.clone()));
         // O cabeçalho sai da própria página: os cliques dele voltam a ela, como os do corpo.
         let header = page.update(cx, |page, cx| page.header(cx));
         SettingsPage::new(header, page)

@@ -1,6 +1,6 @@
 //! Abertura de sessão única: `SessionOpenRequest` (o pedido no fio, o `CreateBody` do Python mais
 //! `inherit`) → `resolve_open()` → `SessionSpec` (tudo decidido, gravado por sessão). Reabrir é o
-//! spec gravado ⊕ `SessionChange`. Spec: `docs/superpowers/specs/2026-10-15-unified-session-open.md`.
+//! spec gravado ⊕ `SessionChange`. Spec: `docs/specs/2026-10-15-unified-session-open.md`.
 pub mod adopt;
 pub mod agents;
 pub mod archive;
@@ -109,9 +109,14 @@ impl LinkPlan {
 /// porque o provedor omitido vem da criadora. Vai no prompt, não no `SessionStart`: o vínculo só é
 /// gravado depois de o processo subir. Devolve se a linha entrou: só a filha que a leu precisa do recado quando a
 /// ligação não se faz.
+#[cfg(test)]
 pub(crate) fn prefix_child_line(resolved: &mut Resolved, parent: &str) -> bool {
+    prefix_child_line_for(resolved, parent, false)
+}
+
+pub(crate) fn prefix_child_line_for(resolved: &mut Resolved, parent: &str, verified: bool) -> bool {
     if !crate::groups::link_return::returnable(resolved.spec.provider.name()) { return false; }
     let Some(prompt) = resolved.initial_prompt.as_mut().filter(|p| !p.is_empty()) else { return false };
-    *prompt = hangar_delegation::guidance::with_child_prefix(parent, prompt);
+    *prompt = hangar_delegation::guidance::with_child_prefix_for(parent, prompt, verified);
     true
 }

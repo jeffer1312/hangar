@@ -86,6 +86,8 @@ pub enum UpdateError {
     IndexUnreachable(String),
     NoPlatform(String),
     Download(String),
+    /// Pacote que a rede ou o servidor não entregou (5xx, prazo, conexão caída no meio): passa sozinho.
+    DownloadUnreachable(String),
     Sha { expected: String, got: String },
     Package(ExtractError),
     Step(String),
@@ -104,6 +106,7 @@ impl UpdateError {
             UpdateError::IndexUnreachable(_) => INDEX_UNREACHABLE,
             UpdateError::NoPlatform(_) => "update_no_platform",
             UpdateError::Download(_) => "update_download_failed",
+            UpdateError::DownloadUnreachable(_) => DOWNLOAD_UNREACHABLE,
             UpdateError::Sha { .. } => "update_sha_mismatch",
             UpdateError::Package(e) => e.code(),
             UpdateError::Step(_) => "update_step_failed",
@@ -121,7 +124,7 @@ impl std::fmt::Display for UpdateError {
             UpdateError::Io(d) => f.write_str(d),
             UpdateError::Index(d) | UpdateError::IndexUnreachable(d) => write!(f, "não consegui ler o índice da release: {d}"),
             UpdateError::NoPlatform(p) => write!(f, "a release não tem pacote para este sistema ({p})"),
-            UpdateError::Download(d) => write!(f, "o download do pacote falhou: {d}"),
+            UpdateError::Download(d) | UpdateError::DownloadUnreachable(d) => write!(f, "o download do pacote falhou: {d}"),
             UpdateError::Sha { expected, got } => write!(f, "o pacote baixado não confere com o publicado (sha256 {got}, esperado {expected})"),
             UpdateError::Package(e) => write!(f, "o pacote não foi extraído: {e}"),
             UpdateError::Step(d) => f.write_str(d),
@@ -224,24 +227,10 @@ pub async fn check(client: &reqwest::Client, release: &Release, platform: &str, 
 
 /// A entrada deste sistema no índice publicado, mais nova ou não.
 pub async fn entry(client: &reqwest::Client, release: &Release, platform: &str) -> Result<PlatformEntry, UpdateError> {
-    // Queda de rede no meio do corpo não vira atualização falha; recusa do servidor (4xx) não muda tentando de novo.
     // O total cabe nos 120 s em que a tela desiste do `?procurar=1`, com folga para a resposta.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(110);
-    let mut waits = [Duration::from_secs(2), Duration::from_secs(5)].into_iter();
-    let index = loop {
-        let limit = deadline.saturating_duration_since(tokio::time::Instant::now()).min(Duration::from_secs(60));
-        match read_index(client, release, limit).await {
-            Ok(index) => break index,
-            Err(error) => match waits.next()
-                .filter(|wait| matches!(error, UpdateError::IndexUnreachable(_)) && deadline.saturating_duration_since(tokio::time::Instant::now()) > *wait + Duration::from_secs(5)) {
-                Some(wait) => {
-                    tracing::warn!(code = "update_index_retry", error = &error as &dyn std::error::Error, wait_s = wait.as_secs(), "índice da release não lido; tentando de novo");
-                    tokio::time::sleep(wait).await;
-                }
-                None => return Err(error),
-            },
-        }
-    };
+    let end = tokio::time::Instant::now() + Duration::from_secs(110);
+    let index = retrying(end, "update_index_retry", |e| matches!(e, UpdateError::IndexUnreachable(_)),
+        |left| read_index(client, release, left.min(Duration::from_secs(60)))).await?;
     index.platforms.get(platform).cloned().ok_or_else(|| UpdateError::NoPlatform(platform.to_owned()))
 }
 
@@ -261,20 +250,51 @@ async fn read_index(client: &reqwest::Client, release: &Release, limit: Duration
     serde_json::from_slice(&bytes).map_err(|e| fail(e.is_eof() && !whole, e.to_string()))
 }
 
-/// Baixa com prazo, gravando e calculando o sha256 ao mesmo tempo.
-async fn download(client: &reqwest::Client, url: &str, dest: &Path, deadline: Duration) -> Result<String, UpdateError> {
-    let fail = |e: &dyn std::fmt::Display| UpdateError::Download(e.to_string());
-    let mut response = client.get(url).timeout(deadline).send().await.map_err(|e| fail(&e))?;
-    if !response.status().is_success() {
-        return Err(UpdateError::Download(format!("{} em {url}", response.status())));
+/// Queda de rede não vira atualização falha: repete `attempt` com o prazo que sobra enquanto `passing` aceita
+/// o erro e ainda cabe a espera; recusa definitiva do servidor não muda tentando de novo.
+async fn retrying<T, Fut>(end: tokio::time::Instant, code: &'static str, passing: impl Fn(&UpdateError) -> bool,
+    mut attempt: impl FnMut(Duration) -> Fut) -> Result<T, UpdateError>
+where Fut: Future<Output = Result<T, UpdateError>> {
+    let mut waits = [Duration::from_secs(2), Duration::from_secs(5)].into_iter();
+    loop {
+        match attempt(end.saturating_duration_since(tokio::time::Instant::now())).await {
+            Err(error) if passing(&error) => match waits.next()
+                .filter(|wait| end.saturating_duration_since(tokio::time::Instant::now()) > *wait + Duration::from_secs(5)) {
+                Some(wait) => {
+                    tracing::warn!(code, error = &error as &dyn std::error::Error, wait_s = wait.as_secs(), "falha passageira; tentando de novo");
+                    tokio::time::sleep(wait).await;
+                }
+                None => return Err(error),
+            },
+            other => return other,
+        }
     }
-    let mut out = std::fs::File::create(dest).map_err(|e| fail(&e))?;
+}
+
+/// Leitura do pacote parada por mais que isto é conexão travada: cai antes do prazo da rodada, que sobra para tentar de novo.
+const READ_STALL: Duration = Duration::from_secs(60);
+
+/// Baixa com prazo, gravando e calculando o sha256 ao mesmo tempo. `DownloadUnreachable` é a falha da rede;
+/// `stall` é o tempo máximo sem chegar nenhum byte do corpo. Os cabeçalhos esperam cinco vezes isso: proxy ou
+/// antivírus que examina o pacote inteiro antes de responder segura a resposta, mas não a rodada toda.
+async fn download(client: &reqwest::Client, url: &str, dest: &Path, deadline: Duration, stall: Duration) -> Result<String, UpdateError> {
+    let fail = |passing: bool, detail: String| if passing { UpdateError::DownloadUnreachable(detail) } else { UpdateError::Download(detail) };
+    let stalled = || fail(true, format!("nenhum byte do pacote em {} s", stall.as_secs()));
+    let mut response = tokio::time::timeout(stall * 5, client.get(url).timeout(deadline).send()).await
+        .map_err(|_| fail(true, format!("sem resposta do pacote em {} s", (stall * 5).as_secs())))?
+        .map_err(|e| fail(!(e.is_redirect() || e.is_builder()), e.to_string()))?;
+    let status = response.status();
+    if !status.is_success() {
+        let passing = status.is_server_error() || [reqwest::StatusCode::REQUEST_TIMEOUT, reqwest::StatusCode::TOO_MANY_REQUESTS].contains(&status);
+        return Err(fail(passing, format!("{status} em {url}")));
+    }
+    let mut out = std::fs::File::create(dest).map_err(|e| fail(false, e.to_string()))?;
     let mut sha = ring::digest::Context::new(&ring::digest::SHA256);
-    while let Some(chunk) = response.chunk().await.map_err(|e| fail(&e))? {
+    while let Some(chunk) = tokio::time::timeout(stall, response.chunk()).await.map_err(|_| stalled())?.map_err(|e| fail(true, e.to_string()))? {
         sha.update(&chunk);
-        out.write_all(&chunk).map_err(|e| fail(&e))?;
+        out.write_all(&chunk).map_err(|e| fail(false, e.to_string()))?;
     }
-    out.sync_all().map_err(|e| fail(&e))?;
+    out.sync_all().map_err(|e| fail(false, e.to_string()))?;
     Ok(sha.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -292,7 +312,9 @@ pub async fn prepare(client: &reqwest::Client, release: &Release, entry: &Platfo
     std::fs::create_dir_all(layout.versions()).map_err(io)?;
     let archive = layout.downloads().join(&entry.asset);
     let result = async {
-        let got = download(client, &release.asset_url(&entry.asset), &archive, deadline).await?;
+        let url = release.asset_url(&entry.asset);
+        let got = retrying(tokio::time::Instant::now() + deadline, "update_download_retry", |e| matches!(e, UpdateError::DownloadUnreachable(_)),
+            |left| download(client, &url, &archive, left, READ_STALL)).await?;
         if !got.eq_ignore_ascii_case(&entry.sha256) {
             return Err(UpdateError::Sha { expected: entry.sha256.clone(), got });
         }
@@ -703,8 +725,11 @@ pub const ABANDONED: &str = "update_abandoned";
 pub const INTERRUPTED: &str = "update_interrupted";
 /// `codigo` do índice da release que a rede ou o servidor não entregou: nada foi baixado nem trocado.
 pub const INDEX_UNREACHABLE: &str = "update_index_unreachable";
+/// `codigo` do pacote que a rede ou o servidor não entregou nas tentativas da rodada: nada foi trocado.
+pub const DOWNLOAD_UNREACHABLE: &str = "update_download_unreachable";
 
-/// `codigo` do reinício que o WMI do Windows não deixou começar, com a versão anterior de volta no ar.
+/// `codigo` do reinício que o Windows não deixou começar (WMI fora do ar ou trava de instalação ou
+/// recuperação ocupada), com a versão anterior de volta no ar.
 pub const RESTART_WMI_UNAVAILABLE: &str = "update_restart_wmi_unavailable";
 
 /// Começo do erro do reinício recusado antes de parar qualquer processo (`hangar-reinicio: recusado antes
@@ -715,10 +740,14 @@ pub const RESTART_UNTOUCHED: &str = "o reinício recusou antes de parar qualquer
 /// vez não repetir a rodada inteira toda hora sem ninguém saber.
 const WMI_REFUSALS_FREE: u64 = 2;
 
+/// Quedas seguidas do download do pacote que ainda não seguram: a seguinte vira `update_download_failed`, que
+/// segura 24 h e relata, para link lento demais ou proxy que sempre corta não repetir toda hora sem ninguém saber.
+const DOWNLOAD_DROPS_FREE: u64 = 2;
+
 /// Todo `codigo` que uma atualização de pacote grava: os de `UpdateError::code()`, os do pacote,
 /// `RESTART_FAILED`, `RESTART_WMI_UNAVAILABLE`, `ABANDONED` e `INTERRUPTED`. A telemetria só conta estes.
 pub const FAILURE_CODES: &[&str] = &[
-    "update_locked", "update_io", "update_index_unavailable", INDEX_UNREACHABLE, "update_no_platform", "update_download_failed",
+    "update_locked", "update_io", "update_index_unavailable", INDEX_UNREACHABLE, "update_no_platform", "update_download_failed", DOWNLOAD_UNREACHABLE,
     "update_sha_mismatch", "update_step_failed", "update_swap_failed", RESTART_FAILED, RESTART_WMI_UNAVAILABLE, ABANDONED, INTERRUPTED,
     "package_manifest_invalid", "package_sha_mismatch", "package_unsafe_path", "package_existing_differs",
     "package_rename_failed", "package_io",
@@ -726,7 +755,7 @@ pub const FAILURE_CODES: &[&str] = &[
 
 /// Falha passageira que deixou a versão anterior no ar: não segura a atualização automática por 24 h
 /// nem sai como relatório automático. O tique seguinte lê o índice de novo antes de lançar.
-pub fn is_harmless(code: &str) -> bool { [INTERRUPTED, INDEX_UNREACHABLE, RESTART_WMI_UNAVAILABLE].contains(&code) }
+pub fn is_harmless(code: &str) -> bool { [INTERRUPTED, INDEX_UNREACHABLE, DOWNLOAD_UNREACHABLE, RESTART_WMI_UNAVAILABLE].contains(&code) }
 
 /// Quanto cada etapa levou: o desfecho grava em `duracoes` (ms por etapa) para o servidor de pé contar,
 /// porque o executor é outro processo.
@@ -983,10 +1012,13 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
         return failed_before(&state, &timeline, health, UpdateError::Io(why)).await;
     }
     let before = installed(job.layout);
-    // Falha passageira no meio (índice fora do ar) não zera as recusas seguidas do WMI.
-    let refusals = {
+    // Falha passageira no meio (índice fora do ar) não zera as recusas seguidas do WMI nem as quedas do download.
+    let (refusals, drops) = {
         let last = state.read();
-        if is_harmless(last.get("codigo").and_then(Value::as_str).unwrap_or("")) { last.get("recusas_wmi").and_then(Value::as_u64).unwrap_or(0) } else { 0 }
+        // Lançada pelo `executor::start`, a rodada chega com o `codigo` nulo e o da anterior em `codigo_anterior`.
+        let previous = last.get("codigo").filter(|c| !c.is_null()).or(last.get("codigo_anterior")).and_then(Value::as_str).unwrap_or("");
+        let carried = |key: &str| if is_harmless(previous) { last.get(key).and_then(Value::as_u64).unwrap_or(0) } else { 0 };
+        (carried("recusas_wmi"), carried("quedas_download"))
     };
     if let Err(error)=state.try_write(executor::round_start(executor::TASK_UPDATE, json!({"fase": "rodando", "ok": null, "erro": null,
         "resgate": null, "voltou": null, "no_ar": null,
@@ -994,7 +1026,7 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
         "pid": std::process::id(), "backend_pid": null, "reiniciar_manual": false, "shell_mudou": false,
         "waiting_for_server_build": false, "request_id": null, "log": [], "avisos": [], "passos_invalidos": [],
         "origem": job.origin.map(executor::Origin::as_str), "canal": job.release.channel, "codigo": null, "duracoes": null,
-        "passo_falhou": null, "passo_saida": null, "recusas_wmi": refusals}))) {return failed_before(&state,&timeline,health,UpdateError::Io(error)).await;}
+        "passo_falhou": null, "passo_saida": null, "recusas_wmi": refusals, "quedas_download": drops, "codigo_anterior": null}))) {return failed_before(&state,&timeline,health,UpdateError::Io(error)).await;}
     for note in &job.notes { state.warn(note); }
 
     timeline.step(&state, "baixar");
@@ -1011,7 +1043,16 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
     };
     if let Err(error)=state.try_write(json!({"commit_para": entry.commit, "versao_para": entry.version})) {return failed_before(&state,&timeline,health,UpdateError::Io(error)).await;}
     let dir = match prepare(job.client, job.release, &entry, job.layout, job.settings.download_deadline).await {
-        Ok(dir) => dir,
+        Ok(dir) => {
+            state.write(json!({"quedas_download": 0}));
+            dir
+        }
+        Err(UpdateError::DownloadUnreachable(why)) => {
+            let n = drops + 1;
+            state.write(json!({"quedas_download": n}));
+            let error = if n > DOWNLOAD_DROPS_FREE { UpdateError::Download(format!("{why} ({n}ª queda seguida)")) } else { UpdateError::DownloadUnreachable(why) };
+            return failed_before(&state, &timeline, health, error).await;
+        }
         Err(e) => return failed_before(&state, &timeline, health, e).await,
     };
     let Some(manifest) = read_manifest(&dir) else {

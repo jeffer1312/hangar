@@ -39,6 +39,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'memory-semantic': return { title: m.mobile_tour_memory_semantic_title(), body: m.mobile_tour_memory_semantic_body() };
     case 'private-memory': return { title: m.memory_beta_title(), body: m.memory_beta_tip() };
     case 'week-limit': return { title: m.mobile_tour_tip_costs_week_title(), body: m.mobile_tour_tip_costs_week_body() };
+    case 'costs-week-renewal': return { title: m.native_tour_tip_costs_renewal_title(), body: m.native_tour_tip_costs_renewal_body() };
     case 'lettered-answers': return { title: m.mobile_tour_tip_lettered_answers_title(), body: m.mobile_tour_tip_lettered_answers_body() };
     case 'agy-account': return { title: m.mobile_tour_tip_agy_account_title(), body: m.mobile_tour_tip_agy_account_body() };
     case 'health-icon': return { title: m.status_tip_health_title(), body: m.status_tip_health_body() };
@@ -58,6 +59,8 @@ export function tourText(id: string): { title: string; body: string } {
     case 'company-photo': return { title: m.mobile_tour_tip_company_photo_title(), body: m.mobile_tour_tip_company_photo_body() };
     case 'new-folder': return { title: m.native_tour_tip_new_folder_title(), body: m.mobile_tour_tip_new_folder_body() };
     case 'assistant': return { title: m.mobile_tour_tip_assistant_title(), body: m.mobile_tour_tip_assistant_body() };
+    case 'whatsapp-numbers': return { title: m.mobile_tour_tip_whatsapp_numbers_title(), body: m.mobile_tour_tip_whatsapp_numbers_body() };
+    case 'bench': return { title: m.native_tour_tip_bench_title(), body: m.mobile_tour_tip_bench_body() };
     default: return { title: m.mobile_tour_tip_media_title(), body: m.mobile_tour_tip_media_body() };
   }
 }

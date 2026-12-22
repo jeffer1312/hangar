@@ -213,7 +213,7 @@ impl Hangar {
         cx.notify();
     }
 
-    /// O painel sai (Cancelar, Voltar, Entrar, outra página): a leitura para e o terminal escondido fecha no servidor.
+    /// O painel sai (Cancelar, Voltar, Entrar, troca de servidor): a leitura para e o terminal escondido fecha no servidor.
     pub(super) fn agy_terms_close(&mut self) {
         let Some(flow) = self.accounts.terms.take() else { return };
         if let (Some(attempt), Some(api)) = (flow.attempt.clone(), self.api.clone()) { close_attempt(&self.runtime, api, attempt); }
@@ -296,14 +296,14 @@ impl Hangar {
                     self.accounts.terms = None;
                     self.accounts.outcome = Some((terms_tr("done"), false));
                     self.load_accounts(true, cx);
-                    self.root_focus.focus(window, cx);
+                    if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); }
                 }
             }
             TermsReply::Cancelled(turn, result) => {
                 let Some(flow) = self.accounts.terms.as_mut().filter(|f| f.turn == turn) else { return false };
                 if flow.cancelled(result) {
                     self.accounts.terms = None;
-                    self.root_focus.focus(window, cx);
+                    if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); }
                 }
             }
             TermsReply::Answered(attempt, result) => {

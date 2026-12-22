@@ -134,7 +134,7 @@ impl SlackServer {
         let body = self.call("conversations.list", form).await?;
         Ok(json!({
             "channels": map_array(&body["channels"], |channel| {
-                Value::Object(pick(channel, &["id", "name", "is_private", "is_archived", "num_members"]))
+                Value::Object(pick(channel, &["id", "name", "is_private", "is_archived", "is_member", "num_members"]))
             }),
             "next_cursor": next_cursor(&body),
         }))

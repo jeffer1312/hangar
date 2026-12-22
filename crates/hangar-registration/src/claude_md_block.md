@@ -12,7 +12,7 @@
 | `scheduled_tasks`, `continue_on_machine` | pedido numa hora marcada: `hangar-send --tasks`; continuar noutra máquina: `--continuar-em <máquina>` |
 | `browser*` | `hangar-preview <verbo>` |
 | `visual_check` | `hangar-preview shot` antes de editar e depois, comparando as duas imagens |
-| `html_render` | visual que você montou (desenho, mock, gráfico, tabela, diagrama), sem esperar pedido: arquivo HTML citado pelo caminho absoluto |
+| `html_render` | dados de tendência ou comparação, propostas, fluxo a explicar ou mock, sem esperar pedido: arquivo HTML citado pelo caminho absoluto |
 
 - **Recado:** só a informação ou o pedido, sem "oi" nem apresentação (o `[de: …]` já diz quem manda): cada palavra vira token pago do outro lado. Outra máquina: o endereço é `servidor::sessao`, em recado, par e criação; responda com o endereço completo.
 - `[painel: …]` = aviso do app ou do orquestrador: não responda a ninguém por causa dele. O de pareamento (`[painel: grupo de trabalho]`) você conta ao usuário.

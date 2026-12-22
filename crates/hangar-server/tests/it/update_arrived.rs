@@ -25,11 +25,19 @@ impl Fixture {
             ("HOME".into(), home.path().to_string_lossy().into_owned()),
             ("USERPROFILE".into(), home.path().to_string_lossy().into_owned()),
         ].into()));
+        state.bench = hangar_bench::Service::new(home.path().join(".hangar/bench"));
         let router = hangar_server::routes::router(Arc::new(state));
         let task = tokio::spawn(async move {
             axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
         });
         Self { home, base: format!("http://{address}/api/update/arrived"), task }
+    }
+
+    /// O servidor passa a usar a bancada: o arquivo de competidores existe.
+    fn use_bench(&self) {
+        let root = self.home.path().join(".hangar/bench");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("competitors.toml"), "").unwrap();
     }
 
     /// Pasta `versions/<version>` com as novidades `news` (nome → `tipo`) e o `current` apontando para ela.
@@ -118,6 +126,24 @@ async fn update_arrived_each_device_sees_a_new_arrival_once_in_kind_order() {
     assert_eq!(response.status(), 200);
     assert_eq!(serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(), json!({"through": 1}));
     assert_eq!(fixture.unseen("phone-1").await, json!({"news": [], "through": 1}));
+}
+
+/// A novidade com `requer: bancada` fica fora para o servidor que nunca usou a bancada e aparece quando ele usa.
+#[tokio::test]
+async fn update_arrived_bench_news_only_where_the_bench_is_used() {
+    let fixture = Fixture::start().await;
+    fixture.install("0.1.0.1", &[]);
+    fixture.record().await;
+    fixture.unseen("desk").await;
+    fixture.install("0.1.0.2", &[("texto", "novo")]);
+    std::fs::write(fixture.home.path().join(".hangar/versions/0.1.0.2/docs/novidades/bancada.md"),
+        "---\ntitulo: bancada\ntipo: novo\nonde: todos\nrequer: bancada\n---\nb\n").unwrap();
+    fixture.record().await;
+    assert_eq!(ids(&fixture.unseen("desk").await["news"]), ["texto"], "sem bancada");
+    fixture.use_bench();
+    let news = fixture.unseen("desk").await;
+    assert_eq!(ids(&news["news"]), ["bancada", "texto"], "com bancada");
+    assert_eq!(news["news"][0]["requires"], "bench");
 }
 
 /// O app sem `app` (nível 0) não recebe a novidade que pede app novo, e o app novo do mesmo aparelho recebe depois.

@@ -18,7 +18,7 @@
   ·
   <a href="docs/USAGE.md">User guide</a>
   ·
-  <a href="LICENSE">MIT</a>
+  <a href="LICENSE">AGPL-3.0</a>
 </p>
 
 <p align="center">
@@ -264,4 +264,10 @@ Hangar is sponsored by [Promedico](https://pmedico.com).
 
 ## License
 
-[MIT](LICENSE)
+Copyright (c) 2026 Jefferson Felizardo.
+
+Hangar is licensed under the [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`).
+Contributions are welcome under the terms in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+The **Hangar** name and the brand assets in [`assets/brand/`](assets/brand/) are not covered by
+the code license and may not be used to brand or promote forks or third-party distributions.

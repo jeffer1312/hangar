@@ -238,7 +238,8 @@ impl Scene {
 
 /// Hora fixa das mensagens gravadas direto no banco: nada aqui depende do relógio.
 fn at() -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339("2026-12-15T12:00:00Z").unwrap().with_timezone(&Utc)
+    // Data fixa futura: cartões de ação criados nos testes de rota não vencem contra o relógio da máquina.
+    DateTime::parse_from_rfc3339("2099-12-15T12:00:00Z").unwrap().with_timezone(&Utc)
 }
 
 fn code(body: &Value) -> &Value {
@@ -635,19 +636,19 @@ async fn assistant_upload_over_the_cap_answers_the_upload_json() {
 async fn assistant_routes_start_records_the_session_the_client_opened() {
     let scene = Scene::new().await;
     let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
-    let task = || CardBody::Task { title: "Revisar".into(), context: "Revise o PR".into(), cwd: None, provider: None, links: Vec::new(), machine: None, model: None, effort: None, account: None, send_to: None, reasons: Default::default() };
-    let named = store.add_message(MessageKind::Assistant, "", None, Some(task()), at()).unwrap().card.unwrap().id;
-    let bare = store.add_message(MessageKind::Assistant, "", None, Some(task()), at()).unwrap().card.unwrap().id;
+    let task = |title: &str| CardBody::Task { title: title.into(), context: "Revise o PR".into(), cwd: None, provider: None, links: Vec::new(), machine: None, model: None, effort: None, account: None, send_to: None, reasons: Default::default() };
+    let named = store.add_message(MessageKind::Assistant, "", None, Some(task("Revisar 1")), at()).unwrap().card.unwrap().id;
+    let bare = store.add_message(MessageKind::Assistant, "", None, Some(task("Revisar 2")), at()).unwrap().card.unwrap().id;
 
     let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{named}/start"), Some(json!({"session": "revisar"}))).await;
     assert_eq!((status, &card["state"], &card["session"]), (200, &json!("started"), &json!("revisar")), "{card}");
     let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{bare}/start"), None).await;
     assert_eq!((status, &card["state"], &card["session"]), (200, &json!("started"), &Value::Null), "cliente antigo inicia sem corpo: {card}");
-    let opened = store.add_message(MessageKind::Assistant, "", None, Some(task()), at()).unwrap().card.unwrap().id;
+    let opened = store.add_message(MessageKind::Assistant, "", None, Some(task("Revisar 3")), at()).unwrap().card.unwrap().id;
     let body = json!({"session": "pmedico", "opened": {"machine": "notebook", "provider": "claude", "account": "/h/.claude"}});
     let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{opened}/start"), Some(body)).await;
     assert_eq!((status, &card["opened"]["account"]), (200, &json!("/h/.claude")), "{card}");
-    let remote = store.add_message(MessageKind::Assistant, "", None, Some(task()), at()).unwrap().card.unwrap().id;
+    let remote = store.add_message(MessageKind::Assistant, "", None, Some(task("Revisar 4")), at()).unwrap().card.unwrap().id;
     let (status, card) = scene.call(Method::POST, &format!("/api/assistant/cards/{remote}/start"), Some(json!({"session": "notebook::pmedico"}))).await;
     assert_eq!((status, &card["session"]), (200, &json!("notebook::pmedico")), "aberta noutra máquina: {card}");
     scene.shutdown().await;
@@ -731,6 +732,57 @@ async fn assistant_settings_keep_what_the_put_left_out_and_overview_has_the_week
     scene.shutdown().await;
 }
 
+/// Ligar para o dono no urgente começa desligado, grava só como verdadeiro ou falso e fica quando o `PUT` não o traz.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_settings_keep_call_owner_urgent_and_refuse_a_non_bool() {
+    let scene = Scene::new().await;
+    let (_, body) = scene.call(Method::GET, "/api/assistant", None).await;
+    assert_eq!(body["settings"]["call_owner_urgent"], json!(false), "{body}");
+    let (status, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(json!({"call_owner_urgent": true}))).await;
+    assert_eq!((status, &saved["call_owner_urgent"]), (200, &json!(true)), "{saved}");
+    let (_, saved) = scene.call(Method::PUT, "/api/assistant/settings", Some(json!({"whatsapp_notify": true}))).await;
+    assert_eq!(saved["call_owner_urgent"], json!(true), "o PUT sem o campo não o desliga: {saved}");
+    let (status, refused) = scene.call(Method::PUT, "/api/assistant/settings", Some(json!({"call_owner_urgent": "sim"}))).await;
+    assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")), "{refused}");
+    let (_, body) = scene.call(Method::GET, "/api/assistant", None).await;
+    assert_eq!(body["settings"]["call_owner_urgent"], json!(true), "a recusa não grava");
+    scene.shutdown().await;
+}
+
+/// A tela do WhatsApp lê os números da semana e grava os vigiados de um número sem mexer no outro; o convidado não chega.
+/// O `number` do topo vale para os contatos: sem ele no contato, o servidor preenche; com outro, recusa.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_whatsapp_routes_keep_each_number_s_watched_contacts() {
+    let scene = Scene::new().await;
+    let ana = json!({"jid": "5511999990012@s.whatsapp.net", "name": "Ana", "mode": "reply"});
+    let (status, saved) = scene.call(Method::PUT, "/api/assistant/whatsapp/watched", Some(json!({"number": "agent", "contacts": [ana]}))).await;
+    assert_eq!(status, 200, "{saved}");
+    let mae = json!({"jid": "5511999990013@s.whatsapp.net", "name": "Mãe", "mode": "notify"});
+    let (_, saved) = scene.call(Method::PUT, "/api/assistant/whatsapp/watched", Some(json!({"number": "personal", "contacts": [mae]}))).await;
+    let numbers: Vec<(&Value, &Value)> = saved["watched_contacts"].as_array().unwrap().iter().map(|c| (&c["number"], &c["jid"])).collect();
+    assert_eq!(numbers, [(&json!("agent"), &ana["jid"]), (&json!("personal"), &mae["jid"])], "{saved}");
+    assert_eq!((&saved["requests_week"], &saved["text_decisions_week"], &saved["calls_week"]), (&json!(0), &json!(0), &json!(0)));
+    let reply = json!({"jid": "5511999990013@s.whatsapp.net", "name": "Mãe", "mode": "reply"});
+    let (status, refused) = scene.call(Method::PUT, "/api/assistant/whatsapp/watched", Some(json!({"number": "personal", "contacts": [reply]}))).await;
+    assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")), "o pessoal não responde");
+    let other = json!({"number": "agent", "jid": "5511999990013@s.whatsapp.net", "name": "Mãe", "mode": "notify"});
+    let (status, refused) = scene.call(Method::PUT, "/api/assistant/whatsapp/watched", Some(json!({"number": "personal", "contacts": [other]}))).await;
+    assert_eq!((status, code(&refused)), (400, &json!("assistant_invalid")), "contato de outro número não entra: {refused}");
+    let same = json!({"number": "personal", "jid": "5511999990013@s.whatsapp.net", "name": "Mãe", "mode": "draft"});
+    let (status, saved) = scene.call(Method::PUT, "/api/assistant/whatsapp/watched", Some(json!({"number": "personal", "contacts": [same]}))).await;
+    let personal: Vec<&Value> = saved["watched_contacts"].as_array().unwrap().iter().filter(|c| c["number"] == "personal").collect();
+    assert_eq!((status, personal.len(), &personal[0]["mode"]), (200, 1, &json!("draft")), "o contato como as telas mandam: {saved}");
+    let (status, read) = scene.call(Method::GET, "/api/assistant/whatsapp", None).await;
+    assert_eq!((status, &read["watched_contacts"]), (200, &saved["watched_contacts"]));
+    let (status, unignored) = scene.call(Method::POST, "/api/assistant/whatsapp/unignore", Some(json!({"jid": "5511999990077@s.whatsapp.net"}))).await;
+    assert_eq!((status, &unignored["ignored"]), (200, &json!([])));
+    for (method, path) in [(Method::GET, "/api/assistant/whatsapp"), (Method::PUT, "/api/assistant/whatsapp/watched")] {
+        let (status, body) = scene.send(method.clone(), path, Some(json!({"number": "agent", "contacts": []})), true).await;
+        assert_eq!((status, code(&body)), (403, &json!("assistant_owner_only")), "{method} {path}");
+    }
+    scene.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn assistant_routes_serve_and_change_pendings() {
     let scene = Scene::new().await;
@@ -752,7 +804,7 @@ async fn assistant_routes_serve_and_change_pendings() {
     let track = |key: &str| hangar_assistant::Track {
         key: key.into(), kind: hangar_api::assistant::PendingKind::Waiting, source: "slack".into(), who: None,
         title: format!("Assunto {key}"), why: "DM há 5 h".into(), quote: None, link: None, at: "2026-12-15T08:00:00Z".into(),
-        session: None, reply_card: None, task_card: None,
+        session: None, reply_card: None, task_card: None, urgent: false,
     };
     let (first, _) = store.track_pending(track("a"), at()).unwrap();
     let (second, _) = store.track_pending(track("b"), at()).unwrap();

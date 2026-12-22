@@ -29,6 +29,8 @@
     "2026-02-14-video-fora.md": "---\ntitulo: T video fora\ntipo: novo\nonde: todos\nvideo: https://hangar.dev.br.evil.com/v.mp4\nprevia: https://hangar.dev.br/assets/media/tutorials/v-preview.mp4\ncapa: https://hangar.dev.br/assets/media/tutorials/v.jpg\nduracao: 1:23\n---\n\nVídeo de fora.\n",
     "2026-02-15-app.md": "---\ntitulo: T app\ntipo: novo\nonde: todos\napp: 2\n---\n\nPrecisa do app novo.\n",
     "2026-02-16-app-ruim.md": "---\ntitulo: T app ruim\ntipo: novo\nonde: todos\napp: dois\n---\n\nIgnorada.\n",
+    "2026-02-17-requer.md": "---\ntitulo: T bancada\ntipo: novo\nonde: todos\nrequer: bancada\n---\n\nSó com a bancada.\n",
+    "2026-02-18-requer-ruim.md": "---\ntitulo: T requer\ntipo: novo\nonde: todos\nrequer: voo\n---\n\nIgnorada.\n",
     "README.md": "formato"
   },
   "notes": {
@@ -49,6 +51,8 @@
          "try_it": null, "animation": null},
         {"id": "2026-02-15-app", "title": "T app", "kind": "new", "text": "Precisa do app novo.", "platforms": "all",
          "try_it": null, "animation": null, "app": 2},
+        {"id": "2026-02-17-requer", "title": "T bancada", "kind": "new", "text": "Só com a bancada.", "platforms": "all",
+         "try_it": null, "animation": null, "requires": "bench"},
         {"id": "2026-02-04-melhor", "title": "T melhoria", "kind": "improvement", "text": "Corpo melhoria.", "platforms": "all",
          "try_it": null, "animation": null},
         {"id": "2026-02-08-linux-mac", "title": "T linux e mac", "kind": "improvement", "text": "Linux e Mac.", "platforms": "desktop",
@@ -77,6 +81,8 @@
          "try_it": null, "animation": null},
         {"id": "2026-02-15-app", "title": "T app", "kind": "new", "text": "Precisa do app novo.", "platforms": "all",
          "try_it": null, "animation": null, "app": 2},
+        {"id": "2026-02-17-requer", "title": "T bancada", "kind": "new", "text": "Só com a bancada.", "platforms": "all",
+         "try_it": null, "animation": null, "requires": "bench"},
         {"id": "2026-02-04-melhor", "title": "T melhoria", "kind": "improvement", "text": "Corpo melhoria.", "platforms": "all",
          "try_it": null, "animation": null},
         {"id": "2026-02-12-ancora-vazia", "title": "T ancora vazia", "kind": "improvement", "text": "Sem âncora.", "platforms": "desktop",

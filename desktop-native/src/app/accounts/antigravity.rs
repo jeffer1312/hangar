@@ -305,11 +305,21 @@ impl Hangar {
         if self.accounts.antigravity.as_ref().is_some_and(|f| f.busy || f.creating || f.cancelling) { return; }
         self.accounts.antigravity = None;
         self.load_accounts(false, cx);
-        self.root_focus.focus(window, cx);
+        // A resposta pode chegar com outra página aberta: o foco é de quem digita nela.
+        if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); }
         cx.notify();
     }
 
-    /// A página saiu com o painel aberto: a tentativa parada no servidor (um processo do agy esperando o código) fecha aqui.
+    /// Saída da página: o login e os Termos seguem no servidor (que os encerra sozinho em 10 min) e a volta relê onde
+    /// pararam; o código colado não espera a volta.
+    pub(super) fn agy_page_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(flow) = self.accounts.antigravity.as_mut() else { return };
+        flow.code.update(cx, |input, cx| input.set_value("", window, cx));
+        flow.has_code = false;
+    }
+
+    /// Troca de servidor com o painel aberto: a tentativa parada no servidor que sai (um processo do agy esperando o
+    /// código) fecha aqui.
     pub(super) fn agy_left(&mut self) {
         self.accounts.terms_after_login = false;
         self.agy_terms_close();
@@ -373,7 +383,8 @@ impl Hangar {
                         self.accounts.outcome = Some((tr("accounts_agy_connected").replace("{name}", &name), false));
                         self.load_accounts(true, cx);
                         self.recheck_new_chat_agy(true, cx);
-                        self.root_focus.focus(window, cx);
+                        // Concluído com Contas fechada: o resultado fica, o foco de onde a pessoa está também.
+                        if self.settings == Some(Page::Accounts) { self.root_focus.focus(window, cx); }
                     }
                     "falhou" => {
                         (flow.failed, flow.attempt, flow.sending, flow.sent, flow.task) =

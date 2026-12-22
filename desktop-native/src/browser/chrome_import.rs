@@ -91,7 +91,8 @@ fn browsers() -> Vec<Browser> {
         };
         let var_app = |id: &str, rel: &str| home.join(".var/app").join(id).join("config").join(rel);
         let b = |name, root, launch| Browser { name, page: CHROME_PAGE, root, launch };
-        vec![
+        let ardia = b("Ardia", ardia_profile_root(), ardia_launch(&home));
+        let mut list = vec![
             b("Chrome", cfg.join("google-chrome"), bin(&["google-chrome-stable", "google-chrome"])),
             b("Chrome", var_app("com.google.Chrome", "google-chrome"), flatpak("com.google.Chrome")),
             b("Chrome Beta", cfg.join("google-chrome-beta"), bin(&["google-chrome-beta"])),
@@ -103,8 +104,43 @@ fn browsers() -> Vec<Browser> {
             b("Chromium", var_app("org.chromium.Chromium", "chromium"), flatpak("org.chromium.Chromium")),
             b("Brave", cfg.join("BraveSoftware").join("Brave-Browser"), bin(&["brave", "brave-browser"])),
             b("Brave", var_app("com.brave.Browser", "BraveSoftware/Brave-Browser"), flatpak("com.brave.Browser")),
-        ]
+        ];
+        if crate::appearance::get().ardia_browser {
+            list.insert(0, ardia);
+        } else {
+            list.push(ardia);
+        }
+        list
     }
+}
+
+/// Pasta do perfil Chromium do Ardia no Linux (`$XDG_DATA_HOME/ardia-gpui/Chromium`).
+#[cfg(not(target_os = "windows"))]
+pub fn ardia_profile_root() -> PathBuf {
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from)
+        .unwrap_or_else(|| dirs_home().join(".local/share"));
+    data.join("ardia-gpui").join("Chromium")
+}
+
+/// Banco `Cookies` do perfil padrão do Ardia em disco, quando existe.
+#[cfg(target_os = "linux")]
+pub fn ardia_cookies_file() -> Option<PathBuf> {
+    let dir = ardia_profile_root().join("Default");
+    [dir.join("Cookies"), dir.join("Network").join("Cookies")].into_iter().find(|f| f.is_file())
+}
+
+/// Binário do navegador Ardia (nunca o CLI `~/.local/bin/ardia`).
+#[cfg(not(target_os = "windows"))]
+fn ardia_launch(home: &std::path::Path) -> Vec<std::ffi::OsString> {
+    [
+        PathBuf::from("/usr/bin/ardia"),
+        PathBuf::from("/usr/lib/ardia/ardia"),
+        home.join(".hangar/ardia/current/ardia"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())
+    .map(|p| vec![p.into_os_string()])
+    .unwrap_or_default()
 }
 
 fn dirs_home() -> PathBuf {
@@ -151,7 +187,7 @@ fn url_from_port(port: u16) -> Result<Option<String>, ImportError> {
 }
 
 /// Cookie do `Storage.getCookies` -> `CookieParam` do `Storage.setCookies`: só os campos que viajam.
-fn to_param(c: &Value) -> Value {
+pub(crate) fn to_param(c: &Value) -> Value {
     let secure = c["secure"].as_bool().unwrap_or(false);
     let path = c["path"].as_str().unwrap_or("/");
     let mut o = json!({
@@ -561,12 +597,17 @@ mod passwords {
         js
     }
 
-    /// Perfis a ler: o padrão e o "For Account", que às vezes tem as senhas de trabalho.
+    /// Perfis a ler: o padrão e o "For Account", no Chrome e no Ardia (Ardia primeiro quando o Beta está ligado).
     fn login_data_dbs() -> Vec<PathBuf> {
-        let base = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+        let chrome = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
             .unwrap_or_else(|| super::dirs_home().join(".config"))
             .join("google-chrome").join("Default");
-        ["Login Data", "Login Data For Account"].iter().map(|n| base.join(n)).filter(|p| p.exists()).collect()
+        let ardia = super::ardia_profile_root().join("Default");
+        let bases = if crate::appearance::get().ardia_browser { [ardia, chrome] } else { [chrome, ardia] };
+        bases.into_iter()
+            .flat_map(|base| ["Login Data", "Login Data For Account"].into_iter().map(move |n| base.join(n)))
+            .filter(|p| p.exists())
+            .collect()
     }
 
     /// O que o chaveiro entregou: as chaves candidatas e se faltou o programa que o lê.
@@ -895,5 +936,14 @@ mod tests {
         std::fs::write(dir.join("DevToolsActivePort"), "notaport\n/x\n").unwrap();
         assert!(endpoint_from_profile(&dir).is_none());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn browsers_list_includes_ardia_profile_root() {
+        let list = browsers();
+        let ardia = list.iter().find(|b| b.name == "Ardia").expect("Ardia deve constar em browsers()");
+        assert_eq!(ardia.root, ardia_profile_root());
+        assert!(ardia.root.ends_with("ardia-gpui/Chromium"));
     }
 }

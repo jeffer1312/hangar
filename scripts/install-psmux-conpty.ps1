@@ -5,6 +5,7 @@
 # Arquivo so em ASCII: o PowerShell 5.1 le sem BOM como cp1252.
 # Uso: powershell -ExecutionPolicy Bypass -File scripts/install-psmux-conpty.ps1
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'install-download.ps1')
 
 $release = if ($env:HANGAR_PSMUX_URL) { $env:HANGAR_PSMUX_URL } else { 'https://github.com/jeffer1312/hangar/releases/download/psmux-latest' }
 $destDir = Join-Path $HOME '.hangar\psmux'
@@ -23,10 +24,8 @@ function Sha-Do-Manifesto($texto) {
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $ProgressPreference = 'SilentlyContinue'
-try {
-    $bruto = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri "$release/psmux-latest.json").Content
-} catch { Write-Host "psmux: nao consegui ler a release em $release"; exit 1 }
-if ($bruto -is [byte[]]) { $bruto = [Text.Encoding]::UTF8.GetString($bruto) }
+try { $bruto = Get-DownloadText "$release/psmux-latest.json" 60 }
+catch { Write-Host "psmux: nao consegui ler a release em $release ($($_.Exception.Message))"; exit 1 }
 $sha = Sha-Do-Manifesto $bruto
 if (-not $sha) { Write-Host "psmux: $pacote nao esta no manifesto da release"; exit 1 }
 
@@ -39,8 +38,8 @@ if ($instalado) {
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
     try {
         $zip = Join-Path $tmp $pacote
-        try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -Uri "$release/$pacote" -OutFile $zip | Out-Null }
-        catch { Write-Host "psmux: download de $pacote falhou"; exit 1 }
+        try { Get-Download "$release/$pacote" $zip 600 }
+        catch { Write-Host "psmux: download de $pacote falhou ($($_.Exception.Message))"; exit 1 }
         if ((Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower() -ne $sha) {
             Write-Host "psmux: sha256 de $pacote nao confere com a release; nada foi instalado"; exit 1
         }

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
-use hangar_api::assistant::{EngineProvider, MessageKind, Round, RoundCall, RoundStatus, RoundTrigger};
+use hangar_api::assistant::{AgentMessage, EngineProvider, MessageKind, Round, RoundCall, RoundOrigin, RoundStatus, RoundTrigger};
 use hangar_assistant::prompt::{Context, is_morning, prompt};
 use hangar_assistant::{Dispatcher, Error, Host, HostFuture, RoundOutcome, Store, parse_stamp};
 use serde_json::{Value, json};
@@ -36,6 +36,7 @@ const DISMISSED_IN_PROMPT: usize = 30;
 /// Uma tentativa num motor.
 pub struct Attempt<'a> {
     pub engine: &'a Engine,
+    pub effort: Option<&'a str>,
     pub prompt: Prompt<'a>,
     pub mcp: &'a RoundMcp<'a>,
     /// Cada linha que o motor escreve, na ordem.
@@ -119,6 +120,7 @@ impl Cli {
         let turn = (!attempt.prompt.images.is_empty()).then(|| cli::Turn::new(attempt.prompt.images.to_vec(), attempt.prompt.text));
         let spec = Spec {
             model: attempt.engine.model.as_deref().unwrap_or(DEFAULT_CLAUDE_MODEL),
+            effort: attempt.effort,
             input: turn.as_ref().map_or(cli::Input::Text(attempt.prompt.text), cli::Input::Turn),
             workdir: attempt.mcp.dir,
             // A rodada usa a cota da conta e quem a segura é o teto de uso (`engine::candidates`); este freio só para a
@@ -160,7 +162,7 @@ impl Cli {
         let model = attempt.engine.model.clone().or_else(|| {
             crate::dictation::catalog::codex_configuration(&context.home).ok()?.get("model")?.as_str().map(str::to_owned)
         });
-        command.args(engine::codex::args(model.as_deref(), attempt.mcp.url, attempt.mcp.dir, &images));
+        command.args(engine::codex::args(model.as_deref(), attempt.effort, attempt.mcp.url, attempt.mcp.dir, &images));
         let mut environment = context.env.clone();
         crate::dictation::harness::codex_account_overrides(&mut command, st, &context, &mut environment).map_err(|code| start(codex_reason(code)))?;
         command.arg("-");
@@ -339,13 +341,36 @@ pub async fn run_round(
     since: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Result<Round, Error> {
+    run_round_from(st, executor, trigger, since, None, now).await
+}
+
+/// `run_round` atendendo também o lote de `origin`, que vai gravado na rodada e entra no pedido.
+///
+/// # Errors
+///
+/// Os mesmos de `run_round`.
+pub async fn run_round_from(
+    st: &Arc<AppState>,
+    executor: &dyn Executor,
+    trigger: RoundTrigger,
+    since: Option<DateTime<Utc>>,
+    origin: Option<RoundOrigin>,
+    now: DateTime<Utc>,
+) -> Result<Round, Error> {
     let clock = Instant::now();
     // O relógio pode ter voltado depois da última rodada.
     let since = since.map(|since| since.min(now));
     // Antes de abrir: um `stop_round` daqui em diante já para esta rodada.
     let stop = st.assistant.stop_signal();
-    let (store, round) = with_store(st, move |store| Ok((store.clone(), store.start_round(trigger, since, now)?))).await?;
+    let (store, round) = with_store(st, move |store| Ok((store.clone(), store.start_round_from(trigger, since, origin, now)?))).await?;
     let token = st.assistant.begin_round(&round.id, trigger);
+    // O lote vai no pedido: a rodada já começa tendo lido texto de terceiros.
+    if let Some(RoundOrigin::Whatsapp { messages }) = &round.origin
+        && !messages.is_empty()
+    {
+        st.assistant.mark_third_party_read(&round.id);
+        st.assistant.attach_whatsapp(&round.id, messages.clone());
+    }
     // A lista avisa que a rodada começou (`ListEvent::running`).
     st.assistant.mark_changed();
     let _grant = EndRound { assistant: &st.assistant, round_id: &round.id };
@@ -387,7 +412,11 @@ pub async fn run_round(
             call
         })
         .collect();
-    let recorded = RoundOutcome { actions: std::mem::take(&mut writes.actions), cost_usd: cost.into_inner().unwrap_or_else(PoisonError::into_inner) };
+    let recorded = RoundOutcome {
+        actions: std::mem::take(&mut writes.actions),
+        cost_usd: cost.into_inner().unwrap_or_else(PoisonError::into_inner),
+        stopped,
+    };
     let round_id = round.id.clone();
     let finished = blocking(move || {
         let note = match quiet.map(|quiet| (store.round_wrote(&round_id), quiet)) {
@@ -422,6 +451,7 @@ pub async fn run_round(
             Ok(sender) => sender.assistant(&st.current_server_id(), id, text),
             Err(code) => tracing::warn!(code, "push do Assistente sem configuração"),
         }
+        drop(super::zap::forward_post(st, id, text));
     }
     finished
 }
@@ -474,10 +504,10 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         };
         Ok((store.settings()?, messages, pending, left_out, store.open_cards()?, store.last_summary()?, store.tracked_pendings(now)?,
             store.dismissed_pendings(DISMISSED_IN_PROMPT)?, store.never_suggest_titles(DISMISSED_IN_PROMPT)?,
-            store.later_suggest_titles(DISMISSED_IN_PROMPT)?))
+            store.later_suggest_titles(DISMISSED_IN_PROMPT)?, store.journal_index(hangar_assistant::JOURNAL_INDEX_MAX)?))
     });
     let (read, machine, rows) = tokio::join!(read, executor.machine(), executor.quotas(false));
-    let (settings, messages, names, left_out, cards, last_summary, pendings, dismissed, never_suggest, later_suggest) = match read {
+    let (settings, messages, names, left_out, cards, last_summary, pendings, dismissed, never_suggest, later_suggest, journal) = match read {
         Ok(read) => read,
         Err(error) => {
             tracing::warn!(code = error.code, detail = ?error.detail, round = %round.id, "contexto da rodada do Assistente ilegível");
@@ -540,6 +570,8 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         never_suggest: &never_suggest,
         later_suggest: &later_suggest,
         slack: &slack,
+        journal: &journal,
+        origin: round.origin.as_ref(),
     });
     let dir = match tempfile::Builder::new().prefix("hangar-assistant-").tempdir() {
         Ok(dir) => dir,
@@ -598,7 +630,12 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
                 *total = Some(total.unwrap_or_default() + spent);
             }
         };
-        let result = executor.run(Attempt { engine: &current, prompt, mcp: &mcp, on_line: &on_line, stop: stop.clone() }).await;
+        // Desde antes da primeira chamada ao MCP: o motor que carrega dado do dono sem o servidor ver já o leu, e a
+        // resposta a outra pessoa vira cartão.
+        if engine::carries_owner_data(provider) {
+            st.assistant.mark_owner_data_read(&round.id);
+        }
+        let result = executor.run(Attempt { engine: &current, effort: settings.effort.as_deref(), prompt, mcp: &mcp, on_line: &on_line, stop: stop.clone() }).await;
         st.assistant.set_cards_only(&round.id, false);
         let hit_limit = match classify(provider, result) {
             Outcome::Limited => true,
@@ -789,8 +826,13 @@ impl Host for ServerHost {
         local_zone()
     }
 
-    fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>) -> HostFuture<'_, Result<Round, Error>> {
-        Box::pin(async move { run_round(&self.st, &self.executor, trigger, since, self.now()).await })
+    fn run_round(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>, origin: Option<RoundOrigin>) -> HostFuture<'_, Result<Round, Error>> {
+        Box::pin(async move { run_round_from(&self.st, &self.executor, trigger, since, origin, self.now()).await })
+    }
+
+    fn refuse_messages(&self, messages: Vec<AgentMessage>) {
+        let seqs: Vec<i64> = messages.iter().map(|message| message.seq).collect();
+        tracing::warn!(code = "assistant_messages_refused", ?seqs, "Assistente desligado: mensagens do WhatsApp do agente sem rodada");
     }
 }
 
@@ -824,6 +866,34 @@ async fn wake_snoozed(st: Arc<AppState>, store: Arc<Store>) {
     }
 }
 
+/// Cartões de ação vencem no prazo mesmo sem nova interação ou rodada: acorda no próximo `expires_at` e avisa as telas.
+async fn wake_due_cards(st: Arc<AppState>, store: Arc<Store>) {
+    let mut changed = st.assistant.changed();
+    loop {
+        let read = store.clone();
+        let wait = match blocking(move || read.next_card_expiry()).await {
+            Ok(next) => next.map_or(SNOOZE_WAIT_MAX, |at| (at - Utc::now()).to_std().unwrap_or_default().min(SNOOZE_WAIT_MAX)),
+            Err(error) => {
+                tracing::warn!(code = "assistant_card_expiry_wake_failed", detail = ?error.detail, "próximo vencimento de cartão ilegível; tenta de novo depois");
+                SNOOZE_RETRY
+            }
+        };
+        tokio::select! {
+            () = tokio::time::sleep(wait) => {}
+            _ = changed.changed() => continue,
+        }
+        let expire = store.clone();
+        match blocking(move || expire.expire_due_cards(Utc::now())).await {
+            Ok(expired) if expired > 0 => st.assistant.mark_changed(),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(code = "assistant_card_expiry_wake_failed", detail = ?error.detail, "cartões vencidos não foram encerrados");
+                tokio::time::sleep(SNOOZE_RETRY).await;
+            }
+        }
+    }
+}
+
 /// Espera entre as tentativas de abrir o banco na subida: começa em 5 s e dobra até 5 min.
 const OPEN_RETRY_FIRST: Duration = Duration::from_secs(5);
 const OPEN_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
@@ -845,9 +915,20 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             }
         };
         tokio::spawn(wake_snoozed(st.clone(), store.clone()));
-        let host = Arc::new(ServerHost { st: st.clone(), executor: Cli { st: st.clone() } });
+        tokio::spawn(wake_due_cards(st.clone(), store.clone()));
+        let bridge = super::zap::ZapBridge::new(Arc::new(super::zap::ServerNotice { st: Arc::downgrade(&st) }), hangar_zap::real_pause());
+        bridge.set_desk(Arc::new(super::zap::ServerDesk { st: Arc::downgrade(&st) }));
+        bridge.set_asks(Arc::new(super::zap::ServerAsks { st: Arc::downgrade(&st) }));
+        bridge.set_ledger(Arc::new(super::zap::ServerLedger { st: Arc::downgrade(&st) }));
+        st.assistant.set_zap(&bridge);
+        let host = Arc::new(super::zap::WithZap { inner: ServerHost { st: st.clone(), executor: Cli { st: st.clone() } }, bridge: bridge.clone() });
+        // Pedido entregue esperando desfecho segura a atualização automática do zap; fraco, para o zap guardado no
+        // estado não prender a ponte.
+        let weak = Arc::downgrade(&bridge);
+        crate::zap_update::manager(&st).add_in_use(Arc::new(move || weak.upgrade().is_some_and(|bridge| bridge.in_use())));
         let (handle, dispatcher) = Dispatcher::new(store, host);
-        let _ = st.assistant.dispatch.set(handle);
+        let _ = st.assistant.dispatch.set(handle.clone());
+        tokio::spawn(super::zap::supervise(st.clone(), bridge, handle));
         dispatcher.run().await;
     })
 }

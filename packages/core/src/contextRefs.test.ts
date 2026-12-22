@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import fixtures from './contextRefs.fixtures.json';
 import {
-  ELEMENT_NOTE, QUOTE_NOTE, buildQuoteRef, composeWithContextRefs, contextRefLabel, contextRefsPlainText,
-  hasContextRefs, locateInMarkdown, locateQuote, parseContextRefs, quoteAffixesInMarkdown, quoteAffixes, quoteTooLong, serializeContextRef,
-  splitContextRefs, withContextRefComment, type ContextRef, type QuoteRef,
+  ELEMENT_NOTE, QUOTE_NOTE, SESSION_NOTE, buildQuoteRef, composeWithContextRefs, contextRefLabel, contextRefsPlainText,
+  hasContextRefs, locateInMarkdown, locateQuote, parseContextRefs, quoteAffixesInMarkdown, quoteAffixes, quoteTooLong, refsForMessage, serializeContextRef,
+  splitContextRefs, withContextRefComment, type ContextRef, type QuoteRef, type SessionRef,
 } from './contextRefs';
 import { parseContextRefs as parsePluginContextRefs } from '../../../plugins/hangar/hooks/contextRefs';
 
@@ -13,6 +13,7 @@ describe('contextRefs: casos compartilhados', () => {
   it('as notas são as do contrato', () => {
     expect(QUOTE_NOTE).toBe(fixtures.quoteNote);
     expect(ELEMENT_NOTE).toBe(fixtures.elementNote);
+    expect(SESSION_NOTE).toBe(fixtures.sessionNote);
   });
 
   for (const c of fixtures.serialize) {
@@ -157,5 +158,12 @@ describe('trecho desenhado na fonte Markdown', () => {
     expect(locateInMarkdown('linha um\nlinha dois', 'um linha')).not.toBeNull();
     expect(quoteAffixesInMarkdown(src, 'não existe')).toEqual({ before: '', after: '' });
     expect(locateInMarkdown(src, '  ')).toBeNull();
+  });
+
+  it('refsForMessage filtra menções de sessão removidas pelo token completo no envio', () => {
+    const api: SessionRef = { kind: 'session', target: 'api', name: 'api', machine: 'm1', machineLabel: 'M1', token: '@api', comment: '' };
+    const api2: SessionRef = { kind: 'session', target: 'api2', name: 'api2', machine: 'm1', machineLabel: 'M1', token: '@api2', comment: '' };
+    expect(refsForMessage([api, api2], 'checa @api2 agora')).toEqual([api2]);
+    expect(refsForMessage([api, api2], '/status @api2')).toEqual([]);
   });
 });

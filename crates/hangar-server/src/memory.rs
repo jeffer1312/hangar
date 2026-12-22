@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::mcp::identity;
 use crate::routes::AppState;
+mod forget;
 mod place;
 mod places;
 mod shared;
@@ -68,6 +69,8 @@ pub(crate) fn router(st: Arc<AppState>) -> Router {
         )
         .route(replication::LINK, axum::routing::post(replication::link))
         .route(shared::PATH, axum::routing::post(shared::receive_route))
+        .route(forget::OWNER, axum::routing::post(forget::owner_route))
+        .route(forget::PEER, axum::routing::post(forget::peer_route))
         .route("/api/memory/config", get(config).put(config))
         .route("/api/memory/claude/sources", get(claude_sources_global))
         .route(

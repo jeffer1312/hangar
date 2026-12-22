@@ -115,7 +115,7 @@ impl ReplyCache {
                     Some(ev) => (
                         ev.text.as_deref().map(|t| plain_text(t).chars().take(MAX_CHARS).collect()),
                         ev.ts.filter(|&ts| ts != 0.0).or(row.last_activity),
-                        !answered && ev.text.as_deref().is_some_and(awaits_reply),
+                        !answered && ev.text.as_deref().is_some_and(|t| !hangar_delegation::coord_marker::is_coord_only_reply(t) && awaits_reply(t)),
                     ),
                     None => (None, None, false),
                 };

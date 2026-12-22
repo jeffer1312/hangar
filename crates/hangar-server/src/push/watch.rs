@@ -38,6 +38,71 @@ fn turns() -> &'static broadcast::Sender<TurnEvent> {
 /// 256 perde as mais velhas (`Lagged`).
 pub fn subscribe() -> broadcast::Receiver<TurnEvent> { turns().subscribe() }
 
+const SUPPRESS_DEAD_TTL: Duration = Duration::from_secs(120);
+const SUPPRESS_FINISHED_MAX_AGE_SECS: f64 = 24.0 * 3600.0;
+
+/// `(closing_in_flight, Instant, sid)`: enquanto `close_session` roda, a marca fica mesmo com a sessão viva;
+/// depois, só uma vida diferente com o mesmo nome (outro `sid`) a descarta: a lista atrasada ainda mostra a
+/// vida fechada e não pode liberar o "Caiu" dela.
+fn suppressed_dead() -> &'static Mutex<HashMap<String, (bool, std::time::Instant, Option<String>)>> {
+    static MAP: OnceLock<Mutex<HashMap<String, (bool, std::time::Instant, Option<String>)>>> = OnceLock::new();
+    MAP.get_or_init(Mutex::default)
+}
+
+/// Instante (`wall_now`) em que a sessão recebeu `Notice::Scheduled`; suprime "Terminou" da série
+/// iniciada antes desse instante (mesmo que o turno leve horas), e libera assim que começar uma série nova.
+fn suppressed_finished() -> &'static Mutex<HashMap<String, f64>> {
+    static MAP: OnceLock<Mutex<HashMap<String, f64>>> = OnceLock::new();
+    MAP.get_or_init(Mutex::default)
+}
+
+/// Sessão encerrada de propósito pelo servidor (ex.: tarefa agendada oculta silenciosa) não gera push "Caiu".
+/// Expira após `SUPPRESS_DEAD_TTL` para nunca engolir quedas futuras de outra execução com o mesmo nome.
+pub(crate) fn suppress_dead(name: &str, sid: Option<String>) {
+    let mut map = suppressed_dead().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, (_, at, _)| at.elapsed() < SUPPRESS_DEAD_TTL);
+    map.insert(name.to_owned(), (true, std::time::Instant::now(), sid));
+}
+
+/// Sinaliza que `close_session` concluiu; a marca segue ativa até o `Notice::Dead` ser consumido ou
+/// outra vida com o mesmo nome aparecer viva em `sweep_once`.
+pub(crate) fn finish_suppressed_dead(name: &str) {
+    let mut map = suppressed_dead().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((in_flight, at, _)) = map.get_mut(name) {
+        *in_flight = false;
+        *at = std::time::Instant::now();
+    }
+}
+
+/// Cancela a supressão quando o fechamento automático falha.
+pub(crate) fn clear_suppressed_dead(name: &str) {
+    suppressed_dead().lock().unwrap_or_else(|e| e.into_inner()).remove(name);
+}
+
+fn take_suppressed_dead(name: &str) -> bool {
+    let mut map = suppressed_dead().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, (_, at, _)| at.elapsed() < SUPPRESS_DEAD_TTL);
+    map.remove(name).is_some()
+}
+
+/// Sessão já notificada como tarefa agendada oculta (`Notice::Scheduled`) não envia "Terminou" duplicado no mesmo turno.
+pub(crate) fn suppress_finished(name: &str) {
+    let now = crate::state::monitor::wall_now();
+    let mut map = suppressed_finished().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, at| now - *at < SUPPRESS_FINISHED_MAX_AGE_SECS);
+    map.insert(name.to_owned(), now);
+}
+
+/// `true` quando o aviso `Scheduled` aconteceu durante ou após o início desta série (`started`),
+/// consumindo a marca; se a série atual começou depois do aviso, descarta a marca antiga e devolve `false`.
+pub(super) fn take_suppressed_finished(name: &str, started: f64) -> bool {
+    let mut map = suppressed_finished().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(marked_at) = map.remove(name) else {
+        return false;
+    };
+    marked_at >= started
+}
+
 /// Uma linha da varredura: (nome, chave, travada, limite com o horário de volta).
 pub type SweepRow = (String, Option<String>, bool, Option<Option<String>>);
 
@@ -49,6 +114,9 @@ pub struct Memory {
     #[serde(default)] pub last_idle: BTreeMap<String, f64>,
     #[serde(default)] pub stalled: BTreeSet<String>,
     #[serde(default)] pub limited: BTreeSet<String>,
+    /// Sessões com push de término suprimido por resposta `[coord-interno]`: na próxima entrega final
+    /// real, libera o piso `finish_min_seconds` mesmo após `SERIES_GAP` ou reinício do servidor.
+    #[serde(default)] pub coord_suppressed: BTreeSet<String>,
     /// Vivas na varredura anterior desta execução: nome → chave da conversa. Fica fora do disco: quem
     /// não voltou depois do reinício (reboot, restauração em curso) não vira "caiu" em massa.
     #[serde(skip)] pub seen: BTreeMap<String, Option<String>>,
@@ -80,7 +148,11 @@ impl Memory {
     }
 
     /// A sessão morreu: a série dela acaba.
-    pub fn forget(&mut self, sid: &str) { self.started.remove(sid); self.last_idle.remove(sid); }
+    pub fn forget(&mut self, sid: &str) {
+        self.started.remove(sid);
+        self.last_idle.remove(sid);
+        self.coord_suppressed.remove(sid);
+    }
 
     /// Uma varredura da lista: o que avisar (nome, aviso) e o que liberar.
     pub fn sweep(&mut self, rows: &[SweepRow], notify_dead: bool) -> Vec<(String, Notice)> {
@@ -272,7 +344,9 @@ pub fn undelivered(claude: &Path, name: &str) -> bool {
 /// de `list::reply::orq_groups`.
 pub fn awaits_choice(row: &hangar_api::session::SessionRow, scanned: Option<Option<&str>>, orq: &[String]) -> bool {
     match scanned {
-        Some(reply) => reply.is_some_and(hangar_api::lettered::awaits_reply) && crate::list::reply::may_await(row, orq),
+        Some(reply) => reply.is_some_and(|text| {
+            !hangar_delegation::coord_marker::is_coord_only_reply(text) && hangar_api::lettered::awaits_reply(text)
+        }) && crate::list::reply::may_await(row, orq),
         None => row.awaiting_reply,
     }
 }
@@ -422,11 +496,31 @@ impl Watch {
                 _ => tracing::warn!(code = "push_finished_scan_failed", "terminou: transcript ilegível; aviso sai mesmo assim"),
             }
         }
+        // Resposta interna ou boletim de andamento (`[coord-interno]` / `[coord-update]`): suprime ANTES de
+        // consumir a série, para que o turno final posterior não caia no tempo mínimo nem perca a série.
+        // Com `scanned`, uma resposta anterior a um novo pedido (`answered == true`) não pertence ao turno atual.
+        let settled_reply = if scanned {
+            reply.as_deref().filter(|_| !answered)
+        } else {
+            row.as_ref().and_then(|r| r.last_reply.as_deref())
+        };
+        if crate::coordination_beta::enabled(&self.st)
+            && settled_reply.is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)
         {
+            {
+                let mut m = self.memory.lock().unwrap_or_else(|e| e.into_inner());
+                if m.started.get(&sid) != Some(&started) { return; }
+                m.coord_suppressed.insert(sid.clone());
+            }
+            self.persist();
+            return;
+        }
+        let bypass_min = {
             let mut m = self.memory.lock().unwrap_or_else(|e| e.into_inner());
             if m.started.get(&sid) != Some(&started) { return; }
             m.started.remove(&sid);
-        }
+            m.coord_suppressed.remove(&sid)
+        };
         self.persist();
         let Some(row) = row else {
             tracing::warn!(code = "push_finished_row_missing", "terminou: sessão fora da lista; aviso não saiu");
@@ -444,12 +538,21 @@ impl Watch {
             Ok(values) => values,
             Err(code) => {source.failure(&sid, &code); return;}
         };
-        let allowed = finished::permitted(&enabled, &minimum, idle_ts - started);
+        let allowed = match finished::permitted(&enabled, &minimum, idle_ts - started) {
+            Ok(true) => Ok(true),
+            Ok(false) if bypass_min => finished::permitted(&enabled, &serde_json::json!(0), idle_ts - started),
+            other => other,
+        };
         crate::orchestration::codec::discard(enabled);
         crate::orchestration::codec::discard(minimum);
         match allowed {
             Ok(true) => {}, Ok(false) => return,
             Err(code) => {source.failure(&sid, code); return;}
+        }
+        if self.st.scheduled_tasks.is_silencing_finished(&row.name)
+            || take_suppressed_finished(&row.name, started)
+        {
+            return;
         }
         self.sender.notify(&row.name, Notice::Finished(summary(reply.as_deref())));
     }
@@ -536,7 +639,21 @@ impl Watch {
         let notices = self.memory.lock().unwrap_or_else(|e| e.into_inner()).sweep(&rows, s.notify_dead);
         self.persist();
         for (name, reset) in resume_candidates(&rows, &notices, first) { self.auto_resume(s, &name, &reset, armed); }
-        for (name, notice) in notices { self.sender.notify(&name, notice); }
+        for (name, notice) in notices {
+            if matches!(notice, Notice::Dead) && take_suppressed_dead(&name) {
+                continue;
+            }
+            self.sender.notify(&name, notice);
+        }
+        // Só uma vida com outro `sid` conhecido descarta a marca; sem identidade, ela fica até o aviso ou o TTL.
+        suppressed_dead()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|name, (in_flight, at, sid)| {
+                at.elapsed() < SUPPRESS_DEAD_TTL
+                    && (*in_flight
+                        || !rows.iter().any(|r| r.0 == *name && sid.is_some() && r.1.is_some() && r.1 != *sid))
+            });
         let limited = self.memory.lock().unwrap_or_else(|e| e.into_inner()).limited.clone();
         armed.retain(|n| limited.contains(n));
         true

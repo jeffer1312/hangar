@@ -8,6 +8,7 @@
 param([switch]$Forcar, [switch]$Licenses)
 $ErrorActionPreference = 'Stop'
 $raiz = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'install-download.ps1')
 
 $release = if ($env:HANGAR_NATIVE_UPDATE_URL) { $env:HANGAR_NATIVE_UPDATE_URL } else { 'https://github.com/jeffer1312/hangar/releases/download/native-latest' }
 $marcaDir = Join-Path $HOME '.hangar\native'
@@ -86,10 +87,8 @@ $ProgressPreference = 'SilentlyContinue'
 $tmp = Join-Path $env:TEMP ('hangar-native.' + [IO.Path]::GetRandomFileName())
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 try {
-    try {
-        $bruto = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -Uri "$release/native-latest.json").Content
-    } catch { Write-Host "app nativo: nao consegui ler a release em $release"; exit 1 }
-    if ($bruto -is [byte[]]) { $bruto = [Text.Encoding]::UTF8.GetString($bruto) }
+    try { $bruto = Get-DownloadText "$release/native-latest.json" 60 }
+    catch { Write-Host "app nativo: nao consegui ler a release em $release ($($_.Exception.Message))"; exit 1 }
     $versao = Versao-De $bruto
     $instalada = if (Test-Path $marca) { Versao-De ([IO.File]::ReadAllText($marca)) } else { '' }
     if (-not $Forcar -and (Test-Path $app) -and $versao -and $instalada -eq $versao) {
@@ -107,8 +106,8 @@ try {
     }
     $sha = $Matches[1]
     $zip = Join-Path $tmp $pacote
-    try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -Uri "$release/$pacote" -OutFile $zip | Out-Null }
-    catch { Write-Host "app nativo: download de $pacote falhou"; exit 1 }
+    try { Get-Download "$release/$pacote" $zip 900 }
+    catch { Write-Host "app nativo: download de $pacote falhou ($($_.Exception.Message))"; exit 1 }
     $lido = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower()
     if ($lido -ne $sha) { Write-Host "app nativo: sha256 de $pacote nao confere com a release; nada foi instalado"; exit 1 }
 
