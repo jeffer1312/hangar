@@ -238,7 +238,7 @@ fn close_named(home: &Path, name: &str, until: f64) -> io::Result<bool> {
     })
 }
 
-fn sid_of(row: &SessionRow) -> Option<String> { row.jsonl.as_deref().filter(|j| !j.is_empty()).map(crate::locate::session_key) }
+pub(crate) fn sid_of(row: &SessionRow) -> Option<String> { row.jsonl.as_deref().filter(|j| !j.is_empty()).map(crate::locate::session_key) }
 
 /// Põe a pendência na linha: quem espera o dono fica marcado, com o pedido no lugar da última resposta. A linha que
 /// trabalha leva só o pedido, que o app mostra na conversa.

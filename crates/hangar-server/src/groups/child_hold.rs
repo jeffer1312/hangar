@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use super::link_return::{self, Sent};
 use super::link_state::blocking;
 use crate::mods::state::random_hex;
-use crate::owner_ask::waits_owner;
+use crate::owner_ask::{settle_ask, sid_of, waits_owner};
 use crate::routes::AppState;
 use crate::session_write::message_source::MessageContext;
 
@@ -38,6 +38,9 @@ struct Held {
     text: String,
     /// Retorno automático, e não recado que a filha mandou.
     automatic: bool,
+    /// Conversa da mãe quando o recado chegou: acha a que mudou de nome fora do Hangar.
+    #[serde(default)]
+    conversation: Option<String>,
     /// Saindo agora: não dá mais para cancelar.
     #[serde(skip)]
     leaving: bool,
@@ -114,10 +117,10 @@ fn park(dir: &Path, parent: &str, held: Held, waits: bool) -> io::Result<Option<
 /// Guarda o recado da filha quando a mãe espera o dono: a resposta do envio e o id dele. `None` = entregue pelo caminho comum.
 pub(crate) async fn hold(st: &AppState, parent: &str, text: &str, automatic: bool) -> Option<((StatusCode, Value), String)> {
     let sender = sender(text)?;
-    let waits = match tokio::time::timeout(crate::locate::LOCATE_TIMEOUT, st.list.find_row(parent)).await {
+    let (waits, conversation) = match tokio::time::timeout(crate::locate::LOCATE_TIMEOUT, st.list.find_row(parent)).await {
         // Fora da lista: quem recusa ou encaminha é o caminho comum.
         Ok(Ok(None)) => return None,
-        Ok(Ok(Some(row))) => waits_owner(&row),
+        Ok(Ok(Some(row))) => (waits_owner(&row), sid_of(&row)),
         Ok(Err(_)) | Err(_) => {
             if from_child(st, parent, text, sender).await {
                 failed(st, parent, "child_hold_row_unknown", "lista indisponível; o recado da filha entrou sem esperar o dono", "");
@@ -136,7 +139,7 @@ pub(crate) async fn hold(st: &AppState, parent: &str, text: &str, automatic: boo
         }
     }
     if !from_child(st, parent, text, sender).await { return None; }
-    let held = Held { id: random_hex(16), text: text.to_owned(), automatic, leaving: false };
+    let held = Held { id: random_hex(16), text: text.to_owned(), automatic, conversation, leaving: false };
     match blocking(move || park(&dir, &name, held, waits)).await {
         Ok(id) => id.map(|id| ((StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false, "held": true})), id)),
         Err(error) => { lost(&error); None }
@@ -161,19 +164,27 @@ fn set_leaving(dir: &Path, id: &str, leaving: bool) -> io::Result<bool> {
     })
 }
 
-/// Tira o recado que perdeu o sentido antes de entrar. `Ok(false)` = não está guardado; `Err("busy")` = está entrando agora, ou o
-/// arquivo não gravou: quem cancela tenta de novo.
+/// Tira o recado que perdeu o sentido antes de entrar. `Ok(false)` = não está guardado, ou o arquivo não se lê e o recado pode
+/// estar na fila da sessão; `Err("busy")` = está entrando agora, ou o arquivo não gravou: quem cancela tenta de novo.
 pub(crate) async fn cancel(st: &AppState, parent: &str, id: &str) -> Result<bool, &'static str> {
     let (dir, id) = (st.hangar_dir.clone(), id.to_owned());
     let done = blocking(move || {
-        if take(&dir, &id, true)? { return Ok(Ok(true)); }
+        if let Err(error) = read(&dir) { return Ok(Err(error)); }
+        if take(&dir, &id, true)? { return Ok(Ok(Ok(true))); }
         let leaving = with_store(&dir, |store| Ok(store.values().flatten().any(|item| item.id == id)))?;
-        Ok(if leaving { Err("busy") } else { Ok(false) })
+        Ok(Ok(if leaving { Err("busy") } else { Ok(false) }))
     }).await;
-    done.unwrap_or_else(|error| {
-        failed(st, parent, "child_hold_store_failed", "recado de filha já resolvido segue guardado", &kind(&error));
-        Err("busy")
-    })
+    match done {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(error)) => {
+            failed(st, parent, "child_hold_unreadable", "child-holds.json ilegível; o recado a cancelar foi procurado só na fila", &kind(&error));
+            Ok(false)
+        }
+        Err(error) => {
+            failed(st, parent, "child_hold_store_failed", "recado de filha já resolvido segue guardado", &kind(&error));
+            Err("busy")
+        }
+    }
 }
 
 /// A mãe fechou de vez. A que mudou de máquina também fecha aqui, e os recados seguem atrás dela.
@@ -181,6 +192,14 @@ pub(crate) fn forget(st: &AppState, parent: &str) {
     if moved_to(st, parent).is_some() { return; }
     let (dir, name, diag) = (st.hangar_dir.clone(), parent.to_owned(), st.diag.clone());
     tokio::task::spawn_blocking(move || drop_all(&dir, &name, &diag, "child_hold_parent_closed"));
+}
+
+/// Sessão nova com o nome: não recebe o que era da antiga.
+pub(crate) async fn reused(st: &AppState, name: &str) {
+    let (dir, owned, diag) = (st.hangar_dir.clone(), name.to_owned(), st.diag.clone());
+    if tokio::task::spawn_blocking(move || drop_all(&dir, &owned, &diag, "child_hold_name_reused")).await.is_err() {
+        failed(st, name, "child_hold_store_failed", "recados guardados da sessão antiga podem entrar na nova", "");
+    }
 }
 
 fn drop_all(dir: &Path, parent: &str, diag: &crate::diag::DiagClient, code: &'static str) {
@@ -196,11 +215,18 @@ fn drop_all(dir: &Path, parent: &str, diag: &crate::diag::DiagClient, code: &'st
 
 fn moved_to(st: &AppState, parent: &str) -> Option<String> { st.state.runtime.get()?.moved_to(parent) }
 
+fn rename(dir: &Path, old: &str, new: &str) -> io::Result<bool> {
+    update(dir, |store| {
+        let held = store.remove(old)?;
+        store.entry(new.to_owned()).or_default().extend(held);
+        Some(())
+    }).map(|done| done.is_some())
+}
+
 pub(crate) fn renamed(st: &AppState, old: &str, new: &str) {
     let (dir, old, new, diag) = (st.hangar_dir.clone(), old.to_owned(), new.to_owned(), st.diag.clone());
     tokio::task::spawn_blocking(move || {
-        let done = update(&dir, |store| { let held = store.remove(&old)?; store.entry(new.clone()).or_default().extend(held); Some(()) });
-        if done.is_err() { diag.report(EVENT, &new, "child_hold_store_failed", "recados guardados não seguiram o nome novo da sessão"); }
+        if rename(&dir, &old, &new).is_err() { diag.report(EVENT, &new, "child_hold_store_failed", "recados guardados não seguiram o nome novo da sessão"); }
     });
 }
 
@@ -236,6 +262,17 @@ fn step(row: Option<&SessionRow>, doubt: Duration) -> Step {
     }
 }
 
+/// O nome novo da mãe que saiu da lista com o antigo: a mesma conversa noutra linha.
+fn follow(rows: &[SessionRow], held: &[Held]) -> Option<String> {
+    let conversation = held.iter().rev().find_map(|item| item.conversation.as_deref())?;
+    rows.iter().find(|row| sid_of(row).as_deref() == Some(conversation)).map(|row| row.name.clone())
+}
+
+/// Caída, com o Reabrir à espera do dono: fora da lista, mas não acabou.
+fn fallen(st: &AppState, parent: &str) -> bool {
+    st.list.env().dirs.as_ref().is_some_and(|dirs| crate::session_open::fallen::get(&dirs.home, parent).is_some())
+}
+
 fn unread(row: &SessionRow) -> bool { row.state == "idle" && row.last_reply_at.is_none() }
 
 #[derive(Default)]
@@ -244,7 +281,7 @@ struct Releaser {
     sent: HashSet<String>,
     /// Desde quando a mãe está fora da lista (`true`) ou sem última resposta lida.
     doubt: HashMap<String, (Instant, bool)>,
-    /// Recusas de cada recado que ainda espera.
+    /// Recusas de cada recado que já tentou entrar e ainda espera.
     refused: HashMap<String, u32>,
     retry_at: HashMap<String, Instant>,
 }
@@ -282,6 +319,16 @@ impl Releaser {
             let row = rows.iter().find(|row| row.name == parent);
             let to = match row { Some(_) => None, None => moved_to(st, &parent) };
             if to.is_none() {
+                if row.is_none() {
+                    if let Some(name) = follow(&rows, &held) {
+                        let (dir, old) = (st.hangar_dir.clone(), parent.clone());
+                        if let Err(error) = blocking(move || rename(&dir, &old, &name)).await {
+                            failed(st, &parent, "child_hold_store_failed", "recados guardados não seguiram o nome novo da sessão", &kind(&error));
+                        }
+                        continue;
+                    }
+                    if fallen(st, &parent) { self.doubt.remove(&parent); continue; }
+                }
                 let doubt = if row.is_none_or(unread) {
                     let since = self.doubt.entry(parent.clone()).or_insert((now, row.is_none()));
                     if since.1 != row.is_none() { *since = (now, row.is_none()); }
@@ -292,7 +339,13 @@ impl Releaser {
                 };
                 match step(row, doubt) {
                     Step::Deliver => {}
-                    Step::Wait => continue,
+                    Step::Wait => {
+                        // Respondido pelo terminal, o pedido só se fecharia quando a sessão parasse.
+                        if let Some(row) = row.filter(|row| row.state != "idle" && row.owner_ask.is_some()) && !settle_ask(st, row).await {
+                            self.retry_at.insert(parent, now + BACKOFF);
+                        }
+                        continue;
+                    }
                     Step::Gone => {
                         let (dir, name, diag) = (st.hangar_dir.clone(), parent, st.diag.clone());
                         let _ = tokio::task::spawn_blocking(move || drop_all(&dir, &name, &diag, "child_hold_parent_gone")).await;
@@ -304,6 +357,10 @@ impl Releaser {
         }
         watched
     }
+
+    /// O id do envio: o do próprio recado, para o cancelamento o achar na fila. Depois de uma tentativa que falhou é outro, porque a
+    /// sessão responde ao id repetido com a recusa que gravou.
+    fn operation(&self, id: &str) -> String { if self.refused.contains_key(id) { random_hex(16) } else { id.to_owned() } }
 
     /// Na ordem; `false` = parou numa falha passageira. `to`: o endereço da mãe que mudou de máquina.
     async fn release(&mut self, st: &AppState, parent: &str, to: Option<&str>, held: Vec<Held>) -> bool {
@@ -317,8 +374,12 @@ impl Releaser {
                     Ok(false) => continue,
                     Err(error) => { store_failed(&error, "recado guardado não pôde ser lido"); return false; }
                 }
-                let outcome = deliver(st, parent, to, &item).await;
-                let refusals = if outcome == Outcome::Refused { let count = self.refused.entry(item.id.clone()).or_default(); *count += 1; *count } else { 0 };
+                let outcome = deliver(st, parent, to, &item, &self.operation(&item.id)).await;
+                let refusals = if outcome == Outcome::Done { 0 } else {
+                    let count = self.refused.entry(item.id.clone()).or_default();
+                    *count += u32::from(outcome == Outcome::Refused);
+                    *count
+                };
                 if refusals >= REFUSALS {
                     failed(st, parent, "child_hold_dropped", "recado guardado da filha recusado várias vezes e descartado", "");
                 } else if outcome != Outcome::Done {
@@ -348,7 +409,7 @@ enum Outcome {
     Refused,
 }
 
-async fn deliver(st: &AppState, parent: &str, to: Option<&str>, item: &Held) -> Outcome {
+async fn deliver(st: &AppState, parent: &str, to: Option<&str>, item: &Held, operation: &str) -> Outcome {
     let message = MessageContext::automation(st, true);
     let sent = match to.and_then(|to| to.split_once("::")) {
         Some((server, name)) => {
@@ -356,7 +417,7 @@ async fn deliver(st: &AppState, parent: &str, to: Option<&str>, item: &Held) -> 
             link_return::deliver_remote(st, &message, server, name, &body, item.automatic).await
         }
         None => {
-            let (status, answer) = message.scope(crate::session_write::input::deliver_held(st, parent, &item.text, item.automatic, &item.id)).await;
+            let (status, answer) = message.scope(crate::session_write::input::deliver_held(st, parent, &item.text, item.automatic, operation)).await;
             if status.is_success() { Sent::Yes } else if answer["uncertain"] == true { Sent::Maybe } else { Sent::No(status, answer) }
         }
     };
@@ -386,7 +447,7 @@ fn with_machine(text: &str, server: &str) -> String {
 mod tests {
     use super::*;
 
-    fn held(id: &str) -> Held { Held { id: id.into(), text: format!("[de: filha] {id}"), automatic: true, leaving: false } }
+    fn held(id: &str) -> Held { Held { id: id.into(), text: format!("[de: filha] {id}"), automatic: true, conversation: Some("c1".into()), leaving: false } }
     fn ids(dir: &Path, parent: &str) -> Vec<String> { read(dir).unwrap().get(parent).into_iter().flatten().map(|item| item.id.clone()).collect() }
 
     #[test]
@@ -421,6 +482,43 @@ mod tests {
         std::fs::write(path(dir.path()), "quebrado").unwrap();
         assert!(park(dir.path(), "mae", held("a"), true).is_err());
         assert_eq!(std::fs::read_to_string(path(dir.path())).unwrap(), "quebrado");
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_file_does_not_block_the_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut st = AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "fixture".into(),
+            auth_token: "fixture".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") });
+        st.hangar_dir = dir.path().to_owned();
+        std::fs::write(path(dir.path()), "quebrado").unwrap();
+        assert_eq!(cancel(&st, "mae", "a").await, Ok(false), "o recado ainda é procurado na fila");
+        std::fs::remove_file(path(dir.path())).unwrap();
+        park(dir.path(), "mae", held("a"), true).unwrap();
+        set_leaving(dir.path(), "a", true).unwrap();
+        assert_eq!(cancel(&st, "mae", "a").await, Err("busy"));
+        set_leaving(dir.path(), "a", false).unwrap();
+        assert_eq!(cancel(&st, "mae", "a").await, Ok(true));
+    }
+
+    #[test]
+    fn follows_the_parent_renamed_outside_hangar() {
+        let dir = tempfile::tempdir().unwrap();
+        let row = |name: &str, jsonl: &str| -> SessionRow { serde_json::from_value(json!({"name": name, "provider": "claude", "state": "idle", "jsonl": jsonl})).unwrap() };
+        park(dir.path(), "mae", held("a"), true).unwrap();
+        let store = read(dir.path()).unwrap();
+        assert_eq!(follow(&[row("x", "/p/c2.jsonl")], &store["mae"]), None);
+        assert_eq!(follow(&[row("x", "/p/c2.jsonl"), row("nova", "/p/c1.jsonl")], &store["mae"]).as_deref(), Some("nova"));
+        assert!(rename(dir.path(), "mae", "nova").unwrap());
+        assert_eq!((ids(dir.path(), "mae"), ids(dir.path(), "nova")), (vec![], vec!["a".to_owned()]));
+    }
+
+    #[test]
+    fn a_failed_try_is_repeated_under_another_id() {
+        let mut releaser = Releaser::default();
+        assert_eq!(releaser.operation("a"), "a");
+        releaser.refused.insert("a".into(), 0);
+        assert_ne!(releaser.operation("a"), "a");
+        assert_eq!(releaser.operation("b"), "b");
     }
 
     #[test]
