@@ -156,6 +156,8 @@ impl Hangar {
         // Máquina antiga não manda os trechos: o total dela fica de fora e a conclusão pode enganar.
         let away = value["comparar_fora"].as_array().map(|l| l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
         if !away.is_empty() { out = out.child(hint_text(web_with("custos_semana_fora", &[("maquinas", away)]))); }
+        let (_, left) = super::week::machines(value);
+        if !left.is_empty() { out = out.child(hint_text(web_with("custos_limite_fora", &[("maquinas", left.join(", "))]))); }
         if money_unit && chosen.iter().any(|a| a["limite"][week]["uso"]["unpriced"].as_f64().unwrap_or(0.) > 0.) {
             out = out.child(hint_text(web("custos_limite_sem_preco")));
         }

@@ -19,14 +19,7 @@ impl Hangar {
         }
         let accounts = value["contas"].as_array().map(Vec::as_slice).unwrap_or_default();
         if accounts.is_empty() { return state(empty_state(web("custos_limite_vazio"))); }
-        let (mut summed, mut left) = (0, Vec::new());
-        for m in value["maquinas"].as_array().into_iter().flatten() {
-            let name = if m["local"].as_bool() == Some(true) { web("custos_limite_esta") } else { m["id"].as_str().unwrap_or_default().to_owned() };
-            match m["estado"].as_str().unwrap_or_default() {
-                "ok" => summed += 1,
-                state => left.push(format!("{name} ({})", web(&format!("custos_limite_estado_{state}")))),
-            }
-        }
+        let (summed, left) = machines(value);
         let viewing = self.costs.renewal.as_ref().filter(|_| self.costs.period == Period::Renewal).map(|r| r.identity.clone());
         let motion = (!cx.reduce_motion()).then_some(self.costs.shown);
         let now = chrono::Utc::now().timestamp() as f64;
@@ -241,6 +234,19 @@ pub(crate) fn week_overview(a: &Value, now: f64, motion: Option<u64>) -> Div { o
 pub(crate) fn week_news(a: &Value, now: f64, rate: Option<f64>, motion: Option<u64>) -> Div {
     let w = Week::of(a, now);
     div().flex().flex_col().gap(px(12.)).child(overview(&w, a, 2, motion)).children(worth(&w, &a["uso"], rate))
+}
+
+/// Quantas máquinas entraram na soma e as que ficaram de fora, com o motivo.
+pub(super) fn machines(value: &Value) -> (usize, Vec<String>) {
+    let (mut summed, mut left) = (0, Vec::new());
+    for m in value["maquinas"].as_array().into_iter().flatten() {
+        let name = if m["local"].as_bool() == Some(true) { web("custos_limite_esta") } else { m["id"].as_str().unwrap_or_default().to_owned() };
+        match m["estado"].as_str().unwrap_or_default() {
+            "ok" => summed += 1,
+            state => left.push(format!("{name} ({})", web(&format!("custos_limite_estado_{state}")))),
+        }
+    }
+    (summed, left)
 }
 
 /// O nome da conta no cartão; sem rótulo, o do provedor.

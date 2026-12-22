@@ -110,6 +110,7 @@ export function LimitCompare() {
       options={[{ key: 'tokens', label: m.ctx_tokens(), disabled: mixed }, { key: 'cost', label: m.custos_estimativa_api() }]} />
     {verdict && <LimitVerdictBanner verdict={verdict} week={week0} mixed={mixed} />}
     {week.away.length > 0 && <Copy muted>{m.custos_semana_fora({ maquinas: week.away.join(', ') })}</Copy>}
+    {week.left.length > 0 && <Copy muted>{m.custos_limite_fora({ maquinas: week.left.join(', ') })}</Copy>}
     {shown === 'cost' && chosen.some((account) => (account.limite?.[week0]?.uso.unpriced ?? 0) > 0) && <Copy muted>{m.custos_limite_sem_preco()}</Copy>}
     {rows.length < 2 && <Copy>{m.custos_contas_marque()}</Copy>}
     {rows.map((row, index) => <LimitAccountRow key={row.account.id} row={row} week={week0} color={colorOf(row.account.id)} show={show} percent={row.value / top * 100} index={index} />)}

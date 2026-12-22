@@ -373,7 +373,8 @@ fn limit_ranges(identity: &str, starts: &[f64], now: f64, current_pct: f64, curv
         let end = hit.unwrap_or(until);
         let pct = if hit.is_some() { Some(100.0) }
             else if k == 0 { Some(current_pct) }
-            else { curve.iter().filter(|p| p.0 <= end).next_back().map(|p| p.1) };
+            // A última leitura só vale perto do fim: máquina desligada nos últimos dias deixaria a % baixa demais.
+            else { hangar_quota_history::pct_at(curve, from, end) };
         Limit { range: Range::new(identity, from, end), hit, pct }
     }).collect()
 }
@@ -776,7 +777,9 @@ mod tests {
         let curves = vec![
             vec![(start + 3600.0, 20.0)],
             vec![(past + 3600.0, 40.0), (past + 7200.0, 100.0), (past + 10800.0, 100.0)],
-            vec![(start - 2.0 * w + 3600.0, 64.0)],
+            vec![(start - w - 1800.0, 64.0)],
+            vec![],
+            vec![(start - 4.0 * w + 3600.0, 50.0)],
         ];
         let limits = limit_ranges("claude:/a", &week_starts(start, &[]), now, 35.0, &curves);
         assert_eq!(limits.len(), hangar_quota_history::PAST_WEEKS + 1);
@@ -784,6 +787,7 @@ mod tests {
         assert_eq!((limits[1].range.start, limits[1].range.end, limits[1].hit, limits[1].pct), (past, past + 7200.0, Some(past + 7200.0), Some(100.0)));
         assert_eq!((limits[2].range.end, limits[2].pct), (start - w, Some(64.0)), "não bateu: a semana inteira, com a última %");
         assert_eq!((limits[3].range.end, limits[3].pct), (start - 2.0 * w, None), "sem histórico: semana inteira e % desconhecida");
+        assert_eq!(limits[4].pct, None, "a última leitura, dias antes do fim, não diz onde a semana terminou");
     }
 
     #[test]
