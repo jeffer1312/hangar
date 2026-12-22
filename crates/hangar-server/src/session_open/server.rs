@@ -351,7 +351,6 @@ impl OpenHost for ServerHost {
             self.st.list.forget(name);
             // A marca de filha sem pai era da vida que acabou; a falha fica no diário e não impede abrir.
             crate::groups::link_orphans::reused(&self.st, name).await;
-            crate::groups::child_hold::reused(&self.st, name).await;
             self.st.list.invalidate();
             let (base, owned) = (self.env.claude_base.clone(), name.to_owned());
             if let Err(error) = tokio::task::spawn_blocking(move || forget_queue(&base, &owned)).await
@@ -373,6 +372,7 @@ impl OpenHost for ServerHost {
             if let Some(share) = self.st.share.as_ref().filter(|_| !born.restored) {
                 crate::share::pair_routes::session_died(self.st.clone(), share.clone(), Arc::new(crate::share::pair_routes::Direct), &born.name).await;
             }
+            if !born.restored { crate::groups::child_hold::reused(&self.st, &born.name, born.conversation.clone()).await; }
             if let Some(jsonl) = &born.jsonl { self.st.list.seed(&born.name, jsonl); }
             self.st.list.invalidate();
             if let Some(home) = &born.codex_terminal { self.publish_codex_birth(&born.name, home).await; }

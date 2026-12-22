@@ -656,6 +656,17 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
     // `waiting`: digitada na fila da TUI, que roda no fim do turno; sem fila à vista (`sem_fila`), ela já abriu o turno.
     if unconfirmed { answer.1["delivered"] = json!(false); answer.1["waiting"] = json!(true); }
     if uncertain {answer.1["uncertain"]=json!(true);}
+    // Recado guardado recusado com a linha já gravada: a fila o entrega sozinha, e outra tentativa o daria em dobro.
+    if id.is_some() && !answer.0.is_success() && !uncertain && !unreached {
+        match target.handle.queue(format!("held-check:{}", random_hex(8)), crate::runtime::queue::Action::Load).await {
+            Ok(rows) if entry_keeps_dossier(Some(&rows), &operation_id) => answer = (StatusCode::OK, json!({"ok": true, "delivered": false})),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(session = %name, code = %error.code, "fila ilegível depois da recusa; o recado guardado pode ter entrado");
+                answer.1["uncertain"] = json!(true);
+            }
+        }
+    }
     settle_inline_delivery(st, target, inline_action, answer.0.is_success(), delivery_uncertain, unreached, &operation_id).await;
     (answer, operation_id)
 }
@@ -1303,12 +1314,7 @@ async fn write_now(st: &AppState, name: &str, text: &str, delivery: Delivery, au
         Write::Rust(held, target) => {
             let conversation = conversation_route(matches!(delivery, Delivery::Conversation), &target, text);
             let count = InputCount::new(MessageContext::current(), &target, steer);
-            let (mut result, entry) = send_with_entry(st, name, &target, text, steer, conversation, None, id.is_some(), count, id).await;
-            // Recusado com a linha já gravada: a fila o entrega sozinha, e outra tentativa o daria em dobro.
-            if id.is_some() && !result.0.is_success() && result.1["uncertain"] != true {
-                let rows = target.handle.queue(format!("held-check:{}", random_hex(8)), crate::runtime::queue::Action::Load).await.ok();
-                if rows.is_some() && entry_keeps_dossier(rows.as_ref(), &entry) { result = (StatusCode::OK, json!({"ok": true, "delivered": false})); }
-            }
+            let (result, entry) = send_with_entry(st, name, &target, text, steer, conversation, None, id.is_some(), count, id).await;
             drop(held);
             if result.0.is_success() && let Some(commit) = rules_commit { commit.confirm(); }
             let entry = (result.0.is_success() && queued(text)).then_some(entry);

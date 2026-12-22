@@ -663,6 +663,7 @@ pub async fn queue_remove(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
 /// adormecida. `Ok(true)` = tirada; `Ok(false)` = já entregue ou fora da fila; `Err` = o código da falha.
 pub(crate) async fn cancel_waiting(st: &AppState, name: &str, entry_id: &str) -> Result<bool, String> {
     if crate::groups::child_hold::cancel(st, name, entry_id).await? { return Ok(true); }
+    let entry_id = &crate::groups::child_hold::sent_as(entry_id);
     let runtime = st.state.runtime.get().ok_or("runtime_watcher")?;
     let cancel = || Action::Cancel { entry_id: entry_id.to_owned() };
     let cancelled = |done: Result<Value, RuntimeError>| done.map(|v| v == json!("cancelled")).map_err(|e| e.code);

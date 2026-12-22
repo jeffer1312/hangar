@@ -10372,7 +10372,7 @@ conversa e a marca "Esperando você" sumiu enquanto ele respondia. Ele escolheu 
 - **O pai só sabe do andamento da filha depois da resposta.** Aceito pelo dono. `child_status` continua lendo a filha na hora.
 - **Entrega só com prova de que a espera acabou.** Leitura da conversa que falha também apaga a marca das letras: parada sem última
   resposta lida só vale como livre depois de 30 s.
-- **Fim da mãe.** Fechada, fora da lista há 10 min ou com o nome dado a uma sessão nova, os recados saem e o diário diz. Caída com o
+- **Fim da mãe.** Fechada, fora da lista há 10 min ou com o nome dado a outra conversa, os recados saem e o diário diz. Caída com o
   Reabrir na lista, esperam. Mudou de máquina ou de nome, também fora do Hangar (a conversa é a mesma), seguem atrás dela.
 - **Resposta digitada no terminal** com a mãe trabalhando é procurada na conversa a cada 10 s enquanto houver recado guardado; sem isso
   o pedido só se fecharia quando ela parasse.
