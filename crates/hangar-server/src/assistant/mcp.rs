@@ -1137,7 +1137,7 @@ impl Handler {
                 let call = RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()), failed: false, unread: false, file: None };
                 // O resultado da ação direta traz dado do dono (a sessão aberta, a tarefa), e até o erro dela.
                 round.mark_owner_data_read();
-                let order = super::followup::Order::before(&self.st, name, &raw).await;
+                let order = super::followup::Order::before(&self.st, name, &raw, false).await;
                 let result = self.run_hangar(name, raw).await;
                 let text = result.content.first().and_then(|c| c.as_text()).map(|t| t.text.clone()).unwrap_or_default();
                 let mut value = result.structured_content.clone().or_else(|| serde_json::from_str(&text).ok());

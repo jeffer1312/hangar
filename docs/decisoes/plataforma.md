@@ -1124,7 +1124,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   observação), só enquanto houver sessão acompanhada nelas, e segue a vida da sessão, não só o nome. O desfecho vale
   depois de 20 s parada (60 s no limite, na queda e no erro de turno, que se recuperam sozinhos), só quando o último turno foi pedido pelo
   Assistente (`link_return::followed_turn`): se o dono assumiu, ele para sem avisar; se o último recado veio de outra
-  sessão (o retorno de uma filha, um par externo) ou a leitura não alcança o começo da conversa, a rodada avisa e só propõe cartão. O prazo é de
+  sessão (o retorno de uma filha, um par externo) ou a leitura não alcança o começo da conversa, a rodada avisa e só propõe cartão. O turno
+  que acaba num erro da API conta como parada com erro, não como conclusão; noutra máquina, o fim do `/history` (sem reabrir a
+  sessão) confere se ele não foi interrompido, porque o `/peek` só traz texto. O mesmo limite, menu ou parada só avisa de novo
+  depois que a sessão volta a trabalhar. O prazo é de
   12 h (`FOLLOWUP_MAX_AGE_SECS`), que não corta o desfecho já na fila e, vencido, deixa uma linha na conversa; a máquina fora do ar só espera.
   Cada desfecho pede uma rodada `RoundOrigin::SessionFollowUp` (com `RoundTrigger::Manual`: gatilho novo quebraria o
   cliente antigo), depois do dono e do WhatsApp, uma por vez, com até 3 tentativas (a que falhou depois de falar
@@ -1134,7 +1137,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   aberto por sessão (`topic_key` `hangar:followup:<alvo>`). **A única exceção é o `send` à própria sessão
   acompanhada**, até 3 por ordem do dono (`FOLLOWUP_RESUMES_MAX`; o recusado conta, porque a recusa não prova que ele não chegou), com ela ainda parada no mesmo desfecho `Finished` e
   sem a rodada ter lido nada de fora além da conversa dela (`read_outside`; o item do diário com terceiros conta).
-  Pergunta, permissão, limite, queda, Antigravity e turno cuja origem não se prova viram cartão. A conclusão normal fica
+  Limite, queda, Antigravity, pergunta em texto e turno cuja origem não se prova viram cartão. Formulário, menu e permissão
+  abertos só se respondem na sessão (recado não responde pergunta): a rodada avisa e não propõe `send`. A conclusão normal fica
   só na conversa, sem push; pergunta, permissão, limite, queda e cartão a aprovar mandam push. Nessa rodada
   `zap_notify`, `zap_call_owner` e pendência urgente são recusados, e a rodada que não escreve nada deixa a frase do
   servidor dizendo como a sessão parou. Sessão em outra máquina não mostra tarefa em segundo plano nem "continuar

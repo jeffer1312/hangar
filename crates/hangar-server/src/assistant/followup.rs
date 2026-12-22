@@ -38,7 +38,9 @@ const TURN_PROBLEMS: [&str; 6] = ["headless_turno_erro", "headless_sem_resposta"
     "codex_prompt_bloqueado"];
 /// Chaves sem nada que separe uma ocorrência da outra: valem de novo depois que a sessão volta a andar.
 const STALLED: &str = "stalled";
+const LIMITED: &str = "limited";
 const MENU: &str = "menu:";
+const PROBLEM: &str = "problem:";
 /// O Codex não marca `limited` na lista.
 const LIMIT_PROBLEM: &str = "codex_limite_uso";
 
@@ -52,6 +54,11 @@ pub(crate) struct Followed {
 impl Followed {
     pub(crate) fn event(&self) -> FollowUpEvent {
         self.follow.event.unwrap_or(FollowUpEvent::Unknown)
+    }
+
+    /// Um recado responde: a pergunta é texto de um turno que terminou. Formulário, menu e permissão só se respondem na sessão.
+    pub(crate) fn answered_by_message(&self) -> bool {
+        self.follow.event_key.as_deref().is_some_and(|key| key.starts_with("reply:"))
     }
 
     /// `alvo` é a sessão desta rodada, com ou sem o id desta máquina na frente.
@@ -81,10 +88,20 @@ fn failure(row: &SessionRow) -> Option<(FollowUpEvent, String)> {
     let reply = reply_key(row);
     match row.problema.as_deref()? {
         problem if DEAD_PROBLEMS.contains(&problem) => Some((FollowUpEvent::Died, "died".to_owned())),
-        LIMIT_PROBLEM => Some((FollowUpEvent::Limited, format!("limited:{reply}"))),
-        problem if TURN_PROBLEMS.contains(&problem) => Some((FollowUpEvent::Unknown, format!("problem:{problem}:{reply}"))),
+        LIMIT_PROBLEM => Some((FollowUpEvent::Limited, limit_key(row))),
+        problem if TURN_PROBLEMS.contains(&problem) => Some((FollowUpEvent::Unknown, format!("{PROBLEM}{problem}:{reply}"))),
         _ => None,
     }
+}
+
+/// No menu do limite a linha não traz a última resposta.
+fn limit_key(row: &SessionRow) -> String {
+    row.last_reply_at.map_or_else(|| LIMITED.to_owned(), |at| format!("{LIMITED}:{at:.3}"))
+}
+
+/// A mesma parada: o limite visto no menu e depois com a sessão parada é um só.
+fn same_stop(a: &str, b: &str) -> bool {
+    a == b || (a.starts_with(LIMITED) && b.starts_with(LIMITED) && (a == LIMITED || b == LIMITED))
 }
 
 fn reply_key(row: &SessionRow) -> String {
@@ -100,10 +117,12 @@ fn look(base_reply: Option<f64>, row: &SessionRow) -> Option<(FollowUpEvent, Str
     let asks = row.ask_form.is_some() || row.pending_questions > 0;
     // Antes da permissão: o Claude com terminal abre um menu junto com o aviso do limite.
     if row.limited && !asks {
-        return Some((FollowUpEvent::Limited, format!("limited:{reply}")));
+        return Some((FollowUpEvent::Limited, limit_key(row)));
     }
     if row.state == "awaiting_input" || asks {
-        let key = link_return::open_interaction(row)
+        // A pergunta que deixa o turno andar também tem id: sem ele, a chave mudaria quando a sessão parasse.
+        let form = || row.ask_form.as_ref().and_then(|form| form["interaction_id"].as_str()).filter(|id| !id.is_empty()).map(str::to_owned);
+        let key = link_return::open_interaction(row).or_else(form)
             .map_or_else(|| format!("{MENU}{}", row.question.as_deref().unwrap_or_default()), |id| format!("ask:{id}"));
         return Some((if asks { FollowUpEvent::Question } else { FollowUpEvent::Permission }, key));
     }
@@ -164,9 +183,11 @@ impl Watch {
             return if now.saturating_sub(since) >= GONE { Look::Gone } else { Look::Wait };
         };
         self.missing = None;
-        self.moved |= row.state == "working" && !row.stalled;
-        let seen = |key: &String| follow.event_key.as_ref() == Some(key) && !(self.moved && (key == STALLED || key.starts_with(MENU)));
-        let Some((event, key)) = look(follow.base_reply, row).filter(|(_, key)| !seen(key)) else {
+        let stop = look(follow.base_reply, row);
+        self.moved |= row.state == "working" && stop.is_none();
+        let again = |key: &str| self.moved && (key == STALLED || key.starts_with(LIMITED) || key.starts_with(MENU) || key.starts_with(PROBLEM));
+        let seen = |key: &str| follow.event_key.as_deref().is_some_and(|last| same_stop(last, key)) && !again(key);
+        let Some((event, key)) = stop.filter(|(_, key)| !seen(key)) else {
             self.candidate = None;
             return Look::Wait;
         };
@@ -200,6 +221,8 @@ enum Verdict {
     Wait,
     /// A última resposta é só texto do meio do turno.
     Unfinished,
+    /// A última resposta é o erro que parou o turno.
+    Failed,
     /// Outra pessoa ou sessão pediu o último turno.
     TakenOver,
 }
@@ -209,7 +232,8 @@ fn verdict(turn: FollowedTurn, key: &str) -> Verdict {
         FollowedTurn::NotAsked => Verdict::TakenOver,
         // Só a resposta incompleta espera; a pergunta aberta e a queda chegam mesmo sem resposta final.
         FollowedTurn::Unfinished if key.starts_with("reply:") => Verdict::Unfinished,
-        FollowedTurn::Unfinished | FollowedTurn::Answered => Verdict::Queue { direct: true },
+        FollowedTurn::Failed if key.starts_with("reply:") => Verdict::Failed,
+        FollowedTurn::Unfinished | FollowedTurn::Failed | FollowedTurn::Answered => Verdict::Queue { direct: true },
         FollowedTurn::Unknown => Verdict::Queue { direct: false },
     }
 }
@@ -256,7 +280,21 @@ async fn remote_verdict(st: &Arc<AppState>, server: &str, follow: &FollowUp, row
     let Ok(peek) = serde_json::from_value::<Peek>(body) else { return verdict(FollowedTurn::Unknown, key) };
     let whole = !peek.has_more && !peek.truncated;
     let turn = link_return::followed_events(peek.events, whole, ASSISTANT, &st.current_server_id(), follow.opened, crate::coordination_beta::enabled(st));
-    verdict(turn, key)
+    if turn != FollowedTurn::Answered {
+        return verdict(turn, key);
+    }
+    // A prévia só traz texto: é o fim do histórico que mostra o turno interrompido ou parado em ferramenta.
+    let path = format!("/api/sessions/{}/history?limit=20&no_reopen=1", crate::groups::exit::segment(&row.name));
+    let events = match tokio::time::timeout(REMOTE_WAIT, st.peers.call(server, reqwest::Method::GET, &path, None)).await {
+        Ok(Ok(events)) => serde_json::from_value::<Vec<ChatEvent>>(events.unwrap_or(Value::Null)).ok(),
+        Ok(Err(error)) if error.is_transport() && !error.is_unreadable_answer() => return Verdict::Wait,
+        Ok(Err(_)) => None,
+        Err(_) => return Verdict::Wait,
+    };
+    verdict(events.map_or(FollowedTurn::Unknown, |events| match link_return::final_answer(&events) {
+        Some(_) => FollowedTurn::Answered,
+        None => FollowedTurn::Unfinished,
+    }), key)
 }
 
 /// A lista de outra máquina; `Err` = o tipo da falha, e nada se conclui dela.
@@ -285,7 +323,7 @@ pub(super) async fn still_waiting(st: &Arc<AppState>, follow: &FollowUp) -> bool
     if row.name != follow.session {
         return !seen_as(st, follow, &row).await;
     }
-    let same = |stop: Option<(FollowUpEvent, String)>| stop.is_some_and(|(_, key)| follow.event_key.as_ref() == Some(&key));
+    let same = |stop: Option<(FollowUpEvent, String)>| stop.is_some_and(|(_, key)| follow.event_key.as_deref().is_some_and(|last| same_stop(last, &key)));
     if same(look(follow.base_reply, &row)) || (row.state == "idle" && same(failure(&row))) {
         return true;
     }
@@ -318,13 +356,14 @@ pub(crate) enum Order {
 }
 
 impl Order {
-    pub(crate) async fn before(st: &Arc<AppState>, tool: &str, raw: &serde_json::Map<String, Value>) -> Self {
+    /// `seen`: o dono viu como a sessão está ao aprovar o cartão; na ordem direta, a pergunta já aberta ainda é novidade.
+    pub(crate) async fn before(st: &Arc<AppState>, tool: &str, raw: &serde_json::Map<String, Value>, seen: bool) -> Self {
         let text = |field: &str| raw.get(field).and_then(Value::as_str).filter(|text| !text.trim().is_empty());
         match tool {
             // Sem pedido inicial não há desfecho a esperar.
             "new_session" if text("initial_prompt").is_some() => Self::Opens,
             "send" => match text("alvo") {
-                Some(alvo) => sent_to(st, alvo).await.map_or(Self::Untracked, Self::Sent),
+                Some(alvo) => sent_to(st, alvo, seen).await.map_or(Self::Untracked, Self::Sent),
                 None => Self::Untracked,
             },
             _ => Self::Untracked,
@@ -363,7 +402,7 @@ async fn session_of(st: &Arc<AppState>, alvo: &str) -> Option<(Option<String>, S
 }
 
 /// Lido antes do recado: a resposta que já existe não conta como a dele.
-async fn sent_to(st: &Arc<AppState>, alvo: &str) -> Option<NewFollowUp> {
+async fn sent_to(st: &Arc<AppState>, alvo: &str, seen: bool) -> Option<NewFollowUp> {
     let (server, session) = session_of(st, alvo).await?;
     let row = match &server {
         Some(server) => remote_rows(st, server).await.ok().and_then(|rows| rows.into_iter().find(|row| row.name == session)),
@@ -371,7 +410,7 @@ async fn sent_to(st: &Arc<AppState>, alvo: &str) -> Option<NewFollowUp> {
     };
     let life = row.as_ref().and_then(|row| runtime_key(row.lifecycle_id.as_deref())).map(str::to_owned);
     // A pergunta ou o limite que o dono já viu ao aprovar não pede outra rodada.
-    let event_key = row.as_ref().and_then(|row| look(row.last_reply_at, row))
+    let event_key = row.as_ref().filter(|_| seen).and_then(|row| look(row.last_reply_at, row))
         .filter(|(event, _)| matches!(event, FollowUpEvent::Question | FollowUpEvent::Permission | FollowUpEvent::Limited))
         .map(|(_, key)| key);
     // Trabalhando ou esperando, a linha não traz a última resposta: a hora do último movimento, ou o relógio daqui, separa
@@ -498,6 +537,7 @@ async fn step(st: &Arc<AppState>, follow: &FollowUp, rows: &[SessionRow], watch:
             Some((event, key)) => if watch.waited(now) >= settle(event) { queue(st, id, event, key, true).await },
             None => watch.again(now),
         },
+        Verdict::Failed => if watch.waited(now) >= settle(FollowUpEvent::Unknown) { queue(st, id, FollowUpEvent::Unknown, key, true).await },
         Verdict::TakenOver => {
             write(st, move |store| store.end_followup(&id, JournalStatus::Done, "A conversa seguiu com outro pedido; parei de acompanhar", Utc::now())).await;
         }
@@ -601,6 +641,43 @@ mod tests {
     }
 
     #[test]
+    fn a_question_open_while_the_session_works_is_told_once() {
+        let (mut watch, start) = (Watch::default(), Duration::ZERO);
+        let mut f = follow(None);
+        let form = json!({"interaction_id": "q1"});
+        let asking = row(json!({"state": "working", "pending_questions": 1, "ask_form": form}));
+        assert_eq!(watch.see(&f, Some(&asking), start), Look::Wait);
+        let Look::Settled(event, key) = watch.see(&f, Some(&asking), start + SETTLE) else { panic!("a pergunta conta com o turno andando") };
+        assert_eq!(event, FollowUpEvent::Question);
+        f.event_key = Some(key);
+        let mut watch = Watch::default();
+        for row in [asking, row(json!({"state": "awaiting_input", "ask_form": form}))] {
+            assert_eq!(watch.see(&f, Some(&row), start), Look::Wait);
+            assert_eq!(watch.see(&f, Some(&row), start + SETTLE), Look::Wait, "a mesma pergunta");
+        }
+    }
+
+    #[test]
+    fn a_second_limit_counts_after_the_session_works_again() {
+        let (mut watch, start) = (Watch::default(), Duration::ZERO);
+        let mut f = follow(None);
+        f.event_key = Some(LIMITED.to_owned());
+        let at_menu = row(json!({"state": "awaiting_input", "limited": true}));
+        let idle = row(json!({"last_reply_at": 11.0, "limited": true}));
+        for row in [&at_menu, &idle] {
+            assert_eq!(watch.see(&f, Some(row), start), Look::Wait);
+            assert_eq!(watch.see(&f, Some(row), start + SETTLE_RECOVERABLE), Look::Wait, "o mesmo limite");
+        }
+        f.event_key = Some(limit_key(&idle));
+        let later = row(json!({"last_reply_at": 12.0, "limited": true}));
+        assert_eq!(watch.see(&f, Some(&later), start), Look::Wait);
+        assert!(matches!(watch.see(&f, Some(&later), start + SETTLE_RECOVERABLE), Look::Settled(FollowUpEvent::Limited, _)), "trabalhou sem ser visto");
+        assert_eq!(watch.see(&f, Some(&row(json!({"state": "working"}))), start), Look::Wait);
+        assert_eq!(watch.see(&f, Some(&at_menu), start), Look::Wait);
+        assert_eq!(watch.see(&f, Some(&at_menu), start + SETTLE_RECOVERABLE), Look::Settled(FollowUpEvent::Limited, LIMITED.to_owned()));
+    }
+
+    #[test]
     fn a_missing_session_is_given_up_after_the_grace() {
         let (mut watch, f, start) = (Watch::default(), follow(None), Duration::ZERO);
         assert_eq!(watch.see(&f, None, start), Look::Wait);
@@ -623,6 +700,7 @@ mod tests {
         assert_eq!(verdict(FollowedTurn::NotAsked, "reply:1"), Verdict::TakenOver);
         assert_eq!(verdict(FollowedTurn::Unfinished, "reply:1"), Verdict::Unfinished);
         assert_eq!(verdict(FollowedTurn::Unfinished, "ask:q1"), Verdict::Queue { direct: true });
+        assert_eq!(verdict(FollowedTurn::Failed, "reply:1"), Verdict::Failed, "o erro da API não é conclusão");
         assert_eq!(verdict(FollowedTurn::Unknown, "reply:1"), Verdict::Queue { direct: false });
     }
 

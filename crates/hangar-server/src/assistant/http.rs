@@ -1113,7 +1113,7 @@ async fn run_approved(routes: &Routes, approved: Card, tool: String, raw: serde_
     dropped: &str) -> Card {
     let (st, tools, card, cut) = (routes.st.clone(), routes.tools.clone(), approved.clone(), dropped.to_owned());
     let ran = tokio::spawn(async move {
-        let order = super::followup::Order::before(&st, &tool, &raw).await;
+        let order = super::followup::Order::before(&st, &tool, &raw, true).await;
         let (result, _, failure, _) = crate::mcp::tools::observed(tools.call_as_assistant(&tool, raw)).await;
         let opened = result.structured_content.as_ref().and_then(|answer| answer["target"].as_str()).map(str::to_owned);
         let reason = (result.is_error == Some(true)).then(|| result.content.first().and_then(|c| c.as_text())

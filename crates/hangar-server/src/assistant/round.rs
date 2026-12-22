@@ -636,6 +636,7 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
             now: local_now,
             session: &followed.follow.target(),
             event: followed.event(),
+            answered_by_message: followed.answered_by_message(),
             journal: followed.journal.as_ref(),
             resumes_left: followed.follow.resumes_left(),
             instructions: &settings.instructions,

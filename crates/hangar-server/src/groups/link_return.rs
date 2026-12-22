@@ -1515,6 +1515,8 @@ pub(crate) enum FollowedTurn {
     /// Pedido por `asker`, ainda sem resposta final (ou só com a de coordenação).
     Unfinished,
     Answered,
+    /// Pedido por `asker`, e a última resposta é um erro da API.
+    Failed,
     /// O pedido do turno não foi achado na leitura, ou o turno veio de outra sessão (o retorno de uma filha, um recado).
     Unknown,
 }
@@ -1528,6 +1530,7 @@ fn followed(turn: &Turn, asker: &str, server: &str, first_counts: bool, beta: bo
         return if relay || maybe_first { FollowedTurn::Unknown } else { FollowedTurn::NotAsked };
     }
     match final_answer(&turn.events) {
+        Some((answer, _)) if api_error(answer) => FollowedTurn::Failed,
         Some((answer, _)) if !(beta && hangar_delegation::coord_marker::is_coord_only_reply(answer.text.as_deref().unwrap_or_default())) =>
             FollowedTurn::Answered,
         _ => FollowedTurn::Unfinished,
@@ -1803,13 +1806,16 @@ mod tests {
         let follow = |text: &str| followed(&turn(asked(text), true), "assistente", "casa", false, false);
         assert_eq!(follow("[de: assistente] faz isso"), FollowedTurn::Answered);
         assert_eq!(follow("agora é comigo"), FollowedTurn::NotAsked);
+        let failed = turn(vec![ev(ChatKind::UserMsg, "[de: assistente] faz isso"), ev(ChatKind::AssistantMsg, "API Error: 400 prompt is too long")], true);
+        assert_eq!(followed(&failed, "assistente", "casa", false, false), FollowedTurn::Failed);
         assert_eq!(follow("[de: neta] pronto"), FollowedTurn::Unknown, "o retorno da filha dela não é o dono");
         assert_eq!(follow("[de fora: ana::rev] olha isto"), FollowedTurn::Unknown, "nem o par de outra pessoa");
     }
 
     #[test]
     fn a_cut_first_turn_of_an_opened_session_is_not_taken_over() {
-        let follow = |whole, opened| followed(&turn(asked("faz isso"), whole), "assistente", "casa", opened, false);
+        let first = || vec![ev(ChatKind::UserMsg, "faz isso"), ev(ChatKind::AssistantMsg, "feito")];
+        let follow = |whole, opened| followed(&turn(first(), whole), "assistente", "casa", opened, false);
         assert_eq!(follow(true, true), FollowedTurn::Answered);
         assert_eq!(follow(false, true), FollowedTurn::Unknown);
         assert_eq!(follow(false, false), FollowedTurn::NotAsked);
