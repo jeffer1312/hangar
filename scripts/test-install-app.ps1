@@ -443,6 +443,16 @@ $l = Run-Gate $depCaso "[void](Instale 'psmux (multiplexador)' 'psmux' 'marlocar
 Assert (-not ($l -contains 'PASSOU-PORTAO') -and ($l -contains '##HANGAR-ERRO## sem-internet')) 'dependencia essencial faltando: para no 1/8 com o codigo'
 Assert ($l[-2] -eq '##HANGAR-PASSO## preparar falhou' -and $l[-1] -eq '##HANGAR-FIM## falhou') "dependencia essencial faltando: FIM falhou (ultima: $($l[-1]))"
 
+# (3b) Git e opcional: o winget que falha nao para no 1/8, e o -Update nem tenta instalar
+$gitIf = Get-If "-not (Tem 'git')" 'Git.Git'
+$gitCaso = $depCaso + "`n" + (Get-Def 'Pergunte')
+$l = Run-Gate $gitCaso $gitIf
+Assert (($l -contains 'PASSOU-PORTAO') -and -not ($l -like '##HANGAR-ERRO##*')) 'Git que nao instalou: passa pelo portao do 1/8 sem ERRO'
+Assert (@($l | Where-Object { $_ -like '##HANGAR-ITEM## git *' })[-1] -eq '##HANGAR-ITEM## git pendente git') 'Git que nao instalou: item git termina pendente'
+Assert ($l[-1] -eq '##HANGAR-FIM## ok') "Git que nao instalou: FIM ok (ultima: $($l[-1]))"
+$l = Run-Gate ($gitCaso + "`n`$Update = `$true; `$Sim = `$true`nfunction Invoke-WingetInstall { Write-Host 'WINGET-CHAMADO'; return [pscustomobject]@{ Rc = 1 } }") $gitIf
+Assert (($l -contains 'PASSOU-PORTAO') -and -not ($l -contains 'WINGET-CHAMADO')) '-Update sem Git: nao chama o winget e passa pelo portao'
+
 # (4) Tailscale que nao instalou no 1/8 e extra: o portao deixa passar e a etapa fecha pendente
 $ts18 = Get-If "`$script:querTailscale -and -not (Tem 'tailscale')" 'Loga-Tailscale'
 $l = Run-Gate ($depCaso + "`n`$script:querTailscale = `$true`nfunction Loga-Tailscale { }`nfunction Nota { }") $ts18

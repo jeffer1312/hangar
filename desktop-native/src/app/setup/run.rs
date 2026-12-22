@@ -69,7 +69,7 @@ pub(crate) struct RunRecord {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct SetupState {
-    /// Decidido no começo e nunca mudado na retomada.
+    /// Decidido no começo; a retomada de uma instalação começada não o muda.
     #[serde(default)]
     pub mode: Mode,
     pub dest: PathBuf,
