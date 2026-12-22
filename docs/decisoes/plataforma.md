@@ -1541,7 +1541,7 @@ Plano em `docs/planos/2026-12-20-assistente-whatsapp-zap.md`. O Assistente atend
 Pendente: a prova manual de atualização e volta da Task 3 (Step 13) e o uso real da Entrega 1 no número da Claro (Step
 28). A ligação para o dono em pendência urgente saiu depois (`zap_call_owner`, regra acima) e fica para o uso real da
 Entrega 2 (Step 47, em `harnesses.md`). O código desta entrada ainda não foi compilado nem testado: compilação e
-testes rodam uma vez no fim, por ordem do dono.
+testes ficam com o CI do PR, por ordem do dono.
 
 ## Crates do número de agente (20/12/2026)
 
