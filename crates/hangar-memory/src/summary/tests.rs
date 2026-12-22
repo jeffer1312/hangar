@@ -242,15 +242,15 @@ fn memory_summary_rejection_allows_one_retry_and_survives_restart_until_new_even
     let batch = prepare();
     assert!(!batch.rejected(dir.path()).unwrap());
     // A primeira resposta inválida deixa o lote para mais uma tentativa.
-    assert!(batch.reject(dir.path()).unwrap());
+    assert_eq!(batch.reject(dir.path()).unwrap(), Rejection::Retry);
     let mut next = prepare();
     assert!(!next.rejected(dir.path()).unwrap());
-    assert!(!next.reject(dir.path()).unwrap());
+    assert_eq!(next.reject(dir.path()).unwrap(), Rejection::WaitForEvents);
     assert!(prepare().rejected(dir.path()).unwrap());
     next.observe("b", Role::User, "Novo pedido");
     assert!(!next.rejected(dir.path()).unwrap());
     // Com evento novo o lote é outro, e a contagem recomeça.
-    assert!(next.reject(dir.path()).unwrap());
+    assert_eq!(next.reject(dir.path()).unwrap(), Rejection::Retry);
 }
 
 #[test]
@@ -270,11 +270,10 @@ fn memory_summary_passes_only_the_full_batch_the_model_cannot_answer() {
         batch
     };
     let first = prepare(false);
-    assert!(first.full());
-    assert!(first.reject(dir.path()).unwrap());
+    assert_eq!(first.reject(dir.path()).unwrap(), Rejection::Retry);
     // O que chega depois do lote cheio não abre outra conta de tentativas.
     let second = prepare(true);
-    assert!(!second.reject(dir.path()).unwrap());
+    assert_eq!(second.reject(dir.path()).unwrap(), Rejection::PassOver);
     second.pass(&store, dir.path(), 1, "claude", "conv").unwrap();
     let next = prepare(true);
     assert!(next.ready(true).unwrap());
@@ -424,8 +423,8 @@ fn memory_summary_distinguishes_reused_ids_across_antigravity_conversations() {
         .commit(&store, "antigravity", "a", output)
         .unwrap();
     let refused = prepare("b", "Decidi revisar o prazo");
-    assert!(refused.reject(dir.path()).unwrap());
-    assert!(!refused.reject(dir.path()).unwrap());
+    assert_eq!(refused.reject(dir.path()).unwrap(), Rejection::Retry);
+    assert_eq!(refused.reject(dir.path()).unwrap(), Rejection::WaitForEvents);
     assert!(refused.rejected(dir.path()).unwrap());
     let batch = prepare("c", "Decidi ajustar a busca");
     assert!(!batch.rejected(dir.path()).unwrap());

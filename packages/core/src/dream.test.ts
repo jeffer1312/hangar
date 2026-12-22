@@ -18,9 +18,7 @@ it('dá nome às chamadas pela entrada que o analisador leu', () => {
 });
 
 it('lê o início da rodada do run_id em UTC e mostra no horário local', () => {
-  const at = new Date(Date.UTC(2026, 10, 15, 11, 53, 14));
-  const two = (n: number) => String(n).padStart(2, '0');
-  expect(dreamRunWhen('20261115-115314-5081')).toBe(`${two(at.getDate())}/${two(at.getMonth() + 1)} ${two(at.getHours())}:${two(at.getMinutes())}`);
+  expect(dreamRunWhen('20261115-115314-5081')).toBe('15/11 08:53');
   expect(dreamRunWhen('torto')).toBe('torto');
 });
 
@@ -127,6 +125,12 @@ it('traduz o código antes do primeiro dois-pontos e passa o resto como detalhe'
   expect(dreamErrorText('dream_running')).toBe(m.dream_error_dream_running());
   expect(dreamErrorText('dream_io: disco cheio')).toBe(m.dream_error_generic({ detail: 'dream_io: disco cheio' }));
   expect(dreamErrorText('sem código')).toBe(m.dream_error_generic({ detail: 'sem código' }));
+});
+
+it('mostra o motivo da recusa e o da IA da Memória junto da frase do código', () => {
+  expect(dreamErrorText('dream_no_budget: memory_ai: resposta cortada')).toBe(`${m.dream_error_dream_no_budget()} (resposta cortada)`);
+  expect(dreamErrorText('dream_rejected: sem JSON; memory_ai: resposta cortada')).toBe(`${m.dream_error_dream_rejected()} (sem JSON; resposta cortada)`);
+  expect(dreamErrorText('dream_io: memory_ai: resposta cortada')).toBe(`${m.dream_error_generic({ detail: 'dream_io' })} (resposta cortada)`);
 });
 
 it('traduz o erro lançado pela API pelo código e pelo campo inválido', async () => {

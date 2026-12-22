@@ -4,7 +4,7 @@ mod pending;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use hangar_api::chat::ChatKind;
 use hangar_api::session::SessionRow;
@@ -12,13 +12,14 @@ use hangar_memory::{
     Error, project,
     settings::{self, Settings, SummaryMode},
     store::Store,
-    summary::{self, Capture, CommitOutcome, Role},
+    summary::{self, Capture, CommitOutcome, Rejection, Role},
 };
 use serde_json::{Value, json};
 
 use super::{Scope, scope};
 use crate::dictation::{self, rename_suggestion};
 use crate::routes::AppState;
+use crate::telemetry_hooks::uptime;
 use crate::transcript::history;
 
 pub(super) const DEFAULT_ANTHROPIC_MODEL: &str = "claude-haiku-5-5";
@@ -277,12 +278,6 @@ impl Retries {
     }
 }
 
-/// Relógio que só anda para a frente, contado do primeiro uso.
-fn uptime() -> Duration {
-    static BORN: OnceLock<Instant> = OnceLock::new();
-    BORN.get_or_init(Instant::now).elapsed()
-}
-
 /// Deixa a conversa para a próxima tentativa e registra qual e por quê.
 fn postpone(retry: &mut Retries, key: &str, session: &str, error: &Error) {
     let wait = retry.postpone(key, uptime());
@@ -366,11 +361,54 @@ pub(crate) fn remember_project(dir: &Path, key: &str, cwd: &Path) {
     }
 }
 
-fn require_origin(root: &Path, key: &str, project: &str) -> Result<(), Error> {
-    if std::fs::read(origin_path(root, key)?).as_deref().ok() != Some(project.as_bytes()) {
-        return Err(Error::UnknownProject);
+/// Por que a memória não aceita a conversa neste projeto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refusal {
+    /// A conversa não tem projeto de origem registrado.
+    OriginMissing,
+    OriginUnreadable,
+    /// A origem registrada é outro projeto.
+    OriginChanged,
+    /// A pasta da conversa hoje é de outro projeto.
+    Moved,
+    StorageLinked,
+    Paused,
+    /// O projeto foi pausado e retomado desde `expected`.
+    Resumed,
+    Shared,
+}
+
+fn refusal(
+    dir: &Path,
+    root: &Path,
+    scope: &Scope,
+    project: &Project,
+    expected: Option<&Project>,
+) -> Result<Option<Refusal>, Error> {
+    let Some(key) = scope.key.as_deref() else {
+        return Ok(Some(Refusal::OriginMissing));
+    };
+    match std::fs::read(origin_path(root, key)?) {
+        Ok(origin) if origin == scope.project.as_bytes() => {}
+        Ok(_) => return Ok(Some(Refusal::OriginChanged)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Some(Refusal::OriginMissing));
+        }
+        Err(_) => return Ok(Some(Refusal::OriginUnreadable)),
     }
-    Ok(())
+    Ok(if project.id != scope.project {
+        Some(Refusal::Moved)
+    } else if settings::private_root(root)?.is_symlink() {
+        Some(Refusal::StorageLinked)
+    } else if project.resumed == u64::MAX {
+        Some(Refusal::Paused)
+    } else if expected.is_some_and(|previous| previous != project) {
+        Some(Refusal::Resumed)
+    } else if hangar_memory::privacy::excluded(dir, scope.identity()) {
+        Some(Refusal::Shared)
+    } else {
+        None
+    })
 }
 
 fn idle(modified: SystemTime, now: SystemTime) -> bool {
@@ -746,24 +784,24 @@ async fn read(
                     (false, false)
                 }
                 Err(Error::Invalid) => {
-                    let again = batch.reject(&directory)?;
+                    let verdict = batch.reject(&directory)?;
                     tracing::warn!(
                         code = "memory_summary_rejected",
                         session = session.as_str(),
                         provider = provider.as_str(),
-                        again,
+                        again = verdict == Rejection::Retry,
                         "resposta do modelo para o resumo recusada"
                     );
-                    if again {
-                        return Err(Error::Unavailable);
+                    match verdict {
+                        Rejection::Retry => return Err(Error::Unavailable),
+                        Rejection::PassOver => {
+                            // Só este lote fica de fora. O seguinte sai pela espera: um modelo que só
+                            // devolve texto inválido não pode queimar a conversa inteira de uma vez.
+                            batch.pass(store, &directory, since, &provider, &conversation)?;
+                            return Err(Error::Unavailable);
+                        }
+                        Rejection::WaitForEvents => (true, false),
                     }
-                    if batch.full() {
-                        // Só este lote fica de fora. O seguinte sai pela espera: um modelo que só
-                        // devolve texto inválido não pode queimar a conversa inteira de uma vez.
-                        batch.pass(store, &directory, since, &provider, &conversation)?;
-                        return Err(Error::Unavailable);
-                    }
-                    (true, false)
                 }
                 Err(error) => return Err(error),
             };
@@ -919,24 +957,13 @@ fn in_scope<T>(
             project::resolve(root, &scope.cwd)?
         };
         let project = Project {
-            id: id.clone(),
             resumed: settings::resume_since(root, &id),
+            id,
         };
-        require_origin(
-            root,
-            scope.key.as_deref().ok_or(Error::UnknownProject)?,
-            &id,
-        )?;
-        let private = settings::private_root(root)?;
-        if private.is_symlink()
-            || project.resumed == u64::MAX
-            || expected.is_some_and(|previous| previous != &project)
-            || id != scope.project
-            || hangar_memory::privacy::excluded(dir, scope.identity())
-        {
+        if refusal(dir, root, scope, &project, expected)?.is_some() {
             return Err(Error::UnknownProject);
         }
-        let store = project::open_store(root, &id, Some(&scope.cwd))?;
+        let store = project::open_store(root, &project.id, Some(&scope.cwd))?;
         let value = action(&store)?;
         Ok((project, value))
     })
@@ -999,10 +1026,10 @@ async fn generate(
     use crate::accounts::Provider;
     let _slot = rename_suggestion::BACKGROUND_LIGHT_SLOTS
         .try_acquire()
-        .map_err(|_| call_failed("local", "", "busy"))?;
+        .map_err(|_| call_failed("local", "", CallError::Provider, "busy"))?;
     let config = dictation::routes::configuration(st)
         .await
-        .map_err(|_| call_failed("local", "", "configuration_unreadable"))?;
+        .map_err(|_| call_failed("local", "", CallError::Provider, "configuration_unreadable"))?;
     let context = match &settings.summary {
         SummaryMode::Manual => return Err(Error::Disabled),
         SummaryMode::DreamApi | SummaryMode::OpenRouter | SummaryMode::Api => {
@@ -1060,7 +1087,7 @@ async fn generate(
         }
         SummaryMode::Session => {
             if !matches!(row.provider.as_str(), "claude" | "codex") || row.limited {
-                return Err(call_failed(&row.provider, "", "session_cannot_answer").into());
+                return Err(call_failed(&row.provider, "", CallError::Provider, "session_cannot_answer").into());
             }
             let request = dictation::model::OrganizationRequest {
                 session: Some(row.name.clone()),
@@ -1068,23 +1095,23 @@ async fn generate(
                 ..Default::default()
             };
             dictation::context::for_row(st, row, &request)
-                .map_err(|code| call_failed(&row.provider, "", code))?
+                .map_err(|code| call_failed(&row.provider, "", CallError::Provider, code))?
         }
         SummaryMode::Account { provider, account } => {
             let target = match provider.as_str() {
                 "claude" => Provider::Claude,
                 "codex" => Provider::Codex,
-                _ => return Err(call_failed(provider, "", "provider_unsupported").into()),
+                _ => return Err(call_failed(provider, "", CallError::Provider, "provider_unsupported").into()),
             };
             if !hangar_core::ids::valid_config_name(account) {
-                return Err(call_failed(provider, "", "account_invalid").into());
+                return Err(call_failed(provider, "", CallError::Provider, "account_invalid").into());
             }
             let chosen = st
                 .accounts
                 .resolve(target, account)
-                .map_err(|_| call_failed(provider, "", "account_missing"))?;
+                .map_err(|_| call_failed(provider, "", CallError::Provider, "account_missing"))?;
             dictation::context::account(provider, &chosen.home, &st.accounts.env)
-                .map_err(|code| call_failed(provider, "", code))?
+                .map_err(|code| call_failed(provider, "", CallError::Provider, code))?
         }
     };
     // O modelo do modo sessão sai da lista do Claude e não serve a uma sessão do Codex.
@@ -1096,7 +1123,7 @@ async fn generate(
     // O catálogo pode aguardar uma vaga. A autorização precisa valer na hora do envio.
     let model = choose_harness_model(st, &config, &context, choice.model)
         .await
-        .map_err(|code| call_failed(&context.provider, choice.model.unwrap_or_default(), code))?;
+        .map_err(|code| call_failed(&context.provider, choice.model.unwrap_or_default(), CallError::Provider, code))?;
     revalidate(st, row, authorized, pending).await?;
     if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed {
         return Err(Error::Disabled);
@@ -1128,7 +1155,7 @@ async fn generate_via_api(
             })
             .await
             .map_err(|_| Error::Unavailable)?
-            .ok_or_else(|| call_failed("anthropic", "", "api_key_missing"))?;
+            .ok_or_else(|| call_failed("anthropic", "", CallError::Provider, "api_key_missing"))?;
             revalidate(st, row, authorized, pending).await?;
             if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed
             {
@@ -1148,7 +1175,7 @@ async fn generate_via_api(
                 tokio::task::spawn_blocking(move || crate::api_keys::openrouter_key(&state))
                     .await
                     .map_err(|_| Error::Unavailable)?
-                    .ok_or_else(|| call_failed("openrouter", "", "api_key_missing"))?;
+                    .ok_or_else(|| call_failed("openrouter", "", CallError::Provider, "api_key_missing"))?;
             revalidate(st, row, authorized, pending).await?;
             if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed
             {
@@ -1166,7 +1193,7 @@ async fn generate_via_api(
             if settings.api_destination.is_none()
                 || settings.api_destination != destination(config).map(|(id, _)| id)
             {
-                return Err(call_failed("api", "", "destination_changed").into());
+                return Err(call_failed("api", "", CallError::Provider, "destination_changed").into());
             }
             revalidate(st, row, authorized, pending).await?;
             if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed
@@ -1364,12 +1391,12 @@ async fn candidate_homes(
     provider: &str,
 ) -> Result<Vec<std::path::PathBuf>, CallError> {
     if !matches!(provider, "claude" | "codex") {
-        return Err(call_failed(provider, "", "provider_unsupported"));
+        return Err(call_failed(provider, "", CallError::Provider, "provider_unsupported"));
     }
     let mut homes = ordered_harness_homes(st, provider).await;
     homes.truncate(3);
     if homes.is_empty() {
-        return Err(call_failed(provider, "", "no_account"));
+        return Err(call_failed(provider, "", CallError::Provider, "no_account"));
     }
     Ok(homes)
 }
@@ -1382,7 +1409,7 @@ async fn account_ready(
     home: &Path,
     preferred: Option<&str>,
 ) -> Option<(dictation::context::Context, String)> {
-    let failed = |code: &'static str| call_failed(provider, preferred.unwrap_or_default(), code);
+    let failed = |code: &'static str| call_failed(provider, preferred.unwrap_or_default(), CallError::Provider, code);
     let context = dictation::context::account(provider, home, &st.accounts.env)
         .map_err(failed)
         .ok()?;
@@ -1405,18 +1432,19 @@ async fn ask_account(
     let result =
         dictation::harness::run_prompt(st, context, model, choice.effort, prompt, input, choice.timeout)
             .await;
-    let next = match &result {
-        Ok(text) => text.trim().is_empty(),
-        Err(code) => matches!(
+    // Resposta vazia também passa para a próxima conta.
+    let last = matches!(
+        &result,
+        Err(code) if !matches!(
             *code,
             "dictation_catalog_rate_limited"
                 | "dictation_account_busy"
                 | "dictation_organization_failed"
                 | "dictation_context_unavailable"
-        ),
-    };
+        )
+    );
     let answer = answered(&context.provider, model, result);
-    (answer.is_ok() || !next).then_some(answer)
+    (answer.is_ok() || last).then_some(answer)
 }
 
 /// Executa um prompt (como a consolidação do Sonho) usando o mesmo provedor, modelo e plano B
@@ -1433,7 +1461,7 @@ pub(crate) async fn run_configured_prompt(
 ) -> Option<Result<String, CallError>> {
     let config = match dictation::routes::configuration(st).await {
         Ok(cfg) => cfg,
-        Err(_) => return Some(Err(call_failed("local", "", "configuration_unreadable"))),
+        Err(_) => return Some(Err(call_failed("local", "", CallError::Provider, "configuration_unreadable"))),
     };
     let primary = match &settings.summary {
         SummaryMode::Manual | SummaryMode::Session => return None,
@@ -1454,7 +1482,7 @@ pub(crate) async fn run_configured_prompt(
                         .unwrap_or(DEFAULT_ANTHROPIC_MODEL);
                     run_anthropic_messages(&api_key, model, system_prompt, input, DREAM_LIMITS).await
                 }
-                _ => Err(call_failed("anthropic", "", "api_key_missing")),
+                _ => Err(call_failed("anthropic", "", CallError::Provider, "api_key_missing")),
             }
         }
         SummaryMode::OpenRouter => {
@@ -1470,7 +1498,7 @@ pub(crate) async fn run_configured_prompt(
                         .unwrap_or(DEFAULT_OPENROUTER_MODEL);
                     run_openrouter_chat(&api_key, model, system_prompt, input, DREAM_LIMITS).await
                 }
-                _ => Err(call_failed("openrouter", "", "api_key_missing")),
+                _ => Err(call_failed("openrouter", "", CallError::Provider, "api_key_missing")),
             }
         }
         // Destino trocado não recebe o texto; o plano B local continua valendo.
@@ -1478,7 +1506,7 @@ pub(crate) async fn run_configured_prompt(
             if settings.api_destination.is_none()
                 || settings.api_destination != destination(&config).map(|(id, _)| id) =>
         {
-            Err(call_failed("api", "", "destination_changed"))
+            Err(call_failed("api", "", CallError::Provider, "destination_changed"))
         }
         SummaryMode::Api => {
             let mut api_cfg = config.clone();
@@ -1517,10 +1545,10 @@ pub(crate) async fn run_configured_prompt(
             let target = match provider.as_str() {
                 "claude" => crate::accounts::Provider::Claude,
                 "codex" => crate::accounts::Provider::Codex,
-                _ => return Some(Err(call_failed(provider, "", "provider_unsupported"))),
+                _ => return Some(Err(call_failed(provider, "", CallError::Provider, "provider_unsupported"))),
             };
             let Ok(chosen) = st.accounts.resolve(target, account) else {
-                return Some(Err(call_failed(provider, "", "account_missing")));
+                return Some(Err(call_failed(provider, "", CallError::Provider, "account_missing")));
             };
             let choice = HarnessChoice::dream(provider, dream, settings.summary_model.as_deref());
             let Some((context, model)) =
@@ -1764,42 +1792,51 @@ impl From<CallError> for Error {
     }
 }
 
-const REPLY_CUT: &str = "reply_cut";
-const REPLY_REFUSED: &str = "reply_refused";
-const PROVIDER_ERROR: &str = "provider_error";
+/// A falha e o motivo que vai ao diário.
+type Failure = (CallError, &'static str);
+
+const REPLY_CUT: Failure = (CallError::Cut, "reply_cut");
+const REPLY_REFUSED: Failure = (CallError::Refused, "reply_refused");
+const PROVIDER_ERROR: Failure = (CallError::Provider, "provider_error");
+const BODY_UNREADABLE: Failure = (CallError::Provider, "body_unreadable");
+const EMPTY_TEXT: Failure = (CallError::Provider, "empty_text");
 
 /// Registra a tentativa que falhou, sem conteúdo nem chave.
-fn call_failed(provider: &str, model: &str, reason: &str) -> CallError {
+fn record_failure(provider: &str, model: &str, status: Option<u16>, reason: &str) {
     tracing::warn!(
         code = "memory_provider_failed",
         provider,
         model,
+        status,
         reason,
         "o provedor não devolveu uma resposta que sirva à memória"
     );
-    match reason {
-        REPLY_CUT => CallError::Cut,
-        REPLY_REFUSED => CallError::Refused,
-        _ => CallError::Provider,
-    }
 }
 
-/// Resultado da CLI ou da API do Ditado; texto vazio também é falha do provedor.
+fn call_failed(provider: &str, model: &str, error: CallError, reason: &str) -> CallError {
+    record_failure(provider, model, None, reason);
+    error
+}
+
+/// Texto vazio também é falha do provedor.
+fn filled(text: String) -> Result<String, Failure> {
+    if text.trim().is_empty() { Err(EMPTY_TEXT) } else { Ok(text) }
+}
+
+/// Resultado da CLI ou da API do Ditado.
 fn answered(
     provider: &str,
     model: &str,
     result: Result<String, &'static str>,
 ) -> Result<String, CallError> {
-    let reason = match result {
-        Ok(text) if !text.trim().is_empty() => return Ok(text),
-        Ok(_) => "empty_text",
-        Err(code) => code,
-    };
-    Err(call_failed(provider, model, reason))
+    result
+        .map_err(|code| (CallError::Provider, code))
+        .and_then(filled)
+        .map_err(|(error, reason)| call_failed(provider, model, error, reason))
 }
 
-fn unreachable_reason(error: &reqwest::Error) -> &'static str {
-    if error.is_timeout() { "timeout" } else { "unreachable" }
+fn unreachable_failure(error: &reqwest::Error) -> Failure {
+    (CallError::Provider, if error.is_timeout() { "timeout" } else { "unreachable" })
 }
 
 async fn record_api_error(
@@ -1814,19 +1851,13 @@ async fn record_api_error(
     if refusal.is_some() {
         api_pause(provider, key_hash);
     }
-    tracing::warn!(
-        code = "memory_provider_failed",
-        provider,
-        model,
-        status,
-        reason = refusal.map_or("http_error", ApiRefusal::as_str),
-        "o provedor não devolveu uma resposta que sirva à memória"
-    );
+    let reason = refusal.map_or("http_error", ApiRefusal::as_str);
+    record_failure(provider, model, Some(status), reason);
     CallError::Provider
 }
 
-fn anthropic_text(body: &[u8]) -> Result<String, &'static str> {
-    let parsed: Value = serde_json::from_slice(body).map_err(|_| "body_unreadable")?;
+fn anthropic_text(body: &[u8]) -> Result<String, Failure> {
+    let parsed: Value = serde_json::from_slice(body).map_err(|_| BODY_UNREADABLE)?;
     match parsed["stop_reason"].as_str() {
         Some("max_tokens") => return Err(REPLY_CUT),
         Some("refusal") => return Err(REPLY_REFUSED),
@@ -1843,14 +1874,11 @@ fn anthropic_text(body: &[u8]) -> Result<String, &'static str> {
                 .join("\n")
         })
         .unwrap_or_default();
-    if text.trim().is_empty() {
-        return Err("empty_text");
-    }
-    Ok(text)
+    filled(text)
 }
 
-fn openrouter_text(body: &[u8]) -> Result<String, &'static str> {
-    let parsed: Value = serde_json::from_slice(body).map_err(|_| "body_unreadable")?;
+fn openrouter_text(body: &[u8]) -> Result<String, Failure> {
+    let parsed: Value = serde_json::from_slice(body).map_err(|_| BODY_UNREADABLE)?;
     let choice = &parsed["choices"][0];
     // O OpenRouter também devolve o erro do provedor com HTTP 200.
     if !parsed["error"].is_null() || !choice["error"].is_null() {
@@ -1863,10 +1891,7 @@ fn openrouter_text(body: &[u8]) -> Result<String, &'static str> {
         _ => {}
     }
     let text = choice["message"]["content"].as_str().unwrap_or_default();
-    if text.trim().is_empty() {
-        return Err("empty_text");
-    }
-    Ok(text.to_owned())
+    filled(text.to_owned())
 }
 
 /// Recusa de saldo ou de chave que veio no corpo de um HTTP 200.
@@ -1888,12 +1913,12 @@ async fn run_anthropic_messages(
     if api_is_paused("anthropic", &key_hash) {
         return Err(CallError::Provider);
     }
-    let failed = |reason: &str| call_failed("anthropic", model, reason);
+    let failed = |(error, reason): Failure| call_failed("anthropic", model, error, reason);
     let client = crate::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(limits.timeout)
         .build()
-        .map_err(|_| failed("client_unavailable"))?;
+        .map_err(|_| failed((CallError::Provider, "client_unavailable")))?;
     let body = json!({
         "model": model,
         "max_tokens": limits.max_tokens,
@@ -1910,14 +1935,14 @@ async fn run_anthropic_messages(
         .body(body.to_string())
         .send()
         .await
-        .map_err(|error| failed(unreachable_reason(&error)))?;
+        .map_err(|error| failed(unreachable_failure(&error)))?;
     if !response.status().is_success() {
         return Err(record_api_error("anthropic", key_hash, model, response).await);
     }
     let bytes = response
         .bytes()
         .await
-        .map_err(|error| failed(unreachable_reason(&error)))?;
+        .map_err(|error| failed(unreachable_failure(&error)))?;
     anthropic_text(&bytes).map_err(failed)
 }
 
@@ -1932,12 +1957,12 @@ async fn run_openrouter_chat(
     if api_is_paused("openrouter", &key_hash) {
         return Err(CallError::Provider);
     }
-    let failed = |reason: &str| call_failed("openrouter", model, reason);
+    let failed = |(error, reason): Failure| call_failed("openrouter", model, error, reason);
     let client = crate::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(limits.timeout)
         .build()
-        .map_err(|_| failed("client_unavailable"))?;
+        .map_err(|_| failed((CallError::Provider, "client_unavailable")))?;
     let mut body = json!({
         "model": model,
         "max_tokens": limits.max_tokens,
@@ -1958,20 +1983,20 @@ async fn run_openrouter_chat(
         .body(body.to_string())
         .send()
         .await
-        .map_err(|error| failed(unreachable_reason(&error)))?;
+        .map_err(|error| failed(unreachable_failure(&error)))?;
     if !response.status().is_success() {
         return Err(record_api_error("openrouter", key_hash, model, response).await);
     }
     let bytes = response
         .bytes()
         .await
-        .map_err(|error| failed(unreachable_reason(&error)))?;
-    openrouter_text(&bytes).map_err(|reason| {
+        .map_err(|error| failed(unreachable_failure(&error)))?;
+    openrouter_text(&bytes).map_err(|failure| {
         let refusal = refusal_in_body(&bytes);
         if refusal.is_some() {
             api_pause("openrouter", key_hash);
         }
-        failed(refusal.map_or(reason, ApiRefusal::as_str))
+        failed(refusal.map_or(failure, |refusal| (CallError::Provider, refusal.as_str())))
     })
 }
 
@@ -2185,8 +2210,8 @@ mod tests {
         );
         assert_eq!(anthropic(json!({"stop_reason":"max_tokens","content":blocks})), Err(REPLY_CUT));
         assert_eq!(anthropic(json!({"stop_reason":"refusal","content":[]})), Err(REPLY_REFUSED));
-        assert_eq!(anthropic(json!({"stop_reason":"end_turn","content":[]})), Err("empty_text"));
-        assert_eq!(anthropic_text(b"<html>"), Err("body_unreadable"));
+        assert_eq!(anthropic(json!({"stop_reason":"end_turn","content":[]})), Err(EMPTY_TEXT));
+        assert_eq!(anthropic_text(b"<html>"), Err(BODY_UNREADABLE));
         let choice = |finish: &str, text: &str| {
             json!({"choices":[{"finish_reason":finish,"message":{"content":text}}]})
         };
@@ -2194,14 +2219,14 @@ mod tests {
         // O raciocínio pode gastar o teto inteiro antes do texto.
         assert_eq!(openrouter(choice("length", "")), Err(REPLY_CUT));
         assert_eq!(openrouter(choice("error", "meia")), Err(PROVIDER_ERROR));
-        assert_eq!(openrouter(choice("stop", "")), Err("empty_text"));
+        assert_eq!(openrouter(choice("stop", "")), Err(EMPTY_TEXT));
         assert_eq!(
             openrouter(json!({"error":{"code":502,"message":"upstream"}})),
             Err(PROVIDER_ERROR)
         );
-        assert_eq!(openrouter_text(b""), Err("body_unreadable"));
-        assert_eq!(call_failed("openrouter", "modelo", REPLY_CUT), CallError::Cut);
-        assert_eq!(call_failed("openrouter", "modelo", PROVIDER_ERROR), CallError::Provider);
+        assert_eq!(openrouter_text(b""), Err(BODY_UNREADABLE));
+        assert_eq!((REPLY_CUT.0, REPLY_REFUSED.0), (CallError::Cut, CallError::Refused));
+        assert_eq!((PROVIDER_ERROR.0, EMPTY_TEXT.0), (CallError::Provider, CallError::Provider));
         // Falta de saldo que veio com HTTP 200 pausa a chave como a do status 402.
         assert_eq!(
             refusal_in_body(br#"{"error":{"code":402,"message":"Insufficient credits"}}"#),
@@ -2382,11 +2407,25 @@ mod tests {
         settings::set(dir, true).unwrap();
         settings::configure(dir, true, Some(SummaryMode::Session)).unwrap();
         let root = dir.join("memory");
+        let scope = || Scope {
+            provider: "claude".into(),
+            name: "tema".into(),
+            key: Some("life".into()),
+            sid: Some("sid".into()),
+            project: project::resolve(&root, &cwd).unwrap(),
+            transcript: None,
+            transfer: None,
+            claude_terminal: false,
+            public_life: "k:life".into(),
+            cwd: cwd.clone(),
+            life: "k:life".into(),
+            generation: settings::read(dir).unwrap().generation,
+        };
         remember_project(dir, "life", &cwd);
-        require_origin(&root, "life", &project::resolve(&root, &cwd).unwrap()).unwrap();
+        in_scope(dir, &scope(), None, |_| Ok(())).unwrap();
         project::bind(&root, &cwd, &other).unwrap();
         remember_project(dir, "life", &cwd);
-        assert!(require_origin(&root, "life", &project::resolve(&root, &cwd).unwrap()).is_err());
+        assert!(matches!(in_scope(dir, &scope(), None, |_| Ok(())), Err(Error::UnknownProject)));
     }
 
     #[test]

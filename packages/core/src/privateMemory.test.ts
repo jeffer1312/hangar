@@ -154,7 +154,7 @@ it('indica texto local em falha transitÃ³ria e diz que tenta sozinho na suspensÃ
 });
 
 it('nomeia os projetos com a busca pelo sentido falhando e a hora da nova tentativa', () => {
-  const failing = ['a', 'b', 'c', 'd', 'e'].map((label) => ({ id: label, label, state: 'suspended' as const }));
+  const failing = ['a', 'b', 'c', 'd', 'e'];
   const overview = { state: 'ready' as const, indexed: 7, total: 9 };
   expect(memorySemanticFailing(overview)).toBeNull();
   expect(memorySemanticFailing({ ...overview, failing: failing.slice(0, 2) })).toBe(m.memory_semantic_failing({ projects: 'a, b' }));

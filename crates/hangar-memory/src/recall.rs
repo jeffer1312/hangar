@@ -252,13 +252,8 @@ pub fn select_layers(
         if hits.len() >= MAX_HITS {
             break;
         }
-        let found = match select(store, prompt, None) {
-            Ok(found) => found,
-            Err(error) => {
-                crate::layer::left_out(*layer, &error);
-                continue;
-            }
-        };
+        let found = crate::layer::or_left_out(*layer, store.path(), select(store, prompt, None));
+        let Some(found) = found else { continue };
         for mut hit in found {
             hit.id = qualify(*layer, &hit.id);
             hits.push(hit);
@@ -355,18 +350,15 @@ fn resolve(project: &Store, layers: &[(Layer, Store)], id: &str) -> Result<Optio
             None => return Ok(None),
         },
     };
-    match store.get(local) {
-        Ok(mut note) => {
-            note.id = id.to_owned();
-            Ok(Some(note))
+    let note = match store.get(local) {
+        Err(Error::NotFound | Error::Invalid) => None,
+        // O lugar é a nota: a leitura boa das outras não pode repetir o aviso desta.
+        read if layer != Layer::Project => {
+            crate::layer::or_left_out(layer, &store.path().join(local), read)
         }
-        Err(Error::NotFound | Error::Invalid) => Ok(None),
-        Err(error) if layer != Layer::Project => {
-            crate::layer::left_out(layer, &error);
-            Ok(None)
-        }
-        Err(error) => Err(error),
-    }
+        read => Some(read?),
+    };
+    Ok(note.map(|note| Note { id: id.to_owned(), ..note }))
 }
 
 #[cfg(test)]

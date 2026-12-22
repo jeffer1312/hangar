@@ -561,8 +561,7 @@ pub(super) async fn execute(
                 p.notes = notes;
             }),
             Err(error) => {
-                // A que traz o motivo da IA da Memória já foi montada só com códigos.
-                let code = if error.contains(MEMORY_AI_FAILED) { error } else { crate::dream::code_of(&error) };
+                let code = crate::dream::code_of(&error);
                 entry_for(state, ctx.config, &id).last_error = Some(code.clone());
                 progress::project(idx, |p| {
                     p.status = if code == "dream_stopped" {
@@ -586,8 +585,6 @@ pub(super) async fn execute(
         .map_err(|_| "dream_state_unwritable".into())
 }
 
-const MEMORY_AI_FAILED: &str = "a IA da Memória falhou antes";
-
 fn memory_ai_failure(error: CallError) -> &'static str {
     match error {
         CallError::Provider => "provedor não respondeu",
@@ -602,7 +599,7 @@ fn after_memory_ai(error: String, why: Option<&str>) -> String {
         Some(why) if error != "dream_stopped" => {
             let code = crate::dream::code_of(&error);
             let sep = if code.contains(':') { ";" } else { ":" };
-            format!("{code}{sep} {MEMORY_AI_FAILED} ({why})")
+            format!("{code}{sep} {} a IA da Memória falhou antes: {why}", crate::dream::MEMORY_AI_MARK)
         }
         _ => error,
     }
@@ -743,11 +740,19 @@ async fn review(
                 changed.insert(target.to_owned());
             }
         }
-        // A camada que não abre leva junto só o que iria para ela.
+        let mut layers = Layers {
+            root,
+            me: ctx.me,
+            label: name(dir, pid),
+            reviewing: layer_of(pid),
+            changes: BTreeMap::new(),
+            opened: BTreeMap::new(),
+        };
+        // A camada que não abre leva junto só o que iria para ela; a que abre já fica para o aplicador.
         for action in &analysis.actions {
             if let ConsolidationAction::Elevate { id, layer: name, .. } = action
                 && let Some(which) = Layer::parse(name)
-                && layer::open(root, which).and_then(|store| layer::current_notes(&store)).is_err()
+                && layers.open(which).is_err()
             {
                 changed.insert(id.clone());
             }
@@ -787,14 +792,6 @@ async fn review(
         let mut updated_revisions: BTreeMap<String, u64> = BTreeMap::new();
         let mut change = super::place(ctx.me, pid, None, BTreeMap::new());
         let evidence_tag = format!("Sonho {}", ctx.run_id);
-        let mut layers = Layers {
-            root,
-            me: ctx.me,
-            label: name(dir, pid),
-            reviewing: layer_of(pid),
-            changes: BTreeMap::new(),
-            opened: BTreeMap::new(),
-        };
 
         if !analysis.summary_markdown.is_empty() || !analysis.actions.is_empty() {
             let review_id = format!("{SESSION_DREAM_PREFIX}{}", hangar_core::ids::random_hex(12));
@@ -1056,14 +1053,8 @@ fn catalog(root: &Path, sources: &BTreeMap<String, Source>) -> BTreeMap<String, 
     let words: BTreeSet<String> = sources.values().flat_map(|s| terms(&s.title)).collect();
     let mut found = Vec::new();
     for (which, store) in layer::available(root) {
-        let notes = match store.current_notes() {
-            Ok(notes) => notes,
-            Err(error) => {
-                layer::left_out(which, &error);
-                continue;
-            }
-        };
-        for note in notes {
+        let notes = layer::or_left_out(which, store.path(), store.current_notes());
+        for note in notes.unwrap_or_default() {
             if !matches!(note.kind, Kind::Decision | Kind::Solution | Kind::Note) {
                 continue;
             }

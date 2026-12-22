@@ -238,7 +238,7 @@ pub struct Unreadable {
 }
 
 /// O defeito do arquivo de uma nota. Sem `stamp`, a falha pode passar sozinha e a leitura
-/// seguinte tenta de novo; com ele, só quando o arquivo mudar.
+/// seguinte tenta de novo; com ele, só quando o arquivo (ou a revisão publicada) mudar.
 pub(crate) struct Fault {
     pub(crate) reason: &'static str,
     pub(crate) stamp: Option<String>,
@@ -254,6 +254,7 @@ pub(crate) enum Reading {
 }
 
 const ABSENT: &str = "absent";
+const MISMATCH: &str = "revision_mismatch";
 
 pub struct LocalSearch {
     pub hits: Vec<SearchHit>,
@@ -261,7 +262,7 @@ pub struct LocalSearch {
     pub identifier: bool,
 }
 
-/// Tamanho e mtime de `index.md` e do índice vetorial, de [Store::status_stamp].
+/// Tamanho e mtime de dois arquivos, de [Store::status_stamp] ou [Store::notes_stamp].
 pub type Stamp = (Option<(u64, u128)>, Option<(u64, u128)>);
 
 pub struct Store {
@@ -354,10 +355,13 @@ impl Store {
         )
     }
 
-    /// Tamanho e mtime do índice de busca, que muda quando uma nota fica ilegível ou volta: a
-    /// edição à mão não mexe no `index.md`.
-    pub fn index_stamp(&self) -> Option<(u64, u128)> {
-        path_stamp(&self.runtime_dir().join(index::FILE))
+    /// Do que uma contagem de notas depende: `index.md` e o índice de busca, que muda quando uma
+    /// nota fica ilegível ou volta (a edição à mão não mexe no `index.md`).
+    pub fn notes_stamp(&self) -> Stamp {
+        (
+            path_stamp(&self.root.join("index.md")),
+            path_stamp(&self.runtime_dir().join(index::FILE)),
+        )
     }
 
     /// Notas deixadas fora da lista e da busca. A consertada no disco sai daqui sozinha.
@@ -382,48 +386,39 @@ impl Store {
             Err(Error::Invalid) => return Err(Error::Invalid),
             Err(_) => (),
         }
+        // Antes da leitura: uma troca no meio deixa o carimbo velho, nunca adiantado.
+        let file = self.note_stamp(id);
+        let read = match self.read_alone(id) {
+            // O arquivo já prova o defeito, sem depender do Git.
+            Err(fault) if fault.stamp.is_some() => return Ok(Reading::Unreadable(fault)),
+            read => read,
+        };
         // Pasta ou Git que não respondem não são defeito de uma nota.
         let _ = fs::read_dir(&self.root)?;
         let _ = git::current_revisions_snapshot(&self.root)?;
-        Ok(self.fault(id).map_or(Reading::Missing, Reading::Unreadable))
+        let note = match read {
+            Ok(note) => note,
+            Err(fault) if fault.reason == ABSENT => return Ok(Reading::Missing),
+            Err(fault) => return Ok(Reading::Unreadable(fault)),
+        };
+        // O arquivo vale sozinho: o que não confere é a revisão publicada no Git. Se agora ela
+        // confere, a falha foi passageira.
+        let published = self.published(id).ok().flatten();
+        Ok(Reading::Unreadable(Fault {
+            reason: MISMATCH,
+            stamp: file
+                .zip(published.filter(|revision| *revision != note.revision))
+                .map(|(file, revision)| mismatch_stamp(&file, revision)),
+        }))
     }
 
-    /// Por que o arquivo não serve; `None` se ele não existe.
-    fn fault(&self, id: &str) -> Option<Fault> {
-        let passing = |reason: &'static str| Some(Fault { reason, stamp: None });
-        let path = self.root.join(format!("{id}.md"));
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == ErrorKind::NotFound => return None,
-            Err(_) => return passing("io"),
-        };
-        let lasting = |reason: &'static str| {
-            Some(Fault {
-                reason,
-                stamp: stamp_text(&meta),
-            })
-        };
-        if meta.is_symlink() || !meta.is_file() {
-            return lasting("not_a_file");
-        }
-        if self.note_path(id).is_err() {
-            return passing("folder");
-        }
-        if meta.len() > MAX_NOTE_BYTES {
-            return lasting("too_large");
-        }
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == ErrorKind::InvalidData => return lasting("not_text"),
-            Err(_) => return passing("io"),
-        };
-        if okf::split_frontmatter(&text).is_none() {
-            return lasting("no_header");
-        }
-        match okf::parse_note(&text, id, None) {
-            Err(_) => lasting("bad_header"),
-            // O arquivo vale sozinho: o que não confere é a revisão publicada no Git.
-            Ok(_) => passing("revision_mismatch"),
+    /// Só o arquivo da nota, sem conferir a revisão publicada.
+    fn read_alone(&self, id: &str) -> Result<Note, Fault> {
+        let read = read_note_file(&self.root.join(format!("{id}.md")), id, None);
+        match &read {
+            Err(fault) if matches!(fault.reason, ABSENT | "not_a_file" | "io") => read,
+            _ if self.note_path(id).is_err() => Err(Fault { reason: "folder", stamp: None }),
+            _ => read,
         }
     }
 
@@ -434,6 +429,16 @@ impl Store {
             Err(error) if error.kind() == ErrorKind::NotFound => Some(ABSENT.to_owned()),
             Err(_) => None,
         }
+    }
+
+    /// O carimbo de agora daquilo que causou `reason`: diferente do anotado, vale tentar de novo.
+    pub(crate) fn fault_stamp(&self, id: &str, reason: &str) -> Option<String> {
+        let file = self.note_stamp(id)?;
+        if reason != MISMATCH {
+            return Some(file);
+        }
+        let revision = self.published(id).ok().flatten()?;
+        Some(mismatch_stamp(&file, revision))
     }
 
     /// Como [Self::latest], anotando a nota ilegível em vez de falhar. Chamar com a trava.
@@ -1182,20 +1187,26 @@ impl Store {
 
     pub(crate) fn latest(&self, id: &str) -> Result<Note, Error> {
         let path = self.note_path(id)?;
+        let revision = self.published(id)?;
+        if revision.is_none() && !path.try_exists()? {
+            return Err(Error::NotFound);
+        }
+        read_working_file(&path, id, revision)
+    }
+
+    /// A revisão vigente no Git; `None` na nota sem histórico. Excluída ou desfeita é
+    /// [Error::NotFound].
+    fn published(&self, id: &str) -> Result<Option<u64>, Error> {
         if git::deleted(&self.root, id)? {
             return Err(Error::NotFound);
         }
-        let versions = git::revisions(&self.root, id)?;
-        if let Some(&revision) = versions.first() {
-            if git::import_undone(&self.root, id, revision)? {
-                return Err(Error::NotFound);
-            }
-            return read_working_file(&path, id, Some(revision));
-        }
-        if !path.try_exists()? {
+        let revision = git::revisions(&self.root, id)?.first().copied();
+        if let Some(revision) = revision
+            && git::import_undone(&self.root, id, revision)?
+        {
             return Err(Error::NotFound);
         }
-        read_working_file(&path, id, None)
+        Ok(revision)
     }
 
     pub(crate) fn lock(&self) -> Result<fs::File, Error> {
@@ -1512,6 +1523,10 @@ fn stamp_text(meta: &fs::Metadata) -> Option<String> {
     stamp_of(meta).map(|(len, modified)| format!("{len}-{modified}"))
 }
 
+fn mismatch_stamp(file: &str, revision: u64) -> String {
+    format!("{file}@{revision}")
+}
+
 fn is_dream_note_id(id: &str) -> bool {
     id.starts_with("dream-") || id.starts_with("sessions/dream-")
 }
@@ -1622,12 +1637,43 @@ pub(crate) fn valid_id(id: &str) -> bool {
 }
 
 fn read_working_file(path: &Path, id: &str, expected_revision: Option<u64>) -> Result<Note, Error> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.is_symlink() || !meta.is_file() || meta.len() > MAX_NOTE_BYTES {
-        return Err(Error::Unavailable);
+    read_note_file(path, id, expected_revision).map_err(|_| Error::Unavailable)
+}
+
+/// Lê o arquivo de uma nota ou diz por que ele não serve.
+fn read_note_file(path: &Path, id: &str, expected_revision: Option<u64>) -> Result<Note, Fault> {
+    let passing = |reason: &'static str| Fault { reason, stamp: None };
+    let meta = fs::symlink_metadata(path).map_err(|error| {
+        passing(if error.kind() == ErrorKind::NotFound { ABSENT } else { "io" })
+    })?;
+    let lasting = |reason: &'static str| Fault {
+        reason,
+        stamp: stamp_text(&meta),
+    };
+    if meta.is_symlink() || !meta.is_file() {
+        return Err(lasting("not_a_file"));
     }
-    let text = fs::read_to_string(path)?;
-    okf::parse_note(&text, id, expected_revision)
+    if meta.len() > MAX_NOTE_BYTES {
+        return Err(lasting("too_large"));
+    }
+    let text = fs::read_to_string(path).map_err(|error| {
+        if error.kind() == ErrorKind::InvalidData {
+            lasting("not_text")
+        } else {
+            passing("io")
+        }
+    })?;
+    let note = okf::parse_note(&text, id, None).map_err(|_| {
+        lasting(if okf::split_frontmatter(&text).is_none() {
+            "no_header"
+        } else {
+            "bad_header"
+        })
+    })?;
+    if expected_revision.is_some_and(|revision| note.revision != revision) {
+        return Err(passing(MISMATCH));
+    }
+    Ok(note)
 }
 
 pub(crate) fn read_revision(store: &Store, id: &str, revision: u64) -> Result<Note, Error> {

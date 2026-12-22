@@ -608,23 +608,26 @@ fn import_batch_commits_once_and_undo_batch_reverts_cleanly() {
     assert_eq!(saved.len(), 10);
 
     // Confere que o lote gerou um único commit Git e todas as 10 notas estão pesquisáveis.
-    let log = std::process::Command::new("git")
-        .current_dir(dir.path())
-        .args(["rev-list", "--count", "HEAD"])
-        .output()
-        .unwrap();
-    assert_eq!(String::from_utf8_lossy(&log.stdout).trim(), "1");
+    let commits = || {
+        let count = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .args(["rev-list", "--count", "HEAD"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&count.stdout).trim().to_owned()
+    };
+    assert_eq!(commits(), "1");
     assert_eq!(store.search("número 7", 5).unwrap()[0].id, "lote-07");
 
     let versions: Vec<(String, u64)> = saved.into_iter().map(|n| (n.id, n.revision)).collect();
     store.undo_import("batch001", &versions).unwrap();
     assert!(store.current_notes().unwrap().is_empty());
-    let log_after = std::process::Command::new("git")
-        .current_dir(dir.path())
-        .args(["rev-list", "--count", "HEAD"])
-        .output()
-        .unwrap();
-    assert_eq!(String::from_utf8_lossy(&log_after.stdout).trim(), "2");
+    assert_eq!(commits(), "2");
 
     // Queda depois do commit do Undo: a recuperação repete a remoção sem travar o projeto.
     let pending = serde_json::json!({ "UndoBatch": { "batch": "batch001", "items": versions } });
@@ -1018,13 +1021,45 @@ fn a_permanently_broken_note_does_not_rewrite_the_index_on_every_read() {
     store.save(draft("b", 0, "Verde")).unwrap();
     std::fs::write(dir.path().join("a.md"), "Sem cabeçalho.").unwrap();
     assert_eq!(ids(&store), ["b"]);
-    let stamp = store.index_stamp();
-    assert!(stamp.is_some());
+    let stamp = store.notes_stamp();
+    assert!(stamp.1.is_some());
     for _ in 0..3 {
         assert_eq!(ids(&store), ["b"]);
         assert_eq!(unreadable(&store).len(), 1);
     }
-    assert_eq!(store.index_stamp(), stamp);
+    assert_eq!(store.notes_stamp(), stamp);
+}
+
+#[test]
+fn a_note_of_another_revision_waits_for_the_file_or_the_revision_to_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(draft("a", 0, "Azul")).unwrap();
+    let path = dir.path().join("a.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    // O tamanho também muda: duas gravações no mesmo instante têm o mesmo mtime.
+    let newer = text.replace("revision: 1", "revision: 2") + "\nMais uma linha.\n";
+    let marked = |published: u64| {
+        std::fs::write(&path, &newer).unwrap();
+        assert!(ids(&store).is_empty());
+        assert_eq!(unreadable(&store), named(&[("a", "revision_mismatch")]));
+        let super::Reading::Unreadable(fault) = store.inspect("a").unwrap() else {
+            panic!("a nota deveria estar ilegível");
+        };
+        assert!(fault.stamp.as_deref().unwrap().ends_with(&format!("@{published}")));
+        // O mesmo carimbo é o que a abertura do índice compara antes de reler.
+        assert_eq!(store.fault_stamp("a", fault.reason), fault.stamp);
+    };
+    marked(1);
+    std::fs::write(&path, &text).unwrap();
+    assert_eq!(ids(&store), ["a"]);
+
+    marked(1);
+    // A revisão que faltava chega ao Git sem mexer no arquivo.
+    let refs = dir.path().join(".git/refs/hangar/notes/a/rev");
+    std::fs::copy(refs.join("1"), refs.join("2")).unwrap();
+    assert_eq!(ids(&store), ["a"]);
+    assert!(unreadable(&store).is_empty());
 }
 
 #[test]

@@ -232,12 +232,11 @@ const WAITS: [i64; 4] = [5 * 60, 15 * 60, 3600, 6 * 3600];
 const SUSPENDED_AFTER: u32 = 3;
 /// Recusas seguidas antes de a nota sozinha no lote ficar de fora.
 const SKIP_AFTER: u32 = 3;
-const MAX_BATCH: usize = 32;
 const PROBE: &str = "Hangar";
 
 /// O que a falha do lote de um projeto deixa em disco, para a nova tentativa sobreviver a um
 /// reinício. O sucesso apaga.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 struct Marker {
     /// Lotes seguidos sem resposta ou recusados.
@@ -246,19 +245,8 @@ struct Marker {
     refused: u32,
     /// Segundos desde 1970.
     retry_at: i64,
-    /// Textos no próximo lote.
-    limit: usize,
-}
-
-impl Default for Marker {
-    fn default() -> Self {
-        Self {
-            attempts: 0,
-            refused: 0,
-            retry_at: 0,
-            limit: MAX_BATCH,
-        }
-    }
+    /// Textos no próximo lote; `None` = o lote inteiro.
+    limit: Option<usize>,
 }
 
 impl Marker {
@@ -277,13 +265,6 @@ impl Marker {
     fn write(&self, path: &Path) -> Result<(), Error> {
         let data = serde_json::to_vec(self).map_err(|_| Error::Unavailable)?;
         Ok(hangar_core::fs::atomic_write(path, &data)?)
-    }
-
-    fn remove(path: &Path) -> Result<(), Error> {
-        match std::fs::remove_file(path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
-            _ => Ok(()),
-        }
     }
 
     /// O lote que vai sair já conta como sem resposta: se o processo cair, a marca está certa.
@@ -346,14 +327,14 @@ impl Receipt {
     }
 
     fn finish(self) -> Result<(), Error> {
-        Marker::remove(&self.path)
+        settings::remove_if_present(&self.path)
     }
 
     /// Chave, cota ou provedor fora do ar não contam: a marca volta ao que era.
     fn restore(self) -> Result<(), Error> {
         match &self.before {
             Some(before) => before.write(&self.path),
-            None => Marker::remove(&self.path),
+            None => settings::remove_if_present(&self.path),
         }
     }
 
@@ -361,7 +342,7 @@ impl Receipt {
     fn refuse(&mut self, sent: usize) -> Result<(), Error> {
         self.marker.refused = self.before.as_ref().map_or(0, |before| before.refused) + 1;
         if sent > 1 {
-            self.marker.limit = sent / 2;
+            self.marker.limit = Some(sent / 2);
             // Um lote menor é outro pedido: não herda a espera longa.
             self.marker.retry_at = Utc::now().timestamp() + WAITS[0];
         }
@@ -415,8 +396,8 @@ fn failing(st: &AppState, grant: &SemanticGrant) -> Option<Failing> {
 /// O próximo lote, no tamanho que a última recusa deixou.
 fn next_plan(st: &AppState, store: &Store, grant: &SemanticGrant) -> Result<semantic::Plan, Error> {
     let mut plan = semantic::plan(store)?;
-    if let Some(marker) = Marker::read(&marker_path(st, grant)) {
-        plan.batch.truncate(marker.limit.max(1));
+    if let Some(limit) = Marker::read(&marker_path(st, grant)).and_then(|marker| marker.limit) {
+        plan.batch.truncate(limit.max(1));
     }
     Ok(plan)
 }
@@ -638,6 +619,24 @@ fn with_project<T>(
     })
 }
 
+/// [with_project] fora da thread assíncrona.
+async fn in_project<T: Send + 'static>(
+    st: &Arc<AppState>,
+    generation: u64,
+    id: &str,
+    grant: &SemanticGrant,
+    action: impl FnOnce(&AppState, &Store, &SemanticGrant) -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    let (state, project, permit) = (st.clone(), id.to_owned(), grant.clone());
+    tokio::task::spawn_blocking(move || {
+        with_project(&state, generation, &project, &permit, |store| {
+            action(&state, store, &permit)
+        })
+    })
+    .await
+    .unwrap_or(Err(Error::Unavailable))
+}
+
 async fn advance(
     st: &Arc<AppState>,
     generation: u64,
@@ -654,21 +653,15 @@ async fn advance(
     if !valid(st, generation, id, grant) {
         return Err(Error::Disabled);
     }
-    let state = st.clone();
-    let project = id.to_owned();
-    let permit = grant.clone();
-    let plan = tokio::task::spawn_blocking(move || {
-        with_project(&state, generation, &project, &permit, |store| {
-            if !valid(&state, generation, &project, &permit) {
-                return Err(Error::Disabled);
-            }
-            next_plan(&state, store, &permit)
-        })
+    let plan = in_project(st, generation, id, grant, move |st, store, grant| {
+        if !valid(st, generation, store.project_id()?, grant) {
+            return Err(Error::Disabled);
+        }
+        next_plan(st, store, grant)
     })
-    .await
-    .map_err(|_| Error::Unavailable)??;
+    .await?;
     if plan.ready {
-        Marker::remove(&marker_path(st, grant))?;
+        settings::remove_if_present(&marker_path(st, grant))?;
         return Ok(false);
     }
     if plan.batch.is_empty() {
@@ -678,16 +671,11 @@ async fn advance(
         return Err(Error::Disabled);
     }
     let credential = key(st).await.ok_or(Error::Disabled)?;
-    let state = st.clone();
-    let project = id.to_owned();
-    let permit = grant.clone();
-    let (plan, mut receipt, sending) = tokio::task::spawn_blocking(move || {
-        with_project(&state, generation, &project, &permit, |store| {
-            admit(&state, store, generation, &permit, plan, credential)
+    let (plan, mut receipt, sending) =
+        in_project(st, generation, id, grant, move |st, store, grant| {
+            admit(st, store, generation, grant, plan, credential)
         })
-    })
-    .await
-    .map_err(|_| Error::Unavailable)??;
+        .await?;
     let vectors = match sending.response.await {
         Ok(values) => values,
         Err(failure) => {
@@ -723,16 +711,10 @@ async fn advance(
             return Err(Error::Unavailable);
         }
     };
-    let state = st.clone();
-    let project = id.to_owned();
-    let permit = grant.clone();
-    let saved = tokio::task::spawn_blocking(move || {
-        with_project(&state, generation, &project, &permit, |store| {
-            semantic::apply(store, &plan, vectors)
-        })
+    let saved = in_project(st, generation, id, grant, move |_, store, _| {
+        semantic::apply(store, &plan, vectors)
     })
-    .await
-    .unwrap_or(Err(Error::Unavailable));
+    .await;
     if matches!(saved, Ok(()) | Err(Error::Conflict)) {
         receipt.finish()?;
     } else if let Err(error) = &saved {
@@ -766,16 +748,10 @@ async fn skip(
     plan: semantic::Plan,
     status: u16,
 ) -> Result<(), Error> {
-    let state = st.clone();
-    let project = id.to_owned();
-    let permit = grant.clone();
-    let skipped = tokio::task::spawn_blocking(move || {
-        with_project(&state, generation, &project, &permit, |store| {
-            semantic::skip(store, &plan.batch[0], status)
-        })
+    let skipped = in_project(st, generation, id, grant, move |_, store, _| {
+        semantic::skip(store, &plan.batch[0], status)
     })
-    .await
-    .unwrap_or(Err(Error::Unavailable));
+    .await;
     match skipped {
         Ok(notes) => {
             for (note, revision) in notes {

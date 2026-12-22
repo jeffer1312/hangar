@@ -130,10 +130,16 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
 
 const RETRY_AFTER_FAILURE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
+/// Antes do motivo da IA da Memória, que falhou antes do pagador do Sonho. Os apps separam por ela.
+pub(crate) const MEMORY_AI_MARK: &str = "memory_ai:";
+
 /// Só o código (`dream_xxx`) vai ao diário e ao estado: o detalhe pode trazer texto da conversa.
 /// A recusa da conferência é exceção: o motivo é nosso (arquivo, contagem) e sem ele não se sabe o que
-/// recusou.
+/// recusou. A que traz [`MEMORY_AI_MARK`] passa inteira: já foi montada só com códigos.
 pub(crate) fn code_of(error: &str) -> String {
+    if error.contains(MEMORY_AI_MARK) {
+        return error.to_owned();
+    }
     if error.starts_with("dream_rejected:") {
         return error.chars().take(240).collect();
     }

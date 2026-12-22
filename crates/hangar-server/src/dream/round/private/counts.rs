@@ -35,8 +35,17 @@ impl Job {
             .take_while(|(key, _)| key.starts_with(&prefix))
             .map(|(key, revision)| (key.clone(), *revision))
             .collect();
-        let stamp = store.status_stamp();
+        let stamp = store.notes_stamp();
         Self { store, pid: pid.to_owned(), basis: Basis { stamp, cursors } }
+    }
+
+    /// Abrir o índice o regrava quando uma nota mudou ou foi consertada à mão: só depois disso o
+    /// carimbo vale para a contagem. A falha aqui se repete, com o motivo, em [Self::count].
+    fn stamp(&mut self) {
+        if self.store.path().is_dir() {
+            let _ = self.store.unreadable_notes();
+        }
+        self.basis.stamp = self.store.notes_stamp();
     }
 
     fn count(&self) -> Result<usize, String> {
@@ -147,11 +156,13 @@ impl Counts {
                 board.counting = Some((path, job.basis.clone()));
                 job
             };
-            // O carimbo vem antes da leitura: uma gravação no meio deixa o guardado velho, nunca adiantado.
-            job.basis.stamp = job.store.status_stamp();
             // Uma nota que derrube a leitura não para a conta dos outros projetos.
-            let pending = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.count()))
-                .unwrap_or_else(|_| Err("dream_io".into()));
+            let pending = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // O carimbo vem antes da leitura: uma gravação no meio deixa o guardado velho, nunca adiantado.
+                job.stamp();
+                job.count()
+            }))
+            .unwrap_or_else(|_| Err("dream_io".into()));
             let path = job.store.path().to_path_buf();
             let mut board = self.board();
             if let Err(code) = &pending
@@ -207,6 +218,29 @@ mod tests {
         assert_eq!(counted_by(&counts, job(&read)), (1, Ok(0)));
         save(&store, "notes/b");
         assert_eq!(counted_by(&counts, job(&read)), (1, Ok(1)));
+    }
+
+    #[test]
+    fn a_note_repaired_by_hand_is_counted_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::new(temp.path());
+        save(&store, "notes/b");
+        // Grande e ainda fora do índice: ao entrar, muda o tamanho dele, e não só a hora.
+        let body = "palavra ".repeat(4_000);
+        store
+            .save(Draft { id: Some("notes/a".into()), title: "Longa".into(), body, ..Draft::default() })
+            .unwrap();
+        let path = temp.path().join("notes/a.md");
+        let original = std::fs::read(&path).unwrap();
+        std::fs::write(&path, "Sem cabeçalho.").unwrap();
+        let job = || Job::new(Store::new(temp.path()), "memory:p", &State::default());
+        let counts = Counts::default();
+        assert_eq!(counted_by(&counts, job()), (1, Ok(1)));
+        // A que segue ilegível não faz contar de novo.
+        assert_eq!(counted_by(&counts, job()), (0, Ok(1)));
+        std::fs::write(&path, original).unwrap();
+        assert!(store.unreadable_notes().unwrap().is_empty());
+        assert_eq!(counted_by(&counts, job()), (1, Ok(2)));
     }
 
     #[test]

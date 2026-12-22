@@ -30,16 +30,13 @@ pub(super) struct Semantic {
     pub indexed: u64,
     #[serde(default)]
     pub total: u64,
-    /// Só os projetos com a busca falhando.
+    /// Os nomes dos projetos com a busca falhando.
     #[serde(default)]
-    pub failing: Vec<SemanticFailing>,
+    pub failing: Vec<String>,
     /// A tentativa mais próxima entre os que falham.
     #[serde(default)]
     pub retry_at: Option<String>,
 }
-
-#[derive(Clone, Debug, Deserialize)]
-pub(super) struct SemanticFailing { pub label: String }
 
 /// `pessoal` ou `conhecimento`.
 #[derive(Clone, Debug, Deserialize)]
@@ -293,8 +290,8 @@ mod tests {
         assert_eq!(places.layers[0].unreadable[0].id, "notes/x");
         assert!(places.layers[1].unreadable.is_empty() && places.projects[0].unreadable.is_empty());
         let semantic: Semantic = serde_json::from_value(json!({"state": "ready", "indexed": 5, "total": 7, "retry_at": "2030-01-02T03:00:00Z",
-            "failing": [{"id": "p1", "label": "app", "state": "suspended"}]})).unwrap();
-        assert_eq!((semantic.failing[0].label.as_str(), semantic.retry_at.is_some()), ("app", true));
+            "failing": ["app"]})).unwrap();
+        assert_eq!((semantic.failing[0].as_str(), semantic.retry_at.is_some()), ("app", true));
         let old: Semantic = serde_json::from_value(json!({"state": "suspended"})).unwrap();
         assert!(old.failing.is_empty() && old.retry_at.is_none());
 

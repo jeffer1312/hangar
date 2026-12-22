@@ -165,14 +165,8 @@ pub(crate) fn append_search(root: &Path, query: &str, limit: usize, result: &mut
         if room == 0 {
             break;
         }
-        let hits = match store.search_hits(query, room) {
-            Ok(hits) => hits,
-            Err(error) => {
-                layer::left_out(which, &error);
-                continue;
-            }
-        };
-        for hit in hits {
+        let hits = layer::or_left_out(which, store.path(), store.search_hits(query, room));
+        for hit in hits.unwrap_or_default() {
             let mut value = serde_json::to_value(hit).map_err(|_| Error::Unavailable)?;
             qualify_hit(&mut value, which);
             notes.push(value);
@@ -210,9 +204,7 @@ fn related(root: &Path, project: &Store, saved: Layer, result: &mut Value) -> Re
     };
     add(project, Layer::Project)?;
     for (which, store) in layer::available(root) {
-        if let Err(error) = add(&store, which) {
-            layer::left_out(which, &error);
-        }
+        layer::or_left_out(which, store.path(), add(&store, which));
     }
     related.truncate(RELATED);
     result["related"] = Value::Array(related);

@@ -800,12 +800,11 @@ fn exposes(result: &Value) -> bool {
 /// Notas vigentes de uma camada para a abertura; camada nunca usada não cria pasta, e a que falha
 /// não tira o contexto do projeto.
 fn layer_notes(root: &Path, layer: Layer) -> Vec<hangar_memory::store::Note> {
-    hangar_memory::layer::open(root, layer)
-        .and_then(|store| hangar_memory::layer::current_notes(&store))
-        .unwrap_or_else(|error| {
-            hangar_memory::layer::left_out(layer, &error);
-            Vec::new()
-        })
+    use hangar_memory::layer::{current_notes, open, or_left_out};
+
+    or_left_out(layer, root, open(root, layer))
+        .and_then(|store| or_left_out(layer, store.path(), current_notes(&store)))
+        .unwrap_or_default()
 }
 
 async fn execute(

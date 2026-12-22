@@ -47,6 +47,17 @@ pub enum CommitOutcome {
     Skipped,
 }
 
+/// O que fazer com o lote depois de uma resposta inválida.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Rejection {
+    /// O mesmo lote ainda tem outra tentativa.
+    Retry,
+    /// O lote parcial só volta quando chegarem eventos novos.
+    WaitForEvents,
+    /// O lote cheio nunca mudaria: quem chama segue com [`Capture::pass`].
+    PassOver,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
@@ -381,12 +392,11 @@ impl Capture {
         }
     }
 
-    /// Conta a resposta inválida e diz se o lote ainda tem outra tentativa. Na segunda, o lote
-    /// parcial espera eventos novos; o cheio nunca mudaria, e quem chama segue com [`Self::pass`].
+    /// Conta a resposta inválida e diz o destino do lote.
     ///
     /// # Errors
     /// Propaga falhas de leitura e de persistência da marca de resposta inválida.
-    pub fn reject(&self, dir: &Path) -> Result<bool, Error> {
+    pub fn reject(&self, dir: &Path) -> Result<Rejection, Error> {
         let (path, stamp) = self.rejection(dir)?;
         let first = format!("{stamp}:1");
         let again = match std::fs::read(&path) {
@@ -394,17 +404,14 @@ impl Capture {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
             Err(err) => return Err(err.into()),
         };
-        if again || !self.more {
-            let mark = if again { first } else { stamp };
-            std::fs::create_dir_all(dir.join("memory/rejected"))?;
-            atomic_write(&path, mark.as_bytes())?;
-        }
-        Ok(again)
-    }
-
-    /// O lote chegou ao teto: há conversa depois dele.
-    pub fn full(&self) -> bool {
-        self.more
+        let (verdict, mark) = match (again, self.more) {
+            (true, _) => (Rejection::Retry, first),
+            (false, false) => (Rejection::WaitForEvents, stamp),
+            (false, true) => return Ok(Rejection::PassOver),
+        };
+        std::fs::create_dir_all(dir.join("memory/rejected"))?;
+        atomic_write(&path, mark.as_bytes())?;
+        Ok(verdict)
     }
 
     /// Segue para depois do lote sem resumi-lo, como no lote trivial.
@@ -419,11 +426,71 @@ impl Capture {
         provider: &str,
         conversation: &str,
     ) -> Result<(), Error> {
-        let trivial = r#"{"skip":true}"#;
-        match self.commit_outcome(store, provider, conversation, trivial)? {
+        let Some((first, last)) = self.unsaved(store, provider, conversation)? else {
+            return Ok(());
+        };
+        match self.carry(store, provider, conversation, first, last)? {
             CommitOutcome::Saved => Ok(()),
             CommitOutcome::Skipped => self.skip(dir, since, provider, conversation),
         }
+    }
+
+    /// Primeiro e último evento do lote; `None` quando a nota já confirma este intervalo.
+    fn unsaved(
+        &self,
+        store: &Store,
+        provider: &str,
+        conversation: &str,
+    ) -> Result<Option<(&Event, &Event)>, Error> {
+        let first = self.events.first().ok_or(Error::Invalid)?;
+        let last = self.events.last().ok_or(Error::Invalid)?;
+        let current = Self::read_current(store, &self.id)?;
+        if current.as_ref().is_some_and(|(_, evidence)| {
+            evidence.last == last.id
+                && evidence.conversation == conversation
+                && evidence.provider == provider
+        }) {
+            return Ok(None);
+        }
+        if current.map_or(0, |(note, _)| note.revision) != self.revision {
+            return Err(Error::Conflict);
+        }
+        if conversation.is_empty() || conversation.len() > 256 {
+            return Err(Error::Invalid);
+        }
+        Ok(Some((first, last)))
+    }
+
+    /// Avança a posição conservando o texto do resumo; sem resumo ainda, não cria nota vazia.
+    fn carry(
+        &self,
+        store: &Store,
+        provider: &str,
+        conversation: &str,
+        first: &Event,
+        last: &Event,
+    ) -> Result<CommitOutcome, Error> {
+        if self.revision == 0 || self.previous.trim().is_empty() {
+            return Ok(CommitOutcome::Skipped);
+        }
+        let evidence = Evidence {
+            provider: provider.into(),
+            conversation: conversation.into(),
+            first: first.id.clone(),
+            last: last.id.clone(),
+            sources: vec![last.source.clone()],
+        };
+        store.save(Draft {
+            id: Some(self.id.clone()),
+            expected_revision: self.revision,
+            title: self.title.clone(),
+            body: self.previous.clone(),
+            pinned: self.pinned,
+            kind: Kind::Summary,
+            evidence: Some(serde_json::to_string(&evidence).map_err(|_| Error::Invalid)?),
+            ..Default::default()
+        })?;
+        Ok(CommitOutcome::Saved)
     }
 
     fn skipped_path(&self, dir: &Path) -> Result<std::path::PathBuf, Error> {
@@ -561,46 +628,13 @@ impl Capture {
         conversation: &str,
         output: &str,
     ) -> Result<CommitOutcome, Error> {
-        let first = self.events.first().ok_or(Error::Invalid)?;
-        let last = self.events.last().ok_or(Error::Invalid)?;
-        let current = Self::read_current(store, &self.id)?;
-        if current.as_ref().is_some_and(|(_, evidence)| {
-            evidence.last == last.id
-                && evidence.conversation == conversation
-                && evidence.provider == provider
-        }) {
+        let Some((first, last)) = self.unsaved(store, provider, conversation)? else {
             return Ok(CommitOutcome::Saved);
-        }
-        if current.map_or(0, |(note, _)| note.revision) != self.revision {
-            return Err(Error::Conflict);
-        }
+        };
         let cleaned_json = extract_json_object(output);
         let reply: Reply = serde_json::from_str(cleaned_json).map_err(|_| Error::Invalid)?;
-        if conversation.is_empty() || conversation.len() > 256 {
-            return Err(Error::Invalid);
-        }
         if reply.skip && reply.decisions.is_empty() {
-            if self.revision == 0 || self.previous.trim().is_empty() {
-                return Ok(CommitOutcome::Skipped);
-            }
-            let evidence = Evidence {
-                provider: provider.into(),
-                conversation: conversation.into(),
-                first: first.id.clone(),
-                last: last.id.clone(),
-                sources: vec![last.source.clone()],
-            };
-            store.save(Draft {
-                id: Some(self.id.clone()),
-                expected_revision: self.revision,
-                title: self.title.clone(),
-                body: self.previous.clone(),
-                pinned: self.pinned,
-                kind: Kind::Summary,
-                evidence: Some(serde_json::to_string(&evidence).map_err(|_| Error::Invalid)?),
-                ..Default::default()
-            })?;
-            return Ok(CommitOutcome::Saved);
+            return self.carry(store, provider, conversation, first, last);
         }
         if reply.summary.trim().is_empty()
             || reply.summary.len() > 32_000

@@ -95,8 +95,6 @@ export interface MemorySemantic {
   total: number;
   profile: string;
   consent_id: string;
-  /** Quando o servidor tenta de novo o lote que falhou (RFC 3339, UTC). */
-  retry_at?: string;
 }
 export interface MemoryResults {
   notes: MemoryNote[];
@@ -205,15 +203,16 @@ export interface MemorySemanticOverview {
   state: MemorySemantic['state'];
   indexed: number;
   total: number;
-  failing?: { id: string; label: string; state: MemorySemantic['state'] }[];
-  /** A tentativa mais próxima entre os que falham. */
+  /** Os nomes dos projetos que falham. */
+  failing?: string[];
+  /** A tentativa mais próxima entre os que falham (RFC 3339, UTC). */
   retry_at?: string;
 }
 
 /** Em que projetos a busca por significado está falhando e quando o servidor tenta de novo; `null` sem falha. */
 export function memorySemanticFailing({ failing, retry_at }: MemorySemanticOverview): string | null {
   if (!failing?.length) return null;
-  const names = failing.slice(0, 3).map((p) => p.label).join(', ');
+  const names = failing.slice(0, 3).join(', ');
   const projects = failing.length > 3 ? m.memory_semantic_failing_more({ projects: names, n: failing.length - 3 }) : names;
   const at = new Date(retry_at ?? NaN);
   if (!(at.getTime() > Date.now())) return m.memory_semantic_failing({ projects });

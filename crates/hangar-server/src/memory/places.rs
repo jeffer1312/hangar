@@ -1,6 +1,6 @@
 //! Os lugares da memória para a página do dono: camadas, projetos desta máquina e rascunhos da
 //! equipe. Só o dono enxerga todos os projetos; agente continua preso ao próprio.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
@@ -24,19 +24,17 @@ pub(super) const PATH: &str = "/api/memory/places";
 /// revisão. Serve a esta lista e aos números da semana.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Census {
-    /// O carimbo do store quando a contagem foi feita.
+    /// O [Store::status_stamp] desta leitura.
     pub(super) stamp: Stamp,
     pub(super) count: usize,
     pub(super) newest: Option<DateTime<Utc>>,
     pub(super) first_saves: Vec<DateTime<Utc>>,
     /// As que ficaram de fora da contagem, com o motivo.
     pub(super) unreadable: Vec<Unreadable>,
-    /// O índice muda quando uma nota fica ilegível ou volta; o carimbo do store, não.
-    pub(super) index: Option<(u64, u128)>,
 }
 
-// Contar exige ler todas as notas; o carimbo do store diz quando a contagem guardada envelheceu.
-static CENSUS: LazyLock<Mutex<HashMap<PathBuf, Census>>> = LazyLock::new(Mutex::default);
+// Contar exige ler todas as notas; o [Store::notes_stamp] diz quando a contagem guardada envelheceu.
+static CENSUS: LazyLock<Mutex<HashMap<PathBuf, (Stamp, Census)>>> = LazyLock::new(Mutex::default);
 
 pub(super) async fn route(State(st): State<Arc<AppState>>, req: Request) -> Response {
     let (parts, _) = req.into_parts();
@@ -170,55 +168,52 @@ fn semantic_summary(
     listed: &[(Option<DateTime<Utc>>, Value)],
     available: bool,
 ) -> Value {
-    let statuses: Vec<(Value, Value)> = stores
+    let statuses: Vec<(String, Value)> = stores
         .iter()
         .map(|(store, stamp)| {
             let mut status = json!({});
             embedding::attach_status_with(st, store, &mut status, available, cfg, *stamp);
             let id = store.project_id().unwrap_or_default();
-            let label = listed.iter().find(|(_, entry)| entry["id"] == id).map(|(_, entry)| &entry["label"]);
-            (json!({"id": id, "label": label}), status["semantic"].take())
+            let label = listed
+                .iter()
+                .find(|(_, entry)| entry["id"] == id)
+                .and_then(|(_, entry)| entry["label"].as_str());
+            (label.unwrap_or(id).to_owned(), status["semantic"].take())
         })
         .collect();
-    summarize(statuses, available)
+    summarize(&statuses, available)
 }
 
 /// Chave e cota valem para todos e vencem. Fora isso o estado é o da maior parte das notas de quem
-/// não falha; quem falha vai em `failing` e só vira o estado geral quando não sobra ninguém bem.
-fn summarize(statuses: Vec<(Value, Value)>, available: bool) -> Value {
-    let (mut indexed, mut total, mut ready, mut preparing) = (0u64, 0u64, 0u64, 0u64);
-    let mut failing = Vec::new();
-    let mut retry_at: Option<String> = None;
-    let mut states = Vec::new();
-    for (mut project, status) in statuses {
+/// não falha; o nome de quem falha vai em `failing` e só vira o estado geral quando não sobra
+/// ninguém bem.
+fn summarize(statuses: &[(String, Value)], available: bool) -> Value {
+    let mut indexed = 0u64;
+    let mut failing: Vec<&str> = Vec::new();
+    let mut retry_at: Option<&str> = None;
+    // As notas de cada estado presente.
+    let mut notes: BTreeMap<&str, u64> = BTreeMap::new();
+    for (label, status) in statuses {
         let Some(state) = status["state"].as_str() else {
             continue;
         };
-        let size = status["total"].as_u64().unwrap_or(0);
         indexed += status["indexed"].as_u64().unwrap_or(0);
-        total += size;
-        match state {
-            "ready" => ready += size,
-            "indexing" => preparing += size,
-            "suspended" | "unavailable" => {
-                project["state"] = json!(state);
-                failing.push(project);
-                // No mesmo formato e em UTC, a ordem do texto é a do tempo.
-                if let Some(at) = status["retry_at"].as_str()
-                    && retry_at.as_deref().is_none_or(|first| at < first)
-                {
-                    retry_at = Some(at.to_owned());
-                }
+        *notes.entry(state).or_default() += status["total"].as_u64().unwrap_or(0);
+        if matches!(state, "suspended" | "unavailable") {
+            failing.push(label);
+            // No mesmo formato e em UTC, a ordem do texto é a do tempo.
+            if let Some(at) = status["retry_at"].as_str() {
+                retry_at = Some(retry_at.map_or(at, |first| first.min(at)));
             }
-            _ => {}
         }
-        states.push(state.to_owned());
     }
-    let has = |wanted: &str| states.iter().any(|state| state == wanted);
-    let first = |order: &[&'static str]| order.iter().copied().find(|&state| has(state));
+    let total: u64 = notes.values().sum();
+    let first =
+        |order: &[&'static str]| order.iter().copied().find(|&state| notes.contains_key(state));
     let state = if let Some(global) = first(&["invalid_key", "no_key", "quota"]) {
         global
-    } else if has("indexing") && (preparing > ready || !has("ready")) {
+    } else if notes.get("indexing") > notes.get("ready") {
+        // Estado ausente é `None`, menor que qualquer contagem.
         "indexing"
     } else {
         // Sem projeto não há o que indexar: só a chave decide.
@@ -246,17 +241,16 @@ pub(super) fn census(store: &Store) -> Result<Census, Error> {
     }
     // O carimbo vem antes da leitura: uma gravação no meio deixa o guardado velho, nunca adiantado.
     let stamp = store.status_stamp();
-    let index = store.index_stamp();
+    let basis = store.notes_stamp();
     let cache = || CENSUS.lock().unwrap_or_else(PoisonError::into_inner);
     let known = cache().get(store.path()).cloned();
-    if stamp.0.is_some()
-        && let Some(census) = known
-        && census.stamp == stamp
-        && census.index == index
+    if basis.0.is_some()
+        && let Some((counted, census)) = known
+        && counted == basis
         // Consertar o arquivo à mão não muda carimbo nenhum: só relendo se sabe que ela voltou.
         && (census.unreadable.is_empty() || store.unreadable_notes()? == census.unreadable)
     {
-        return Ok(census);
+        return Ok(Census { stamp, ..census });
     }
     let notes = store.current_notes()?;
     let census = Census {
@@ -265,10 +259,9 @@ pub(super) fn census(store: &Store) -> Result<Census, Error> {
         newest: notes.iter().map(|note| note.updated_at).max(),
         first_saves: notes.iter().filter(|n| n.revision == 1).map(|n| n.updated_at).collect(),
         unreadable: store.unreadable_notes()?,
-        index,
     };
-    if stamp.0.is_some() {
-        cache().insert(store.path().to_path_buf(), census.clone());
+    if basis.0.is_some() {
+        cache().insert(store.path().to_path_buf(), (basis, census.clone()));
     }
     Ok(census)
 }
@@ -277,35 +270,34 @@ pub(super) fn census(store: &Store) -> Result<Census, Error> {
 mod tests {
     use super::*;
 
-    fn status(state: &str, indexed: u64, total: u64) -> (Value, Value) {
-        (json!({"id": state, "label": state}), json!({"state": state, "indexed": indexed, "total": total}))
+    fn status(state: &str, indexed: u64, total: u64) -> (String, Value) {
+        (state.to_owned(), json!({"state": state, "indexed": indexed, "total": total}))
     }
 
     #[test]
     fn memory_semantic_summary_names_the_failing_project_and_keeps_the_state_of_the_rest() {
-        let suspended = |id: &str, at: &str| {
-            (json!({"id": id, "label": id}), json!({"state":"suspended","indexed":1,"total":3,"retry_at":at}))
+        let suspended = |label: &str, at: &str| {
+            (label.to_owned(), json!({"state":"suspended","indexed":1,"total":3,"retry_at":at}))
         };
         let (late, early) = ("2030-01-02T09:00:00Z", "2030-01-02T03:00:00Z");
-        let some = summarize(vec![status("ready", 5, 5), suspended("a", late), suspended("b", early)], true);
+        let some = summarize(&[status("ready", 5, 5), suspended("a", late), suspended("b", early)], true);
         assert_eq!(
             some,
-            json!({"state":"ready","indexed":7,"total":11,"retry_at":early,"failing":[
-                {"id":"a","label":"a","state":"suspended"}, {"id":"b","label":"b","state":"suspended"}]})
+            json!({"state":"ready","indexed":7,"total":11,"retry_at":early,"failing":["a","b"]})
         );
-        let all = summarize(vec![suspended("a", late), status("paused", 0, 0)], true);
+        let all = summarize(&[suspended("a", late), status("paused", 0, 0)], true);
         assert_eq!(all["state"], "suspended");
     }
 
     #[test]
     fn memory_semantic_summary_follows_most_of_the_notes_unless_the_key_fails() {
-        let state = |statuses: Vec<(Value, Value)>| summarize(statuses, true)["state"].clone();
+        let state = |statuses: Vec<(String, Value)>| summarize(&statuses, true)["state"].clone();
         assert_eq!(state(vec![status("ready", 9, 9), status("indexing", 0, 2)]), "ready");
         assert_eq!(state(vec![status("ready", 2, 2), status("indexing", 1, 9)]), "indexing");
         assert_eq!(state(vec![status("indexing", 0, 0), status("paused", 0, 0)]), "indexing");
         assert_eq!(state(vec![status("ready", 9, 9), status("quota", 0, 1)]), "quota");
         assert_eq!(state(vec![status("quota", 0, 1), status("invalid_key", 0, 1)]), "invalid_key");
-        assert_eq!(summarize(Vec::new(), true), json!({"state":"ready","indexed":0,"total":0}));
-        assert_eq!(summarize(Vec::new(), false)["state"], "no_key");
+        assert_eq!(summarize(&[], true), json!({"state":"ready","indexed":0,"total":0}));
+        assert_eq!(summarize(&[], false)["state"], "no_key");
     }
 }

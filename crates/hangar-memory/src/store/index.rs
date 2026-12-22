@@ -213,18 +213,22 @@ fn mark(db: &Connection, store: &Store, id: &str, fault: &Fault) -> Result<(), E
     Ok(())
 }
 
-// Só volta a ler a que mudou no disco ou cuja falha pode ter passado sozinha.
+// Só volta a ler a que mudou (no disco ou na revisão publicada) ou cuja falha pode ter passado sozinha.
 fn retryable(db: &Connection, store: &Store) -> Result<Vec<String>, Error> {
     let marked = db
-        .prepare("SELECT id, stamp FROM unreadable")?
+        .prepare("SELECT id, reason, stamp FROM unreadable")?
         .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(marked
         .into_iter()
-        .filter(|(id, stamp)| stamp.is_none() || *stamp != store.note_stamp(id))
-        .map(|(id, _)| id)
+        .filter(|(id, reason, stamp)| stamp.is_none() || *stamp != store.fault_stamp(id, reason))
+        .map(|(id, ..)| id)
         .collect())
 }
 

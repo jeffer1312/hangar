@@ -1,7 +1,8 @@
 //! O fechamento reserva só os metadados da leitura. Nenhuma chamada ao modelo segura o fechamento.
-use super::{AppState, Error, Retries, Scope, SessionRow, Settings, settings, uptime};
+use super::{AppState, Error, Project, Refusal, Retries, Scope, SessionRow, Settings, settings};
+use crate::telemetry_hooks::uptime;
 use hangar_core::fs::atomic_write;
-use hangar_memory::{forget, privacy};
+use hangar_memory::forget;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -72,15 +73,21 @@ impl Job {
             return Some(reason);
         }
         let root = dir.join("memory");
-        let project = &self.scope.project;
-        if forget::forgotten(&root, project).unwrap_or(false) {
-            Some("project_forgotten")
-        } else if settings::resume_since(&root, project) != self.resumed {
-            Some("project_paused")
-        } else if privacy::excluded(dir, self.scope.identity()) {
-            Some("shared_session")
-        } else {
-            None
+        let id = &self.scope.project;
+        if forget::forgotten(&root, id).unwrap_or(false) {
+            return Some("project_forgotten");
+        }
+        let project = |resumed| Project { id: id.clone(), resumed };
+        let current = project(settings::resume_since(&root, id));
+        // A origem é gravada uma vez só e, perdida ou trocada, não volta para esta pendência. A pasta
+        // que hoje aponta para outro projeto volta (remote desfeito, worktree no meio da remoção), por
+        // isso aqui vale o projeto do fechamento e `Moved` nunca encerra.
+        match super::refusal(dir, &root, &self.scope, &current, Some(&project(self.resumed))).ok()?? {
+            Refusal::OriginMissing => Some("origin_missing"),
+            Refusal::OriginChanged => Some("origin_changed"),
+            Refusal::Paused | Refusal::Resumed => Some("project_paused"),
+            Refusal::Shared => Some("shared_session"),
+            Refusal::OriginUnreadable | Refusal::Moved | Refusal::StorageLinked => None,
         }
     }
 
@@ -188,6 +195,23 @@ pub(super) async fn enqueue(
     .map_err(|_| Error::Unavailable)?
 }
 
+/// Tenta a pendência e diz por que ela se encerra; `None` quando ainda há conversa a ler.
+async fn outcome(
+    st: &Arc<AppState>,
+    job: &mut Job,
+    current: &Settings,
+) -> Result<Option<&'static str>, Error> {
+    if !job.renew(current) {
+        return Ok(Some("memory_disabled"));
+    }
+    match super::process(st, &job.row, current, true, Some(&*job)).await {
+        Ok(true) => Ok(Some("done")),
+        Ok(false) => Ok(None),
+        Err(Error::NotFound) => Ok(Some("transcript_unreadable")),
+        Err(error) => job.settled(&st.hangar_dir).map(Some).ok_or(error),
+    }
+}
+
 pub(super) async fn drain(
     st: &Arc<AppState>,
     current: &Settings,
@@ -216,24 +240,16 @@ pub(super) async fn drain(
                 continue;
             }
         };
-        let reason = if job.renew(current) {
-            match super::process(st, &job.row, current, true, Some(&job)).await {
-                Ok(true) => "done",
-                Ok(false) => {
-                    retry.done(&key);
-                    continue;
-                }
-                Err(Error::NotFound) => "transcript_unreadable",
-                Err(error) => match job.settled(&st.hangar_dir) {
-                    Some(reason) => reason,
-                    None => {
-                        super::postpone(retry, &key, &job.scope.name, &error);
-                        continue;
-                    }
-                },
+        let reason = match outcome(st, &mut job, current).await {
+            Ok(Some(reason)) => reason,
+            Ok(None) => {
+                retry.done(&key);
+                continue;
             }
-        } else {
-            "memory_disabled"
+            Err(error) => {
+                super::postpone(retry, &key, &job.scope.name, &error);
+                continue;
+            }
         };
         retry.done(&key);
         tracing::info!(
@@ -344,6 +360,21 @@ mod tests {
         elsewhere.scope.cwd = dir.join("file.jsonl");
         assert!(matches!(elsewhere.validate(dir), Err(Error::UnknownProject)));
         assert_eq!(elsewhere.settled(dir), None);
+        // Nem a pasta que hoje é de outro projeto.
+        let mut moved = job.clone();
+        moved.scope.cwd = dir.join("outra");
+        fs::create_dir(&moved.scope.cwd).unwrap();
+        assert!(matches!(moved.validate(dir), Err(Error::UnknownProject)));
+        assert_eq!(moved.settled(dir), None);
+        // Já a origem não é regravada para uma conversa fechada.
+        let origin = super::super::origin_path(&root, "a").unwrap();
+        fs::write(&origin, "outro projeto").unwrap();
+        assert!(matches!(job.validate(dir), Err(Error::UnknownProject)));
+        assert_eq!(job.settled(dir), Some("origin_changed"));
+        fs::remove_file(&origin).unwrap();
+        assert!(matches!(job.validate(dir), Err(Error::UnknownProject)));
+        assert_eq!(job.settled(dir), Some("origin_missing"));
+        fs::write(&origin, &project).unwrap();
         // A pasta apagada depois do fechamento não tira a conversa do projeto dela.
         fs::remove_dir(&job.scope.cwd).unwrap();
         job.validate(dir).unwrap();

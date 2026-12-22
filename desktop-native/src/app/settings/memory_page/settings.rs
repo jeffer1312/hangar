@@ -179,7 +179,7 @@ pub(super) fn hint(text: String) -> Div {
 
 /// Em que projetos a busca pelo sentido está falhando e quando o servidor tenta de novo.
 fn semantic_failing(state: &super::api::Semantic) -> Option<String> {
-    let names: Vec<&str> = state.failing.iter().take(3).map(|p| p.label.as_str()).collect();
+    let names: Vec<&str> = state.failing.iter().take(3).map(String::as_str).collect();
     if names.is_empty() { return None; }
     let mut projects = names.join(", ");
     let more = state.failing.len() - names.len();

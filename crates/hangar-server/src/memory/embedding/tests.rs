@@ -256,7 +256,7 @@ fn memory_embedding_marker_waits_longer_after_each_failure_and_reads_the_old_one
         assert_eq!(marker.retry_at, now + minutes * 60);
         assert!(marker.waiting(now) && !marker.waiting(marker.retry_at));
     }
-    assert_eq!((marker.attempts, marker.limit), (5, MAX_BATCH));
+    assert_eq!((marker.attempts, marker.limit), (5, None));
     // O relógio voltou um dia: a espera não vira outra suspensão sem fim.
     assert!(!marker.waiting(now - 24 * 3600));
 
@@ -394,7 +394,7 @@ async fn memory_embedding_unavailable_provider_keeps_the_failure_count() {
         attempts: 2,
         refused: 2,
         retry_at: 0,
-        limit: 4,
+        limit: Some(4),
     };
     before.write(&marker_path(&st, &grant)).unwrap();
     assert!(advance(&st, generation, &id, &grant).await.is_err());

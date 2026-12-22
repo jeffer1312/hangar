@@ -1,8 +1,10 @@
 //! Camadas da memória além do projeto: Pessoal (vale em todo projeto e agente) e Conhecimento
 //! (referência por tema). Cada camada é um `Store` numa pasta reservada de `private/`; o `_`
 //! inicial nunca sai do `slugify`, então nenhum projeto colide com ela.
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::mem::Discriminant;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use crate::store::Store;
 use crate::{Error, fingerprint};
@@ -117,36 +119,45 @@ pub fn open(memory_root: &Path, layer: Layer) -> Result<Store, Error> {
 }
 
 /// As camadas que já têm pasta, abertas; camada que nunca recebeu nota fica de fora sem criar nada.
-///
-/// # Errors
-/// Como [open].
-pub fn existing(memory_root: &Path) -> Result<Vec<(Layer, Store)>, Error> {
-    let mut layers = Vec::new();
-    for layer in Layer::EXTRA {
-        let store = open(memory_root, layer)?;
-        if store.path().is_dir() {
-            layers.push((layer, store));
-        }
-    }
-    Ok(layers)
-}
-
-/// Como [existing], sem a camada que não abre: ela não pode derrubar o projeto nem a outra.
+/// A que não abre também fica: ela não pode derrubar o projeto nem a outra.
 pub fn available(memory_root: &Path) -> Vec<(Layer, Store)> {
     Layer::EXTRA
         .into_iter()
-        .filter_map(|layer| match open(memory_root, layer) {
-            Ok(store) => store.path().is_dir().then_some((layer, store)),
-            Err(error) => {
-                left_out(layer, &error);
-                None
-            }
+        .filter_map(|layer| {
+            let store = or_left_out(layer, memory_root, open(memory_root, layer))?;
+            store.path().is_dir().then_some((layer, store))
         })
         .collect()
 }
 
-/// Registra a camada que ficou fora de uma leitura.
-pub fn left_out(layer: Layer, error: &Error) {
+// O motivo da última falha de cada camada, por lugar lido.
+static FAILING: Mutex<BTreeMap<(Layer, PathBuf), Discriminant<Error>>> = Mutex::new(BTreeMap::new());
+
+/// O resultado da camada, ou `None` com aviso no log para a leitura seguir sem ela. O aviso só sai
+/// quando o motivo muda. `place` é o que foi lido (a raiz ao abrir, a pasta da camada ao ler as
+/// notas): abrir bem não pode apagar a falha da leitura que vem depois.
+pub fn or_left_out<T>(layer: Layer, place: &Path, result: Result<T, Error>) -> Option<T> {
+    let changed = reason_changed(layer, place, result.as_ref().err());
+    result
+        .inspect_err(|error| {
+            if changed {
+                left_out(layer, error);
+            }
+        })
+        .ok()
+}
+
+fn reason_changed(layer: Layer, place: &Path, error: Option<&Error>) -> bool {
+    let key = (layer, place.to_path_buf());
+    let mut failing = FAILING.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(reason) = error.map(std::mem::discriminant) else {
+        failing.remove(&key);
+        return false;
+    };
+    failing.insert(key, reason) != Some(reason)
+}
+
+fn left_out(layer: Layer, error: &Error) {
     tracing::warn!(
         code = "memory_layer_unavailable",
         layer = layer.name(),

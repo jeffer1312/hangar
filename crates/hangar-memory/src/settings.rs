@@ -613,7 +613,11 @@ fn reset_sync(root: &Path) -> Result<(), Error> {
     remove_if_present(&root.join(PENDING_RESET))
 }
 
-fn remove_if_present(file: &Path) -> Result<(), Error> {
+/// Apaga o arquivo; o que já não existe conta como apagado.
+///
+/// # Errors
+/// As demais falhas do disco.
+pub fn remove_if_present(file: &Path) -> Result<(), Error> {
     match std::fs::remove_file(file) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

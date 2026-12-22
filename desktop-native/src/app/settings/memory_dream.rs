@@ -2013,12 +2013,24 @@ fn parse<T: DeserializeOwned>(value: Result<Value, Failure>) -> Result<T, Failur
     value.and_then(|v| serde_json::from_value(v).map_err(|_| Failure::local(tr("invalid_response"))))
 }
 
+/// Marca do servidor antes do motivo da IA da Memória, que falhou antes do pagador do Sonho.
+const MEMORY_AI_MARK: &str = "memory_ai:";
+
 /// Código do servidor ("dream_memory_changed: vps, notebook") na frase dele, com o resto como detalhe.
-pub(in crate::app::settings) fn error_text(code: &str) -> String {
+pub(in crate::app::settings) fn error_text(raw: &str) -> String {
+    let (code, memory_ai) = raw
+        .split_once(MEMORY_AI_MARK)
+        .map_or((raw, ""), |(own, why)| (own.trim_end_matches([' ', ':', ';']), why.trim()));
     let (head, rest) = code.split_once(':').map_or((code.trim(), ""), |(h, r)| (h.trim(), r.trim()));
     let key = format!("dream_error_{head}");
-    let text = tr_shared(&key, &[("detail", rest)]);
-    if text == key { tr_shared("dream_error_generic", &[("detail", code)]) } else { text }
+    let mut text = tr_shared(&key, &[("detail", rest)]);
+    if text == key {
+        text = tr_shared("dream_error_generic", &[("detail", code)]);
+    }
+    // A frase da recusa não diz o que recusou, e nenhuma fala da IA da Memória.
+    let refused = if head == "dream_rejected" { rest } else { "" };
+    let reasons: Vec<&str> = [refused, memory_ai].into_iter().filter(|r| !r.is_empty()).collect();
+    if reasons.is_empty() { text } else { format!("{text} ({})", reasons.join("; ")) }
 }
 
 fn failure_text(error: &Failure) -> String {
@@ -2239,6 +2251,11 @@ mod tests {
         assert!(known.contains("vps, notebook") && !known.starts_with("dream_"), "{known}");
         let unknown = error_text("dream_whatever: x");
         assert_eq!(unknown, tr_shared("dream_error_generic", &[("detail", "dream_whatever: x")]));
+        // O motivo da recusa e o da IA da Memória aparecem junto da frase.
+        let both = error_text("dream_rejected: sem JSON; memory_ai: resposta cortada");
+        assert_eq!(both, format!("{} (sem JSON; resposta cortada)", error_text("dream_rejected")));
+        let first = error_text("dream_no_budget: memory_ai: resposta cortada");
+        assert_eq!(first, format!("{} (resposta cortada)", error_text("dream_no_budget")));
     }
 
     #[test]

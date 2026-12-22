@@ -277,12 +277,21 @@ const KNOWN: Record<string, (detail: string) => string> = {
   dream_interrupted: () => m.dream_error_dream_interrupted(),
 };
 
+/** Marca do servidor (`MEMORY_AI_MARK`) antes do motivo da IA da Memória, que falhou antes do pagador do sonho. */
+const MEMORY_AI_MARK = 'memory_ai:';
+
 /** Texto de um `last_error` ou mensagem do servidor no formato `código: detalhe`. */
 export function dreamErrorText(raw: string): string {
-  const i = raw.indexOf(':');
-  const code = (i < 0 ? raw : raw.slice(0, i)).trim();
-  const known = KNOWN[code];
-  return known ? known(i < 0 ? '' : raw.slice(i + 1).trim()) : m.dream_error_generic({ detail: raw });
+  const at = raw.indexOf(MEMORY_AI_MARK);
+  const memoryAi = at < 0 ? '' : raw.slice(at + MEMORY_AI_MARK.length).trim();
+  const own = at < 0 ? raw : raw.slice(0, at).replace(/[\s:;]+$/, '');
+  const i = own.indexOf(':');
+  const code = (i < 0 ? own : own.slice(0, i)).trim();
+  const detail = i < 0 ? '' : own.slice(i + 1).trim();
+  const text = KNOWN[code]?.(detail) ?? m.dream_error_generic({ detail: own });
+  // A frase da recusa não diz o que recusou, e nenhuma fala da IA da Memória.
+  const reasons = [code === 'dream_rejected' ? detail : '', memoryAi].filter(Boolean);
+  return reasons.length ? `${text} (${reasons.join('; ')})` : text;
 }
 
 /** Texto do erro lançado por uma chamada do sonho (`apiFetchForServer`). */

@@ -27,6 +27,13 @@ pub struct Source {
     pub truncated: bool,
 }
 
+impl Source {
+    /// A inbox não fixada sai superada pela promoção; resumo de sessão continua vigente.
+    fn retired_by_promotion(&self) -> bool {
+        self.kind == "inbox" && !self.pinned
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ConsolidationAction {
@@ -456,9 +463,8 @@ impl Checker<'_> {
                     return Err(BAD_KIND);
                 }
                 let (title, body) = clean_text(&title, &body, 16_000)?;
-                // A inbox não fixada sai superada pela promoção; resumo de sessão continua vigente.
                 // Retirá-la duas vezes no lote deixaria a substituição fora da checagem de cadeias.
-                if src.kind == "inbox" && !src.pinned && self.retired.contains(&source_id) {
+                if src.retired_by_promotion() && self.retired.contains(&source_id) {
                     return Err(RETIRED);
                 }
                 lines.push(format!(
@@ -684,7 +690,7 @@ fn retired_by(sources: &BTreeMap<String, Source>, action: &ConsolidationAction) 
     match action {
         ConsolidationAction::Promote { source_id, .. } => sources
             .get(source_id)
-            .filter(|src| src.kind == "inbox" && !src.pinned)
+            .filter(|src| src.retired_by_promotion())
             .map(|_| source_id.clone())
             .into_iter()
             .collect(),
@@ -743,7 +749,7 @@ impl Chains {
             } => {
                 let retired = sources
                     .get(source_id)
-                    .is_some_and(|src| src.kind == "inbox" && !src.pinned);
+                    .is_some_and(Source::retired_by_promotion);
                 // Mesmo slug que o aplicador usa; destino fora da leitura é nota nova, que o lote não cita.
                 let slug = if topic.is_empty() { title } else { topic };
                 // Destino já superado antes no lote não é reaproveitado: a promoção vai para ID novo.

@@ -226,6 +226,11 @@ fn dream_private_the_stored_error_keeps_why_the_memory_ai_failed_first() {
     assert!(stored.starts_with("dream_no_budget: ") && stored.contains("resposta cortada"), "{stored}");
     let refused = after_memory_ai("dream_rejected: sem JSON".into(), cut);
     assert!(refused.starts_with("dream_rejected: sem JSON") && refused.contains("resposta cortada"), "{refused}");
+    // Guardar o erro não pode cortar nenhum dos dois motivos.
+    for error in [&stored, &refused] {
+        assert_eq!(crate::dream::code_of(error), *error);
+    }
+    assert_eq!(crate::dream::code_of("dream_io: texto da conversa"), "dream_io");
     assert_eq!(after_memory_ai("dream_stopped".into(), cut), "dream_stopped");
     assert_eq!(after_memory_ai("dream_no_budget".into(), None), "dream_no_budget");
 }
