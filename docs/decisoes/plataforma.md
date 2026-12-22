@@ -1593,7 +1593,8 @@ rotina com opção recomendada, ou descobria que uma delas tinha feito algo que 
 Limites: Kimi, Pi e omp recebem a regra junto de cada mensagem, porque não têm hook que a injete, e responder a pergunta
 deles é menos garantido com o painel do terminal aberto. Uma sessão de convidado com menos de cerca de 5 s ainda pode
 não estar marcada como fora. Sessão Claude aberta antes desta versão pode não reler o filtro novo dos conectores.
-Reconhecer o processo do próprio Hangar pelo PID só existe no Linux. Aviso guardado fica na memória: reiniciar o servidor
+Reconhecer o processo do próprio Hangar pelo PID só existe no Linux. No Windows, `/tmp` é a pasta temporária do usuário
+só no Git Bash (Claude e Kimi); no PowerShell, no Codex e no `cmd` é `C:\tmp`, e continua barrado. Aviso guardado fica na memória: reiniciar o servidor
 no meio da noite o perde. A dona de uma integração em versão anterior a esta não conhece o modo e executa a escrita pedida
 por sessão de outra máquina. `git switch -c x && git push origin HEAD` saindo da `main` é barrado, porque a branch é lida antes. Falta medir o hook com cada agente em permissão total.
 

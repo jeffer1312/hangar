@@ -715,6 +715,8 @@ pub(super) struct Costs {
     /// Pedido cujos dados estão na tela: as animações tocam quando ele troca, não quando o pedido sai (o relatório
     /// velho segue visível até a resposta chegar).
     shown: u64,
+    /// O total na tela soma todas as máquinas, sem falha; continua valendo durante o "Atualizar", até a primeira resposta.
+    whole: bool,
     warming: Vec<Warming>,
     partial: Partial,
     /// Máquinas tiradas da soma, pelo id; lidas do disco junto dos projetos escondidos e valem também nas Estatísticas.
@@ -1027,6 +1029,7 @@ impl Hangar {
             Ok((false, r)) => Part::Mismatched(r.usd_brl),
             Err(error) => Part::Failed(error),
         };
+        let every = self.report_machines().len();
         let c = &mut self.costs;
         c.parts.push(MachinePart { id: m.id.clone(), label: m.label.clone(), part });
         c.pending = c.pending.saturating_sub(1);
@@ -1035,6 +1038,7 @@ impl Hangar {
         if done || c.parts.iter().any(MachinePart::answered) {
             c.report.value = Some(all_failed(&c.parts).map_or_else(|| Ok(merge_costs(&c.parts)), Err));
             c.shown = seq;
+            c.whole = done && c.partial.is_empty() && c.parts.len() == every;
         }
         c.report.loading = !done;
         // Com máquina fora do ar, o recorte dela não some: os projetos dela só não chegaram.

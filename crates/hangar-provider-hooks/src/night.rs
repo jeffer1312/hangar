@@ -58,7 +58,9 @@ pub(crate) fn verdict(tool: &str, input: &Value, cwd: Option<&str>) -> Option<St
         Reading::On(night) => { let who = hangar_night::member(&night, key, name, now)?; Some((night, who)) }
     };
     let can_merge = found.as_ref().is_some_and(|(_, (_, member))| member.can_merge);
-    let (what, detail) = classify(tool, input, cwd, can_merge)?;
+    // No Windows só estes rodam a tool `Bash` no Git Bash; a do Codex é PowerShell.
+    let git_bash = cfg!(windows) && tool == "Bash" && matches!(context.var("CP_PROVIDER"), Some("claude" | "kimi"));
+    let (what, detail) = classify(tool, input, cwd, can_merge, git_bash)?;
     let Some((night, who)) = found else {
         return Some(format!("MODO NOITE: o estado do modo está ilegível, então a ação fica barrada ({}).", what.why()));
     };
@@ -66,7 +68,7 @@ pub(crate) fn verdict(tool: &str, input: &Value, cwd: Option<&str>) -> Option<St
     Some(hangar_night::refusal(&format!("MODO NOITE: {}", what.why()), noted))
 }
 
-fn classify(tool: &str, input: &Value, cwd: Option<&str>, can_merge: bool) -> Option<(What, String)> {
+fn classify(tool: &str, input: &Value, cwd: Option<&str>, can_merge: bool, git_bash: bool) -> Option<(What, String)> {
     if let Some(action) = tool.strip_prefix(SCREEN) {
         return (!["ver_tela", "estado"].contains(&action)).then(|| (What::Window, action.to_owned()));
     }
@@ -84,7 +86,7 @@ fn classify(tool: &str, input: &Value, cwd: Option<&str>, can_merge: bool) -> Op
     let text = input["command"].as_str()?;
     // No PowerShell `\` só separa pasta: lido como escape, `"C:\obra\"; …` esconderia o resto.
     let text = if tool == "PowerShell" { text.replace('\\', "/") } else { text.to_owned() };
-    command(&text, cwd.map(PathBuf::from), can_merge, 0)
+    commands(&text, cwd.map(PathBuf::from), can_merge, 0, git_bash)
 }
 
 /// `getJiraIssue` vira `get_jira_issue`.
@@ -197,16 +199,28 @@ fn heredoc_len(body: &[char], word: &str, indented: bool) -> Option<usize> {
     None
 }
 
-fn command(text: &str, mut cwd: Option<PathBuf>, can_merge: bool, depth: u8) -> Option<(What, String)> {
+/// `git_bash`: ali `/tmp` é a pasta temporária do usuário; no PowerShell e no `cmd`, `C:\tmp`.
+fn commands(text: &str, mut cwd: Option<PathBuf>, can_merge: bool, depth: u8, git_bash: bool) -> Option<(What, String)> {
+    // O heredoc entregue ao PowerShell é lido junto com o comando de fora.
+    let git_bash = git_bash && !(text.contains("<<") && ["pwsh", "powershell", "cmd"].iter().any(|shell| text.to_ascii_lowercase().contains(shell)));
     let text = plain(text);
     // A pasta de fora de cada subshell aberto: o `cd` de dentro não sai dele.
     let mut outside = Vec::new();
     for piece in pieces(&text) {
         while outside.len() < piece.level { outside.push(cwd.clone()); }
         while outside.len() > piece.level { cwd = outside.pop().flatten(); }
-        if let Some(found) = run(&words(&piece.text), &piece.text, &text, &mut cwd, can_merge, depth) { return Some(found); }
+        let mut words = words(&piece.text);
+        if git_bash { words.iter_mut().for_each(user_temp); }
+        if let Some(found) = run(&words, &piece.text, &text, &mut cwd, can_merge, depth) { return Some(found); }
     }
     None
+}
+
+fn user_temp(word: &mut String) {
+    let Some(rest) = word.strip_prefix("/tmp").filter(|rest| rest.is_empty() || rest.starts_with('/')) else { return };
+    let folder = std::env::temp_dir().to_string_lossy().replace('\\', "/");
+    // A palavra pode ser um script lido de novo: a aspa do nome do usuário esconderia o resto dele.
+    if !folder.contains('\'') { *word = format!("{folder}{rest}"); }
 }
 
 /// Um comando simples, já em palavras. `whole` é o texto inteiro de onde ele veio.
@@ -230,7 +244,8 @@ fn run(words: &[String], segment: &str, whole: &str, cwd: &mut Option<PathBuf>, 
         };
         if let Some(script) = script {
             let place = if name == "ssh" { None } else { cwd.clone() };
-            return command(&script, place, can_merge, depth + 1);
+            let git_bash = cfg!(windows) && SHELLS.contains(&name.as_str());
+            return commands(&script, place, can_merge, depth + 1, git_bash);
         }
     }
     if name == "find" && depth < 3 {
@@ -574,6 +589,10 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn command(text: &str, cwd: Option<PathBuf>, can_merge: bool, depth: u8) -> Option<(What, String)> {
+        commands(text, cwd, can_merge, depth, cfg!(windows))
+    }
+
     fn seen(text: &str, can_merge: bool) -> Option<What> { command(text, None, can_merge, 0).map(|(what, _)| what) }
 
     #[test]
@@ -603,8 +622,23 @@ mod tests {
 
     #[test]
     fn a_powershell_path_ending_in_a_backslash_does_not_hide_the_next_command() {
-        let found = classify("PowerShell", &json!({"command": "cd \"C:\\obra\\\"; git push --force"}), None, true);
+        let found = classify("PowerShell", &json!({"command": "cd \"C:\\obra\\\"; git push --force"}), None, true, false);
         assert_eq!(found.map(|(what, _)| what), Some(What::ForcePush));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tmp_is_the_user_folder_only_in_git_bash() {
+        let what = |tool: &str, text: &str, git_bash: bool| {
+            classify(tool, &json!({"command": text}), Some("C:\\obra"), false, git_bash).map(|(what, _)| what)
+        };
+        for text in ["rm -rf /tmp/obra", "bash -c 'rm -rf /tmp/obra'", "eval rm -rf /tmp/obra"] { assert_eq!(what("Bash", text, true), None, "{text}"); }
+        for text in ["pwsh -NoProfile -Command Remove-Item /tmp/obra", "pwsh -Command - <<'EOF'\nRemove-Item /tmp/obra\nEOF", "ssh vps 'rm -r /tmp/obra'"] {
+            assert_eq!(what("Bash", text, true), Some(What::Delete), "{text}");
+        }
+        for text in ["Remove-Item -Recurse /tmp/obra", "cd /tmp/obra; rm -r saida"] {
+            for tool in ["Bash", "PowerShell"] { assert_eq!(what(tool, text, false), Some(What::Delete), "{tool}: {text}"); }
+        }
     }
 
     #[test]
@@ -816,7 +850,7 @@ mod tests {
 
     #[test]
     fn a_connector_reads_but_does_not_write_and_the_screen_is_only_looked_at() {
-        let what = |tool: &str| classify(tool, &json!({}), None, true).map(|(what, _)| what);
+        let what = |tool: &str| classify(tool, &json!({}), None, true, false).map(|(what, _)| what);
         assert_eq!(what("mcp__claude_ai_Slack__slack_send_message"), Some(What::Message));
         assert_eq!(what("mcp__claude_ai_Slack__slack_read_channel"), None);
         assert_eq!(what("mcp__claude_ai_Notion__notion-create-view"), Some(What::Message));
