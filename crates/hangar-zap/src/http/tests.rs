@@ -196,6 +196,10 @@ async fn the_account_is_created_only_where_the_assistant_runs() {
     assert_eq!((status, code(&reply)), (409, "zap_assistant_elsewhere"));
     let (status, reply) = s.call(Method::POST, "/api/zap/account", true, Some(r#"{"owner":"  "}"#)).await;
     assert_eq!((status, code(&reply)), (400, "zap_bad_request"));
+    for typed in ["11999990002", "1199990002"] {
+        let (status, reply) = s.call(Method::POST, "/api/zap/account", true, Some(&json!({"owner": typed}).to_string())).await;
+        assert_eq!((status, code(&reply)), (400, "zap_owner_country_code"), "{typed}");
+    }
     assert_eq!(s.zap.installer.job(), Value::Null);
 }
 

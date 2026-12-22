@@ -202,6 +202,9 @@ async fn call_from_someone_else_opens_the_voice_with_the_message_text_and_nothin
         assert!(!message.instructions.contains(secret), "o recado levou {secret}: {}", message.instructions);
     }
     assert_eq!(message.instructions, MESSAGE);
+    for secret in secrets {
+        assert!(!message.opening.contains(secret), "a abertura do recado levou {secret}: {}", message.opening);
+    }
     assert!(message.round_token().is_none(), "o recado não abre rodada nem ferramenta");
 }
 
@@ -366,7 +369,7 @@ async fn call_codex_gets_only_the_call_mcp_with_the_owner_and_none_in_a_message(
     let credential = PathBuf::from(&mcp.args[2]);
     let token = Credential::read(&credential).expect("o token da ligação está no arquivo dela").token;
     let grant = st.agent_call.grant_for(token.as_bytes()).expect("o /mcp/call/ aceita o token da ligação");
-    assert_eq!((grant.mode, grant.round.as_deref()), (Mode::Owner, owner.round_token()));
+    assert_eq!((grant.mode, grant.round.as_deref(), grant.short_answers), (Mode::Owner, owner.round_token(), false));
 
     let thread = codex::thread_start(&owner.instructions, &workspace, Some(&mcp));
     let servers = thread["config"]["mcp_servers"].as_object().expect("a thread do dono leva um MCP");
@@ -630,4 +633,40 @@ async fn call_on_air_shows_while_it_waits_its_turn_and_stays_until_the_bridge_en
     tokio::time::timeout(CEILING, notices.recv()).await.expect("a voz parou").expect("aviso ao dono");
     drop(voice);
     assert!(screen.live_call().is_none(), "o motor solto sem o ended tira a ligação da tela");
+}
+
+/// O `/voice live` digitado enquanto o `agy` sobe se perde: ele é repetido até o microfone e o alto-falante ligarem.
+#[tokio::test(start_paused = true)]
+async fn voice_command_is_typed_again_until_the_microphone_and_the_speaker_are_on() {
+    let (agy, mut links) = watch::channel(hangar_agy_mic::Links::default());
+    let typed = AtomicUsize::new(0);
+    let on = gemini::turn_on(&mut links, || async {
+        if typed.fetch_add(1, Ordering::SeqCst) == 2 {
+            agy.send_replace(hangar_agy_mic::Links { microphone: true, speaker: true });
+        }
+        Ok(())
+    }).await;
+    assert_eq!((on, typed.load(Ordering::SeqCst)), (Ok(true), 3));
+}
+
+/// Com o microfone já ligado, a voz está abrindo: o comando não é digitado de novo enquanto falta o alto-falante.
+#[tokio::test(start_paused = true)]
+async fn voice_command_is_not_typed_over_a_voice_that_is_opening() {
+    let (agy, mut links) = watch::channel(hangar_agy_mic::Links::default());
+    let typed = AtomicUsize::new(0);
+    let on = gemini::turn_on(&mut links, || async {
+        typed.fetch_add(1, Ordering::SeqCst);
+        agy.send_replace(hangar_agy_mic::Links { microphone: true, speaker: false });
+        Ok(())
+    }).await;
+    assert_eq!((on, typed.load(Ordering::SeqCst)), (Ok(false), 1));
+}
+
+/// Sem o `agy` ligar a voz, a espera acaba no prazo; com o terminal dele fora, na hora e com o motivo.
+#[tokio::test(start_paused = true)]
+async fn voice_that_never_turns_on_ends_the_wait() {
+    let (_agy, mut links) = watch::channel(hangar_agy_mic::Links::default());
+    assert_eq!(gemini::turn_on(&mut links, || async { Ok(()) }).await, Ok(false));
+    let gone = gemini::turn_on(&mut links, || async { Err("o tmux saiu".to_owned()) }).await;
+    assert_eq!(gone, Err("o tmux saiu".to_owned()));
 }
