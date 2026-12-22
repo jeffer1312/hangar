@@ -148,7 +148,7 @@ impl Recipe {
                 || !prefix.windows(3).any(|w|w[0]=="--ro-bind" && Path::new(&w[1])==agent.cwd && w[1]==w[2]) {
                 return Err(failure("relaunch_read_only"));
             }
-        } else if envelope.is_some() {return Err(failure("relaunch_read_only"));}
+        } else if envelope.as_ref().is_some_and(|bwrap|!hangar_bench_isolation::is_bwrap_envelope(&bwrap.argv)) {return Err(failure("relaunch_read_only"));}
         Ok(Self {chain:snapshots,agent,envelope,settings:vec![],owner:std::sync::Mutex::new(None)})
     }
     fn settings_path(&self,value:&OsStr,windows:bool)->Result<PathBuf,RuntimeError> {
@@ -159,7 +159,12 @@ impl Recipe {
             if drive && !separator(raw.get(2)) || separator(raw.first()) && !separator(raw.get(1)) {return Err(failure("relaunch_settings_drive_relative"));}
             if drive || raw.starts_with(b"\\\\") {return Ok(PathBuf::from(value));}
         }
-        let path=Path::new(value);Ok(if path.is_absolute() {path.to_owned()} else {self.agent.cwd.join(path)})
+        let path=self.agent.cwd.join(value);
+        // O /tmp do envelope da bancada é outro: o arquivo que o hangar-engine gravou lá só aparece pela raiz do processo.
+        if self.envelope.as_ref().is_some_and(|bwrap|hangar_bench_isolation::is_bwrap_envelope(&bwrap.argv)) {
+            return Ok(Path::new("/proc").join(self.agent.pid.to_string()).join("root").join(path.strip_prefix("/").unwrap_or(&path)));
+        }
+        Ok(path)
     }
     /// Copia antes do kill do pai do hangar-engine; o original nunca é removido por este código.
     pub fn preserve_settings(&mut self,dir:&Path)->Result<(),RuntimeError> {
@@ -631,6 +636,32 @@ mod tests {
         assert_eq!(launch.executable,PathBuf::from("/bin/bwrap"));
         assert!(launch.argv.windows(3).any(|w|w==["--ro-bind","/work","/work"].map(OsString::from)));
         assert!(launch.argv.windows(2).any(|w|w==["--resume","sid"].map(OsString::from)));
+    }
+    /// cano → bwrap → bwrap (o PID 1 de dentro) → claude, como a sessão isolada da bancada aparece no Linux.
+    #[cfg(unix)]
+    #[test]
+    fn the_claude_inside_the_bench_envelope_is_found_and_another_bwrap_is_refused() {
+        use hangar_bench_isolation::{Envelope,Mechanism,Request};
+        let dir=tempfile::tempdir().unwrap();
+        let at=|name:&str|dir.path().join(name);
+        let request=Request {copy:at("copy"),scratch:at("scratch"),history:at("history"),hide:vec![]};
+        let program=["/bin/claude","--session-id","sid"].map(str::to_owned);
+        let wrapped=hangar_bench_isolation::wrap(Mechanism::Bwrap,&Envelope::new(request),&program).unwrap();
+        let mut bwrap:Vec<&str>=wrapped.iter().map(String::as_str).collect();
+        bwrap[0]="/usr/bin/bwrap";
+        let tree=|bwrap:&[&str]|Processes {
+            recipes:HashMap::from([(10,process(10,&["/opt/hangar-cano"])),(11,process(11,bwrap)),(12,process(12,bwrap)),(13,process(13,&["/bin/claude","--session-id","sid"]))]),
+            children:HashMap::from([(10,vec![11]),(11,vec![12]),(12,vec![13])]),
+        };
+        let (agent,_)=super::super::lifecycle::launched_agent(&tree(&bwrap),10,"sid").unwrap();
+        assert_eq!(agent,13);
+        let recipe=Recipe::capture(&tree(&bwrap),10,13,1000.0,"sid",false).unwrap();
+        assert_eq!(recipe.settings_path(OsStr::new("/tmp/hangar-engine-a.json"),false).unwrap(),Path::new("/proc/13/root/tmp/hangar-engine-a.json"));
+        let other=tree(&["/usr/bin/bwrap","--ro-bind","/","/","--","/bin/claude","--session-id","sid"]);
+        assert_eq!(Recipe::capture(&other,10,13,1000.0,"sid",false).err().unwrap().code,"relaunch_read_only");
+        let scratch=bwrap.iter().position(|arg|*arg=="/tmp").unwrap()-2;
+        let bare=tree(&[&bwrap[..scratch],&["--","/bin/claude","--session-id","sid"]].concat());
+        assert_eq!(Recipe::capture(&bare,10,13,1000.0,"sid",false).err().unwrap().code,"relaunch_read_only");
     }
     #[test]
     fn windows_settings_are_copied_before_the_parent_can_remove_them() {
