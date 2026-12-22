@@ -150,6 +150,19 @@ describe('com a ativa numa máquina que não é a que sonha', () => {
     expect(dream.error).toBe(m.dream_machine_not_here({ machine: 'gone' }));
   });
 
+  it('a que volta e responde por último aparece sem esperar a próxima releitura', async () => {
+    answers({ s1: points('win', 'note'), s2: () => Promise.reject(failure), s3: points('vps', 'note') });
+    await show();
+    expect(dream.dreamer).toBeNull();
+    const slow = () => new Promise((resolve) => { setTimeout(() => resolve({ this_machine: 'note', machine: 'note', enabled: true }), 500); });
+    answers({ s1: points('win', 'note'), s2: slow, s3: points('vps', 'note') });
+    await reload();
+    expect(dream.dreamer).toBeNull();
+    await pass(1_000);
+    expect(dream.dreamer).toEqual(note);
+    expect(dream.error).toBe('');
+  });
+
   it('dá para sair da que caiu escolhendo a que responde, e a que não gravou fica à vista', async () => {
     h.store.servers = [server, note];
     answers({ s1: points('win', 'note'), s2: points('note', 'note') });

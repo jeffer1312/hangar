@@ -351,8 +351,8 @@ impl Dreamer {
 /// Olha a configuração de todas as máquinas, nunca só a da ativa: a que estava desligada quando a escolha foi gravada volta
 /// com um valor velho. Sonha a que respondeu agora e aponta para si; entre várias, a mais apontada, depois a ligada, depois
 /// a que tem mais projetos ligados e, por fim, a ordem do id. Se quem respondeu aponta mais para uma que não respondeu, é ela
-/// que falta. O app do celular segue a mesma regra (`pickDreamer`).
-fn pick_dreamer(targets: &[Target]) -> Dreamer {
+/// que falta. `held` é a que valia antes desta leitura. O app do celular segue a mesma regra (`pickDreamer`).
+fn pick_dreamer(targets: &[Target], held: Option<&str>) -> Dreamer {
     let configs = || targets.iter().filter_map(Target::fresh);
     let votes = |id: &str| configs().filter(|c| c.machine == id).count();
     let rank = |n: usize| targets[n].fresh().filter(|c| c.points_to_itself()).map(|c| (votes(&c.machine), c.enabled));
@@ -369,7 +369,12 @@ fn pick_dreamer(targets: &[Target]) -> Dreamer {
         .max_by_key(|id| (votes(*id), Reverse(*id)));
     let Some(top) = top else {
         // Ninguém aponta para ela, mas da última vez era ela que sonhava.
-        let last = targets.iter().filter(|t| t.down() && t.config.as_ref().is_some_and(Config::points_to_itself)).filter_map(Target::id).min();
+        let said = |id: &str| targets.iter().filter_map(|t| t.config.as_ref()).filter(|c| c.machine == id).count();
+        let last = targets
+            .iter()
+            .filter(|t| t.down() && t.config.as_ref().is_some_and(Config::points_to_itself))
+            .filter_map(Target::id)
+            .max_by_key(|id| (held == Some(*id), said(*id), Reverse(*id)));
         return match absent.or(last) {
             None if !targets.iter().any(Target::down) => Dreamer::Unset,
             id => Dreamer::Missing(id.map(str::to_owned)),
@@ -382,7 +387,13 @@ fn pick_dreamer(targets: &[Target]) -> Dreamer {
     if tied.len() > 1 && tied.iter().any(|n| targets[*n].projects_on.is_none()) {
         return Dreamer::Tied(tied);
     }
-    tied.into_iter().max_by_key(|n| (targets[*n].projects_on, Reverse(targets[*n].id()))).map_or(Dreamer::Unset, Dreamer::At)
+    let Some(n) = tied.into_iter().max_by_key(|n| (targets[*n].projects_on, Reverse(targets[*n].id()))) else { return Dreamer::Unset };
+    // A que caiu e está sendo relida pode desmentir a primeira que respondeu: só a maioria troca a escolha antes dela.
+    let able = targets.iter().filter(|t| !t.down() || t.pending).count();
+    if targets.iter().any(|t| t.pending) && targets[n].id() != held && top.0 * 2 <= able {
+        return Dreamer::Waiting;
+    }
+    Dreamer::At(n)
 }
 
 /// A máquina de que a tela fala: a que sonha ou, sem nenhuma escolhida, a ativa, onde a escolha começa. A que caiu depois de
@@ -706,9 +717,18 @@ impl DreamPage {
         }
     }
 
+    /// A máquina que valia até a última leitura.
+    fn held_id(&self) -> Option<&str> {
+        match &self.held {
+            Dreamer::At(n) => self.targets.get(*n).and_then(Target::id),
+            Dreamer::Missing(id) => id.as_deref(),
+            _ => None,
+        }
+    }
+
     /// Com a máquina que sonha conhecida, lê o estado e acompanha o andamento dela; sem ela, nada de outra fica na tela.
     fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let pick = pick_dreamer(&self.targets);
+        let pick = pick_dreamer(&self.targets, self.held_id());
         if pick != Dreamer::Waiting {
             self.held = pick.clone();
         }
@@ -908,7 +928,7 @@ impl DreamPage {
     }
 
     fn choice(&self) -> Dreamer {
-        pick_dreamer(&self.targets).or_held(&self.held)
+        pick_dreamer(&self.targets, self.held_id()).or_held(&self.held)
     }
 
     fn slot(&self) -> Option<usize> {
@@ -2421,54 +2441,58 @@ mod tests {
         Target { error: error.map(str::to_owned), ..Target::new(id.into(), false, api, Some(id.into())) }
     }
 
+    fn pick(targets: &[Target]) -> Dreamer {
+        pick_dreamer(targets, None)
+    }
+
     fn counted(target: Target, on: usize) -> Target {
         Target { projects_on: Some(on), ..target }
     }
 
     #[test]
     fn the_dreamer_is_found_even_when_the_active_machine_does_not_know_it() {
-        assert_eq!(pick_dreamer(&[says("win", "", false), says("note", "note", true), says("vps", "note", true)]), Dreamer::At(1));
+        assert_eq!(pick(&[says("win", "", false), says("note", "note", true), says("vps", "note", true)]), Dreamer::At(1));
         // Valor velho: aponta para uma que respondeu e não sonha mais.
-        assert_eq!(pick_dreamer(&[says("win", "vps", true), says("note", "note", true), says("vps", "note", true)]), Dreamer::At(1));
+        assert_eq!(pick(&[says("win", "vps", true), says("note", "note", true), says("vps", "note", true)]), Dreamer::At(1));
     }
 
     #[test]
     fn an_active_machine_still_pointing_to_itself_loses_to_the_one_the_others_point_to() {
-        assert_eq!(pick_dreamer(&[says("win", "win", true), says("note", "note", true), says("vps", "note", false)]), Dreamer::At(1));
+        assert_eq!(pick(&[says("win", "win", true), says("note", "note", true), says("vps", "note", false)]), Dreamer::At(1));
     }
 
     #[test]
     fn nothing_is_shown_while_an_answer_could_still_change_the_choice() {
-        assert_eq!(pick_dreamer(&[says("win", "win", true), silent("note", None), silent("vps", None)]), Dreamer::Waiting);
-        assert_eq!(pick_dreamer(&[says("win", "", true), silent("note", None)]), Dreamer::Waiting);
+        assert_eq!(pick(&[says("win", "win", true), silent("note", None), silent("vps", None)]), Dreamer::Waiting);
+        assert_eq!(pick(&[says("win", "", true), silent("note", None)]), Dreamer::Waiting);
         // Mais da metade já aponta para ela: a lenta não segura a tela.
-        assert_eq!(pick_dreamer(&[says("win", "note", true), says("note", "note", true), silent("vps", None)]), Dreamer::At(1));
+        assert_eq!(pick(&[says("win", "note", true), says("note", "note", true), silent("vps", None)]), Dreamer::At(1));
     }
 
     #[test]
     fn a_dreamer_that_did_not_answer_is_named_instead_of_replaced_by_the_active_one() {
         let missing = |id: &str| Dreamer::Missing(Some(id.into()));
-        assert_eq!(pick_dreamer(&[says("win", "note", false), silent("note", Some("fora"))]), missing("note"));
-        assert_eq!(pick_dreamer(&[says("win", "win", true), says("vps", "note", true), says("pc", "note", true), silent("note", Some("fora"))]), missing("note"));
+        assert_eq!(pick(&[says("win", "note", false), silent("note", Some("fora"))]), missing("note"));
+        assert_eq!(pick(&[says("win", "win", true), says("vps", "note", true), says("pc", "note", true), silent("note", Some("fora"))]), missing("note"));
         // Ninguém diz qual é, e a que faltou pode ser ela.
-        assert_eq!(pick_dreamer(&[says("win", "", false), silent("note", Some("fora"))]), Dreamer::Missing(None));
+        assert_eq!(pick(&[says("win", "", false), silent("note", Some("fora"))]), Dreamer::Missing(None));
         // Fora deste app: as que respondem apontam para uma que não está na lista.
-        assert_eq!(pick_dreamer(&[says("win", "old", false), says("vps", "old", false)]), missing("old"));
-        assert_eq!(pick_dreamer(&[says("win", "", false), says("vps", "win", false)]), Dreamer::Unset);
+        assert_eq!(pick(&[says("win", "old", false), says("vps", "old", false)]), missing("old"));
+        assert_eq!(pick(&[says("win", "", false), says("vps", "win", false)]), Dreamer::Unset);
     }
 
     #[test]
     fn two_machines_pointing_to_themselves_are_settled_without_looking_at_the_active_one() {
-        assert_eq!(pick_dreamer(&[says("win", "win", false), says("note", "note", true)]), Dreamer::At(1));
+        assert_eq!(pick(&[says("win", "win", false), says("note", "note", true)]), Dreamer::At(1));
         let tie = || [says("win", "win", true), says("note", "note", true)];
-        assert_eq!(pick_dreamer(&tie()), Dreamer::Tied(vec![0, 1]));
+        assert_eq!(pick(&tie()), Dreamer::Tied(vec![0, 1]));
         let [win, note] = tie();
-        assert_eq!(pick_dreamer(&[counted(win, 0), counted(note, 31)]), Dreamer::At(1));
+        assert_eq!(pick(&[counted(win, 0), counted(note, 31)]), Dreamer::At(1));
         // Tudo igual: a ordem do id, que não muda com a ordem da lista.
         let [win, note] = tie();
-        assert_eq!(pick_dreamer(&[counted(win, 2), counted(note, 2)]), Dreamer::At(1));
+        assert_eq!(pick(&[counted(win, 2), counted(note, 2)]), Dreamer::At(1));
         let [win, note] = tie();
-        assert_eq!(pick_dreamer(&[counted(note, 2), counted(win, 2)]), Dreamer::At(0));
+        assert_eq!(pick(&[counted(note, 2), counted(win, 2)]), Dreamer::At(0));
     }
 
     /// Caiu na última leitura; a configuração é a de antes.
@@ -2484,31 +2508,48 @@ mod tests {
     fn what_a_fallen_machine_said_before_does_not_count_as_an_answer() {
         let missing = |id: &str| Dreamer::Missing(Some(id.into()));
         // As outras apontam para ela, e a configuração velha dela aponta para outra.
-        assert_eq!(pick_dreamer(&[says("a", "b", true), says("w", "b", true), fell(says("b", "a", true))]), missing("b"));
+        assert_eq!(pick(&[says("a", "b", true), says("w", "b", true), fell(says("b", "a", true))]), missing("b"));
         // Caiu apontando para si, e o dono escolheu a que responde.
-        assert_eq!(pick_dreamer(&[says("w", "w", true), fell(says("n", "n", true))]), Dreamer::At(0));
-        assert_eq!(pick_dreamer(&[fell(says("n", "n", true)), says("w", "w", false), fell(says("v", "n", true))]), Dreamer::At(1));
+        assert_eq!(pick(&[says("w", "w", true), fell(says("n", "n", true))]), Dreamer::At(0));
+        assert_eq!(pick(&[fell(says("n", "n", true)), says("w", "w", false), fell(says("v", "n", true))]), Dreamer::At(1));
         // Ninguém aponta para ela, mas era ela que sonhava.
-        assert_eq!(pick_dreamer(&[says("w", "", false), fell(says("n", "n", true))]), missing("n"));
-        assert_eq!(pick_dreamer(&[says("w", "", false), fell(says("n", "", true))]), Dreamer::Missing(None));
+        assert_eq!(pick(&[says("w", "", false), fell(says("n", "n", true))]), missing("n"));
+        assert_eq!(pick(&[says("w", "", false), fell(says("n", "", true))]), Dreamer::Missing(None));
     }
 
     #[test]
     fn rereading_keeps_the_previous_choice_until_the_answers_come() {
         let again = [says("w", "", false), rereading(says("n", "", true))];
-        assert_eq!(pick_dreamer(&again), Dreamer::Waiting);
-        assert_eq!(pick_dreamer(&again).or_held(&Dreamer::At(1)), Dreamer::At(1));
-        assert_eq!(pick_dreamer(&[says("w", "w", true), rereading(says("n", "n", true))]), Dreamer::Waiting);
+        assert_eq!(pick(&again), Dreamer::Waiting);
+        assert_eq!(pick(&again).or_held(&Dreamer::At(1)), Dreamer::At(1));
+        assert_eq!(pick(&[says("w", "w", true), rereading(says("n", "n", true))]), Dreamer::Waiting);
         // A que caiu segue fora do ar durante a releitura: ninguém espera por ela.
-        assert_eq!(pick_dreamer(&[says("w", "n", true), rereading(fell(says("n", "n", true)))]), Dreamer::Missing(Some("n".into())));
+        assert_eq!(pick(&[says("w", "n", true), rereading(fell(says("n", "n", true)))]), Dreamer::Missing(Some("n".into())));
         assert_eq!(Dreamer::Unset.or_held(&Dreamer::At(1)), Dreamer::Unset);
+    }
+
+    #[test]
+    fn the_first_answer_after_a_fall_does_not_replace_the_held_choice() {
+        let back = [says("w", "w", true), rereading(fell(says("n", "n", true))), rereading(fell(says("b", "n", true)))];
+        assert_eq!(pick_dreamer(&back, Some("n")), Dreamer::Waiting);
+        // Já era a escolha, ou tem a maioria: não espera pelas que caíram.
+        assert_eq!(pick_dreamer(&back, Some("w")), Dreamer::At(0));
+        let most = [says("w", "w", true), says("b", "w", true), rereading(fell(says("n", "n", true)))];
+        assert_eq!(pick_dreamer(&most, Some("n")), Dreamer::At(0));
+    }
+
+    #[test]
+    fn with_all_down_the_last_dreamer_is_the_held_one_or_the_most_pointed_to() {
+        let all = [fell(says("a", "a", true)), fell(says("n", "n", true)), fell(says("b", "n", true))];
+        assert_eq!(pick_dreamer(&all, None), Dreamer::Missing(Some("n".into())));
+        assert_eq!(pick_dreamer(&all, Some("a")), Dreamer::Missing(Some("a".into())));
     }
 
     #[test]
     fn a_machine_outside_the_list_with_more_votes_is_missing_and_never_replaced() {
         let missing = Dreamer::Missing(Some("gone".into()));
-        assert_eq!(pick_dreamer(&[says("old", "old", true), says("a", "gone", true), says("b", "gone", true)]), missing);
-        assert_eq!(pick_dreamer(&[says("old", "old", true), says("a", "gone", true)]), Dreamer::At(0));
+        assert_eq!(pick(&[says("old", "old", true), says("a", "gone", true), says("b", "gone", true)]), missing);
+        assert_eq!(pick(&[says("old", "old", true), says("a", "gone", true)]), Dreamer::At(0));
     }
 
     #[test]

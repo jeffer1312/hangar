@@ -1,5 +1,5 @@
 import { parseDreamCap, putDreamConfig, validDreamHour, type DreamConfig, type DreamConfigPatch, type DreamStatus } from '@hangar/core';
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../../ui/Toast';
 import type { Dream } from '../dream/useDream';
@@ -33,8 +33,13 @@ export function DreamStatusRow({ d }: { d: Dream }) {
 
 /** Os campos do Sonho que se digitam (horário, tetos, chave): `show` abre a folha do campo, `sheet` é ela. */
 export function useDreamFields(d: Dream) {
-  const field = useSheet<Field>();
+  const field = useSheet<{ name: Field; machine: string | undefined }>();
   const { dreamer, config } = d;
+  const show = (name: Field) => field.show({ name, machine: dreamer?.id });
+  // O texto é para a máquina em que a folha abriu: com outra sonhando, a folha fecha em vez de gravar nela.
+  const moved = !!field.value && field.value.machine !== dreamer?.id;
+  const { gone } = field;
+  useEffect(() => { if (moved) gone(); }, [moved, gone]);
   const put = (patch: DreamConfigPatch) => (dreamer ? d.act(() => putDreamConfig(dreamer, patch)) : Promise.resolve(false));
   const save = (name: Field, text: string): Promise<boolean> | boolean => {
     if (name === 'hour') {
@@ -47,8 +52,8 @@ export function useDreamFields(d: Dream) {
     if (value === undefined || (value === null && name === 'project_cap_usd')) { toast.erro(m.dream_invalid_cap()); return false; }
     return put(value !== null && name === 'project_cap_usd' ? { project_cap_usd: value } : { month_cap_usd: value });
   };
-  const name = field.value;
-  if (!name || !config) return { put, show: field.show, sheet: null };
+  const name = field.value?.name;
+  if (!name || moved || !config) return { put, show, sheet: null };
   const title: Record<Field, string> = {
     hour: m.dream_hour(), project_cap_usd: m.mobile_memory_dream_project_cap(), month_cap_usd: m.mobile_memory_dream_month_cap(), api_key: m.dream_key(),
   };
@@ -60,5 +65,5 @@ export function useDreamFields(d: Dream) {
     value={value[name]} placeholder={name === 'api_key' ? config.api_key || undefined : name === 'hour' ? '01:00' : undefined}
     secure={name === 'api_key'} keyboardType={name === 'hour' ? 'numbers-and-punctuation' : name === 'api_key' ? 'default' : 'decimal-pad'}
     onSave={(text) => save(name, text)} />;
-  return { put, show: field.show, sheet };
+  return { put, show, sheet };
 }

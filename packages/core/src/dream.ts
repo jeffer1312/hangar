@@ -348,8 +348,8 @@ const pointsToItself = (c?: DreamConfig): c is DreamConfig => !!c?.machine && c.
 /** Olha a configuração de todas as máquinas, nunca só a da ativa: a que estava desligada quando a escolha foi gravada volta
  *  com um valor velho. Sonha a que respondeu agora e aponta para si; entre várias, a mais apontada, depois a ligada, depois a
  *  que tem mais projetos ligados e, por fim, a ordem do id. Se quem respondeu aponta mais para uma que não respondeu, é ela
- *  que falta. O app do computador segue a mesma regra (`pick_dreamer`). */
-export function pickDreamer(machines: readonly DreamMachine[]): DreamerPick {
+ *  que falta. `held` é o id da que valia antes desta leitura. O app do computador segue a mesma regra (`pick_dreamer`). */
+export function pickDreamer(machines: readonly DreamMachine[], held: string | null = null): DreamerPick {
   const configs = machines.flatMap((x) => freshConfig(x) ?? []);
   const votes = (machine: string) => configs.filter((c) => c.machine === machine).length;
   const own = machines.flatMap((x) => {
@@ -365,7 +365,9 @@ export function pickDreamer(machines: readonly DreamMachine[]): DreamerPick {
     .sort((a, b) => votes(b) - votes(a) || (a < b ? -1 : 1))[0] ?? null;
   if (!best) {
     // Ninguém aponta para ela, mas da última vez era ela que sonhava.
-    const last = machines.flatMap((x) => (isDown(x) && pointsToItself(x.config) ? [x.config.machine] : [])).sort((a, b) => (a < b ? -1 : 1))[0] ?? null;
+    const said = (id: string) => machines.filter((x) => x.config?.machine === id).length;
+    const last = machines.flatMap((x) => (isDown(x) && pointsToItself(x.config) ? [x.config.machine] : []))
+      .sort((a, b) => Number(b === held) - Number(a === held) || said(b) - said(a) || (a < b ? -1 : 1))[0] ?? null;
     const machine = absent ?? last;
     return machine !== null || machines.some(isDown) ? { kind: 'missing', machine } : { kind: 'unset' };
   }
@@ -373,6 +375,9 @@ export function pickDreamer(machines: readonly DreamMachine[]): DreamerPick {
   const tied = own.filter((x) => x.votes === best.votes && x.enabled === best.enabled);
   if (tied.length > 1 && tied.some((x) => x.projectsOn === undefined)) return { kind: 'tied', ids: tied.map((x) => x.id) };
   tied.sort((a, b) => (b.projectsOn ?? 0) - (a.projectsOn ?? 0) || (a.machine < b.machine ? -1 : 1));
+  // A que caiu e está sendo relida pode desmentir a primeira que respondeu: só a maioria troca a escolha antes dela.
+  const able = machines.filter((x) => !isDown(x) || x.pending).length;
+  if (machines.some((x) => x.pending) && tied[0].machine !== held && best.votes * 2 <= able) return { kind: 'waiting' };
   return { kind: 'found', id: tied[0].id };
 }
 

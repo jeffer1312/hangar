@@ -36,6 +36,8 @@ export function useDream() {
   const known = useRef<Record<string, Omit<DreamMachine, 'id' | 'label' | 'machineId'>>>({});
   // De quem é a tela agora, e se o estado dela já veio: é o que segue à vista quando ela cai.
   const shown = useRef<{ id: string | null; read: boolean }>({ id: null, read: false });
+  // O id da que sonhava até a última leitura, mesmo a que não respondeu.
+  const held = useRef<string | null>(null);
   // Máquinas que não gravaram a última escolha: ela vale em todas.
   const [unconfirmed, setUnconfirmed] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -101,7 +103,7 @@ export function useDream() {
     }));
     const decide = async (): Promise<DreamerPick> => {
       for (let counted = false; ;) {
-        const pick = pickDreamer(machines());
+        const pick = pickDreamer(machines(), held.current);
         if (pick.kind === 'waiting' && reads.size) await Promise.race(reads.values());
         else if (pick.kind === 'tied' && !counted) { counted = true; await countProjects(pick.ids); }
         else return pick;
@@ -120,6 +122,12 @@ export function useDream() {
     const pick = await decide();
     if (!live()) return;
     const id = idOf(pick);
+    held.current = pick.kind === 'found' ? known.current[pick.id]?.config?.machine ?? null : pick.kind === 'missing' ? pick.machine : null;
+    // Resposta que chega depois e muda a escolha refaz a leitura.
+    const late = () => {
+      if (!reads.size) return;
+      void Promise.all(reads.values()).then(() => { if (live() && focused.current && idOf(pickDreamer(machines(), held.current)) !== id) void loadRef.current(true); });
+    };
     if (id === null) {
       const machine = pick.kind === 'missing' ? pick.machine : null;
       const all = machines();
@@ -133,14 +141,12 @@ export function useDream() {
         : dreamerMissingText(machine, all, off));
       setLoading(false);
       again();
+      late();
       return;
     }
     setMissing(''); setError('');
     show(id);
-    // Resposta que chega depois e muda a escolha refaz a leitura.
-    if (reads.size) {
-      void Promise.all(reads.values()).then(() => { if (live() && focused.current && idOf(pickDreamer(machines())) !== id) void loadRef.current(true); });
-    }
+    late();
     const dreaming = servers.find((s) => s.id === id)!;
     try {
       const events = eventCount.current;
@@ -276,6 +282,7 @@ export function useDream() {
           : { ...known.current[s.id], error: dreamFailure(reply.reason) };
         return reply.status === 'rejected';
       });
+      held.current = machine;
       setUnconfirmed(failed.map((s) => s.id));
       return failed.length ? failed.map((s) => m.dream_machine_unconfirmed({ server: s.label })).join('\n') : undefined;
     });
