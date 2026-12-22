@@ -546,8 +546,10 @@ impl OpenFacts for LocalFacts {
             let detail = format!("Não foi possível consultar o catálogo da conta selecionada ({code}).");
             if code == "dictation_catalog_refused" { CodexCatalogError::Refused(detail) } else { CodexCatalogError::Unavailable(detail) }
         });
-        // O app-server responde com a lista embutida, sem os modelos novos, quando não alcança a rede, e ela fica em cache.
-        let Err(first) = check(&read(false)?.0) else { return Ok(()) };
+        let (models, raw) = read(false)?;
+        let Err(first) = check(&models) else { return Ok(()) };
+        // `raw` só vem do HTTP, que é a lista da conta. O app-server sem rede responde com a embutida, sem os modelos novos.
+        if !raw.is_empty() { return Err(CodexCatalogError::Invalid(first)); }
         tracing::info!(detail = %first, "escolha recusada pela lista de modelos do Codex; relendo a lista");
         match read(true) {
             Ok((models, _)) => check(&models).map_err(CodexCatalogError::Invalid),
