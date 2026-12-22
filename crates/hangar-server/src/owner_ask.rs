@@ -210,7 +210,8 @@ fn note_guest(home: &Path, name: &str, mark: GuestMark) -> io::Result<bool> {
         store.guests.retain(|_, marks| { marks.retain(|old| mark.at - old.at < GUEST_SECS); !marks.is_empty() });
         let marks = store.guests.entry(name.to_owned()).or_default();
         marks.push(mark);
-        if marks.len() > GUEST_KEEP { marks.remove(0); }
+        // Cheia de Enter, a lista não perde a anotação de um texto que ainda está na fila.
+        if marks.len() > GUEST_KEEP { marks.remove(marks.iter().position(|mark| mark.text.is_none()).unwrap_or(0)); }
         true
     })
 }
@@ -357,7 +358,7 @@ pub(crate) fn renamed(st: &AppState, old: &str, new: &str) {
         let names = store.asks.values_mut().map(|ask| &mut ask.name).chain(store.checks.values_mut().map(|check| &mut check.name));
         let mut changed = false;
         for name in names.filter(|name| **name == old) { name.clone_from(&new); changed = true; }
-        if let Some(marks) = store.guests.remove(&old) { store.guests.insert(new.clone(), marks); changed = true; }
+        if let Some(marks) = store.guests.remove(&old) { store.guests.entry(new.clone()).or_default().extend(marks); changed = true; }
         changed
     }));
 }
@@ -764,6 +765,12 @@ mod tests {
         guest(602.0, Some("verde"));
         assert!(!closes(vec![person(603.0, "azul\nverde")]), "duas do convidado no mesmo lote");
         assert!(closes(vec![person(604.0, "verde")]), "e nenhuma sobra para a do dono");
+
+        ask(650.0);
+        guest(651.0, Some("na fila"));
+        for n in 0..GUEST_KEEP as u32 { guest(652.0 + f64::from(n) / 100.0, None); }
+        assert!(read(home.path()).unwrap().guests["coord"].iter().any(|mark| mark.text.as_deref() == Some("na fila")), "Enter repetido não tira o texto");
+        update(home.path(), |store| { store.guests.clear(); store.asks.clear(); true }).unwrap();
 
         guest(700.0, None);
         ask(710.0);

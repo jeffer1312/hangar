@@ -646,9 +646,11 @@ pub async fn plan_implement(State(st): State<Arc<AppState>>, ConnectInfo(peer): 
         }
     }
     // Escolher "sim" faz a TUI escrever a mensagem que inicia o plano.
-    if !ctx.owner { crate::owner_ask::guest_wrote(&ctx.st, &ctx.name, None, crate::state::monitor::wall_now()).await; }
+    let noted_at = crate::state::monitor::wall_now();
+    if !ctx.owner { crate::owner_ask::guest_wrote(&ctx.st, &ctx.name, None, noted_at).await; }
     let selected = driver.select(1, true).await;
     use crate::terminal_input::Disposition as Pane;
+    if !ctx.owner && !matches!(selected.disposition, Pane::Accepted | Pane::Unknown) { crate::owner_ask::guest_unwrote(&ctx.st, &ctx.name, noted_at).await; }
     let result = match selected.disposition {
         Pane::Accepted => (StatusCode::OK, json!({"ok": true})),
         Pane::Unknown => (StatusCode::CONFLICT, detail_body("erro_codex_controle", MSG_PLAN_STILL_OPEN, json!({}))),

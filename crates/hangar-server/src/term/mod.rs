@@ -141,11 +141,12 @@ fn size_of(query: Option<&str>) -> Option<(u16, u16)> {
     Some(pty::clamp(number("cols", 80)?, number("rows", 24)?))
 }
 
-/// O quadro do terminal traz um Enter. Dentro da colagem (`ESC[200~` a `ESC[201~`) e no Alt+Enter ele só quebra a linha.
+/// O quadro do terminal traz um Enter. Dentro da colagem (`ESC[200~` a `ESC[201~`) e no Alt+Enter ele só quebra a linha,
+/// como o Ctrl+J, que manda `\n`.
 fn submits(frame: &[u8]) -> bool {
     let end = frame.windows(6).rposition(|w| w == b"\x1b[201~").map(|i| i + 6);
     let start = frame.windows(6).position(|w| w == b"\x1b[200~").unwrap_or(if end.is_some() { 0 } else { frame.len() });
-    let enter = |typed: &[u8]| typed.iter().enumerate().any(|(i, b)| matches!(b, b'\r' | b'\n') && (i == 0 || typed[i - 1] != 0x1b));
+    let enter = |typed: &[u8]| typed.iter().enumerate().any(|(i, b)| *b == b'\r' && (i == 0 || typed[i - 1] != 0x1b));
     enter(&frame[..start]) || enter(&frame[end.unwrap_or(frame.len())..])
 }
 
