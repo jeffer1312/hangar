@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { Pressable, ScrollView, Text, View, type TextStyle } from 'react-native';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Pressable, ScrollView, Text, View, useWindowDimensions, type TextStyle } from 'react-native';
 import Animated, { Easing, FadeInDown, useAnimatedProps, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withTiming, type SharedValue } from 'react-native-reanimated';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Polyline, Stop } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
@@ -81,7 +81,8 @@ export function GrowFill({ percent, color, height = 5, delay = 0 }: { percent: n
 
 // O título fica filho direto do cartão (o ícone flutua ao lado) para quem lê o cartão pelo título achar o conteúdo.
 // Com `tone`, o ícone vai num quadrado tingido da cor do assunto; `accessory` (um selo) fica no canto do título.
-export function Panel({ title, icon, tone, accessory, children }: { title: string; icon?: IconName; tone?: string; accessory?: ReactNode; children: ReactNode }) {
+// `beside` (um seletor) continua a frase do título, na mesma linha.
+export function Panel({ title, icon, tone, accessory, beside, children }: { title: string; icon?: IconName; tone?: string; accessory?: ReactNode; beside?: ReactNode; children: ReactNode }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const indent = icon ? (tone ? 28 + SPACE[2] : SPACE[6]) : 0;
@@ -90,7 +91,10 @@ export function Panel({ title, icon, tone, accessory, children }: { title: strin
       ? <View style={{ position: 'absolute', top: SPACE[4], left: SPACE[4] }}><IconChip name={icon} color={tone} /></View>
       : <View style={{ position: 'absolute', top: SPACE[4] + 3, left: SPACE[4] }}><Icon name={icon} size={16} color={c.accent} /></View>)}
     {accessory && <View style={{ position: 'absolute', top: SPACE[4] + 3, right: SPACE[4] }}>{accessory}</View>}
-    <Text accessibilityRole="header" style={{ color: c.text, fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, paddingLeft: indent, paddingRight: accessory ? SPACE[10] + SPACE[6] : 0, ...(tone ? { minHeight: 28, lineHeight: 28 } : {}) }}>{title}</Text>
+    {beside ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2], marginVertical: -SPACE[2], paddingLeft: indent }}>
+      <Text accessibilityRole="header" style={{ color: c.text, fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold }}>{title}</Text>{beside}
+    </View>
+      : <Text accessibilityRole="header" style={{ color: c.text, fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, paddingLeft: indent, paddingRight: accessory ? SPACE[10] + SPACE[6] : 0, ...(tone ? { minHeight: 28, lineHeight: 28 } : {}) }}>{title}</Text>}
     {children}
   </View>;
 }
@@ -130,16 +134,6 @@ export function GlanceTile({ icon, color, label, value, valueColor, caption, exa
   </Animated.View></Animated.View>;
 }
 
-/** Duas barras da mesma medida, a de agora colorida e a comparada apagada, na mesma escala. */
-export function DuoBar({ mine, theirs, color, delay = 0 }: { mine: number; theirs: number; color: string; delay?: number }) {
-  const c = useSettingsColors();
-  const top = Math.max(mine, theirs, 1e-9);
-  const track = (value: number, tint: string, wait: number) => <View style={{ height: 6, borderRadius: RADIUS.xs, backgroundColor: c.hover, overflow: 'hidden' }}>
-    <GrowFill percent={Math.max(0, value / top * 100)} color={tint} height={6} delay={wait} />
-  </View>;
-  return <View style={{ gap: SPACE[1] }}>{track(mine, color, delay)}{track(theirs, c.faint, delay + 60)}</View>;
-}
-
 /** Linha de ranking: posição ou inicial tingida, nome, valor, parte do total e a barra; o primeiro fica em destaque. */
 export function RankRow({ mark, color, name, value, meta, fraction, highlight = false, index = 0, onPress, onLongPress, accessibilityHint, expanded }: {
   mark: ReactNode; color: string; name: string; value: string; meta?: string; fraction: number; highlight?: boolean; index?: number;
@@ -168,35 +162,62 @@ export function RankRow({ mark, color, name, value, meta, fraction, highlight = 
   </Pressable>;
 }
 
-/** Escolha única numa folha: o botão mostra a escolhida, a folha lista as opções e fecha ao escolher. */
-export function Picker({ label, value, options, onChange, triggerLabel }: { label: string; value: string; options: { key: string; label: string; detail?: string }[]; onChange: (key: string) => void; triggerLabel?: string }) {
+/** Folha que monta ao abrir e só desmonta depois de sair: tirada da árvore ainda aberta, no iOS sobra uma foto parada dela na tela. */
+export function ReportSheet({ open, onDismiss, children, sizes = ['auto'], scrollable }: { open: boolean; onDismiss: () => void; children: ReactNode; sizes?: ('auto' | 'large')[]; scrollable?: boolean }) {
+  const [mounted, setMounted] = useState(open);
+  // O dado some no instante em que fecham; a folha desce mostrando o último conteúdo.
+  const shown = useRef(children);
+  if (children) shown.current = children;
+  if (open && !mounted) setMounted(true);
+  if (!mounted) return null;
+  const gone = () => { setMounted(false); onDismiss(); };
+  return <Sheet open={open} onDismiss={gone} onPresentError={gone} sizes={sizes} scrollable={scrollable}>{shown.current}</Sheet>;
+}
+
+/** Rolagem de folha que se ajusta ao conteúdo: cresce até parte da tela e só então rola. */
+export function SheetScroll({ children, label }: { children: ReactNode; label?: string }) {
+  const { height } = useWindowDimensions();
+  return <ScrollView accessibilityRole={label ? 'radiogroup' : undefined} accessibilityLabel={label} nestedScrollEnabled keyboardShouldPersistTaps="handled" style={{ maxHeight: Math.round(height * 0.6) }}>{children}</ScrollView>;
+}
+
+export function SheetTitle({ children }: { children: string }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  return <Text accessibilityRole="header" style={{ color: c.text, fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold }}>{children}</Text>;
+}
+
+/** Escolha única numa folha baixa: o botão mostra a escolhida, a folha lista as opções e fecha ao escolher. */
+export function Picker({ label, value, options, onChange, title, compact = false }: { label: string; value: string; options: { key: string; label: string; detail?: string }[]; onChange: (key: string) => void; title?: string; compact?: boolean }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const [open, setOpen] = useState(false);
   const current = options.find((option) => option.key === value)?.label ?? value;
   return <>
     <Pressable accessibilityRole="button" accessibilityLabel={`${label}: ${current}`} onPress={() => { haptic.selection(); setOpen(true); }}
-      style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: SPACE[1], paddingHorizontal: SPACE[3], borderRadius: RADIUS.full, borderWidth: 1, borderColor: withAlpha(c.accent, 0.5), backgroundColor: c.accentDim }}>
-      <Text numberOfLines={1} style={{ flexShrink: 1, color: c.text, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold }}>{triggerLabel ?? current}</Text>
-      <Icon name="ChevronDown" size={14} color={c.muted} />
+      style={{ minHeight: 44, flexShrink: 1, justifyContent: 'center', alignSelf: 'flex-start' }}>
+      <View style={{ minHeight: compact ? 30 : 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[1], paddingHorizontal: compact ? SPACE[2] : SPACE[3], borderRadius: RADIUS.full, borderWidth: 1, borderColor: withAlpha(c.accent, 0.5), backgroundColor: c.accentDim }}>
+        <Text numberOfLines={1} style={{ flexShrink: 1, color: c.text, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold }}>{current}</Text>
+        <Icon name="ChevronDown" size={14} color={c.muted} />
+      </View>
     </Pressable>
-    {open && <Sheet open onDismiss={() => setOpen(false)} sizes={['auto', 'large']} scrollable>
-      <ScrollView accessibilityRole="radiogroup" accessibilityLabel={label} contentContainerStyle={{ padding: SPACE[4], gap: SPACE[1] }}>
-        <Text accessibilityRole="header" style={{ color: c.text, fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold, paddingBottom: SPACE[2] }}>{label}</Text>
-        {options.map((option) => {
-          const selected = option.key === value;
-          return <Pressable key={option.key} accessibilityRole="radio" accessibilityLabel={[option.label, option.detail].filter(Boolean).join(', ')} accessibilityState={{ checked: selected }}
-            onPress={() => { setOpen(false); if (!selected) { haptic.selection(); onChange(option.key); } }}
-            style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[3], paddingHorizontal: SPACE[3], borderRadius: RADIUS.md, backgroundColor: selected ? c.accentDim : 'transparent' }}>
-            <View style={{ flex: 1, gap: SPACE[0.5] }}>
-              <Text style={{ color: c.text, fontSize: theme.base.text.sm, fontWeight: selected ? theme.base.weight.semibold : theme.base.weight.normal }}>{option.label}</Text>
-              {!!option.detail && <Text style={{ color: c.muted, fontSize: theme.base.text.xxs }}>{option.detail}</Text>}
-            </View>
-            {selected && <Icon name="Check" size={18} color={c.accentText} />}
-          </Pressable>;
-        })}
-      </ScrollView>
-    </Sheet>}
+    <ReportSheet open={open} onDismiss={() => setOpen(false)}>
+      <View style={{ paddingHorizontal: SPACE[4], paddingBottom: SPACE[5], gap: SPACE[2] }}>
+        <SheetTitle>{title ?? label}</SheetTitle>
+        <SheetScroll label={title ?? label}>
+          {options.map((option) => {
+            const selected = option.key === value;
+            const color = selected ? c.accentText : c.text;
+            return <Pressable key={option.key} accessibilityRole="radio" accessibilityLabel={[option.label, option.detail].filter(Boolean).join(', ')} accessibilityState={{ checked: selected }}
+              onPress={() => { setOpen(false); if (!selected) { haptic.selection(); onChange(option.key); } }}
+              style={({ pressed }) => ({ minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: SPACE[3], borderTopWidth: 1, borderColor: c.border, backgroundColor: pressed ? c.hover : 'transparent' })}>
+              <Text style={{ flex: 1, color, fontSize: theme.base.text.sm, fontWeight: selected ? theme.base.weight.semibold : theme.base.weight.normal }}>{option.label}</Text>
+              {!!option.detail && <Text numberOfLines={1} style={{ flexShrink: 1, color: selected ? color : c.muted, fontSize: theme.base.text.xs, fontVariant: ['tabular-nums'] }}>{option.detail}</Text>}
+              {selected && <Icon name="Check" size={18} color={c.accentText} />}
+            </Pressable>;
+          })}
+        </SheetScroll>
+      </View>
+    </ReportSheet>
   </>;
 }
 
