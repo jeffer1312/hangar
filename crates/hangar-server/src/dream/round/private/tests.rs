@@ -179,6 +179,72 @@ async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
 }
 
 #[tokio::test]
+async fn dream_private_a_broken_note_or_layer_never_stops_the_review_of_the_project() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    store
+        .save(Draft { id: Some("origin".into()), title: "Prazo".into(), body: "Dois dias.".into(), ..Draft::default() })
+        .unwrap();
+    store
+        .save(Draft { id: Some("quebrada".into()), title: "Quebrada".into(), body: "Já varrida.".into(), ..Draft::default() })
+        .unwrap();
+    std::fs::write(store.path().join("quebrada.md"), "sem cabeçalho").unwrap();
+    let broken = layer::open(&app.hangar_dir.join("memory"), Layer::Personal).unwrap();
+    std::fs::create_dir_all(broken.path()).unwrap();
+    std::fs::write(broken.path().join(".hangar"), "no lugar da pasta").unwrap();
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    saved.swept.insert(cursor(&project, "quebrada"), 4);
+    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "private-broken",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        fallback: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &Review).await.unwrap();
+    assert_eq!(counts.unwrap().new, 1);
+    assert_eq!(saved.cursors.get(&cursor(&project, "origin")), Some(&1));
+    // Consertada, a nota volta com a marca da faxina que já tinha.
+    assert_eq!(saved.swept.get(&cursor(&project, "quebrada")), Some(&4));
+}
+
+#[test]
+fn dream_private_the_stored_error_keeps_why_the_memory_ai_failed_first() {
+    let cut = Some(memory_ai_failure(CallError::Cut));
+    let stored = after_memory_ai("dream_no_budget".into(), cut);
+    // Só código: quem escreve a frase é o app, no idioma dele.
+    assert_eq!(stored, "dream_no_budget: memory_ai: cut");
+    let refused = after_memory_ai("dream_rejected: sem JSON".into(), cut);
+    assert_eq!(refused, "dream_rejected: sem JSON; memory_ai: cut");
+    assert_eq!([CallError::Provider, CallError::Refused].map(memory_ai_failure), ["provider", "refused"]);
+    // Guardar o erro não pode cortar nenhum dos dois motivos.
+    for error in [&stored, &refused] {
+        assert_eq!(crate::dream::code_of(error), *error);
+    }
+    assert_eq!(crate::dream::code_of("dream_io: texto da conversa"), "dream_io");
+    // A marca no meio do texto do modelo não leva o texto junto.
+    for leaked in ["dream_model_failed: conversa memory_ai: cut", "dream_model_failed: memory_ai: conversa"] {
+        assert_eq!(crate::dream::code_of(leaked), "dream_model_failed");
+    }
+    assert_eq!(after_memory_ai("dream_stopped".into(), cut), "dream_stopped");
+    assert_eq!(after_memory_ai("dream_no_budget".into(), None), "dream_no_budget");
+}
+
+#[tokio::test]
 async fn dream_private_reply_over_the_cap_leaves_the_notes_it_dropped_pending() {
     struct Long;
     impl Model for Long {
@@ -238,6 +304,8 @@ async fn dream_private_reply_over_the_cap_leaves_the_notes_it_dropped_pending() 
     let dropped = cursor(&project, "notes/n32");
     assert!(!saved.cursors.contains_key(&dropped) && !saved.swept.contains_key(&dropped));
     assert!(inputs(&store, &saved, &project).unwrap().pending.contains("notes/n32"));
+    // Passar do teto não é erro do modelo: não conta para desistir da nota.
+    assert!(saved.dropped.is_empty());
 }
 
 #[tokio::test]
@@ -329,6 +397,315 @@ async fn dream_private_rejects_a_changed_source_without_advancing_the_cursor() {
     assert!(saved.cursors.is_empty());
     assert_eq!(model.0.current_notes().unwrap().len(), 1);
     assert_eq!(model.0.get("origin").unwrap().body, "Três dias.");
+}
+
+#[tokio::test]
+async fn dream_private_applies_the_rest_when_one_source_changed_and_one_item_was_bad() {
+    /// Edita a `notes/mudou` e apaga a `notes/sumiu` enquanto "pensa".
+    struct EditsAndErrs(Store);
+    impl Model for EditsAndErrs {
+        fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
+            self.0
+                .save(Draft {
+                    id: Some("notes/mudou".into()),
+                    expected_revision: 1,
+                    title: "Mudou".into(),
+                    body: "Texto novo.".into(),
+                    ..Draft::default()
+                })
+                .unwrap();
+            self.0.delete("notes/sumiu", 1).unwrap();
+            let text = json!({
+                "actions": [
+                    {"op":"retire","id":"notes/pronta","reason":"Tarefa encerrada"},
+                    {"op":"retire","id":"notes/mudou","reason":"Texto antigo"},
+                    {"op":"link","from_id":"notes/vizinha","to_id":"notes/sumiu","reason":"Mesmo assunto"},
+                    {"op":"retire","id":"notes/inventada","reason":"Não existe"}
+                ],
+                "findings": [{"kind":"decision","ids":["notes/livre"],"detail":"Conservar o prazo."}]
+            })
+            .to_string();
+            Box::pin(async move { Ok(Reply { cost_usd: 0.1, text }) })
+        }
+    }
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&app.hangar_dir.join("memory/private").join(&key));
+    for id in ["pronta", "mudou", "vizinha", "sumiu", "livre"] {
+        store
+            .save(Draft {
+                id: Some(format!("notes/{id}")),
+                title: id.into(),
+                body: format!("Corpo de {id}."),
+                ..Draft::default()
+            })
+            .unwrap();
+    }
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let config = Config {
+        api_key: "teste".into(),
+        machine: "local".into(),
+        ..Config::default()
+    };
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "partial-1",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        fallback: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let model = EditsAndErrs(Store::new(store.path()));
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.unwrap().unwrap();
+    // A síntese e a nota aposentada; a mudada fica como a pessoa deixou.
+    assert_eq!((counts.new, counts.changed), (1, 1));
+    assert_eq!(store.get("notes/pronta").unwrap().validity, Validity::Superseded);
+    let edited = store.get("notes/mudou").unwrap();
+    assert_eq!((edited.body.as_str(), edited.validity), ("Texto novo.", Validity::Current));
+    assert_eq!(store.get("notes/vizinha").unwrap().revision, 1);
+
+    let summary = store.current_notes().unwrap().into_iter().find(|n| is_dream_note(&n.id)).unwrap().body;
+    assert!(summary.contains("- Aposentada — Tarefa encerrada") && summary.contains("Conservar o prazo."), "{summary}");
+    // O que não foi feito aparece só como descartado, com a nota e o motivo.
+    assert!(!summary.contains("Texto antigo") && !summary.contains("- Ligação"), "{summary}");
+    assert!(summary.contains("- Descartada (retire) — cita nota que não está na leitura (`notes/inventada`)"), "{summary}");
+    assert!(summary.contains("- Descartada (retire) — a nota mudou ou ficou indisponível durante a revisão (`notes/mudou`)"), "{summary}");
+
+    // As citadas só no descartado voltam na próxima rodada; as revistas, não.
+    let pending = inputs(&store, &saved, &project).unwrap().pending;
+    assert_eq!(pending.iter().collect::<Vec<_>>(), ["notes/mudou", "notes/vizinha"]);
+    assert!(!saved.cursors.contains_key(&cursor(&project, "notes/sumiu")));
+    assert_eq!(saved.projects[&project].last_error, None);
+
+    saved.save(&paths.state()).unwrap();
+    let (code, undone) = call(&app, "POST", "/api/dream/runs/partial-1/undo", Value::Null).await;
+    assert_eq!(code, 200, "{undone}");
+    assert_eq!(undone["results"][0]["ok"], true, "{undone}");
+    assert_eq!(store.get("notes/pronta").unwrap().validity, Validity::Current);
+    assert_eq!(store.get("notes/mudou").unwrap().body, "Texto novo.");
+    assert!(load_state(&app).unwrap().cursors.is_empty());
+}
+
+/// Responde sempre o mesmo texto.
+struct Says(&'static str);
+impl Model for Says {
+    fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
+        Box::pin(async { Ok(Reply { cost_usd: 0.1, text: self.0.into() }) })
+    }
+}
+
+/// `notes/errada` só aparece numa ação que a conferência recusa.
+const ALWAYS_WRONG: &str = r#"{"actions":[{"op":"apagar","id":"notes/errada"}],"findings":[]}"#;
+
+#[tokio::test]
+async fn dream_private_a_note_the_model_always_gets_wrong_stops_being_paid_after_three_rounds() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    let save = |revision: u64, body: &str| {
+        store
+            .save(Draft {
+                id: Some("notes/errada".into()),
+                expected_revision: revision,
+                title: "Errada".into(),
+                body: body.into(),
+                ..Draft::default()
+            })
+            .unwrap()
+    };
+    save(0, "Corpo.");
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "always-wrong",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        fallback: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let note = cursor(&project, "notes/errada");
+    let model = Says(ALWAYS_WRONG);
+    let error = review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.unwrap_err();
+    assert!(error.starts_with("dream_rejected: "), "{error}");
+    assert_eq!(saved.dropped[&note], Drops { revision: 1, rounds: 1 });
+    // A noite recusada inteira também mostra o que ficou de fora.
+    let refused = &super::super::load_records(&paths, "always-wrong").unwrap()[0];
+    assert!(refused.places.is_empty() && refused.dropped[0].contains("notes/errada"), "{:?}", refused.dropped);
+    // Editada, a nota é outra: a conta recomeça.
+    save(1, "Corpo novo.");
+    for rounds in 1..DROP_ROUNDS {
+        review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.unwrap_err();
+        assert_eq!(saved.dropped[&note], Drops { revision: 2, rounds });
+        assert!(!saved.cursors.contains_key(&note));
+    }
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.unwrap().unwrap();
+    assert_eq!(counts.new, 0);
+    assert_eq!(saved.cursors[&note], 2);
+    assert!(saved.dropped.is_empty());
+    // Nenhuma noite deixou nota de revisão, e o motivo ficou no registro da rodada.
+    assert_eq!(store.current_notes().unwrap().len(), 1);
+    let record = &super::super::load_records(&paths, "always-wrong").unwrap()[0];
+    assert!(record.places.is_empty() && record.dropped[0].contains("notes/errada"), "{:?}", record.dropped);
+    assert_eq!(record.dropped_before[&note], Some(Drops { revision: 2, rounds: DROP_ROUNDS - 1 }));
+    // E a noite seguinte não chama o modelo.
+    assert!(review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.unwrap().is_none());
+}
+
+#[test]
+fn dream_private_a_refused_reply_that_names_no_read_note_counts_for_the_whole_batch() {
+    let source = |revision| Source { revision, title: "Nota".into(), body: "Corpo.".into(), kind: "note".into(), ..Source::default() };
+    let sources = BTreeMap::from([("notes/a".to_owned(), source(1)), ("notes/b".to_owned(), source(2))]);
+    let refused = || {
+        let mut analysis = Analysis::default();
+        analysis.refused = Some("nenhum item serve".into());
+        analysis
+    };
+    let mut state = State::default();
+    for rounds in 1..DROP_ROUNDS {
+        let mut analysis = refused();
+        let (drops, given_up) = count_drops(&state, "p", &sources, &BTreeSet::new(), &mut analysis);
+        assert!(given_up.is_empty() && analysis.refused.is_some());
+        keep_drops(&mut state, drops);
+        assert_eq!(state.dropped[&cursor("p", "notes/b")], Drops { revision: 2, rounds });
+    }
+    // A nota que chegou depois não vira lida na primeira falha dela.
+    let mut later = sources;
+    later.insert("notes/c".to_owned(), source(1));
+    let mut analysis = refused();
+    let (drops, given_up) = count_drops(&state, "p", &later, &BTreeSet::new(), &mut analysis);
+    assert_eq!(given_up, ["notes/a", "notes/b"]);
+    assert!(analysis.refused.is_none());
+    assert_eq!(analysis.cut, BTreeSet::from(["notes/c".to_owned()]));
+    keep_drops(&mut state, drops);
+    assert_eq!(state.dropped, BTreeMap::from([(cursor("p", "notes/c"), Drops { revision: 1, rounds: 1 })]));
+}
+
+#[tokio::test]
+async fn dream_private_undo_gives_the_dropped_count_back_with_the_cursors() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    for id in ["errada", "pronta"] {
+        store
+            .save(Draft { id: Some(format!("notes/{id}")), title: id.into(), body: format!("Corpo de {id}."), ..Draft::default() })
+            .unwrap();
+    }
+    let note = cursor(&project, "notes/errada");
+    let before = Drops { revision: 1, rounds: DROP_ROUNDS - 1 };
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    saved.dropped.insert(note.clone(), before);
+    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "gave-up",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        fallback: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let model = Says(
+        r#"{"actions":[{"op":"apagar","id":"notes/errada"},{"op":"retire","id":"notes/pronta","reason":"Encerrada"}],"findings":[]}"#,
+    );
+    review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.unwrap().unwrap();
+    assert!(saved.cursors.contains_key(&note) && saved.dropped.is_empty());
+    saved.save(&paths.state()).unwrap();
+    let (code, undone) = call(&app, "POST", "/api/dream/runs/gave-up/undo", Value::Null).await;
+    assert_eq!(code, 200, "{undone}");
+    let after = load_state(&app).unwrap();
+    assert!(after.cursors.is_empty());
+    assert_eq!(after.dropped, BTreeMap::from([(note, before)]));
+}
+
+#[tokio::test]
+async fn dream_private_a_layer_that_does_not_open_loses_only_what_would_go_to_it() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    for id in ["regra", "vizinha"] {
+        store
+            .save(Draft { id: Some(format!("notes/{id}")), title: id.into(), body: format!("Corpo de {id}."), ..Draft::default() })
+            .unwrap();
+    }
+    let broken = layer::open(&app.hangar_dir.join("memory"), Layer::Personal).unwrap();
+    std::fs::create_dir_all(broken.path()).unwrap();
+    std::fs::write(broken.path().join(".hangar"), "no lugar da pasta").unwrap();
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "closed-layer",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        fallback: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let model = Says(
+        r#"{"actions":[
+            {"op":"elevate","id":"notes/regra","layer":"pessoal"},
+            {"op":"link","from_id":"notes/vizinha","to_id":"notes/regra","reason":"Mesmo assunto"}
+        ],"findings":[]}"#,
+    );
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.unwrap().unwrap();
+    assert_eq!((counts.new, counts.changed), (1, 1));
+    assert!(store.get("notes/vizinha").unwrap().links.contains(&"notes/regra".to_owned()));
+    assert_eq!(store.get("notes/regra").unwrap().validity, Validity::Current);
+}
+
+#[test]
+fn dream_private_an_unreadable_note_only_takes_its_own_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(Draft { title: "Outra".into(), body: "Corpo.".into(), ..Draft::default() }).unwrap();
+    let taken = store.path().join("decisions/prazo.md");
+    std::fs::create_dir_all(taken.parent().unwrap()).unwrap();
+    std::fs::write(&taken, "sem cabeçalho").unwrap();
+    assert_eq!(free_id(&store, Kind::Decision, "prazo"), "decisions/prazo-2");
+    assert_eq!(std::fs::read_to_string(&taken).unwrap(), "sem cabeçalho");
 }
 
 #[tokio::test]
@@ -1074,6 +1451,8 @@ fn dream_private_undo_resumes_after_restoring_an_intermediate_revision() {
         last_dream_before: None,
         deferred_before: Default::default(),
         swept: Vec::new(),
+        dropped_before: Default::default(),
+        dropped: Vec::new(),
     };
     let mut saved = State::default();
     saved.projects.entry(project.clone()).or_default().last_run_id = Some(run_id.into());
@@ -1302,6 +1681,8 @@ async fn dream_private_undoes_a_run_that_wrote_only_in_a_layer() {
         last_dream_before: None,
         deferred_before: BTreeMap::new(),
         swept: Vec::new(),
+        dropped_before: BTreeMap::new(),
+        dropped: Vec::new(),
     };
     let mut saved = State::default();
     saved.projects.entry(project).or_default().last_run_id = Some("r1".into());

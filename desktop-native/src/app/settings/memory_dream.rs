@@ -11,6 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Linhas do diff desenhadas por arquivo: uma memória enorme travaria a folha.
 const LINES_MAX: usize = 400;
 
+/// Recusas mostradas por projeto; o resto vira "e mais N".
+const DROPPED_MAX: usize = 8;
+
 /// A marca de ocupado do "Projetos novos": grava em outra máquina que a dos outros campos.
 pub(in crate::app::settings) const NEW_PROJECTS: &str = "new_projects";
 
@@ -73,6 +76,9 @@ pub(in crate::app::settings) struct Project {
     pub(in crate::app::settings) last_cost_usd: f64,
     pub(in crate::app::settings) last_run_id: Option<String>,
     pub(in crate::app::settings) last_error: Option<String>,
+    /// Por que as notas novas dele não foram contadas.
+    #[serde(default)]
+    pub(in crate::app::settings) count_error: Option<String>,
     #[serde(default)]
     pub(in crate::app::settings) needs_confirm: bool,
     /// A pasta que o registro da memória lembra; só aparece quando dois projetos têm o mesmo nome.
@@ -221,6 +227,9 @@ pub(in crate::app::settings) struct RunProject {
     pub(in crate::app::settings) project: String,
     #[serde(default)]
     pub(in crate::app::settings) places: Vec<Place>,
+    /// O que a conferência recusou, com o motivo; servidor de antes não manda.
+    #[serde(default)]
+    pub(in crate::app::settings) dropped: Vec<String>,
 }
 
 /// `written: false` = a rodada não gravou nessa pasta; `error` diz por quê.
@@ -301,6 +310,17 @@ pub(super) struct DreamPage {
     pub(in crate::app::settings) loading: bool,
     load_seq: u64,
     pub(in crate::app::settings) error: Option<String>,
+    /// Por que o estado (projetos, gasto, sugestões) não veio; a configuração segue valendo sem ele.
+    pub(in crate::app::settings) status_error: Option<String>,
+    /// A máquina de onde veio `status`.
+    status_from: Option<String>,
+    /// A leitura e a máquina do último pedido de estado: resposta de outro não vale, e o mesmo não se repete.
+    asked: Option<(u64, String)>,
+    /// Página à vista: fora dela, o que falhou não se relê sozinho.
+    open: bool,
+    /// Releituras automáticas desde a última pedida.
+    tries: usize,
+    retry: Option<Task<()>>,
     pub(in crate::app::settings) busy: HashSet<String>,
     pub(in crate::app::settings) field_error: Option<(Field, String)>,
     pub(in crate::app::settings) unconfirmed: Vec<String>,
@@ -356,6 +376,8 @@ struct Calls {
 struct Changes {
     /// Nome de cada máquina pelo id, como a pessoa a conhece.
     labels: HashMap<String, String>,
+    /// Nome de cada projeto pelo id: o que só teve recusas não tem lugar gravado para dar o título.
+    names: HashMap<String, String>,
     detail: Option<Result<Vec<RunProject>, String>>,
     /// Projeto, lugar e arquivo escolhidos para ver o antes e o depois.
     pick: Option<(usize, usize, String)>,
@@ -449,6 +471,12 @@ impl DreamPage {
             loading: false,
             load_seq: 0,
             error: None,
+            status_error: None,
+            status_from: None,
+            asked: None,
+            open: true,
+            tries: 0,
+            retry: None,
             busy: HashSet::new(),
             field_error: None,
             unconfirmed: Vec::new(),
@@ -469,50 +497,76 @@ impl DreamPage {
     }
 
     pub(in crate::app::settings) fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.error, self.status_error) = (None, None);
+        (self.tries, self.retry) = (0, None);
+        self.read(window, cx);
+    }
+
+    /// Configuração e estado entram cada um quando chega: o que falha não esconde o outro.
+    fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_seq += 1;
         let seq = self.load_seq;
         self.loading = true;
-        self.error = None;
         let api = self.api.clone();
         run(
             &self.runtime,
-            async move {
-                let (config, status) =
-                    futures::join!(api.server_read(&["dream", "config"], &[], 20), api.server_read(&["dream", "status"], &[], 20));
-                Ok((parse::<Config>(config), parse::<Status>(status)))
-            },
+            async move { parse::<Config>(api.server_read(&["dream", "config"], &[], 20).await) },
             window,
             cx,
-            move |this, result: Result<_, Failure>, window, cx| {
+            move |this, result, window, cx| {
                 if seq != this.load_seq {
                     return;
                 }
                 this.loading = false;
                 match result {
-                    Ok((Ok(config), Ok(status))) => {
-                        if let Some(target) = this.targets.iter_mut().find(|t| t.active) {
-                            target.config = Some(config.clone());
-                        }
-                        this.config = Some(config);
-                        this.status = Some(status);
+                    Ok(config) => {
+                        this.error = None;
+                        this.store_config(None, config);
                         this.show_config(window, cx);
                         this.load_status(window, cx);
                         this.watch(window, cx);
                     }
-                    Ok((Err(error), _) | (_, Err(error))) | Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
+                    Err(error) => {
+                        this.error = Some(Hangar::fetch_failure(&error));
+                        this.retry_later(window, cx);
+                    }
                 }
             },
         );
+        self.load_status(window, cx);
         cx.notify();
+    }
+
+    /// Relê sozinho o que falhou, enquanto a página está à vista.
+    fn retry_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
+        let wait = retry_wait(self.tries);
+        self.retry = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                // Com uma gravação no ar, a releitura poderia trazer o valor de antes dela.
+                if this.busy.is_empty() {
+                    this.tries += 1;
+                    this.read(window, cx);
+                } else {
+                    this.retry_later(window, cx);
+                }
+            });
+        }));
     }
 
     /// Volta à página: relê todas as máquinas, inclusive a ativa (outro cliente pode ter mudado o Sonho), com a lista de
     /// agora; os campos digitados ficam.
     pub(in crate::app::settings) fn reopened(&mut self, targets: Vec<Target>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = true;
         self.targets = reconcile_targets(std::mem::take(&mut self.targets), targets);
         // Com uma gravação no ar, quem relê a configuração é a resposta dela.
         if !self.busy.contains("config") {
             self.load(window, cx);
+        } else if self.error.is_some() || self.status_error.is_some() {
+            self.retry_later(window, cx);
         }
         self.load_machines(window, cx);
     }
@@ -528,6 +582,7 @@ impl DreamPage {
 
     /// Saiu da página: a chave colada e não gravada sai do campo; os outros campos, a gravação em curso e o erro ficam.
     pub(in crate::app::settings) fn left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.open, self.retry) = (false, None);
         self.input(Field::Key).clone().update(cx, |state, cx| state.set_value("", window, cx));
     }
 
@@ -710,45 +765,70 @@ impl DreamPage {
         }
     }
 
-    /// Projetos e configuração da máquina que sonha, quando ela não é a ativa (a ativa já veio no `load`); trocar de
-    /// máquina passa por aqui e traz o "Projetos novos" dela.
+    /// O estado da máquina que sonha (a ativa, enquanto não se sabe qual é) e, se ela não é a ativa, a configuração dela:
+    /// trocar de máquina passa por aqui e traz o "Projetos novos" dela.
     fn load_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let api = self.dreamer_api();
-        if self.dreamer_slot().is_none() || api.identity() == self.api.identity() {
+        let ask = (self.load_seq, api.identity());
+        if self.asked.as_ref() == Some(&ask) {
             return;
         }
-        let (seq, machine) = (self.load_seq, api.identity());
+        self.asked = Some(ask.clone());
+        if api.identity() != self.api.identity() {
+            let (api, ask) = (api.clone(), ask.clone());
+            run(
+                &self.runtime,
+                async move { parse::<Config>(api.server_read(&["dream", "config"], &[], 20).await) },
+                window,
+                cx,
+                move |this, result, window, cx| {
+                    if this.asked.as_ref() != Some(&ask) {
+                        return;
+                    }
+                    let Some(Some(n)) = this.slot_now(Some(ask.1.as_str())) else { return };
+                    match result {
+                        Ok(config) => {
+                            this.targets[n].error = None;
+                            this.store_config(Some(n), config);
+                        }
+                        Err(error) => {
+                            this.targets[n].error = Some(Hangar::fetch_failure(&error));
+                            this.retry_later(window, cx);
+                        }
+                    }
+                },
+            );
+        }
         run(
             &self.runtime,
-            async move {
-                let (config, status) =
-                    futures::join!(api.server_read(&["dream", "config"], &[], 20), api.server_read(&["dream", "status"], &[], 20));
-                Ok((parse::<Config>(config), parse::<Status>(status)))
-            },
+            async move { parse::<Status>(api.server_read(&["dream", "status"], &[], 20).await) },
             window,
             cx,
-            move |this, result: Result<_, Failure>, _, cx| {
-                if seq != this.load_seq {
+            move |this, result, window, cx| {
+                if this.asked.as_ref() != Some(&ask) {
                     return;
                 }
                 match result {
-                    Ok((config, status)) => {
-                        match config {
-                            Ok(config) => {
-                                if let Some(slot) = this.slot_now(Some(machine.as_str())) {
-                                    this.store_config(slot, config);
-                                }
-                            }
-                            Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
-                        }
-                        match status {
-                            Ok(status) => this.status = Some(status),
-                            Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
+                    Ok(status) => {
+                        let uncounted = uncounted(&status);
+                        (this.status, this.status_error) = (Some(status), None);
+                        this.status_from = Some(ask.1);
+                        // O servidor responde antes de a contagem acabar: o número só chega numa releitura.
+                        if uncounted {
+                            this.retry_later(window, cx);
+                        } else if this.error.is_none() && this.dreamer_slot().is_none_or(|n| this.targets[n].error.is_none()) {
+                            this.tries = 0;
                         }
                     }
-                    Err(error) => this.error = Some(Hangar::fetch_failure(&error)),
+                    Err(error) => {
+                        // O que está na tela só fica se for da mesma máquina.
+                        if this.status_from.as_deref() != Some(ask.1.as_str()) {
+                            this.status = None;
+                        }
+                        this.status_error = Some(Hangar::fetch_failure(&error));
+                        this.retry_later(window, cx);
+                    }
                 }
-                cx.notify();
             },
         );
     }
@@ -1119,7 +1199,8 @@ impl DreamPage {
             .iter()
             .filter_map(|t| t.config.as_ref().map(|c| (c.this_machine.clone(), t.label.clone())))
             .collect();
-        let changes = cx.new(|cx| Changes::new(api, runtime, run_id, project, labels, window, cx));
+        let names = self.status.iter().flat_map(|s| &s.projects).map(|p| (p.id.clone(), p.name.clone())).collect();
+        let changes = cx.new(|cx| Changes::new(api, runtime, run_id, project, (labels, names), window, cx));
         window.open_dialog(cx, move |d, _, _| popup::dialog(d).title(t("dream_changes")).w(px(760.)).max_w_full().child(changes.clone()));
     }
 
@@ -1378,8 +1459,8 @@ pub(crate) fn file_button(id: impl Into<ElementId>, file: String, key: &str, pic
 }
 
 impl Changes {
-    fn new(api: Api, runtime: Arc<Runtime>, run_id: String, project: Option<String>, labels: HashMap<String, String>, window: &mut Window,
-        cx: &mut Context<Self>) -> Self {
+    fn new(api: Api, runtime: Arc<Runtime>, run_id: String, project: Option<String>,
+        (labels, names): (HashMap<String, String>, HashMap<String, String>), window: &mut Window, cx: &mut Context<Self>) -> Self {
         run(
             &runtime,
             async move { parse::<RunDetail>(api.server_read(&["dream", "runs", &run_id], &[], 20).await) },
@@ -1392,7 +1473,7 @@ impl Changes {
                 }));
             },
         );
-        Self { labels, detail: None, pick: None }
+        Self { labels, names, detail: None, pick: None }
     }
 }
 
@@ -1404,10 +1485,8 @@ impl Render for Changes {
             Some(Err(error)) => return body.child(alert("dream-changes-error", error.clone())),
             Some(Ok(projects)) => projects.clone(),
         };
-        body.children(projects.iter().enumerate().flat_map(|(pi, project)| {
-            project.places.iter().enumerate().map(move |(li, place)| (pi, li, place.clone())).collect::<Vec<_>>()
-        }).map(|(pi, li, place)| {
-            let files = file_changes(&place);
+        let place_block = |pi: usize, li: usize, place: &Place| {
+            let files = file_changes(place);
             let picked = self.pick.as_ref().filter(|(p, l, _)| *p == pi && *l == li).map(|(_, _, f)| f.clone());
             let machine = self.labels.get(&place.machine).unwrap_or(&place.machine);
             let head = format!("{machine} · {}", place.root);
@@ -1444,6 +1523,21 @@ impl Render for Changes {
                             };
                             line_row(kind, line.old, line.new, SharedString::from(line.text), true)
                         }))
+                }))
+        };
+        body.children(projects.iter().enumerate().filter(|(_, p)| !p.places.is_empty() || !p.dropped.is_empty()).map(|(pi, project)| {
+            let dropped = dropped_lines(&project.dropped);
+            let head = project.places.is_empty().then(|| {
+                let name = self.names.get(&project.project).unwrap_or(&project.project).clone();
+                div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(name)
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .children(project.places.iter().enumerate().map(|(li, place)| place_block(pi, li, place)))
+                .children((!dropped.is_empty()).then(|| {
+                    div().flex().flex_col().gap(px(6.)).children(head).children(dropped.into_iter().map(muted))
                 }))
         }))
     }
@@ -1935,16 +2029,46 @@ fn path(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|p| (*p).to_owned()).collect()
 }
 
+/// Quanto esperar para reler sozinho o que falhou; da terceira vez em diante, sempre o maior.
+fn retry_wait(tries: usize) -> Duration {
+    Duration::from_secs(match tries {
+        0 => 3,
+        1 => 10,
+        _ => 30,
+    })
+}
+
+/// Falta a contagem de algum projeto ligado.
+fn uncounted(status: &Status) -> bool {
+    status.projects.iter().any(|p| p.enabled && (p.new_sessions.is_none() || p.count_error.is_some()))
+}
+
 fn parse<T: DeserializeOwned>(value: Result<Value, Failure>) -> Result<T, Failure> {
     value.and_then(|v| serde_json::from_value(v).map_err(|_| Failure::local(tr("invalid_response"))))
 }
 
+/// Marca do servidor antes do motivo da IA da Memória, que falhou antes do pagador do Sonho.
+const MEMORY_AI_MARK: &str = "memory_ai:";
+
 /// Código do servidor ("dream_memory_changed: vps, notebook") na frase dele, com o resto como detalhe.
-pub(in crate::app::settings) fn error_text(code: &str) -> String {
+pub(in crate::app::settings) fn error_text(raw: &str) -> String {
+    let (code, memory_ai) = raw
+        .split_once(MEMORY_AI_MARK)
+        .map_or((raw, ""), |(own, why)| (own.trim_end_matches([' ', ':', ';']), why.trim()));
     let (head, rest) = code.split_once(':').map_or((code.trim(), ""), |(h, r)| (h.trim(), r.trim()));
     let key = format!("dream_error_{head}");
-    let text = tr_shared(&key, &[("detail", rest)]);
-    if text == key { tr_shared("dream_error_generic", &[("detail", code)]) } else { text }
+    let mut text = tr_shared(&key, &[("detail", rest)]);
+    if text == key {
+        text = tr_shared("dream_error_generic", &[("detail", code)]);
+    }
+    // A frase da recusa não diz o que recusou, e nenhuma fala da IA da Memória.
+    let refused = if head == "dream_rejected" { rest } else { "" };
+    let key = format!("dream_memory_ai_{memory_ai}");
+    let translated = tr_shared(&key, &[]);
+    // Servidor anterior manda a frase pronta em vez do código.
+    let memory_ai = if translated == key { memory_ai } else { translated.as_str() };
+    let reasons: Vec<&str> = [refused, memory_ai].into_iter().filter(|r| !r.is_empty()).collect();
+    if reasons.is_empty() { text } else { format!("{text} ({})", reasons.join("; ")) }
 }
 
 fn failure_text(error: &Failure) -> String {
@@ -2045,12 +2169,23 @@ fn file_changes(place: &Place) -> Vec<(String, &'static str)> {
         .collect()
 }
 
+/// O título e as recusas da rodada num projeto, com o que passou do limite contado; sem recusa, nada.
+fn dropped_lines(dropped: &[String]) -> Vec<String> {
+    if dropped.is_empty() { return Vec::new(); }
+    let mut lines = vec![t("dream_dropped_title")];
+    lines.extend(dropped.iter().take(DROPPED_MAX).cloned());
+    if dropped.len() > DROPPED_MAX {
+        lines.push(tr_shared("atualizar_e_mais", &[("n", &(dropped.len() - DROPPED_MAX).to_string())]));
+    }
+    lines
+}
+
 #[cfg(test)]
 mod tests {
     // Nomes explícitos: o `super::*` traz um `test` do gpui que encobre o `#[test]` padrão.
     use super::{
-        call_title, cap, error_text, facts, file_changes, fraction, model_name, notes_summary, reconcile_targets, span, t, tr_shared, valid_hour, Api,
-        Config, NoteCounts, Place, Progress, ProjectProgress, Target,
+        call_title, cap, dropped_lines, error_text, facts, file_changes, fraction, model_name, notes_summary, reconcile_targets, retry_wait, span, t, tr_shared, uncounted, valid_hour, Api,
+        Config, NoteCounts, Place, Progress, ProjectProgress, Status, Target,
     };
 
     #[test]
@@ -2135,6 +2270,36 @@ mod tests {
     }
 
     #[test]
+    fn what_failed_is_read_again_by_itself_and_never_gives_up() {
+        assert_eq!([0, 1, 2, 3, 50].map(|tries| retry_wait(tries).as_secs()), [3, 10, 30, 30, 30]);
+    }
+
+    #[test]
+    fn a_project_that_could_not_be_counted_arrives_with_its_own_reason() {
+        let status: Status = serde_json::from_value(serde_json::json!({ "running": null, "projects": [
+            { "id": "a", "name": "a", "enabled": true, "mode": "key", "new_sessions": 2 },
+            { "id": "b", "name": "b", "enabled": true, "mode": "key", "new_sessions": null, "count_error": "dream_io" }
+        ] }))
+        .unwrap();
+        let read: Vec<_> = status.projects.iter().map(|p| (p.new_sessions, p.count_error.as_deref())).collect();
+        assert_eq!(read, [(Some(2), None), (None, Some("dream_io"))]);
+    }
+
+    #[test]
+    fn only_an_enabled_project_without_its_count_asks_for_another_read() {
+        let missing = |enabled: bool, sessions: Option<u64>, error: Option<&str>| {
+            let status: Status = serde_json::from_value(serde_json::json!({ "running": null, "projects": [
+                { "id": "a", "name": "a", "enabled": true, "mode": "key", "new_sessions": 0 },
+                { "id": "b", "name": "b", "enabled": enabled, "mode": "key", "new_sessions": sessions, "count_error": error }
+            ] }))
+            .unwrap();
+            uncounted(&status)
+        };
+        assert!(missing(true, None, None) && missing(true, None, Some("dream_io")));
+        assert!(!missing(true, Some(3), None) && !missing(false, None, None));
+    }
+
+    #[test]
     fn hour_and_cap_validation() {
         assert!(valid_hour("03:30") && valid_hour("23:59"));
         assert!(!valid_hour("24:00") && !valid_hour("3:30") && !valid_hour("03:6") && !valid_hour(""));
@@ -2149,6 +2314,26 @@ mod tests {
         assert!(known.contains("vps, notebook") && !known.starts_with("dream_"), "{known}");
         let unknown = error_text("dream_whatever: x");
         assert_eq!(unknown, tr_shared("dream_error_generic", &[("detail", "dream_whatever: x")]));
+        // O motivo da recusa e o da IA da Memória aparecem junto da frase.
+        let cut = tr_shared("dream_memory_ai_cut", &[]);
+        assert_ne!(cut, "dream_memory_ai_cut");
+        let both = error_text("dream_rejected: sem JSON; memory_ai: cut");
+        assert_eq!(both, format!("{} (sem JSON; {cut})", error_text("dream_rejected")));
+        let first = error_text("dream_no_budget: memory_ai: cut");
+        assert_eq!(first, format!("{} ({cut})", error_text("dream_no_budget")));
+        // O que um servidor anterior gravou, já em frase, aparece como veio.
+        let old = error_text("dream_no_budget: memory_ai: resposta cortada");
+        assert_eq!(old, format!("{} (resposta cortada)", error_text("dream_no_budget")));
+    }
+
+    #[test]
+    fn dropped_items_show_eight_and_count_the_rest() {
+        assert!(dropped_lines(&[]).is_empty());
+        let items: Vec<String> = (0..10).map(|n| format!("Descartada (merge) — motivo {n}")).collect();
+        let few = dropped_lines(&items[..8]);
+        assert_eq!((few[0].clone(), &few[1..]), (t("dream_dropped_title"), &items[..8]));
+        let many = dropped_lines(&items);
+        assert_eq!((&many[1..9], many[9..].to_vec()), (&items[..8], vec![tr_shared("atualizar_e_mais", &[("n", "2")])]));
     }
 
     #[test]

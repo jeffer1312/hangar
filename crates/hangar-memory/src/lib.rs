@@ -37,6 +37,9 @@ pub enum Error {
     NotFound,
     #[error("memória indisponível")]
     Unavailable,
+    /// O id da nota que impediu a operação.
+    #[error("a nota {0} não pôde ser lida")]
+    Unreadable(String),
 }
 
 impl From<std::io::Error> for Error {

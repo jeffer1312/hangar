@@ -124,7 +124,12 @@ impl IntegrationsPage {
                 .child(list)
                 .children(detail)
         };
-        div().flex().flex_col().gap_2().child(head).child(body).into_any_element()
+        let left_out = (!self.left_out.is_empty()).then(|| {
+            settings_alert_banner(theme::Alert::Warning, tr_shared("integrations_found_unreadable", &[("files", &self.left_out.join(", "))]))
+                .id("integrations-mine-unreadable")
+                .role(Role::Status)
+        });
+        div().flex().flex_col().gap_2().child(head).children(left_out).child(body).into_any_element()
     }
 
     /// O "+ Adicionar serviço" do fim da lista: rola até o catálogo.
@@ -147,7 +152,7 @@ impl IntegrationsPage {
         let id = item.id.clone();
         let (sub, sub_color) = match item.status {
             // O mesmo nome do estado que o detalhe mostra.
-            IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired | IntegrationStatus::Error => {
+            IntegrationStatus::AuthRequired | IntegrationStatus::AuthExpired | IntegrationStatus::Error | IntegrationStatus::Unknown => {
                 status_presentation(item.status)
             }
             IntegrationStatus::Disabled => (

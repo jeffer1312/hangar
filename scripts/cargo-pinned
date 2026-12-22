@@ -15,10 +15,55 @@
 # um por vez, com a mesma prioridade baixa e prazo de HANGAR_TEST_TIMEOUT cada (padrão 20m, 0 = sem
 # prazo): um teste preso não para a fila da máquina. Os doctests rodam dentro da trava, e todos os testes
 # também quando o target é dividido sem o wrapper das worktrees (o executável teria o mesmo nome em todas).
+# Em sessão de agente, o check do hangar-server roda uma vez por entrega e sem os testes: repete se falhou ou
+# depois do push. HANGAR_CHECK_AUTORIZADO=<motivo> libera, só com pedido do dono.
 set -euo pipefail
 
 raiz="$(git rev-parse --show-toplevel)"
 trava="${HANGAR_BUILD_LOCK:-/tmp/hangar-build.lock}"
+registro_check=
+entrega=
+recusa_check() {
+    echo "cargo-pinned: $1" >&2
+    echo "cargo-pinned: só com pedido do dono, rode de novo com HANGAR_CHECK_AUTORIZADO=<motivo>" >&2
+    exit 2
+}
+confere_check() {
+    local pacote=0 server=0 testes=0 ramo
+    [[ -n "${CLAUDECODE:-}${CP_SESSION_NAME:-}${CODEX_THREAD_ID:-}" && -z "${HANGAR_CHECK_AUTORIZADO:-}" ]] || return 0
+    case "${1:-}" in check|clippy) shift ;; *) return 0 ;; esac
+    while [[ $# -gt 0 && "$1" != -- ]]; do
+        case "$1" in
+            -h|--help) return 0 ;;
+            --manifest-path=*desktop-native*) return 0 ;;
+            --manifest-path) [[ "${2:-}" != *desktop-native* ]] || return 0 ;;
+            --exclude=hangar-server) return 0 ;;
+            --exclude) [[ "${2:-}" != hangar-server ]] || return 0 ;;
+            -p|--package) pacote=1; [[ "${2:-}" != hangar-server && "${2:-}" != hangar-server@* ]] || server=1 ;;
+            --package=hangar-server|--package=hangar-server@*|-phangar-server|-phangar-server@*) pacote=1; server=1 ;;
+            --package=*|-p?*) pacote=1 ;;
+            --tests|--test|--test=*|--all-targets|--profile=test) testes=1 ;;
+            --profile) [[ "${2:-}" != test ]] || testes=1 ;;
+        esac
+        shift
+    done
+    # Sem -p, o cargo confere o workspace inteiro, com o servidor dentro.
+    if (( pacote && ! server )); then return 0; fi
+    if (( testes )); then
+        recusa_check "o check do hangar-server vai sem os testes (--tests, --test, --all-targets, --profile test): eles compilam o servidor de novo e já são compilados no CI"
+    fi
+    ramo="$(git branch --show-current)"
+    if [[ -n "$ramo" ]]; then
+        entrega="$ramo $(git rev-parse -q --verify "refs/remotes/origin/$ramo" || echo sem-push)"
+    else
+        entrega="$(git rev-parse HEAD)"
+    fi
+    registro_check="$(git rev-parse --path-format=absolute --git-path hangar-server-check)"
+    if [[ -f "$registro_check" && "$(<"$registro_check")" == "$entrega" ]]; then
+        recusa_check "o hangar-server já passou no check desta entrega; siga para o push, que o CI confere o resto"
+    fi
+}
+confere_check "$@"
 solta=
 command -v flock >/dev/null || solta="${HANGAR_BUILD_LOCK_HELD:-}"
 unset HANGAR_BUILD_LOCK_HELD
@@ -34,6 +79,8 @@ if command -v flock >/dev/null; then
     exec 9>"$trava"
     flock 9
 fi
+# Outro check desta worktree pode ter passado enquanto este esperava na fila.
+confere_check "$@"
 solta_trava() {
     if [[ -n "$solta" ]]; then : > "$solta"; else exec 9>&-; fi
 }
@@ -270,6 +317,7 @@ EOF
     runner=(--config "target.'cfg(all())'.runner=[$(toml "$BASH"),$(toml "$plano/runner")]")
 fi
 run_cargo
+[[ -z "$registro_check" ]] || printf '%s\n' "$entrega" > "$registro_check"
 python3 "$raiz/scripts/pin-auth-pair.py" --artifacts "$artifacts" --source-target "$alvo" --target-dir "$proprio" --workspace "$raiz/crates"
 solta_trava
 [[ "${1:-}" == test ]] || exit 0

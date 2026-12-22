@@ -152,6 +152,14 @@ it('a pílula da coordenação reserva espaço no fim da lista enquanto aparece'
   useCoordinationBeta.getState().setServerEnabled('a', false);
 });
 
+it('a resposta [coord-interno] não aparece com a Nova coordenação desligada', () => {
+  const { container } = mount(createElement(MessageList, props([
+    event({ id: 'reply', kind: 'assistant_msg', text: 'resposta ao dono' }),
+    event({ id: 'internal', kind: 'assistant_msg', text: '[coord-interno] conferido' }),
+  ], { coordinationEnabled: true, serverId: 'a', sessionName: 'sess' })));
+  expect([...container.querySelectorAll('[data-row]')].map((row) => row.getAttribute('data-row'))).toEqual(['reply']);
+});
+
 it('Terminal vai ao fim sem animação e pausa o acompanhamento ao expandir', () => {
   appearance.ferramentas = 'terminal';
   const events: ChatEvent[] = [

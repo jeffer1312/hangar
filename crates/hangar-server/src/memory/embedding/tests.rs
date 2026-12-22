@@ -237,51 +237,278 @@ async fn memory_embedding_never_uses_a_general_key_or_an_ask_entry() {
     assert!(!available(&state).await);
 }
 
+/// Faz de conta que a espera da marca já passou.
+fn expire(st: &AppState, grant: &SemanticGrant) {
+    let path = marker_path(st, grant);
+    let marker = Marker {
+        retry_at: 0,
+        ..Marker::read(&path).unwrap()
+    };
+    marker.write(&path).unwrap();
+}
+
+#[test]
+fn memory_embedding_marker_waits_longer_after_each_failure_and_reads_the_old_one() {
+    let now = 1_000_000;
+    let mut marker = Marker::default();
+    for minutes in [5, 15, 60, 360, 360] {
+        marker = marker.sending(now);
+        assert_eq!(marker.retry_at, now + minutes * 60);
+        assert!(marker.waiting(now) && !marker.waiting(marker.retry_at));
+    }
+    assert_eq!((marker.attempts, marker.limit), (5, None));
+    // O relógio voltou um dia: a espera não vira outra suspensão sem fim.
+    assert!(!marker.waiting(now - 24 * 3600));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("marca");
+    assert_eq!(Marker::read(&path), None);
+    std::fs::write(&path, []).unwrap();
+    let old = Marker::read(&path).unwrap();
+    assert_eq!((old.attempts, old.waiting(now)), (1, false));
+    marker.write(&path).unwrap();
+    assert_eq!(Marker::read(&path), Some(marker));
+    // Marca de antes de a recusa guardar o texto.
+    std::fs::write(&path, r#"{"attempts":4,"refused":2,"retry_at":7,"limit":1}"#).unwrap();
+    let old = Marker::read(&path).unwrap();
+    assert_eq!((old.attempts, old.refused, old.retry_at, old.limit), (4, 2, 7, Some(1)));
+    assert_eq!(old.refused_text, None);
+}
+
 #[tokio::test]
-async fn memory_embedding_paid_invalid_response_stops_new_attempts() {
+async fn memory_embedding_refused_batch_retries_by_itself_and_blames_no_note_in_an_outage() {
     let temp = tempfile::tempdir().unwrap();
     let mut state = setup(temp.path());
-    state.embeddings.transport = Some(|_| Err(Failure::Rejected));
+    state.embeddings.transport = Some(|_| Err(Failure::Rejected(200)));
     let state = Arc::new(state);
     create(&state, "validar retorno");
     let (id, _) = switch(&state, true).await;
     let grant = permission(&state, &id).unwrap();
     let generation = settings::read(&state.hangar_dir).unwrap().generation;
-    assert!(matches!(
-        advance(&state, generation, &id, &grant).await,
-        Err(Error::Unavailable)
-    ));
-    assert!(matches!(
-        advance(&state, generation, &id, &grant).await,
-        Err(Error::Disabled)
-    ));
-    let restarted = setup(temp.path());
-    assert_eq!(blocked(&restarted, &grant), Some(Failure::Unconfirmed));
-    let (_, status) = switch(&state, false).await;
-    assert_eq!(status["semantic"]["state"], "off");
+    let api = super::super::router(state.clone());
+    for shown in ["indexing", "indexing", "suspended", "suspended"] {
+        assert!(matches!(
+            advance(&state, generation, &id, &grant).await,
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            advance(&state, generation, &id, &grant).await,
+            Err(Error::Disabled)
+        ));
+        let status = preview(&api).await;
+        assert_eq!(status["semantic"]["state"], shown);
+        let at = status["semantic"]["retry_at"].as_str().unwrap();
+        assert!(at.ends_with('Z') && DateTime::parse_from_rfc3339(at).is_ok());
+        assert!(waiting(&state, &grant));
+        expire(&state, &grant);
+    }
+    let restarted = Arc::new(setup(temp.path()));
+    // A contagem atravessa o reinício.
+    assert_eq!(failing(&restarted, &grant).unwrap().failures, 4);
+    let generation = settings::read(&restarted.hangar_dir).unwrap().generation;
+    assert!(advance(&restarted, generation, &id, &grant).await.unwrap());
+    assert!(!marker_path(&restarted, &grant).exists());
+    assert!(!advance(&restarted, generation, &id, &grant).await.unwrap());
+    let status = preview(&super::super::router(restarted.clone())).await;
+    assert_eq!(status["semantic"]["state"], "ready");
+    // Nenhuma nota ficou de fora: a sondagem também foi recusada.
+    assert_eq!(status["semantic"]["total"], 1);
+    assert!(status["semantic"].get("retry_at").is_none());
 }
 
 #[tokio::test]
-async fn memory_embedding_interrupted_send_requires_another_authorization() {
+async fn memory_embedding_recovers_a_project_suspended_by_the_previous_version() {
+    let temp = tempfile::tempdir().unwrap();
+    let st = Arc::new(setup(temp.path()));
+    create(&st, "Decisão");
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    std::fs::write(marker_path(&st, &grant), []).unwrap();
+    let status = preview(&super::super::router(st.clone())).await;
+    assert_eq!(status["semantic"]["state"], "indexing");
+    assert!(advance(&st, generation, &id, &grant).await.unwrap());
+    assert!(!marker_path(&st, &grant).exists());
+}
+
+#[tokio::test]
+async fn memory_embedding_isolates_the_refused_note_and_indexes_the_rest() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = setup(temp.path());
+    app.embeddings.transport = Some(|inputs| {
+        if inputs.iter().any(|text| text.contains("intragável")) {
+            Err(Failure::Rejected(400))
+        } else {
+            sample(inputs)
+        }
+    });
+    let st = Arc::new(app);
+    let bad = create(&st, "nota intragável");
+    for title in ["entrega", "outra", "fila", "cache"] {
+        create(&st, title);
+    }
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    let mut done = false;
+    for _ in 0..20 {
+        match advance(&st, generation, &id, &grant).await {
+            Ok(true) => {}
+            Ok(false) => {
+                done = true;
+                break;
+            }
+            Err(Error::Unavailable) => expire(&st, &grant),
+            Err(error) => panic!("{error:?}"),
+        }
+    }
+    assert!(done, "a nota recusada travou o projeto");
+    assert!(!marker_path(&st, &grant).exists());
+    let status = preview(&super::super::router(st.clone())).await;
+    assert_eq!(status["semantic"]["state"], "ready");
+    assert_eq!((&status["semantic"]["indexed"], &status["semantic"]["total"]), (&json!(4), &json!(4)));
+
+    // Editada, a nota volta a ser enviada.
+    with_project(&st, generation, &id, &grant, |store| {
+        store.save(Draft {
+            id: Some(bad.clone()),
+            expected_revision: 1,
+            title: "nota corrigida".into(),
+            body: "Uma nota de projeto".into(),
+            ..Default::default()
+        })
+    })
+    .unwrap();
+    assert!(advance(&st, generation, &id, &grant).await.unwrap());
+    let plan = with_project(&st, generation, &id, &grant, semantic::plan).unwrap();
+    assert!(plan.ready);
+    assert_eq!(plan.total, 5);
+}
+
+#[tokio::test]
+async fn memory_embedding_refusals_of_bigger_batches_do_not_count_against_a_lone_note() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static REFUSALS: AtomicUsize = AtomicUsize::new(3);
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = setup(temp.path());
+    // Os lotes de 4, 2 e 1 são recusados numa pane curta; a sondagem já seria aceita.
+    app.embeddings.transport = Some(|inputs| {
+        let refused = REFUSALS
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+            .is_ok();
+        if refused { Err(Failure::Rejected(400)) } else { sample(inputs) }
+    });
+    let st = Arc::new(app);
+    for title in ["entrega", "outra", "fila", "cache"] {
+        create(&st, title);
+    }
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    for refused in [0, 0, 1] {
+        assert!(matches!(
+            advance(&st, generation, &id, &grant).await,
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(Marker::read(&marker_path(&st, &grant)).unwrap().refused, refused);
+        expire(&st, &grant);
+    }
+    let mut done = false;
+    for _ in 0..10 {
+        if !advance(&st, generation, &id, &grant).await.unwrap() {
+            done = true;
+            break;
+        }
+    }
+    assert!(done, "a indexação não terminou");
+    let plan = with_project(&st, generation, &id, &grant, semantic::plan).unwrap();
+    assert!(plan.ready);
+    assert_eq!(plan.total, 4, "uma nota boa ficou de fora");
+}
+
+#[tokio::test]
+async fn memory_embedding_refusals_restart_when_another_text_is_alone_in_the_batch() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = setup(temp.path());
+    app.embeddings.transport = Some(|inputs| {
+        if inputs == [PROBE] { sample(inputs) } else { Err(Failure::Rejected(400)) }
+    });
+    let st = Arc::new(app);
+    let note = create(&st, "primeira");
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    for (refused, edited) in [(1, false), (2, true), (1, false), (2, false)] {
+        assert!(matches!(
+            advance(&st, generation, &id, &grant).await,
+            Err(Error::Unavailable)
+        ));
+        assert_eq!(Marker::read(&marker_path(&st, &grant)).unwrap().refused, refused);
+        expire(&st, &grant);
+        if edited {
+            with_project(&st, generation, &id, &grant, |store| {
+                store.save(Draft {
+                    id: Some(note.clone()),
+                    expected_revision: 1,
+                    title: "segunda".into(),
+                    body: "Uma nota de projeto".into(),
+                    ..Default::default()
+                })
+            })
+            .unwrap();
+        }
+    }
+    // A terceira recusa do mesmo texto tira a nota do índice.
+    assert!(advance(&st, generation, &id, &grant).await.unwrap());
+    assert!(!marker_path(&st, &grant).exists());
+}
+
+#[tokio::test]
+async fn memory_embedding_unavailable_provider_keeps_the_failure_count() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = setup(temp.path());
+    app.embeddings.transport = Some(|_| Err(Failure::Unavailable));
+    let st = Arc::new(app);
+    create(&st, "Decisão");
+    let (id, _) = switch(&st, true).await;
+    let grant = permission(&st, &id).unwrap();
+    let generation = settings::read(&st.hangar_dir).unwrap().generation;
+    let before = Marker {
+        attempts: 2,
+        refused: 2,
+        refused_text: Some("texto".into()),
+        retry_at: 0,
+        limit: Some(4),
+    };
+    before.write(&marker_path(&st, &grant)).unwrap();
+    assert!(advance(&st, generation, &id, &grant).await.is_err());
+    assert_eq!(blocked(&st, &grant), Some(Failure::Unavailable));
+    assert_eq!(Marker::read(&marker_path(&st, &grant)), Some(before));
+}
+
+#[tokio::test]
+async fn memory_embedding_interrupted_send_waits_and_retries_without_another_authorization() {
     let dir = tempfile::tempdir().unwrap();
     let st = Arc::new(setup(dir.path()));
     create(&st, "Decisão");
     let (id, _) = switch(&st, true).await;
     let grant = permission(&st, &id).unwrap();
     let receipt = Receipt::reserve(&st, &grant).unwrap();
-    assert!(blocked(&st, &grant).is_none());
+    // Com o lote em envio, nem falha aparece nem outro lote sai.
+    assert!(failing(&st, &grant).is_none());
+    assert!(matches!(Receipt::reserve(&st, &grant), Err(Error::Conflict)));
     drop(receipt);
+    assert!(matches!(Receipt::reserve(&st, &grant), Err(Error::Conflict)));
     let restarted = Arc::new(setup(dir.path()));
     let generation = settings::read(&restarted.hangar_dir).unwrap().generation;
     assert!(matches!(
         advance(&restarted, generation, &id, &grant).await,
         Err(Error::Disabled)
     ));
-    switch(&restarted, false).await;
-    switch(&restarted, true).await;
-    let fresh = permission(&restarted, &id).unwrap();
-    assert!(advance(&restarted, generation, &id, &fresh).await.unwrap());
-    assert!(blocked(&restarted, &fresh).is_none());
+    expire(&restarted, &grant);
+    assert!(advance(&restarted, generation, &id, &grant).await.unwrap());
+    assert!(failing(&restarted, &grant).is_none());
 }
 
 #[tokio::test]
@@ -343,7 +570,7 @@ async fn memory_embedding_discards_an_erased_batch_before_dispatch() {
         admit(&st, store, generation, &grant, plan, credential)
     });
     assert!(matches!(ret, Err(Error::Conflict)));
-    assert!(!suspended(&st, &grant).exists());
+    assert!(!marker_path(&st, &grant).exists());
 }
 
 #[tokio::test]
@@ -390,7 +617,7 @@ async fn memory_embedding_keeps_plain_ids_local_and_does_not_suspend_query_failu
     app.embeddings.transport = Some(|inputs| {
         if inputs[0].starts_with("Instruct:") {
             assert!(!inputs[0].ends_with("Query: cache"));
-            Err(Failure::Rejected)
+            Err(Failure::Rejected(400))
         } else {
             sample(inputs)
         }
@@ -422,7 +649,7 @@ async fn memory_embedding_keeps_plain_ids_local_and_does_not_suspend_query_failu
     assert_eq!(fallback["notes"][0]["id"], "cache");
     assert_eq!(fallback["semantic"]["state"], "unavailable");
     assert_eq!(blocked(&st, &grant), Some(Failure::Unavailable));
-    assert!(!suspended(&st, &grant).exists());
+    assert!(!marker_path(&st, &grant).exists());
 }
 
 #[tokio::test]

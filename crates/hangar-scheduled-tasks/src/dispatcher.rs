@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -18,8 +19,18 @@ const RETRY_READ: chrono::Duration = chrono::Duration::seconds(5);
 pub struct DispatchHandle {
     engine: Arc<Engine>,
     sender: mpsc::Sender<Attempt>,
+    automatic: Arc<AtomicBool>,
 }
 impl DispatchHandle {
+    /// Se as tarefas rodam sozinhas na hora marcada.
+    pub fn automatic(&self) -> bool {
+        self.automatic.load(Ordering::SeqCst)
+    }
+    /// A escolha do dono pode só se ler depois de o despachante nascer; ligar executa o que já venceu.
+    pub fn set_automatic(&self, automatic: bool) {
+        self.automatic.store(automatic, Ordering::SeqCst);
+        self.engine.changed.notify_one();
+    }
     pub async fn run_now(&self, id: &str) -> Result<(), Error> {
         let permit = self.sender.try_reserve().map_err(|_| Error::unavailable())?;
         let attempt = self.engine.reserve(id, true).await?;
@@ -30,13 +41,14 @@ impl DispatchHandle {
 
 pub struct Dispatcher {
     engine: Arc<Engine>,
-    automatic: bool,
+    automatic: Arc<AtomicBool>,
     receiver: mpsc::Receiver<Attempt>,
 }
 impl Dispatcher {
     pub fn new(engine: Arc<Engine>, automatic: bool) -> (DispatchHandle, Self) {
         let (sender, receiver) = mpsc::channel(256);
-        (DispatchHandle { engine: engine.clone(), sender }, Self { engine, automatic, receiver })
+        let automatic = Arc::new(AtomicBool::new(automatic));
+        (DispatchHandle { engine: engine.clone(), sender, automatic: automatic.clone() }, Self { engine, automatic, receiver })
     }
     /// Lê o banco só quando a lista mudou ou chegou a hora; entre uma coisa e outra, dorme.
     pub async fn run(mut self) {
@@ -45,7 +57,8 @@ impl Dispatcher {
         let mut due: Option<DateTime<Utc>> = None;
         let mut stale = true;
         loop {
-            if self.automatic && stale {
+            let automatic = self.automatic.load(Ordering::SeqCst);
+            if automatic && stale {
                 stale = false;
                 due = self.sweep(&mut children, &mut attempts).await;
             }
@@ -56,7 +69,7 @@ impl Dispatcher {
                     None => break,
                 },
                 () = self.engine.changed.notified() => stale = true,
-                () = tokio::time::sleep(wait), if self.automatic => {
+                () = tokio::time::sleep(wait), if automatic => {
                     stale = due.is_some_and(|at| at <= self.engine.now());
                 }
                 result = children.join_next_with_id(), if !children.is_empty() => match result {

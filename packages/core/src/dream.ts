@@ -33,10 +33,11 @@ export interface DreamConfig {
 export type DreamConfigPatch = Partial<Omit<DreamConfig, 'this_machine' | 'models' | 'first_writer'>>;
 export type DreamMode = 'key' | 'account';
 export interface DreamProject {
-  /** `new_sessions` `null` = contagem desconhecida; o fato fica de fora. */
+  /** `new_sessions` `null` = contagem desconhecida; o fato fica de fora. `count_error`: por que não deu para contar. */
   /** `path`: pasta do projeto que o registro da memória lembra, absoluta; `null` quando não lembra. */
   id: string; name: string; path?: string | null; machines: string[]; new_sessions: number | null; enabled: boolean; mode: DreamMode;
   last_dream_at: string | null; last_cost_usd: number; last_run_id: string | null; last_error: string | null; needs_confirm: boolean;
+  count_error?: string | null;
 }
 export interface DreamMonth { month: string; key_usd: number; account_usd: number }
 export interface DreamSuggestion { text: string; conflicts_with: string }
@@ -67,7 +68,8 @@ export interface DreamPlace {
   machine: string; root: string; dir: string | null;
   before: Record<string, string>; after: Record<string, string>; written: boolean; error: string | null;
 }
-export interface DreamRunProject { project: string; at: string; cost_usd: number; places: DreamPlace[] }
+/** `dropped`: o que a conferência recusou, com o motivo; servidor de antes não manda. */
+export interface DreamRunProject { project: string; at: string; cost_usd: number; places: DreamPlace[]; dropped?: string[] }
 export interface DreamRun { run_id: string; projects: DreamRunProject[] }
 export interface DreamUndoResult { project: string; machine: string; root: string; ok: boolean; error: string | null }
 export interface DreamProjectPatch { enabled?: boolean; mode?: DreamMode; alias_of?: string }
@@ -276,13 +278,34 @@ const KNOWN: Record<string, (detail: string) => string> = {
   dream_interrupted: () => m.dream_error_dream_interrupted(),
 };
 
+/** Marca do servidor (`MEMORY_AI_MARK`) antes do motivo da IA da Memória, que falhou antes do pagador do sonho. */
+const MEMORY_AI_MARK = 'memory_ai:';
+
+const MEMORY_AI: Record<string, () => string> = {
+  provider: () => m.dream_memory_ai_provider(),
+  cut: () => m.dream_memory_ai_cut(),
+  refused: () => m.dream_memory_ai_refused(),
+};
+
 /** Texto de um `last_error` ou mensagem do servidor no formato `código: detalhe`. */
 export function dreamErrorText(raw: string): string {
-  const i = raw.indexOf(':');
-  const code = (i < 0 ? raw : raw.slice(0, i)).trim();
-  const known = KNOWN[code];
-  return known ? known(i < 0 ? '' : raw.slice(i + 1).trim()) : m.dream_error_generic({ detail: raw });
+  const at = raw.indexOf(MEMORY_AI_MARK);
+  const why = at < 0 ? '' : raw.slice(at + MEMORY_AI_MARK.length).trim();
+  // Servidor anterior manda a frase pronta em vez do código.
+  const memoryAi = MEMORY_AI[why]?.() ?? why;
+  const own = at < 0 ? raw : raw.slice(0, at).replace(/[\s:;]+$/, '');
+  const i = own.indexOf(':');
+  const code = (i < 0 ? own : own.slice(0, i)).trim();
+  const detail = i < 0 ? '' : own.slice(i + 1).trim();
+  const text = KNOWN[code]?.(detail) ?? m.dream_error_generic({ detail: own });
+  // A frase da recusa não diz o que recusou, e nenhuma fala da IA da Memória.
+  const reasons = [code === 'dream_rejected' ? detail : '', memoryAi].filter(Boolean);
+  return reasons.length ? `${text} (${reasons.join('; ')})` : text;
 }
+
+/** Falta a contagem de algum projeto ligado: o servidor responde antes de ela acabar, e o número só chega numa releitura. */
+export const dreamUncounted = (status: DreamStatus): boolean =>
+  status.projects.some((p) => p.enabled && (p.new_sessions === null || !!p.count_error));
 
 /** Texto do erro lançado por uma chamada do sonho (`apiFetchForServer`). */
 export function dreamFailure(error: unknown): string {
@@ -320,6 +343,16 @@ export function dreamFileChanges(before: Record<string, string>, after: Record<s
   }
   return out;
 }
+
+const DROPPED_MAX = 8;
+/** As recusas da rodada num projeto, uma por linha; acima do limite, "e mais N". Sem recusa: vazio. */
+export function dreamDroppedText(dropped: string[] = []): string {
+  const rest = dropped.length - DROPPED_MAX;
+  return [...dropped.slice(0, DROPPED_MAX), ...(rest > 0 ? [m.atualizar_e_mais({ n: rest })] : [])].join('\n');
+}
+/** Rodada que só teve recusas não gravou nada: não há o que desfazer. */
+export const dreamOnlyDropped = (projects: DreamRunProject[]) =>
+  projects.some((p) => p.dropped?.length) && !projects.some((p) => p.places.some((place) => place.written));
 
 export const dreamUsd = (value: number) => value.toFixed(2);
 /** Máquinas e conversas novas do projeto; contagem desconhecida não aparece. */

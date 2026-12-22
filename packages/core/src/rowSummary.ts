@@ -1,4 +1,4 @@
-import { stripCoordReplyPrefix } from './coordination';
+import { isInternalCoordReply, stripCoordReplyPrefix } from './coordination';
 import { currentActivity, shownState } from './format';
 import * as m from './paraglide/messages';
 import type { SessionInfo } from './types';
@@ -47,6 +47,7 @@ export function freshRowSummary(
       return { text: waiting === 1 ? m.coord_row_waiting_one() : m.coord_row_waiting_many({ n: waiting }), kind: 'working' };
     }
     const raw = session.last_reply?.trim();
+    if (raw && !options.coordination && isInternalCoordReply(raw)) return null;
     const reply = raw && options.coordination ? stripCoordReplyPrefix(raw).trim() : raw;
     return reply ? { text: reply, kind: 'reply' } : null;
   }

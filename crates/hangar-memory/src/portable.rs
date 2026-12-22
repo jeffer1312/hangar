@@ -537,7 +537,7 @@ pub fn undo(store: &Store, batch: &str) -> Result<Vec<String>, Error> {
 /// Falhas de leitura impedem a exportação para evitar uma cópia incompleta.
 pub fn export(store: &Store) -> Result<String, Error> {
     let mut docs = Vec::new();
-    for note in store.current_notes()? {
+    for note in store.complete_notes()? {
         docs.push(okf::render_note(&note)?);
     }
     Ok(docs.join(BREAK))

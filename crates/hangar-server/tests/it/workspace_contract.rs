@@ -466,9 +466,10 @@ async fn p01_login_roots_are_private_and_invite_does_not_gain_global_access() {
 
 async fn prove_transfer_fixture(scene: &Scene, expected_blocked: bool) {
     let rows = scene.f.list.discover(None).await.unwrap();
-    let (_, blocked) = hangar_server::list::local_transfers::transfers(&rows,
-        scene.f.list.env().dirs.as_ref().unwrap()).expect("registro de transferência original válido");
-    assert_eq!(blocked.contains("fixture"), expected_blocked, "precondição da vida da transferência");
+    let transfers = hangar_server::list::local_transfers::transfers(&rows,
+        scene.f.list.env().dirs.as_ref().unwrap()).expect("pasta das transferências legível");
+    assert!(transfers.skipped.is_empty(), "registro de transferência original válido: {:?}", transfers.skipped);
+    assert_eq!(transfers.frozen.contains("fixture"), expected_blocked, "precondição da vida da transferência");
 }
 
 macro_rules! during_transfer {
@@ -604,13 +605,27 @@ async fn x02_unreadable_transfer_record_refuses_before_effects() {
     prove_transfer_fixture(&scene, true).await;
     std::fs::write(scene.home.join(".hangar/conversation-transfers/11111111-2222-4333-8444-555555555555.json"), "{").unwrap();
     let rows = scene.f.list.discover(None).await.unwrap();
-    assert!(hangar_server::list::local_transfers::transfers(&rows, scene.f.list.env().dirs.as_ref().unwrap()).is_err());
+    let transfers = hangar_server::list::local_transfers::transfers(&rows, scene.f.list.env().dirs.as_ref().unwrap()).unwrap();
+    assert!(transfers.unreadable("fixture"), "{:?}", transfers.skipped);
     let before = scene.effects();
     let response = scene.request("POST", "/api/sessions/fixture/files/write",
         r#"{"path":"sub/ação.txt","text":"perdida","digest":"0fe20587a6b919286e72d57b501eec339f1afdeeef022141171485dbac529e26"}"#).send().await.unwrap();
     assert_eq!(scene.effects(), before, "registro ilegível não autoriza escrita");
     let body = workspace_fixture::refusal(response, "workspace_context").await;
     assert_eq!(body["detail"]["params"]["motivo"], "transferencia");
+}
+
+/// O registro ilegível que não é desta sessão não tira a escrita dela.
+#[tokio::test]
+async fn x02_unreadable_transfer_of_another_session_does_not_refuse_this_one() {
+    let scene = Scene::new().await;
+    let store = scene.home.join(".hangar/conversation-transfers");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(store.join("99999999-2222-4333-8444-555555555555.json"), "{").unwrap();
+    let response = scene.request("POST", "/api/sessions/fixture/files/write",
+        r#"{"path":"sub/ação.txt","text":"gravada","digest":"0fe20587a6b919286e72d57b501eec339f1afdeeef022141171485dbac529e26"}"#).send().await.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(std::fs::read_to_string(scene.repo.join("sub/ação.txt")).unwrap(), "gravada");
 }
 
 #[tokio::test]

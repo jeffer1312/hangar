@@ -16,10 +16,15 @@ pub(super) struct Source {
     ids: Vec<String>,
 }
 
+/// Id, revisão e hash do trecho que ficou de fora.
+pub(super) type Skipped = (String, u64, String);
+
 pub(super) struct Manifest {
     pub(super) fingerprint: String,
     pub(super) distinct: usize,
     pub(super) parts: Vec<Part>,
+    /// Os trechos de fora que ainda correspondem a uma nota vigente.
+    pub(super) skipped: HashSet<Skipped>,
 }
 
 pub(super) struct Part {
@@ -39,29 +44,48 @@ impl Source {
             let Some(&revision) = snapshot.get(&id) else {
                 continue;
             };
-            let metadata = store.note_path(&id)?.symlink_metadata()?;
-            revisions.insert(id, (revision, metadata.len(), metadata.modified()?));
+            // A ilegível entra com o carimbo do arquivo, que muda quando ela é consertada.
+            revisions.insert(id.clone(), (revision, store.note_stamp(&id)));
         }
-        let stamp = digest(&(PROFILE, store.project_id()?, &revisions))?;
+        // A falha que passou sozinha não muda o arquivo: a lista de ilegíveis é que traz a nota de volta.
+        let left_out: Vec<String> = store
+            .unreadable_locked()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|note| note.id)
+            .collect();
+        let stamp = digest(&(PROFILE, store.project_id()?, &revisions, left_out))?;
         Ok(Self {
             stamp,
             ids: revisions.into_keys().collect(),
         })
     }
 
-    pub(super) fn manifest(&self, store: &Store) -> Result<Manifest, Error> {
+    pub(super) fn manifest(
+        &self,
+        store: &Store,
+        skipped: &HashSet<Skipped>,
+    ) -> Result<Manifest, Error> {
         let mut parts = Vec::new();
+        let mut left_out = HashSet::new();
         let mut hashes = HashSet::new();
         let mut content = Vec::new();
         for id in &self.ids {
-            let note = store.latest(id)?;
-            if note.validity != Validity::Current {
+            let Some(note) = store
+                .latest_or_mark(id)?
+                .filter(|note| note.validity == Validity::Current)
+            else {
                 continue;
-            }
+            };
             let text = format!("# {}\n{}", note.title, note.body);
             content.push((id, note.revision, fingerprint(text.as_bytes())));
             for (position, part) in segments(&note.title, &note.body).enumerate() {
                 let hash = fingerprint(part.as_bytes());
+                let key = (id.clone(), note.revision, hash.clone());
+                if skipped.contains(&key) {
+                    left_out.insert(key);
+                    continue;
+                }
                 hashes.insert(hash.clone());
                 parts.push(Part {
                     id: id.clone(),
@@ -75,6 +99,7 @@ impl Source {
             fingerprint: digest(&(PROFILE, store.project_id()?, content))?,
             distinct: hashes.len(),
             parts,
+            skipped: left_out,
         })
     }
 }

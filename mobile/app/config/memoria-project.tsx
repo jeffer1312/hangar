@@ -15,6 +15,7 @@ export default function MemoriaProject() {
   const d = useDream();
   const { status, dreamer, busy } = d;
   const project = status?.projects.find((p) => p.id === id);
+  const failure = d.error || d.statusError;
   const patch = (body: DreamProjectPatch) =>
     (dreamer && project ? d.act(() => putDreamProject(dreamer, project.id, body)) : Promise.resolve(false));
   // Juntado a outro, o projeto sai da lista do servidor: a tela dele não tem mais o que mostrar.
@@ -25,7 +26,7 @@ export default function MemoriaProject() {
 
   return <Pagina refreshControl={<RefreshControl refreshing={d.refreshing} onRefresh={() => void d.refresh()} />}>
     <Stack.Screen options={{ title: project?.name ?? m.dream_projects() }} />
-    {d.error ? <><Notice text={d.error} error /><MachineGroup>
+    {failure ? <><Notice text={failure} error /><MachineGroup>
       <MachineRow title={m.lista_tentar_novamente()} action disabled={d.loading} onPress={() => void d.reload()} />
     </MachineGroup></> : null}
     {!status && d.loading ? <InfoNotice text={m.comum_carregando()} /> : null}

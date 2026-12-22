@@ -576,6 +576,11 @@ fn problem_banner(state: &SessionState, panel_stalled: bool) -> Option<String> {
     }
 }
 
+/// O problema que só a linha da lista traz: a conversa em tempo real não lê o registro da troca de conversa.
+fn list_only_problem(selected: Option<&SessionInfo>) -> Option<String> {
+    selected?.problema.as_deref().filter(|code| *code == "transfer_record_unreadable").and_then(problem_text)
+}
+
 /// A frase do web para o código de problema, se houver.
 fn problem_text(code: &str) -> Option<String> { crate::i18n::tr_web(&format!("problema_{code}"), &HashMap::new()) }
 
@@ -6491,7 +6496,8 @@ impl Hangar {
             &self.chat.events,
             stable,
             conversation::View::for_look_with_capsule(a.tool_look, a.thinking_tools, a.task_list, true)
-                .with_child_filter(self.should_filter_child_chatter()),
+                .with_child_filter(self.should_filter_child_chatter())
+                .with_internal_replies(self.shows_internal_replies()),
         );
         reconcile_group_keys(&self.conversation.items, &self.chat.events, &mut self.expanded, &mut self.capsule_filters, &mut self.group_anchors);
         if delta.activity_changed {
@@ -10430,7 +10436,7 @@ impl Hangar {
         // Parada com opções em letras: a segunda linha segue sendo a resposta, que traz as opções.
         // Com a Nova coordenação (Beta) ligada, coordenadora parada com filhas ativas mostra "Aguardando N filhas".
         let coord_waiting = self.coord_waiting_subtitle(&target.server, &session.name, state);
-        let reply = session.last_reply.as_deref().filter(|r| state == "idle" && !r.trim().is_empty());
+        let reply = session.last_reply.as_deref().filter(|r| state == "idle" && !r.trim().is_empty() && !self.hides_session_reply(r));
         let asking = session.waits_for_user();
         let fresh = if let Some(label) = coord_waiting {
             Some((label, sidebar::Sub::Working))
@@ -12097,7 +12103,7 @@ impl Hangar {
             .when_some(handoff_band, |el, band| el.child(in_column(band)))
             .when_some(plan_bar, |el, bar| el.child(in_column(bar)))
             .when_some(action_note, |el, note| el.child(note))
-            .when_some(problem_banner(&self.chat.state, panel_stalled), |el, problem| el.child(in_column(div().text_sm().text_color(theme::warning()).child(problem))))
+            .when_some(problem_banner(&self.chat.state, panel_stalled).or_else(|| list_only_problem(self.selected.as_ref())), |el, problem| el.child(in_column(div().text_sm().text_color(theme::warning()).child(problem))))
             .when_some(self.error.clone(), |el, error| el.child(in_column(div().py_2().text_sm().text_color(theme::warning()).child(error)
                 .child(Button::new("retry").small().ghost().label(tr("retry")).on_click(cx.listener(|this, _, window, cx| {
                     this.reselect(window, cx);
@@ -13533,6 +13539,17 @@ mod tests {
         assert_eq!(problem_banner(&state, false).unwrap(), "codigo_sem_frase");
         state.problema = None;
         assert!(problem_banner(&state, false).is_none());
+    }
+
+    #[test]
+    fn list_only_problem_speaks_of_the_transfer_record_and_of_nothing_else() {
+        use super::{SessionInfo, list_only_problem};
+        crate::i18n::english_in_this_thread(false);
+        let session = |code: Option<&str>| SessionInfo { problema: code.map(Into::into), ..Default::default() };
+        assert!(list_only_problem(Some(&session(Some("transfer_record_unreadable")))).unwrap().starts_with("Não deu para ler o registro da troca de conversa"));
+        // O resto a conversa em tempo real já traz: a linha não o repete.
+        assert!(list_only_problem(Some(&session(Some("runtime_falhou")))).is_none());
+        assert!(list_only_problem(Some(&session(None))).is_none() && list_only_problem(None).is_none());
     }
 
     #[test]

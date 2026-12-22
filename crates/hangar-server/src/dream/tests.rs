@@ -162,6 +162,8 @@ async fn private_undo_checks_the_round_inside_the_restore() {
         last_dream_before: None,
         deferred_before: Default::default(),
         swept: Vec::new(),
+        dropped_before: Default::default(),
+        dropped: Vec::new(),
     };
     save_record(&super::Paths::of(&st), &record).unwrap();
     let uri = format!("/api/dream/runs/{run_id}/undo");
@@ -276,6 +278,8 @@ fn records_of_projects_with_the_same_clean_name_do_not_overwrite_each_other() {
             last_dream_before: None,
             deferred_before: Default::default(),
             swept: Vec::new(),
+            dropped_before: Default::default(),
+            dropped: Vec::new(),
         };
         save_record(&paths, &record).unwrap();
     }
@@ -289,13 +293,32 @@ async fn turning_the_dream_on_waits_for_the_next_hour() {
     let _t = TESTS.lock().await;
     let home = tempfile::tempdir().unwrap();
     let st = state(home.path());
-    let Some(zone) = iana_time_zone::get_timezone().ok().and_then(|z| z.parse::<chrono_tz::Tz>().ok()) else { return };
+    let zone = chrono_tz::America::Sao_Paulo;
     // O horário de um minuto atrás: contar de ontem sonharia agora.
     let now = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 14, 12, 0, 0).unwrap();
     let hour = (now - chrono::Duration::minutes(1)).with_timezone(&zone).format("%H:%M").to_string();
     DreamConfig { enabled: true, hour, machine: super::this_machine(&st), ..DreamConfig::default() }.save(&super::Paths::of(&st).config()).unwrap();
-    let wait = super::next_wait_at(&st, now).expect("esta máquina sonha");
+    let wait = super::next_wait_at(&st, now, Some(zone)).unwrap().expect("esta máquina sonha");
     assert!(wait > std::time::Duration::from_secs(22 * 3600), "{wait:?}");
+    // Ligado e sem fuso legível: tenta de novo, não desiste.
+    assert_eq!(super::next_wait_at(&st, now, None), Err("dream_no_timezone".into()));
+}
+
+#[tokio::test]
+async fn an_unreadable_config_asks_for_another_try_instead_of_turning_the_dream_off() {
+    let _t = TESTS.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let now = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 14, 12, 0, 0).unwrap();
+    let zone = Some(chrono_tz::UTC);
+    // Sem configuração a máquina não sonha, e só uma mudança acorda o relógio.
+    assert_eq!(super::next_wait_at(&st, now, zone), Ok(None));
+    let config = super::Paths::of(&st).config();
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "{").unwrap();
+    assert_eq!(super::next_wait_at(&st, now, zone), Err("dream_config_unreadable".into()));
+    std::fs::remove_file(&config).unwrap();
+    assert_eq!(super::next_wait_at(&st, now, zone), Ok(None));
 }
 
 #[test]

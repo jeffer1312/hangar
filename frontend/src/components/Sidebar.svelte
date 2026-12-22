@@ -24,7 +24,7 @@ import ConfirmDialog from './ConfirmDialog.svelte';
   import SessionSignals from './SessionSignals.svelte';
   import type { SessionInfo, AggSession, Provider, SessionOpeningExtras, WorktreeChoice } from '@hangar/core';
   import { cwdParts, rotuloEstado, stateColors, countAwaiting, railLabel, fmtWhen, relativeTime, latestAssistantEvent, untrackedReason, providerTag, isOrq, clusterByPair, isFallenSession, shownState, waitsForUser } from '@hangar/core';
-  import { textoProblema } from '../lib/problema';
+  import { listOnlyProblem, textoProblema } from '../lib/problema';
   import { arrastarGrupo, mensagemRecusa } from '../lib/arrastarGrupo.svelte';
   import { createDragToGroup, dragChave } from '../lib/dragToGroup';
   import { updateBadge } from '../lib/badge';
@@ -821,6 +821,7 @@ import ConfirmDialog from './ConfirmDialog.svelte';
         {@const selKey = `${s.serverId}:${s.name}`}
         {@const provTag = model.showProviderTags && !isOrq(s) ? providerTag(s.provider) : null}
         {@const sub = sidebarStatus(s)}
+        {@const listProblem = s.question?.trim() ? null : textoProblema(listOnlyProblem(s.problema))}
         {@const contaChip = chipDaConta(s.conta)}
         {@const srvLabel = servers.find((sv) => sv.id === s.serverId)?.label ?? s.serverId}
         {@const estadoTxt = s.stalled ? m.sessao_pode_travada() : rotuloEstado(s.state)}
@@ -947,7 +948,9 @@ import ConfirmDialog from './ConfirmDialog.svelte';
                       </span>
                     {/if}
                   </span>
-                  {#if s.state === 'idle' && s.last_reply}
+                  {#if listProblem}
+                    <span class="status-sub asking">{listProblem}</span>
+                  {:else if s.state === 'idle' && s.last_reply}
                     <span class="status-sub reply" title={s.last_reply}>
                       <span class="reply-mark" aria-hidden="true">◆</span>
                       <span class="reply-text">{s.last_reply}</span>

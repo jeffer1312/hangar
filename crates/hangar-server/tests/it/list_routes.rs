@@ -140,20 +140,34 @@ async fn mux_unavailable_is_503() {
     fake::wait_until(move || python.diag().iter().any(|d| d["evento"] == "rust.list_route_failed" && d["codigo"] == "mux_unavailable")).await;
 }
 
-/// Transferências nunca lidas: a linha que só elas mostram é desconhecida, nem `GET` nem SSE servem.
+/// Um registro de transferência que ninguém lê: `GET` e SSE servem a lista inteira, sem marcar quem não é dono dele.
 #[tokio::test(flavor = "multi_thread")]
-async fn unknown_facts_are_never_served() {
+async fn unreadable_transfer_record_does_not_take_the_list_down() {
     let dir = tempfile::tempdir().unwrap();
     let srv = server(dir.path(), 1).await;
     let store = dir.path().join("home/.hangar/conversation-transfers");
     std::fs::create_dir_all(&store).unwrap();
     std::fs::write(store.join("11111111-1111-4111-8111-111111111111.json"), "{").unwrap();
     let (status, body) = get(srv.addr, OWNER).await;
-    assert_eq!((status, &body["detail"]["code"], &body["detail"]["params"]["detalhe"]),
-        (503, &json!("erro_lista_indisponivel"), &json!("list_facts_unknown")));
+    assert_eq!((status, names(&body)), (200, vec!["s0"]));
+    assert_eq!(body[0]["problema"], Value::Null);
     let mut es = open(srv.addr).await;
-    let err = next_named(&mut es, "list_error").await;
-    assert_eq!(serde_json::from_str::<Value>(&err.data).unwrap()["code"], "list_facts_unknown");
+    let sent = next_named(&mut es, "sessions").await;
+    assert_eq!(names(&serde_json::from_str(&sent.data).unwrap()), ["s0"]);
+}
+
+/// A pasta das transferências nunca lida depois da subida: a lista sai com o resto e o diário diz por quê.
+#[tokio::test(flavor = "multi_thread")]
+async fn unreadable_transfer_dir_still_serves_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = server(dir.path(), 1).await;
+    std::fs::create_dir_all(dir.path().join("home/.hangar")).unwrap();
+    // Arquivo no lugar da pasta: a leitura do diretório falha em qualquer sistema e usuário.
+    std::fs::write(dir.path().join("home/.hangar/conversation-transfers"), "").unwrap();
+    let (status, body) = get(srv.addr, OWNER).await;
+    assert_eq!((status, names(&body)), (200, vec!["s0"]));
+    let python = srv.python.clone();
+    fake::wait_until(move || python.diag().iter().any(|d| d["evento"] == "rust.list_transfers_unavailable" && d["codigo"] == "transfer_dir_unreadable")).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

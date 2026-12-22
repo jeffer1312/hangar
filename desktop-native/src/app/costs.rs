@@ -6,19 +6,21 @@
 use super::*;
 use std::collections::BTreeMap;
 use super::device::Remote;
-use super::settings::segments;
 use crate::appearance::{self, Currency};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::progress::ProgressCircle;
 use serde::Deserialize;
 
 mod layout;
+mod ui;
 mod week;
 mod week_compare;
 mod limit_compare;
 pub(crate) use week::{renewal_button, week_news, week_overview};
 pub(crate) use limit_compare::limit_news;
 use layout::{Hint, Section};
+use ui::{chip, fill_bar, info, list_line, multi_pills, outline_pill, panel, partial_bar, panel_head, panel_title, pills, source_tint, tabs, thin_stack, tint, titled,
+    toggle_pill, track};
 
 /// Quantas vezes a página repergunta enquanto o servidor ainda lê o histórico (202 `aquecendo`), a cada 3 s: ~5 min.
 pub(super) const WARM_TRIES: u32 = 100;
@@ -565,17 +567,17 @@ impl Dim {
 enum Kind { Input, Output, CacheWrite, CacheRead }
 
 impl Kind {
-    const ALL: [Kind; 4] = [Kind::Input, Kind::Output, Kind::CacheWrite, Kind::CacheRead];
+    const ALL: [Kind; 4] = [Kind::Output, Kind::Input, Kind::CacheWrite, Kind::CacheRead];
     fn id(self) -> &'static str { match self { Kind::Input => "input", Kind::Output => "output", Kind::CacheWrite => "cache_write", Kind::CacheRead => "cache_read" } }
     fn label(self) -> String {
-        web(match self { Kind::Input => "custos_input_sem_cache", Kind::Output => "custos_output_total", Kind::CacheWrite => "custos_tipo_cache_escrito",
+        web(match self { Kind::Input => "custos_input_sem_cache", Kind::Output => "custos_output_total", Kind::CacheWrite => "custos_tipo_cache_gravado",
             Kind::CacheRead => "custos_tipo_cache_lido" })
     }
-    fn color(self) -> Hsla { chart(match self { Kind::Input => 1, Kind::Output => 2, Kind::CacheWrite => 3, Kind::CacheRead => 4 }) }
+    fn color(self) -> Hsla { tint(match self { Kind::Output => 1, Kind::Input => 2, Kind::CacheWrite => 3, Kind::CacheRead => 4 }) }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Metric { #[default] Tokens, Cost }
+enum Metric { Tokens, #[default] Cost }
 
 /// O que empilha cada barra do gasto por dia. Sem detalhamento só o tipo de token existe.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -590,6 +592,15 @@ impl Group {
     fn dim(self) -> Option<Dim> { match self { Group::Kind => None, Group::Source => Some(Dim::Source), Group::Model => Some(Dim::Model), Group::Machine => Some(Dim::Machine) } }
     fn id(self) -> &'static str { match self { Group::Kind => "kind", Group::Source => "source", Group::Model => "model", Group::Machine => "machine" } }
 }
+
+/// Um dia da série: a chave, a soma dele e o valor de cada camada.
+type DaySeries = (String, Bucket, HashMap<String, f64>);
+
+/// Uma coluna do gráfico por dia; `later` é o dia da semana que ainda não chegou.
+struct DayColumn { day: String, bucket: Bucket, segs: Vec<(String, f64, Hsla)>, total: f64, later: bool }
+
+/// Um número de "Tokens e cache", com o detalhe no balão.
+struct Tile { label: String, value: String, foot: String, tip: String, color: Option<Hsla> }
 
 /// Camada que junta o que passou das quatro maiores de um agrupamento.
 const OTHERS: &str = "__outros";
@@ -729,8 +740,9 @@ pub(super) struct Costs {
     areas_key: String,
     compare_dim: Option<Dim>,
     compare_metric: Metric,
-    compared: Vec<String>,
-    method_open: bool,
+    /// `None` = sem escolha ainda: o Comparar abre com os dois maiores.
+    compared: Option<Vec<String>>,
+    method_closed: bool,
     scroll: ScrollHandle,
     week: Option<Result<Value, String>>,
     week_loading: bool,
@@ -740,7 +752,8 @@ pub(super) struct Costs {
     rail: std::cell::Cell<(usize, usize)>,
     filters_open: bool,
     who: layout::Who,
-    wk_unit: week_compare::Unit,
+    /// `None` abre na % do limite, ou em tokens se a semana comparada não tem a % guardada.
+    wk_unit: Option<week_compare::Unit>,
     /// Semana comparada: 0 é a passada; a seguinte às que existem é a média delas.
     wk_pick: usize,
     wk_account: Option<String>,
@@ -854,8 +867,7 @@ impl Hangar {
         let on_count = all.iter().filter(|m| !off.contains(&m.id)).count();
         let chips = all.iter().map(|m| {
             let (on, id) = (!off.contains(&m.id), m.id.clone());
-            Button::new(SharedString::from(format!("costs-machine-{id}"))).outline().small().selected(on).disabled(on && on_count == 1)
-                .label(m.label.clone())
+            toggle_pill(SharedString::from(format!("costs-machine-{id}")), m.label.clone(), on, !on || on_count > 1, cx)
                 .on_click(cx.listener(move |this, _, window, cx| this.toggle_machine(Some(id.clone()), window, cx)))
         }).collect::<Vec<_>>();
         Some(div().flex().flex_wrap().items_center().gap(px(6.)).child(div().text_size(px(12.)).text_color(theme::muted()).child(web("custos_servidores_relatorio")))
@@ -944,6 +956,7 @@ impl Hangar {
     /// Esc: das Estatísticas volta a Custos; de Custos, à conversa.
     pub(super) fn costs_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match self.costs.view {
+            Some(View::Costs) if self.costs.filters_open => { self.costs.filters_open = false; cx.notify(); true }
             Some(View::Usage) => { self.show_costs_view(View::Costs, window, cx); true }
             Some(View::Costs) => { self.close_costs(window, cx); true }
             None => false,
@@ -1044,13 +1057,13 @@ impl Hangar {
         if !has_combos { filter.sub = None; }
         self.costs.filter = filter;
         let dim = self.compare_dim(report);
-        self.costs.compared.retain(|k| exists(dim, k));
+        if let Some(list) = &mut self.costs.compared { list.retain(|k| exists(dim, k)); }
     }
 
     fn compare_dim(&self, _report: &Report) -> Dim {
         match self.costs.compare_dim {
             Some(Dim::Machine) if self.report_machines().len() < 2 => Dim::Provider,
-            dim => dim.unwrap_or(Dim::Provider),
+            dim => dim.unwrap_or(Dim::Project),
         }
     }
 
@@ -1198,14 +1211,14 @@ impl Hangar {
         let header = self.costs_header(web("nav_custos"), |this, window, cx| this.close_costs(window, cx), vec![
             Button::new("costs-usage").ghost().small().label(web("custos_ir_uso")).icon(IconName::ChartPie)
                 .on_click(cx.listener(|this, _, window, cx| this.show_costs_view(View::Usage, window, cx))).into_any_element(),
-            Button::new("costs-refresh").outline().small().label(web("custos_atualizar")).loading(loading).disabled(loading)
+            outline_pill("costs-refresh", Some(IconName::RefreshCw), web("custos_atualizar"), cx).loading(loading).disabled(loading)
                 .on_click(cx.listener(|this, _, _, cx| this.load_costs(true, cx))).into_any_element(),
         ], cx);
         let width = window.viewport_size().width;
         // A seção à vista sai do desenho anterior; as marcas se refazem neste, só das seções que existem.
         let active = self.costs_section_active();
         for m in self.costs.marks.iter() { m.set(None); }
-        let controls = self.render_controls(cx);
+        let controls = self.render_controls(window, cx);
         let body = self.render_costs_body(width >= px(layout::TWO_COLUMNS), window, cx);
         // Só para fotografar no build de debug: HANGAR_NATIVE_COSTS_SCROLL=<px> rola a página uma vez, quando ela já for alta o bastante; =fim prende no fim, que cresce enquanto os cartões carregam.
         #[cfg(debug_assertions)]
@@ -1228,22 +1241,25 @@ impl Hangar {
         // O menu lateral marca a seção pela rolagem: cada giro da roda redesenha a página.
         let scroll = div().id("costs-scroll").flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.costs.scroll)
             .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
-            .child(div().w_full().flex().justify_center()
-                .child(div().w_full().max_w(px(1500.)).px(px(20.)).pt(px(20.)).pb(px(48.)).flex().flex_col().gap(px(16.)).child(body)));
+            .child(div().w_full().pl(px(16.)).pr(px(24.)).pt(px(20.)).pb(px(48.)).flex().flex_col().gap(px(16.)).child(body));
         page_frame(div().size_full().flex().flex_col().child(header).child(controls)
-            .child(div().flex_1().min_h_0().flex().children(rail).child(scroll)))
+            .child(div().flex_1().min_h_0().flex().justify_center()
+                .child(div().w_full().max_w(px(layout::PAGE)).h_full().min_h_0().flex().children(rail).child(scroll))))
     }
 
+    /// A chave das animações da leitura atual, ou nada com movimento reduzido.
+    pub(super) fn costs_motion(&self, cx: &App) -> Option<u64> { (!cx.reduce_motion()).then_some(self.costs.shown) }
+
     /// O que cada item do menu lateral mostra à direita e a linha de baixo dele.
-    fn rail_hints(&self) -> (Vec<Hint>, Option<String>) {
+    fn rail_hints(&self) -> (Vec<Hint>, [String; 3]) {
         let report = self.costs.report.ok();
         let rate = report.and_then(|r| r.usd_brl);
         let d = report.map(|r| self.derive(r));
         let muted = theme::muted();
         let text = |s: String| Hint::Text(s, muted);
-        let renewal = self.costs.renewal.clone().filter(|_| self.costs.period == Period::Renewal);
-        let account = renewal.as_ref().and_then(|r| self.week_account(&r.identity))
-            .or_else(|| self.costs.week.as_ref().and_then(|w| w.as_ref().ok()).and_then(|v| v["contas"].get(0).cloned()));
+        let renewal = self.costs.renewal.as_ref();
+        let account = renewal.and_then(|r| self.week_account(&r.identity))
+            .or_else(|| self.costs.week.as_ref().and_then(|w| w.as_ref().ok()).and_then(|v| v["contas"].get(0)));
         let hints = match (report, &d) {
             (Some(report), Some(d)) if report.totals.sessions > 0. => {
                 let f = &d.focus;
@@ -1252,12 +1268,12 @@ impl Hangar {
                 vec![
                     if d.unknown || d.empty_cut { Hint::None } else { text(money(f.cost, rate)) },
                     self.week_compare_hint().map_or(Hint::None, |(t, c)| Hint::Text(t, c)),
-                    text(web_with("custos_menu_dias_n", &[("n", spent_days.to_string())])),
+                    text(if renewal.is_some() { web_with("custos_menu_dias_de", &[("n", spent_days.min(7).to_string()), ("m", "7".into())]) }
+                        else { web_with("custos_menu_dias_n", &[("n", spent_days.to_string())]) }),
                     if entry > 0. { text(web_with("custos_menu_cache_n", &[("pct", format!("{}%", dec(f.cache_read / entry * 100., 0)))])) } else { Hint::None },
                     text(web_with("custos_menu_projetos_n", &[("n", self.list_of(report, Dim::Project).len().to_string())])),
-                    account.as_ref().and_then(|a| a["pct"].as_f64()).map_or(Hint::None, |p| Hint::Bar((p / 100.) as f32,
-                        if p >= 80. { theme::danger() } else if p >= 50. { theme::warning() } else { theme::accent() })),
-                    if self.costs.compared.is_empty() { Hint::None } else { text(self.costs.compared.len().to_string()) },
+                    account.and_then(|a| a["pct"].as_f64()).map_or(Hint::None, |p| Hint::Bar((p / 100.) as f32)),
+                    text(self.costs.compared.as_ref().map_or_else(|| self.list_of(report, self.compare_dim(report)).len().min(2), Vec::len).to_string()),
                     Hint::None,
                 ]
             }
@@ -1266,9 +1282,10 @@ impl Hangar {
         let (chosen, all) = (self.chosen_machines().len(), self.report_machines().len());
         let machines = (all > 1).then(|| web_with("custos_menu_maquinas", &[("n", chosen.to_string()), ("m", all.to_string())]));
         let foot = match renewal {
-            Some(r) => Some(web_with("custos_menu_vendo", &[("conta", r.label.clone()), ("quando", week::day_time(r.start))])),
-            None => Some(web_with("custos_menu_periodo", &[("periodo", self.costs.period.label())])),
-        }.map(|f| machines.map_or(f.clone(), |m| format!("{f} · {m}")));
+            Some(r) => [web("custos_menu_vendo_rotulo"), r.label.clone(), web_with("custos_menu_desde", &[("quando", week::day_time(r.start))])],
+            None => [web("custos_menu_vendo_rotulo"), self.costs.period.label(), String::new()],
+        };
+        let foot = match machines { Some(m) if foot[2].is_empty() => [foot[0].clone(), foot[1].clone(), m], Some(m) => [foot[0].clone(), foot[1].clone(), format!("{} · {m}", foot[2])], None => foot };
         (hints, foot)
     }
 
@@ -1283,18 +1300,18 @@ impl Hangar {
         };
         let multi = self.report_machines().len() > 1;
         let d = self.derive(&report);
-        if d.filtering { page = page.child(self.render_cut_line(&report, &d, cx)); }
         page = page.children(warming);
         if self.costs.pending > 0 && multi {
             page = page.child(hint_text(web_with("custos_carregando_maquinas", &[("n", self.costs.pending.to_string())])));
         }
         page = page.children(self.unknown_note(&report, &d));
-        // Antes do "sem dados": a máquina que falhou pode ser a que tem o uso todo.
-        if !self.costs.partial.is_empty() {
-            page = page.child(partial_note("costs-partial-retry", &self.costs.partial, cx.listener(|this, _, _, cx| this.load_costs(true, cx))));
+        // Com dados, o aviso fica no resumo; sem eles, aqui: a máquina que falhou pode ser a que tem o uso todo.
+        if !self.costs.partial.is_empty() && report.totals.sessions == 0. {
+            page = page.child(partial_bar("costs-partial-retry", &self.costs.partial, cx.listener(|this, _, _, cx| this.load_costs(true, cx)), cx));
         }
         let marks = self.costs.marks.clone();
         let (seq, animate) = (self.costs.shown, !cx.reduce_motion());
+        let motion = self.costs_motion(cx);
         let week = layout::mark(self.render_week_compare(rate, cx), &marks, Section::Week);
         let limit = layout::mark(self.render_week(cx), &marks, Section::Limit);
         if report.totals.sessions == 0. {
@@ -1303,9 +1320,9 @@ impl Hangar {
         let summary = layout::mark(self.render_summary(&report, &d, rate, cx), &marks, Section::Summary);
         let tokens = self.render_tokens(&report, &d, rate, cx);
         let daily = layout::mark(self.render_daily(&report, &d, rate, window, cx), &marks, Section::Daily);
-        let spend = layout::mark(layout::column(vec![self.render_dollar(&d, rate), self.render_cache(&report, &d, rate, cx)]), &marks, Section::Where);
+        let spend = layout::mark(layout::column(vec![self.render_dollar(&d, rate, motion), self.render_cache(&report, &d, rate, cx)]), &marks, Section::Where);
         let who = layout::mark(self.render_who(&report, &d, rate, multi, cx), &marks, Section::Who);
-        let areas = self.render_areas(&d, rate, cx);
+        let areas = self.render_areas(rate, motion, cx);
         let compare = layout::mark(self.render_compare(&report, &d, rate, multi, cx), &marks, Section::Compare);
         let method = layout::mark(self.render_method(&report, &d, rate, cx), &marks, Section::Method);
         let rows = [
@@ -1382,10 +1399,12 @@ impl Hangar {
         }
     }
 
+    /// Os filtros finos, no painel que abre do botão Filtrar.
     fn render_filters(&self, report: &Report, multi: bool, cx: &mut Context<Self>) -> Div {
         let has_combos = !report.combos.is_empty();
         let rate = report.usd_brl;
-        let mut row = div().flex().flex_wrap().items_end().gap(px(12.));
+        const FIELD: f32 = 257.;
+        let mut row = div().flex().flex_wrap().gap_x(px(12.)).gap_y(px(10.));
         for dim in Dim::shown(multi) {
             let options = self.options_of(report, dim);
             let selected = self.costs.filter.get(dim).to_vec();
@@ -1402,10 +1421,7 @@ impl Hangar {
                 (b.key.clone(), Self::name_of(report, dim, &b.key), hint, selected.contains(&b.key))
             }).collect();
             let this = cx.entity().downgrade();
-            let button = Button::new(SharedString::from(format!("costs-filter-{}", dim.id()))).outline().small().w(px(230.))
-                .child(div().w_full().flex().items_center().gap(px(6.))
-                    .child(div().flex_1().min_w_0().truncate().text_left().child(shown))
-                    .child(chrome::small_icon(IconName::ChevronDown, 14., theme::muted())))
+            let button = self.filter_field(format!("costs-filter-{}", dim.id()), shown, cx).w(px(FIELD))
                 .accessibility_label(dim.name())
                 .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
                     let pick = |values: Option<String>| {
@@ -1430,18 +1446,38 @@ impl Hangar {
                 });
             row = row.child(field(dim.name(), button.into_any_element()));
         }
-        if let Some(button) = self.machines_button("costs-machines", cx) { row = row.child(field(web("custos_servidores"), button)); }
-        if has_combos {
-            let sub = segments("costs-sub", &[web("custos_tudo"), web("custos_so_conversa"), web("custos_so_subagente")],
-                match self.costs.filter.sub { None => 0, Some(false) => 1, Some(true) => 2 }, 3, false, String::new(),
-                |this: &mut Hangar, n, _: &mut Window, cx| { this.costs.filter.sub = [None, Some(false), Some(true)][n]; cx.notify(); }, cx);
-            row = row.child(field(web("custos_subagente"), sub));
+        let (chosen, all) = (self.chosen_machines().len(), self.report_machines().len());
+        if all > 1 {
+            let machines = self.filter_field("costs-machines".into(), web_with("uso_n_de_m", &[("n", chosen.to_string()), ("m", all.to_string())]), cx).w(px(FIELD))
+                .accessibility_label(web("custos_servidores_relatorio"))
+                .on_click(cx.listener(|this, _, _, cx| { this.costs.show_machines = !this.costs.show_machines; cx.notify(); }));
+            row = row.child(field(web("custos_servidores_relatorio"), machines.into_any_element()));
         }
         let default_layers = self.costs.layers_off == default_layers(&self.costs.layers_mode);
-        row = row.child(Button::new("costs-clear").ghost().small().label(web("custos_limpar_filtros"))
-            .disabled(!self.costs.filter.active() && default_layers)
-            .on_click(cx.listener(|this, _, _, cx| this.clear_cut(true, cx))));
-        card(web("custos_filtros"), None).child(row)
+        div().w(px(560.)).p(px(16.)).flex().flex_col().gap(px(12.))
+            .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::body_text()).child(web("custos_recortar_pagina")))
+            .child(row).children(self.machine_chips(cx))
+            .when(has_combos, |el| {
+                let sub = pills("costs-sub", &[web("custos_tudo"), web("custos_so_conversa"), web("custos_so_subagente")],
+                    match self.costs.filter.sub { None => 0, Some(false) => 1, Some(true) => 2 }, 3, String::new(),
+                    |this: &mut Hangar, n, _: &mut Window, cx| { this.costs.filter.sub = [None, Some(false), Some(true)][n]; cx.notify(); }, cx);
+                el.child(field(web("custos_subagente"), div().flex().child(sub).into_any_element()))
+            })
+            .child(div().flex().items_center().justify_between().pt(px(12.)).border_t_1().border_color(theme::border())
+                .child(Button::new("costs-clear").ghost().small().rounded(px(16.)).label(web("custos_limpar_filtros"))
+                    .disabled(!self.costs.filter.active() && default_layers)
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_cut(true, cx))))
+                .child(Button::new("costs-filters-apply").primary().small().h(px(32.)).px(px(14.)).rounded(px(16.)).label(web("custos_ver_resultado"))
+                    .on_click(cx.listener(|this, _, _, cx| { this.costs.filters_open = false; cx.notify(); }))))
+    }
+
+    fn filter_field(&self, id: String, shown: String, cx: &App) -> Button {
+        Button::new(SharedString::from(id)).custom(ButtonCustomVariant::new(cx).color(theme::raised()).foreground(theme::body_text())
+                .hover(theme::hover()).active(theme::hover()))
+            .small().h(px(34.)).px(px(10.)).rounded(px(8.)).border_1().border_color(theme::border())
+            .child(div().w_full().flex().items_center().gap(px(6.)).text_size(px(13.))
+                .child(div().flex_1().min_w_0().truncate().text_left().child(shown))
+                .child(chrome::small_icon(IconName::ChevronDown, 14., theme::muted())))
     }
 
     fn cut_description(&self, report: &Report) -> String {
@@ -1452,37 +1488,36 @@ impl Hangar {
             .collect::<Vec<_>>().join(" · ")
     }
 
-    fn render_cut_line(&self, report: &Report, d: &Derived, cx: &mut Context<Self>) -> Div {
-        div().flex().flex_wrap().items_center().gap(px(6.)).text_size(px(13.)).text_color(theme::muted())
-            .child(web("custos_recorte_inicio"))
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(self.cut_description(report)))
-            .child(format!("{}{}", web("custos_recorte_fim"), web(if d.has_combos { "custos_recorte_inteiro" } else { "custos_recorte_parcial" })))
+    /// O recorte ativo, uma marca por escolha com o X que a tira.
+    fn render_cut_line(&self, report: &Report, cx: &mut Context<Self>) -> Div {
+        let mut chips: Vec<Div> = Vec::new();
+        for dim in Dim::ALL {
+            for key in self.costs.filter.get(dim) {
+                let label = format!("{}: {}", dim.name(), Self::name_of(report, dim, key));
+                let key = key.clone();
+                chips.push(chip(format!("costs-cut-{}-{key}", dim.id()), label, cx.listener(move |this, _, _, cx| this.toggle_cut(dim, key.clone(), cx)), cx));
+            }
+        }
+        if let Some(sub) = self.costs.filter.sub {
+            chips.push(chip("costs-cut-sub".into(), web(if sub { "custos_so_subagente" } else { "custos_so_conversa" }),
+                cx.listener(|this, _, _, cx| { this.costs.filter.sub = None; cx.notify(); }), cx));
+        }
+        div().flex().flex_wrap().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::muted())
+            .child(web("custos_recorte_inicio")).children(chips)
             .child(Button::new("costs-cut-clear").ghost().xsmall().label(web("custos_tirar_recorte"))
                 .on_click(cx.listener(|this, _, _, cx| this.clear_cut(false, cx))))
+            .when(report.combos.is_empty(), |el| el.child(hint_text(web("custos_recorte_parcial"))))
     }
 
-    fn render_source_tabs(&self, report: &Report, _d: &Derived, cx: &mut Context<Self>) -> Div {
+    fn render_source_tabs(&self, report: &Report, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.costs.filter.get(Dim::Source).to_vec();
-        let chip = |id: String, on: bool, label: Div, cx: &mut Context<Self>| Button::new(SharedString::from(id))
-            .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent_dim() } else { theme::boxed() })
-                .foreground(if on { theme::text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
-            .h(px(34.)).px(px(12.)).rounded(px(8.)).border_1().border_color(if on { theme::accent().alpha(0.5) } else { theme::border() })
-            .when(on, |el| el.bg(theme::accent_dim())).child(label);
-        div().flex().flex_wrap().gap(px(8.))
-            .child(chip("costs-src-all".into(), selected.is_empty(), div().flex().items_center().gap(px(8.))
-                    .child(chrome::small_icon(IconName::Layers, 15., theme::muted())).child(web("custos_todas_fontes")), cx)
-                .on_click(cx.listener(|this, _, _, cx| this.set_cut(Dim::Source, Vec::new(), cx))))
-            .children(self.options_of(report, Dim::Source).into_iter().map(|b| {
-                let key = b.key.clone();
-                let mark = chrome::provider_logo(&key, 15., source_color(&key)).map(IntoElement::into_any_element)
-                    .unwrap_or_else(|| chrome::small_icon(IconName::SquareTerminal, 15., source_color(&key)).into_any_element());
-                chip(format!("costs-src-{key}"), selected.contains(&key), div().flex().items_center().gap(px(8.))
-                        .child(mark)
-                        .child(source_name(&key))
-                        .child(div().text_color(theme::faint()).child(format!("{} / {}", tok(b.input + b.cache_write), tok(b.output)))), cx)
-                    .tooltip(web("custos_entrada_saida"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_cut(Dim::Source, key.clone(), cx)))
-            }))
+        let keys: Vec<Bucket> = self.options_of(report, Dim::Source);
+        let options = std::iter::once((web("custos_todas_fontes"), selected.is_empty(), String::new())).chain(keys.iter().map(|b| (source_name(&b.key), selected.contains(&b.key),
+            format!("{}: {} / {}", web("custos_entrada_saida"), tok(b.input + b.cache_write), tok(b.output))))).collect();
+        multi_pills("costs-src", options, move |this: &mut Hangar, n, _: &mut Window, cx| match n.checked_sub(1).and_then(|i| keys.get(i)) {
+            Some(b) => this.toggle_cut(Dim::Source, b.key.clone(), cx),
+            None => this.set_cut(Dim::Source, Vec::new(), cx),
+        }, cx)
     }
 
     fn unknown_models(&self, report: &Report) -> Vec<String> {
@@ -1576,7 +1611,7 @@ impl Hangar {
             // Só para fotografar no build de debug: HANGAR_NATIVE_COSTS_WEEK=tokens|media|limite abre a comparação assim.
             #[cfg(debug_assertions)]
             match std::env::var("HANGAR_NATIVE_COSTS_WEEK").as_deref() {
-                Ok("tokens") => this.costs.wk_unit = week_compare::Unit::Tokens,
+                Ok("tokens") => this.costs.wk_unit = Some(week_compare::Unit::Tokens),
                 Ok("media") => this.costs.wk_pick = usize::MAX,
                 Ok("limite") => this.costs.compare_limit = true,
                 _ => {}
@@ -1590,7 +1625,7 @@ impl Hangar {
         });
     }
 
-    fn kpi_tiles(&self, report: &Report, d: &Derived, rate: Option<f64>) -> Vec<(Div, String)> {
+    fn kpi_tiles(&self, report: &Report, d: &Derived, rate: Option<f64>) -> Vec<Tile> {
         let f = &d.focus;
         let dash = d.unknown || d.empty_cut;
         let m1 = |v: f64| if dash { "—".to_owned() } else { money(v, rate) };
@@ -1598,30 +1633,29 @@ impl Hangar {
         let raw = f.raw();
         let entry = f.input + f.cache_read + f.cache_write;
         let saved = d.without_cache - f.cost;
-        let economy = if d.filtering && !d.has_combos { ("—".to_owned(), web("custos_so_total_periodo")) }
-            else if d.empty_cut { ("—".to_owned(), web("custos_sem_dados_recorte_short")) }
-            else { (m1(saved), format!("{} · {}", m2(saved), web_with("custos_abaixo_preco_cheio", &[("n",
-                if d.without_cache > 0. { dec(100. - f.cost / d.without_cache * 100., 0) } else { "0".into() })]))) };
+        let economy = if d.filtering && !d.has_combos { ("—".to_owned(), web("custos_so_total_periodo"), String::new()) }
+            else if d.empty_cut { ("—".to_owned(), web("custos_sem_dados_recorte_short"), String::new()) }
+            else { (m1(saved), web_with("custos_abaixo_preco_cheio", &[("n",
+                if d.without_cache > 0. { dec(100. - f.cost / d.without_cache * 100., 0) } else { "0".into() })]), m2(saved)) };
         let exact = |n: f64| format!("{} {}", dec(n, 0), web("ctx_tokens"));
+        let tile = |label: &str, value: String, foot: String, tip: String, color: Option<Hsla>| Tile { label: web(label), value, foot, tip, color };
         vec![
-            kpi(IconName::Zap, chart(1), web("custos_entrada_saida"), format!("{} / {}", tok(f.input + f.cache_write), tok(f.output)),
-                format!("{} / {}", m2(f.cost_input + f.cost_cache_write), m2(f.cost_output)),
-                format!("{}
-{} / {}", web("custos_entrada_saida_pe"), exact(f.input + f.cache_write), exact(f.output))),
-            kpi(IconName::Layers, chart(2), web("custos_tokens_processados"), tok(raw),
-                web_with("custos_tokens_processados_pe", &[("relidos", tok(f.cache_read)), ("pct", pct(f.cache_read, raw))]), exact(raw)),
-            kpi(IconName::Recycle, chart(3), web("custos_cache_na_entrada"), pct(f.cache_read, entry),
-                if f.cache_write > 0. { web_with("custos_cada_gravado_lido", &[("x", dec(f.cache_read / f.cache_write, 1))]) } else { String::new() },
-                exact(f.cache_read)),
-            kpi(IconName::PiggyBank, theme::success(), web("custos_economia_cache"), economy.0, economy.1, String::new()),
-            kpi(IconName::Gauge, chart(4), web("custos_custo_por_milhao"), if raw > 0. { m1(f.cost / raw * 1e6) } else { "—".into() },
-                if f.fresh() > 0. { web_with("custos_por_milhao_novos", &[("valor", m1(f.cost / f.fresh() * 1e6))]) } else { String::new() },
-                if raw > 0. { m2(f.cost / raw * 1e6) } else { String::new() }),
+            tile("custos_ladrilho_entrou", format!("{} / {}", tok(f.input + f.cache_write), tok(f.output)),
+                format!("{} / {}", m1(f.cost_input + f.cost_cache_write), m1(f.cost_output)),
+                format!("{}\n{} / {}\n{} / {}", web("custos_entrada_saida_pe"), exact(f.input + f.cache_write), exact(f.output),
+                    m2(f.cost_input + f.cost_cache_write), m2(f.cost_output)), None),
+            tile("custos_ladrilho_passou", tok(raw), web_with("custos_ladrilho_passou_pe", &[("pct", pct(f.cache_read, raw))]),
+                format!("{}\n{}", web_with("custos_tokens_processados_pe", &[("relidos", tok(f.cache_read)), ("pct", pct(f.cache_read, raw))]), exact(raw)), None),
+            tile("custos_ladrilho_reuso", pct(f.cache_read, entry),
+                if f.cache_write > 0. { web_with("custos_ladrilho_reuso_pe", &[("x", dec(f.cache_read / f.cache_write, 0))]) } else { String::new() },
+                exact(f.cache_read), None),
+            tile("custos_economia_cache", economy.0, economy.1, economy.2, Some(theme::success())),
+            tile("custos_custo_por_milhao", if raw > 0. { m1(f.cost / raw * 1e6) } else { "—".into() },
+                if f.fresh() > 0. { web_with("custos_ladrilho_milhao_pe", &[("valor", m1(f.cost / f.fresh() * 1e6))]) } else { String::new() }, String::new(), None),
             if report.cache_detailed {
-                kpi(IconName::Hourglass, theme::danger(), web("custos_cache_perdido"), m1(f.custo_regravado),
-                    web_with("custos_cache_perdido_pe", &[("tokens", tok(f.regravado))]),
-                    format!("{}\n{} · {}", web("custos_cache_perdido_ajuda"), m2(f.custo_regravado), exact(f.regravado)))
-            } else { kpi(IconName::Hourglass, theme::danger(), web("custos_cache_perdido"), "—".into(), web("custos_cache_sem_dado"), String::new()) },
+                tile("custos_cache_perdido", m1(f.custo_regravado), web_with("custos_ladrilho_perdido_pe", &[("tokens", tok(f.regravado))]),
+                    format!("{}\n{} · {}", web("custos_cache_perdido_ajuda"), m2(f.custo_regravado), exact(f.regravado)), Some(theme::danger()))
+            } else { tile("custos_cache_perdido", "—".into(), web("custos_cache_sem_dado"), String::new(), None) },
         ]
     }
 
@@ -1642,7 +1676,7 @@ impl Hangar {
         let mut ranked: Vec<&Bucket> = list.iter().collect();
         ranked.sort_by(|a, b| b.value(metric).total_cmp(&a.value(metric)));
         let mut layers: Vec<(String, String, Hsla)> = ranked.iter().take(4).enumerate().map(|(i, b)| {
-            let color = if dim == Dim::Source { source_color(&b.key) } else { chart(i + 1) };
+            let color = if dim == Dim::Source { source_tint(&b.key) } else { tint(i + 1) };
             (b.key.clone(), Self::name_of(report, dim, &b.key), color)
         }).collect();
         if ranked.len() > 4 { layers.push((OTHERS.to_owned(), web("uso_area_outros"), theme::border_strong())); }
@@ -1650,7 +1684,7 @@ impl Hangar {
     }
 
     /// Série diária: um balde por dia, com o valor de cada camada; dia parado entra zerado.
-    fn daily_series(&self, report: &Report, d: &Derived, by: Group, layers: &[(String, String, Hsla)]) -> Vec<(String, Bucket, HashMap<String, f64>)> {
+    fn daily_series(&self, report: &Report, d: &Derived, by: Group, layers: &[(String, String, Hsla)]) -> Vec<DaySeries> {
         let metric = self.costs.daily;
         let per_kind = |b: &Bucket| Kind::ALL.iter().map(|k| (k.id().to_owned(), if metric == Metric::Tokens { b.tokens_of(*k) } else { b.cost_of(*k) })).collect();
         let mut days: BTreeMap<String, (Bucket, HashMap<String, f64>)> = BTreeMap::new();
@@ -1683,7 +1717,7 @@ impl Hangar {
         }).collect()
     }
 
-    fn render_daily(&mut self, report: &Report, d: &Derived, rate: Option<f64>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn render_daily(&mut self, report: &Report, d: &Derived, rate: Option<f64>, window: &Window, cx: &mut Context<Self>) -> Div {
         let by = self.daily_group(d);
         let layers = self.daily_layers(report, by);
         let by_kind = by == Group::Kind;
@@ -1695,31 +1729,36 @@ impl Hangar {
         let fmt2 = move |v: f64| if metric == Metric::Tokens { tok(v) } else { money2(v, rate) };
         let visible: Vec<(String, String, Hsla)> = layers.iter().filter(|l| !self.costs.layers_off.contains(&l.0)).cloned().collect();
         let series = self.daily_series(report, d, by, &layers);
-        let columns: Vec<(String, Bucket, Vec<(String, f64, Hsla)>, f64)> = series.into_iter().map(|(day, bucket, values)| {
+        let days = self.with_renewal_days(series);
+        let columns: Vec<DayColumn> = days.into_iter().map(|(day, bucket, values, later)| {
             let segs: Vec<(String, f64, Hsla)> = visible.iter().map(|(id, label, color)| (label.clone(), values.get(id).copied().unwrap_or(0.), *color))
                 .filter(|s| s.1 > 0.).collect();
             let total = segs.iter().map(|s| s.1).sum();
-            (day, bucket, segs, total)
+            DayColumn { day, bucket, segs, total, later }
         }).collect();
+        let renewal = self.costs.renewal.as_ref().map(|r| r.start);
 
-        let metric_seg = segments("costs-daily-metric", &[web("ctx_tokens"), web("custos_estimativa_api")], (metric == Metric::Cost) as usize, 2, false,
-            String::new(), |this: &mut Hangar, n, _: &mut Window, cx| {
+        let symbol = currency_value(1., rate).0.to_owned();
+        let metric_seg = pills("costs-daily-metric", &[web("ctx_tokens"), symbol], (metric == Metric::Cost) as usize, 2, String::new(),
+            |this: &mut Hangar, n, _: &mut Window, cx| {
                 this.costs.daily = if n == 1 { Metric::Cost } else { Metric::Tokens };
                 this.costs.hover_day = None;
                 cx.notify();
             }, cx);
-        let mut hint = web_with("custos_empilhado_por", &[("modo", by.dim().map_or_else(|| web("custos_tipo_token"), Dim::name))]);
+        let mut hint = renewal.map_or_else(|| web("custos_dia_dica"), |start| web_with("custos_dia_dica_renovacao", &[("dia", week::weekday_long(start))]));
         if metric == Metric::Tokens && by_kind { hint.push(' '); hint.push_str(&web("custos_cache_lido_desligado")); }
-        let groups: Vec<Group> = Group::ALL.into_iter().filter(|g| *g != Group::Machine || self.report_machines().len() > 1).collect();
-        let group_seg = segments("costs-daily-group", &groups.iter().map(|g| g.label()).collect::<Vec<_>>(),
-            groups.iter().position(|g| *g == by).unwrap_or(0), if d.has_combos { groups.len() } else { 1 }, false, web("custos_sem_detalhamento"),
-            move |this: &mut Hangar, n, _: &mut Window, cx| { this.costs.group = groups[n]; this.costs.hover_day = None; cx.notify(); }, cx);
         if d.filtering && !d.has_combos { hint.push(' '); hint.push_str(&web("custos_ressalva_periodo_inteiro")); }
+        let groups: Vec<Group> = Group::ALL.into_iter().filter(|g| *g != Group::Machine || self.report_machines().len() > 1).collect();
+        let names: Vec<String> = groups.iter().map(|g| if *g == Group::Source { g.label() } else { g.label().to_lowercase() }).collect();
+        let group_seg = pills("costs-daily-group", &names, groups.iter().position(|g| *g == by).unwrap_or(0), if d.has_combos { groups.len() } else { 1 },
+            web("custos_sem_detalhamento"),
+            move |this: &mut Hangar, n, _: &mut Window, cx| { this.costs.group = groups[n]; this.costs.hover_day = None; cx.notify(); }, cx);
         let layer_count = layers.len();
         let legend = div().flex().flex_wrap().gap(px(6.)).children(layers.iter().map(|(id, label, color)| {
             let (id, on) = (id.clone(), !self.costs.layers_off.contains(id));
-            Button::new(SharedString::from(format!("costs-layer-{id}"))).ghost().xsmall().selected(on)
-                .child(div().flex().items_center().gap(px(6.)).when(!on, |el| el.opacity(0.45)).child(swatch(*color)).child(label.clone()))
+            Button::new(SharedString::from(format!("costs-layer-{id}"))).ghost().xsmall().rounded(px(12.)).aria_selected(on)
+                .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::body_text()).when(!on, |el| el.opacity(0.4))
+                    .child(swatch(*color)).child(label.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let off = &mut this.costs.layers_off;
                     if !off.remove(&id) { off.insert(id.clone()); }
@@ -1728,114 +1767,124 @@ impl Hangar {
                 }))
         }));
 
-        let head = div().flex().flex_wrap().items_center().gap(px(12.))
-            .child(div().flex_1().flex().items_center().gap(px(8.)).text_size(px(15.)).font_weight(FontWeight::SEMIBOLD)
-                .child(chrome::small_icon(IconName::ChartColumn, 16., theme::accent())).child(web("custos_uso_por_dia")))
-            .child(div().flex().items_center().gap(px(8.)).text_size(px(12.5)).text_color(theme::muted()).child(web("custos_agrupar_por")).child(group_seg))
-            .child(metric_seg);
-        let mut body = card_plain().child(head)
-            .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(hint)).child(legend);
+        let head = div().flex().flex_wrap().items_start().justify_between().gap(px(12.))
+            .child(panel_head(web("custos_menu_dia"), Some(hint)).min_w(px(240.)))
+            .child(div().flex().flex_wrap().gap(px(8.)).child(group_seg).child(metric_seg));
+        let body = panel().gap(px(12.)).child(head);
         if columns.is_empty() { return body.child(empty_state(web("custos_sem_dados_recorte"))); }
 
-        // Régua "bonita": passo de 1, 2 ou 5 vezes uma potência de dez; tudo zerado não divide por zero.
-        let max = columns.iter().map(|c| c.3).fold(0., f64::max);
+        let n = columns.len();
+        // Poucos dias leem-se pela coluna e pelo rótulo de cada uma; muitos precisam da régua ao lado.
+        let few = n <= 14;
+        let max = columns.iter().map(|c| c.total).fold(0., f64::max);
         let max = if max > 0. { max } else { 1. };
         let nice = 10f64.powf(max.log10().floor());
         let step = if max / nice > 5. { nice * 2. } else if max / nice > 2. { nice } else { nice / 2. };
-        let top = (max / step).ceil() * step;
-        const H: f32 = 200.;
-        let lines: Vec<f64> = (0..).map(|i| i as f64 * step).take_while(|g| *g <= top + 1e-9).collect();
-        let plot_w = (f32::from(window.viewport_size().width).min(1120.) - 48. - 32. - 56.).max(280.);
-        let every = (columns.len() as f32 / (plot_w / 52.).floor().max(3.)).ceil().max(1.) as usize;
+        let top = if few { max } else { (max / step).ceil() * step };
+        let lines: Vec<f64> = if few { Vec::new() } else { (0..).map(|i| i as f64 * step).take_while(|g| *g <= top + 1e-9).collect() };
+        let plot_w = (f32::from(window.viewport_size().width).min(layout::PAGE) * 0.5 - 96.).max(280.);
+        let every = (n as f32 / (plot_w / 52.).floor().max(3.)).ceil().max(1.) as usize;
+        let gap = if few { 10. } else if n <= 31 { 4. } else if n <= 180 { 1. } else { 0. };
         let hover = self.costs.hover_day.clone();
-        let grid = div().absolute().inset_0().children(lines.iter().map(|g| {
-            let y = H * (1. - (*g / top) as f32);
-            div().absolute().left_0().right_0().top(px(y)).h(px(1.)).bg(if *g == 0. { theme::border_strong() } else { theme::border() })
-        }));
-        let axis = div().relative().w(px(56.)).h(px(H)).flex_shrink_0().children(lines.iter().map(|g| {
-            let y = H * (1. - (*g / top) as f32);
-            div().absolute().right(px(8.)).top(px(y - 7.)).text_size(px(10.5)).text_color(theme::faint()).child(fmt(*g))
-        }));
-        let n = columns.len();
-        let totals: Vec<f64> = columns.iter().map(|c| c.3).collect();
+        let at = |g: f64| relative((1. - g / top) as f32);
+        let grid = div().absolute().inset_0().children(lines.iter().map(|g| div().absolute().left_0().right_0().top(at(*g)).h(px(1.)).bg(theme::border())));
+        let axis = (!few).then(|| div().relative().w(px(56.)).flex_shrink_0().children(lines.iter().map(|g| div().absolute().right(px(8.)).top(at(*g)).mt(px(-7.))
+            .text_size(px(10.5)).text_color(theme::faint()).child(fmt(*g)))));
+        let past: Vec<&DayColumn> = columns.iter().filter(|c| !c.later).collect();
         // O dia é atípico pelo total dele, não pelas camadas que a legenda deixou ligadas.
-        let spikes = outliers(&columns.iter().map(|c| c.1.value(metric)).collect::<Vec<_>>());
-        let mean = if n > 0 { totals.iter().sum::<f64>() / n as f64 } else { 0. };
+        let mut spikes = outliers(&past.iter().map(|c| c.bucket.value(metric)).collect::<Vec<_>>());
+        spikes.resize(n, false);
+        let mean = past.iter().map(|c| c.total).sum::<f64>() / past.len().max(1) as f64;
         let animate = !cx.reduce_motion();
         let seq = self.costs.shown;
-        let bars =div().relative().flex_1().h(px(H)).child(grid).child(div().absolute().inset_0().flex().items_end()
-            .children(columns.iter().enumerate().map(|(i, (day, _, segs, total))| {
-                let key = day.clone();
-                let lit = hover.as_deref() == Some(day.as_str());
-                let (segs, total, spike, faded) = (segs.clone(), *total, spikes[i], hover.is_some() && !lit);
-                let stack = move |t: f32| div().w(relative(0.72)).max_w(px(26.)).min_w(px(2.)).flex().flex_col_reverse().gap(px(2.))
-                    .when(faded, |el| el.opacity(0.55))
-                    .children(segs.iter().map(|(_, v, color)| div().w_full().rounded(px(2.)).bg(*color)
-                        .h(px((((*v / top) as f32 * H - 2.) * t).max(if t > 0. { 1. } else { 0. })))))
-                    .when(total <= 0., |el| el.h(px(0.)));
-                // A bolinha flutua acima da barra: no fluxo, ela encolheria a barra mais alta contra o eixo.
-                let column = div().relative().flex().flex_col().items_center().w_full()
-                    .when(spike, |el| el.child(div().absolute().left_0().right_0().top(px(-11.)).flex().justify_center()
+        let bars = div().relative().flex_1().min_w_0().child(grid).child(div().absolute().inset_0().flex().items_end().gap(px(gap))
+            .children(columns.iter().enumerate().map(|(i, c)| {
+                if c.later {
+                    return div().flex_1().min_w_0().h_full().flex().flex_col().justify_end().items_center()
+                        .child(div().w_full().max_w(px(72.)).h(relative(0.3)).border_1().border_b_0().border_dashed().border_color(theme::border_strong())
+                            .rounded_t(px(6.))).into_any_element();
+                }
+                let key = c.day.clone();
+                let lit = hover.as_deref() == Some(c.day.as_str());
+                let (segs, total, spike, faded) = (c.segs.clone(), c.total, spikes[i], hover.is_some() && !lit);
+                let stack = move |t: f32| div().relative().w_full().max_w(px(72.)).h_full().flex().flex_col_reverse().gap(px(if few { 2. } else { 1. }))
+                    .when(faded, |el| el.opacity(0.35))
+                    .children(segs.iter().map(|(_, v, color)| div().w_full().min_h(px(1.)).rounded(px(if few { 4. } else { 2. })).bg(*color)
+                        .h(relative((*v / top) as f32 * t))))
+                    .when(spike, |el| el.child(div().absolute().left_0().right_0().bottom(relative((total / top) as f32)).mb(px(4.)).flex().justify_center()
                         .child(div().size(px(7.)).rounded_full().bg(theme::danger()))));
+                let column = div().w_full().h_full().flex().justify_center();
                 let column = if animate {
                     // Uma barra depois da outra, da esquerda para a direita, na mesma curva.
                     let lag = (i as f32 / n.max(1) as f32) * 0.45;
-                    column.with_animation(SharedString::from(format!("costs-col-{seq}-{}-{day}", by.id())),
+                    column.with_animation(SharedString::from(format!("costs-col-{seq}-{}-{}", by.id(), c.day)),
                         Animation::new(Duration::from_millis(900)).with_easing(move |x| crate::motion::ease_out(((x - lag) / (1. - lag)).clamp(0., 1.))),
                         move |el, t| el.child(stack(t))).into_any_element()
                 } else { column.child(stack(1.)).into_any_element() };
-                div().id(SharedString::from(format!("costs-day-{day}"))).flex_1().h_full().flex().flex_col().justify_end().items_center()
+                div().id(SharedString::from(format!("costs-day-{}", c.day))).flex_1().min_w_0().h_full()
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                         if *hovered { this.costs.hover_day = Some(key.clone()); cx.notify(); }
                     }))
-                    .child(column)
+                    .child(column).into_any_element()
             })));
-        let labels = div().flex().pl(px(56.)).children(columns.iter().enumerate().map(|(i, (day, ..))| {
-            div().flex_1().flex().justify_center().text_size(px(10.5)).text_color(theme::faint())
-                .child(if i % every == 0 || (n <= 14) { day_label(day) } else { String::new() })
+        let labels = div().flex().gap(px(gap)).when(!few, |el| el.pl(px(56.))).children(columns.iter().enumerate().map(|(i, c)| {
+            div().flex_1().min_w_0().flex().justify_center().text_size(px(if few { 12. } else { 10.5 })).whitespace_nowrap()
+                .text_color(if c.later || !few { theme::faint() } else { theme::muted() })
+                .child(if few { week::day_tick(&c.day) } else if i % every == 0 { day_label(&c.day) } else { String::new() })
         }));
-        let caption = match hover.as_ref().and_then(|h| columns.iter().find(|c| &c.0 == h)) {
-            Some((day, bucket, segs, total)) => {
-                let entry = bucket.input + bucket.cache_read + bucket.cache_write;
+        let caption = match hover.as_ref().and_then(|h| columns.iter().find(|c| &c.day == h)) {
+            Some(c) => {
+                let entry = c.bucket.input + c.bucket.cache_read + c.bucket.cache_write;
                 div().flex().flex_wrap().items_center().gap(px(10.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(day_label(day)))
-                    .child(format!("{} · {}", fmt2(*total), self.sessions_text(d.has_combos, bucket)))
-                    .when(entry > 0., |el| el.child(web_with("custos_dia_reuso", &[("pct", pct(bucket.cache_read, entry))])))
+                    .child(div().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(week::day_tick(&c.day)))
+                    .child(format!("{} · {}", fmt2(c.total), self.sessions_text(d.has_combos, &c.bucket)))
+                    .when(entry > 0., |el| el.child(web_with("custos_dia_reuso", &[("pct", pct(c.bucket.cache_read, entry))])))
                     .when(mean > 0., |el| {
-                        let up = *total > mean;
+                        let up = c.total > mean;
                         el.child(div().text_color(if up { theme::danger() } else { theme::success() })
-                            .child(format!("{} {} {}%", web("custos_vs_media"), if up { "▲" } else { "▼" }, dec((*total / mean - 1.).abs() * 100., 0))))
+                            .child(format!("{} {} {}%", web("custos_vs_media"), if up { "▲" } else { "▼" }, dec((c.total / mean - 1.).abs() * 100., 0))))
                     })
-                    .children(segs.iter().map(|(label, v, color)| div().flex().items_center().gap(px(5.)).child(swatch(*color)).child(format!("{label} {}", fmt2(*v)))))
+                    .children(c.segs.iter().map(|(label, v, color)| div().flex().items_center().gap(px(5.)).child(swatch(*color)).child(format!("{label} {}", fmt2(*v)))))
             }
-            None => div().child(web("custos_hover_detalhe")),
+            None => div().child(web("custos_dia_passe")),
         };
-        if spikes.iter().any(|s| *s) {
-            body = body.child(div().flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme::muted())
-                .child(div().size(px(7.)).rounded_full().bg(theme::danger())).child(web("custos_legenda_fora_curva")));
-        }
-        body = body.child(div().id("costs-daily").flex().flex_col().gap(px(6.))
+        let spiky = spikes.iter().any(|s| *s).then(|| div().flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme::muted())
+            .child(div().size(px(7.)).rounded_full().bg(theme::danger())).child(web("custos_legenda_fora_curva")));
+        body.child(div().id("costs-daily").flex_1().min_h(px(276.)).flex().flex_col().gap(px(6.))
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| if !*hovered && this.costs.hover_day.take().is_some() { cx.notify() }))
-                .child(div().flex().child(axis).child(bars)).child(labels))
-            .child(div().text_size(px(12.5)).text_color(theme::muted()).child(caption));
-        body
+                .child(div().flex_1().min_h(px(240.)).pt(px(10.)).flex().border_b_1().border_color(theme::border()).children(axis).child(bars)).child(labels))
+            .child(div().flex().flex_wrap().items_center().justify_between().gap(px(12.)).child(legend).children(spiky)
+                .child(div().min_h(px(20.)).text_size(px(13.)).text_color(theme::muted()).child(caption)))
     }
 
-    fn render_dollar(&self, d: &Derived, rate: Option<f64>) -> Div {
+    /// Na semana da renovação, os sete dias dela: o parado entra zerado e o que ainda não chegou vem marcado.
+    fn with_renewal_days(&self, series: Vec<DaySeries>) -> Vec<(String, Bucket, HashMap<String, f64>, bool)> {
+        let start = self.costs.renewal.as_ref().map(|r| week::local_date(r.start));
+        let mut days: BTreeMap<String, (Bucket, HashMap<String, f64>, bool)> = series.into_iter().map(|(day, b, v)| (day, (b, v, false))).collect();
+        if days.is_empty() { return Vec::new(); }
+        if let Some(start) = start {
+            let today = chrono::Local::now().date_naive();
+            for date in start.iter_days().take(7) {
+                let key = date.format("%Y-%m-%d").to_string();
+                days.entry(key.clone()).or_insert_with(|| (Bucket::zero(&key), HashMap::new(), date > today));
+            }
+        }
+        days.into_iter().map(|(day, (b, v, later))| (day, b, v, later)).collect()
+    }
+
+    fn render_dollar(&self, d: &Derived, rate: Option<f64>, motion: Option<u64>) -> Div {
         let f = &d.focus;
         let m2f = |v: f64| if d.unknown || d.empty_cut { "—".to_owned() } else { money2(v, rate) };
-        let mut body = icon_card(IconName::Coins, web("custos_para_onde_dolar"), Some(web("custos_tipo_token_conta")));
-        body = if d.unknown {
+        const ORDER: [Kind; 4] = [Kind::Input, Kind::Output, Kind::CacheWrite, Kind::CacheRead];
+        let body = titled(web("custos_para_onde_dolar"), Some(web("custos_tipo_token_conta")));
+        let body = if d.unknown {
             let what = if d.filtering { self.cut_description(self.costs.report.ok().unwrap_or(&Report::default())) } else { web("custos_nenhum_modelo_periodo") };
             body.child(hint_text(format!("{}{} {}", web("custos_sem_tarifa_para"), what, web("custos_sem_tarifa_aqui"))))
         } else if d.free_only { body.child(hint_text(web("custos_modelo_gratis_nenhum_dolar"))) }
         else if d.empty_cut { body.child(hint_text(web("custos_recorte_vazio"))) }
-        else { body.child(stack_bar(Kind::ALL.iter().map(|k| (f.cost_of(*k), k.color())).collect())) };
-        let header = table_row(vec![(String::new(), None), (web("ctx_tokens"), Some(64.)), (web("custos_custo"), Some(104.))], true);
-        body.child(header).children(Kind::ALL.iter().map(|k| {
-            table_row_el(div().flex().items_center().gap(px(8.)).child(swatch(k.color())).child(div().truncate().child(k.label())), vec![
-                (tok(f.tokens_of(*k)), 64., true), (m2f(f.cost_of(*k)), 104., false)])
-        }))
+        else { body.child(thin_stack("costs-dollar", ORDER.iter().map(|k| (f.cost_of(*k), k.color())).collect(), motion)) };
+        body.child(div().flex().flex_col().children(ORDER.iter().enumerate().map(|(i, k)|
+            list_line(i == 0, Some(k.color()), k.label(), Some(tok(f.tokens_of(*k))), m2f(f.cost_of(*k)), None))))
     }
 
     fn render_cache(&self, report: &Report, d: &Derived, rate: Option<f64>, cx: &mut Context<Self>) -> Div {
@@ -1843,156 +1892,149 @@ impl Hangar {
         let dash = if d.has_combos { d.unknown || d.empty_cut } else { source.unknown() };
         let m1 = |v: f64| if dash { "—".to_owned() } else { money(v, rate) };
         let m2 = |v: f64| if dash { "—".to_owned() } else { money2(v, rate) };
-        let saved = d.without_cache - source.cost;
         let volume = if source.raw() > 0. { source.cache_read / source.raw() } else { 0. };
         let entry = source.input + source.cache_write + source.cache_read;
         let reuse = if entry > 0. { (source.cache_read / entry * 100.) as f32 } else { 0. };
         let mut hint = web("custos_mesmos_tokens");
         if !d.has_combos && d.filtering { hint.push(' '); hint.push_str(&web("custos_ressalva_cache")); }
-        let line = |label: String, value: String, color: Option<Hsla>| div().flex().items_center().gap(px(10.)).text_size(px(13.5))
-            .child(div().flex_1().text_color(theme::muted()).child(label))
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(color.unwrap_or_else(theme::text)).child(value));
-        let fill = if d.without_cache > 0. { (source.cost / d.without_cache).clamp(0.02, 1.) as f32 } else { 0. };
-        let ring = move |t: f32| div().relative().size(px(88.)).flex_shrink_0()
-            .child(ProgressCircle::new("costs-cache-ring").color(chart(3)).value(reuse * t).size(px(88.)))
+        let ring = move |t: f32| div().relative().size(px(120.)).flex_shrink_0()
+            .child(ProgressCircle::new("costs-cache-ring").color(theme::accent()).value(reuse * t).size(px(120.)))
             .child(div().absolute().inset_0().flex().flex_col().items_center().justify_center()
-                .child(div().text_size(px(16.)).font_weight(FontWeight::BOLD).child(format!("{}%", dec(reuse as f64 * t as f64, 1))))
+                .child(div().text_size(px(20.)).child(format!("{}%", dec(reuse as f64 * t as f64, 1))))
                 .child(div().text_size(px(10.5)).text_color(theme::muted()).child(web("custos_reuso_curto"))));
         let ring = if cx.reduce_motion() { ring(1.).into_any_element() } else {
             div().with_animation(SharedString::from(format!("costs-ring-{}", self.costs.shown)),
-                Animation::new(Duration::from_millis(1100)).with_easing(crate::motion::ease_out), move |el, t| el.child(ring(t))).into_any_element()
+                Animation::new(Duration::from_millis(900)).with_easing(crate::motion::ease_out), move |el, t| el.child(ring(t))).into_any_element()
         };
-        let mut lines = div().flex_1().min_w_0().flex().flex_col().gap(px(8.))
-            .child(line(web("custos_economizou"), m1(saved), Some(theme::success())));
+        let tip = |id: &'static str, el: AnyElement, text: String| div().id(id).child(el)
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx));
+        // O detalhe da conta mora no balão: de onde sai o reuso e quanto custaria sem cache.
+        let ring = tip("costs-cache-ring-tip", ring, format!("{} · {} · {}\n{}% {}", web_with("custos_cache_lida_n", &[("n", tok(source.cache_read))]),
+            web_with("custos_cache_gravada_n", &[("n", tok(source.cache_write))]), web_with("custos_cache_nova_n", &[("n", tok(source.input))]),
+            dec(volume * 100., 0), web("custos_do_volume_cache_lido")));
+        let saved = tip("costs-cache-saved", list_line(true, None, web("custos_economizou").to_lowercase(), None, m1(d.without_cache - source.cost), Some(theme::success())).into_any_element(),
+            format!("{}: {}\n{}: {}", web("custos_pago_de_verdade"), m2(source.cost), web("custos_se_nada_cache"), m2(d.without_cache)));
+        let mut lines = div().flex_1().min_w_0().flex().flex_col().child(saved);
         if report.cache_detailed {
-            lines = lines.child(line(web("custos_cache_perdido"), m1(source.custo_regravado), Some(theme::danger())))
-                .child(div().id("costs-cache-1h").child(line(web("custos_gravado_1h_curto"), pct(source.cache_write_1h, source.cache_write), None))
-                    .when(source.cache_write > 0., |el| {
-                        let tip = web_with("custos_cache_1h_pe", &[("h1", tok(source.cache_write_1h)), ("total", tok(source.cache_write))]);
-                        el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    }));
-        } else { lines = lines.child(line(web("custos_cache_1h"), "—".into(), Some(theme::muted()))).child(hint_text(web("custos_cache_sem_dado"))); }
-        lines = lines.child(line(web("custos_do_volume_cache_lido"), format!("{}%", dec(volume * 100., 0)), None));
-        let parts = [(source.cache_read, chart(3), "custos_cache_lida_n"), (source.cache_write, chart(4), "custos_cache_gravada_n"), (source.input, chart(1), "custos_cache_nova_n")];
-        icon_card(IconName::Database, web("custos_o_que_cache"), Some(hint))
-            .child(div().flex().items_center().gap(px(16.)).child(ring).child(lines))
-            .child(stack_bar(parts.iter().map(|(v, c, _)| (*v, *c)).collect()).h(px(12.)).rounded_full())
-            .child(div().flex().flex_wrap().gap(px(12.)).text_size(px(12.)).text_color(theme::muted())
-                .children(parts.iter().map(|(v, c, key)| div().flex().items_center().gap(px(5.)).child(swatch(*c)).child(web_with(key, &[("n", tok(*v))])))))
-            .child(line(web("custos_pago_de_verdade"), m2(source.cost), None))
-            .child(div().h(px(10.)).rounded_full().bg(theme::inset()).child(div().h_full().rounded_full().bg(chart(1)).w(relative(fill))))
-            .child(line(web("custos_se_nada_cache"), m2(d.without_cache), None))
+            let hour = list_line(false, None, web("custos_gravado_1h_curto").to_lowercase(), None, pct(source.cache_write_1h, source.cache_write), None).into_any_element();
+            lines = lines.child(list_line(false, None, web("custos_cache_perdido"), None, m1(source.custo_regravado), Some(theme::danger())))
+                .child(if source.cache_write > 0. {
+                    tip("costs-cache-1h", hour, web_with("custos_cache_1h_pe", &[("h1", tok(source.cache_write_1h)), ("total", tok(source.cache_write))])).into_any_element()
+                } else { hour });
+        } else { lines = lines.child(list_line(false, None, web("custos_cache_1h"), None, "—".into(), None)).child(hint_text(web("custos_cache_sem_dado"))); }
+        titled(web("custos_o_que_cache"), Some(hint)).child(div().flex().items_center().gap(px(20.)).child(ring).child(lines))
     }
 
-    /// Ranking de uma dimensão: nome, custo e a barra com a forma do gasto (os quatro tipos), clicável para recortar.
+    /// Ranking de uma dimensão: posição, nome, a forma do gasto (os quatro tipos) e o custo, clicável para recortar a página.
+    /// `hide`: a linha ganha o X que a tira da lista.
     fn rank_rows(&self, report: &Report, dim: Dim, list: &[Bucket], rate: Option<f64>, hide: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let peak = list.iter().map(|b| b.cost).fold(1., f64::max);
-        let (animate, seq) = (!cx.reduce_motion(), self.costs.shown);
-        list.iter().map(|b| {
+        let peak = list.iter().map(|b| b.cost).fold(1e-9, f64::max);
+        let motion = self.costs_motion(cx);
+        let has_combos = !report.combos.is_empty();
+        list.iter().enumerate().map(|(i, b)| {
             let key = b.key.clone();
             let on = self.costs.filter.has(dim, &key);
-            let width = (b.cost / peak * 100.).max(1.5) as f32 / 100.;
-            let shape = div().w(relative(width)).h(px(6.)).flex().gap(px(2.)).children(Kind::ALL.iter().filter(|k| b.cost_of(**k) > 0.)
-                .map(|k| div().h_full().rounded(px(2.)).bg(k.color()).flex_basis(px(0.)).flex_grow(b.cost_of(*k) as f32)));
-            let shape = if animate {
-                shape.with_animation(SharedString::from(format!("costs-rank-in-{seq}-{}-{key}", dim.id())),
-                    Animation::new(Duration::from_millis(800)).with_easing(crate::motion::ease_out), move |el, t| el.w(relative(width * t))).into_any_element()
-            } else { shape.into_any_element() };
+            let sub = matches!(dim, Dim::Project | Dim::Machine).then(|| self.sessions_text(has_combos, b));
+            let parts = Kind::ALL.iter().map(|k| (b.cost_of(*k), k.color())).collect();
+            let cost = if b.unknown() { "—".into() } else { money2(b.cost, rate) };
+            let group = SharedString::from(format!("costs-rk-{}-{key}", dim.id()));
             let row = Button::new(SharedString::from(format!("costs-rank-{}-{key}", dim.id())))
                 .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent_dim() } else { transparent_black() })
                     .foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
-                .when(on, |el| el.bg(theme::accent_dim()))
-                .flex_1().min_w_0().h_auto().px(px(8.)).py(px(7.)).rounded(px(7.))
+                .when(on, |el| el.bg(theme::accent_dim())).aria_selected(on)
+                .w_full().h_auto().px(px(8.)).py(px(10.)).rounded(px(10.))
                 .when(dim == Dim::Project, |el| el.tooltip(format!("{key}\n{}", web("custos_clique_recortar"))))
-                .child(div().w_full().flex().flex_col().gap(px(6.))
-                    .child(div().w_full().flex().items_center().gap(px(10.)).text_size(px(13.5))
-                        .child(div().flex_1().min_w_0().truncate().text_left().child(Self::name_of(report, dim, &b.key)))
-                        .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child(if b.unknown() { "—".into() } else { money2(b.cost, rate) })))
-                    .child(shape))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_cut(dim, key.clone(), cx)));
+                .child(rank_cells(i + 1, Self::name_of(report, dim, &b.key), sub, rank_bar(format!("costs-rank-in-{}-{key}", dim.id()), parts, b.cost / peak, motion), cost))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // Marcar recorta a página inteira: volta ao topo, onde o total muda. Desmarcar fica onde está.
+                    if !this.costs.filter.has(dim, &key) { this.costs.scroll.set_offset(point(px(0.), px(0.))); }
+                    this.toggle_cut(dim, key.clone(), cx);
+                }));
             let hide_key = b.key.clone();
-            div().flex().items_center().gap(px(4.)).child(row)
-                .when(hide, |el| el.child(Button::new(SharedString::from(format!("costs-hide-{hide_key}"))).ghost().xsmall().icon(IconName::Close)
-                    .accessibility_label(web_with("custos_tirar_da_lista", &[("nome", hide_key.clone())])).tooltip(web("custos_tirar_lista_conta"))
-                    .on_click(cx.listener(move |this, _, window, cx| this.set_hidden(Some(hide_key.clone()), true, window, cx)))))
+            div().relative().group(group.clone()).child(row)
+                .when(hide, |el| el.child(div().absolute().right(px(8.)).top_0().bottom_0().flex().items_center().opacity(0.).group_hover(group, |s| s.opacity(1.))
+                    // Por cima da linha clicável: sem isto o X também recortaria a página pelo projeto que está saindo.
+                    .occlude().child(Button::new(SharedString::from(format!("costs-hide-{hide_key}"))).ghost().xsmall().icon(IconName::Close)
+                        .accessibility_label(web_with("custos_tirar_da_lista", &[("nome", hide_key.clone())])).tooltip(web("custos_tirar_lista_conta"))
+                        .on_click(cx.listener(move |this, _, window, cx| this.set_hidden(Some(hide_key.clone()), true, window, cx))))))
                 .into_any_element()
         }).collect()
     }
 
-    fn render_rank(&self, report: &Report, d: &Derived, dim: Dim, rate: Option<f64>, cx: &mut Context<Self>) -> Div {
-        let (title, hint) = match dim { Dim::Provider => ("custos_por_provedor", "custos_quem_cobra"), _ => ("custos_por_fonte", "custos_qual_agente") };
-        let mut hint = web(hint);
-        if d.filtering && !d.has_combos { hint.push(' '); hint.push_str(&web("custos_ressalva_periodo_inteiro")); }
-        let list = self.list_of(report, dim);
+    fn render_rank(&self, report: &Report, dim: Dim, rate: Option<f64>, cx: &mut Context<Self>) -> Div {
+        // Máquina mostra o total de cada uma no período inteiro, não o cruzamento.
+        let list = if dim == Dim::Machine { report.by_machine.clone() } else { self.list_of(report, dim) };
         let rows = self.rank_rows(report, dim, &list, rate, false, cx);
-        icon_card(if dim == Dim::Provider { IconName::Server } else { IconName::SquareTerminal }, web(title), Some(hint)).child(if rows.is_empty() { empty_state(web("custos_sem_dados_no_periodo")) } else { div().flex().flex_col().gap(px(2.)).children(rows) })
+        if rows.is_empty() { empty_state(web("custos_sem_dados_no_periodo")) } else { div().flex().flex_col().children(rows) }
     }
 
-    /// Total de cada máquina no período inteiro, clicável para recortar o resto da tela.
-    fn render_costs_by_machine(&self, report: &Report, rate: Option<f64>, cx: &mut Context<Self>) -> Div {
-        let rows = self.rank_rows(report, Dim::Machine, &report.by_machine, rate, false, cx);
-        icon_card(IconName::Server, web("custos_por_maquina"), Some(web("custos_onde_sessao")))
-            .child(if rows.is_empty() { empty_state(web("custos_sem_dados_no_periodo")) } else { div().flex().flex_col().gap(px(2.)).children(rows) })
-    }
-
-    fn render_areas(&self, d: &Derived, rate: Option<f64>, cx: &mut Context<Self>) -> Div {
+    fn render_areas(&self, rate: Option<f64>, motion: Option<u64>, cx: &mut Context<Self>) -> Div {
         let filter = &self.costs.filter;
-        let mut hint = web("uso_graf_areas_nota");
-        if [Dim::Provider, Dim::Source, Dim::Machine].iter().any(|d| !filter.get(*d).is_empty()) { hint.push(' '); hint.push_str(&web("custos_areas_sem_recorte")); }
-        let body = icon_card(IconName::Boxes, web("uso_graf_areas"), Some(hint));
-        let _ = d;
+        let cut = [Dim::Provider, Dim::Source, Dim::Machine].iter().any(|d| !filter.get(*d).is_empty());
+        let body = panel().gap(px(12.)).child(div().flex().flex_col().gap(px(1.))
+            .child(div().flex().items_center().gap(px(8.)).child(panel_title(web("uso_graf_areas"))).child(info("costs-areas-info", web("uso_graf_areas_nota"))))
+            .child(div().text_size(px(12.5)).text_color(if cut { theme::warning() } else { theme::muted() }).whitespace_normal().child(web("custos_areas_sem_recorte"))));
         match &self.costs.areas.value {
             None => body.child(empty_state(web("custos_areas_carregando"))),
             Some(Err(error)) => body.child(empty_state(error.clone())),
             Some(Ok(list)) => {
                 let body = if self.costs.area_partial.is_empty() { body } else {
-                    body.child(partial_note("costs-areas-retry", &self.costs.area_partial, cx.listener(|this, _, _, cx| {
+                    body.child(partial_bar("costs-areas-retry", &self.costs.area_partial, cx.listener(|this, _, _, cx| {
                         this.costs.areas_key.clear();
                         this.refresh_areas(cx);
                         cx.notify();
-                    })))
+                    }), cx))
                 };
-                const ORDER: [&str; 7] = ["front", "back", "banco", "infra", "docs", "outros", "conversa"];
-                let pos = |k: &str| ORDER.iter().position(|o| *o == k).unwrap_or(ORDER.len());
                 let mut items: Vec<&Area> = list.iter().filter(|a| a.tokens() > 0.).collect();
-                items.sort_by(|a, b| pos(&a.key).cmp(&pos(&b.key)).then(b.tokens().total_cmp(&a.tokens())));
+                // "Outros" fecha a lista mesmo quando é o maior.
+                items.sort_by(|a, b| (a.key == "outros").cmp(&(b.key == "outros")).then(b.tokens().total_cmp(&a.tokens())));
                 if items.is_empty() { return body.child(empty_state(web("custos_sem_dados_no_periodo"))); }
                 let total: f64 = items.iter().map(|a| a.tokens()).sum();
-                let color = |k: &str| match k { "front" => chart(1), "back" => chart(2), "banco" => chart(3), "infra" => chart(4), "conversa" => theme::muted(),
-                    _ => theme::border_strong() };
+                let color = |k: &str| match k { "back" => tint(1), "front" => tint(2), "conversa" => tint(3), "infra" => tint(4), "docs" => tint(5),
+                    "banco" => theme::warning(), _ => tint(6) };
                 let name = |k: &str| match k { "front" | "back" | "banco" | "infra" | "docs" | "outros" | "conversa" => web(&format!("uso_area_{k}")), other => other.to_owned() };
-                body.child(stack_bar(items.iter().map(|a| (a.tokens(), color(&a.key))).collect()))
-                    .children(items.iter().map(|a| table_row_el(div().flex().items_center().gap(px(8.)).child(swatch(color(&a.key))).child(div().truncate().child(name(&a.key))),
-                        vec![(pct(a.tokens(), total), 56., true), (money2(a.cost, rate), 104., false)])))
+                body.child(thin_stack("costs-areas", items.iter().map(|a| (a.tokens(), color(&a.key))).collect(), motion))
+                    .child(div().flex().flex_col().children(items.iter().enumerate().map(|(i, a)|
+                        list_line(i == 0, Some(color(&a.key)), name(&a.key), Some(pct(a.tokens(), total)), money2(a.cost, rate), None))))
             }
         }
     }
 
-    fn render_projects(&mut self, report: &Report, d: &Derived, rate: Option<f64>, cx: &mut Context<Self>) -> Div {
+    fn render_projects(&mut self, report: &Report, rate: Option<f64>, cx: &mut Context<Self>) -> Div {
+        const TOP: usize = 9;
         let hidden = self.hidden_projects().clone();
         let list = self.list_of(report, Dim::Project);
         let (visible, gone): (Vec<Bucket>, Vec<Bucket>) = list.into_iter().partition(|b| !hidden.contains(&b.key));
-        let shown: Vec<Bucket> = if self.costs.all_projects { visible.clone() } else { visible.iter().take(12).cloned().collect() };
-        let mut hint = web("custos_pasta_sessao");
-        if d.filtering && !d.has_combos { hint.push(' '); hint.push_str(&web("custos_ressalva_periodo_inteiro")); }
-        let rows = self.rank_rows(report, Dim::Project, &shown, rate, true, cx);
-        let mut body = icon_card(IconName::Folder, web("custos_projetos_mais_gastam"), Some(hint))
-            .child(if rows.is_empty() { empty_state(web("custos_sem_dados_no_periodo")) } else { div().flex().flex_col().gap(px(2.)).children(rows) });
-        if visible.len() > 12 {
-            let all = self.costs.all_projects;
-            body = body.child(Button::new("costs-projects-more").ghost().small()
+        let (long, all) = (visible.len() > TOP + 1, self.costs.all_projects);
+        let shown = if long && !all { &visible[..TOP] } else { &visible[..] };
+        let rows = self.rank_rows(report, Dim::Project, shown, rate, true, cx);
+        let mut body = div().flex().flex_col();
+        // Com todos escondidos, a lista de baixo é o único caminho para trazê-los de volta.
+        body = if rows.is_empty() && gone.is_empty() { body.child(empty_state(web("custos_sem_dados_no_periodo"))) } else { body.children(rows) };
+        if long && !all {
+            let rest = &visible[TOP..];
+            let peak = visible.iter().map(|b| b.cost).fold(1e-9, f64::max);
+            let cost: f64 = rest.iter().map(|b| b.cost).sum();
+            let parts = Kind::ALL.iter().map(|k| (rest.iter().map(|b| b.cost_of(*k)).sum(), k.color())).collect();
+            let motion = self.costs_motion(cx);
+            body = body.child(div().px(px(8.)).py(px(10.)).child(rank_cells(TOP + 1, web_with("custos_quem_outros", &[("n", rest.len().to_string())]), None,
+                rank_bar("costs-rank-in-rest".into(), parts, (cost / peak).min(1.), motion),
+                if rest.iter().all(Bucket::unknown) { "—".into() } else { money2(cost, rate) })));
+        }
+        if long {
+            body = body.child(div().flex().pt(px(8.)).child(Button::new("costs-projects-more").ghost().small().rounded(px(16.))
                 .label(if all { web("custos_mostrar_menos") } else { web_with("custos_ver_projetos", &[("n", visible.len().to_string())]) })
-                .on_click(cx.listener(|this, _, _, cx| { this.costs.all_projects = !this.costs.all_projects; cx.notify(); })));
+                .on_click(cx.listener(|this, _, _, cx| { this.costs.all_projects = !this.costs.all_projects; cx.notify(); }))));
         }
         if !gone.is_empty() {
             let total: f64 = gone.iter().map(|b| b.cost).sum();
-            body = body.child(div().flex().flex_wrap().items_center().gap(px(6.)).pt(px(8.)).border_t_1().border_color(theme::border())
+            body = body.child(div().flex().flex_wrap().items_center().gap(px(6.)).mt(px(8.)).pt(px(10.)).px(px(8.)).border_t_1().border_color(theme::border())
                 .text_size(px(12.5)).text_color(theme::muted())
                 .child(web_with("custos_fora_da_lista", &[("n", gone.len().to_string()), ("valor", money2(total, rate))]))
                 .children(gone.iter().map(|b| {
                     let key = b.key.clone();
-                    Button::new(SharedString::from(format!("costs-unhide-{key}"))).outline().xsmall().label(format!("{} ✕", project_label(&key))).tooltip(key.clone())
-                        .on_click(cx.listener(move |this, _, window, cx| this.set_hidden(Some(key.clone()), false, window, cx)))
+                    chip(format!("costs-unhide-{key}"), project_label(&key),
+                        cx.listener(move |this, _, window, cx| this.set_hidden(Some(key.clone()), false, window, cx)), cx)
                 }))
                 .child(Button::new("costs-unhide-all").ghost().xsmall().label(web("custos_mostrar_todos"))
                     .on_click(cx.listener(|this, _, window, cx| this.set_hidden(None, false, window, cx)))));
@@ -2000,38 +2042,38 @@ impl Hangar {
         body
     }
 
-    fn render_sessions(&self, report: &Report, d: &Derived, rate: Option<f64>, cx: &mut Context<Self>) -> Div {
+    fn render_sessions(&self, report: &Report, rate: Option<f64>, cx: &mut Context<Self>) -> Div {
         let f = &self.costs.filter;
         let cut: Vec<&Session> = report.sessoes.iter().filter(|s| matches(f.get(Dim::Provider), &s.provider) && matches(f.get(Dim::Source), &s.source)
             && matches(f.get(Dim::Project), &s.project) && matches(f.get(Dim::Model), &s.model) && matches(f.get(Dim::Machine), &s.machine)).collect();
-        let body = icon_card(IconName::Activity, web("custos_sessoes_caras"), Some(web("custos_sessoes_hint")));
-        let _ = d;
+        let body = div().flex().flex_col();
         if report.sessoes.is_empty() && report.totals.sessions > 0. { return body.child(empty_state(web("custos_sessoes_atualize"))); }
         if cut.is_empty() { return body.child(empty_state(web("custos_sessoes_vazio"))); }
         let days = |s: &Session| if s.inicio == s.fim { day_label(&s.inicio) } else { format!("{}–{}", day_label(&s.inicio), day_label(&s.fim)) };
         let more = self.costs.more_sessions;
-        let rows = cut.iter().take(if more { 30 } else { 10 }).map(|s| {
+        let peak = cut.iter().map(|s| s.cost).fold(1e-9, f64::max);
+        let motion = self.costs_motion(cx);
+        let rows = cut.iter().take(if more { 30 } else { 10 }).enumerate().map(|(i, s)| {
             let raw = s.input + s.output + s.cache_write + s.cache_read;
             let cost = if s.cost == 0. && raw > 0. && !is_free(&s.model) { "—".into() } else { money2(s.cost, rate) };
-            let mut meta = vec![source_name(&s.source), s.model.clone(), days(s),
-                with_cost(web_with("custos_sessao_entrada", &[("tokens", tok(s.input + s.cache_write))]),
+            let mut meta = vec![source_name(&s.source), s.model.clone(), days(s)];
+            if s.subagentes > 0. { meta.push(format!("+{} {}", dec(s.subagentes, 0), web(if s.subagentes == 1. { "custos_subagente" } else { "custos_subagentes" }))); }
+            let mut tip = vec![s.project.clone(), with_cost(web_with("custos_sessao_entrada", &[("tokens", tok(s.input + s.cache_write))]),
                     s.cost_input.zip(s.cost_cache_write).map(|(a, b)| a + b), rate),
                 with_cost(web_with("custos_sessao_saida", &[("tokens", tok(s.output))]), s.cost_output, rate)];
-            if s.custo_regravado > 0. { meta.push(web_with("custos_sessao_cache_perdido", &[("valor", money2(s.custo_regravado, rate))])); }
-            if s.subagentes > 0. { meta.push(format!("+{} {}", dec(s.subagentes, 0), web(if s.subagentes == 1. { "custos_subagente" } else { "custos_subagentes" }))); }
-            div().id(SharedString::from(format!("costs-session-{}-{}", s.machine, s.session_id))).px(px(8.)).py(px(8.)).border_t_1().border_color(theme::border())
-                .flex().flex_col().gap(px(3.))
-                .child(div().flex().items_center().gap(px(10.))
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(13.5)).child(project_label(&s.project)))
-                    .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child(cost)))
-                .child(div().flex().flex_wrap().gap(px(10.)).text_size(px(12.)).text_color(theme::muted()).children(meta))
-                .tooltip({ let project = s.project.clone(); move |window, cx| gpui_kit::component::tooltip::Tooltip::new(project.clone()).build(window, cx) })
+            if s.custo_regravado > 0. { tip.push(web_with("custos_sessao_cache_perdido", &[("valor", money2(s.custo_regravado, rate))])); }
+            let tip = tip.join("\n");
+            let id = format!("costs-session-{}-{}", s.machine, s.session_id);
+            div().id(SharedString::from(id.clone())).px(px(8.)).py(px(10.)).rounded(px(10.)).hover(|s| s.bg(theme::hover()))
+                .child(rank_cells(i + 1, project_label(&s.project), Some(meta.join(" · ")),
+                    rank_bar(format!("{id}-bar"), vec![(1., tint(1))], s.cost / peak, motion), cost))
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
         });
-        let mut body = body.child(div().flex().flex_col().children(rows));
+        let mut body = body.children(rows);
         if cut.len() > 10 {
-            body = body.child(Button::new("costs-sessions-more").ghost().small()
+            body = body.child(div().flex().pt(px(8.)).child(Button::new("costs-sessions-more").ghost().small().rounded(px(16.))
                 .label(if more { web("custos_mostrar_menos") } else { web_with("custos_ver_sessoes", &[("n", cut.len().min(30).to_string())]) })
-                .on_click(cx.listener(|this, _, _, cx| { this.costs.more_sessions = !this.costs.more_sessions; cx.notify(); })));
+                .on_click(cx.listener(|this, _, _, cx| { this.costs.more_sessions = !this.costs.more_sessions; cx.notify(); }))));
         }
         body
     }
@@ -2041,7 +2083,7 @@ impl Hangar {
         let total: f64 = list.iter().map(|b| b.cost).sum();
         let peak = list.iter().map(|b| b.cost).fold(1., f64::max);
         // A cor de cada modelo é a da posição por custo, e fica com ele quando a tabela é reordenada.
-        let colors: HashMap<String, Hsla> = list.iter().enumerate().map(|(i, b)| (b.key.clone(), chart(i % 4 + 1))).collect();
+        let colors: HashMap<String, Hsla> = list.iter().enumerate().map(|(i, b)| (b.key.clone(), tint(i % 5 + 1))).collect();
         let sort = self.costs.model_sort;
         if let Some((col, asc)) = sort {
             list.sort_by(|a, b| {
@@ -2055,10 +2097,7 @@ impl Hangar {
                 if asc { order } else { order.reverse() }
             });
         }
-        let mut hint = web("custos_com_tarifa");
-        if d.filtering && !d.has_combos { hint.push(' '); hint.push_str(&web("custos_ressalva_periodo_inteiro")); }
-        hint.push(' ');
-        hint.push_str(&web("custos_clique_ordenar"));
+        let hint = format!("{} {}", web("custos_com_tarifa"), web("custos_clique_ordenar"));
         // Tarifa e origem descem para baixo do nome: com elas em coluna, o nome do modelo não cabia numa janela de 950 px.
         const COLS: [f32; 5] = [130., 72., 80., 96., 100.];
         let heads: [(String, Option<f32>, Option<usize>); 7] = [(web("custos_dim_modelo"), None, Some(0)), (web("custos_col_entrada"), Some(COLS[0]), Some(1)),
@@ -2080,7 +2119,7 @@ impl Hangar {
                         cx.notify();
                     })))
             }));
-        let mut body = icon_card(IconName::Cpu, web("custos_por_modelo"), Some(hint)).child(head);
+        let mut body = div().flex().flex_col().gap(px(2.)).pt(px(6.)).child(head);
         if list.is_empty() { return body.child(empty_state(web("custos_sem_dados_no_periodo"))); }
         for b in &list {
             let dot = colors.get(&b.key).copied().unwrap_or_else(theme::muted);
@@ -2108,10 +2147,10 @@ impl Hangar {
                 (div().child(tok(b.output)).into_any_element(), COLS[1]),
                 (div().child(tok(b.cache_read)).into_any_element(), COLS[2]),
                 (div().text_color(theme::muted()).child(if priced { pct(b.cost, total) } else { "—".into() }).into_any_element(), COLS[3]),
-                (div().font_weight(FontWeight::SEMIBOLD).text_color(if priced { theme::accent() } else { theme::faint() })
+                (div().text_color(if priced { theme::text() } else { theme::faint() })
                     .child(if priced { money2(b.cost, rate) } else { "—".into() }).into_any_element(), COLS[4]),
             ];
-            let bar = div().w(px(56.)).flex_shrink_0().pl(px(10.)).child(div().h(px(5.)).rounded_full().bg(theme::inset())
+            let bar = div().w(px(56.)).flex_shrink_0().pl(px(10.)).child(div().h(px(6.)).rounded_full().bg(track())
                 .when(priced, |el| el.child(div().h_full().rounded_full().bg(dot).w(relative(((b.cost / peak) as f32).max(0.03))))));
             body = body.child(Button::new(SharedString::from(format!("costs-model-{key}")))
                 .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent_dim() } else { transparent_black() }).foreground(theme::text())
@@ -2123,105 +2162,104 @@ impl Hangar {
                     .child(bar))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_cut(Dim::Model, key.clone(), cx))));
         }
-        if list.iter().any(|b| b.cache_write == 0. && b.cache_read > 0.) { body = body.child(hint_text(web("custos_sem_cache_escrito_ajuda"))); }
+        body = body.child(hint_text(hint).pt(px(8.)).px(px(8.)));
+        if list.iter().any(|b| b.cache_write == 0. && b.cache_read > 0.) { body = body.child(hint_text(web("custos_sem_cache_escrito_ajuda")).px(px(8.))); }
         body
     }
 
+    /// As chaves comparadas: as escolhidas ou, sem escolha ainda, as duas maiores.
+    fn compared_keys(&self, all: &[Bucket]) -> Vec<String> {
+        self.costs.compared.clone().unwrap_or_else(|| all.iter().take(2).map(|b| b.key.clone()).collect())
+    }
+
     fn render_compare(&self, report: &Report, d: &Derived, rate: Option<f64>, multi: bool, cx: &mut Context<Self>) -> Div {
-        let mode = segments("costs-compare-mode", &[web("custos_contas_modo_lado"), web("custos_contas_modo")], self.costs.compare_limit as usize, 2, false, String::new(),
+        let mode = pills("costs-compare-mode", &[web("custos_contas_modo_lado"), web("custos_contas_modo")], self.costs.compare_limit as usize, 2, String::new(),
             |this: &mut Hangar, n, _: &mut Window, cx| { this.costs.compare_limit = n == 1; cx.notify(); }, cx);
         let mode = popup::anchor(div().flex(), crate::tour::anchors::COSTS_LIMIT_COMPARE).child(mode);
         if self.costs.compare_limit {
-            return icon_card(IconName::ChartLine, web("lista_comparar"), Some(web("custos_contas_hint"))).child(mode).child(self.render_limit_compare(rate, cx));
+            return panel().gap(px(14.)).child(div().flex().flex_wrap().items_start().justify_between().gap(px(12.))
+                    .child(panel_head(web("lista_comparar"), Some(web("custos_contas_hint"))).min_w(px(240.))).child(mode))
+                .child(self.render_limit_compare(rate, cx));
         }
         let dim = self.compare_dim(report);
         let metric = self.costs.compare_metric;
-        let marked = self.costs.compared.clone();
         let base = filtered(&report.combos, &self.costs.filter.without(dim));
         let all = if d.has_combos { group(&base, dim) } else { report.list(dim).to_vec() };
-        let mut candidates: Vec<Bucket> = all.iter().take(8).cloned().collect();
-        candidates.extend(all.iter().skip(8).filter(|b| marked.contains(&b.key)).cloned());
-        let rest: Vec<Bucket> = all.iter().filter(|b| !candidates.iter().any(|c| c.key == b.key)).cloned().collect();
+        let marked = self.compared_keys(&all);
+        let rest: Vec<Bucket> = all.iter().filter(|b| !marked.contains(&b.key)).cloned().collect();
         let fmt = move |v: f64| if metric == Metric::Cost { money(v, rate) } else { tok(v) };
 
         let shown = Dim::shown(multi);
         let labels: Vec<String> = shown.iter().map(|d| d.name()).collect();
-        let dims = segments("costs-compare-dim", &labels, shown.iter().position(|x| *x == dim).unwrap_or(0), shown.len(), false, String::new(),
-            move |this: &mut Hangar, n, _: &mut Window, cx| { this.costs.compare_dim = Some(shown[n]); this.costs.compared.clear(); cx.notify(); }, cx);
-        let metrics = segments("costs-compare-metric", &[web("ctx_tokens"), web("custos_custo")], (metric == Metric::Cost) as usize, 2, false, String::new(),
+        let dims = pills("costs-compare-dim", &labels, shown.iter().position(|x| *x == dim).unwrap_or(0), shown.len(), String::new(),
+            move |this: &mut Hangar, n, _: &mut Window, cx| {
+                this.costs.compare_dim = Some(shown[n]);
+                this.costs.compared = None;
+                cx.notify();
+            }, cx);
+        let symbol = currency_value(1., rate).0.to_owned();
+        let metrics = pills("costs-compare-metric", &[web("ctx_tokens"), symbol], (metric == Metric::Cost) as usize, 2, String::new(),
             |this: &mut Hangar, n, _: &mut Window, cx| { this.costs.compare_metric = if n == 1 { Metric::Cost } else { Metric::Tokens }; cx.notify(); }, cx);
         let full = marked.len() >= COMPARE_MAX;
-        let chips = div().flex().flex_wrap().gap(px(6.)).children(candidates.iter().map(|b| {
-            let key = b.key.clone();
-            let on = marked.contains(&key);
-            Button::new(SharedString::from(format!("costs-cmp-{key}"))).outline().small().selected(on).disabled(!on && full)
-                .label(Self::name_of(report, dim, &key))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_compared(key.clone(), cx)))
-        }));
-        let mut body = icon_card(IconName::ChartLine, web("lista_comparar"), Some(web_with("custos_comparar_hint", &[("n", COMPARE_MAX.to_string())])))
-            .child(mode)
-            .child(div().flex().flex_wrap().items_center().gap(px(10.))
-                .child(div().text_size(px(12.5)).text_color(theme::muted()).child(web("custos_comparar_por"))).child(dims).child(metrics))
-            .child(chips);
-        if !rest.is_empty() {
+        let chips = marked.iter().map(|key| {
+            let (id, name, key, marked) = (format!("costs-cmp-{key}"), Self::name_of(report, dim, key), key.clone(), marked.clone());
+            chip(id, name, cx.listener(move |this, _, _, cx| this.toggle_compared(marked.clone(), key.clone(), cx)), cx)
+        }).collect::<Vec<_>>();
+        let add = (!rest.is_empty()).then(|| {
             let this = cx.entity().downgrade();
             let items: Vec<(String, String, String)> = rest.iter().map(|b| (b.key.clone(), Self::name_of(report, dim, &b.key),
                 if b.unknown() { "—".into() } else { money(b.cost, rate) })).collect();
-            body = body.child(Button::new("costs-cmp-add").ghost().small().disabled(full)
-                .label(format!("{} — {}", web("custos_adicionar"), web_with("custos_adicionar_fora", &[("n", rest.len().to_string())])))
+            let marked = marked.clone();
+            outline_pill("costs-cmp-add", None, web("custos_comparar_mais"), cx).disabled(full)
                 .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
                     let mut menu = sidebar::menu_style(menu).min_w(px(320.)).max_w(px(480.)).max_h(px(420.)).scrollable(true);
                     for (key, name, hint) in items.clone() {
-                        let this = this.clone();
+                        let (this, marked) = (this.clone(), marked.clone());
                         menu = menu.item(PopupMenuItem::element(move |_, _| div().w_full().flex().items_center().gap(px(12.))
                                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                                 .child(div().flex_shrink_0().text_color(theme::muted()).child(hint.clone())))
-                            .on_click(move |_, _, cx| { let _ = this.update(cx, |this, cx| this.toggle_compared(key.clone(), cx)); }));
+                            .on_click(move |_, _, cx| { let _ = this.update(cx, |this, cx| this.toggle_compared(marked.clone(), key.clone(), cx)); }));
                     }
                     menu
-                }));
-        }
+                })
+        });
+        let hint = web_with("custos_comparar_dica", &[("n", COMPARE_MAX.to_string())]);
+        let mut body = panel().gap(px(12.))
+            .child(div().flex().flex_wrap().items_start().justify_between().gap(px(12.))
+                .child(panel_head(web("lista_comparar"), Some(hint)).min_w(px(200.)))
+                .child(div().flex().flex_wrap().items_center().gap(px(8.)).child(dims).children(chips).children(add)))
+            .child(div().flex().flex_wrap().items_center().justify_between().gap(px(8.)).child(mode).child(metrics));
         if marked.len() < 2 {
             body = body.child(empty_state(web("custos_marque_duas")));
         } else {
-            let cards: Vec<Bucket> = if d.has_combos {
-                let groups = group(&base, dim);
-                marked.iter().map(|k| groups.iter().find(|b| &b.key == k).cloned().unwrap_or_else(|| Bucket::zero(k))).collect()
-            } else { marked.iter().map(|k| report.list(dim).iter().find(|b| &b.key == k).cloned().unwrap_or_else(|| Bucket::zero(k))).collect() };
-            let total: f64 = cards.iter().map(|b| b.value(metric)).sum();
+            let cards: Vec<Bucket> = marked.iter().map(|k| all.iter().find(|b| &b.key == k).cloned().unwrap_or_else(|| Bucket::zero(k))).collect();
             let days = if self.costs.period.days() > 0. { self.costs.period.days() } else { report.by_day.len().max(1) as f64 };
             let unknown_cost = |b: &Bucket| metric == Metric::Cost && b.unknown();
-            body = body.child(div().flex().flex_wrap().gap(px(10.)).children(cards.iter().enumerate().map(|(i, b)| {
-                div().flex_1().min_w(px(200.)).p(px(12.)).rounded(px(10.)).border_1().border_color(theme::border()).bg(theme::inset())
-                    .flex().flex_col().gap(px(3.))
-                    .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::muted())
-                        .child(swatch(chart(i + 1))).child(div().truncate().child(Self::name_of(report, dim, &b.key))))
-                    .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD)
-                        .child(if metric == Metric::Cost { if b.unknown() { "—".into() } else { money2(b.cost, rate) } } else { tok(b.raw()) }))
-                    .children([
-                        if metric == Metric::Cost { tok(b.raw()) } else if b.unknown() { "—".into() } else { money2(b.cost, rate) },
-                        self.sessions_text(d.has_combos, b),
-                        if unknown_cost(b) { "—".into() } else { web_with("custos_do_comparado", &[("pct", pct(b.value(metric), total))]) },
-                        format!("{}{}", if unknown_cost(b) { "—".into() } else { fmt(b.value(metric) / days) }, web("custos_por_dia")),
-                    ].map(|t| div().text_size(px(12.)).text_color(theme::muted()).child(t)))
-            })));
-            let readable: Vec<&Bucket> = cards.iter().filter(|b| !unknown_cost(b)).collect();
-            if readable.len() >= 2 {
-                let mut sorted = readable.clone();
-                sorted.sort_by(|a, b| b.value(metric).total_cmp(&a.value(metric)));
-                let (big, small) = (sorted[0], sorted[sorted.len() - 1]);
-                if big.value(metric) > 0. {
-                    body = body.child(hint_text(web_with("custos_leitura", &[("menor", Self::name_of(report, dim, &small.key)), ("vMenor", fmt(small.value(metric))),
-                        ("pct", pct(small.value(metric), big.value(metric))), ("maior", Self::name_of(report, dim, &big.key)), ("vMaior", fmt(big.value(metric)))])));
+            let big = cards.iter().filter(|b| !unknown_cost(b)).max_by(|a, b| a.value(metric).total_cmp(&b.value(metric))).cloned();
+            let motion = self.costs_motion(cx);
+            body = body.child(div().flex().flex_wrap().gap(px(12.)).children(cards.iter().enumerate().map(|(i, b)| {
+                let share = big.as_ref().filter(|g| g.value(metric) > 0. && !unknown_cost(b)).map(|g| b.value(metric) / g.value(metric));
+                let mut sub = vec![self.sessions_text(d.has_combos, b)];
+                if !unknown_cost(b) { sub.push(format!("{}{}", fmt(b.value(metric) / days), web("custos_por_dia"))); }
+                sub.push(if metric == Metric::Cost { format!("{} {}", tok(b.raw()), web("ctx_tokens")) } else if b.unknown() { "—".into() } else { money2(b.cost, rate) });
+                if let (Some(share), Some(g)) = (share, big.as_ref().filter(|g| g.key != b.key)) {
+                    sub.push(web_with("custos_comparar_do", &[("pct", format!("{}%", dec(share * 100., 0))), ("nome", Self::name_of(report, dim, &g.key))]));
                 }
-            }
+                div().flex_1().min_w(px(220.)).p(px(16.)).rounded(px(8.)).bg(theme::raised()).flex().flex_col()
+                    .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::muted())
+                        .child(swatch(tint(i + 1))).child(div().truncate().child(Self::name_of(report, dim, &b.key))))
+                    .child(div().my(px(4.)).text_size(px(24.)).line_height(px(34.))
+                        .child(if metric == Metric::Cost { if b.unknown() { "—".into() } else { money2(b.cost, rate) } } else { tok(b.raw()) }))
+                    .child(hint_text(sub.join(" · ")))
+                    .child(div().pt(px(10.)).child(fill_bar(format!("costs-cmp-bar-{}-{}", dim.id(), b.key), 8., share.unwrap_or(0.) as f32, tint(i + 1), motion)))
+            })));
             if !d.has_combos { body = body.child(hint_text(web("custos_sem_detalhamento"))); }
             else {
                 let weekly = matches!(self.costs.period, Period::Quarter | Period::All);
                 let keys: Vec<String> = marked.iter().filter(|k| metric == Metric::Tokens || !cards.iter().find(|b| &b.key == *k).is_some_and(|b| b.unknown())).cloned().collect();
                 let points = compare_series(&base, dim, &keys, metric, weekly);
                 if !points.is_empty() {
-                    let colors: Vec<Hsla> = keys.iter().map(|k| chart(marked.iter().position(|m| m == k).unwrap_or(0) + 1)).collect();
+                    let colors: Vec<Hsla> = keys.iter().map(|k| tint(marked.iter().position(|m| m == k).unwrap_or(0) + 1)).collect();
                     body = body.child(line_chart(points, colors, fmt)).child(hint_text(web(if weekly { "custos_ponto_semana" } else { "custos_ponto_dia" })));
                 }
             }
@@ -2238,18 +2276,23 @@ impl Hangar {
         body
     }
 
-    fn toggle_compared(&mut self, key: String, cx: &mut Context<Self>) {
-        let list = &mut self.costs.compared;
+    /// `shown` é o que a tela mostrava: a primeira mexida parte dos dois que ela abriu sozinha.
+    fn toggle_compared(&mut self, shown: Vec<String>, key: String, cx: &mut Context<Self>) {
+        let mut list = shown;
         if let Some(at) = list.iter().position(|k| *k == key) { list.remove(at); } else if list.len() < COMPARE_MAX { list.push(key); }
+        self.costs.compared = Some(list);
         cx.notify();
     }
 
     fn render_method(&self, report: &Report, d: &Derived, rate: Option<f64>, cx: &mut Context<Self>) -> Div {
-        let open = self.costs.method_open;
-        let toggle = Button::new("costs-method").ghost().small().icon(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-            .label(web("custos_como_calculamos"))
-            .on_click(cx.listener(|this, _, _, cx| { this.costs.method_open = !this.costs.method_open; cx.notify(); }));
-        let mut body = card_plain().child(div().flex().child(toggle));
+        let open = !self.costs.method_closed;
+        let toggle = Button::new("costs-method").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
+                .hover(transparent_black()).active(transparent_black()))
+            .w_full().h_auto().p(px(0.)).accessibility_label(web("custos_como_calculamos"))
+            .child(div().w_full().flex().items_center().justify_between().child(panel_title(web("custos_como_calculamos")))
+                .child(chrome::small_icon(if open { IconName::ChevronUp } else { IconName::ChevronDown }, 16., theme::muted())))
+            .on_click(cx.listener(|this, _, _, cx| { this.costs.method_closed = !this.costs.method_closed; cx.notify(); }));
+        let mut body = panel().gap(px(6.)).child(toggle);
         if !open { return body; }
         let equivalent = if d.filtering && (!d.has_combos || d.unknown || d.empty_cut) { "—".into() } else { tok(d.equivalent) };
         let mut notes = vec![web("custos_metodo_codex"), web("custos_metodo_standard"),
@@ -2270,7 +2313,10 @@ impl Hangar {
             notes.push(format!("{} {} {}", unknown.len(), web(if unknown.len() == 1 { "custos_modelo_sem_tarifa" } else { "custos_modelos_sem_tarifa" }),
                 web_with("custos_aparecem_traco", &[("lista", unknown.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))])));
         }
-        for note in notes { body = body.child(hint_text(note)); }
+        for note in notes {
+            body = body.child(div().flex().gap(px(8.)).text_size(px(13.)).text_color(theme::body_text())
+                .child(div().flex_shrink_0().text_color(theme::muted()).child("•")).child(div().flex_1().min_w_0().whitespace_normal().child(note)));
+        }
         body
     }
 }
@@ -2374,26 +2420,9 @@ pub(super) fn error_state(error: String, retry: impl Fn(&ClickEvent, &mut Window
         .child(Button::new("costs-retry").outline().small().label(web("config_server_tentar_de_novo")).on_click(retry))
 }
 
-/// Célula de número: ícone na cor do que mede, rótulo, valor e uma linha de apoio; devolve também o texto do balão.
-fn kpi(icon: IconName, color: Hsla, label: String, value: String, foot: String, tip: String) -> (Div, String) {
-    let dash = value == "—";
-    let tip = [foot.clone(), tip].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
-    let body = div().flex_1().min_w_0().px(px(12.)).py(px(12.)).flex().flex_col().gap(px(3.)).hover(|s| s.bg(theme::hover()))
-        .child(div().flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme::muted())
-            .child(chrome::small_icon(icon, 13., color)).child(div().truncate().child(label)))
-        .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(if dash { theme::muted() } else { theme::text() }).child(value))
-        .child(div().text_size(px(12.)).text_color(theme::muted()).truncate().child(foot));
-    (body, tip)
-}
-
 /// Servidor antigo não manda o custo por tipo da sessão: fica só o volume.
 fn with_cost(text: String, cost: Option<f64>, rate: Option<f64>) -> String {
     match cost { Some(cost) => format!("{text} · {}", money2(cost, rate)), None => text }
-}
-
-/// Rótulo de seção pequeno com ícone, o do topo dos cartões grandes.
-fn section_label(icon: IconName, text: String) -> Div {
-    div().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::muted()).child(chrome::small_icon(icon, 14., theme::muted())).child(text)
 }
 
 /// O `card` com ícone ao lado do título.
@@ -2413,21 +2442,25 @@ pub(super) fn stack_bar(parts: Vec<(f64, Hsla)>) -> Div {
         .children(parts.into_iter().filter(|p| p.0 > 0. && total > 0.).map(|(v, c)| div().h_full().bg(c).flex_basis(px(0.)).flex_grow(v as f32)))
 }
 
-/// Linha de tabela de texto: a primeira coluna estica, as outras têm largura fixa e alinham à direita.
-fn table_row(cells: Vec<(String, Option<f32>)>, header: bool) -> Div {
-    div().flex().items_center().px(px(8.)).py(px(6.)).text_size(px(if header { 11.5 } else { 13. }))
-        .when(header, |el| el.text_color(theme::faint()).font_weight(FontWeight::MEDIUM).border_b_1().border_color(theme::border()))
-        .children(cells.into_iter().map(|(text, width)| match width {
-            None => div().flex_1().min_w_0().truncate().child(text),
-            Some(w) => div().w(px(w)).flex_shrink_0().flex().justify_end().child(text),
-        }))
+/// As colunas de uma linha de "Quem gastou": posição, nome com o apoio embaixo, a barra e o valor; o fim fica livre para o X.
+fn rank_cells(n: usize, name: String, sub: Option<String>, bar: AnyElement, value: String) -> Div {
+    div().w_full().flex().items_center().gap(px(12.))
+        .child(div().w(px(28.)).flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child(n.to_string()))
+        .child(div().flex_1().min_w_0().flex().flex_col().items_start()
+            .child(div().w_full().truncate().text_left().text_size(px(14.)).child(name))
+            .children(sub.map(|s| div().w_full().truncate().text_left().text_size(px(12.)).text_color(theme::muted()).child(s))))
+        .child(bar)
+        .child(div().w(px(110.)).flex_shrink_0().flex().justify_end().text_size(px(14.)).whitespace_nowrap().child(value))
+        .child(div().w(px(28.)).flex_shrink_0())
 }
 
-fn table_row_el(first: Div, cells: Vec<(String, f32, bool)>) -> Div {
-    div().flex().items_center().px(px(8.)).py(px(6.)).text_size(px(13.)).border_t_1().border_color(theme::border())
-        .child(first.flex_1().min_w_0().overflow_hidden().pr(px(8.)))
-        .children(cells.into_iter().map(|(text, w, dim)| div().w(px(w)).flex_shrink_0().flex().justify_end()
-            .text_color(if dim { theme::muted() } else { theme::text() }).child(text)))
+/// A barra fina do ranking: o tamanho é a fatia do maior e as cores, os tipos de token.
+fn rank_bar(id: String, parts: Vec<(f64, Hsla)>, share: f64, motion: Option<u64>) -> AnyElement {
+    let share = share.clamp(0.015, 1.) as f32;
+    week::animated(div().w(px(160.)).h(px(6.)).flex_shrink_0().rounded_full().bg(track()), id, motion, 600, move |t| {
+        div().h_full().w(relative(share * t)).flex().rounded_full().overflow_hidden()
+            .children(parts.iter().filter(|p| p.0 > 0.).map(|(v, c)| div().h_full().bg(*c).flex_basis(px(0.)).flex_grow(*v as f32)))
+    })
 }
 
 #[cfg(test)]

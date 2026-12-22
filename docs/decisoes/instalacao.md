@@ -156,12 +156,18 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   sistema só sobe com os dois artefatos dele (`server-<sistema>` e `testes-ok-<sistema>`). Na main e no
   canal, o push novo cancela os jobs de teste e de build do run anterior; o `publish` (Server e Native)
   tem grupo próprio sem cancelamento e nunca é cortado no meio do upload. Cache só a main grava, e quem
-  grava apaga as cópias antigas do mesmo prefixo. O LTO completo do `dist` fica. Evidência em
-  [CI paralelo e cancelamento](#ci-testes-em-paralelo-e-cancelamento-do-run-substituído-19102026).
+  grava apaga as cópias antigas do mesmo prefixo. O `dist` do servidor usa LTO completo; o do app nativo, LTO leve (`thin`, 4 unidades de
+  código). Evidência em
+  [CI paralelo e cancelamento](#ci-testes-em-paralelo-e-cancelamento-do-run-substituído-19102026) e
+  [LTO leve no app nativo](#lto-leve-no-app-nativo-22122026).
 - **Cada sistema do servidor tem o próprio run no CI, e nenhum espera o outro.** O `server.yml` compila só o
   Linux e o `server-windows.yml`, com os mesmos gatilhos, só o Windows; o Package escuta os dois e confere cada
   sistema no workflow dele. Num run só, o `publish` e o Package do Linux esperavam os testes do Windows.
   [Medição](#servidor-linux-e-windows-em-runs-separados-25112026).
+- **`tmux` do Mac Intel compilado no CI, sem Homebrew (22/12/2026).** O Homebrew não publica mais pacote pronto para
+  Intel, e o `brew install tmux` compilava também cmake e openssl: de 29 a 40 min por rodada, e o job estourava os 90 min.
+  O `server-jobs.yml` compila só libevent, jemalloc e tmux, com versão e sha256 fixos, em 3 min 30 s (run 51098991409). O
+  Mac Apple Silicon segue no `brew`.
 - **macOS no CI roda à parte e nada espera por ele.** O `native.yml` compila só Linux e Windows (o servidor,
   como dito acima); os jobs estão em `server-jobs.yml` e `native-build.yml` (`workflow_call`). O `server-macos.yml`
   e o `native-macos.yml` disparam por `workflow_run` quando o Server ou o Native da main ou do `beta`
@@ -325,7 +331,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   (`<trava>.server`): a biblioteca normal e a de teste nunca compilam juntas. Subagente só confere
   (`cargo-pinned check -p <crate>`): na worktree dele, build ou teste do servidor recompila o workspace
   inteiro e segura a fila. Na sessão principal, os testes dos arquivos mexidos rodam uma vez, antes do push; o build, com pedido do dono
-  ([motivo](#build-e-teste-na-máquina-do-dono-21122026)). Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
+  ([motivo](#build-e-teste-na-máquina-do-dono-21122026)). Em sessão de agente, o próprio `cargo-pinned` recusa o segundo
+  `check` do `hangar-server` da mesma entrega e o `check` dele com os testes; repete se falhou ou depois do push, e
+  `HANGAR_CHECK_AUTORIZADO=<motivo>` libera, só com pedido do dono. Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
   de folga (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos. O `MemoryHigh` fica num
   escopo do systemd do usuário igual ao livre menos a folga (mínimo 4 GB), preso à unidade de quem chamou (`BindsTo`) para
   não sobreviver a ela segurando a trava. Escopo que não abre compila de novo sem teto.
@@ -587,6 +595,11 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   cada mudança, e isso continua fora: antes do push, teste só para reproduzir defeito relatado ou a pedido. Suíte
   inteira, de crate ou de pacote, `scripts/verificar-local`, build e subir servidor ou app seguem no CI ou com pedido,
   que vale para aquele turno; o agente não oferece compilar.
+- **O check do servidor ganhou trava (22/12/2026).** A regra "uma vez, no fim" só estava escrita: uma sessão fez 14
+  checks numa manhã, 8 com o `hangar-server`, e com `--tests`, que compila o servidor duas vezes. A trava fica no
+  `cargo-pinned`, e não no hook de um agente, para valer em qualquer agente e na máquina de quem mais trabalha no
+  projeto. Entrega é o que há entre dois pushes da branch: o registro guarda a branch e o commit dela no `origin`. O
+  terminal de uma pessoa não é limitado, nem o teste filtrado. O `cargo` chamado direto escapa.
 - **O que fica descoberto.** O CI do PR não roda Rust nem PowerShell no Windows (só no push da `main` e da `beta`)
   nem os `scripts/test-*` que só o `verificar-local` chama. O autor escreve isso no PR quando o diff toca neles.
 
@@ -1921,6 +1934,24 @@ está no CI) não exercitam a atualização nem a criação de sessão.
   `hangar-api` e `hangar-workspace`, mas o desktop também depende de `hangar-local-server` e
   `hangar-video`: mudança neles não rodava o `Native`. O `gate-areas.py` segue os `path` dos
   `Cargo.toml` (inclusive os `workspace = true`), e o filtro do `native.yml` ganhou os dois.
+
+## LTO leve no app nativo (22/12/2026)
+
+O build publicado do app levava quase todo o tempo no LTO completo com uma unidade de código: na `main`, com 99% de
+acerto no sccache, o cargo ainda gastava 24 min 52 s no Linux e 36 min 33 s no Windows (run 51064388131). O
+`release` sem LTO, com o cache das dependências, gastava 9 min 05 s e 11 min 08 s (run 51021966904). Medido na branch
+`ci/measure-thin-lto` (run 51088315714), uma rodada por sistema e quase sem acerto de cache:
+
+| | LTO completo, 1 unidade | LTO `thin`, 4 unidades |
+|---|---|---|
+| Cargo no Linux | 24 min 52 s | 14 min 28 s |
+| Cargo no Windows | 36 min 33 s | 19 min 50 s |
+| Binário no Linux | 186 MB | 208 MB |
+| Binário no Windows | 220 MB | 232 MB |
+
+O dono aceitou o binário maior em troca do tempo, revendo para o app a escolha de 19/10. Não medido: a fluidez do app e
+o macOS, que não teve runner. O servidor fica com o LTO completo: no Windows o `thin` levou 45 min 51 s, dentro da faixa
+do completo.
 
 ## Servidor Linux e Windows em runs separados (25/11/2026)
 
