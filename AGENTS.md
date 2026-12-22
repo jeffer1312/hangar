@@ -68,6 +68,10 @@ npm --prefix frontend run check            # svelte-check + tsc — THIS is the 
 npm run check:app                          # Expo; core ou messages/: `npm run check` na raiz, que cobre os três
 scripts/check-pr-locally --body-file <f>   # antes do gh pr create: as travas de diff do portão e a descrição (--pr N lê pelo gh)
 
+# Testes: uma vez, antes do push, só os dos arquivos mexidos (regra abaixo)
+scripts/cargo-pinned test -p <crate> -- <filtro> # compila na trava e roda os testes depois de soltá-la, cada executável com prazo HANGAR_TEST_TIMEOUT (padrão 20m)
+(cd frontend && npx vitest run src/x.test.ts src/y.test.ts)
+
 # Só com pedido do dono (regra abaixo)
 # Server — binds http://127.0.0.1:8765 (set CP_LAN_BIND_IP to a LAN IP for phone access)
 CP_AUTH_TOKEN=$(openssl rand -hex 24) CP_LAN_BIND_IP=127.0.0.1 ./scripts/hangar-server-command
@@ -75,7 +79,6 @@ npm --prefix frontend run dev              # Vite dev server
 npm --prefix frontend run build            # production build — does NOT typecheck
 node --test scripts/test-omp-extensions.mjs # provas das extensões OMP em Node (sem Python)
 scripts/cargo-pinned build -p hangar-server   # um build por vez na máquina, jobs pela memória livre com o hangar_server em fila, cache entre worktrees; fixa o binário em crates/target da worktree
-scripts/cargo-pinned test -p <crate> -- <filtro> # compila na trava e roda os testes depois de soltá-la, cada executável com prazo HANGAR_TEST_TIMEOUT (padrão 20m)
 scripts/verificar-local                    # só o ligado aos arquivos mudados; --completo: o que o CI rodaria (Linux + VM Windows)
 scripts/verificar-local --passos rust      # repete só um passo (o que já passou nesta árvore fica gravado)
 ./scripts/test-wrappers.sh                 # claude-engine (bash/zsh/fish) against a fake `claude`, no tmux
@@ -83,15 +86,13 @@ scripts/verificar-local --passos rust      # repete só um passo (o que já pass
 node scripts/test-pi-hangar-state.mjs          # hangar-state.ts: fork de subagente do Pi não rouba o pane
 ```
 
-**Na máquina do dono, compilar, testar e subir servidor ou app só com pedido dele na mensagem do turno**
-([motivo](docs/decisoes/instalacao.md#build-e-teste-na-máquina-do-dono-só-com-pedido-21122026)). Sem pedido, só a
-conferência acima; subagente nunca compila nem testa. Etapa de outra regra ou skill que compile ou abra o app
+**Na máquina do dono, os testes rodam uma vez, antes do push, num comando só: os dos arquivos que a entrega mexeu**
+([motivo](docs/decisoes/instalacao.md#build-e-teste-na-máquina-do-dono-21122026)). Falhou → corrija e repita só o que
+falhou. Antes disso, teste só para reproduzir defeito relatado ou a pedido. Suíte inteira, de crate ou de pacote,
+`scripts/verificar-local`, build e subir servidor ou app: só com pedido dele na mensagem do turno; subagente nunca compila nem testa. Etapa de outra regra ou skill que compile ou abra o app
 (novidade, galeria, atualização real) continua devida, mas espera o pedido. O PR diz o que ficou sem prova,
 inclusive o que o CI dele não roda: Rust e PowerShell no Windows e os `scripts/test-*` fora dos workflows.
-Pedido ver funcionando: a prova é o uso real (abrir a tela, clicar, rodar o fluxo). Pedido o focado: num comando
-só, os testes dos arquivos tocados (`cd frontend && npx vitest run src/x.test.ts src/y.test.ts`,
-`scripts/cargo-pinned test -p hangar-server --test it -- <filtro>`); falhou → repita só o que falhou.
-Pedido o completo: `npm run check` na raiz e `vitest` inteiro. **Quem trava o PR é o CI, não a
+Pedido ver funcionando: a prova é o uso real (abrir a tela, clicar, rodar o fluxo). Pedido o completo: `npm run check` na raiz e `vitest` inteiro. **Quem trava o PR é o CI, não a
 máquina**: o check `merge-gate` (`.github/workflows/gate.yml`) barra regra descumprida
 (`scripts/check-*` e os testes de `scripts/rule-tests.py`), PR sem `## Revisão local` na descrição e o
 que não compila ou quebra teste do que o PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`), o desktop inteiro e os

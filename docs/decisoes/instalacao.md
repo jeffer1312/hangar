@@ -322,8 +322,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   até o número de núcleos, e o wrapper põe o `rustc` do `hangar_server` numa segunda trava
   (`<trava>.server`): a biblioteca normal e a de teste nunca compilam juntas. Subagente só confere
   (`cargo-pinned check -p <crate>`): na worktree dele, build ou teste do servidor recompila o workspace
-  inteiro e segura a fila. Build e teste do servidor só rodam com pedido do dono, na sessão principal, uma vez
-  ([motivo](#build-e-teste-na-máquina-do-dono-só-com-pedido-21122026)). Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
+  inteiro e segura a fila. Na sessão principal, os testes dos arquivos mexidos rodam uma vez, antes do push; o build, com pedido do dono
+  ([motivo](#build-e-teste-na-máquina-do-dono-21122026)). Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
   de folga (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos. O `MemoryHigh` fica num
   escopo do systemd do usuário igual ao livre menos a folga (mínimo 4 GB), preso à unidade de quem chamou (`BindsTo`) para
   não sobreviver a ela segurando a trava. Escopo que não abre compila de novo sem teto.
@@ -564,15 +564,20 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   pelo `current/scripts/hangar-codex-tui`, e não pelo nome no PATH. Ver
   [a entrada](#links-que-voltaram-ao-checkout-depois-da-migração-31102026).
 
-## Build e teste na máquina do dono só com pedido (21/12/2026)
+## Build e teste na máquina do dono (21/12/2026)
 
 - **O caso.** Os agentes compilavam e testavam o `hangar-server` a cada etapa, também em subagente, e seguravam
   a fila única da máquina enquanto as outras sessões esperavam. O dono pediu mais de uma vez para parar.
 - **Por que continuava.** O `AGENTS.md` proibia o teste sem pedido, mas trazia `cargo-pinned build -p hangar-server`
   como comando do dia a dia, punha o `check` entre o proibido e dizia que a verificação da tarefa era o uso real,
   que obriga a compilar. Cada agente seguia um trecho.
-- **A regra.** Sem pedido na mensagem do turno, só o `check` do que mudou, uma vez, no fim. Build e testes são do
-  CI do PR. O pedido vale para aquele turno, e o agente não oferece compilar.
+- **A regra de 21/12.** Sem pedido na mensagem do turno, só o `check` do que mudou, uma vez, no fim. Build e testes
+  ficavam com o CI do PR.
+- **Testes focados sem pedido (22/12/2026, pedido do Waldir).** Os testes dos arquivos que a entrega mexeu rodam uma
+  vez, antes do push, num comando só; o que falhar se corrige e só ele se repete. O que prendia a fila era repetir a
+  cada mudança, e isso continua fora: antes do push, teste só para reproduzir defeito relatado ou a pedido. Suíte
+  inteira, de crate ou de pacote, `scripts/verificar-local`, build e subir servidor ou app seguem no CI ou com pedido,
+  que vale para aquele turno; o agente não oferece compilar.
 - **O que fica descoberto.** O CI do PR não roda Rust nem PowerShell no Windows (só no push da `main` e da `beta`)
   nem os `scripts/test-*` que só o `verificar-local` chama. O autor escreve isso no PR quando o diff toca neles.
 
