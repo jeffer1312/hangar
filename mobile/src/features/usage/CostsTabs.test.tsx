@@ -89,7 +89,7 @@ const render = (...tabs: React.ComponentType[]) => act(async () => root.render(R
 const click = async (label: string) => {
   const find = () => [...node.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label || b.getAttribute('aria-label')?.startsWith(`${label}: `) || b.textContent === label || /^\d{4}-\d{2}-\d{2}$/.test(label) && b.textContent?.startsWith(`${label}: `));
   // Os nomes das dimensões também rotulam os seletores dos gráficos: abre o filtro antes de procurar.
-  const filterLabel = [m.custos_dim_provedor(), m.custos_dim_fonte(), m.custos_dim_projeto(), m.custos_dim_modelo(), m.custos_dim_maquina(), m.custos_servidores_relatorio(), m.custos_limpar_filtros(), m.custos_so_subagente(), m.custos_so_conversa()].includes(label);
+  const filterLabel = [m.custos_dim_provedor(), m.custos_dim_fonte(), m.custos_dim_projeto(), m.custos_dim_modelo(), m.custos_dim_maquina(), m.custos_servidores_relatorio(), m.custos_limpar_filtros(), m.custos_so_subagente(), m.custos_so_conversa()].some((value) => value === label);
   const filtersOpen = () => node.querySelector(`button[aria-label="${m.custos_servidores_relatorio()}"]`);
   if (!node.querySelector('aside')) {
     if (filterLabel && !filtersOpen()) await click(m.custos_filtros());
