@@ -1,0 +1,418 @@
+//! "Esta semana ×": a conta no mesmo ponto da semana contra uma das quatro anteriores ou a média delas, em % do limite,
+//! tokens novos ou dinheiro. Responde se o gasto mudou ou se foi o limite que rendeu menos.
+use super::*;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Unit { #[default] Pct, Tokens, Money }
+
+/// Uma semana até o mesmo ponto: a % (só com leitura guardada) e o uso somado entre as máquinas.
+#[derive(Clone, Debug, Default)]
+struct Point { pct: Option<f64>, fresh: f64, cost: f64, sessions: f64, subagents: f64, start: f64, end: f64, curve: Vec<(f64, f64)> }
+
+impl Point {
+    fn of(w: &Value, pct: Option<f64>, curve: Vec<(f64, f64)>) -> Self {
+        let u = &w["uso"];
+        let f = |k: &str| u[k].as_f64().unwrap_or(0.);
+        Point { pct, fresh: f("input") + f("cache_write") + f("output"),
+            cost: f("cost_input") + f("cost_output") + f("cost_cache_write") + f("cost_cache_read"),
+            sessions: f("sessions"), subagents: f("subagents"),
+            start: w["inicio_ts"].as_f64().unwrap_or(0.), end: w["ate_ts"].as_f64().unwrap_or(0.), curve }
+    }
+    fn value(&self, unit: Unit) -> Option<f64> {
+        match unit { Unit::Pct => self.pct, Unit::Tokens => Some(self.fresh), Unit::Money => Some(self.cost) }
+    }
+    /// Tokens novos por 1% do limite: o quanto a cota rendeu.
+    fn yield_per_pct(&self) -> Option<f64> { self.pct.filter(|p| *p >= 1.).map(|p| self.fresh / p) }
+}
+
+fn curve(v: &Value) -> Vec<(f64, f64)> {
+    v.as_array().into_iter().flatten().filter_map(|p| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?))).collect()
+}
+
+fn weeks(a: &Value) -> Vec<Point> {
+    a["comparar"]["semanas"].as_array().into_iter().flatten().map(|w| Point::of(w, w["pct"].as_f64(), curve(&w["history"]))).collect()
+}
+
+fn current(a: &Value, now: f64) -> Point {
+    let start = a["inicio_ts"].as_f64().unwrap_or(0.);
+    let pct = a["pct"].as_f64().unwrap_or(0.);
+    let read = a["lido_ts"].as_f64().filter(|t| *t > 0.).unwrap_or(now);
+    let mut points: Vec<(f64, f64)> = curve(&a["history"]).into_iter().filter(|p| p.0 >= start && p.0 < read).collect();
+    points.push((read, pct));
+    let mut out = Point::of(&json!({"uso": a["comparar"]["atual"], "inicio_ts": start, "ate_ts": now}), Some(pct), points);
+    out.end = now;
+    out
+}
+
+/// A média das semanas que existem; a % só das que têm leitura.
+fn average(list: &[Point]) -> Option<Point> {
+    if list.len() < 2 { return None; }
+    let n = list.len() as f64;
+    let pcts: Vec<f64> = list.iter().filter_map(|p| p.pct).collect();
+    Some(Point { pct: (!pcts.is_empty()).then(|| pcts.iter().sum::<f64>() / pcts.len() as f64),
+        fresh: list.iter().map(|p| p.fresh).sum::<f64>() / n, cost: list.iter().map(|p| p.cost).sum::<f64>() / n,
+        sessions: list.iter().map(|p| p.sessions).sum::<f64>() / n, subagents: list.iter().map(|p| p.subagents).sum::<f64>() / n,
+        start: list[0].start, end: list[0].end, curve: Vec::new() })
+}
+
+/// A % na reta entre as leituras vizinhas; antes da primeira, a partir do zero da renovação.
+fn pct_at(points: &[(f64, f64)], start: f64, ts: f64) -> Option<f64> {
+    let next = points.iter().position(|p| p.0 >= ts)?;
+    let (t1, p1) = points[next];
+    let (t0, p0) = if next == 0 { (start, 0.) } else { points[next - 1] };
+    Some(if t1 > t0 { p0 + (p1 - p0) * (ts - t0) / (t1 - t0) } else { p1 })
+}
+
+/// A semana comparada dentro de uma frase: "na semana passada", "há 2 semanas".
+fn pick_phrase(pick: usize, count: usize) -> String {
+    match pick {
+        0 => web("custos_semana_frase_passada"),
+        n if n < count => web_with("custos_semana_frase_ha", &[("n", (n + 1).to_string())]),
+        _ => web_with("custos_semana_frase_media", &[("n", count.to_string())]),
+    }
+}
+
+fn pick_label(pick: usize, count: usize) -> String {
+    match pick {
+        0 => web("custos_semana_passada"),
+        n if n < count => web_with("custos_semana_ha", &[("n", (n + 1).to_string())]),
+        _ => web_with("custos_semana_media", &[("n", count.to_string())]),
+    }
+}
+
+/// Variação relativa em "+5%", ou nada quando a base é zero.
+fn change(now: f64, before: f64) -> Option<f64> { (before > 0.).then(|| (now - before) / before * 100.) }
+
+fn signed(n: f64) -> String { format!("{}{}", if n >= 0.5 { "+" } else if n <= -0.5 { "-" } else { "" }, dec(n.abs(), 0)) }
+
+impl Hangar {
+    /// A conta comparada: a da renovação aberta, a escolhida no cartão ou a primeira que o servidor mandou com histórico.
+    fn compared_account<'a>(&self, accounts: &'a [Value]) -> Option<&'a Value> {
+        let renewal = self.costs.renewal.as_ref().filter(|_| self.costs.period == Period::Renewal).map(|r| r.identity.as_str());
+        let chosen = renewal.or(self.costs.wk_account.as_deref());
+        chosen.and_then(|id| accounts.iter().find(|a| a["id"].as_str() == Some(id)))
+            .or_else(|| accounts.iter().find(|a| a["comparar"].is_object()))
+    }
+
+    /// A variação de pontos da % para o menu lateral, contra a semana escolhida.
+    pub(super) fn week_compare_hint(&self) -> Option<(String, Hsla)> {
+        let value = self.costs.week.as_ref()?.as_ref().ok()?;
+        let a = self.compared_account(value["contas"].as_array()?)?;
+        let list = weeks(a);
+        let other = list.get(self.costs.wk_pick).cloned().or_else(|| average(&list))?;
+        let now = chrono::Utc::now().timestamp() as f64;
+        let cur = current(a, now);
+        let (delta, unit) = match (cur.pct, other.pct) {
+            (Some(c), Some(o)) => (c - o, web("custos_semana_pts_curto")),
+            _ => (change(cur.fresh, other.fresh)?, "%".to_owned()),
+        };
+        let color = if delta > 0.5 { theme::danger() } else if delta < -0.5 { theme::success() } else { theme::muted() };
+        Some((format!("{}{}", signed(delta), if unit == "%" { unit } else { format!(" {unit}") }), color))
+    }
+
+    pub(super) fn render_week_compare(&self, rate: Option<f64>, cx: &mut Context<Self>) -> Div {
+        let card = || icon_card(IconName::TrendingUp, web("custos_semana_titulo"), None);
+        let value = match &self.costs.week {
+            None => return card().child(hint_text(web("custos_limite_carregando"))),
+            Some(Err(error)) => return card().child(empty_state(error.clone())),
+            Some(Ok(value)) => value,
+        };
+        if value.get("aquecendo") == Some(&Value::Bool(true)) { return card().child(hint_text(web("custos_limite_aquecendo"))); }
+        let accounts = value["contas"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let Some(a) = self.compared_account(accounts) else { return card().child(empty_state(web("custos_limite_vazio"))) };
+        let list = weeks(a);
+        if list.is_empty() { return card().child(hint_text(web("custos_semana_sem_servidor"))); }
+        let now = chrono::Utc::now().timestamp() as f64;
+        let cur = current(a, now);
+        let count = list.len();
+        let pick = self.costs.wk_pick.min(if count >= 2 { count } else { count - 1 });
+        let other = list.get(pick).cloned().or_else(|| average(&list)).unwrap_or_default();
+        let label = pick_label(pick, count);
+        let unit = self.costs.wk_unit;
+        let reset = a["reset_ts"].as_f64().unwrap_or(cur.start + WEEK);
+
+        let this = cx.entity().downgrade();
+        let options: Vec<(usize, String, String)> = (0..count + usize::from(count >= 2)).map(|i| {
+            let p = list.get(i).cloned().or_else(|| average(&list)).unwrap_or_default();
+            let pct = p.pct.map_or_else(|| web("custos_semana_sem_pct"), |v| format!("{}%", dec(v, 0)));
+            (i, pick_label(i, count), format!("{pct} · {} · {}", tok(p.fresh), money(p.cost, rate)))
+        }).collect();
+        let week_menu = Button::new("costs-wk-pick").outline().small()
+            .child(div().flex().items_center().gap(px(6.)).child(label.clone()).child(chrome::small_icon(IconName::ChevronDown, 14., theme::muted())))
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                let mut menu = sidebar::menu_style(menu).min_w(px(380.));
+                for (i, name, hint) in options.clone() {
+                    let this = this.clone();
+                    menu = menu.item(PopupMenuItem::element(move |_, _| div().w_full().flex().items_center().gap(px(16.))
+                            .child(div().flex_1().whitespace_nowrap().child(name.clone()))
+                            .child(div().flex_shrink_0().whitespace_nowrap().text_color(theme::muted()).child(hint.clone())))
+                        .checked(i == pick)
+                        .on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                            let _ = this.update(cx, |this, cx| { this.costs.wk_pick = i; this.costs.wk_hover = None; cx.notify(); });
+                        }));
+                }
+                menu
+            });
+        let renewal_open = self.costs.period == Period::Renewal;
+        let with_history: Vec<(String, String)> = accounts.iter().filter(|x| x["comparar"].is_object())
+            .map(|x| (x["id"].as_str().unwrap_or_default().to_owned(), x["label"].as_str().unwrap_or_default().to_owned())).collect();
+        let account_menu = (!renewal_open && with_history.len() > 1).then(|| {
+            let this = cx.entity().downgrade();
+            let on = a["id"].as_str().unwrap_or_default().to_owned();
+            Button::new("costs-wk-account").ghost().small()
+                .child(div().flex().items_center().gap(px(6.)).child(a["label"].as_str().unwrap_or_default().to_owned())
+                    .child(chrome::small_icon(IconName::ChevronDown, 14., theme::muted())))
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                    let mut menu = sidebar::menu_style(menu).min_w(px(240.));
+                    for (id, name) in with_history.clone() {
+                        let this = this.clone();
+                        let checked = id == on;
+                        menu = menu.item(PopupMenuItem::new(name).checked(checked).on_click(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                            let _ = this.update(cx, |this, cx| { this.costs.wk_account = Some(id.clone()); cx.notify(); });
+                        }));
+                    }
+                    menu
+                })
+        });
+        let symbol = currency_value(1., rate).0;
+        let units = segments("costs-wk-unit", &[web("custos_semana_unid_pct"), web("ctx_tokens"), symbol.to_owned()],
+            match unit { Unit::Pct => 0, Unit::Tokens => 1, Unit::Money => 2 }, 3, false, String::new(),
+            |this: &mut Hangar, n, _: &mut Window, cx| { this.costs.wk_unit = [Unit::Pct, Unit::Tokens, Unit::Money][n]; this.costs.wk_hover = None; cx.notify(); }, cx);
+        let elapsed = super::week::span(cur.end - cur.start);
+        let sub = if pick < count {
+            web_with("custos_semana_mesmo_ponto", &[("tempo", elapsed), ("esta", super::week::day_time(cur.start)),
+                ("de", super::week::day_time(other.start)), ("ate", super::week::day_time(other.end))])
+        } else { web_with("custos_semana_mesmo_ponto_media", &[("tempo", elapsed), ("n", count.to_string())]) };
+        let head = div().flex().flex_wrap().items_start().justify_between().gap(px(12.))
+            .child(div().flex_1().min_w(px(320.)).flex().flex_col().gap(px(4.))
+                .child(div().flex().flex_wrap().items_center().gap(px(8.))
+                    .child(chrome::small_icon(IconName::TrendingUp, 16., theme::accent()))
+                    .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(web("custos_semana_titulo")))
+                    .child(week_menu).children(account_menu))
+                .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(sub)))
+            .child(units);
+
+        let motion = (!cx.reduce_motion()).then_some(self.costs.shown);
+        let key = format!("{}-{pick}-{}", a["id"].as_str().unwrap_or_default(), unit as u8);
+        let chart = match unit {
+            Unit::Pct => self.week_line(&cur, &other, &label, reset, motion, &key, cx),
+            _ => week_bars(&cur, &list, pick, unit, rate, motion, &key),
+        };
+        let side = side_panel(&cur, &other, &label, rate);
+        let body = div().flex().flex_wrap().gap(px(20.)).items_start()
+            .child(div().flex_1().min_w(px(420.)).child(chart))
+            .child(side.w(px(300.)).flex_shrink_0());
+        let mut out = card_plain().gap(px(16.)).child(head).child(body).child(verdict(&cur, &other, &label, &pick_phrase(pick, count)));
+        let away = value["comparar_fora"].as_array().map(|l| l.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+        if !away.is_empty() { out = out.child(hint_text(web_with("custos_semana_fora", &[("maquinas", away)]))); }
+        out
+    }
+
+    /// A % ao longo da semana: a atual até agora e a comparada inteira, tracejada, com a leitura da hora sob o mouse.
+    #[allow(clippy::too_many_arguments)]
+    fn week_line(&self, cur: &Point, other: &Point, label: &str, reset: f64, motion: Option<u64>, key: &str, cx: &mut Context<Self>) -> Div {
+        const H: f32 = 210.;
+        let start = cur.start;
+        let span = (reset - start).max(1.);
+        let fx = move |ts: f64, from: f64| ((ts - from) / span).clamp(0., 1.);
+        let x_now = fx(cur.end, start);
+        let mine: Vec<(f64, f64)> = std::iter::once((0., 0.)).chain(cur.curve.iter().map(|(t, p)| (fx(*t, start), *p))).collect();
+        let theirs: Vec<(f64, f64)> = if other.curve.is_empty() { Vec::new() }
+            else { std::iter::once((0., 0.)).chain(other.curve.iter().map(|(t, p)| (fx(*t, other.start), *p))).collect() };
+        let bounds = self.costs.wk_chart.clone();
+        let plot = move |t: f32| {
+            let (mine, theirs, bounds) = (mine.clone(), theirs.clone(), bounds.clone());
+            canvas(move |b, _, _| bounds.set(Some(b)), move |b, _, window, _| {
+                let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+                let at = |x: f64, p: f64| b.origin + point(px(x as f32 * w), px(h - (p.clamp(0., 100.) / 100.) as f32 * h));
+                if theirs.len() > 1 {
+                    let mut path = PathBuilder::stroke(px(1.5)).dash_array(&[px(4.), px(4.)]);
+                    path.move_to(at(theirs[0].0, theirs[0].1));
+                    for (x, p) in theirs.iter().skip(1) { path.line_to(at(*x, *p)); }
+                    if let Ok(path) = path.build() { window.paint_path(path, theme::muted()); }
+                }
+                let reach = x_now * t as f64;
+                let shown: Vec<(f64, f64)> = mine.iter().copied().filter(|p| p.0 <= reach + 1e-9).collect();
+                if shown.len() > 1 {
+                    let last = shown[shown.len() - 1];
+                    let mut area = PathBuilder::fill();
+                    area.move_to(at(0., 0.));
+                    for (x, p) in &shown { area.line_to(at(*x, *p)); }
+                    area.line_to(at(last.0, 0.));
+                    area.close();
+                    if let Ok(path) = area.build() { window.paint_path(path, theme::accent().alpha(0.14)); }
+                    let mut line = PathBuilder::stroke(px(2.));
+                    line.move_to(at(0., 0.));
+                    for (x, p) in shown.iter().skip(1) { line.line_to(at(*x, *p)); }
+                    if let Ok(path) = line.build() { window.paint_path(path, theme::accent()); }
+                }
+            }).size_full()
+        };
+        let plot = match motion {
+            None => div().absolute().inset_0().child(plot(1.)).into_any_element(),
+            Some(seq) => div().absolute().inset_0().with_animation(SharedString::from(format!("costs-wk-line-{key}-{seq}")),
+                Animation::new(Duration::from_millis(700)).with_easing(crate::motion::ease_out), move |el, t| el.child(plot(t))).into_any_element(),
+        };
+        let y = |p: f64| H - (p.clamp(0., 100.) / 100.) as f32 * H;
+        let dot = |x: f64, p: f64, color: Hsla, text: String, below: bool| div().absolute().left(relative(x as f32)).top(px(y(p) - 4.))
+            .child(div().size(px(8.)).ml(px(-4.)).rounded_full().bg(color).border_1().border_color(theme::boxed()))
+            .child(div().absolute().left(px(8.)).top(px(if below { 6. } else { -18. })).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD)
+                .text_color(color).whitespace_nowrap().child(text));
+        let cur_pct = cur.pct.unwrap_or(0.);
+        let other_at = pct_at(&other.curve, other.start, other.end).or(other.pct);
+        let grid = [0., 25., 50., 75., 100.];
+        let hover = self.costs.wk_hover.map(|hx| {
+            let ts_mine = start + hx as f64 * span;
+            let mine = (ts_mine <= cur.end).then(|| pct_at(&cur.curve, start, ts_mine)).flatten();
+            let theirs = pct_at(&other.curve, other.start, other.start + hx as f64 * span);
+            let text = [Some(super::week::day_time(ts_mine)),
+                mine.map(|p| web_with("custos_semana_hover_esta", &[("pct", dec(p, 0))])),
+                theirs.map(|p| format!("{label}: {}%", dec(p, 0)))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            div().absolute().top_0().bottom_0().left(relative(hx)).w(px(1.)).bg(theme::border_strong())
+                .child(div().absolute().top(px(-2.)).map(|el| if hx < 0.6 { el.left(px(8.)) } else { el.right(px(8.)) })
+                    .px(px(8.)).py(px(4.)).rounded(px(6.)).bg(theme::chrome()).border_1().border_color(theme::border())
+                    .text_size(px(12.)).whitespace_nowrap().child(text))
+        });
+        let area = div().id("costs-wk-chart").relative().flex_1().h(px(H))
+            .children(grid.iter().map(|p| div().absolute().left_0().right_0().top(px(y(*p))).h(px(1.)).bg(theme::border())))
+            .child(div().absolute().top_0().bottom_0().left(relative(x_now as f32)).w(px(1.)).bg(theme::border_strong()))
+            .child(div().absolute().top(px(-18.)).left(relative(x_now as f32)).ml(px(-14.)).text_size(px(11.)).text_color(theme::faint())
+                .child(web("custos_semana_agora")))
+            .child(plot)
+            .children(other_at.map(|p| dot(x_now, p, theme::muted(), format!("{}%", dec(p, 0)), p <= cur_pct)))
+            .child(dot(x_now, cur_pct, theme::accent(), format!("{}%", dec(cur_pct, 0)), cur_pct < other_at.unwrap_or(0.)))
+            .children(hover)
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                let Some(b) = this.costs.wk_chart.get() else { return };
+                let x = f32::from(e.position.x - b.origin.x) / f32::from(b.size.width).max(1.);
+                let next = b.contains(&e.position).then(|| x.clamp(0., 1.));
+                if next != this.costs.wk_hover { this.costs.wk_hover = next; cx.notify(); }
+            }))
+            .on_hover(cx.listener(|this, over: &bool, _, cx| if !*over && this.costs.wk_hover.is_some() { this.costs.wk_hover = None; cx.notify(); }));
+        let axis = div().relative().w(px(40.)).h(px(H)).flex_shrink_0()
+            .children(grid.iter().map(|p| div().absolute().right(px(8.)).top(px(y(*p) - 7.)).text_size(px(10.5)).text_color(theme::faint()).child(format!("{}%", dec(*p, 0)))));
+        let days = div().pl(px(40.)).flex().text_size(px(11.)).text_color(theme::faint())
+            .children((0..7).map(|i| div().flex_1().min_w_0().child(super::week::weekday_short(start + i as f64 * 86400.))));
+        let legend = div().flex().flex_wrap().items_center().gap(px(16.)).pl(px(40.)).text_size(px(12.)).text_color(theme::muted())
+            .child(div().flex().items_center().gap(px(6.)).child(div().w(px(14.)).h(px(2.)).bg(theme::accent())).child(web("custos_semana_esta")))
+            .child(div().flex().items_center().gap(px(6.)).child(div().w(px(14.)).h(px(2.)).bg(theme::muted())).child(label.to_owned()))
+            .child(div().flex_1())
+            .child(div().text_color(theme::faint()).child(web("custos_semana_passe_mouse")));
+        let mut out = div().flex().flex_col().gap(px(8.)).pt(px(18.)).child(div().flex().child(axis).child(area)).child(days).child(legend);
+        if other.pct.is_none() {
+            out = out.child(note_box(web_with("custos_semana_sem_pct_nota", &[("quando", super::week::day_time(reset))]), theme::muted()));
+        }
+        out
+    }
+}
+
+const WEEK: f64 = 7. * 86400.;
+
+/// Tokens ou dinheiro: uma barra por semana no mesmo ponto, a comparada em destaque.
+fn week_bars(cur: &Point, list: &[Point], pick: usize, unit: Unit, rate: Option<f64>, motion: Option<u64>, key: &str) -> Div {
+    const H: f32 = 180.;
+    let fmt = move |v: f64| if unit == Unit::Money { money(v, rate) } else { tok(v) };
+    let mut bars: Vec<(String, f64, Hsla)> = list.iter().enumerate().rev().map(|(i, p)| {
+        let color = if i == pick { theme::muted() } else { theme::border_strong() };
+        (pick_label(i, list.len()), p.value(unit).unwrap_or(0.), color)
+    }).collect();
+    bars.push((web("custos_semana_esta"), cur.value(unit).unwrap_or(0.), theme::accent()));
+    let top = bars.iter().map(|b| b.1).fold(0., f64::max).max(1e-9);
+    let avg = average(list).and_then(|p| p.value(unit)).filter(|_| pick >= list.len());
+    let draw = move |t: f32| {
+        div().relative().h(px(H)).flex().items_end().gap(px(18.)).border_b_1().border_color(theme::border())
+            .children(bars.iter().map(|(name, v, color)| div().flex_1().min_w_0().h_full().flex().flex_col().justify_end().items_center().gap(px(6.))
+                .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap().child(fmt(*v)))
+                .child(div().w_full().max_w(px(72.)).rounded_t(px(6.)).bg(*color).h(px(((v / top) as f32 * (H - 28.) * t).max(2.))))
+                .child(div().absolute().bottom(px(-20.)).text_size(px(11.)).text_color(theme::faint()).whitespace_nowrap().child(name.clone()))))
+            .children(avg.map(|a| div().absolute().left_0().right_0().bottom(px((a / top) as f32 * (H - 28.))).h(px(1.)).bg(theme::warning())))
+    };
+    let chart = match motion {
+        None => div().child(draw(1.)).into_any_element(),
+        Some(seq) => div().with_animation(SharedString::from(format!("costs-wk-bars-{key}-{seq}")),
+            Animation::new(Duration::from_millis(600)).with_easing(crate::motion::ease_out), move |el, t| el.child(draw(t))).into_any_element(),
+    };
+    div().flex().flex_col().gap(px(28.)).pt(px(8.)).child(chart)
+        .child(div().text_size(px(12.)).text_color(theme::faint()).child(web("custos_semana_barras_pe")))
+}
+
+/// As quatro medidas lado a lado: esta semana e a comparada, cada uma com a variação.
+fn side_panel(cur: &Point, other: &Point, label: &str, rate: Option<f64>) -> Div {
+    let chip = |text: String, color: Hsla| div().px(px(7.)).py(px(1.)).rounded_full().bg(color.alpha(0.14)).text_size(px(11.5)).text_color(color).child(text);
+    let tone = |d: f64| if d > 0.5 { theme::danger() } else if d < -0.5 { theme::success() } else { theme::muted() };
+    let pair = |mine: f64, theirs: f64, a: String, b: String| {
+        let top = mine.max(theirs).max(1e-9);
+        let bar = |v: f64, color: Hsla, text: String| div().flex().items_center().gap(px(8.))
+            .child(div().flex_1().h(px(6.)).rounded_full().bg(theme::inset()).child(div().h_full().rounded_full().bg(color).w(relative((v / top) as f32))))
+            .child(div().w(px(64.)).flex().justify_end().text_size(px(12.)).whitespace_nowrap().child(text));
+        div().flex().flex_col().gap(px(4.)).child(bar(mine, theme::accent(), a)).child(bar(theirs, theme::muted(), b))
+    };
+    let row = |name: String, delta: Option<(String, Hsla)>, body: Div| div().flex().flex_col().gap(px(6.)).py(px(10.)).border_t_1().border_color(theme::border())
+        .child(div().flex().items_center().justify_between().gap(px(8.)).text_size(px(12.5)).text_color(theme::muted())
+            .child(name).children(delta.map(|(t, c)| chip(t, c))))
+        .child(body);
+    let pct_row = match (cur.pct, other.pct) {
+        (Some(c), Some(o)) => row(web("custos_semana_unid_pct"), Some((format!("{} {}", signed(c - o), web("custos_semana_pts")), tone(c - o))),
+            pair(c, o, format!("{}%", dec(c, 0)), format!("{}%", dec(o, 0)))),
+        (Some(c), None) => row(web("custos_semana_unid_pct"), None, pair(c, 0., format!("{}%", dec(c, 0)), web("custos_semana_sem_pct"))),
+        _ => row(web("custos_semana_unid_pct"), None, hint_text(web("custos_semana_sem_pct"))),
+    };
+    let pct_change = |a: f64, b: f64| change(a, b).map(|d| (format!("{}%", signed(d)), tone(d)));
+    div().flex().flex_col()
+        .child(div().flex().items_center().gap(px(12.)).pb(px(6.)).text_size(px(11.5)).text_color(theme::faint())
+            .child(div().flex().items_center().gap(px(5.)).child(swatch(theme::accent())).child(web("custos_semana_esta")))
+            .child(div().flex().items_center().gap(px(5.)).child(swatch(theme::muted())).child(label.to_owned())))
+        .child(pct_row)
+        .child(row(web("custos_semana_tokens_novos"), pct_change(cur.fresh, other.fresh), pair(cur.fresh, other.fresh, tok(cur.fresh), tok(other.fresh))))
+        .child(row(web("custos_semana_estimativa"), pct_change(cur.cost, other.cost), pair(cur.cost, other.cost, money(cur.cost, rate), money(other.cost, rate))))
+        .child(row(web("custos_semana_sessoes"), None, div().flex().gap(px(12.)).text_size(px(12.5))
+            .child(div().child(format!("{} · {}", dec(cur.sessions, 0), dec(cur.subagents, 0))))
+            .child(div().text_color(theme::muted()).child(format!("{} · {}", dec(other.sessions, 0), dec(other.subagents, 0))))))
+}
+
+/// Quanto cada 1% rendeu nas duas semanas e, em uma frase, se mudou o uso ou o limite.
+fn verdict(cur: &Point, other: &Point, label: &str, phrase: &str) -> Div {
+    let tokens = change(cur.fresh, other.fresh).unwrap_or(0.);
+    let (left, sentence) = match (cur.yield_per_pct(), other.yield_per_pct()) {
+        (Some(mine), Some(theirs)) => {
+            let ratio = (mine / theirs - 1.) * 100.;
+            let diff = web_with(if ratio < 0. { "custos_semana_rendeu_menos" } else { "custos_semana_rendeu_mais" }, &[("n", dec(ratio.abs(), 0))]);
+            let left = div().flex().flex_col().gap(px(2.)).w(px(220.)).flex_shrink_0()
+                .child(div().text_size(px(12.)).text_color(theme::muted()).child(web("custos_semana_rendeu_titulo")))
+                .child(div().flex().items_baseline().gap(px(6.)).child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(tok(mine)))
+                    .child(div().text_size(px(12.5)).text_color(theme::muted()).child(web("ctx_tokens"))))
+                .child(div().flex().gap(px(4.)).text_size(px(12.)).text_color(theme::muted()).child(format!("{label}: {} ·", tok(theirs)))
+                    .child(div().text_color(if ratio < -5. { theme::danger() } else if ratio > 5. { theme::success() } else { theme::muted() }).child(diff)));
+            let key = if ratio < -10. { "custos_semana_veredito_menos" } else if ratio > 10. { "custos_semana_veredito_mais" } else { "custos_semana_veredito_igual" };
+            (Some(left), web_with(key, &[("rotulo", phrase.to_owned()), ("n", dec(ratio.abs(), 0)), ("variacao", format!("{}%", signed(tokens)))]))
+        }
+        _ => (None, web_with("custos_semana_veredito_sem_pct", &[("rotulo", phrase.to_owned()), ("variacao", format!("{}%", signed(tokens)))])),
+    };
+    div().flex().flex_wrap().items_center().gap(px(20.)).px(px(16.)).py(px(14.)).rounded(px(12.)).bg(theme::accent().alpha(0.06))
+        .border_1().border_color(theme::accent().alpha(0.2))
+        .children(left)
+        .child(div().flex_1().min_w(px(260.)).text_size(px(13.5)).whitespace_normal().child(sentence))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_yield_compares_tokens_per_percent_and_the_average_skips_weeks_without_pct() {
+        let week = |pct: Option<f64>, fresh: f64| Point { pct, fresh, ..Default::default() };
+        assert_eq!(week(Some(40.), 80.).yield_per_pct(), Some(2.));
+        assert_eq!(week(Some(0.5), 80.).yield_per_pct(), None, "menos de 1% não diz quanto rende");
+        let avg = average(&[week(Some(30.), 60.), week(None, 100.)]).unwrap();
+        assert_eq!((avg.pct, avg.fresh), (Some(30.), 80.));
+        assert!(average(&[week(Some(30.), 60.)]).is_none(), "média de uma semana só é ela mesma");
+    }
+
+    #[test]
+    fn the_pct_between_readings_starts_from_zero_at_renewal() {
+        let points = [(100., 10.), (200., 30.)];
+        assert_eq!(pct_at(&points, 0., 50.), Some(5.));
+        assert_eq!(pct_at(&points, 0., 150.), Some(20.));
+        assert_eq!(pct_at(&points, 0., 250.), None);
+    }
+}

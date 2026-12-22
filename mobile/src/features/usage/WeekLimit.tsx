@@ -1,8 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Polyline, Rect, Stop } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
-import { Aquecendo, DAY, cashFormatter, fetchCostsWeekForServer, friendlyCount, intlLocale, motivoDoServidor, shareText, spendRows, tokensText, weekPace, weekSeries, type CostsWeek, type CostsWeekAccount, type Server, type SpendKind } from '@hangar/core';
+import { DAY, friendlyCount, intlLocale, shareText, spendRows, tokensText, weekPace, weekSeries, type CostsWeekAccount, type SpendKind } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { Icon, type IconName } from '../../ui/Icon';
@@ -12,26 +12,25 @@ import { useTourAnchor } from '../tour/TourAnchor';
 import { GrowFill, Panel, Ring } from './CostsVisuals';
 import { Action, Copy, number } from './ReportUI';
 
-type Load = { status: 'loading' } | { status: 'warming' } | { status: 'error'; message: string } | { status: 'ok'; data: CostsWeek };
 type Cash = (usd: number) => string;
 
-function span(secs: number): string {
+export function span(secs: number): string {
   const hours = Math.max(0, Math.round(secs / 3600));
   return hours >= 24 ? m.custos_limite_dias_horas({ d: Math.floor(hours / 24), h: hours % 24 }) : m.custos_limite_horas({ h: Math.max(1, hours) });
 }
 
 const date = (secs: number) => new Date(secs * 1000);
-const weekday = (secs: number) => date(secs).toLocaleDateString(intlLocale(), { weekday: 'short' }).replace(/\.$/, '');
-const dayMonth = (secs: number) => `${weekday(secs)} ${date(secs).toLocaleDateString(intlLocale(), { day: '2-digit', month: '2-digit' })}`;
+export const weekday = (secs: number) => date(secs).toLocaleDateString(intlLocale(), { weekday: 'short' }).replace(/\.$/, '');
+export const dayMonth = (secs: number) => `${weekday(secs)} ${date(secs).toLocaleDateString(intlLocale(), { day: '2-digit', month: '2-digit' })}`;
 const clock = (secs: number) => date(secs).toLocaleTimeString(intlLocale(), { hour: '2-digit', minute: '2-digit' });
-const dayAndTime = (secs: number) => m.custos_limite_dia_hora({ dia: dayMonth(secs), hora: clock(secs) });
+export const dayAndTime = (secs: number) => m.custos_limite_dia_hora({ dia: dayMonth(secs), hora: clock(secs) });
 // Hora já decidida por quem chama: cheia vira "~22h" ("~10 PM"); fora da hora cheia, com os minutos.
-function roughHour(secs: number): string {
+export function roughHour(secs: number): string {
   if (secs % 3600 !== 0) return clock(secs);
   const text = date(secs).toLocaleTimeString(intlLocale(), { hour: 'numeric' });
   return /^\d+$/.test(text) ? `${text}h` : text;
 }
-function relativeDay(secs: number, now: number): string {
+export function relativeDay(secs: number, now: number): string {
   const day = (value: number) => { const d = date(value); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); };
   const diff = Math.round((day(secs) - day(now)) / (DAY * 1000));
   return diff === 0 ? m.custos_limite_hoje() : diff === 1 ? m.custos_limite_amanha() : dayMonth(secs);
@@ -40,7 +39,7 @@ function relativeDay(secs: number, now: number): string {
 const sourceName = (provider: string) => provider === 'claude' ? m.custos_claude_code() : provider === 'codex' ? 'Codex' : provider;
 export const weekAccountName = (account: CostsWeekAccount) => account.label || sourceName(account.provedor);
 
-function useTone(pct: number) {
+export function useTone(pct: number) {
   const { theme } = useUnistyles();
   return pct >= 80 ? theme.tokens.status.error : pct >= 50 ? theme.tokens.status.warning : theme.tokens.status.success;
 }
@@ -327,40 +326,5 @@ export function WeekAccount({ account, cash, now, machines, onRenewal, anchored 
   </View>;
 }
 
-const machineState = (estado: string) => ({ fora: m.custos_limite_estado_fora(), sem_versao: m.custos_limite_estado_sem_versao(),
+export const machineState = (estado: string) => ({ fora: m.custos_limite_estado_fora(), sem_versao: m.custos_limite_estado_sem_versao(),
   aquecendo: m.custos_limite_estado_aquecendo() } as Record<string, string | undefined>)[estado] ?? m.custos_limite_estado_falhou();
-
-/** O limite semanal vem da máquina ativa, que soma as outras do peers.json dela. */
-export function WeekLimit({ server, rate, focused, onRenewal }: { server: Server | undefined; rate: number | null; focused: boolean; onRenewal?: (account: CostsWeekAccount) => void }) {
-  const { theme } = useUnistyles();
-  const [load, setLoad] = useState<Load>({ status: 'loading' });
-  const [attempt, setAttempt] = useState(0);
-  const anchor = useTourAnchor(server ? 'costs-week-limit' : null);
-  useEffect(() => {
-    if (!server || !focused) return;
-    let alive = true;
-    setLoad({ status: 'loading' });
-    fetchCostsWeekForServer(server).then(
-      (data) => { if (alive) setLoad({ status: 'ok', data }); },
-      (error: unknown) => { if (alive) setLoad(error instanceof Aquecendo ? { status: 'warming' } : { status: 'error', message: motivoDoServidor(error) ?? m.native_network_error() }); },
-    );
-    return () => { alive = false; };
-  }, [server, focused, attempt]);
-  if (!server) return null;
-  const now = Date.now() / 1000;
-  const cash = cashFormatter(rate);
-  const ok = load.status === 'ok' ? load.data.maquinas.filter((item) => item.estado === 'ok').length : 0;
-  const machines = ok > 1 ? m.custos_limite_maquinas({ n: ok }) : m.custos_limite_maquina_uma();
-  const left = load.status === 'ok' ? load.data.maquinas.filter((item) => item.estado !== 'ok').map((item) => `${item.id} (${machineState(item.estado)})`) : [];
-  const accounts = load.status === 'ok' ? load.data.contas : [];
-  return <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false} style={{ gap: SPACE[3] }}>
-    {!accounts.length && <Panel title={m.custos_limite_titulo()} icon="Gauge">
-      {load.status === 'loading' && <Copy muted>{m.custos_limite_carregando()}</Copy>}
-      {load.status === 'warming' && <><Copy muted>{m.custos_limite_aquecendo()}</Copy><Action label={m.config_server_tentar_de_novo()} onPress={() => setAttempt((n) => n + 1)} /></>}
-      {load.status === 'error' && <><Text style={{ color: theme.tokens.status.warning, fontSize: theme.base.text.sm }}>{load.message}</Text><Action label={m.config_server_tentar_de_novo()} onPress={() => setAttempt((n) => n + 1)} /></>}
-      {load.status === 'ok' && <Copy muted>{m.custos_limite_vazio()}</Copy>}
-    </Panel>}
-    {accounts.map((account, index) => <WeekAccount key={account.id} account={account} cash={cash} now={now} machines={machines} onRenewal={onRenewal} anchored={index === 0} />)}
-    {left.length > 0 && <Copy muted>{m.custos_limite_fora({ maquinas: left.join(', ') })}</Copy>}
-  </View>;
-}

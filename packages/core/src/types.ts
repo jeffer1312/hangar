@@ -721,6 +721,34 @@ export interface CostsWeekSpent {
   cost_cache_read: number;
   // Tokens de modelos sem preço na tabela; ausente em servidor antigo.
   unpriced?: number;
+  // Sessões e subagentes distintos; só no bloco "comparar".
+  sessions?: number;
+  subagents?: number;
+}
+
+/** Uma semana anterior até o mesmo ponto da atual; a % só existe quando a leitura foi guardada. */
+export interface CostsWeekPast {
+  inicio_ts: number;
+  ate_ts: number;
+  uso: CostsWeekSpent;
+  history?: [number, number][];
+  pct: number | null;
+}
+
+export interface CostsWeekCompare {
+  atual: CostsWeekSpent;
+  // Da mais recente (semana passada) para a mais antiga.
+  semanas: CostsWeekPast[];
+}
+
+/** Uma semana do modo "limite das contas": da renovação até bater 100% (ou até o fim dela, ou agora). */
+export interface CostsWeekLimit {
+  inicio_ts: number;
+  ate_ts: number;
+  bateu_ts: number | null;
+  // Desconhecida quando a semana é de antes do histórico guardado.
+  pct: number | null;
+  uso: CostsWeekSpent;
 }
 
 export interface CostsWeekAccount {
@@ -734,6 +762,10 @@ export interface CostsWeekAccount {
   // Leituras da cota ao longo da semana, [ts, pct]; ausente em servidor antigo.
   history?: [number, number][];
   uso: CostsWeekSpent;
+  // Ausente em servidor antigo.
+  comparar?: CostsWeekCompare;
+  // A semana atual e as anteriores, cada uma até bater 100%; ausente em servidor antigo.
+  limite?: CostsWeekLimit[];
 }
 
 export interface CostsWeekMachine {
@@ -746,6 +778,8 @@ export interface CostsWeek {
   contas: CostsWeekAccount[];
   maquinas: CostsWeekMachine[];
   usd_brl: number | null;
+  // Máquinas somadas no limite mas fora da comparação, por versão antiga.
+  comparar_fora?: string[];
 }
 
 // Mesmo carimbo de máquina do ComboLocal, pelo mesmo motivo.

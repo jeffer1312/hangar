@@ -318,20 +318,71 @@ fn week_asks(query: Option<&str>) -> Vec<(String, f64)> {
         .collect()
 }
 
+/// Um trecho de semana da comparação: `j=<identidade>@<início>@<fim>`, devolvido pela própria chave.
+#[derive(Clone, Debug, PartialEq)]
+struct Range { key: String, identity: String, start: f64, end: f64 }
+
+impl Range {
+    fn new(identity: &str, start: f64, end: f64) -> Self { Range { key: format!("{identity}@{start}@{end}"), identity: identity.to_owned(), start, end } }
+}
+
+fn range_asks(query: Option<&str>) -> Vec<Range> {
+    form_urlencoded::parse(query.unwrap_or_default().as_bytes())
+        .filter(|(key, _)| key == "j")
+        .filter_map(|(_, value)| {
+            let mut parts = value.rsplitn(3, '@');
+            let end = parts.next()?.parse::<f64>().ok().filter(|s| s.is_finite())?;
+            let start = parts.next()?.parse::<f64>().ok().filter(|s| s.is_finite())?;
+            let identity = parts.next()?.to_owned();
+            Some(Range { key: value.into_owned(), identity, start, end })
+        })
+        .collect()
+}
+
+/// Os trechos de uma conta: a semana atual até agora e as anteriores até o mesmo ponto.
+fn compare_ranges(identity: &str, start: f64, now: f64) -> Vec<Range> {
+    let elapsed = (now - start).max(0.0);
+    (0..=hangar_quota_history::PAST_WEEKS).map(|k| {
+        let from = start - k as f64 * week::WEEK_SECS;
+        Range::new(identity, from, from + elapsed)
+    }).collect()
+}
+
+/// Um trecho do modo "limite das contas": a semana `k` da conta, da renovação até bater 100% (ou até o fim dela, ou agora).
+#[derive(Clone, Debug, PartialEq)]
+struct Limit { range: Range, hit: Option<f64>, pct: Option<f64> }
+
+/// Cada semana da conta (a atual e as anteriores) até a primeira leitura em 100%. A hora vem do histórico, que nas
+/// semanas renovadas guarda uma leitura por hora; sem leitura nenhuma a semana vai inteira e a % fica desconhecida.
+fn limit_ranges(identity: &str, start: f64, now: f64, current_pct: f64, curves: &[Vec<(f64, f64)>]) -> Vec<Limit> {
+    (0..=hangar_quota_history::PAST_WEEKS).map(|k| {
+        let from = start - k as f64 * week::WEEK_SECS;
+        let until = if k == 0 { now } else { from + week::WEEK_SECS };
+        let curve = curves.get(k).map(Vec::as_slice).unwrap_or_default();
+        let hit = curve.iter().find(|p| p.1 >= 100.0 && p.0 >= from && p.0 <= until).map(|p| p.0);
+        let end = hit.unwrap_or(until);
+        let pct = if hit.is_some() { Some(100.0) }
+            else if k == 0 { Some(current_pct) }
+            else { curve.iter().filter(|p| p.0 <= end).next_back().map(|p| p.1) };
+        Limit { range: Range::new(identity, from, end), hit, pct }
+    }).collect()
+}
+
 fn codex_keys(state: &AppState) -> Result<Vec<(String, std::path::PathBuf)>, FailureReason> {
     Ok(state.accounts.snapshot(crate::accounts::Provider::Codex).map_err(|_| FailureReason::Accounts)?.into_iter()
         .map(|account| { let home = crate::accounts::catalog::resolved(&account.home); (format!("codex:{}", home.display()), home) })
         .collect())
 }
 
-enum WeekLocal { Warming(usize, usize), Ready(Vec<(String, week::Spent)>) }
+enum WeekLocal { Warming(usize, usize), Ready(Vec<(String, week::Spent)>, Vec<(String, week::Spent)>) }
 
-/// O gasto desta máquina por identidade, cada uma a partir do próprio início.
-fn week_local(state: &AppState, asks: &[(String, f64)]) -> Result<WeekLocal, FailureReason> {
+/// O gasto desta máquina por identidade, cada uma a partir do próprio início, e o de cada trecho pedido.
+fn week_local(state: &AppState, asks: &[(String, f64)], ranges: &[Range]) -> Result<WeekLocal, FailureReason> {
     if let Ready::Warming { read, total } = state.costs.prepare_blocking(false).map_err(|error| error_reason(&error))? {
         return Ok(WeekLocal::Warming(read, total));
     }
-    let Some(first) = asks.iter().map(|(_, start)| *start).reduce(f64::min) else { return Ok(WeekLocal::Ready(Vec::new())) };
+    let starts = asks.iter().map(|(_, start)| *start).chain(ranges.iter().map(|r| r.start));
+    let Some(first) = starts.reduce(f64::min) else { return Ok(WeekLocal::Ready(Vec::new(), Vec::new())) };
     // Um dia antes: o `dia` do índice é o do fuso da máquina, e o filtro fino é pelo instante.
     let since = LocalTs(((first - 86400.0) * 1e6) as i64).day();
     let rows = state.costs.read_costs(Some(&since)).map_err(|error| error_reason(&error))?;
@@ -339,10 +390,14 @@ fn week_local(state: &AppState, asks: &[(String, f64)]) -> Result<WeekLocal, Fai
     let pricing = state.costs.pricing();
     let spent = asks.iter().map(|(id, start)| {
         let keys = week::local_keys(id, &codex).map_err(|_| FailureReason::Accounts)?;
-        Ok((id.clone(), week::spent(&rows, &keys, *start, &pricing)))
+        Ok((id.clone(), week::spent(&rows, &keys, *start, None, &pricing)))
     }).collect::<Result<Vec<_>, FailureReason>>()?;
-    if spent.iter().any(|(_, s)| !s.finite()) { return Err(FailureReason::NonFinite); }
-    Ok(WeekLocal::Ready(spent))
+    let ranged = ranges.iter().map(|r| {
+        let keys = week::local_keys(&r.identity, &codex).map_err(|_| FailureReason::Accounts)?;
+        Ok((r.key.clone(), week::spent(&rows, &keys, r.start, Some(r.end), &pricing)))
+    }).collect::<Result<Vec<_>, FailureReason>>()?;
+    if spent.iter().chain(&ranged).any(|(_, s)| !s.finite()) { return Err(FailureReason::NonFinite); }
+    Ok(WeekLocal::Ready(spent, ranged))
 }
 
 /// `GET /api/costs/week/local`: o gasto desta máquina, pedido pela máquina que monta o limite semanal.
@@ -354,14 +409,14 @@ pub async fn week_machine(
     let (forward, owner) = match gate(&state, peer, &request).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
     if request.method() != Method::GET { return pass(&state, request, &forward).await; }
     if !owner { return refuse_without_python(&state, peer, request, None).await; }
-    let asks = week_asks(request.uri().query());
+    let (asks, ranges) = (week_asks(request.uri().query()), range_asks(request.uri().query()));
     let worker = state.clone();
-    let result = blocking(move || match week_local(&worker, &asks)? {
+    let result = blocking(move || match week_local(&worker, &asks, &ranges)? {
         WeekLocal::Warming(read, total) => Ok(Prepared::Warming(read, total)),
-        WeekLocal::Ready(spent) => {
-            let contas: serde_json::Map<String, serde_json::Value> = spent.into_iter()
-                .map(|(id, s)| (id, serde_json::to_value(s).unwrap_or_default())).collect();
-            Ok(Prepared::Body(serde_json::json!({"contas": contas}).to_string().into_bytes()))
+        WeekLocal::Ready(spent, ranged) => {
+            let map = |list: Vec<(String, week::Spent)>| list.into_iter()
+                .map(|(id, s)| (id, serde_json::to_value(s).unwrap_or_default())).collect::<serde_json::Map<_, _>>();
+            Ok(Prepared::Body(serde_json::json!({"contas": map(spent), "janelas": map(ranged)}).to_string().into_bytes()))
         }
     }).await;
     finish(&state, request, "costs_week_local", result).await
@@ -391,38 +446,54 @@ pub async fn week(
         let now = chrono::Utc::now().timestamp() as f64;
         let windows = week::windows(&quotas, now, |id| week::quota_identity(id, &home)).map_err(|_| FailureReason::Accounts)?;
         let asks: Vec<_> = windows.iter().map(|w| (w.identity.clone(), w.start())).collect();
-        let local = week_local(&worker, &asks)?;
-        if !matches!(local, WeekLocal::Ready(_)) { return Ok((windows, Vec::new(), local)); }
+        let ranges: Vec<Range> = windows.iter().flat_map(|w| compare_ranges(&w.identity, w.start(), now)).collect();
         // Sem histórico legível o gráfico fica só com a leitura atual; o resto do cartão continua certo.
         let history = hangar_quota_history::History::load(&hangar_quota_history::path(&worker.accounts.quota_path()))
             .inspect_err(|_| worker.diag.report("rust.costs_week_history_unread", "costs_week", "quota_history_unread", "histórico da cota semanal ilegível"))
             .ok();
-        let series = windows.iter().map(|w| history.as_ref().map(|h| h.series(&w.rows, w.reset_ts)).unwrap_or_default()).collect();
-        Ok((windows, series, local))
+        // A semana atual e as anteriores, cada uma com a curva da própria janela.
+        let series: Vec<Vec<Vec<(f64, f64)>>> = windows.iter().map(|w| (0..=hangar_quota_history::PAST_WEEKS)
+            .map(|k| history.as_ref().map(|h| h.series(&w.rows, w.reset_ts - k as f64 * week::WEEK_SECS)).unwrap_or_default()).collect())
+            .collect();
+        let limits: Vec<Limit> = windows.iter().zip(&series).flat_map(|(w, curves)| limit_ranges(&w.identity, w.start(), now, w.pct, curves)).collect();
+        let all: Vec<Range> = ranges.iter().cloned().chain(limits.iter().map(|l| l.range.clone())).collect();
+        let local = week_local(&worker, &asks, &all)?;
+        Ok((windows, series, all, limits, local))
     }).await.map_err(|_| FailureReason::WorkerJoin).and_then(|r| r);
-    let (windows, series, mut spent) = match local {
-        Ok((_, _, WeekLocal::Warming(read, total))) => return finish(&state, request, "costs_week", Ok(Prepared::Warming(read, total))).await,
-        Ok((windows, series, WeekLocal::Ready(spent))) => (windows, series, spent),
+    let (windows, series, ranges, limits, mut spent, mut ranged) = match local {
+        Ok((_, _, _, _, WeekLocal::Warming(read, total))) => return finish(&state, request, "costs_week", Ok(Prepared::Warming(read, total))).await,
+        Ok((windows, series, ranges, limits, WeekLocal::Ready(spent, ranged))) => (windows, series, ranges, limits, spent, ranged),
         Err(reason) => return finish(&state, request, "costs_week", Err(reason)).await,
     };
     let path = {
         let mut query = form_urlencoded::Serializer::new(String::from("/api/costs/week/local?"));
         for w in &windows { query.append_pair("c", &format!("{}@{}", w.identity, w.start())); }
+        for r in &ranges { query.append_pair("j", &r.key); }
         query.finish()
     };
     let peers: Vec<String> = state.peers.enabled_ids().into_iter().filter(|id| *id != state.server_id).collect();
     let answers = futures_util::future::join_all(peers.iter().map(|id| state.peers.call_status(id, reqwest::Method::GET, &path, None))).await;
     let mut machines = vec![serde_json::json!({"id": state.server_id, "estado": "ok", "local": true})];
+    // Máquina sem os trechos (versão antiga) entra no limite e fica fora da comparação, dos dois lados.
+    let mut compare_out = Vec::new();
+    let decode = |body: &serde_json::Value, field: &str, list: &[(String, week::Spent)]| -> Option<Vec<week::Spent>> {
+        list.iter().map(|(key, _)| body[field].get(key.as_str()).and_then(|v| serde_json::from_value::<week::Spent>(v.clone()).ok()).filter(week::Spent::finite))
+            .collect()
+    };
     for (id, answer) in peers.iter().zip(answers) {
         let status = match answer {
             Ok((202, _)) => "aquecendo",
             Ok((_, Some(body))) => {
                 // Uma conta que não veio ou não decodifica derruba a máquina inteira: somar só parte dela esconderia uso.
-                let theirs: Option<Vec<week::Spent>> = spent.iter()
-                    .map(|(identity, _)| body["contas"].get(identity.as_str()).and_then(|v| serde_json::from_value::<week::Spent>(v.clone()).ok()).filter(week::Spent::finite))
-                    .collect();
-                match theirs {
-                    Some(theirs) => { spent.iter_mut().zip(&theirs).for_each(|((_, total), t)| total.add(t)); "ok" }
+                match decode(&body, "contas", &spent) {
+                    Some(theirs) => {
+                        spent.iter_mut().zip(&theirs).for_each(|((_, total), t)| total.add(t));
+                        match decode(&body, "janelas", &ranged) {
+                            Some(theirs) => ranged.iter_mut().zip(&theirs).for_each(|((_, total), t)| total.add(t)),
+                            None => compare_out.push(id.clone()),
+                        }
+                        "ok"
+                    }
                     None => "falhou",
                 }
             }
@@ -433,13 +504,27 @@ pub async fn week(
         };
         machines.push(serde_json::json!({"id": id, "estado": status}));
     }
-    let contas: Vec<_> = windows.iter().zip(&spent).zip(series).map(|((w, (_, s)), history)| {
+    let per_window = hangar_quota_history::PAST_WEEKS + 1;
+    let (ranged, limit_used) = ranged.split_at(ranged.len() - limits.len());
+    let contas: Vec<_> = windows.iter().zip(&spent).zip(series).enumerate().map(|(i, ((w, (_, s)), mut curves))| {
+        let history = std::mem::take(&mut curves[0]);
+        let weeks = &ranged[i * per_window..(i + 1) * per_window];
+        let limit: Vec<_> = limits[i * per_window..(i + 1) * per_window].iter().zip(&limit_used[i * per_window..]).map(|(l, (_, used))| {
+            serde_json::json!({"inicio_ts": l.range.start, "ate_ts": l.range.end, "bateu_ts": l.hit, "pct": l.pct, "uso": used})
+        }).collect();
+        let compare: Vec<_> = weeks.iter().zip(&ranges[i * per_window..]).zip(&curves).skip(1).map(|(((_, used), range), curve)| {
+            serde_json::json!({
+                "inicio_ts": range.start, "ate_ts": range.end, "uso": used, "history": curve,
+                "pct": hangar_quota_history::pct_at(curve, range.start, range.end),
+            })
+        }).collect();
         serde_json::json!({
             "id": w.identity, "label": w.label, "provedor": w.provider, "pct": w.pct, "reset_ts": w.reset_ts,
             "inicio_ts": w.start(), "lido_ts": w.read_ts, "uso": s, "history": history,
+            "comparar": {"atual": weeks[0].1, "semanas": compare}, "limite": limit,
         })
     }).collect();
-    let body = serde_json::json!({"contas": contas, "maquinas": machines, "usd_brl": state.fx.usd_brl()});
+    let body = serde_json::json!({"contas": contas, "maquinas": machines, "comparar_fora": compare_out, "usd_brl": state.fx.usd_brl()});
     finish(&state, request, "costs_week", Ok(Prepared::Body(body.to_string().into_bytes()))).await
 }
 
@@ -647,4 +732,37 @@ pub async fn usage(
     .await;
     report_unread(&state, "uso");
     finish(&state, request, "uso", result).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_past_week_stops_at_the_same_point_and_the_key_comes_back_intact() {
+        let ranges = compare_ranges("chatgpt:a@b", 1000.0, 1000.0 + 3600.5);
+        assert_eq!(ranges.len(), hangar_quota_history::PAST_WEEKS + 1);
+        assert_eq!((ranges[1].start, ranges[1].end), (1000.0 - week::WEEK_SECS, 1000.0 - week::WEEK_SECS + 3600.5));
+        let mut query = form_urlencoded::Serializer::new(String::new());
+        for r in &ranges { query.append_pair("j", &r.key); }
+        assert_eq!(range_asks(Some(&query.finish())), ranges, "identidade com @ e fração no fim voltam iguais");
+    }
+
+    #[test]
+    fn each_week_of_the_limit_ends_at_the_first_reading_at_100() {
+        let (start, w) = (10.0 * week::WEEK_SECS, week::WEEK_SECS);
+        let now = start + 86400.0;
+        let past = start - w;
+        let curves = vec![
+            vec![(start + 3600.0, 20.0)],
+            vec![(past + 3600.0, 40.0), (past + 7200.0, 100.0), (past + 10800.0, 100.0)],
+            vec![(start - 2.0 * w + 3600.0, 64.0)],
+        ];
+        let limits = limit_ranges("claude:/a", start, now, 35.0, &curves);
+        assert_eq!(limits.len(), hangar_quota_history::PAST_WEEKS + 1);
+        assert_eq!((limits[0].range.end, limits[0].hit, limits[0].pct), (now, None, Some(35.0)), "semana atual vai até agora, com a % lida agora");
+        assert_eq!((limits[1].range.start, limits[1].range.end, limits[1].hit, limits[1].pct), (past, past + 7200.0, Some(past + 7200.0), Some(100.0)));
+        assert_eq!((limits[2].range.end, limits[2].pct), (start - w, Some(64.0)), "não bateu: a semana inteira, com a última %");
+        assert_eq!((limits[3].range.end, limits[3].pct), (start - 2.0 * w, None), "sem histórico: semana inteira e % desconhecida");
+    }
 }

@@ -1,11 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, Text, View, type TextStyle } from 'react-native';
-import Animated, { Easing, FadeInDown, useAnimatedProps, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, FadeInDown, useAnimatedProps, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withTiming, type SharedValue } from 'react-native-reanimated';
 import Svg, { Circle, Defs, Line, LinearGradient, Polygon, Polyline, Stop } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
 import { Icon, type IconName } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { haptic } from '../../ui/haptics';
+import { Sheet } from '../../ui/Sheet';
 import { usePressScale } from '../../ui/pressScale';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { RADIUS, SPACE } from '../../theme/scale';
@@ -64,20 +65,6 @@ export function Notice({ title, details = [] }: { title: string; details?: strin
   </View>;
 }
 
-export function SourceChips({ items }: { items: { key: string; label: string; detail: string; selected: boolean; all?: boolean; onPress: () => void }[] }) {
-  const c = useSettingsColors();
-  const { theme } = useUnistyles();
-  return <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: SPACE[2], paddingRight: SPACE[6] }}>
-    {items.map((item) => <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={item.all ? item.label : `${item.label} · ${item.detail}`} accessibilityState={{ selected: item.selected }}
-      onPress={() => { haptic.selection(); item.onPress(); }}
-      style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[1.5], paddingHorizontal: SPACE[3], borderRadius: RADIUS.full, borderWidth: 1, borderColor: item.selected ? withAlpha(c.accent, 0.5) : c.border, backgroundColor: item.selected ? c.accentDim : c.inset }}>
-      {item.all ? <Icon name="Layers" size={15} color={c.muted} /> : <SourceMark source={item.key} color={c.muted} />}
-      <Text style={{ color: item.selected ? c.text : c.muted, fontSize: theme.base.text.xs }}>{item.label}</Text>
-      <Text style={{ color: c.text, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] }}>{item.detail}</Text>
-    </Pressable>)}
-  </ScrollView>;
-}
-
 // O valor certo desde o primeiro quadro; cada troca entra subindo, na thread de UI.
 export function RiseNumber({ text, style }: { text: string; style: TextStyle }) {
   const reduced = useReducedMotion();
@@ -93,17 +80,37 @@ export function GrowFill({ percent, color, height = 5, delay = 0 }: { percent: n
 }
 
 // O título fica filho direto do cartão (o ícone flutua ao lado) para quem lê o cartão pelo título achar o conteúdo.
-export function Panel({ title, icon, children }: { title: string; icon?: IconName; children: ReactNode }) {
+// Com `tone`, o ícone vai num quadrado tingido da cor do assunto; `accessory` (um selo) fica no canto do título.
+export function Panel({ title, icon, tone, accessory, children }: { title: string; icon?: IconName; tone?: string; accessory?: ReactNode; children: ReactNode }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
+  const indent = icon ? (tone ? 28 + SPACE[2] : SPACE[6]) : 0;
   return <View style={{ padding: SPACE[4], gap: SPACE[3], backgroundColor: c.inset, borderRadius: theme.base.radius.lg }}>
-    {icon && <View style={{ position: 'absolute', top: SPACE[4] + 3, left: SPACE[4] }}><Icon name={icon} size={16} color={c.accent} /></View>}
-    <Text accessibilityRole="header" style={{ color: c.text, fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, paddingLeft: icon ? SPACE[6] : 0 }}>{title}</Text>
+    {icon && (tone
+      ? <View style={{ position: 'absolute', top: SPACE[4], left: SPACE[4] }}><IconChip name={icon} color={tone} /></View>
+      : <View style={{ position: 'absolute', top: SPACE[4] + 3, left: SPACE[4] }}><Icon name={icon} size={16} color={c.accent} /></View>)}
+    {accessory && <View style={{ position: 'absolute', top: SPACE[4] + 3, right: SPACE[4] }}>{accessory}</View>}
+    <Text accessibilityRole="header" style={{ color: c.text, fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold, paddingLeft: indent, paddingRight: accessory ? SPACE[10] + SPACE[6] : 0, ...(tone ? { minHeight: 28, lineHeight: 28 } : {}) }}>{title}</Text>
     {children}
   </View>;
 }
 
-export function KpiTile({ icon, color, label, value, caption, exact, index }: { icon: IconName; color: string; label: string; value: string; caption: string; exact?: ReactNode; index: number }) {
+/** Ícone num quadrado tingido: a cor diz o assunto (tokens, cache, limite) em todo cartão. */
+export function IconChip({ name, color, size = 28 }: { name: IconName; color: string; size?: number }) {
+  return <View style={{ width: size, height: size, borderRadius: RADIUS.sm, alignItems: 'center', justifyContent: 'center', backgroundColor: withAlpha(color, 0.16) }}><Icon name={name} size={Math.round(size * 0.55)} color={color} /></View>;
+}
+
+/** Selo de variação ou estado; o texto diz o mesmo que a cor, para quem não distingue cores. */
+export function Pill({ text, color, icon }: { text: string; color: string; icon?: IconName }) {
+  const { theme } = useUnistyles();
+  return <View style={{ flexDirection: 'row', alignSelf: 'flex-start', alignItems: 'center', gap: SPACE[1], paddingHorizontal: SPACE[2], paddingVertical: SPACE[0.5], borderRadius: RADIUS.full, backgroundColor: withAlpha(color, 0.15) }}>
+    {icon && <Icon name={icon} size={12} color={color} />}
+    <Text numberOfLines={1} style={{ color, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] }}>{text}</Text>
+  </View>;
+}
+
+/** Número de relance: ícone, valor grande e o rótulo embaixo; o toque abre o detalhe exato. */
+export function GlanceTile({ icon, color, label, value, valueColor, caption, exact, accessory, index }: { icon: IconName; color: string; label: string; value: string; valueColor?: string; caption?: string; exact?: ReactNode; accessory?: ReactNode; index: number }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const reduced = useReducedMotion();
@@ -111,16 +118,86 @@ export function KpiTile({ icon, color, label, value, caption, exact, index }: { 
   const [open, setOpen] = useState(false);
   // Entrada e escala do toque em views separadas: as duas animam `transform` e se atropelariam na mesma.
   return <Animated.View entering={reduced ? undefined : FadeInDown.delay(80 + index * 50).duration(360)} style={{ flexGrow: 1, flexBasis: '45%', minWidth: 140 }}><Animated.View style={press.style}>
-    <Pressable accessibilityRole="button" accessibilityLabel={open ? undefined : `${label}: ${value}. ${caption}`} accessibilityState={{ expanded: open }}
+    <Pressable accessibilityRole="button" accessibilityLabel={open ? undefined : [label, value, caption].filter(Boolean).join('. ')} accessibilityState={{ expanded: open }}
       onPressIn={press.onPressIn} onPressOut={press.onPressOut} onPress={() => { haptic.selection(); setOpen(!open); }}
       style={{ minHeight: 44, padding: SPACE[3], gap: SPACE[1], borderRadius: theme.base.radius.lg, backgroundColor: c.inset, borderWidth: 1, borderColor: open ? withAlpha(c.accent, 0.45) : 'transparent' }}>
-      <View style={{ width: 28, height: 28, borderRadius: RADIUS.sm, alignItems: 'center', justifyContent: 'center', backgroundColor: withAlpha(color, 0.16), marginBottom: SPACE[1] }}><Icon name={icon} size={15} color={color} /></View>
-      <Text style={{ color: c.muted, fontSize: theme.base.text.xxs }}>{label}</Text>
-      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} style={{ color: c.text, fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] }}>{value}</Text>
-      <Text numberOfLines={open ? undefined : 1} style={{ color: c.muted, fontSize: theme.base.text.xxs }}>{caption}</Text>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: SPACE[2], marginBottom: SPACE[1] }}><IconChip name={icon} color={color} />{accessory}</View>
+      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.6} style={{ color: valueColor ?? c.text, fontSize: theme.base.text.xl, fontWeight: theme.base.weight.bold, fontVariant: ['tabular-nums'] }}>{value}</Text>
+      <Text numberOfLines={1} style={{ color: c.muted, fontSize: theme.base.text.xxs }}>{label}</Text>
+      {open && !!caption && <Text style={{ color: c.muted, fontSize: theme.base.text.xxs }}>{caption}</Text>}
       {open && exact}
     </Pressable>
   </Animated.View></Animated.View>;
+}
+
+/** Duas barras da mesma medida, a de agora colorida e a comparada apagada, na mesma escala. */
+export function DuoBar({ mine, theirs, color, delay = 0 }: { mine: number; theirs: number; color: string; delay?: number }) {
+  const c = useSettingsColors();
+  const top = Math.max(mine, theirs, 1e-9);
+  const track = (value: number, tint: string, wait: number) => <View style={{ height: 6, borderRadius: RADIUS.xs, backgroundColor: c.hover, overflow: 'hidden' }}>
+    <GrowFill percent={Math.max(0, value / top * 100)} color={tint} height={6} delay={wait} />
+  </View>;
+  return <View style={{ gap: SPACE[1] }}>{track(mine, color, delay)}{track(theirs, c.faint, delay + 60)}</View>;
+}
+
+/** Linha de ranking: posição ou inicial tingida, nome, valor, parte do total e a barra; o primeiro fica em destaque. */
+export function RankRow({ mark, color, name, value, meta, fraction, highlight = false, index = 0, onPress, onLongPress, accessibilityHint, expanded }: {
+  mark: ReactNode; color: string; name: string; value: string; meta?: string; fraction: number; highlight?: boolean; index?: number;
+  onPress?: () => void; onLongPress?: () => void; accessibilityHint?: string; expanded?: boolean;
+}) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  return <Pressable accessibilityRole="button" accessibilityLabel={[name, value, meta].filter(Boolean).join('. ')} accessibilityHint={accessibilityHint} accessibilityState={expanded === undefined ? undefined : { expanded }}
+    onPress={onPress && (() => { haptic.selection(); onPress(); })} onLongPress={onLongPress && (() => { haptic.light(); onLongPress(); })}
+    style={{ minHeight: 44, gap: SPACE[1.5], padding: SPACE[2], borderRadius: RADIUS.md, backgroundColor: highlight ? withAlpha(color, 0.08) : 'transparent' }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2] }}>
+      <View style={{ width: 28, height: 28, borderRadius: RADIUS.sm, alignItems: 'center', justifyContent: 'center', backgroundColor: withAlpha(color, 0.16) }}>
+        {typeof mark === 'string' ? <Text style={{ color, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.bold }}>{mark}</Text> : mark}
+      </View>
+      <View style={{ flex: 1, gap: SPACE[0.5] }}>
+        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: SPACE[2] }}>
+          <Text numberOfLines={1} style={{ flex: 1, color: c.text, fontSize: theme.base.text.sm, fontWeight: highlight ? theme.base.weight.semibold : theme.base.weight.normal }}>{name}</Text>
+          <Text style={{ color: c.text, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] }}>{value}</Text>
+        </View>
+        {!!meta && <Text numberOfLines={1} style={{ color: c.muted, fontSize: theme.base.text.xxs }}>{meta}</Text>}
+      </View>
+    </View>
+    <View style={{ height: 4, marginLeft: SPACE[6] + SPACE[1] + SPACE[2], borderRadius: RADIUS.xs, backgroundColor: c.hover, overflow: 'hidden' }}>
+      <GrowFill percent={Math.max(0.5, fraction * 100)} color={color} height={4} delay={Math.min(index, 8) * 50} />
+    </View>
+  </Pressable>;
+}
+
+/** Escolha única numa folha: o botão mostra a escolhida, a folha lista as opções e fecha ao escolher. */
+export function Picker({ label, value, options, onChange, triggerLabel }: { label: string; value: string; options: { key: string; label: string; detail?: string }[]; onChange: (key: string) => void; triggerLabel?: string }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const [open, setOpen] = useState(false);
+  const current = options.find((option) => option.key === value)?.label ?? value;
+  return <>
+    <Pressable accessibilityRole="button" accessibilityLabel={`${label}: ${current}`} onPress={() => { haptic.selection(); setOpen(true); }}
+      style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: SPACE[1], paddingHorizontal: SPACE[3], borderRadius: RADIUS.full, borderWidth: 1, borderColor: withAlpha(c.accent, 0.5), backgroundColor: c.accentDim }}>
+      <Text numberOfLines={1} style={{ flexShrink: 1, color: c.text, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold }}>{triggerLabel ?? current}</Text>
+      <Icon name="ChevronDown" size={14} color={c.muted} />
+    </Pressable>
+    {open && <Sheet open onDismiss={() => setOpen(false)} sizes={['auto', 'large']} scrollable>
+      <ScrollView accessibilityRole="radiogroup" accessibilityLabel={label} contentContainerStyle={{ padding: SPACE[4], gap: SPACE[1] }}>
+        <Text accessibilityRole="header" style={{ color: c.text, fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold, paddingBottom: SPACE[2] }}>{label}</Text>
+        {options.map((option) => {
+          const selected = option.key === value;
+          return <Pressable key={option.key} accessibilityRole="radio" accessibilityLabel={[option.label, option.detail].filter(Boolean).join(', ')} accessibilityState={{ checked: selected }}
+            onPress={() => { setOpen(false); if (!selected) { haptic.selection(); onChange(option.key); } }}
+            style={{ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[3], paddingHorizontal: SPACE[3], borderRadius: RADIUS.md, backgroundColor: selected ? c.accentDim : 'transparent' }}>
+            <View style={{ flex: 1, gap: SPACE[0.5] }}>
+              <Text style={{ color: c.text, fontSize: theme.base.text.sm, fontWeight: selected ? theme.base.weight.semibold : theme.base.weight.normal }}>{option.label}</Text>
+              {!!option.detail && <Text style={{ color: c.muted, fontSize: theme.base.text.xxs }}>{option.detail}</Text>}
+            </View>
+            {selected && <Icon name="Check" size={18} color={c.accentText} />}
+          </Pressable>;
+        })}
+      </ScrollView>
+    </Sheet>}
+  </>;
 }
 
 export function Ring({ fraction, color, value, label, size = 92 }: { fraction: number; color: string; value: string; label: string; size?: number }) {
@@ -138,11 +215,46 @@ export function Ring({ fraction, color, value, label, size = 92 }: { fraction: n
       <Circle cx={50} cy={50} r={radius} stroke={c.hover} strokeWidth={10} fill="none" />
       <AnimatedCircle cx={50} cy={50} r={radius} stroke={color} strokeWidth={10} fill="none" strokeLinecap="round" strokeDasharray={`${length} ${length}`} animatedProps={props} transform="rotate(-90 50 50)" />
     </Svg>
-    <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' }}>
+    {/* Pequeno, só o número cabe no meio: o rótulo fica na leitura de tela. */}
+    {size >= 60 ? <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' }}>
       <Text style={{ color: c.text, fontSize: theme.base.text.base, fontWeight: theme.base.weight.bold, fontVariant: ['tabular-nums'] }}>{value}</Text>
-      <Text style={{ color: c.muted, fontSize: theme.base.text.xxxs }}>{label}</Text>
-    </View>
+      {!!label && <Text style={{ color: c.muted, fontSize: theme.base.text.xxxs }}>{label}</Text>}
+    </View> : size >= 40 && <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' }}>
+      <Text numberOfLines={1} adjustsFontSizeToFit style={{ color: c.text, fontSize: theme.base.text.xxxs, fontWeight: theme.base.weight.bold, fontVariant: ['tabular-nums'] }}>{value}</Text>
+    </View>}
   </View>;
+}
+
+/** Rosca: cada parte um arco que se desenha ao aparecer, com o total no meio. */
+export function Donut({ parts, center, label, size = 132 }: { parts: { key: string; value: number; color: string }[]; center: ReactNode; label: string; size?: number }) {
+  const c = useSettingsColors();
+  const reduced = useReducedMotion();
+  const total = parts.reduce((sum, part) => sum + Math.max(0, part.value), 0);
+  const grow = useSharedValue(reduced ? 1 : 0);
+  useEffect(() => { grow.value = reduced ? 1 : withTiming(1, { duration: 900, easing: EASE }); }, [reduced, total]);
+  let offset = 0;
+  return <View accessible accessibilityRole="image" accessibilityLabel={label} style={{ width: size, height: size }}>
+    <Svg width={size} height={size} viewBox="0 0 100 100">
+      <Circle cx={50} cy={50} r={DONUT_R} stroke={c.hover} strokeWidth={12} fill="none" />
+      {total > 0 && parts.map((part) => {
+        const share = Math.max(0, part.value) / total;
+        const start = offset;
+        offset += share;
+        return <DonutArc key={part.key} start={start} share={share} color={part.color} grow={grow} />;
+      })}
+    </Svg>
+    <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', padding: SPACE[5] }}>{center}</View>
+  </View>;
+}
+
+const DONUT_R = 40;
+const DONUT_LENGTH = 2 * Math.PI * DONUT_R;
+
+function DonutArc({ start, share, color, grow }: { start: number; share: number; color: string; grow: SharedValue<number> }) {
+  // Um respiro entre as partes; parte pequena demais fica sem ele para não sumir.
+  const arc = Math.max(0, DONUT_LENGTH * share - (share > 0.02 ? 1.2 : 0));
+  const props = useAnimatedProps(() => ({ strokeDashoffset: arc * (1 - grow.value) }));
+  return <AnimatedCircle cx={50} cy={50} r={DONUT_R} stroke={color} strokeWidth={12} fill="none" strokeDasharray={`${arc} ${DONUT_LENGTH}`} animatedProps={props} transform={`rotate(${-90 + start * 360} 50 50)`} />;
 }
 
 // Gasto acumulado do mês: linha que se desenha, projeção tracejada até o último dia e o mês passado pontilhado.

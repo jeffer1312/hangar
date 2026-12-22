@@ -597,8 +597,13 @@ run_assistant_cards() {
 run_costs() {
     # Formato: "estado_app|variáveis do app|settle_ms"
     local specs=(
-        "semana|HANGAR_NATIVE_OPEN=costs HANGAR_NATIVE_COSTS_SCROLL=860|2500"
-        "renovacao|HANGAR_NATIVE_OPEN=costs-renewal|3000"
+        "renovacao|HANGAR_NATIVE_OPEN=costs-renewal|3500"
+        "semana|HANGAR_NATIVE_OPEN=costs-renewal HANGAR_NATIVE_COSTS_SCROLL=520|3500"
+        "semana-tokens|HANGAR_NATIVE_OPEN=costs-renewal HANGAR_NATIVE_COSTS_SCROLL=520 HANGAR_NATIVE_COSTS_WEEK=tokens|3500"
+        "semana-media|HANGAR_NATIVE_OPEN=costs-renewal HANGAR_NATIVE_COSTS_SCROLL=520 HANGAR_NATIVE_COSTS_WEEK=media|3500"
+        "periodo|HANGAR_NATIVE_OPEN=costs|3000"
+        "quem|HANGAR_NATIVE_OPEN=costs HANGAR_NATIVE_COSTS_SCROLL=1500|3000"
+        "limite-contas|HANGAR_NATIVE_OPEN=costs HANGAR_NATIVE_COSTS_SCROLL=fim HANGAR_NATIVE_COSTS_WEEK=limite|3500"
         "novidade|HANGAR_NATIVE_PREVIEW=custos-desde-renovacao HANGAR_NATIVE_REDUCE_MOTION=1|6000"
     )
     local fixture_dir="$TMP_ROOT/costs-fixture"
@@ -652,11 +657,15 @@ run_costs() {
         i=$((i + 4))
     done
     if ((${#all_app[@]} > 0)); then
-        local generated
+        local generated k=1
         generated=$(folha "${all_app[@]}" -o "$OUT_DIR")
-        local dest="$OUT_DIR/folha-app-01.png"
-        mv "$generated" "$dest"
-        sheets+=("$dest")
+        while IFS= read -r f; do
+            [[ -n $f ]] || continue
+            local dest="$OUT_DIR/folha-app-$(printf '%02d' "$k").png"
+            mv "$f" "$dest"
+            sheets+=("$dest")
+            k=$((k + 1))
+        done <<<"$generated"
     fi
     t1=$(date +%s%3N)
     T_SHEET_MS=$((t1 - t0))
