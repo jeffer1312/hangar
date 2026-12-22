@@ -156,8 +156,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   sistema só sobe com os dois artefatos dele (`server-<sistema>` e `testes-ok-<sistema>`). Na main e no
   canal, o push novo cancela os jobs de teste e de build do run anterior; o `publish` (Server e Native)
   tem grupo próprio sem cancelamento e nunca é cortado no meio do upload. Cache só a main grava, e quem
-  grava apaga as cópias antigas do mesmo prefixo. O LTO completo do `dist` fica. Evidência em
-  [CI paralelo e cancelamento](#ci-testes-em-paralelo-e-cancelamento-do-run-substituído-19102026).
+  grava apaga as cópias antigas do mesmo prefixo. O `dist` do servidor usa LTO completo; o do app nativo, LTO leve (`thin`, 4 unidades de
+  código). Evidência em
+  [CI paralelo e cancelamento](#ci-testes-em-paralelo-e-cancelamento-do-run-substituído-19102026) e
+  [LTO leve no app nativo](#lto-leve-no-app-nativo-22122026).
 - **Cada sistema do servidor tem o próprio run no CI, e nenhum espera o outro.** O `server.yml` compila só o
   Linux e o `server-windows.yml`, com os mesmos gatilhos, só o Windows; o Package escuta os dois e confere cada
   sistema no workflow dele. Num run só, o `publish` e o Package do Linux esperavam os testes do Windows.
@@ -1928,6 +1930,24 @@ está no CI) não exercitam a atualização nem a criação de sessão.
   `hangar-api` e `hangar-workspace`, mas o desktop também depende de `hangar-local-server` e
   `hangar-video`: mudança neles não rodava o `Native`. O `gate-areas.py` segue os `path` dos
   `Cargo.toml` (inclusive os `workspace = true`), e o filtro do `native.yml` ganhou os dois.
+
+## LTO leve no app nativo (22/12/2026)
+
+O build publicado do app levava quase todo o tempo no LTO completo com uma unidade de código: na `main`, com 99% de
+acerto no sccache, o cargo ainda gastava 24 min 52 s no Linux e 36 min 33 s no Windows (run 51064388131). O
+`release` sem LTO, com o cache das dependências, gastava 9 min 05 s e 11 min 08 s (run 51021966904). Medido na branch
+`ci/measure-thin-lto` (run 51088315714), uma rodada por sistema e quase sem acerto de cache:
+
+| | LTO completo, 1 unidade | LTO `thin`, 4 unidades |
+|---|---|---|
+| Cargo no Linux | 24 min 52 s | 14 min 28 s |
+| Cargo no Windows | 36 min 33 s | 19 min 50 s |
+| Binário no Linux | 186 MB | 208 MB |
+| Binário no Windows | 220 MB | 232 MB |
+
+O dono aceitou o binário maior em troca do tempo, revendo para o app a escolha de 19/10. Não medido: a fluidez do app e
+o macOS, que não teve runner. O servidor fica com o LTO completo: no Windows o `thin` levou 45 min 51 s, dentro da faixa
+do completo.
 
 ## Servidor Linux e Windows em runs separados (25/11/2026)
 
