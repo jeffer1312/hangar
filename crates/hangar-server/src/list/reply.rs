@@ -35,7 +35,7 @@ pub fn plain_text(text: &str) -> String {
     text.split(is_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-fn tail_events(provider: Provider, jsonl: &Path, queue: Option<PathBuf>) -> io::Result<Vec<(f64, ChatEvent)>> {
+pub(crate) fn tail_events(provider: Provider, jsonl: &Path, queue: Option<PathBuf>) -> io::Result<Vec<(f64, ChatEvent)>> {
     let req = HistoryRequest { provider, jsonl: jsonl.to_owned(), queue, limit: Some(HISTORY_LIMIT), tail_window: TAIL_WINDOW };
     dated_history_capped(&req, MAX_TAIL)
 }

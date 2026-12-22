@@ -132,12 +132,15 @@ async fn connection(host: &str, name: &str) -> Result<Vec<Value>, Failure> {
     }
 }
 
-/// O MR aberto da branch no projeto `repo`, vindo de `source_repo` (o próprio `repo`, ou o fork).
-pub async fn branch(host: &str, repo: &str, branch: &str, source_repo: &str) -> Result<Option<Summary>, Failure> {
-    let data = graphql(host, BRANCH, &[("repo", repo), ("branch", branch)]).await?;
+/// O MR aberto da branch no projeto `repo`, vindo de `source_repo` (o próprio `repo`, ou o fork). Com `merged`, na falta
+/// de um aberto vale o mesclado mais novo.
+pub async fn branch(host: &str, repo: &str, branch: &str, source_repo: &str, merged: bool) -> Result<Option<Summary>, Failure> {
+    let query = if merged { BRANCH.replace("state: opened, ", "") } else { BRANCH.to_owned() };
+    let data = graphql(host, &query, &[("repo", repo), ("branch", branch)]).await?;
     let user = s(&data, &["currentUser", "username"]).to_owned();
-    Ok(data.pointer("/project/mergeRequests/nodes").and_then(Value::as_array).into_iter().flatten()
-        .filter_map(|mr| summary(host, mr, &user)).find(|mr| mr.source_repo.eq_ignore_ascii_case(source_repo)))
+    let found = data.pointer("/project/mergeRequests/nodes").and_then(Value::as_array).into_iter().flatten()
+        .filter_map(|mr| summary(host, mr, &user)).filter(|mr| mr.source_repo.eq_ignore_ascii_case(source_repo));
+    Ok(model::open_first(found))
 }
 
 pub async fn detail(host: &str, repo: &str, iid: u64, viewer: &str) -> Result<Detail, Failure> {

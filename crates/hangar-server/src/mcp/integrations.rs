@@ -1089,6 +1089,19 @@ pub(crate) async fn checked_call(
         return Err(assistant_read_only(&discovered.name, &config.id));
     }
 
+    // Escrever num serviço ligado é falar em nome do dono, mesmo com a ferramenta sempre liberada.
+    if matches!(access, ToolAccess::AskWrite | ToolAccess::AllowedAlways) {
+        let session = match caller {
+            Caller::Local { name, origin, .. } if origin.is_session() => Some(name.to_owned()),
+            Caller::Peer { caller, .. } if caller.origin != PeerOrigin::Voice => Some(format_origin(&caller.server_id, &caller.session)),
+            _ => None,
+        };
+        if let Some(session) = session
+            && let Some(refusal) = crate::night::refuse(st, &session, "message", format!("{}: {}", config.name, discovered.name)).await {
+            return Err(refusal);
+        }
+    }
+
     let mut waited_for_approval = false;
     match access {
         ToolAccess::Blocked => {

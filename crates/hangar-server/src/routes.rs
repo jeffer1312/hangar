@@ -186,6 +186,8 @@ pub struct AppState {
     pub central_widgets: std::sync::OnceLock<Arc<crate::central::CentralWidgetService>>,
     /// Continuar sozinho depois de parada passageira: a agenda e o registro, ligados na subida com o runtime.
     pub auto_continue: std::sync::OnceLock<Arc<crate::auto_continue::AutoContinue>>,
+    /// Modo noite: as perguntas à espera do prazo e quem o dono procurou durante a noite.
+    pub night: Arc<crate::night::Mode>,
     /// Tela Status: hub do retrato e amostrador do processo; o teste troca a coleta.
     pub status: Arc<crate::status::Status>,
     /// Revisão do trabalho (`work_review/v1`) das sessões ligadas a um ticket.
@@ -403,6 +405,7 @@ impl AppState {
             zap: Default::default(),
             central_widgets: Default::default(),
             auto_continue: Default::default(),
+            night: Arc::default(),
             status: Arc::default(),
             work_review,
             bench,
@@ -572,6 +575,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _session_restore = crate::session_open::restore::spawn(state.clone(),restoration.clone()).map(crate::AbortOnDrop);
     if _session_restore.is_none() {restoration.finish();}
     let _bench = crate::AbortOnDrop(crate::bench_service::spawn(state.clone(), restoration.clone()));
+    let _night = crate::AbortOnDrop(crate::night::spawn(state.clone(), restoration.clone()));
     let _scheduled_tasks=crate::AbortOnDrop(crate::scheduled_tasks::spawn(state.clone(),restoration));
     let _scheduled_watch=crate::AbortOnDrop(crate::scheduled_tasks::watch::spawn(state.clone()));
     let _dream_clock = crate::AbortOnDrop(crate::dream::spawn(state.clone()));
@@ -1328,6 +1332,9 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/presence", axum::routing::post(crate::presence::route))
         .route("/api/presence/heartbeat", axum::routing::post(crate::presence::route).fallback(pass_registered))
         .route("/api/presence/app", axum::routing::post(crate::presence::route).fallback(pass_registered))
+        .route("/api/night", get(crate::night::route).post(crate::night::route).fallback(pass_registered))
+        .route("/api/night/stop", axum::routing::post(crate::night::route).fallback(pass_registered))
+        .route("/api/night/reports", get(crate::night::route).post(crate::night::route).fallback(pass_registered))
         .route("/api/jev/aux/cliproxy", get(crate::jev_aux::cliproxy).fallback(pass_any))
         .route("/api/jev/aux/models", axum::routing::post(crate::jev_aux::models).fallback(pass_any))
         .route("/api/jev/aux/uso", get(crate::jev_aux_proxy::usage_route).fallback(pass_any))

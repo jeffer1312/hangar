@@ -12,6 +12,7 @@ pub mod log;
 mod marker;
 mod memory;
 pub mod nav;
+pub mod night;
 pub mod origin;
 pub mod preview;
 mod sessions;
@@ -35,6 +36,8 @@ pub const ROSTER: &str = "roster";
 pub const INTEGRATIONS_INDEX: &str = "integrations-index.json";
 /// `~/.hangar/<INTEGRATIONS_SENT>/<session_id>.json`: a linha de integrações que cada conversa Claude já recebeu.
 pub const INTEGRATIONS_SENT: &str = "integrations-sent";
+/// `~/.hangar/<NIGHT_SENT>/<session_id>.json`: a regra do modo noite que cada conversa Claude já recebeu.
+pub const NIGHT_SENT: &str = "night-sent";
 
 pub fn is_mode(name: &str) -> bool {
     MODES.contains(&name)
@@ -103,7 +106,8 @@ fn nav_hook(stdin: &[u8], context: &Context) -> Outcome {
     let roster = sessions::text(stdin, context, &panes);
     let origin = origin_text(stdin, context, &panes);
     let integrations = integrations::text(stdin, context);
-    let text = [origin, hint, roster, integrations].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
+    let night = night::text(stdin, context);
+    let text = [origin, hint, roster, integrations, night].into_iter().flatten().collect::<Vec<_>>().join("\n\n");
     nav::output(Some(text.as_str()).filter(|text| !text.is_empty()))
 }
 

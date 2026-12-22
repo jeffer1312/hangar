@@ -96,7 +96,7 @@ fn changes(sent: &Lines, lines: &Lines) -> String {
 /// linha de integrações inteiras.
 pub(crate) fn forget(context: &Context, sid: &Value) {
     let (Some(base), Some(key)) = (roster_base(context), input::file_key(sid)) else { return };
-    for folder in [crate::ROSTER, crate::INTEGRATIONS_SENT] {
+    for folder in [crate::ROSTER, crate::INTEGRATIONS_SENT, crate::NIGHT_SENT] {
         remove_marker(context, &base, folder, key);
     }
 }

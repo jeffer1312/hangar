@@ -816,7 +816,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   transcript, evento, diário nem log.** As outras máquinas pedem pelos peers. Senha **pedir
   sempre** só sai com aprovação do dono num cartão; **liberada** sai direto. O agente usa por
   login preenchido no navegador da sessão, comando com variável de ambiente e saída apagada, ou
-  arquivo 0600 de vida curta. O `guard-tmux` recusa ler esse arquivo (Claude: `Bash|PowerShell|Read|Grep`;
+  arquivo 0600 de vida curta. O `guard-tmux` recusa ler esse arquivo (Claude: `Bash|PowerShell|Read|Grep` e mais;
   Kimi: `Bash`; Codex ainda não). Convidado não vê nem aprova. A aprovação não é barreira contra um
   agente decidido: ele alcança o chaveiro. Decisão e limites em
   [plataforma.md](#cofre-de-senhas-uma-máquina-dona-chave-no-chaveiro-uso-aprovado-por-senha-30102026).

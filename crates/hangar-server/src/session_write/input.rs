@@ -606,6 +606,10 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
         text,
     )
     .await;
+    let effective_text = match crate::night::rule_for(&st.accounts.env.home, &target.key, name, &target.provider, text) {
+        Some(rule) => format!("{effective_text}\n\n{rule}"),
+        None => effective_text,
+    };
     let params = Params { text, steer, terminal: target.terminal, codex: target.provider == "codex", kimi: tui_queue(&target.provider, target.terminal), operation_id: &operation_id };
     let mut payload = json!({"text": effective_text, "pre_transcript": false});
     if conversation { payload["conversation"] = json!(true); }

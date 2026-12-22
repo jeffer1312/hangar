@@ -105,6 +105,7 @@ impl AutoContinue {
 
 /// A pessoa escreveu na sessão pelo `/input`: a corrente do registro zera, como no `limit_switch`.
 pub(crate) fn owner_wrote(st: &AppState, name: &str, text: &str) {
+    crate::night::owner_wrote(st, name, text);
     if let Some(auto) = st.auto_continue.get() { person_wrote(&auto.ledger, name, text); }
 }
 
@@ -410,7 +411,7 @@ async fn off_keys(home: &Path) -> io::Result<HashSet<String>> {
 }
 
 /// A chave de registro da linha: a da vida `k:`, ou a `CP_SESSION_KEY` do pane na sessão com terminal.
-async fn row_key(mux: &Mux, row: &SessionRow) -> Option<String> {
+pub(crate) async fn row_key(mux: &Mux, row: &SessionRow) -> Option<String> {
     match crate::list::links::runtime_key(row.lifecycle_id.as_deref()) {
         Some(key) => Some(key.to_owned()),
         None if !row.headless => crate::session_visibility::fill::pane_key(mux, row).await,

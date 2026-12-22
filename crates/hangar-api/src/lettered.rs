@@ -74,7 +74,7 @@ fn question_number(line: &str) -> Option<(u8, &str, bool)> {
 /// Opcional `- `, `* ` ou `+ `, opcional `**`, depois X de A a F seguido de `)`, ou de `.`, `:`, travessão ou ` -`
 /// com espaço depois (o negrito pode fechar antes ou depois do separador): muitos agentes escrevem a opção como item
 /// de lista, sem negrito. Dois-pontos só em negrito: `A: oi` e `B: tudo bem?` em linhas seguidas são um diálogo.
-fn option_letter(line: &str) -> Option<char> {
+pub fn option_letter(line: &str) -> Option<char> {
     let rest = ["- ", "* ", "+ "].into_iter().find_map(|bullet| line.strip_prefix(bullet)).unwrap_or(line);
     let (mut bold, rest) = match rest.strip_prefix("**") { Some(rest) => (true, rest), None => (false, rest) };
     let mut chars = rest.chars();
