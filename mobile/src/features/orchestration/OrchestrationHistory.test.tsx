@@ -11,6 +11,7 @@ import { OrchestrationHistory } from './OrchestrationHistory';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const navigation = vi.hoisted(() => ({ focused: true, params: {} as { server?: string }, push: vi.fn(), back: vi.fn(), screen: vi.fn() }));
 vi.mock('expo-router', () => ({ useIsFocused: () => navigation.focused, useRouter: () => navigation, useLocalSearchParams: () => navigation.params, Stack: { Screen: ({ options }: { options: object }) => { navigation.screen(options); return null; } } }));
+vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 64 }));
 vi.mock('react-native-unistyles', async (original) => {
   const module = await original<typeof import('react-native-unistyles')>();
   return { ...module, useUnistyles: () => { const value = module.useUnistyles(); return { ...value, theme: new Proxy(value.theme, {}) }; } };
@@ -69,7 +70,7 @@ it('histórico lista captura máquina, preserva toda execução e trata loading 
   fetcher.mockResolvedValueOnce(reply({ execucoes: [], fichas: [] }));
   await click(m.orq_panel_retry()); expect(container.textContent).toContain(m.orq_vazio());
   expect(fetcher.mock.calls.map(call => call[0])).toEqual(['http://b:8765/api/orq', 'http://b:8765/api/orq', 'http://b:8765/api/orq']);
-  await click(m.comum_voltar()); expect(navigation.back).toHaveBeenCalledOnce();
+  expect(navigation.screen).toHaveBeenLastCalledWith(expect.objectContaining({ title: m.orq_history_title() }));
 });
 
 it('history fetch error separates the warning from smaller detail and keeps partial content', async () => {

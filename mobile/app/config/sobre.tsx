@@ -59,7 +59,6 @@ export default function Sobre() {
   return (
     <Pagina>
       <PageHeader
-        title={m.config_modal_sobre()}
         subtitle={m.config_sobre_desc()}
         actions={[{ icon: 'ExternalLink', label: REPO.replace('https://', ''), onPress: () => abrirLink(REPO) }]}
       />

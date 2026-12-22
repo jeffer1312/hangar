@@ -880,7 +880,6 @@ export default function Harnesses() {
   return (
     <Pagina>
       <PageHeader
-        title={m.native_settings_page_harnesses()}
         subtitle={m.native_harness_legend()}
         actions={server ? [{ icon: 'RefreshCw', label: m.native_reload(), onPress: reload }] : undefined}
       />

@@ -43,7 +43,7 @@ const envValue = (v: VariavelEnv) => (v.segredo ? (v.definida ? m.native_server_
 export default function Advanced() {
   const cfg = useServerConfig();
   return (
-    <ServerConfigPage title={m.native_settings_page_advanced()} cfg={cfg}>
+    <ServerConfigPage cfg={cfg}>
       <Box>{KEYS.map((k) => <ConfigRow key={k} cfg={cfg} k={k} />)}</Box>
       <Roots cfg={cfg} />
       <ReadOnly cfg={cfg} />

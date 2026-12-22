@@ -13,7 +13,7 @@ import { BenchRoute } from './BenchScreen';
 const nav = vi.hoisted(() => ({ params: {} as Record<string, string>, push: vi.fn(), title: '' }));
 const live = vi.hoisted(() => ({ byServerRecord: {} as Record<string, object[]>, retain: () => () => {} }));
 vi.mock('expo-router', () => ({
-  useLocalSearchParams: () => nav.params, useRouter: () => nav,
+  useLocalSearchParams: () => nav.params, useRouter: () => nav, useIsFocused: () => true,
   useFocusEffect: (effect: () => void) => useEffect(effect, [effect]),
   Stack: { Screen: ({ options }: { options: { title: string } }) => { nav.title = options.title; return null; } },
 }));

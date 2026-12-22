@@ -91,7 +91,6 @@ export default function SyncPage() {
 
   const header = (
     <PageHeader
-      title={m.native_settings_page_sync()}
       subtitle={m.native_sync_config_ganho()}
       actions={server ? [{ icon: 'RefreshCw', label: m.native_reload(), onPress: () => load() }] : undefined}
     />

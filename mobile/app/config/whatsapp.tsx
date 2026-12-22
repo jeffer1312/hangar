@@ -9,7 +9,6 @@ import {
   type Server, type WhatsAppState,
 } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
-import { PageHeader } from '../../src/features/config/PageHeader';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
 import { Chip, Muted } from '../../src/features/config/ServerConfigParts';
 import { useSettingsColors } from '../../src/features/config/colors';
@@ -376,7 +375,6 @@ export default function WhatsApp() {
     <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.fill}>
       <Pagina>
         <View style={styles.titleRow}>
-          <PageHeader title={m.native_settings_page_whatsapp()} />
           <Chip text={m.native_server_scope()} />
         </View>
         {picker && server ? <TourAnchor id="settings-whatsapp-numbers">

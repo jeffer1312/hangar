@@ -151,8 +151,6 @@ pub const PAGE_HOLD: Duration = Duration::from_millis(1200);
 pub const PAGE_RING_PING: Duration = Duration::from_millis(2800);
 /// A faixa de apps: uma volta inteira.
 pub const ASSISTANT_MARQUEE: Duration = Duration::from_secs(40);
-/// O ponto que corre pela faixa "Como funciona": uma passada inteira e a curva de cada trecho dela.
-pub const MEMORY_FLOW_DOT: Spec = Spec::new(6000, [0.77, 0., 0.175, 1.]);
 /// A faixa "Como funciona" voltando e saindo.
 pub const MEMORY_HOW_SHOW: Spec = Spec::new(220, EASE_OUT_WEB);
 pub const MEMORY_HOW_HIDE: Spec = Spec::new(180, EASE_OUT_WEB);

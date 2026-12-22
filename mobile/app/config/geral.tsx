@@ -42,7 +42,7 @@ export default function Geral() {
 
   return (
     <Pagina>
-      <PageHeader title={m.config_geral_titulo()} subtitle={m.config_geral_lead()} />
+      <PageHeader subtitle={m.config_geral_lead()} />
       <SectionCard>
         <SettingsRow icon="Languages" title={m.config_idioma_rotulo()} description={m.config_idioma_nota_proxima()}>
           <Segmented options={IDIOMAS} value={idioma} onChange={trocarIdioma} label={m.config_idioma_rotulo()} />

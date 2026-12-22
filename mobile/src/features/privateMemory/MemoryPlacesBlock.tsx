@@ -1,11 +1,10 @@
 import { useState } from 'react';
-import { Text, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { intlLocale, memoryPlaceName, projectPlace, tildePath, type MemoryPlaceId, type MemoryPlaces, type MemoryProject } from '@hangar/core';
+import { intlLocale, memoryPlaceName, projectPlace, sharedDreamNames, tildePath, type MemoryPlaceId, type MemoryPlaces, type MemoryProject } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { TourAnchor } from '../tour/TourAnchor';
-import { usePalette } from '../assistant/AssistantPageParts';
-import { Badge, Foot, Group, LinkRow, Row, SearchBox, Section, SectionCount, StateRow, Value } from './pageParts';
+import { Badge, Foot, Group, LinkRow, Row, SearchBox, Section, StateRow, Value } from './pageParts';
 import { filterProjects } from './memoryPageModel';
 import type { Load } from './useMemoryPage';
 
@@ -50,41 +49,34 @@ export function MemoryPlacesBlock({ places, onRetry, onOpen }: {
 }
 
 function Projects({ projects, team, onOpen }: { projects: MemoryProject[]; team: boolean; onOpen: (target: PlaceTarget) => void }) {
-  const p = usePalette();
   const [query, setQuery] = useState('');
   const [all, setAll] = useState(false);
   const locale = intlLocale();
   const found = filterProjects(projects, query);
+  const twice = sharedDreamNames(projects.map(({ label }) => ({ name: label })));
   // Com texto no filtro, todos os que casam aparecem: a pessoa já disse o que procura.
   const shown = all || query.trim() ? found : found.slice(0, FIRST);
   const more = found.length - shown.length;
   return (
     <View style={styles.projects}>
-      <View style={styles.sh}>
-        <Text style={[styles.shText, { color: p.sub }]} accessibilityRole="header">{m.mobile_memory_projects()}</Text>
-        <SectionCount text={projects.length.toLocaleString(locale)} />
-      </View>
-      {projects.length ? <SearchBox value={query} onChange={setQuery} placeholder={m.mobile_memory_projects_filter()} style={styles.search} /> : null}
+      {projects.length ? <SearchBox value={query} onChange={setQuery} placeholder={m.mobile_memory_projects_filter()} /> : null}
       {!projects.length ? <StateRow text={m.mobile_memory_projects_none()} />
         : !found.length ? <StateRow text={m.mobile_memory_projects_no_match()} />
         : <Group>
           {shown.map((project) => {
             const where = tildePath(project.path ?? project.dir);
-            return <Row key={project.id} icon="Folder" title={project.label} chevron
-              description={project.paused ? m.mobile_memory_project_paused({ where }) : where}
+            return <Row key={project.id} icon="Folder" accent title={project.label} chevron
+              description={project.paused ? m.mobile_memory_project_paused({ where }) : twice.has(project.label) ? where : undefined}
               right={<Value text={project.count ? project.count.toLocaleString(locale) : m.mobile_memory_project_empty()} />}
               onPress={() => onOpen({ place: projectPlace(project.id), name: project.label, dir: project.dir, team })} />;
           })}
           {more > 0 ? <LinkRow label={m.mobile_memory_projects_all({ n: more })} onPress={() => setAll(true)} /> : null}
         </Group>}
-      <Foot>{m.mobile_memory_projects_foot()}</Foot>
+      {projects.length ? <Foot>{m.mobile_memory_projects_foot()}</Foot> : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  projects: { marginTop: theme.base.space[4] },
-  sh: { flexDirection: 'row', justifyContent: 'space-between', marginHorizontal: theme.base.space[1], marginBottom: theme.base.space[1.5] },
-  shText: { fontSize: theme.base.text.xs },
-  search: { marginBottom: theme.base.space[2] },
+  projects: { gap: theme.base.space[2], marginTop: theme.base.space[4] },
 }));

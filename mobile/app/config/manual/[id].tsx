@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { Platform, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { mkMarkdownStyle } from '../../../src/chat/AssistantBubble';
@@ -36,10 +36,9 @@ export default function ArticlePage() {
   const found = state.status === 'ok'
     ? state.data.categories.flatMap((cat) => cat.articles.map((article) => ({ category: cat.id, article }))).find((a) => a.article.id === id)
     : undefined;
-  const back = <Stack.Screen options={{ headerBackTitle: m.manual_title() }} />;
 
-  if (state.status !== 'ok') return <Pagina>{back}<DocStatus state={state} onRetry={retry} /></Pagina>;
-  if (!found) return <Pagina>{back}<EmptyText text={m.manual_not_found()} /></Pagina>;
+  if (state.status !== 'ok') return <Pagina><DocStatus state={state} onRetry={retry} /></Pagina>;
+  if (!found) return <Pagina><EmptyText text={m.manual_not_found()} /></Pagina>;
   const { article, category } = found;
   const news = article.news.filter((n) => forPhone(n.platforms));
 
@@ -55,7 +54,6 @@ export default function ArticlePage() {
 
   return (
     <Pagina scrollRef={scrollRef}>
-      {back}
       <View style={styles.top}>
         <Text style={[styles.category, { color: c.muted }]}>{categoryLabel(category)}</Text>
         <PageHeader title={article.title} subtitle={article.summary || undefined} />

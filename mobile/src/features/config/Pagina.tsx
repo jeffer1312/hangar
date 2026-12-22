@@ -1,9 +1,12 @@
-import type { ReactElement, ReactNode, RefObject } from 'react';
+import { useContext, useRef, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { FlatList, Platform, ScrollView, View, type FlatListProps, type RefreshControlProps, type ScrollViewProps } from 'react-native';
+import { useIsFocused } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import { StyleSheet } from 'react-native-unistyles';
 import type { Edge } from 'react-native-safe-area-context';
 import { Screen } from '../../ui/Screen';
+import { TourHidden } from '../tour/TourAnchor';
+import { usePageScroll } from '../tour/usePageScroll';
 
 // O cabeçalho das telas de config é transparente (o papel de parede passa por trás do título) e,
 // no Android, não tem fundo. Lá a rolagem começa na borda de baixo dele e corta ali, então o texto
@@ -37,23 +40,42 @@ export function Pagina<T>({
   footer?: ReactElement;
 }) {
   const cabecalho = useHeaderHeight();
+  // Aba já visitada continua montada: sem o foco, as peças dela saem do tour.
+  const focused = useIsFocused();
+  const hidden = useContext(TourHidden);
+  const ownRef = useRef<ScrollView>(null);
+  const scroll = scrollRef ?? ownRef;
+  const rows = useRef<FlatList<T>>(null);
+  const page = usePageScroll({
+    focused, header: cabecalho, start: IOS ? -cabecalho : 0,
+    scrollTo: (y, animated) => (list ? rows.current?.scrollToOffset({ offset: y, animated }) : scroll.current?.scrollTo({ y, animated })),
+  });
   return (
+    <TourHidden.Provider value={hidden || !focused}>
     <Screen edges={IOS ? BORDAS_IOS : BORDAS_SEM_TOPO}>
       {list ? <FlatList
+        ref={rows}
         {...list}
         ListHeaderComponent={<View style={styles.listHeader}>{children}</View>}
         ListFooterComponent={footer}
         refreshControl={refreshControl}
+        onScroll={page.onScroll}
+        onContentSizeChange={page.onContentSizeChange}
+        scrollEventThrottle={100}
+        scrollToOverflowEnabled
         style={IOS ? undefined : { marginTop: cabecalho }}
         contentInsetAdjustmentBehavior={IOS ? 'automatic' : undefined}
         contentContainerStyle={styles.listContent}
         keyboardShouldPersistTaps="handled"
       /> : <ScrollView
-        ref={scrollRef}
+        ref={scroll}
         stickyHeaderIndices={stickyHeaderIndices}
         refreshControl={refreshControl}
-        onScroll={onScroll}
-        scrollEventThrottle={onScroll ? 100 : undefined}
+        onScroll={(event) => { page.onScroll(event); onScroll?.(event); }}
+        onContentSizeChange={page.onContentSizeChange}
+        scrollEventThrottle={100}
+        // Sem isto o iOS limita a rolagem pedida ao recuo manual, que aqui é automático, e a ponta da página não chega.
+        scrollToOverflowEnabled
         style={IOS ? undefined : { marginTop: cabecalho }}
         contentInsetAdjustmentBehavior={IOS ? 'automatic' : undefined}
         contentContainerStyle={styles.conteudo}
@@ -62,6 +84,7 @@ export function Pagina<T>({
         {children}
       </ScrollView>}
     </Screen>
+    </TourHidden.Provider>
   );
 }
 

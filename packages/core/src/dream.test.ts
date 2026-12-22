@@ -34,8 +34,11 @@ it('mostra o andamento: projeto N de M, conversa X de Y e erro em frase', () => 
     row('vazio', 'skipped'),
   ] };
   const lines = dreamProgressLines(p);
-  expect(lines.title).toBe(m.dream_progress_running({ n: 2, total: 3 }));
+  expect(lines).toMatchObject({ n: 2, total: 3, project: 'hangar' });
   expect(lines.detail).toBe(m.dream_progress_analyzing({ project: 'hangar', done: 34, total: 85 }));
+  // Entre um projeto e outro, o que falhou conta como passado, no número e na barra.
+  expect(dreamProgressLines({ ...p, current: null, projects: [p.projects[0], row('loja', 'queued')] }))
+    .toEqual({ n: 2, total: 2, project: null, detail: '', fraction: 0.5 });
   expect(dreamRowState(p, 'hangar')).toEqual({ text: m.dream_row_running({ done: 34, total: 85 }), tone: 'active' });
   expect(dreamRowState(p, 'loja')).toEqual({ text: m.dream_row_queued(), tone: 'muted' });
   expect(dreamRowState(p, 'app')).toEqual({ text: m.dream_error_dream_peer_failed({ detail: 'jefferson-felizardo' }), tone: 'error' });

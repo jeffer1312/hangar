@@ -2,7 +2,8 @@
 //! as tarefas em que eles foram diferentes. Também mora aqui o que as outras partes da página dividem: o nome curto dos
 //! agentes, os textos de número e a linha de uma tarefa.
 use super::*;
-use super::super::page_kit::{money, seg, seg_option};
+use super::super::page_kit::{seg, seg_option};
+pub(super) use super::super::page_kit::usd;
 use super::agents::HARNESSES;
 use super::new_run::{Prefill, effort_label};
 use crate::app::create::choices::CLAUDE_EFFORTS;
@@ -39,7 +40,6 @@ pub(super) fn points(value: f64) -> String {
 }
 
 pub(super) fn pct(value: f64) -> String { format!("{}%", points(value)) }
-pub(super) fn usd(value: f64) -> String { tr("bench_usd").replace("{valor}", &money(value)) }
 pub(super) fn minutes(seconds: f64) -> String { tr("bench_minutes").replace("{n}", &decimal(seconds / 60., 1)) }
 pub(super) fn mtok(tokens: f64) -> String { tr("bench_mtok").replace("{n}", &decimal(tokens / 1e6, 1)) }
 
