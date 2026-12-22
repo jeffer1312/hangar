@@ -880,20 +880,11 @@ impl NewSession {
         [c.active.then(|| tr("create_current")), Some(quota).filter(|q| !q.is_empty())].into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
 
-    fn model_name(&self) -> String {
-        matched_model(self.catalog(), self.provider, self.proxy_accounts().is_some(), &self.model).map(ModelOption::label)
-            .unwrap_or_else(|| provider_name(self.provider).to_owned())
-    }
-
-    /// O modelo, o esforço e a velocidade escolhidos, num texto só.
-    pub(super) fn model_text(&self) -> String {
-        [Some(self.model_name()), Some(self.effort.clone()).filter(|e| !e.is_empty()), controls::speed_label(self.service_tier_for_creation()).map(|s| s.to_string())]
-            .into_iter().flatten().collect::<Vec<_>>().join(" ")
-    }
-
     /// A pílula de modelo da tela sem sessão, dentro do compositor: o provider, o modelo e o esforço escolhidos.
     pub(super) fn render_model_pill(&self, cx: &mut Context<Self>) -> Div {
-        let (id, model) = (Menu::Model.anchor(), self.model_name());
+        let id = Menu::Model.anchor();
+        let model = matched_model(self.catalog(), self.provider, self.proxy_accounts().is_some(), &self.model).map(ModelOption::label)
+            .unwrap_or_else(|| provider_name(self.provider).to_owned());
         popup::anchor(div(), id).child(chrome::pill_button(id, cx).gap(px(6.)).selected(self.menu.get() == Some(Menu::Model)).disabled(self.creating)
             .accessibility_label(format!("{}: {model}", tr("create_model")))
             .child(chrome::provider_glyph(self.provider, 16.))
@@ -1060,7 +1051,7 @@ impl NewSession {
     }
 
     /// A troca por cota vale para a conta Claude da tela sem sessão; motor, retomada e agendamento ficam de fora.
-    fn quota_rule_applies(&self) -> bool {
+    pub(super) fn quota_rule_applies(&self) -> bool {
         self.provider == "claude" && self.engine.is_empty() && self.target().is_none() && !self.scheduled && !self.is_transfer()
     }
 

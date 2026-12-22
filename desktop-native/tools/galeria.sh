@@ -20,6 +20,7 @@ Telas disponíveis:
   instalador       Assistente de instalação (todos os estados + comparação com o mock)
   assistant-cards  Painel de cartões abertos do Assistente (lista, seleção, Desfazer e vazio)
   costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
+  new-chat         Caixa de nova conversa da Central: pronta, branch já aberta e os menus de pasta, branch e conta (new_chat_fixture.py)
 
 Opções:
   --no-build          Pula o `scripts/cargo-pinned build` e usa o binário já compilado
@@ -35,6 +36,7 @@ Variáveis de ambiente:
   GALERIA_VIDEO_SECS  Duração do vídeo curto em segundos (padrão: 1.8)
   GALERIA_WIDTH       Largura da janela (padrão: 1280)
   GALERIA_HEIGHT      Altura da janela (padrão: 760)
+  GALERIA_LOOK        Pasta de configuração do app de onde copiar tema e fundo (só new-chat)
 EOF
 }
 
@@ -678,6 +680,36 @@ run_costs() {
     for s in "${sheets[@]}"; do echo "  $s"; done
 }
 
+run_new_chat() {
+    local states=(ready copy taken folder branch account)
+    local fixture_dir="$TMP_ROOT/new-chat-fixture"
+    mkdir -p "$fixture_dir"
+    python3 -I "$SCRIPT_DIR/new_chat_fixture.py" --dir "$fixture_dir" ${GALERIA_LOOK:+--look "$GALERIA_LOOK"} >"$fixture_dir/out.json" &
+    FIXTURE_PID=$!
+    local deadline=$((SECONDS + 10))
+    until [[ -s "$fixture_dir/out.json" ]]; do
+        ((SECONDS < deadline)) || { echo "galeria: new_chat_fixture.py não subiu" >&2; return 1; }
+        sleep 0.1
+    done
+
+    setup_hypr_stage
+    local shots=() captured=() st
+    for st in "${states[@]}"; do
+        state_selected "$st" || continue
+        echo "galeria: capturando estado '$st'..."
+        capture_app_state "$st" "XDG_CONFIG_HOME='$fixture_dir/config' HANGAR_NATIVE_OPEN=new-chat:$st" 4000
+        shots+=("$OUT_DIR/$st.png")
+        captured+=("$st")
+    done
+    compile_gallery_video "${captured[@]}" >/dev/null || true
+
+    echo ""
+    echo "=== Galeria '$SCREEN' concluída ==="
+    echo "Pasta: $OUT_DIR"
+    echo "Folhas:"
+    folha "${shots[@]}" -o "$OUT_DIR"
+}
+
 compile_gallery_video() {
     local states=("$@")
     if ((DO_VIDEO && ${#states[@]} > 0)) && command -v ffmpeg >/dev/null 2>&1; then
@@ -720,7 +752,8 @@ case "$SCREEN" in
     instalador) run_instalador ;;
     assistant-cards) run_assistant_cards ;;
     costs) run_costs ;;
+    new-chat) run_new_chat ;;
     *)
-        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, costs)" >&2
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, costs, new-chat)" >&2
         exit 2 ;;
 esac

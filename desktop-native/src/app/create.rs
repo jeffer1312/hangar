@@ -511,14 +511,13 @@ pub(super) struct ServerChoice { pub(super) key: String, pub(super) label: Strin
 
 /// Os menus da tela sem sessão, cada um preso à própria pílula.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Menu { Machine, Folder, Model, Account, Branch, Mode, More }
+pub(in crate::app) enum Menu { Machine, Folder, Model, Account, Branch, Mode }
 
 impl Menu {
     pub(in crate::app) fn anchor(self) -> &'static str {
         match self {
             Menu::Machine => "new-chat-machine", Menu::Folder => "new-chat-folder", Menu::Model => "new-chat-model",
             Menu::Account => "new-chat-account", Menu::Branch => "new-chat-branch", Menu::Mode => "new-chat-mode",
-            Menu::More => "new-chat-more",
         }
     }
     /// A pasta fica no título, acima do compositor: o menu dela abre para cima, sem cobrir o campo.
@@ -979,6 +978,8 @@ impl NewSession {
             Ok(api) => self.link.api = api,
             Err(error) => { self.error = Some(Hangar::failure(&error)); cx.notify(); return; }
         }
+        // Outra máquina: o Enviar guardado era para a de antes.
+        self.send_waiting = false;
         (self.picked, self.config, self.config_pick) = (None, None, None);
         let api = self.link.api.clone();
         self.picker.update(cx, |picker, cx| picker.set_api(api, cx));
@@ -1251,6 +1252,7 @@ impl NewSession {
             // No menu compacto a raiz já é a pasta, com o menu ainda aberto.
             FolderPickerEvent::RootPicked(path) => {
                 if self.creating { return; }
+                if self.picked.as_ref().is_some_and(|picked| picked != path) { self.send_waiting = false; }
                 self.picked = Some(path.clone());
                 self.reset_git();
                 self.load_branches(window, cx);
@@ -2442,24 +2444,6 @@ fn mark_pill(menu: Menu, open: bool, mark: AnyElement, text: String, alert: Opti
         .on_click(cx.listener(move |this, _, window, cx| this.toggle_menu(menu, window, cx))))
 }
 
-/// Um nome da frase da Central: texto claro que abre o menu dele. `warn`: é ele que segura o Enviar.
-#[allow(clippy::too_many_arguments)]
-fn plan_word(menu: Menu, open: Option<Menu>, mark: Option<AnyElement>, text: String, alert: Option<String>, aria: String, tip: Option<String>, warn: bool,
-    disabled: bool, cx: &mut Context<NewSession>) -> Div {
-    let label = match &alert { Some(alert) => format!("{aria}: {text} · {alert}"), None => format!("{aria}: {text}") };
-    let ink = if warn { theme::warning_text() } else { theme::text() };
-    popup::anchor(div().min_w_0(), menu.anchor()).child(Button::new(menu.anchor())
-        .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(ink).hover(theme::hover()).active(theme::hover()))
-        .h(px(28.)).px(px(6.)).rounded(px(7.)).selected(open == Some(menu)).disabled(disabled).accessibility_label(label)
-        .when_some(tip, |button, tip| button.tooltip(tip))
-        .child(div().flex().items_center().gap(px(5.)).text_size(px(14.)).font_weight(FontWeight::MEDIUM)
-            .children(mark)
-            .child(div().max_w(px(240.)).truncate().child(text))
-            .children(alert.map(|alert| div().flex_shrink_0().text_color(theme::danger()).child(alert)))
-            .child(chrome::small_icon(IconName::ChevronDown, 12., theme::faint())))
-        .on_click(cx.listener(move |this, _, window, cx| this.toggle_menu(menu, window, cx))))
-}
-
 /// Ícone da etiqueta da máquina na cor dela; sem etiqueta, o monitor apagado de antes.
 fn machine_mark(tag: Option<&super::tags::Tag>, id: &str, size: f32) -> AnyElement {
     let (icon, color) = machine_look(tag, id);
@@ -2620,6 +2604,44 @@ impl NewSession {
         self.picked.as_deref().map(basename).filter(|s| !s.is_empty()).map(str::to_owned)
     }
 
+    /// A pasta numa pílula da linha de escolhas da Central, com o mesmo menu do título da tela sem sessão.
+    pub(super) fn render_folder_pill(&self, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.menu.get() == Some(Menu::Folder);
+        let folders_ready = self.picker.read(cx).roots_ready();
+        let disabled = !folders_ready || self.creating;
+        let folder = if self.no_project() { tr("new_chat_choose_folder") } else { self.folder_name().unwrap_or_else(|| tr("new_chat_folder")) };
+        popup::anchor(div(), Menu::Folder.anchor()).child(Button::new(Menu::Folder.anchor())
+            .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
+            .h(px(26.)).px(px(8.)).rounded(px(6.)).selected(open).disabled(disabled)
+            .accessibility_label(format!("{}: {folder}", tr("new_chat_folder")))
+            .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD)
+                .child(chrome::small_icon(IconName::Folder, 14., theme::muted()))
+                .child(div().max_w(px(220.)).truncate().child(folder))
+                .child(chrome::small_icon(IconName::ChevronDown, 12., theme::faint())))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(Menu::Folder, window, cx)))).into_any_element()
+    }
+
+    /// A branch onde o agente vai trabalhar, ao lado da pasta na Central, com o menu dela. Presa em outra pasta, fica em âmbar:
+    /// é ela que segura o Enviar.
+    pub(super) fn render_branch_pill(&self, cx: &mut Context<Self>) -> Option<Div> {
+        // Branches que não vieram: o Git da pasta, com o erro e o tentar de novo, continua a um clique.
+        let failed = self.checkout.value.as_ref().is_some_and(Result::is_err);
+        let text = self.branch_label(cx).or_else(|| self.git_label().filter(|_| failed).map(|(git, _)| git)).filter(|_| !self.no_project())?;
+        let held = self.holds_branch(cx);
+        let (ink, mark, fill) = if held { (theme::warning_text(), theme::warning_text(), theme::warning().opacity(0.14)) }
+            else { (theme::muted(), theme::faint(), transparent_black()) };
+        Some(popup::anchor(div(), Menu::Branch.anchor()).child(Button::new(Menu::Branch.anchor())
+            .custom(ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(theme::hover()).active(theme::hover()))
+            .h(px(26.)).px(px(8.)).rounded(px(6.)).selected(self.menu.get() == Some(Menu::Branch)).disabled(self.creating || self.checkout.loading)
+            .accessibility_label(format!("{}: {text}", tr("create_checkout_branch")))
+            .when_some(self.branch_pill_label(cx), |button, tip| button.tooltip(tip))
+            .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5))
+                .child(chrome::small_icon(IconName::GitBranch, 14., mark))
+                .child(div().max_w(px(220.)).truncate().child(text))
+                .child(chrome::small_icon(IconName::ChevronDown, 12., mark)))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(Menu::Branch, window, cx)))))
+    }
+
     /// As últimas pastas usadas nesta máquina, entre o título e o compositor: um clique escolhe a pasta, como o menu dela.
     fn recent_folders(&self, cx: &App) -> Vec<String> {
         if self.baton.is_some() || self.scheduled { return Vec::new(); }
@@ -2706,9 +2728,12 @@ impl NewSession {
         }
     }
 
-    /// O nome da conta que a sessão vai usar com o rótulo do campo dela, e a credencial que dá a etiqueta. Agente sem conta, nada.
-    fn shown_account(&self) -> (Option<(String, String)>, Option<String>) {
-        match self.provider {
+    /// Abaixo do compositor, à esquerda: onde roda (a máquina e, com pasta Git, onde o agente trabalha, num menu só, como o
+    /// "Run on" do t3code) e a conta; máquina e conta com a marca da etiqueta delas.
+    /// `central`: dentro da caixa, onde a branch tem a própria pílula e a troca de conta pela cota é dita ao lado do nome.
+    pub(super) fn render_bottom_pills(&self, central: bool, cx: &mut Context<Self>) -> Div {
+        let open = self.menu.get();
+        let (account, credential) = match self.provider {
             "claude" if self.proxy_accounts().is_some() => (Some((self.proxy_account().map(|a|
                 if a.label.is_empty() { a.email.clone() } else { a.label.clone() }).unwrap_or_else(|| tr("create_proxy_choose_account")), tr("create_chatgpt_account"))),
                 self.proxy_account().map(|a| a.credential_id.clone())),
@@ -2727,33 +2752,21 @@ impl NewSession {
                 .map(|_| (self.chosen_agy().map(AgyAccount::label).unwrap_or_else(|| tr("create_agy_default")), tr("create_agy_account"))),
                 self.chosen_agy().map(|a| a.credential.clone())),
             _ => (None, None),
-        }
-    }
-
-    /// A máquina onde a sessão vai nascer (a da oferta aceita, ou a desta tela): etiqueta, nome e o id que dá a cor.
-    fn shown_machine(&self) -> (Option<super::tags::Tag>, String, String) {
+        };
+        let badge = credential.as_deref().and_then(|id| self.account_badge(id)).cloned();
+        // A conta forçada acima do limite mostra o uso na pílula, na cor do menu de contas.
+        let forced = self.forced_window().map(|(window, pct)| format!("{window} {}%", pct.round()))
+            .or_else(|| (central && self.quota_rule_applies() && self.switched_from.is_some()).then(|| tr("new_chat_account_switched")));
+        // Com a oferta aceita (regra ou carga), a pílula mostra a máquina dela; a pasta continua a escolhida aqui.
         let shown = self.shown_key();
         let tag = self.machine_tag(&shown).cloned();
-        let (machine, id) = match self.taken_offer().and(self.choice_of(&shown)) {
+        let (machine, mark_id) = match self.taken_offer().and(self.choice_of(&shown)) {
             Some(choice) => (super::tags::machine_name(tag.as_ref(), &choice.label, &choice.address), choice.id.clone()),
             None => (super::tags::machine_name(tag.as_ref(), &self.server_label(), &self.link.api.identity()), self.machine_id()),
         };
-        (tag, machine, id)
-    }
-
-    /// Abaixo do compositor, à esquerda: onde roda (a máquina e, com pasta Git, onde o agente trabalha, num menu só, como o
-    /// "Run on" do t3code) e a conta; máquina e conta com a marca da etiqueta delas.
-    pub(super) fn render_bottom_pills(&self, cx: &mut Context<Self>) -> Div {
-        let open = self.menu.get();
-        let (account, credential) = self.shown_account();
-        let badge = credential.as_deref().and_then(|id| self.account_badge(id)).cloned();
-        // A conta forçada acima do limite mostra o uso na pílula, na cor do menu de contas.
-        let forced = self.forced_window().map(|(window, pct)| format!("{window} {}%", pct.round()));
-        // Com a oferta aceita (regra ou carga), a pílula mostra a máquina dela; a pasta continua a escolhida aqui.
-        let (tag, machine, mark_id) = self.shown_machine();
-        let place = if self.no_project() { None } else { self.place_label() };
+        let place = if central || self.no_project() { None } else { self.place_label() };
         let text = place.map_or_else(|| machine.clone(), |place| format!("{machine} · {place}"));
-        div().flex().items_center().gap(px(2.)).pt(px(2.)).pl(px(6.))
+        div().flex().items_center().gap(px(2.)).when(!central, |el| el.pt(px(2.)).pl(px(6.)))
             .child(mark_pill(Menu::Machine, open == Some(Menu::Machine), machine_mark(tag.as_ref(), &mark_id, 14.), text, None, tr("new_chat_where"),
                 self.machine_pill_tip(cx), self.pair && self.picked.is_none(), cx))
             .children(self.render_rule_offer(cx))
@@ -2765,59 +2778,6 @@ impl NewSession {
                 if self.provider == "antigravity" { popup::anchor(pill, crate::tour::anchors::CREATE_AGY_ACCOUNT) } else { pill }
             }))
             .children(self.render_mode_pill(open == Some(Menu::Mode), cx))
-    }
-
-    /// Onde o agente trabalha, para a frase da Central: a ligação ("na branch", "numa cópia nova") e o nome. Sem Git, nada.
-    fn plan_place(&self, cx: &App) -> Option<(&'static str, String)> {
-        if self.no_project() { return None; }
-        if self.checkout.loading { return Some(("new_chat_plan_branch", tr("create_checkout_loading"))); }
-        let checkout = self.checkout.ok()?.as_ref()?;
-        Some(if self.new_branch { ("new_chat_plan_copy", self.wanted_branch(cx)) }
-            else if !self.branch.is_empty() { ("new_chat_plan_copy", self.branch.clone()) }
-            else if let Some(path) = &self.existing { ("new_chat_plan_worktree", basename(path).to_owned()) }
-            else { ("new_chat_plan_branch", checkout.current.clone().unwrap_or_else(|| tr("create_checkout_current"))) })
-    }
-
-    /// Abaixo da caixa da Central, a frase que diz o que o Enviar vai abrir: cada nome abre o menu dele. Máquina, terminal e
-    /// ditado mudam pouco e ficam num menu só, à direita.
-    pub(super) fn render_plan(&self, cx: &mut Context<Self>) -> Div {
-        let open = self.menu.get();
-        let part = |key: &str, word: Div| div().min_w_0().flex().items_center().gap(px(2.))
-            .child(div().flex_shrink_0().child(tr(key))).child(word);
-        let folder = if self.no_project() { tr("new_chat_plan_home") } else { self.folder_name().unwrap_or_else(|| tr("new_chat_choose_folder")) };
-        let folder = plan_word(Menu::Folder, open, None, folder, None, tr("new_chat_folder"), None, false,
-            self.creating || !self.picker.read(cx).roots_ready(), cx);
-        let taken = self.typed_branch_taken(cx);
-        let place = self.plan_place(cx).map(|(key, name)| part(key, plan_word(Menu::Branch, open, None, name, None, tr("create_checkout_branch"),
-            self.branch_pill_label(cx), taken, self.creating || self.checkout.loading, cx)));
-        let (account, credential) = self.shown_account();
-        let account = account.map(|(label, aria)| {
-            let badge = credential.as_deref().and_then(|id| self.account_badge(id));
-            let label = badge.map(|b| b.name.trim()).filter(|n| !n.is_empty()).map_or(label, str::to_owned);
-            let forced = self.forced_window().map(|(window, pct)| format!("{window} {}%", pct.round()));
-            let word = plan_word(Menu::Account, open, badge.is_some().then(|| account_mark(badge, self.provider, 14.)), label, forced, aria, None, false,
-                self.creating || self.configs.loading || self.codex.loading || self.agy.loading, cx);
-            let word = if self.provider == "antigravity" { popup::anchor(word, crate::tour::anchors::CREATE_AGY_ACCOUNT) } else { word };
-            part("new_chat_plan_account", word)
-        });
-        let model = plan_word(Menu::Model, open, Some(chrome::provider_glyph(self.provider, 16.).into_any_element()), self.model_text(), None,
-            tr("create_model"), None, false, self.creating, cx);
-        let (_, machine, _) = self.shown_machine();
-        let mode = self.mode_shown().map(|(text, _)| text);
-        let more = [Some(machine), mode].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        let more = popup::anchor(div(), Menu::More.anchor()).child(Button::new(Menu::More.anchor())
-            .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
-            .h(px(28.)).px(px(6.)).rounded(px(7.)).selected(open == Some(Menu::More)).disabled(self.creating)
-            .accessibility_label(format!("{}: {more}", tr("new_chat_where"))).tooltip(tr("new_chat_plan_more"))
-            .child(div().flex().items_center().gap(px(4.)).text_size(px(13.))
-                .child(div().max_w(px(280.)).truncate().child(more))
-                .child(chrome::small_icon(IconName::ChevronDown, 12., theme::faint())))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(Menu::More, window, cx))));
-        div().w_full().px(px(12.)).flex().flex_wrap().items_center().gap_x(px(6.)).gap_y(px(2.)).text_size(px(14.)).text_color(theme::muted())
-            .child(part("new_chat_plan_in", folder)).children(place).children(account).child(part("new_chat_plan_model", model))
-            .child(div().flex_1())
-            .children(self.render_rule_offer(cx))
-            .child(more)
     }
 
     /// O motivo do balanceamento na linha da máquina sugerida, também quando ela não foi marcada porque a pessoa já mexeu.
@@ -2833,18 +2793,13 @@ impl NewSession {
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
-    /// Com ou sem terminal, e se isso é o padrão do servidor; agente sem essa escolha, nada.
-    fn mode_shown(&self) -> Option<(String, bool)> {
-        if self.scheduled || self.target().is_some() || !has_surfaces(self.provider) { return None; }
-        // Sem ser dono, o padrão do servidor não é lido: a tela não afirma um modo que ele pode não ter.
-        let inherited = self.headless_inherited();
-        let text = tr(if inherited { "session_mode_server_default" } else if self.headless_on() { "create_mode_headless" } else { "create_mode_tmux" });
-        Some((text, !self.headless_touched && !inherited && !self.agy_extra()))
-    }
-
     /// Com ou sem terminal, só para esta conversa; antes da escolha mostra o padrão do servidor.
     fn render_mode_pill(&self, open: bool, cx: &mut Context<Self>) -> Option<Div> {
-        let (text, from_server) = self.mode_shown()?;
+        if self.scheduled || self.target().is_some() || !has_surfaces(self.provider) { return None; }
+        // Sem ser dono, o padrão do servidor não é lido: a pílula não afirma um modo que ele pode não ter.
+        let inherited = self.headless_inherited();
+        let text = tr(if inherited { "session_mode_server_default" } else if self.headless_on() { "create_mode_headless" } else { "create_mode_tmux" });
+        let from_server = !self.headless_touched && !inherited && !self.agy_extra();
         let label = if from_server { format!("{}: {text}, {}", tr("create_mode"), tr("session_mode_server_default")) } else { format!("{}: {text}", tr("create_mode")) };
         let id = Menu::Mode.anchor();
         Some(popup::anchor(div(), id).child(quiet_button(id, IconName::SquareTerminal, text, true, cx)
@@ -2969,21 +2924,19 @@ impl NewSession {
         ].into_iter().flatten().next().map(|text| (text, true))
     }
 
-    fn render_mode_menu(&self, cx: &mut Context<Self>) -> Div {
-        let (codex, current, inherited, extra) = (self.provider == "codex", self.headless_on(), self.headless_inherited(), self.agy_extra());
-        let locked = self.headless_locked();
-        let row = |id: &'static str, headless: bool, cx: &mut Context<Self>| mode_row(id, current == headless && !inherited, headless, codex)
-            .disabled(locked || (extra && !headless)).on_click(cx.listener(move |this, _, window, cx| this.choose_mode(headless, window, cx)));
-        mode_menu(row("new-chat-mode-tmux", false, cx), row("new-chat-mode-headless", true, cx), extra)
-    }
-
     /// O menu aberto, preso à pílula dele; `room` é a altura livre para a lista de pastas.
     pub(super) fn render_menu(&mut self, menu: Menu, room: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let query = self.menu_filter(cx);
         let body = match menu {
             Menu::Folder => { let full = self.pair; return self.picker.update(cx, |picker, cx| picker.render_compact(full, cx)).p_3().max_h(room).into_any_element() }
             Menu::Model => return self.render_model_menu(cx).into_any_element(),
-            Menu::Mode => return self.render_mode_menu(cx).into_any_element(),
+            Menu::Mode => {
+                let (codex, current, inherited, extra) = (self.provider == "codex", self.headless_on(), self.headless_inherited(), self.agy_extra());
+                let locked = self.headless_locked();
+                let row = |id: &'static str, headless: bool, cx: &mut Context<Self>| mode_row(id, current == headless && !inherited, headless, codex)
+                    .disabled(locked || (extra && !headless)).on_click(cx.listener(move |this, _, window, cx| this.choose_mode(headless, window, cx)));
+                return mode_menu(row("new-chat-mode-tmux", false, cx), row("new-chat-mode-headless", true, cx), extra).into_any_element();
+            }
             // O Git da pasta e as worktrees passam da altura livre em tela baixa: o menu rola dentro dela.
             Menu::Branch => return div().id("new-chat-branch-menu").max_h(room).overflow_y_scroll().p(px(popup::INSET))
                 .flex().flex_col().gap(px(2.)).when(self.picking, |el| el.child(self.menu_search()))
@@ -2995,8 +2948,7 @@ impl NewSession {
             // No aceite de par a máquina é a da caixa da Empresa: o menu traz só onde o agente trabalha.
             Menu::Machine if self.pair => return div().id("new-chat-where-menu").max_h(room).overflow_y_scroll().p(px(popup::INSET))
                 .flex().flex_col().gap(px(2.)).child(self.render_branch_menu(&query, cx)).into_any_element(),
-            // Na Central a branch tem menu próprio: aqui ficam a máquina e o terminal.
-            Menu::Machine | Menu::More => {
+            Menu::Machine => {
                 let machines = match (&self.servers.value, self.servers.ok()) {
                     _ if self.servers.loading => popup::skeleton("new-chat-machines", 2).into_any_element(),
                     (Some(Err(error)), _) => Self::menu_failure("new-chat-machines-error", error.clone(), |this, window, cx| this.load_servers(window, cx), cx),
@@ -3027,15 +2979,13 @@ impl NewSession {
                     }
                     _ => div().into_any_element(),
                 };
-                let place = (menu == Menu::Machine && !self.no_project() && self.branch_pill_label(cx).is_some()).then(|| self.render_branch_menu(&query, cx));
+                let place = (!self.no_project() && self.branch_pill_label(cx).is_some()).then(|| self.render_branch_menu(&query, cx));
                 return div().id("new-chat-where-menu").max_h(room).overflow_y_scroll().p(px(popup::INSET))
                     .flex().flex_col().gap(px(2.))
                     .child(popup::title(tr("new_chat_run_on"), None))
                     .child(self.menu_search())
                     .child(machines)
                     .when_some(place, |el, place| el.child(popup::separator()).child(place))
-                    .children((menu == Menu::More && self.mode_shown().is_some()).then(|| div().mx(px(-popup::INSET)).border_t_1().border_color(theme::border())
-                        .child(self.render_mode_menu(cx))))
                     .into_any_element();
             }
             Menu::Account if self.reopen_config.is_some() => {
@@ -3481,7 +3431,7 @@ impl NewSession {
             .child(section(tr_shared("company_inbox_new_how", &[])))
             .child(div().flex().flex_wrap().items_center().gap(px(4.))
                 .child(self.render_model_pill(cx))
-                .child(self.render_bottom_pills(cx)))
+                .child(self.render_bottom_pills(false, cx)))
             .children(other_menu)
             .children(self.note(cx).filter(|_| !self.creating).map(|(text, warning)| div().id("pair-new-note")
                 .role(if warning { Role::Alert } else { Role::Status }).text_sm().whitespace_normal()
@@ -3554,6 +3504,12 @@ impl Render for DialogDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { Empty }
 }
 
+/// O primeiro nome livre a partir de `branch`: `fix/cep` ocupada vira `fix/cep-2`.
+fn free_branch(checkout: &Checkout, branch: &str) -> String {
+    (2..).map(|n| format!("{branch}-{n}")).find(|name| checkout.current.as_ref() != Some(name) && !checkout.branches.contains(name)
+        && !checkout.remotes.contains(name) && !checkout.elsewhere.contains_key(name)).unwrap_or_default()
+}
+
 /// O que segura o Enviar da tela sem sessão, com o que cada caso precisa para o aviso e para o botão que resolve.
 enum Block {
     /// O Enviar já foi dado e sai sozinho quando as leituras terminarem.
@@ -3608,6 +3564,24 @@ impl NewSession {
         cx.notify();
     }
 
+    fn free_branch(&self, branch: &str) -> String {
+        let checkout = self.checkout.ok().and_then(Option::as_ref);
+        checkout.map_or_else(|| branch.to_owned(), |checkout| free_branch(checkout, branch))
+    }
+
+    /// Mantém a cópia nova, com o primeiro nome de branch livre.
+    fn use_free_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creating { return; }
+        let name = self.free_branch(&self.wanted_branch(cx));
+        self.new_branch_name.update(cx, |input, cx| input.set_value(name, window, cx));
+        (self.new_branch, self.existing) = (true, None);
+        self.branch.clear();
+        cx.notify();
+    }
+
+    /// A branch pedida já está aberta: o aviso dela vai dentro da caixa.
+    pub(super) fn holds_branch(&self, cx: &App) -> bool { !self.creating && !self.checkout.loading && self.typed_branch_taken(cx) }
+
     /// O Enter abre na pasta escolhida quando a branch pedida já está nela. Aberta em outra worktree, só o clique: pode haver
     /// outra sessão trabalhando lá.
     fn enter_resolves(&self, cx: &App) -> bool {
@@ -3644,42 +3618,47 @@ impl NewSession {
 }
 
 impl Hangar {
-    /// O aviso do que segura o Enviar, com o botão que resolve. `place`: o menu que troca a branch nesta tela.
-    fn render_new_chat_block(&mut self, id: &'static str, view: &Entity<NewSession>, place: Menu, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let block = match self.action_feedback.get(&new_chat_key()).cloned() {
-            Some((text, warning)) => Block::Note(text, warning),
-            None => view.read(cx).block(cx)?,
+    /// O aviso do que segura o Enviar, com os botões que resolvem.
+    pub(super) fn render_new_chat_block(&mut self, id: &'static str, view: &Entity<NewSession>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // A branch presa traz a saída nos botões: o aviso de outra ação não a cobre.
+        let block = match (view.read(cx).block(cx), self.action_feedback.get(&new_chat_key()).cloned()) {
+            (Some(block @ Block::Branch { .. }), _) => block,
+            (_, Some((text, warning))) => Block::Note(text, warning),
+            (block, None) => block?,
         };
-        let (text, warning) = match &block {
-            Block::Queued => (tr("new_chat_block_queued"), false),
-            Block::Branch { branch, folder, .. } => (tr("new_chat_block_branch").replace("{branch}", branch).replace("{pasta}", folder), true),
-            Block::Folder => (tr("new_chat_block_folder"), true),
-            Block::Unready => (tr("new_chat_block_unready"), true),
-            Block::Note(text, warning) => (text.clone(), *warning),
-        };
-        let menu = |id: &'static str, label: String, menu: Menu, view: &Entity<NewSession>| {
-            let view = view.clone();
-            Button::new(id).outline().small().label(label).on_click(move |_, window, cx| view.update(cx, |view, cx| {
-                if view.menu.get() != Some(menu) { view.toggle_menu(menu, window, cx); }
-                if menu != Menu::Folder { view.new_branch_name.update(cx, |input, cx| input.focus(window, cx)); }
-            }))
+        let (text, hint, warning) = match &block {
+            Block::Queued => (tr("new_chat_block_queued"), None, false),
+            Block::Branch { branch, folder, .. } => (tr("new_chat_block_branch").replace("{branch}", branch).replace("{pasta}", folder),
+                Some(tr("new_chat_block_branch_hint")), true),
+            Block::Folder => (tr("new_chat_block_folder"), None, true),
+            Block::Unready => (tr("new_chat_block_unready"), None, true),
+            Block::Note(text, warning) => (text.clone(), None, *warning),
         };
         let actions: Vec<AnyElement> = match &block {
-            Block::Branch { folder, here, .. } => {
-                let target = view.clone();
-                let label = tr("new_chat_block_open_there").replace("{pasta}", folder);
+            Block::Branch { branch, folder, here } => {
+                let (there, copy) = (view.clone(), view.clone());
+                let open = tr("new_chat_block_open_there").replace("{pasta}", folder);
+                let create = tr("new_chat_block_create").replace("{branch}", &view.read(cx).free_branch(branch));
+                let face = |text: String, key: bool| div().flex().items_center().gap(px(6.)).child(div().max_w(px(240.)).truncate().child(text))
+                    .when(key, |el| el.child(div().opacity(0.65).child("↵")));
                 vec![
-                    Button::new("new-chat-block-open").primary().small().accessibility_label(label.clone())
-                        .child(div().flex().items_center().gap(px(6.)).child(div().max_w(px(240.)).truncate().child(label))
-                            .when(*here, |el| el.child(div().opacity(0.65).child("↵"))))
+                    Button::new("new-chat-block-open").primary().small().accessibility_label(open.clone()).child(face(open, *here))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            target.update(cx, |view, cx| view.open_where_branch_is(cx));
+                            there.update(cx, |view, cx| view.open_where_branch_is(cx));
                             this.submit(false, false, window, cx);
                         })).into_any_element(),
-                    menu("new-chat-block-branch", tr("new_chat_block_other"), place, view).into_any_element(),
+                    Button::new("new-chat-block-create").outline().small().accessibility_label(create.clone()).child(face(create, false))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            copy.update(cx, |view, cx| view.use_free_branch(window, cx));
+                            this.submit(false, false, window, cx);
+                        })).into_any_element(),
                 ]
             }
-            Block::Folder => vec![menu("new-chat-block-folder", tr("new_chat_block_pick_folder"), Menu::Folder, view).into_any_element()],
+            Block::Folder => {
+                let target = view.clone();
+                vec![Button::new("new-chat-block-folder").outline().small().label(tr("new_chat_block_pick_folder"))
+                    .on_click(move |_, window, cx| target.update(cx, |view, cx| view.toggle_menu(Menu::Folder, window, cx))).into_any_element()]
+            }
             Block::Unready => {
                 let target = view.clone();
                 vec![Button::new("new-chat-block-retry").outline().small().label(tr("retry"))
@@ -3687,12 +3666,38 @@ impl Hangar {
             }
             Block::Queued | Block::Note(..) => Vec::new(),
         };
-        let row = div().id(id).role(if warning { Role::Alert } else { Role::Status }).w_full().flex().flex_wrap().items_center().gap(px(8.)).px(px(12.))
-            .text_size(px(14.));
-        Some(row.when(warning, |el| el.py(px(8.)).rounded(px(12.)).bg(theme::warning().opacity(0.12))
+        let row = div().id(id).role(if warning { Role::Alert } else { Role::Status }).w_full().flex().flex_wrap().items_center().gap(px(8.)).px(px(10.));
+        Some(row.when(warning, |el| el.py(px(8.)).rounded(px(8.)).bg(theme::warning().opacity(0.12))
                 .child(chrome::small_icon(IconName::TriangleAlert, 16., theme::warning_text())))
-            .child(div().flex_1().min_w(px(220.)).whitespace_normal().text_color(if warning { theme::text() } else { theme::muted() }).child(text))
-            .children(actions).into_any_element())
+            .child(div().flex_1().min_w(px(220.)).flex().flex_col().gap(px(1.))
+                .child(div().whitespace_normal().text_size(px(13.)).when(hint.is_some(), |el| el.font_weight(FontWeight::SEMIBOLD))
+                    .text_color(if warning { theme::text() } else { theme::muted() }).child(text))
+                .children(hint.map(|hint| div().whitespace_normal().text_size(px(12.5)).text_color(theme::muted()).child(hint))))
+            .child(div().flex().flex_wrap().gap(px(8.)).children(actions)).into_any_element())
+    }
+
+    /// Só para fotografar no build de debug: `HANGAR_NATIVE_OPEN=new-chat:<estado>` monta o estado da galeria quando as leituras acabam.
+    #[cfg(debug_assertions)]
+    fn new_chat_from_env(&mut self, view: &Entity<NewSession>, window: &mut Window, cx: &mut Context<Self>) {
+        static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let Some(state) = std::env::var("HANGAR_NATIVE_OPEN").ok().and_then(|open| open.strip_prefix("new-chat:").map(str::to_owned)) else { return };
+        let ready = { let view = view.read(cx); view.checkout.ok().is_some() && !view.reading(cx) && view.quotas.ok().is_some() };
+        if !ready || SHOWN.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
+        if state != "empty" { self.composer.update(cx, |input, cx| input.set_value("Arrume o cálculo do frete quando o CEP é de outro estado", window, cx)); }
+        view.update(cx, |view, cx| {
+            let branch = match state.as_str() { "taken" => "fix/frete", "copy" | "branch" => "fix/cupom", _ => "" };
+            if !branch.is_empty() {
+                view.new_branch_name.update(cx, |input, cx| input.set_value(branch, window, cx));
+                view.apply_typed_branch(branch.to_owned());
+            }
+            match state.as_str() {
+                "branch" => view.toggle_menu(Menu::Branch, window, cx),
+                "folder" => view.toggle_menu(Menu::Folder, window, cx),
+                "account" => view.toggle_menu(Menu::Account, window, cx),
+                _ => {}
+            }
+            cx.notify();
+        });
     }
 }
 
@@ -3902,14 +3907,16 @@ impl Hangar {
         let Some(api) = self.api.clone() else { return div().into_any_element() };
         let view = self.ensure_new_chat(api, window, cx);
         let tags = &self.tags;
-        view.update(cx, |view, _| if view.tags != *tags { view.tags = tags.clone(); });
-        let block = self.render_new_chat_block("central-new-chat-note", &view, Menu::Branch, cx);
+        let recent = self.machine_recents(&super::servers::norm(&view.read(cx).link.api.identity()));
+        view.update(cx, |view, cx| {
+            if view.tags != *tags { view.tags = tags.clone(); }
+            view.picker.update(cx, |picker, _| if picker.recent != recent { picker.recent = recent; });
+        });
+        #[cfg(debug_assertions)]
+        self.new_chat_from_env(&view, window, cx);
         let composer = self.render_composer(false, false, false, 0, false, false, window, cx);
-        let plan = view.update(cx, |view, cx| view.render_plan(cx));
         div().w_full().flex().flex_col().gap(px(8.))
             .child(composer)
-            .children(block)
-            .child(plan)
             .children(self.first_chat_tutorial())
             .into_any_element()
     }
@@ -3944,10 +3951,10 @@ impl Hangar {
             if view.tags != *tags { view.tags = tags.clone(); }
             view.picker.update(cx, |picker, _| if picker.recent != recent { picker.recent = recent; });
             view.recents_fit = fit;
-            (view.render_top_pills(hint, cx), view.render_bottom_pills(cx), view.render_account_note(cx))
+            (view.render_top_pills(hint, cx), view.render_bottom_pills(false, cx), view.render_account_note(cx))
         });
         // Anexo recusado (grande demais, ilegível) avisa aqui, onde a tela sem sessão mostra os avisos dela.
-        let block = self.render_new_chat_block("new-chat-note", &view, Menu::Machine, cx);
+        let block = self.render_new_chat_block("new-chat-note", &view, cx);
         let composer = self.render_composer(false, false, false, 0, false, false, window, cx);
         // A tela chega como um objeto só, descendo 10 px até o lugar (o `settle-down` do kit, no tempo do `fade-in`).
         let settle = motion::enter("new-chat-in", motion::FADE_IN, window, cx);
@@ -4130,10 +4137,15 @@ impl Hangar {
         let Some(Opened { session, notes, warning }) = entity.update(cx, |d, cx| d.receive(reply, window, cx)) else {
             // A conta relida depois do Enviar barrado está logada: o Enviar da tela sem sessão vai de novo.
             // Texto, anexo ou conversa trocados durante a releitura: o envio não sai com o que a pessoa não mandou.
-            // O mesmo vale para o Enviar dado com as opções ainda carregando.
-            if compact && entity.update(cx, |d, cx| { let held = d.take_held_send(cx); std::mem::take(&mut d.agy_send_ready) || held }) {
+            if compact && entity.update(cx, |d, _| std::mem::take(&mut d.agy_send_ready)) {
                 if self.agy_resend.take().is_some_and(|sent| sent == self.new_chat_snapshot(cx)) { self.submit(false, false, window, cx); }
                 return;
+            }
+            // O Enviar dado com as opções carregando espera os eventos desta resposta: a raiz que acabou de chegar escolhe a pasta.
+            if compact && entity.read(cx).send_waiting {
+                let entity = entity.clone();
+                cx.defer_in(window, move |this, window, cx| if entity.update(cx, |d, cx| d.take_held_send(cx))
+                    && this.agy_resend.take().is_some_and(|sent| sent == this.new_chat_snapshot(cx)) { this.submit(false, false, window, cx); });
             }
             // A tela sem sessão já mostrava a mensagem como enviada: volta com o erro dela e o texto no campo.
             if compact && finished && !entity.read(cx).creating { self.fail_opening(window, cx); cx.notify(); }
@@ -4236,6 +4248,14 @@ mod tests {
         let checkout = super::checkout_of(Ok(json!({"current": null, "branches": ["dev", "main"],
             "remotes": ["r"], "dirty": false}))).unwrap().unwrap();
         assert_eq!(super::default_base(&checkout).as_deref(), Some("dev"));
+    }
+
+    #[test]
+    fn free_branch_skips_every_name_already_taken() {
+        let checkout = super::checkout_of(Ok(json!({"current": "fix/cep", "branches": ["fix/cep", "fix/cep-2"], "remotes": ["fix/cep-3"], "dirty": false,
+            "elsewhere": {"fix/cep-4": {"path": "/w/fix/cep-4"}}}))).unwrap().unwrap();
+        assert_eq!(super::free_branch(&checkout, "fix/cep"), "fix/cep-5");
+        assert_eq!(super::free_branch(&checkout, "fix/pix"), "fix/pix-2");
     }
 
     #[test]
