@@ -201,6 +201,7 @@ async fn run_with_budget(
         state,
         context,
         model,
+        None,
         &prompts::with_references(style, references),
         raw,
         deadline,
@@ -209,11 +210,12 @@ async fn run_with_budget(
 }
 
 /// O mesmo executor com outro prompt de sistema; quem chama confere a saída (sem `guards::validate`,
-/// que é do texto do ditado).
+/// que é do texto do ditado). `effort` só vale no Claude; `None` = o padrão do modelo.
 pub async fn run_prompt(
     state: &AppState,
     context: &Context,
     model: &str,
+    effort: Option<&str>,
     system_prompt: &str,
     input: &str,
     timeout: std::time::Duration,
@@ -222,6 +224,7 @@ pub async fn run_prompt(
         state,
         context,
         model,
+        effort,
         system_prompt,
         input,
         tokio::time::Instant::now() + timeout,
@@ -233,6 +236,7 @@ async fn run_prompt_until(
     state: &AppState,
     context: &Context,
     model: &str,
+    effort: Option<&str>,
     system_prompt: &str,
     input: &str,
     deadline: tokio::time::Instant,
@@ -247,7 +251,7 @@ async fn run_prompt_until(
         .try_acquire_owned()
         .map_err(|_| "dictation_busy")?;
     let guard = std::sync::Arc::new(account_guard(state, context)?);
-    let (command, directory) = build_command_with_prompt(state, context, model, system_prompt)?;
+    let (command, directory) = build_command_with_prompt(state, context, model, effort, system_prompt)?;
     let budget = deadline.saturating_duration_since(tokio::time::Instant::now());
     if budget.is_zero() {
         return Err("dictation_organization_timeout");
@@ -288,6 +292,7 @@ pub fn build_command(
         state,
         context,
         model,
+        None,
         &prompts::with_references(style, references),
     )
 }
@@ -296,6 +301,7 @@ pub fn build_command_with_prompt(
     state: &AppState,
     context: &Context,
     model: &str,
+    effort: Option<&str>,
     system_prompt: &str,
 ) -> Result<(tokio::process::Command, tempfile::TempDir), &'static str> {
     let directory = tempfile::tempdir().map_err(|_| "dictation_organization_failed")?;
@@ -331,6 +337,9 @@ pub fn build_command_with_prompt(
                 "--model",
                 model,
             ]);
+        if let Some(effort) = crate::memory::claude_models::accepted_effort(state, model, effort) {
+            command.args(["--effort", effort]);
+        }
         // As referências da conversa ficam fora do argv, que qualquer usuário lê no `ps`.
         let prompt = directory.path().join("system-prompt.txt");
         private_file(&prompt, system_prompt)?;

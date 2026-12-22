@@ -4,6 +4,7 @@ import { baseOf } from './rota';
 import type { Server } from './servers';
 import { fmtWhen } from './format';
 import { isMissingRoute } from './pluginUi';
+import type { MemoryModelOption } from './privateMemory';
 import * as m from './paraglide/messages';
 
 export interface DreamConfig {
@@ -20,10 +21,16 @@ export interface DreamConfig {
   /** Como entra um projeto da memória privada que ainda não tem escolha (os que aparecem depois). */
   new_projects_enabled: boolean;
   new_projects_mode: DreamMode;
+  /** Modelo e esforço do Claude que sonha (`effort` `null` = padrão do modelo). Servidor antigo não manda nenhum dos quatro. */
+  model?: string;
+  effort?: string | null;
+  models?: MemoryModelOption[];
+  /** Quem revê as notas antes do Claude; com ele, o modelo do Sonho só entra se esse falhar. */
+  first_writer?: 'openrouter' | 'api' | 'codex' | null;
   /** Id deste servidor, para casar a escolha com a lista de servidores do app. */
   this_machine: string;
 }
-export type DreamConfigPatch = Partial<Omit<DreamConfig, 'this_machine'>>;
+export type DreamConfigPatch = Partial<Omit<DreamConfig, 'this_machine' | 'models' | 'first_writer'>>;
 export type DreamMode = 'key' | 'account';
 export interface DreamProject {
   /** `new_sessions` `null` = contagem desconhecida; o fato fica de fora. */

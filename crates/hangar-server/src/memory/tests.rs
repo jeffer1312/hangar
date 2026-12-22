@@ -907,6 +907,16 @@ async fn memory_http_summary_exposes_dream_and_openrouter_apis_and_model_selecti
     .await;
     assert_eq!(harness["summary"], json!({"harness": {"provider": "claude"}}));
     assert_eq!(harness["effective_summary_model"], "haiku");
+    assert_eq!(harness["summary_effort"], Value::Null);
+
+    let effort = |level: &str| Some(json!({"enabled": true, "summary_effort": level}));
+    assert_eq!(config_request(&app, effort("high"), StatusCode::OK).await["summary_effort"], "high");
+    assert_eq!(config_request(&app, effort(""), StatusCode::OK).await["summary_effort"], Value::Null);
+
+    // Tela aberta antes de a memória ser desligada: trocar o esforço não a religa.
+    config_request(&app, Some(json!({"enabled": false})), StatusCode::OK).await;
+    config_request(&app, effort("high"), StatusCode::CONFLICT).await;
+    config_request(&app, Some(json!({"enabled": true})), StatusCode::OK).await;
 
     // Limpar fallback com provider vazio.
     let cleared = config_request(
