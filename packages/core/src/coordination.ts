@@ -3,6 +3,7 @@ import { apiFetchForServer } from './api';
 import { isMissingRoute } from './pluginUi';
 import type { Server } from './servers';
 import type { ChatEvent } from './types';
+import { isAgentSpeech } from './agentSpeech';
 import { parseCanal } from './format';
 
 export const CHILD_CHANNEL = 'filha';
@@ -154,13 +155,13 @@ export function parseChildPeerMessage(
 
 /** Decisão O(1) local por evento: oculta mensagens de filha (`[filha]`, `[filha-recado]` ou filha conhecida) e `[coord-interno]`/`[coord-update]`. */
 export function isHiddenCoordinationEvent(
-  ev: Pick<ChatEvent, 'kind' | 'text'>,
+  ev: Pick<ChatEvent, 'kind' | 'text' | 'progress_update'>,
   knownChildren?: ReadonlySet<string>,
 ): boolean {
   if (ev.kind === 'user_msg' && typeof ev.text === 'string') {
     return parseChildPeerMessage(ev.text, knownChildren) !== null;
   }
-  if (ev.kind === 'assistant_msg' && typeof ev.text === 'string') {
+  if (isAgentSpeech(ev) && typeof ev.text === 'string') {
     return isCoordOnlyReply(ev.text);
   }
   return false;
@@ -347,7 +348,7 @@ export function buildCoordinationFeed(
       }
       continue;
     }
-    if (ev.kind === 'assistant_msg' && typeof ev.text === 'string') {
+    if (isAgentSpeech(ev) && typeof ev.text === 'string') {
       if (isUpdateCoordReply(ev.text)) {
         hiddenCount += 1;
         updates.push({

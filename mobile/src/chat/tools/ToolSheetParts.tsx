@@ -3,7 +3,7 @@ import { Platform, Pressable, Text, View, type StyleProp, type ViewStyle } from 
 import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { jsonItemEntries, type JsonEntry, type JsonListItem } from '@hangar/core';
+import { clipLongLines, DETAIL_LINE_MAX_CHARS, jsonItemEntries, type JsonEntry, type JsonListItem } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { mkMarkdownStyle } from '../AssistantBubble';
 import { onMarkdownLinkPress } from '../openTextLink';
@@ -57,7 +57,7 @@ export function Summary({ label, text }: { label: string; text: string }) {
   return (
     <View style={[styles.summary, { borderLeftColor: acc, backgroundColor: withAlpha(acc, 0.08, 'transparent') }]}>
       <Text style={[styles.summaryLabel, { color: acc }]}>{label.toLocaleUpperCase()}</Text>
-      <Text selectable style={[styles.summaryText, { color: theme.tokens.text.primary }]}>{text}</Text>
+      <Text selectable style={[styles.summaryText, { color: theme.tokens.text.primary }]}>{clipLongLines(text, DETAIL_LINE_MAX_CHARS)}</Text>
     </View>
   );
 }
@@ -71,12 +71,12 @@ export function Prose({ markdown }: { markdown: string }) {
     const line = Math.round(size * 1.65);
     return { ...base, paragraph: { ...base.paragraph, fontSize: size, lineHeight: line }, list: { ...base.list, fontSize: size, lineHeight: line } };
   }, [theme]);
-  return <EnrichedMarkdownText markdown={markdown} markdownStyle={style} flavor="github" onLinkPress={onMarkdownLinkPress} />;
+  return <EnrichedMarkdownText markdown={clipLongLines(markdown, DETAIL_LINE_MAX_CHARS)} markdownStyle={style} flavor="github" onLinkPress={onMarkdownLinkPress} />;
 }
 
 export function Mono({ children, color, accent }: { children: string; color?: string; accent?: boolean }) {
   const { theme } = useUnistyles();
-  return <Text selectable style={[styles.mono, { color: color ?? (accent ? theme.tokens.text.primary : theme.tokens.text.secondary) }]}>{children}</Text>;
+  return <Text selectable style={[styles.mono, { color: color ?? (accent ? theme.tokens.text.primary : theme.tokens.text.secondary) }]}>{clipLongLines(children, DETAIL_LINE_MAX_CHARS)}</Text>;
 }
 
 export function Caption({ children, color }: { children: string; color?: string }) {
@@ -190,12 +190,12 @@ export function JsonView({ entries }: { entries: JsonEntry[] }) {
 
 function JsonRow({ entry }: { entry: JsonEntry }) {
   const { theme } = useUnistyles();
-  const key = entry.key ? <Text style={[styles.jsonKey, { color: theme.tokens.text.muted }]}>{entry.key}</Text> : null;
+  const key = entry.key ? <Text style={[styles.jsonKey, { color: theme.tokens.text.muted }]}>{clipLongLines(entry.key, DETAIL_LINE_MAX_CHARS)}</Text> : null;
   if (entry.type === 'field') {
     return (
       <View style={styles.field}>
         {key}
-        <Text selectable style={[styles.jsonValue, { color: theme.tokens.text.primary }]}>{entry.value}</Text>
+        <Text selectable style={[styles.jsonValue, { color: theme.tokens.text.primary }]}>{clipLongLines(entry.value, DETAIL_LINE_MAX_CHARS)}</Text>
       </View>
     );
   }
@@ -211,7 +211,7 @@ function JsonRow({ entry }: { entry: JsonEntry }) {
   }
   return (
     <View style={styles.block}>
-      {key ? <Text style={[styles.jsonKey, { color: theme.tokens.text.muted }]}>{entry.key} · {entry.items.length}</Text> : null}
+      {key ? <Text style={[styles.jsonKey, { color: theme.tokens.text.muted }]}>{clipLongLines(entry.key, DETAIL_LINE_MAX_CHARS)} · {entry.items.length}</Text> : null}
       {entry.items.map((item, i) => <JsonItem key={i} item={item} />)}
     </View>
   );
@@ -222,7 +222,7 @@ function JsonItem({ item }: { item: JsonListItem }) {
   const header = (
     <View style={styles.itemText}>
       {/* Só corta o que abre: o resto não tem outro lugar para ser lido inteiro. */}
-      <Text style={[styles.linkTitle, { color: theme.tokens.text.primary }]} numberOfLines={item.openable ? 2 : undefined}>{item.title}</Text>
+      <Text style={[styles.linkTitle, { color: theme.tokens.text.primary }]} numberOfLines={item.openable ? 2 : undefined}>{clipLongLines(item.title, DETAIL_LINE_MAX_CHARS)}</Text>
       {item.subtitle ? <Text style={[styles.caption, { color: theme.tokens.text.muted }]} numberOfLines={1}>{item.subtitle}</Text> : null}
     </View>
   );

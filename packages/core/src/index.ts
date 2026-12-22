@@ -33,6 +33,7 @@ export * from './uso';
 export * from './loop';
 export * from './loopGuide';
 export * from './messageKeys';
+export * from './agentSpeech';
 export * from './toolGroups';
 export * from './htmlPage';
 export * from './toolSheet';

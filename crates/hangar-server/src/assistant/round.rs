@@ -8,13 +8,14 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use futures_util::future::BoxFuture;
-use hangar_api::assistant::{AgentMessage, EngineProvider, MessageKind, Round, RoundCall, RoundOrigin, RoundStatus, RoundTrigger};
-use hangar_assistant::prompt::{Context, is_morning, prompt};
+use hangar_api::assistant::{AgentMessage, EngineProvider, FollowUpEvent, MessageKind, Round, RoundCall, RoundOrigin, RoundStatus, RoundTrigger};
+use hangar_assistant::prompt::{Context, FollowUpContext, followup_prompt, is_morning, prompt};
 use hangar_assistant::{Dispatcher, Error, Host, HostFuture, RoundOutcome, Store, parse_stamp};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::engine::{self, Classified, Engine, Skip, Skipped};
+use super::followup::Followed;
 use super::{blocking, with_store};
 use crate::claude_p::Output;
 use crate::dream::cli::{self, Failure, Login, Spec};
@@ -371,19 +372,34 @@ pub async fn run_round_from(
         st.assistant.mark_third_party_read(&round.id);
         st.assistant.attach_whatsapp(&round.id, messages.clone());
     }
+    let followed = match &round.origin {
+        Some(RoundOrigin::SessionFollowUp { followup, .. }) => load_followed(st, followup).await,
+        _ => None,
+    };
+    if let Some(followed) = &followed {
+        st.assistant.attach_followup(&round.id, followed.clone());
+    }
     // A lista avisa que a rodada começou (`ListEvent::running`).
     st.assistant.mark_changed();
     let _grant = EndRound { assistant: &st.assistant, round_id: &round.id };
     let calls = Mutex::new(Vec::new());
     let cost = Mutex::new(None);
     let mut account = None;
-    let run = Run { store: &store, round: &round, token: &token, calls: &calls, cost: &cost, stop: &stop, now };
-    let outcome = attempt(st, executor, &run, &mut account).await;
+    let run = Run { store: &store, round: &round, token: &token, calls: &calls, cost: &cost, stop: &stop, followed: followed.as_ref(), now };
+    let outcome = if followed.is_none() && matches!(round.origin, Some(RoundOrigin::SessionFollowUp { .. })) {
+        Outcome::Failed("o acompanhamento da sessão não se leu".to_owned())
+    } else {
+        attempt(st, executor, &run, &mut account).await
+    };
     let stopped = matches!(outcome, Outcome::Stopped);
     let mut writes = st.assistant.end_round(&round.id).unwrap_or_default();
     let end = now + chrono::Duration::from_std(clock.elapsed()).unwrap_or_default();
     // Decidido pelo que a rodada deixou na conversa, já no banco: sem nada dela, "nada novo" ou o que não leu.
-    let quiet = (matches!(outcome, Outcome::Done) && !writes.acted).then(|| unwritten(&writes));
+    let quiet = match &followed {
+        // O dono sempre fica sabendo que a sessão parou.
+        Some(followed) => matches!(outcome, Outcome::Done).then(|| (MessageKind::System, followed.headline())),
+        None => (matches!(outcome, Outcome::Done) && !writes.acted).then(|| unwritten(&writes)),
+    };
     let (status, note) = match outcome {
         Outcome::Done => (RoundStatus::Done, None),
         Outcome::Limited => (RoundStatus::Limited, Some((MessageKind::System,
@@ -401,6 +417,19 @@ pub async fn run_round_from(
             tracing::warn!(code = "assistant_round_failed", round = %round.id, %reason, "rodada do Assistente falhou");
             (RoundStatus::Failed, Some((MessageKind::System, format!("A rodada falhou: {reason}"))))
         }
+    };
+    let (note, alert) = match &followed {
+        Some(followed) if !stopped => {
+            let round_id = round.id.clone();
+            // Como o despachante decide se repete a rodada.
+            let told = status == RoundStatus::Done
+                || with_store(st, move |store| store.round_told_owner(&round_id)).await.unwrap_or_else(|error| {
+                    tracing::warn!(code = error.code, detail = ?error.detail, "conversa da rodada de acompanhamento ilegível");
+                    false
+                });
+            followup_end(followed, status, told, writes.cards, note)
+        }
+        _ => (note, None),
     };
     // O erro do motor pode trazer o cabeçalho com o token da rodada.
     let note = note.map(|(kind, text)| (kind, text.replace(&token, "[token]")));
@@ -446,7 +475,18 @@ pub async fn run_round_from(
     st.assistant.mark_changed();
     let finished = finished.map(|round| super::http::with_steps(st, round));
     // O push sai mesmo com o fim não gravado: a mensagem dele já está no banco.
-    if !stopped && let Some((id, text)) = &writes.notify {
+    let notify = match (writes.notify, alert) {
+        (None, Some(headline)) => {
+            let round_id = round.id.clone();
+            let last = with_store(st, move |store| store.round_last_message(&round_id)).await.unwrap_or_else(|error| {
+                tracing::warn!(code = error.code, detail = ?error.detail, "mensagem da rodada de acompanhamento ilegível; sem push");
+                None
+            });
+            last.map(|(id, text)| (id, if text.trim().is_empty() { headline } else { text }))
+        }
+        (notify, _) => notify,
+    };
+    if !stopped && let Some((id, text)) = &notify {
         match crate::push::send::Sender::from_state(st.clone()) {
             Ok(sender) => sender.assistant(&st.current_server_id(), id, text),
             Err(code) => tracing::warn!(code, "push do Assistente sem configuração"),
@@ -454,6 +494,43 @@ pub async fn run_round_from(
         drop(super::zap::forward_post(st, id, text));
     }
     finished
+}
+
+/// A linha do fim da rodada de acompanhamento e o aviso ao dono: pergunta, permissão, queda, limite e cartão chamam mesmo
+/// sem o modelo pedir; a conclusão normal, não. A rodada que ainda vai tentar de novo não deixa nenhum dos dois.
+/// `told`: ela terminou ou já falou com o dono.
+fn followup_end(followed: &Followed, status: RoundStatus, told: bool, cards: bool, note: Option<(MessageKind, String)>)
+    -> (Option<(MessageKind, String)>, Option<String>) {
+    if !told && !followed.follow.last_try() {
+        return (None, None);
+    }
+    let headline = followed.headline();
+    let note = note.filter(|_| !told).map(|(kind, text)| {
+        let why = if status == RoundStatus::Limited { "As contas que o Assistente usa estão no limite de uso." } else { &text };
+        (kind, format!("{headline} Não consegui ler o resultado. {why}"))
+    });
+    let alert = if cards {
+        Some(format!("{headline} Há um cartão para você aprovar."))
+    } else {
+        (followed.event() != FollowUpEvent::Finished).then_some(headline)
+    };
+    (note, alert)
+}
+
+/// O acompanhamento e o item do diário dele, para a rodada que o atende.
+async fn load_followed(st: &Arc<AppState>, id: &str) -> Option<Followed> {
+    let id = id.to_owned();
+    let read = with_store(st, move |store| {
+        let Some(follow) = store.followup(&id)? else { return Ok(None) };
+        // O item apagado do diário não impede a rodada: ela só perde a ordem do dono.
+        let journal = follow.journal_id.as_deref().and_then(|journal| store.journal_entry(journal).ok());
+        Ok(Some(Followed { follow, journal }))
+    })
+    .await;
+    read.unwrap_or_else(|error| {
+        tracing::warn!(code = error.code, detail = ?error.detail, "acompanhamento da sessão ilegível");
+        None
+    })
 }
 
 /// A rodada que terminou sem gravar: "Nada novo.", ou o que ela não conseguiu ler.
@@ -475,12 +552,14 @@ struct Run<'a> {
     /// O gasto somado das tentativas que o informam (só o `claude -p`).
     cost: &'a Mutex<Option<f64>>,
     stop: &'a watch::Receiver<u64>,
+    /// A rodada só acompanha esta sessão.
+    followed: Option<&'a Followed>,
     now: DateTime<Utc>,
 }
 
 /// Roda no motor da vez e, no limite ou sem login, segue para o próximo da lista. `account` fica com o último usado.
 async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account: &mut Option<String>) -> Outcome {
-    let Run { store, round, token, calls, cost, stop, now } = *run;
+    let Run { store, round, token, calls, cost, stop, followed, now } = *run;
     let store = store.clone();
     let by_owner = round.trigger == RoundTrigger::Owner;
     // `last_summary`, não as mensagens do pedido: um dia movimentado as empurra para fora da janela.
@@ -552,27 +631,39 @@ async fn attempt(st: &AppState, executor: &dyn Executor, run: &Run<'_>, account:
         && super::http::logo_of(config) == Some(hangar_api::assistant::IntegrationLogo::Slack) && !settings.excluded_integrations.contains(&config.id))
         .map(|config| config.id).collect()).unwrap_or_default();
     let slack: Vec<&str> = slack_ids.iter().map(String::as_str).collect();
-    let text = prompt(&Context {
-        trigger: round.trigger,
-        since,
-        now: local_now,
-        settings: &settings,
-        messages: &messages,
-        cards: &cards,
-        folders: machine.folders.as_deref(),
-        agents: machine.agents.as_deref(),
-        owner: machine.owner.as_deref(),
-        morning: is_morning(round.trigger, last_summary.as_slice(), local_now),
-        images: &attached.images,
-        unopened: &attached.unopened,
-        pendings: &pendings,
-        dismissed: &dismissed,
-        never_suggest: &never_suggest,
-        later_suggest: &later_suggest,
-        slack: &slack,
-        journal: &journal,
-        origin: round.origin.as_ref(),
-    });
+    let text = if let Some(followed) = followed {
+        followup_prompt(&FollowUpContext {
+            now: local_now,
+            session: &followed.follow.target(),
+            event: followed.event(),
+            answered_by_message: followed.answered_by_message(),
+            journal: followed.journal.as_ref(),
+            resumes_left: followed.follow.resumes_left(),
+            instructions: &settings.instructions,
+        })
+    } else {
+        prompt(&Context {
+            trigger: round.trigger,
+            since,
+            now: local_now,
+            settings: &settings,
+            messages: &messages,
+            cards: &cards,
+            folders: machine.folders.as_deref(),
+            agents: machine.agents.as_deref(),
+            owner: machine.owner.as_deref(),
+            morning: is_morning(round.trigger, last_summary.as_slice(), local_now),
+            images: &attached.images,
+            unopened: &attached.unopened,
+            pendings: &pendings,
+            dismissed: &dismissed,
+            never_suggest: &never_suggest,
+            later_suggest: &later_suggest,
+            slack: &slack,
+            journal: &journal,
+            origin: round.origin.as_ref(),
+        })
+    };
     let dir = match tempfile::Builder::new().prefix("hangar-assistant-").tempdir() {
         Ok(dir) => dir,
         Err(e) => return Outcome::Failed(format!("pasta temporária da rodada: {}", e.kind())),
@@ -830,6 +921,10 @@ impl Host for ServerHost {
         Box::pin(async move { run_round_from(&self.st, &self.executor, trigger, since, origin, self.now()).await })
     }
 
+    fn followup_waiting<'a>(&'a self, follow: &'a hangar_assistant::FollowUp) -> HostFuture<'a, bool> {
+        Box::pin(super::followup::still_waiting(&self.st, follow))
+    }
+
     fn refuse_messages(&self, messages: Vec<AgentMessage>) {
         let seqs: Vec<i64> = messages.iter().map(|message| message.seq).collect();
         tracing::warn!(code = "assistant_messages_refused", ?seqs, "Assistente desligado: mensagens do WhatsApp do agente sem rodada");
@@ -928,6 +1023,7 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
         crate::zap_update::manager(&st).add_in_use(Arc::new(move || weak.upgrade().is_some_and(|bridge| bridge.in_use())));
         let (handle, dispatcher) = Dispatcher::new(store, host);
         let _ = st.assistant.dispatch.set(handle.clone());
+        tokio::spawn(super::followup::watch(st.clone()));
         tokio::spawn(super::zap::supervise(st.clone(), bridge, handle));
         dispatcher.run().await;
     })

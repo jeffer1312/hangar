@@ -320,7 +320,7 @@ impl Hangar {
     /// Linha que pode ser citada: resposta do agente já gravada, sem erro e fora da linha do tempo do orquestrador.
     fn citable(&self, row: &str) -> bool {
         row != PREVIEW && self.chat.events.iter().find(|e| e.id == row)
-            .is_some_and(|e| e.kind == "assistant_msg" && e.is_error != Some(true) && e.orq.is_none())
+            .is_some_and(|e| e.is_agent_speech() && e.is_error != Some(true) && e.orq.is_none())
     }
 
     /// A fonte desenhada da linha inteira (a mesma que vai ao `TextView` ou aos pedaços do `render_charted`).

@@ -315,6 +315,8 @@ export interface ChatEvent {
   } | null;
   /** Só em notice `skill_loaded`: a skill que o harness injetou como fala do usuário. */
   skill?: { name: string; path?: string | null; body: string } | null;
+  /** Só em `thinking` do Claude: frase de andamento, que a tela mostra como fala (ver `isProgressUpdate`). */
+  progress_update?: boolean | null;
   /** Só no divisor da troca de agente: de qual agente e modelo para qual. */
   handoff?: HandoffDivider | null;
 }

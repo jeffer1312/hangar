@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   WATCHED_CONTACTS_MAX, formatPhone, getPersonalChats, getZapChats, isGroupJid, jidDigits, phoneJid, removeWatched, setWatchedMode, watchModes,
-  zapGroupPeople, zapPhoneDigits, zapPhoneValid, type Server, type WatchMode, type WatchedContact, type WhatsappNumber,
+  zapGroupPeople, zapPhoneDigits, zapPhoneError, type Server, type WatchMode, type WatchedContact, type WhatsappNumber,
 } from '@hangar/core';
 import { Segmented } from './Segmented';
 import { useInputStyle } from './ServerConfigParts';
@@ -116,8 +116,13 @@ export type ContactSource = { kind: 'list'; options: ContactOption[] }
 
 /** "Escolher contato": busca, a lista (quando o número tem) e o campo de digitar um número. Sem `allowPeople`, só grupos e
  *  sem o campo de número. */
-export function ContactSheet({ open, title, source, notice, allowGroups, allowPeople = true, onPick, onClose }: {
+export function ContactSheet({ open, title, source, notice, allowGroups, allowPeople = true, labels, refuse, step, onPick, onClose }: {
   open: boolean; title: string; source: ContactSource; notice?: string; allowGroups: boolean; allowPeople?: boolean;
+  labels?: { search: string; pick: string; taken: string };
+  /** O motivo de não aceitar a pessoa; vazio aceita. Recusada, ela some da lista, e o número digitado mostra o motivo. */
+  refuse?: (jid: string) => string;
+  /** O passo depois da escolha, no lugar da lista. */
+  step?: ReactNode;
   onPick: (contact: { jid: string; name: string }) => void; onClose: () => void;
 }) {
   const insets = useSafeAreaInsets();
@@ -127,6 +132,8 @@ export function ContactSheet({ open, title, source, notice, allowGroups, allowPe
   const [query, setQuery] = useState('');
   const [typed, setTyped] = useState('');
   const [typedError, setTypedError] = useState('');
+  const searchLabel = labels?.search ?? m.whatsapp_contact_search();
+  const pickLabel = labels?.pick ?? m.whatsapp_contact_add();
   const remote = source.kind === 'list' ? null : source;
   const chats = useChatSearch(open && remote ? remote.server : null, remote?.kind ?? 'personal', query);
   useEffect(() => { if (!open) { setQuery(''); setTyped(''); setTypedError(''); } }, [open]);
@@ -142,12 +149,13 @@ export function ContactSheet({ open, title, source, notice, allowGroups, allowPe
       taken: source.taken.has(chat.jid),
     }));
   }, [source, chats.list, query]);
-  const people = allowPeople ? options.filter((o) => !o.group) : [];
+  const people = allowPeople ? options.filter((o) => !o.group && (o.taken || !refuse?.(o.jid))) : [];
   const groups = allowGroups ? options.filter((o) => o.group) : [];
 
   const addTyped = () => {
     const digits = zapPhoneDigits(typed);
-    if (!zapPhoneValid(digits)) { setTypedError(m.native_whatsapp_pair_phone_invalid()); haptic.error(); return; }
+    const refused = zapPhoneError(typed) || refuse?.(phoneJid(digits));
+    if (refused) { setTypedError(refused); haptic.error(); return; }
     onPick({ jid: phoneJid(digits), name: formatPhone(digits) });
   };
   const row = (o: ContactOption) => <View key={o.jid} style={styles.option}>
@@ -156,17 +164,18 @@ export function ContactSheet({ open, title, source, notice, allowGroups, allowPe
       <Text style={[styles.body, { color: c.text }]} numberOfLines={1}>{o.name}</Text>
       {o.sub ? <Text style={[styles.small, { color: c.faint }]} numberOfLines={1}>{o.sub}</Text> : null}
     </View>
-    {o.taken ? <Text style={[styles.small, { color: c.accentText }]}>{m.whatsapp_contact_taken()}</Text>
-      : <SmallButton label={m.whatsapp_contact_add()} onPress={() => onPick({ jid: o.jid, name: o.name })} />}
+    {o.taken ? <Text style={[styles.small, { color: c.accentText }]}>{labels?.taken ?? m.whatsapp_contact_taken()}</Text>
+      : <SmallButton label={pickLabel} onPress={() => onPick({ jid: o.jid, name: o.name })} />}
   </View>;
 
   return <Sheet open={open} sizes={['large']} onDismiss={onClose} scrollable>
     <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.fill}>
       <ScrollView contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + 24 }]} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
+        {step ?? <>
         <Text accessibilityRole="header" style={[styles.sheetTitle, { color: c.text }]}>{title}</Text>
         {notice ? <Text style={[styles.body, { color: c.muted }]}>{notice}</Text> : null}
         {source.kind !== 'list' || source.options.length > 0 ? <TextInput {...input} value={query} onChangeText={setQuery}
-          placeholder={m.whatsapp_contact_search()} accessibilityLabel={m.whatsapp_contact_search()} autoCorrect={false} autoCapitalize="none"
+          placeholder={searchLabel} accessibilityLabel={searchLabel} autoCorrect={false} autoCapitalize="none"
           returnKeyType="search" /> : null}
         {source.kind !== 'list' && chats.loading && !chats.list ? <View style={styles.option}>
           <ActivityIndicator size="small" color={c.accent} />
@@ -189,11 +198,12 @@ export function ContactSheet({ open, title, source, notice, allowGroups, allowPe
               placeholder={m.whatsapp_contact_typed_placeholder()} accessibilityLabel={m.whatsapp_contact_typed_placeholder()}
               keyboardType="phone-pad" textContentType="telephoneNumber" autoComplete="tel" autoCorrect={false} returnKeyType="done"
               onSubmitEditing={addTyped} />
-            <SmallButton label={m.whatsapp_contact_add()} onPress={addTyped} disabled={!zapPhoneDigits(typed)} />
+            <SmallButton label={pickLabel} onPress={addTyped} disabled={!zapPhoneDigits(typed)} />
           </View>
           {typedError ? <Text accessibilityRole="alert" style={[styles.small, { color: theme.tokens.status.error }]}>{typedError}</Text> : null}
         </> : null}
         <Button kind="ghost" label={m.native_cancel()} onPress={onClose} />
+        </>}
       </ScrollView>
     </KeyboardAvoidingView>
   </Sheet>;

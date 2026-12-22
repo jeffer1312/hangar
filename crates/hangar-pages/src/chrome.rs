@@ -37,8 +37,8 @@ impl Shot {
     pub fn cache(path: PathBuf) -> Self { Shot { path, draft: false } }
     pub fn draft(path: PathBuf) -> Self { Shot { path, draft: true } }
 }
-/// `unpainted`: página de tema próprio que não pintou o fundo e ganhou o da reserva (`theme::OWN_FALLBACK`).
-pub struct Rendered { pub heights: BTreeMap<u32, u32>, pub console: Vec<ConsoleLine>, pub unpainted: bool }
+/// `shot`: altura da página fotografada e quanto dela entrou no print. `unpainted`: página de tema próprio que não pintou o fundo e ganhou o da reserva (`theme::OWN_FALLBACK`).
+pub struct Rendered { pub heights: BTreeMap<u32, u32>, pub shot: Option<(u32, u32)>, pub console: Vec<ConsoleLine>, pub unpainted: bool }
 /// Desenho sem rede: o print recortado, ou o `error` que o próprio script devolveu; `blocked` conta as
 /// requisições recusadas.
 pub struct Offline { pub drawn: Result<Drawn, String>, pub blocked: u32 }
@@ -275,7 +275,7 @@ fn arg_text(a: &Value) -> String {
 /// Exceção ou valor que não é número não vira a altura mínima: a página sairia cortada calada.
 fn measured(eval: &Value) -> Result<u32, ChromeError> {
     match eval["result"]["value"].as_f64() {
-        Some(h) if eval.get("exceptionDetails").is_none() && h.is_finite() => Ok((h as u32).clamp(super::HEIGHT_MIN, super::HEIGHT_MAX)),
+        Some(h) if eval.get("exceptionDetails").is_none() && h.is_finite() => Ok((h as u32).max(super::HEIGHT_MIN)),
         _ => Err(ChromeError::Failed("altura não medida")),
     }
 }
@@ -319,6 +319,7 @@ async fn drive(url: &str, html: &str, jobs: &[Job], own_theme: bool) -> Result<R
         flag.unwrap_or(false)
     };
     let mut heights = BTreeMap::new();
+    let mut taken = None;
     for job in jobs {
         cdp.call(s, "Emulation.setEmulatedMedia", json!({"features": [{"name": "prefers-color-scheme", "value": job.theme.as_str()}]})).await?;
         // Viewport baixa: com ela alta, `scrollHeight` nunca fica abaixo dela e a página curta mediria alta.
@@ -328,17 +329,19 @@ async fn drive(url: &str, html: &str, jobs: &[Job], own_theme: bool) -> Result<R
         tokio::time::sleep(Duration::from_millis(150)).await;
         let h = cdp.call(s, "Runtime.evaluate", json!({"expression": MEASURE, "returnByValue": true})).await?;
         let height = measured(&h)?;
-        if !draft { heights.insert(job.width, height); }
+        if !draft { heights.insert(job.width, height.min(super::HEIGHT_MAX)); }
         if let Some(Shot { path, .. }) = &job.shot {
             if !own_theme {
                 let (r, g, b, a) = if draft { let (r, g, b) = job.theme.backdrop(); (r, g, b, 1) } else { (0, 0, 0, 0) };
                 cdp.call(s, "Emulation.setDefaultBackgroundColorOverride", json!({"color": {"r": r, "g": g, "b": b, "a": a}})).await?;
             }
-            let bytes = png(&mut cdp, s, json!({"x": 0, "y": 0, "width": job.width, "height": height, "scale": 1})).await?;
+            let captured = height.min(super::SHOT_MAX);
+            taken = Some((height, captured));
+            let bytes = png(&mut cdp, s, json!({"x": 0, "y": 0, "width": job.width, "height": captured, "scale": 1})).await?;
             super::store::write_atomic(path, &bytes).map_err(|_| ChromeError::Failed("print não gravado"))?;
         }
     }
-    Ok(Rendered { heights, console: cdp.console, unpainted })
+    Ok(Rendered { heights, shot: taken, console: cdp.console, unpainted })
 }
 
 async fn offline(url: &str, html: &str, width: u32, theme: Theme, expression: &str) -> Result<Offline, ChromeError> {
@@ -535,5 +538,18 @@ mod tests {
         let png = std::fs::read(&shot).unwrap();
         assert!(!png.is_empty());
         assert_eq!(corner_alpha(&png), 0, "fundo do print não é transparente");
+    }
+
+    /// Sem o aviso do corte, o agente lê o print como a página inteira.
+    #[tokio::test]
+    #[ignore = "sobe o Chrome da máquina"]
+    async fn a_long_page_keeps_its_real_height_and_says_where_the_shot_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let html = super::super::theme::inject("<!doctype html><div style=\"height:9000px\"></div>", true);
+        let jobs = [Job { width: 728, theme: Theme::Dark, shot: None },
+            Job { width: 728, theme: Theme::Dark, shot: Some(Shot::draft(dir.path().join("s.png"))) }];
+        let r = render(&html, &jobs).await.unwrap();
+        assert_eq!(r.heights[&728], 9000);
+        assert_eq!(r.shot, Some((9000, super::super::SHOT_MAX)));
     }
 }

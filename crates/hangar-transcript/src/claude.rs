@@ -1208,7 +1208,8 @@ fn assistant(obj: &Map<String, Value>, msg: &Map<String, Value>, uid: &str, item
             }),
             Some("thinking") => {
                 if let Some(p) = it.get("thinking").and_then(Value::as_str).filter(|p| !strip(p).is_empty()) {
-                    out.push(ChatEvent { ts, ..text_event(ChatKind::Thinking, id, p.to_string()) });
+                    let progress_update = (obj.get("thinkingDisplay").and_then(Value::as_str) == Some("updates")).then_some(true);
+                    out.push(ChatEvent { ts, progress_update, ..text_event(ChatKind::Thinking, id, p.to_string()) });
                 }
             }
             _ => {}
@@ -1638,6 +1639,20 @@ mod tests {
         }
     }
 }
+    #[test]
+    fn only_the_update_display_marks_a_thought_as_a_progress_update() {
+        let marks = |display: Value| {
+            let line = serde_json::json!({"type":"assistant", "uuid":"u", "thinkingDisplay":display,
+                "message":{"role":"assistant","content":[{"type":"thinking","thinking":"Publicado."}]}});
+            let [ev] = <[_; 1]>::try_from(crate::parse_claude_object(line.as_object().unwrap())).unwrap();
+            assert_eq!(ev.kind, hangar_api::chat::ChatKind::Thinking);
+            (ev.is_progress_update(), serde_json::to_value(&ev).unwrap().get("progress_update").cloned())
+        };
+        assert_eq!(marks(serde_json::json!("updates")), (true, Some(true.into())));
+        assert_eq!(marks(serde_json::json!("summarized")), (false, None));
+        assert_eq!(marks(Value::Null), (false, None));
+    }
+
     #[test]
     fn imported_plain_text_assistant_is_the_same_event_as_a_text_block() {
         let line = |content: Value| serde_json::json!({"type":"assistant", "uuid":"transferred", "timestamp":"2026-01-01T00:03:00Z",

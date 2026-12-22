@@ -99,7 +99,7 @@ impl Incremental {
         self.agents_dirty = false;
         for (i, event) in events.iter().enumerate().skip(self.cursor) {
             self.segments.push(self.frontier);
-            if !matches!(event.kind.as_str(), "tool_use" | "tool_result" | "thinking") {
+            if event.is_progress_update() || !matches!(event.kind.as_str(), "tool_use" | "tool_result" | "thinking") {
                 self.frontier = i + 1;
             }
             if event.kind == "tool_use" {
@@ -200,6 +200,7 @@ impl Incremental {
             match event.kind.as_str() {
                 "tool_result" if !self.orphans.contains(&i) => continue,
                 "tool_result" if tool_key(event).is_some_and(|key| key.starts_with("task:")) => continue,
+                "thinking" if event.is_progress_update() => {}
                 "thinking" if merge => {
                     if super::is_visible_thinking(event) || (view.merge_thinking && !view.thinking_capsule) {
                         run.push(Tool { call: i, result: None });

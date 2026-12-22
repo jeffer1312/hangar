@@ -20,7 +20,7 @@ describe.each([[true, false], [false, false], [false, true]])('contrato do agrup
   it.each(['nada', 'busca', 'tudo'] as const)('preserva cada prefixo com preferência %s', (pref) => {
     const events: ChatEvent[] = [
       message('a'), { id: 'thought', kind: 'thinking', text: 'reason' }, tool('load', 'ToolSearch'),
-      tool('search', 'WebSearch'), tool('t1'), tool('t2'), tool('t3'),
+      tool('search', 'WebSearch'), { id: 'update', kind: 'thinking', text: 'Publicado.', progress_update: true }, tool('t1'), tool('t2'), tool('t3'),
       tool('agent', 'Agent'), tool('html', 'mcp__hangar__html_render'), tool('read', 'Read'),
       pageResult('html'), message('b'), tool('after'), result('t2', 'failed', true),
     ];
@@ -35,6 +35,14 @@ describe.each([[true, false], [false, false], [false, true]])('contrato do agrup
       for (const row of state.data) if (row.type === 'fold') expect(summaryTitle(row.summary!)).toBe(foldTitle(row.parts));
     }
   });
+});
+
+it('a frase de andamento do Claude fica aberta, fora do trecho recolhido', () => {
+  const events: ChatEvent[] = [
+    { id: 'thought', kind: 'thinking', text: 'reason' }, { id: 'update', kind: 'thinking', text: 'Publicado.', progress_update: true }, tool('one'),
+  ];
+  const rows = projectConversation(null, input(events)).data;
+  expect(rows.map((row) => row.type === 'fold' ? row.parts.map((p) => p.id) : row.id)).toEqual([['thought'], 'update', ['one']]);
 });
 
 it('Claude Desktop agrupa sequência de uma chamada e o Agent corta o grupo', () => {

@@ -14,6 +14,18 @@ pub(crate) fn codex_sidecar_path(name: &str, home: &Path) -> PathBuf {
     sidecar_in("codex-sessions", name, home)
 }
 
+/// O cano vivo da sessão Claude sem terminal; o pid gravado que hoje é de outro processo não conta. Bloqueante.
+pub(crate) fn cano_pid(name: &str, home: &Path) -> std::io::Result<Option<i64>> {
+    use crate::runtime::process::{Liveness, liveness};
+    let raw = match hangar_core::fs::read_replaced(&sidecar_path(name, home)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        read => read?,
+    };
+    let meta: Value = serde_json::from_slice(&raw)?;
+    let cano = meta["cano"]["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).zip(meta["key"].as_str());
+    Ok(cano.filter(|(pid, key)| liveness(*pid, key) == Liveness::Ours).map(|(pid, _)| i64::from(pid)))
+}
+
 fn sidecar_in(dir: &str, name: &str, home: &Path) -> PathBuf {
     home.join(".hangar").join(dir).join(format!("{}.json", crate::list::discover_other::sanitize_session_name(name)))
 }
@@ -59,4 +71,22 @@ pub fn parked_state_at(name: &str, home: &Path) -> Option<StateEvent> {
         problema: problem.as_ref().map(|(code, _)| code.clone()), problema_detalhe: problem.and_then(|(_, detail)| detail),
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cano_pid, sidecar_path};
+
+    #[test]
+    fn a_recorded_pid_that_is_another_process_is_not_the_session_cano() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(cano_pid("s", home.path()).unwrap(), None, "sem sidecar");
+        let path = sidecar_path("s", home.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // O processo do teste está vivo, mas não é o cano desta chave.
+        std::fs::write(&path, serde_json::json!({"key": "k", "cano": {"pid": std::process::id()}}).to_string()).unwrap();
+        assert_eq!(cano_pid("s", home.path()).unwrap(), None);
+        std::fs::write(&path, "{").unwrap();
+        assert!(cano_pid("s", home.path()).is_err());
+    }
 }

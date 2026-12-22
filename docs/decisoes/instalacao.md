@@ -248,7 +248,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `--tudo --passos mobile`). Evidência em
   [Verificação local antes do push](#verificação-local-antes-do-push-06102026).
 - **O check `merge-gate` (`gate.yml`) roda em todo pull request e barra regra descumprida e o que
-  não compila ou quebra teste do que o PR mudou.** As
+  não compila ou quebra teste do que o PR mudou.** Também barra PR sem `## Revisão local` na descrição; no
+  Claude Code, o hook do `gh pr create` confere isso e as travas de diff antes, pelo `scripts/check-pr-locally`. As
   regras que saem do diff estão em `scripts/check-*` (linha nova em `backend/app`, crate dependendo do
   `hangar-server`, passo de atualização, `CLIENT_API`); as que são teste, na lista por nome de
   `scripts/rule-tests.py`, que falha se um deles não rodar. Regra nova que a máquina confere entra num
@@ -279,7 +280,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   é o único que compila e instala; os passos rodam em faixas paralelas (`git config
   hangar.verificarProcessos`, padrão 4; `1` = em fila). Um passo que passou
   fica gravado para a árvore, e a rodada seguinte só repete o que falta. O Node é o do `.node-version`
-  da árvore verificada. Evidência em
+  da árvore verificada, o mesmo do CI: com o `fnm` instalado, o script e o `ci-gates.sh` trocam sozinhos; sem
+  ele, o aviso diz que front e mobile podem falhar por isso. Evidência em
   [Verificação local em paralelo](#verificação-local-em-paralelo-09102026).
 - **A verificação não compila sem memória, nem as duas versões do `hangar_server` juntas.** A
   biblioteca do servidor compila e é conferida duas vezes (normal e de teste): primeiro as de teste
@@ -322,8 +324,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   até o número de núcleos, e o wrapper põe o `rustc` do `hangar_server` numa segunda trava
   (`<trava>.server`): a biblioteca normal e a de teste nunca compilam juntas. Subagente só confere
   (`cargo-pinned check -p <crate>`): na worktree dele, build ou teste do servidor recompila o workspace
-  inteiro e segura a fila. Build e teste do servidor só rodam com pedido do dono, na sessão principal, uma vez
-  ([motivo](#build-e-teste-na-máquina-do-dono-só-com-pedido-21122026)). Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
+  inteiro e segura a fila. Na sessão principal, os testes dos arquivos mexidos rodam uma vez, antes do push; o build, com pedido do dono
+  ([motivo](#build-e-teste-na-máquina-do-dono-21122026)). Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
   de folga (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos. O `MemoryHigh` fica num
   escopo do systemd do usuário igual ao livre menos a folga (mínimo 4 GB), preso à unidade de quem chamou (`BindsTo`) para
   não sobreviver a ela segurando a trava. Escopo que não abre compila de novo sem teto.
@@ -545,6 +547,13 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   condição do `HANGAR_FRESH_PACKAGE`. O download do `bootstrap.ps1` tem teto total (o
   `--max-time` do curl), não só por leitura. A barra de status do
   Claude grava o caminho pelo `current` (`configure-statusline.cjs`), nos dois sistemas.
+- **No assistente do app nativo, o pacote em `~/.hangar/current` vence a pasta de trabalho do serviço**
+  (`setup/local.rs::pick`). A migração no Windows troca só o `.vbs`: a tarefa segue com a pasta do clone, e
+  escolher o clone faz o bootstrap recusar toda tentativa. Conferência interrompida procura a instalação de novo
+  ao reabrir. Origem: relatórios de instalação de 18 e 21/12/2026, 11 recusas na mesma máquina.
+- **Git e ripgrep são opcionais no 1/8 do `install.ps1`: não usam `Instale`**, cuja pendência para a
+  instalação no portão, e o `-Update` não os instala. Falha do winget fica como aviso e item pendente.
+  Origem: relatório de instalação de 17/12/2026.
 - **A tela web é opcional, ligada por padrão, e servida pelo Rust** de `~/.hangar/ui/<dist_key>/`
   (checkout: `frontend/dist`). `GET`/`PUT /api/web-ui` (só o dono) grava `~/.hangar/web-ui.json`;
   desligada, a raiz responde 404 `web_ui_disabled` e o atualizador não baixa a tela. O interruptor
@@ -564,15 +573,20 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   pelo `current/scripts/hangar-codex-tui`, e não pelo nome no PATH. Ver
   [a entrada](#links-que-voltaram-ao-checkout-depois-da-migração-31102026).
 
-## Build e teste na máquina do dono só com pedido (21/12/2026)
+## Build e teste na máquina do dono (21/12/2026)
 
 - **O caso.** Os agentes compilavam e testavam o `hangar-server` a cada etapa, também em subagente, e seguravam
   a fila única da máquina enquanto as outras sessões esperavam. O dono pediu mais de uma vez para parar.
 - **Por que continuava.** O `AGENTS.md` proibia o teste sem pedido, mas trazia `cargo-pinned build -p hangar-server`
   como comando do dia a dia, punha o `check` entre o proibido e dizia que a verificação da tarefa era o uso real,
   que obriga a compilar. Cada agente seguia um trecho.
-- **A regra.** Sem pedido na mensagem do turno, só o `check` do que mudou, uma vez, no fim. Build e testes são do
-  CI do PR. O pedido vale para aquele turno, e o agente não oferece compilar.
+- **A regra de 21/12.** Sem pedido na mensagem do turno, só o `check` do que mudou, uma vez, no fim. Build e testes
+  ficavam com o CI do PR.
+- **Testes focados sem pedido (22/12/2026, pedido do Waldir).** Os testes dos arquivos que a entrega mexeu rodam uma
+  vez, antes do push, num comando só; o que falhar se corrige e só ele se repete. O que prendia a fila era repetir a
+  cada mudança, e isso continua fora: antes do push, teste só para reproduzir defeito relatado ou a pedido. Suíte
+  inteira, de crate ou de pacote, `scripts/verificar-local`, build e subir servidor ou app seguem no CI ou com pedido,
+  que vale para aquele turno; o agente não oferece compilar.
 - **O que fica descoberto.** O CI do PR não roda Rust nem PowerShell no Windows (só no push da `main` e da `beta`)
   nem os `scripts/test-*` que só o `verificar-local` chama. O autor escreve isso no PR quando o diff toca neles.
 

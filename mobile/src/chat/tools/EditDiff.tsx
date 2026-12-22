@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { computeEditDiff, type SplitRow } from '@hangar/core';
+import { clipDiff, computeEditDiff, type SplitRow } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // Cada linha do diff é um <Text> próprio, sem virtualização: um Write de arquivo inteiro monta
@@ -23,7 +23,7 @@ export function EditDiff({ oldText, newText, modo = 'unificado' }: { oldText: st
   const { theme } = useUnistyles();
   const [tudo, setTudo] = useState(false);
   // Myers sobre arquivo inteiro não pode rodar de novo a cada render do tema.
-  const d = useMemo(() => computeEditDiff(oldText, newText), [oldText, newText]);
+  const d = useMemo(() => clipDiff(computeEditDiff(oldText, newText)), [oldText, newText]);
   const bg = (op: 'ctx' | 'del' | 'add' | null) => op === 'add' ? theme.tokens.status.success + '2e' : op === 'del' ? theme.tokens.status.error + '2e' : 'transparent';
   const total = modo === 'lado' ? d.rows.length : d.ops.length;
   const corte = tudo ? total : Math.min(TETO, total);

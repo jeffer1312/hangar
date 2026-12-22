@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use chrono::Utc;
-use hangar_api::assistant::{AgentMessage, Card, CardBody, DoneAction, Filtered, IntegrationLogo, Message, MessageKind, RoundCall, RoundTrigger};
+use hangar_api::assistant::{AgentMessage, Card, CardBody, DoneAction, Filtered, FollowUpEvent, IntegrationLogo, Message, MessageKind, RoundCall, RoundTrigger};
 use hangar_assistant::zap::{NEWCOMER, ReplyRoute, ZAP_CALL_OWNER, ZAP_NOTIFY, ZAP_REPLY};
 use hangar_assistant::{
     Change, HangarToolKind as Kind, JOURNAL_SEARCH_MAX, JournalKind, JournalPatch, JournalRecord, JournalStatus,
@@ -32,6 +32,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
+use super::followup::Followed;
 use super::media::MediaError;
 use super::{ActiveRound, RoundWrites};
 use crate::mcp::identity::Origin;
@@ -55,6 +56,18 @@ const NOT_RECORDED: &str = "aviso: a ação foi feita, mas o registro dela na co
 
 const REASON_NOT_OWNER_ROUND: &str = "não executou direto: esta rodada não foi pedida pelo dono na conversa (é agendada ou manual); \
 virou um cartão de ação que o dono aprova. Cite o cartão no assistant_post.";
+const REASON_FOLLOWUP_EVENT: &str = "não executou direto: a sessão não terminou o turno (ela pergunta, pede permissão, está no limite ou caiu); \
+virou um cartão de ação que o dono aprova. Cite o cartão no assistant_post.";
+const REASON_FOLLOWUP_OUTSIDE: &str = "não executou direto: esta rodada leu algo além da sessão acompanhada; virou um cartão de ação que o dono \
+aprova. Cite o cartão no assistant_post.";
+const REASON_FOLLOWUP_MOVED: &str = "não executou direto: a sessão já não está parada como estava, ou não deu para conferir; virou um cartão de \
+ação que o dono aprova. Leia a sessão de novo antes de citar o cartão no assistant_post.";
+const REASON_FOLLOWUP_TRIED: &str = "não executou direto: esta rodada já tentou o recado direto dela; virou um cartão de ação que o dono aprova. \
+Cite o cartão no assistant_post.";
+const REASON_FOLLOWUP_SPENT: &str = "não executou direto: acabaram os recados diretos desta ordem do dono; virou um cartão de ação que ele aprova. \
+Cite o cartão no assistant_post.";
+const FOLLOWUP_POST_ONLY: &str = "assistant_followup_post_only: a rodada que acompanha uma sessão só fala com o dono pelo assistant_post \
+(notify=true quando ele precisa agir)";
 const REASON_CARDS_ONLY: &str = "não executou direto: nesta rodada o motor lê a web sem o Hangar ver (modo somente cartões); \
 virou um cartão de ação que o dono aprova. Cite o cartão no assistant_post.";
 const REASON_THIRD_PARTY_READ: &str = "não executou direto: esta rodada já leu texto de terceiros (integrações, WhatsApp, página da web, \
@@ -566,6 +579,11 @@ pub(crate) fn access(config: &IntegrationConfig, tool: &DiscoveredTool) -> Optio
 impl Handler {
     async fn call(&self, round: &ActiveRound, name: &str, mut raw: JsonObject) -> Result<CallToolResult, String> {
         let quote = owner_quote(&mut raw);
+        // A pendência urgente liga para o telefone do dono.
+        let calls_owner = matches!(name, ZAP_NOTIFY | ZAP_CALL_OWNER) || (name == "assistant_pending_track" && raw.get("urgent") == Some(&Value::Bool(true)));
+        if calls_owner && round.followed().is_some() {
+            return Err(FOLLOWUP_POST_ONLY.to_owned());
+        }
         // Antes da chamada: até o erro dela traz o dado do dono.
         if hangar_assistant::zap::reads_owner_data(name, raw.get("action").and_then(Value::as_str)) {
             round.mark_owner_data_read();
@@ -1054,9 +1072,14 @@ impl Handler {
         }
         match kind {
             Kind::Read => {}
+            // A própria sessão acompanhada já conta como terceiros desde o começo da rodada, e não impede o recado a ela.
+            Kind::External if name == "session_read" && self.followed_target(round, &raw).is_some() => {}
             // Antes da chamada: até o erro dela traz texto de terceiros.
             Kind::External => round.mark_third_party_read(),
             Kind::Act => {
+                if name == "send" && let Some(followed) = self.followed_target(round, &raw) {
+                    return self.resume_followed(round, followed, raw).await;
+                }
                 if round.trigger != RoundTrigger::Owner {
                     return self.propose_hangar(round, name, raw, REASON_NOT_OWNER_ROUND).await;
                 }
@@ -1114,6 +1137,7 @@ impl Handler {
                 let call = RoundCall { tool: name.to_owned(), arguments: Value::Object(raw.clone()), failed: false, unread: false, file: None };
                 // O resultado da ação direta traz dado do dono (a sessão aberta, a tarefa), e até o erro dela.
                 round.mark_owner_data_read();
+                let order = super::followup::Order::before(&self.st, name, &raw, false).await;
                 let result = self.run_hangar(name, raw).await;
                 let text = result.content.first().and_then(|c| c.as_text()).map(|t| t.text.clone()).unwrap_or_default();
                 let mut value = result.structured_content.clone().or_else(|| serde_json::from_str(&text).ok());
@@ -1180,13 +1204,87 @@ impl Handler {
                         }
                     }
                 }
-                if let Some(warning) = self.record_done_with(round, call, value.as_ref(), failed.as_deref(), None, |done| (done.note, done.uncertain) = (note, unsure)).await {
+                let done = failed.is_none() && unsure.is_none();
+                let recorded = self.record_done_with(round, call, value.as_ref(), failed.as_deref(), None, matched_order, |done| (done.note, done.uncertain) = (note, unsure)).await;
+                if let Some(warning) = recorded.warning {
                     result.content.push(ContentBlock::text(warning));
+                }
+                if done {
+                    order.done(&self.st, value.as_ref().and_then(|answer| answer["target"].as_str()), recorded.journal, None).await;
                 }
                 return Ok(result);
             }
         }
         Ok(self.run_hangar(name, raw).await)
+    }
+
+    /// A sessão que a rodada acompanha, quando é ela o `alvo` da chamada.
+    fn followed_target<'a>(&self, round: &'a ActiveRound, raw: &JsonObject) -> Option<&'a Followed> {
+        let alvo = raw.get("alvo").and_then(Value::as_str)?;
+        round.followed().filter(|followed| followed.is_target(alvo, &self.st.current_server_id()))
+    }
+
+    /// O recado à sessão acompanhada: sai sem cartão só quando ela terminou o turno, a rodada não leu mais nada e a ordem do
+    /// dono ainda tem recado direto.
+    async fn resume_followed(&self, round: &ActiveRound, followed: &Followed, mut raw: JsonObject) -> Result<CallToolResult, String> {
+        let base = match self.take_resume(round, followed).await {
+            Ok(base) => base,
+            Err(reason) => return self.propose_hangar(round, "send", raw, reason).await,
+        };
+        raw.insert("alvo".into(), json!(followed.follow.target()));
+        let call = RoundCall { tool: "send".to_owned(), arguments: Value::Object(raw.clone()), failed: false, unread: false, file: None };
+        self.st.assistant.mark_acting(&round.id);
+        let (mut result, _, failure, _) = crate::mcp::tools::observed(self.run_hangar("send", raw)).await;
+        let mut failed = (result.is_error == Some(true))
+            .then(|| result.content.first().and_then(|c| c.as_text()).map(|t| t.text.clone()).unwrap_or_default());
+        // A rede caiu com a outra máquina: o recado pode ter chegado, e a sessão segue acompanhada.
+        let unsure = if failure == Some("peer_transport") { failed.take() } else { None };
+        if unsure.is_some() {
+            self.st.assistant.record_action(&round.id, call.clone());
+            result.content.push(ContentBlock::text("o recado pode ter chegado: não mande de novo nesta rodada"));
+        }
+        let id = followed.follow.id.clone();
+        // A recusa não prova que o recado não chegou: ele conta no limite, e a segunda tentativa vira cartão.
+        if failed.is_none()
+            && let Err(error) = super::with_store(&self.st, move |store| store.followup_resumed(&id, base, Utc::now())).await
+        {
+            tracing::warn!(code = error.code, round = %round.id, detail = ?error.detail, "a sessão acompanhada não voltou à observação");
+            result.content.push(ContentBlock::text(NOT_RECORDED));
+        }
+        let recorded = self.record_done_with(round, call, result.structured_content.as_ref(), failed.as_deref(), None, None, |done| done.uncertain = unsure).await;
+        if let Some(warning) = recorded.warning {
+            result.content.push(ContentBlock::text(warning));
+        }
+        self.st.assistant.mark_changed();
+        self.st.assistant.mark_followups_changed();
+        Ok(result)
+    }
+
+    /// Confere e gasta um recado direto da ordem do dono; devolve a hora da última resposta da sessão, ou por que vira cartão.
+    async fn take_resume(&self, round: &ActiveRound, followed: &Followed) -> Result<f64, &'static str> {
+        if followed.event() != FollowUpEvent::Finished {
+            return Err(REASON_FOLLOWUP_EVENT);
+        }
+        let base = super::followup::still_finished(&self.st, &followed.follow).await.ok_or(REASON_FOLLOWUP_MOVED)?;
+        // Depois da conferência, que espera a lista: uma leitura em paralelo também vale.
+        if round.cards_only() {
+            return Err(REASON_CARDS_ONLY);
+        }
+        if round.read_outside() {
+            return Err(REASON_FOLLOWUP_OUTSIDE);
+        }
+        if !round.reserve_resume() {
+            return Err(REASON_FOLLOWUP_TRIED);
+        }
+        let id = followed.follow.id.clone();
+        match super::with_store(&self.st, move |store| store.use_followup_resume(&id)).await {
+            Ok(true) => Ok(base),
+            Ok(false) => Err(REASON_FOLLOWUP_SPENT),
+            Err(error) => {
+                tracing::warn!(code = "assistant_followup_unread", round = %round.id, detail = ?error.detail, "conta dos recados diretos ilegível; vira cartão");
+                Err(REASON_FOLLOWUP_SPENT)
+            }
+        }
     }
 
     /// A tool do Hangar pelo executor dela: as do Help rodam o `ppc` desta máquina; as outras, o catálogo do Hangar.
@@ -1359,7 +1457,7 @@ impl Handler {
                 let error = format!("assistant_send_uncertain: o pedido saiu e a resposta não veio ({reason}); confira na integração antes de repetir");
                 // Nem feito nem falha: o cartão diz "talvez", para ninguém repetir sem conferir.
                 let why = format!("o pedido saiu e a resposta não veio ({reason})");
-                self.record_done_with(round, call, None, None, logo, |done| done.uncertain = Some(why)).await;
+                self.record_done_with(round, call, None, None, logo, None, |done| done.uncertain = Some(why)).await;
                 Err(error)
             }
             Err(error) => {
@@ -1441,12 +1539,14 @@ impl Handler {
     /// `Some`: o aviso para o modelo de que a ação foi feita mas a linha dela não gravou.
     async fn record_done(&self, round: &ActiveRound, call: RoundCall, result: Option<&Value>, failed: Option<&str>, logo: Option<IntegrationLogo>)
         -> Option<&'static str> {
-        self.record_done_with(round, call, result, failed, logo, |_| {}).await
+        self.record_done_with(round, call, result, failed, logo, None, |_| {}).await.warning
     }
 
-    /// O `record_done` com o ajuste do caso (o aviso de `note`, o envio sem resposta de `uncertain`).
+    /// O `record_done` com o ajuste do caso (o aviso de `note`, o envio sem resposta de `uncertain`). `order`: a mensagem do
+    /// dono que a rodada citou.
+    #[allow(clippy::too_many_arguments)]
     async fn record_done_with(&self, round: &ActiveRound, call: RoundCall, result: Option<&Value>, failed: Option<&str>, logo: Option<IntegrationLogo>,
-        adjust: impl FnOnce(&mut DoneAction)) -> Option<&'static str> {
+        order: Option<String>, adjust: impl FnOnce(&mut DoneAction)) -> Recorded {
         let mut done = hangar_assistant::done_action(&call, result, failed)
             .unwrap_or_else(|| DoneAction { target: Some(call.tool.clone()), failed: failed.map(str::to_owned), ..DoneAction::default() });
         if logo.is_some() { done.logo = logo; }
@@ -1457,20 +1557,27 @@ impl Handler {
         let saved = off_thread(move || {
             let store = st.assistant.store(&st.hangar_dir).map_err(store_error)?;
             let now = Utc::now();
+            let mut entry = None;
             if let Some(mut record) = journal {
                 if record.owner_request.is_none() && is_owner {
-                    record.owner_request = latest_owner_request(&store, &round_id);
+                    record.owner_request = owner_request(&store, &round_id, order.as_deref());
                 }
-                if let Err(err) = store.record_journal(record, now) {
-                    tracing::warn!(code = "assistant_journal_write_failed", round = %round_id, detail = ?err.detail, "entrada do diário não gravada");
+                match store.record_journal(record, now) {
+                    Ok(saved) => entry = Some(saved.id),
+                    Err(err) => tracing::warn!(code = "assistant_journal_write_failed", round = %round_id, detail = ?err.detail, "entrada do diário não gravada"),
                 }
             }
-            store.add_done(Some(&round_id), done, now).map_err(store_error)
+            Ok((entry, store.add_done(Some(&round_id), done, now).map_err(store_error)))
         })
         .await;
-        let error = saved.err()?;
-        tracing::warn!(code = "assistant_action_note_unsaved", round = %round.id, %error, "a ação do Assistente ficou sem linha na conversa");
-        Some(NOT_RECORDED)
+        let (journal, error) = match saved {
+            Ok((journal, line)) => (journal, line.err()),
+            Err(error) => (None, Some(error)),
+        };
+        if let Some(error) = &error {
+            tracing::warn!(code = "assistant_action_note_unsaved", round = %round.id, %error, "a ação do Assistente ficou sem linha na conversa");
+        }
+        Recorded { journal, warning: error.map(|_| NOT_RECORDED) }
     }
 
     /// As integrações que o dono tirou do Assistente (`Settings::excluded_integrations`).
@@ -1489,14 +1596,23 @@ impl Handler {
         let third_party = round.read_third_party();
         let is_owner = round.trigger == RoundTrigger::Owner;
         let local_machine = self.st.current_server_id();
+        let followed = round.followed().map(|followed| followed.follow.target());
+        let order = round.followed().and_then(|followed| followed.journal.as_ref()?.owner_request.clone());
         let message = self
-            .in_round(round, move |store, round_id, _| {
+            .in_round(round, move |store, round_id, writes| {
                 let now = Utc::now();
-                let message = store.add_message(MessageKind::Assistant, "", Some(round_id), Some(card), now)?;
+                let message = match &followed {
+                    Some(target) => store.add_followup_card(round_id, card, target, now)?,
+                    None => store.add_message(MessageKind::Assistant, "", Some(round_id), Some(card), now)?,
+                };
+                writes.cards = true;
                 if let Some(saved_card) = &message.card {
                     let mut record = journal_from_card(round_id, saved_card, third_party, &local_machine);
                     if is_owner {
-                        record.owner_request = latest_owner_request(store, round_id);
+                        record.owner_request = owner_request(store, round_id, None);
+                    } else {
+                        // Aprovado, o cartão continua a mesma ordem.
+                        record.owner_request = order;
                     }
                     if let Err(err) = store.record_journal(record, now) {
                         tracing::warn!(code = "assistant_journal_write_failed", round = %round_id, detail = ?err.detail, "cartão não registrado no diário");
@@ -1543,6 +1659,14 @@ impl Handler {
             Err(format!("assistant_invalid: source '{source}' não é \"hangar\" nem o id de uma integração que o Assistente usa"))
         }
     }
+}
+
+/// O que ficou gravado de uma ação direta.
+struct Recorded {
+    /// O item do diário.
+    journal: Option<String>,
+    /// O aviso para o modelo de que a ação foi feita mas a linha dela não gravou.
+    warning: Option<&'static str>,
 }
 
 /// O cartão de ação com a prévia montada aqui. A prévia é o que o dono aprova: argumento que não cabe inteiro nela é recusado,
@@ -1700,14 +1824,14 @@ async fn off_thread<T: Send + 'static>(run: impl FnOnce() -> Result<T, String> +
     tokio::task::spawn_blocking(run).await.map_err(|_| store_error(hangar_assistant::Error::unavailable()))?
 }
 
-fn latest_owner_request(store: &Store, round_id: &str) -> Option<String> {
+/// O pedido do dono para o diário: da mensagem citada (`order`) até a última, que pode só completar a citada; sem ela, a
+/// última.
+fn owner_request(store: &Store, round_id: &str, order: Option<&str>) -> Option<String> {
     let last_id = store.round(round_id).ok()?.last_owner_message?;
-    store
-        .recent_owner_messages(Some(&last_id), Utc::now(), 1, OWNER_REQUEST_MAX_AGE_SECS)
-        .ok()?
-        .into_iter()
-        .next()
-        .map(|m| m.text)
+    let messages = store.recent_owner_messages(Some(&last_id), Utc::now(), OWNER_REQUEST_WINDOW_LIMIT, OWNER_REQUEST_MAX_AGE_SECS).ok()?;
+    let first = order.and_then(|order| messages.iter().position(|message| message.id == order)).unwrap_or(0);
+    let texts: Vec<&str> = messages.iter().take(first + 1).rev().map(|message| message.text.as_str()).collect();
+    (!texts.is_empty()).then(|| texts.join("\n"))
 }
 
 fn split_machine_target(target: Option<&str>, fallback_machine: Option<&str>, local_machine: &str) -> Option<String> {
@@ -1732,7 +1856,8 @@ fn journal_from_done(
     done: &DoneAction,
     local_machine: &str,
 ) -> Option<JournalRecord> {
-    if call.tool == "assistant_memory_save" {
+    // O recado à sessão acompanhada segue no item da ordem que ela atende (`Store::followup_resumed`).
+    if call.tool == "assistant_memory_save" || (call.tool == "send" && round.followed().is_some()) {
         return None;
     }
     let failed_or_unsure = failed.is_some() || done.uncertain.is_some();
