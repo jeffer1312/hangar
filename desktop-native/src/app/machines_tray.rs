@@ -423,6 +423,8 @@ impl Hangar {
         let orphan = session.orphaned_from.as_deref().map(|parent| tr_shared("session_orphaned_from", &[("name", parent)]));
         let mut tip = format!("{} · {}", session.name, tr(&format!("chip_{state}")));
         if let Some(text) = &asleep { tip.push_str(&format!(" · {text}")); }
+        let outside_night = self.night_outside(key, &session.name);
+        if outside_night { tip.push_str(&format!(" · {}", tr_shared("night_outside_short", &[]))); }
         if let Some(mark) = &session.scheduled { tip.push_str(&format!(" · {}", row_pieces::scheduled_text(mark))); }
         if let Some(text) = &orphan { tip.push_str(&format!(" · {text}")); }
         let (subagents, _) = self.subagents_of(&target, session);
@@ -460,6 +462,7 @@ impl Hangar {
                         .child(tr(&format!("chip_{state}"))))
                     .children(asleep.map(|text| div().flex_shrink_0().px(px(6.)).rounded_full().bg(theme::inset())
                         .text_color(theme::muted()).text_size(px(10.5)).child(text)))
+                    .when(outside_night, |el| el.child(super::night::outside_tag()))
                     .children(session.scheduled.as_ref().map(|mark| row_pieces::scheduled_badge(format!("tray-scheduled-{}", target.id()), mark)))
                     .children((subagents > 0).then(|| chrome::subagents_tag(subagents, false)))
                     .children(review.and_then(|_| self.work_review_chip_button(&target, true, cx)))

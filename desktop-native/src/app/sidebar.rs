@@ -936,6 +936,7 @@ impl Hangar {
         self.close_costs(window, cx);
         self.close_worktrees(window, cx);
         self.close_reviews(window, cx);
+        self.close_night(window, cx);
         self.close_mission(window, cx);
         self.restore_files();
         // Com abas não há barra; as ocultas moram no fim de cada coluna da bandeja das máquinas.
@@ -2760,6 +2761,7 @@ impl Hangar {
         if questions > 0 { tip.push_str(&format!(" · ? {questions}")); }
         // O trilho não tem largura para o selo: a marca vai na dica e no que o leitor de tela diz.
         if session.asleep { tip.push_str(&format!(" · {}", tr_shared("session_asleep_badge", &[]))); }
+        if self.night_outside(&target.server, &session.name) { tip.push_str(&format!(" · {}", tr_shared("night_outside_short", &[]))); }
         if let Some(mark) = &session.scheduled { tip.push_str(&format!(" · {}", super::row_pieces::scheduled_text(mark))); }
         if let Some(parent) = &session.orphaned_from { tip.push_str(&format!(" · {}", tr_shared("session_orphaned_from", &[("name", parent)]))); }
         if session.orq() { tip.push_str(&format!(" · {}", tr_shared("orq_row_badge", &[]))); }

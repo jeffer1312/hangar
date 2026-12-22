@@ -612,6 +612,7 @@ impl Hangar {
         self.close_costs(window, cx);
         self.close_worktrees(window, cx);
         self.close_reviews(window, cx);
+        self.close_night(window, cx);
         self.close_mission(window, cx);
         self.close_popups();
         self.command_panel = false;
@@ -658,7 +659,7 @@ impl Hangar {
     /// Outra página ou outra conversa tomou o lugar: a página sai sem voltar quando a outra fechar.
     pub(super) fn assistant_yield(&mut self) {
         let other = self.settings.is_some() && !self.settings_live() || self.costs.view.is_some() || self.worktrees.view.is_some()
-            || self.reviews.view.is_some() || self.mission.open;
+            || self.reviews.view.is_some() || self.mission.open || self.night_page_open();
         if self.assistant.open && (other || self.assistant_selected() != self.assistant.selected) { self.assistant.open = false; }
     }
 

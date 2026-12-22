@@ -450,6 +450,11 @@ fn failure_detail(body: Option<Value>, status: u16) -> String {
                 let params = std::collections::HashMap::from([("message".to_owned(), message.unwrap_or("").to_owned())]);
                 if let Some(text) = crate::i18n::tr_web(key, &params) { return Some(text); }
             }
+            // Modo noite: a frase do código, no idioma do app.
+            if let Some(message) = fields.get("code").and_then(Value::as_str).filter(|code| code.starts_with("night_"))
+                .and_then(|code| crate::i18n::tr_web(&format!("erro_{code}"), &std::collections::HashMap::new())) {
+                return Some(message);
+            }
             // HTML citado aberto como página: a frase do código, no idioma do app.
             if let Some(message) = fields.get("code").and_then(Value::as_str).filter(|code| code.starts_with("file_page_"))
                 .and_then(|code| crate::i18n::tr_web(code, &std::collections::HashMap::new())) {
@@ -1938,6 +1943,14 @@ mod tests {
         }
         for code in ["erro_pareamento_desfeito", "erro_sessao_nao_pareada", "erro_peer_nao_avisado", "erro_group_message_tempestade"] {
             assert_ne!(detail(code), "frase fixa do servidor", "{code}");
+        }
+    }
+
+    #[test]
+    fn night_errors_use_the_phrase_of_the_code() {
+        for code in ["night_hour_invalid", "night_closing", "night_guard_failed", "night_unavailable", "night_session_gone"] {
+            let text = failure_detail(Some(json!({"detail": {"code": code, "params": {}, "msg": "frase fixa do servidor"}})), 409);
+            assert!(text != "frase fixa do servidor" && !text.contains("night_"), "{code}: {text}");
         }
     }
 
