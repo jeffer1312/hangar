@@ -428,7 +428,7 @@ pub const WARN_CODES: &[&str] = &[
     "claude_mcp_mirror_lock_unavailable", "claude_trust_lock_unavailable", "skills_bridge_failed", "skills_sources_unreadable",
     "tail_watch_error", "tail_watch_overflow",
     "connect_hook_port_failed", "webhooks_store_unreadable", "webhooks_store_write_failed",
-    "assistant_attachments_failed", "assistant_auto_disabled", "assistant_auto_enable_peer_silent", "assistant_auto_enabled", "assistant_dispatch_missing",
+    "assistant_attachments_failed", "assistant_auto_disabled", "assistant_auto_enable_peer_silent", "assistant_auto_enabled", "assistant_dispatch_missing", "assistant_followup_unread",
     "assistant_integration_secrets_unreadable", "assistant_integration_still_failing", "assistant_integrations_unreadable",
     "assistant_machine_failed", "assistant_media_refused", "assistant_media_transcription_failed", "assistant_peer_silent", "assistant_peer_unreadable", "assistant_quotas_failed", "assistant_agy_refused", "assistant_registry_unreadable", "assistant_settings_unreadable", "assistant_action_note_unsaved", "assistant_link_error_unparsed", "assistant_hangar_preview_raw", "assistant_help_timeout", "assistant_help_refused", "assistant_help_failed", "assistant_task_name_unresolved",
     "assistant_owner_request_already_used", "assistant_owner_request_consume_failed", "assistant_owner_request_no_message", "assistant_owner_request_unmatched", "assistant_owner_request_unread", "assistant_send_uncertain", "assistant_slack_channel_unreadable", "assistant_watched_rename_failed",

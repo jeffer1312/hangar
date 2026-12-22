@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use hangar_api::assistant::{AgentMessage, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings};
-use hangar_assistant::{Dispatcher, Error, Host, HostFuture, MESSAGES_MAX, Refused, Store};
+use hangar_api::assistant::{AgentMessage, FollowUpEvent, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings};
+use hangar_assistant::{Dispatcher, Error, Host, HostFuture, MESSAGES_MAX, NewFollowUp, Refused, Store};
 use hangar_scheduled_tasks::zone_or_utc;
 use tokio::sync::{Semaphore, mpsc};
 
@@ -379,4 +379,28 @@ async fn dispatcher_scheduled_round_leaves_third_party_messages_for_their_own_ro
     let second = next_call(&mut s.calls).await.expect("a de terceiros");
     assert_eq!((second.0, second.2), (RoundTrigger::Manual, whatsapp(vec![message(19, "resuma o dia")])));
     no_more_calls(&mut s.calls).await;
+}
+
+/// A sessão acompanhada espera a vez do dono, roda sozinha e não conta como a última rodada que olhou as novidades.
+#[tokio::test(start_paused = true)]
+async fn dispatcher_followup_runs_after_the_owner_and_does_not_move_since() {
+    let now = at("2026-12-15T09:00:00-03:00");
+    let mut s = setup(now);
+    let last = s.store.start_round(RoundTrigger::Schedule, None, at("2026-12-15T07:59:00-03:00")).unwrap();
+    let since = at("2026-12-15T08:00:00-03:00");
+    s.store.finish_round(&last.id, RoundStatus::Done, None, Vec::new(), since).unwrap();
+    let follow = s.store.track_session(NewFollowUp { session: "api".into(), ..NewFollowUp::default() }, now).unwrap().unwrap();
+    s.store.queue_followup(&follow.id, FollowUpEvent::Finished, "reply:1", true, now).unwrap();
+    s.gate.add_permits(10);
+    let (handle, dispatcher) = Dispatcher::new(s.store.clone(), s.host.clone());
+    handle.request(RoundTrigger::Owner);
+    tokio::spawn(dispatcher.run());
+
+    assert_eq!(s.calls.recv().await, Some((RoundTrigger::Owner, Some(since), None)));
+    let origin = RoundOrigin::SessionFollowUp { followup: follow.id, session: "api".into(), event: FollowUpEvent::Finished };
+    assert_eq!(s.calls.recv().await, Some((RoundTrigger::Manual, None, Some(origin))));
+    no_more_calls(&mut s.calls).await;
+    assert!(s.store.followups(now).unwrap().is_empty(), "a rodada que terminou encerra o acompanhamento");
+    let news = s.store.last_news_round().unwrap().unwrap();
+    assert_eq!(news.trigger, RoundTrigger::Owner);
 }

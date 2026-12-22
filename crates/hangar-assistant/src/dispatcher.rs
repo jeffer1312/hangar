@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use hangar_api::assistant::{AgentMessage, Round, RoundOrigin, RoundTrigger, Settings};
+use hangar_api::assistant::{AgentMessage, FollowUpEvent, Round, RoundOrigin, RoundStatus, RoundTrigger, Settings};
 use tokio::sync::Notify;
 
 use crate::schedule::{Next, next_round, round_end};
-use crate::{Error, Store};
+use crate::{Error, FollowUp, Store};
 
 /// Teto do sono: a suspensão do notebook move o relógio de parede sem o tokio ver.
 const MAX_SLEEP: Duration = Duration::from_secs(60);
@@ -110,6 +110,11 @@ impl DispatchHandle {
         self.shared.wake.notify_one();
     }
 
+    /// Uma sessão acompanhada entrou na fila do banco (`Store::queue_followup`).
+    pub fn followup_queued(&self) {
+        self.shared.wake.notify_one();
+    }
+
     /// Pede uma rodada (`owner` ou `manual`). Durante outra rodada, ela roda logo que a atual
     /// termina. `owner` vence `manual`: só ela pode gravar notas.
     pub fn request(&self, trigger: RoundTrigger) {
@@ -176,10 +181,21 @@ pub struct Dispatcher {
     shared: Arc<Shared>,
 }
 
+/// O que o banco diz a cada volta do laço.
+struct Seen {
+    settings: Settings,
+    /// A última rodada que olhou as novidades (`Store::last_news_round`).
+    last: Option<Round>,
+    last_scheduled: Option<Round>,
+    followup: Option<FollowUp>,
+}
+
 enum Step {
     Run(RoundTrigger, Option<DateTime<Utc>>),
     /// Só as mensagens do WhatsApp à espera, numa rodada `manual`.
     Messages(Option<DateTime<Utc>>),
+    /// Uma sessão acompanhada que parou, numa rodada `manual` só dela.
+    FollowUp(FollowUp),
     Sleep(Duration),
     /// Desligado ou fora do Beta.
     Off,
@@ -200,10 +216,10 @@ impl Dispatcher {
             let requested = self.shared.pending.lock().unwrap_or_else(PoisonError::into_inner).take();
             let mut messages = take_messages(&self.shared);
             let step = match self.read().await {
-                Ok((settings, last, last_scheduled)) => {
-                    let missed = std::mem::take(&mut boot) && first_round_missing(&settings, last.as_ref());
+                Ok(seen) => {
+                    let missed = std::mem::take(&mut boot) && first_round_missing(&seen.settings, seen.last.as_ref());
                     let requested = requested.or(missed.then_some(RoundTrigger::Manual));
-                    self.step(&settings, last.as_ref(), last_scheduled.as_ref(), requested, !messages.is_empty())
+                    self.step(seen, requested, !messages.is_empty())
                 }
                 Err(error) => {
                     if let Some(trigger) = requested {
@@ -238,7 +254,12 @@ impl Dispatcher {
                     };
                     self.run_batch(RoundTrigger::Manual, since, batch).await;
                 }
+                Step::FollowUp(follow) => {
+                    put_back(&self.shared, messages);
+                    self.run_followup(follow).await;
+                }
                 Step::Off => {
+                    self.drop_followups().await;
                     release_messages(&self.shared);
                     if !messages.is_empty() {
                         self.host.refuse_messages(messages);
@@ -253,14 +274,9 @@ impl Dispatcher {
         }
     }
 
-    fn step(
-        &self,
-        settings: &Settings,
-        last: Option<&Round>,
-        last_scheduled: Option<&Round>,
-        requested: Option<RoundTrigger>,
-        has_messages: bool,
-    ) -> Step {
+    fn step(&self, seen: Seen, requested: Option<RoundTrigger>, has_messages: bool) -> Step {
+        let Seen { settings, last, last_scheduled, followup } = &seen;
+        let last = last.as_ref();
         if !settings.active() {
             // Desligado (ou fora do Beta): o pedido feito antes não roda quando religar.
             return Step::Off;
@@ -269,10 +285,11 @@ impl Dispatcher {
             return Step::Run(trigger, since_floor(settings, last.and_then(round_end)));
         }
         let now = self.host.now();
-        match next_round(settings, last_scheduled, now, &self.host.timezone()) {
+        match next_round(settings, last_scheduled.as_ref(), now, &self.host.timezone()) {
             // O horário vencido leva o lote junto: mensagens seguidas não adiam a rodada agendada.
             Some(Next::Now { trigger, since }) => Step::Run(trigger, since_floor(settings, since)),
             _ if has_messages => Step::Messages(since_floor(settings, last.and_then(round_end))),
+            _ if let Some(follow) = followup => Step::FollowUp(follow.clone()),
             Some(Next::At(at)) => Step::Sleep((at - now).to_std().unwrap_or(Duration::ZERO).min(MAX_SLEEP)),
             None => Step::Sleep(MAX_SLEEP),
         }
@@ -281,16 +298,7 @@ impl Dispatcher {
     /// Roda a rodada com o lote `messages`; sem registro dela, o lote volta à fila.
     async fn run_batch(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>, messages: Vec<AgentMessage>) {
         let origin = (!messages.is_empty()).then(|| RoundOrigin::Whatsapp { messages: messages.clone() });
-        let host = self.host.clone();
-        // Tarefa própria: um pânico no Host derruba só a rodada, não o despachante.
-        let result = match tokio::spawn(async move { host.run_round(trigger, since, origin).await }).await {
-            Ok(result) => result,
-            Err(_) => {
-                tracing::warn!(code = "assistant_round_panicked", "rodada do Assistente interrompida");
-                Err(Error::unavailable())
-            }
-        };
-        match result {
+        match self.run_host(trigger, since, origin).await {
             Ok(_) => release_messages(&self.shared),
             Err(error) => {
                 tracing::warn!(code = error.code, detail = ?error.detail, "rodada do Assistente não gravada");
@@ -302,10 +310,64 @@ impl Dispatcher {
         }
     }
 
-    async fn read(&self) -> Result<(Settings, Option<Round>, Option<Round>), Error> {
-        let store = self.store.clone();
+    async fn run_host(&self, trigger: RoundTrigger, since: Option<DateTime<Utc>>, origin: Option<RoundOrigin>) -> Result<Round, Error> {
+        let host = self.host.clone();
+        // Tarefa própria: um pânico no Host derruba só a rodada, não o despachante.
+        match tokio::spawn(async move { host.run_round(trigger, since, origin).await }).await {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::warn!(code = "assistant_round_panicked", "rodada do Assistente interrompida");
+                Err(Error::unavailable())
+            }
+        }
+    }
+
+    /// A rodada de uma sessão acompanhada. A que não termina `done` volta à fila com a pausa dela, sem segurar as outras.
+    async fn run_followup(&self, follow: FollowUp) {
+        let origin = RoundOrigin::SessionFollowUp {
+            followup: follow.id.clone(),
+            session: follow.target(),
+            event: follow.event.unwrap_or(FollowUpEvent::Unknown),
+        };
+        let result = self.run_host(RoundTrigger::Manual, None, Some(origin)).await;
+        if let Err(error) = &result {
+            tracing::warn!(code = error.code, detail = ?error.detail, "rodada de acompanhamento do Assistente não gravada");
+            self.fail_running().await;
+        }
+        let (store, now) = (self.store.clone(), self.host.now());
+        let settled = tokio::task::spawn_blocking(move || {
+            // A que falhou depois de falar com o dono já o atendeu: repetir mandaria a mesma mensagem.
+            let done = match &result {
+                Ok(round) => round.status == RoundStatus::Done || store.round_told_owner(&round.id)?,
+                Err(_) => false,
+            };
+            store.settle_followup(&follow, done, now)
+        })
+        .await;
+        if let Err(error) = settled.map_err(|_| Error::unavailable()).flatten() {
+            tracing::warn!(code = error.code, detail = ?error.detail, "fim do acompanhamento da sessão não gravado");
+            // Ainda na fila: sem a pausa, a mesma rodada recomeçaria na hora.
+            self.sleep(RETRY_AFTER_FAILURE).await;
+        }
+    }
+
+    async fn drop_followups(&self) {
+        let (store, now) = (self.store.clone(), self.host.now());
+        let dropped = tokio::task::spawn_blocking(move || store.drop_followups(now)).await;
+        if let Err(error) = dropped.map_err(|_| Error::unavailable()).flatten() {
+            tracing::warn!(code = error.code, detail = ?error.detail, "sessões acompanhadas seguem gravadas com o Assistente desligado");
+        }
+    }
+
+    async fn read(&self) -> Result<Seen, Error> {
+        let (store, now) = (self.store.clone(), self.host.now());
         tokio::task::spawn_blocking(move || {
-            Ok((store.settings()?, store.last_round()?, store.last_scheduled_round()?))
+            Ok(Seen {
+                settings: store.settings()?,
+                last: store.last_news_round()?,
+                last_scheduled: store.last_scheduled_round()?,
+                followup: store.next_followup(now)?,
+            })
         })
             .await
             .map_err(|_| Error::unavailable())?

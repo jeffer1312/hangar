@@ -252,6 +252,7 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             let start: Start = optional_body(req).await?;
             let card = with_store(st, move |store| store.start_task(&id, start.session.as_deref(), start.opened)).await?;
             st.assistant.mark_changed();
+            follow_started(st, &card);
             Ok(json!(card))
         }
         ("POST", ["cards", id, "dismiss"]) => {
@@ -1091,6 +1092,20 @@ async fn run_memory_save(routes: &Routes, approved: Card, raw: serde_json::Map<S
     }
 }
 
+/// A sessão que o Iniciar abriu passa a ser acompanhada. À parte: a outra máquina pode demorar, e o cartão já está gravado.
+fn follow_started(st: &Arc<AppState>, card: &Card) {
+    let Some(session) = card.session.clone() else { return };
+    let machine = card.opened.as_ref().and_then(|opened| opened.machine.clone()).filter(|machine| !machine.is_empty());
+    let target = match machine {
+        Some(machine) if !session.contains("::") => format!("{machine}::{session}"),
+        _ => session,
+    };
+    let (st, card_id) = (st.clone(), card.id.clone());
+    tokio::spawn(async move {
+        super::followup::Order::Opens.done(&st, Some(&target), None, Some(card_id)).await;
+    });
+}
+
 /// Roda `tool` como o Assistente para o cartão já `approved` e grava o fim (`ended`), com a recusa (`refused` quando a
 /// tool não diz o motivo) ou `dropped` quando a tarefa cai no meio ou a outra máquina não confirma. Tarefa própria, como
 /// no envio da integração: o clique que desiste no meio não deixa o cartão em `approved`.
@@ -1098,12 +1113,18 @@ async fn run_approved(routes: &Routes, approved: Card, tool: String, raw: serde_
     dropped: &str) -> Card {
     let (st, tools, card, cut) = (routes.st.clone(), routes.tools.clone(), approved.clone(), dropped.to_owned());
     let ran = tokio::spawn(async move {
+        let order = super::followup::Order::before(&st, &tool, &raw).await;
         let (result, _, failure, _) = crate::mcp::tools::observed(tools.call_as_assistant(&tool, raw)).await;
+        let opened = result.structured_content.as_ref().and_then(|answer| answer["target"].as_str()).map(str::to_owned);
         let reason = (result.is_error == Some(true)).then(|| result.content.first().and_then(|c| c.as_text())
             .map_or_else(|| refused.to_owned(), |t| t.text.clone()));
         let state = ended(&card.body, reason.is_some(), failure);
         let reason = if state == CardState::Uncertain { reason.map(|reason| format!("{cut} ({reason})")) } else { reason };
-        finish_card(&st, &card, state, reason).await
+        let finished = finish_card(&st, &card, state, reason).await;
+        if state == CardState::Sent {
+            order.done(&st, opened.as_deref(), None, Some(card.id.clone())).await;
+        }
+        finished
     })
     .await;
     match ran {
