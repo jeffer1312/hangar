@@ -638,7 +638,12 @@ impl SetupWizard {
     /// A pasta achada decide onde roda e se a senha do celular já existe ("senha atual mantida").
     fn apply_install(&mut self, install: Option<LocalInstall>) {
         (self.mode, self.dest) = install.as_ref().map(|i| (i.mode, i.dir.clone())).unwrap_or_else(local::fresh_here);
-        self.password_mode = if install.as_ref().is_some_and(|i| i.token.is_some()) { PasswordMode::Keep } else { PasswordMode::Generate };
+        // A procura roda com a tela aberta: a senha que a pessoa já começou a escolher só cede à que está instalada.
+        self.password_mode = match self.password_mode {
+            _ if install.as_ref().is_some_and(|i| i.token.is_some()) => PasswordMode::Keep,
+            PasswordMode::Choose => PasswordMode::Choose,
+            _ => PasswordMode::Generate,
+        };
     }
 
     /// Reabrir no meio: as escolhas vêm do `state.json`, o andamento do arquivo de cada execução, lido do começo.
@@ -656,8 +661,8 @@ impl SetupWizard {
                 cx.background_executor().spawn(async move { run::stop(record.pid, &record.started) }).detach();
             }
             run::clear_state();
-            let token = local::read_install(&self.dest).token.is_some();
-            self.password_mode = if token { PasswordMode::Keep } else { PasswordMode::Generate };
+            // Nada foi instalado, e a pasta guardada pode já não ser a instalação: procura de novo, como na abertura pelo menu.
+            ((self.mode, self.dest), self.located) = (local::fresh_here(), false);
             return;
         };
         let (install_pid, install_started) = (install.pid, install.started.clone());

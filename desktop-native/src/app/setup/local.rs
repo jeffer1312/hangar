@@ -73,16 +73,16 @@ pub(crate) fn pick_dir(service: Option<PathBuf>, home: Option<PathBuf>) -> Optio
 
 pub(crate) fn default_dir() -> Option<PathBuf> { std::env::home_dir().map(|home| home.join("hangar")) }
 
-/// Instalação existente e como ela é. `forced` (`HANGAR_SETUP_DEST`) é sempre clone. O pacote vem antes de `~/hangar`:
-/// o clone que sobrou da migração não é o que o serviço roda.
+/// Instalação existente e como ela é. `forced` (`HANGAR_SETUP_DEST`) é sempre clone. O pacote vem antes de qualquer clone,
+/// até o do serviço: a migração não muda a pasta de trabalho da tarefa do Windows, e o bootstrap recusa clone com pacote.
 pub(crate) fn pick(forced: Option<PathBuf>, service: Option<PathBuf>, home: Option<&Path>) -> Option<(Mode, PathBuf)> {
     if let Some(dir) = forced { return Some((Mode::Git, dir)); }
     let package = home.map(|h| h.join(".hangar")).filter(|d| is_package(&d.join("current")));
     // Modo desenvolvedor: o `current` aponta para o checkout que o serviço roda (a unit fica em `~/.hangar`).
     let developer = || home.and_then(|h| std::fs::canonicalize(h.join(".hangar").join("current")).ok())
         .map(|d| PathBuf::from(crate::app::disk::plain_path(&d.to_string_lossy())));
-    pick_dir(service, None).map(|d| (Mode::Git, d))
-        .or_else(|| package.map(|d| (Mode::Package, d)))
+    package.map(|d| (Mode::Package, d))
+        .or_else(|| pick_dir(service, None).map(|d| (Mode::Git, d)))
         .or_else(|| pick_dir(developer(), None).map(|d| (Mode::Git, d)))
         .or_else(|| pick_dir(None, home.map(|h| h.join("hangar"))).map(|d| (Mode::Git, d)))
 }
@@ -232,14 +232,18 @@ mod tests {
         // Sobra de `~/hangar` numa máquina migrada não tira do pacote: o serviço não aponta para ela.
         std::fs::create_dir_all(checkout.join("backend")).unwrap();
         assert_eq!(pick(None, None, Some(&home)), Some((Mode::Package, package.clone())));
-        // Serviço num clone vence; `HANGAR_SETUP_DEST` é sempre clone.
+        // A tarefa do Windows de antes da migração ainda aponta para o clone: o pacote vence. `HANGAR_SETUP_DEST` é sempre clone.
         let service = root.join("Projetos/hangar");
         std::fs::create_dir_all(service.join("backend")).unwrap();
-        assert_eq!(pick(None, Some(service.clone()), Some(&home)), Some((Mode::Git, service)));
+        for old in [&checkout, &service] {
+            assert_eq!(pick(None, Some(old.clone()), Some(&home)), Some((Mode::Package, package.clone())));
+        }
         assert_eq!(pick(Some(root.join("prova")), None, Some(&home)), Some((Mode::Git, root.join("prova"))));
         // Modo desenvolvedor: `current` num checkout (`.git`) não é pacote; é o clone, e vence a sobra de `~/hangar`.
         std::fs::create_dir_all(package.join("current/.git")).unwrap();
         assert_eq!(pick(None, None, Some(&home)), Some((Mode::Git, package.join("current"))));
+        // Sem pacote, o clone do serviço vence os outros.
+        assert_eq!(pick(None, Some(service.clone()), Some(&home)), Some((Mode::Git, service)));
         std::fs::remove_dir_all(package.join("current/backend")).unwrap();
         assert_eq!(pick(None, None, Some(&home)), Some((Mode::Git, checkout.clone())));
         std::fs::remove_dir_all(checkout.join("backend")).unwrap();
