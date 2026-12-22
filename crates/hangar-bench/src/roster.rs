@@ -1,6 +1,6 @@
 //! Novo competidor e tirar competidor pela tela. O arquivo muda por texto, um bloco `[[competitor]]` por vez, para
 //! os comentários escritos à mão ficarem; na primeira gravação o arquivo de antes fica copiado ao lado.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use hangar_session_open_policy::ServiceTier;
@@ -244,26 +244,33 @@ fn without_stale(ran: &BTreeSet<String>, text: &str, draft: &[String]) -> (Strin
     (out, gone)
 }
 
-/// Os competidores que a tela pediu e nenhum rascunho gravou ainda: ficam no arquivo, porque a gravação da escolha de um
-/// aparelho pode atrasar ou ser refeita depois que outro pede o dele.
+/// Os competidores que a tela pediu e quando um rascunho os citou por último. Ficam no arquivo até um rascunho os gravar
+/// e por um dia depois de ele os largar: outro aparelho pode ainda mostrar a escolha e gravá-la por cima.
 #[derive(Default)]
-pub(crate) struct Unsaved(BTreeSet<String>);
+pub(crate) struct Asked(BTreeMap<String, Option<f64>>);
 
-impl Unsaved {
-    /// O rascunho gravou: os que ele cita deixam de esperar.
-    pub(crate) fn saved(&mut self, draft: &[String]) {
-        self.0.retain(|id| !draft.contains(id));
+impl Asked {
+    const KEPT_S: f64 = 86_400.0;
+
+    /// O rascunho que cita `draft` está gravado.
+    pub(crate) fn saved(&mut self, draft: &[String], now: f64) {
+        for id in draft {
+            if let Some(seen) = self.0.get_mut(id) {
+                *seen = Some(now);
+            }
+        }
     }
 
-    /// Quem fica no arquivo: os do rascunho e os que ainda esperam um.
-    pub(crate) fn kept(&mut self, mut draft: Vec<String>) -> Vec<String> {
-        self.saved(&draft);
-        draft.extend(self.0.iter().cloned());
+    /// Quem fica no arquivo: os do rascunho e os pedidos que ainda valem.
+    pub(crate) fn kept(&mut self, mut draft: Vec<String>, now: f64) -> Vec<String> {
+        self.saved(&draft, now);
+        self.0.retain(|_, seen| seen.is_none_or(|at| now - at < Self::KEPT_S));
+        draft.extend(self.0.keys().cloned());
         draft
     }
 
     pub(crate) fn note(&mut self, id: Option<&str>) {
-        self.0.extend(id.map(str::to_owned));
+        self.0.extend(id.map(|id| (id.to_owned(), None)));
     }
 }
 
@@ -475,25 +482,26 @@ mod tests {
     }
 
     /// Dois aparelhos trocam o agente antes de qualquer rascunho chegar: o de um não apaga o do outro. Só sai o que um
-    /// rascunho gravou e depois largou.
+    /// rascunho gravou e largou há mais de um dia.
     #[test]
-    fn a_variant_stays_until_a_draft_has_had_it() {
+    fn a_variant_stays_until_a_draft_left_it_a_day_ago() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("competitors.toml");
-        let mut unsaved = Unsaved::default();
-        let mut ask = |model: &str, draft: &[&String]| {
-            let keep = unsaved.kept(draft.iter().map(|id| (*id).clone()).collect());
+        let mut asked = Asked::default();
+        let mut ask = |model: &str, draft: &[&String], now: f64| {
+            let keep = asked.kept(draft.iter().map(|id| (*id).clone()).collect(), now);
             let made = variant(dir.path(), &file, &keep, &change(model, None, None, None)).unwrap();
-            unsaved.note(made["id"].as_str());
+            asked.note(made["id"].as_str());
             made["id"].as_str().unwrap().to_owned()
         };
         let ids = || Competitor::load_all(&file).unwrap().into_iter().map(|c| c.id).collect::<Vec<_>>();
-        let (first, second) = (ask("m1", &[]), ask("m2", &[]));
+        let (first, second) = (ask("m1", &[], 0.0), ask("m2", &[], 0.0));
         assert_eq!(ids(), [first.clone(), second.clone()]);
-        let third = ask("m3", &[&first]);
-        assert_eq!(ids(), [first, second.clone(), third.clone()]);
-        let fourth = ask("m4", &[&third]);
-        assert_eq!(ids(), [second, third, fourth]);
+        let third = ask("m3", &[&first], 10.0);
+        let fourth = ask("m4", &[&third], 20.0);
+        assert_eq!(ids(), [first, second.clone(), third.clone(), fourth.clone()], "o que o rascunho largou agora fica");
+        let fifth = ask("m5", &[&third], 10.0 + Asked::KEPT_S);
+        assert_eq!(ids(), [second, third, fourth, fifth]);
     }
 
     /// A troca acha o competidor igual que já está no arquivo, com a velocidade e o motor do trocado.

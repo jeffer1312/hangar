@@ -138,8 +138,8 @@ pub(crate) struct Summary {
     pub left_open: Vec<String>,
     /// Eventos que não gravaram em `events.jsonl`.
     pub events_lost: usize,
-    /// O teto parou a fila: nenhuma execução nova abriu depois dele. O motivo e se um teto maior resolveria.
-    pub capped: Option<(String, bool)>,
+    /// O teto parou a fila: nenhuma execução nova abriu depois dele, com o motivo.
+    pub capped: Option<String>,
     /// Quem não conseguiu iniciar e ainda tem execução esperando.
     pub paused: Vec<Paused>,
 }
@@ -402,7 +402,7 @@ pub(crate) async fn run_capped<D: Driver, F>(
     control: &Control,
 ) -> std::io::Result<Summary>
 where
-    F: Future<Output = Option<(String, bool)>>,
+    F: Future<Output = Option<String>>,
 {
     let events = EventLog::open(&plan.paths.events_file())?;
     let shared = Arc::new(Shared {
@@ -440,9 +440,9 @@ where
             queue.retain(|exec| !board.is_dropped(id_of(exec)));
             let Some(next) = queue.iter().position(|exec| !board.is_paused(id_of(exec))) else { break };
             // O registro de quem acabou de terminar já está em disco: o gasto dele conta para a próxima.
-            if let Some((reason, raisable)) = cap().await {
+            if let Some(reason) = cap().await {
                 eprintln!("hangar-server bench: {reason}; nenhuma execução nova abre");
-                summary.capped = Some((reason, raisable));
+                summary.capped = Some(reason);
                 break;
             }
             let Some(exec) = queue.remove(next) else { break };
@@ -1300,10 +1300,10 @@ pub(crate) fn harnesses(competitors: &[Competitor]) -> BTreeSet<&'static str> {
 /// O gasto da conversa de uma partida que falhou: se houve uso e quanto custou.
 fn start_usage(harness: Harness, transcript: &Path, engine: bool, pricing: &Pricing) -> std::io::Result<(bool, Option<f64>)> {
     let cost = usage::read(harness, transcript, engine, pricing)?.cost;
-    Ok(match cost.usd {
-        Some(usd) => (usd > 0.0, Some(usd)),
-        None => (!crate::report::without_use(cost.null_reason) || has_broken_line(transcript)?, None),
-    })
+    if has_broken_line(transcript)? {
+        return Ok((true, None));
+    }
+    Ok((cost.usd.map_or_else(|| !crate::report::without_use(cost.null_reason), |usd| usd > 0.0), cost.usd))
 }
 
 /// A leitura do uso pula a linha que não é JSON: cortada no meio, ela pode ser justo a do uso.
@@ -2097,7 +2097,8 @@ pub(crate) mod tests {
         assert_eq!((record["isolation"].as_str(), record["status"].as_str(), record["suspect"].as_bool()), (Some("bwrap"), Some("ok"), Some(false)));
     }
 
-    /// Conversa sem uso não gastou; com uma linha cortada, o uso pode estar nela e o gasto fica desconhecido.
+    /// Conversa sem uso não gastou; com uma linha cortada, o uso pode estar nela e o gasto fica desconhecido, mesmo que
+    /// outra linha tenha uso.
     #[test]
     fn a_broken_transcript_of_a_failed_start_counts_as_unknown_spend() {
         let dir = tempfile::tempdir().unwrap();
@@ -2106,7 +2107,14 @@ pub(crate) mod tests {
         let user = json!({"type": "user", "timestamp": "2026-12-14T11:59:00.000Z", "message": {"role": "user", "content": "faça"}}).to_string();
         std::fs::write(&transcript, format!("{user}\n\n")).unwrap();
         assert_eq!(start_usage(Harness::Claude, &transcript, false, &pricing).unwrap(), (false, None));
-        std::fs::write(&transcript, format!("{user}\n{{\"type\":\"assistant\",\"message\":{{\"usage\":")).unwrap();
-        assert_eq!(start_usage(Harness::Claude, &transcript, false, &pricing).unwrap(), (true, None));
+        let cut = "{\"type\":\"assistant\",\"message\":{\"usage\":";
+        let priced = json!({"type": "assistant", "timestamp": "2026-12-14T12:00:00.000Z", "requestId": "req_1", "message": {"id": "msg_1", "model": "claude-opus-5-5",
+            "role": "assistant", "content": [], "usage": {"input_tokens": 10, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 100}}}).to_string();
+        for before in [&user, &priced] {
+            std::fs::write(&transcript, format!("{before}\n{cut}")).unwrap();
+            assert_eq!(start_usage(Harness::Claude, &transcript, false, &pricing).unwrap(), (true, None), "{before}");
+        }
+        std::fs::write(&transcript, &priced).unwrap();
+        assert!(matches!(start_usage(Harness::Claude, &transcript, false, &pricing).unwrap(), (true, Some(usd)) if usd > 0.0));
     }
 }

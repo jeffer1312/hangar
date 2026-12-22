@@ -620,17 +620,15 @@ fn finish_run(plan: &Plan, outcome: std::io::Result<Summary>) -> ExitCode {
     if summary.interrupted {
         eprintln!("hangar-server bench: interrompido; continue com: hangar-server bench run --resume {}", plan.paths.run_id);
     }
-    match &summary.capped {
-        Some((reason, true)) => eprintln!("hangar-server bench: {reason}; continue pela Bancada do app, que pede um teto maior"),
-        Some((reason, false)) => eprintln!("hangar-server bench: {reason}"),
-        None => {}
+    if let Some(reason) = &summary.capped {
+        eprintln!("hangar-server bench: {reason}; continue pela Bancada do app, que pede um teto maior");
     }
     summary.exit_code()
 }
 
 /// O teto da rodada conferido antes de cada execução, como no servidor; `lost`, as tentativas cortadas de antes.
-fn cap_of(plan: &Plan, lost: Vec<crate::service::LostCost>) -> crate::service::Cap {
-    crate::service::cap_of(plan.paths.root.clone(), plan.paths.run_id.clone(), plan.pricing.clone(), lost)
+fn cap_of(plan: &Arc<Plan>, lost: Vec<crate::service::LostCost>) -> crate::service::Cap {
+    crate::service::cap_of(plan.clone(), plan.pricing.clone(), lost)
 }
 
 /// A retomada se guia pelo `events.jsonl`: sem `recorded` ela refaz a execução, e sem `session_closed` não sabe que
