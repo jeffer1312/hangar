@@ -37,13 +37,13 @@ function Outside({ d }: { d: Dream }) {
   // Sem a contagem das notas (memória desligada ou leitura que falhou), a linha diz o último sonho, como na lista principal.
   const line = (x: DreamProject) => {
     const count = notes.get(x.id);
-    return count === undefined ? dreamLine(x) : count === 1 ? m.mobile_memory_notes_one() : m.mobile_memory_notes_many({ n: count.toLocaleString(locale) });
+    return x.last_error || count === undefined ? dreamLine(x) : count === 1 ? m.mobile_memory_notes_one() : m.mobile_memory_notes_many({ n: count.toLocaleString(locale) });
   };
   return <>
     {running ? <Foot>{m.mobile_memory_dream_running_note()}</Foot> : null}
     {list.length ? <Group plain>
       {list.slice(0, shown).map((x) => <ProjectRow key={x.id} project={x} path={shared.has(x.name) && x.path ? tildePath(x.path) : ''} line={line(x)}
-        locked={running} onPay={() => payer.show(x)} onEnabled={(enabled) => change([x.id], { enabled })} />)}
+        error={!!x.last_error} locked={running} onPay={() => payer.show(x)} onEnabled={(enabled) => change([x.id], { enabled })} />)}
       {rest > 0 ? <LinkRow label={m.mobile_memory_dream_more({ n: rest })} onPress={() => setShown((n) => n + DREAM_MORE_PAGE)} /> : null}
     </Group> : <StateRow text={m.dream_folders_outside_empty()} />}
     {list.length ? <Foot>{m.dream_folders_outside_foot()}</Foot> : null}

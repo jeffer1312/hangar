@@ -188,9 +188,13 @@ pub(in crate::dream) async fn learn_paths(st: &Arc<AppState>, folders: Vec<Strin
 pub(in crate::dream) async fn learn_unsaved(st: &Arc<AppState>, ids: Option<Vec<String>>, deadline: Instant) {
     let app = st.clone();
     let folders = tokio::task::spawn_blocking(move || folders_to_search(&app, ids.as_deref())).await;
-    // A gravação que vem a seguir lê tudo de novo e é ela que devolve a falha de leitura.
-    if let Ok(Ok(folders)) = folders {
-        learn_paths(st, folders, deadline).await;
+    match folders {
+        Ok(Ok(folders)) => {
+            learn_paths(st, folders, deadline).await;
+        }
+        // A gravação que vem a seguir lê tudo de novo; se a falha passar até lá, só este aviso conta dela.
+        Ok(Err(error)) => tracing::warn!(code = "dream_folder_scan_failed", %error, "Projetos sem pasta não foram procurados antes de gravar a escolha"),
+        Err(error) => tracing::warn!(code = "dream_folder_scan_failed", %error, "Projetos sem pasta não foram procurados antes de gravar a escolha"),
     }
 }
 
@@ -240,6 +244,7 @@ fn scan_paths(st: &AppState, folders: &[String]) -> bool {
             complete
         }
         Err(error) => {
+            tracing::warn!(code = "dream_folder_scan_failed", %error, "A procura dos projetos nas pastas não terminou");
             st.diag.record_line(json!({"evento": "dream.folder_scan_failed", "nivel": "aviso", "codigo": failure(error)}));
             false
         }

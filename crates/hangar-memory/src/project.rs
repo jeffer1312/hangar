@@ -598,10 +598,7 @@ pub fn scan_folders(memory_root: &Path, folders: &[String], wanted: &Unlocated) 
         if depth == SCAN_DEPTH {
             continue;
         }
-        match subfolders(&dir) {
-            Ok(children) => queue.extend(children.into_iter().map(|child| (child, depth + 1))),
-            Err(error) => scan.failed.push((dir, error.to_string())),
-        }
+        queue.extend(subfolders(&dir, &mut scan.failed).into_iter().map(|child| (child, depth + 1)));
     }
     for (id, path) in bound {
         scan.paths.entry(id).or_insert(path);
@@ -609,19 +606,39 @@ pub fn scan_folders(memory_root: &Path, folders: &[String], wanted: &Unlocated) 
     scan
 }
 
-fn subfolders(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+/// O que não abre vai para `failed`; as outras subpastas seguem.
+fn subfolders(dir: &Path, failed: &mut Vec<(PathBuf, String)>) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            failed.push((dir.to_path_buf(), error.to_string()));
+            return out;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                // A listagem parou aqui: insistir nela pode devolver o mesmo erro sem fim.
+                failed.push((dir.to_path_buf(), error.to_string()));
+                break;
+            }
+        };
         let name = entry.file_name();
         let name = name.to_string_lossy();
+        if name.starts_with('.') || name == "target" || HEAVY_DIRS.contains(&&*name) {
+            continue;
+        }
         // O tipo da entrada não segue atalho: pasta apontada por um fica de fora.
-        if entry.file_type()?.is_dir() && !name.starts_with('.') && name != "target" && !HEAVY_DIRS.contains(&&*name) {
-            out.push(entry.path());
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => out.push(entry.path()),
+            Ok(_) => {}
+            Err(error) => failed.push((entry.path(), error.to_string())),
         }
     }
     out.sort();
-    Ok(out)
+    out
 }
 
 /// Grava as pastas achadas só nos registros que existem e continuam sem uma.
