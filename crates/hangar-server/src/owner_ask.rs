@@ -71,17 +71,31 @@ struct Ask {
 struct GuestMark { at: f64, text: Option<String> }
 
 /// Mensagem de uma pessoa na conversa, com as formas em que o texto dela aparece.
-struct Person { at: f64, said: Vec<String>, guest: bool }
+struct Person {
+    at: f64,
+    said: Vec<String>,
+    /// Entradas que o Claude juntou nela e que nenhuma anotação usou.
+    entries: usize,
+    guest: bool,
+}
 
 impl Person {
     /// A anotação é desta mensagem. O texto usado sai dela: um lote da fila responde por várias anotações, uma vez cada. Linhas
     /// inteiras: "sim" não casa com "sim, pode".
     fn claim(&mut self, text: Option<&str>) -> bool {
-        let Some(text) = text else { return !std::mem::replace(&mut self.guest, true) };
-        let wanted = format!("\n{text}{}", if text.chars().count() < GUEST_CHARS { "\n" } else { "" });
-        let found = self.said.iter().any(|form| form.contains(&wanted));
-        if found { for form in &mut self.said { *form = form.replacen(&wanted, "\n", 1); } }
-        self.guest |= found;
+        let found = match text {
+            None => self.entries > 0,
+            Some(text) => {
+                let wanted = format!("\n{text}{}", if text.chars().count() < GUEST_CHARS { "\n" } else { "" });
+                let found = self.said.iter().any(|form| form.contains(&wanted));
+                if found { for form in &mut self.said { *form = form.replacen(&wanted, "\n", 1); } }
+                found
+            }
+        };
+        if found {
+            self.guest = true;
+            self.entries = self.entries.saturating_sub(1);
+        }
         found
     }
 }
@@ -209,18 +223,28 @@ fn people_of(events: &[(f64, ChatEvent)]) -> Vec<Person> {
     use crate::transcript::history::chaves_de_commit;
     events.iter().filter(|(_, ev)| ev.kind == ChatKind::UserMsg).filter_map(|(at, ev)| {
         let text = ev.text.as_deref().filter(|text| crate::auto_continue::is_person(text))?;
+        let text = &crate::transcript::strip_meta_blocks(text);
         let forms = chaves_de_commit(text).into_iter().chain(ev.commit_blocks.iter().flatten().flat_map(|block| chaves_de_commit(block)));
-        Some(Person { at: *at, said: forms.map(|form| format!("\n{}\n", plain(&form))).collect(), guest: false })
+        Some(Person { at: *at, said: forms.map(|form| format!("\n{}\n", plain(&form))).collect(),
+            entries: ev.commit_blocks.as_ref().map_or(1, Vec::len), guest: false })
     }).collect()
 }
 
-fn note_guest(home: &Path, name: &str, mark: GuestMark) -> io::Result<bool> {
+fn note_guest(home: &Path, name: &str, new: Vec<GuestMark>) -> io::Result<bool> {
+    let Some(now) = new.last().map(|mark| mark.at) else { return Ok(false) };
     update(home, |store| {
-        store.guests.retain(|_, marks| { marks.retain(|old| mark.at - old.at < GUEST_SECS); !marks.is_empty() });
+        store.guests.retain(|_, marks| { marks.retain(|old| now - old.at < GUEST_SECS); !marks.is_empty() });
         let marks = store.guests.entry(name.to_owned()).or_default();
-        marks.push(mark);
-        // Cheia de Enter, a lista não perde a anotação de um texto que ainda está na fila.
-        if marks.len() > GUEST_KEEP { marks.remove(marks.iter().position(|mark| mark.text.is_none()).unwrap_or(0)); }
+        marks.extend(new);
+        // Um limite para cada tipo: Enter repetido não tira o texto que ainda está na fila, nem o contrário.
+        for typed in [false, true] {
+            let mut over = marks.iter().filter(|mark| mark.text.is_none() == typed).count().saturating_sub(GUEST_KEEP);
+            marks.retain(|mark| {
+                let old = over > 0 && mark.text.is_none() == typed;
+                if old { over -= 1; }
+                !old
+            });
+        }
         true
     })
 }
@@ -330,9 +354,9 @@ pub(crate) async fn guest_wrote(st: &AppState, name: &str, text: Option<&str>, a
     if text.is_some_and(|text| !crate::auto_continue::is_person(text)) { return; }
     if text.is_some_and(|text| text.trim().is_empty()) { return; }
     // Só o anexo: cada agente mostra o marcador de um jeito.
-    let text = text.map(|text| plain(&crate::transcript::history::strip_attach(text)).chars().take(GUEST_CHARS).collect::<String>()).filter(|text| !text.is_empty());
+    let text = text.map(|text| plain(&crate::transcript::history::strip_attach(&crate::transcript::strip_meta_blocks(text))).chars().take(GUEST_CHARS).collect::<String>()).filter(|text| !text.is_empty());
     let session = name.to_owned();
-    stored(st, name, move |home| note_guest(home, &session, GuestMark { at, text })).await;
+    stored(st, name, move |home| note_guest(home, &session, vec![GuestMark { at, text }])).await;
 }
 
 /// A escrita anotada às `at` com certeza não virou mensagem.
@@ -346,16 +370,27 @@ pub(crate) async fn guest_unwrote(st: &AppState, name: &str, at: f64) {
     })).await;
 }
 
-/// O convidado escreveu no terminal. O Enter pode ser a mensagem dele, que o servidor não lê; no Codex trabalhando, o Tab a
-/// põe na fila.
-pub(crate) async fn guest_typed(st: &AppState, name: &str, enters: usize, tabs: usize) {
+/// Teclas do terminal que podem enviar uma mensagem.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Typed { pub(crate) enter: usize, pub(crate) alt_enter: usize, pub(crate) tab: usize }
+
+/// O convidado escreveu no terminal. O Enter pode ser a mensagem dele, que o servidor não lê; põem-na na fila também o Tab
+/// no Codex e o Alt+Enter no Pi e no omp.
+pub(crate) async fn guest_typed(st: &AppState, name: &str, typed: Typed) {
     crate::telemetry_hooks::terminal::guest_input(name);
-    let queues = tabs > 0 && match st.state.runtime.get() {
-        Some(runtime) => runtime.writable(name).await.is_some_and(|target| target.provider == "codex"),
-        None => false,
+    let provider = match st.state.runtime.get() {
+        Some(runtime) if typed.tab + typed.alt_enter > 0 => runtime.writable(name).await.map(|target| target.provider),
+        _ => None,
     };
-    let sent = enters + if queues { tabs } else { 0 };
-    for _ in 0..sent.min(GUEST_KEEP) { guest_wrote(st, name, None, crate::state::monitor::wall_now()).await; }
+    let queued = match provider.as_deref() {
+        Some("codex") => typed.tab,
+        Some("pi" | "omp") => typed.alt_enter,
+        _ => 0,
+    };
+    let sent = (typed.enter + queued).min(GUEST_KEEP);
+    if sent == 0 { return; }
+    let (session, at) = (name.to_owned(), crate::state::monitor::wall_now());
+    stored(st, name, move |home| note_guest(home, &session, vec![GuestMark { at, text: None }; sent])).await;
 }
 
 /// A sessão fechou de vez.
@@ -531,7 +566,10 @@ pub(crate) async fn settle_ask(st: &AppState, row: &SessionRow) -> bool {
     let enough = if guests { first.is_some_and(|at| at < since) } else { !people.is_empty() };
     if !enough {
         let (first, all) = read_people(PERSON_LIMIT).await.unwrap_or_default();
-        (start, people) = (first.unwrap_or(0.0), all);
+        people = all;
+        // Conversa maior que o teto da leitura: o começo lido não é o dela.
+        let size = tokio::fs::metadata(row.jsonl.as_deref().unwrap_or_default()).await.map(|meta| meta.len());
+        if size.is_ok_and(|size| size <= crate::list::reply::MAX_TAIL) { start = first.unwrap_or(0.0); }
     }
     let name = row.name.clone();
     let closed = stored(st, &row.name, move |home| close_answered(home, &sid, &name, people, start)).await == Some(true);
@@ -742,16 +780,21 @@ mod tests {
         conversation(&jsonl, &[(5, "faz"), (21, "aprovado\npode seguir"), (31, "digitado no terminal"), (36, "[Image #1]📎 imagem:")]);
         assert!(!settle_ask(&st, &row).await && is_open(), "nem a imagem sem legenda");
 
+        let pasted = "veja\n<system-reminder>x</system-reminder>\ne corrija";
+        guest_wrote(&st, "coord", Some(pasted), T0 + 36.5).await;
+        conversation(&jsonl, &[(5, "faz"), (21, "aprovado\npode seguir"), (31, "digitado no terminal"), (36, "[Image #1]📎 imagem:"), (37, pasted)]);
+        assert!(!settle_ask(&st, &row).await && is_open(), "nem o texto com um bloco que a conversa esconde");
+
         guest_wrote(&st, "coord", None, T0 + 38.0).await;
         guest_unwrote(&st, "coord", T0 + 38.0).await;
-        conversation(&jsonl, &[(5, "faz"), (21, "aprovado\npode seguir"), (31, "digitado no terminal"), (36, "[Image #1]📎 imagem:"), (41, "aprovado")]);
+        conversation(&jsonl, &[(5, "faz"), (21, "aprovado\npode seguir"), (31, "digitado no terminal"), (36, "[Image #1]📎 imagem:"), (37, pasted), (41, "aprovado")]);
         assert!(settle_ask(&st, &row).await && !is_open(), "a resposta do dono no terminal fecha");
     }
 
     #[test]
     fn a_guest_message_is_told_apart_from_the_owner_one() {
         let home = tempfile::tempdir().unwrap();
-        let guest = |at, text: Option<&str>| { note_guest(home.path(), "coord", GuestMark { at, text: text.map(plain) }).unwrap(); };
+        let guest = |at, text: Option<&str>| { note_guest(home.path(), "coord", vec![GuestMark { at, text: text.map(plain) }]).unwrap(); };
         let ask = |now| { open(home.path(), "sid", "coord", "Aprova?", now).unwrap(); };
         let closes_from = |start, people: Vec<Person>| close_answered(home.path(), "sid", "coord", people, start).unwrap();
         let closes = |people| closes_from(0.0, people);
@@ -785,11 +828,20 @@ mod tests {
         guest(651.0, Some("na fila"));
         for n in 0..GUEST_KEEP as u32 { guest(652.0 + f64::from(n) / 100.0, None); }
         assert!(read(home.path()).unwrap().guests["coord"].iter().any(|mark| mark.text.as_deref() == Some("na fila")), "Enter repetido não tira o texto");
+        for n in 0..GUEST_KEEP as u32 * 2 { guest(653.0 + f64::from(n) / 100.0, Some("do loop")); }
+        assert_eq!(read(home.path()).unwrap().guests["coord"].iter().filter(|mark| mark.text.is_none()).count(), GUEST_KEEP, "nem o texto tira o Enter");
         update(home.path(), |store| { store.guests.clear(); store.asks.clear(); true }).unwrap();
 
         guest(700.0, None);
         ask(710.0);
         assert!(closes_from(705.0, vec![person(712.0, "vale")]), "o Enter de antes do `/clear` não segura a conversa nova");
+
+        ask(720.0);
+        guest(721.0, None);
+        guest(722.0, None);
+        let joined = ChatEvent { commit_blocks: Some(vec!["um".into(), "dois".into()]), ..ev(ChatKind::UserMsg, "um\ndois") };
+        assert!(!closes(people_of(&[(723.0, joined)])), "duas do terminal que o Claude juntou");
+        assert!(closes(vec![person(724.0, "do dono")]), "gastam os dois Enter");
 
         ask(750.0);
         guest(751.0, Some("do convidado"));

@@ -21,7 +21,7 @@ const HISTORY_LIMIT: usize = 8;
 /// A resposta à conferência do Hangar pode vir depois de várias ferramentas: a anterior a ela fica mais longe.
 const CHECK_LIMIT: usize = 200;
 // Mesmo teto do `DEEP_TAIL` dos links: cauda sem evento não pode fazer a lista reler o arquivo todo.
-const MAX_TAIL: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_TAIL: u64 = 8 * 1024 * 1024;
 const MAX_CHARS: usize = 160;
 
 // archive.py:90-92

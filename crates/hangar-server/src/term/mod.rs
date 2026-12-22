@@ -22,6 +22,7 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{Notify, mpsc, watch};
 
 use crate::auth;
+use crate::owner_ask::Typed;
 use crate::routes::{AppState, pass};
 use crate::share::caller::{Caller, SessionPath, caller};
 use crate::share::gate::Watcher;
@@ -141,24 +142,32 @@ fn size_of(query: Option<&str>) -> Option<(u16, u16)> {
     Some(pty::clamp(number("cols", 80)?, number("rows", 24)?))
 }
 
-/// Quantas vezes o quadro do terminal traz a tecla, Enter ou Tab. Dentro da colagem (`ESC[200~` a `ESC[201~`, que pode vir em mais
-/// de um quadro) ela é texto, e no Alt+Enter só quebra a linha.
-fn presses(frame: &[u8], key: u8) -> usize {
-    let (mut pasting, mut count, mut i) = (false, 0, 0);
+/// As teclas do quadro que podem enviar a mensagem. Dentro da colagem (`ESC[200~` a `ESC[201~`, que pode vir em mais de um quadro)
+/// elas são texto.
+fn typed(frame: &[u8]) -> Typed {
+    let (mut pasting, mut keys, mut i) = (false, Typed::default(), 0);
     while i < frame.len() {
         if frame[i..].starts_with(b"\x1b[200~") {
             pasting = true;
             i += 6;
-        } else if frame[i..].starts_with(b"\x1b[201~") {
-            if !pasting { count = 0; }
+            continue;
+        }
+        if frame[i..].starts_with(b"\x1b[201~") {
+            if !pasting { keys = Typed::default(); }
             pasting = false;
             i += 6;
-        } else {
-            if !pasting && frame[i] == key && (i == 0 || frame[i - 1] != 0x1b) { count += 1; }
-            i += 1;
+            continue;
         }
+        match frame[i] {
+            _ if pasting => {}
+            b'\r' if i > 0 && frame[i - 1] == 0x1b => keys.alt_enter += 1,
+            b'\r' => keys.enter += 1,
+            b'\t' => keys.tab += 1,
+            _ => {}
+        }
+        i += 1;
     }
-    count
+    keys
 }
 
 /// Recusa antes do aceite: 403 com o motivo, que o cliente lê.
@@ -361,7 +370,7 @@ async fn run(st: Arc<AppState>, socket: WebSocket, target: String, cols: u16, ro
                 // Escrita parada (tmux sem ler) não pode segurar a troca de painel.
                 Some(Ok(Message::Binary(_))) if watcher.as_ref().is_some_and(|w| !w.allows_now()) => break End::Revoked,
                 Some(Ok(Message::Binary(b))) => {
-                    if guest { crate::owner_ask::guest_typed(&st, &target, presses(&b, b'\r'), presses(&b, b'\t')).await; }
+                    if guest { crate::owner_ask::guest_typed(&st, &target, typed(&b)).await; }
                     tokio::select! {
                         sent = input.send(b) => if sent.is_err() { break End::InputGone },
                         _ = claim.stop.notified() => break End::TakenOver,

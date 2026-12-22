@@ -73,6 +73,8 @@ pub trait Backend: Send + Sync {
     fn branch(&self, row: &SessionRow) -> Option<String>;
     /// Na fila da sessão, esperando a vez; o id da entrada ou `(código, mensagem)`.
     fn append<'a>(&'a self, name: &'a str, text: &'a str) -> BoxFuture<'a, Result<String, (String, String)>>;
+    /// O re-prompt não responde ao pedido que a sessão fez ao dono.
+    fn note_reprompt<'a>(&'a self, _name: &'a str, _text: &'a str) -> BoxFuture<'a, ()> { Box::pin(async {}) }
     fn drain<'a>(&'a self, name: &'a str) -> BoxFuture<'a, ()>;
     fn notify(&self, name: &str, status: &str, reason: &str);
     fn refine<'a>(&'a self, goal: &'a str, check_cmd: Option<&'a str>) -> BoxFuture<'a, Result<String, String>>;
@@ -90,6 +92,7 @@ impl tick::Env for RouteEnv<'_> {
     fn last_assistant(&self) -> BoxFuture<'_, Option<String>> { Box::pin(async { None }) }
     fn enqueue(&self, text: String) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
+            self.b.note_reprompt(self.name, &text).await;
             self.b.append(self.name, &text).await.map_err(|(code, _)| code)?;
             if let Some((st, message, terminal)) = self.reprompt {
                 message.accepted(st, "claude", terminal, false);
@@ -370,6 +373,9 @@ impl Backend for Live<'_> {
         })
     }
     fn branch(&self, row: &SessionRow) -> Option<String> { super::branch(row) }
+    fn note_reprompt<'a>(&'a self, name: &'a str, text: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(crate::owner_ask::guest_wrote(&self.st, name, Some(text), crate::state::monitor::wall_now()))
+    }
     fn append<'a>(&'a self, name: &'a str, text: &'a str) -> BoxFuture<'a, Result<String, (String, String)>> {
         Box::pin(async move {
             if self.guest { crate::owner_ask::guest_wrote(&self.st, name, Some(text), crate::state::monitor::wall_now()).await; }
