@@ -40,12 +40,12 @@ describe('freshRowSummary', () => {
     const internal = session({ state: 'idle', last_reply: '[coord-interno] Conferindo a rota antes de responder.' });
     expect(freshRowSummary(internal, { current_tool: false, coordination: true }))
       .toEqual({ text: 'Conferindo a rota antes de responder.', kind: 'reply' });
-    expect(freshRowSummary(internal, { current_tool: false })?.text).toBe('[coord-interno] Conferindo a rota antes de responder.');
+    expect(freshRowSummary(internal, { current_tool: false })).toBeNull();
 
     expect(freshRowSummary(internal, { current_tool: false, coordination: true, waitingChildren: 2 }))
       .toEqual({ text: m.coord_row_waiting_many({ n: 2 }), kind: 'working' });
     expect(freshRowSummary(internal, { current_tool: false, coordination: true, waitingChildren: 1 })?.text).toBe(m.coord_row_waiting_one());
-    expect(freshRowSummary(internal, { current_tool: false, waitingChildren: 2 })?.kind).toBe('reply');
+    expect(freshRowSummary(internal, { current_tool: false, waitingChildren: 2 })).toBeNull();
   });
 
   it('ignora textos vazios ou só espaços e não usa last_reply fora de idle', () => {

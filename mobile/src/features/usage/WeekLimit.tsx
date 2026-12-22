@@ -66,7 +66,7 @@ function Tile({ children, tone, wide = false }: { children: ReactNode; tone?: st
     borderRadius: RADIUS.lg, backgroundColor: tone ? withAlpha(tone, 0.1) : c.inset, borderWidth: 1, borderColor: tone ? withAlpha(tone, 0.35) : 'transparent' }}>{children}</View>;
 }
 
-function Expand({ title, children }: { title: string; children: ReactNode }) {
+export function Expand({ title, children }: { title: string; children: ReactNode }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const [open, setOpen] = useState(false);

@@ -9,6 +9,7 @@ import { typeNames, useCosts, type TokenType } from './CostsModel';
 import { Donut, GrowFill, Panel, Pill, RankRow } from './CostsVisuals';
 import { Copy, compactNumber, number, Paged, percent, ReportStatus } from './ReportUI';
 import { rawTokens } from './costs-model';
+import { Expand } from './WeekLimit';
 
 export function CostsSpendTab() {
   const { missingPrices } = useCosts();
@@ -84,24 +85,27 @@ function Cache() {
       {line(m.custos_cache_perdido(), report.cache_detalhado && !unknownCost(cacheTotal) ? money(cacheTotal.custo_regravado ?? 0) : '—', theme.tokens.status.error)}
       {line(m.custos_cache_1h(), report.cache_detalhado && !emptySelection ? percent(cacheTotal.cache_write_1h ?? 0, cacheTotal.cache_write) : '—')}
     </View>
-    <Copy muted>{report.cache_detalhado ? m.custos_cache_1h_pe({ h1: compactNumber(cacheTotal.cache_write_1h ?? 0), total: compactNumber(cacheTotal.cache_write) }) : m.custos_cache_sem_dado()}</Copy>
-    {report.cache_detalhado && <Copy muted>{m.custos_cache_perdido_ajuda()}</Copy>}
+    {report.cache_detalhado ? <Expand title={m.mobile_costs_how_to_read()}><View style={{ gap: SPACE[2] }}>
+      <Copy muted>{m.custos_cache_1h_pe({ h1: compactNumber(cacheTotal.cache_write_1h ?? 0), total: compactNumber(cacheTotal.cache_write) })}</Copy>
+      <Copy muted>{m.custos_cache_perdido_ajuda()}</Copy>
+    </View></Expand> : <Copy muted>{m.custos_cache_sem_dado()}</Copy>}
   </Panel>;
 }
 
 function Areas() {
-  const { areaLoad, areaServers, orderedAreas, areaTokens, cost } = useCosts();
+  const { areaLoad, areaServers, orderedAreas, areaTokens, cost, activeFilter } = useCosts();
   const { theme } = useUnistyles();
   const sc = useSettingsColors();
   const colors = theme.tokens.chart;
   const max = Math.max(1, ...orderedAreas.map(rawTokens));
   return <Panel title={m.uso_graf_areas()} icon="LayoutGrid" tone={sc.accent}>
-    <Copy muted>{m.uso_graf_areas_nota()}</Copy><Copy muted>{m.mobile_costs_area_scope()}</Copy>
     <ReportStatus {...areaLoad} selected={areaServers.length} />
     {areaLoad.accepted && <Paged items={orderedAreas} render={(item, index) => {
       const name = item.label ?? item.key;
       return <RankRow index={index} mark={name.slice(0, 1).toLocaleUpperCase()} color={colors[index % 4]} name={name} value={cost(item)}
         meta={`${compactNumber(rawTokens(item))} ${m.ctx_tokens()} · ${percent(rawTokens(item), areaTokens)}`} fraction={rawTokens(item) / max} />;
     }} />}
+    {activeFilter && <Copy muted>{m.mobile_costs_area_scope()}</Copy>}
+    <Expand title={m.mobile_costs_how_to_read()}><View style={{ gap: SPACE[2] }}><Copy muted>{m.uso_graf_areas_nota()}</Copy>{!activeFilter && <Copy muted>{m.mobile_costs_area_scope()}</Copy>}</View></Expand>
   </Panel>;
 }

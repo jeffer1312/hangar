@@ -30,16 +30,12 @@ function useCostsState() {
   const renewalQuery = renewal && { inicio: renewal.inicio, identidade: renewal.identidade };
   const period = renewal ? PERIODO_RENOVACAO : chosenPeriod;
   const summaryScroll = useRef<ScrollView | null>(null);
+  const openRenewal = (account: CostsWeekAccount) => setRenewal({ inicio: account.inicio_ts, identidade: account.id, label: weekAccountName(account) });
   const showRenewal = useCallback((account: CostsWeekAccount) => {
-    setRenewal({ inicio: account.inicio_ts, identidade: account.id, label: weekAccountName(account) });
+    openRenewal(account);
     router.navigate('/costs' as never);
     summaryScroll.current?.scrollTo({ y: 0, animated: true });
   }, [router]);
-  const choosePeriod = (key: string) => {
-    if (key === PERIODO_RENOVACAO) return;
-    setRenewal(null);
-    useUsagePreferences.setState({ period: key });
-  };
   const [filter, setFilter] = useState<CostFilter>({});
   const [brl, setBrl] = useState(false);
   const [methodOpen, setMethodOpen] = useState(false);
@@ -67,7 +63,8 @@ function useCostsState() {
   const validRate = report.usd_brl !== null && Number.isFinite(report.usd_brl) && report.usd_brl > 0;
   const usdBrl = brl && validRate ? report.usd_brl : null;
   const money = (value: number) => usdBrl !== null ? new Intl.NumberFormat(intlLocale(), { style: 'currency', currency: 'BRL', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value * usdBrl) : dollars(value);
-  const moneyAxis = (value: number) => usdBrl !== null ? `R$ ${compactMoney(value * usdBrl, intlLocale())}` : `US$ ${compactMoney(value, intlLocale())}`;
+  const moneyShort = (value: number) => compactMoney(usdBrl !== null ? value * usdBrl : value, intlLocale());
+  const moneyAxis = (value: number) => `${usdBrl !== null ? 'R$' : 'US$'} ${moneyShort(value)}`;
   const freeOnly = view.cross && view.rows.length > 0 && view.rows.every((row) => isFree(row.model));
   const unknownCost = (bucket: Priced, model?: string) => (bucket === view.total && emptySelection) || (rawTokens(bucket) > 0 && bucket.cost === 0) && !isFree(model ?? '') && !((bucket === view.total || view.days.some((item) => item === bucket)) && freeOnly);
   const cost = (bucket: Priced, model?: string) => unknownCost(bucket, model) ? '—' : money(bucket.cost);
@@ -79,9 +76,8 @@ function useCostsState() {
   const noCache = view.cross ? custoSemCacheDe(view.rows, rates) : activeFilter ? null : report.custo_sem_cache;
   const equivalent = view.cross ? equivalenteDe(view.rows, rates) : activeFilter ? null : report.equivalente_cobrado;
   const periodDays = ({ '1d': 1, '7d': 7, '30d': 30, '90d': 90 } as Record<string, number>)[period] ?? Math.max(1, report.by_day.length);
-  const periodOptions = [['1d', m.custos_periodo_1d()], ['7d', m.custos_periodo_7d()], ['30d', m.custos_periodo_30d()], ['90d', m.custos_periodo_90d()], ['all', m.custos_periodo_tudo()],
-    ...(renewal ? [[PERIODO_RENOVACAO, m.custos_periodo_renovacao()]] : [])].map(([key, label]) => ({ key, label }));
-  const periodLabel = periodOptions.find((option) => option.key === period)?.label ?? period;
+  const periodNames: Record<string, string> = Object.fromEntries([['1d', m.custos_periodo_1d()], ['7d', m.custos_periodo_7d()], ['30d', m.custos_periodo_30d()], ['90d', m.custos_periodo_90d()], ['all', m.custos_periodo_tudo()], [PERIODO_RENOVACAO, m.custos_periodo_renovacao()]]);
+  const periodLabel = periodNames[period] ?? period;
   const savingsKnown = noCache !== null && (noCache > 0 || freeOnly) && !unknownCost(total);
   const subCost = filter.sub === undefined ? sumCombos(view.rows.filter((row) => row.subagente)).cost : 0;
   // Sessões e subagentes separados só com combos; sem eles, o servidor manda a soma das duas.
@@ -151,6 +147,21 @@ function useCostsState() {
     return () => { alive = false; };
   }, [weekServer, focused, weekAttempt]);
   const weekAccounts = weekLoad.status === 'ok' ? weekLoad.data.contas : [];
+  // Uma opção por conta: cada uma renova num dia. A aberta fica na lista mesmo com o limite ainda carregando.
+  const renewalKey = (id: string) => `${PERIODO_RENOVACAO}:${id}`;
+  const renewals = weekAccounts.map((account) => ({ id: account.id, label: weekAccountName(account) }));
+  if (renewal && !renewals.some((item) => item.id === renewal.identidade)) renewals.push({ id: renewal.identidade, label: renewal.label });
+  const periodKey = renewal ? renewalKey(renewal.identidade) : period;
+  const periodOptions: { key: string; label: string; detail?: string }[] = [
+    ...['1d', '7d', '30d', '90d', 'all'].map((key) => ({ key, label: periodNames[key] })),
+    ...renewals.map((item) => ({ key: renewalKey(item.id), label: periodNames[PERIODO_RENOVACAO], detail: item.label })),
+  ];
+  const choosePeriod = (key: string) => {
+    const account = weekAccounts.find((item) => renewalKey(item.id) === key);
+    if (account) { openRenewal(account); return; }
+    setRenewal(null);
+    useUsagePreferences.setState({ period: key });
+  };
   const okMachines = weekLoad.status === 'ok' ? weekLoad.data.maquinas.filter((item) => item.estado === 'ok').length : 0;
   const week = {
     server: weekServer,
@@ -168,9 +179,9 @@ function useCostsState() {
   const refresh = () => { load.refresh(); areaLoad.refresh(); week.retry(); };
 
   return {
-    own, selected, period, periodLabel, periodOptions, periodDays, choosePeriod, renewal, showRenewal, summaryScroll,
+    own, selected, period, periodKey, periodLabel, periodOptions, periodDays, choosePeriod, renewal, showRenewal, summaryScroll,
     filter, setFilter, toggleFilter, clearFilters, activeFilter, filterCount, optionBuckets, labelOf,
-    brl, setBrl, validRate, money, moneyAxis, cost, labelPrice, unknownCost,
+    brl, setBrl, validRate, usdBrl, money, moneyShort, moneyAxis, cost, labelPrice, unknownCost,
     load, areaLoad, areaServers, orderedAreas, areaTokens, report, view, total, raw, newTokens, inputTokens,
     noCache, equivalent, savingsKnown, emptySelection, freeOnly, missingPrices, rates, subCost, people, sessionsText, delta, forecast,
     week, refresh, methodOpen, setMethodOpen,

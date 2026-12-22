@@ -275,6 +275,7 @@ impl Hangar {
                     .children(bench.map(|bench| popup::anchor(control(bench), crate::tour::anchors::TOPBAR_BENCH)))
                     .children(account.map(|account| shrinking(popup::anchor(div().min_w_0(), "topbar-account").child(account))))
                     .children(presence.map(|presence| popup::anchor(control(presence), crate::tour::anchors::TOPBAR_PRESENCE)))
+                    .child(popup::anchor(control(self.render_night_button(cx)), crate::tour::anchors::TOPBAR_NIGHT))
                     .children(invites.map(|invites| popup::anchor(control(invites), crate::tour::anchors::TOPBAR_COMPANY_INVITES)))
                     .child(control(Button::new("topbar-orq-history").ghost().icon(IconName::Clock).size(px(28.)).disabled(!online)
                         .tooltip(tr_shared("orq_history_title", &[])).accessibility_label(tr_shared("orq_history_title", &[]))

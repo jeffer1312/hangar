@@ -640,6 +640,10 @@ pub fn accent_press() -> Hsla { let a = accent(); hsla(a.h, a.s, (a.l - 0.06).ma
 pub fn accent_focus() -> Hsla {
     if before_themes() { accent().alpha(0.45) } else if look().legacy { accent().alpha(0.75) } else { accent() }
 }
+/// O mostrador do modo noite: a face de dentro, o trilho em volta e o trecho da noite que já passou.
+pub fn night_face() -> Hsla { rgb(colors().inset).into() }
+pub fn night_track() -> Hsla { let c = colors(); rgb(mix(c.inset, c.text, 0.13)).into() }
+pub fn night_past() -> Hsla { rgb(mix(colors().inset, accent_hex(), 0.42)).into() }
 /// Fundo da caixa de texto do compositor; sem token próprio, usa `boxed` (`surface`).
 pub fn composer_bg() -> Hsla { look().composer_background.map_or_else(boxed, |c| rgba(c).into()) }
 /// Fundo e seta do botão Enviar com o campo vazio: um degrau nítido sobre o compositor em qualquer tema

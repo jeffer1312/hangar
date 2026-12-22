@@ -28,6 +28,7 @@ import { askAutoReport, askTelemetry } from '../src/features/machines/startupQue
 import { dropLegacyPendingNews, loadArrivedNews, whatsNewHref } from '../src/features/updates/pending';
 import { configureVideoCache } from '../src/features/attachments/videoCache';
 import { trackStateSince } from '../src/features/sessions/rowParts';
+import { useNightWatch } from '../src/features/night/useNightWatch';
 import { AiConsentHost } from '../src/features/aiConsent/AiConsentSheet';
 import { createForegroundReturnTracker } from '../src/net/foregroundTracker';
 import { holdDiagUploads } from '../src/net/diagHold';
@@ -223,6 +224,9 @@ export default function Layout() {
     return () => { alive = false; subscription.remove(); };
   }, [ready, withoutServer, startupDeferredReady]);
 
+  // Modo noite: faixa, prazo das perguntas e o relatório da volta.
+  useNightWatch(ready && !withoutServer && startupDeferredReady);
+
   // Relatório automático da atualização e telemetria: uma pergunta de cada, após a primeira lista, para as
   // máquinas próprias sem resposta. Uma depois da outra, para não empilhar dois avisos. A cadeia
   // não é cortada quando ready/withoutServer mudam: o ref já impede repetir, e cortar perderia a telemetria.
@@ -328,6 +332,7 @@ export default function Layout() {
           <Stack.Screen name="whats-new" options={sheetOptions} />
           <Stack.Screen name="row-layout" options={sheetOptions} />
           <Stack.Screen name="tours" options={sheetOptions} />
+          <Stack.Screen name="night" options={sheetOptions} />
         </Stack>
         </ThemeProvider>
         </TabletShell>

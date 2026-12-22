@@ -51,6 +51,7 @@ pub fn valid_repo(repo: &str) -> bool {
 }
 
 /// O que se sabe dos repositórios: os hosts com quantos repositórios cada, e as sessões por (host, repo, branch).
+#[derive(Default)]
 pub struct Known {
     hosts: BTreeMap<String, usize>,
     sessions: HashMap<(String, String, String), Vec<String>>,
@@ -153,6 +154,13 @@ pub struct BranchState {
 }
 
 pub async fn branch(known: &Known, dir: &Path, summary_only: bool) -> Result<BranchState, Failure> {
+    find(known, dir, summary_only, false).await
+}
+
+/// Só o resumo, sem as sessões da branch, e vale também a revisão já mesclada; a aberta vem antes.
+pub async fn latest(dir: &Path) -> Result<BranchState, Failure> { find(&Known::default(), dir, true, true).await }
+
+async fn find(known: &Known, dir: &Path, summary_only: bool, merged: bool) -> Result<BranchState, Failure> {
     let probe = dir.to_path_buf();
     let found = tokio::task::spawn_blocking(move || hosts::branch_remote(&probe)).await.ok().flatten();
     let Some(hosts::BranchRemote { head: Remote { host, repo: head_repo }, branch, targets }) = found
@@ -170,8 +178,8 @@ pub async fn branch(known: &Known, dir: &Path, summary_only: bool) -> Result<Bra
     let mut summary = None;
     for (index, target) in targets.iter().enumerate() {
         let found = match cli {
-            Cli::Gh => github::branch(&out.host, &target.repo, &out.branch, &head_repo).await,
-            Cli::Glab => gitlab::branch(&out.host, &target.repo, &out.branch, &head_repo).await,
+            Cli::Gh => github::branch(&out.host, &target.repo, &out.branch, &head_repo, merged).await,
+            Cli::Glab => gitlab::branch(&out.host, &target.repo, &out.branch, &head_repo, merged).await,
         };
         summary = match found {
             Ok(found) => found,

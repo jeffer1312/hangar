@@ -72,6 +72,7 @@ mod viewer;
 mod gallery;
 mod media_panel;
 mod window_tray;
+mod night;
 mod presence;
 mod disk;
 mod player;
@@ -141,6 +142,7 @@ pub(crate) use desktop_look::{call_button as desktop_call_button, desktop_summar
 pub(crate) use session_tabs::{PlateMark, PlateSegment, plate, tab_frame, tab_title, with_context_ring};
 pub(crate) use tags::{account_icon, machine_icon};
 pub(crate) use login_expiring::{login_expiring_banner, login_expiring_button, login_expiring_line};
+pub(crate) use night::{Dial, dial_view, pill_face};
 pub(crate) use notice_line::{api_error_box, auto_continue_row, fix_open_button, fix_result_row, ignore_button, ignored_text, notice_action_button, notice_body,
     notice_fixed, notice_fixing, notice_head, notice_head_marked, notice_reinstalled, notice_rule_line, notice_spin, undo_button};
 pub(crate) use voice_ui::{call_actions, call_footer, call_header, call_status, equalizer as voice_equalizer, mute_button, speech_pause_button, stop_button};
@@ -1615,6 +1617,7 @@ pub struct Hangar {
     topbar: topbar::TopBar,
     window_tray: window_tray::WindowTray,
     presence: presence::Presence,
+    night: night::Night,
     client_telemetry: device::ClientTelemetry,
     system_notifications: SystemNotifications,
     computer: computer::Computer,
@@ -1755,6 +1758,7 @@ impl Hangar {
         }).detach();
         cx.defer_in(window, |this, _, cx| this.sync_tray(cx));
         cx.defer_in(window, |this, _, cx| this.start_presence(cx));
+        cx.defer_in(window, |this, window, cx| this.start_night(window, cx));
         cx.defer_in(window, |this, _, cx| this.start_client_telemetry(cx));
         let tray_owner = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
@@ -2018,7 +2022,7 @@ impl Hangar {
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), assistant: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
             system_notifications: SystemNotifications::default(),
-            window_tray: window_tray::WindowTray::new(tray_tx), presence: Default::default(), client_telemetry,
+            window_tray: window_tray::WindowTray::new(tray_tx), presence: Default::default(), night: Default::default(), client_telemetry,
             act: activity::ActivityState::new(cx), files: files::Files::new(window, cx), keyboard: keyboard::Keyboard::new(window, cx), session_picker: Default::default(),
             tree: tree::Tree::new(window, cx), find: find::Find::new(window, cx), ctl_search: controls::search_field(window, cx), panes, dossier: None, turn_seen: None, sent_until: None,
             new_chat: None, new_chat_focus: cx.focus_handle().tab_stop(true),
@@ -2218,10 +2222,14 @@ impl Hangar {
     }
 
     /// Conexão da máquina da sessão aberta; sem sessão de outra máquina, a do servidor ativo.
-    /// Alguma página ocupa a janela (Configurações fora do modo ao vivo, Custos, Worktrees, Revisões, Mission Control).
+    /// Alguma página ocupa a janela (Configurações fora do modo ao vivo, Custos, Worktrees, Revisões, Mission Control, modo noite).
     pub(super) fn page_open(&self) -> bool {
-        self.settings.is_some() && !self.settings_live() || self.costs.view.is_some() || self.worktrees.view.is_some() || self.reviews.view.is_some()
-            || self.mission.open || self.assistant.open
+        self.settings.is_some() && !self.settings_live() || self.work_page_open() || self.mission.open || self.assistant.open
+    }
+
+    /// Custos, Worktrees, Revisões ou modo noite no lugar da conversa.
+    pub(super) fn work_page_open(&self) -> bool {
+        self.costs.view.is_some() || self.worktrees.view.is_some() || self.reviews.view.is_some() || self.night_page_open()
     }
 
     pub(super) fn session_api(&self) -> Option<Api> { self.open_api.clone().or_else(|| self.api.clone()) }
@@ -4914,7 +4922,7 @@ impl Hangar {
                 let notice = finished_unless_replied(self.system_notifications.advance(&state.state, received_at), replied);
                 if self.history_installed && self.chat_online && self.system_notifications.finished.is_some() && !window.is_window_active() {
                     if let (Some(message), Some(session), Some(prefs)) = (notice, &self.selected, &self.system_notifications.prefs) {
-                        if !prefs.suppressed(&session.name, chrono::Local::now().time()) {
+                        if !prefs.suppressed(&session.name, chrono::Local::now().time()) && !self.night_quiet(&self.open_server(), &session.name) {
                             let (title, body) = (format!("Hangar · {}", session.name), tr(message));
                             self.runtime.spawn_blocking(move || show_system_notification(&title, &body));
                         }
@@ -6504,7 +6512,8 @@ impl Hangar {
             &self.chat.events,
             stable,
             conversation::View::for_look_with_capsule(a.tool_look, a.thinking_tools, a.task_list, true)
-                .with_child_filter(self.should_filter_child_chatter()),
+                .with_child_filter(self.should_filter_child_chatter())
+                .with_internal_replies(self.shows_internal_replies()),
         );
         reconcile_group_keys(&self.conversation.items, &self.chat.events, &mut self.expanded, &mut self.capsule_filters, &mut self.group_anchors);
         if delta.activity_changed {
@@ -7236,7 +7245,7 @@ impl Hangar {
         let in_use = window.is_window_active();
         let (mut notices, mut updated) = (Vec::new(), Vec::new());
         let names = risen.into_iter().map(|name| (name, true)).chain(reworded.into_iter().map(|name| (name, false)));
-        for (name, new) in names.filter(|(name, _)| !prefs.suppressed(name, now)) {
+        for (name, new) in names.filter(|(name, _)| !prefs.suppressed(name, now) && !self.night_quiet(server, name)) {
             let Some(session) = self.sessions_of(server).iter().find(|s| s.name == name).cloned() else { continue };
             let body = session.owner_ask.as_ref().map_or_else(|| tr("notify_awaiting"), |ask| ask.reason.clone());
             // Com a janela fora de uso, a pergunta da conversa aberta avisa pelo stream dela.
@@ -7817,7 +7826,14 @@ impl Hangar {
         if reset { *scroll = (scroll_key, ScrollHandle::new()); }
         let options_scroll = scroll.1.clone();
         if reset { self.form_mut(form).body_scroll = ScrollHandle::new(); }
-        let mut body = div().flex().flex_col().gap_3();
+        // No modo noite a pergunta segue sozinha: quanto falta vem antes dela.
+        let member = match target {
+            AnswerTarget::Selected => self.selected.as_ref().map(|s| (self.open_server(), s.name.clone())),
+            AnswerTarget::Member { server, name, .. } => Some((server.clone(), name.clone())),
+        };
+        let area = if matches!(target, AnswerTarget::Member { .. }) || self.question_docked(window) { panes::Area::Side } else { panes::Area::Bottom };
+        let countdown = member.and_then(|(server, name)| self.night_countdown(&server, &name, &fingerprint, area, window, cx));
+        let mut body = div().flex().flex_col().gap_3().children(countdown);
         for (qi, item) in ask.payload.questions.iter().enumerate().filter(|(qi, _)| *qi == tab) {
             let state = self.form(form);
             let pick = state.picks.get(qi).cloned().unwrap_or(Pick::Empty);
@@ -10279,6 +10295,8 @@ impl Hangar {
         let mut status_label = tr(&format!("sidebar_state_{state}"));
         if let Some(note) = session.unread_note() { status_label.push_str(&format!(" · {note}")); }
         if session.asleep { status_label.push_str(&format!(" · {}", tr_shared("session_asleep_badge", &[]))); }
+        let outside_night = self.night_outside(&target.server, &name);
+        if outside_night { status_label.push_str(&format!(" · {}", tr_shared("night_outside_short", &[]))); }
         if let Some(mark) = &session.scheduled { status_label.push_str(&format!(" · {}", row_pieces::scheduled_text(mark))); }
         if let Some(parent) = &session.orphaned_from { status_label.push_str(&format!(" · {}", orphan_label(parent))); }
         let label = self.session_number_label(&target,
@@ -10328,6 +10346,7 @@ impl Hangar {
                 .child(format!("? {}", session.pending_questions))))
             .when(session.tracked == Some(false), |el| el.child(badge(tr("untracked_badge"), theme::muted())))
             .when(session.asleep, |el| el.child(badge(tr_shared("session_asleep_badge", &[]), theme::muted())))
+            .when(outside_night, |el| el.child(night::outside_tag()))
             .when_some(session.scheduled.as_ref(), |el, mark| el.child(row_pieces::scheduled_badge(format!("conversation-scheduled-{row_key}"), mark)))
             .when(session.orq(), |el| el.child(badge(tr_shared("orq_row_badge", &[]), theme::muted())))
             .when_some(session.owner.clone(), |el, owner| el.child(badge(format!("👤 {owner}"), theme::muted())))
@@ -10435,7 +10454,7 @@ impl Hangar {
         // Parada com opções em letras: a segunda linha segue sendo a resposta, que traz as opções.
         // Com a Nova coordenação (Beta) ligada, coordenadora parada com filhas ativas mostra "Aguardando N filhas".
         let coord_waiting = self.coord_waiting_subtitle(&target.server, &session.name, state);
-        let reply = session.last_reply.as_deref().filter(|r| state == "idle" && !r.trim().is_empty());
+        let reply = session.last_reply.as_deref().filter(|r| state == "idle" && !r.trim().is_empty() && !self.hides_session_reply(r));
         let asking = session.waits_for_user();
         let fresh = if let Some(label) = coord_waiting {
             Some((label, sidebar::Sub::Working))
@@ -10500,6 +10519,8 @@ impl Hangar {
             .child(chrome::no_terminal_mark(12., theme::muted()))));
         let mut badges: Vec<AnyElement> = Vec::new();
         if session.asleep { badges.push(badge(tr_shared("session_asleep_badge", &[]), theme::muted()).into_any_element()); }
+        let outside_night = self.night_outside(&target.server, &name);
+        if outside_night { badges.push(night::outside_tag().into_any_element()); }
         if let Some(mark) = &session.scheduled {
             badges.push(popup::anchor(row_pieces::scheduled_badge(format!("row-scheduled-{row_key}"), mark), crate::tour::anchors::SCHEDULED_BADGE).into_any_element());
         }
@@ -10572,6 +10593,7 @@ impl Hangar {
         if let Some(label) = &agent_label { spoken.push(label.clone()); }
         spoken.push(state_label);
         if session.asleep { spoken.push(tr_shared("session_asleep_badge", &[])); }
+        if outside_night { spoken.push(tr_shared("night_outside_short", &[])); }
         if let Some(mark) = &session.scheduled { spoken.push(row_pieces::scheduled_text(mark)); }
         if let Some(parent) = &session.orphaned_from { spoken.push(orphan_label(parent)); }
         if session.headless { spoken.push(tr("create_mode_headless")); }
@@ -12051,6 +12073,12 @@ impl Hangar {
         // Menu de uma pergunta nativa aberta ou recém-respondida: o card é quem responde, sem aviso de terminal.
         let ask_pane = self.chat.ask_pane();
         let pending = card.is_none() && !docked && !pane_shown && !answered && !ask_pane && !prethread_open && (self.chat.state.state == "awaiting_input" || self.chat.state.login);
+        // As opções em letras não têm cartão: a contagem delas vem acima do compositor.
+        let lettered = self.selected.as_ref().filter(|s| card.is_none() && !docked && !read_only && s.replied_with_options()).map(|s| s.name.clone());
+        let countdown = lettered.and_then(|name| {
+            let ask = format!("letters:{}", self.chat.events.last().map_or("", |event| event.id.as_str()));
+            self.night_countdown(&server, &name, &ask, panes::Area::Bottom, window, cx)
+        });
         let interaction = card.or_else(|| pending.then(|| in_column(div().py_2().text_sm().text_color(theme::warning())
             .child(tr("pending_question"))
             .when_some(self.chat.state.question.clone(), |el, question| el.child(div().text_color(theme::text()).child(questions::linked_text(&question, "pending-question")))))
@@ -12082,6 +12110,7 @@ impl Hangar {
                 .child(user_bubble(conversation_text(div().whitespace_normal().line_clamp(6).text_ellipsis(), true).child(text)).opacity(0.6))
                 .when(is_sending, |el| el.child(div().text_xs().text_color(theme::muted()).child(tr("sending")))))))
             .when_some(unread_note, |el, note| el.child(in_column(div().text_sm().text_color(theme::warning()).child(note))))
+            .when_some(countdown, |el, countdown| el.child(in_column(div().py_2().child(countdown))))
             .when_some(handoff_band, |el, band| el.child(in_column(band)))
             .when_some(plan_bar, |el, bar| el.child(in_column(bar)))
             .when_some(action_note, |el, note| el.child(note))
@@ -12623,7 +12652,7 @@ impl Render for Hangar {
         let costs_page = self.costs.view.is_some();
         // Worktrees, Revisões e Mission Control: páginas por cima da conversa, sem a lista ao lado.
         self.assistant_yield();
-        let tool_page = self.worktrees.view.is_some() || self.reviews.view.is_some() || self.mission.open || self.assistant.open;
+        let tool_page = self.worktrees.view.is_some() || self.reviews.view.is_some() || self.mission.open || self.assistant.open || self.night_page_open();
         let navigation = appearance::get().navigation;
         let (tabs, bottom_tabs) = (navigation.tabs(), navigation == appearance::Navigation::BottomTabs);
         let cutout = chat_background && page.is_none() && !costs_page && !tool_page && (desktop_window || floating);
@@ -13018,10 +13047,12 @@ impl Render for Hangar {
                 // Com a confirmação aberta, o Esc é dela: fecha só o diálogo.
                 if event.keystroke.key != "escape" || this.connection_dialog || this.search_focused(window, cx) || window.has_active_dialog(cx) { return; }
                 if this.search.open { this.close_search(window, cx); cx.stop_propagation(); return; }
+                if this.night_popover_escape(window, cx) { cx.stop_propagation(); return; }
                 if this.shortcuts_escape(window, cx) { cx.stop_propagation(); return; }
                 if this.costs_escape(window, cx) { cx.stop_propagation(); return; }
                 if this.worktrees.view.is_some() { this.close_worktrees(window, cx); cx.stop_propagation(); return; }
                 if this.reviews.view.is_some() { this.close_reviews(window, cx); cx.stop_propagation(); return; }
+                if this.night_page_open() { this.night_back(window, cx); cx.stop_propagation(); return; }
                 if this.mission.open { this.close_mission(window, cx); cx.stop_propagation(); return; }
                 if this.assistant.open {
                     // O Peek de menção e o menu da frase de um cartão fecham antes da página.
@@ -13111,6 +13142,7 @@ impl Render for Hangar {
                 _ if costs_page => el.child(self.render_costs(window, cx)),
                 _ if self.mission.open => el.child(self.render_mission(window, cx)),
                 _ if self.assistant.open => el.child(self.render_assistant(window, cx)),
+                _ if self.night_page_open() => el.child(self.render_night(window, cx)),
                 (Some(page), _) => el.child(self.render_settings(page, window, cx)),
                 // Abas: a faixa em cima (ou embaixo), a conversa e o painel do outro lado, sem barra lateral.
                 (None, Some(bar)) if tabs => {

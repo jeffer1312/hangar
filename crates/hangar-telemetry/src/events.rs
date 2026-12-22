@@ -260,7 +260,8 @@ pub const MOBILE_SCREENS: &[&str] = &[
     "config.orchestration", "config.orchestration-history", "config.placement", "config.plugin", "config.plugins",
     "config.resource-catalog", "config.scheduled-tasks", "config.sessions", "config.shared-config", "config.shortcuts",
     "config.sobre", "config.status", "config.sync", "config.usage-log", "config.voice", "config.webhooks", "config.whatsapp",
-    "config.worktrees", "connect", "convite", "costs", "costs.comparar", "costs.gastos", "costs.quem", "costs.semana", "create", "home", "importar", "login", "reviews",
+    "config.worktrees", "connect", "convite", "costs", "costs.comparar", "costs.gastos", "costs.quem", "costs.semana", "create", "home", "importar", "login",
+    "night", "night-history", "night-list", "night-report", "reviews",
     "reviews.detail", "row-layout", "s", "s.account", "s.activity", "s.ask", "s.attachments", "s.bastao", "s.codex-limits",
     "s.files", "s.git", "s.loop", "s.machine-move", "s.orchestration", "s.orchestration-team", "s.page", "s.pair", "s.port", "s.share",
     "s.terminal", "s.work-review", "search", "search-point", "slack.callback", "startup", "stats", "tours", "update-confirm", "whats-new",
@@ -1104,7 +1105,7 @@ pub const CLIENT_CODES: &[&str] = &[
     "servers_vault_write_failed", "servers_vault_corrupt", "legacy_guest_unreadable", "telemetry_doc_open_failed",
     "etapa_inventariando", "termos_prazo", "asset_failed", "asset_failed_after_retry", "media_services_reset", "recording_error",
     "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable", "page_exception", "company_inbox_poll_failed", "campo_ilegivel",
-    "ai_consent_host_missing", "ai_consent_present_timeout", "ai_consent_save_failed", "camera_permission_request_failed",
+    "ai_consent_host_missing", "ai_consent_present_timeout", "ai_consent_save_failed", "camera_permission_request_failed", "night_seen_failed",
 ];
 
 /// A família de um evento de tela pelo prefixo do nome (`tour.sync_failed` → `tour`). Servidor mais velho que o
@@ -1112,7 +1113,7 @@ pub const CLIENT_CODES: &[&str] = &[
 pub const FAMILIES: &[&str] = &[
     "acao", "leitura", "activity", "ai_consent", "anexos", "aparelho", "api", "app", "atualizacao", "atualizar", "auto_report", "busca",
     "chat", "connect", "cota", "cotacao", "dictation", "docs", "esfriamento", "gallery", "guests", "integrations", "js",
-    "lista", "login", "machines", "page", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
+    "lista", "login", "machines", "night", "page", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
     "tour", "update", "update_all", "voice", "voz", "work_review",
 ];
 

@@ -39,7 +39,7 @@ jobs:
     environment:
       name: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.branch == 'main' && 'sccache-rw' || '' }}
       deployment: false
-    # Perfil do cargo: a main publica o binário do usuário com o `dist` (LTO completo, uma unidade de código);
+    # Perfil do cargo: a main publica o binário do usuário com o `dist` (LTO leve);
     # a pré-release de branch, com o `release` comum, que sai em minutos.
     env:
       CARGO_INCREMENTAL: "0"

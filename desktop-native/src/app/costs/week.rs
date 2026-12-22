@@ -5,7 +5,7 @@ use super::*;
 impl Hangar {
     /// O limite de cada conta numa linha: quanto foi, quando acaba e o atalho para ver o gasto desde a renovação dela.
     pub(super) fn render_week(&self, cx: &mut Context<Self>) -> Div {
-        let state = |content: Div| popup::anchor(icon_card(IconName::Gauge, web("custos_limite_titulo"), None),
+        let state = |content: Div| popup::anchor(titled(web("custos_menu_limite"), Some(web("custos_limite_dica"))),
             crate::tour::anchors::COSTS_WEEK).child(content);
         let value = match &self.costs.week {
             None => return state(hint_text(web("custos_limite_carregando"))),
@@ -21,17 +21,17 @@ impl Hangar {
         let unread = unread_accounts(value).map(hint_text);
         if accounts.is_empty() { return state(div().flex().flex_col().child(empty_state(web("custos_limite_vazio"))).children(unread)); }
         let (summed, left) = machines(value);
-        let viewing = self.costs.renewal.as_ref().filter(|_| self.costs.period == Period::Renewal).map(|r| r.identity.clone());
-        let motion = (!cx.reduce_motion()).then_some(self.costs.shown);
+        let viewing = self.costs.renewal.as_ref().map(|r| r.identity.clone());
+        let motion = self.costs_motion(cx);
         let now = chrono::Utc::now().timestamp() as f64;
         let list = div().flex().flex_col()
             .children(accounts.iter().enumerate().map(|(i, a)| {
                 let renewal = renewal_of(a);
                 let action = if viewing.as_deref() == Some(renewal.identity.as_str()) {
-                    Button::new(SharedString::from(format!("costs-week-viewing-{i}"))).outline().small().selected(true).label(web("custos_limite_vendo"))
-                        .into_any_element()
+                    div().h(px(32.)).px(px(12.)).flex().items_center().flex_shrink_0().rounded_full().border_1().border_color(theme::accent())
+                        .text_size(px(12.5)).text_color(theme::accent_text()).child(web("custos_limite_vendo")).into_any_element()
                 } else {
-                    let since = Button::new(SharedString::from(format!("costs-week-renewal-{i}"))).outline().small().label(web("custos_limite_ver_curto"))
+                    let since = outline_pill(SharedString::from(format!("costs-week-renewal-{i}")), None, web("custos_limite_ver_curto"), cx)
                         .on_click(cx.listener(move |this, _, _, cx| this.show_renewal(renewal.clone(), cx)));
                     if i == 0 { popup::anchor(div().child(since), crate::tour::anchors::COSTS_WEEK_RENEWAL).into_any_element() } else { since.into_any_element() }
                 };
@@ -131,6 +131,22 @@ fn weekday(at: &chrono::DateTime<chrono::Local>) -> String {
 /// Dia da semana curto e dd/mm.
 fn day(ts: f64) -> String { let at = local(ts); format!("{} {}", weekday(&at), at.format("%d/%m")) }
 
+/// O dia da semana por extenso.
+pub(super) fn weekday_long(ts: f64) -> String {
+    use chrono::Datelike;
+    tr("guide_weekdays").split(',').nth(local(ts).weekday().num_days_from_sunday() as usize).unwrap_or_default().trim().to_owned()
+}
+
+pub(super) fn local_date(ts: f64) -> chrono::NaiveDate { local(ts).date_naive() }
+
+/// "dom 20" a partir do dia do relatório, em `AAAA-MM-DD`.
+pub(super) fn day_tick(key: &str) -> String {
+    use chrono::Datelike;
+    let Ok(date) = chrono::NaiveDate::parse_from_str(key, "%Y-%m-%d") else { return key.to_owned() };
+    let name = tr("status_weekdays").split(',').nth(date.weekday().num_days_from_sunday() as usize).unwrap_or_default().trim().to_owned();
+    format!("{name} {}", date.format("%d"))
+}
+
 /// Só o dia da semana, o rótulo do eixo.
 pub(super) fn weekday_short(ts: f64) -> String { weekday(&local(ts)) }
 
@@ -154,7 +170,7 @@ fn when(ts: f64, now: f64) -> String {
 // ── Peças ───────────────────────────────────────────────────────────────────
 
 /// O que anima uma vez por leitura (`Some` com a marca dela) ou fica parado (movimento reduzido, miniatura parada).
-fn animated(base: Div, id: String, motion: Option<u64>, ms: u64, draw: impl Fn(f32) -> Div + 'static) -> AnyElement {
+pub(super) fn animated(base: Div, id: String, motion: Option<u64>, ms: u64, draw: impl Fn(f32) -> Div + 'static) -> AnyElement {
     match motion {
         None => base.child(draw(1.)).into_any_element(),
         Some(seq) => base.with_animation(SharedString::from(format!("{id}-{seq}")),
@@ -188,38 +204,51 @@ fn account_row(a: &Value, now: f64, machines: usize, motion: Option<u64>, action
         Some(Pace { full: Some(full), .. }) => web_with("custos_limite_linha_acaba", &[("pct", pct), ("quando", day(full))]),
         Some(Pace { at_reset, .. }) => web_with("custos_limite_linha_chega", &[("pct", pct), ("fim", percent(at_reset))]),
     };
-    let (fill, color, key) = (w.pct.min(100.) as f32 / 100., w.color, w.key.clone());
-    let bar = animated(div().h(px(6.)).w_full().rounded_full().bg(theme::inset()), format!("week-bar-{key}"), motion, 800,
-        move |t| div().h_full().rounded_full().bg(color).w(relative((fill * t).max(0.01))));
-    div().flex().flex_col().gap(px(8.)).py(px(12.)).when(!first, |el| el.border_t_1().border_color(theme::border()))
-        .child(div().flex().items_center().justify_between().gap(px(10.))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
-                .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).truncate().child(account_name(a)))
-                .child(div().text_size(px(12.)).text_color(theme::muted()).truncate().child(format!("{source} · {summed}"))))
+    let bar = fill_bar(format!("week-bar-{}", w.key), 8., w.pct as f32 / 100., theme::accent(), motion);
+    div().flex().flex_col().gap(px(8.)).py(px(12.)).when(first, |el| el.pt(px(0.))).when(!first, |el| el.border_t_1().border_color(theme::border()))
+        .child(div().flex().items_center().justify_between().gap(px(12.))
+            .child(div().flex_1().min_w_0().flex().flex_col()
+                .child(div().text_size(px(14.)).truncate().child(account_name(a)))
+                .child(div().text_size(px(12.5)).text_color(theme::muted()).truncate().child(format!("{source} · {summed}"))))
             .child(action))
         .child(bar)
-        .child(div().flex().flex_wrap().justify_between().gap(px(8.)).text_size(px(12.)).text_color(theme::muted())
-            .child(div().text_color(if w.pace.and_then(|p| p.full).is_some() || w.pct >= 100. { theme::danger() } else { theme::muted() }).child(ahead))
-            .child(div().text_color(theme::faint()).child(web_with("custos_limite_renova_em", &[("quando", day_time(w.reset))]))))
+        .child(div().flex().flex_wrap().justify_between().gap_x(px(16.)).text_size(px(12.5)).text_color(theme::muted())
+            .child(ahead).child(web_with("custos_limite_renova_em", &[("quando", day_time(w.reset))])))
 }
 
-/// O medidor do resumo no período da renovação: a % usada, o trecho que o ritmo atual ainda vai gastar e o fim previsto.
+/// O medidor do resumo no período da renovação: a % usada, o trecho listrado que o ritmo atual ainda vai gastar e o fim previsto.
 pub(super) fn meter(a: &Value, now: f64, motion: Option<u64>) -> Div {
     let w = Week::of(a, now);
-    let end = w.pace.map_or(w.pct, |p| if p.full.is_some() { 100. } else { p.at_reset }).clamp(w.pct, 100.);
-    let (used, ahead, color, key) = (w.pct.min(100.) as f32 / 100., (end - w.pct.min(100.)) as f32 / 100., theme::accent(), w.key.clone());
-    let bar = animated(div().relative().h(px(10.)).w_full().rounded_full().bg(theme::inset()).overflow_hidden(), format!("meter-{key}"), motion, 900,
-        move |t| div().absolute().inset_0().flex()
-            .child(div().h_full().rounded_l_full().bg(color).w(relative(used * t)))
-            .child(div().h_full().bg(color.alpha(0.3)).w(relative(ahead * t))));
-    let text = match w.pace {
-        Some(Pace { full: Some(full), .. }) => web_with("custos_resumo_medidor_acaba", &[("pct", percent(w.pct)), ("quando", when(full, w.now))]),
-        Some(Pace { at_reset, .. }) => web_with("custos_resumo_medidor_chega", &[("pct", percent(w.pct)), ("fim", percent(at_reset))]),
-        None => web_with("custos_resumo_medidor", &[("pct", percent(w.pct))]),
+    let end = w.pace.map_or(w.pct, |p| if p.full.is_some() { 100. } else { p.at_reset }).clamp(w.pct.min(100.), 100.);
+    let (used, reach) = (w.pct.min(100.) as f32 / 100., end as f32 / 100.);
+    let bar = animated(div().relative().h(px(12.)).w_full().rounded_full().bg(track()).overflow_hidden(), format!("meter-{}", w.key), motion, 900, move |t| {
+        let stripes = canvas(|_, _, _| {}, move |b, _, window, _| {
+            // Para antes da ponta: o trilho corta reto e a última listra passaria da curva dele.
+            let (from, to) = (b.size.width * used * t, (b.size.width * reach * t).min(b.size.width - px(5.)));
+            // Só depois do trecho usado: por baixo da ponta redonda dele as listras apareceriam.
+            let mut x = from + px(4.);
+            while x < to {
+                window.paint_quad(fill(Bounds::new(b.origin + point(x, px(0.)), size(px(6.).min(to - x), b.size.height)), theme::accent().alpha(0.3)));
+                x += px(10.);
+            }
+        }).absolute().inset_0();
+        div().absolute().inset_0().child(stripes).child(div().h_full().rounded_full().bg(theme::accent()).w(relative(used * t)))
+    });
+    let pct = percent(w.pct);
+    let (text, ends) = match w.pace {
+        Some(Pace { full: Some(full), .. }) => (web_with("custos_resumo_medidor_acaba", &[("pct", pct.clone()), ("quando", when(full, w.now))]), Some("100%".to_owned())),
+        Some(Pace { at_reset, .. }) => (web_with("custos_resumo_medidor_chega", &[("pct", pct.clone()), ("fim", percent(at_reset))]), Some(percent(at_reset))),
+        None => (web_with("custos_resumo_medidor", &[("pct", pct.clone())]), None),
     };
-    div().flex().flex_col().gap(px(6.)).child(bar)
-        .child(div().text_size(px(12.5)).whitespace_normal().child(text))
-        .child(div().text_size(px(12.)).text_color(theme::faint()).child(web_with("custos_limite_renova_em", &[("quando", day_time(w.reset))])))
+    let strong = HighlightStyle { color: Some(theme::text()), font_weight: Some(FontWeight::MEDIUM), ..Default::default() };
+    let first = text.find(&pct).map(|at| at..at + pct.len());
+    let until = first.as_ref().map_or(0, |r| r.end);
+    let last = ends.and_then(|e| text[until..].rfind(&e).map(|at| until + at..until + at + e.len()));
+    let marks: Vec<_> = first.into_iter().chain(last).map(|r| (r, strong)).collect();
+    div().flex().flex_col().gap(px(8.)).child(bar)
+        .child(div().flex().flex_wrap().justify_between().gap_x(px(16.)).gap_y(px(2.)).text_size(px(12.5)).text_color(theme::muted())
+            .child(div().max_w_full().whitespace_normal().child(StyledText::new(text).with_highlights(marks)))
+            .child(web_with("custos_limite_renova_em", &[("quando", day_time(w.reset))])))
 }
 
 /// Quanto vale 1% da cota e o que sobra dela, pelo uso já feito; abaixo de 5% a divisão ainda não diz nada.

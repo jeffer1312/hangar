@@ -314,6 +314,8 @@ export interface ChatEvent {
     fix_of?: string; attempt?: number; state?: string; child?: string;
     /** Nota do continuar sozinho (`kind: "auto_continue"`): horários em segundos, `code` do desfecho, `cause` do reboot. */
     kind?: string; stopped_at?: number; continued_at?: number; code?: string; cause?: string;
+    /** Nota da escolha do modo noite (`kind: "night_choice"`); o formato é o `NightChoiceMeta` de `night.ts`. */
+    report_id?: string; choice_id?: string; at?: number; question?: string; answer?: string | null; options?: string[]; changed_to?: string | null;
   } | null;
   /** Só em notice `skill_loaded`: a skill que o harness injetou como fala do usuário. */
   skill?: { name: string; path?: string | null; body: string } | null;

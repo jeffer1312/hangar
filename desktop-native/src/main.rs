@@ -25,6 +25,7 @@ mod electron;
 mod mend;
 mod motion;
 mod news;
+mod night;
 mod plugin_ui;
 mod port_forward;
 #[cfg(target_os = "linux")]

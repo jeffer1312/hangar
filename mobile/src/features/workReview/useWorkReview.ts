@@ -3,6 +3,7 @@ import { baseOf, decisionsPayload, firstPendingIndex, initialReason, registrarDi
 import type { Server, WorkReview, WorkReviewChoice, WorkReviewChoices, WorkReviewDraftBody, WorkReviewResponse } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { haptic } from '../../ui/haptics';
+import { errorText } from '../../net/errorText';
 import { fetchWorkReview, isStaleReview, saveWorkReviewDraft, sendWorkReviewDecisions } from './api';
 import { useWorkReviewSummary } from './summaries';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -65,9 +66,6 @@ function saveDraft(name: string, server: Server, reviewId: string, decisionId: s
     slot.running = false;
   })();
 }
-
-// O servidor responde "NNN: frase"; na seção o número não ajuda quem lê.
-export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^\d{3}: /, '');
 
 /** `enabled` falso não lê: o painel do tablet só lê quando a lista anunciou a revisão ou a aba foi pedida. */
 export function useWorkReview(serverId: string, name: string, enabled = true) {

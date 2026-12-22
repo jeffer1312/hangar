@@ -16,9 +16,9 @@ import {
 import { anchorNode, pageScroller, useAnchors } from './anchors';
 import { tipsOfPage, type TipRun } from './tipRun';
 import { TourBalloon, tourText, type BalloonAction } from './TourBalloon';
+import { placeBalloon, visiblePart, type Rect } from './placement';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-type Rect = { x: number; y: number; width: number; height: number };
 
 const MARGIN = 16;
 const GAP = 12;
@@ -210,6 +210,10 @@ function TourLayer({ step, tag, tip, fresh, waiting, actions, travels = false, o
   const scrolls = useAnchors((s) => s.scrolls);
   const [rect, setRect] = useState<Rect | null>(null);
   const [height, setHeight] = useState(0);
+  const [keyboardTop, setKeyboardTop] = useState<number | null>(() => Keyboard.isVisible() ? Keyboard.metrics()?.screenY ?? null : null);
+  // No Android a janela pode começar abaixo da barra de status, e a camada não: a peça é desenhada descontando a origem dela.
+  const layer = useRef<View>(null);
+  const [origin, setOrigin] = useState({ x: 0, y: 0 });
   const [arrived, setArrived] = useState(!travels);
   const [settled, setSettled] = useState(false);
   const scrolling = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -234,7 +238,10 @@ function TourLayer({ step, tag, tip, fresh, waiting, actions, travels = false, o
   }, [arrived]);
   useEffect(() => {
     // A peça sobe e desce com o teclado.
-    const subs = [Keyboard.addListener('keyboardDidShow', measure), Keyboard.addListener('keyboardDidHide', measure)];
+    const subs = [
+      Keyboard.addListener('keyboardDidShow', (event) => { setKeyboardTop(event.endCoordinates.screenY); measure(); }),
+      Keyboard.addListener('keyboardDidHide', () => { setKeyboardTop(null); measure(); }),
+    ];
     const timer = scrolls ? null : setInterval(measure, REMEASURE_MS);
     return () => { if (timer) clearInterval(timer); subs.forEach((s) => s.remove()); };
   }, [measure, scrolls]);
@@ -252,7 +259,10 @@ function TourLayer({ step, tag, tip, fresh, waiting, actions, travels = false, o
   useEffect(() => () => { if (scrolling.current) clearTimeout(scrolling.current); }, []);
 
   const { title, body } = tourText(step.id);
-  const visible = settled && !!rect && inBand(rect, bandTop, bandBottom);
+  const bottom = Math.min(H - insets.bottom, bandBottom, keyboardTop ?? H);
+  // Peça maior que a tela: o anel e o balão seguem só o pedaço à mostra.
+  const part = rect && visiblePart(rect, W, Math.max(insets.top, bandTop), bottom);
+  const visible = settled && !!rect && !!part && inBand(rect, bandTop, bandBottom);
   useEffect(() => {
     if (!visible) return;
     onShown?.();
@@ -261,18 +271,17 @@ function TourLayer({ step, tag, tip, fresh, waiting, actions, travels = false, o
 
   // Sem a peça à vista nada escurece: a pessoa rolou para longe, ou ela não coube.
   if (!visible) return null;
-  const hole = { x: rect.x - RING, y: rect.y - RING, w: rect.width + RING * 2, h: rect.height + RING * 2 };
+  const hole = { x: part.x - origin.x - RING, y: part.y - origin.y - RING, w: part.width + RING * 2, h: part.height + RING * 2 };
   const width = Math.min(MAX_WIDTH, W - MARGIN * 2);
   const left = clamp(hole.x + hole.w / 2 - width / 2, MARGIN, W - MARGIN - width);
-  const room = H - insets.bottom - (hole.y + hole.h) - GAP;
-  const below = room >= (height || 200) || hole.y + hole.h / 2 < H / 2;
-  const top = below ? hole.y + hole.h + GAP : Math.max(insets.top + GAP, hole.y - GAP - height);
+  const { top, side } = placeBalloon({ y: hole.y, height: hole.h }, height || 200, insets.top, bottom - origin.y, GAP);
   const arrowX = clamp(hole.x + hole.w / 2 - left - 7, MARGIN, width - MARGIN - 14);
 
   const shade = (style: object) => <View pointerEvents="none" style={[styles.shade, style]} />;
 
   // Escurece em volta da peça sem cobri-la: o toque nela é a ação que faz o tour andar.
-  return <View style={StyleSheet.absoluteFill} pointerEvents="box-none">
+  return <View ref={layer} collapsable={false} style={StyleSheet.absoluteFill} pointerEvents="box-none"
+    onLayout={() => layer.current?.measureInWindow((x, y) => setOrigin({ x: x || 0, y: y || 0 }))}>
     {shade({ top: 0, left: 0, width: W, height: Math.max(0, hole.y) })}
     {shade({ top: hole.y + hole.h, left: 0, width: W, height: Math.max(0, H - hole.y - hole.h) })}
     {shade({ top: hole.y, left: 0, width: Math.max(0, hole.x), height: hole.h })}
@@ -284,7 +293,7 @@ function TourLayer({ step, tag, tip, fresh, waiting, actions, travels = false, o
       {/* A opacidade fica fora da vista animada: a entrada do Reanimated sobrescreve a dela, e o balão sumia. */}
       <View style={{ opacity: height ? 1 : 0 }}>
       <TourBalloon tip={tip} fresh={fresh} title={title} body={body} waiting={waiting} tag={tag}
-        arrow={below ? 'up' : 'down'} arrowX={arrowX} actions={actions} />
+        arrow={side === 'below' ? 'up' : side === 'above' ? 'down' : null} arrowX={arrowX} actions={actions} />
       </View>
     </Animated.View>
   </View>;

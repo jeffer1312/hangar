@@ -320,6 +320,9 @@ pub(crate) struct PeerCaller {
     /// A voz de lá já ouviu o sim falado do dono para esta chamada: a escrita dispensa o cartão daqui.
     #[serde(default)]
     pub voice_confirmed: bool,
+    /// A sessão está no modo noite da máquina dela, que é o que vale para ela.
+    #[serde(default)]
+    pub night: bool,
 }
 
 /// Quem pediu na outra máquina. O Assistente segue só lendo; a voz de lá escreve com o sim falado de lá ou pelo
@@ -791,6 +794,7 @@ async fn remote_call(
         Origin::Voice => PeerOrigin::Voice,
         Origin::Key | Origin::Pane | Origin::Name => PeerOrigin::Session,
     };
+    let night = origin.is_session() && crate::night::includes(st, caller_name).await;
     let body = json!({
         "call_id": hangar_core::ids::random_hex(16),
         "tool": tool,
@@ -802,6 +806,7 @@ async fn remote_call(
             "project_paths": paths,
             "origin": peer_origin,
             "voice_confirmed": voice_confirmed,
+            "night": night,
         },
     });
     // A partir do POST a dona pode executar: cancelar daqui em diante tem efeito remoto desconhecido.
@@ -818,6 +823,10 @@ async fn remote_call(
         });
     }
     let code = reply["code"].as_str().unwrap_or("integration_error");
+    // A dona só barra; o relatório da noite é o desta máquina.
+    if code == "night_mode" && let Some(refusal) = crate::night::refuse(st, caller_name, "message", format!("{id}@{machine}: {tool}")).await {
+        return Err(refusal);
+    }
     Err(reply["message"].as_str().map_or_else(|| format!("{code}: a máquina '{machine}' recusou a chamada"), str::to_owned))
 }
 
@@ -1091,6 +1100,17 @@ pub(crate) async fn checked_call(
     // segunda conferência fica para quem chegar aqui por outro caminho.
     if caller.origin() == Some(Origin::Assistant) && access != ToolAccess::Read {
         return Err(assistant_read_only(&discovered.name, &config.id));
+    }
+
+    // Escrever num serviço ligado é falar em nome do dono, mesmo com a ferramenta sempre liberada.
+    if matches!(access, ToolAccess::AskWrite | ToolAccess::AllowedAlways) {
+        let refusal = match caller {
+            Caller::Local { name, origin, .. } if origin.is_session() =>
+                crate::night::refuse(st, name, "message", format!("{}: {}", config.name, discovered.name)).await,
+            Caller::Peer { caller, .. } if caller.night => Some(hangar_night::refusal("night_mode: o dono está dormindo e isto espera por ele", false)),
+            _ => None,
+        };
+        if let Some(refusal) = refusal { return Err(refusal); }
     }
 
     let mut waited_for_approval = false;

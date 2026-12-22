@@ -310,7 +310,7 @@ impl Hangar {
         let _ = self.select_target(&target, window, cx);
     }
 
-    fn redraw_notice_lines(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn redraw_notice_lines(&mut self, cx: &mut Context<Self>) {
         self.follow_content_changed(cx);
         self.list_state.remeasure();
         self.redraw(panes::Area::Conversation, cx);
@@ -428,6 +428,7 @@ impl Hangar {
     pub(super) fn render_notice_line(&self, event_index: usize, row: &str, cx: &mut Context<Self>) -> AnyElement {
         let Some(event) = self.chat.events.get(event_index) else { return div().into_any_element(); };
         if is_auto_continue(event) { return self.render_auto_continue(event, cx); }
+        if super::night::is_night_choice(event) { return self.render_night_note(event, cx); }
         if is_api_error(event) { return api_error_box(plain(event).trim().to_owned()).into_any_element(); }
         if fix_of(event).is_some() { return self.render_fix_result(event, cx); }
         let (id, key) = (event.id.clone(), notice_key(event).map(str::to_owned));

@@ -395,6 +395,7 @@ impl Hangar {
         if self.costs.view.is_some() { self.close_costs(window, cx); }
         if self.worktrees.view.is_some() { self.close_worktrees(window, cx); }
         if self.reviews.view.is_some() { self.close_reviews(window, cx); }
+        self.close_night(window, cx);
         if self.mission.open { self.close_mission(window, cx); }
         self.go_home(window, cx);
     }

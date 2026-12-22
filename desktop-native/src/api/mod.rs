@@ -425,10 +425,10 @@ fn failure_detail(body: Option<Value>, status: u16) -> String {
                 if let Some(message) = crate::i18n::tr_web(code, &params) { return Some(message); }
             }
             if let Some(message) = group_text(detail) { return Some(message); }
-            // Par externo, botões dos mods, abertura de sessão e conta presa: a frase do web pelo código; o `detalhe`
+            // Par externo, botões dos mods, modo noite, abertura de sessão e conta presa: a frase do web pelo código; o `detalhe`
             // de uma recusa e o rótulo do botão vêm nos parâmetros.
             if let Some(code) = fields.get("code").and_then(Value::as_str)
-                .filter(|code| code.starts_with("erro_par_") || code.starts_with("erro_mod_") || code.starts_with("session_open_")
+                .filter(|code| code.starts_with("erro_par_") || code.starts_with("erro_mod_") || code.starts_with("erro_night_") || code.starts_with("session_open_")
                     || matches!(*code, "erro_resume_so_claude" | "erro_resume_sem_claude" | "erro_session_id_invalido" | "erro_conta_sem_login" | "erro_sem_conta_destino"
                         | "erro_liberar_sessao" | "erro_liberar_conta")) {
                 let params = fields.get("params").and_then(Value::as_object).map(|p| p.iter()
@@ -1960,6 +1960,15 @@ mod tests {
         }
         for code in ["erro_pareamento_desfeito", "erro_sessao_nao_pareada", "erro_peer_nao_avisado", "erro_group_message_tempestade"] {
             assert_ne!(detail(code), "frase fixa do servidor", "{code}");
+        }
+    }
+
+    #[test]
+    fn night_errors_use_the_phrase_of_the_code() {
+        for code in ["erro_night_invalid", "erro_night_hour_invalid", "erro_night_guard_failed", "erro_night_closing", "erro_night_unavailable", "erro_night_item_missing",
+            "erro_night_session_gone"] {
+            let text = failure_detail(Some(json!({"detail": {"code": code, "params": {}, "msg": "frase fixa do servidor"}})), 409);
+            assert!(text != "frase fixa do servidor" && !text.contains("night_"), "{code}: {text}");
         }
     }
 
