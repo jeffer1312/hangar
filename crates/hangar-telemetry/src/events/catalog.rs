@@ -261,7 +261,7 @@ pub const WARN_CODES: &[&str] = &[
     "codex_checkpoint_failed", "codex_cleanup_deferred", "codex_cleanup_pending", "codex_cli_diagnostic_failed",
     "codex_cli_failed", "codex_integration_failed", "codex_integration_unlock_failed", "codex_jev_unread",
     "codex_maintenance_accounts", "codex_maintenance_failed", "codex_maintenance_key", "codex_maintenance_unavailable",
-    "codex_permission_unsaved", "codex_personal_hooks_read", "codex_personal_hooks_round", "codex_personal_hooks_write", "codex_prepare_request_failed",
+    "codex_permission_unsaved", "codex_personal_hooks_read", "codex_personal_hooks_round", "codex_personal_hooks_write", "codex_plugins_watch_error", "codex_prepare_request_failed",
     "codex_project_instructions_failed", "codex_project_instructions_late", "codex_queue_projection_line_unreadable",
     "codex_reset_ledger_unreadable", "codex_settings_unread", "codex_setup_unavailable",
     "codex_sidecar_check_failed", "codex_sidecar_invalid", "codex_terminate_failed", "codex_watch_panes_unavailable",
