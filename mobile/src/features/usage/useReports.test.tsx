@@ -83,6 +83,20 @@ it('aquecimento espera 3s e cancela resposta antiga por período, conexão, foco
   expect(net.costs).toHaveBeenCalledTimes(count + 1);
 });
 
+it('central de controle não recarrega nem esvazia o relatório; voltar do segundo plano recarrega', async () => {
+  net.costs.mockResolvedValue(cost());
+  await render({ servers: [a] });
+  await act(async () => net.state?.('inactive'));
+  expect(node.textContent).toBe('4');
+  await act(async () => net.state?.('active'));
+  expect(net.costs).toHaveBeenCalledTimes(1);
+  await act(async () => net.state?.('background'));
+  expect(node.textContent).toBe('no-report');
+  await act(async () => net.state?.('active'));
+  expect(net.costs).toHaveBeenCalledTimes(2);
+  expect(node.textContent).toBe('4');
+});
+
 it('falha total não vira zeros, parcial nomeia causa e período incompatível não soma', async () => {
   net.costs.mockRejectedValue(new Error('offline'));
   await render();

@@ -11,9 +11,10 @@ export interface ReportPart<R> { id: string; label: string; report: Partial<R> |
 const summaryCache = new Map<string, { at: number; parts: ReportPart<CostReport>[] }>();
 
 export function useReports<K extends ReportKind>(kind: K, servers: Server[], period: string, filters: UsoFiltros, active: boolean, summary = false, renewal: Renovacao | null = null) {
-  const [foreground, setForeground] = useState(AppState.currentState === 'active');
+  // Central de controle e aviso de sistema deixam o app `inactive`, ainda à vista: recarregar ali desmontaria a folha aberta.
+  const [foreground, setForeground] = useState(AppState.currentState !== 'background');
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', (state) => setForeground(state === 'active'));
+    const subscription = AppState.addEventListener('change', (state) => setForeground(state !== 'background'));
     return () => subscription.remove();
   }, []);
   const chosen = servers.filter((s) => !s.invite && !s.disabled && !s.ephemeral).sort((a, b) => a.id.localeCompare(b.id));
