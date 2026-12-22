@@ -20,7 +20,6 @@ Telas disponíveis:
   instalador       Assistente de instalação (todos os estados + comparação com o mock)
   assistant-cards  Painel de cartões abertos do Assistente (lista, seleção, Desfazer e vazio)
   costs            Custos com o limite semanal e a página desde a renovação de uma conta (costs_fixture.py)
-  bench            Bancada de agentes: nova, lista, resultado, tarefas, andando, conversa e pausada (bench_fixture.py)
 
 Opções:
   --no-build          Pula o `scripts/cargo-pinned build` e usa o binário já compilado
@@ -679,96 +678,6 @@ run_costs() {
     for s in "${sheets[@]}"; do echo "  $s"; done
 }
 
-run_bench() {
-    # Formato: "estado_app|cenário da fixture|variáveis do app|settle_ms"
-    local specs=(
-        "nova|parada|HANGAR_NATIVE_BENCH=new|3500"
-        "lista|parada|HANGAR_NATIVE_BENCH=runs|3000"
-        "resultado|parada|HANGAR_NATIVE_BENCH=run:exemplo-3|3000"
-        "tarefas|parada|HANGAR_NATIVE_BENCH=cases|3000"
-        "andando|andando||3000"
-        "conversa|andando|HANGAR_NATIVE_BENCH=chat:opus|4000"
-        "pausada|pausada||3000"
-    )
-    local fixture_dir="$TMP_ROOT/bench-fixture"
-    mkdir -p "$fixture_dir"
-    python3 -I "$SCRIPT_DIR/bench_fixture.py" --dir "$fixture_dir" >"$fixture_dir/out.json" &
-    FIXTURE_PID=$!
-    local deadline=$((SECONDS + 10))
-    until [[ -s "$fixture_dir/out.json" ]]; do
-        ((SECONDS < deadline)) || { echo "galeria: bench_fixture.py não subiu" >&2; return 1; }
-        sleep 0.1
-    done
-
-    local mock_dir=""
-    if [[ -n $MOCK_SRC ]]; then
-        if [[ -d $MOCK_SRC ]]; then mock_dir=$MOCK_SRC
-        else echo "galeria: --mock precisa ser pasta para bench: $MOCK_SRC" >&2; return 2; fi
-    elif [[ -d "$REPO_ROOT/desktop-native/mocks/bench" ]]; then
-        mock_dir="$REPO_ROOT/desktop-native/mocks/bench"
-    fi
-    mkdir -p "$OUT_DIR"
-    if [[ -n $mock_dir && $(cd -- "$mock_dir" && pwd -P) == $(cd -- "$OUT_DIR" && pwd -P) ]]; then
-        echo "galeria: --mock e --out são a mesma pasta; a captura apagaria os prints de referência" >&2
-        return 2
-    fi
-
-    local t0 t1
-    t0=$(date +%s%3N)
-    setup_hypr_stage
-    local all_app=() selected_states=() paired=()
-    for spec in "${specs[@]}"; do
-        IFS='|' read -r st scenario app_env settle <<<"$spec"
-        state_selected "$st" || continue
-        selected_states+=("$st")
-        echo "galeria: capturando estado '$st'..."
-        capture_app_state "$st" "XDG_CONFIG_HOME='$fixture_dir/$scenario/config' HANGAR_NATIVE_OPEN=settings:bench $app_env" "$settle"
-        all_app+=("$OUT_DIR/$st.png")
-        local reference="$mock_dir/$st.png"
-        [[ -f $reference ]] || reference="$mock_dir/mock-$st.png"
-        if [[ -n $mock_dir && -f $reference ]]; then
-            cp "$reference" "$OUT_DIR/mock-$st.png"
-            paired+=("$OUT_DIR/mock-$st.png" "$OUT_DIR/$st.png")
-        elif [[ -n $mock_dir ]]; then
-            echo "galeria: sem mock para '$st' em $mock_dir; fica só na folha do app" >&2
-        fi
-    done
-    t1=$(date +%s%3N)
-    T_CAP_MS=$((t1 - t0))
-
-    t0=$(date +%s%3N)
-    local sheets=()
-    local i=0
-    while ((i < ${#paired[@]})); do
-        local generated
-        generated=$(folha "${paired[@]:i:4}" -o "$OUT_DIR")
-        local dest="$OUT_DIR/folha-comparacao-$(printf '%02d' $((i / 4 + 1))).png"
-        mv "$generated" "$dest"
-        sheets+=("$dest")
-        i=$((i + 4))
-    done
-    if ((${#all_app[@]} > 0)); then
-        local generated k=1
-        generated=$(folha "${all_app[@]}" -o "$OUT_DIR")
-        while IFS= read -r f; do
-            [[ -n $f ]] || continue
-            local dest="$OUT_DIR/folha-app-$(printf '%02d' "$k").png"
-            mv "$f" "$dest"
-            sheets+=("$dest")
-            k=$((k + 1))
-        done <<<"$generated"
-    fi
-    t1=$(date +%s%3N)
-    T_SHEET_MS=$((t1 - t0))
-    compile_gallery_video "${selected_states[@]}" >/dev/null || true
-
-    echo ""
-    echo "=== Galeria '$SCREEN' concluída ==="
-    echo "Pasta: $OUT_DIR"
-    echo "Folhas:"
-    for s in "${sheets[@]}"; do echo "  $s"; done
-}
-
 compile_gallery_video() {
     local states=("$@")
     if ((DO_VIDEO && ${#states[@]} > 0)) && command -v ffmpeg >/dev/null 2>&1; then
@@ -811,8 +720,7 @@ case "$SCREEN" in
     instalador) run_instalador ;;
     assistant-cards) run_assistant_cards ;;
     costs) run_costs ;;
-    bench) run_bench ;;
     *)
-        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, costs, bench)" >&2
+        echo "galeria: tela desconhecida '$SCREEN' (disponíveis: instalador, assistant-cards, costs)" >&2
         exit 2 ;;
 esac
