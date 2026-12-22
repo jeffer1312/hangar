@@ -377,7 +377,7 @@ fn side_panel(cur: &Point, other: &Point, label: &str, rate: Option<f64>) -> Div
 
 /// Quanto cada 1% rendeu nas duas semanas e, em uma frase, se mudou o uso ou o limite.
 fn verdict(cur: &Point, other: &Point, label: &str, phrase: &str) -> Div {
-    let tokens = change(cur.fresh, other.fresh).unwrap_or(0.);
+    let variacao = change(cur.fresh, other.fresh).map_or_else(|| "—".to_owned(), |t| format!("{}%", signed(t)));
     let (left, sentence) = match (cur.yield_per_pct(), other.yield_per_pct()) {
         (Some(mine), Some(theirs)) => {
             let ratio = (mine / theirs - 1.) * 100.;
@@ -389,9 +389,9 @@ fn verdict(cur: &Point, other: &Point, label: &str, phrase: &str) -> Div {
                 .child(div().flex().gap(px(4.)).text_size(px(12.)).text_color(theme::muted()).child(format!("{label}: {} ·", tok(theirs)))
                     .child(div().text_color(if ratio < -5. { theme::danger() } else if ratio > 5. { theme::success() } else { theme::muted() }).child(diff)));
             let key = if ratio < -10. { "custos_semana_veredito_menos" } else if ratio > 10. { "custos_semana_veredito_mais" } else { "custos_semana_veredito_igual" };
-            (Some(left), web_with(key, &[("rotulo", phrase.to_owned()), ("n", dec(ratio.abs(), 0)), ("variacao", format!("{}%", signed(tokens)))]))
+            (Some(left), web_with(key, &[("rotulo", phrase.to_owned()), ("n", dec(ratio.abs(), 0)), ("variacao", variacao.clone())]))
         }
-        _ => (None, web_with("custos_semana_veredito_sem_pct", &[("rotulo", phrase.to_owned()), ("variacao", format!("{}%", signed(tokens)))])),
+        _ => (None, web_with("custos_semana_veredito_sem_pct", &[("rotulo", phrase.to_owned()), ("variacao", variacao)])),
     };
     div().flex().flex_wrap().items_center().gap(px(20.)).px(px(16.)).py(px(14.)).rounded(px(12.)).bg(theme::accent().alpha(0.06))
         .border_1().border_color(theme::accent().alpha(0.2))

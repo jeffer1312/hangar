@@ -84,6 +84,7 @@ export function LimitCompare() {
   const ids = picked ?? accounts.slice(0, 2).map((account) => account.id);
   const [pick, setPick] = useState(1);
   const [unit, setUnit] = useState<LimitUnit>('tokens');
+  if (!week.server) return <Copy muted>{m.custos_limite_vazio()}</Copy>;
   if (week.load.status === 'loading') return <Copy muted>{m.custos_limite_carregando()}</Copy>;
   if (week.load.status === 'warming') return <><Copy muted>{m.custos_limite_aquecendo()}</Copy><Action label={m.config_server_tentar_de_novo()} onPress={week.retry} /></>;
   if (week.load.status === 'error') return <><Text style={{ color: theme.tokens.status.warning, fontSize: theme.base.text.sm }}>{week.load.message}</Text><Action label={m.config_server_tentar_de_novo()} onPress={week.retry} /></>;

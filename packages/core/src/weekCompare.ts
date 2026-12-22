@@ -95,7 +95,8 @@ export interface WeekVerdict {
 
 /** Se mudou o uso ou o que o limite rende: a conclusão que abre o cartão. */
 export function weekVerdict(current: WeekPoint, other: WeekPoint, phrase: string): WeekVerdict {
-  const variacao = `${signedNumber(relativeChange(current.fresh, other.fresh) ?? 0)}%`;
+  const change = relativeChange(current.fresh, other.fresh);
+  const variacao = change === null ? '—' : `${signedNumber(change)}%`;
   const mine = yieldPerPct(current);
   const theirs = yieldPerPct(other);
   if (mine === null || theirs === null) return { mine, theirs, ratio: null, sentence: m.custos_semana_veredito_sem_pct({ rotulo: phrase, variacao }) };
@@ -133,7 +134,9 @@ export function limitRows(accounts: CostsWeekAccount[], week: number, unit: Limi
     if (!limit) return [];
     const point = pointOf(limit.uso, limit.pct, limit.inicio_ts, limit.ate_ts);
     const value = unit === 'tokens' ? point.fresh : point.cost;
-    return [{ account, point, hit: limit.bateu_ts, value, perPct: limit.pct !== null && limit.pct >= 1 ? value / limit.pct : null }];
+    // Em dinheiro, uso de modelo sem preço deixaria a conta parecer render menos: fica fora da conclusão.
+    const priced = unit === 'tokens' || !(limit.uso.unpriced ?? 0);
+    return [{ account, point, hit: limit.bateu_ts, value, perPct: priced && limit.pct !== null && limit.pct >= 1 ? value / limit.pct : null }];
   });
 }
 

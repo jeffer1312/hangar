@@ -5,10 +5,11 @@ use super::*;
 /// Abaixo desta diferença por 1%, as contas "renderam parecido".
 const SIMILAR_PCT: f64 = 10.;
 
-struct Row { id: String, name: String, reset: f64, start: f64, end: f64, hit: Option<f64>, pct: Option<f64>, value: f64 }
+struct Row { id: String, name: String, reset: f64, start: f64, end: f64, hit: Option<f64>, pct: Option<f64>, value: f64, priced: bool }
 
 impl Row {
-    fn per_pct(&self) -> Option<f64> { self.pct.filter(|p| *p >= 1.).map(|p| self.value / p) }
+    /// Em dinheiro, uso de modelo sem preço deixaria a conta parecer render menos: fica fora da conclusão.
+    fn per_pct(&self) -> Option<f64> { self.pct.filter(|p| *p >= 1. && self.priced).map(|p| self.value / p) }
 }
 
 fn limit_count(accounts: &[Value]) -> usize { accounts.iter().map(|a| a["limite"].as_array().map_or(0, Vec::len)).max().unwrap_or(0) }
@@ -20,7 +21,8 @@ fn rows(accounts: &[&Value], week: usize, money: bool) -> Vec<Row> {
         let f = |k: &str| l["uso"][k].as_f64().unwrap_or(0.);
         let value = if money { f("cost_input") + f("cost_output") + f("cost_cache_write") + f("cost_cache_read") } else { f("input") + f("cache_write") + f("output") };
         Some(Row { id: a["id"].as_str()?.to_owned(), name: super::week::account_name(a), reset: a["reset_ts"].as_f64().unwrap_or(0.),
-            start: l["inicio_ts"].as_f64()?, end: l["ate_ts"].as_f64()?, hit: l["bateu_ts"].as_f64(), pct: l["pct"].as_f64(), value })
+            start: l["inicio_ts"].as_f64()?, end: l["ate_ts"].as_f64()?, hit: l["bateu_ts"].as_f64(), pct: l["pct"].as_f64(), value,
+            priced: !money || f("unpriced") <= 0. })
     }).collect()
 }
 

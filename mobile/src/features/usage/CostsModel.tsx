@@ -10,7 +10,7 @@ import { compactMoney, costView, dimensionBuckets, dimensions, dollars, filterCo
 import { useReports } from './useReports';
 import { machineState, weekAccountName } from './WeekLimit';
 
-type WeekLoad = { status: 'loading' } | { status: 'warming' } | { status: 'error'; message: string } | { status: 'ok'; data: CostsWeek };
+type WeekLoad = { status: 'loading' } | { status: 'warming' } | { status: 'error'; message: string } | { status: 'ok'; data: CostsWeek; server: string };
 type Priced = Pick<DimBucket, 'input' | 'output' | 'cache_write' | 'cache_read' | 'cost'>;
 
 export const dimensionNames = () => ({ provider: m.custos_dim_provedor(), source: m.custos_dim_fonte(), project: m.custos_dim_projeto(), model: m.custos_dim_modelo(), servidor: m.custos_dim_maquina() });
@@ -142,9 +142,10 @@ function useCostsState() {
   useEffect(() => {
     if (!weekServer || !focused) return;
     let alive = true;
-    setWeekLoad((prev) => prev.status === 'ok' ? prev : { status: 'loading' });
+    // Recarga do mesmo servidor mantém o que já está na tela; outro servidor não mostra as contas do anterior.
+    setWeekLoad((prev) => prev.status === 'ok' && prev.server === weekServer.id ? prev : { status: 'loading' });
     fetchCostsWeekForServer(weekServer).then(
-      (data) => { if (alive) setWeekLoad({ status: 'ok', data }); },
+      (data) => { if (alive) setWeekLoad({ status: 'ok', data, server: weekServer.id }); },
       (error: unknown) => { if (alive) setWeekLoad(error instanceof Aquecendo ? { status: 'warming' } : { status: 'error', message: motivoDoServidor(error) ?? m.native_network_error() }); },
     );
     return () => { alive = false; };

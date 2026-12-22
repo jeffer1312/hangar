@@ -329,6 +329,8 @@ impl Range {
 fn range_asks(query: Option<&str>) -> Vec<Range> {
     form_urlencoded::parse(query.unwrap_or_default().as_bytes())
         .filter(|(key, _)| key == "j")
+        // Cada trecho é uma passada nas linhas: um pedido torto não prende a máquina.
+        .take(256)
         .filter_map(|(_, value)| {
             let mut parts = value.rsplitn(3, '@');
             let end = parts.next()?.parse::<f64>().ok().filter(|s| s.is_finite())?;
@@ -339,12 +341,14 @@ fn range_asks(query: Option<&str>) -> Vec<Range> {
         .collect()
 }
 
-/// O começo da semana atual e o de cada anterior: pelas renovações guardadas no histórico e, sem elas, 7 dias antes.
+/// O começo da semana atual e o de cada anterior: a semana anterior é a que renovou nos 7 dias antes do começo da
+/// seguinte, pelo histórico; sem renovação guardada ali (máquina desligada), 7 dias antes.
 fn week_starts(start: f64, known_resets: &[f64]) -> Vec<f64> {
     let mut starts = vec![start];
     for k in 1..=hangar_quota_history::PAST_WEEKS {
-        let before = starts[k - 1] - week::WEEK_SECS;
-        starts.push(known_resets.get(k - 1).map(|r| r - week::WEEK_SECS).filter(|s| *s < starts[k - 1]).unwrap_or(before));
+        let next = starts[k - 1];
+        let reset = known_resets.iter().copied().filter(|r| *r <= next + 3600.0 && *r > next - week::WEEK_SECS).reduce(f64::max);
+        starts.push(reset.unwrap_or(next) - week::WEEK_SECS);
     }
     starts
 }
@@ -398,9 +402,14 @@ fn week_local(state: &AppState, asks: &[(String, f64)], ranges: &[Range]) -> Res
         let keys = week::local_keys(id, &codex).map_err(|_| FailureReason::Accounts)?;
         Ok((id.clone(), week::spent(&rows, &keys, *start, None, &pricing)))
     }).collect::<Result<Vec<_>, FailureReason>>()?;
+    // A semana atual entra na comparação e no limite com o mesmo trecho: soma uma vez só.
+    let mut done: std::collections::HashMap<&str, week::Spent> = std::collections::HashMap::new();
     let ranged = ranges.iter().map(|r| {
+        if let Some(s) = done.get(r.key.as_str()) { return Ok((r.key.clone(), *s)); }
         let keys = week::local_keys(&r.identity, &codex).map_err(|_| FailureReason::Accounts)?;
-        Ok((r.key.clone(), week::spent(&rows, &keys, r.start, Some(r.end), &pricing)))
+        let s = week::spent(&rows, &keys, r.start, Some(r.end), &pricing);
+        done.insert(&r.key, s);
+        Ok((r.key.clone(), s))
     }).collect::<Result<Vec<_>, FailureReason>>()?;
     if spent.iter().chain(&ranged).any(|(_, s)| !s.finite()) { return Err(FailureReason::NonFinite); }
     Ok(WeekLocal::Ready(spent, ranged))
@@ -478,7 +487,8 @@ pub async fn week(
     let path = {
         let mut query = form_urlencoded::Serializer::new(String::from("/api/costs/week/local?"));
         for w in &windows { query.append_pair("c", &format!("{}@{}", w.identity, w.start())); }
-        for r in &ranges { query.append_pair("j", &r.key); }
+        let mut asked = std::collections::HashSet::new();
+        for r in ranges.iter().filter(|r| asked.insert(r.key.as_str())) { query.append_pair("j", &r.key); }
         query.finish()
     };
     let peers: Vec<String> = state.peers.enabled_ids().into_iter().filter(|id| *id != state.server_id).collect();
@@ -783,5 +793,7 @@ mod tests {
         let starts = week_starts(start, &[shifted]);
         assert_eq!(starts.len(), hangar_quota_history::PAST_WEEKS + 1);
         assert_eq!(&starts[..3], &[start, shifted - w, shifted - 2.0 * w], "a anterior renovou 5 h antes; as sem registro contam 7 dias dela");
+        let gap = week_starts(start, &[start - 2.0 * w]);
+        assert_eq!(&gap[..4], &[start, start - w, start - 2.0 * w, start - 3.0 * w], "semana sem leitura não puxa as outras para trás");
     }
 }
