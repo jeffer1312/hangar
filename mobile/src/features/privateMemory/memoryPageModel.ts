@@ -1,4 +1,4 @@
-import { memoryDayText, syncProblem, type MemoryConfig, type MemoryLink, type MemoryModelOption, type MemoryProject, type SummaryMode } from '@hangar/core';
+import { memoryDayText, memoryUnreadable, syncProblem, tildePath, type MemoryConfig, type MemoryLink, type MemoryModelOption, type MemoryProject, type SummaryMode } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { hhmm } from '../assistant/model';
 
@@ -44,6 +44,13 @@ export function filterProjects(projects: readonly MemoryProject[], query: string
   const q = query.trim().toLocaleLowerCase();
   if (!q) return [...projects];
   return projects.filter((p) => p.label.toLocaleLowerCase().includes(q) || (p.path ?? '').toLocaleLowerCase().includes(q));
+}
+
+/** Linha de baixo do projeto: as notas que não puderam ser lidas, a pausa e, com nome repetido, a pasta. */
+export function projectHint(project: MemoryProject, repeated: boolean): string | undefined {
+  const where = tildePath(project.path ?? project.dir);
+  const hint = project.paused ? m.mobile_memory_project_paused({ where }) : repeated ? where : null;
+  return [memoryUnreadable(project.unreadable), hint].filter(Boolean).join(' · ') || undefined;
 }
 
 /** Estado de uma máquina ligada na sincronização: em dia, quantas notas esperam ou o aguardo do aceite. */

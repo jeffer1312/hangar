@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as m from '@hangar/core/src/paraglide/messages';
 import type { MemoryProject } from '@hangar/core';
 import {
-  WRITERS, activityTime, capFillPercent, filterProjects, linkState, machinesToCheck, writerAvailable, writerMode, writerModels, writerOf,
+  WRITERS, activityTime, capFillPercent, filterProjects, linkState, machinesToCheck, projectHint, writerAvailable, writerMode, writerModels, writerOf,
 } from './memoryPageModel';
 
 const project = (id: string, label: string, path?: string): MemoryProject =>
@@ -38,6 +38,16 @@ it('filtro de projetos casa nome ou pasta, sem diferenciar maiúsculas', () => {
   expect(filterProjects(all, '  HANG ').map((p) => p.id)).toEqual(['a']);
   expect(filterProjects(all, 'sistemas').map((p) => p.id)).toEqual(['b']);
   expect(filterProjects(all, '').map((p) => p.id)).toEqual(['a', 'b', 'c']);
+});
+
+it('linha do projeto diz qual nota não pôde ser lida sem esconder a pausa', () => {
+  const plain = project('a', 'app', '/srv/app');
+  const broken = { ...plain, unreadable: [{ id: 'notes/x', reason: 'no_header' }] };
+  const problem = m.memory_unreadable_one({ notes: 'notes/x' });
+  expect(projectHint(plain, false)).toBeUndefined();
+  expect(projectHint(plain, true)).toBe('/srv/app');
+  expect(projectHint(broken, false)).toBe(problem);
+  expect(projectHint({ ...broken, paused: true }, false)).toBe(`${problem} · ${m.mobile_memory_project_paused({ where: '/srv/app' })}`);
 });
 
 it('máquina: aguardando o aceite, notas esperando ou em dia', () => {

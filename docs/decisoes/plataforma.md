@@ -1013,7 +1013,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   uma traz `confidence`, em número ou texto numérico, e fora de 0,75 a 1 o código a descarta. Entrada
   malformada ou recusada pelo acervo sai sozinha, e o servidor registra só o motivo e a contagem.
   Resposta recusada inteira tem mais uma tentativa sobre a mesma atividade; na segunda a atividade é
-  dada por revista. Os arquivos que a vida seguiu ficam em `memory/transcripts/<chave>` (até 8, só
+  dada por revista. O lote do resumo também tem duas: o parcial espera eventos novos e o cheio é pulado
+  sozinho. Sem vaga local (`BACKGROUND_LIGHT_SLOTS`) a conversa volta em 30 s: não conta falha, não sobe a
+  espera e não registra erro do provedor. Só o texto do modelo (inválido, cortado ou recusa dele) conta como recusado; falha do provedor
+  (rede, cota, login, erro com HTTP 200, texto vazio) mantém o lote e repete em 1, 5, 15 e 60 min, depois
+  de hora em hora, por conversa, e chave sem saldo ou inválida fica 30 min sem ser usada. A pendência de
+  `memory/closing` lê até o tamanho do fechamento, aceita o transcript que só cresceu e só sai concluída,
+  com a memória religada ou de destino trocado, com o projeto em pausa ou esquecido, com a conversa
+  compartilhada ou com o transcript perdido; a saída vai ao diário com o motivo (`memory_pending_dropped`: `done`, ou `reply_refused` quando o último
+  lote foi recusado nas duas tentativas). Os arquivos que a vida seguiu ficam em `memory/transcripts/<chave>` (até 8, só
   caminho e conversa), e o fim de cada anterior é resumido e revisto antes do atual, também depois de
   um reinício; arquivo apagado sai da lista. Andamento (PR, commit, release, tarefa, espera, checkout, CI, estado de validação), falha
   passageira de ambiente, teste de fumaça e narrativa de tarefa única ficam fora; correção ou
@@ -1490,6 +1498,26 @@ escondia a maior parte das cortadas. A faxina relia as mesmas notas antigas a ca
 pendente cortado em 4 KB avançava o cursor como lido inteiro. O tema de uma nota aposentada ficava
 preso a ela para sempre. Resposta do Sonho com mais de 32 ações era recusada inteira, e a mesclagem ou
 substituição podia apagar um resumo de sessão.
+
+A revisão do Sonho aproveita o que serve. Ação ou achado inválido sai sozinho, com o motivo na síntese
+(`- Descartada (op) — motivo (ids)`) e a contagem no log (`dream_items_dropped`); mesclagem com um ID
+ruim sai inteira, para o texto mesclado não perder a nota que faltou. Nota ou camada que mudou enquanto
+o modelo trabalhava tira só o que a cita, e camada que não abre tira só as elevações para ela. As notas
+citadas apenas no que saiu continuam pendentes, e sem nenhum item válido a rodada do projeto falha
+dizendo por quê. `State.dropped` conta essas rodadas por nota e revisão: na 3ª a nota conta como lida
+(`dream_notes_given_up` no log), porque a que o modelo erra sempre era paga toda noite. Só conta o que
+a conferência recusou, não o que saiu pelo teto, pela camada fechada ou pela nota mudada; nota editada
+recomeça a conta, e o Desfazer a devolve com os cursores. Resposta que nem dá para ler (JSON inválido,
+cortado ou sem as listas) também fica fora da conta: o defeito é da resposta, não das notas, e contar daria
+por lida nota que ninguém leu; a repetição para no teto de gasto. Rodada só com recusas não grava síntese; o
+motivo fica em `dropped` no registro da rodada, e "O que mudou" mostra até 8 por projeto nos dois apps. Nota ilegível ocupa só o ID dela: a promoção usa o
+próximo sufixo. Quando a IA da Memória falha antes, o erro leva `memory_ai:` com `provider`, `cut` ou
+`refused`, e o app traduz (`dream_memory_ai_*`). `GET /api/dream/status` conta as
+pendentes fora da trava, uma vez por mudança do acervo, com teto de 2 s: `new_sessions` nulo é
+contagem ainda sem número, e `count_error` é a falha só daquele projeto, que faz os apps relerem e fica no
+diário, sem aviso na tela. Faltando a contagem de um
+projeto ligado, os apps releem em 3, 10 e depois a cada 30 s, só com a tela aberta. Configuração ou fuso ilegível
+faz o relógio tentar de novo em 30 min.
 
 ## Número de agente do WhatsApp pelo zap (20/12/2026)
 
@@ -8550,8 +8578,17 @@ o servidor confere novamente a autorização, o lote e as revisões. Uma troca d
 descarta a resposta em trânsito. O banco `vectors.sqlite3` de cada projeto é descartável.
 As referências em construção coexistem com as publicadas até a troca transacional.
 Se uma nota mudar durante uma chamada paga, só os vetores cujos textos continuam vigentes
-são aproveitados. Se o envio ficar sem recibo, novas tentativas automáticas ficam suspensas
-até nova autorização. As autorizações em `memory/semantic.json` usam a geração do arquivo
+são aproveitados. Lote sem resposta ou recusado é tentado de novo sozinho, por projeto, depois de
+5 min, 15 min, 1 h e então a cada 6 h; a contagem fica em `memory/unconfirmed-<sha>` e atravessa o
+reinício (a marca vazia da versão anterior, que suspendia para sempre, pode tentar já). Um lote custa
+menos de um centavo: a cobrança dobrada é aceitável, a suspensão permanente não. Lote recusado cai
+pela metade até a nota ruim ficar sozinha; recusada três vezes seguidas já sozinha (a recusa do lote
+maior não conta contra ela, e a contagem recomeça quando o texto sozinho no lote é outro), e só se o
+provedor aceitar um texto de sondagem, ela entra na tabela `skipped` do índice (nota, revisão e status
+HTTP) e volta a ser enviada quando for editada. O projeto só aparece como suspenso a partir da terceira
+falha seguida, e o resumo de todos nomeia em `failing` quem falha, sem contaminar o estado geral. Os apps
+só mostram esses nomes quando nenhum projeto está bem; com algum pronto, a falha fica no diário, porque a
+tentativa é automática. `indexing: true` diz que ainda há projeto no preparo mesmo com o geral pronto. As autorizações em `memory/semantic.json` usam a geração do arquivo
 principal, cujo formato anterior continua válido. Uma divergência bloqueia o envio.
 Só há reaproveitamento quando o perfil e o hash do texto coincidem. Um perfil diferente
 exige novo aceite. Trocar o modelo que resume não altera o modelo dos vetores.
@@ -8644,6 +8681,19 @@ invalidação e a publicação do Markdown deixa a releitura pendente. As relaç
 links Markdown padrão do OKF (`[Título](/<id>.md)`), preservando o destino ao trocar o título.
 Evidência declarada ainda requer conferência. A busca corrente exclui revisões inválidas,
 superadas e conflitantes.
+
+Nota que não pode ser lida (cabeçalho quebrado, acima de 128 KiB, atalho, `.md` solto) fica fora só
+ela: o índice guarda o id, o motivo e o carimbo do arquivo na tabela `unreadable`, o log avisa uma vez
+(`memory_note_unreadable`), `places` a devolve em `unreadable` e ela volta quando o arquivo mudar.
+Gravar por cima dela continua recusado; a revisão da conversa deixa de fora só a entrada dela, e o
+resumo, só a decisão dela.
+Exportar o projeto é recusado com o nome da nota (409 `memory_note_unreadable`); a nota publicada cujo
+arquivo sumiu sai na exportação com a versão do Git, e só recusa se essa também não puder ser lida.
+Na sincronização vale a versão publicada no Git, e a versão nova de outra máquina guarda o arquivo ruim
+como `<id>.md.unreadable-<hex>`: todas as notas do lote são conferidas antes de mover qualquer arquivo,
+e os arquivos voltam ao lugar se o lote não for gravado.
+Falha da pasta, do Git ou do índice segue parando o projeto. Camada que falha sai da abertura e da
+busca com `memory_layer_unavailable`, sem parar o projeto.
 
 Resumos são opcionais. O modo manual dispensa modelo. A captura automática considera sessões
 gerenciadas abertas após a escolha do destino. O lote leva o resumo atual e até 96 eventos

@@ -153,18 +153,20 @@ fn qualify_hit(hit: &mut Value, which: Layer) {
 }
 
 /// Acrescenta à busca do agente os acertos das camadas, depois dos do projeto e só no espaço que
-/// eles deixaram: a resposta inteira respeita o `limit`, como a busca do primeiro pedido.
+/// eles deixaram: a resposta inteira respeita o `limit`, como a busca do primeiro pedido. A camada
+/// que falha fica de fora, com aviso no log.
 pub(crate) fn append_search(root: &Path, query: &str, limit: usize, result: &mut Value) -> Result<(), Error> {
     let notes = result["notes"].as_array_mut().ok_or(Error::Unavailable)?;
     for note in notes.iter_mut() {
         note["layer"] = json!(Layer::Project.name());
     }
-    for (which, store) in layer::existing(root)? {
+    for (which, store) in layer::available(root) {
         let room = limit.saturating_sub(notes.len());
         if room == 0 {
             break;
         }
-        for hit in store.search_hits(query, room)? {
+        let hits = layer::or_left_out(which, store.path(), store.search_hits(query, room));
+        for hit in hits.unwrap_or_default() {
             let mut value = serde_json::to_value(hit).map_err(|_| Error::Unavailable)?;
             qualify_hit(&mut value, which);
             notes.push(value);
@@ -174,7 +176,7 @@ pub(crate) fn append_search(root: &Path, query: &str, limit: usize, result: &mut
 }
 
 /// Notas parecidas nas três camadas para o agente ligar à que acabou de gravar. A nota já está
-/// gravada: falha ao ler uma camada deixa a lista vazia, sem transformar a gravação em erro.
+/// gravada: falha ao ler o projeto deixa a lista vazia, e a de uma camada tira só ela.
 pub(super) fn attach_related(root: &Path, project: &Store, saved: Layer, result: &mut Value) {
     if related(root, project, saved, result).is_err() {
         result["related"] = json!([]);
@@ -201,8 +203,8 @@ fn related(root: &Path, project: &Store, saved: Layer, result: &mut Value) -> Re
         Ok(())
     };
     add(project, Layer::Project)?;
-    for (which, store) in layer::existing(root)? {
-        add(&store, which)?;
+    for (which, store) in layer::available(root) {
+        layer::or_left_out(which, store.path(), add(&store, which));
     }
     related.truncate(RELATED);
     result["related"] = Value::Array(related);

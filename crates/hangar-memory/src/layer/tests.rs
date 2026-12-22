@@ -85,6 +85,23 @@ fn project_labelled_pessoal_does_not_take_the_layer_folder() {
     assert!(!root.join("private/_pessoal/decisions/projeto.md").exists());
 }
 
+#[test]
+fn a_failing_layer_warns_again_only_when_its_reason_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let (root, other) = (temp.path().join("a"), temp.path().join("b"));
+    let down = Some(&Error::Unavailable);
+    assert!(reason_changed(Layer::Personal, &root, down));
+    assert!(!reason_changed(Layer::Personal, &root, down));
+    // Outra camada ou outra memória tem o próprio aviso.
+    assert!(reason_changed(Layer::Knowledge, &root, down));
+    assert!(reason_changed(Layer::Personal, &other, down));
+    assert!(reason_changed(Layer::Personal, &root, Some(&Error::Invalid)));
+    // Voltou a ler: a próxima falha é novidade.
+    assert_eq!(or_left_out(Layer::Personal, &root, Ok(1)), Some(1));
+    assert_eq!(or_left_out::<()>(Layer::Personal, &root, Err(Error::Invalid)), None);
+    assert!(!reason_changed(Layer::Personal, &root, Some(&Error::Invalid)));
+}
+
 fn touch(path: &Path) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, "").unwrap();

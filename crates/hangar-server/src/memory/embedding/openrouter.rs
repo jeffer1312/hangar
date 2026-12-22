@@ -15,7 +15,8 @@ static CLIENT: OnceLock<Result<reqwest::Client, Failure>> = OnceLock::new();
 pub(super) enum Failure {
     InvalidKey,
     Quota,
-    Rejected,
+    /// O pedido foi recusado pelo que levava; traz o status HTTP (0 = recusado aqui, antes de sair).
+    Rejected(u16),
     Unconfirmed,
     Unavailable,
 }
@@ -81,11 +82,14 @@ pub(super) async fn embed(
     if inputs.is_empty()
         || inputs.len() > 32
         || inputs.iter().map(|s| s.len()).sum::<usize>() > 96 * 1024
-        || inputs
-            .iter()
-            .any(|s| s.trim().is_empty() || s.contains(key))
     {
         return Err(Failure::Unavailable);
+    }
+    if inputs
+        .iter()
+        .any(|s| s.trim().is_empty() || s.contains(key))
+    {
+        return Err(rejected("local_check", 0, inputs.len()));
     }
     let client = CLIENT
         .get_or_init(|| {
@@ -145,28 +149,38 @@ pub(super) async fn embed(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|_| rejected("chunk_read", inputs.len()))?
+        .map_err(|_| {
+            // A conexão caiu no meio da resposta: os textos não têm culpa.
+            tracing::warn!(
+                failure = ?Failure::Unconfirmed,
+                reason = "chunk_read",
+                inputs = inputs.len(),
+                "resposta de embeddings do OpenRouter interrompida"
+            );
+            Failure::Unconfirmed
+        })?
     {
         if bytes.len() + chunk.len() > inputs.len() * DIMENSIONS * 32 + 8192 {
-            return Err(rejected("body_too_large", inputs.len()));
+            return Err(rejected("body_too_large", code, inputs.len()));
         }
         bytes.extend_from_slice(&chunk);
     }
     let count = inputs.len();
     tokio::task::spawn_blocking(move || decode(&bytes, count))
         .await
-        .map_err(|_| rejected("decode_join", count))?
-        .map_err(|reason| rejected(reason, count))
+        .map_err(|_| rejected("decode_join", code, count))?
+        .map_err(|reason| rejected(reason, code, count))
 }
 
-fn rejected(reason: &'static str, inputs: usize) -> Failure {
+fn rejected(reason: &'static str, status: u16, inputs: usize) -> Failure {
+    let failure = Failure::Rejected(status);
     tracing::warn!(
-        failure = ?Failure::Rejected,
+        failure = ?failure,
         reason,
         inputs,
-        "resposta de embeddings do OpenRouter rejeitada"
+        "pedido ou resposta de embeddings do OpenRouter rejeitados"
     );
-    Failure::Rejected
+    failure
 }
 
 fn status(code: u16) -> Result<(), Failure> {
@@ -174,6 +188,7 @@ fn status(code: u16) -> Result<(), Failure> {
         200 => Ok(()),
         401 | 403 => Err(Failure::InvalidKey),
         402 | 429 => Err(Failure::Quota),
+        400 | 413 | 422 => Err(Failure::Rejected(code)),
         _ => Err(Failure::Unavailable),
     }
 }
@@ -244,6 +259,7 @@ mod tests {
         assert_eq!(status(401), Err(Failure::InvalidKey));
         assert_eq!(status(429), Err(Failure::Quota));
         assert_eq!(status(503), Err(Failure::Unavailable));
+        assert_eq!(status(400), Err(Failure::Rejected(400)));
     }
 
     #[test]

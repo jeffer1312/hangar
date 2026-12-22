@@ -44,14 +44,24 @@ fn team_line(orgs: &[super::api::TeamOrg]) -> String {
     }
 }
 
-/// Um lugar da lista: nome, a linha de baixo e a quantidade (ou o selo dos rascunhos) à direita.
-fn place_row(id: SharedString, name: String, sub: Option<(String, bool)>, right: AnyElement, current: bool) -> Stateful<Div> {
+/// "1 nota não pôde ser lida: notes/x"; `None` sem nenhuma.
+fn unreadable_line(notes: &[super::api::Unreadable]) -> Option<String> {
+    if notes.is_empty() { return None; }
+    let mut names = notes.iter().take(3).map(|note| note.id.as_str()).collect::<Vec<_>>().join(", ");
+    if notes.len() > 3 { names.push('…'); }
+    let n = notes.len().to_string();
+    let key = if notes.len() == 1 { "memory_unreadable_one" } else { "memory_unreadable_many" };
+    Some(crate::i18n::tr_shared(key, &[("n", &n), ("notes", &names)]))
+}
+
+/// Um lugar da lista: nome, as linhas de baixo e a quantidade (ou o selo dos rascunhos) à direita.
+fn place_row(id: SharedString, name: String, sub: impl IntoIterator<Item = (String, bool)>, right: AnyElement, current: bool) -> Stateful<Div> {
     div().id(id).w_full().flex().items_center().gap(px(10.)).px(px(10.)).py(px(7.)).rounded(px(9.)).cursor_pointer()
         .text_color(if current { theme::text() } else { theme::body_text() })
         .map(|el| if current { el.bg(s3()) } else { el.hover(|s| s.bg(s2())) })
         .child(div().flex_1().min_w_0().flex().flex_col()
             .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).line_height(relative(1.25)).truncate().child(name))
-            .children(sub.map(|(text, path)| div().mt(px(1.)).text_size(px(if path { 10.5 } else { 11. })).line_height(relative(1.35))
+            .children(sub.into_iter().map(|(text, path)| div().mt(px(1.)).text_size(px(if path { 10.5 } else { 11. })).line_height(relative(1.35))
                 .text_color(theme::faint()).truncate().when(path, |el| el.font_family(theme::MONO)).child(text))))
         .child(right)
 }
@@ -90,7 +100,9 @@ impl Hangar {
             for project in shown {
                 let key = PlaceKey::Project(project.id.clone());
                 let on = current.as_ref() == Some(&key);
-                let sub = project.path.as_deref().map(|p| (home_short(p), true));
+                // O caminho fica: é ele que separa dois projetos de mesmo nome.
+                let sub = [project.path.as_deref().map(|p| (home_short(p), true)), unreadable_line(&project.unreadable).map(|line| (line, false))]
+                    .into_iter().flatten();
                 list = list.child(place_row(SharedString::from(format!("memory-place-{}", project.id)), project.label.clone(), sub,
                     count_label(project.count), on).on_click(pick(key)));
             }
@@ -108,9 +120,11 @@ impl Hangar {
                 (PlaceKey::Personal, "pessoal", "memory_page_place_personal", "memory_page_place_personal_sub"),
                 (PlaceKey::Knowledge, "conhecimento", "memory_page_place_knowledge", "memory_page_place_knowledge_sub"),
             ] {
-                let count = places.layers.iter().find(|l| l.id == id).map_or(0, |l| l.count);
+                let layer = places.layers.iter().find(|l| l.id == id);
+                let count = layer.map_or(0, |l| l.count);
+                let sub = layer.and_then(|l| unreadable_line(&l.unreadable)).unwrap_or_else(|| tr(sub));
                 let on = current.as_ref() == Some(&key);
-                list = list.child(place_row(SharedString::from(format!("memory-place-{id}")), tr(name), Some((tr(sub), false)), count_label(count), on)
+                list = list.child(place_row(SharedString::from(format!("memory-place-{id}")), tr(name), Some((sub, false)), count_label(count), on)
                     .on_click(pick(key)));
             }
             if places.team_supported {
@@ -155,11 +169,20 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{home_short, visible_projects};
-    use super::super::api::Project;
+    use super::{home_short, unreadable_line, visible_projects};
+    use super::super::api::{Project, Unreadable};
 
     fn project(label: &str) -> Project {
-        Project { id: label.into(), label: label.into(), path: None, dir: String::new(), count: 0 }
+        Project { id: label.into(), label: label.into(), path: None, dir: String::new(), count: 0, unreadable: Vec::new() }
+    }
+
+    #[test]
+    fn unreadable_notes_are_named_up_to_three() {
+        let line = |ids: &[&str]| unreadable_line(&ids.iter().map(|id| Unreadable { id: (*id).into() }).collect::<Vec<_>>());
+        assert_eq!(line(&[]), None);
+        assert!(line(&["notes/x"]).is_some_and(|text| text.contains("notes/x")));
+        let many = line(&["a", "b", "c", "d"]).unwrap();
+        assert!(many.contains('4') && many.contains("a, b, c…") && !many.contains("{n"), "{many}");
     }
 
     #[test]
