@@ -37,15 +37,21 @@ async fn pr_of(row: &SessionRow) -> Result<Option<NightPr>, Failure> {
 
 async fn snapshot(night: &Night, key: String, row: SessionRow, noted: bool, known: Option<asks::Ask>) -> Finish {
     let asked = asks::open(&row);
+    // O pedido declarado que a linha não mostra como pergunta: a sessão ainda trabalha, tem outra pergunta aberta ou responde a um pai.
+    let declared = row.owner_ask.as_ref().map(|ask| OpenAsk { id: asks::declared_id(ask), what: "question".to_owned(), detail: asks::cut(&ask.reason), since: ask.at })
+        .filter(|open| !known.as_ref().is_some_and(|ask| ask.answered && ask.id == open.id));
     let mut outcome = outcome(&row, night.started_at, asked.is_some());
     if matches!(outcome, Outcome::Finished(_)) && let Some(line) = asks::last_reply(&row).await.ok().flatten().as_deref().and_then(headline) {
         outcome = Outcome::Finished(line);
     }
     let known = known.filter(|ask| asked.as_ref().is_some_and(|(id, _)| ask.id == *id));
     let open = match asked.filter(|_| !known.as_ref().is_some_and(|ask| ask.answered)) {
-        Some((id, what)) => Some(OpenAsk { id, what: what.key().to_owned(), detail: asks::detail(&row, &what).await,
-            since: known.map_or(night.ends_at, |ask| ask.since) }),
-        None => None,
+        Some((id, what)) => {
+            let mut detail = asks::detail(&row, &what).await;
+            if let Some(other) = declared.filter(|open| open.id != id) { detail = format!("{detail} · {}", other.detail); }
+            Some(OpenAsk { id, what: what.key().to_owned(), detail, since: known.map_or(night.ends_at, |ask| ask.since) })
+        }
+        None => declared,
     };
     let found = if noted || matches!(outcome, Outcome::Finished(_)) { pr_of(&row).await } else { Ok(None) };
     if let Err(error) = &found {
@@ -120,6 +126,16 @@ mod tests {
         }
         let line = |at| vec![("permission".to_owned(), "Rodar?".to_owned(), at)];
         assert_eq!(found, [line(100.0), line(40.0), Vec::new()]);
+    }
+
+    #[tokio::test]
+    async fn an_ask_declared_by_a_working_session_reaches_the_report() {
+        let night = Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 100.0, notify: false, sessions: Default::default() };
+        let row: SessionRow = serde_json::from_value(json!({"name": "a", "state": "working", "owner_ask": {"reason": "Aprova as telas?", "at": 40.0}})).unwrap();
+        let session = snapshot(&night, "k".into(), row, false, None).await;
+        let report = hangar_night::build(&night, &[], &[session], night.ends_at);
+        assert_eq!(report.waiting.iter().map(|w| (w.detail.as_str(), w.at)).collect::<Vec<_>>(), [("Aprova as telas?", 40.0)]);
+        assert_eq!(report.working, ["a"]);
     }
 
     #[test]

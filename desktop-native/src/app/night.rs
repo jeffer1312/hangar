@@ -366,7 +366,8 @@ impl Hangar {
 
     /// Com a sessão no modo, o aviso dela espera o relatório: o dono está dormindo.
     pub(super) fn night_quiet(&self, server: &str, name: &str) -> bool {
-        self.night.was_on && self.night.machine(server).is_some_and(Machine::on) && !self.night.excludes(server, name)
+        let included = |machine: &Machine| machine.on() && machine.sessions().iter().any(|session| session.name == name && session.included);
+        self.night.was_on && self.night.machine(server).is_some_and(included)
     }
 
     /// O clique na lua: o relatório que ninguém viu vem antes do popover.
