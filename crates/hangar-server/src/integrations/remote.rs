@@ -242,26 +242,75 @@ struct Seen {
     integrations: Vec<Value>,
 }
 
+type Cache = BTreeMap<String, Entry<Seen>>;
+
 fn cache_path(hangar_dir: &Path) -> PathBuf {
     hangar_dir.join("integrations").join("remote-cache.json")
 }
 
 /// A volta da frota já viu `server_id` responder por um apelido do `peers.json` daqui.
 pub(super) fn seen_here(hangar_dir: &Path, server_id: &str) -> bool {
-    read_json::<BTreeMap<String, Seen>>(&cache_path(hangar_dir)).is_ok_and(|cache| cache.contains_key(server_id))
+    read_json::<Cache>(&cache_path(hangar_dir)).is_ok_and(|cache| cache.contains_key(server_id))
 }
 
 fn hidden_path(hangar_dir: &Path) -> PathBuf {
     hangar_dir.join("integrations").join("remote-hidden.json")
 }
 
-/// Arquivo ausente vale vazio; ilegível volta `Err`, para quem grava não apagar por cima o que não leu.
-pub(super) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T, ()> {
-    let Ok(raw) = hangar_core::fs::read_replaced(path) else {
-        return Ok(T::default());
+/// Entrada de um arquivo daqui. A que não se lê (de uma versão mais nova, editada à mão) sai sozinha e fica crua,
+/// para voltar ao arquivo como estava.
+#[derive(Clone, Debug)]
+pub(super) enum Entry<T> {
+    Read(T),
+    Unread { raw: Value, reason: String },
+}
+
+impl<T> Entry<T> {
+    pub(super) fn read(&self) -> Option<&T> {
+        match self {
+            Self::Read(value) => Some(value),
+            Self::Unread { .. } => None,
+        }
+    }
+}
+
+impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Entry<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = Value::deserialize(deserializer)?;
+        let reason = match serde_json::from_value(raw.clone()) {
+            Ok(value) => return Ok(Self::Read(value)),
+            Err(error) => error.to_string(),
+        };
+        if crate::warn_limit::allow(Some(&reason), "integrations_remote_entry_unreadable") {
+            let id = raw.get("id").and_then(Value::as_str);
+            tracing::warn!(code = "integrations_remote_entry_unreadable", id, error = %reason, "entrada ilegível fica de fora e intacta no arquivo");
+        }
+        Ok(Self::Unread { raw, reason })
+    }
+}
+
+impl<T: Serialize> Serialize for Entry<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Read(value) => value.serialize(serializer),
+            Self::Unread { raw, .. } => raw.serialize(serializer),
+        }
+    }
+}
+
+/// Só arquivo ausente vale vazio; o que não se leu volta com o motivo, para quem grava não apagar por cima.
+pub(super) fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> std::io::Result<T> {
+    let read = match hangar_core::fs::read_replaced(path) {
+        Ok(raw) => serde_json::from_slice(&raw).map_err(std::io::Error::from),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(error) => Err(error),
     };
-    serde_json::from_slice(&raw).map_err(|error| {
-        tracing::warn!(code = "integrations_remote_file_unreadable", path = %path.display(), %error, "arquivo ilegível; fica como está até ser corrigido");
+    read.map_err(|error| {
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        if crate::warn_limit::allow(Some(&file), "integrations_remote_file_unreadable") {
+            tracing::warn!(code = "integrations_remote_file_unreadable", path = %path.display(), %error, "arquivo ilegível; fica como está até ser corrigido");
+        }
+        std::io::Error::other(format!("não leu {file}: {error}"))
     })
 }
 
@@ -300,7 +349,7 @@ pub(crate) fn record(hangar_dir: &Path, machines: &[FleetMachine], fetched: Shar
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let path = cache_path(hangar_dir);
     let _guard = DISK.lock().unwrap_or_else(PoisonError::into_inner);
-    let Ok(mut cache) = read_json::<BTreeMap<String, Seen>>(&path) else {
+    let Ok(mut cache) = read_json::<Cache>(&path) else {
         return;
     };
     for (key, result) in fetched {
@@ -315,7 +364,7 @@ pub(crate) fn record(hangar_dir: &Path, machines: &[FleetMachine], fetched: Shar
                 continue;
             }
         };
-        cache.insert(server_id, seen);
+        cache.insert(server_id, Entry::Read(seen));
     }
     if let Err(error) = write_json(&path, &cache) {
         tracing::warn!(code = "integrations_remote_cache_write_failed", %error, "não gravou a lista das outras máquinas");
@@ -341,7 +390,7 @@ pub(crate) struct RemoteMachine {
 /// mesmo login aparecem uma vez só: a ligada, e no empate a de menor `server_id`.
 pub(crate) async fn machines(st: &AppState) -> Vec<RemoteMachine> {
     let others = super::sync::others(st).await;
-    let cache: BTreeMap<String, Seen> = read_json(&cache_path(&st.hangar_dir)).unwrap_or_default();
+    let cache: Cache = read_json(&cache_path(&st.hangar_dir)).unwrap_or_default();
     let here: BTreeSet<String> =
         st.integrations.registry.list().unwrap_or_default().into_iter().filter_map(|config| config.login_group).collect();
     let copied_here = |item: &Value| item["login_group"].as_str().is_some_and(|group| here.contains(group));
@@ -349,7 +398,7 @@ pub(crate) async fn machines(st: &AppState) -> Vec<RemoteMachine> {
         .into_iter()
         .filter_map(|m| {
             let server_id = m.server_id?;
-            let seen = cache.get(&server_id).cloned().unwrap_or_default();
+            let seen = cache.get(&server_id).and_then(Entry::read).cloned().unwrap_or_default();
             Some(RemoteMachine {
                 server_id,
                 name: m.id,
@@ -382,7 +431,13 @@ pub(crate) async fn machines(st: &AppState) -> Vec<RemoteMachine> {
 #[derive(Default, Deserialize, Serialize)]
 struct Hidden {
     #[serde(default)]
-    remote_hidden: BTreeSet<String>,
+    remote_hidden: Vec<Entry<String>>,
+}
+
+impl Hidden {
+    fn keys(&self) -> BTreeSet<String> {
+        self.remote_hidden.iter().filter_map(Entry::read).cloned().collect()
+    }
 }
 
 fn hidden_key(id: &str, server_id: &str) -> String {
@@ -390,14 +445,21 @@ fn hidden_key(id: &str, server_id: &str) -> String {
 }
 
 /// C3b: `<id>@<server_id>` que esta máquina usa daqui mesmo, escondidas da lista do MCP e da linha dos agentes.
-pub(crate) fn hidden(hangar_dir: &Path) -> BTreeSet<String> {
-    read_json::<Hidden>(&hidden_path(hangar_dir)).unwrap_or_default().remote_hidden
+/// `Err` = não se sabe quais: quem chama não libera nenhuma.
+fn hidden(hangar_dir: &Path) -> Result<BTreeSet<String>, String> {
+    read_json::<Hidden>(&hidden_path(hangar_dir)).map(|file| file.keys()).map_err(|error| hidden_unreadable(&error))
+}
+
+fn hidden_unreadable(error: &std::io::Error) -> String {
+    format!(
+        "integration_hidden_unreadable: não deu para ler quais integrações de outras máquinas estão com \"Usar daqui\" desligado ({error}); nenhuma delas é usada até o arquivo ser corrigido"
+    )
 }
 
 /// C3b na chamada: com "Usar daqui" desligado, a integração de `machine` (apelido) não é chamada daqui. Máquina que
 /// a frota ainda não identificou passa: a dona confere o resto.
 pub(crate) async fn ensure_usable_here(st: &AppState, id: &str, machine: &str) -> Result<(), String> {
-    let hidden = hidden(&st.hangar_dir);
+    let hidden = hidden(&st.hangar_dir)?;
     if hidden.is_empty() {
         return Ok(());
     }
@@ -422,28 +484,28 @@ pub(crate) fn set_hidden(hangar_dir: &Path, key: &str, hide: bool) -> Option<std
         return None;
     }
     let _guard = DISK.lock().unwrap_or_else(PoisonError::into_inner);
-    let Ok(Hidden { remote_hidden: mut set }) = read_json::<Hidden>(&hidden_path(hangar_dir)) else {
-        return Some(Err(std::io::Error::other("remote-hidden.json ilegível")));
+    let mut file = match read_json::<Hidden>(&hidden_path(hangar_dir)) {
+        Ok(file) => file,
+        Err(error) => return Some(Err(error)),
     };
+    file.remote_hidden.retain(|entry| entry.read().is_none_or(|saved| saved != key));
     if hide {
-        set.insert(key.to_owned());
-    } else {
-        set.remove(key);
+        file.remote_hidden.push(Entry::Read(key.to_owned()));
     }
-    let file = Hidden { remote_hidden: set };
-    Some(write_json(&hidden_path(hangar_dir), &file).map(|()| file.remote_hidden))
+    Some(write_json(&hidden_path(hangar_dir), &file).map(|()| file.keys()))
 }
 
-/// C7: as outras máquinas para os apps, cada integração com `hidden_here`.
+/// C7: as outras máquinas para os apps, cada integração com `hidden_here`. Sem ler as escondidas, todas vêm como
+/// desligadas, que é o que vale nas chamadas; ligar uma na tela responde o motivo.
 pub(crate) async fn view(st: &AppState) -> Value {
-    let hidden = hidden(&st.hangar_dir);
+    let hidden = hidden(&st.hangar_dir).ok();
     let machines = machines(st).await.into_iter().map(|m| {
         let integrations: Vec<Value> = m
             .integrations
             .into_iter()
             .map(|mut item| {
                 let key = hidden_key(item["id"].as_str().unwrap_or_default(), &m.server_id);
-                item["hidden_here"] = json!(hidden.contains(&key));
+                item["hidden_here"] = json!(hidden.as_ref().is_none_or(|hidden| hidden.contains(&key)));
                 item
             })
             .collect();
@@ -460,9 +522,12 @@ pub(crate) async fn view(st: &AppState) -> Value {
 }
 
 /// As remotas que o agente vê (`<id>@<apelido>`): sem as escondidas aqui e sem as desligadas na dona. Dona fora
-/// do ar aparece como `offline`.
+/// do ar aparece como `offline`; sem ler as escondidas, todas aparecem com erro e o motivo.
 pub(crate) async fn agent_entries(st: &AppState) -> Vec<Value> {
-    let hidden = hidden(&st.hangar_dir);
+    let (hidden, unread) = match hidden(&st.hangar_dir) {
+        Ok(hidden) => (hidden, None),
+        Err(reason) => (BTreeSet::new(), Some(reason)),
+    };
     let mut out = Vec::new();
     for machine in machines(st).await {
         for item in machine.integrations {
@@ -470,8 +535,12 @@ pub(crate) async fn agent_entries(st: &AppState) -> Vec<Value> {
             if hidden.contains(&hidden_key(id, &machine.server_id)) || item["status"] == "disabled" {
                 continue;
             }
-            let status = if machine.online { item["status"].clone() } else { json!("offline") };
-            out.push(json!({
+            let status = match (&unread, machine.online) {
+                (Some(_), _) => json!("error"),
+                (None, true) => item["status"].clone(),
+                (None, false) => json!("offline"),
+            };
+            let mut entry = json!({
                 "id": format!("{id}@{}", agent_alias(&machine.name)),
                 "name": item["name"],
                 "status": status,
@@ -479,7 +548,11 @@ pub(crate) async fn agent_entries(st: &AppState) -> Vec<Value> {
                 "where": machine.name,
                 "project_bound": item["project_bound"].as_bool().unwrap_or(false),
                 "projects": item["projects"],
-            }));
+            });
+            if let Some(reason) = &unread {
+                entry["last_error"] = json!(reason);
+            }
+            out.push(entry);
         }
     }
     out
@@ -516,6 +589,50 @@ mod tests {
         assert_eq!(split_remote("gmail"), None);
         assert_eq!(split_remote("@notebook"), None);
         assert_eq!(split_remote("gmail@"), None);
+    }
+
+    #[test]
+    fn only_a_missing_file_counts_as_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = hidden_path(dir.path());
+        assert!(hidden(dir.path()).unwrap().is_empty());
+        // Uma pasta no lugar do arquivo: existe e não se lê.
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(hidden(dir.path()).unwrap_err().starts_with("integration_hidden_unreadable"));
+        assert!(set_hidden(dir.path(), "gmail@dona", true).unwrap().is_err());
+
+        std::fs::remove_dir(&path).unwrap();
+        assert_eq!(set_hidden(dir.path(), "gmail@dona", true).unwrap().unwrap(), BTreeSet::from(["gmail@dona".to_owned()]));
+        std::fs::write(&path, "{torto").unwrap();
+        assert!(set_hidden(dir.path(), "docs@dona", true).unwrap().is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{torto");
+    }
+
+    #[test]
+    fn an_unreadable_hidden_entry_stays_in_the_file_and_the_others_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = hidden_path(dir.path());
+        let odd = json!({"key": "docs@dona", "until": 12});
+        write_json(&path, &json!({"remote_hidden": [odd, "gmail@dona"]})).unwrap();
+
+        assert_eq!(hidden(dir.path()).unwrap(), BTreeSet::from(["gmail@dona".to_owned()]));
+        set_hidden(dir.path(), "gmail@dona", false).unwrap().unwrap();
+        set_hidden(dir.path(), "mail@dona", true).unwrap().unwrap();
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["remote_hidden"], json!([odd, "mail@dona"]));
+    }
+
+    #[test]
+    fn an_unreadable_machine_in_the_cache_survives_the_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = cache_path(dir.path());
+        let odd = json!({"integrations": "formato novo"});
+        write_json(&path, &json!({"nova": odd, "dona": {"last_seen": "2026-01-01T00:00:00Z", "integrations": [{"id": "gmail"}]}})).unwrap();
+
+        record(dir.path(), &[], Vec::new());
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!((&saved["nova"], &saved["dona"]["integrations"][0]["id"]), (&odd, &json!("gmail")));
+        assert!(seen_here(dir.path(), "nova") && seen_here(dir.path(), "dona"));
     }
 
     #[test]

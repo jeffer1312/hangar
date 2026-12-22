@@ -3416,6 +3416,8 @@ export interface Motor {
   // Só em motor do CLIProxyAPI local: as contas ChatGPT do proxy, ou o motivo de não as ter lido.
   cliproxy_accounts?: CliProxyAccount[];
   cliproxy_error?: string;
+  // Contas do proxy que ficaram de fora e o motivo; o motor segue com as outras.
+  cliproxy_warning?: string;
   cliproxy_binding?: string;
   cliproxy_bound_account?: CliProxyAccount;
   cliproxy_binding_error?: string;

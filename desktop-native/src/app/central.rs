@@ -1821,7 +1821,7 @@ impl Hangar {
         let hero = self.render_central_hero(avail_w, tunnel_look, state_text, online_count, machines.len(), voice_live, app_look.central_motion_paused, composer, cx);
         let profile_bar = bento_supported.then(|| self.render_central_profile_bar(grid_cols, cx));
         let legacy_error = (!bento_supported)
-            .then(|| self.central.profile_action_error.clone())
+            .then(|| self.central_notice())
             .flatten()
             .map(|msg| div().text_xs().text_color(theme::warning()).child(msg));
         let v39_supported = self.central_v39_supported(cx);
@@ -2241,6 +2241,11 @@ impl Hangar {
             .into_any_element()
     }
 
+    /// O aviso da configuração da Central. A que o servidor não leu explica também a gravação recusada.
+    fn central_notice(&self) -> Option<String> {
+        self.central.remote_last_ok.as_ref().and_then(config_unread_text).or_else(|| self.central.profile_action_error.clone())
+    }
+
     fn render_central_profile_bar(&self, effective_cols: usize, cx: &mut Context<Self>) -> AnyElement {
         let profiles = self.current_profiles();
         let active_id = self.current_active_profile_id();
@@ -2400,7 +2405,7 @@ impl Hangar {
                     .on_click(cx.listener(|this, _, _, cx| this.reset_central_layout(cx))),
             );
 
-        let err = self.central.profile_action_error.clone();
+        let err = self.central_notice();
         hud_card(None, false)
             .px(px(12.))
             .py(px(8.))
@@ -4310,6 +4315,10 @@ impl Hangar {
     }
 }
 
+fn config_unread_text(resp: &CentralWidgetsResponse) -> Option<String> {
+    resp.config_error.as_ref().map(|reason| tr("central_config_unread").replace("{reason}", reason))
+}
+
 fn apply_config_reply_to_response(resp: &mut CentralWidgetsResponse, cfg: &CentralConfigReply) {
     resp.k8s_selected = cfg.k8s_selected.clone();
     resp.trending_since = cfg.trending_since.clone();
@@ -4721,11 +4730,18 @@ fn render_quota_account_row(acc: &CentralAccountQuota, is_best: bool) -> Div {
 mod tests {
     use super::{
         CentralConfigPatch, DEFAULT_WIDGET_ORDER, WeekUsage, central_widgets_from_hidden,
-        merge_field_patch, merge_widget_order, order_change_fits,
+        config_unread_text, merge_field_patch, merge_widget_order, order_change_fits,
     };
     use hangar_api::central::WidgetSpan;
     use serde_json::json;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn unread_config_says_why_and_older_servers_say_nothing() {
+        let read = |body| config_unread_text(&serde_json::from_value(body).unwrap());
+        assert!(read(json!({"config_error": "central.json: linha 3"})).is_some_and(|text| text.contains("central.json: linha 3")));
+        assert_eq!(read(json!({})), None);
+    }
 
     #[test]
     fn central_widgets_from_hidden_reflects_profile_visibility() {

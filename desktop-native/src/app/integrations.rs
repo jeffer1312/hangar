@@ -147,6 +147,8 @@ pub(super) enum Transport {
     },
     /// Servido no próprio processo do Hangar (o Slack pelo app do Hangar).
     Builtin { service: String },
+    /// Entrada do catálogo que o servidor não leu; o motivo vem em `last_error` e só dá para remover.
+    Unreadable,
     /// Tipo de um servidor mais novo: a integração aparece pedindo atualização, sem derrubar a lista.
     #[serde(other)]
     Unknown,
@@ -259,9 +261,9 @@ pub(super) struct IntegrationItem {
 }
 
 impl IntegrationItem {
-    /// Transporte ou login de um servidor mais novo: o card pede atualização e não abre edição.
+    /// Transporte ou login de um servidor mais novo, ou entrada que ele não leu: não abre edição.
     fn is_unknown(&self) -> bool {
-        matches!(self.transport, Transport::Unknown) || matches!(self.auth, AuthConfig::Unknown)
+        matches!(self.transport, Transport::Unknown | Transport::Unreadable) || matches!(self.auth, AuthConfig::Unknown)
     }
 
     /// Token pessoal ainda não salvo: o caminho é a edição, que tipo desconhecido não abre.
@@ -292,6 +294,7 @@ impl IntegrationItem {
     /// O que identifica a conta na tela: a conta conectada, o endereço ou o comando.
     fn account_line(&self) -> String {
         match &self.transport {
+            Transport::Unreadable => tr_shared("integrations_unreadable", &[]),
             _ if self.is_unknown() => tr_shared("integrations_unknown_kind", &[]),
             Transport::RemoteHttp { url, .. } => self.account_label.clone().unwrap_or_else(|| url.clone()),
             Transport::LocalStdio { command, .. } => command.join(" "),
@@ -306,7 +309,7 @@ impl IntegrationItem {
     /// nativo ou no MCP remoto do preset.
     fn is_oauth(&self) -> bool {
         match self.auth {
-            _ if matches!(self.transport, Transport::Unknown) => false,
+            _ if matches!(self.transport, Transport::Unknown | Transport::Unreadable) => false,
             AuthConfig::OAuthHangarApp => true,
             AuthConfig::OAuthDcr | AuthConfig::OAuthManualClient { .. } => {
                 matches!(self.transport, Transport::RemoteHttp { .. })
@@ -1787,7 +1790,7 @@ impl InitialFormValues {
                             )
                         }
                         // Conexão que vem do preset: a edição não mostra nem manda transporte.
-                        Transport::Builtin { .. } | Transport::Unknown => (
+                        Transport::Builtin { .. } | Transport::Unreadable | Transport::Unknown => (
                             TransportKind::RemoteHttp,
                             String::new(),
                             Vec::new(),
@@ -3450,9 +3453,9 @@ fn link_button(id: impl Into<ElementId>, cx: &App) -> Button {
     )
 }
 
-/// Sem login ainda, ou desligada, não há ferramentas a listar.
+/// Sem login ainda, desligada ou ilegível, não há ferramentas a listar.
 fn tools_listable(item: &IntegrationItem) -> bool {
-    !matches!(item.status, IntegrationStatus::AuthRequired | IntegrationStatus::Disabled)
+    !matches!(item.status, IntegrationStatus::AuthRequired | IntegrationStatus::Disabled) && item.transport != Transport::Unreadable
 }
 
 /// Conexão que vem do preset (app do Hangar, nativo ou MCP remoto; o servidor não aceita o serviço nativo sem ele): a
@@ -4708,6 +4711,21 @@ mod tests {
         .expect("lista com bearer conhecida e desconhecida");
         assert!(list.integrations[0].offers_token());
         assert!(!list.integrations[1].offers_token(), "tipo desconhecido não abre a edição do token");
+    }
+
+    #[test]
+    fn an_entry_the_server_could_not_read_keeps_its_reason_and_offers_no_repair() {
+        let list: IntegrationsListResponse = serde_json::from_value(json!({ "integrations": [
+            { "id": "quebrada", "name": "Quebrada", "enabled": true, "transport": { "kind": "unreadable" }, "auth": { "kind": "none" },
+              "policy": "read_only", "account_label": null, "share": { "mode": "none", "machines": [] },
+              "status": "error", "last_error": "falta o campo url" }
+        ]}))
+        .expect("lista com entrada ilegível");
+        let item = &list.integrations[0];
+        assert_eq!((item.transport.clone(), item.last_error.as_deref()), (Transport::Unreadable, Some("falta o campo url")));
+        assert!(item.is_unknown() && item.needs_attention());
+        assert!(!item.is_oauth() && !item.offers_token() && !item.fixed_by_token());
+        assert_ne!(item.account_line(), tr_shared("integrations_unknown_kind", &[]), "atualizar o app não resolve");
     }
 
     #[test]

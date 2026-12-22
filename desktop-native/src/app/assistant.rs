@@ -396,8 +396,15 @@ impl Sent {
     }
 }
 
+/// Mensagem a mensagem: a que esta versão não lê fica no lugar dela, com o texto que der e o aviso, e as outras seguem.
 fn parse_messages(value: &Value) -> Result<Vec<Message>, String> {
-    Vec::<Message>::deserialize(&value["messages"]).map_err(|_| tr("invalid_response"))
+    let list = value["messages"].as_array().ok_or_else(|| tr("invalid_response"))?;
+    list.iter().enumerate().map(|(n, raw)| Message::deserialize(raw).or_else(|_| {
+        let id = raw["id"].as_str().map_or_else(|| format!("unreadable-{n}"), str::to_owned);
+        let text: Vec<String> = raw["text"].as_str().filter(|t| !t.trim().is_empty()).map(str::to_owned).into_iter().chain([tr("assistant_message_unreadable")]).collect();
+        serde_json::from_value(json!({"id": id, "at": raw["at"].as_str().unwrap_or_default(), "kind": "system", "text": text.join("\n\n")}))
+            .map_err(|_| tr("invalid_response"))
+    })).collect()
 }
 
 /// A hora da mensagem como a das sessões (`stamp`): "14:03" hoje, com o dia antes em outro dia.
@@ -2373,6 +2380,21 @@ mod tests {
         assert_eq!(ids(&list), ["a", "b", "y", "x"]);
         assert!(!append_after(&mut list, "gone", vec![msg("z", MessageKind::Quiet)]), "cursor fora da lista: relê inteira");
         assert_eq!(ids(&list), ["a", "b", "y", "x"]);
+    }
+
+    #[test]
+    fn a_message_of_another_version_stays_in_its_place_with_a_notice() {
+        let list = super::parse_messages(&json!({"messages": [
+            {"id": "a", "at": "2026-12-15T14:00:00Z", "kind": "owner", "text": "oi"},
+            {"id": "b", "at": "2026-12-15T14:01:00Z", "kind": "poll", "text": "Qual dia?"},
+            {"id": "c", "at": "2026-12-15T14:02:00Z", "kind": "assistant", "text": "x", "card": {"id": "k", "kind": "futuro", "state": "open"}},
+            {"id": "d", "at": "2026-12-15T14:03:00Z", "kind": "assistant", "text": "pronto"},
+        ]})).unwrap();
+        assert_eq!(ids(&list), ["a", "b", "c", "d"], "o cursor e a ordem não mudam");
+        assert!(list[1].kind == MessageKind::System && list[1].text.starts_with("Qual dia?") && list[1].text.contains(&tr("assistant_message_unreadable")));
+        assert!(list[2].card.is_none() && list[2].kind == MessageKind::System);
+        assert_eq!(list[3].text, "pronto");
+        assert!(super::parse_messages(&json!({"detail": "x"})).is_err());
     }
 
     #[test]

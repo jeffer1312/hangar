@@ -1378,6 +1378,29 @@ describe('CreateSessionSheet — motor GPT do CLIProxyAPI local', () => {
     }
   });
 
+  it('conta do proxy que não se leu vira aviso e não trava o create', async () => {
+    vi.mocked(api.listClaudeConfigs).mockRejectedValue(new Error('fora do ar'));
+    vi.mocked(api.getEngines).mockResolvedValue({ motores: { gpt: { ...motor, cliproxy_warning: 'credential-unread' } },
+      arquivo_corrompido: false, arquivo_caminho: '' });
+    vi.mocked(api.modelOptions).mockImplementation(async (_p, engine) => engine
+      ? { kind: 'engine', reduced: false, models: [{ id: 'gpt-5.5' }] }
+      : { kind: 'claude', reduced: true, models: [{ id: 'opus' }] });
+    const { comp } = montar();
+    try {
+      await flush();
+      await escolherPasta();
+      (document.querySelector('.mais-cab') as HTMLElement).click();
+      await flush();
+      await escolherNoCombo('#engine-pick', 'GPT proxy');
+      await flush();
+      expect(document.body.textContent).toContain('credential-unread');
+      expect((document.querySelector('.primary-btn') as HTMLButtonElement).disabled).toBe(false);
+    } finally {
+      unmount(comp);
+      vi.mocked(api.getEngines).mockResolvedValue({ motores: {}, arquivo_corrompido: false, arquivo_caminho: '' });
+    }
+  });
+
   it('erro do proxy aparece e trava o create', async () => {
     vi.mocked(api.listClaudeConfigs).mockRejectedValue(new Error('fora do ar'));
     vi.mocked(api.getEngines).mockResolvedValue({ motores: { gpt: { ...motor, cliproxy_accounts: [], cliproxy_error: 'sem-config' } },

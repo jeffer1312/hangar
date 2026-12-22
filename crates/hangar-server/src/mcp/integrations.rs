@@ -12,7 +12,7 @@ use axum::Router;
 use axum::http::HeaderMap;
 use hangar_integrations::{
     ApprovalError, ApprovalResolution, ClientError, DiscoveredTool, IntegrationConfig,
-    IntegrationStatus, MAX_REASON_CHARS, McpCallOutput, OpenApprovalRequest, RegistryError, SecretKeyError,
+    IntegrationSecrets, IntegrationStatus, MAX_REASON_CHARS, McpCallOutput, OpenApprovalRequest, RegistryError, SecretKeyError,
     SecretStoreError, ToolAccess, ToolsCache, classify_tool_access, compute_status,
     config_fingerprint, format_arguments_preview, format_origin, guard::wrap_external_result,
     truncate_preview_chars,
@@ -265,7 +265,7 @@ pub(crate) fn load_integration(st: &AppState, id: &str) -> Result<IntegrationCon
         Ok(None) => Err(SendError::Stale(format!(
             "integration_not_found: integração '{id}' não encontrada"
         ))),
-        Err(err @ (RegistryError::Io(_) | RegistryError::Corrupted(_))) => {
+        Err(err @ (RegistryError::Io(_) | RegistryError::Corrupted(_) | RegistryError::Unreadable { .. })) => {
             Err(SendError::Unavailable(map_registry_error(err)))
         }
         Err(err @ RegistryError::NotFound(_)) => Err(SendError::Stale(map_registry_error(err))),
@@ -419,9 +419,18 @@ pub(crate) fn assistant_read_only(tool: &str, integration: &str) -> String {
     )
 }
 
+/// Os segredos da integração (`SecretStore::get_for`), com a falha no log.
+pub(crate) async fn integration_secrets(st: &AppState, config: &IntegrationConfig) -> Result<Option<IntegrationSecrets>, SecretStoreError> {
+    st.integrations.secrets.get_for(config).await.inspect_err(|error| {
+        if crate::warn_limit::allow(Some(&config.id), "integrations_secrets_unreadable") {
+            tracing::warn!(code = "integrations_secrets_unreadable", integration = %config.id, %error, "segredos da integração ilegíveis; as que não dependem deles seguem");
+        }
+    })
+}
+
 /// O estado de uma integração para as listas: o de `compute_status`, e `Error` para a pronta cuja última chamada falhou.
 pub(crate) async fn integration_status(st: &AppState, config: &IntegrationConfig) -> Result<IntegrationStatus, String> {
-    let secrets = st.integrations.secrets.get(&config.id).await.map_err(map_secret_store_error)?;
+    let secrets = integration_secrets(st, config).await.map_err(map_secret_store_error)?;
     let status = compute_status(config, secrets.as_ref());
     Ok(if status == IntegrationStatus::Ready && st.integrations.last_errors_snapshot().contains_key(&config.id) {
         IntegrationStatus::Error
@@ -504,12 +513,7 @@ fn still_failing(id: &str, failing: bool) -> bool {
 
 /// Garante que integrações marcadas como expiradas localmente não sejam chamadas sem reconexão.
 pub(crate) async fn check_local_auth_state(st: &AppState, config: &IntegrationConfig) -> Result<(), String> {
-    let secrets = st
-        .integrations
-        .secrets
-        .get(&config.id)
-        .await
-        .map_err(map_secret_store_error)?;
+    let secrets = integration_secrets(st, config).await.map_err(map_secret_store_error)?;
     match compute_status(config, secrets.as_ref()) {
         IntegrationStatus::AuthExpired => Err(format!(
             "integration_auth_expired: a autorização OAuth da integração '{}' expirou; reconecte nas configurações",
@@ -539,7 +543,7 @@ pub(super) async fn integrations_list(
         shared_guard::ensure_unshared(st, api, session_name, shared_guard::INTEGRATIONS).await?;
     }
 
-    let configs = st.integrations.registry.list().map_err(map_registry_error)?;
+    let (configs, unread) = st.integrations.registry.load_with_unread().map_err(map_registry_error)?;
     let enabled: Vec<IntegrationConfig> = configs.into_iter().filter(|c| c.enabled).collect();
     let remote_items = remote::agent_entries(st).await;
     let project_bound = enabled.iter().any(|c| !c.projects.is_empty()) || remote_items.iter().any(|item| item["project_bound"] == true);
@@ -550,7 +554,6 @@ pub(super) async fn integrations_list(
         _ => Vec::new(),
     };
 
-    let last_errors = st.integrations.last_errors_snapshot();
     let cancel_warnings = st.integrations.cancel_warnings_snapshot();
     let mut out = Vec::new();
     for cfg in enabled {
@@ -559,16 +562,10 @@ pub(super) async fn integrations_list(
         {
             continue;
         }
-        let secrets = st
-            .integrations
-            .secrets
-            .get(&cfg.id)
-            .await
-            .map_err(map_secret_store_error)?;
-        let mut status = compute_status(&cfg, secrets.as_ref());
-        if status == IntegrationStatus::Ready && last_errors.contains_key(&cfg.id) {
-            status = IntegrationStatus::Error;
-        }
+        let (status, unread_secrets) = match integration_status(st, &cfg).await {
+            Ok(status) => (status, None),
+            Err(reason) => (IntegrationStatus::Error, Some(reason)),
+        };
         let tools_count = st
             .integrations
             .tools_cache
@@ -585,7 +582,14 @@ pub(super) async fn integrations_list(
         if let Some(warning) = cancel_warnings.get(&cfg.id) {
             item["last_warning"] = json!(warning);
         }
+        if let Some(reason) = unread_secrets {
+            item["last_error"] = json!(reason);
+        }
         out.push(item);
+    }
+    for entry in unread {
+        let reason = map_registry_error(entry.error());
+        out.push(json!({"id": entry.id, "name": entry.name, "status": IntegrationStatus::Error, "last_error": reason}));
     }
     // A de outra máquina presa a projeto segue a regra das daqui, com os projetos que a dona mandou.
     for mut item in remote_items {
@@ -1479,7 +1483,7 @@ pub(super) async fn list_pinned_tools(
         if let Some(cached) = st.integrations.tools_cache.get(&cfg.id) {
             return Some(cached);
         }
-        let secrets = st.integrations.secrets.get(&cfg.id).await.ok()?;
+        let secrets = integration_secrets(st, cfg).await.ok()?;
         if compute_status(cfg, secrets.as_ref()) != IntegrationStatus::Ready {
             return None;
         }
@@ -1743,6 +1747,9 @@ pub(crate) fn map_registry_error(err: RegistryError) -> String {
         RegistryError::NotFound(id) => {
             format!("integration_not_found: integração '{id}' não encontrada")
         }
+        RegistryError::Unreadable { id, reason } => {
+            format!("integration_unreadable: integração '{id}' ilegível no catálogo ({reason})")
+        }
         RegistryError::Corrupted(reason) => {
             format!("integration_registry_corrupted: catálogo de integrações ilegível ({reason})")
         }
@@ -1752,27 +1759,29 @@ pub(crate) fn map_registry_error(err: RegistryError) -> String {
     }
 }
 
-pub(crate) fn map_secret_store_error(err: SecretStoreError) -> String {
+/// O código, para os agentes, e a frase, que a tela mostra sozinha.
+pub(crate) fn secret_store_reason(err: SecretStoreError) -> (&'static str, String) {
     match err {
-        SecretStoreError::InvalidId => {
-            "integration_invalid: identificador de integração inválido".into()
-        }
+        SecretStoreError::InvalidId => ("integration_invalid", "identificador de integração inválido".into()),
         SecretStoreError::KeyLost
         | SecretStoreError::Key(SecretKeyError::Absent | SecretKeyError::Lost) => {
-            "integration_secrets_key_lost: chave de segredos das integrações ausente no chaveiro"
-                .into()
+            ("integration_secrets_key_lost", "chave de segredos das integrações ausente no chaveiro".into())
         }
         SecretStoreError::Key(
             SecretKeyError::Locked | SecretKeyError::Bus | SecretKeyError::Unsupported,
-        ) => "integration_secrets_unavailable: chaveiro de segredos das integrações indisponível"
-            .into(),
+        ) => ("integration_secrets_unavailable", "chaveiro de segredos das integrações indisponível".into()),
         SecretStoreError::Corrupted => {
-            "integration_secrets_corrupted: arquivo de segredos das integrações ilegível".into()
+            ("integration_secrets_corrupted", "arquivo de segredos das integrações ilegível".into())
         }
         SecretStoreError::Io(reason) => {
-            format!("integration_secrets_io: erro ao ler segredos das integrações ({reason})")
+            ("integration_secrets_io", format!("erro ao ler segredos das integrações ({reason})"))
         }
     }
+}
+
+pub(crate) fn map_secret_store_error(err: SecretStoreError) -> String {
+    let (code, text) = secret_store_reason(err);
+    format!("{code}: {text}")
 }
 
 fn map_client_error(st: &AppState, id: &str, err: ClientError) -> String {

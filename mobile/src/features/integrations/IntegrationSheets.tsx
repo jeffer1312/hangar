@@ -7,6 +7,7 @@ import {
   integrationNeedsAttention,
   isGoogleHangarApp,
   isUnknownIntegration,
+  isUnreadableIntegration,
   supportsIntegrationOAuth,
   listIntegrationTools,
   openIntegrationOAuthOnDesktop,
@@ -113,6 +114,7 @@ export function IntegrationDetailSheet({
   const [allTools, setAllTools] = useState(false);
   const toolsVersionRef = useRef(0);
   const view = localIntegration.id === integration.id ? localIntegration : integration;
+  const unreadable = isUnreadableIntegration(view);
   const p = usePalette();
   const { theme } = useUnistyles();
   const currentTargetRef = useRef({ serverId: server.id, baseUrl: server.baseUrl, id: integration.id });
@@ -191,9 +193,9 @@ export function IntegrationDetailSheet({
     setTools(testedRef.current?.tools ?? []);
     setToolsLoading(true);
     setToolsError('');
-    void refreshTools();
+    if (!unreadable) void refreshTools();
     return () => { toolsVersionRef.current += 1; };
-  }, [refreshTools]);
+  }, [refreshTools, unreadable]);
 
   // Teste que terminou com esta abertura na tela, mesmo começado em outra: as ferramentas dele valem sobre leituras antigas.
   const shownTest = useRef(tested?.n);
@@ -428,6 +430,22 @@ export function IntegrationDetailSheet({
   const projectsChanged = parsedProjects.join('\n') !== view.projects.join('\n');
   const toolsShown = allTools ? tools : tools.slice(0, TOOLS_SHOWN);
   const statusTone = integrationStatusColor(view.status, theme, p.ter);
+
+  // Sem configuração legível não há o que ligar, testar, editar nem autenticar: só o motivo e o Remover.
+  if (unreadable) return (
+    <MachineSheet title={view.name} onClose={onClose}>
+      <Card tone="danger">
+        <Text style={[styles.blockTitle, { color: p.ink }]}>{integrationTransportSummary(view)}</Text>
+        {view.last_error ? <Text selectable style={[styles.raw, { color: p.sub, backgroundColor: p.canvas }]}>{view.last_error}</Text> : null}
+      </Card>
+      <Notice text={error} error />
+      <View style={styles.footer}>
+        <View style={styles.buttons}>
+          <ActionButton kind="ghost" danger label={m.integrations_remove()} disabled={busy} onPress={confirmRemove} />
+        </View>
+      </View>
+    </MachineSheet>
+  );
 
   return (
     <MachineSheet title={view.name} onClose={onClose}>

@@ -559,6 +559,40 @@ fn memory_drawer_name(project: &str) -> String {
     format!("memory-{}-{hash}", &project[..cut])
 }
 
+/// O que não sincronizou vira aviso e o resto segue: abrir a sessão importa mais. A conta em criação
+/// (`strict`) ainda recusa na primeira falha, para não nascer pela metade.
+struct Report { strict: bool, warnings: Vec<String> }
+
+impl Report {
+    fn fail(&mut self, error: ConfigError) -> Result<()> {
+        if self.strict { return Err(error); }
+        self.warnings.push(match error {
+            ConfigError::Refused(detail) => detail,
+            error => format!("não consegui sincronizar {error}"),
+        });
+        Ok(())
+    }
+    /// Guarda o aviso do passo; `false` = o passo falhou, e o que depende dele não roda.
+    fn keep(&mut self, done: Result<Option<String>>) -> Result<bool> {
+        match done {
+            Ok(warning) => { self.warnings.extend(warning); Ok(true) }
+            Err(error) => self.fail(error).map(|()| false),
+        }
+    }
+    fn unlink_dead(&mut self, paths: Result<Vec<PathBuf>>) -> Result<()> {
+        let paths = match paths { Ok(paths) => paths, Err(error) => return self.fail(error) };
+        for path in paths.iter().filter(|p| is_symlink(p) && !exists(p)) {
+            self.keep(unlink(path).at(path).map(|()| None))?;
+        }
+        Ok(())
+    }
+}
+
+/// Os caminhos dentro de `dir`; a leitura que para no meio não conta como lista.
+fn listed(dir: &Path) -> Result<Vec<PathBuf>> {
+    fs::read_dir(dir).at(dir)?.map(|entry| entry.map(|e| e.path()).at(dir)).collect()
+}
+
 fn steps(home: &Path, principal: Option<&Path>, dir: &Path, project: Option<&str>, op: &str, diary: &mut Vec<Value>) -> Result<Vec<String>> {
     // O projeto entra em caminho: absoluto, `..` ou barra escapariam de `~/.claude/projects`.
     if let Some(project) = project
@@ -571,10 +605,24 @@ fn steps(home: &Path, principal: Option<&Path>, dir: &Path, project: Option<&str
         if id { e["conta_id"] = json!(account_id(dir)); }
         diary.push(e);
     };
+    let conclude = |diary: &mut Vec<Value>, warnings: Vec<String>| {
+        let mut done = event("conta.reconciliar.concluiu", if warnings.is_empty() { "ok" } else { "aviso" }, op);
+        done["quantidade"] = json!(warnings.len());
+        done["codigo"] = json!(if warnings.is_empty() { "ok" } else { "com_avisos" });
+        diary.push(done);
+        warnings
+    };
     let shared = home.join(".claude");
-    let mut warnings = Vec::new();
+    let mut report = Report { strict: storage::pending(dir), warnings: Vec::new() };
     log_stage(diary, "ligar_arquivos", true);
-    let mut names = fs::read_dir(&shared).at(&shared)?.map(|entry| entry.map(|e| e.file_name())).collect::<io::Result<Vec<_>>>().at(&shared)?;
+    let mut names: Vec<OsString> = match listed(&shared) {
+        Ok(paths) => paths.iter().filter_map(|p| p.file_name()).map(ToOwned::to_owned).collect(),
+        Err(error) => {
+            // Sem o `~/.claude` todo atalho parece morto: a conta fica como está.
+            report.fail(error)?;
+            return Ok(conclude(diary, report.warnings));
+        }
+    };
     sort_names(&mut names);
     for name in names {
         let (target, destination) = (shared.join(&name), dir.join(&name));
@@ -588,44 +636,42 @@ fn steps(home: &Path, principal: Option<&Path>, dir: &Path, project: Option<&str
                 let procs = crate::list::procs::SystemProcs::default();
                 let swapped = unlink_sessions(&destination, &target, &|pid| account_process(&procs, pid, dir), &mut event);
                 diary.push(event);
-                swapped?;
+                report.keep(swapped.map(|()| None))?;
             } else {
-                unlink(&destination).at(&destination)?;
+                report.keep(unlink(&destination).at(&destination).map(|()| None))?;
             }
             continue;
         }
         if NEVER_LINK.contains(&text) { continue; }
         if points_to(&destination, &target) { continue; }
-        if is_symlink(&destination) || exists(&destination) {
-            warnings.extend(collide(dir, &destination, &target)?);
-        }
-        link(&destination, &target)?;
+        // O que não saiu do lugar não é coberto pelo atalho.
+        if (is_symlink(&destination) || exists(&destination)) && !report.keep(collide(dir, &destination, &target))? { continue; }
+        report.keep(link(&destination, &target).map(|()| None))?;
     }
     log_stage(diary, "espelhar_settings", false);
-    warnings.extend(seed_settings(home, dir)?);
+    let mirrored = report.keep(seed_settings(home, dir))?;
     log_stage(diary, "conferir_plugins", false);
     let registry_warnings = share_plugin_registry(home);
-    let checked = check_plugins(home, dir)?;
+    let checked = match check_plugins(home, dir) {
+        Ok(checked) => checked,
+        Err(error) => {
+            // O `settings.json` que não espelhou já avisou por que não se lê.
+            if mirrored { report.fail(error)?; }
+            Vec::new()
+        }
+    };
     // O `check_plugins` já avisa quando não consegue ler o installed_plugins.json.
     let unread = format!("plugins: não consegui ler {}:", shared.join("plugins").join("installed_plugins.json").display());
     let reported = checked.iter().any(|c| c.starts_with(&unread));
-    warnings.extend(registry_warnings.into_iter().filter(|w| !(reported && w.starts_with(&unread))));
-    warnings.extend(checked);
+    report.warnings.extend(registry_warnings.into_iter().filter(|w| !(reported && w.starts_with(&unread))));
+    report.warnings.extend(checked);
     log_stage(diary, "espelhar_config", false);
-    warnings.extend(mirror_claude_json(home, principal, dir)?);
+    report.keep(mirror_claude_json(home, principal, dir))?;
     // Atalho para o que sumiu do compartilhado, e qualquer outro link morto no topo.
-    for entry in fs::read_dir(dir).at(dir)? {
-        let entry = entry.at(dir)?;
-        let path = entry.path();
-        if entry.file_type().is_ok_and(|t| t.is_symlink()) && !exists(&path) { unlink(&path).at(&path)?; }
-    }
+    report.unlink_dead(listed(dir))?;
     log_stage(diary, "ligar_memoria", false);
-    warnings.extend(link_memory(home, dir, project)?);
-    let mut done = event("conta.reconciliar.concluiu", if warnings.is_empty() { "ok" } else { "aviso" }, op);
-    done["quantidade"] = json!(warnings.len());
-    done["codigo"] = json!(if warnings.is_empty() { "ok" } else { "com_avisos" });
-    diary.push(done);
-    Ok(warnings)
+    link_memory(home, dir, project, &mut report)?;
+    Ok(conclude(diary, report.warnings))
 }
 
 /// Troca atômica pelo atalho: `unlink` + `symlink` deixava um instante sem o caminho para o CLI vivo.
@@ -800,40 +846,35 @@ fn drawer_with(dir: &Path, destination: &Path, name: &str, rename: &dyn Fn(&Path
 }
 
 /// `projects/` é real por conta (custo por pasta); só o `memory/` de cada projeto é atalho.
-fn link_memory(home: &Path, dir: &Path, project: Option<&str>) -> Result<Vec<String>> {
+fn link_memory(home: &Path, dir: &Path, project: Option<&str>, report: &mut Report) -> Result<()> {
     let root = home.join(".claude").join("projects");
-    fs::create_dir_all(&root).at(&root)?;
     // Entrada que não é pasta sai pelo `is_dir` do alvo, logo abaixo.
-    let mut names = fs::read_dir(&root).at(&root)?.map(|entry| entry.map(|e| e.file_name()))
-        .collect::<io::Result<std::collections::BTreeSet<_>>>().at(&root)?;
+    let mut names: std::collections::BTreeSet<OsString> = match fs::create_dir_all(&root).at(&root).and_then(|()| listed(&root)) {
+        Ok(paths) => paths.iter().filter_map(|p| p.file_name()).map(ToOwned::to_owned).collect(),
+        Err(error) => { report.fail(error)?; Default::default() }
+    };
     if let Some(project) = project {
         let memory = root.join(project).join("memory");
-        fs::create_dir_all(&memory).at(&memory)?;
-        names.insert(project.into());
+        if report.keep(fs::create_dir_all(&memory).at(&memory).map(|()| None))? { names.insert(project.into()); }
     }
-    let mut warnings = Vec::new();
     for name in names {
         let target = root.join(&name).join("memory");
         if !is_dir(&target) { continue; }
         let local = dir.join("projects").join(&name);
         let destination = local.join("memory");
         if points_to(&destination, &target) { continue; }
-        fs::create_dir_all(&local).at(&local)?;
+        if !report.keep(fs::create_dir_all(&local).at(&local).map(|()| None))? { continue; }
         // O alvo é pasta: o que estiver no lugar nunca funde, vai para a gaveta com o nome do projeto.
-        if is_symlink(&destination) || exists(&destination) {
-            warnings.push(drawer_as(dir, &destination, &memory_drawer_name(&name.to_string_lossy()))?);
-        }
-        link(&destination, &target)?;
+        if (is_symlink(&destination) || exists(&destination))
+            && !report.keep(drawer_as(dir, &destination, &memory_drawer_name(&name.to_string_lossy())).map(Some))? { continue; }
+        report.keep(link(&destination, &target).map(|()| None))?;
     }
     // A poda do topo não alcança `projects/`: sem esta passada o link morto ficava para sempre.
     let projects = dir.join("projects");
     if is_dir(&projects) {
-        for entry in fs::read_dir(&projects).at(&projects)? {
-            let memory = entry.at(&projects)?.path().join("memory");
-            if is_symlink(&memory) && !exists(&memory) { unlink(&memory).at(&memory)?; }
-        }
+        report.unlink_dead(listed(&projects).map(|found| found.iter().map(|p| p.join("memory")).collect()))?;
     }
-    Ok(warnings)
+    Ok(())
 }
 
 /// `settings.json` é cópia, não atalho (o CLI regravava o compartilhado pelo link). O link do layout
@@ -842,12 +883,18 @@ fn seed_settings(home: &Path, dir: &Path) -> Result<Option<String>> {
     let target = home.join(".claude").join("settings.json");
     let destination = dir.join("settings.json");
     let mut warning = None;
-    if is_symlink(&destination) {
-        if points_to(&destination, &target) { unlink(&destination).at(&destination)?; } else { warning = Some(drawer(dir, &destination)?); }
-    } else if exists(&destination) {
-        return mirror_settings(&target, &destination);
+    let old_link = is_symlink(&destination);
+    if !old_link && exists(&destination) { return mirror_settings(&target, &destination); }
+    let seed = is_file(&target);
+    // Principal quebrado não vira a cópia da conta: ela seguiria ilegível depois de consertado o principal.
+    if seed && !matches!(read_json(&target).map_err(|e| refused(format!("não consegui ler o settings.json principal: {e}")))?,
+        None | Some(Value::Object(_))) {
+        return Err(refused("o settings.json principal não é um objeto JSON — não dá pra copiar pra conta"));
     }
-    if is_file(&target) { copy_file(&target, &destination)?; }
+    if old_link {
+        if points_to(&destination, &target) { unlink(&destination).at(&destination)?; } else { warning = Some(drawer(dir, &destination)?); }
+    }
+    if seed { copy_file(&target, &destination)?; }
     Ok(warning)
 }
 

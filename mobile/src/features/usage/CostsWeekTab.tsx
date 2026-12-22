@@ -22,6 +22,7 @@ export function CostsWeekTab() {
       <WeekCompare />
       <AccountLimits />
       {week.left.length > 0 && <Copy muted>{m.custos_limite_fora({ maquinas: week.left.join(', ') })}</Copy>}
+      {week.leftAccounts.length > 0 && <Copy muted>{m.custos_limite_contas_fora({ contas: week.leftAccounts.join(', ') })}</Copy>}
     </>}
   </CostsPage>;
 }

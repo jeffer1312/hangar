@@ -1,6 +1,6 @@
 //! Rotas HTTP `/api/integrations/*`: catálogo, CRUD sem exposição de segredos, OAuth 2.1, teste e aprovações.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,7 +18,7 @@ use hangar_integrations::{
     ApprovalDecision, ApprovalError, AuthConfig, CancelOutcome, ClientError, IntegrationConfig,
     IntegrationSecrets, IntegrationShare, IntegrationStatus, IntegrationUpdate, OAuthError, OAuthOrigin,
     OAuthStartInput, OAuthStartOutcome, PermissionPolicy, RegistryError, SecretKeyError,
-    SecretStoreError, ToolsCache, Transport, ValidationError, config_fingerprint,
+    SecretStoreError, ToolsCache, Transport, UnreadIntegration, ValidationError, config_fingerprint,
     validate_config_and_secrets,
 };
 use http_body_util::BodyExt;
@@ -629,25 +629,55 @@ fn apply_secrets_patch(
 // ---------------------------------------------------------------------------
 
 async fn list_integrations(state: &AppState) -> Response {
-    let configs = match state.integrations.registry.list() {
-        Ok(list) => list,
+    let (configs, unread) = match state.integrations.registry.load_with_unread() {
+        Ok(lists) => lists,
         Err(err) => return registry_error(err),
     };
     let errors = state.integrations.last_errors_snapshot();
     let mut copies = super::sync::copy_records(&state.hangar_dir);
-    let mut views = Vec::with_capacity(configs.len());
+    let mut views = Vec::with_capacity(configs.len() + unread.len());
     for cfg in configs {
-        let secrets = match state.integrations.secrets.get(&cfg.id).await {
-            Ok(sec) => sec,
-            Err(err) => return secret_store_error(err),
-        };
-        let last_err = errors.get(&cfg.id).cloned();
-        let id = cfg.id.clone();
-        let mut view = build_view(cfg, secrets.as_ref(), last_err);
-        view.copies = copies.remove(&id).unwrap_or_default();
-        views.push(view);
+        let mut view = saved_view(state, cfg, &errors).await;
+        view.copies = copies.remove(&view.config.id).unwrap_or_default();
+        views.push(json!(view));
     }
+    views.extend(unread.iter().map(unread_view));
     json_response(StatusCode::OK, json!({"integrations": views}))
+}
+
+/// A integração gravada como a lista a mostra; a que depende de segredo que não se leu aparece com o motivo.
+async fn saved_view(state: &AppState, config: IntegrationConfig, errors: &HashMap<String, String>) -> IntegrationView {
+    let last_error = errors.get(&config.id).cloned();
+    match crate::mcp::integrations::integration_secrets(state, &config).await {
+        Ok(secrets) => build_view(config, secrets.as_ref(), last_error),
+        Err(error) => {
+            let mut view = build_view(config, None, None);
+            view.status = IntegrationStatus::Error;
+            view.last_error = Some(crate::mcp::integrations::secret_store_reason(error).1);
+            view
+        }
+    }
+}
+
+/// A entrada do catálogo que não se leu, na forma de uma integração de tipo desconhecido, que os apps já mostram.
+fn unread_view(entry: &UnreadIntegration) -> serde_json::Value {
+    json!({
+        "id": entry.id,
+        "name": entry.name,
+        "enabled": true,
+        "transport": {"kind": "unreadable"},
+        "auth": {"kind": "none"},
+        "policy": PermissionPolicy::ReadOnly,
+        "pinned": false,
+        "projects": [],
+        "allowed_tools": [],
+        "account_label": null,
+        "created_at": 0.0,
+        "updated_at": 0.0,
+        "share": {"mode": "none", "machines": []},
+        "status": IntegrationStatus::Error,
+        "last_error": format!("não consegui ler esta integração no catálogo: {}", entry.reason),
+    })
 }
 
 /// Os MCPs que os agentes carregam da própria configuração, para a tela oferecer copiar.
@@ -1289,8 +1319,10 @@ async fn delete_integration(state: &AppState, id: &str) -> Response {
         Ok(_) => {
             super::sync::forget(&state.hangar_dir, id);
             invalidate_integration_runtime(state, id).await;
-            if let Err(err) = state.integrations.secrets.delete(id).await {
-                return secret_store_error(err);
+            match state.integrations.secrets.delete(id).await {
+                // A entrada ilegível pode ter um id que o cofre nem aceita: ele não guarda nada dela.
+                Ok(()) | Err(SecretStoreError::InvalidId) => {}
+                Err(err) => return secret_store_error(err),
             }
             json_response(StatusCode::OK, json!({"ok": true, "id": id}))
         }
@@ -1610,12 +1642,7 @@ async fn list_shared(state: &AppState, for_machine: Option<String>) -> Response 
     let errors = state.integrations.last_errors_snapshot();
     let mut out = Vec::new();
     for cfg in configs.into_iter().filter(|cfg| cfg.share.includes(&machine)) {
-        let secrets = match state.integrations.secrets.get(&cfg.id).await {
-            Ok(sec) => sec,
-            Err(err) => return secret_store_error(err),
-        };
-        let last_err = errors.get(&cfg.id).cloned();
-        let view = build_view(cfg, secrets.as_ref(), last_err);
+        let view = saved_view(state, cfg, &errors).await;
         out.push(json!({
             "id": view.config.id,
             "name": view.config.name,
@@ -1828,6 +1855,12 @@ pub(super) fn registry_error(err: RegistryError) -> Response {
             json!({}),
         ),
         RegistryError::NotFound(id) => not_found_integration(&id),
+        RegistryError::Unreadable { id, reason } => detail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "integration_unreadable",
+            &format!("a integração '{id}' está ilegível no catálogo: {reason}"),
+            json!({"id": id}),
+        ),
         RegistryError::Corrupted(_) => detail(
             StatusCode::INTERNAL_SERVER_ERROR,
             "integration_registry_corrupted",

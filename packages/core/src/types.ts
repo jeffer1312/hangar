@@ -778,10 +778,14 @@ export interface CostsWeekMachine {
   id: string;
   estado: 'ok' | 'fora' | 'sem_versao' | 'aquecendo' | 'falhou';
   local?: boolean;
+  // Rótulo das contas que ela não conseguiu ler; as outras entraram na soma.
+  contas_fora?: string[];
 }
 
 export interface CostsWeek {
   contas: CostsWeekAccount[];
+  // Contas da máquina que respondeu fora da soma, com o motivo.
+  contas_fora?: { id: string; label: string; provedor: string; motivo: 'login_ilegivel' }[];
   maquinas: CostsWeekMachine[];
   usd_brl: number | null;
   // Máquinas somadas no limite mas fora da comparação, por versão antiga.

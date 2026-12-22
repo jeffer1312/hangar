@@ -92,6 +92,8 @@ export default function Layout() {
   const selected = pathname.startsWith('/s/') && serverId && name ? { serverId, name } : undefined;
   setFatalErrorRoute(segments);
   const ready = useServers((s) => s.ready);
+  const vaultReadable = useServers((s) => s.vaultReadable);
+  const loginWhileUnread = useRef(false);
   const servers = useServers((s) => s.servers);
   const aviso = useServers((s) => s.aviso);
   const limparAviso = useServers((s) => s.limparAviso);
@@ -256,9 +258,14 @@ export default function Layout() {
   useEffect(() => {
     if (!ready) return;
     if (servers.length === 0 && !withoutServer) {
+      loginWhileUnread.current = !vaultReadable;
       router.replace('/login');
+    } else if (loginWhileUnread.current && servers.length > 0 && vaultReadable) {
+      // O cofre que não abria foi lido de novo sozinho: quem caiu no login por isso volta para as máquinas dele.
+      loginWhileUnread.current = false;
+      if (segments[0] === 'login') router.replace('/');
     }
-  }, [ready, servers.length, withoutServer]);
+  }, [ready, servers.length, withoutServer, vaultReadable]);
 
   // Aqui, e não na lista de sessões: as duas formas de perder um servidor (keystore que recusou a
   // escrita, token que o servidor rejeitou) acontecem com qualquer tela aberta, inclusive dentro
@@ -269,9 +276,11 @@ export default function Layout() {
     else toast.erro(
       aviso.tipo === 'token'
         ? m.servidores_aviso_token({ label: aviso.label })
-        : aviso.tipo === 'vault_unread'
-          ? m.servers_warning_vault_unread()
-          : m.servidores_aviso_persistencia(),
+        : aviso.tipo === 'server_unread'
+          ? m.servers_warning_server_unread({ label: aviso.label, field: aviso.field })
+          : aviso.tipo === 'vault_unread'
+            ? m.servers_warning_vault_unread()
+            : m.servidores_aviso_persistencia(),
     );
     limparAviso();
   }, [aviso, limparAviso]);

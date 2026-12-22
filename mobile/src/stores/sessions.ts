@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { errorClass, listMachines, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseBenchEvent, parseIntegrationApprovalEvent, parseLoginExpiringEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
 import type { AccountSession, EventSourceLike, SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent, LoginExpiringEvent } from '@hangar/core';
-import { sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
+import { RETRY_DELAYS_MS, sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
 import type { Slot, ServerBucket, Aggregate } from '@hangar/core';
 import { useServers } from './servers';
 import { checkPeer } from '../features/machines/api';
@@ -99,11 +99,12 @@ const retryAt = new Map<string, number>();
 const httpFailures = new Map<string, number>();
 const httpRetryAt = new Map<string, number>();
 const lastFailureHttp = new Map<string, boolean>();
-const HTTP_RETRY_DELAYS_MS = [2000, 5000, 30000, 60000, 120000, 240000, 300000, 600000, 1800000];
+// Só o próprio servidor, por `Retry-After`, estica a espera além da escada (`RETRY_DELAYS_MS`).
+const RETRY_AFTER_MAX_MS = 1_800_000;
 const MACHINE_OFF_FAILURES = 3;
 const machineLooksOff = (id: string) => (httpFailures.get(id) ?? 0) >= MACHINE_OFF_FAILURES;
 const PARKED_CHECK_FIRST_MS = 10_000;
-const PARKED_CHECK_MS = 300_000;
+const PARKED_CHECK_MS = 60_000;
 const PARKED_CHECK_TIMEOUT_MS = 15_000;
 let parkedCheckTimer: ReturnType<typeof setTimeout> | undefined;
 const MACHINE_EVENTS_RETRY_MS = [5000, 10_000, 30_000, 60_000];
@@ -500,12 +501,23 @@ function retryOnlineMachine(host: string, get: () => SessionsState, set: (p: Par
     if (connectHostOf(s) !== host) continue;
     if (!connectRetried.has(s.id)) registrarDiag({ evento: 'servidor.voltou', tela: 'lista', operacao: s.id, alvo: targetOf(s.id), codigo: 'connect_online' });
     connectRetried.add(s.id);
-    clearTimeout(retryTimers.get(s.id));
-    retryTimers.delete(s.id);
-    retryAt.delete(s.id);
-    httpRetryAt.delete(s.id);
-    retentarAgora(s.id);
-    if (!streams.has(s.id) && !connecting.has(s.id)) connect(serversCache, get, set, s.id);
+    retryNow(s.id, get, set);
+  }
+}
+
+function retryNow(id: string, get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
+  clearTimeout(retryTimers.get(id));
+  retryTimers.delete(id);
+  retryAt.delete(id);
+  httpRetryAt.delete(id);
+  retentarAgora(id);
+  if (!streams.has(id) && !connecting.has(id)) connect(serversCache, get, set, id);
+}
+
+// Uma máquina que volta da queda de rede é o sinal de que a rede do aparelho voltou: as outras não esperam o prazo.
+function retryAfterNetworkReturn(recovered: string, get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
+  for (const s of serversCache) {
+    if (s.id !== recovered && retryTimers.has(s.id) && lastFailureHttp.get(s.id) === false) retryNow(s.id, get, set);
   }
 }
 
@@ -788,12 +800,12 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
   const httpFailed = (retryAfter?: string | null) => {
     if (countedHttpFailure) return;
     countedHttpFailure = true;
-    const count = Math.min((httpFailures.get(s.id) ?? 0) + 1, HTTP_RETRY_DELAYS_MS.length);
+    const count = Math.min((httpFailures.get(s.id) ?? 0) + 1, RETRY_DELAYS_MS.length);
     httpFailures.set(s.id, count);
     const value = retryAfter?.trim() ?? '';
     const requested = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
-    const delay = Math.min(HTTP_RETRY_DELAYS_MS[HTTP_RETRY_DELAYS_MS.length - 1],
-      Math.max(HTTP_RETRY_DELAYS_MS[count - 1], Number.isNaN(requested) ? 0 : requested));
+    const delay = Math.min(RETRY_AFTER_MAX_MS,
+      Math.max(RETRY_DELAYS_MS[count - 1], Number.isNaN(requested) ? 0 : requested));
     httpRetryAt.set(s.id, Date.now() + delay);
   };
   const refreshRemote = () => {
@@ -839,6 +851,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
     });
   };
   const receivedList = () => {
+    const networkReturned = lastFailureHttp.get(s.id) === false;
     endOutage(s.id);
     countedHttpFailure = false;
     httpFailures.delete(s.id);
@@ -855,6 +868,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       connectChecked = true;
       refreshConnect();
     }
+    if (networkReturned) retryAfterNetworkReturn(s.id, get, set);
   };
   const rejected = (status: number) => {
     if (s.invite && (status === 401 || status === 410)) {
@@ -1356,13 +1370,11 @@ export const useSessions = create<SessionsState>((set, get) => {
       for (const s of serversCache) {
         const wasRefused = refused.delete(s.id);
         const isActive = s.id === useServers.getState().activeId;
-        // O erro falso da suspensão é uma falha só; quem já falhou seguido segue no prazo.
-        if (!wasRefused && !isActive && (machineLooksOff(s.id) || isServerParked(s.id))) continue;
+        // Parada com outra respondendo: quem a traz de volta é a pergunta à máquina ligada.
+        if (!wasRefused && !isActive && isServerParked(s.id)) continue;
         httpRetryAt.delete(s.id);
-        if (wasRefused || isActive || respondeuRecentemente(s.id)) {
-          retentarAgora(s.id);
-          retryAt.delete(s.id);
-        }
+        retentarAgora(s.id);
+        retryAt.delete(s.id);
         if (listAnswering(s.id)) warmResumePending.add(s.id);
       }
       if (refs > 0 && serversCache.length > 0) holdDiagUploads();

@@ -7,7 +7,8 @@ import {
   catalogGridPresets,
   integrationCategoryLabel,
   integrationIsBroken,
-  isUnknownIntegration,
+  isUnreadableIntegration,
+  unknownIntegrationText,
   presetConnection,
   type AgentMcpAgent,
   type AgentMcpScan,
@@ -111,7 +112,8 @@ export function AttentionBanner({ item, onView, onLogin }: { item: IntegrationVi
 
 /** Linha de baixo da integração: a conta ou o endereço; o que trava diz o que fazer. */
 function rowSubtitle(item: IntegrationView, theme: ReturnType<typeof useUnistyles>['theme'], p: ReturnType<typeof usePalette>) {
-  if (isUnknownIntegration(item)) return { text: m.integrations_unknown_kind(), color: theme.tokens.status.warning };
+  const unknown = unknownIntegrationText(item);
+  if (unknown) return { text: unknown, color: isUnreadableIntegration(item) ? theme.tokens.status.error : theme.tokens.status.warning };
   if (integrationIsBroken(item)) return { text: m.integrations_status_error(), color: theme.tokens.status.error };
   const text = item.status === 'auth_required' || item.status === 'auth_expired' ? m.integrations_needs_login()
     : item.status === 'disabled' ? m.integrations_status_disabled() : null;

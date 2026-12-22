@@ -56,7 +56,7 @@ pub(super) struct PreviewLine { mine: bool, view: Entity<TextViewState> }
 
 /// Só as falas de usuário e assistente, com texto, de uma resposta de `archive/<p>/<id>/history`.
 pub(super) fn preview_lines(result: Result<Value, Failure>, cx: &mut App) -> Result<Vec<PreviewLine>, String> {
-    let events = result.map_err(|e| Hangar::fetch_failure(&e)).and_then(|v| serde_json::from_value::<Vec<ChatEvent>>(v).map_err(|_| tr("invalid_response")))?;
+    let events = result.map_err(|e| Hangar::fetch_failure(&e)).and_then(|v| read_events(&v).ok_or_else(|| tr("invalid_response")))?;
     Ok(events.into_iter().filter(|e| matches!(e.kind.as_str(), "user_msg" | "assistant_msg"))
         .filter_map(|e| e.text.filter(|t| !t.trim().is_empty()).map(|t| (e.kind == "user_msg", t)))
         .map(|(mine, text)| PreviewLine { mine, view: cx.new(|cx| TextViewState::markdown(&safe_markdown(&super::quotes::summary(&text)), cx)) }).collect())

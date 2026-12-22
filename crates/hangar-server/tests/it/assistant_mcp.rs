@@ -455,6 +455,31 @@ async fn assistant_approving_a_hangar_card_runs_the_tool() {
     scene.shutdown().await;
 }
 
+/// A que não se leu no catálogo aparece com o motivo, e as outras seguem; a que o dono tirou do Assistente, nem isso.
+#[tokio::test(flavor = "multi_thread")]
+async fn assistant_mcp_lists_the_unreadable_integration_with_its_reason() {
+    let scene = Scene::new().await;
+    scene.register("gh", PermissionPolicy::ReadFreeAskWrite, &[]);
+    let path = scene.state.integrations.registry.path().to_owned();
+    let mut catalog: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    catalog["integrations"].as_array_mut().unwrap().extend([json!({"id": "quebrada", "name": "Quebrada"}), json!({"id": "tirada", "name": "Tirada"})]);
+    std::fs::write(&path, catalog.to_string()).unwrap();
+    let store = scene.state.assistant.store(&scene.state.hangar_dir).unwrap();
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-15T12:00:00Z").unwrap().with_timezone(&chrono::Utc);
+    store.save_settings(hangar_api::assistant::Settings { excluded_integrations: vec!["tirada".into()], ..store.settings().unwrap() }, now).unwrap();
+    let token = scene.state.assistant.begin_round("dono", RoundTrigger::Owner);
+    let mut round = RoundClient::open(scene.addr, &token).await;
+
+    let listed = success(&round.call("integrations_list", json!({})).await);
+    let by_id = |id: &str| listed["integrations"].as_array().unwrap().iter().find(|i| i["id"] == id);
+    assert_eq!(by_id("gh").unwrap()["available"], true, "{listed}");
+    let broken = by_id("quebrada").unwrap();
+    assert_eq!((&broken["name"], &broken["available"]), (&json!("Quebrada"), &json!(false)));
+    assert!(broken["reason"].as_str().unwrap().starts_with("integration_unreadable:"), "{listed}");
+    assert!(by_id("tirada").is_none(), "{listed}");
+    scene.shutdown().await;
+}
+
 /// A integração que o dono tirou do Assistente não aparece na lista da rodada nem atende chamada.
 #[tokio::test(flavor = "multi_thread")]
 async fn assistant_mcp_skips_integrations_the_owner_excluded() {

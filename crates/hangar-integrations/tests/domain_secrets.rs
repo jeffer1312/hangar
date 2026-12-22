@@ -380,10 +380,9 @@ fn registry_crud_supports_multiple_instances_per_preset_and_rejects_invalid_or_d
     }
 
     // Remove uma instância e preserva a outra.
-    let deleted = registry
+    registry
         .delete("gmail-pessoal")
         .expect("remover gmail-pessoal");
-    assert_eq!(deleted.id, "gmail-pessoal");
     assert!(registry.get("gmail-pessoal").unwrap().is_none());
     assert_eq!(registry.list().unwrap().len(), 1);
     assert_eq!(registry.list().unwrap()[0].id, "gmail-trabalho");
@@ -443,42 +442,59 @@ fn registry_corrupted_config_fails_without_overwriting_and_never_stores_secrets(
     std::fs::write(registry.path(), wrong_version).unwrap();
     assert!(matches!(registry.load(), Err(RegistryError::Corrupted(_))));
     assert_eq!(std::fs::read(registry.path()).unwrap(), wrong_version);
+}
 
-    // JSON com id duplicado em disco falha com Corrupted sem sobrescrever.
-    let entry_a = gmail_instance("gmail-pessoal", "Gmail A", "https://a.example.com/mcp");
-    let duplicate_doc = serde_json::to_vec_pretty(&json!({
-        "version": 1,
-        "integrations": [entry_a.clone(), entry_a]
-    }))
-    .unwrap();
-    std::fs::write(registry.path(), &duplicate_doc).unwrap();
-    assert!(matches!(registry.load(), Err(RegistryError::Corrupted(_))));
-    assert_eq!(std::fs::read(registry.path()).unwrap(), duplicate_doc);
+#[test]
+fn registry_unread_entry_leaves_only_itself_out_and_survives_later_writes() {
+    let dir = tempdir().expect("criar tempdir");
+    let registry = IntegrationRegistry::new(dir.path());
+    let good = gmail_instance("gmail-trabalho", "Gmail Trabalho", "https://b.example.com/mcp");
+    let twin = gmail_instance("gmail-dobrado", "Gmail A", "https://a.example.com/mcp");
+    let mut newer = serde_json::to_value(gmail_instance("do-futuro", "Do Futuro", "https://c.example.com/mcp")).unwrap();
+    newer["transport"] = json!({"kind": "quantum", "endpoint": "x"});
+    newer["novidade"] = json!({"a": 1});
+    let broken = [
+        // Regra de domínio (login na URL, slug), tipo de uma versão mais nova, id repetido e entrada sem id.
+        json!(gmail_instance("gmail-pessoal", "Gmail", "https://user:pass@example.com/mcp")),
+        json!(gmail_instance("Slug_Invalido", "Gmail", "https://example.com/mcp")),
+        newer.clone(),
+        json!(twin),
+        json!(twin),
+        json!({"name": "Sem id"}),
+    ];
+    let mut entries = vec![json!(good)];
+    entries.extend(broken.iter().cloned());
+    std::fs::create_dir_all(registry.path().parent().unwrap()).unwrap();
+    std::fs::write(registry.path(), serde_json::to_vec(&json!({"version": 1, "integrations": entries})).unwrap()).unwrap();
 
-    // JSON com entrada violando regras de domínio (userinfo na URL ou slug inválido) falha com Corrupted.
-    let mut bad_url_entry = gmail_instance(
-        "gmail-pessoal",
-        "Gmail",
-        "https://user:pass@example.com/mcp",
-    );
-    let invalid_url_doc = serde_json::to_vec_pretty(&json!({
-        "version": 1,
-        "integrations": [bad_url_entry]
-    }))
-    .unwrap();
-    std::fs::write(registry.path(), &invalid_url_doc).unwrap();
-    assert!(matches!(registry.load(), Err(RegistryError::Corrupted(_))));
-    assert_eq!(std::fs::read(registry.path()).unwrap(), invalid_url_doc);
+    assert_eq!(registry.list().unwrap(), [good.clone()]);
+    let (_, unread) = registry.load_with_unread().unwrap();
+    assert_eq!(unread.len(), 5, "o id repetido aparece uma vez");
+    assert!(unread.iter().all(|entry| !entry.id.is_empty() && !entry.reason.is_empty()));
+    assert!(unread.iter().any(|entry| entry.id == "do-futuro" && entry.name == "Do Futuro"));
 
-    bad_url_entry = gmail_instance("Slug_Invalido", "Gmail", "https://example.com/mcp");
-    let invalid_slug_doc = serde_json::to_vec_pretty(&json!({
-        "version": 1,
-        "integrations": [bad_url_entry]
-    }))
-    .unwrap();
-    std::fs::write(registry.path(), &invalid_slug_doc).unwrap();
-    assert!(matches!(registry.load(), Err(RegistryError::Corrupted(_))));
-    assert_eq!(std::fs::read(registry.path()).unwrap(), invalid_slug_doc);
+    // Existe, mas não se leu: nem "não encontrada", nem vaga para outra com o mesmo id.
+    let unreadable = |error: RegistryError| matches!(error, RegistryError::Unreadable { id, .. } if id == "do-futuro");
+    assert!(unreadable(registry.get("do-futuro").unwrap_err()));
+    assert!(unreadable(registry.update("do-futuro", IntegrationUpdate { enabled: Some(false), ..Default::default() }).unwrap_err()));
+    assert!(unreadable(registry.create(gmail_instance("do-futuro", "Outra", "https://d.example.com/mcp")).unwrap_err()));
+
+    // Gravar as outras devolve ao arquivo, como estavam, as que não se leram.
+    registry.update("gmail-trabalho", IntegrationUpdate { enabled: Some(false), ..Default::default() }).unwrap();
+    registry.create(gmail_instance("gmail-novo", "Gmail Novo", "https://e.example.com/mcp")).unwrap();
+    let saved = || {
+        let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(registry.path()).unwrap()).unwrap();
+        doc["integrations"].as_array().unwrap().clone()
+    };
+    assert_eq!(saved().len(), 2 + broken.len());
+    assert!(broken.iter().all(|entry| saved().contains(entry)));
+
+    // Só a pessoa apaga a ilegível, também a que nem id tem.
+    registry.delete("do-futuro").unwrap();
+    assert!(!saved().contains(&newer));
+    let nameless = unread.iter().find(|entry| entry.name == "Sem id").unwrap();
+    registry.delete(&nameless.id).unwrap();
+    assert_eq!(saved().len(), broken.len());
 }
 
 #[test]
@@ -804,6 +820,17 @@ async fn secret_store_propagates_locked_key_error_without_overwriting() {
         store.get("gmail-pessoal").await.err(),
         Some(SecretStoreError::Key(SecretKeyError::Locked))
     );
+    // O cofre fechado só derruba a integração ligada que depende dele.
+    let gmail = gmail_instance("gmail-pessoal", "Gmail", "https://a.example.com/mcp");
+    assert_eq!(store.get_for(&gmail).await.err(), Some(SecretStoreError::Key(SecretKeyError::Locked)));
+    let off = IntegrationConfig { enabled: false, ..gmail.clone() };
+    let open = IntegrationConfig {
+        auth: AuthConfig::None,
+        transport: Transport::RemoteHttp { url: "https://a.example.com/mcp".to_owned(), header_names: vec![] },
+        ..gmail
+    };
+    assert!(matches!(store.get_for(&off).await, Ok(None)));
+    assert!(matches!(store.get_for(&open).await, Ok(None)));
     assert_eq!(
         store
             .set(

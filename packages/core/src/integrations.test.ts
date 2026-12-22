@@ -16,6 +16,8 @@ import {
   isGoogleHangarApp,
   presetIntegrationInput,
   isUnknownIntegration,
+  isUnreadableIntegration,
+  unknownIntegrationText,
   integrationFailureText,
   supportsIntegrationOAuth,
   isValidHeaderName,
@@ -686,6 +688,16 @@ describe('integração pelo app do Hangar', () => {
     expect(isUnknownIntegration(sampleView())).toBe(false);
     expect(isUnknownIntegration({ ...slack, transport: { kind: 'websocket' } } as unknown as IntegrationView)).toBe(true);
     expect(isUnknownIntegration({ ...slack, auth: { kind: 'passkey' } } as unknown as IntegrationView)).toBe(true);
+  });
+
+  it('entrada que o servidor não leu não pede para atualizar o app', () => {
+    const unread = { transport: { kind: 'unreadable' }, auth: { kind: 'none' } } as unknown as IntegrationView;
+    const future = { transport: { kind: 'websocket' }, auth: { kind: 'none' } } as unknown as IntegrationView;
+    expect([unread, future, sampleView()].map(isUnreadableIntegration)).toEqual([true, false, false]);
+    expect(unknownIntegrationText(sampleView())).toBeNull();
+    expect(unknownIntegrationText(unread)).toBeTruthy();
+    expect(unknownIntegrationText(unread)).not.toBe(unknownIntegrationText(future));
+    expect(supportsIntegrationOAuth(unread)).toBe(false);
   });
 
   it('testIntegration repassa o rótulo da conta que o teste leu', async () => {

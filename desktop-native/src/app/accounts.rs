@@ -134,6 +134,8 @@ struct Engine {
     #[serde(default)] api_key_definida: bool,
     cliproxy_accounts: Option<Vec<crate::api::dto::CliProxyAccount>>,
     cliproxy_error: Option<String>,
+    /// Contas do proxy que ficaram de fora e o motivo; o motor segue com as outras.
+    cliproxy_warning: Option<String>,
     cliproxy_binding: Option<String>,
     cliproxy_bound_account: Option<crate::api::dto::CliProxyAccount>,
     cliproxy_binding_error: Option<String>,
@@ -574,6 +576,7 @@ fn build_row_with(c: &Credential, engines: &HashMap<String, Engine>, has_kimi_co
                 } else if engine.cliproxy_binding.is_some() || engine.cliproxy_accounts.is_some() {
                     subtitle.push(muted(engine.cliproxy_binding_error.clone().unwrap_or_else(|| crate::i18n::tr_shared("cliproxy_no_bound_account", &[]))));
                 }
+                subtitle.extend(engine.cliproxy_warning.clone().map(|text| (text, Tone::Warn)));
                 if has_kimi_copy { subtitle.push(muted(tr("accounts_kimi_copy"))); }
                 if !engine.model.is_empty() { chips.push(engine.model.clone()); }
                 chips.extend(engine.context_window.map(|n| format!("{}k", (n as f64 / 1000.).round())));
@@ -1878,6 +1881,16 @@ mod tests {
         assert!(row("gpt", Some("v8.0.79")).subtitle.0.contains(&shown));
         assert!(!row("outro", Some("v8.0.79")).subtitle.0.contains(&shown));
         assert!(!row("gpt", None).subtitle.0.contains(&shown), "proxy de fora não mostra versão");
+    }
+
+    #[test]
+    fn a_proxy_account_left_out_shows_on_the_model_that_still_works() {
+        let engine: Engine = serde_json::from_value(json!({"base_url": "http://127.0.0.1:8317", "model": "gpt-6.1-sol",
+            "cliproxy_accounts": [], "cliproxy_warning": "conta-x: JSON inválido"})).unwrap();
+        let row = build_row(&credential(json!({"id": "chave:gpt", "tipo": "chave", "nome": "gpt"})), &HashMap::from([("gpt".to_owned(), engine)]), false, 0.);
+        let (line, marks) = row.subtitle;
+        assert!(marks.iter().any(|(range, tone)| &line[range.clone()] == "conta-x: JSON inválido" && *tone == Tone::Warn));
+        assert!(row.edit.is_some());
     }
 
     #[test]

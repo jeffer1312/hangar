@@ -339,9 +339,9 @@ async fn transferred(api: &Api, request: &TransferRequest) -> Result<SessionInfo
     let (model, effort) = choices.unwrap();
     let snapshot = api.server_read(&["sessions"], &[], 15).await
         .map_err(|error| Failure::local(format!("{} {}", tr("session_transfer_refresh_failed"), Hangar::fetch_failure(&error))))?;
-    let sessions: Vec<SessionInfo> = serde_json::from_value(snapshot.clone()).map_err(|_| Failure::local(tr("invalid_response")))?;
     let Some(rows) = snapshot.as_array() else { return Err(Failure::local(tr("invalid_response"))) };
-    sessions.into_iter().zip(rows).find(|(s, row)| s.name == request.target.name && s.provider == provider && s.readable()
+    // Só a sessão trocada precisa estar inteira; outra ilegível não segura a confirmação dela.
+    rows.iter().filter_map(|row| Some((<SessionInfo as serde::Deserialize>::deserialize(row).ok()?, row))).find(|(s, row)| s.name == request.target.name && s.provider == provider && s.readable()
         && s.conta.as_deref() == Some(request.credential_id.as_str()) && s.transfer_id.as_deref() == Some(id)
         && s.transfer_phase.as_deref() == Some("complete")
         && (provider == "claude" || row.get("model").is_none_or(|value| value.as_str() == Some(model)))

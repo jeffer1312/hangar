@@ -433,18 +433,20 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   "sem identificador" separa token recusado, máquina fora do ar e nome vazio — este último com
   campo no detalhe de qualquer servidor com token aqui.
 - **Servidor que não responde sai da lista de sessões e volta a ser procurado automaticamente**:
-  espera de 2 s, 5 s, 30 s, 1 min, 2 min, 4 min, 5 min, 10 min e depois 30 min, mantendo esse
-  teto. A primeira queda NUNCA espera 30 s: backend reiniciando volta em segundos. O servidor
+  espera de 2 s, 5 s, 30 s e depois 1 min, mantendo esse teto; prazo maior gravado por versão antiga
+  vale no máximo 1 min. Só o `Retry-After` do próprio servidor (429) estica mais, até 30 min. A primeira queda NUNCA espera 30 s: backend reiniciando volta em segundos. O servidor
   ativo e o que serve a página nunca recebem prazo: tentam em 1, 2, 4, 8, 16 e 30 s.
   Prazo e contagem são persistidos para sobreviver à recarga.
   Só uma resposta confirma a recuperação; expirar o prazo apenas permite nova tentativa.
   Erro HTTP e cancelamento da página não são queda de rede. Reconectar permite tentar antes.
   Quem respondeu nas últimas 24 h para em 30 s (2 s, 5 s, 30 s…) e é tentado na hora quando o app
-  abre ou volta a ficar visível: a queda dele é a suspensão do aparelho, não a máquina. No Expo,
-  com três falhas seguidas, servidor inativo segue no prazo ao voltar e não abre SSE após erro de
-  rede. O diário também recua por destino sem rede, até 30 min. Com outro servidor respondendo, esse
-  inativo fica parado (`parkServer`): nada automático sai do aparelho para ele. Só uma resposta, abrir
-  o servidor, Reconectar ou uma máquina ligada dizer por `/api/peers/check` que ele voltou o liberam.
+  abre ou volta a ficar visível: a queda dele é a suspensão do aparelho, não a máquina. No Expo, a volta
+  ao app tenta na hora todos os que não estão parados, sem zerar a contagem, e a máquina que volta de uma
+  queda de rede chama na hora as outras que esperavam. Com três falhas seguidas, servidor inativo não abre
+  SSE após erro de rede. O diário também recua por destino sem rede, até 30 min. Com outro servidor
+  respondendo, esse inativo fica parado (`parkServer`): nada automático sai do aparelho para ele. Só uma
+  resposta, abrir o servidor, Reconectar ou uma máquina ligada dizer por `/api/peers/check` (10 s depois da
+  volta ao app e a cada 1 min) que ele voltou o liberam.
   No Expo, enquanto alguma máquina com rota do Connect caiu sem resposta HTTP e está esperando (ou
   parada), o app em primeiro plano com a conta do Connect guardada mantém UM stream em
   `GET /v1/machines/events` do serviço, com o token da conta: o aviso `online` com o host dela
@@ -458,6 +460,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   O aviso vermelho "offline" no topo da lista só aparece nos 30 s após a primeira falha da queda
   (`OFFLINE_NOTICE_MS`) e some enquanto a máquina continua fora; o início da queda tem registro
   gravado próprio, fora do prazo de tentativas (`startOutage`/`endOutage`), e só uma lista boa o encerra.
+- **Nos aplicativos, um item que não se lê sai sozinho e diz qual é; o resto segue.** Lista de máquinas do
+  aparelho (`connection.json` no desktop, cofre do Expo): a ilegível fica fora da tela com o nome e o campo
+  no aviso, nunca o valor, e volta inteira ao arquivo em toda gravação, porque o token dela só existe ali; só
+  sai quando a pessoa adiciona de novo a mesma máquina e ela responde: entrada criada pelo app no mesmo endereço,
+  adição que falhou e convite não a tiram. Arquivo que não abriu por inteiro nunca é regravado: a
+  gravação recusa e a leitura se repete (2 s crescendo até 1 min).
+  Na web a mesma regra vale para o `cp_servers`, com o aviso na página Máquinas e só o campo no diário, uma vez; lista inteira quebrada vai para `cp_servers_unread` antes de a
+  nova ser gravada, e sair da conta apaga as duas.
+  Na sessão, só o campo ilegível se perde e a linha fica como problema; evento da conversa e mensagem do
+  Assistente viram um aviso no lugar deles, e o cursor passa por eles. Em tela que soma leituras (Contas,
+  conta da sessão, tarefa agendada, Integrações, Git), a que falhou vira aviso com o motivo e não esconde nem
+  trava as outras. Continua tudo ou nada: assinatura, aprovação, credencial do próprio item e a gravação do arquivo.
 - **Rede local, depois Connect, depois o endereço salvo: `baseUrl` é identidade, a rota é `baseOf(s)`.**
   Toda URL de chamada a um servidor sai por `baseOf` (ou `getBaseUrl` do `ApiEnv`); `s.baseUrl` cru
   ignora a rota calado. O token só vai ao endereço local e ao Connect depois da prova HMAC
@@ -885,6 +899,22 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#recuperação-manual-de-worktrees-residuais).
   Descoberta global incompleta avisa sobre repositórios ainda não encontrados; não bloqueia a
   limpeza de worktrees conhecidas, cuja identidade, arquivos, locks e uso são reconferidos.
+- **No servidor, o item que não se lê sai sozinho, com nome e motivo, e volta intacto a toda gravação.**
+  Integração sem forma válida no `config.json` aparece na lista como erro (`transport.kind=unreadable`), não
+  roda e só dá para apagar; segredo ilegível só para a integração ligada que depende dele. Credencial
+  quebrada do CLIProxy tira só a conta dela, e o motivo vai ao motor (`cliproxy_warning`); a que é link não é
+  usada, mas o prefixo dela conta como ocupado. No limite semanal, um login do Codex que não se lê tira só a pasta
+  dele, desta ou de outra máquina, e ela vem em `contas_fora` com `login_ilegivel`; as outras contas seguem na
+  soma, e essa entrada é o que diz que as do ChatGPT podem estar sem o uso dela. O relatório por renovação de uma
+  conta do ChatGPT recusa nesse caso, em vez de sair a menos sem avisar. Máquina que a frota já viu desligada tem 3 s de prazo. Ao abrir na conta Claude do Hangar, o atalho, o `settings.json` ou a memória que não
+  sincronizou vira aviso da sessão e a passada seguinte tenta de novo; `settings.json` principal quebrado não
+  é copiado para a conta. Arquivo que não abriu por inteiro nunca é regravado: o da Central recusa a gravação e
+  se relê a cada pedido, sem reinício. A fila de envios, o resultado das cópias, a lista das outras máquinas e o
+  "Usar daqui" (`integrations/*.json`) guardam crua a entrada que não se lê; com a fila inteira ilegível, a cópia
+  responde falha com o motivo em vez de "na fila", e com o "Usar daqui" ilegível nenhuma integração de outra
+  máquina é usada. Seguem tudo ou nada: o JSON inteiro quebrado do `config.json` das
+  integrações, a criação de conta, as travas e o prazo da reconciliação, e a escolha do modo de permissão com o
+  settings da conta ilegível. [Motivo](#no-servidor-um-item-ilegível-sai-sozinho-22122026).
 - **MCP `hangar` (`/mcp`) é do Rust (`crates/hangar-server/src/mcp/`); identidade do chamador vai no
   cabeçalho e o servidor resolve.** Assinatura da voz vence chave, chave vence pane, pane vence
   nome, pane ambíguo não resolve, nada resolvido é erro (nunca `cli`). O bearer do dono é conferido
@@ -1492,6 +1522,29 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## No servidor, um item ilegível sai sozinho (22/12/2026)
+
+O dono pediu o fim das regras em que um item ruim derruba todos. Conferido no código, havia seis: o cofre de
+segredos fechado escondia todas as integrações, até as sem segredo; uma entrada inválida no `config.json` delas
+derrubava o catálogo; um arquivo de credencial ruim do CLIProxy tirava todas as contas e motores; um link ou
+`settings.json` com problema impedia abrir o Claude em conta criada pelo Hangar; o cartão do limite semanal
+esperava a máquina desligada e sumia com um `auth.json` ruim do Codex; e a configuração ilegível da Central virava
+a padrão e era apagada na gravação seguinte.
+
+Escolhas: a entrada ilegível de integração é guardada crua e regravada como estava, porque apagá-la perderia uma
+conexão que uma versão mais nova talvez leia; dois itens com o mesmo id ficam os dois de fora, porque não dá para
+saber de qual é o segredo. A conta com `disabled` fora do formato vale como desligada, mas o prefixo dela ainda
+conta para achar repetidos: ignorá-lo mandaria uma sessão para a conta errada. O mesmo vale para a credencial que é
+link, que o proxy segue; a que nem se lê o proxy também não carrega, e não ocupa prefixo. Na conta Claude, sem conseguir
+listar o `~/.claude` nada é podado, porque todo atalho pareceria morto; e o principal quebrado não é copiado,
+porque a cópia seguiria ilegível depois de ele ser consertado. A conta em criação continua recusando na primeira
+falha, para não nascer pela metade. O prazo curto do limite semanal vale só para máquina já vista desligada: valer
+para todas trocaria número certo por falta em rede lenta.
+
+Nos arquivos das integrações entre máquinas, erro de leitura valia como arquivo vazio: um disco com falha momentânea
+apagava a fila na gravação seguinte, e um "Usar daqui" ilegível religava calado o que o dono tinha desligado. Agora
+só arquivo ausente é vazio. O resultado de uma cópia que não se lê aparece como falha na tela que já o mostra.
 
 ## Modo noite (22/12/2026)
 
@@ -3828,6 +3881,13 @@ agora para o servidor (`parkServer`) e, a cada 5 min, pergunta a uma máquina li
 `/api/peers/check`: `falhou` e `nao_configurado` mantêm parado, e qualquer outra resposta prova que
 ela está de pé. Parar exige outro servidor respondendo, porque na queda do túnel todas falham
 juntas. O ativo nunca para. O PWA não recebe essa regra: a web não ganha recurso novo.
+
+Em 22/12/2026 o dono pediu o fim da espera longa: máquina de volta levava até 30 min para reaparecer, e
+voltar ao app não ajudava depois de três falhas. A escada passou a parar em 1 min (Expo e PWA), a volta ao
+app tenta todos os que não estão parados e a pergunta sobre a parada caiu de 5 para 1 min. O motivo de
+05/11 continua coberto pela parada: com outra máquina respondendo, nada sai do aparelho para a desligada.
+Com todas fora, o celular tenta cada uma no máximo uma vez por minuto. A volta da rede é sentida pela
+primeira máquina que responde, porque o app não tem módulo nativo de rede e somar um pede build novo na loja.
 
 ## Compartilhado por sessão, não por conexão
 
