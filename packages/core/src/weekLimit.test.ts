@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { configureLocale, localeAtual } from './i18n';
 import type { CostsWeekAccount } from './types';
 import { getLocale, overwriteGetLocale } from './paraglide/runtime';
-import { DAY, cashFormatter, friendlyCount, shareText, spendRows, tokensText, weekDayPct, weekPace, weekSeries } from './weekLimit';
+import { currentWeek } from './weekCompare';
+import { DAY, cashFormatter, friendlyCount, shareText, spendRows, summedWeek, tokensText, weekDayPct, weekPace, weekSeries } from './weekLimit';
 
 const previous = [localeAtual(), getLocale()] as const;
 beforeEach(() => { configureLocale({ getLocale: () => 'pt' }); overwriteGetLocale(() => 'pt'); });
@@ -46,6 +47,16 @@ describe('limite semanal', () => {
     expect(stale.full! - (now - 0.25 * DAY)).toBeCloseTo(30 / 28 * DAY);
     // Leitura velha com a previsão já vencida: nunca antes de agora.
     expect(weekPace(account({ pct: 90, lido_ts: now - 2 * DAY, inicio_ts: now - 5 * DAY }), now).full).toBe(now);
+  });
+  it('com reset dado, o ritmo recomeça e a semana soma o antes e o depois', () => {
+    const start = now - 4 * DAY;
+    const week = account({ inicio_ts: start, reset_ts: start + 7 * DAY, lido_ts: now, pct: 20, history: [[start + DAY, 60], [start + 3 * DAY, 0]], resets: [[start + 3 * DAY, 99]] });
+    expect(weekPace(week, now)).toEqual({ rate: 20, full: null, final: 80 });
+    const summed = summedWeek(week);
+    expect(summed.pct).toBe(119);
+    expect(summed.history).toEqual([[start + DAY, 60], [start + 3 * DAY, 99]]);
+    expect(summedWeek(summed).pct).toBe(119);
+    expect(currentWeek(week, now).pct).toBe(119);
   });
   it('separa a % por dia, atravessa o reset dado e cala o dia sem leitura', () => {
     // Dia e hora em UTC-3, o fuso em que o relatório separa os dias.

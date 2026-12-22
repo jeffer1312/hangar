@@ -2359,3 +2359,7 @@ Decisão:
   correção do provedor e não conta como gasto; lacuna de mais de 12 h ou leitura parada há mais de 2 h
   deixa o dia sem número. Com filtro ou sem todas as máquinas ela não aparece: é da conta inteira, e o valor ao lado seria de um
   recorte. No desktop o mesmo vale para camada desligada na legenda, menos o cache lido, que nasce desligado em tokens.
+- **Reset dado no meio da semana.** A semana continua desde a renovação. Quem reconhece o reset é o servidor (`resets` em
+  `/api/costs/week`, regra em `hangar_quota_history::resets`, a mesma queda acima). Barra, anel e curva do limite mostram a % de agora;
+  previsão e ritmo contam a partir do reset; valor de cada 1%, comparação de semanas e limite das contas usam a soma de antes e
+  depois, que passa de 100%, porque o gasto delas também é o da semana inteira.

@@ -25,7 +25,7 @@ impl Point {
     fn yield_per_pct(&self) -> Option<f64> { self.pct.filter(|p| *p >= 1.).map(|p| self.fresh / p) }
 }
 
-fn curve(v: &Value) -> Vec<(f64, f64)> {
+pub(super) fn curve(v: &Value) -> Vec<(f64, f64)> {
     v.as_array().into_iter().flatten().filter_map(|p| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?))).collect()
 }
 
@@ -39,7 +39,10 @@ fn current(a: &Value, now: f64) -> Point {
     let read = a["lido_ts"].as_f64().filter(|t| *t > 0.).unwrap_or(now);
     let mut points: Vec<(f64, f64)> = curve(&a["history"]).into_iter().filter(|p| p.0 >= start && p.0 < read).collect();
     points.push((read, pct));
-    let mut out = Point::of(&json!({"uso": a["comparar"]["atual"], "inicio_ts": start, "ate_ts": now}), Some(pct), points);
+    // Com reset dado, a semana soma o antes e o depois, como o uso dela.
+    let given = curve(&a["resets"]);
+    for p in &mut points { p.1 += given.iter().filter(|r| r.0 <= p.0).map(|r| r.1).sum::<f64>(); }
+    let mut out = Point::of(&json!({"uso": a["comparar"]["atual"], "inicio_ts": start, "ate_ts": now}), points.last().map(|p| p.1), points);
     out.end = now;
     out
 }
@@ -272,12 +275,14 @@ impl Hangar {
         let mine: Vec<(f64, f64)> = std::iter::once((0., 0.)).chain(cur.curve.iter().map(|(t, p)| (fx(*t, start), *p))).collect();
         let theirs: Vec<(f64, f64)> = if other.curve.is_empty() { Vec::new() }
             else { std::iter::once((0., 0.)).chain(other.curve.iter().map(|(t, p)| (fx(*t, other.start), *p))).collect() };
+        // Com reset dado a semana passa de 100%, e a escala sobe junto.
+        let top = mine.iter().chain(&theirs).fold(100., |top: f64, p| top.max(p.1));
         let bounds = self.costs.wk_chart.clone();
         let plot = move |t: f32| {
             let (mine, theirs, bounds) = (mine.clone(), theirs.clone(), bounds.clone());
             canvas(move |b, _, _| bounds.set(Some(b)), move |b, _, window, _| {
                 let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-                let at = |x: f64, p: f64| b.origin + point(px(x as f32 * w), px(h - (p.clamp(0., 100.) / 100.) as f32 * h));
+                let at = |x: f64, p: f64| b.origin + point(px(x as f32 * w), px(h - (p.clamp(0., top) / top) as f32 * h));
                 if theirs.len() > 1 {
                     let mut area = PathBuilder::fill();
                     area.move_to(at(0., 0.));
@@ -312,7 +317,7 @@ impl Hangar {
             Some(seq) => div().absolute().inset_0().with_animation(SharedString::from(format!("costs-wk-line-{key}-{seq}")),
                 Animation::new(Duration::from_millis(700)).with_easing(crate::motion::ease_out), move |el, t| el.child(plot(t))).into_any_element(),
         };
-        let y = |p: f64| H - (p.clamp(0., 100.) / 100.) as f32 * H;
+        let y = |p: f64| H - (p.clamp(0., top) / top) as f32 * H;
         let dot = |x: f64, p: f64, color: Hsla, ink: Hsla, text: String, below: bool| div().absolute().left(relative(x as f32)).top(px(y(p) - 4.))
             .child(div().size(px(8.)).ml(px(-4.)).rounded_full().bg(color).border_1().border_color(theme::boxed()))
             .child(div().absolute().left(px(8.)).top(px(if below { 6. } else { -18. })).text_size(px(12.)).font_weight(FontWeight::MEDIUM)
@@ -492,6 +497,16 @@ mod tests {
         assert_eq!(pct_at(&points, 0., 150.), Some(20.));
         assert_eq!(pct_at(&points, 0., 250.), Some(30.), "logo depois da última leitura vale ela");
         assert_eq!(pct_at(&points, 0., 200. + 3. * 3600.), None);
+    }
+
+    #[test]
+    fn a_given_reset_adds_up_in_the_week_and_not_twice_in_the_day() {
+        const H: f64 = 3600.;
+        let a = json!({"inicio_ts": 3. * H, "lido_ts": 9. * H, "pct": 20., "history": [[4. * H, 60.], [6. * H, 99.], [7. * H, 0.]], "resets": [[7. * H, 99.]]});
+        let cur = current(&a, 9. * H);
+        assert_eq!(cur.pct, Some(119.));
+        assert_eq!(cur.curve, vec![(4. * H, 60.), (6. * H, 99.), (7. * H, 99.), (9. * H, 119.)]);
+        assert_eq!(day_shares(&a, 9. * H)["1970-01-01"], 119.);
     }
 
     #[test]

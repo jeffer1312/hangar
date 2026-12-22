@@ -49,8 +49,16 @@ export function spendRows(use: CostsWeekSpent): { total: number; rows: SpendRow[
     .sort((a, b) => b.cost - a.cost) };
 }
 
+/** A semana com o gasto de antes de cada reset dado somado: passa de 100%, na mesma medida do uso em tokens e dinheiro. */
+export function summedWeek(account: CostsWeekAccount): CostsWeekAccount {
+  const resets = account.resets ?? [];
+  if (!resets.length) return account;
+  const before = (until: number) => resets.reduce((sum, [ts, pct]) => ts <= until ? sum + pct : sum, 0);
+  return { ...account, resets: [], pct: account.pct + before(Infinity), history: account.history?.map(([ts, pct]) => [ts, pct + before(ts)]) };
+}
+
 export interface WeekPace {
-  /** % por dia; null com menos de 1 h de semana ou nada usado. */
+  /** % por dia; null com menos de 1 h de semana (ou de reset dado) ou nada usado. */
   rate: number | null;
   /** Quando chega a 100%, se for antes de renovar. */
   full: number | null;
@@ -58,10 +66,11 @@ export interface WeekPace {
   final: number | null;
 }
 
-/** A previsão parte da leitura, não de agora: a % é a daquele instante, e uma leitura velha deslocaria a data. */
+/** A previsão parte da leitura, não de agora: a % é a daquele instante, e uma leitura velha deslocaria a data. Com reset
+ *  dado, o ritmo conta a partir dele: a % de agora só mede o que veio depois. */
 export function weekPace(account: CostsWeekAccount, now: number): WeekPace {
   const read = account.lido_ts ?? now;
-  const elapsed = read - account.inicio_ts;
+  const elapsed = read - (account.resets?.at(-1)?.[0] ?? account.inicio_ts);
   if (elapsed < 3600 || account.pct <= 0) return { rate: null, full: null, final: null };
   const rate = account.pct / (elapsed / DAY);
   // Leitura velha com ritmo alto daria uma data já passada: o mais cedo é agora.

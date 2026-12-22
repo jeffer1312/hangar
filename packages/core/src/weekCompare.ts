@@ -1,5 +1,6 @@
 import { intlLocale } from './i18n';
 import type { CostsWeekAccount, CostsWeekSpent } from './types';
+import { summedWeek } from './weekLimit';
 import * as m from './paraglide/messages';
 
 /** Uma semana até o mesmo ponto: a % (só com leitura guardada) e o uso somado entre as máquinas. */
@@ -31,7 +32,7 @@ export function pastWeeks(account: CostsWeekAccount): WeekPoint[] {
 }
 
 export function currentWeek(account: CostsWeekAccount, now: number): WeekPoint {
-  return pointOf(account.comparar?.atual ?? account.uso, account.pct, account.inicio_ts, now);
+  return pointOf(account.comparar?.atual ?? account.uso, summedWeek(account).pct, account.inicio_ts, now);
 }
 
 /** A média das semanas que existem. Com alguma % lida, só das que têm leitura: tokens e % das mesmas semanas, senão o
