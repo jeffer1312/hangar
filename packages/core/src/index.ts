@@ -2,6 +2,7 @@ export * from './api';
 export * from './weekLimit';
 export * from './weekCompare';
 export * from './reviews';
+export * from './night';
 export * from './prewarm';
 export * from './esfriamento';
 export * from './sessions';

@@ -805,7 +805,7 @@ pub(crate) struct LiveResume<'s>(pub(crate) &'s crate::routes::AppState);
 
 impl Resume for LiveResume<'_> {
     fn send<'a>(&'a self, name: &'a str, text: &'a str) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async move { crate::auto_continue::send_text(self.0, name, text).await.map(|_| ()) })
+        Box::pin(async move { crate::session_write::input::send_text(self.0, name, text).await.map(|_| ()) })
     }
 
     fn note<'a>(&'a self, name: &'a str, id: &'a str, call: &'a str, text: String, meta: Value) -> BoxFuture<'a, Result<(), String>> {

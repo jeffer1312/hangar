@@ -154,17 +154,10 @@ pub(crate) fn spawn(
     tokio::spawn(run_after_restoration(state, restoration))
 }
 
-/// Quanto o despachante espera o restauro das sessões antes de nascer mesmo assim.
-const RESTORATION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
-
 /// Só publica o despachante depois do restauro e da preparação efetiva dos provedores. Restauro que
 /// não termina não deixa a máquina sem tarefas: passado o prazo, ele nasce e avisa no log.
 pub async fn run_after_restoration(state: Arc<AppState>, restoration: crate::startup::Readiness) {
-    let ready = async {
-        state.startup.wait().await;
-        restoration.wait().await;
-    };
-    if tokio::time::timeout(RESTORATION_DEADLINE, ready).await.is_err() {
+    if !crate::startup::restored(&state, &restoration).await {
         tracing::warn!(code = "scheduled_restoration_timeout", "restauro das sessões sem fim; agendador segue sem ele");
     }
     // Falha de abertura ou recuperação pode ser passageira (disco, trava do SQLite): o despachante

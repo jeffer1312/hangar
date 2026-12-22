@@ -29,7 +29,7 @@ vi.mock('expo-router', () => ({
 }));
 vi.mock('../../stores/servers', async () => {
   const { create } = await import('zustand');
-  return { useServers: create(() => ({ activeId: 'server' })) };
+  return { useServers: create(() => ({ activeId: 'server', servers: [{ id: 'server', label: 'casa', baseUrl: 'http://10.0.0.1:8765', token: 'token' }] })) };
 });
 vi.mock('../../stores/sessions', async () => {
   const { create } = await import('zustand');
@@ -87,7 +87,7 @@ describe('inicial Expo', () => {
     await act(async () => root.render(React.createElement(Index)));
     expect(container.querySelector('[aria-label="more"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="settings"]')).not.toBeNull();
-    expect(menu.last!.actions.map((a) => a.id)).toEqual(['costs', 'reviews', 'servers', 'row-layout', 'tours']);
+    expect(menu.last!.actions.map((a) => a.id)).toEqual(['costs', 'reviews', 'servers', 'night', 'row-layout', 'tours']);
     const pick = (event: string) => act(async () => menu.last!.onPressAction({ nativeEvent: { event } }));
     await pick('costs');
     expect(calls.push).toHaveBeenLastCalledWith('/costs');
@@ -98,6 +98,8 @@ describe('inicial Expo', () => {
     expect(mode()).toBe('newConversation');
     await pick('reviews');
     expect(calls.push).toHaveBeenLastCalledWith('/reviews');
+    await pick('night');
+    expect(calls.push).toHaveBeenLastCalledWith('/night');
     await pick('row-layout');
     expect(calls.push).toHaveBeenLastCalledWith('/row-layout');
     await pick('tours');

@@ -8,6 +8,7 @@ import { chatStore } from '../../../../src/stores/chat';
 import { useServers } from '../../../../src/stores/servers';
 import { AskStepper } from '../../../../src/features/ask/AskStepper';
 import { askDraftScope } from '../../../../src/features/ask/askDraft';
+import { NightAskCountdown } from '../../../../src/features/night/NightAskCountdown';
 import { answerQuestions, skipQuestion } from '@hangar/core';
 import type { AnswerItem, AskQuestionPayload } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -181,6 +182,7 @@ export default function AskSheet() {
         <Text ref={headingRef} accessible accessibilityRole="header" style={styles.heading}>
           {m.board_precisa_de_voce()}
         </Text>
+        <NightAskCountdown serverId={serverId} name={sessionName} style={styles.night} />
         <AskStepper key={request.generation} scope={askDraftScope(serverId, sessionName)} payload={payload} onSubmit={handleSubmit} onClose={handleCancel}
           sessionName={sessionName} serverId={serverId} />
         {routeError ? (
@@ -208,6 +210,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.base.space[4],
     paddingTop: theme.base.space[2],
   },
+  night: { marginHorizontal: theme.base.space[4], marginTop: theme.base.space[2] },
   empty: {
     flex: 1,
     alignItems: 'center',

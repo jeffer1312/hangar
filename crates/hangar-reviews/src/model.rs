@@ -34,6 +34,19 @@ pub struct Summary {
     pub sessions: Vec<String>,
 }
 
+/// A aberta; sem ela, a primeira mesclada (o provedor manda da mais nova para a mais antiga).
+pub fn open_first(found: impl Iterator<Item = Summary>) -> Option<Summary> {
+    let mut merged = None;
+    for item in found {
+        match item.state.as_str() {
+            "open" => return Some(item),
+            "merged" if merged.is_none() => merged = Some(item),
+            _ => {}
+        }
+    }
+    merged
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Approvals {
     /// `approved`, `required`, `changes` ou `none`.

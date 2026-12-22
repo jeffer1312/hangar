@@ -45,6 +45,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   automático ao decidir quem pediu o turno, e a linha de erro da API não volta como resposta. Ver
   [continuar sozinho](#continuar-sozinho-depois-de-parada-passageira-27112026).
 
+- **A guarda do modo noite passa pelos mesmos hooks das outras guardas e lê o estado do disco.** Claude, Codex e
+  Antigravity recebem a regra por hook; Kimi, Pi e omp, junto de cada mensagem (`session_write/input.rs`). Ferramenta nova
+  que age fora da pasta da sessão entra no `GUARD_MATCHER` de `hangar-harness-hooks`; sem isso a guarda não a vê. Ver
+  [modo noite](plataforma.md#modo-noite-22122026).
+
 - **O Kimi fica só com os provedores dele: motor nenhum vai ao `config.toml` do Kimi.** O espelho de
   credenciais (`engines/mirrors.rs`) leva motores só ao Pi e ao Codex (`SYNC_TARGETS`); "Sincronizar"
   e o reparo de credenciais da saúde não oferecem o Kimi, e a subida tira os blocos

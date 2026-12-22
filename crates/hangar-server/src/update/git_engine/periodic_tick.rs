@@ -18,6 +18,8 @@ async fn tick(source:&Live,since:&mut Held) {
 /// O motivo de adiar. A entrega incerta conta as 24 h dela, da primeira vez que apareceu.
 fn hold(busy:Option<Busy>,held:&mut Held,now:Time)->Option<String> {
     let Some(busy)=busy else { *held=Held::default(); return None };
+    // Tem hora para acabar: o teto de 24 h não o solta.
+    if busy==Busy::Night { return Some(busy.why().into()); }
     let first=*held.since.get_or_insert(now);
     let start=if busy==Busy::Uncertain { *held.uncertain.get_or_insert(now) } else { held.uncertain=None; first };
     if now-start<crate::update::periodic::DEFER_CEILING { return Some(busy.why().into()); }

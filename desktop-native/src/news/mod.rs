@@ -117,6 +117,7 @@ mod whatsapp_draft;
 mod week_limit;
 mod costs_renewal;
 mod costs_limit;
+mod night_mode;
 
 use std::{cell::Cell, time::{Duration, Instant}};
 use gpui_kit::*;
@@ -264,6 +265,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "usage-card-by-harness" => Some(usage_card_harnesses::render),
         "bancada-de-agentes" => Some(bench::render),
         "nova-coordenacao" => Some(new_coordination::render),
+        "modo-noite" => Some(night_mode::render),
         _ => None,
     }
 }
