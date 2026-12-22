@@ -15,7 +15,7 @@ const END = NOW + 6 * 3600;
 const server = (id: string, more: object = {}) => ({ id, label: id, baseUrl: `http://${id}.test`, token: 'token', ...more });
 const refusal = (status: number, text: string) => Object.assign(new Error(`${status}: ${text}`), { status });
 const view = (more: Partial<NightView> = {}): NightView => ({ on: false, id: null, started_at: null, ends_at: null, now: NOW,
-  sessions: [{ name: 'trabalho', included: true, can_merge: false, deadline: null, recommended: false }], unseen: null, closing: false, ...more });
+  sessions: [{ name: 'trabalho', included: true, can_merge: false, deadline: null, recommended: false }], unseen: null, closing: false, closing_failed: false, ...more });
 const lit = (start: Pick<NightStart, 'id' | 'ends_at'>) => view({ on: true, id: start.id, started_at: NOW, ends_at: start.ends_at });
 const report = (id: string, more: Partial<NightReport> = {}): NightReport =>
   ({ id, started_at: NOW, ended_at: END, seen: false, waiting: [], choices: [], finished: [], working: [], ...more });
@@ -118,6 +118,27 @@ describe('com o modo ligado', () => {
     expect(h.stopNight.mock.calls.map(([to]) => (to as Server).id).sort()).toEqual(['a', 'b', 'c']);
     expect(['a', 'b', 'c'].map((id) => machine(id)?.view?.on)).toEqual([false, false, false]);
     expect(useNight.getState().busy).toBeNull();
+  });
+
+  it('máquina que passa a responder com erro segue na noite, e o Desligar a tenta e mostra a falha', async () => {
+    await refreshNight();
+    await turnOnNight(END);
+    const down = refusal(503, 'sem leitura');
+    h.getNight.mockImplementation(async (from: Server) => { if (from.id === 'a') throw down; return lit({ id: 'n-1', ends_at: END }); });
+    await refreshNight();
+    expect(machine('a')).toMatchObject({ status: 'failed', view: { on: true } });
+    h.stopNight.mockImplementation(async (to: Server) => { if (to.id === 'a') throw down; return view({ closing: true }); });
+    expect(await turnOffNight()).toBe(true);
+    expect(useNight.getState().failures).toEqual([{ serverId: 'a', error: 'sem leitura' }]);
+  });
+
+  it('desligar encerra a noite cujo relatório não fecha', async () => {
+    h.getNight.mockImplementation(async (from: Server) => view(from.id === 'b' ? { closing: true, closing_failed: true } : {}));
+    h.stopNight.mockImplementation(async () => view());
+    await refreshNight();
+    expect(await turnOffNight()).toBe(true);
+    expect(h.stopNight.mock.calls.map(([to]) => (to as Server).id)).toEqual(['b']);
+    expect(machine('b')?.view?.closing).toBe(false);
   });
 
   it('desligar espera o relatório; a que não desligou segue ligada com o motivo', async () => {

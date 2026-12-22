@@ -17882,6 +17882,8 @@
   "night_new_sessions_hint": "Sessão aberta depois entra sozinha, sem merge liberado.",
   "night_failed_on": "{server}: {error}",
   "night_closing": "Montando o relatório…",
+  "night_closing_failed": "Não consegui montar o relatório da noite. Tento de novo sozinho; Desligar encerra sem ele.",
+  "night_pr_unchecked": "PR não conferido",
   "night_ask_recommended": "Segue a recomendada em {time}",
   "night_ask_decide": "A sessão decide sozinha em {time}",
   "night_ask_hint": "Responda agora se quiser outra.",

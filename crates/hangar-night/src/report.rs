@@ -25,6 +25,7 @@ pub struct Finish {
     pub can_merge: bool,
     pub outcome: Outcome,
     pub pr: Option<NightPr>,
+    pub pr_unchecked: bool,
     pub open: Option<OpenAsk>,
 }
 
@@ -124,9 +125,14 @@ pub fn build(night: &Night, events: &[Event], sessions: &[Finish], ended_at: f64
     }
     NightReport {
         id: night.id.clone(), started_at: night.started_at, ended_at, seen: false, waiting, choices,
-        finished: sessions.iter().filter_map(|s| match &s.outcome {
-            Outcome::Finished(summary) => Some(NightFinished { session: s.name.clone(), summary: summary.clone(), pr: s.pr.clone() }),
-            _ => None,
+        finished: sessions.iter().filter_map(|s| {
+            let summary = match &s.outcome {
+                Outcome::Finished(summary) => summary.clone(),
+                // Sem resposta nova nem pergunta aberta, só esta linha diz que pode haver um PR esperando.
+                Outcome::Quiet if s.pr_unchecked && s.open.is_none() => String::new(),
+                _ => return None,
+            };
+            Some(NightFinished { session: s.name.clone(), summary, pr: s.pr.clone(), pr_unchecked: s.pr_unchecked })
         }).collect(),
         working: sessions.iter().filter(|s| s.outcome == Outcome::Working).map(|s| s.name.clone()).collect(),
     }
@@ -139,7 +145,7 @@ mod tests {
     fn event(key: &str, at: f64, kind: Kind) -> Event { Event { at, key: key.into(), session: "antigo".into(), kind } }
     fn blocked(what: &str, detail: &str) -> Kind { Kind::Blocked { what: what.into(), detail: detail.into() } }
     fn finish(key: &str, name: &str, outcome: Outcome) -> Finish {
-        Finish { key: key.into(), name: name.into(), can_merge: false, outcome, pr: None, open: None }
+        Finish { key: key.into(), name: name.into(), can_merge: false, outcome, pr: None, pr_unchecked: false, open: None }
     }
     fn pr(state: &str) -> Option<NightPr> { Some(NightPr { number: 7, state: state.into(), ..Default::default() }) }
     fn night() -> Night { Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 9.0, notify: false, sessions: BTreeMap::new() } }
@@ -215,6 +221,15 @@ mod tests {
         assert_eq!(build(&night(), &[], std::slice::from_ref(&session), 9.0).waiting[0].kind, "merge");
         session.pr = pr("merged");
         assert!(build(&night(), &events, &[session], 9.0).waiting.is_empty());
+    }
+
+    #[test]
+    fn a_session_whose_pr_was_not_checked_is_marked() {
+        let unchecked = |name: &str, outcome| Finish { pr_unchecked: true, ..finish(name, name, outcome) };
+        let sessions = [unchecked("a", Outcome::Finished("feito".into())), unchecked("b", Outcome::Quiet), unchecked("c", Outcome::Working),
+            finish("d", "d", Outcome::Finished("feito".into())), finish("e", "e", Outcome::Quiet)];
+        let report = build(&night(), &[], &sessions, 9.0);
+        assert_eq!(report.finished.iter().map(|f| (f.session.as_str(), f.pr_unchecked)).collect::<Vec<_>>(), [("a", true), ("b", true), ("d", false)]);
     }
 
     #[test]

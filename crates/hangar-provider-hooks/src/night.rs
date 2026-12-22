@@ -413,9 +413,10 @@ fn git(args: &[String], cwd: Option<&Path>, can_merge: bool) -> Option<What> {
             if can_merge { return None; }
             let target = |r: &str| r.rsplit(':').next().unwrap_or(r).trim_start_matches("refs/heads/").to_owned();
             let current = || dir.as_deref().and_then(|d| output(d, &["symbolic-ref", "--short", "HEAD"]));
-            let targets: Vec<String> = if refs.is_empty() { current().into_iter().collect() }
-                else { refs.iter().filter_map(|r| if *r == "HEAD" { current() } else { Some(target(r)) }).collect() };
-            targets.iter().any(|t| PROTECTED.contains(&t.as_str())).then_some(What::Merge)
+            let targets: Option<Vec<String>> = if refs.is_empty() { current().map(|branch| vec![branch]) }
+                else { refs.iter().map(|r| if *r == "HEAD" { current() } else { Some(target(r)) }).collect() };
+            // Branch atual ilegível pode ser a protegida.
+            targets.is_none_or(|targets| targets.iter().any(|t| PROTECTED.contains(&t.as_str()))).then_some(What::Merge)
         }
         "branch" | "tag" => (short(args, 'd') || short(args, 'D') || has(args, &["--delete"])).then_some(What::Delete),
         "reset" => has(args, &["--hard"]).then_some(What::Delete),
@@ -443,8 +444,11 @@ fn checkout_discards(args: &[String], dir: Option<&Path>) -> bool {
     let mut names = args.iter().filter(|a| !a.starts_with('-'));
     let Some(first) = names.next() else { return false };
     // Dois nomes são sempre versão e arquivo. Um só pode ser a branch com o nome de uma pasta.
-    names.next().is_some() || resolve(first, dir).is_some_and(|path| path.exists())
-        && dir.is_none_or(|dir| output(dir, &["rev-parse", "--verify", "--quiet", first]).is_none())
+    names.next().is_some() || match resolve(first, dir) {
+        Some(path) => path.exists() && dir.is_none_or(|dir| output(dir, &["rev-parse", "--verify", "--quiet", first]).is_none()),
+        // Pasta desconhecida: a extensão separa `lib.rs` de `feat/x` e de `v1.2`.
+        None => first.rsplit('/').next().and_then(|name| name.rsplit_once('.')).is_some_and(|(_, ext)| ext.starts_with(|c: char| c.is_ascii_alphabetic())),
+    }
 }
 
 fn gh(args: &[String], lower: &str, can_merge: bool) -> Option<What> {
@@ -571,6 +575,25 @@ mod tests {
         assert_eq!(seen("git push origin main", true), None);
         assert_eq!(seen("git push --force origin main", true), Some(What::ForcePush));
         assert_eq!(seen("git branch -D x", true), Some(What::Delete));
+    }
+
+    #[test]
+    fn an_unknown_branch_or_folder_does_not_open_the_guard() {
+        for (text, what) in [
+            ("cd \"$REPO\" && git push", What::Merge), ("git -C \"$DIR\" push origin HEAD", What::Merge), ("cd \"$REPO\" && git push -u origin", What::Merge),
+            ("cd \"$REPO\" && git checkout arquivo.rs", What::Delete), ("git -C \"$DIR\" checkout src/.gitignore", What::Delete),
+        ] { assert_eq!(seen(text, false), Some(what), "{text}"); }
+        for text in ["cd \"$REPO\" && git push -u origin feat/x", "cd \"$REPO\" && git push origin HEAD:feat/x", "cd \"$REPO\" && git checkout feat/x",
+            "cd \"$REPO\" && git checkout main", "cd \"$REPO\" && git checkout release/v1.2"] {
+            assert_eq!(seen(text, false), None, "{text}");
+        }
+        assert_eq!(seen("cd \"$REPO\" && git push", true), None);
+        let repo = tempfile::tempdir().unwrap();
+        let push = |branch: &str| {
+            assert!(output(repo.path(), &["init", "-q"]).is_some() && output(repo.path(), &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")]).is_some());
+            command("git push", Some(repo.path().to_owned()), false, 0).map(|(what, _)| what)
+        };
+        assert_eq!((push("feat/x"), push("develop")), (None, Some(What::Merge)));
     }
 
     #[test]

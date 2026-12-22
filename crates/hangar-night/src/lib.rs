@@ -29,7 +29,9 @@ sem mock aprovado. Se esbarrar num desses, não procure outro caminho: anote e s
 /// Anota a ação barrada no diário da noite; `false` quando a linha não foi gravada.
 pub fn block(home: &Path, night: &Night, (key, member): (String, Member), what: &str, detail: String, now: f64) -> bool {
     let event = Event { at: now, key, session: member.name, kind: Kind::Blocked { what: what.to_owned(), detail } };
-    Journal::new(home, &night.id).append(&event).is_ok()
+    let written = Journal::new(home, &night.id).append(&event);
+    if let Err(error) = &written { tracing::warn!(code = "night_journal_failed", session = %event.session, %error, "modo noite: a ação barrada não foi anotada"); }
+    written.is_ok()
 }
 
 /// O que a sessão lê na recusa, depois do motivo de quem barrou.

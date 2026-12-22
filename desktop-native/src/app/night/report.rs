@@ -2,7 +2,7 @@
 use super::super::costs;
 use super::*;
 use calc::{Joined, On};
-use hangar_api::night::NightPr;
+use hangar_api::night::{NightFinished, NightPr};
 
 const RING: f32 = 112.;
 
@@ -51,6 +51,9 @@ fn pr_link(id: String, pr: &NightPr) -> AnyElement {
         .focusable().tab_stop(true).focus_visible(|el| el.text_color(theme::accent_text())).role(Role::Link).aria_label(label)
         .on_click(move |event, window, cx| open_web_link(&url, event, window, cx)).into_any_element()
 }
+
+/// Consulta que falhou não é sessão sem PR.
+fn unchecked_pr(item: &NightFinished) -> Option<String> { (item.pr.is_none() && item.pr_unchecked).then(|| tr_shared("night_pr_unchecked", &[])) }
 
 fn period(night: &Joined) -> String {
     match (local(night.started_at), local(night.ended_at)) { (Some(start), Some(end)) => calc::period(&start, &end), _ => String::new() }
@@ -270,6 +273,7 @@ impl Hangar {
                 .child(div().min_w_0().flex().flex_col().child(div().font_weight(FontWeight::MEDIUM).child(on.item.session.clone()))
                     .when(!on.item.summary.is_empty(), |el| el.child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(on.item.summary.clone()))))
                 .children(on.item.pr.as_ref().map(|pr| pr_link(format!("night-done-pr-{at}"), pr)))
+                .children(unchecked_pr(&on.item).map(|text| div().flex_shrink_0().text_size(px(14.)).text_color(theme::muted()).child(text)))
         }).collect();
         let nothing = waiting.is_empty();
         let right = div().flex_1().flex_basis(px(420.)).max_w(px(700.)).min_w_0()
@@ -347,6 +351,13 @@ mod tests {
     fn the_ring_counts_only_what_still_waits() {
         assert_eq!(tallies(&joined([false, false])), [2, 1, 0]);
         assert_eq!(tallies(&joined([true, false])), [1, 1, 0]);
+    }
+
+    #[test]
+    fn a_pull_request_that_was_not_checked_is_not_a_missing_one() {
+        let item = |pr: Option<NightPr>, pr_unchecked| NightFinished { pr, pr_unchecked, ..Default::default() };
+        assert!(unchecked_pr(&item(None, true)).is_some_and(|text| !text.contains("night_")));
+        assert!(unchecked_pr(&item(None, false)).is_none() && unchecked_pr(&item(Some(NightPr::default()), true)).is_none());
     }
 
     #[test]

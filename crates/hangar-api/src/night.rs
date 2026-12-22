@@ -17,6 +17,9 @@ pub struct NightView {
     pub unseen: Option<String>,
     /// O modo acabou e o relatório ainda está sendo montado.
     pub closing: bool,
+    /// Vem com `closing`: a última tentativa de montar o relatório falhou, e desligar encerra sem ele.
+    #[serde(default)]
+    pub closing_failed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -107,6 +110,9 @@ pub struct NightFinished {
     pub session: String,
     pub summary: String,
     pub pr: Option<NightPr>,
+    /// A consulta do PR falhou ou passou do prazo: `pr` vazio não quer dizer que não há PR.
+    #[serde(default)]
+    pub pr_unchecked: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

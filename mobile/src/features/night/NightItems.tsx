@@ -96,7 +96,7 @@ export function NightFinishedCard({ item, many }: { item: OnServer<NightFinished
     <NightCard>
       <Text style={styles.title}>{place(item)}</Text>
       {item.summary ? <Text style={styles.sub}>{item.summary}</Text> : null}
-      {item.pr ? <NightPrLink pr={item.pr} /> : null}
+      {item.pr ? <NightPrLink pr={item.pr} /> : item.pr_unchecked ? <Text style={styles.failed}>{m.night_pr_unchecked()}</Text> : null}
       <View style={styles.actions}><Action label={m.night_open_session()} onPress={() => openSession(item.serverId, item.session)} /></View>
     </NightCard>
   );

@@ -8,6 +8,15 @@ use serde::{Deserialize, Serialize};
 fn dir(home: &Path) -> PathBuf { home.join(".hangar").join("night") }
 fn state_path(home: &Path) -> PathBuf { dir(home).join("state.json") }
 
+/// O erro diz em que arquivo foi.
+fn located(path: &Path) -> impl Fn(io::Error) -> io::Error {
+    move |error| io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| hangar_core::fs::atomic_write(path, bytes)).map_err(located(path))
+}
+
 /// O id vira nome de arquivo.
 pub fn valid_id(id: &str) -> bool {
     (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -38,16 +47,10 @@ impl Night {
     /// Sessão que o arquivo não conhece abriu depois: entra, sem merge liberado.
     pub fn of(&self, key: &str) -> Member { self.sessions.get(key).cloned().unwrap_or_default() }
 
-    pub fn save(&self, home: &Path) -> io::Result<()> {
-        std::fs::create_dir_all(dir(home))?;
-        hangar_core::fs::atomic_write(&state_path(home), &serde_json::to_vec(self)?)
-    }
+    pub fn save(&self, home: &Path) -> io::Result<()> { write(&state_path(home), &serde_json::to_vec(self)?) }
 
     /// Grava `null` em vez de apagar: no Windows, arquivo ausente faz cada leitura esperar o prazo da troca.
-    pub fn clear(home: &Path) -> io::Result<()> {
-        std::fs::create_dir_all(dir(home))?;
-        hangar_core::fs::atomic_write(&state_path(home), b"null")
-    }
+    pub fn clear(home: &Path) -> io::Result<()> { write(&state_path(home), b"null") }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,10 +110,12 @@ impl Journal {
     pub fn new(home: &Path, id: &str) -> Self { Self(dir(home).join(format!("{id}.jsonl"))) }
 
     pub fn append(&self, event: &Event) -> io::Result<()> {
-        if let Some(parent) = self.0.parent() { std::fs::create_dir_all(parent)?; }
-        let mut line = serde_json::to_vec(event)?;
+        // Começa linha nova: a anterior pode ter ficado cortada no meio.
+        let mut line = vec![b'\n'];
+        line.extend(serde_json::to_vec(event)?);
         line.push(b'\n');
-        std::fs::OpenOptions::new().create(true).append(true).open(&self.0)?.write_all(&line)
+        self.0.parent().map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(&self.0)?.write_all(&line)).map_err(located(&self.0))
     }
 
     /// Linha cortada por queda no meio da escrita não esconde as outras.
@@ -118,7 +123,17 @@ impl Journal {
         match std::fs::read(&self.0) {
             Ok(bytes) => Ok(bytes.split(|b| *b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect()),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
-            Err(error) => Err(error),
+            Err(error) => Err(located(&self.0)(error)),
+        }
+    }
+
+    /// Guarda com outro nome o diário da noite que acabou sem relatório; `None` sem diário.
+    pub fn set_aside(&self) -> io::Result<Option<PathBuf>> {
+        let kept = self.0.with_extension("unreported.jsonl");
+        match std::fs::rename(&self.0, &kept) {
+            Ok(()) => Ok(Some(kept)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(located(&self.0)(error)),
         }
     }
 
@@ -134,8 +149,7 @@ impl ReportStore {
     pub fn new(home: &Path) -> Self { Self(dir(home).join("reports")) }
 
     pub fn save(&self, report: &NightReport) -> io::Result<()> {
-        std::fs::create_dir_all(&self.0)?;
-        hangar_core::fs::atomic_write(&self.0.join(format!("{}.json", report.id)), &serde_json::to_vec(report)?)?;
+        write(&self.0.join(format!("{}.json", report.id)), &serde_json::to_vec(report)?)?;
         for old in self.ids()?.into_iter().skip(KEPT) {
             std::fs::remove_file(self.0.join(format!("{old}.json")))?;
         }
@@ -147,7 +161,7 @@ impl ReportStore {
         let entries = match std::fs::read_dir(&self.0) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error),
+            Err(error) => return Err(located(&self.0)(error)),
         };
         let mut ids: Vec<String> = entries.flatten()
             .filter_map(|entry| Some(entry.file_name().to_str()?.strip_suffix(".json")?.to_owned())).collect();
@@ -155,13 +169,21 @@ impl ReportStore {
         Ok(ids)
     }
 
-    /// Do mais novo ao mais antigo; o que não se lê não esconde os outros.
-    pub fn list(&self) -> io::Result<Vec<NightReport>> {
-        Ok(self.ids()?.iter().filter_map(|id| self.get(id).ok().flatten()).collect())
+    /// O que não se lê não esconde os outros.
+    fn readable(&self, id: &str) -> Option<NightReport> {
+        self.get(id).unwrap_or_else(|error| {
+            if hangar_core::warn_limit::allow(Some(id), "night_report_unreadable") {
+                tracing::warn!(code = "night_report_unreadable", path = %self.0.join(format!("{id}.json")).display(), %error, "modo noite: relatório pulado");
+            }
+            None
+        })
     }
 
+    /// Do mais novo ao mais antigo.
+    pub fn list(&self) -> io::Result<Vec<NightReport>> { Ok(self.ids()?.iter().filter_map(|id| self.readable(id)).collect()) }
+
     pub fn newest(&self) -> io::Result<Option<NightReport>> {
-        Ok(self.ids()?.iter().find_map(|id| self.get(id).ok().flatten()))
+        Ok(self.ids()?.iter().find_map(|id| self.readable(id)))
     }
 
     pub fn get(&self, id: &str) -> io::Result<Option<NightReport>> {
@@ -242,9 +264,24 @@ mod tests {
         let journal = Journal::new(home.path(), "noite-0001");
         let event = Event { at: 1.0, key: "k1".into(), session: "a".into(), kind: Kind::Blocked { what: "eas".into(), detail: "eas build".into() } };
         journal.append(&event).unwrap();
-        std::fs::OpenOptions::new().append(true).open(&journal.0).unwrap().write_all(b"{\"at\":2\n").unwrap();
+        std::fs::OpenOptions::new().append(true).open(&journal.0).unwrap().write_all(b"{\"at\":2").unwrap();
         journal.append(&event).unwrap();
         assert_eq!(journal.events().unwrap(), vec![event.clone(), event]);
+    }
+
+    #[test]
+    fn a_journal_that_cannot_be_written_says_where_and_one_set_aside_is_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let journal = Journal::new(home.path(), "noite-0001");
+        let event = Event { at: 1.0, key: "k1".into(), session: "a".into(), kind: Kind::Changed { id: "c".into(), answer: "B".into() } };
+        assert_eq!(journal.set_aside().unwrap(), None);
+        std::fs::create_dir_all(&journal.0).unwrap();
+        assert!(journal.append(&event).unwrap_err().to_string().contains("noite-0001.jsonl"));
+        assert!(!crate::block(home.path(), &night(), ("k1".into(), Member::default()), "eas", "eas build".into(), 1.0));
+        std::fs::remove_dir(&journal.0).unwrap();
+        journal.append(&event).unwrap();
+        let kept = journal.set_aside().unwrap().unwrap();
+        assert_eq!((journal.events().unwrap(), Journal(kept).events().unwrap()), (Vec::new(), vec![event]));
     }
 
     #[test]

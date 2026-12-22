@@ -6,7 +6,7 @@ import { actOnNight, errorClass, getNight, getNightReports, isMissingRoute, nigh
 import { errorText } from '../../net/errorText';
 import { useServers } from '../../stores/servers';
 import { errorStatus } from '../assistant/model';
-import { nextSkew, nightOn, nightRowKey, nightStarts, nightTonight, type NightEdits, type NightMachine } from './model';
+import { nextSkew, nightRowKey, nightStarts, nightStops, nightTonight, type NightEdits, type NightMachine } from './model';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export interface NightFailure { serverId: string; error: string }
@@ -49,7 +49,7 @@ function answered(id: string, view: NightView) {
 function refused(id: string, error: unknown) {
   const old = before(id);
   const kind = isMissingRoute(error) ? 'old' : typeof errorStatus(error) === 'number' ? 'failed' : 'offline';
-  patchMachine({ serverId: id, status: kind, view: kind === 'offline' ? old?.view ?? null : null, error: nightErrorText(error), skew: old?.skew ?? 0 });
+  patchMachine({ serverId: id, status: kind, view: kind === 'old' ? null : old?.view ?? null, error: nightErrorText(error), skew: old?.skew ?? 0 });
 }
 
 // Leitura que começou antes de ligar, mudar ou desligar traz o estado de antes: não grava.
@@ -161,7 +161,7 @@ export async function turnOffNight(): Promise<boolean> {
     // A mudança que chegasse à máquina depois do desligar ligaria a noite de novo.
     await updating;
     const failures: NightFailure[] = [];
-    const targets = get().machines.filter((machine) => nightOn(machine, Date.now()));
+    const targets = nightStops(get().machines, Date.now());
     const stopped = await writing(() => Promise.all(targets.map(async ({ serverId }) => {
       const server = serverOf(serverId);
       if (!server) return false;

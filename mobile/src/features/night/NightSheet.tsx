@@ -15,7 +15,7 @@ import { NightDial } from './NightDial';
 import { NightMachines } from './NightMachines';
 import { NightFailures, NightLink, NightTop } from './NightParts';
 import { NightSessions } from './NightSessions';
-import { nightClock, nightClosing, nightDayLabel, nightMergeLabel, nightOn, nightRows, nightSessionsLabel, nightTonight } from './model';
+import { nightClock, nightClosing, nightClosingFailed, nightDayLabel, nightMergeLabel, nightOn, nightRows, nightSessionsLabel, nightTonight } from './model';
 import { pickNightEnd, refreshNight, turnOffNight, turnOnNight, updateNight, useNight } from './store';
 
 type Page = 'home' | 'sessions' | 'machines';
@@ -70,11 +70,15 @@ function NightHome({ onClose, onPage }: { onClose: () => void; onPage: (page: Pa
   const answering = machines.filter((machine) => machine.status === 'ok');
   const reading = !answering.length && machines.some((machine) => machine.status === 'reading');
   const closing = !on && nightClosing(machines);
+  const stuck = closing && nightClosingFailed(machines);
   const rows = answering.flatMap((machine) => nightRows(machine, edits));
   const inside = on ? machines.filter((machine) => nightOn(machine, nowMs)).length : answering.length;
   // Sem hora de fim o estado da máquina não se lê: só dá para desligar.
   const readable = !on || end !== null;
-  const locked = busy === 'start' || busy === 'stop' || closing;
+  const working = busy === 'start' || busy === 'stop';
+  const locked = working || closing;
+  const turnsOff = on || stuck;
+  const ready = turnsOff || (!closing && answering.length > 0);
 
   const pick = (minute: number) => { picked.current = true; pickNightEnd(minute); };
   const commit = () => {
@@ -89,7 +93,7 @@ function NightHome({ onClose, onPage }: { onClose: () => void; onPage: (page: Pa
   };
   const toggle = () => {
     haptic.light();
-    if (on) { void turnOffNight().then((ok) => (ok ? haptic.success() : haptic.error())); return; }
+    if (turnsOff) { void turnOffNight().then((ok) => (ok ? haptic.success() : haptic.error())); return; }
     // A hora é a da batida do dedo, não a do último quadro.
     const at = new Date();
     void turnOnNight((endMinute === null ? defaultNightEnd(at) : nightEnd(at, endMinute)).getTime() / 1000)
@@ -99,12 +103,12 @@ function NightHome({ onClose, onPage }: { onClose: () => void; onPage: (page: Pa
   return (
     <>
       <NightTop title={m.night_title()} onLeft={onClose} right={
-        <Pressable onPress={toggle} disabled={locked || (!on && !answering.length)} style={styles.go} accessibilityRole="button"
-          accessibilityState={{ busy: busy === 'start' || busy === 'stop', disabled: locked || (!on && !answering.length) }}
-          accessibilityLabel={on ? m.night_turn_off() : m.night_turn_on()}>
-          <View style={[styles.goFace, { backgroundColor: on ? theme.tokens.fillSubtle : c.accent, opacity: closing || (!on && !answering.length) ? 0.5 : 1 }]}>
-            {busy === 'start' || busy === 'stop' ? <ActivityIndicator size="small" color={on ? c.text : theme.ink.onAccent} />
-              : <Text style={[styles.goText, { color: on ? c.text : theme.ink.onAccent }]} maxFontSizeMultiplier={1.3}>{on ? m.night_turn_off() : m.night_turn_on()}</Text>}
+        <Pressable onPress={toggle} disabled={working || !ready} style={styles.go} accessibilityRole="button"
+          accessibilityState={{ busy: working, disabled: working || !ready }}
+          accessibilityLabel={turnsOff ? m.night_turn_off() : m.night_turn_on()}>
+          <View style={[styles.goFace, { backgroundColor: turnsOff ? theme.tokens.fillSubtle : c.accent, opacity: ready ? 1 : 0.5 }]}>
+            {working ? <ActivityIndicator size="small" color={turnsOff ? c.text : theme.ink.onAccent} />
+              : <Text style={[styles.goText, { color: turnsOff ? c.text : theme.ink.onAccent }]} maxFontSizeMultiplier={1.3}>{turnsOff ? m.night_turn_off() : m.night_turn_on()}</Text>}
           </View>
         </Pressable>
       } />
@@ -117,7 +121,9 @@ function NightHome({ onClose, onPage }: { onClose: () => void; onPage: (page: Pa
         <NightDial size={220} now={minuteOfDay(now)} start={started ? minuteOfDay(started) : minuteOfDay(now)} end={end ? minuteOfDay(end) : null}
           on={on} seconds={seconds} valueText={end ? `${nightClock(end.getTime() / 1000)}, ${nightDayLabel(end, now)}` : undefined}
           onStep={locked ? undefined : pick} onCommit={commit} onDragging={setDragging} onAdjust={adjust} />
-        {closing ? <View style={styles.state} accessibilityLiveRegion="polite">
+        {stuck ? <View style={styles.state} accessibilityRole="alert">
+          <Text style={[styles.stateText, { color: theme.tokens.status.warning }]}>{m.night_closing_failed()}</Text>
+        </View> : closing ? <View style={styles.state} accessibilityLiveRegion="polite">
           <ActivityIndicator size="small" color={c.faint} />
           <Text style={[styles.stateText, { color: c.muted }]}>{m.night_closing()}</Text>
         </View> : null}
@@ -176,5 +182,5 @@ const styles = StyleSheet.create((theme) => ({
   lineLabel: { flex: 1, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.medium },
   lineValue: { fontSize: theme.base.text.sm, flexShrink: 1, fontVariant: ['tabular-nums'] },
   state: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2] },
-  stateText: { fontSize: theme.base.text.sm },
+  stateText: { fontSize: theme.base.text.sm, flexShrink: 1, textAlign: 'center' },
 }));

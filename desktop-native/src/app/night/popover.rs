@@ -150,7 +150,8 @@ impl Hangar {
         let started = night.started().filter(|_| on);
         let ready = night.machines.iter().any(|machine| night.joins(machine));
 
-        let action = if on { night_button("night-off", tr_shared("night_turn_off", &[]), false, !night.stop_after, cx).loading(night.stop_after)
+        let closing_failed = night.machines.iter().any(Machine::closing_failed);
+        let action = if on || closing_failed { night_button("night-off", tr_shared("night_turn_off", &[]), false, !night.stop_after, cx).loading(night.stop_after)
                 .on_click(cx.listener(|this, _, window, cx| this.night_stop(None, window, cx))) }
             else { night_button("night-on", tr_shared("night_turn_on", &[]), true, ready && !closing && !night.busy, cx).loading(night.busy)
                 .on_click(cx.listener(|this, _, window, cx| this.night_turn_on(window, cx))) };
@@ -226,7 +227,8 @@ impl Hangar {
             .map(|((server, error), color)| note(tr_shared("night_failed_on", &[("server", &server), ("error", &error)]), color).mt(px(8.))).collect();
         div().child(header)
             .when(!unread, |el| el.child(hours).child(dial))
-            .when(closing, |el| el.child(div().mt(px(8.)).flex().items_center().justify_center().gap(px(8.))
+            .when(closing_failed, |el| el.child(note(tr_shared("night_closing_failed", &[]), theme::warning()).mt(px(8.))))
+            .when(closing && !closing_failed, |el| el.child(div().mt(px(8.)).flex().items_center().justify_center().gap(px(8.))
                 .child(chrome::Spinner::new("night-closing", IconName::LoaderCircle, px(13.), theme::muted()))
                 .child(note(tr_shared("night_closing", &[]), theme::muted()))))
             .child(rows)

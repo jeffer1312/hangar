@@ -2,21 +2,30 @@
 //! lista de sessões; nos outros, em todo prompt.
 use std::collections::BTreeMap;
 
+use hangar_night::Reading;
+
 use crate::{Context, input, sessions};
 
 const ENDED: &str = "[hangar] O modo noite acabou: volte a perguntar ao dono o que for dele.";
 
 pub(crate) fn text(stdin: &[u8], context: &Context) -> Option<String> {
     sessions::person_prompt(stdin)?;
-    let lines: BTreeMap<String, String> = rule(context, input::now()).map(|rule| ("night".to_owned(), rule)).into_iter().collect();
+    let reading = hangar_night::read(context.home.as_ref()?);
+    // A trava segue barrando com o estado ilegível: dizer que o modo acabou seria o contrário dela.
+    if reading == Reading::Unreadable { return None; }
+    let lines: BTreeMap<String, String> = rule_in(&reading, context, input::now()).map(|rule| ("night".to_owned(), rule)).into_iter().collect();
     sessions::unsent(stdin, context, crate::NIGHT_SENT, &lines, |lines| lines.values().cloned().collect(),
         |_, now| now.values().next().cloned().unwrap_or_else(|| ENDED.to_owned()))
 }
 
 /// A regra desta sessão, quando o modo vale para ela agora.
 pub fn rule(context: &Context, now: f64) -> Option<String> {
-    let hangar_night::Reading::On(night) = hangar_night::read(context.home.as_ref()?) else { return None };
-    hangar_night::member(&night, context.session_key(), context.var("CP_SESSION_NAME"), now).map(|(_, member)| hangar_night::rule(member.can_merge))
+    rule_in(&hangar_night::read(context.home.as_ref()?), context, now)
+}
+
+fn rule_in(reading: &Reading, context: &Context, now: f64) -> Option<String> {
+    let Reading::On(night) = reading else { return None };
+    hangar_night::member(night, context.session_key(), context.var("CP_SESSION_NAME"), now).map(|(_, member)| hangar_night::rule(member.can_merge))
 }
 
 #[cfg(test)]
@@ -37,5 +46,22 @@ mod tests {
         assert_eq!(rule(&context, 10.0), None);
         context.vars.insert("CP_SESSION_KEY".into(), "k2".into());
         assert_eq!(rule(&context, 5.0), Some(hangar_night::rule(false)));
+    }
+
+    #[test]
+    fn an_unreadable_state_says_nothing_and_only_the_real_end_is_told() {
+        let home = tempfile::tempdir().unwrap();
+        let mut context = Context { home: Some(home.path().to_owned()), ..Context::default() };
+        for (key, value) in [("CP_SESSION_KEY", "k1"), ("CP_PROVIDER", "claude")] { context.vars.insert(key.into(), value.into()); }
+        let prompt = br#"{"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "siga"}"#;
+        let night = Night { id: "noite-0001".into(), started_at: 0.0, ends_at: 1e12, notify: false, sessions: BTreeMap::new() };
+        night.save(home.path()).unwrap();
+        assert_eq!(text(prompt, &context), Some(hangar_night::rule(false)));
+        std::fs::write(home.path().join(".hangar/night/state.json"), "{").unwrap();
+        assert_eq!(text(prompt, &context), None);
+        night.save(home.path()).unwrap();
+        assert_eq!(text(prompt, &context), None, "a marca ficou: a regra não vai de novo");
+        Night::clear(home.path()).unwrap();
+        assert_eq!(text(prompt, &context), Some(ENDED.to_owned()));
     }
 }

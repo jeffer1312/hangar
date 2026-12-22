@@ -14,13 +14,16 @@ export interface NightView {
   /** O relatório mais novo que ninguém abriu ainda. */
   unseen: string | null;
   closing: boolean;
+  /** Junto de `closing`: a última tentativa de montar o relatório falhou. */
+  closing_failed: boolean;
 }
 export interface NightStart { id: string; ends_at: number; excluded: string[]; can_merge: string[]; notify: boolean }
 export type NightKind = 'merge' | 'eas' | 'delete' | 'force_push' | 'restart' | 'window' | 'message' | 'vault' | 'mode' | 'question' | 'permission' | 'secret';
 export interface NightPr { number: number; state: 'open' | 'merged' | 'closed'; pipeline: string | null; url: string }
 export interface NightWaiting { id: string; key: string; session: string; kind: NightKind; detail: string; pr: NightPr | null; at: number; resolved: boolean }
 export interface NightChoice { id: string; key: string; session: string; at: number; question: string; answer: string | null; options: string[]; changed_to: string | null }
-export interface NightFinished { session: string; summary: string; pr: NightPr | null }
+/** `pr_unchecked`: a consulta do PR falhou, e `pr` vazio não quer dizer que não há. */
+export interface NightFinished { session: string; summary: string; pr: NightPr | null; pr_unchecked: boolean }
 export interface NightReport {
   id: string; started_at: number; ended_at: number; seen: boolean;
   waiting: NightWaiting[]; choices: NightChoice[]; finished: NightFinished[]; working: string[];

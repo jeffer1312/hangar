@@ -5,6 +5,7 @@ use std::time::Duration;
 use hangar_api::night::NightPr;
 use hangar_api::session::SessionRow;
 use hangar_night::{Event, Finish, Journal, Night, OpenAsk, Outcome, Reading, ReportStore};
+use hangar_reviews::Failure;
 
 use super::asks;
 use crate::groups::link_state::blocking;
@@ -28,9 +29,10 @@ fn headline(markdown: &str) -> Option<String> {
     Some(asks::cut(&line[..end]))
 }
 
-async fn pr_of(row: &SessionRow) -> Option<NightPr> {
-    let dir = row.git_cwd.as_deref().or(row.worktree_path.as_deref()).or(row.cwd.as_deref()).filter(|dir| !dir.is_empty())?;
-    tokio::time::timeout(PR_DEADLINE, crate::reviews::latest(dir)).await.ok().flatten()
+async fn pr_of(row: &SessionRow) -> Result<Option<NightPr>, Failure> {
+    let Some(dir) = row.git_cwd.as_deref().or(row.worktree_path.as_deref()).or(row.cwd.as_deref()).filter(|dir| !dir.is_empty()) else { return Ok(None) };
+    tokio::time::timeout(PR_DEADLINE, crate::reviews::latest(dir)).await
+        .unwrap_or_else(|_| Err(Failure::new("timeout", "o provedor não respondeu no prazo")))
 }
 
 async fn snapshot(night: &Night, key: String, row: SessionRow, noted: bool, known: Option<asks::Ask>) -> Finish {
@@ -45,8 +47,11 @@ async fn snapshot(night: &Night, key: String, row: SessionRow, noted: bool, know
             since: known.map_or(night.ends_at, |ask| ask.since) }),
         None => None,
     };
-    let pr = if noted || matches!(outcome, Outcome::Finished(_)) { pr_of(&row).await } else { None };
-    Finish { can_merge: night.of(&key).can_merge, name: row.name, key, outcome, pr, open }
+    let found = if noted || matches!(outcome, Outcome::Finished(_)) { pr_of(&row).await } else { Ok(None) };
+    if let Err(error) = &found {
+        tracing::warn!(code = "night_pr_unchecked", session = %row.name, cause = error.code, error = %error.message, "modo noite: o PR não foi conferido");
+    }
+    Finish { can_merge: night.of(&key).can_merge, name: row.name, key, outcome, pr_unchecked: found.is_err(), pr: found.ok().flatten(), open }
 }
 
 pub(super) async fn finish(st: &Arc<AppState>, night: &Night) -> Result<(), String> {

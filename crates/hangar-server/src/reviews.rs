@@ -2,7 +2,8 @@
 //! contexto dos repositórios por uns segundos, porque a aba e a lista pedem detalhe em sequência.
 use crate::routes::AppState;
 use axum::{extract::Request, http::{Method, StatusCode}, response::Response};
-use hangar_reviews::{Action, Failure, Known};
+use hangar_api::night::NightPr;
+use hangar_reviews::{Action, BranchState, Failure, Known};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -119,10 +120,15 @@ async fn branch(st: &Arc<AppState>, dir: &str, summary_only: bool) -> Response {
     }
 }
 
-/// O PR da branch de uma sessão, aberto ou já mesclado; sem login no provedor ou sem PR, nada.
-pub(crate) async fn latest(dir: &str) -> Option<hangar_api::night::NightPr> {
-    let found = hangar_reviews::latest(&hangar_workspace::real(Path::new(dir))).await.ok()?.summary?;
-    Some(hangar_api::night::NightPr { number: found.number, state: found.state, pipeline: found.pipeline, url: found.url })
+/// O PR da branch de uma sessão, aberto ou já mesclado. `Err`: não deu para consultar, o que não é o mesmo que não haver PR.
+pub(crate) async fn latest(dir: &str) -> Result<Option<NightPr>, Failure> {
+    checked(hangar_reviews::latest(&hangar_workspace::real(Path::new(dir))).await?)
+}
+
+fn checked(found: BranchState) -> Result<Option<NightPr>, Failure> {
+    // Fora destes, nenhum provedor respondeu: sem login, sem o CLI ou host que nenhum CLI reconhece.
+    if !matches!(found.state, "ok" | "none" | "no_remote") { return Err(Failure::new(found.state, format!("{} não foi consultado", found.host))); }
+    Ok(found.summary.map(|pr| NightPr { number: pr.number, state: pr.state, pipeline: pr.pipeline, url: pr.url }))
 }
 
 async fn action(st: &Arc<AppState>, req: Request) -> Response {
@@ -149,6 +155,13 @@ mod tests {
         let q: HashMap<String, String> = [("host", "GitHub.com"), ("repo", "a/b"), ("number", "12")].into_iter()
             .map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
         assert_eq!(target(&q), Some(("github.com".into(), "a/b".into(), 12)));
+    }
+
+    #[test]
+    fn a_provider_that_did_not_answer_is_not_a_branch_without_pr() {
+        let state = |state| checked(BranchState { state, ..Default::default() });
+        for quiet in ["none", "no_remote"] { assert_eq!(state(quiet).unwrap(), None, "{quiet}"); }
+        for failed in ["no_login", "cli_missing", "unsupported"] { assert_eq!(state(failed).unwrap_err().code, failed); }
     }
 
     #[test]

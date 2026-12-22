@@ -178,7 +178,8 @@ pub(super) async fn answer(st: &Arc<AppState>, night: &Night, key: &str, row: &S
 pub(super) async fn journal(st: &AppState, night: &Night, key: &str, session: &str, kind: Kind) {
     let (home, id) = (super::home(st), night.id.clone());
     let event = Event { at: wall_now(), key: key.to_owned(), session: session.to_owned(), kind };
-    if blocking(move || Journal::new(&home, &id).append(&event)).await.is_err() {
+    if let Err(error) = blocking(move || Journal::new(&home, &id).append(&event)).await {
+        tracing::warn!(code = "night_journal_failed", session, %error, "modo noite: a linha do relatório não foi gravada");
         st.diag.report(super::DIARY, session, "night_journal_failed", "modo noite: a linha do relatorio nao foi gravada");
     }
 }

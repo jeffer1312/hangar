@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import type { NightSession, NightView } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { nextSkew, nightClosing, nightDates, nightDayLabel, nightDeadline, nightMergeLabel, nightOn, nightOtherOptions, nightRowKey, nightRows, nightSessionsLabel, nightStarts,
-  nightTonight, reportToOpen, ringArcs, type NightMachine } from './model';
+import { nextSkew, nightClosing, nightClosingFailed, nightDates, nightDayLabel, nightDeadline, nightMergeLabel, nightOn, nightOtherOptions, nightRowKey, nightRows, nightSessionsLabel,
+  nightStarts, nightStops, nightTonight, reportToOpen, ringArcs, type NightMachine } from './model';
 
 const NOW = 1_800_000_000;
 const MS = NOW * 1000;
 const session = (name: string, more: Partial<NightSession> = {}): NightSession =>
   ({ name, included: true, can_merge: false, deadline: null, recommended: false, ...more });
 const view = (more: Partial<NightView> = {}): NightView =>
-  ({ on: false, id: null, started_at: null, ends_at: null, now: NOW, sessions: [], unseen: null, closing: false, ...more });
+  ({ on: false, id: null, started_at: null, ends_at: null, now: NOW, sessions: [], unseen: null, closing: false, closing_failed: false, ...more });
 const lit = (more: Partial<NightView> = {}) => view({ on: true, id: 'n-1', started_at: NOW - 60, ends_at: NOW + 3600, ...more });
 const machine = (serverId: string, more: Partial<NightMachine> = {}): NightMachine =>
   ({ serverId, status: 'ok', view: view(), error: null, skew: 0, ...more });
@@ -66,6 +66,17 @@ describe('relatório que abre sozinho', () => {
     const cut = machine('c', { status: 'offline', view: view({ closing: true }) });
     expect(reportToOpen([unseen, gone, cut], [], MS)).toBe('n-1');
     expect(nightClosing([cut])).toBe(false);
+  });
+});
+
+describe('desligar', () => {
+  it('vai a quem está ligada, a quem respondeu com erro e a quem não fecha o relatório; o resto fica de fora', () => {
+    const stuck = machine('d', { view: view({ closing: true, closing_failed: true }) });
+    const machines = [machine('a', { view: lit() }), machine('b'), machine('c', { status: 'failed', view: null }), stuck,
+      machine('e', { view: view({ closing: true }) }), machine('f', { status: 'old', view: null })];
+    expect(nightStops(machines, MS).map((item) => item.serverId)).toEqual(['a', 'c', 'd']);
+    expect(nightClosingFailed([stuck])).toBe(true);
+    expect(nightClosingFailed([machine('e', { view: view({ closing: true }) })])).toBe(false);
   });
 });
 

@@ -49,6 +49,8 @@ impl Machine {
 
     fn closing(&self) -> bool { !self.lost() && self.view.as_ref().is_some_and(|view| view.closing) }
 
+    fn closing_failed(&self) -> bool { self.closing() && self.view.as_ref().is_some_and(|view| view.closing_failed) }
+
     fn ready(&self) -> bool { self.view.is_some() && self.trouble.is_none() }
 
     fn sessions(&self) -> &[NightSession] { self.view.as_ref().map_or(&[], |view| &view.sessions) }
@@ -149,6 +151,12 @@ impl Night {
             .map(|machine| machine.key.clone()).collect();
         keys.sort_by_key(|key| self.holder.as_deref() != Some(key.as_str()));
         keys
+    }
+
+    /// O que o Desligar alcança: quem está na noite e quem não consegue fechar o relatório dela.
+    fn stoppable(&self, only: Option<&str>) -> HashSet<String> {
+        self.machines.iter().filter(|machine| (machine.on() || machine.closing_failed()) && only.is_none_or(|key| key == machine.key))
+            .map(|machine| machine.key.clone()).collect()
     }
 
     /// `key` saiu da noite: se o aviso do fim era dela, ou se não se sabe de quem é, a noite vai de novo às que ficaram.
@@ -368,7 +376,11 @@ impl Hangar {
     fn night_turn_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.night.busy || self.night.closing() { return; }
         let mut raw = [0u8; 4];
-        if ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut raw).is_err() { return; }
+        if ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut raw).is_err() {
+            crate::log_line("modo noite: sem número aleatório para o id; não ligou");
+            window.push_notification(Notification::error(format!("{}: {}", tr_shared("night_title", &[]), tr_shared("erro_desconhecido", &[]))), cx);
+            return;
+        }
         let now = Local::now();
         let id = calc::new_id(now.timestamp_millis().max(0) as u64, u32::from_le_bytes(raw));
         let ends_at = self.night.end(&now).timestamp() as f64;
@@ -409,8 +421,7 @@ impl Hangar {
 
     fn night_stop(&mut self, only: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.night.busy { self.night.stop_after = true; return; }
-        let keys: HashSet<String> = self.night.machines.iter().filter(|machine| machine.on() && only.as_ref().is_none_or(|key| *key == machine.key))
-            .map(|machine| machine.key.clone()).collect();
+        let keys = self.night.stoppable(only.as_deref());
         let jobs: Vec<(String, Api)> = self.worktree_sources().into_iter().filter(|(key, _, _)| keys.contains(key)).map(|(key, _, api)| (key, api)).collect();
         if jobs.is_empty() { return; }
         (self.night.seq, self.night.pending) = (self.night.seq + 1, 0);
@@ -449,7 +460,8 @@ impl Hangar {
                 window.push_notification(Notification::error(tr_shared("night_failed_on", &[("server", server), ("error", error)])), cx);
             }
         }
-        if std::mem::take(&mut self.night.stop_after) {
+        // O segundo toque no Desligar não acha mais o que desligar: segue adiante para o resultado aparecer.
+        if std::mem::take(&mut self.night.stop_after) && !self.night.stoppable(None).is_empty() {
             self.night.dirty = false;
             self.night_stop(None, window, cx);
             return;
@@ -555,6 +567,17 @@ mod tests {
             night.machines[0].view.as_mut().unwrap().now = 3000.;
             assert_eq!(calc::to_open(night.views(), &night.shown), None, "antes do fim a queda não encerra a noite");
         }
+    }
+
+    #[test]
+    fn a_night_that_cannot_close_can_still_be_turned_off() {
+        let closing = |closing_failed| NightView { on: false, closing: true, closing_failed, ..running(vec![]) };
+        let night = Night { machines: vec![machine("a", closing(true)), machine("b", closing(false)), machine("c", NightView::default())], ..Default::default() };
+        assert!(!night.on() && night.closing());
+        assert_eq!(night.stoppable(None), HashSet::from(["a".to_owned()]), "quem ainda monta o relatório termina sozinha");
+        let mixed = Night { machines: vec![machine("a", closing(true)), machine("b", running(vec![]))], ..Default::default() };
+        assert_eq!(mixed.stoppable(None).len(), 2);
+        assert_eq!(mixed.stoppable(Some("b")), HashSet::from(["b".to_owned()]));
     }
 
     #[test]

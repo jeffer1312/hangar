@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use crate::groups::link_state::blocking;
+use crate::push::send::{Outgoing, Sender};
 use crate::routes::{AppState, gate, pass};
 use crate::session_write::{detail_body, json_response};
 use crate::state::monitor::wall_now;
@@ -38,7 +39,16 @@ pub struct Mode {
     decided: Mutex<HashMap<String, u8>>,
     /// Ligar, desligar e fechar a noite mexem no mesmo arquivo.
     changing: tokio::sync::Mutex<()>,
+    /// A noite cujo relatório não fechou na última tentativa, e por quê.
+    unfinished: Mutex<Option<(String, String)>>,
+    /// Avisos que saem quando a noite fecha.
+    held: Mutex<Vec<Outgoing>>,
     wake: Notify,
+}
+
+impl Mode {
+    /// Por que o relatório desta noite não fechou; `None` sem falha.
+    fn failure(&self, id: &str) -> Option<String> { lock(&self.unfinished).as_ref().filter(|(failed, _)| failed == id).map(|(_, why)| why.clone()) }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { mutex.lock().unwrap_or_else(PoisonError::into_inner) }
@@ -69,13 +79,43 @@ pub(crate) fn active(home: &Path, now: f64) -> bool {
     }
 }
 
-/// O aviso comum da sessão espera o fim do modo.
-pub(crate) async fn holds_notices(st: &AppState, session: &str) -> bool {
-    let (home, session) = (home(st), session.to_owned());
-    tokio::task::spawn_blocking(move || match hangar_night::read(&home) {
-        Reading::On(night) => hangar_night::member(&night, None, Some(&session), wall_now()).is_some(),
-        _ => false,
-    }).await.unwrap_or(false)
+/// O aviso espera o fim do modo: o da própria máquina (`None`), ou o de uma sessão da noite. Nome que a noite não conhece
+/// não é sessão dela.
+pub(crate) async fn holds_notices(st: &AppState, session: Option<&str>) -> bool {
+    let (home, session) = (home(st), session.map(str::to_owned));
+    tokio::task::spawn_blocking(move || matches!(hangar_night::read(&home), Reading::On(night) if holds(&night, session.as_deref(), wall_now())))
+        .await.unwrap_or(false)
+}
+
+fn holds(night: &Night, session: Option<&str>, now: f64) -> bool {
+    now < night.ends_at && session.is_none_or(|name| night.sessions.values().any(|member| member.name == name && !member.excluded))
+}
+
+const HELD: usize = 20;
+
+/// Guarda o aviso até a noite fechar.
+pub(crate) fn hold(st: &AppState, out: Outgoing) {
+    tracing::info!(code = "night_notice_held", session = %out.session, "modo noite: aviso guardado até a noite fechar");
+    let old = keep(&mut lock(&st.night.held), out);
+    if let Some(old) = old { dropped(&old.session); }
+}
+
+pub(crate) fn dropped(session: &str) { tracing::warn!(code = "night_notice_dropped", session, "modo noite: aviso descartado"); }
+
+/// Devolve o mais antigo quando passa do teto.
+fn keep(held: &mut Vec<Outgoing>, out: Outgoing) -> Option<Outgoing> {
+    held.push(out);
+    (held.len() > HELD).then(|| held.remove(0))
+}
+
+fn release(st: &Arc<AppState>) {
+    if lock(&st.night.held).is_empty() { return; }
+    match Sender::from_state(st.clone()) {
+        Ok(sender) => { let held = std::mem::take(&mut *lock(&st.night.held)); held.into_iter().for_each(|out| sender.release(out)); }
+        Err(code) => if crate::warn_limit::allow(None, "night_release_failed") {
+            tracing::warn!(code = "night_release_failed", why = code, "modo noite: avisos guardados ainda não saíram");
+        }
+    }
 }
 
 /// A regra que acompanha a mensagem de quem não tem hook de contexto.
@@ -109,6 +149,14 @@ pub(crate) async fn refuse(st: &AppState, session: &str, what: &'static str, det
     Some(hangar_night::refusal("night_mode: o dono está dormindo e isto espera por ele", noted))
 }
 
+/// Ação do dono pedida por quem não se identificou: com o modo ligado, pode ser uma sessão da noite.
+pub(crate) async fn refuse_unidentified(st: &AppState, tool: &str) -> Option<String> {
+    let home = home(st);
+    if !tokio::task::spawn_blocking(move || active(&home, wall_now())).await.unwrap_or(true) { return None; }
+    tracing::warn!(code = "night_caller_unknown", tool, "modo noite: recusada a ação de quem não se identificou");
+    Some(hangar_night::refusal("night_mode: o dono está dormindo e não deu para saber que sessão pediu isto", false))
+}
+
 /// A tool do Hangar que o modo barra, com o tipo que vai ao relatório.
 pub(crate) fn owner_only_tool(name: &str, args: &serde_json::Map<String, Value>) -> Option<&'static str> {
     Some(match name {
@@ -123,14 +171,26 @@ pub(crate) fn owner_only_tool(name: &str, args: &serde_json::Map<String, Value>)
 
 pub(crate) async fn view(st: &AppState) -> std::io::Result<NightView> {
     let at = home(st);
-    let (reading, unseen) = blocking(move || {
-        let unseen = ReportStore::new(&at).newest()?.filter(|report| !report.seen).map(|report| report.id);
-        Ok((hangar_night::read(&at), unseen))
-    }).await?;
+    let (reading, newest) = blocking(move || Ok((hangar_night::read(&at), ReportStore::new(&at).newest()))).await?;
+    let unseen = match newest {
+        // Com a noite aberta o dono precisa ver o estado dela para desligar, mesmo sem a pasta dos relatórios.
+        Err(error) if reading != Reading::Off => {
+            if crate::warn_limit::allow(None, "night_reports_unreadable") { tracing::warn!(code = "night_reports_unreadable", %error, "modo noite: relatórios sem leitura"); }
+            None
+        }
+        newest => newest?.filter(|report| !report.seen).map(|report| report.id),
+    };
     let now = wall_now();
-    let rows = st.list.snapshot().await.map_err(|error| std::io::Error::other(error.code))?.rows;
     let night = match &reading { Reading::On(night) => Some(night), _ => None };
     let on = night.map_or(reading == Reading::Unreadable, |night| now < night.ends_at);
+    let closing = night.is_some() && !on;
+    let closing_failed = closing && night.is_some_and(|night| st.night.failure(&night.id).is_some());
+    let rows = match st.list.snapshot().await {
+        Ok(produced) => produced.rows,
+        // Pode ser a própria causa da falha, que já está no log: o Desligar continua à vista.
+        Err(_) if closing_failed => Arc::default(),
+        Err(error) => return Err(std::io::Error::other(error.code)),
+    };
     let mut sessions = Vec::new();
     for (key, row) in keyed(st, &rows).await.into_iter().filter(|(_, row)| mine(row)) {
         let member = night.map(|night| night.of(&key)).unwrap_or_default();
@@ -139,7 +199,7 @@ pub(crate) async fn view(st: &AppState) -> std::io::Result<NightView> {
             deadline: ask.map(|(deadline, _)| deadline), recommended: ask.is_some_and(|(_, recommended)| recommended) });
     }
     Ok(NightView { on, id: night.map(|n| n.id.clone()), started_at: night.map(|n| n.started_at), ends_at: night.map(|n| n.ends_at),
-        now, sessions, unseen, closing: night.is_some() && !on })
+        now, sessions, unseen, closing, closing_failed })
 }
 
 fn failure(status: StatusCode, code: &str, message: &str) -> Response { json_response(status, detail_body(code, message, json!({}))) }
@@ -214,9 +274,11 @@ async fn start(st: &Arc<AppState>, wanted: NightStart) -> Response {
         Err(error) => return unreadable(&error),
     };
     // A noite que venceu e ainda não virou relatório não se apaga por cima.
-    if previous.as_ref().is_some_and(|night| now >= night.ends_at) {
+    if let Some(night) = previous.as_ref().filter(|night| now >= night.ends_at) {
         st.night.wake.notify_one();
-        return failure(StatusCode::CONFLICT, "erro_night_closing", "o relatório da noite anterior ainda está sendo montado");
+        let message = st.night.failure(&night.id).map_or_else(|| "o relatório da noite anterior ainda está sendo montado".to_owned(),
+            |why| format!("o relatório da noite anterior não fechou: {why}"));
+        return failure(StatusCode::CONFLICT, "erro_night_closing", &message);
     }
     // O app repete o pedido a cada ajuste da noite em curso, que já passou por aqui.
     if previous.is_none() && let Err(refusal) = install_guard(st).await { return refusal; }
@@ -243,16 +305,26 @@ async fn start(st: &Arc<AppState>, wanted: NightStart) -> Response {
     shown(st).await
 }
 
-/// Encerra na hora; o relatório sai logo depois, pelo `engine`, e aparece em `unseen`.
+fn end(at: &Path, now: f64, unfinished: Option<&(String, String)>) -> std::io::Result<()> {
+    let night = match hangar_night::read(at) { Reading::On(night) => night, Reading::Unreadable => return Night::clear(at), Reading::Off => return Ok(()) };
+    let Some((id, why)) = unfinished.filter(|(id, _)| *id == night.id && now >= night.ends_at) else {
+        // Desligado à mão: o dono já está de volta e não precisa do aviso.
+        return Night { ends_at: night.ends_at.min(now), notify: false, ..night }.save(at);
+    };
+    Night::clear(at)?;
+    match Journal::new(at, id).set_aside() {
+        Ok(journal) => tracing::warn!(code = "night_abandoned", %why, ?journal, "modo noite: encerrado sem relatório; o diário ficou guardado"),
+        Err(error) => tracing::warn!(code = "night_abandoned", %why, %error, "modo noite: encerrado sem relatório; o diário ficou com o nome de antes"),
+    }
+    Ok(())
+}
+
+/// Encerra na hora; o relatório sai logo depois, pelo `engine`, e aparece em `unseen`. A noite vencida que não consegue
+/// fechar acaba sem relatório.
 async fn stop(st: &Arc<AppState>) -> Response {
     let changing = st.night.changing.lock().await;
-    let at = home(st);
-    let ended = blocking(move || match hangar_night::read(&at) {
-        // Desligado à mão: o dono já está de volta e não precisa do aviso.
-        Reading::On(night) => { let now = wall_now(); Night { ends_at: night.ends_at.min(now), notify: false, ..night }.save(&at) }
-        Reading::Unreadable => Night::clear(&at),
-        Reading::Off => Ok(()),
-    }).await;
+    let (at, unfinished) = (home(st), lock(&st.night.unfinished).clone());
+    let ended = blocking(move || end(&at, wall_now(), unfinished.as_ref())).await;
     drop(changing);
     if let Err(error) = ended { return unreadable(&error); }
     st.night.wake.notify_one();
@@ -404,6 +476,67 @@ mod tests {
         let next = refreshed(&night, &[("a".to_owned(), row(json!({"name": "novo"}))), ("b".to_owned(), row(json!({"name": "b"})))]).unwrap();
         assert_eq!((next.of("a").name.as_str(), next.of("a").excluded, next.of("b").excluded), ("novo", true, false));
         assert!(refreshed(&next, &[("a".to_owned(), row(json!({"name": "novo"})))]).is_none());
+    }
+
+    fn night(ends_at: f64) -> Night {
+        let member = |name: &str, excluded| Member { name: name.into(), excluded, can_merge: false };
+        Night { id: "noite-0001".into(), started_at: 0.0, ends_at, notify: true,
+            sessions: [("a".to_owned(), member("a", false)), ("b".to_owned(), member("b", true))].into() }
+    }
+
+    #[test]
+    fn turning_off_a_night_that_cannot_close_ends_it_and_keeps_the_journal() {
+        let home = tempfile::tempdir().unwrap();
+        let at = home.path();
+        let event = Event { at: 1.0, key: "a".into(), session: "a".into(), kind: Kind::Changed { id: "c".into(), answer: "B".into() } };
+        Journal::new(at, "noite-0001").append(&event).unwrap();
+        night(10.0).save(at).unwrap();
+        // Vencida sem falha: o relatório ainda está a caminho.
+        for unfinished in [None, Some(("noite-0000".to_owned(), "disco cheio".to_owned()))] {
+            end(at, 20.0, unfinished.as_ref()).unwrap();
+            assert!(matches!(hangar_night::read(at), Reading::On(night) if night.ends_at == 10.0 && !night.notify));
+        }
+        end(at, 20.0, Some(&("noite-0001".to_owned(), "disco cheio".to_owned()))).unwrap();
+        assert_eq!(hangar_night::read(at), Reading::Off);
+        assert!(Journal::new(at, "noite-0001").events().unwrap().is_empty());
+        assert_eq!(Journal::new(at, "noite-0001.unreported").events().unwrap(), [event]);
+    }
+
+    #[test]
+    fn a_failure_belongs_to_its_own_night() {
+        let mode = Mode::default();
+        *lock(&mode.unfinished) = Some(("noite-0001".into(), "disco cheio".into()));
+        assert_eq!((mode.failure("noite-0001").as_deref(), mode.failure("noite-0002")), (Some("disco cheio"), None));
+    }
+
+    #[test]
+    fn only_the_machine_and_the_sessions_of_the_night_have_notices_held() {
+        let night = night(10.0);
+        let held = |session, now| holds(&night, session, now);
+        assert!(held(None, 5.0) && held(Some("a"), 5.0));
+        assert!(!held(Some("b"), 5.0) && !held(Some("assistente"), 5.0) && !held(None, 10.0) && !held(Some("a"), 10.0));
+    }
+
+    #[test]
+    fn a_full_list_of_held_notices_drops_the_oldest() {
+        let mut held = Vec::new();
+        let out = |n: usize| Outgoing::single(&n.to_string(), crate::push::send::Notice::Scheduled(None));
+        for n in 0..HELD { assert!(keep(&mut held, out(n)).is_none()); }
+        assert_eq!(keep(&mut held, out(HELD)).map(|old| old.session).as_deref(), Some("0"));
+        assert_eq!(held.len(), HELD);
+    }
+
+    #[tokio::test]
+    async fn an_unidentified_caller_is_refused_only_with_the_mode_on() {
+        use crate::accounts::{AccountService, environment::AccountEnvironment};
+        let home = tempfile::tempdir().unwrap();
+        let mut st = AppState::new(crate::config::Config { listen: "127.0.0.1:1".parse().unwrap(), internal_secret: "fixture".into(),
+            auth_token: "owner".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("") });
+        let at = home.path().to_str().unwrap();
+        st.accounts = AccountService::new(AccountEnvironment::from_pairs([("HOME", at), ("USERPROFILE", at)]));
+        assert!(refuse_unidentified(&st, "vault_exec").await.is_none());
+        night(1e12).save(home.path()).unwrap();
+        assert!(refuse_unidentified(&st, "vault_exec").await.unwrap().contains("night_mode"));
     }
 
     #[test]

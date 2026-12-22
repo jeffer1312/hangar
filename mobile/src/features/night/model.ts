@@ -2,7 +2,7 @@
 import { intlLocale, type NightJoined, type NightSession, type NightStart, type NightView } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-/** `reading` = ainda sem resposta; `old` = servidor sem a rota. Fora do ar, a última leitura fica guardada. */
+/** `reading` = ainda sem resposta; `old` = servidor sem a rota. Fora do ar ou com erro, a última leitura fica guardada. */
 export type NightMachineStatus = 'reading' | 'ok' | 'offline' | 'old' | 'failed';
 export interface NightMachine {
   serverId: string; status: NightMachineStatus; view: NightView | null; error: string | null;
@@ -40,6 +40,14 @@ export function nightTonight(machines: readonly NightMachine[], nowMs: number): 
 }
 
 export const nightClosing = (machines: readonly NightMachine[]) => machines.some((machine) => machine.view?.closing === true && machine.status === 'ok');
+
+/** Algum relatório não saiu: o servidor segue tentando, e desligar encerra sem ele. */
+export const nightClosingFailed = (machines: readonly NightMachine[]) => machines.some(closingFailed);
+const closingFailed = (machine: NightMachine) => machine.status === 'ok' && !!machine.view?.closing && machine.view.closing_failed;
+
+/** A quem o Desligar vai: a que respondeu com erro pode estar ligada sem que se saiba, e a falha dela precisa aparecer. */
+export const nightStops = (machines: readonly NightMachine[], nowMs: number) =>
+  machines.filter((machine) => nightOn(machine, nowMs) || machine.status === 'failed' || closingFailed(machine));
 
 /** O relatório que abre sozinho na volta: só com o modo desligado em todas e nenhum ainda sendo montado. `opened` são os
  *  que já abriram aqui: a máquina que estava fora do ar volta com a noite por ver, e ela não abre de novo. */

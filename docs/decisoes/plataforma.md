@@ -1341,6 +1341,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   nome dele, cofre e mudar o próprio modo. A guarda é barreira contra descuido, não contra comando escondido em script.
   Produção, mudança de escopo e tela sem mock aprovado ficam só no texto da regra. Convidado e conversa da
   bancada nunca entram no modo.
+- **Falha da noite aparece, nunca vira silêncio.** Relatório que não fecha chega ao app (`closing_failed`), e Desligar
+  encerra a noite guardando o diário como `<id>.unreported.jsonl`. PR que não deu para consultar sai como não conferido,
+  nunca como "sem PR". Aviso de tarefa agendada, Assistente e bancada fica guardado e sai quando a noite fecha.
 - **O merge liberado é por sessão, e o relatório é um por noite.** Sessão aberta depois entra sozinha, sem merge. O app
   manda o mesmo id às máquinas próprias e junta os relatórios por ele; Autorizar e Trocar vão à máquina dona do item.
   Trocar manda a nova escolha à sessão e não desfaz o que já foi mesclado. A atualização automática espera a noite
@@ -1479,7 +1482,8 @@ rotina com opção recomendada, ou descobria que uma delas tinha feito algo que 
 Limites: Kimi, Pi e omp recebem a regra junto de cada mensagem, porque não têm hook que a injete, e responder a pergunta
 deles é menos garantido com o painel do terminal aberto. Uma sessão de convidado com menos de cerca de 5 s ainda pode
 não estar marcada como fora. Sessão Claude aberta antes desta versão pode não reler o filtro novo dos conectores.
-Reconhecer o processo do próprio Hangar pelo PID só existe no Linux. Falta medir o hook com cada agente em permissão total.
+Reconhecer o processo do próprio Hangar pelo PID só existe no Linux. Aviso guardado fica na memória: reiniciar o servidor
+no meio da noite o perde. `git switch -c x && git push origin HEAD` saindo da `main` é barrado, porque a branch é lida antes. Falta medir o hook com cada agente em permissão total.
 
 ## Captura enxuta e faxina do Sonho (21/12/2026)
 

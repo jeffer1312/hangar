@@ -41,7 +41,7 @@ pub(crate) fn spawn(st: Arc<AppState>, restoration: crate::startup::Readiness) -
 async fn round(st: &Arc<AppState>, list: &mut Option<InternalSubscription>) -> bool {
     let at = super::home(st);
     let night = match blocking(move || Ok(hangar_night::read(&at))).await {
-        Ok(Reading::Off) => return false,
+        Ok(Reading::Off) => { super::release(st); return false }
         Ok(Reading::On(night)) => night,
         Ok(Reading::Unreadable) | Err(_) => {
             if crate::warn_limit::allow(None, "night_state_unreadable") {
@@ -51,9 +51,13 @@ async fn round(st: &Arc<AppState>, list: &mut Option<InternalSubscription>) -> b
         }
     };
     if wall_now() >= night.ends_at {
-        if let Err(code) = super::finish::finish(st, &night).await && crate::warn_limit::allow(None, "night_finish_failed") {
-            tracing::warn!(code = "night_finish_failed", why = %code, "modo noite: o relatório não fechou; tenta de novo");
+        super::release(st);
+        let failed = AssertUnwindSafe(super::finish::finish(st, &night)).catch_unwind().await
+            .unwrap_or_else(|_| Err("a montagem do relatório caiu".to_owned())).err();
+        if let Some(why) = &failed && crate::warn_limit::allow(Some(why), "night_finish_failed") {
+            tracing::warn!(code = "night_finish_failed", %why, "modo noite: o relatório não fechou; tenta de novo");
         }
+        *super::lock(&st.night.unfinished) = failed.map(|why| (night.id.clone(), why));
         return true;
     }
     let sub = list.get_or_insert_with(|| st.hub.subscribe_internal(&st.list, &st.devices, &st.diag));

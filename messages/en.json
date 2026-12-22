@@ -17882,6 +17882,8 @@
   "night_new_sessions_hint": "A session opened later joins by itself, without permission to merge.",
   "night_failed_on": "{server}: {error}",
   "night_closing": "Putting the report together…",
+  "night_closing_failed": "Could not put the night report together. It keeps trying; Turn off ends the night without it.",
+  "night_pr_unchecked": "PR not checked",
   "night_ask_recommended": "Follows the recommended option in {time}",
   "night_ask_decide": "The session decides by itself in {time}",
   "night_ask_hint": "Answer now if you want another one.",
