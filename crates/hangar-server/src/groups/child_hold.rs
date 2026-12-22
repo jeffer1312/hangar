@@ -143,7 +143,10 @@ pub(crate) async fn hold(st: &AppState, parent: &str, text: &str, automatic: boo
         Ok(Ok(None)) => return None,
         Ok(Ok(Some(row))) => (waits_owner(&row), Parent::of(&row)),
         // Lista indisponível não prova que a mãe está livre: guarda, e a entrega confere quando a lista voltar.
-        Ok(Err(_)) | Err(_) => (true, Parent::default()),
+        Ok(Err(_)) | Err(_) => {
+            let known = st.list.last_rows().and_then(|rows| rows.iter().find(|row| row.name == parent).map(Parent::of));
+            (true, known.unwrap_or_default())
+        }
     };
     let (dir, name) = (st.hangar_dir.clone(), parent.to_owned());
     let lost = |error: &io::Error| failed(st, parent, "child_hold_store_failed", "o recado da filha não pôde ser guardado e entrou sem esperar o dono", &kind(error));
