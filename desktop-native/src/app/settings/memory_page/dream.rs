@@ -4,7 +4,7 @@ use super::*;
 use super::super::memory_dream::{self as mem, Field, RoundState};
 use super::super::page_kit::{Day, Look, day_label, money, parse_local, s2, toggle};
 use super::detail::small;
-use super::parts::{dream_ready, field_row, line, panel, panel_head, quiet, rich, ruled, stacked, status_missing};
+use super::parts::{dream_outdated, dream_ready, field_row, line, panel, panel_head, quiet, rich, ruled, stacked, status_missing};
 use super::settings::{bar, claude_selects, select};
 use chrono::{Local, NaiveDate, TimeZone};
 use serde_json::json;
@@ -20,8 +20,8 @@ pub(super) struct DreamUi {
     pub(super) all_projects: bool,
     /// Todas as rodadas lidas na aba Gasto, e não só as primeiras.
     pub(super) all_rounds: bool,
-    /// Horário, tetos e chave como estavam: a troca confirmada vira o aviso no pé da janela.
-    seen: Option<(String, f64, Option<f64>, String)>,
+    /// Horário, tetos, chave e a máquina deles como estavam: a troca confirmada vira o aviso no pé da janela.
+    seen: Option<(String, f64, Option<f64>, String, String)>,
 }
 
 /// Por que esta noite não vai sonhar.
@@ -110,12 +110,20 @@ fn render_suggestions(dream: &Entity<DreamPage>, status: &mem::Status) -> Option
     Some(panel().child(panel_head(tr("memory_page_dream_suggestions"), Some(tr("memory_page_dream_suggestions_sub")), None)).children(rows))
 }
 
+fn danger(text: String) -> Div {
+    div().px(px(16.)).pb(px(8.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal().child(text)
+}
+
 impl Hangar {
     pub(super) fn render_memory_dream_tab(&mut self, dream: Option<&Entity<DreamPage>>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let activity = self.render_memory_activity(dream, cx);
         let (dream, config, status) = match dream_ready(dream, cx) {
             Ok(ready) => ready,
-            Err(instead) => return div().flex().flex_col().gap(px(16.)).child(instead).child(activity),
+            Err(instead) => {
+                // A que sonha não respondeu: ainda dá para escolher outra.
+                let choose = dream.filter(|d| d.read(cx).failure().is_some()).cloned().map(|d| panel().child(self.render_dreamer_row(&d, cx)));
+                return div().flex().flex_col().gap(px(16.)).child(instead).children(choose).child(activity);
+            }
         };
         let round = render_round(&dream, cx);
         let reason = { let d = dream.read(cx); quiet_night(config.enabled, d.nothing_to_dream(), d.dreaming()) };
@@ -134,7 +142,7 @@ impl Hangar {
         let main = div().min_w_0().flex().flex_col().gap(px(16.)).children(news).child(activity);
         let columns = if stacked(window) { div().flex().flex_col().gap(px(16.)).child(main).child(settings) }
             else { div().flex().items_start().gap(px(16.)).child(main.flex_1()).child(settings.w(px(340.)).flex_shrink_0()) };
-        div().flex().flex_col().gap(px(16.)).children(round).children(quiet_strip).child(columns)
+        div().flex().flex_col().gap(px(16.)).children(dream_outdated(&dream, cx)).children(round).children(quiet_strip).child(columns)
     }
 
     /// Quando, onde e com que modelo sonha.
@@ -142,18 +150,9 @@ impl Hangar {
         cx: &mut Context<Self>) -> Div {
         let d = dream.read(cx);
         let busy_config = d.busy.contains("config");
-        let busy_machine = d.busy.contains("machine");
         let claude_off = busy_config || d.busy.contains(mem::NEW_PROJECTS);
         let hour_input = d.input(Field::Hour).clone();
         let hour_error = d.field_error.as_ref().filter(|(f, _)| *f == Field::Hour).map(|(_, e)| e.clone());
-        let targets: Vec<(String, bool, Option<String>, Option<String>)> = d.targets.iter()
-            .map(|t| (t.label.clone(), t.active, t.config.as_ref().map(|c| c.this_machine.clone()).filter(|m| !m.is_empty()), t.error.clone())).collect();
-        let mut unconfirmed = d.unconfirmed.clone();
-        for t in &d.targets {
-            if t.config.as_ref().is_some_and(|c| c.machine != config.machine) && !unconfirmed.contains(&t.label) { unconfirmed.push(t.label.clone()); }
-        }
-        let machine = if config.machine.is_empty() { tr("memory_page_choose") } else { d.machine_label(&config.machine) };
-        let dreamer = d.dreamer_config().cloned();
         let (weak, switch_dream) = (cx.entity().downgrade(), dream.clone());
         let switch = toggle("memory-dream-enabled".into(), config.enabled, busy_config, tr("memory_page_dream_switch"), window, cx, move |next, window, cx| {
             let dream = switch_dream.clone();
@@ -161,7 +160,6 @@ impl Hangar {
                 tr(if next { "memory_page_dream_on" } else { "memory_page_dream_off" }), window, cx,
                 move |d, window, cx| d.save(json!({ "enabled": next }), None, window, cx)));
         });
-        let danger = |text: String| div().px(px(16.)).pb(px(8.)).text_size(px(12.)).text_color(theme::danger_text()).whitespace_normal().child(text);
         let hour_focused = hour_input.read(cx).focus_handle(cx).contains_focused(window, cx);
         let hour = div().w(px(72.)).px(px(10.)).py(px(4.)).rounded(px(8.)).bg(s2()).border_1()
             .border_color(if hour_focused { theme::accent() } else { theme::border_strong() }).text_size(px(13.)).text_color(theme::text())
@@ -169,35 +167,10 @@ impl Hangar {
         // Sem o estado não se sabe se já sonhou.
         let last = status.map(|s| last_line(self.settings_ui.memory_page.runs.ok(), &s.projects));
         let hour_row = div().flex().flex_col().child(field_row(tr("memory_page_dream_hour"), last, hour)).children(hour_error.map(danger));
-        // A máquina que não respondeu aparece no menu, apagada, e o motivo fica embaixo da linha.
-        let unreachable: Vec<Div> = targets.iter().filter_map(|(label, _, _, error)| error.as_ref().map(|e| div().px(px(16.)).pb(px(8.)).text_size(px(12.))
-            .text_color(theme::faint()).whitespace_normal().child(format!("{label}: {e}")))).collect();
-        let (weak, menu_dream, chosen) = (cx.entity().downgrade(), dream.clone(), config.machine.clone());
-        let picker = select("memory-dreamer", machine, busy_machine).dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            let mut menu = sidebar::menu_style(menu).min_w(px(240.));
-            for (label, active, id, _) in targets.clone() {
-                let on = id.as_deref().is_some_and(|m| m == chosen);
-                let place = match (&id, active) {
-                    (None, _) => tr("memory_page_dream_machine_off"),
-                    (Some(_), true) => tr("memory_page_this_device"),
-                    (Some(id), false) => id.clone(),
-                };
-                let (weak, dream) = (weak.clone(), menu_dream.clone());
-                menu = menu.item(PopupMenuItem::new(format!("{label} · {place}")).checked(on).disabled(id.is_none()).on_click(move |_, window, cx| {
-                    let Some(id) = id.clone().filter(|_| !on) else { return };
-                    let done = tr("memory_page_dream_machine_now").replace("{maquina}", &label);
-                    let _ = weak.update(cx, |this, cx| this.memory_dream_change(&dream, "machine", done, window, cx,
-                        move |d, window, cx| d.choose_machine(id, window, cx)));
-                }));
-            }
-            menu
-        });
-        let machine_row = div().flex().flex_col().child(field_row(tr("memory_page_dream_machine"), Some(tr("memory_page_dream_machine_hint")), picker))
-            .children(unreachable)
-            .children(unconfirmed.into_iter().map(|label| danger(tr_shared("dream_machine_unconfirmed", &[("server", &label)]))));
-        let claude = dreamer.and_then(|c| Some((c.claude_pick()?, c.first_writer))).map(|(pick, first_writer)| {
+        let machine_row = self.render_dreamer_row(dream, cx);
+        let claude = config.claude_pick().map(|pick| {
             let kind = tr(if pick.current.latest { "memory_page_model_follows" } else { "memory_page_model_pinned" });
-            let reviewer = match first_writer.as_deref() {
+            let reviewer = match config.first_writer.as_deref() {
                 Some("openrouter") => Some(tr("memory_page_sum_openrouter")),
                 Some("codex") => Some(tr("memory_page_sum_codex")),
                 Some("api") => Some(tr("memory_page_dream_own_api")),
@@ -231,16 +204,62 @@ impl Hangar {
         panel().child(field_row(tr("memory_page_dream_switch"), Some(tr("memory_page_dream_sub")), switch).items_start().py(px(14.))).child(rest)
     }
 
+    /// Qual máquina sonha, com o menu para trocar e, embaixo, a que não respondeu e a que ainda guarda outra escolha.
+    fn render_dreamer_row(&self, dream: &Entity<DreamPage>, cx: &mut Context<Self>) -> Div {
+        let d = dream.read(cx);
+        let busy = d.busy.contains("machine");
+        let chosen = d.chosen();
+        let machine = chosen.as_deref().map_or_else(|| tr("memory_page_choose"), |id| d.machine_label(id));
+        let targets: Vec<(String, bool, Option<String>, Option<String>)> = d.targets.iter()
+            .map(|t| (t.label.clone(), t.active, t.config.as_ref().map(|c| c.this_machine.clone()).filter(|m| !m.is_empty()), t.error.clone())).collect();
+        let mut unconfirmed = d.unconfirmed.clone();
+        for t in &d.targets {
+            let other = t.config.as_ref().zip(chosen.as_ref()).is_some_and(|(c, id)| c.machine != *id);
+            if other && !unconfirmed.contains(&t.label) { unconfirmed.push(t.label.clone()); }
+        }
+        // Escolher de novo a mesma grava em todas: é como a máquina que ficou com a escolha velha se acerta.
+        let again = !unconfirmed.is_empty();
+        // A máquina que não respondeu aparece no menu, apagada, e o motivo fica embaixo da linha.
+        let unreachable: Vec<Div> = targets.iter().filter_map(|(label, _, _, error)| error.as_ref().map(|e| div().px(px(16.)).pb(px(8.)).text_size(px(12.))
+            .text_color(theme::faint()).whitespace_normal().child(format!("{label}: {e}")))).collect();
+        let (weak, menu_dream) = (cx.entity().downgrade(), dream.clone());
+        let picker = select("memory-dreamer", machine, busy).dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let mut menu = sidebar::menu_style(menu).min_w(px(240.));
+            for (label, active, id, error) in targets.clone() {
+                let on = id.is_some() && id == chosen;
+                let off = id.is_none() || error.is_some();
+                let place = match (&id, active) {
+                    (Some(id), false) if !off => id.clone(),
+                    (Some(_), true) if !off => tr("memory_page_this_device"),
+                    _ => tr("memory_page_dream_machine_off"),
+                };
+                let (weak, dream) = (weak.clone(), menu_dream.clone());
+                menu = menu.item(PopupMenuItem::new(format!("{label} · {place}")).checked(on).disabled(off).on_click(move |_, window, cx| {
+                    let Some(id) = id.clone().filter(|_| !on || again) else { return };
+                    let done = tr("memory_page_dream_machine_now").replace("{maquina}", &label);
+                    let _ = weak.update(cx, |this, cx| this.memory_dream_change(&dream, "machine", done, window, cx,
+                        move |d, window, cx| d.choose_machine(id, window, cx)));
+                }));
+            }
+            menu
+        });
+        div().flex().flex_col().child(field_row(tr("memory_page_dream_machine"), Some(tr("memory_page_dream_machine_hint")), picker))
+            .children(unreachable)
+            .children(unconfirmed.into_iter().map(|label| danger(tr_shared("dream_machine_unconfirmed", &[("server", &label)]))))
+    }
+
     /// Horário, tetos e chave gravados pelo campo (Enter ou sair dele): a troca confirmada vira aviso.
     pub(super) fn watch_dream_config(&mut self, dream: &Entity<DreamPage>, cx: &mut Context<Self>) {
-        let Some(config) = &dream.read(cx).config else { return };
+        let Some(config) = dream.read(cx).config() else { return };
         let seen = &mut self.settings_ui.memory_page.dream.seen;
         // Roda a cada desenho de qualquer aba: só copia os campos quando um deles mudou.
-        let same = seen.as_ref().is_some_and(|(hour, project_cap, month_cap, key)| *hour == config.hour && *project_cap == config.project_cap_usd
-            && *month_cap == config.month_cap_usd && *key == config.api_key);
+        let same = seen.as_ref().is_some_and(|(hour, project_cap, month_cap, key, machine)| *hour == config.hour && *project_cap == config.project_cap_usd
+            && *month_cap == config.month_cap_usd && *key == config.api_key && *machine == config.this_machine);
         if same { return; }
-        let now = (config.hour.clone(), config.project_cap_usd, config.month_cap_usd, config.api_key.clone());
+        let now = (config.hour.clone(), config.project_cap_usd, config.month_cap_usd, config.api_key.clone(), config.this_machine.clone());
         let Some(before) = seen.replace(now) else { return };
+        // Outra máquina passou a sonhar: são os valores dela, ninguém gravou nada.
+        if before.4 != config.this_machine { return; }
         let text = if before.0 != config.hour { tr("memory_page_dream_hour_saved").replace("{hora}", &config.hour) }
             else if before.3 != config.api_key { tr("memory_page_dream_key_saved") }
             else { tr("memory_page_saved_toast") };

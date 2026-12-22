@@ -81,7 +81,8 @@ export interface DreamRuns { runs: DreamRunSummary[]; month: DreamMonth; month_c
 const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) });
 export const getDreamConfig = (server: Server) => apiFetchForServer<DreamConfig>(server, '/api/dream/config');
 export const putDreamConfig = (server: Server, patch: DreamConfigPatch) => apiFetchForServer<DreamConfig>(server, '/api/dream/config', json('PUT', patch));
-export const getDreamStatus = (server: Server) => apiFetchForServer<DreamStatus>(server, '/api/dream/status');
+/** 20 s, como no app do computador: a contagem de um acervo grande passa dos 8 s de costume. */
+export const getDreamStatus = (server: Server) => apiFetchForServer<DreamStatus>(server, '/api/dream/status', undefined, 20_000);
 export const startDream = (server: Server, project?: string) => apiFetchForServer<{ run_id: string }>(server, '/api/dream/run', json('POST', project ? { project } : {}));
 /** Rodadas desde `since` (segundos Unix), a mais nova primeiro; sem ele, todas as guardadas. */
 export const getDreamRuns = (server: Server, since?: number) =>
@@ -321,14 +322,83 @@ export const dreamUndoFailures = (results: DreamUndoResult[], labelOf: (machine:
   results.filter((r) => !r.ok).map((r) =>
     r.error ? `${labelOf(r.machine)}: ${dreamErrorText(r.error)}` : m.dream_undo_failed({ machine: labelOf(r.machine) }));
 
-/** A primeira leitura que casa, sem esperar as lentas; `null` quando todas terminaram sem casar. Falha conta como não casar. */
-export function dreamFirstMatch<T>(reads: Promise<T>[], match: (value: T) => boolean): Promise<T | null> {
-  return new Promise((resolve) => {
-    let left = reads.length;
-    if (!left) resolve(null);
-    const miss = () => { if (--left === 0) resolve(null); };
-    for (const read of reads) read.then((value) => { if (match(value)) resolve(value); else miss(); }, miss);
+/** Uma máquina da pessoa e o que ela disse: `config` da última leitura boa, `error` da última que falhou, até responder de novo. */
+export interface DreamMachine {
+  id: string; label: string;
+  /** Id do servidor que o app já conhecia, para dizer o nome da que ainda não respondeu. */
+  machineId?: string;
+  config?: DreamConfig; error?: string;
+  /** Sendo relida: a `config` é a de antes. */
+  pending?: boolean;
+  /** Projetos ligados nela, contados só para desempatar, e por que a contagem falhou. */
+  projectsOn?: number; countError?: string;
+}
+/** `tied`: falta contar os projetos ligados delas. `unset`: todas responderam e nenhuma sonha. `missing`: a que sonha não
+ *  respondeu; `machine` `null` = nem se sabe qual é. */
+export type DreamerPick = { kind: 'waiting' } | { kind: 'tied'; ids: string[] } | { kind: 'found'; id: string } | { kind: 'unset' }
+  | { kind: 'missing'; machine: string | null };
+
+const machineIdOf = (x: DreamMachine) => x.config?.this_machine || x.machineId || null;
+const isDown = (x: DreamMachine) => x.error !== undefined;
+/** O que ela respondeu agora: a configuração guardada de quem caiu, ou está sendo relida, não prova nada. */
+const freshConfig = (x: DreamMachine) => (isDown(x) || x.pending ? undefined : x.config);
+/** É a única condição, além de ligado, para o servidor dela sonhar. */
+const pointsToItself = (c?: DreamConfig): c is DreamConfig => !!c?.machine && c.machine === c.this_machine;
+
+/** Olha a configuração de todas as máquinas, nunca só a da ativa: a que estava desligada quando a escolha foi gravada volta
+ *  com um valor velho. Sonha a que respondeu agora e aponta para si; entre várias, a mais apontada, depois a ligada, depois a
+ *  que tem mais projetos ligados e, por fim, a ordem do id. Se quem respondeu aponta mais para uma que não respondeu, é ela
+ *  que falta. `held` é o id da que valia antes desta leitura. O app do computador segue a mesma regra (`pick_dreamer`). */
+export function pickDreamer(machines: readonly DreamMachine[], held: string | null = null): DreamerPick {
+  const configs = machines.flatMap((x) => freshConfig(x) ?? []);
+  const votes = (machine: string) => configs.filter((c) => c.machine === machine).length;
+  const own = machines.flatMap((x) => {
+    const c = freshConfig(x);
+    return pointsToItself(c) ? [{ id: x.id, machine: c.machine, votes: votes(c.machine), enabled: c.enabled, projectsOn: x.projectsOn }] : [];
   });
+  const best = own.length ? own.reduce((a, b) => (b.votes > a.votes || (b.votes === a.votes && b.enabled && !a.enabled) ? b : a)) : null;
+  // Com mais da metade das que podem responder apontando para ela, nenhuma resposta que falta muda a escolha.
+  // Com respostas ainda por chegar, outra só toma o lugar da que valia com a maioria.
+  const able = machines.filter((x) => !isDown(x) || x.pending).length;
+  const early = (machine: string | null, count: number) => machines.some((x) => x.pending) && machine !== held && count * 2 <= able;
+  const reachable = machines.filter((x) => !isDown(x));
+  if (reachable.some((x) => !freshConfig(x)) && (!best || best.votes * 2 <= reachable.length)) return { kind: 'waiting' };
+  // Apontada e sem resposta: caiu, está desligada no app ou não está nele.
+  const absent = [...new Set(configs.map((c) => c.machine))].filter((id) => id && !configs.some((c) => c.this_machine === id))
+    .sort((a, b) => votes(b) - votes(a) || (a < b ? -1 : 1))[0] ?? null;
+  if (!best) {
+    // Ninguém aponta para ela, mas da última vez era ela que sonhava.
+    const said = (id: string) => machines.filter((x) => x.config?.machine === id).length;
+    const last = machines.flatMap((x) => (isDown(x) && pointsToItself(x.config) ? [x.config.machine] : []))
+      .sort((a, b) => Number(b === held) - Number(a === held) || said(b) - said(a) || (a < b ? -1 : 1))[0] ?? null;
+    const machine = absent ?? (machines.every(isDown) ? held : null) ?? last;
+    if (held !== null && early(machine, machine === null ? 0 : votes(machine))) return { kind: 'waiting' };
+    return machine !== null || machines.some(isDown) ? { kind: 'missing', machine } : { kind: 'unset' };
+  }
+  if (absent !== null && votes(absent) > best.votes) {
+    return held !== null && early(absent, votes(absent)) ? { kind: 'waiting' } : { kind: 'missing', machine: absent };
+  }
+  const tied = own.filter((x) => x.votes === best.votes && x.enabled === best.enabled);
+  if (tied.length > 1 && tied.some((x) => x.projectsOn === undefined)) return { kind: 'tied', ids: tied.map((x) => x.id) };
+  tied.sort((a, b) => (b.projectsOn ?? 0) - (a.projectsOn ?? 0) || (a.machine < b.machine ? -1 : 1));
+  if (early(tied[0].machine, best.votes)) return { kind: 'waiting' };
+  return { kind: 'found', id: tied[0].id };
+}
+
+/** Qual é a máquina que sonha e por que não há nada dela para mostrar. `off`: as desligadas neste app, fora da escolha. */
+export function dreamerMissingText(machine: string | null, machines: readonly DreamMachine[], off: readonly DreamMachine[] = []): string {
+  const reasons = (list: DreamMachine[]) => list.map((x) => `${x.label}: ${x.error ?? ''}`).join('; ');
+  const down = machines.filter(isDown);
+  if (machine === null) {
+    return machines.length === 1 ? `${m.dream_load_error()} · ${down[0]?.error ?? ''}` : m.dream_machine_unknown({ error: reasons(down) });
+  }
+  const known = machines.find((x) => machineIdOf(x) === machine);
+  if (known) return m.dream_machine_missing({ machine: known.label, error: known.error ?? '' });
+  const disabled = off.find((x) => machineIdOf(x) === machine);
+  if (disabled) return m.dream_machine_disabled({ machine: disabled.label });
+  // Sem o id de alguma, ela pode ser a que sonha: não dá para dizer que não está neste app.
+  const maybe = [...down.filter((x) => !machineIdOf(x)), ...off.filter((x) => !machineIdOf(x)).map((x) => ({ ...x, error: m.dream_machine_off_here() }))];
+  return maybe.length ? m.dream_machine_missing({ machine, error: reasons(maybe) }) : m.dream_machine_not_here({ machine });
 }
 
 export type DreamFileChange = { file: string; kind: 'added' | 'removed' | 'changed' };

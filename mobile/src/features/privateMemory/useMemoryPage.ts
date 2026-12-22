@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useFocusEffect } from 'expo-router';
 import {
   errorText, getDreamRuns, memoryActivity, memoryPlaces, memorySettings, memoryStats, type DreamRunSummary, type MemoryActivity,
@@ -142,6 +142,8 @@ export function useMemoryPage(server: Server | null, blocks: readonly MemoryBloc
 export function useDreamRuns(dreamer: Server | null) {
   const [runs, setRuns] = useState<DreamRunSummary[] | null>(null);
   const seq = useRef(0);
+  // De outra máquina, as rodadas da anterior não ficam na tela.
+  useEffect(() => setRuns(null), [dreamer?.id]);
   const load = useCallback(() => {
     if (!dreamer) return;
     const id = ++seq.current;
@@ -149,5 +151,8 @@ export function useDreamRuns(dreamer: Server | null) {
       .then((data) => { if (id === seq.current) setRuns(data.runs); }, () => { if (id === seq.current) setRuns(null); });
   }, [dreamer]);
   useFocusEffect(useCallback(() => { load(); return () => { ++seq.current; }; }, [load]));
-  return { runs, reload: load };
+  // Quem espera outra leitura antes de reler não pode voltar à máquina que valia quando o gesto começou.
+  const latest = useRef(load);
+  latest.current = load;
+  return { runs, reload: useCallback(() => latest.current(), []) };
 }

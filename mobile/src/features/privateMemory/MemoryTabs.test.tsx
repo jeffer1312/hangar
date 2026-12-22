@@ -44,7 +44,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
 import { MemoryDreamTab } from './MemoryDreamTab';
 import { MemoryLayout } from './MemoryLayout';
-import { MemoryProvider } from './MemoryModel';
+import { MemoryProvider, useMemory } from './MemoryModel';
 import { MemoryProjectsTab } from './MemoryProjectsTab';
 import { MEMORY_ROUTES } from './memoryRoutes';
 
@@ -155,6 +155,27 @@ describe('leitura do Sonho que falha', () => {
   });
 });
 
+it('trocar a máquina que sonha durante o puxar relê as rodadas da nova', async () => {
+  const other: Server = { id: 's2', label: 'B', baseUrl: 'https://b.test', token: 't' };
+  const points = (machine: string) => api.config.mockImplementation(async (s: Server) => ({ enabled: true, api_key: '', hour: '03:00', project_cap_usd: 1,
+    month_cap_usd: null, machine, user_memory: false, new_projects_enabled: false, new_projects_mode: 'key', this_machine: s.id === 's1' ? 'm1' : 'm2' }));
+  useServers.setState({ servers: [server, other], activeId: server.id, ready: true });
+  points('m1');
+  let refresh: () => Promise<void> = async () => {};
+  await show(() => { refresh = useMemory().refresh; return null; });
+  expect(api.runs.mock.lastCall?.[0].id).toBe('s1');
+
+  points('m2');
+  let release = () => {};
+  api.settings.mockReturnValueOnce(new Promise((done) => { release = () => done({ enabled: true, semantic: false, summary: 'manual' }); }));
+  let pulled = Promise.resolve();
+  await act(async () => { pulled = refresh(); await settle(); });
+  expect(api.runs.mock.lastCall?.[0].id).toBe('s2');
+  const before = api.runs.mock.calls.length;
+  await act(async () => { release(); await pulled; await settle(); });
+  expect(api.runs.mock.calls.slice(before).map(([s]) => s.id)).toEqual(['s2']);
+});
+
 describe('ação do topo do Sonho', () => {
   it('sem projeto ligado leva à aba Projetos', async () => {
     api.status.mockResolvedValue(status([project('a', false)]));
@@ -180,7 +201,7 @@ describe('ação do topo do Sonho', () => {
     await live(null);
     expect(button(m.dream_run_now())).not.toBeNull();
     await press(m.mobile_memory_hero_changes());
-    expect(router.push).toHaveBeenCalledWith({ pathname: '/config/memoria-run', params: { run: 'r1' } });
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/config/memoria-run', params: { run: 'r1', server: server.id } });
   });
 
   it('falhou: mostra o motivo e deixa tentar de novo', async () => {
