@@ -36,7 +36,6 @@ pub fn find_panel() -> Result<PathBuf, String> {
     let look = crate::appearance::get();
     if look.ardia_browser && env::var_os("HANGAR_CHROMIUM").is_none() {
         if let Some(bin) = find_ardia_bin() {
-            eprintln!("[nav] motor: {} (Ardia Beta)", bin.display());
             return Ok(bin);
         }
     }
@@ -125,6 +124,9 @@ fn usable(bin: &Path) -> bool {
 pub(super) fn is_shell(bin: &Path) -> bool {
     bin.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains("headless-shell") || n.contains("headless_shell"))
 }
+
+/// O executável do Ardia se chama `ardia` em toda instalação (`find_ardia_in`), também quando vem do `HANGAR_CHROMIUM`.
+pub(super) fn is_ardia(bin: &Path) -> bool { bin.file_name().is_some_and(|n| n == "ardia") }
 
 /// Escala válida para `--force-device-scale-factor`, quantizada em centésimos para evitar ruído de ponto flutuante.
 pub fn valid_scale(scale: f32) -> f32 {
