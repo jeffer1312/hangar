@@ -123,6 +123,8 @@ pub struct RunSummary {
     #[serde(deserialize_with = "count")] pub failed: u32,
     #[serde(deserialize_with = "list")] pub running: Vec<RunningExec>,
     #[serde(deserialize_with = "lenient")] pub cost_usd: f64,
+    /// Parte do gasto não tem preço conhecido.
+    #[serde(deserialize_with = "truthy")] pub cost_partial: bool,
     #[serde(deserialize_with = "lenient")] pub estimate_usd: Option<f64>,
     #[serde(deserialize_with = "list")] pub competitors: Vec<Competitor>,
     #[serde(deserialize_with = "count")] pub cases: u32,

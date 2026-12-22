@@ -50,6 +50,8 @@ pub(crate) struct RunSummary {
     pub running: Vec<Running>,
     /// Registros mais o gasto das execuções cortadas no meio.
     pub cost_usd: f64,
+    /// Parte do gasto não tem preço conhecido: `cost_usd` é só o que se sabe.
+    pub cost_partial: bool,
     pub estimate_usd: Option<f64>,
     pub competitors: Vec<CompetitorBrief>,
     pub cases: Vec<String>,
@@ -302,6 +304,7 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
     let paused: Vec<Paused> = saved.map(|saved| saved.paused.iter().filter(|paused| waits(&paused.competitor)).cloned().collect()).unwrap_or_default();
     let verdict = Some(verdict::verdict(&board, None)).filter(|verdict| verdict.kind != verdict::Kind::None);
     let lost = crate::service::with_failed_starts(saved.map(|saved| saved.lost.clone()).unwrap_or_default(), &events);
+    let cost_partial = lost.iter().any(|lost| lost.usd.is_none()) || records.values().any(|record| report::exec_cost(record, pricing).unpriced());
     let lost: f64 = lost.iter().filter_map(|lost| lost.usd).sum();
     let cost: f64 = board.competitors.iter().map(|row| row.cost.total_usd).sum::<f64>() + hidden_cost + lost;
     let summary = RunSummary {
@@ -315,6 +318,7 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
         failed,
         running,
         cost_usd: cost,
+        cost_partial,
         estimate_usd: run["estimate"]["total_usd"].as_f64(),
         competitors: board
             .competitors

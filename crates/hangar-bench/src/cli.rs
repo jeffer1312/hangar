@@ -620,8 +620,10 @@ fn finish_run(plan: &Plan, outcome: std::io::Result<Summary>) -> ExitCode {
     if summary.interrupted {
         eprintln!("hangar-server bench: interrompido; continue com: hangar-server bench run --resume {}", plan.paths.run_id);
     }
-    if let Some(reason) = &summary.capped {
-        eprintln!("hangar-server bench: {reason}; continue pela Bancada do app, que pede um teto maior");
+    match &summary.capped {
+        Some((reason, true)) => eprintln!("hangar-server bench: {reason}; continue pela Bancada do app, que pede um teto maior"),
+        Some((reason, false)) => eprintln!("hangar-server bench: {reason}"),
+        None => {}
     }
     summary.exit_code()
 }

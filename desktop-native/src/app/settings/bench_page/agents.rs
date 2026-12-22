@@ -96,6 +96,8 @@ pub(in crate::app) struct AgentsUi {
     accounts: HashMap<String, Remote<Vec<AccountChoice>>>,
     /// Por harness e conta: sem conta, o catálogo da padrão.
     models: HashMap<(String, Option<String>), Remote<Vec<ModelChoice>>>,
+    /// Os catálogos já pedidos desde a última abertura: a leitura que falhou se repete na próxima.
+    models_asked: HashSet<(String, Option<String>)>,
     quotas: Remote<Vec<QuotaLine>>,
     /// O menu aberto: a posição do cartão (a seguinte à última é o "Adicionar agente") e o campo.
     menu: Option<(usize, Field)>,
@@ -217,6 +219,7 @@ impl Hangar {
         }
         if self.bench_agents().loaded_for != Some(connection) {
             self.bench_agents().loaded_for = Some(connection);
+            self.bench_agents().models_asked.clear();
             for (harness, _) in HARNESSES {
                 self.load_agent_accounts(harness, cx);
                 self.load_agent_models(harness, None, cx);
@@ -226,7 +229,7 @@ impl Hangar {
         let page = &self.settings_ui.bench.new_run;
         let missing: Vec<(String, AccountChoice)> = choice.competitors.iter().filter_map(|id| page.entry(id)).filter_map(|entry| {
             let account = page.agents.account(&entry.harness, Some(entry.account.as_deref()?))?;
-            (!page.agents.models.contains_key(&(entry.harness.clone(), entry.account.clone()))).then(|| (entry.harness.clone(), AccountChoice {
+            (!page.agents.models_asked.contains(&(entry.harness.clone(), entry.account.clone()))).then(|| (entry.harness.clone(), AccountChoice {
                 value: entry.account.clone().unwrap_or_default(), ..account.clone() }))
         }).collect();
         for (harness, account) in missing { self.load_agent_models(&harness, Some(account), cx); }
@@ -245,6 +248,7 @@ impl Hangar {
     fn load_agent_models(&mut self, harness: &str, account: Option<AccountChoice>, cx: &mut Context<Self>) {
         if self.api.is_none() { return; }
         let key = (harness.to_owned(), account.as_ref().map(|a| a.value.clone()));
+        self.bench_agents().models_asked.insert(key.clone());
         let seq = self.bench_agents().models.entry(key.clone()).or_default().start();
         let mut query = vec![("provider".to_owned(), harness.to_owned())];
         if let Some(account) = account { query.push((account.query.0.to_owned(), account.query.1)); }

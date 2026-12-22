@@ -19,6 +19,8 @@ export interface BenchRunSummary {
   run_id: string; created_ts: number; suite_name: string; suite_path: string; state: BenchRunState;
   /** `done` conta tudo que terminou, com ou sem nota; `failed` é a parte dele sem nota. */
   total: number; done: number; failed: number; running: BenchRunning[]; cost_usd: number; estimate_usd: number | null;
+  /** Parte do gasto não tem preço conhecido: `cost_usd` é o mínimo. */
+  cost_partial?: boolean;
   competitors: BenchCompetitor[]; cases: number; env: string; error: string | null;
   paused: BenchPaused[];
   /** Agentes que o dono tirou no meio: o que já fizeram continua valendo. */
@@ -86,7 +88,7 @@ function summary(o: Obj): BenchRunSummary {
     run_id: str(o.run_id), created_ts: num(o.created_ts) ?? 0, suite_name: str(o.suite_name), suite_path: str(o.suite_path),
     state: oneOf(o.state, RUN_STATES, 'unknown'), total: count(o.total), done: count(o.done), failed: count(o.failed),
     running: list(o.running, (r) => ({ exec_id: str(r.exec_id), case: str(r.case), competitor: str(r.competitor), since_ts: num(r.since_ts), session: str(r.session) || null })),
-    cost_usd: num(o.cost_usd) ?? 0, estimate_usd: num(o.estimate_usd),
+    cost_usd: num(o.cost_usd) ?? 0, cost_partial: o.cost_partial === true, estimate_usd: num(o.estimate_usd),
     competitors: list(o.competitors, (c) => ({ id: str(c.id), name: str(c.name), harness: str(c.harness) || null, effort: str(c.effort) || null, ...('mean_pct' in c ? { mean_pct: num(c.mean_pct) } : {}) })),
     cases: count(o.cases), env: str(o.env), error: textOrJson(o.error),
     paused: list(o.paused, (p) => ({ competitor: str(p.competitor), reason: str(p.reason), since_ts: num(p.since_ts) })).filter((p) => p.competitor),
@@ -395,12 +397,14 @@ export interface BenchLiveText { done: number; total: number; progress: number; 
 export function benchLiveText(run: BenchRunSummary, execs: BenchExec[], nowSeconds: number): BenchLiveText {
   const estimate = run.estimate_usd !== null && run.estimate_usd >= 0.005 ? run.estimate_usd : null;
   const left = benchTimeLeft(run, execs, nowSeconds);
+  const known = benchUsd(run.cost_usd);
+  const spent = run.cost_partial ? m.bench_mobile_cost_at_least({ valor: known }) : known;
   return {
     done: run.done, total: run.total, progress: run.total > 0 ? Math.min(1, run.done / run.total) : 0,
     ready: benchReady(run.done, run.total),
     left: left === null ? null : left < 60 ? m.bench_mobile_left_under_min() : m.bench_mobile_left({ tempo: benchElapsed(left) }),
-    spent: estimate === null ? m.bench_mobile_spent_only({ gasto: benchUsd(run.cost_usd) })
-      : m.bench_mobile_spent({ gasto: benchUsd(run.cost_usd), previsto: benchUsd(estimate) }),
+    spent: estimate === null ? m.bench_mobile_spent_only({ gasto: spent })
+      : m.bench_mobile_spent({ gasto: spent, previsto: benchUsd(estimate) }),
     failed: run.failed === 0 ? null : run.failed === 1 ? m.bench_mobile_failed_one() : m.bench_mobile_failed_many({ n: String(run.failed) }),
   };
 }

@@ -29,6 +29,12 @@ pub(super) fn time_left(run: &RunSummary, detail: &RunDetail, now: f64) -> Optio
     Some((queued * mean + working) / run.running.len() as f64)
 }
 
+/// O gasto até aqui; com parte sem preço conhecido, o que se sabe é um mínimo.
+fn spent_text(run: &RunSummary) -> String {
+    let known = usd(run.cost_usd);
+    if run.cost_partial { fill("bench_cost_at_least", &[("valor", &known)]) } else { known }
+}
+
 /// O motivo como o servidor manda ("o programa não abriu"), em frase.
 pub(super) fn paused_reason(paused: &Paused) -> String {
     let text = paused.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()).map_or_else(|| tr("bench_paused_unknown"), crate::app::controls::capitalized);
@@ -119,8 +125,8 @@ impl Hangar {
         let meta = [run.suite_name.clone(), tasks(run.cases), tr("bench_live_started").replace("{quando}", &when_at(run.created_ts))].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
         let left = detail.filter(|_| !stopping).and_then(|d| time_left(run, d, now)).map(|s| fill("bench_live_left", &[("tempo", &span(s))]));
         let spent = match run.estimate_usd.filter(|estimate| *estimate >= 0.005) {
-            Some(estimate) => fill("bench_live_spent_of", &[("gasto", &usd(run.cost_usd)), ("previsto", &usd(estimate))]),
-            None => fill("bench_live_spent", &[("gasto", &usd(run.cost_usd))]),
+            Some(estimate) => fill("bench_live_spent_of", &[("gasto", &spent_text(run)), ("previsto", &usd(estimate))]),
+            None => fill("bench_live_spent", &[("gasto", &spent_text(run))]),
         };
         let more = left.into_iter().chain([spent]).map(|part| format!(" · {part}")).collect::<String>();
         let progress = if run.total == 0 { 0. } else { run.done as f32 * 100. / run.total as f32 };
@@ -231,7 +237,7 @@ impl Hangar {
         let paused = self.bench_paused_alerts(run, agents, cx);
         let field = cap.map(|input| div().flex().flex_col().gap(px(6.))
             .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal()
-                .child(tr("bench_cap_label").replace("{gasto}", &usd(run.cost_usd))))
+                .child(tr("bench_cap_label").replace("{gasto}", &spent_text(run))))
             .child(div().w(px(160.)).child(Input::new(&input).aria_label(tr("bench_cap_label_short"))))
             .children(cap_error.map(|e| div().text_size(px(12.)).text_color(theme::danger_text()).child(e))));
         bench_card().p(px(20.)).gap(px(12.))

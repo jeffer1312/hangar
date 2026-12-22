@@ -138,8 +138,8 @@ pub(crate) struct Summary {
     pub left_open: Vec<String>,
     /// Eventos que não gravaram em `events.jsonl`.
     pub events_lost: usize,
-    /// O teto parou a fila: nenhuma execução nova abriu depois dele, com o motivo.
-    pub capped: Option<String>,
+    /// O teto parou a fila: nenhuma execução nova abriu depois dele. O motivo e se um teto maior resolveria.
+    pub capped: Option<(String, bool)>,
     /// Quem não conseguiu iniciar e ainda tem execução esperando.
     pub paused: Vec<Paused>,
 }
@@ -402,7 +402,7 @@ pub(crate) async fn run_capped<D: Driver, F>(
     control: &Control,
 ) -> std::io::Result<Summary>
 where
-    F: Future<Output = Option<String>>,
+    F: Future<Output = Option<(String, bool)>>,
 {
     let events = EventLog::open(&plan.paths.events_file())?;
     let shared = Arc::new(Shared {
@@ -440,9 +440,9 @@ where
             queue.retain(|exec| !board.is_dropped(id_of(exec)));
             let Some(next) = queue.iter().position(|exec| !board.is_paused(id_of(exec))) else { break };
             // O registro de quem acabou de terminar já está em disco: o gasto dele conta para a próxima.
-            if let Some(reason) = cap().await {
+            if let Some((reason, raisable)) = cap().await {
                 eprintln!("hangar-server bench: {reason}; nenhuma execução nova abre");
-                summary.capped = Some(reason);
+                summary.capped = Some((reason, raisable));
                 break;
             }
             let Some(exec) = queue.remove(next) else { break };
@@ -1199,9 +1199,9 @@ impl<D: Driver> ExecRun<'_, D> {
     async fn start_spent(&self) -> (bool, Option<f64>) {
         let Some(path) = self.record.transcript.clone().map(PathBuf::from) else { return (false, None) };
         let (harness, engine, pricing) = (self.competitor.harness, self.competitor.engine.is_some(), self.shared.plan.pricing.clone());
-        let read = tokio::task::spawn_blocking(move || usage::read(harness, &path, engine, &pricing)).await.unwrap_or_else(|error| Err(std::io::Error::other(error)));
+        let read = tokio::task::spawn_blocking(move || start_usage(harness, &path, engine, &pricing)).await.unwrap_or_else(|error| Err(std::io::Error::other(error)));
         match read {
-            Ok(usage) => (usage.cost.usd.map_or_else(|| !crate::report::without_use(usage.cost.null_reason), |usd| usd > 0.0), usage.cost.usd),
+            Ok(spent) => spent,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (false, None),
             Err(error) => {
                 eprintln!("hangar-server bench: {}: o uso da partida que falhou não se leu: {error}", self.exec.id);
@@ -1295,6 +1295,21 @@ pub(crate) async fn suite_commit(dir: &Path) -> (Option<String>, bool) {
 /// Os harness dos competidores, pelo nome do arquivo.
 pub(crate) fn harnesses(competitors: &[Competitor]) -> BTreeSet<&'static str> {
     competitors.iter().map(|competitor| competitor.harness.as_str()).collect()
+}
+
+/// O gasto da conversa de uma partida que falhou: se houve uso e quanto custou.
+fn start_usage(harness: Harness, transcript: &Path, engine: bool, pricing: &Pricing) -> std::io::Result<(bool, Option<f64>)> {
+    let cost = usage::read(harness, transcript, engine, pricing)?.cost;
+    Ok(match cost.usd {
+        Some(usd) => (usd > 0.0, Some(usd)),
+        None => (!crate::report::without_use(cost.null_reason) || has_broken_line(transcript)?, None),
+    })
+}
+
+/// A leitura do uso pula a linha que não é JSON: cortada no meio, ela pode ser justo a do uso.
+fn has_broken_line(transcript: &Path) -> std::io::Result<bool> {
+    let text = std::fs::read(transcript)?;
+    Ok(text.split(|byte| *byte == b'\n').any(|line| !line.trim_ascii().is_empty() && serde_json::from_slice::<serde::de::IgnoredAny>(line).is_err()))
 }
 
 #[cfg(test)]
@@ -2080,5 +2095,18 @@ pub(crate) mod tests {
         assert_eq!(driver.opened.lock().unwrap()[0]["bench_isolation"], expected);
         let record = record_of(&plan, "TOY-1__cc");
         assert_eq!((record["isolation"].as_str(), record["status"].as_str(), record["suspect"].as_bool()), (Some("bwrap"), Some("ok"), Some(false)));
+    }
+
+    /// Conversa sem uso não gastou; com uma linha cortada, o uso pode estar nela e o gasto fica desconhecido.
+    #[test]
+    fn a_broken_transcript_of_a_failed_start_counts_as_unknown_spend() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("sessao.jsonl");
+        let pricing = Pricing::load(dir.path());
+        let user = json!({"type": "user", "timestamp": "2026-12-14T11:59:00.000Z", "message": {"role": "user", "content": "faça"}}).to_string();
+        std::fs::write(&transcript, format!("{user}\n\n")).unwrap();
+        assert_eq!(start_usage(Harness::Claude, &transcript, false, &pricing).unwrap(), (false, None));
+        std::fs::write(&transcript, format!("{user}\n{{\"type\":\"assistant\",\"message\":{{\"usage\":")).unwrap();
+        assert_eq!(start_usage(Harness::Claude, &transcript, false, &pricing).unwrap(), (true, None));
     }
 }

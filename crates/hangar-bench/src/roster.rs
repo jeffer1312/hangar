@@ -250,9 +250,14 @@ fn without_stale(ran: &BTreeSet<String>, text: &str, draft: &[String]) -> (Strin
 pub(crate) struct Unsaved(BTreeSet<String>);
 
 impl Unsaved {
-    /// Quem fica no arquivo: os do rascunho e os que ainda esperam um. O que o rascunho já tem deixa de esperar.
-    pub(crate) fn kept(&mut self, mut draft: Vec<String>) -> Vec<String> {
+    /// O rascunho gravou: os que ele cita deixam de esperar.
+    pub(crate) fn saved(&mut self, draft: &[String]) {
         self.0.retain(|id| !draft.contains(id));
+    }
+
+    /// Quem fica no arquivo: os do rascunho e os que ainda esperam um.
+    pub(crate) fn kept(&mut self, mut draft: Vec<String>) -> Vec<String> {
+        self.saved(&draft);
         draft.extend(self.0.iter().cloned());
         draft
     }

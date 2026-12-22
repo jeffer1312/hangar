@@ -76,8 +76,10 @@ pub(crate) fn competitors(root: &Path, file: Option<&Path>, suite: Option<&Path>
         .map(|competitor| {
             let envs: Vec<&str> =
                 ENVS.iter().copied().filter(|env| driver::parse_env(env).is_some_and(|env| driver::env_unsupported(env, competitor).is_none())).collect();
+            // O caminho inteiro, como a lista de contas o dá: `~` só este servidor sabe expandir.
+            let account = competitor.account.as_deref().map(driver::expand_home);
             json!({"id": competitor.id, "name": competitor.name, "harness": competitor.harness, "model": competitor.model, "effort": competitor.effort,
-                "account": competitor.account, "engine": competitor.engine, "envs": envs, "ran_suite": ran.contains(&competitor.id),
+                "account": account, "engine": competitor.engine, "envs": envs, "ran_suite": ran.contains(&competitor.id),
                 "ran": ran_any.contains(&competitor.id)})
         })
         .collect();

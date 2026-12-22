@@ -223,6 +223,8 @@ describe('andamento', () => {
       failed: m.bench_mobile_failed_one(),
     });
     expect(benchLiveText(run({ estimate_usd: null }), [], 1000).spent).toBe(m.bench_mobile_spent_only({ gasto: 'US$ 17,78' }));
+    expect(benchLiveText(run({ estimate_usd: null, cost_partial: true }), [], 1000).spent)
+      .toBe(m.bench_mobile_spent_only({ gasto: m.bench_mobile_cost_at_least({ valor: 'US$ 17,78' }) }));
   });
 
   it('o tempo que falta só aparece depois da primeira pronta e com a comparação andando', () => {

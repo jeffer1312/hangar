@@ -186,8 +186,8 @@ fn unfinished_reason(root: &Path, run_id: &str, paused: &[Paused], missing: usiz
 }
 
 /// O que a rodada precisa do servidor, sem o tipo do driver: a tarefa roda com o HTTP, o de demonstração ou o dos testes.
-/// Antes de abrir cada execução: com um motivo, a fila para.
-pub(crate) type Cap = Box<dyn FnMut() -> Fut<Option<String>> + Send>;
+/// Antes de abrir cada execução: com um motivo, a fila para; `true` quando um teto maior resolveria.
+pub(crate) type Cap = Box<dyn FnMut() -> Fut<Option<(String, bool)>> + Send>;
 
 /// O [`cap_reached`] de cada pergunta, lido fora do laço do servidor. `extra`: tentativas cortadas que o
 /// `service.json` ainda não tem (a retomada pelo terminal não o grava).
@@ -198,7 +198,7 @@ pub(crate) fn cap_of(root: PathBuf, run_id: String, pricing: Arc<Pricing>, extra
         Box::pin(async move {
             tokio::task::spawn_blocking(move || cap_reached(&root, &run_id, &pricing, &extra))
                 .await
-                .unwrap_or_else(|error| Some(format!("o gasto da rodada não leu ({error}); com teto, nenhuma execução nova abre")))
+                .unwrap_or_else(|error| Some(unread_spend(&error.to_string())))
         })
     })
 }
@@ -747,8 +747,17 @@ impl Service {
         state.capped = false;
         state.auto_resumes = 0;
         state.recorded_at_resume = None;
+        let before = load_state(&self.root, run_id).map_err(ServiceError::Io)?;
         write_state(&self.root, run_id, &state).map_err(ServiceError::Io)?;
-        write_active(&self.root, run_id).map_err(ServiceError::Io)?;
+        if let Err(error) = write_active(&self.root, run_id) {
+            // Nada andou: a pausa volta, para o mesmo pedido valer de novo.
+            if let Some(before) = before
+                && let Err(undo) = write_state(&self.root, run_id, &before)
+            {
+                eprintln!("hangar-server bench: {undo}");
+            }
+            return Err(ServiceError::Io(error));
+        }
         self.launch(run_id.to_owned(), Kind::Resume);
         self.publish(None).await;
         Ok(())
@@ -784,7 +793,10 @@ impl Service {
             let Some((control, mut ended)) = running else { return self.lift_idle(run_id, competitor, drop_out).await };
             match if drop_out { control.drop_out(competitor) } else { control.retry(competitor) } {
                 Lifted::Done => {
-                    self.save_board(run_id, &control).map_err(ServiceError::Io)?;
+                    // A fila já mudou: um erro aqui diria que o pedido não valeu. O fim da rodada grava o quadro de novo.
+                    if let Err(error) = self.save_board(run_id, &control) {
+                        eprintln!("hangar-server bench: {run_id}: o pedido sobre {competitor} valeu e não gravou: {error}");
+                    }
                     // Com a trava: o fim da rodada publica depois, e este retrato não passa por cima do dele.
                     self.publish(None).await;
                     return Ok(());
@@ -1037,8 +1049,8 @@ impl Service {
                     (Phase::Stopped, left_open, false)
                 } else if summary.interrupted {
                     (Phase::Interrupted, Some("a rodada foi interrompida".to_owned()), false)
-                } else if let Some(reason) = summary.capped {
-                    (Phase::Interrupted, Some([Some(reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), true)
+                } else if let Some((reason, raisable)) = summary.capped {
+                    (Phase::Interrupted, Some([Some(reason), left_open].into_iter().flatten().collect::<Vec<_>>().join("; ")), raisable)
                 } else if missing == Ok(0) {
                     (Phase::Done, left_open, false)
                 } else {
@@ -1297,7 +1309,15 @@ impl Service {
     pub fn put_draft(&self, update: DraftUpdate) -> Result<Value, ServiceError> {
         let as_value = |draft: draft::Draft| serde_json::to_value(draft).unwrap_or_default();
         self.fresh_draft()?;
-        match self.drafts.put(update) {
+        let put = {
+            let mut unsaved = locked(&self.roster);
+            let put = self.drafts.put(update);
+            if put.is_ok() {
+                unsaved.saved(&self.drafts.competitors());
+            }
+            put
+        };
+        match put {
             Ok(draft) => {
                 self.note_available();
                 Ok(as_value(draft))
@@ -1554,26 +1574,35 @@ fn spent(root: &Path, run_id: &str, lost: &[LostCost], pricing: &Pricing) -> Res
     let (_, execs, _) = report::load(&view::run_dir(root, run_id))?;
     let costs: Vec<report::ExecCost> = execs.iter().map(|exec| report::exec_cost(exec, pricing)).collect();
     let recorded: f64 = costs.iter().filter_map(|cost| cost.usd).sum();
-    // Sem registro de uso, a execução não gastou; com uso sem preço, gastou e não dá para contar.
-    let unpriced = costs.iter().filter(|cost| cost.usd.is_none() && !report::without_use(cost.null_reason.as_deref())).count()
+    let unpriced = costs.iter().filter(|cost| cost.unpriced()).count()
         + lost.iter().filter(|lost| lost.usd.is_none()).count();
     Ok((recorded + lost.iter().filter_map(|lost| lost.usd).sum::<f64>(), unpriced))
 }
 
-/// Durante a rodada, antes de abrir cada execução: o motivo de parar a fila quando o gasto já chegou ao teto.
-pub(crate) fn cap_reached(root: &Path, run_id: &str, pricing: &Pricing, extra: &[LostCost]) -> Option<String> {
+fn unread_spend(error: &str) -> (String, bool) {
+    (format!("o gasto da rodada não leu ({error}); com teto, nenhuma execução nova abre"), false)
+}
+
+/// Durante a rodada, antes de abrir cada execução: o motivo de parar a fila quando o gasto já chegou ao teto ou não dá
+/// para conferir, e `true` quando um teto maior resolveria.
+pub(crate) fn cap_reached(root: &Path, run_id: &str, pricing: &Pricing, extra: &[LostCost]) -> Option<(String, bool)> {
     let run = match view::read_run(root, run_id) {
         Ok(run) => run,
-        Err(error) => return Some(format!("o gasto da rodada não leu ({error}); com teto, nenhuma execução nova abre")),
+        Err(error) => return Some(unread_spend(&error)),
     };
     let max = run["estimate"]["max_usd"].as_f64()?;
+    let accepted = run["estimate"]["allow_unestimated"].as_bool().unwrap_or(false);
     let mut lost = read_state(root, run_id).map(|state| state.lost).unwrap_or_default();
     merge_lost(&mut lost, extra.iter().cloned());
     let lost = with_failed_starts(lost, &view::read_exec_events(&view::run_dir(root, run_id).join("events.jsonl")));
     match spent(root, run_id, &lost, pricing) {
-        Ok((spent, _)) if spent >= max => Some(format!("teto de {} atingido ({} gastos até aqui)", report::usd(max), report::usd(spent))),
+        Ok((spent, _)) if spent >= max => Some((format!("teto de {} atingido ({} gastos até aqui)", report::usd(max), report::usd(spent)), true)),
+        Ok((_, unpriced)) if unpriced > 0 && !accepted => Some((
+            format!("{unpriced} execução(ões) gastaram sem valor em US$ e a rodada não foi aceita sem estimativa; o teto de {} não confere", report::usd(max)),
+            false,
+        )),
         Ok(_) => None,
-        Err(error) => Some(format!("o gasto da rodada não leu ({error}); com teto, nenhuma execução nova abre")),
+        Err(error) => Some(unread_spend(&error)),
     }
 }
 
@@ -1869,7 +1898,7 @@ mod tests {
         let pricing = Pricing::load(&root.join("pricing"));
         assert_eq!(cap_reached(root, "r", &pricing, &[]), None);
         let cut = LostCost { exec_id: "A__c".into(), opened_ts: 5.0, usd: Some(1.5), source: "transcript".into() };
-        assert!(cap_reached(root, "r", &pricing, std::slice::from_ref(&cut)).is_some_and(|reason| reason.contains("teto")));
+        assert!(cap_reached(root, "r", &pricing, std::slice::from_ref(&cut)).is_some_and(|(reason, raisable)| raisable && reason.contains("teto")));
         set_max_usd(root, "r", 2.0).unwrap();
         write_state(root, "r", &RunState { lost: vec![cut.clone()], ..RunState::default() }).unwrap();
         assert_eq!(cap_reached(root, "r", &pricing, &[cut]), None, "a tentativa que o service.json já tem não conta de novo");
@@ -1877,8 +1906,38 @@ mod tests {
             json!({"event": "session_opened", "exec_id": "B__c", "ts": 6.0, "session": "s"}),
             json!({"event": "start_failed", "exec_id": "B__c", "ts": 7.0, "error": "x", "spent": true, "usd": 0.6}),
         ];
-        std::fs::write(run_dir.join("events.jsonl"), events.map(|event| event.to_string()).join("\n")).unwrap();
-        assert!(cap_reached(root, "r", &pricing, &[]).is_some_and(|reason| reason.contains("teto")), "a partida que falhou com uso conta já na rodada");
+        std::fs::write(run_dir.join("events.jsonl"), events.each_ref().map(ToString::to_string).join("\n")).unwrap();
+        assert!(cap_reached(root, "r", &pricing, &[]).is_some_and(|(_, raisable)| raisable), "a partida que falhou com uso conta já na rodada");
+
+        let unpriced = json!({"event": "start_failed", "exec_id": "B__c", "ts": 7.0, "error": "x", "spent": true, "usd": null});
+        std::fs::write(run_dir.join("events.jsonl"), [&events[0], &unpriced].map(ToString::to_string).join("\n")).unwrap();
+        assert!(cap_reached(root, "r", &pricing, &[]).is_some_and(|(_, raisable)| !raisable), "gasto sem valor para a fila, e teto maior não resolve");
+        let mut run = record::read_run_value(&run_dir.join("run.json")).unwrap();
+        run["estimate"]["allow_unestimated"] = json!(true);
+        std::fs::write(run_dir.join("run.json"), run.to_string()).unwrap();
+        assert_eq!(cap_reached(root, "r", &pricing, &[]), None, "aceita sem estimativa, segue");
+    }
+
+    /// O competidor que um rascunho gravou e o seguinte largou sai na próxima troca; o que nenhum gravou fica.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_variant_the_draft_had_and_left_is_cleaned_and_an_unsaved_one_stays() {
+        let bed = bed(&[("a", "hang")]);
+        let service = bed.service();
+        let ask = |model: &str| {
+            let made = service.variant(&serde_json::from_value(json!({"harness": "claude", "model": model, "model_label": model})).unwrap()).unwrap();
+            made["id"].as_str().unwrap().to_owned()
+        };
+        let choose = |ids: &[&str]| {
+            let revision = service.draft().unwrap()["revision"].clone();
+            service.put_draft(serde_json::from_value(json!({"expected_revision": revision, "new_run": {"competitors": ids}})).unwrap()).unwrap();
+        };
+        let (left, unsaved) = (ask("m1"), ask("m2"));
+        choose(&[&left]);
+        choose(&[]);
+        let last = ask("m3");
+        let list = service.competitors(None, None);
+        let has = |id: &str| list["competitors"].as_array().unwrap().iter().any(|c| c["id"] == id);
+        assert_eq!((has(&left), has(&unsaved), has(&last)), (false, true, true), "{list}");
     }
 
     /// O giro do rascunho que não gravou depois de a rodada começar: a próxima leitura dá outro `request_id`, para o
@@ -2118,6 +2177,11 @@ mod tests {
         assert_eq!(service.retry_competitor("outra", "a").await, Err(ServiceError::NotFound));
 
         bed.driver.refuse("nothing", 0);
+        let blocked = bed.root().join(ACTIVE_FILE);
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(matches!(service.retry_competitor(&run_id, "a").await, Err(ServiceError::Io(_))));
+        std::fs::remove_dir(&blocked).unwrap();
+        assert_eq!(read_state(&bed.root(), &run_id).unwrap().paused.len(), 1, "o que não começou deixa a pausa para o pedido de novo");
         service.retry_competitor(&run_id, "a").await.unwrap();
         finished(&service, &run_id, Phase::Done).await;
         assert!(bed.record(&run_id, "TOY-1__a").is_some());

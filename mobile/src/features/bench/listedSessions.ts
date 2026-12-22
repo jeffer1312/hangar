@@ -20,7 +20,8 @@ export function listedRows<T extends AggSession[] | undefined>(rows: T): T {
 const lastSeen = new Map<string, boolean>();
 
 /** Conversa da bancada só se acompanha: o que muda a sessão ou a pasta dela mudaria a medida. Sem uma lista boa do
- *  servidor vale a última linha vista; sem nenhuma não dá para saber, e vale como da bancada. */
+ *  servidor vale a última linha vista; sem nenhuma não dá para saber, e vale como da bancada. Máquina que saiu da
+ *  lista não tem sessão que se possa mudar. */
 export function isBenchSession({ rows, byServer }: { rows: readonly AggSession[]; byServer?: readonly ServerBucket[] }, serverId: string, name: string) {
   const row = rows.find((r) => r.serverId === serverId && r.name === name);
   const key = `${serverId}::${name}`;

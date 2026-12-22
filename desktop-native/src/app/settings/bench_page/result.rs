@@ -385,7 +385,8 @@ fn holdout_card(holdout: &Holdout, name: &dyn Fn(&str) -> String) -> Div {
 
 fn score_cell(exec: Option<&Exec>) -> Div {
     let cell = div().w(px(AGENT_WIDTH)).flex_shrink_0().flex().flex_col().items_start().gap(px(2.)).text_size(px(14.));
-    let Some(exec) = exec else { return cell.text_color(theme::faint()).child("—") };
+    // Na comparação parada, a tarefa que o agente não chegou a fazer não é falha.
+    let Some(exec) = exec.filter(|exec| exec.state != ExecState::Queue) else { return cell.text_color(theme::faint()).child("—") };
     let Some(grade) = exec.graded() else { return cell.text_color(theme::warning_text()).child(tr("bench_cell_ungraded")) };
     let color = if grade >= 100. { theme::success_text() } else if grade < POOR { theme::danger_text() } else { theme::text() };
     cell.child(div().text_color(color).child(pct(grade)))
