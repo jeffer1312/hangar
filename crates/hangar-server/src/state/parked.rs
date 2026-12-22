@@ -14,6 +14,15 @@ pub(crate) fn codex_sidecar_path(name: &str, home: &Path) -> PathBuf {
     sidecar_in("codex-sessions", name, home)
 }
 
+/// O cano da sessão Claude sem terminal; `None` = sem sidecar ou sem processo de pé.
+pub(crate) fn cano_pid(name: &str, home: &Path) -> std::io::Result<Option<i64>> {
+    let raw = match std::fs::read(sidecar_path(name, home)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        read => read?,
+    };
+    Ok(serde_json::from_slice::<Value>(&raw)?["cano"]["pid"].as_i64())
+}
+
 fn sidecar_in(dir: &str, name: &str, home: &Path) -> PathBuf {
     home.join(".hangar").join(dir).join(format!("{}.json", crate::list::discover_other::sanitize_session_name(name)))
 }

@@ -659,6 +659,9 @@ mod tests {
         assert_eq!(recipe.settings_path(OsStr::new("/tmp/hangar-engine-a.json"),false).unwrap(),Path::new("/proc/13/root/tmp/hangar-engine-a.json"));
         let other=tree(&["/usr/bin/bwrap","--ro-bind","/","/","--","/bin/claude","--session-id","sid"]);
         assert_eq!(Recipe::capture(&other,10,13,1000.0,"sid",false).err().unwrap().code,"relaunch_read_only");
+        let scratch=bwrap.iter().position(|arg|*arg=="/tmp").unwrap()-2;
+        let bare=tree(&[&bwrap[..scratch],&["--","/bin/claude","--session-id","sid"]].concat());
+        assert_eq!(Recipe::capture(&bare,10,13,1000.0,"sid",false).err().unwrap().code,"relaunch_read_only");
     }
     #[test]
     fn windows_settings_are_copied_before_the_parent_can_remove_them() {
