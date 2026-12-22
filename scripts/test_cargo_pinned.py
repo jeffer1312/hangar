@@ -228,6 +228,44 @@ class CargoPinnedTests(unittest.TestCase):
             self.assertIn("it-abc", result.stderr)
             self.assertIn("HANGAR_TEST_TIMEOUT", result.stderr)
 
+    def _agent(self, tmp_path):
+        root, _, _, environment = self._checkout(tmp_path)
+        (tmp_path / "tools" / "git").unlink()
+        environment.update({"CP_SESSION_NAME": "agente", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+        git = lambda *args: subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            cwd=root, env=environment, check=True, capture_output=True, text=True).stdout.strip()
+        git("init", "-q", "-b", "tarefa")
+        git("commit", "-q", "--allow-empty", "-m", "base")
+        run = lambda *args, **extra: subprocess.run(
+            ["bash", str(root / "scripts/cargo-pinned"), *args],
+            cwd=root, env={**environment, **extra}, capture_output=True, text=True, timeout=120)
+        return git, run
+
+    def test_agent_checks_the_server_once_until_the_push(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            git, run = self._agent(Path(tmp))
+            check = ("check", "-p", "hangar-server")
+            self.assertEqual(run(*check, FAKE_EXIT="101").returncode, 101)
+            first = run(*check)
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            git("commit", "-q", "--allow-empty", "-m", "ajuste")
+            self.assertEqual(run(*check).returncode, 2)
+            self.assertEqual(run("check").returncode, 2)
+            self.assertEqual(run("check", "-p", "hangar-auth").returncode, 0)
+            self.assertEqual(run(*check, HANGAR_CHECK_AUTORIZADO="pedido").returncode, 0)
+            self.assertEqual(run(*check, CP_SESSION_NAME="").returncode, 0)
+            git("update-ref", "refs/remotes/origin/tarefa", "HEAD")
+            self.assertEqual(run(*check).returncode, 0)
+
+    def test_agent_does_not_check_the_server_tests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, run = self._agent(Path(tmp))
+            for args in (("--tests",), ("--all-targets",), ("--profile", "test")):
+                with self.subTest(args=args):
+                    self.assertEqual(run("check", "-p", "hangar-server", *args).returncode, 2)
+            self.assertEqual(run("check", "-p", "hangar-auth", "--tests").returncode, 0)
+
     def test_failed_cargo_after_artifact_output_preserves_the_whole_pair(self):
         for target in ("shared", "local", "explicit-local"):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp:
