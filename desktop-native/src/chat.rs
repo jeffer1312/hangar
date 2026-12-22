@@ -226,7 +226,7 @@ impl Chat {
                 return;
             }
             if self.events[i] == event { return; }
-            if event.kind == "assistant_msg" && self.events[i].text != event.text
+            if event.is_agent_speech() && self.events[i].text != event.text
                 && event.text.as_deref().is_some_and(|text| preview_matches(&self.preview.text, text)) {
                 self.clear_preview();
             }
@@ -237,6 +237,9 @@ impl Chat {
         if event.kind == "assistant_msg" {
             if event.text.as_deref().is_some_and(|text| self.takes_preview(text)) { self.clear_preview(); }
             else if !self.preview.text.is_empty() { self.preview_seen = true; }
+        } else if event.is_progress_update() && event.text.as_deref().is_some_and(|text| preview_matches(&self.preview.text, text)) {
+            // Só a prévia dela mesma: o andamento não encerra a de outra resposta ainda em voo.
+            self.clear_preview();
         }
         if event.kind == "user_msg" && event.queued() {
             let candidates: Vec<_> = self.events.iter().filter(|e| e.kind == "user_msg" && e.queued()).collect();
@@ -598,7 +601,7 @@ impl Chat {
     fn recently_committed(&self, preview: &str) -> bool {
         let preview = flatten(preview);
         preview.chars().count() >= 16 && self.events.iter().rev()
-            .filter(|e| e.kind == "assistant_msg")
+            .filter(|e| e.is_agent_speech())
             .filter_map(|e| e.text.as_deref().filter(|text| !text.is_empty()))
             .take(6).any(|text| flatten(text).contains(&preview))
     }
@@ -1091,6 +1094,18 @@ mod tests {
         chat.update_preview(Preview { text: "old answer".into(), ..Default::default() });
         chat.apply(event("assistant_msg", "stale", "new answer"));
         assert_eq!(chat.preview.text, "old answer");
+    }
+
+    #[test]
+    fn a_recorded_progress_update_takes_only_its_own_preview() {
+        let update = |id: &str, text: &str| ChatEvent { kind: "thinking".into(), id: id.into(), text: Some(text.into()),
+            progress_update: Some(true), ..Default::default() };
+        let mut chat = Chat::default();
+        chat.preview.text = "Publicado. Agora vou rodar".into();
+        chat.apply(update("u1", "Lendo o arquivo de configuração."));
+        assert_eq!(chat.preview.text, "Publicado. Agora vou rodar");
+        chat.apply(update("u2", "Publicado. Agora vou rodar os testes."));
+        assert_eq!(chat.preview.text, "");
     }
 
     #[test]

@@ -83,8 +83,8 @@ fn prepare(events: &[ChatEvent], finished: bool, started: Option<f64>) -> Vec<Ro
             let event = &events[*i];
             let error = event.is_error == Some(true);
             let user = event.kind == "user_msg";
-            let label = (!user && (event.kind != "assistant_msg" || error)).then(|| (match event.kind.as_str() {
-                "assistant_msg" => tr("assistant"), "notice" => tr("notice"), _ => tr("unknown"),
+            let label = (!user && (!event.is_agent_speech() || error)).then(|| (match event.kind.as_str() {
+                _ if event.is_agent_speech() => tr("assistant"), "notice" => tr("notice"), _ => tr("unknown"),
             }, error));
             let at = (prompt == Some(*i)).then(|| stamp(started.or(event.ts))).flatten();
             Row::Message { id: event.id.clone(), markdown: render_source(event), user, label, at }

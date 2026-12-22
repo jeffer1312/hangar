@@ -142,6 +142,30 @@ it('Terminal corta Write em dez linhas, limita a expansão e permite ver o resta
   } finally { act(() => root.unmount()); }
 });
 
+it('Terminal desenha só o começo de uma linha gigante, no diff e na saída', () => {
+  const line = 'x'.repeat(300_000);
+  const cases: [ChatEvent, ChatEvent][] = [
+    [{ id: 'w', kind: 'tool_use', tool_use_id: 'w', tool_name: 'Write', tool_input: { file_path: '/src/dados.json', content: line } },
+      { id: 'rw', kind: 'tool_result', tool_use_id: 'w', result: 'ok', patch: [{ old_start: 1, new_start: 1, lines: [`-${line}`, `+${line}y`] }] }],
+    [{ id: 'b', kind: 'tool_use', tool_use_id: 'b', tool_name: 'Bash', tool_input: { command: 'cat dados.json' } },
+      { id: 'rb', kind: 'tool_result', tool_use_id: 'b', result: line, is_error: true }],
+  ];
+  for (const [use, result] of cases) {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+      act(() => root.render(createElement(ToolCard, { use, result, look: 'terminal', onPress: vi.fn() })));
+      // A saída de comando nasce recolhida; o diff já nasce à vista.
+      if (use.tool_name === 'Bash') act(() => { container.querySelector('button')!.click(); });
+      expect(container.textContent).toContain('x'.repeat(100));
+      expect(container.textContent!.length).toBeLessThan(10_000);
+      expect(container.textContent).toContain(m.tool_ver_separado());
+    } finally {
+      act(() => root.unmount());
+    }
+  }
+});
+
 it('Terminal mantém expostas as ferramentas dentro de um pensamento', () => {
   const container = document.createElement('div');
   const root = createRoot(container);

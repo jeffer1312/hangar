@@ -1,7 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { nomeFerramenta, summarizeToolInput, toolPhase, type ChatEvent } from '@hangar/core';
+import { clipLongLines, nomeFerramenta, summarizeToolInput, toolPhase, type ChatEvent } from '@hangar/core';
 import { Icon } from '../../ui/Icon';
 import { callTarget, memoriesLabel } from './fold';
 import { desktopFamily, desktopSummary, savedMemories } from './desktopLook';
@@ -53,7 +53,7 @@ const DesktopCall = memo(function DesktopCall({ use, result, onExpand, onOpen }:
     {open ? (
       <Pressable style={styles.body} accessible={false} {...bodyPress}>
         <Text style={[styles.code, { borderColor: theme.tokens.border.subtle, color: theme.tokens.text.primary }]} selectable>
-          {typeof command === 'string' ? command : JSON.stringify(use.tool_input ?? {}, null, 2)}
+          {clipLongLines(typeof command === 'string' ? command : JSON.stringify(use.tool_input ?? {}, null, 2))}
         </Text>
         <ExitCodeLine output={result?.result} />
         {output ? <Text style={[styles.mono, { color: theme.tokens.text.secondary }]} selectable>{output.text}</Text> : null}
