@@ -1022,6 +1022,7 @@ impl DreamPage {
         if self.busy.contains(NEW_PROJECTS) {
             return;
         }
+        let machine = self.dreamer_slot().and_then(|n| self.targets[n].api.as_ref().map(Api::identity));
         let mut body = serde_json::Map::new();
         if let Some(model) = change.model {
             body.insert("model".into(), json!(model));
@@ -1029,7 +1030,12 @@ impl DreamPage {
         if let Some(effort) = change.effort {
             body.insert("effort".into(), json!(effort));
         }
-        self.act("config".into(), reqwest::Method::PUT, path(&["dream", "config"]), Vec::new(), Some(Value::Object(body)), |_, _, _, _| {}, window, cx);
+        let shown = move |this: &mut Self, reply: Value, _: &mut Window, _: &mut Context<Self>| {
+            if let (Ok(config), Some(slot)) = (serde_json::from_value::<Config>(reply), this.slot_now(machine.as_deref())) {
+                this.store_config(slot, config);
+            }
+        };
+        self.act("config".into(), reqwest::Method::PUT, path(&["dream", "config"]), Vec::new(), Some(Value::Object(body)), shown, window, cx);
     }
 
     pub(in crate::app::settings) fn run_now(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1108,8 +1114,8 @@ impl DreamPage {
         self.status.as_ref().is_some_and(|s| !s.projects.is_empty())
     }
 
-    /// Com todos desligados, a rodada acaba na hora sem ler nada.
-    pub(super) fn all_projects_off(&self) -> bool {
+    /// "Sonhar agora" acabaria na hora: todos os projetos desligados e nenhum arquivo global de preferências a gravar.
+    pub(super) fn nothing_to_dream(&self) -> bool {
         let user_memory = self.dreamer_config().is_some_and(|c| c.user_memory);
         self.status.as_ref().is_some_and(|s| !s.projects.is_empty() && s.projects.iter().all(|p| !p.enabled) && (s.private_memory || !user_memory))
     }

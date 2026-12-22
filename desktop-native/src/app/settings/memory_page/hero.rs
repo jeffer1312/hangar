@@ -64,7 +64,7 @@ impl Hangar {
             .child(tr(if dreaming { "memory_page_dreaming_button" } else { "memory_page_dream_now" }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 let Some(dream) = &dream_entity else { return };
-                if dream.read(cx).all_projects_off() {
+                if dream.read(cx).nothing_to_dream() {
                     this.memory_page_toast(tr("memory_page_dream_needs_project"), cx);
                     return;
                 }

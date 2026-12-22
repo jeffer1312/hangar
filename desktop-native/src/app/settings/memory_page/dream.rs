@@ -100,7 +100,7 @@ impl Hangar {
         let chip = div().w(px(72.)).px(px(12.)).py(px(4.)).rounded_full().bg(s2()).border_1()
             .border_color(if hour_focused { theme::accent() } else { theme::border_strong() }).text_size(px(12.5)).text_color(theme::body_text())
             .child(Input::new(&hour_input).appearance(false).xsmall().disabled(busy_config).aria_label(tr("memory_page_dream_hour")));
-        let last = if dream.read(cx).all_projects_off() { tr("memory_page_dream_no_project") }
+        let last = if !status.projects.is_empty() && status.projects.iter().all(|p| !p.enabled) { tr("memory_page_dream_no_project") }
             else { last_line(self.settings_ui.memory_page.runs.ok(), &status.projects) };
         let hour_row = div().flex().flex_col().child(set_row(tr("memory_page_dream_hour"), Some(last), chip).pt_0())
             .children(error_of(Field::Hour));
