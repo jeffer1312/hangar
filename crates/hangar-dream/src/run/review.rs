@@ -298,7 +298,7 @@ pub const CRITERIA_VERSION: u32 = 1;
 /// Os critérios dos dois prompts.
 macro_rules! criteria {
     () => {
-        r#"Aja, não só relate: um achado em `findings` vira uma linha no relatório e não limpa nada. Quando as próprias notas mostram o que fazer e uma ação cobre o caso, responda com a ação e não repita o caso em `findings`.
+        r#"Aja, não só relate: um achado em `findings` vira uma linha no relatório e não limpa nada. Quando as próprias notas mostram o que fazer e uma ação cobre o caso, responda com a ação e não repita o caso em `findings` (menos a pendência aberta, abaixo).
 Critérios:
 - Repetida (a mesma regra escrita com outras palavras também é repetição): `merge`.
 - Andamento (PR aberto ou mesclado, commit feito, tarefa concluída, correção ou resposta pendente, espera por alguém, estado de checkout, validação ou CI, pedido enviado): `retire`, porque não ensina nada a uma sessão futura.
@@ -308,6 +308,7 @@ Critérios:
 - Regra ou preferência do usuário que vale em qualquer projeto, já escrita como regra curta, sem histórico, datas nem relato de incidente (nota assim fica no projeto): `elevate` para `pessoal`. Se o catálogo das camadas já tem nota equivalente, não eleve outra cópia: use `supersede` com o ID qualificado dela em `new_id`.
 - Preserve decisão, regra do usuário, solução, armadilha técnica e referência ainda úteis: ser antiga não torna a nota vencida. Na dúvida entre apagar conhecimento e deixar, deixe e relate.
 - Antes de escrever um achado `outdated`, veja se a própria nota dá para enxugar ou aposentar. O achado fica para a dúvida real que só o dono resolve.
+- Pendência que nenhuma nota mostra resolvida não some calada: se a sua ação a tira do acervo, escreva também um achado `outdated` sobre a mesma nota dizendo o que ficou aberto.
 Quantidade de notas em `ids`: de 1 a 8 em `conflict`, `outdated` e `decision` (uma nota pode estar vencida sozinha); de 2 a 8 em `duplicate` e `link`.
 Use `updated_at` para saber qual afirmação é a mais recente numa contradição, e `links`/`backlinks` para achar páginas órfãs (sem conexões) e ligá-las a decisões, soluções ou notas relacionadas, sem repetir link existente."#
     };

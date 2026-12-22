@@ -1053,7 +1053,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   critérios (`review::CRITERIA_VERSION`, guardada em `ProjectState.criteria_version`; estado sem o campo é
   versão 0): quem muda o texto de `criteria!` sobe a versão, e a primeira rodada de cada projeto apaga as
   marcas e recusas dele e recomeça a faxina, no mesmo teto por rodada. O Sonho age em vez de só relatar:
-  aposenta andamento, nota vencida (a que se declara assim ou que outra nota desmente) e registro
+  aposenta andamento (a pendência sem registro de resolvida vira também achado), nota vencida (a que se declara assim ou que outra nota desmente) e registro
   encerrado sem regra reaproveitável; a nota com um terço ou mais de estado velho misturado com regra útil é
   enxugada por `promote`, por `merge` com outra do assunto ou, sem par, por `merge` com `absorb_ids` vazio,
   que reescreve só a `keep_id`. Fixada, cortada e resumo de sessão viram sugestão, e o `merge` pedido com
@@ -1614,8 +1614,10 @@ marcas, mas não as recusas, contadas com os critérios antigos (`RunRecord.crit
 Só o texto novo não bastou. Medido com o sonnet no esforço high em cópias de dois acervos, um passou de 0 a 4
 notas mescladas em 21, e o outro, de 23, continuou em zero: quase tudo era nota mista sem par, que nenhuma
 operação reescrevia. Daí o `merge` com `absorb_ids` vazio. A primeira versão dele reescreveu 21 de 21 notas,
-até regra curta já limpa, e o critério ganhou o piso de um terço da nota vencida. Com ele, nos mesmos acervos: 6
-de 21 e 5 de 23 enxugadas, sem mexer nas regras limpas; nas quatro lidas antes e depois, a regra ficou inteira.
+até regra curta já limpa, e o critério ganhou o piso de um terço da nota vencida. Com ele, 6
+de 21 e 5 de 23, sem mexer nas regras limpas, mas uma enxugada cortou calada uma pendência ainda aberta. O critério passou a
+pedir um achado `outdated` para a pendência que sai sem registro de resolvida, e o texto final deu 7 de 21 e 1 de 23: nas lidas
+antes e depois, regra, causa e solução ficaram, e a pendência que saiu apareceu nos achados. O número varia entre rodadas.
 
 O Desfazer continua só na última rodada do projeto, embora a limpeza leve várias noites. Conferir que as
 notas tocadas não mudaram não basta: uma noite seguinte pode substituir outra nota por uma que a noite
