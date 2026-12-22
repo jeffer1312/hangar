@@ -258,11 +258,11 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const loop = loopBadge(s.loop_status, s.loop_iter, s.loop_max);
   const pendingQuestions = s.pending_questions ?? 0;
   const kept = fallen ? null : readSessionSummary(s, options);
-  // A pergunta espera resposta; o aviso que só a lista traz não a cobre.
-  const problemSub = kept?.kind === 'question' ? null : problemLabel(fallen ? s.problema : listOnlyProblem(s.problema));
+  // A pergunta aberta espera resposta; o aviso que só a lista traz não a cobre. A guardada pode já ter sido respondida.
+  const openQuestion = Boolean(s.question?.trim());
+  const problemSub = openQuestion && !fallen ? null : problemLabel(fallen ? s.problema : listOnlyProblem(s.problema));
   const sub = problemSub ?? kept?.text ?? null;
   const subKind = problemSub ? 'problem' : kept?.kind ?? null;
-  const openQuestion = Boolean(s.question?.trim());
   const shownName = trim ? trimGroupPrefix(s.name, groupCode) : s.name;
   const engineLabel = !orq && s.provider === 'claude' ? s.engine : null;
   const providerLabel = orq ? null : [providerName(s.provider), engineLabel].filter(Boolean).join(', ');

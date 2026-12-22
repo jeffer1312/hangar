@@ -251,6 +251,12 @@ impl InternalSubscription {
     /// Linhas da última produção boa e completa; `None` antes dela ou com a lista em erro.
     pub(crate) fn rows(&self) -> Option<Arc<Vec<SessionRow>>> { self.0.rx.borrow().complete_rows() }
 
+    /// A última produção saiu sem os fatos: há linhas, mas sessão viva pode faltar nelas.
+    pub(crate) fn incomplete(&self) -> bool {
+        let published = self.0.rx.borrow();
+        published.error.is_none() && published.rows.as_ref().is_some_and(|p| p.facts.unknown)
+    }
+
     /// Como `rows`, esperando até `timeout` pela primeira produção boa.
     pub(crate) async fn wait_rows(&self, timeout: std::time::Duration) -> Option<Arc<Vec<SessionRow>>> {
         let mut rx = self.0.rx.clone();

@@ -805,6 +805,10 @@ describe('SessionRow', () => {
     const asking = await render({ ...base, name: 'api', provider: 'claude', state: 'awaiting_input', question: 'Pode continuar?', problema: 'transfer_record_unreadable' });
     expect(asking.container.textContent).toContain('Pode continuar?');
     act(() => asking.root.unmount());
+    // Respondida, a pergunta guardada não esconde o aviso.
+    const answered = await render({ ...base, name: 'api', provider: 'claude', problema: 'transfer_record_unreadable' });
+    expect(answered.container.textContent).toContain(msg.problema_transfer_record_unreadable());
+    act(() => answered.root.unmount());
   });
 
   it('worktree apagada aparece como texto', async () => {
