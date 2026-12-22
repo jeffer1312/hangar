@@ -769,8 +769,8 @@ export interface CostsWeekAccount {
   lido_ts: number | null;
   // Leituras da cota ao longo da semana, [ts, pct]; ausente em servidor antigo.
   history?: [number, number][];
-  // Cota zerada no meio da semana (reset dado), [ts, % de antes]; ausente em servidor antigo.
-  resets?: [number, number][];
+  // Cota zerada no meio da semana (reset dado), [ts, % de antes, % na primeira leitura depois]; ausente em servidor antigo.
+  resets?: [number, number, number][];
   uso: CostsWeekSpent;
   // Ausente em servidor antigo.
   comparar?: CostsWeekCompare;

@@ -50,8 +50,10 @@ describe('limite semanal', () => {
   });
   it('com reset dado, o ritmo recomeça e a semana soma o antes e o depois', () => {
     const start = now - 4 * DAY;
-    const week = account({ inicio_ts: start, reset_ts: start + 7 * DAY, lido_ts: now, pct: 20, history: [[start + DAY, 60], [start + 3 * DAY, 0]], resets: [[start + 3 * DAY, 99]] });
+    const week = account({ inicio_ts: start, reset_ts: start + 7 * DAY, lido_ts: now, pct: 20, history: [[start + DAY, 60], [start + 3 * DAY, 0]], resets: [[start + 3 * DAY, 99, 0]] });
     expect(weekPace(week, now)).toEqual({ rate: 20, full: null, final: 80 });
+    // A primeira leitura depois do reset já tinha uso: ele não entra no ritmo.
+    expect(weekPace({ ...week, resets: [[start + 3 * DAY, 99, 15]] }, now)).toEqual({ rate: 5, full: null, final: 35 });
     const summed = summedWeek(week);
     expect(summed.pct).toBe(119);
     expect(summed.history).toEqual([[start + DAY, 60], [start + 3 * DAY, 99]]);

@@ -81,16 +81,16 @@ pub fn pct_at(series: &[(f64, f64)], start: f64, ts: f64) -> Option<f64> {
     Some(if t1 > t0 { p0 + (p1 - p0) * (ts - t0) / (t1 - t0) } else { p1 })
 }
 
-/// Queda maior que esta entre duas leituras é a cota zerada no meio da semana (um reset dado), não oscilação da leitura.
+/// Queda até esta entre duas leituras é oscilação.
 const RESET_DROP: f64 = 3.0;
-/// Só volta para perto de zero quem foi zerado; queda que para acima disto é o provedor corrigindo o número.
-const AFTER_RESET: f64 = 10.0;
 
-fn zeroed(before: f64, now: f64) -> bool { before - now > RESET_DROP && now <= AFTER_RESET }
+/// A cota zerada no meio da semana (um reset dado): a % cai para menos da metade. A primeira leitura pode já trazer uso
+/// novo, se a máquina estava desligada; queda menor é o provedor corrigindo o número.
+fn zeroed(before: f64, now: f64) -> bool { before - now > RESET_DROP && now < before / 2.0 }
 
-/// Os resets dados no meio da semana: `(instante da primeira leitura já zerada, % de antes dela)`.
-pub fn resets(series: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    series.windows(2).filter(|p| zeroed(p[0].1, p[1].1)).map(|p| (p[1].0, p[0].1)).collect()
+/// Os resets dados no meio da semana: `(instante da primeira leitura já zerada, % de antes dela, % nela)`.
+pub fn resets(series: &[(f64, f64)]) -> Vec<(f64, f64, f64)> {
+    series.windows(2).filter(|p| zeroed(p[0].1, p[1].1)).map(|p| (p[1].0, p[0].1, p[1].1)).collect()
 }
 
 /// A curva do que a semana gastou, somando o de antes de cada reset dado: com reset, passa de 100%.
@@ -211,9 +211,10 @@ mod tests {
     #[test]
     fn a_given_reset_adds_what_was_spent_before_it() {
         let series = [(0.0, 60.0), (10.0, 99.0), (20.0, 0.0), (30.0, 20.0)];
-        assert_eq!(resets(&series), vec![(20.0, 99.0)]);
+        assert_eq!(resets(&series), vec![(20.0, 99.0, 0.0)]);
+        assert_eq!(resets(&[(0.0, 99.0), (10.0, 15.0)]), vec![(10.0, 99.0, 15.0)], "a primeira leitura depois do reset já traz uso novo");
         assert_eq!(spent(&series), vec![(0.0, 60.0), (10.0, 99.0), (20.0, 99.0), (30.0, 119.0)]);
-        let fixed = [(0.0, 60.0), (10.0, 50.0), (20.0, 48.0)];
+        let fixed = [(0.0, 60.0), (10.0, 50.0), (20.0, 48.0), (30.0, 44.0)];
         assert_eq!(spent(&fixed), fixed.to_vec(), "correção do provedor e oscilação não são reset");
     }
 

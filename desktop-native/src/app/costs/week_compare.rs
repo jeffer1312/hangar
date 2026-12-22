@@ -71,10 +71,8 @@ fn pct_at(points: &[(f64, f64)], start: f64, ts: f64) -> Option<f64> {
     Some(if t1 > t0 { p0 + (p1 - p0) * (ts - t0) / (t1 - t0) } else { p1 })
 }
 
-/// Queda maior que esta entre duas leituras é a cota zerada no meio da semana (um reset dado), não oscilação da leitura.
+/// Queda até esta entre duas leituras é oscilação.
 const RESET_DROP: f64 = 3.;
-/// Só volta para perto de zero quem foi zerado; queda que para acima disto é o provedor corrigindo o número, sem gasto novo.
-const AFTER_RESET: f64 = 10.;
 
 /// O relatório de custos agrupa os dias em UTC-3, em qualquer aparelho (`LOCAL_OFFSET_S` em `hangar-costs`).
 const REPORT_OFFSET: f64 = -3. * 3600.;
@@ -90,7 +88,8 @@ pub(super) fn day_shares(a: &Value, now: f64) -> HashMap<String, f64> {
     let read = points[points.len() - 1].0;
     let (mut base, mut last) = (0., 0.);
     for p in &mut points {
-        if last - p.1 > RESET_DROP { base += if p.1 <= AFTER_RESET { last } else { last - p.1 }; }
+        // Menos da metade é a cota zerada (reset dado); queda menor é o provedor corrigindo o número, sem gasto novo.
+        if last - p.1 > RESET_DROP { base += if p.1 < last / 2. { last } else { last - p.1 }; }
         last = p.1;
         p.1 += base;
     }
@@ -502,7 +501,7 @@ mod tests {
     #[test]
     fn a_given_reset_adds_up_in_the_week_and_not_twice_in_the_day() {
         const H: f64 = 3600.;
-        let a = json!({"inicio_ts": 3. * H, "lido_ts": 9. * H, "pct": 20., "history": [[4. * H, 60.], [6. * H, 99.], [7. * H, 0.]], "resets": [[7. * H, 99.]]});
+        let a = json!({"inicio_ts": 3. * H, "lido_ts": 9. * H, "pct": 20., "history": [[4. * H, 60.], [6. * H, 99.], [7. * H, 0.]], "resets": [[7. * H, 99., 0.]]});
         let cur = current(&a, 9. * H);
         assert_eq!(cur.pct, Some(119.));
         assert_eq!(cur.curve, vec![(4. * H, 60.), (6. * H, 99.), (7. * H, 99.), (9. * H, 119.)]);

@@ -362,11 +362,9 @@ fn compare_ranges(identity: &str, starts: &[f64], now: f64) -> Vec<Range> {
     starts.iter().map(|from| Range::new(identity, *from, from + elapsed)).collect()
 }
 
-/// Os resets dados na semana atual; a leitura de agora entra no fim, porque pode ser a primeira já zerada.
-fn given_resets(curve: &[(f64, f64)], read: f64, pct: f64) -> Vec<(f64, f64)> {
-    let mut series: Vec<(f64, f64)> = curve.iter().copied().filter(|p| p.0 < read).collect();
-    series.push((read, pct));
-    hangar_quota_history::resets(&series)
+/// As leituras da semana atual com a de agora no fim: ela pode ser a primeira depois de um reset dado.
+fn with_reading(curve: &[(f64, f64)], read: f64, pct: f64) -> Vec<(f64, f64)> {
+    curve.iter().copied().filter(|p| p.0 < read).chain([(read, pct)]).collect()
 }
 
 /// Um trecho do modo "limite das contas": a semana `k` da conta, da renovação até bater 100% (ou até o fim dela, ou agora).
@@ -375,16 +373,18 @@ struct Limit { range: Range, hit: Option<f64>, pct: Option<f64> }
 
 /// Cada semana da conta (a atual e as anteriores) até a primeira leitura em 100%. A hora vem do histórico, que nas
 /// semanas renovadas guarda uma leitura por hora; sem leitura nenhuma a semana vai inteira e a % fica desconhecida.
-/// Com reset dado no meio, a % soma o que foi gasto antes dele, como o uso do trecho.
-fn limit_ranges(identity: &str, starts: &[f64], now: f64, current_pct: f64, curves: &[Vec<(f64, f64)>]) -> Vec<Limit> {
+/// Com reset dado no meio, a % soma o que foi gasto antes dele, como o uso do trecho, e o 100% que ele zerou não encerra a
+/// semana. `current` são as leituras da atual; `curves[0]` não é usada.
+fn limit_ranges(identity: &str, starts: &[f64], now: f64, current: &[(f64, f64)], curves: &[Vec<(f64, f64)>]) -> Vec<Limit> {
     starts.iter().enumerate().map(|(k, &from)| {
         let until = if k == 0 { now } else { from + week::WEEK_SECS };
-        let curve = curves.get(k).map(Vec::as_slice).unwrap_or_default();
+        let curve = if k == 0 { current } else { curves.get(k).map(Vec::as_slice).unwrap_or_default() };
         let spent = hangar_quota_history::spent(curve);
-        let hit = curve.iter().position(|p| p.1 >= 100.0 && p.0 >= from && p.0 <= until);
+        let since = hangar_quota_history::resets(curve).last().map_or(from, |r| r.0);
+        let hit = curve.iter().position(|p| p.1 >= 100.0 && p.0 >= since && p.0 <= until);
         let end = hit.map_or(until, |i| curve[i].0);
         let pct = if let Some(i) = hit { Some(spent[i].1) }
-            else if k == 0 { Some(current_pct) }
+            else if k == 0 { spent.last().map(|p| p.1) }
             // A última leitura só vale perto do fim: máquina desligada nos últimos dias deixaria a % baixa demais.
             else { hangar_quota_history::pct_at(&spent, from, end) };
         let hit = hit.map(|_| end);
@@ -541,9 +541,10 @@ pub async fn week(
         let series: Vec<Vec<Vec<(f64, f64)>>> = starts.iter().zip(&windows)
             .map(|(s, w)| s.iter().map(|from| history.as_ref().map(|h| h.series(&w.rows, from + week::WEEK_SECS)).unwrap_or_default()).collect())
             .collect();
-        let resets: Vec<Vec<(f64, f64)>> = windows.iter().zip(&series).map(|(w, curves)| given_resets(&curves[0], w.read_ts.unwrap_or(now), w.pct)).collect();
-        let limits: Vec<Limit> = windows.iter().zip(&starts).zip(series.iter().zip(&resets))
-            .flat_map(|((w, s), (curves, given))| limit_ranges(&w.identity, s, now, w.pct + given.iter().map(|r| r.1).sum::<f64>(), curves)).collect();
+        let current: Vec<Vec<(f64, f64)>> = windows.iter().zip(&series).map(|(w, curves)| with_reading(&curves[0], w.read_ts.unwrap_or(now), w.pct)).collect();
+        let resets: Vec<_> = current.iter().map(|curve| hangar_quota_history::resets(curve)).collect();
+        let limits: Vec<Limit> = windows.iter().zip(&starts).zip(series.iter().zip(&current))
+            .flat_map(|((w, s), (curves, current))| limit_ranges(&w.identity, s, now, current, curves)).collect();
         let all: Vec<Range> = ranges.iter().cloned().chain(limits.iter().map(|l| l.range.clone())).collect();
         let local = week_local(&worker, &logins, &asks, &all)?;
         Ok((windows, series, resets, all, limits, local, left))
@@ -855,7 +856,7 @@ mod tests {
             vec![],
             vec![(start - 4.0 * w + 3600.0, 50.0)],
         ];
-        let limits = limit_ranges("claude:/a", &week_starts(start, &[]), now, 35.0, &curves);
+        let limits = limit_ranges("claude:/a", &week_starts(start, &[]), now, &with_reading(&curves[0], now, 35.0), &curves);
         assert_eq!(limits.len(), hangar_quota_history::PAST_WEEKS + 1);
         assert_eq!((limits[0].range.end, limits[0].hit, limits[0].pct), (now, None, Some(35.0)), "semana atual vai até agora, com a % lida agora");
         assert_eq!((limits[1].range.start, limits[1].range.end, limits[1].hit, limits[1].pct), (past, past + 7200.0, Some(past + 7200.0), Some(100.0)));
@@ -868,10 +869,11 @@ mod tests {
     fn a_given_reset_adds_both_stretches_of_the_week() {
         let (start, w) = (10.0 * week::WEEK_SECS, week::WEEK_SECS);
         let past = start - w;
-        assert_eq!(given_resets(&[(start + 60.0, 99.0)], start + 120.0, 0.0), vec![(start + 120.0, 99.0)], "a leitura de agora mostra o reset");
+        let current = with_reading(&[(start + 60.0, 100.0), (start + 7200.0, 1.0)], start + 7200.0, 20.0);
+        assert_eq!(current, vec![(start + 60.0, 100.0), (start + 7200.0, 20.0)], "a leitura de agora vale mais que a guardada no mesmo instante");
         let curves = vec![vec![], vec![(past + 60.0, 99.0), (past + 120.0, 0.0), (start - 60.0, 40.0)], vec![(past - w + 60.0, 98.0), (past - w + 120.0, 0.0), (past - w + 180.0, 100.0)]];
-        let limits = limit_ranges("claude:/a", &week_starts(start, &[]), start + 86400.0, 119.0, &curves);
-        assert_eq!((limits[0].hit, limits[0].pct), (None, Some(119.0)));
+        let limits = limit_ranges("claude:/a", &week_starts(start, &[]), start + 86400.0, &current, &curves);
+        assert_eq!((limits[0].hit, limits[0].range.end, limits[0].pct), (None, start + 86400.0, Some(120.0)), "o 100% zerado pelo reset não encerra a semana");
         assert_eq!((limits[1].hit, limits[1].pct), (None, Some(139.0)));
         assert_eq!((limits[2].hit, limits[2].pct), (Some(past - w + 180.0), Some(198.0)), "travou só depois do reset");
     }
