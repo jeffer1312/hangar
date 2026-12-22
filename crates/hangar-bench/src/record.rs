@@ -72,25 +72,34 @@ impl RunPaths {
 ///
 /// Pasta que não se cria, ou a do Unix que existe e não é deste usuário.
 pub(crate) fn work_root(bench_root: &Path) -> Result<PathBuf, String> {
-    if let Some(custom) = std::env::var_os(WORK_ENV).filter(|value| !value.is_empty()) {
-        let path = std::path::absolute(PathBuf::from(custom)).map_err(|error| format!("{WORK_ENV}: {error}"))?;
+    if let Some(path) = custom_root() {
+        let path = path.map_err(|error| format!("{WORK_ENV}: {error}"))?;
         std::fs::create_dir_all(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         return Ok(path);
     }
     default_work_root(bench_root)
 }
 
+fn custom_root() -> Option<io::Result<PathBuf>> {
+    std::env::var_os(WORK_ENV).filter(|value| !value.is_empty()).map(std::path::absolute)
+}
+
+#[cfg(unix)]
+fn unix_root(uid: u32) -> PathBuf {
+    PathBuf::from(format!("/var/tmp/hangar-bench-{uid}"))
+}
+
 /// A mesma raiz, sem criar nem conferir a pasta: serve para reconhecer a conversa que rodou numa cópia.
 #[must_use]
 pub fn copies_root() -> Option<PathBuf> {
-    if let Some(custom) = std::env::var_os(WORK_ENV).filter(|value| !value.is_empty()) {
-        return std::path::absolute(PathBuf::from(custom)).ok();
+    if let Some(custom) = custom_root() {
+        return custom.ok();
     }
     let home = std::env::home_dir()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        Some(PathBuf::from(format!("/var/tmp/hangar-bench-{}", std::fs::metadata(home).ok()?.uid())))
+        Some(unix_root(std::fs::metadata(home).ok()?.uid()))
     }
     #[cfg(not(unix))]
     Some(home.join(".hangar").join("bench").join("work"))
@@ -105,7 +114,7 @@ fn default_work_root(bench_root: &Path) -> Result<PathBuf, String> {
     // O dono da pasta da bancada, criada por este processo, é o usuário que roda.
     std::fs::create_dir_all(bench_root).map_err(|error| at(bench_root, error))?;
     let uid = std::fs::metadata(bench_root).map_err(|error| at(bench_root, error))?.uid();
-    let root = PathBuf::from(format!("/var/tmp/hangar-bench-{uid}"));
+    let root = unix_root(uid);
     match std::fs::create_dir(&root) {
         Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(at(&root, error)),
         _ => {}
@@ -293,19 +302,8 @@ impl EventLog {
 /// Quando a rodada começou, em segundos desde 1970: `created_ts` ou, na rodada antiga, `created` (número ou data ISO, em
 /// UTC quando não diz o fuso). Sem nenhum, zero.
 pub(crate) fn created_ts(run: &Value) -> f64 {
-    let read = |value: &Value| value.as_f64().or_else(|| value.as_str().and_then(iso_ts));
+    let read = |value: &Value| value.as_f64().or_else(|| value.as_str().and_then(|text| hangar_core::pycompat::py::ts_of_iso(text.trim())));
     read(&run["created_ts"]).or_else(|| read(&run["created"])).unwrap_or(0.0)
-}
-
-fn iso_ts(text: &str) -> Option<f64> {
-    let text = text.trim();
-    let millis = chrono::DateTime::parse_from_rfc3339(text)
-        .map(|date| date.timestamp_millis())
-        .ok()
-        .or_else(|| ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f"].iter().find_map(|format| chrono::NaiveDateTime::parse_from_str(text, format).ok()).map(|date| date.and_utc().timestamp_millis()))
-        .or_else(|| chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0).map(|date| date.and_utc().timestamp_millis()))?;
-    #[allow(clippy::cast_precision_loss, reason = "milissegundos de uma data cabem em f64")]
-    Some(millis as f64 / 1000.0)
 }
 
 /// O que os eventos já dizem de uma rodada: execuções com `recorded`, o último nome de sessão de cada uma e as

@@ -3,7 +3,7 @@
 //! mostra o motivo e o Continuar, também com confirmação.
 use super::*;
 use super::new_run::span;
-use super::result::{AGENT_WIDTH, Agent, Agents, POOR, bench_card, fill, pct, points, table_width, task_cell, task_head, tasks, usd, when_at};
+use super::result::{AGENT_WIDTH, Agent, Agents, POOR, all_cases, bench_card, fill, pct, points, table_width, task_cell, task_head, tasks, usd, when_at};
 use super::runs::ready;
 use crate::api::bench::{Exec, ExecState, Paused, RunDetail, RunState, RunSummary};
 
@@ -30,9 +30,7 @@ pub(super) fn time_left(run: &RunSummary, detail: &RunDetail, now: f64) -> Optio
 
 /// O motivo como o servidor manda ("o programa não abriu"), em frase.
 pub(super) fn paused_reason(paused: &Paused) -> String {
-    let text = paused.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()).map_or_else(|| tr("bench_paused_unknown"), str::to_owned);
-    let mut chars = text.chars();
-    let text: String = chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default();
+    let text = paused.reason.as_deref().map(str::trim).filter(|r| !r.is_empty()).map_or_else(|| tr("bench_paused_unknown"), crate::app::controls::capitalized);
     if text.ends_with(['.', '!', '?']) { text } else { format!("{text}.") }
 }
 
@@ -271,11 +269,7 @@ impl Hangar {
             let text = match &run.value { Some(Err(error)) if !run.loading => error.clone(), _ => tr("loading") };
             return part.child(div().text_size(px(13.)).text_color(theme::muted()).child(text));
         };
-        let mut cases = detail.cases.clone();
-        for exec in &detail.execs {
-            if !cases.iter().any(|c| c.case == exec.case) { cases.push(crate::api::bench::CaseInfo { case: exec.case.clone(), ..Default::default() }); }
-        }
-        let (waiting, moving): (Vec<_>, Vec<_>) = cases.into_iter().map(|info| {
+        let (waiting, moving): (Vec<_>, Vec<_>) = all_cases(detail).into_iter().map(|info| {
             let cells: Vec<Cell> = agents.0.iter().map(|agent| cell(run, Some(detail), &info.case, &agent.id)).collect();
             (info, cells)
         }).partition(|(_, cells)| cells.iter().all(|cell| matches!(cell, Cell::Queue | Cell::Missing)));

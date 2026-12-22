@@ -5,12 +5,13 @@ use super::*;
 use super::super::page_kit::{money, seg, seg_option};
 use super::agents::HARNESSES;
 use super::new_run::{Prefill, effort_label};
+use crate::app::create::choices::CLAUDE_EFFORTS;
 use crate::api::bench::{CaseInfo, Competitor, Exec, Holdout, RunDetail, RunState, RunSummary, Verdict, VerdictKind, Verdicts};
 
 /// Abaixo disto a nota aparece em vermelho.
 pub(super) const POOR: f64 = 80.;
-/// A partir daqui a conta mais barata "custou metade".
-const HALF: f64 = 0.56;
+/// Entre quanto e quanto do preço do outro ainda se diz "custou metade".
+pub(super) const HALF: std::ops::RangeInclusive<f64> = 0.44..=0.56;
 pub(super) const AGENT_WIDTH: f32 = 158.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -80,11 +81,11 @@ pub(super) fn fill(key: &str, pairs: &[(&str, &str)]) -> String {
     pairs.iter().fold(tr(key), |text, (name, value)| text.replace(&format!("{{{name}}}"), value))
 }
 
-/// "Opus 5.5 (alto)" → "Opus 5.5": o esforço tem a linha dele no cartão.
+/// "Opus 5.5 (alto)" e "Opus 5.5 (high, casa)" → "Opus 5.5": o esforço e a conta têm a linha deles no cartão.
 pub(super) fn strip_effort(name: &str) -> String {
     let Some((base, tail)) = name.trim().strip_suffix(')').and_then(|name| name.rsplit_once(" (")) else { return name.trim().to_owned() };
-    const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-    if LEVELS.iter().any(|level| tail.eq_ignore_ascii_case(level) || tail.eq_ignore_ascii_case(&effort_label(level))) { base.to_owned() } else { name.trim().to_owned() }
+    let level = tail.split(", ").next().unwrap_or(tail);
+    if CLAUDE_EFFORTS.iter().any(|known| level.eq_ignore_ascii_case(known) || level.eq_ignore_ascii_case(&effort_label(known))) { base.to_owned() } else { name.trim().to_owned() }
 }
 
 /// Um agente da comparação, com o nome curto que a página usa em todo lugar.
@@ -147,7 +148,7 @@ fn cost_and_time(v: &Verdict, a: &str, b: &str) -> Option<String> {
     let who = |first: bool| if first { a } else { b };
     let cost = cheaper(v).map(|(first, ratio)| (first, ratio, ((1. - ratio) * 100.).round())).filter(|(_, _, less)| *less >= 1.);
     let mut text = match cost {
-        Some((first, ratio, _)) if ratio <= HALF => fill("bench_head_half", &[("nome", who(first))]),
+        Some((first, ratio, _)) if HALF.contains(&ratio) => fill("bench_head_half", &[("nome", who(first))]),
         Some((first, _, less)) => fill("bench_head_less", &[("nome", who(first)), ("n", &less.to_string())]),
         None => return sooner(v).map(|first| format!("{}.", fill("bench_head_sooner", &[("nome", who(first))]))),
     };
@@ -280,13 +281,18 @@ pub(super) struct CaseRow {
     pub suspect: bool,
 }
 
-/// As tarefas do recorte: primeiro as que ficaram sem nota de alguém, depois as com nota diferente, por fim as iguais.
-pub(super) fn case_rows(detail: &RunDetail, ids: &[String], category: Category) -> Vec<CaseRow> {
-    let mut cases: Vec<CaseInfo> = detail.cases.clone();
+/// As tarefas da comparação, com as que só aparecem nas execuções.
+pub(super) fn all_cases(detail: &RunDetail) -> Vec<CaseInfo> {
+    let mut cases = detail.cases.clone();
     for exec in &detail.execs {
         if !cases.iter().any(|c| c.case == exec.case) { cases.push(CaseInfo { case: exec.case.clone(), ..Default::default() }); }
     }
-    let mut rows: Vec<CaseRow> = cases.into_iter().filter(|c| category.holds(c.category.as_deref())).map(|info| {
+    cases
+}
+
+/// As tarefas do recorte: primeiro as que ficaram sem nota de alguém, depois as com nota diferente, por fim as iguais.
+pub(super) fn case_rows(detail: &RunDetail, ids: &[String], category: Category) -> Vec<CaseRow> {
+    let mut rows: Vec<CaseRow> = all_cases(detail).into_iter().filter(|c| category.holds(c.category.as_deref())).map(|info| {
         let cells: Vec<Option<Exec>> = ids.iter().map(|id| merged(detail, &info.case, id)).collect();
         let grades: Vec<Option<f64>> = cells.iter().map(|cell| cell.as_ref().and_then(Exec::graded)).collect();
         let gap = if grades.iter().any(Option::is_none) { Gap::Ungraded } else if grades.windows(2).any(|pair| pair[0] != pair[1]) { Gap::Differ } else { Gap::Equal };
@@ -432,7 +438,7 @@ impl Hangar {
             text.body = format!("{} {}", fill("bench_why_pair", &[("a", &name(&v.a)), ("b", &name(&v.b))]), text.body);
         }
         for id in &run.dropped { text.body = format!("{} {}", text.body, tr("bench_why_dropped").replace("{nome}", &name(id))); }
-        let repeat = text.repeat.take().zip(verdict.and_then(|v| differing(run, &case_rows(detail, &ids, Category::All), &ids, (&v.a, &v.b)))).map(|(label, fill)|
+        let repeat = text.repeat.take().zip(verdict).and_then(|(label, v)| Some((label, differing(run, &case_rows(detail, &ids, Category::All), &ids, (&v.a, &v.b))?))).map(|(label, fill)|
             Button::new("bench-repeat").outline().icon(IconName::RotateCcw).label(label).on_click(cx.listener(move |this, _, _, cx| this.bench_prefill(fill.clone(), cx))));
         let stopped = (run.state == RunState::Stopped).then(|| {
             let action = &self.settings_ui.bench.action;
@@ -555,6 +561,8 @@ mod tests {
         let close = verdict_text(&Verdict { cost_b: Some(2.), total_a: 12, time_a: Some(18.), time_b: Some(19.), ..verdict(VerdictKind::Tie, 4.) }, &name);
         assert_eq!(close.head, "Empate na qualidade.", "custo igual e tempos quase iguais não viram frase");
         assert_eq!(cheaper(&verdict(VerdictKind::Tie, 0.)), Some((false, 0.5)));
+        let tenth = verdict_text(&Verdict { cost_b: Some(0.2), time_b: None, ..verdict(VerdictKind::Tie, 4.) }, &name);
+        assert_eq!(tenth.head, "Empate na qualidade. O Beta custou 90% menos.", "um décimo do preço não é metade");
     }
 
     #[test]
@@ -607,6 +615,7 @@ mod tests {
         assert_eq!(names(vec![competitor("a", "Claude Code · Opus 5.5 · casa", None), competitor("b", "Claude Code · Opus 5.5 · trabalho", None)]),
             ["Claude Code · Opus 5.5 · casa", "Claude Code · Opus 5.5 · trabalho"], "só a conta muda: o nome inteiro");
         assert_eq!((super::short_name("Agente A"), strip_effort("Opus 5.5 (novo)")), ("Agente A".to_owned(), "Opus 5.5 (novo)".to_owned()));
+        assert_eq!(strip_effort("Opus 5.5 (high, casa)"), "Opus 5.5");
     }
 
     #[test]

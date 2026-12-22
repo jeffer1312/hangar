@@ -230,9 +230,8 @@ fn comments_after(block: &str) -> String {
 }
 
 /// O texto sem os competidores criados pela tela que nunca rodaram e que o rascunho não usa, e os ids que saíram.
-fn without_stale(root: &Path, text: &str, draft: &[String]) -> (String, BTreeSet<String>) {
+fn without_stale(ran: &BTreeSet<String>, text: &str, draft: &[String]) -> (String, BTreeSet<String>) {
     let (mut out, found) = blocks(text);
-    let ran = ran_ids(root);
     let mut gone = BTreeSet::new();
     for block in found {
         match block_entry(&block) {
@@ -304,13 +303,13 @@ pub(crate) fn variant(root: &Path, file: &Path, draft: &[String], request: &Vari
     if let Some(found) = list.iter().find(same) {
         return Ok(json!({"id": found.id, "name": found.name, "created": false}));
     }
-    let (mut text, gone) = without_stale(root, &before, draft);
+    let ran = ran_ids(root);
+    let (mut text, gone) = without_stale(&ran, &before, draft);
     let kept: Vec<&Competitor> = list.iter().filter(|c| !gone.contains(&c.id)).collect();
     let name = free_name(&format!("{} · {model_label}", harness_label(harness)), effort.as_deref(), account_label.as_deref(), |name| {
         kept.iter().any(|c| c.name.trim() == name)
     });
     // O id de quem já rodou e saiu do arquivo à mão juntaria os dois históricos.
-    let ran = ran_ids(root);
     let id = free_id(&name, |id| ran.contains(id) || kept.iter().any(|c| session_safe(&c.id) == session_safe(id)));
     let mut entry = toml::Table::new();
     let fields = [

@@ -20,6 +20,7 @@ pub(in crate::app) struct ChatUi {
     /// De qual sessão são os eventos guardados.
     session: Option<String>,
     events: Vec<ChatEvent>,
+    pieces: Vec<Piece>,
     etag: Option<String>,
     error: Option<String>,
     /// Muda a cada abrir e fechar: a leitura de antes não volta.
@@ -33,6 +34,7 @@ impl ChatUi {
         self.seq += 1;
         (self.open, self.session, self.etag, self.error, self.prompt_open) = (None, None, None, None, false);
         self.events.clear();
+        self.pieces.clear();
     }
 
     fn show(&mut self, competitor: String) -> u64 {
@@ -47,6 +49,7 @@ impl ChatUi {
         self.session = session.map(str::to_owned);
         (self.etag, self.error, self.prompt_open) = (None, None, false);
         self.events.clear();
+        self.pieces.clear();
     }
 }
 
@@ -102,22 +105,27 @@ impl Hangar {
             run_no_window(&self.runtime, async move { api.history(&name, EVENTS, etag.as_deref()).await }, cx, move |this: &mut Self, result, cx| {
                 let chat = &mut this.settings_ui.bench.chat;
                 if chat.seq != seq || chat.session.as_deref() != Some(asked.as_str()) { return; }
-                match result {
+                let changed = match result {
                     Ok(history) => {
-                        chat.error = None;
+                        let news = chat.error.take().is_some() || history.events.is_some();
                         if let Some(events) = history.events {
                             // Quem rolou para cima está lendo: só segue o fim quem estava nele.
                             let at_end = chat.events.is_empty() || chat.scroll.offset().y <= -chat.scroll.max_offset().y + px(40.);
+                            chat.pieces = pieces(&events);
                             chat.events = events;
                             chat.etag = history.etag;
                             if at_end { chat.scroll.scroll_to_bottom(); }
                         }
+                        news
                     }
                     // A sessão que acabou de nascer ou de fechar ainda não tem conversa para ler.
-                    Err(error) if error.status == Some(404) => chat.error = None,
-                    Err(error) => chat.error = Some(Hangar::fetch_failure(&error)),
-                }
-                cx.notify();
+                    Err(error) if error.status == Some(404) => chat.error.take().is_some(),
+                    Err(error) => {
+                        chat.error = Some(Hangar::fetch_failure(&error));
+                        true
+                    }
+                };
+                if changed { cx.notify(); }
             });
         }
         cx.spawn(async move |this, cx| {
@@ -170,12 +178,10 @@ impl Hangar {
                     .when(open, |el| el.child(div().px(px(12.)).py(px(10.)).rounded(px(10.)).bg(theme::inset()).text_size(px(13.)).flex().flex_col().gap(px(8.))
                         .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(tr("bench_chat_prompt_note"))).child(markdown_block("bench-chat-prompt-text".into(), prompt)))));
             }
-            let all = pieces(&chat.events);
-            let skip = all.len().saturating_sub(SHOWN);
-            for piece in all.into_iter().skip(skip) {
+            for piece in &chat.pieces[chat.pieces.len().saturating_sub(SHOWN)..] {
                 body = body.child(match piece {
-                    Piece::Said(ix) => div().text_size(px(13.5)).child(markdown_block(format!("bench-chat-{}-{ix}", chat.session.as_deref().unwrap_or_default()), chat.events[ix].text.clone().unwrap_or_default())),
-                    Piece::Tools(tools) => tools_line(&chat.events, &tools),
+                    Piece::Said(ix) => div().text_size(px(13.5)).child(markdown_block(format!("bench-chat-{}-{ix}", chat.session.as_deref().unwrap_or_default()), chat.events[*ix].text.clone().unwrap_or_default())),
+                    Piece::Tools(tools) => tools_line(&chat.events, tools),
                 });
             }
             body = match &chat.error {

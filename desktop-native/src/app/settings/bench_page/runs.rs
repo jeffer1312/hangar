@@ -1,7 +1,7 @@
 //! Aba Comparações: as que já rodaram, a mais nova em cima, com quem ganhou numa linha; clicar abre a rodando ou o
 //! resultado.
 use super::*;
-use super::result::{Agents, bench_card, cheaper, fill, pct, points, tasks};
+use super::result::{Agents, HALF, bench_card, cheaper, fill, pct, points, tasks};
 use crate::api::bench::{RunState, VerdictKind};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,7 +36,7 @@ pub(super) fn outcome(run: &RunSummary, agents: &Agents) -> Outcome {
     let grades = tr("bench_cases_and").replace("{a}", &pct(v.mean_a)).replace("{b}", &pct(v.mean_b));
     let cost = cheaper(v).filter(|(_, ratio)| *ratio <= 0.8).map(|(a, ratio)| {
         let name = agents.name(if a { &v.a } else { &v.b });
-        if ratio <= 0.56 { fill("bench_line_half", &[("nome", &name)]) } else { fill("bench_line_less", &[("nome", &name), ("n", &points(((1. - ratio) * 100.).round()))]) }
+        if HALF.contains(&ratio) { fill("bench_line_half", &[("nome", &name)]) } else { fill("bench_line_less", &[("nome", &name), ("n", &points(((1. - ratio) * 100.).round()))]) }
     });
     let tail = cost.or_else(|| (v.kind == VerdictKind::Tie).then(|| tr("bench_line_luck")));
     let line = [Some(grades), tail].into_iter().flatten().collect::<Vec<_>>().join(" · ");
@@ -126,12 +126,12 @@ impl Hangar {
     fn bench_runs_list(&self, server: &str, cx: &mut Context<Self>) -> Div {
         let page = &self.settings_ui.bench;
         let active = page.live.get(server);
-        let runs = page.overview.ok().map(|o| o.runs.clone()).unwrap_or_default();
+        let runs = page.overview.ok().map(|o| o.runs.as_slice()).unwrap_or_default();
         // A que anda vem do evento, mais novo que a lista lida.
-        let rows: Vec<RunSummary> = active.cloned().into_iter().chain(runs.into_iter().filter(|r| active.is_none_or(|a| a.run_id != r.run_id))).collect();
-        let list = rows.into_iter().enumerate().map(|(ix, run)| {
-            let agents = Agents::of(&run, None);
-            let out = outcome(&run, &agents);
+        let rows = active.into_iter().chain(runs.iter().filter(|r| active.is_none_or(|a| a.run_id != r.run_id)));
+        let list = rows.enumerate().map(|(ix, run)| {
+            let agents = Agents::of(run, None);
+            let out = outcome(run, &agents);
             let (day, time) = day_and_time(run.created_ts);
             let color = match out.tone { Tone::Live => theme::accent_text(), Tone::Good => theme::success_text(), Tone::Quiet => theme::text(), Tone::Warn => theme::warning_text() };
             let names = agents.0.iter().map(|agent| div().flex().items_center().gap(px(8.)).min_w_0()

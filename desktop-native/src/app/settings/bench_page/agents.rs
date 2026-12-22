@@ -5,6 +5,7 @@ use super::*;
 use super::new_run::{effort_label, short_date};
 use super::result::{fill, short_name, strip_effort};
 use crate::api::bench::{CompetitorEntry, NewRunChoice};
+use crate::app::controls::capitalized;
 use crate::app::create::{menu_row_marked, wanted};
 use crate::app::create::choices::{CLAUDE_EFFORTS, QuotaLine, catalog_models, exhausted, fixed_levels, quota_of};
 use gpui_kit::component::popover::Popover;
@@ -12,8 +13,6 @@ use serde_json::{Value, json};
 
 pub(super) const HARNESSES: [(&str, &str); 3] = [("claude", "Claude Code"), ("codex", "Codex"), ("antigravity", "Antigravity")];
 pub(super) const MAX_AGENTS: usize = 4;
-/// Os níveis com explicação no menu.
-const EFFORT_HINTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const CARD_WIDTH: f32 = 262.;
 const MENU_WIDTH: f32 = 290.;
 
@@ -385,7 +384,7 @@ impl Hangar {
                 .map(|pct| (tr("bench_agent_used").replace("{n}", &pct.round().to_string()), theme::muted()))
         };
         let levels = effort_options(&entry.harness, agents.model(&entry));
-        let effort = entry.effort.as_deref().map_or_else(|| tr("bench_agent_effort_default"), |e| capital(&effort_label(e)));
+        let effort = entry.effort.as_deref().map_or_else(|| tr("bench_agent_effort_default"), |e| capitalized(&effort_label(e)));
         let fits = entry.envs.is_empty() || entry.envs.contains(&choice.env);
         card.child(self.agent_box(slot, Field::Model, tr("bench_agent_model"), agents.model_label(&entry), None, busy, cx))
             .child(self.agent_box(slot, Field::Account, tr("bench_agent_account"), account_label, side, busy, cx))
@@ -476,7 +475,7 @@ impl Hangar {
             let color = if empty { theme::danger_text() } else { theme::accent() };
             let below = div().w_full().flex().flex_col().gap(px(4.))
                 .child(div().text_size(px(11.5)).text_color(if empty { theme::danger_text() } else { theme::muted() }).child(text))
-                .child(div().w_full().h(px(4.)).rounded_full().bg(theme::hover()).child(div().h_full().rounded_full().bg(color).w(relative((pct / 100.).clamp(0., 1.) as f32))));
+                .child(thin_bar(pct, None, color).h(px(4.)));
             let chosen = account.clone();
             menu_row_marked(SharedString::from(format!("bench-account-{}", account.value)), current.as_ref() == Some(&account.value),
                 Some(chrome::provider_glyph(&entry.harness, 20.).into_any_element()), account.label.clone(), String::new(), Some(below.into_any_element()))
@@ -488,8 +487,8 @@ impl Hangar {
         let levels = effort_options(&entry.harness, self.settings_ui.bench.new_run.agents.model(entry));
         let options = std::iter::once(None).chain(levels.into_iter().map(Some));
         list.children(options.map(|level| {
-            let label = level.as_deref().map_or_else(|| tr("bench_agent_effort_default"), |l| capital(&effort_label(l)));
-            let hint = level.as_deref().filter(|l| EFFORT_HINTS.contains(l)).map(|l| div().text_size(px(11.5)).text_color(theme::muted()).child(tr(&format!("bench_effort_hint_{l}"))).into_any_element());
+            let label = level.as_deref().map_or_else(|| tr("bench_agent_effort_default"), |l| capitalized(&effort_label(l)));
+            let hint = level.as_deref().map(|l| div().text_size(px(11.5)).text_color(theme::muted()).child(tr(&format!("bench_effort_hint_{l}"))).into_any_element());
             menu_row_marked(SharedString::from(format!("bench-effort-{}", level.as_deref().unwrap_or("default"))), entry.effort == level, None, label, String::new(), hint)
                 .on_click(cx.listener(move |this, _, _, cx| this.change_bench_agent(slot, Change::Effort(level.clone()), cx)))
         }))
@@ -498,11 +497,6 @@ impl Hangar {
 
 /// A caixa de um cartão: encolhe até caberem três lado a lado antes de passar para a linha de baixo.
 fn card_box() -> Div { div().flex_1().min_w(px(220.)).max_w(px(CARD_WIDTH)).flex().flex_col() }
-
-fn capital(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
-}
 
 #[cfg(test)]
 mod tests {
