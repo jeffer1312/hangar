@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use serde_json::Value;
+
 use super::{DreamError, Model, Payer};
 
 #[derive(Debug, Default, serde::Serialize)]
@@ -23,6 +25,13 @@ pub struct Source {
     /// `body` traz só o começo da nota: a mesclagem não pode reescrevê-la a partir dele.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+}
+
+impl Source {
+    /// A inbox não fixada sai superada pela promoção; resumo de sessão continua vigente.
+    fn retired_by_promotion(&self) -> bool {
+        self.kind == "inbox" && !self.pinned
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -77,26 +86,167 @@ pub struct CatalogEntry {
     pub revision: u64,
 }
 
+/// O que valeu da resposta. A síntese, as ações e `cut` saem sempre dos mesmos itens: tirar um item
+/// tira junto a linha que diria que ele foi feito.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Analysis {
     pub summary_markdown: String,
     pub actions: Vec<ConsolidationAction>,
-    /// Notas citadas só nas ações e achados acima do teto: a rodada não as dá por lidas.
+    /// Notas citadas só no que ficou de fora, ou mudadas durante a revisão: a rodada não as dá por lidas.
     pub cut: BTreeSet<String>,
+    /// O que ficou de fora, com o motivo de cada um.
+    pub dropped: Vec<Dropped>,
+    /// Por que a resposta não serve, quando ela trouxe itens e nenhum passou. Fica aqui, e não num
+    /// erro, para quem chama ainda saber que notas ela citava.
+    pub refused: Option<String>,
+    items: Vec<Item>,
+    changed: BTreeSet<String>,
 }
 
-impl ConsolidationAction {
-    /// As notas que a ação cita.
-    fn ids(&self) -> Vec<&str> {
-        match self {
-            Self::Promote { source_id, .. } => vec![source_id.as_str()],
-            Self::Merge { keep_id, absorb_ids, .. } => {
-                std::iter::once(keep_id.as_str()).chain(absorb_ids.iter().map(String::as_str)).collect()
-            }
-            Self::Supersede { old_id, new_id, .. } => vec![old_id.as_str(), new_id.as_str()],
-            Self::Link { from_id, to_id, .. } => vec![from_id.as_str(), to_id.as_str()],
-            Self::Elevate { id, .. } | Self::Retire { id, .. } => vec![id.as_str()],
+/// Item da resposta que não foi aplicado; os outros seguem valendo.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Dropped {
+    /// A operação da ação ou o tipo do achado.
+    pub label: String,
+    pub ids: Vec<String>,
+    pub reason: &'static str,
+}
+
+/// Item aceito: as linhas dele na síntese e a ação, quando há. Sem texto, não mudou nem sugeriu nada.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Item {
+    label: String,
+    ids: Vec<String>,
+    text: String,
+    action: Option<ConsolidationAction>,
+}
+
+const OVER_LIMIT: &str = "acima do teto";
+const UNKNOWN_OP: &str = "operação desconhecida";
+const UNKNOWN_LAYER: &str = "camada desconhecida";
+const UNKNOWN_FINDING: &str = "tipo de achado desconhecido";
+const UNKNOWN_NOTE: &str = "cita nota que não está na leitura";
+const BAD_SHAPE: &str = "campo faltando, a mais ou de tipo errado";
+const BAD_KIND: &str = "a ação não vale para esse tipo de nota";
+const BAD_TEXT: &str = "texto vazio, longo demais ou com caractere recusado";
+const BAD_COUNT: &str = "quantidade de notas fora do limite";
+const REPEATED: &str = "cita a mesma nota duas vezes";
+const RETIRED: &str = "a nota já saiu por outra ação da resposta";
+const CYCLE: &str = "fecharia um ciclo de substituições";
+const CHANGED: &str = "a nota mudou ou ficou indisponível durante a revisão";
+const LAYER_CLOSED: &str = "a camada de destino não abriu";
+
+impl Dropped {
+    // O texto vem do modelo: só o alfabeto dos IDs entra na síntese, sem virar link nem outra linha.
+    fn text(&self) -> String {
+        let ids: Vec<String> = self.ids.iter().take(8).map(|id| format!("`{}`", plain(id))).collect();
+        let cited = if ids.is_empty() { String::new() } else { format!(" ({})", ids.join(", ")) };
+        format!("Descartada ({}) — {}{cited}", self.label, self.reason)
+    }
+}
+
+fn plain(text: &str) -> String {
+    let clean: String = text
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "-_/.:".contains(*c))
+        .take(80)
+        .collect();
+    if clean.is_empty() { "?".to_owned() } else { clean }
+}
+
+impl Analysis {
+    /// Nada da resposta sobrou para aplicar nem para mostrar.
+    pub fn keeps_nothing(&self) -> bool {
+        self.items.iter().all(|item| item.text.is_empty())
+    }
+
+    /// A análise, ou o erro da resposta sem nenhum item válido.
+    fn accepted(self) -> Result<Self, DreamError> {
+        match self.refused {
+            Some(why) => Err(DreamError::Rejected(why)),
+            None => Ok(self),
         }
+    }
+
+    /// Uma linha por item que ficou de fora, só com a operação, o motivo e os IDs.
+    pub fn dropped_lines(&self) -> Vec<String> {
+        self.dropped.iter().take(2 * LIMIT).map(Dropped::text).collect()
+    }
+
+    /// Quantos itens ficaram de fora por motivo, sem conteúdo de nota: serve ao log.
+    pub fn drop_counts(&self) -> BTreeMap<&'static str, usize> {
+        let mut counts = BTreeMap::new();
+        for dropped in &self.dropped {
+            *counts.entry(dropped.reason).or_default() += 1;
+        }
+        counts
+    }
+
+    /// As notas citadas em item que a conferência recusou. O que saiu pelo teto, pela camada fechada ou
+    /// pela nota mudada não é erro do modelo e pode valer na próxima rodada.
+    pub fn misjudged(&self) -> BTreeSet<String> {
+        self.dropped
+            .iter()
+            .filter(|d| ![OVER_LIMIT, LAYER_CLOSED, CHANGED].contains(&d.reason))
+            .flat_map(|d| d.ids.iter().cloned())
+            .collect()
+    }
+
+    /// Tira o que cita nota que mudou, sumiu ou já foi revista enquanto o modelo trabalhava.
+    pub fn drop_citing(&mut self, changed: &BTreeSet<String>) {
+        self.changed.extend(changed.iter().cloned());
+        self.drop_items(|item| item.ids.iter().any(|id| changed.contains(id)).then_some(CHANGED));
+    }
+
+    /// Tira só as elevações para camada que não abre: o resto do que cita a mesma nota vale.
+    pub fn drop_elevations(&mut self, closed: &BTreeSet<String>) {
+        self.drop_items(|item| match &item.action {
+            Some(ConsolidationAction::Elevate { layer, .. }) if closed.contains(layer) => Some(LAYER_CLOSED),
+            _ => None,
+        });
+    }
+
+    /// Tira as ações que fechariam um ciclo de substituições, contando a nota que a promoção
+    /// reaproveita: `promoted_to(target_kind, slug)` dá o ID dela, que só quem conhece o Store calcula.
+    pub fn drop_cycles(&mut self, sources: &BTreeMap<String, Source>, promoted_to: impl Fn(&str, &str) -> Option<String>) {
+        let mut chains = Chains::default();
+        self.drop_items(|item| {
+            let action = item.action.as_ref()?;
+            (!chains.accept(sources, action, &promoted_to)).then_some(CYCLE)
+        });
+    }
+
+    fn drop_items(&mut self, mut refuse: impl FnMut(&Item) -> Option<&'static str>) {
+        for item in std::mem::take(&mut self.items) {
+            match refuse(&item) {
+                Some(reason) => self.dropped.push(Dropped { label: item.label, ids: item.ids, reason }),
+                None => self.items.push(item),
+            }
+        }
+        self.settle();
+    }
+
+    /// Refaz a síntese, as ações e `cut` a partir do que ficou.
+    fn settle(&mut self) {
+        let mut lines = Vec::new();
+        let over = self.dropped.iter().filter(|d| d.reason == OVER_LIMIT).count();
+        if over > 0 {
+            lines.push(format!("- Descartadas {over} ações ou achados acima do teto de {LIMIT}."));
+        }
+        lines.extend(self.items.iter().filter(|i| !i.text.is_empty()).map(|i| i.text.clone()));
+        lines.extend(self.dropped.iter().filter(|d| d.reason != OVER_LIMIT).map(|d| format!("- {}", d.text())));
+        self.summary_markdown = lines.join("\n");
+        self.actions = self.items.iter().filter_map(|i| i.action.clone()).collect();
+        // A nota que só o descartado cita não foi revista: o cursor e a faxina não passam por ela.
+        let kept: BTreeSet<&String> = self.items.iter().filter(|i| !i.text.is_empty()).flat_map(|i| &i.ids).collect();
+        self.cut = self
+            .dropped
+            .iter()
+            .flat_map(|d| &d.ids)
+            .filter(|id| !kept.contains(id))
+            .chain(&self.changed)
+            .cloned()
+            .collect();
     }
 }
 
@@ -106,14 +256,6 @@ struct Finding {
     kind: String,
     ids: Vec<String>,
     detail: String,
-}
-
-// Os dois campos são obrigatórios: `{}` não pode passar por revisão concluída.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RichReply {
-    actions: Vec<ConsolidationAction>,
-    findings: Vec<Finding>,
 }
 
 /// Teto de ações e de achados de uma resposta, o mesmo que os prompts pedem.
@@ -162,7 +304,7 @@ Todos os IDs citados devem existir exatamente em `notes` ou `layers`; os de `lay
 /// Mantém os textos fora do prompt gravado no histórico de chamadas e devolve síntese + ações validadas.
 ///
 /// # Errors
-/// Recusa o resultado inteiro se uma referência não pertence à leitura ou a resposta é inválida.
+/// Como em [parse_reply_with].
 pub async fn analyze_full(
     sources: &BTreeMap<String, Source>,
     catalog: Option<&BTreeMap<String, CatalogEntry>>,
@@ -171,7 +313,7 @@ pub async fn analyze_full(
     cap_usd: f64,
     model: &dyn Model,
 ) -> Result<Analysis, DreamError> {
-    let invalid = || DreamError::Rejected("revisão sem evidências válidas".into());
+    let invalid = || DreamError::Rejected("as notas não puderam ser preparadas para a revisão".into());
     let data = serde_json::to_vec(sources).map_err(|_| invalid())?;
     hangar_core::fs::atomic_write(&workdir.join("notes.json"), &data)?;
     let layers = serde_json::to_vec(&catalog).map_err(|_| invalid())?;
@@ -195,7 +337,7 @@ pub async fn analyze_full(
 /// Compatibilidade com chamadores que só precisam do texto de revisão.
 ///
 /// # Errors
-/// Retorna os mesmos erros de [analyze_full].
+/// Retorna os mesmos erros de [analyze_full] e recusa a resposta sem nenhum item válido.
 pub async fn analyze(
     sources: &BTreeMap<String, Source>,
     workdir: &Path,
@@ -205,69 +347,141 @@ pub async fn analyze(
 ) -> Result<String, DreamError> {
     Ok(analyze_full(sources, None, workdir, payer, cap_usd, model)
         .await?
+        .accepted()?
         .summary_markdown)
 }
 
 /// Valida a resposta JSON do modelo (aceitando tanto `{"actions":...,"findings":...}` quanto o
-/// formato legado de array `[...]`) garantindo que todos os IDs existam em `sources`.
+/// formato legado de array `[...]`), item por item: o inválido sai sozinho, com o motivo em
+/// `dropped` e na síntese, e os outros valem.
 ///
 /// # Errors
-/// Recusa respostas inválidas, IDs inexistentes ou tentativas de sobrescrever notas fixadas.
+/// Recusa a resposta que não é JSON, veio cortada ou sem as duas listas, e a que não tem nenhum
+/// item válido.
 pub fn parse_reply(
     sources: &BTreeMap<String, Source>,
     raw: &str,
 ) -> Result<Analysis, DreamError> {
-    parse_reply_with(sources, None, raw)
+    parse_reply_with(sources, None, raw)?.accepted()
 }
 
-/// Como [parse_reply], na revisão de um projeto: `catalog` traz as notas das camadas.
+/// Como [parse_reply], na revisão de um projeto: `catalog` traz as notas das camadas. A resposta sem
+/// nenhum item válido volta com o motivo em `refused`.
 ///
 /// # Errors
-/// Como em [parse_reply].
+/// Recusa a resposta que não é JSON, veio cortada ou sem as duas listas.
 pub fn parse_reply_with(
     sources: &BTreeMap<String, Source>,
     catalog: Option<&BTreeMap<String, CatalogEntry>>,
     raw: &str,
 ) -> Result<Analysis, DreamError> {
-    // Destino de link ou substituição: nota lida nesta rodada ou do catálogo das camadas.
-    let reference = |id: &str| -> Option<String> {
-        if let Some(note) = sources.get(id) {
-            return Some(format!("[{id}](/{id}.md) v{}", note.revision));
-        }
-        catalog.and_then(|c| c.get(id)).map(|_| format!("`{id}`"))
-    };
-    let invalid = || DreamError::Rejected("revisão sem evidências válidas".into());
-    let (mut raw_actions, mut findings) = extract_json(raw)
-        .into_iter()
-        .find_map(parse_body)
-        .ok_or_else(invalid)?;
-    let mut lines = Vec::new();
+    let (mut actions, mut findings) = reply_lists(raw)?;
     // Recusar a resposta inteira repetiria a mesma chamada paga na rodada seguinte, com a mesma
     // seleção: valem as 32 primeiras, na ordem dada, e o resto fica registrado como descartado.
-    let dropped_actions = raw_actions.split_off(LIMIT.min(raw_actions.len()));
-    let dropped_findings = findings.split_off(LIMIT.min(findings.len()));
-    let extra = dropped_actions.len() + dropped_findings.len();
-    // A nota que só as descartadas citam não foi revista: o cursor e a faxina não passam por ela.
-    let kept: BTreeSet<&str> = raw_actions
-        .iter()
-        .flat_map(ConsolidationAction::ids)
-        .chain(findings.iter().flat_map(|f| f.ids.iter().map(String::as_str)))
-        .collect();
-    let cut: BTreeSet<String> = dropped_actions
-        .iter()
-        .flat_map(ConsolidationAction::ids)
-        .chain(dropped_findings.iter().flat_map(|f| f.ids.iter().map(String::as_str)))
-        .filter(|id| !kept.contains(id))
-        .map(str::to_owned)
-        .collect();
-    if extra > 0 {
-        lines.push(format!("- Descartadas {extra} ações ou achados acima do teto de {LIMIT}."));
+    let over_actions = actions.split_off(LIMIT.min(actions.len()));
+    let over_findings = findings.split_off(LIMIT.min(findings.len()));
+
+    let mut analysis = Analysis::default();
+    let mut checker = Checker { sources, catalog, retired: BTreeSet::new(), chains: Chains::default() };
+    for value in &actions {
+        let (label, ids) = (action_label(value), cited(value));
+        match checker.action(value) {
+            Ok((lines, action)) => analysis.items.push(Item { label, ids, text: lines.join("\n"), action }),
+            Err(reason) => analysis.dropped.push(Dropped { label, ids, reason }),
+        }
+    }
+    for value in &findings {
+        let (label, ids) = (finding_label(value), cited(value));
+        match checker.finding(value) {
+            Ok(text) => analysis.items.push(Item { label, ids, text, action: None }),
+            Err(reason) => analysis.dropped.push(Dropped { label, ids, reason }),
+        }
+    }
+    let refused = analysis.dropped.len();
+    if analysis.items.is_empty()
+        && let Some((reason, times)) = analysis.drop_counts().into_iter().max_by_key(|(_, times)| *times)
+    {
+        analysis.refused = Some(format!(
+            "nenhum item da resposta passou na conferência; motivo de {times} de {refused}: {reason}"
+        ));
+    }
+    let over = |label: String, value: &Value| Dropped { label, ids: cited(value), reason: OVER_LIMIT };
+    analysis.dropped.extend(over_actions.iter().map(|value| over(action_label(value), value)));
+    analysis.dropped.extend(over_findings.iter().map(|value| over(finding_label(value), value)));
+    analysis.settle();
+    Ok(analysis)
+}
+
+fn action_label(value: &Value) -> String {
+    plain(value.get("op").and_then(Value::as_str).unwrap_or_default())
+}
+
+fn finding_label(value: &Value) -> String {
+    format!("achado {}", plain(value.get("kind").and_then(Value::as_str).unwrap_or_default()))
+}
+
+/// Os IDs que o item cita, lidos do JSON cru: o que não decodifica também diz de quem falava.
+fn cited(value: &Value) -> Vec<String> {
+    const FIELDS: [&str; 9] =
+        ["source_id", "keep_id", "absorb_ids", "old_id", "new_id", "from_id", "to_id", "id", "ids"];
+    let mut ids = Vec::new();
+    for field in FIELDS {
+        match value.get(field) {
+            Some(Value::String(id)) => ids.push(id.clone()),
+            Some(Value::Array(list)) => ids.extend(list.iter().filter_map(Value::as_str).map(str::to_owned)),
+            _ => {}
+        }
+    }
+    ids
+}
+
+/// Confere cada item contra a leitura e contra o que já foi aceito da mesma resposta.
+struct Checker<'a> {
+    sources: &'a BTreeMap<String, Source>,
+    catalog: Option<&'a BTreeMap<String, CatalogEntry>>,
+    /// Notas que uma ação aceita já tirou de vigência: nenhuma sai duas vezes no lote.
+    retired: BTreeSet<String>,
+    chains: Chains,
+}
+
+/// As linhas da síntese e a ação; fixada, cortada ou resumo de sessão rende só a linha de sugestão.
+type Checked = (Vec<String>, Option<ConsolidationAction>);
+
+impl Checker<'_> {
+    fn note(&self, id: &str) -> Result<&Source, &'static str> {
+        self.sources.get(id).ok_or(UNKNOWN_NOTE)
     }
 
-    let mut actions = Vec::new();
-    let mut touched_absorbed = BTreeSet::new();
+    /// Destino de link ou substituição: nota lida nesta rodada ou do catálogo das camadas.
+    fn reference(&self, id: &str) -> Result<String, &'static str> {
+        if let Some(note) = self.sources.get(id) {
+            return Ok(format!("[{id}](/{id}.md) v{}", note.revision));
+        }
+        self.catalog
+            .and_then(|c| c.get(id))
+            .map(|_| format!("`{id}`"))
+            .ok_or(UNKNOWN_NOTE)
+    }
 
-    for action in raw_actions {
+    fn action(&mut self, value: &Value) -> Result<Checked, &'static str> {
+        const OPS: [&str; 6] = ["promote", "merge", "supersede", "link", "elevate", "retire"];
+        if !value.get("op").and_then(Value::as_str).is_some_and(|op| OPS.contains(&op)) {
+            return Err(UNKNOWN_OP);
+        }
+        let action = serde_json::from_value(value.clone()).map_err(|_| BAD_SHAPE)?;
+        let (lines, action) = self.check(action)?;
+        // Só a ação aceita deixa marca: a recusada não pode barrar as seguintes.
+        if let Some(action) = &action {
+            if !self.chains.accept(self.sources, action, &|_: &str, _: &str| None::<String>) {
+                return Err(CYCLE);
+            }
+            self.retired.extend(retired_by(self.sources, action));
+        }
+        Ok((lines, action))
+    }
+
+    fn check(&self, action: ConsolidationAction) -> Result<Checked, &'static str> {
+        let mut lines = Vec::new();
         match action {
             ConsolidationAction::Promote {
                 source_id,
@@ -276,42 +490,26 @@ pub fn parse_reply_with(
                 title,
                 body,
             } => {
-                let src = sources.get(&source_id).ok_or_else(invalid)?;
+                let src = self.note(&source_id)?;
                 // Só nota crua da inbox ou resumo de sessão vira conhecimento promovido.
                 if !(src.kind == "inbox" || (src.kind == "summary" && source_id.starts_with("sessions/"))) {
-                    return Err(invalid());
+                    return Err(BAD_KIND);
                 }
                 let target_kind = target_kind.trim().to_ascii_lowercase();
                 if !matches!(target_kind.as_str(), "decision" | "solution" | "note") {
-                    return Err(invalid());
+                    return Err(BAD_KIND);
                 }
-                let title = collapse_ws(&title);
-                let body = body.trim().to_owned();
-                if title.is_empty()
-                    || title.len() > 200
-                    || body.is_empty()
-                    || body.len() > 16_000
-                    || title.contains('\0')
-                    || body.contains('\0')
-                {
-                    return Err(invalid());
+                let (title, body) = clean_text(&title, &body, 16_000)?;
+                // Retirá-la duas vezes no lote deixaria a substituição fora da checagem de cadeias.
+                if src.retired_by_promotion() && self.retired.contains(&source_id) {
+                    return Err(RETIRED);
                 }
                 lines.push(format!(
                     "- Promoção ({target_kind}) — {title} (de [{source_id}](/{source_id}.md) v{})",
                     src.revision
                 ));
-                // A inbox não fixada sai superada pela promoção; resumo de sessão continua vigente.
-                // Retirá-la duas vezes no lote deixaria a substituição fora da checagem de cadeias.
-                if src.kind == "inbox" && !src.pinned && !touched_absorbed.insert(source_id.clone()) {
-                    return Err(invalid());
-                }
-                actions.push(ConsolidationAction::Promote {
-                    source_id,
-                    target_kind,
-                    topic: topic.trim().to_owned(),
-                    title,
-                    body,
-                });
+                let topic = topic.trim().to_owned();
+                Ok((lines, Some(ConsolidationAction::Promote { source_id, target_kind, topic, title, body })))
             }
             ConsolidationAction::Merge {
                 keep_id,
@@ -319,24 +517,14 @@ pub fn parse_reply_with(
                 title,
                 body,
             } => {
-                let keep = sources.get(&keep_id).ok_or_else(invalid)?;
+                let keep = self.note(&keep_id)?;
                 if absorb_ids.is_empty() || absorb_ids.len() > 6 {
-                    return Err(invalid());
+                    return Err(BAD_COUNT);
                 }
-                let title = collapse_ws(&title);
-                let body = body.trim().to_owned();
-                if title.is_empty()
-                    || title.len() > 200
-                    || body.is_empty()
-                    || body.len() > 24_000
-                    || title.contains('\0')
-                    || body.contains('\0')
-                {
-                    return Err(invalid());
-                }
+                let (title, body) = clean_text(&title, &body, 24_000)?;
                 // Uma nota superada antes no mesmo lote voltaria a valer ao receber a mesclagem.
-                if touched_absorbed.contains(&keep_id) {
-                    return Err(invalid());
+                if self.retired.contains(&keep_id) {
+                    return Err(RETIRED);
                 }
                 let mut refs = vec![format!("[{keep_id}](/{keep_id}.md) v{}", keep.revision)];
                 // A nota cortada perderia o resto do corpo ao receber o texto da mesclagem, e o
@@ -344,8 +532,7 @@ pub fn parse_reply_with(
                 if keep.pinned || keep.truncated || keep.kind == "summary" {
                     // Nota fixada não recebe título nem corpo do Sonho: vira alerta para o dono.
                     for aid in &absorb_ids {
-                        let other = sources.get(aid).ok_or_else(invalid)?;
-                        refs.push(format!("[{aid}](/{aid}.md) v{}", other.revision));
+                        refs.push(format!("[{aid}](/{aid}.md) v{}", self.note(aid)?.revision));
                     }
                     let which = if keep.pinned {
                         "nota fixada"
@@ -355,14 +542,15 @@ pub fn parse_reply_with(
                         "nota cortada"
                     };
                     lines.push(format!("- Repetição com {which} — {title} ({})", refs.join(", ")));
-                    continue;
+                    return Ok((lines, None));
                 }
-                let mut clean_absorb = Vec::new();
+                let mut clean_absorb: Vec<String> = Vec::new();
                 for aid in absorb_ids {
+                    // O corpo mesclado conta com todas: uma errada derruba a mesclagem inteira.
                     if aid == keep_id || clean_absorb.contains(&aid) {
-                        return Err(invalid());
+                        return Err(REPEATED);
                     }
-                    let absorbed = sources.get(&aid).ok_or_else(invalid)?;
+                    let absorbed = self.note(&aid)?;
                     // Nunca absorver/descartar nota fixada pelo dono.
                     if absorbed.pinned {
                         continue;
@@ -375,21 +563,16 @@ pub fn parse_reply_with(
                         ));
                         continue;
                     }
-                    if touched_absorbed.insert(aid.clone()) {
+                    if !self.retired.contains(&aid) {
                         refs.push(format!("[{aid}](/{aid}.md) v{}", absorbed.revision));
                         clean_absorb.push(aid);
                     }
                 }
                 if clean_absorb.is_empty() {
-                    continue;
+                    return Ok((lines, None));
                 }
                 lines.push(format!("- Mesclagem — {title} ({})", refs.join(", ")));
-                actions.push(ConsolidationAction::Merge {
-                    keep_id,
-                    absorb_ids: clean_absorb,
-                    title,
-                    body,
-                });
+                Ok((lines, Some(ConsolidationAction::Merge { keep_id, absorb_ids: clean_absorb, title, body })))
             }
             ConsolidationAction::Supersede {
                 old_id,
@@ -397,14 +580,11 @@ pub fn parse_reply_with(
                 reason,
             } => {
                 if old_id == new_id {
-                    return Err(invalid());
+                    return Err(REPEATED);
                 }
-                let old = sources.get(&old_id).ok_or_else(invalid)?;
-                let newer = reference(&new_id).ok_or_else(invalid)?;
-                let reason = collapse_ws(&reason);
-                if reason.is_empty() || reason.chars().count() > 400 || reason.contains('\0') {
-                    return Err(invalid());
-                }
+                let old = self.note(&old_id)?;
+                let newer = self.reference(&new_id)?;
+                let reason = clean_reason(&reason)?;
                 if old.pinned || old.kind == "summary" {
                     // Em vez de marcar fixada ou resumo de sessão como superado, registra alerta para
                     // revisão humana: o resumo superado travaria a captura da conversa dele.
@@ -413,19 +593,16 @@ pub fn parse_reply_with(
                         "- Possível decisão superada ({which}) — {reason} ([{old_id}](/{old_id}.md) v{}, {newer})",
                         old.revision
                     ));
-                    continue;
+                    return Ok((lines, None));
                 }
-                if touched_absorbed.insert(old_id.clone()) {
-                    lines.push(format!(
-                        "- Superada — {reason} ([{old_id}](/{old_id}.md) v{} → {newer})",
-                        old.revision
-                    ));
-                    actions.push(ConsolidationAction::Supersede {
-                        old_id,
-                        new_id,
-                        reason,
-                    });
+                if self.retired.contains(&old_id) {
+                    return Ok((lines, None));
                 }
+                lines.push(format!(
+                    "- Superada — {reason} ([{old_id}](/{old_id}.md) v{} → {newer})",
+                    old.revision
+                ));
+                Ok((lines, Some(ConsolidationAction::Supersede { old_id, new_id, reason })))
             }
             ConsolidationAction::Link {
                 from_id,
@@ -433,50 +610,43 @@ pub fn parse_reply_with(
                 reason,
             } => {
                 if from_id == to_id {
-                    return Err(invalid());
+                    return Err(REPEATED);
                 }
-                let from = sources.get(&from_id).ok_or_else(invalid)?;
-                let to = reference(&to_id).ok_or_else(invalid)?;
-                let reason = collapse_ws(&reason);
-                if reason.is_empty() || reason.chars().count() > 400 || reason.contains('\0') {
-                    return Err(invalid());
-                }
+                let from = self.note(&from_id)?;
+                let to = self.reference(&to_id)?;
+                let reason = clean_reason(&reason)?;
                 if from.pinned {
                     // O link seria escrito no corpo da fixada; fica como sugestão.
                     lines.push(format!(
                         "- Ligação sugerida (fixada) — {reason} ([{from_id}](/{from_id}.md) v{} ↔ {to})",
                         from.revision
                     ));
-                    continue;
+                    return Ok((lines, None));
                 }
                 lines.push(format!(
                     "- Ligação — {reason} ([{from_id}](/{from_id}.md) v{} ↔ {to})",
                     from.revision
                 ));
-                actions.push(ConsolidationAction::Link {
-                    from_id,
-                    to_id,
-                    reason,
-                });
+                Ok((lines, Some(ConsolidationAction::Link { from_id, to_id, reason })))
             }
             ConsolidationAction::Elevate { id, layer, topic } => {
                 // Na revisão de uma camada não há para onde elevar.
-                if catalog.is_none() {
-                    continue;
+                if self.catalog.is_none() {
+                    return Ok((lines, None));
                 }
-                let src = sources.get(&id).ok_or_else(invalid)?;
+                let src = self.note(&id)?;
                 // A inbox passa antes pela promoção; resumo de sessão não é conhecimento pronto.
                 if !matches!(src.kind.as_str(), "decision" | "solution" | "note") {
-                    return Err(invalid());
+                    return Err(BAD_KIND);
                 }
                 let (topic, destination) = match layer.as_str() {
                     "pessoal" => (None, "Pessoal".to_owned()),
                     "conhecimento" => match topic.as_deref().map(str::trim).filter(|t| valid_topic(t)) {
                         Some(topic) => (Some(topic.to_owned()), format!("Conhecimento ({topic})")),
                         // Sem tema o Conhecimento não tem onde guardar a nota.
-                        None => continue,
+                        None => return Ok((lines, None)),
                     },
-                    _ => return Err(invalid()),
+                    _ => return Err(UNKNOWN_LAYER),
                 };
                 let title = collapse_ws(&src.title);
                 if src.pinned {
@@ -484,24 +654,21 @@ pub fn parse_reply_with(
                         "- Elevação sugerida (fixada) para {destination} — {title} ([{id}](/{id}.md) v{})",
                         src.revision
                     ));
-                    continue;
+                    return Ok((lines, None));
                 }
                 // A original sai superada pela nota da camada: tocada duas vezes, a cadeia se perde.
-                if !touched_absorbed.insert(id.clone()) {
-                    return Err(invalid());
+                if self.retired.contains(&id) {
+                    return Err(RETIRED);
                 }
                 lines.push(format!(
                     "- Elevada para {destination} — {title} ([{id}](/{id}.md) v{})",
                     src.revision
                 ));
-                actions.push(ConsolidationAction::Elevate { id, layer, topic });
+                Ok((lines, Some(ConsolidationAction::Elevate { id, layer, topic })))
             }
             ConsolidationAction::Retire { id, reason } => {
-                let src = sources.get(&id).ok_or_else(invalid)?;
-                let reason = collapse_ws(&reason);
-                if reason.is_empty() || reason.chars().count() > 400 || reason.contains('\0') {
-                    return Err(invalid());
-                }
+                let src = self.note(&id)?;
+                let reason = clean_reason(&reason)?;
                 // O resumo de sessão superado travaria a captura da conversa dele.
                 if src.pinned || src.kind == "summary" {
                     let which = if src.pinned { "fixada" } else { "resumo de sessão" };
@@ -509,70 +676,107 @@ pub fn parse_reply_with(
                         "- Aposentadoria sugerida ({which}) — {reason} ([{id}](/{id}.md) v{})",
                         src.revision
                     ));
-                    continue;
+                    return Ok((lines, None));
                 }
-                if touched_absorbed.insert(id.clone()) {
-                    lines.push(format!("- Aposentada — {reason} ([{id}](/{id}.md) v{})", src.revision));
-                    actions.push(ConsolidationAction::Retire { id, reason });
+                if self.retired.contains(&id) {
+                    return Ok((lines, None));
                 }
+                lines.push(format!("- Aposentada — {reason} ([{id}](/{id}.md) v{})", src.revision));
+                Ok((lines, Some(ConsolidationAction::Retire { id, reason })))
             }
         }
     }
 
-    check_chains(sources, &actions, |_, _| None)?;
-
-    for finding in findings {
+    fn finding(&self, value: &Value) -> Result<String, &'static str> {
+        let finding: Finding = serde_json::from_value(value.clone()).map_err(|_| BAD_SHAPE)?;
         let label = match finding.kind.as_str() {
             "duplicate" => "Repetição",
             "conflict" => "Contradição a conferir",
             "outdated" => "Possível decisão superada",
             "link" => "Ligação sugerida",
             "decision" => "Decisão proposta",
-            _ => return Err(invalid()),
+            _ => return Err(UNKNOWN_FINDING),
         };
         let min = if finding.kind == "decision" { 1 } else { 2 };
+        if !(min..=8).contains(&finding.ids.len()) {
+            return Err(BAD_COUNT);
+        }
         let detail = collapse_ws(&finding.detail);
-        if !(min..=8).contains(&finding.ids.len())
-            || detail.is_empty()
+        if detail.is_empty()
             || detail.contains("[[")
             || detail.contains("](")
             || detail.chars().count() > 700
             || detail.contains('\0')
         {
-            return Err(invalid());
+            return Err(BAD_TEXT);
         }
         let mut refs = Vec::new();
         for id in finding.ids {
-            let reference = reference(&id).ok_or_else(invalid)?;
+            let reference = self.reference(&id)?;
             if refs.contains(&reference) {
-                return Err(invalid());
+                return Err(REPEATED);
             }
             refs.push(reference);
         }
-        lines.push(format!("- {label} — {detail} ({})", refs.join(", ")));
+        Ok(format!("- {label} — {detail} ({})", refs.join(", ")))
     }
-
-    Ok(Analysis {
-        summary_markdown: lines.join("\n"),
-        actions,
-        cut,
-    })
 }
 
-/// A→B e B→A deixariam as duas superadas e nenhuma vigente; cadeia que termina numa vigente passa.
-/// `promoted_to(target_kind, slug)` dá o ID já existente que a promoção pode reaproveitar, que só
-/// quem conhece o Store calcula: a inbox promovida sai superada por ele.
-///
-/// # Errors
-/// Recusa o lote cuja cadeia de substituição volta a uma nota já superada nele.
-pub fn check_chains(
-    sources: &BTreeMap<String, Source>,
-    actions: &[ConsolidationAction],
-    promoted_to: impl Fn(&str, &str) -> Option<String>,
-) -> Result<(), DreamError> {
-    let mut successor: BTreeMap<String, String> = BTreeMap::new();
-    for action in actions {
-        match action {
+/// As notas que a ação tira de vigência.
+fn retired_by(sources: &BTreeMap<String, Source>, action: &ConsolidationAction) -> Vec<String> {
+    match action {
+        ConsolidationAction::Promote { source_id, .. } => sources
+            .get(source_id)
+            .filter(|src| src.retired_by_promotion())
+            .map(|_| source_id.clone())
+            .into_iter()
+            .collect(),
+        ConsolidationAction::Merge { absorb_ids, .. } => absorb_ids.clone(),
+        ConsolidationAction::Supersede { old_id: id, .. }
+        | ConsolidationAction::Elevate { id, .. }
+        | ConsolidationAction::Retire { id, .. } => vec![id.clone()],
+        ConsolidationAction::Link { .. } => Vec::new(),
+    }
+}
+
+/// Título e corpo prontos para gravar, dentro dos tetos.
+fn clean_text(title: &str, body: &str, max: usize) -> Result<(String, String), &'static str> {
+    let title = collapse_ws(title);
+    let body = body.trim().to_owned();
+    if title.is_empty()
+        || title.len() > 200
+        || body.is_empty()
+        || body.len() > max
+        || title.contains('\0')
+        || body.contains('\0')
+    {
+        return Err(BAD_TEXT);
+    }
+    Ok((title, body))
+}
+
+fn clean_reason(reason: &str) -> Result<String, &'static str> {
+    let reason = collapse_ws(reason);
+    if reason.is_empty() || reason.chars().count() > 400 || reason.contains('\0') {
+        return Err(BAD_TEXT);
+    }
+    Ok(reason)
+}
+
+/// Quem substitui quem no lote. A→B e B→A deixariam as duas superadas e nenhuma vigente; cadeia que
+/// termina numa vigente passa.
+#[derive(Default)]
+struct Chains(BTreeMap<String, String>);
+
+impl Chains {
+    /// Registra as substituições da ação. `false` = ela fecharia um ciclo, e nada é registrado.
+    fn accept(
+        &mut self,
+        sources: &BTreeMap<String, Source>,
+        action: &ConsolidationAction,
+        promoted_to: &impl Fn(&str, &str) -> Option<String>,
+    ) -> bool {
+        let edges: Vec<(&String, String)> = match action {
             ConsolidationAction::Promote {
                 source_id,
                 target_kind,
@@ -582,47 +786,53 @@ pub fn check_chains(
             } => {
                 let retired = sources
                     .get(source_id)
-                    .is_some_and(|src| src.kind == "inbox" && !src.pinned);
+                    .is_some_and(Source::retired_by_promotion);
                 // Mesmo slug que o aplicador usa; destino fora da leitura é nota nova, que o lote não cita.
                 let slug = if topic.is_empty() { title } else { topic };
                 // Destino já superado antes no lote não é reaproveitado: a promoção vai para ID novo.
-                if let Some(target) = promoted_to(target_kind.as_str(), slug.as_str()).filter(|id| {
-                    retired && id != source_id && sources.contains_key(id) && !successor.contains_key(id)
-                }) {
-                    // Superada antes no lote, a inbox já aponta para quem a substitui.
-                    successor.entry(source_id.clone()).or_insert(target);
-                }
+                // Superada antes no lote, a inbox já aponta para quem a substitui.
+                promoted_to(target_kind.as_str(), slug.as_str())
+                    .filter(|id| {
+                        retired
+                            && id != source_id
+                            && sources.contains_key(id)
+                            && !self.0.contains_key(id)
+                            && !self.0.contains_key(source_id)
+                    })
+                    .map(|target| (source_id, target))
+                    .into_iter()
+                    .collect()
             }
             ConsolidationAction::Merge {
                 keep_id,
                 absorb_ids,
                 ..
-            } => {
-                for aid in absorb_ids {
-                    successor.insert(aid.clone(), keep_id.clone());
-                }
-            }
-            ConsolidationAction::Supersede { old_id, new_id, .. } => {
-                successor.insert(old_id.clone(), new_id.clone());
-            }
+            } => absorb_ids.iter().map(|id| (id, keep_id.clone())).collect(),
+            ConsolidationAction::Supersede { old_id, new_id, .. } => vec![(old_id, new_id.clone())],
             ConsolidationAction::Link { .. }
             | ConsolidationAction::Elevate { .. }
-            | ConsolidationAction::Retire { .. } => {}
-        }
-    }
-    for start in successor.keys() {
-        let mut seen = BTreeSet::new();
-        let mut at = start;
-        while let Some(next) = successor.get(at) {
-            if !seen.insert(at) {
-                return Err(DreamError::Rejected(
-                    "revisão sem evidências válidas".into(),
-                ));
+            | ConsolidationAction::Retire { .. } => Vec::new(),
+        };
+        let closes = edges.iter().any(|(from, to)| {
+            let mut at = to;
+            loop {
+                if at == *from {
+                    break true;
+                }
+                match self.0.get(at) {
+                    Some(next) => at = next,
+                    None => break false,
+                }
             }
-            at = next;
+        });
+        if closes {
+            return false;
         }
+        for (from, to) in edges {
+            self.0.insert(from.clone(), to);
+        }
+        true
     }
-    Ok(())
 }
 
 /// Tema do Conhecimento: um segmento slug que não colide com as pastas de categoria. A memória
@@ -638,14 +848,42 @@ fn collapse_ws(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn parse_body(text: &str) -> Option<(Vec<ConsolidationAction>, Vec<Finding>)> {
-    if text.starts_with('[') {
-        let findings: Vec<Finding> = serde_json::from_str(text).ok()?;
-        Some((Vec::new(), findings))
-    } else {
-        let rich: RichReply = serde_json::from_str(text).ok()?;
-        Some((rich.actions, rich.findings))
+/// As duas listas da resposta, cruas: cada item é conferido depois, sozinho.
+fn reply_lists(raw: &str) -> Result<(Vec<Value>, Vec<Value>), DreamError> {
+    // Antes dos candidatos: um `[]` de dentro da resposta cortada passaria por revisão sem achados.
+    if cut_short(raw) {
+        return Err(DreamError::Rejected("a resposta foi cortada antes de fechar o JSON".into()));
     }
+    for text in extract_json(raw) {
+        match serde_json::from_str::<Value>(text) {
+            // Formato legado: só os achados. Uma lista sem nenhum objeto é texto, como `[1]`.
+            Ok(Value::Array(findings)) if findings.is_empty() || findings.iter().any(Value::is_object) => {
+                return Ok((Vec::new(), findings));
+            }
+            Ok(Value::Object(mut reply)) => {
+                let mut list = |field: &str| match reply.remove(field) {
+                    Some(Value::Array(items)) => Some(items),
+                    _ => None,
+                };
+                // As duas são obrigatórias: `{}` não pode passar por revisão concluída.
+                return match (list("actions"), list("findings")) {
+                    (Some(actions), Some(findings)) => Ok((actions, findings)),
+                    (None, _) => Err(DreamError::Rejected("a resposta veio sem a lista `actions`".into())),
+                    (_, None) => Err(DreamError::Rejected("a resposta veio sem a lista `findings`".into())),
+                };
+            }
+            _ => {}
+        }
+    }
+    Err(DreamError::Rejected("a resposta não é um JSON no formato pedido".into()))
+}
+
+/// O JSON começou e o texto acabou antes de ele fechar.
+fn cut_short(raw: &str) -> bool {
+    ['{', '[']
+        .into_iter()
+        .filter_map(|open| raw.find(open))
+        .any(|at| serde_json::from_str::<serde::de::IgnoredAny>(&raw[at..]).is_err_and(|e| e.is_eof()))
 }
 
 /// Candidatos a JSON na resposta, do primeiro delimitador ao último.
@@ -831,7 +1069,7 @@ mod tests {
         };
         let catalog: BTreeMap<String, CatalogEntry> = [("pessoal:decisions/sem-emojis".into(), rule)].into();
         let reply = |actions: &str| format!(r#"{{"actions":{actions},"findings":[]}}"#);
-        let parse = |actions: &str| parse_reply_with(&sources, Some(&catalog), &reply(actions));
+        let parse = |actions: &str| parse_reply_with(&sources, Some(&catalog), &reply(actions))?.accepted();
         let elevate = |id: &str, extra: &str| format!(r#"{{"op":"elevate","id":"{id}"{extra}}}"#);
 
         let personal = elevate("decisions/emojis", r#","layer":"pessoal""#);
@@ -851,7 +1089,10 @@ mod tests {
         assert!(parse(&format!(r#"[{{"op":"link","from_id":"{target}","to_id":"notes/k","reason":"Volta"}}]"#)).is_err());
         assert!(parse(&format!("[{}]", elevate("inbox/e", r#","layer":"pessoal""#))).is_err());
         assert!(parse(&format!("[{}]", elevate("notes/k", r#","layer":"projeto""#))).is_err());
-        assert!(parse(&format!("[{personal},{personal}]")).is_err());
+        // A segunda elevação da mesma nota sai sozinha.
+        let twice = parse(&format!("[{personal},{personal}]")).unwrap();
+        assert_eq!((twice.actions.len(), twice.dropped.len()), (1, 1));
+        assert_eq!(twice.dropped[0].reason, RETIRED);
         let fixed = parse(&format!("[{}]", elevate("decisions/fixada", r#","layer":"pessoal""#))).unwrap();
         assert!(fixed.actions.is_empty() && fixed.summary_markdown.contains("(fixada)"));
         // Na revisão de uma camada não há para onde elevar.
@@ -859,7 +1100,7 @@ mod tests {
     }
 
     #[test]
-    fn dream_private_consolidation_refuses_cycles_reactivation_and_wrong_sources() {
+    fn dream_private_consolidation_drops_cycles_reactivation_and_wrong_sources() {
         let note = |kind: &str, pinned: bool| Source {
             revision: 1,
             pinned,
@@ -886,17 +1127,25 @@ mod tests {
             format!(r#"{{"op":"supersede","old_id":"{old}","new_id":"{new}","reason":"Mais recente"}}"#)
         };
 
+        // Só o item ruim sai: diz quantas ações ficaram e o motivo de cada descartada.
+        let kept = |actions: String| {
+            let analysis = parse(actions).unwrap();
+            let reasons: Vec<&str> = analysis.dropped.iter().map(|d| d.reason).collect();
+            (analysis.actions.len(), reasons)
+        };
+
         assert!(parse(format!("[{}]", supersede("notes/a", "notes/b"))).is_ok());
         assert!(
             parse(format!("[{},{}]", supersede("notes/a", "notes/b"), supersede("notes/b", "notes/c")))
                 .is_ok()
         );
-        assert!(
-            parse(format!("[{},{}]", supersede("notes/a", "notes/b"), supersede("notes/b", "notes/a")))
-                .is_err()
-        );
+        // A que fecha o ciclo é a segunda; a primeira continua valendo.
+        let cycle = parse(format!("[{},{}]", supersede("notes/a", "notes/b"), supersede("notes/b", "notes/a"))).unwrap();
+        assert!(matches!(&cycle.actions[..], [ConsolidationAction::Supersede { old_id, .. }] if old_id == "notes/a"));
+        assert_eq!(cycle.dropped[0].reason, CYCLE);
+        assert!(cycle.summary_markdown.contains("- Descartada (supersede) — fecharia um ciclo de substituições (`notes/b`, `notes/a`)"));
         let merge_a = r#"{"op":"merge","keep_id":"notes/a","absorb_ids":["notes/c"],"title":"A","body":"A e C."}"#;
-        assert!(parse(format!("[{},{merge_a}]", supersede("notes/a", "notes/b"))).is_err());
+        assert_eq!(kept(format!("[{},{merge_a}]", supersede("notes/a", "notes/b"))), (1, vec![RETIRED]));
         assert!(parse(format!("[{merge_a},{}]", supersede("notes/a", "notes/b"))).is_ok());
         assert!(
             parse(r#"[{"op":"promote","source_id":"decisions/d","target_kind":"note","topic":"d","title":"D","body":"D."}]"#.into())
@@ -909,10 +1158,10 @@ mod tests {
         let merge_into = |id: &str| {
             format!(r#"{{"op":"merge","keep_id":"{id}","absorb_ids":["notes/c"],"title":"E","body":"E e C."}}"#)
         };
-        assert!(parse(format!("[{},{}]", promote("inbox/e"), merge_into("inbox/e"))).is_err());
+        assert_eq!(kept(format!("[{},{}]", promote("inbox/e"), merge_into("inbox/e"))), (1, vec![RETIRED]));
         assert!(parse(format!("[{},{}]", promote("sessions/resumo"), merge_into("sessions/resumo"))).is_ok());
         // A segunda promoção da mesma inbox gravaria outra substituição fora da checagem de cadeias.
-        assert!(parse(format!("[{},{}]", promote("inbox/e"), promote("inbox/e"))).is_err());
+        assert_eq!(kept(format!("[{},{}]", promote("inbox/e"), promote("inbox/e"))), (1, vec![RETIRED]));
         assert!(parse(format!("[{},{}]", promote("sessions/resumo"), promote("sessions/resumo"))).is_ok());
         // NUL passa pelo parser, mas o Store recusa: a rodada falharia com ações já gravadas.
         assert!(parse(r#"[{"op":"supersede","old_id":"notes/a","new_id":"notes/b","reason":"a\u0000b"}]"#.into()).is_err());
@@ -984,7 +1233,11 @@ mod tests {
         assert!(parse(r#"[{"op":"retire","id":"notes/andamento","reason":" "}]"#).is_err());
         // Aposentada no lote, a nota não volta a valer como destino de mesclagem.
         let merge = r#"{"op":"merge","keep_id":"notes/andamento","absorb_ids":["notes/outra"],"title":"A","body":"A."}"#;
-        assert!(parse(&format!("[{},{merge}]", retire("notes/andamento"))).is_err());
+        let kept = parse(&format!("[{},{merge}]", retire("notes/andamento"))).unwrap();
+        assert!(matches!(&kept.actions[..], [ConsolidationAction::Retire { .. }]));
+        assert_eq!(kept.dropped[0].reason, RETIRED);
+        // A nota que só a mesclagem descartada citava continua pendente.
+        assert_eq!(kept.cut.into_iter().collect::<Vec<_>>(), ["notes/outra"]);
         // Nota cortada não recebe o corpo da mesclagem.
         let into_cut = r#"{"op":"merge","keep_id":"notes/cortada","absorb_ids":["notes/outra"],"title":"R","body":"R."}"#;
         let cut = parse(&format!("[{into_cut}]")).unwrap();
@@ -1082,13 +1335,150 @@ mod tests {
         let reuses_a = |_: &str, _: &str| Some("notes/a".to_owned());
 
         let back = parse(format!("[{promote},{}]", supersede("notes/a", "inbox/e")));
-        assert!(check_chains(&sources, &back.actions, reuses_a).is_err());
+        let mut looped = back.clone();
+        looped.drop_cycles(&sources, reuses_a);
+        assert!(matches!(&looped.actions[..], [ConsolidationAction::Promote { .. }]));
+        // A linha da ação que saiu sai junto da síntese.
+        assert!(!looped.summary_markdown.contains("- Superada"));
+        assert!(looped.summary_markdown.contains(CYCLE));
+        assert!(looped.cut.contains("notes/a") && !looped.cut.contains("inbox/e"));
+        let survives = |mut analysis: Analysis, target: &str| {
+            analysis.drop_cycles(&sources, |_, _| Some(target.to_owned()));
+            analysis.dropped.is_empty() && analysis.actions.len() == 2
+        };
         let ends_current = parse(format!("[{},{promote}]", supersede("notes/b", "inbox/e")));
-        assert!(check_chains(&sources, &ends_current.actions, reuses_a).is_ok());
+        assert!(survives(ends_current, "notes/a"));
         // Superada antes no lote, `notes/a` não é reaproveitada: a promoção vai para ID novo.
         let forward = parse(format!("[{},{promote}]", supersede("notes/a", "inbox/e")));
-        assert!(check_chains(&sources, &forward.actions, reuses_a).is_ok());
+        assert!(survives(forward, "notes/a"));
         // Destino novo não está na leitura: nenhuma ação do lote volta a ele.
-        assert!(check_chains(&sources, &back.actions, |_, _| Some("notes/a-2".to_owned())).is_ok());
+        assert!(survives(back, "notes/a-2"));
+    }
+
+    fn plain_notes(ids: &[&str]) -> BTreeMap<String, Source> {
+        ids.iter()
+            .map(|id| {
+                let source = Source { revision: 1, kind: "note".into(), title: "Título".into(), body: "Corpo.".into(), ..Source::default() };
+                ((*id).to_owned(), source)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dream_private_one_bad_item_never_takes_the_good_ones_with_it() {
+        let sources = plain_notes(&["notes/a", "notes/b", "notes/c", "notes/d", "notes/e"]);
+        let long = "x".repeat(401);
+        let reply = format!(
+            r#"{{"actions":[
+                {{"op":"link","from_id":"notes/a","to_id":"notes/b","reason":"Mesmo assunto"}},
+                {{"op":"link","from_id":"notes/a","to_id":"notes/sumida","reason":"Mesmo assunto"}},
+                {{"op":"apagar","id":"notes/c"}},
+                {{"op":"retire","id":7,"reason":"Encerrado"}},
+                {{"op":"retire","id":"notes/c","reason":"{long}"}},
+                {{"op":"merge","keep_id":"notes/d","absorb_ids":["notes/e","notes/sumida"],"title":"D","body":"D e E."}},
+                "solto"
+            ],"findings":[
+                {{"kind":"conflict","ids":["notes/a","notes/b"],"detail":"Datas diferentes"}},
+                {{"kind":"conflict","ids":["notes/a","notes/b"],"detail":"Datas","extra":1}},
+                {{"kind":"palpite","ids":["notes/a","notes/b"],"detail":"Datas"}},
+                {{"kind":"conflict","ids":["notes/a"],"detail":"Datas"}}
+            ]}}"#
+        );
+        let analysis = parse_reply(&sources, &reply).unwrap();
+        assert!(matches!(&analysis.actions[..], [ConsolidationAction::Link { to_id, .. }] if to_id == "notes/b"));
+        assert!(analysis.summary_markdown.contains("Contradição a conferir — Datas diferentes"));
+        let reasons: Vec<&str> = analysis.dropped.iter().map(|d| d.reason).collect();
+        assert_eq!(
+            reasons,
+            [UNKNOWN_NOTE, UNKNOWN_OP, BAD_SHAPE, BAD_TEXT, UNKNOWN_NOTE, UNKNOWN_OP, BAD_SHAPE, UNKNOWN_FINDING, BAD_COUNT]
+        );
+        assert_eq!(analysis.drop_counts()[UNKNOWN_NOTE], 2);
+        assert!(analysis.summary_markdown.contains("- Descartada (link) — cita nota que não está na leitura (`notes/a`, `notes/sumida`)"));
+        // A mesclagem com uma nota errada cai inteira, e as notas dela voltam na próxima rodada.
+        assert!(!analysis.summary_markdown.contains("- Mesclagem"));
+        for id in ["notes/c", "notes/d", "notes/e"] {
+            assert!(analysis.cut.contains(id), "{id}");
+        }
+        // Citadas também no que valeu, contam como revistas.
+        assert!(!analysis.cut.contains("notes/a") && !analysis.cut.contains("notes/b"));
+    }
+
+    #[test]
+    fn dream_private_dropped_ids_never_become_links_in_the_summary() {
+        let sources = plain_notes(&["notes/a", "notes/b"]);
+        let reply = r#"{"actions":[
+            {"op":"link","from_id":"notes/a","to_id":"notes/b","reason":"Mesmo assunto"},
+            {"op":"link","from_id":"notes/a","to_id":"[x](/notes/z.md)\n- Aposentada","reason":"Outro"}
+        ],"findings":[]}"#;
+        let summary = parse_reply(&sources, reply).unwrap().summary_markdown;
+        assert_eq!(summary.lines().count(), 2);
+        assert!(summary.ends_with("(`notes/a`, `x/notes/z.md-Aposentada`)"), "{summary}");
+    }
+
+    #[test]
+    fn dream_private_a_refused_reply_says_what_was_wrong_with_it() {
+        let sources = plain_notes(&["notes/a", "notes/b"]);
+        let why = |raw: &str| match parse_reply(&sources, raw) {
+            Err(DreamError::Rejected(why)) => why,
+            other => panic!("{other:?}"),
+        };
+        assert!(why("Não encontrei nada para juntar.").contains("não é um JSON"));
+        assert!(why(r#"{"actions":[{"op":"link","from_id":"notes/a""#).contains("cortada"));
+        assert!(why("```json\n{\"actions\":[],").contains("cortada"));
+        assert!(why("{}").contains("`actions`"));
+        assert!(why(r#"Segue: {"actions":[]}"#).contains("`findings`"));
+        assert!(why(r#"{"actions":[],"findings":{}}"#).contains("`findings`"));
+        // Todos inválidos: vale o motivo que mais se repete.
+        let all_bad = why(
+            r#"{"actions":[
+                {"op":"retire","id":"notes/x","reason":"Encerrado"},
+                {"op":"apagar"},
+                {"op":"retire","id":"notes/y","reason":"Encerrado"}
+            ],"findings":[]}"#,
+        );
+        assert!(all_bad.contains("2 de 3") && all_bad.contains(UNKNOWN_NOTE), "{all_bad}");
+        // Quem conta as rodadas perdidas ainda recebe as notas que a resposta recusada citava.
+        let kept = parse_reply_with(&sources, None, r#"{"actions":[{"op":"apagar","id":"notes/a"}],"findings":[]}"#).unwrap();
+        assert!(kept.refused.is_some() && kept.keeps_nothing());
+        assert_eq!(kept.cut.iter().collect::<Vec<_>>(), ["notes/a"]);
+        assert_eq!(kept.dropped_lines(), [format!("Descartada (apagar) — {UNKNOWN_OP} (`notes/a`)")]);
+    }
+
+    #[test]
+    fn dream_private_a_closed_layer_takes_only_the_elevations_that_went_to_it() {
+        let sources = plain_notes(&["notes/a", "notes/b", "notes/c"]);
+        let reply = r#"{"actions":[
+            {"op":"elevate","id":"notes/a","layer":"pessoal"},
+            {"op":"elevate","id":"notes/b","layer":"conhecimento","topic":"rust"},
+            {"op":"link","from_id":"notes/c","to_id":"notes/a","reason":"Mesmo assunto"}
+        ],"findings":[]}"#;
+        let mut analysis = parse_reply_with(&sources, Some(&BTreeMap::new()), reply).unwrap();
+        analysis.drop_elevations(&["pessoal".to_owned()].into());
+        assert!(matches!(
+            &analysis.actions[..],
+            [ConsolidationAction::Elevate { id, .. }, ConsolidationAction::Link { from_id, .. }] if id == "notes/b" && from_id == "notes/c"
+        ));
+        assert_eq!(analysis.dropped[0].reason, LAYER_CLOSED);
+        // A ligação que cita a mesma nota valeu: ela conta como revista.
+        assert!(analysis.cut.is_empty());
+    }
+
+    #[test]
+    fn dream_private_changed_notes_take_only_their_items_out_of_the_review() {
+        let sources = plain_notes(&["notes/a", "notes/b", "notes/c", "notes/d", "notes/e"]);
+        let reply = r#"{"actions":[
+            {"op":"link","from_id":"notes/a","to_id":"notes/b","reason":"Mesmo assunto"},
+            {"op":"retire","id":"notes/c","reason":"Encerrado"}
+        ],"findings":[{"kind":"decision","ids":["notes/b"],"detail":"Prazo"}]}"#;
+        let mut analysis = parse_reply(&sources, reply).unwrap();
+        // A `notes/e` mudou sem que nada a citasse: também não conta como lida.
+        analysis.drop_citing(&["notes/b".to_owned(), "notes/e".to_owned()].into());
+        assert!(matches!(&analysis.actions[..], [ConsolidationAction::Retire { id, .. }] if id == "notes/c"));
+        assert!(!analysis.summary_markdown.contains("- Ligação") && !analysis.summary_markdown.contains("Decisão proposta"));
+        assert_eq!(analysis.drop_counts()[CHANGED], 2);
+        assert_eq!(analysis.cut.iter().collect::<Vec<_>>(), ["notes/a", "notes/b", "notes/e"]);
+        assert!(!analysis.keeps_nothing());
+        analysis.drop_citing(&["notes/c".to_owned()].into());
+        assert!(analysis.keeps_nothing());
     }
 }

@@ -455,6 +455,11 @@ fn failure_detail(body: Option<Value>, status: u16) -> String {
                 .and_then(|code| crate::i18n::tr_web(code, &std::collections::HashMap::new())) {
                 return Some(message);
             }
+            // Exportação da memória recusada: a frase diz qual nota consertar.
+            if let Some(code @ "memory_note_unreadable") = fields.get("code").and_then(Value::as_str)
+                && let Some(note) = fields.get("params").and_then(|p| p.get("note")).and_then(Value::as_str) {
+                return Some(crate::i18n::tr_shared(code, &[("note", note)]));
+            }
             if let Some(code) = fields.get("code").and_then(Value::as_str).filter(|code| code.starts_with("erro_run_code_")) {
                 let params = fields.get("params").and_then(Value::as_object).map(|p| p.iter()
                     .map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_owned))).collect()).unwrap_or_default();
@@ -1877,6 +1882,18 @@ mod tests {
             let message = failure_detail(Some(json!({"detail": {"code": code, "params": {}, "msg": "pt cru"}})), 413);
             assert_eq!(message, crate::i18n::tr_shared(code, &[]), "{code}");
             assert_ne!(message, code, "{code} sem frase em messages/*.json");
+        }
+    }
+
+    #[test]
+    fn refused_memory_export_names_the_note_in_the_app_sentence() {
+        for english in [false, true] {
+            crate::i18n::english_in_this_thread(english);
+            let message = failure_detail(Some(json!({"detail": {"code": "memory_note_unreadable",
+                "params": {"note": "notes/fila"}, "msg": "texto do servidor"}})), 409);
+            assert_eq!(message, crate::i18n::tr_shared("memory_note_unreadable", &[("note", "notes/fila")]));
+            assert!(message.contains("notes/fila"), "{message}");
+            assert_ne!(message, "texto do servidor");
         }
     }
 

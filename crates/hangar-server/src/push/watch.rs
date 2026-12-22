@@ -79,6 +79,12 @@ pub(crate) fn clear_suppressed_dead(name: &str) {
     suppressed_dead().lock().unwrap_or_else(|e| e.into_inner()).remove(name);
 }
 
+/// O fechamento de propósito já terminou: a ausência é ele, mesmo com a lista incompleta.
+fn closed_on_purpose(name: &str) -> bool {
+    suppressed_dead().lock().unwrap_or_else(|e| e.into_inner()).get(name)
+        .is_some_and(|(in_flight, at, _)| !in_flight && at.elapsed() < SUPPRESS_DEAD_TTL)
+}
+
 fn take_suppressed_dead(name: &str) -> bool {
     let mut map = suppressed_dead().lock().unwrap_or_else(|e| e.into_inner());
     map.retain(|_, (_, at, _)| at.elapsed() < SUPPRESS_DEAD_TTL);
@@ -359,11 +365,17 @@ pub fn awaits_choice(row: &hangar_api::session::SessionRow, scanned: Option<Opti
 /// Pergunta de verdade (`_real` do Python): aberta no sidecar, menu no estado ou painel de teclas no pane.
 pub fn really_awaiting(ask: bool, state: &str, overlay: bool) -> bool { ask || state == "awaiting_input" || overlay }
 
-/// As linhas da varredura; `None` com os fatos desconhecidos, quando sessão viva pode faltar.
-pub fn rows_for_sweep(produced: &crate::list::bridge::Produced) -> Option<Vec<SweepRow>> {
-    if produced.facts.unknown { return None; }
-    Some(produced.rows.iter().filter(|r| r.provider != "orq").map(|r| (r.name.clone(),
-        r.jsonl.as_deref().map(crate::locate::session_key), r.stalled, r.limited.then(|| r.limit_reset.clone()))).collect())
+/// As linhas da varredura. Com os fatos desconhecidos sessão viva pode faltar: a que `memory` viu e não veio fica
+/// como estava, sem "caiu". A que o Hangar fechou sai agora, enquanto a marca que cala o aviso ainda vale.
+pub fn rows_for_sweep(produced: &crate::list::bridge::Produced, memory: &Memory) -> Vec<SweepRow> {
+    let mut rows: Vec<SweepRow> = produced.rows.iter().filter(|r| r.provider != "orq").map(|r| (r.name.clone(),
+        r.jsonl.as_deref().map(crate::locate::session_key), r.stalled, r.limited.then(|| r.limit_reset.clone()))).collect();
+    if produced.facts.unknown {
+        let missing: Vec<SweepRow> = memory.seen.iter().filter(|(name, _)| !rows.iter().any(|r| r.0 == **name) && !closed_on_purpose(name))
+            .map(|(name, sid)| (name.clone(), sid.clone(), memory.stalled.contains(name), memory.limited.contains(name).then_some(None))).collect();
+        rows.extend(missing);
+    }
+    rows
 }
 
 /// Na primeira leitura depois da subida, a série aberta antes do reinício que já parou segue para o "terminou".
@@ -662,11 +674,12 @@ impl Watch {
             // Retrato com erro perde o ciclo; nunca vira "todos morreram".
             Err(e) => { tracing::warn!(code = e.code, "vigia de avisos: lista indisponível; ciclo perdido"); return false; }
         };
-        let Some(rows) = rows_for_sweep(&produced) else {
-            tracing::warn!(code = "list_facts_unknown", "vigia de avisos: fatos da lista desconhecidos; ciclo perdido");
-            return false;
+        let (rows, notices) = {
+            let mut memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
+            let rows = rows_for_sweep(&produced, &memory);
+            let notices = memory.sweep(&rows, s.notify_dead);
+            (rows, notices)
         };
-        let notices = self.memory.lock().unwrap_or_else(|e| e.into_inner()).sweep(&rows, s.notify_dead);
         self.persist();
         for (name, reset) in resume_candidates(&rows, &notices, first) { self.auto_resume(s, &name, &reset, armed); }
         for (name, notice) in notices {
@@ -686,7 +699,7 @@ impl Watch {
             });
         let limited = self.memory.lock().unwrap_or_else(|e| e.into_inner()).limited.clone();
         armed.retain(|n| limited.contains(n));
-        true
+        !produced.facts.unknown
     }
 
     /// Opt-in (`CP_AUTO_RESUME` e a chave mestra): drena a fila da sessão no horário de volta.

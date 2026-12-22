@@ -423,9 +423,9 @@ async fn conversations(
     tokio::task::spawn_blocking(move || {
         let mut rows = rows.as_ref().clone();
         if let Some(dirs) = dirs {
-            let (overrides, _) = crate::list::local_transfers::transfers(&rows, &dirs)
+            let transfers = crate::list::local_transfers::transfers(&rows, &dirs)
                 .map_err(std::io::Error::other)?;
-            for row in overrides {
+            for row in transfers.rows {
                 if let Some(current) = rows.iter_mut().find(|current| current.name == row.name) {
                     *current = row;
                 } else {

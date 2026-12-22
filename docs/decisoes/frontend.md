@@ -142,6 +142,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   BT.709, num monitor sem foco) e folhas lado a lado. PR que muda uma tela com mock aprovado traz
   a folha mock × app na descrição e atualiza os prints aprovados quando a mudança for intencional.
   [Decisão](#mock-de-tela-nativa-é-a-folha-da-galeria-19122026) · [Como usar e adicionar tela](../../desktop-native/tools/galeria.md).
+- **As peças de Custos (pílulas, painel, trilho, cores das fatias) moram em `costs/ui.rs`.** `chart`, `card`, `stack_bar` e afins de
+  `costs.rs` servem Estatísticas, Status, Worktrees e as miniaturas de novidade: mudar o visual deles muda essas telas.
+  [Motivo](#peças-próprias-da-tela-de-custos-no-nativo-22122026).
 
 ### App Expo
 
@@ -154,7 +157,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   no Expo também ganha dica.
   - Página que rola (`usePageScroll`, já dentro da `Pagina`) mostra as dicas dela numa sequência só, com "Pular dicas"; a espera
     de 2 min vale entre páginas. Dicas em mais de uma aba ou tela: a página publica a ordem e a rota de cada uma (`publishTips`).
-  - O balão só aparece com a peça à vista; antes disso a tela não escurece.
+  - O balão só aparece com a peça à vista; antes disso a tela não escurece. O lugar dele sai de `tour/placement.ts`
+    ([motivo](#balão-do-tour-no-expo-só-com-a-peça-à-vista-22122026)).
+- **Folha de escolha no Expo é `auto` sem `scrollable`, com `SheetScroll` para lista longa, e nunca abre outra folha por cima.**
+  [Motivo](#folhas-de-custos-no-tamanho-do-conteúdo-22122026).
+- **Folha do Expo fecha com `open={false}` e só desmonta no `onDismiss`.** `{open && <Sheet open>}` deixa no iPhone uma foto parada
+  dela por cima da tela. [Motivo](#folha-do-app-só-desmonta-depois-de-sair-22122026).
 - **App iOS (`mobile/`)** — interface e desempenho. Medição e exemplos em
   [frontend.md](#app-ios-mobile-interface-e-desempenho-16102026).
   - A borda esquerda (0–20 pt) é o voltar do iOS: gaveta e arrasto próprio começam mais para dentro (`SessionsDrawer` `edgeStart`).
@@ -2311,5 +2319,37 @@ Decisão:
 ## Nova coordenação (Beta): filtro O(1) e pílula flutuante no Desktop e Expo (20/12/2026)
 
 - **Filtro puramente local O(1) por evento:** com o Beta ligado e "Mostrar tudo na conversa" desligado na sessão, oculta `user_msg` de filha ligada (`[de: <filha>] [filha]`, `[de: <filha>] [filha-recado]` e recados diretos sem etiqueta `[de: <filha>]` cujo remetente está no conjunto de filhas conhecidas da sessão) e `assistant_msg` iniciado por `[coord-interno]` ou `[coord-update]` (`conversation.rs`, `packages/core/src/coordination.ts`). Não faz classificação retroativa de turno (que esconderia respostas ao dono quando `[de:]` entra no meio via `gentle()`/`turn/steer`) e mantém `incremental == build`. Prévia ao vivo segura a exibição apenas enquanto o início coincide com prefixo incompleto de `[coord-interno]` ou `[coord-update]`.
+- **`[coord-interno]` some mesmo com o Beta desligado (22/12/2026).** A conferência automática do servidor (`owner_ask.rs`) pede `[coord-interno] conferido` em qualquer sessão, e com o Beta desligado a linha aparecia para o dono sem painel que a explicasse. Fora do Beta, desktop e Expo ocultam só esse prefixo, na conversa, na prévia ao vivo e no resumo da sessão, que segue com a resposta anterior. "Mostrar tudo na conversa" continua mostrando.
 - **Pílula flutuante e painel largo com abas (atualizado em 21/12/2026):** no desktop (`desktop-native/src/app/coordination_float.rs`), pílula no canto inferior esquerdo (`left: 16 px`, `54 px` com `MessageRail`, `bottom: 10 px`) abrindo painel para cima até `860×580 px` (Proposta B aprovada pelo dono, com abas **Atualizações**, **Recados**, **Todas** e cada filha sem truncamento prematuro; boletins `[coord-update]` renderizados em Markdown selecionável e selos `Recado`/`Retorno` na linha do tempo), com reserva para `jump-latest` (`+46 px`) e desvio/minimização do plugin flutuante externo (`ext_float`); no Expo (`mobile/src/chat/CoordinationFloat.tsx`), pílula a `24 pt` da esquerda abrindo folha inferior até `86%` com as mesmas abas e Markdown nativo. Absorve a faixa `linked_children` / `LinkedChildren` para relações pai-filha mantendo pares horizontais e grupos mistos.
 
+## Balão do tour no Expo só com a peça à vista (22/12/2026)
+
+- **Caso.** Em Custos, o balão aparecia longe da peça ou fora da tela. As abas nativas ficam todas montadas e a tela
+  de baixo da pilha também, então peças escondidas se registravam; a peça abaixo da dobra recebia balão assim mesmo; peça
+  mais alta que a tela jogava o balão para fora; e só a lista de sessões avisava a rolagem.
+- **Regra.** `Pagina` esconde as peças sem foco (`TourHidden`) e leva a página até a peça (`usePageScroll`). `tour/placement.ts` recorta a peça à
+  área visível e escolhe embaixo, em cima ou sobre ela, sempre dentro da tela. A medida desconta a origem da camada, que no
+  Android não começa no mesmo ponto da janela.
+
+## Folhas de Custos no tamanho do conteúdo (22/12/2026)
+
+- **Caso.** O período tinha seis linhas e abria uma folha quase do tamanho da tela: `scrollable` faz a true-sheet ignorar a
+  altura do conteúdo no detent `auto`. O filtro abria um cartão no meio da página e cada linha dele, outra folha grande.
+- **Regra.** Folha `auto` com `View` comum e `SheetScroll` (até 60% da altura) na lista; o filtro troca de conteúdo na
+  mesma folha. `NativeTabs.Trigger.Badge` com texto aparece mesmo com `hidden`: sem valor, o selo não é montado.
+
+## Folha do app só desmonta depois de sair (22/12/2026)
+
+- **Caso.** Em Custos, tocar em "1 dia" mudava o relatório, mas a folha continuava aberta marcando "30 dias" até ser arrastada.
+  A folha era escrita `{open && <Sheet open>}`: ao fechar, saía da árvore ainda apresentada, e a true-sheet 3.11 no iOS põe no
+  lugar uma foto do conteúdo e não a dispensa. O botão Fechar tinha o mesmo defeito.
+- **Regra.** Fechar é `open={false}`; desmontar, só no `onDismiss`. Em Custos e Estatísticas isso é o `ReportSheet`; na Memória,
+  o `useSheet`. Folha que abre outra ao escolher espera a primeira sair, porque o iOS não apresenta durante a saída.
+
+## Peças próprias da tela de Custos no nativo (22/12/2026)
+
+- **Caso.** O redesenho aprovado em mock saiu diferente no app: usava os cartões, botões e cores que já existiam em
+  `costs.rs`, e o mock pedia pílulas com marcador que desliza, título sem ícone, barras finas e outra paleta. Mudar as peças
+  comuns mudaria também Estatísticas, Status, Worktrees, Missão e Reviews.
+- **Regra.** O visual de Custos fica em `costs/ui.rs`; as peças de `costs.rs` continuam as das outras telas.
+- **Comparação de semanas.** Sem a % guardada da semana comparada, abre em tokens nos dois apps: a linha da % teria um lado só.

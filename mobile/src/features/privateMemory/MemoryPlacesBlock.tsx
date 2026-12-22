@@ -1,11 +1,11 @@
 import { useState } from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { intlLocale, memoryPlaceName, projectPlace, sharedDreamNames, tildePath, type MemoryPlaceId, type MemoryPlaces, type MemoryProject } from '@hangar/core';
+import { intlLocale, memoryPlaceName, memoryUnreadable, projectPlace, sharedDreamNames, type MemoryPlaceId, type MemoryPlaces, type MemoryProject } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { TourAnchor } from '../tour/TourAnchor';
 import { Badge, Foot, Group, LinkRow, Row, SearchBox, Section, StateRow, Value } from './pageParts';
-import { filterProjects } from './memoryPageModel';
+import { filterProjects, projectHint } from './memoryPageModel';
 import type { Load } from './useMemoryPage';
 
 /** Quantos projetos aparecem antes do "Mostrar todos", como no mock. */
@@ -25,11 +25,12 @@ export function MemoryPlacesBlock({ places, onRetry, onOpen }: {
     return <Section title={title}><StateRow error text={places.text} retryLabel={m.lista_tentar_novamente()} onRetry={onRetry} /></Section>;
   }
   const { layers, team, projects, team_supported } = places.data;
-  const count = (id: 'pessoal' | 'conhecimento') => layers.find((l) => l.id === id)?.count ?? 0;
   const locale = intlLocale();
   const layer = (id: 'pessoal' | 'conhecimento', icon: 'User' | 'Lightbulb', hint: string) => {
     const name = memoryPlaceName(id);
-    return <Row key={id} icon={icon} accent title={name} description={hint} chevron right={<Value text={count(id).toLocaleString(locale)} />}
+    const saved = layers.find((l) => l.id === id);
+    return <Row key={id} icon={icon} accent title={name} description={memoryUnreadable(saved?.unreadable) ?? hint} chevron
+      right={<Value text={(saved?.count ?? 0).toLocaleString(locale)} />}
       onPress={() => onOpen({ place: id, name })} />;
   };
   return (
@@ -63,13 +64,12 @@ function Projects({ projects, team, onOpen }: { projects: MemoryProject[]; team:
       {!projects.length ? <StateRow text={m.mobile_memory_projects_none()} />
         : !found.length ? <StateRow text={m.mobile_memory_projects_no_match()} />
         : <Group>
-          {shown.map((project) => {
-            const where = tildePath(project.path ?? project.dir);
-            return <Row key={project.id} icon="Folder" accent title={project.label} chevron
-              description={project.paused ? m.mobile_memory_project_paused({ where }) : twice.has(project.label) ? where : undefined}
+          {shown.map((project) => (
+            <Row key={project.id} icon="Folder" accent title={project.label} chevron
+              description={projectHint(project, twice.has(project.label))}
               right={<Value text={project.count ? project.count.toLocaleString(locale) : m.mobile_memory_project_empty()} />}
-              onPress={() => onOpen({ place: projectPlace(project.id), name: project.label, dir: project.dir, team })} />;
-          })}
+              onPress={() => onOpen({ place: projectPlace(project.id), name: project.label, dir: project.dir, team })} />
+          ))}
           {more > 0 ? <LinkRow label={m.mobile_memory_projects_all({ n: more })} onPress={() => setAll(true)} /> : null}
         </Group>}
       {projects.length ? <Foot>{m.mobile_memory_projects_foot()}</Foot> : null}

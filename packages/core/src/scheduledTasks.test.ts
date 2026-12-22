@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
-import { createScheduledTask, deleteScheduledTask, getScheduledTasks, runScheduledTask, setScheduledTaskEnabled, updateScheduledTask, validateScheduledTask, taskDateToInstant, taskDateParts, reuseUnchangedTasks, scheduledBadgeTime, type ScheduledTask, type ScheduledTaskInput } from './scheduledTasks';
+import { createScheduledTask, deleteScheduledTask, deleteUnreadableTask, getScheduledTasks, runScheduledTask, setScheduledTaskEnabled, updateScheduledTask, validateScheduledTask, taskDateToInstant, taskDateParts, reuseUnchangedTasks, scheduledBadgeTime, type ScheduledTask, type ScheduledTaskInput } from './scheduledTasks';
 
 const server = { id: 'test', label: 'Servidor', baseUrl: 'https://tasks.test', token: 'owner' };
 const input: ScheduledTaskInput = { name: 'revisar', prompt: 'revisar projeto', enabled: true,
@@ -21,6 +21,7 @@ it('envia revisão e identidade da conversa sem perder o servidor escolhido', as
     [() => setScheduledTaskEnabled(server, 'a/b', 9, false), 'PATCH', '/api/scheduled-tasks/a%2Fb/enabled', { enabled: false, revision: 9 }],
     [() => runScheduledTask(server, 'a/b'), 'POST', '/api/scheduled-tasks/a%2Fb/run', undefined],
     [() => deleteScheduledTask(server, 'a/b', 10), 'DELETE', '/api/scheduled-tasks/a%2Fb?revision=10', undefined],
+    [() => deleteUnreadableTask(server, 'a/b'), 'DELETE', '/api/scheduled-tasks/a%2Fb', undefined],
   ] as const;
   for (const [call, method, path, body] of calls) {
     fetch.mockResolvedValueOnce(new Response('{}'));

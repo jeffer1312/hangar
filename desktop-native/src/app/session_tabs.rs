@@ -652,7 +652,7 @@ impl Hangar {
                         .child(match look { TimeLook::Short => side::since(at), TimeLook::Clock => super::clock(Some(at)).unwrap_or_default() }))),
                 RowItem::Summary(look) => parts.put(ItemKind::Summary, doing.clone()
                     .or_else(|| self.coord_waiting_subtitle(&target.server, &session.name, session.shown_state()))
-                    .or_else(|| session.last_reply.as_deref().filter(|r| !r.trim().is_empty()).map(|r| self.clean_session_reply(r, 120)))
+                    .or_else(|| session.last_reply.as_deref().filter(|r| !r.trim().is_empty() && !self.hides_session_reply(r)).map(|r| self.clean_session_reply(r, 120)))
                     .map(|text| div().min_w_0().flex_1().text_size(px(10.)).text_color(theme::muted())
                         .map(|el| if look == SummaryLook::TwoLines { el.line_clamp(2) } else { el.truncate() })
                         .child(text))),

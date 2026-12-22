@@ -8,10 +8,19 @@ import { StateRow } from './pageParts';
 
 type Field = 'hour' | 'project_cap_usd' | 'month_cap_usd' | 'api_key';
 
-/** Conteúdo que depende do Sonho lido: enquanto carrega, ou se falhou, a linha de estado no lugar. */
-export function DreamReady({ d, children }: { d: Dream; children: (config: DreamConfig, status: DreamStatus) => ReactNode }) {
-  if (d.config && d.status) return <>{children(d.config, d.status)}</>;
+/** Conteúdo que depende da configuração do Sonho: enquanto carrega, ou se falhou, a linha de estado no lugar. O estado
+ *  (projetos, gasto) pode faltar: quem depende dele põe `DreamStatusRow` no lugar. */
+export function DreamReady({ d, children }: { d: Dream; children: (config: DreamConfig, status: DreamStatus | null) => ReactNode }) {
+  if (d.config) return <>{children(d.config, d.status)}</>;
   return d.error ? <StateRow error text={d.error} retryLabel={m.lista_tentar_novamente()} onRetry={() => void d.reload()} />
+    : <StateRow text={m.comum_carregando()} />;
+}
+
+/** O estado do Sonho que ainda não veio: carregando, ou por que falhou. */
+export function DreamStatusRow({ d }: { d: Dream }) {
+  // Sem a configuração relida, o estado nem chega a ser pedido: o erro dela é o que há para mostrar.
+  const error = d.statusError || d.error;
+  return error ? <StateRow error text={error} retryLabel={m.lista_tentar_novamente()} onRetry={() => void d.reload()} />
     : <StateRow text={m.comum_carregando()} />;
 }
 

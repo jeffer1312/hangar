@@ -6,7 +6,7 @@ use super::super::page_kit::{Look, money, usd};
 use super::detail::small;
 use super::nights::short_moment;
 use super::notes::{counted, focus_ring};
-use super::parts::{dream_ready, field_row, panel, panel_head, quiet, ruled, stacked};
+use super::parts::{dream_ready, field_row, panel, panel_head, quiet, ruled, stacked, status_missing};
 use super::settings::bar;
 
 /// Quantas rodadas aparecem antes do "Ver tudo".
@@ -23,28 +23,36 @@ fn names_line(names: &[String], total: usize) -> String {
     }
 }
 
+/// O gasto do mês e o teto dele.
+fn render_month(status: &mem::Status, cap: Option<f64>) -> Div {
+    let spent = status.month.key_usd;
+    panel().justify_center().p(px(20.))
+        .child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("memory_page_dream_month")))
+        .child(div().mt(px(4.)).text_size(px(34.)).line_height(relative(1.2)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(usd(spent)))
+        .child(div().mt(px(4.)).text_size(px(12.5)).text_color(theme::muted()).child(match cap {
+            Some(cap) => tr("memory_page_dream_of").replace("{valor}", &money(cap)),
+            None => tr("memory_page_dream_no_cap"),
+        }))
+        .children(cap.filter(|c| *c > 0.).map(|c| div().mt(px(10.)).child(bar((spent / c) as f32))))
+        .when(status.month.account_usd > 0., |el| el.child(div().mt(px(8.)).text_size(px(12.5)).text_color(theme::faint())
+            .child(tr("memory_page_dream_account_spent").replace("{valor}", &money(status.month.account_usd)))))
+}
+
 impl Hangar {
     pub(super) fn render_memory_spend_tab(&mut self, dream: Option<&Entity<DreamPage>>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (dream, config, status) = match dream_ready(dream, cx) {
             Ok(ready) => ready,
             Err(instead) => return div().child(instead),
         };
-        let spent = status.month.key_usd;
-        let cap = config.month_cap_usd;
-        let month = panel().justify_center().p(px(20.))
-            .child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("memory_page_dream_month")))
-            .child(div().mt(px(4.)).text_size(px(34.)).line_height(relative(1.2)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(usd(spent)))
-            .child(div().mt(px(4.)).text_size(px(12.5)).text_color(theme::muted()).child(match cap {
-                Some(cap) => tr("memory_page_dream_of").replace("{valor}", &money(cap)),
-                None => tr("memory_page_dream_no_cap"),
-            }))
-            .children(cap.filter(|c| *c > 0.).map(|c| div().mt(px(10.)).child(bar((spent / c) as f32))))
-            .when(status.month.account_usd > 0., |el| el.child(div().mt(px(8.)).text_size(px(12.5)).text_color(theme::faint())
-                .child(tr("memory_page_dream_account_spent").replace("{valor}", &money(status.month.account_usd)))));
+        let month = match &status {
+            Some(status) => render_month(status, config.month_cap_usd),
+            None => status_missing(&dream, cx),
+        };
         let limits = self.render_spend_limits(&dream, &config, window, cx);
         let top = if stacked(window) { div().flex().flex_col().gap(px(16.)).child(month).child(limits) }
             else { div().flex().gap(px(16.)).child(month.w(px(320.)).flex_shrink_0()).child(limits.flex_1()) };
-        div().flex().flex_col().gap(px(16.)).child(top).child(self.render_rounds(&dream, &status, cx))
+        let rounds = status.map(|status| self.render_rounds(&dream, &status, cx));
+        div().flex().flex_col().gap(px(16.)).child(top).children(rounds)
     }
 
     /// Os tetos e a chave: cada um grava ao sair do campo.

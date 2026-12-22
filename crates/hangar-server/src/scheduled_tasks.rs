@@ -40,8 +40,6 @@ pub struct Service {
     /// Só a abertura que deu certo fica guardada: a que falhou tenta de novo no próximo pedido.
     engine: OnceCell<Arc<Engine>>,
     dispatch: std::sync::OnceLock<DispatchHandle>,
-    /// Se o despachante executa sozinho (`CP_AUTOMACOES`); vazio antes de ele nascer.
-    automatic: std::sync::OnceLock<bool>,
     opened: Mutex<Opened>,
     pub(crate) tracker: Arc<watch::Tracker>,
 }
@@ -50,14 +48,12 @@ impl Service {
     pub fn with_engine(engine: Arc<Engine>, dispatch: DispatchHandle) -> Self {
         let service = Self::from_engine(engine);
         let _ = service.dispatch.set(dispatch);
-        let _ = service.automatic.set(true);
         service
     }
     pub fn from_engine(engine: Arc<Engine>) -> Self {
         Self {
             engine: OnceCell::new_with(Some(engine)),
             dispatch: std::sync::OnceLock::new(),
-            automatic: std::sync::OnceLock::new(),
             opened: Mutex::default(),
             tracker: Arc::default(),
         }
@@ -188,31 +184,54 @@ pub async fn run_after_restoration(state: Arc<AppState>, restoration: crate::sta
             }
         }
     };
-    let automatic = match state
+    // Sem ler a escolha do dono nada roda sozinho, só o "Executar agora"; a leitura insiste até conseguir.
+    let automatic = automatic_setting(&state);
+    let (handle, dispatcher) = Dispatcher::new(engine, automatic.unwrap_or(false));
+    if state.scheduled_tasks.dispatch.set(handle.clone()).is_err() {
+        return;
+    }
+    state.list.set_scheduled(state.scheduled_tasks.clone());
+    if automatic.is_some() {
+        dispatcher.run().await;
+    } else {
+        tokio::join!(dispatcher.run(), set_automatic_when_readable(&handle, || automatic_setting(&state)));
+    }
+}
+
+/// `CP_AUTOMACOES`; `None` = o arquivo de ajustes não se leu agora.
+fn automatic_setting(state: &AppState) -> Option<bool> {
+    match state
         .settings_snapshot()
         .and_then(|s| s.value("CP_AUTOMACOES"))
     {
-        Ok(value) => value.is_none_or(|v| {
+        Ok(value) => Some(value.is_none_or(|v| {
             !matches!(
                 v.to_ascii_lowercase().as_str(),
                 "0" | "false" | "off" | "no"
             )
-        }),
-        Err(_) => {
-            tracing::warn!(
-                code = "scheduled_automation_config_unavailable",
-                "agendamento automático sem configuração; execução manual preservada"
-            );
-            false
+        })),
+        Err(error) => {
+            if crate::warn_limit::allow(Some("scheduled.automatic"), "scheduled_automation_config_unavailable") {
+                tracing::warn!(
+                    code = "scheduled_automation_config_unavailable", %error,
+                    "agendamento automático sem configuração; execução manual preservada e nova leitura em seguida"
+                );
+            }
+            None
         }
-    };
-    let (handle, dispatcher) = Dispatcher::new(engine, automatic);
-    if state.scheduled_tasks.dispatch.set(handle).is_err() {
-        return;
     }
-    state.list.set_scheduled(state.scheduled_tasks.clone());
-    let _ = state.scheduled_tasks.automatic.set(automatic);
-    dispatcher.run().await;
+}
+
+async fn set_automatic_when_readable(handle: &DispatchHandle, read: impl Fn() -> Option<bool>) {
+    let mut wait = std::time::Duration::from_secs(1);
+    loop {
+        tokio::time::sleep(wait).await;
+        if let Some(automatic) = read() {
+            handle.set_automatic(automatic);
+            return;
+        }
+        wait = (wait * 2).min(std::time::Duration::from_secs(60));
+    }
 }
 
 /// O convidado dono da tarefa, lido agora: a pasta e o alcance valem os de hoje, não os da criação.
@@ -1078,27 +1097,31 @@ async fn inner(
     });
     if matches!(method, Method::GET | Method::HEAD) && id.is_none() {
         // O dono vê todas; o convidado, só as dele.
-        let tasks = engine.list().await?.into_iter().filter(|task| guest_id.is_none() || task.guest.as_deref() == guest_id);
-        let mut body = json!({"tasks":tasks.map(task_value).collect::<Vec<_>>(),"server_time":engine.now().to_rfc3339(),"timezone":engine.timezone.name()});
-        if let Some(automatic) = state.scheduled_tasks.automatic.get() {
-            body["automatic"] = json!(automatic);
+        let (tasks, mut unreadable) = engine.list_all().await?;
+        let tasks = tasks.into_iter().filter(|task| guest_id.is_none() || task.guest.as_deref() == guest_id);
+        unreadable.retain(|row| guest_id.is_none() || row.guest.as_deref() == guest_id);
+        let mut body = json!({"tasks":tasks.map(task_value).collect::<Vec<_>>(),"unreadable":unreadable,"server_time":engine.now().to_rfc3339(),"timezone":engine.timezone.name()});
+        // Só depois de o despachante nascer.
+        if let Some(dispatch) = state.scheduled_tasks.dispatch.get() {
+            body["automatic"] = json!(dispatch.automatic());
         }
         return Ok((StatusCode::OK, body));
     }
     // Tarefa de outro dono é, para o convidado, tarefa que não existe.
     if let (Some(guest_id), Some(id)) = (guest_id, id.as_deref())
-        && engine.get(id).await?.guest.as_deref() != Some(guest_id)
+        && engine.owner(id).await?.as_deref() != Some(guest_id)
     {
         return Err(Error::missing());
     }
     if method == Method::DELETE {
-        engine
-            .delete(
-                id.as_deref()
-                    .ok_or_else(|| Error::invalid("Identificador ausente."))?,
-                revision.ok_or_else(|| Error::invalid("Informe a revisão da tarefa."))?,
-            )
-            .await?;
+        let id = id
+            .as_deref()
+            .ok_or_else(|| Error::invalid("Identificador ausente."))?;
+        match revision {
+            Some(revision) => engine.delete(id, revision).await?,
+            // Sem revisão, só a linha que esta versão não lê; a legível é recusada.
+            None => engine.delete_unreadable(id).await?,
+        }
         return Ok((StatusCode::OK, json!({"ok":true})));
     }
     if action == Some("run") {
@@ -1222,6 +1245,23 @@ mod tests {
         assert_eq!(mark(&tasks, "aberta", Some("k-c"), &opened), Some(ScheduledMark { task: "c".into(), name: "Tarefa c".into(), next_run_at: None }));
         assert_eq!(mark(&tasks, "outra", Some("k-gone"), &opened), None, "tarefa que não existe mais não marca");
         assert_eq!(mark(&tasks, "outra", None, &opened), None);
+    }
+
+    /// Ajustes que não se leram na subida não desligam o agendamento até reiniciar.
+    #[tokio::test(start_paused = true)]
+    async fn the_automatic_choice_is_read_again_until_it_is_known() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&home.path().join("tasks.sqlite")).unwrap());
+        let engine = Arc::new(Engine::new(store, chrono_tz::UTC, Arc::new(SessionHost(Weak::new())), Arc::new(SystemClock)));
+        let (handle, _dispatcher) = Dispatcher::new(engine, false);
+        let reads = std::cell::Cell::new(0);
+        set_automatic_when_readable(&handle, || {
+            assert!(!handle.automatic(), "sem saber a escolha do dono, nada roda sozinho");
+            reads.set(reads.get() + 1);
+            (reads.get() == 10).then_some(true)
+        })
+        .await;
+        assert_eq!((reads.get(), handle.automatic()), (10, true));
     }
 
     /// Cadastro ilegível não decide o alcance pelo `sees_owner`.

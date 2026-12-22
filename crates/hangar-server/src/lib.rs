@@ -253,7 +253,11 @@ pub async fn serve_until_with_guest(
     guest: Option<std::net::SocketAddr>,
     stop: impl std::future::Future<Output = ()>,
 ) -> std::io::Result<()> {
-    let _ = state.settings_snapshot();
+    // Convidados, avisos e Codex nascem uma vez só desta leitura: a falha que passa sozinha não pode desligá-los até reiniciar.
+    for wait in [200, 400, 800, 1600] {
+        if state.settings_snapshot().is_ok() { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+    }
     let boot_environment = state.accounts.env.base.clone();
     let boot_root = install_root::root(&state.accounts.env.home)
         .unwrap_or_else(||state.accounts.env.home.join(".hangar/current"));

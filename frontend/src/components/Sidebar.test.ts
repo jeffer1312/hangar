@@ -5,6 +5,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, unmount, tick, createRawSnippet } from 'svelte';
 import Sidebar from './Sidebar.svelte';
+import { textoProblema } from '../lib/problema';
 import * as auth from '../lib/auth';
 import { abrirConfig } from '../lib/configNav';
 import { sessionsStore } from '../lib/sessionsStore.svelte';
@@ -574,6 +575,23 @@ describe('Sidebar — trilho original no modo rail', () => {
     } finally {
       unmount(t.comp);
     }
+  });
+
+  it('EXPANDIDA: registro da troca ilegível vem antes da última resposta, sem cobrir a pergunta', async () => {
+    navMode.mode = 'rail';
+    sidebarPin.setUser(false);
+    const problema = 'transfer_record_unreadable';
+    comStore([{ id: 'srv-a', label: 'Servidor A', sessions: [
+      sess('parada', 'srv-a', 'idle', { problema, last_reply: 'Pronto.' }),
+      sess('perguntando', 'srv-a', 'awaiting_input', { problema, question: 'Sigo?' }),
+    ] }]);
+    const t = montar();
+    await tick();
+    const linhas = [...t.el.querySelectorAll('.status-sub')].map((el) => el.textContent);
+    expect(linhas).toContain(textoProblema(problema));
+    expect(linhas).toContain('Sigo?');
+    expect(linhas).toHaveLength(2);
+    unmount(t.comp);
   });
 
   it('EXPANDIDA: navegador aberto e sem terminal aparecem junto ao nome', async () => {

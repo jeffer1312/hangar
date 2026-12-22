@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { syncProblem, type MemorySync } from './memorySync';
-import { claudeModelOf, claudeModelPatch, hasClaudeVersions, memoryCorrection, memorySettings, memorySemanticDescription, projectMemory } from './privateMemory';
+import { claudeModelOf, claudeModelPatch, hasClaudeVersions, memoryCorrection, memorySettings, memorySemanticDescription, memorySemanticFailing, memoryUnreadable, projectMemory } from './privateMemory';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
+import { errorText } from './errosApi';
 import * as m from './paraglide/messages';
 import { intlLocale } from './i18n';
 import { memoryActivity, memoryActivityLine, memoryDayText, memoryEvidenceText, memoryPlace, memoryPlaceName, memoryPlaces, memoryStats, memoryUsesText,
@@ -147,10 +148,37 @@ it('só envia o consentimento de busca explícita com texto e significado ativad
   }
 });
 
-it('indica texto local em falha transitória e orienta reautorização na suspensão', () => {
+it('indica texto local em falha transitória e diz que tenta sozinho na suspensão', () => {
   const status = {enabled:true, available:true, indexed:3, total:3, profile:'qwen', consent_id:'teste'};
   expect(memorySemanticDescription({...status, state:'unavailable'})).toBe(m.memory_beta_local());
   expect(memorySemanticDescription({...status, state:'suspended'})).toBe(m.memory_semantic_suspended());
+});
+
+it('nomeia os projetos com a busca pelo sentido falhando e a hora da nova tentativa', () => {
+  const failing = ['a', 'b', 'c', 'd', 'e'];
+  const overview = { state: 'ready' as const, indexed: 7, total: 9 };
+  expect(memorySemanticFailing(overview)).toBeNull();
+  expect(memorySemanticFailing({ ...overview, failing: failing.slice(0, 2) })).toBe(m.memory_semantic_failing({ projects: 'a, b' }));
+  expect(memorySemanticFailing({ ...overview, failing })).toBe(
+    m.memory_semantic_failing({ projects: m.memory_semantic_failing_more({ projects: 'a, b, c', n: 2 }) }));
+  vi.useFakeTimers({ now: new Date('2030-01-02T03:00:00Z') });
+  try {
+    const one = { ...overview, failing: failing.slice(0, 1) };
+    const time = new Date('2030-01-02T03:15:00Z').toLocaleTimeString(intlLocale(), { hour: '2-digit', minute: '2-digit' });
+    expect(memorySemanticFailing({ ...one, retry_at: '2030-01-02T03:15:00Z' })).toBe(m.memory_semantic_failing_at({ projects: 'a', time }));
+    expect(memorySemanticFailing({ ...one, retry_at: '2030-01-02T02:59:00Z' })).toBe(m.memory_semantic_failing({ projects: 'a' }));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('diz quais notas não puderam ser lidas, e nada em servidor antigo', () => {
+  const notes = ['notes/a', 'notes/b', 'notes/c', 'notes/d'].map((id) => ({ id, reason: 'no_header' }));
+  expect(memoryUnreadable(undefined)).toBeNull();
+  expect(memoryUnreadable([])).toBeNull();
+  expect(memoryUnreadable(notes.slice(0, 1))).toBe(m.memory_unreadable_one({ notes: 'notes/a' }));
+  expect(memoryUnreadable(notes.slice(0, 2))).toBe(m.memory_unreadable_many({ n: 2, notes: 'notes/a, notes/b' }));
+  expect(memoryUnreadable(notes)).toBe(m.memory_unreadable_many({ n: 4, notes: 'notes/a, notes/b, notes/c…' }));
 });
 
 it('pede o estado da sincronização só no projeto aberto pela busca', async () => {
@@ -251,6 +279,22 @@ it('a página do dono fala com as rotas por lugar, sem sessão e com os campos d
     expect(sent().body).toEqual({ place: `projeto:${'f'.repeat(64)}`, action: 'share', id: 'decisions/x', replace: false });
     expect(teamDraftExists(new Error('outro'))).toBe(false);
     expect(teamDraftExists(null)).toBe(false);
+  } finally {
+    fetch.mockRestore();
+    _resetApiEnvForTests();
+  }
+});
+
+it('a exportação recusada nomeia a nota na frase do app', async () => {
+  const server = { id: 'demo', baseUrl: 'https://memory.test', label: 'Teste', token: 'owner' };
+  _resetApiEnvForTests();
+  configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
+  const detail = { code: 'memory_note_unreadable', params: { note: 'notes/fila' }, msg: 'texto-do-servidor' };
+  const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ code: detail.code, detail }, { status: 409 }));
+  try {
+    const refused = await memoryPlace(server, 'pessoal').export().catch((e: unknown) => e);
+    expect(errorText(refused)).toBe(m.memory_note_unreadable({ note: 'notes/fila' }));
+    expect(errorText(refused)).toContain('notes/fila');
   } finally {
     fetch.mockRestore();
     _resetApiEnvForTests();

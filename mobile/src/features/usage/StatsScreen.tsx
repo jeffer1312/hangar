@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useIsFocused, useRouter } from 'expo-router';
 import { agruparPorPlugin, mergeUso, zeroUso, type Server, type UsoBucket, type UsoFiltros } from '@hangar/core';
-import { Sheet } from '../../ui/Sheet';
+import { ReportSheet } from './CostsVisuals';
 import { dollars } from './costs-model';
 import { Action, Bar, Card, Choice, Columns, Composition, Copy, Grid, number, Paged, percent, ReportControls, ReportFrame, ReportStatus, Search, useChartColors, useReportSelection } from './ReportUI';
 import { contextCategory, measure, toolsOf, usageTabs, type UsageTab } from './stats-model';
@@ -42,7 +42,7 @@ function UsageDetail({ servers, period, filters, selection, presenceAvailable, a
   const item = load.accepted ? report[tab].find((bucket) => bucket.key === selectedItem.key) ?? selectedItem : selectedItem;
   const colors = useChartColors();
   const metric = tab === 'by_plugin' ? m.uso_col_chamadas() : held ? m.uso_col_peso() : tab === 'by_agente' ? m.uso_col_tokens() : m.uso_col_ctx();
-  return <Sheet open onDismiss={close} sizes={['large']} scrollable><ScrollView contentContainerStyle={{ padding: SPACE[4], gap: SPACE[3] }}>
+  return <ScrollView contentContainerStyle={{ padding: SPACE[4], gap: SPACE[3] }}>
     <Copy title>{`${m.uso_foco()}: ${label}`}</Copy>
     {item.plugin && <Copy muted>{groupName(item.plugin)}</Copy>}
     <Card>
@@ -68,7 +68,7 @@ function UsageDetail({ servers, period, filters, selection, presenceAvailable, a
       {!report.by_day.length ? <Copy>{m.uso_detalhe_sem_serie()}</Copy> : <Columns label={m.uso_detalhe_por_dia()} days={[...report.by_day].sort((a, b) => a.key.localeCompare(b.key)).map((day) => ({ key: day.key, values: [tab === 'by_plugin' ? day.chamadas : held && !presenceAvailable ? null : measure(day, tab).value] }))} series={[{ key: tab, label: metric, color: colors[0] }]} />}
     </>}
     <Action label={m.native_close()} icon="X" onPress={close} />
-  </ScrollView></Sheet>;
+  </ScrollView>;
 }
 
 export function StatsScreen() {
@@ -172,7 +172,7 @@ export function StatsScreen() {
         {brief(m.uso_resp_ferramenta(), tools[0]?.key, tools[0] ? m.uso_resp_ferramenta_sub({ pct: number(tools[0].chamadas / toolCalls * 100), n: number(tools[0].chamadas) }) : undefined)}
       </Grid>
       <Card><Copy title>{m.uso_sec_por_plugin()}</Copy><Copy muted>{m.uso_legenda_peso()}</Copy><Copy muted>{m.uso_legenda_vezes()}</Copy><Copy muted>{m.uso_grupo_nota()}</Copy><Copy muted>{m.uso_ocupados_eq_nota()}</Copy>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}><Action label={m.uso_ordenar_por({ col: m.uso_col_peso() })} selected={groupSort === 'weight'} disabled={!presenceAvailable} onPress={() => setSkillSort('weight')} /><Action label={m.uso_ordenar_por({ col: m.uso_col_vezes() })} selected={groupSort === 'calls'} onPress={() => setSkillSort('calls')} /></View>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACE[2] }}><Action outline label={m.uso_ordenar_por({ col: m.uso_col_peso() })} selected={groupSort === 'weight'} disabled={!presenceAvailable} onPress={() => setSkillSort('weight')} /><Action outline label={m.uso_ordenar_por({ col: m.uso_col_vezes() })} selected={groupSort === 'calls'} onPress={() => setSkillSort('calls')} /></View>
         <Paged key={query} items={groups} render={(group) => {
           const open = openGroups ? openGroups.has(group.plugin) : group.plugin === groups[0]?.plugin;
           const items = [...group.itens].sort((a, b) => (groupSort === 'calls' ? b.vezes - a.vezes || b.peso - a.peso : b.peso - a.peso || b.vezes - a.vezes) || a.nome.localeCompare(b.nome));
@@ -195,9 +195,9 @@ export function StatsScreen() {
       {advanced && <>
         <Card><Copy title>{m.uso_graf_chamadas_dia()}</Copy><Copy muted>{m.uso_graf_chamadas_dia_nota()}</Copy><Columns label={m.uso_graf_chamadas_dia()} days={[...report.by_day].sort((a, b) => a.key.localeCompare(b.key)).map((item) => ({ key: item.key, values: [item.chamadas] }))} series={[{ key: 'calls', label: m.uso_col_chamadas(), color: colors[0] }]} /></Card>
         <Card><Copy title>{m.uso_graf_ctx()}</Copy><Copy muted>{m.uso_graf_ctx_nota()}</Copy><Copy>{`≈ ${number(contextTotal, 1)} ${m.uso_por_sessao()}`}</Copy><Composition label={m.uso_graf_ctx()} items={categoryTotals.map((item, index) => ({ ...item, color: colors[index] }))} />{categoryTotals.map((item, index) => <View key={item.label} style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2] }}><View style={{ width: 8, height: 8, backgroundColor: colors[index] }} /><View style={{ flex: 1 }}><Copy>{item.label}</Copy><Copy muted>{`≈ ${number(item.value, 1)} · ${percent(item.value, contextTotal)}`}</Copy></View></View>)}</Card>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}><View style={{ flexDirection: 'row' }}>{usageTabs.map((key) => <Action key={key} label={tabs[key]} selected={tab === key} onPress={() => setTab(key)} />)}</View></ScrollView>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}><View style={{ flexDirection: 'row', gap: SPACE[2] }}>{usageTabs.map((key) => <Action key={key} outline label={tabs[key]} selected={tab === key} onPress={() => setTab(key)} />)}</View></ScrollView>
         <View accessibilityLabel={tabs[tab]}><Card><Copy title>{tabs[tab]}</Copy>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{columns.map((column) => <Action key={column.key} label={m.uso_ordenar_por({ col: column.label })} selected={effectiveSort === column.key} disabled={!presenceAvailable && presenceTab && column.key === 'weight'} onPress={() => setSort(column.key)} />)}</View>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACE[2] }}>{columns.map((column) => <Action key={column.key} outline label={m.uso_ordenar_por({ col: column.label })} selected={effectiveSort === column.key} disabled={!presenceAvailable && presenceTab && column.key === 'weight'} onPress={() => setSort(column.key)} />)}</View>
           {tab === 'by_agente' && <Copy muted>{m.uso_sec_agentes_nota()}</Copy>}
           {tab === 'by_contexto' && <Copy muted>{m.uso_sec_contexto_nota()}</Copy>}
           {tab === 'by_imagem' && <Copy muted>{m.uso_sec_imagens_nota()}</Copy>}
@@ -205,6 +205,6 @@ export function StatsScreen() {
         </Card></View>
       </>}
     </>}
-    {focus !== null && <UsageDetail key={`${focus.tab}:${focus.item.key}`} servers={selected} period={period} filters={filters} selection={focus} presenceAvailable={presenceAvailable} active={active} close={() => setFocus(null)} />}
+    <ReportSheet open={focus !== null} onDismiss={() => setFocus(null)} sizes={['large']} scrollable>{focus !== null && <UsageDetail key={`${focus.tab}:${focus.item.key}`} servers={selected} period={period} filters={filters} selection={focus} presenceAvailable={presenceAvailable} active={active} close={() => setFocus(null)} />}</ReportSheet>
   </ReportFrame>;
 }

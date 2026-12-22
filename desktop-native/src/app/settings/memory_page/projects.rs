@@ -6,7 +6,7 @@ use super::super::memory_dream as mem;
 use super::super::page_kit::{Day, Look, day_label, money, parse_local, s2, seg, seg_option, svg_icon, thousands, toggle_scaled, toggle_tri};
 use super::detail::small;
 use super::notes::search_field;
-use super::parts::{dream_ready, panel, quiet, rich, ruled, stacked};
+use super::parts::{dream_ready, panel, quiet, rich, ruled, stacked, status_missing};
 use super::places::{home_short, shorten};
 use super::settings::ICON_CHEVRON;
 use chrono::Local;
@@ -73,8 +73,13 @@ impl Hangar {
             Ok(ready) => ready,
             Err(instead) => return div().child(instead),
         };
-        let notes = self.settings_ui.memory_page.explorer.places.ok().map(notes_by_project).unwrap_or_default();
         let busy = dream.read(cx).busy.clone();
+        let Some(status) = status else {
+            // "Projetos novos" é da configuração: segue valendo sem a lista.
+            let new_card = self.render_new_projects(&dream, &busy, window, cx);
+            return div().flex().flex_col().gap(px(14.)).child(new_card).child(status_missing(&dream, cx));
+        };
+        let notes = self.settings_ui.memory_page.explorer.places.ok().map(notes_by_project).unwrap_or_default();
         let search = dream.read(cx).search.clone();
         let query = search.read(cx).value().trim().to_lowercase();
         let ui = &self.settings_ui.memory_page.dream;

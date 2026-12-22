@@ -8,7 +8,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { hhmm } from '../assistant/model';
 import type { Dream } from '../dream/useDream';
 import { ClaudeModelSheet, claudeModelRows } from './ClaudeModel';
-import { DreamReady, useDreamFields } from './DreamFields';
+import { DreamReady, DreamStatusRow, useDreamFields } from './DreamFields';
 import { DreamHero } from './DreamHero';
 import { MemoryActivityBlock } from './MemoryActivityBlock';
 import { useMemory } from './MemoryModel';
@@ -37,10 +37,10 @@ export function MemoryDreamTab() {
   return (
     <MemoryTab>
       <DreamReady d={d}>{(config, status) => <>
-        <DreamHero d={d} status={status} config={config} onPick={() => router.navigate(MEMORY_ROUTES.projects as never)}
-          onChanges={(run) => router.push({ pathname: '/config/memoria-run', params: { run } } as never)} />
+        {status ? <DreamHero d={d} status={status} config={config} onPick={() => router.navigate(MEMORY_ROUTES.projects as never)}
+          onChanges={(run) => router.push({ pathname: '/config/memoria-run', params: { run } } as never)} /> : <DreamStatusRow d={d} />}
         <When d={d} config={config} status={status} runs={runs} stats={page.stats} />
-        <Suggestions d={d} status={status} />
+        {status ? <Suggestions d={d} status={status} /> : null}
       </>}</DreamReady>
       <MemoryActivityBlock activity={page.activity} onRetry={page.reloadData} />
     </MemoryTab>
@@ -48,7 +48,7 @@ export function MemoryDreamTab() {
 }
 
 function When({ d, config, status, runs, stats }: {
-  d: Dream; config: DreamConfig; status: DreamStatus; runs: DreamRunSummary[] | null; stats: Load<MemoryStats>;
+  d: Dream; config: DreamConfig; status: DreamStatus | null; runs: DreamRunSummary[] | null; stats: Load<MemoryStats>;
 }) {
   const machineSheet = useSheet<true>();
   const modelPicker = useSheet<'model' | 'effort'>();
@@ -78,14 +78,14 @@ function When({ d, config, status, runs, stats }: {
   return (
     <Section title={m.mobile_memory_dream_when()}>
       <Group plain>
-        <Row title={m.mobile_memory_dream_nightly()} description={lastText(runs, status)}
+        <Row title={m.mobile_memory_dream_nightly()} description={status ? lastText(runs, status) : undefined}
           right={<Switch value={config.enabled} label={m.mobile_memory_dream_nightly()} disabled={busy} onChange={(enabled) => void fields.put({ enabled })} />} />
         <Row title={m.dream_hour()} chevron disabled={busy} right={<Value text={config.hour} />} onPress={() => fields.show('hour')} />
         <Row title={m.dream_machine()} chevron disabled={busy} description={problems.length ? problems.join('\n') : m.mobile_memory_dream_machine_hint()}
           right={<Value text={config.machine ? d.labelOf(config.machine) : '—'} />} onPress={() => machineSheet.show(true)} />
         {claude ? claudeModelRows({ ...claude, busy, note: reviewer ? m.mobile_memory_dream_model_reserve({ name: reviewer }) : undefined }) : null}
         {/* Servidor sem memória privada ainda escreve o arquivo global de preferências pelo sonho. */}
-        {!status.private_memory ? <Row title={m.dream_user_memory()} description={m.dream_user_memory_hint()}
+        {status && !status.private_memory ? <Row title={m.dream_user_memory()} description={m.dream_user_memory_hint()}
           right={<Switch value={config.user_memory} label={m.dream_user_memory()} disabled={busy} onChange={(user_memory) => void fields.put({ user_memory })} />} /> : null}
       </Group>
       {week !== undefined ? <Foot>{week ? `${m.mobile_memory_stat_dreams()}: ${n(week.runs)} · ${m.mobile_memory_stat_dreams_detail({ n: n(week.notes_changed) })}`

@@ -97,9 +97,18 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
         st.startup.wait().await;
         loop {
             let wait = match next_wait(&st) {
-                Some(wait) => wait,
-                None => {
+                Ok(Some(wait)) => wait,
+                Ok(None) => {
                     WAKE.notified().await;
+                    continue;
+                }
+                // A leitura que falhou pode passar sozinha: esperar por uma mudança pararia o sonho de vez.
+                Err(code) => {
+                    st.diag.record_line(serde_json::json!({"evento": "dream.schedule_unreadable", "nivel": "aviso", "codigo": code}));
+                    tokio::select! {
+                        () = tokio::time::sleep(RETRY_AFTER_FAILURE) => {}
+                        () = WAKE.notified() => {}
+                    }
                     continue;
                 }
             };
@@ -121,10 +130,20 @@ pub fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
 
 const RETRY_AFTER_FAILURE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
+/// Antes do motivo da IA da Memória, que falhou antes do pagador do Sonho. Os apps separam por ela.
+pub(crate) const MEMORY_AI_MARK: &str = "memory_ai:";
+
 /// Só o código (`dream_xxx`) vai ao diário e ao estado: o detalhe pode trazer texto da conversa.
 /// A recusa da conferência é exceção: o motivo é nosso (arquivo, contagem) e sem ele não se sabe o que
-/// recusou.
+/// recusou. A que `after_memory_ai` montou passa inteira; a marca solta no texto de um erro não basta.
 pub(crate) fn code_of(error: &str) -> String {
+    if let Some((first, why)) = error.rsplit_once(MEMORY_AI_MARK)
+        && matches!(why, " provider" | " cut" | " refused")
+        && let Some(code) = first.strip_suffix(": ").or_else(|| first.strip_suffix("; "))
+        && code_of(code) == code
+    {
+        return error.to_owned();
+    }
     if error.starts_with("dream_rejected:") {
         return error.chars().take(240).collect();
     }
@@ -132,18 +151,20 @@ pub(crate) fn code_of(error: &str) -> String {
 }
 
 /// Quanto falta para o próximo sonho; `None` = esta máquina não sonha (desligado ou outra escolhida).
-fn next_wait(st: &AppState) -> Option<std::time::Duration> {
-    next_wait_at(st, Utc::now())
+/// O erro é o código do que não deu para ler agora.
+fn next_wait(st: &AppState) -> Result<Option<std::time::Duration>, String> {
+    let zone = iana_time_zone::get_timezone().ok().and_then(|z| z.parse().ok());
+    next_wait_at(st, Utc::now(), zone)
 }
 
-fn next_wait_at(st: &AppState, now: chrono::DateTime<Utc>) -> Option<std::time::Duration> {
-    let config = load_config(st).ok()?;
+fn next_wait_at(st: &AppState, now: chrono::DateTime<Utc>, zone: Option<chrono_tz::Tz>) -> Result<Option<std::time::Duration>, String> {
+    let config = load_config(st).map_err(|e| code_of(&e))?;
     if !config.enabled || config.machine != this_machine(st) {
-        return None;
+        return Ok(None);
     }
-    let Some(zone) = iana_time_zone::get_timezone().ok().and_then(|z| z.parse::<chrono_tz::Tz>().ok()) else {
+    let Some(zone) = zone else {
         st.diag.report("dream.no_timezone", "", "dream_no_timezone", "fuso da máquina ilegível; o sonho noturno não agenda");
-        return None;
+        return Err("dream_no_timezone".into());
     };
     let schedule = hangar_scheduled_tasks::Schedule::Weekly { time: config.hour.clone(), weekdays: (0..7).collect() };
     // Sem rodada anterior conta de agora: ligar o sonho espera o próximo horário, não sonha na hora.
@@ -155,6 +176,6 @@ fn next_wait_at(st: &AppState, now: chrono::DateTime<Utc>) -> Option<std::time::
         }
     }
     .unwrap_or(now);
-    let next = hangar_scheduled_tasks::next_run(&schedule, last, &zone).ok()??;
-    Some((next - now).to_std().unwrap_or_default())
+    let next = hangar_scheduled_tasks::next_run(&schedule, last, &zone).ok().flatten().ok_or("dream_no_next_run")?;
+    Ok(Some((next - now).to_std().unwrap_or_default()))
 }
