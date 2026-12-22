@@ -56,13 +56,6 @@ struct Receipt {
     refused: Option<usize>,
 }
 
-/// O recibo de um lote aplicado.
-pub(super) struct Received {
-    pub(super) ack: Envelope,
-    /// Algo do lote falhou por um motivo que costuma passar logo: o depósito deve guardá-lo.
-    pub(super) again: bool,
-}
-
 pub(super) fn ticket(envelope: &Envelope) -> Result<String, Error> {
     Ok(sha256_hex(&encode(envelope)?))
 }
@@ -84,7 +77,7 @@ pub(in crate::memory) async fn exchange(State(st): State<Arc<AppState>>, req: Re
         Err(response) => return response,
     };
     match receive(&st, input, None, Some(counts)).await {
-        Ok(received) => json_response(StatusCode::OK, serde_json::json!(received.ack)),
+        Ok(ack) => json_response(StatusCode::OK, serde_json::json!(ack)),
         Err(error) => failure(error),
     }
 }
@@ -157,7 +150,7 @@ pub(super) async fn receive(
     envelope: Envelope,
     expected: Option<&str>,
     counts: Option<bool>,
-) -> Result<Received, Error> {
+) -> Result<Envelope, Error> {
     if expected.is_some_and(|channel| channel != envelope.channel) {
         return Err(Error::Invalid);
     }
@@ -211,10 +204,7 @@ pub(super) async fn receive(
     }
     st.embeddings.changed();
     let receipt = Receipt { ticket, cursor: applied.cursor, refused };
-    Ok(Received {
-        ack: key.seal(&pair.local, pair.other()?, RECEIPT, &encode(&receipt)?)?,
-        again: applied.again,
-    })
+    key.seal(&pair.local, pair.other()?, RECEIPT, &encode(&receipt)?)
 }
 
 impl Link {

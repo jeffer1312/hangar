@@ -682,6 +682,13 @@ impl Store {
         git::commit_delete(&self.root, id, expected_revision, &indexes)
     }
 
+    /// Exclui o ID de uma nota que nunca entrou aqui, sem tocar no que ocupa o lugar dela. Sem isso, uma
+    /// nota criada depois com o mesmo ID ficaria só nesta máquina. Chamar com a trava.
+    pub(crate) fn mark_absent_deleted(&self, id: &str) -> Result<(), Error> {
+        private_directory(&self.root)?;
+        git::commit_absent_delete(&self.root, id)
+    }
+
     /// Busca até 100 notas vigentes. Sem termos, lista as fixadas primeiro.
     ///
     /// # Errors

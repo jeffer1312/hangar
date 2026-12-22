@@ -483,8 +483,8 @@ async fn pull(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
         return Err("relay");
     }
     let channel = link.channel().map_err(|_| "storage")?;
-    let received = match protocol::receive(st, data, Some(&channel), None).await {
-        Ok(received) => received,
+    let ack = match protocol::receive(st, data, Some(&channel), None).await {
+        Ok(ack) => ack,
         Err(error) => {
             let (scope, peer) = (link.local.scope(), link.local.peer());
             // `Disabled`: a memória ou o projeto foi desligado no meio da volta.
@@ -494,10 +494,6 @@ async fn pull(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
             return Err("apply");
         }
     };
-    // Sem o recibo, o depósito entrega o mesmo lote na próxima volta.
-    if received.again {
-        return Ok(false);
-    }
     mailbox(
         st,
         generation,
@@ -506,7 +502,7 @@ async fn pull(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
         false,
         Operation::Ack {
             ticket: id,
-            envelope: received.ack,
+            envelope: ack,
         },
     )
     .await
@@ -567,12 +563,9 @@ async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
         }
         if let Some(ack) = reply.envelope {
             let receipt = link.receipt(key, &first.ticket, ack)?;
-            let gap = receipt.0 != first.end;
+            // A posição menor é um pedido de repetição: a próxima volta já remonta a fila a partir dela.
             confirm(st, generation, link, receipt, first.ticket.clone()).await?;
             flush(st, generation, link, key).await?;
-            if gap {
-                return Err(Error::Conflict);
-            }
             return Ok(true);
         }
     }

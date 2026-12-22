@@ -272,7 +272,7 @@ pub fn refused(store: &Store, channels: Option<&[String]>) -> Result<Vec<Unreada
 }
 
 /// Aplica um lote já autenticado. Uma lacuna devolve a posição para reenvio, e a mudança recusada
-/// numa volta anterior também, quando vale tentar de novo.
+/// também: na primeira falha de disco e depois quando vale tentar de novo.
 /// O cursor só é confirmado após publicar os arquivos e invalidar os índices.
 ///
 /// # Errors
@@ -290,9 +290,6 @@ pub struct Applied {
     pub deleted: Vec<String>,
     /// Quantas notas deste canal esperam fora, recusadas.
     pub refused: usize,
-    /// Algo deste lote falhou por um motivo que costuma passar logo: quem o guarda deve entregá-lo
-    /// de novo em vez de confirmar.
-    pub again: bool,
 }
 
 /// Como [apply], com o que ficou de fora.
@@ -307,14 +304,19 @@ pub fn apply_reporting(store: &Store, channel: &str, batch: Batch) -> Result<App
         return Err(Error::Invalid);
     }
     let _guard = store.lock()?;
-    let span = batch.after.seq..batch.end.seq;
-    let (mut cursor, deleted) = take(store, channel, batch)?;
-    // Só depois do lote: recuar antes faria descartar o que acabou de chegar.
+    let (mut cursor, deleted, answered) = take(store, channel, batch)?;
     let mut journal = Journal::open(store)?;
-    let again = journal.passing(channel, &span);
-    if journal.retry(store, channel)? {
-        let back = journal.received(channel)?;
-        if back.seq < cursor.seq {
+    // O lote que não encaixou só devolve a posição gravada: pedir por cima prenderia um remetente que
+    // refez o histórico.
+    if let Some(answered) = answered {
+        if answered {
+            // Repetida a página pedida, o remetente volta para onde estava em vez de repetir as outras.
+            cursor = journal.received(channel)?;
+        }
+        // Um pedido novo só depois de um lote que não era repetição: as mudanças novas não esperam.
+        if let Some(back) = journal.ask(store, channel, !answered)?
+            && back.seq < cursor.seq
+        {
             cursor = back;
         }
     }
@@ -322,12 +324,12 @@ pub fn apply_reporting(store: &Store, channel: &str, batch: Batch) -> Result<App
         cursor,
         deleted,
         refused: journal.refused(channel),
-        again,
     })
 }
 
-/// A posição confirmada e os IDs excluídos; o lote que não encaixa só devolve a posição.
-fn take(store: &Store, channel: &str, batch: Batch) -> Result<(Cursor, Vec<String>), Error> {
+/// A posição confirmada, os IDs excluídos e se o lote repetiu a página pedida; `None` no lote que não
+/// encaixa, que só devolve a posição.
+fn take(store: &Store, channel: &str, batch: Batch) -> Result<(Cursor, Vec<String>, Option<bool>), Error> {
     let mut journal = Journal::open(store)?;
     let cursor = journal.received(channel)?;
     if batch
@@ -335,7 +337,7 @@ fn take(store: &Store, channel: &str, batch: Batch) -> Result<(Cursor, Vec<Strin
         .as_ref()
         .is_some_and(|old| *old != cursor || batch.after != Cursor::default())
     {
-        return Ok((cursor, Vec::new()));
+        return Ok((cursor, Vec::new(), None));
     }
     let start = batch.after.seq;
     let mut end = batch.after.clone();
@@ -347,10 +349,12 @@ fn take(store: &Store, channel: &str, batch: Batch) -> Result<(Cursor, Vec<Strin
     if end != batch.end {
         return Err(Error::Invalid);
     }
+    let fits = batch.replaces.is_some() || journal.matches_prefix(channel, &batch.after, &chain);
+    if !fits {
+        return Ok((cursor, Vec::new(), None));
+    }
+    let answered = journal.answered(store, channel, start, end.seq)?;
     if batch.replaces.is_none() {
-        if !journal.matches_prefix(channel, &batch.after, &chain) {
-            return Ok((cursor, Vec::new()));
-        }
         // Um backup pode reenviar o mesmo prefixo com texto que antes não era vigente.
         if end.seq <= cursor.seq {
             let mut deleted = Vec::new();
@@ -364,12 +368,12 @@ fn take(store: &Store, channel: &str, batch: Batch) -> Result<(Cursor, Vec<Strin
                 Journal::open(store)?.settle(store)?;
             }
             // Confirme só a página reaplicada. O próximo lote pode completar mais cabeçalhos.
-            return Ok((end, deleted));
+            return Ok((end, deleted, Some(answered)));
         }
     }
     let deleted = journal.accept(store, channel, start, start, chain, batch.frames)?;
     Journal::open(store)?.settle(store)?;
-    Ok((end, deleted))
+    Ok((end, deleted, Some(answered)))
 }
 
 fn portable(text: &str) -> String {

@@ -323,7 +323,7 @@ async fn receipt_cannot_be_replayed_for_another_deposit_or_a_new_pair() {
         .prepare(&a.st, a.generation(), a.key(), false)
         .await
         .unwrap();
-    let ack = protocol::receive(&b.st, data.clone(), None, None).await.unwrap().ack;
+    let ack = protocol::receive(&b.st, data.clone(), None, None).await.unwrap();
     let (next, _, _) = pair_before
         .prepare(&a.st, a.generation(), a.key(), false)
         .await
@@ -775,7 +775,7 @@ async fn only_through_the_depot_a_refused_note_is_asked_again_when_the_probe_is_
     a.tick().await.unwrap();
     assert_eq!(a.link().pending.len(), 1);
     b.tick().await.unwrap();
-    assert_eq!(a.tick().await, Err("gap"));
+    assert!(a.tick().await.unwrap(), "o recibo menor pede outra volta logo");
     a.tick().await.unwrap();
     b.tick().await.unwrap();
     assert_eq!(b.store().search("lacre", 1).unwrap()[0].id, id);
@@ -785,7 +785,7 @@ async fn only_through_the_depot_a_refused_note_is_asked_again_when_the_probe_is_
 }
 
 #[tokio::test]
-async fn a_batch_that_failed_for_a_passing_reason_stays_in_the_depot() {
+async fn a_passing_failure_in_the_depot_holds_back_nothing_that_came_after_it() {
     let a = Machine::new("desktop").await;
     let b = Machine::new("notebook").await;
     let relay = Machine::new("relay").await;
@@ -812,16 +812,24 @@ async fn a_batch_that_failed_for_a_passing_reason_stays_in_the_depot() {
     relay.command(json!({"op":"host","enabled":true})).await;
     hangar_memory::portable::undo(&a.store(), &first).unwrap();
     a.tick().await.unwrap();
-    let waiting = a.link().pending[0].ticket.clone();
-    b.tick().await.unwrap();
+    let later = a.save();
     a.tick().await.unwrap();
-    let link = a.link();
-    assert_eq!((&link.pending[0].ticket, link.confirmed.seq), (&waiting, 1), "sem recibo, o lote continua guardado");
+    assert_eq!(a.link().pending.len(), 2);
+    // A não volta a falar enquanto B recebe os dois lotes: o segundo não depende dela.
+    b.tick().await.unwrap();
+    b.tick().await.unwrap();
+    assert!(b.store().get(&later).is_ok());
+    assert_eq!(hangar_memory::replica::refused(&b.store(), None).unwrap()[0].reason, "io");
 
     fs::write(&version, good).unwrap();
+    assert!(a.tick().await.unwrap(), "o recibo menor pede outra volta logo");
+    let link = a.link();
+    assert_eq!((link.pending.len(), link.confirmed.seq), (0, 1));
+    a.tick().await.unwrap();
     b.tick().await.unwrap();
     a.tick().await.unwrap();
-    assert!(a.link().confirmed.seq > 1);
+    assert!(a.link().confirmed.seq >= 3);
+    assert!(hangar_memory::replica::refused(&b.store(), None).unwrap().is_empty());
     assert_eq!(b.store().get(&id).unwrap().evidence, Some(format!("Importação {other}")));
 }
 

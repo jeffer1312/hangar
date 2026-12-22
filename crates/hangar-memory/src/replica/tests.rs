@@ -19,8 +19,15 @@ fn settled(store: &Store) -> bool {
     !Journal::open(store).unwrap().conflicted()
 }
 
+/// Onde o remetente está: na posição que o último recibo devolveu a ele.
+fn confirmed(dest: &Store) -> Cursor {
+    let mut journal = Journal::open(dest).unwrap();
+    let asked = journal.ask(dest, CHANNEL, false).unwrap();
+    asked.unwrap_or_else(|| journal.received(CHANNEL).unwrap())
+}
+
 fn send(source: &Store, dest: &Store) -> Cursor {
-    let after = received(dest, CHANNEL).unwrap();
+    let after = confirmed(dest);
     let transfer = batch(source, &after, MAX_BYTES).unwrap();
     assert!(!transfer.more);
     apply(dest, CHANNEL, transfer).unwrap()
@@ -885,44 +892,173 @@ fn a_removal_that_cannot_be_applied_waits_alone_and_the_rest_enters() {
     assert_eq!(Journal::open(&b).unwrap().entries.len(), entries);
 }
 
-#[test]
-fn an_undo_that_fails_for_a_passing_reason_keeps_the_batch_waiting_for_a_while() {
-    for repaired in [true, false] {
+/// Em `b` falta desfazer a importação de `a`: a versão que sobraria não se lê no Git agora.
+struct FailingUndo {
+    _dir: tempfile::TempDir,
+    a: Store,
+    b: Store,
+    id: String,
+    kept: String,
+    version: std::path::PathBuf,
+    good: Vec<u8>,
+}
+
+impl FailingUndo {
+    fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let a = Store::new(&dir.path().join("a"));
         let b = Store::new(&dir.path().join("b"));
         let first = import_source(&a);
-        let other = import_source(&b);
+        let kept = import_source(&b);
         let id = b.current_notes().unwrap()[0].id.clone();
         let transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
         {
             let _guard = b.lock().unwrap();
             accept_locked(&b, transfer).unwrap();
         }
-        // Sem o Desfazer, resta a versão daqui, cujo texto o Git não devolve agora.
         let version = b.root.join(format!(".git/refs/hangar/notes/{id}/rev/1"));
         let good = std::fs::read(&version).unwrap();
         break_in_git(&b, &id, 1);
         crate::portable::undo(&a, &first).unwrap();
-        edit(&a, "fila", 0, "Entra junto");
-        let transfer = batch(&a, &received(&b, CHANNEL).unwrap(), MAX_BYTES).unwrap();
-        let applied = apply_reporting(&b, CHANNEL, transfer.clone()).unwrap();
-        assert!(applied.again, "{repaired}");
-        assert_eq!((applied.cursor, applied.refused), (transfer.end.clone(), 1));
+        status(&a).unwrap();
+        Self { _dir: dir, a, b, id, kept, version, good }
+    }
+
+    fn repair(&self) {
+        std::fs::write(&self.version, &self.good).unwrap();
+    }
+
+    fn undone(&self) -> bool {
+        let notes = self.b.current_notes().unwrap();
+        let note = notes.iter().find(|note| note.id == self.id);
+        refused(&self.b, None).unwrap().is_empty()
+            && note.is_some_and(|note| note.evidence == Some(format!("Importação {}", self.kept)))
+    }
+}
+
+#[test]
+fn a_passing_failure_is_asked_again_at_once_and_only_once() {
+    for repaired in [true, false] {
+        let case = FailingUndo::new();
+        let (a, b) = (&case.a, &case.b);
+        edit(a, "fila", 0, "Entra junto");
+        let transfer = batch(a, &confirmed(b), MAX_BYTES).unwrap();
+        let applied = apply_reporting(b, CHANNEL, transfer.clone()).unwrap();
+        assert_eq!((applied.cursor, applied.refused), (transfer.after.clone(), 1), "{repaired}");
         assert_eq!(b.get("fila").unwrap().body, "Entra junto");
 
         if repaired {
-            std::fs::write(&version, good).unwrap();
-            let applied = apply_reporting(&b, CHANNEL, transfer).unwrap();
-            assert_eq!((applied.again, applied.refused), (false, 0));
-            let notes = b.current_notes().unwrap();
-            let kept = notes.iter().find(|note| note.id == id).unwrap();
-            assert_eq!(kept.evidence, Some(format!("Importação {other}")));
-        } else {
-            // Falha que não passou em uma hora não segura mais os lotes seguintes.
-            rewrite_journal(&b, |journal| journal["held"][0]["since"] = serde_json::json!(0));
-            assert!(!apply_reporting(&b, CHANNEL, transfer).unwrap().again);
+            case.repair();
         }
+        assert_eq!(send(a, b), transfer.end, "{repaired}");
+        assert_eq!(case.undone(), repaired);
+        if !repaired {
+            // O prazo da falha de disco vale daqui em diante.
+            assert_eq!(send(a, b), transfer.end);
+            rewrite_journal(b, |journal| journal["held"][0]["at"] = serde_json::json!(0));
+            assert_eq!(send(a, b), transfer.after);
+            case.repair();
+            assert_eq!(send(a, b), transfer.end);
+            assert!(case.undone());
+        }
+    }
+}
+
+#[test]
+fn pages_after_a_failing_change_enter_without_waiting_for_it() {
+    const PAGE: usize = 100_000;
+    let case = FailingUndo::new();
+    let (a, b) = (&case.a, &case.b);
+    for id in ["p1", "p2", "p3"] {
+        edit(a, id, 0, &"A".repeat(64 * 1024));
+        status(a).unwrap();
+    }
+    let first = batch(a, &confirmed(b), PAGE).unwrap();
+    let second = batch(a, &first.end, PAGE).unwrap();
+    assert!(first.more && second.more);
+    assert_eq!(apply(b, CHANNEL, first.clone()).unwrap(), first.after);
+    // Já estava no depósito quando a primeira falhou: entra, e o pedido continua valendo.
+    assert_eq!(apply(b, CHANNEL, second.clone()).unwrap(), first.after);
+    assert!(b.get("p2").is_ok());
+    // Repetida só a página pedida, o remetente segue de onde estava.
+    assert_eq!(apply(b, CHANNEL, first.clone()).unwrap(), second.end);
+    let third = batch(a, &second.end, PAGE).unwrap();
+    assert!(!third.more);
+    assert_eq!(apply(b, CHANNEL, third.clone()).unwrap(), third.end);
+    assert!(b.get("p3").is_ok());
+
+    // Com o prazo vencido, a mudança nova entra antes de a recusada ser pedida.
+    rewrite_journal(b, |journal| journal["held"][0]["at"] = serde_json::json!(0));
+    edit(a, "p4", 0, "Nova");
+    let last = batch(a, &third.end, PAGE).unwrap();
+    assert_eq!(apply(b, CHANNEL, last.clone()).unwrap(), first.after);
+    assert_eq!(b.get("p4").unwrap().body, "Nova");
+    case.repair();
+    assert_eq!(apply(b, CHANNEL, first).unwrap(), last.end);
+    assert!(case.undone());
+}
+
+#[test]
+fn a_sender_that_lost_the_asked_position_is_not_held_back_by_the_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    let rebuilt = Store::new(&dir.path().join("rebuilt"));
+    edit(&a, "a", 0, "Primeira");
+    edit(&a, "b", 0, "Segunda");
+    let obstacle = b.root.join("b.md");
+    std::fs::create_dir_all(&obstacle).unwrap();
+    let end = send(&a, &b);
+    std::fs::remove_dir(&obstacle).unwrap();
+    let asked = send(&a, &b);
+    assert_eq!(asked.seq, 1);
+    edit(&rebuilt, "z", 0, "Outro histórico");
+    let transfer = batch(&rebuilt, &asked, MAX_BYTES).unwrap();
+    assert_eq!(apply(&b, CHANNEL, transfer).unwrap(), end);
+    let transfer = batch(&rebuilt, &end, MAX_BYTES).unwrap();
+    assert_eq!(apply(&b, CHANNEL, transfer.clone()).unwrap(), transfer.end);
+    assert_eq!(b.get("z").unwrap().body, "Outro histórico");
+    assert_eq!(send(&rebuilt, &b), transfer.end);
+}
+
+#[test]
+fn a_note_created_here_after_a_removal_that_never_had_it_is_not_left_only_here() {
+    for removal in ["delete", "undo"] {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Store::new(&dir.path().join("a"));
+        let b = Store::new(&dir.path().join("b"));
+        let import = import_source(&a);
+        let id = a.current_notes().unwrap()[0].id.clone();
+        let obstacle = b.root.join(format!("{id}.md"));
+        std::fs::create_dir_all(&obstacle).unwrap();
+        send(&a, &b);
+        if removal == "delete" {
+            a.delete(&id, 1).unwrap();
+        } else {
+            crate::portable::undo(&a, &import).unwrap();
+        }
+        send(&a, &b);
+        assert!(obstacle.is_dir(), "{removal}");
+        std::fs::remove_dir(&obstacle).unwrap();
+
+        let draft = || Draft {
+            id: Some(id.clone()),
+            title: "Rota".into(),
+            body: "Nova daqui".into(),
+            ..Draft::default()
+        };
+        if removal == "delete" {
+            // Como o de qualquer nota excluída, o ID não volta em nenhuma das duas.
+            for store in [&a, &b] {
+                assert!(store.is_deleted(&id).unwrap());
+                assert!(matches!(store.save(draft()), Err(Error::Conflict)));
+            }
+        } else {
+            b.save(draft()).unwrap();
+            send(&b, &a);
+            assert_eq!(a.get(&id).unwrap().body, "Nova daqui");
+        }
+        assert!(settled(&a) && settled(&b), "{removal}");
     }
 }
 

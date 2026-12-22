@@ -8531,16 +8531,21 @@ Continuam tudo ou nada: assinatura, canal, idade e versão do lote, corrente de 
 
 - **Mudança recusada por quem recebe** (texto que não confere, lugar ocupado, pasta ou atalho no lugar do
   arquivo ou da subpasta): entra só o cabeçalho e as outras do lote entram. Vale também para exclusão e
-  Desfazer: se a nota existe aqui, a remoção espera na mesma lista; se nunca entrou, só o diário a registra
-  e nenhum arquivo é tocado. O motivo fica em `held` no `replica.json` e em `places`, no campo `refused`,
+  Desfazer: se a nota existe aqui, a remoção espera na mesma lista; se nunca entrou, a remoção é registrada
+  sem tocar em nenhum arquivo. Na exclusão, o ID fica excluído também no Git daqui e não volta em nenhuma
+  máquina: criar com ele é recusado, e título igual ganha outro ID. No Desfazer, criar de novo com o mesmo ID
+  viaja como versão nova. O motivo fica em `held` no `replica.json` e em `places`, no campo `refused`,
   separado de `unreadable`, porque a nota pode abrir normal na versão de antes. A de um vínculo que não
   existe mais sai da lista.
 - **Id inválido:** o cabeçalho não entra no diário nem segue para uma terceira máquina, que na versão
   anterior recusaria o lote inteiro por causa dele.
-- **Nova tentativa:** depois de aplicar o lote recebido, o recibo do canal volta até antes da recusada
-  quando o arquivo local muda, o servidor reinicia ou passa uma hora, e o remetente reenvia dali. Falha de
-  disco (`io`) tenta de novo a cada minuto e, no depósito, o lote fica sem recibo por até uma hora para ser
-  entregue de novo. Quem só fala pelo depósito manda um lote vazio por hora, para o outro lado poder pedir.
+- **Nova tentativa:** todo lote aplicado é confirmado, também no depósito. O recibo devolvido leva a posição
+  de antes da recusada quando o arquivo local muda, o servidor reinicia ou passa uma hora; na falha de disco
+  (`io`), logo na primeira vez e depois a cada minuto, durante uma hora. O remetente repete a página dela e
+  volta para onde estava. O pedido fica marcado em `held` até essa página chegar, e o recibo gravado no
+  diário não recua: os lotes que já estavam no depósito continuam entrando mesmo com o remetente desligado.
+  Um pedido novo só sai depois de um lote que não era repetição, para a mudança nova não esperar por ele.
+  Quem só fala pelo depósito manda um lote vazio por hora, para o outro lado poder pedir.
 - **O remetente sabe quantas não entraram:** o recibo leva `refused`, só para quem chama a rota com
   `?refused=1`, porque o recibo da versão anterior recusa campo novo. A ligação com recusadas não aparece
   em dia.

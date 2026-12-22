@@ -49,7 +49,7 @@ pub(super) struct Held {
     pub(super) reason: String,
     hash: String,
     pub(super) channel: String,
-    /// Quantas mudanças do remetente vêm antes dela: é para onde o recibo volta.
+    /// Quantas mudanças do remetente vêm antes dela: é dali que ele repete.
     seq: u64,
     stamp: Option<String>,
     at: i64,
@@ -57,6 +57,9 @@ pub(super) struct Held {
     #[serde(default)]
     since: i64,
     run: String,
+    /// Pedida de novo e ainda não repetida: o pedido se repete em cada recibo até o trecho dela chegar.
+    #[serde(default)]
+    asked: bool,
 }
 
 impl Held {
@@ -237,6 +240,7 @@ impl Journal {
                 at: 0,
                 since: 0,
                 run: String::new(),
+                asked: false,
             })
             .collect();
         if !found.is_empty() {
@@ -251,37 +255,73 @@ impl Journal {
         unread
     }
 
-    /// Volta o recibo deste canal até antes da mudança recusada quando vale tentar de novo: o
-    /// arquivo daqui mudou, o servidor reiniciou ou o prazo venceu. O remetente reenvia dali.
-    /// `true` quando o recibo voltou.
-    pub(super) fn retry(&mut self, store: &Store, channel: &str) -> Result<bool, Error> {
-        if self.held.is_empty() {
-            return Ok(false);
-        }
-        let known = self.known();
-        let released = self.release(&known)?;
-        let now = Utc::now().timestamp();
-        let mut back: Option<u64> = None;
-        for held in self.held.iter_mut().filter(|held| held.channel == channel) {
-            let stamp = held_stamp(store, &held.id);
-            if !held.due(now, stamp.as_ref()) {
-                continue;
+    /// Dá por atendidos os pedidos deste trecho do remetente, venha ou não o texto; `true` quando o
+    /// trecho começa na posição pedida.
+    pub(super) fn answered(
+        &mut self,
+        store: &Store,
+        channel: &str,
+        start: u64,
+        end: u64,
+    ) -> Result<bool, Error> {
+        let mut first: Option<u64> = None;
+        let mut changed = false;
+        for held in self.held.iter_mut().filter(|held| held.asked && held.channel == channel) {
+            first = Some(first.map_or(held.seq, |seq| seq.min(held.seq)));
+            if held.seq == start || (start..end).contains(&held.seq) {
+                held.asked = false;
+                changed = true;
             }
-            held.stamp = stamp;
-            held.at = now;
-            held.run.clone_from(&RUN);
-            back = Some(back.map_or(held.seq, |seq| seq.min(held.seq)));
         }
-        if let Some(seq) = back
-            && let Some(receipt) = self.receipts.get_mut(channel)
-        {
-            receipt.truncate(usize::try_from(seq).map_err(|_| Error::Unavailable)?);
-        }
-        if back.is_some() || released {
-            // Gravado antes da resposta: a tentativa seguinte só vale com outra mudança ou outro prazo.
+        if changed {
             atomic_write(&file(store, JOURNAL)?, &encode(self)?)?;
         }
-        Ok(back.is_some())
+        Ok(first == Some(start))
+    }
+
+    /// Até onde o remetente deve voltar para repetir o que esta máquina recusou. O recibo gravado não
+    /// recua: o que ele já mandou depois dali continua entrando. Com `due`, pede também o que já vale
+    /// tentar: o arquivo daqui mudou, o servidor reiniciou ou o prazo venceu.
+    pub(super) fn ask(&mut self, store: &Store, channel: &str, due: bool) -> Result<Option<Cursor>, Error> {
+        if self.held.is_empty() {
+            return Ok(None);
+        }
+        let known = self.known();
+        let mut changed = self.release(&known)?;
+        let now = Utc::now().timestamp();
+        let receipt = self.receipts.get(channel).map_or(&[][..], Vec::as_slice);
+        let mut back: Option<usize> = None;
+        for held in self.held.iter_mut().filter(|held| held.channel == channel) {
+            if due && !held.asked {
+                let stamp = held_stamp(store, &held.id);
+                if held.due(now, stamp.as_ref()) {
+                    held.stamp = stamp;
+                    held.at = now;
+                    held.run.clone_from(&RUN);
+                    held.asked = true;
+                    changed = true;
+                }
+            }
+            if !held.asked {
+                continue;
+            }
+            match usize::try_from(held.seq).ok().filter(|seq| *seq < receipt.len()) {
+                Some(seq) => back = Some(back.map_or(seq, |other| other.min(seq))),
+                // O remetente refez o histórico e não tem mais essa posição.
+                None => {
+                    held.asked = false;
+                    changed = true;
+                }
+            }
+        }
+        let back = back.map(|seq| Cursor {
+            seq: seq as u64,
+            hash: seq.checked_sub(1).map(|last| receipt[last].clone()).unwrap_or_default(),
+        });
+        if changed {
+            atomic_write(&file(store, JOURNAL)?, &encode(self)?)?;
+        }
+        Ok(back)
     }
 
     /// Quantas notas deste canal esperam fora.
@@ -292,14 +332,6 @@ impl Journal {
             .map(|held| &held.id)
             .collect::<BTreeSet<_>>()
             .len()
-    }
-
-    /// Se alguma mudança deste trecho do remetente falhou por um motivo que costuma passar logo.
-    pub(super) fn passing(&self, channel: &str, span: &std::ops::Range<u64>) -> bool {
-        let now = Utc::now().timestamp();
-        self.held
-            .iter()
-            .any(|held| held.channel == channel && span.contains(&held.seq) && held.passing(now))
     }
 
     fn known(&self) -> HashMap<String, usize> {
@@ -469,8 +501,10 @@ impl Journal {
             .held
             .iter()
             .position(|held| held.channel == channel && held.hash == hash)
-            .map(|index| self.held.remove(index))
-            .filter(|old| old.reason == reason);
+            .map(|index| self.held.remove(index));
+        // Só na primeira falha: a repetição que falha de novo espera o prazo.
+        let asked = old.is_none() && reason == "io";
+        let old = old.filter(|old| old.reason == reason);
         if old.is_none() {
             // O id recusado pode ser qualquer texto: não vai ao diário.
             tracing::warn!(
@@ -492,6 +526,7 @@ impl Journal {
             at: now,
             since: old.map_or(now, |old| old.since),
             run: RUN.clone(),
+            asked,
         });
     }
 
@@ -550,6 +585,7 @@ impl Journal {
         let mut known = self.known();
         let mut changed = false;
         let mut pending = Vec::new();
+        let mut absent_deleted = Vec::new();
         for (seq, frame) in (first..).zip(frames) {
             let hash = digest(&frame.header)?;
             let Frame { header, content } = frame;
@@ -609,9 +645,10 @@ impl Journal {
                 }
                 _ => store.obstacle(id)?,
             };
-            // A nota que nunca entrou aqui não tem arquivo a apagar: basta o diário saber da remoção.
+            // A nota que nunca entrou aqui não tem arquivo a apagar: basta registrar a remoção. Sem
+            // conseguir ler o lugar dela, pode haver ali um texto daqui, e a remoção espera.
             let absent = removal
-                && refused.is_some()
+                && refused.is_some_and(|reason| reason != "io")
                 && state.revision == 0
                 && store::revisions(store, id)?.is_empty();
             if absent {
@@ -645,6 +682,9 @@ impl Journal {
                     let mut unused = Vec::new();
                     let target = if absent { &mut unused } else { &mut pending };
                     state.merge(&header, &hash, content, target)?;
+                    if absent && state.deleted {
+                        absent_deleted.push(id.clone());
+                    }
                     if !state.undone {
                         self.unread.remove(id);
                     }
@@ -685,6 +725,13 @@ impl Journal {
                 _ => None,
             })
             .collect();
+        if !absent_deleted.is_empty() {
+            // Antes do diário: na queda entre os dois, a abertura seguinte lê a exclusão no Git.
+            dirty(store)?;
+            for id in &absent_deleted {
+                store.mark_absent_deleted(id)?;
+            }
+        }
         self.commit(store, pending)?;
         Ok(deleted)
     }
