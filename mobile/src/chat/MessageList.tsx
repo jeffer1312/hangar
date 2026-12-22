@@ -16,6 +16,8 @@ import { PreviewBubble } from './PreviewBubble';
 import { ToolGroup } from './tools/ToolGroup';
 import { ToolCard } from './tools/ToolCard';
 import { AgentesRodando, PensamentoVivo, SubagentsBar, WorkingLine } from './LiveWork';
+import { workActivity } from './liveWork';
+import { PauseOffScreen, ScrollWatch, useScrollWatch } from '../ui/onScreen';
 import type { AgentSubagents } from '../features/activity/useAgentSubagents';
 import { internalReplyFilter, placeVisualRows, projectConversation, type ConversationProjection, type ListRow } from './conversationProjection';
 import { conversationInset } from './conversationColumn';
@@ -498,6 +500,7 @@ export function MessageList({
   // "Ir pro fim" (como o web): aparece com mais de uma tela entre o que se vê e o fim. Mensagem que
   // chega nesse meio-tempo muda o botão pra aviso, senão a conversa anda sem a pessoa saber.
   const [longeDoFim, setLongeDoFim] = useState(false);
+  const scrollWatch = useScrollWatch();
   const vistoAte = useRef(filteredEvents.length);
   useEffect(() => {
     if (!longeDoFim) vistoAte.current = filteredEvents.length;
@@ -543,7 +546,8 @@ export function MessageList({
   const onListScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (coasting.current) armCoastingStall();
     onScroll(e);
-  }, [onScroll, armCoastingStall]);
+    scrollWatch.onScroll();
+  }, [onScroll, armCoastingStall, scrollWatch.onScroll]);
   const onScrollBeginDrag = useCallback(() => {
     clearTimeout(releaseTimer.current);
     coasting.current = false;
@@ -630,6 +634,7 @@ export function MessageList({
   return (
     <GalleryContext.Provider value={jumpRoute ? openGallery : null}>
     <RowLiveContext.Provider value={rowLive}>
+    <ScrollWatch.Provider value={scrollWatch.value}>
     <View style={styles.area} onLayout={(e) => setBoxWidth(e.nativeEvent.layout.width)}>
     {/* Leitura Folha: a folha atrás da conversa; a Solidez da folha diz quanto ela tapa o fundo. */}
     {folha !== null && elevado ? (
@@ -693,10 +698,11 @@ export function MessageList({
             <HtmlPageCard key={`live-${p.page.id}`} page={p.page} sessionName={sessionName ?? ''} serverId={serverId} />
           ))}
           {/* Mesma ordem do fim da conversa na PWA: o trabalho em voo, depois o que a pessoa mandou. */}
-          {pensamento ? <PensamentoVivo texto={pensamento} /> : null}
+          {pensamento ? <PauseOffScreen><PensamentoVivo texto={pensamento} /></PauseOffScreen> : null}
           {ferramentaEv ? <ToolCard use={ferramentaEv} result={null} onPress={abrirDetalhe} look={look} onExpand={preserveExpansion ? pauseForToolGroup : undefined} escrevendo /> : null}
           {visiblePreview ? <PreviewBubble text={visiblePreview} md={previewMd} full={previewFull} streaming={working} /> : null}
-          {working && !pensamento && !ferramenta ? <WorkingLine label={stateEvent?.label} since={desde} /> : null}
+          {working && !pensamento && !ferramenta ? <PauseOffScreen><SessionWorkingLine serverId={serverId} sessionName={sessionName}
+            writing={!!visiblePreview} label={stateEvent?.label} since={desde} /></PauseOffScreen> : null}
           {subagents ? <SubagentsBar count={subagents.count} since={subagents.since} working={working} onPress={onAbrirAgentes} /> : null}
           {/* Rótulo passageiro do servidor (some sozinho em segundos): não é mensagem da conversa. */}
           {!working && stateEvent?.turn_note ? <Text style={styles.turnNote}>{stateEvent.turn_note}</Text> : null}
@@ -748,9 +754,19 @@ export function MessageList({
       <ConversationGallery ref={gallery} events={events} serverId={serverId} sessionName={sessionName} onShowInChat={goToEvent} />
     ) : null}
     </View>
+    </ScrollWatch.Provider>
     </RowLiveContext.Provider>
     </GalleryContext.Provider>
   );
+}
+
+/** A linha de trabalho com a ferramenta em uso, que vem da lista de sessões: assinada aqui, a troca de ferramenta
+ *  redesenha só a linha. */
+function SessionWorkingLine({ serverId, sessionName, writing, label, since }: {
+  serverId?: string; sessionName?: string; writing: boolean; label?: string | null; since: number | null;
+}) {
+  const tool = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === sessionName)?.current_tool?.family ?? null);
+  return <WorkingLine label={label} since={since} activity={workActivity(tool, writing)} />;
 }
 
 /** O eco de um envio no fim da conversa: é nele que a cópia que saiu do campo pousa. */

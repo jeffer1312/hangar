@@ -26,6 +26,7 @@ mod browser;
 mod remote_browser;
 mod accounts;
 pub(crate) mod chrome;
+pub(crate) mod working_orb;
 mod computer;
 mod whatsapp;
 mod controls;
@@ -7290,26 +7291,25 @@ impl Hangar {
         let since = if sending { None } else { self.turn_start() };
         let tokens = if sending { None } else { working_tokens(self.chat.state.label.as_deref()).map(SharedString::from) };
         // Sem recuo: a marca começa na borda da coluna, alinhada com o texto das mensagens.
-        // As marcas animadas são pintadas pela área da conversa, por baixo da prévia da aba: lá a marca fica parada.
+        // O que anima é pintado pela área da conversa, por baixo da prévia da aba: lá fica parado.
         let preview = self.in_tab_preview;
-        let mark = if preview { div().size(px(14.)).flex_shrink_0().flex().items_center().justify_center()
-                .child(div().size(px(7.)).rounded_full().bg(theme::accent())).into_any_element() }
-            else { self.working_mark_slot(panes::Area::Conversation, "working-line", 14., theme::accent()) };
+        let thinking = !self.chat.live_thinking.trim().is_empty();
+        // Enviando ainda não há ferramenta: a da lista é do turno anterior.
+        let activity = if sending { working_orb::OrbActivity::Think } else {
+            working_orb::OrbActivity::of(self.selected.as_ref().and_then(|s| s.current_tool.as_ref()).map(|tool| tool.family),
+                thinking, !self.visible_preview.text.is_empty())
+        };
         // Conversa nova: o que acontece agora vem primeiro (com o status vivo do terminal quando houver, ex. `Reading file…`,
         // ou "Trabalhando"/"Pensando"), em texto cinza com onda de destaque; o verbo completo fica na dica.
         let beta = appearance::conversation_beta() && !sending;
         let live_label = (!sending).then(|| live_activity_label(self.chat.state.label.as_deref())).flatten();
         let row = if beta {
-            let act = live_label.unwrap_or_else(|| if self.chat.live_thinking.is_empty() { tr("beta_working") } else { tr("beta_thinking") });
-            let mark = if preview { mark } else { self.working_mark_slot(panes::Area::Conversation, "working-line", 16., theme::accent()) };
+            let act = live_label.unwrap_or_else(|| if thinking { tr("beta_thinking") } else { tr("beta_working") });
             let tokens = tokens.map(|t| SharedString::from(turn_tokens_text(&t)));
-            let act_el = if preview {
-                div().min_w_0().truncate().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(act).into_any_element()
-            } else {
-                self.accent_shimmer_slot(panes::Area::Conversation, "working-beta-shimmer", act, 14.5, FontWeight::SEMIBOLD)
-            };
-            let row = working_line_box().border_t_1().border_color(theme::border()).gap(px(10.)).child(mark)
-                .child(div().id("working-beta").flex_none().min_w_0().max_w(px(320.))
+            let act_el = self.orb_label_slot(panes::Area::Conversation, "working-orb", activity, act,
+                working_orb::OrbLabelStyle { gap: 10., size: 14.5, weight: FontWeight::SEMIBOLD });
+            let row = working_line_box().border_t_1().border_color(theme::border()).gap(px(10.))
+                .child(div().id("working-beta").flex_none().min_w_0().max_w(px(350.))
                     .child(act_el).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(verb.clone()).build(window, cx)));
             // O tempo e os tokens no mesmo lugar pintado fora da conversa: o tempo cresce sem invadir os tokens.
             match since.filter(|_| !preview) {
@@ -7318,18 +7318,8 @@ impl Hangar {
                 None => row.when_some(tokens, |el, text| el.child(div().min_w_0().truncate().text_size(px(12.5)).text_color(theme::faint()).child(text))),
             }
         } else {
-            let line = if preview || sending {
-                working_line(mark, verb)
-            } else {
-                working_line_box().child(mark).child(self.accent_shimmer_slot(
-                    panes::Area::Conversation,
-                    "working-verb-shimmer",
-                    verb,
-                    12.,
-                    FontWeight::NORMAL,
-                ))
-            };
-            line.map(|el| match since.filter(|_| !preview) {
+            working_line_box().child(self.orb_label_slot(panes::Area::Conversation, "working-orb", activity, verb,
+                working_orb::OrbLabelStyle { gap: 8., size: 12., weight: FontWeight::NORMAL })).map(|el| match since.filter(|_| !preview) {
                 Some(since) => el.child(self.elapsed_slot(panes::Area::Conversation, "working-elapsed", since, tokens)),
                 // Sem começo conhecido não há segundos, mas os tokens do terminal valem sozinhos.
                 None => el.when_some(tokens, |el, tokens| el.child(div().min_w_0().truncate().pt(px(1.)).text_size(px(11.)).text_color(theme::faint()).child(tokens))),

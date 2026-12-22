@@ -523,18 +523,22 @@ where LiveLabel<K>: Render {
     view.cached(StyleRefinement::default().size_full())
 }
 
+/// Cor por letra, de `base` a `lit`: `amount` recebe a posição estimada da letra no texto (0 a 1), sem medir glifo.
+pub(super) fn lit_letters(text: &str, base: Hsla, lit: Hsla, amount: impl Fn(f32) -> f32) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let chars = text.chars().count().max(1) as f32;
+    text.char_indices().enumerate().filter_map(|(n, (at, ch))| {
+        let amount = amount((n as f32 + 0.5) / chars);
+        (amount > 0.).then(|| (at..at + ch.len_utf8(), HighlightStyle { color: Some(base.blend(lit.alpha(amount))), ..Default::default() }))
+    }).collect()
+}
+
 impl Render for LiveLabel<Shimmer> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let base = theme::muted();
         let lit = if self.style.accent { theme::accent_text() } else { theme::text() };
-        let chars = self.text.chars().count().max(1) as f32;
-        // Cor por letra pela posição no título: sem medir glifo, e a faixa anda por fração da largura.
-        let highlights: Vec<_> = if cx.reduce_motion() { Vec::new() } else {
+        let highlights = if cx.reduce_motion() { Vec::new() } else {
             let phase = (self.born.elapsed().as_secs_f32() / crate::motion::TOOL_SHIMMER.as_secs_f32()).fract();
-            self.text.char_indices().enumerate().filter_map(|(n, (at, ch))| {
-                let amount = crate::motion::shimmer_amount((n as f32 + 0.5) / chars, phase);
-                (amount > 0.).then(|| (at..at + ch.len_utf8(), HighlightStyle { color: Some(base.blend(lit.alpha(amount))), ..Default::default() }))
-            }).collect()
+            lit_letters(&self.text, base, lit, |x| crate::motion::shimmer_amount(x, phase))
         };
         let visible = self.visible.clone();
         div().size_full().min_w_0().flex().items_center().text_size(px(self.style.size)).font_weight(self.style.weight).text_color(base)

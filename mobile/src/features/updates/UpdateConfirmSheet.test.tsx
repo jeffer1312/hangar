@@ -47,6 +47,7 @@ vi.mock('./AgentNumberAnimation', () => ({ AgentNumberAnimation: () => null, Age
 vi.mock('./RenameSuggestionAnimation', () => ({ RenameSuggestionAnimation: () => null }));
 vi.mock('./CodexActivityAnimation', () => ({ CodexActivityAnimation: () => null }));
 vi.mock('./CompactIdleAnimation', () => ({ CompactIdleAnimation: () => null }));
+vi.mock('./WorkingOrbAnimation', () => ({ WorkingOrbAnimation: () => null }));
 vi.mock('./AutoReportAnimation', () => ({ AutoReportAnimation: () => null }));
 vi.mock('./HideFromListAnimation', () => ({ HideFromListAnimation: () => null }));
 vi.mock('./SleepHiddenAnimation', () => ({ SleepHiddenAnimation: () => null }));
@@ -88,8 +89,6 @@ vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.React
 // A prévia toca no expo-video, módulo nativo; aqui só importa onde ela aparece.
 vi.mock('./NewsVideo', () => ({
   NewsVideo: ({ title }: { title: string }) => React.createElement('figure', { 'data-news-video': title }),
-  ScrollWatch: React.createContext(null),
-  useScrollWatch: () => ({ value: null, onScroll: () => {} }),
 }));
 import { UpdateConfirmSheet } from './UpdateConfirmSheet';
 import { createMachineChecks, type ConfirmRequest } from './pending';
