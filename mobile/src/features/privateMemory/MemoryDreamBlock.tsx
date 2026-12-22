@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 import {
-  dismissDreamSuggestion, intlLocale, memoryDayText, parseDreamCap, putDreamConfig,
+  dismissDreamSuggestion, hasClaudeVersions, intlLocale, memoryDayText, parseDreamCap, putDreamConfig,
   startDream, validDreamHour, type DreamConfigPatch, type DreamRunSummary,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -14,6 +14,7 @@ import { ApiKeyPickerRow } from '../apiKeys/ApiKeyPickerRow';
 import { ProgressCard } from '../dream/ProgressCard';
 import type { useDream } from '../dream/useDream';
 import { DreamProjectsBlock } from './DreamProjectsBlock';
+import { ClaudeModelSheet, claudeModelRows } from './ClaudeModel';
 import { ChoiceSheet, InputSheet, useSheet } from './MemorySheets';
 import { Foot, Group, Row, Section, StateRow, Switch, Value } from './pageParts';
 import { capFillPercent, usd } from './memoryPageModel';
@@ -28,6 +29,7 @@ export function MemoryDreamBlock({ d, runs }: { d: Dream; runs: DreamRunSummary[
   const router = useRouter();
   const p = usePalette();
   const machineSheet = useSheet<true>();
+  const modelPicker = useSheet<'model' | 'effort'>();
   const fieldSheet = useSheet<Field>();
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [dreamBound, setDreamBound] = useState(false);
@@ -66,11 +68,11 @@ export function MemoryDreamBlock({ d, runs }: { d: Dream; runs: DreamRunSummary[
   };
 
   const last = runs?.[0];
-  const lastText = last
+  const dreaming = status.projects.filter((x) => x.enabled).length;
+  const lastText = config.enabled && status.projects.length && !dreaming ? m.mobile_memory_dream_no_project() : last
     ? m.mobile_memory_dream_last({ when: whenText(last.at),
       projects: last.projects === 1 ? m.mobile_memory_projects_one() : m.mobile_memory_projects_many({ n: last.projects }) })
     : status.last_round_at ? m.mobile_memory_dream_last_short({ when: whenText(Date.parse(status.last_round_at) / 1000) }) : m.mobile_memory_dream_never();
-  const dreaming = status.projects.filter((x) => x.enabled).length;
   const problems = [...unconfirmed, ...servers.filter((s) => d.failures[s.id]).map((s) => `${s.label}: ${d.failures[s.id]}`)];
   const spent = status.month.key_usd;
   const cap = config.month_cap_usd;
@@ -81,6 +83,12 @@ export function MemoryDreamBlock({ d, runs }: { d: Dream; runs: DreamRunSummary[
     hour: config.hour, project_cap_usd: String(config.project_cap_usd), month_cap_usd: cap === null ? '' : String(cap), api_key: '',
   };
   const field = fieldSheet.value;
+  const claude = hasClaudeVersions(config.models) && config.model ? {
+    options: config.models, model: config.model, effort: config.effort, picker: modelPicker,
+    modelTitle: m.mobile_memory_dream_model(), effortTitle: m.mobile_memory_dream_effort(),
+  } : null;
+  const reviewer = config.first_writer === 'openrouter' ? m.mobile_memory_writer_openrouter()
+    : config.first_writer === 'codex' ? m.mobile_memory_writer_codex() : config.first_writer === 'api' ? m.mobile_memory_dream_own_api() : null;
 
   return (
     <Section title={title}>
@@ -93,6 +101,7 @@ export function MemoryDreamBlock({ d, runs }: { d: Dream; runs: DreamRunSummary[
         <Row title={m.dream_hour()} chevron disabled={busy} right={<Value text={config.hour} />} onPress={() => fieldSheet.show('hour')} />
         <Row title={m.dream_machine()} chevron disabled={busy} description={problems.length ? problems.join('\n') : m.mobile_memory_dream_machine_hint()}
           right={<Value text={config.machine ? d.labelOf(config.machine) : '—'} />} onPress={() => machineSheet.show(true)} />
+        {claude ? claudeModelRows({ ...claude, busy, note: reviewer ? m.mobile_memory_dream_model_reserve({ name: reviewer }) : undefined }) : null}
       </Group>
       <Group style={styles.gap}>
         <Row icon="CircleDollarSign" accent title={m.mobile_memory_stat_month()}
@@ -138,6 +147,7 @@ export function MemoryDreamBlock({ d, runs }: { d: Dream; runs: DreamRunSummary[
         options={servers.map((s) => ({ id: s.id, title: s.label, disabled: !configs[s.id],
           selected: !!config.machine && configs[s.id]?.this_machine === config.machine }))}
         onPick={chooseMachine} /> : null}
+      {claude ? <ClaudeModelSheet {...claude} defaultModel="sonnet" onChange={(patch) => void put(patch)} /> : null}
       {field ? <InputSheet open={fieldSheet.open} onClose={fieldSheet.close} onGone={fieldSheet.gone} title={fieldTitle[field]}
         hint={field === 'month_cap_usd' ? m.dream_month_cap_hint() : field === 'api_key' ? m.dream_key_hint() : undefined}
         value={fieldValue[field]} placeholder={field === 'api_key' ? config.api_key || undefined : field === 'hour' ? '01:00' : undefined}

@@ -3,11 +3,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use hangar_core::fs::{atomic_write, lock_file, read_replaced};
+use hangar_dream::config::EFFORTS;
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
 
 const PENDING_RESET: &str = "sync-reset.pending";
+const EFFORT_FILE: &str = "summary-effort.json";
 
 #[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -45,6 +47,14 @@ pub struct SemanticGrant {
     pub nonce: String,
 }
 
+// Fora do arquivo principal pelo mesmo motivo do `SemanticSettings`: a versão anterior recusaria o campo novo.
+#[derive(Deserialize, Serialize)]
+struct EffortSettings {
+    /// O esforço vale para quem anotava quando foi escolhido.
+    summary: SummaryMode,
+    effort: String,
+}
+
 // A versão anterior recusa campos desconhecidos no arquivo principal. A concessão antiga por
 // projeto, que arquivos antigos ainda trazem, é lida e ignorada: a escolha única das
 // Configurações a substitui.
@@ -67,6 +77,9 @@ pub struct Settings {
     pub semantic_all: Option<SemanticGrant>,
     #[serde(skip)]
     pub semantic_revision: u64,
+    /// Esforço de quem anota pelo Claude; `None` = o padrão do modelo.
+    #[serde(skip)]
+    pub summary_effort: Option<String>,
     pub enabled: bool,
     #[serde(default)]
     pub summary: SummaryMode,
@@ -164,6 +177,7 @@ pub fn read(hangar_dir: &Path) -> Result<Settings, Error> {
                 state.semantic_all = semantic.all;
                 state.semantic_revision = semantic.revision;
             }
+            state.summary_effort = read_effort(&root, &state.summary);
             Ok(state)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Settings::default()),
@@ -182,6 +196,38 @@ fn read_semantic(root: &Path, generation: u64) -> Option<SemanticSettings> {
         return None;
     }
     Some(state)
+}
+
+// Arquivo opcional: ilegível, vale o esforço padrão do modelo.
+fn read_effort(root: &Path, summary: &SummaryMode) -> Option<String> {
+    let saved: EffortSettings =
+        serde_json::from_slice(&read_replaced(&root.join(EFFORT_FILE)).ok()?).ok()?;
+    (saved.summary == *summary && EFFORTS.contains(&saved.effort.as_str())).then_some(saved.effort)
+}
+
+/// Grava o esforço de quem anota agora; `None` volta ao padrão do modelo.
+///
+/// # Errors
+/// Recusa um nível que o CLI não aceita ou uma gravação indisponível.
+pub fn set_summary_effort(hangar_dir: &Path, effort: Option<&str>) -> Result<Settings, Error> {
+    if effort.is_some_and(|e| !EFFORTS.contains(&e)) {
+        return Err(Error::Invalid);
+    }
+    let root = hangar_dir.join("memory");
+    let _guard = lock_file(&root.join("access.lock"))?;
+    let state = read(hangar_dir)?;
+    match effort {
+        Some(effort) => {
+            let data = serde_json::to_vec(&EffortSettings {
+                summary: state.summary,
+                effort: effort.to_owned(),
+            })
+            .map_err(|_| Error::Invalid)?;
+            atomic_write(&root.join(EFFORT_FILE), &data)?;
+        }
+        None => remove_if_present(&root.join(EFFORT_FILE))?,
+    }
+    read(hangar_dir)
 }
 
 fn valid_grant(grant: &SemanticGrant) -> bool {
@@ -1005,6 +1051,32 @@ mod tests {
         let other = update(home, true, Some(SummaryMode::Api), Some("b".into())).unwrap();
         assert!(other.capture_since > 5);
         assert_eq!(other.summary_model, None);
+    }
+
+    #[test]
+    fn the_effort_stays_out_of_the_main_file_and_ends_with_its_writer() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        set(home, true).unwrap();
+        let claude = SummaryMode::Harness {
+            provider: "claude".into(),
+        };
+        configure(home, true, Some(claude.clone())).unwrap();
+        assert!(matches!(set_summary_effort(home, Some("enorme")), Err(Error::Invalid)));
+        let saved = set_summary_effort(home, Some("high")).unwrap();
+        assert_eq!(saved.summary_effort.as_deref(), Some("high"));
+        let main = std::fs::read_to_string(home.join("memory/settings.json")).unwrap();
+        assert!(!main.contains("effort"));
+        // Trocar só o modelo mantém o esforço; trocar quem anota, não.
+        let model = update_config(home, true, None, None, Some(Some("opus".into())), None, None, None);
+        assert_eq!(model.unwrap().summary_effort.as_deref(), Some("high"));
+        let codex = SummaryMode::Harness {
+            provider: "codex".into(),
+        };
+        configure(home, true, Some(codex)).unwrap();
+        assert_eq!(read(home).unwrap().summary_effort, None);
+        configure(home, true, Some(claude)).unwrap();
+        assert_eq!(set_summary_effort(home, None).unwrap().summary_effort, None);
     }
 
     #[cfg(unix)]

@@ -34,12 +34,26 @@ pub(in crate::app::settings) struct Config {
     new_projects_enabled: Option<bool>,
     #[serde(default)]
     new_projects_mode: Option<String>,
+    /// Modelo e esforço do Claude que sonha; servidor antigo não manda nenhum dos quatro.
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    models: Value,
+    /// Quem revê as notas antes do Claude; com ele, o modelo do Sonho só entra se esse falhar.
+    #[serde(default)]
+    pub(in crate::app::settings) first_writer: Option<String>,
 }
 
 impl Config {
     /// "Projetos novos" como a máquina gravou; `None` = servidor que não sabe guardar.
     pub(in crate::app::settings) fn new_projects(&self) -> Option<(bool, &str)> {
         Some((self.new_projects_enabled?, self.new_projects_mode.as_deref()?))
+    }
+
+    pub(in crate::app::settings) fn claude_pick(&self) -> Option<super::private_memory::ClaudePick> {
+        super::private_memory::ClaudePick::new(&self.models, self.model.as_deref()?, self.effort.as_deref(), "sonnet")
     }
 }
 
@@ -1077,6 +1091,11 @@ impl DreamPage {
     /// Há projeto para sonhar: sem nenhum, o "Sonhar agora" não tem o que fazer.
     pub(super) fn has_projects(&self) -> bool {
         self.status.as_ref().is_some_and(|s| !s.projects.is_empty())
+    }
+
+    /// Com todos desligados, a rodada acaba na hora sem ler nada.
+    pub(super) fn all_projects_off(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| !s.projects.is_empty() && s.projects.iter().all(|p| !p.enabled))
     }
 
     /// Já leu o estado da máquina que sonha.

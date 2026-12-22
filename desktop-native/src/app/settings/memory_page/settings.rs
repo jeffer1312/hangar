@@ -4,7 +4,7 @@
 use super::*;
 use super::super::api_keys::Feature;
 use super::super::page_kit::{Look, card, grid_columns, marked, press, s2, s3, svg_icon, toggle};
-use super::super::private_memory::{Choices, Config, Mark};
+use super::super::private_memory::{Choices, ClaudeChange, ClaudePick, Config, Mark};
 use super::detail::small;
 use super::explorer::PlaceKey;
 use super::notes::focus_ring;
@@ -223,6 +223,54 @@ pub(super) fn select(id: impl Into<ElementId>, label: String, disabled: bool) ->
         .child(div().flex().items_center().gap(px(14.)).child(div().min_w_0().truncate().child(label)).child(svg_icon(ICON_CHEVRON, 10., theme::muted())))
 }
 
+/// Os "selects" do modelo e do esforço do Claude, nessa ordem; `change` recebe só o que mudou.
+pub(super) fn claude_selects(id: &'static str, pick: &ClaudePick, disabled: bool, change: Rc<dyn Fn(ClaudeChange, &mut Window, &mut App)>) -> (AnyElement, AnyElement) {
+    let (menu_pick, menu_change) = (pick.clone(), change.clone());
+    let model = select(SharedString::from(format!("{id}-model")), pick.current.name.clone(), disabled)
+        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+            let mut menu = sidebar::menu_style(menu).min_w(px(240.));
+            for latest in [true, false] {
+                let group: Vec<_> = menu_pick.models.iter().filter(|m| m.latest == latest).cloned().collect();
+                if group.is_empty() { continue; }
+                if !latest { menu = menu.separator(); }
+                menu = menu.label(tr(if latest { "memory_page_model_group_newest" } else { "memory_page_model_group_pinned" }));
+                for model in group {
+                    let on = model.id == menu_pick.current.id;
+                    let (pick, change) = (menu_pick.clone(), menu_change.clone());
+                    menu = menu.item(PopupMenuItem::new(claude_label(&model.name, latest, model.id == pick.default)).checked(on)
+                        .on_click(move |_, window, cx| if !on { change(pick.to_model(&model), window, cx) }));
+                }
+            }
+            menu
+        }).into_any_element();
+    let levels = pick.current.efforts.clone();
+    let active = pick.effort.clone().filter(|e| levels.contains(e)).unwrap_or_default();
+    let name = |level: &str| if level.is_empty() { tr("memory_page_effort_default") } else { tr_shared(&format!("reasoning_level_{level}"), &[]) };
+    let label = if levels.is_empty() { tr("memory_page_effort_unsupported") } else { name(&active) };
+    let effort = select(SharedString::from(format!("{id}-effort")), label, disabled || levels.is_empty())
+        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+            let mut menu = sidebar::menu_style(menu).min_w(px(200.));
+            for level in std::iter::once(String::new()).chain(levels.clone()) {
+                let (on, change) = (level == active, change.clone());
+                menu = menu.item(PopupMenuItem::new(name(&level)).checked(on)
+                    .on_click(move |_, window, cx| if !on { change(ClaudeChange { model: None, effort: Some(level.clone()) }, window, cx) }));
+            }
+            menu
+        }).into_any_element();
+    (model, effort)
+}
+
+/// "Sonnet · hoje é o 5.6 · padrão" para o apelido; a versão fixa mostra só o nome.
+fn claude_label(name: &str, latest: bool, default: bool) -> String {
+    if !latest { return name.to_owned(); }
+    let mut parts = match name.split_once(' ') {
+        Some((family, version)) => vec![family.to_owned(), tr("memory_page_model_today").replace("{versao}", version)],
+        None => vec![name.to_owned()],
+    };
+    if default { parts.push(tr("memory_page_model_is_default")); }
+    parts.join(" · ")
+}
+
 /// A caixa que abre embaixo de uma linha (`.subbox`), entrando com o destaque do desenho.
 pub(super) fn subbox(key: SharedString, window: &mut Window, cx: &App) -> Div {
     let t = motion::enter(key, motion::PAGE_TOGGLE, window, cx);
@@ -319,7 +367,8 @@ impl Hangar {
         let choices = config.summarizers(&p.accounts);
         let current = config.summary.clone();
         let chosen = choices.iter().find(|s| s.mode == current).map(|s| s.name.clone());
-        let models = config.summary_models();
+        let claude = config.claude_pick();
+        let models = if claude.is_some() { None } else { config.summary_models() };
         let api = config.uses_api();
         let fallbacks = api.then(|| config.fallbacks());
         let fallback_models = if api { config.fallback_models() } else { None };
@@ -365,6 +414,16 @@ impl Hangar {
             .child(div().w(px(150.)).flex_shrink_0().text_color(theme::muted()).child(label))
             .child(div().min_w_0().child(control));
         let mut config_box = Vec::new();
+        if let Some(pick) = &claude {
+            let name = chosen.clone().unwrap_or_default();
+            let (weak, panel) = (cx.entity().downgrade(), panel.clone());
+            let (model, effort) = claude_selects("memory-sum-claude", pick, saving, Rc::new(move |change, window, cx| {
+                let Some(body) = panel.read(cx).config.as_ref().map(|c| c.claude_change(change)) else { return };
+                let _ = weak.update(cx, |this, cx| this.memory_configure(&panel, body, tr("memory_page_saved_toast"), window, cx));
+            }));
+            config_box.push(kv(tr("memory_page_sum_model").replace("{nome}", &name), model));
+            config_box.push(kv(tr("memory_page_sum_effort").replace("{nome}", &name), effort));
+        }
         if let Some(models) = &models {
             let label = tr("memory_page_sum_model").replace("{nome}", &chosen.clone().unwrap_or_default());
             config_box.push(kv(label, menu_select("memory-sum-model", models, |c, id| c.model_change(id), cx).into_any_element()));

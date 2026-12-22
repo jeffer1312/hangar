@@ -253,6 +253,12 @@ impl Models {
             self.persist();
         }
     }
+    /// O que o CLI do Claude devolveu na última consulta de alguma conta, sem abrir o CLI. Vazio = nenhuma ainda.
+    pub fn last_claude(&self, service: &AccountService) -> Vec<Value> {
+        self.load(service);
+        let cache = self.cache.lock().unwrap();
+        cache.values().filter(|row| row.durable).max_by_key(|row| row.at).map(|row| row.raw.clone()).unwrap_or_default()
+    }
     pub async fn get(
         &self,
         service: &AccountService,

@@ -167,7 +167,7 @@ pub(super) fn effective_harness_model(provider: &str, configured: Option<&str>) 
     }
 }
 
-pub(super) fn model_options(dictation_model: Option<&str>) -> Value {
+pub(super) fn model_options(dictation_model: Option<&str>, claude: Vec<Value>) -> Value {
     let api_options = dictation_model
         .map(|m| vec![json!({"id": m, "label": format!("{m} (padrão do Ditado)")})])
         .unwrap_or_default();
@@ -186,11 +186,7 @@ pub(super) fn model_options(dictation_model: Option<&str>) -> Value {
             {"id": "openai/gpt-5.6-luna", "label": "GPT-5.6 Luna"},
             {"id": "anthropic/claude-haiku-4.5", "label": "Claude Haiku 4.5"},
         ],
-        "claude": [
-            {"id": "haiku", "label": "Haiku (rápido e econômico)"},
-            {"id": "sonnet", "label": "Sonnet (equilíbrio)"},
-            {"id": "opus", "label": "Opus (máxima precisão)"},
-        ],
+        "claude": claude,
         "codex": [
             {"id": "gpt-5.4-mini", "label": "GPT-5.4 mini (rápido e econômico)"},
             {"id": "gpt-5.4", "label": "GPT-5.4"},
@@ -202,6 +198,35 @@ pub(super) fn model_options(dictation_model: Option<&str>) -> Value {
 const TICK: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(600);
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// Com esforço escolhido o modelo pensa antes de responder.
+const EFFORT_TIMEOUT: Duration = Duration::from_secs(180);
+/// A revisão do Sonho lê e responde muito mais que um resumo.
+const DREAM_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Modelo, esforço e prazo de uma chamada pela CLI de uma conta.
+#[derive(Clone, Copy)]
+struct HarnessChoice<'a> {
+    model: Option<&'a str>,
+    effort: Option<&'a str>,
+    timeout: Duration,
+}
+
+impl<'a> HarnessChoice<'a> {
+    fn summary(model: Option<&'a str>, effort: Option<&'a str>) -> Self {
+        let timeout = if effort.is_some() { EFFORT_TIMEOUT } else { TIMEOUT };
+        Self { model, effort, timeout }
+    }
+
+    /// O Sonho usa a escolha dele no Claude; noutro provedor, o modelo que já anota.
+    fn dream(provider: &str, dream: &'a hangar_dream::config::Config, writer: Option<&'a str>) -> Self {
+        let (model, effort) = if provider == "claude" {
+            (Some(dream.model.as_str()), dream.effort.as_deref())
+        } else {
+            (writer, None)
+        };
+        Self { model, effort, timeout: DREAM_TIMEOUT }
+    }
+}
 
 #[derive(PartialEq, Eq)]
 struct Stamp {
@@ -912,7 +937,7 @@ async fn generate(
                         project,
                         &config,
                         &fb.provider,
-                        fb.model.as_deref(),
+                        HarnessChoice::summary(fb.model.as_deref(), None),
                         prompt,
                         input,
                         pending,
@@ -930,7 +955,7 @@ async fn generate(
                 project,
                 &config,
                 provider,
-                settings.summary_model.as_deref(),
+                HarnessChoice::summary(settings.summary_model.as_deref(), settings.summary_effort.as_deref()),
                 prompt,
                 input,
                 pending,
@@ -970,15 +995,16 @@ async fn generate(
         SummaryMode::Session if context.provider != "claude" => None,
         _ => settings.summary_model.as_deref(),
     };
+    let choice = HarnessChoice::summary(preferred, settings.summary_effort.as_deref());
     // O catálogo pode aguardar uma vaga. A autorização precisa valer na hora do envio.
-    let model = choose_harness_model(st, &config, &context, preferred)
+    let model = choose_harness_model(st, &config, &context, choice.model)
         .await
         .map_err(|_| Error::Unavailable)?;
     revalidate(st, row, authorized, pending).await?;
     if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed {
         return Err(Error::Disabled);
     }
-    dictation::harness::run_prompt(st, &context, &model, prompt, input, TIMEOUT)
+    dictation::harness::run_prompt(st, &context, &model, choice.effort, prompt, input, choice.timeout)
         .await
         .map_err(provider_error)
 }
@@ -1213,7 +1239,7 @@ async fn run_best_harness_account(
     project: &Project,
     config: &dictation::model::OrganizationConfig,
     provider: &str,
-    preferred_model: Option<&str>,
+    choice: HarnessChoice<'_>,
     prompt: &str,
     input: &str,
     pending: Option<&pending::Job>,
@@ -1230,14 +1256,14 @@ async fn run_best_harness_account(
         let Ok(context) = dictation::context::account(provider, &home, &st.accounts.env) else {
             continue;
         };
-        let Ok(model) = choose_harness_model(st, config, &context, preferred_model).await else {
+        let Ok(model) = choose_harness_model(st, config, &context, choice.model).await else {
             continue;
         };
         revalidate(st, row, authorized, pending).await?;
         if settings::resume_since(&st.hangar_dir.join("memory"), &project.id) != project.resumed {
             return Err(Error::Disabled);
         }
-        match dictation::harness::run_prompt(st, &context, &model, prompt, input, TIMEOUT)
+        match dictation::harness::run_prompt(st, &context, &model, choice.effort, prompt, input, choice.timeout)
             .await
         {
             Ok(text) => return Ok(text),
@@ -1260,12 +1286,14 @@ async fn run_best_harness_account(
 }
 
 /// Executa um prompt (como a consolidação do Sonho) usando o mesmo provedor, modelo e plano B
-/// configurados na Memória (`OpenRouter`, `DreamApi`, `Api` ou `Harness` por maior folga de cota).
+/// configurados na Memória (`OpenRouter`, `DreamApi`, `Api` ou `Harness` por maior folga de cota). Quando quem
+/// responde é o Claude pela CLI, valem o modelo e o esforço de `dream`.
 /// Recebe a configuração que o chamador já leu, para o provedor sair da mesma leitura que decidiu
 /// o pagador. Retorna `None` quando a Memória está em modo `Manual` ou `Session`.
 pub(crate) async fn run_configured_prompt(
     st: &Arc<AppState>,
     settings: &Settings,
+    dream: &hangar_dream::config::Config,
     system_prompt: &str,
     input: &str,
 ) -> Option<Result<String, Error>> {
@@ -1338,7 +1366,7 @@ pub(crate) async fn run_configured_prompt(
                     st,
                     &config,
                     provider,
-                    settings.summary_model.as_deref(),
+                    HarnessChoice::dream(provider, dream, settings.summary_model.as_deref()),
                     system_prompt,
                     input,
                 )
@@ -1358,14 +1386,12 @@ pub(crate) async fn run_configured_prompt(
             else {
                 return Some(Err(Error::Unavailable));
             };
-            let Ok(model) =
-                choose_harness_model(st, &config, &context, settings.summary_model.as_deref())
-                    .await
-            else {
+            let choice = HarnessChoice::dream(provider, dream, settings.summary_model.as_deref());
+            let Ok(model) = choose_harness_model(st, &config, &context, choice.model).await else {
                 return Some(Err(Error::Unavailable));
             };
             return Some(
-                dictation::harness::run_prompt(st, &context, &model, system_prompt, input, TIMEOUT)
+                dictation::harness::run_prompt(st, &context, &model, choice.effort, system_prompt, input, choice.timeout)
                     .await
                     .map_err(provider_error),
             );
@@ -1380,7 +1406,7 @@ pub(crate) async fn run_configured_prompt(
                 st,
                 &config,
                 &fb.provider,
-                fb.model.as_deref(),
+                HarnessChoice::dream(&fb.provider, dream, fb.model.as_deref()),
                 system_prompt,
                 input,
             )
@@ -1394,7 +1420,7 @@ async fn run_best_harness_prompt(
     st: &Arc<AppState>,
     config: &dictation::model::OrganizationConfig,
     provider: &str,
-    preferred_model: Option<&str>,
+    choice: HarnessChoice<'_>,
     system_prompt: &str,
     input: &str,
 ) -> Result<String, Error> {
@@ -1410,10 +1436,10 @@ async fn run_best_harness_prompt(
         let Ok(context) = dictation::context::account(provider, &home, &st.accounts.env) else {
             continue;
         };
-        let Ok(model) = choose_harness_model(st, config, &context, preferred_model).await else {
+        let Ok(model) = choose_harness_model(st, config, &context, choice.model).await else {
             continue;
         };
-        match dictation::harness::run_prompt(st, &context, &model, system_prompt, input, TIMEOUT)
+        match dictation::harness::run_prompt(st, &context, &model, choice.effort, system_prompt, input, choice.timeout)
             .await
         {
             Ok(text) => return Ok(text),
@@ -1892,6 +1918,19 @@ fn read_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dream_choice_only_replaces_the_claude_model() {
+        let dream = hangar_dream::config::Config {
+            model: "claude-opus-5-6".into(),
+            effort: Some("high".into()),
+            ..Default::default()
+        };
+        let claude = HarnessChoice::dream("claude", &dream, Some("haiku"));
+        assert_eq!((claude.model, claude.effort), (Some("claude-opus-5-6"), Some("high")));
+        let codex = HarnessChoice::dream("codex", &dream, Some("gpt-5.4"));
+        assert_eq!((codex.model, codex.effort), (Some("gpt-5.4"), None));
+    }
     use hangar_memory::store::Store;
     use serde_json::json;
 

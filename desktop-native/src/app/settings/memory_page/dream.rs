@@ -9,7 +9,7 @@ use super::super::private_memory::Mark;
 use super::notes::{focus_ring, search_field};
 use super::places::{home_short, shorten};
 use gpui_kit::base::Button as Press;
-use super::settings::{bar, hint, radio, set_row};
+use super::settings::{bar, claude_selects, hint, radio, set_row};
 use chrono::{Local, TimeZone};
 use serde_json::json;
 
@@ -100,7 +100,8 @@ impl Hangar {
         let chip = div().w(px(72.)).px(px(12.)).py(px(4.)).rounded_full().bg(s2()).border_1()
             .border_color(if hour_focused { theme::accent() } else { theme::border_strong() }).text_size(px(12.5)).text_color(theme::body_text())
             .child(Input::new(&hour_input).appearance(false).xsmall().disabled(busy_config).aria_label(tr("memory_page_dream_hour")));
-        let last = last_line(self.settings_ui.memory_page.runs.ok(), &status.projects);
+        let last = if dream.read(cx).all_projects_off() { tr("memory_page_dream_no_project") }
+            else { last_line(self.settings_ui.memory_page.runs.ok(), &status.projects) };
         let hour_row = div().flex().flex_col().child(set_row(tr("memory_page_dream_hour"), Some(last), chip).pt_0())
             .children(error_of(Field::Hour));
         // As máquinas: a que sonha marcada; a que não respondeu fica apagada.
@@ -131,6 +132,31 @@ impl Hangar {
         }));
         let unconfirmed = unconfirmed.into_iter().map(|label| div().text_size(px(12.)).text_color(theme::danger_text())
             .child(tr_shared("dream_machine_unconfirmed", &[("server", &label)])));
+        let claude = config.claude_pick().map(|pick| {
+            let kind = tr(if pick.current.latest { "memory_page_model_follows" } else { "memory_page_model_pinned" });
+            let reviewer = match config.first_writer.as_deref() {
+                Some("openrouter") => Some(tr("memory_page_sum_openrouter")),
+                Some("codex") => Some(tr("memory_page_sum_codex")),
+                Some("api") => Some(tr("memory_page_dream_own_api")),
+                _ => None,
+            };
+            let desc = match reviewer {
+                Some(name) => format!("{kind} · {}", tr("memory_page_dream_model_reserve").replace("{nome}", &name)),
+                None => kind,
+            };
+            let (weak, dream) = (cx.entity().downgrade(), dream.clone());
+            let (model, effort) = claude_selects("memory-dream-claude", &pick, busy_config, Rc::new(move |change, window, cx| {
+                let mut body = json!({});
+                if let Some(model) = change.model { body["model"] = json!(model); }
+                if let Some(effort) = change.effort { body["effort"] = json!(effort); }
+                let dream = dream.clone();
+                let _ = weak.update(cx, |this, cx| this.memory_dream_change(&dream, "config", tr("memory_page_saved_toast"), window, cx,
+                    move |d, window, cx| d.save(body, None, window, cx)));
+            }));
+            div().flex().flex_col()
+                .child(set_row(tr("memory_page_dream_model"), Some(desc), model).pb(px(6.)))
+                .child(set_row(tr("memory_page_dream_effort"), None, effort).pt(px(6.)))
+        });
         // O custo: a chave da Anthropic, o gasto do mês com a barra e os tetos.
         let reload_dream = dream.clone();
         let reload: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |window, cx| reload_dream.update(cx, |d, cx| d.load(window, cx)));
@@ -197,6 +223,7 @@ impl Hangar {
                 .child(tr("memory_page_dream_machine")).child(div().text_color(theme::faint()).child(tr("memory_page_dream_machine_hint"))))
             .child(machines)
             .children(unconfirmed)
+            .children(claude)
             .children(user_memory)
             .child(divider(tr("memory_page_dream_cost")))
             .child(key_row)

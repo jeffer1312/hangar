@@ -907,6 +907,11 @@ async fn memory_http_summary_exposes_dream_and_openrouter_apis_and_model_selecti
     .await;
     assert_eq!(harness["summary"], json!({"harness": {"provider": "claude"}}));
     assert_eq!(harness["effective_summary_model"], "haiku");
+    assert_eq!(harness["summary_effort"], Value::Null);
+
+    let effort = |level: &str| Some(json!({"enabled": true, "summary_effort": level}));
+    assert_eq!(config_request(&app, effort("high"), StatusCode::OK).await["summary_effort"], "high");
+    assert_eq!(config_request(&app, effort(""), StatusCode::OK).await["summary_effort"], Value::Null);
 
     // Limpar fallback com provider vazio.
     let cleared = config_request(

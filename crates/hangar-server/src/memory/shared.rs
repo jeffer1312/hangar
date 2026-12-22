@@ -53,6 +53,9 @@ struct Choices {
     enabled: bool,
     summary: settings::SummaryMode,
     summary_model: Option<String>,
+    /// Só viaja quando escolhido: a máquina na versão anterior recusa o campo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    summary_effort: Option<String>,
     summary_fallback: Option<settings::SummaryFallback>,
     semantic: bool,
     first_prompt: bool,
@@ -65,6 +68,7 @@ impl Choices {
             enabled: current.enabled,
             summary: current.summary,
             summary_model: current.summary_model,
+            summary_effort: current.summary_effort,
             summary_fallback: current.summary_fallback,
             semantic,
             first_prompt,
@@ -113,6 +117,7 @@ pub(super) fn changed(hangar_dir: &Path, machine: &str, touched: Touched) -> Res
     if touched.summary {
         choices.summary = local.summary;
         choices.summary_model = local.summary_model;
+        choices.summary_effort = local.summary_effort;
     }
     if touched.fallback {
         choices.summary_fallback = local.summary_fallback;
@@ -230,6 +235,9 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
     let summary_model = summary
         .is_some()
         .then(|| choices.summary_model.clone().unwrap_or_default());
+    let summary_effort = summary
+        .is_some()
+        .then(|| choices.summary_effort.clone().unwrap_or_default());
     let fallback = match &choices.summary_fallback {
         None => Some(FallbackChange {
             provider: String::new(),
@@ -247,6 +255,7 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
             enabled: choices.enabled,
             summary: None,
             summary_model: None,
+            summary_effort: None,
             summary_fallback: None,
             api_id: api_id.clone(),
             storage_dir: None,
@@ -260,6 +269,7 @@ pub(super) async fn receive(st: &Arc<AppState>, shared: Shared) -> Result<bool, 
             enabled: true,
             summary,
             summary_model,
+            summary_effort,
             summary_fallback: fallback,
             api_id,
             storage_dir: None,

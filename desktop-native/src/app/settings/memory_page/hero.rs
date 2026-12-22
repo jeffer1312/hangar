@@ -62,7 +62,12 @@ impl Hangar {
             .when(dreaming, |el| el.text_color(theme::body_text())
                 .child(chrome::Spinner::new("memory-page-dream-spin", IconName::LoaderCircle, px(12.), theme::text())))
             .child(tr(if dreaming { "memory_page_dreaming_button" } else { "memory_page_dream_now" }))
-            .on_click(cx.listener(move |_, _, window, cx| if let Some(dream) = &dream_entity {
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let Some(dream) = &dream_entity else { return };
+                if dream.read(cx).all_projects_off() {
+                    this.memory_page_toast(tr("memory_page_dream_needs_project"), cx);
+                    return;
+                }
                 dream.update(cx, |dream, cx| dream.run_all(window, cx));
             }));
         let busy = panel.is_none_or(|p| p.read(cx).busy()) || on.is_none() || self.settings_ui.memory_page.switching.is_some();
