@@ -1403,7 +1403,7 @@ pub async fn steer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     // Sem corpo = promover a fila; com corpo, o `InputBody` estrito do FastAPI.
     let body = if bytes.is_empty() { Some(None) } else { parse_body(&bytes).map(|(text, _)| Some(text)) };
     let Some(text) = body.filter(|_| bytes.is_empty() || json_content_type(ctx.headers())) else { return invalid_body(ctx.headers()) };
-    let operation_id = random_hex(16);
+    let (operation_id, sent_at) = (random_hex(16), crate::state::monitor::wall_now());
     if let Some(text) = text.as_deref().filter(|text| super::codex::is_slash_control(&ctx.target.provider, text)) {
         let sent = super::codex::slash_sent(&ctx.target, text).await;
         return answer(&ctx, super::codex::slash_answer(&sent));
@@ -1447,6 +1447,9 @@ pub async fn steer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
             steer_result(&st, message, &ctx.target.provider, ctx.target.terminal, text.is_some(), result)
         }
     };
+    // O Claude com terminal ignora o texto.
+    let typed = text.as_deref().filter(|_| !matches!(ctx.target.handle, crate::runtime::gateway::EntryHandle::Terminal { .. }));
+    if ctx.owner && result.0.is_success() && let Some(text) = typed { owner_wrote(&st, &ctx.name, text, sent_at).await; }
     answer(&ctx, result)
 }
 

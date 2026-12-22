@@ -82,7 +82,12 @@ pub enum Kind { NeedsYou, Done, Resolved }
 /// Por conversa; `guests`, pelo nome da sessão.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-struct Store { asks: BTreeMap<String, Ask>, guests: BTreeMap<String, Vec<GuestMark>> }
+struct Store {
+    asks: BTreeMap<String, Ask>,
+    guests: BTreeMap<String, Vec<GuestMark>>,
+    /// A hora da resposta que estava na tela quando o dono tocou no X: as opções em letras dela não voltam a marcar a sessão.
+    dismissed: BTreeMap<String, f64>,
+}
 
 /// O que está gravado, por home: a lista consulta a cada rodada, e só este processo escreve.
 static STORES: Mutex<BTreeMap<PathBuf, Store>> = Mutex::new(BTreeMap::new());
@@ -132,14 +137,21 @@ fn open(home: &Path, sid: &str, name: &str, reason: &str, replies: Vec<String>, 
 
 fn close(home: &Path, sid: &str) -> io::Result<bool> { update(home, |store| store.asks.remove(sid).is_some()) }
 
-/// Só o pedido que o dono viu: `at` é o da linha, com folga para o arredondamento do JSON.
-fn dismiss_named(home: &Path, name: &str, at: f64) -> io::Result<bool> {
+/// Só o pedido que o dono viu: `at` é o da linha. `replies`: a hora da última resposta de cada conversa da lista.
+fn dismiss_named(home: &Path, name: &str, at: f64, replies: &BTreeMap<String, f64>) -> io::Result<bool> {
     update(home, |store| {
-        let before = store.asks.len();
-        store.asks.retain(|_, ask| ask.name != name || (ask.at - at).abs() >= 0.001);
-        store.asks.len() != before
+        let gone: Vec<String> = store.asks.iter().filter(|(_, ask)| ask.name == name && same_time(ask.at, at)).map(|(sid, _)| sid.clone()).collect();
+        for sid in &gone {
+            store.asks.remove(sid);
+            if let Some(reply_at) = replies.get(sid) { store.dismissed.insert(sid.clone(), *reply_at); }
+        }
+        if !gone.is_empty() { store.dismissed.retain(|sid, _| replies.contains_key(sid)); }
+        !gone.is_empty()
     })
 }
+
+/// Com folga para o arredondamento do JSON.
+fn same_time(a: f64, b: f64) -> bool { (a - b).abs() < 0.001 }
 
 /// Fecha o pedido quando sobra, depois dele, mensagem de pessoa que nenhum convidado escreveu. `start`: onde a conversa lida
 /// começa; o Enter de antes dela ficou na anterior ao `/clear`.
@@ -238,10 +250,10 @@ pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag
                 if let Some(ask) = sid_of(row).and_then(|sid| store.asks.get_mut(&sid)) && ask.name != row.name { ask.name.clone_from(&row.name); }
             }
         }
-        Ok(store.asks.clone())
+        Ok((store.asks.clone(), store.dismissed.clone()))
     });
-    let asks = match current {
-        Ok(asks) => asks,
+    let (asks, dismissed) = match current {
+        Ok(current) => current,
         Err(e) => {
             if crate::warn_limit::allow(None, "owner_ask_unreadable") {
                 tracing::warn!(code = "owner_ask_unreadable", kind = ?e.kind(), "pendências do dono ilegíveis");
@@ -250,13 +262,15 @@ pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag
             return;
         }
     };
-    if asks.is_empty() { return; }
+    if asks.is_empty() && dismissed.is_empty() { return; }
     for row in rows {
-        let Some(ask) = sid_of(row).and_then(|sid| asks.get(&sid)) else { continue };
+        let Some(sid) = sid_of(row) else { continue };
+        if dismissed.get(&sid).zip(row.last_reply_at).is_some_and(|(seen, at)| same_time(*seen, at)) { row.awaiting_reply = false; }
+        let Some(ask) = asks.get(&sid) else { continue };
         row.owner_ask = Some(OwnerAsk { reason: ask.reason.clone(), at: ask.at, replies: ask.replies.clone(), behind: (row.last_reply.clone(), row.awaiting_reply) });
         if row.state == "idle" {
             row.awaiting_reply = true;
-            row.last_reply = Some(ask.reason.clone());
+            row.last_reply = Some(crate::scheduled_tasks::watch::one_line(&ask.reason));
         }
     }
 }
@@ -296,7 +310,8 @@ pub(crate) async fn answered(st: &Arc<AppState>, name: &str, sent_at: f64) {
 /// O dono tirou o pedido da tela sem responder. `false` quando não gravou.
 pub(crate) async fn dismiss(st: &AppState, name: &str, at: f64) -> bool {
     let session = name.to_owned();
-    let done = stored(st, name, move |home| dismiss_named(home, &session, at)).await;
+    let replies: BTreeMap<String, f64> = st.list.last_rows().map(|rows| rows.iter().filter_map(|row| Some((sid_of(row)?, row.last_reply_at?))).collect()).unwrap_or_default();
+    let done = stored(st, name, move |home| dismiss_named(home, &session, at, &replies)).await;
     if done == Some(true) { st.list.invalidate(); }
     done.is_some()
 }
@@ -572,18 +587,35 @@ mod tests {
             rows[0].owner_ask.as_ref().map(|ask| (ask.at, rows[0].awaiting_reply))
         };
         let sid = crate::locate::session_key("/t/abc.jsonl");
+        let replies = BTreeMap::new();
         open(home.path(), &sid, "coord", "Aprova?", vec![], 10.0).unwrap();
         assert_eq!(shown(), Some((10.0, true)));
         open(home.path(), &sid, "coord", "Aprova o PR?", vec![], 12.0).unwrap();
-        assert!(!dismiss_named(home.path(), "coord", 10.0).unwrap(), "o X do pedido anterior não tira o que o dono não viu");
+        assert!(!dismiss_named(home.path(), "coord", 10.0, &replies).unwrap(), "o X do pedido anterior não tira o que o dono não viu");
         assert_eq!(shown(), Some((12.0, true)));
-        assert!(dismiss_named(home.path(), "coord", 12.0).unwrap());
+        assert!(dismiss_named(home.path(), "coord", 12.0, &replies).unwrap());
         assert_eq!(shown(), None);
         open(home.path(), &sid, "coord", "E o tour?", vec![], 30.0).unwrap();
         assert_eq!(shown(), Some((30.0, true)), "a sessão pediu outra coisa");
         open(home.path(), &sid, "nome antigo", "Posso seguir?", vec![], 40.0).unwrap();
         assert_eq!(shown(), Some((40.0, true)));
-        assert!(dismiss_named(home.path(), "coord", 40.0).unwrap(), "renomeada fora do Hangar, o X ainda acha o pedido");
+        assert!(dismiss_named(home.path(), "coord", 40.0, &replies).unwrap(), "renomeada fora do Hangar, o X ainda acha o pedido");
+    }
+
+    #[test]
+    fn the_x_also_silences_the_letters_of_the_same_reply() {
+        let home = tempfile::tempdir().unwrap();
+        let sid = crate::locate::session_key("/t/abc.jsonl");
+        let awaits = |reply_at: f64| {
+            let mut rows = [serde_json::from_value::<SessionRow>(json!({"name": "coord", "provider": "claude", "state": "idle", "jsonl": "/t/abc.jsonl",
+                "last_reply_at": reply_at, "awaiting_reply": true})).unwrap()];
+            fill_rows(home.path(), &mut rows, &crate::diag::DiagClient::new());
+            rows[0].awaiting_reply
+        };
+        open(home.path(), &sid, "coord", "Qual caminho?", vec![], 10.0).unwrap();
+        assert!(dismiss_named(home.path(), "coord", 10.0, &BTreeMap::from([(sid.clone(), 9.0)])).unwrap());
+        assert!(!awaits(9.0), "as letras da resposta dispensada");
+        assert!(awaits(20.0), "resposta nova volta a esperar o dono");
     }
 
     #[test]

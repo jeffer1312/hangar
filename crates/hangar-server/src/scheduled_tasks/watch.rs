@@ -415,8 +415,14 @@ fn settle_duration() -> Duration {
         .unwrap_or(DEFAULT_SETTLE)
 }
 
+pub(crate) fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn clean_reason(raw: Option<&str>) -> Option<String> {
-    let trimmed = raw?.split_whitespace().collect::<Vec<_>>().join(" ");
+    // As quebras ficam: as opções do pedido vêm uma por linha.
+    let lines: Vec<String> = raw?.lines().map(one_line).filter(|line| !line.is_empty()).collect();
+    let trimmed = lines.join("\n");
     if trimmed.is_empty() {
         return None;
     }
@@ -640,6 +646,7 @@ async fn handle_notify_owner(st: &Arc<AppState>, name: &str, req: Request) -> Re
     let key = crate::dictation::rename_suggestion::key_of(st, name, row.lifecycle_id.as_deref()).await;
     let scheduled = st.scheduled_tasks.tracker.snapshot().iter().any(|run| run.session_name == name || key.as_deref() == Some(run.session_key.as_str()));
     let reason = clean_reason(parsed.reason.as_deref().or(parsed.message.as_deref()));
+    let notice = reason.as_deref().map(one_line);
     // Com `kind`, a sessão só fica marcada; avisa o celular apenas a tarefa agendada, que rodava oculta. O registro vem antes: recusado, a
     // sessão segue oculta e acompanhada.
     if let Some(kind) = parsed.kind {
@@ -651,16 +658,16 @@ async fn handle_notify_owner(st: &Arc<AppState>, name: &str, req: Request) -> Re
             Err("owner_ask_without_reason") => return refuse(StatusCode::UNPROCESSABLE_ENTITY, "owner_ask_without_reason", "informe em `reason` o pedido ou o resultado"),
             Err(code) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, code, "o aviso ao dono não foi registrado"),
         }
-        if let Err(code) = reveal_session(st, name, key, reason.clone(), scheduled && kind != crate::owner_ask::Kind::Resolved, "notify_owner").await {
+        if let Err(code) = reveal_session(st, name, key, notice, scheduled && kind != crate::owner_ask::Kind::Resolved, "notify_owner").await {
             return refuse(StatusCode::INTERNAL_SERVER_ERROR, code, "o aviso foi registrado, mas não foi possível revelar a sessão");
         }
         return json_response(StatusCode::OK, json!({"ok": true, "session": name, "reason": reason,
             "owner_view": crate::presence::owner_view(name).as_str()}));
     }
-    match reveal_session(st, name, key, reason.clone(), true, "notify_owner").await {
+    match reveal_session(st, name, key, notice.clone(), true, "notify_owner").await {
         Ok(revealed) => json_response(
             StatusCode::OK,
-            json!({"ok": true, "session": name, "revealed": revealed, "reason": reason, "owner_view": crate::presence::owner_view(name).as_str()}),
+            json!({"ok": true, "session": name, "revealed": revealed, "reason": notice, "owner_view": crate::presence::owner_view(name).as_str()}),
         ),
         Err(code) => refuse(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1500,9 +1507,9 @@ mod tests {
     }
 
     #[test]
-    fn clean_reason_normalizes_whitespace_and_clips() {
+    fn clean_reason_keeps_the_lines_and_clips() {
         assert_eq!(clean_reason(Some("   \n  ")), None);
-        assert_eq!(clean_reason(Some("  erro\nno   backup  ")), Some("erro no backup".into()));
+        assert_eq!(clean_reason(Some("  Qual   caminho?\n\n A)  Mesclar\r\nB) Esperar  ")), Some("Qual caminho?\nA) Mesclar\nB) Esperar".into()));
         let long = "a".repeat(REASON_MAX_CHARS + 50);
         let clipped = clean_reason(Some(&long)).unwrap();
         assert_eq!(clipped.chars().count(), REASON_MAX_CHARS);

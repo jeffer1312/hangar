@@ -15,13 +15,13 @@ impl Hangar {
     pub(super) fn render_owner_ask(&self, readable: bool, blocked: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ask = self.owner_ask_here(readable)?;
         let (acts, at) = (!self.in_tab_preview, ask.at);
-        let blocked = blocked || self.selected_key().is_some_and(|key| self.delivery.pending(&key));
+        let blocked = blocked || self.selected_key().is_some_and(|key| self.delivery.pending(&key) || self.owner_ask_answered(&key, at));
         let last = ask.replies.len().saturating_sub(1);
         let replies: Vec<_> = ask.replies.iter().filter(|_| acts).enumerate().map(|(i, reply)| {
             let text = reply.clone();
             Button::new(("owner-ask-reply", i)).map(|el| if i == last { el.primary() } else { el.outline() })
                 .h(px(30.)).px(px(13.)).rounded(px(9.)).text_size(px(13.)).label(reply.clone()).disabled(blocked)
-                .on_click(cx.listener(move |this, _, window, cx| this.answer_owner_ask(text.clone(), window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| this.answer_owner_ask(text.clone(), at, window, cx)))
         }).collect();
         let header = div().flex().items_center().gap(px(8.)).text_size(px(12.5)).text_color(theme::muted())
             .child(chrome::halo_dot(theme::accent()))
@@ -39,13 +39,18 @@ impl Hangar {
         Some(div().flex().flex_col().gap(px(6.)).pb(px(10.)).border_b_1().border_color(theme::border()).child(header).child(body).into_any_element())
     }
 
+    /// A resposta que não saiu libera os botões.
+    fn owner_ask_answered(&self, key: &SessionKey, at: f64) -> bool {
+        self.owner_ask_answered.get(key) == Some(&at) && !matches!(self.delivery.outcome(key), Some(SendOutcome::Rejected(_) | SendOutcome::Uncertain))
+    }
+
     /// Só a resposta pronta sai: o rascunho e os anexos do campo ficam onde estão.
-    fn answer_owner_ask(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.selected_key().filter(|key| self.can_send() && !self.delivery.pending(key)) else { return };
+    fn answer_owner_ask(&mut self, text: String, at: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.selected_key().filter(|key| self.can_send() && !self.delivery.pending(key) && !self.owner_ask_answered(key, at)) else { return };
         self.action_feedback.remove(&key);
         let timing = self.queue_timing(self.queue_sends_direct(), true, &text);
         self.reveal_on_send(&key.server, &key.name, window, cx);
         let known = self.known_event_ids();
-        self.deliver(key, text, String::new(), timing, known, None, cx);
+        if self.deliver(key.clone(), text, String::new(), timing, known, None, cx) { self.owner_ask_answered.insert(key, at); }
     }
 }

@@ -10165,7 +10165,8 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
   prontas (`replies`, 60 caracteres cada) e o X. Antes, o `reason` só saía na lista e no aviso: o dono abria a sessão marcada e achava
   mensagens internas, e nenhuma pergunta. A resposta pronta sai sozinha, sem tocar no rascunho.
 - **O X dispensa o pedido** (`DELETE /api/sessions/{name}/notify-owner?at=<hora do pedido>`) e tira a marca em todos os aparelhos. O `at` evita
-  dispensar um pedido que o dono não viu: outro texto é outro pedido, com outra hora.
+  dispensar um pedido que o dono não viu: outro texto é outro pedido, com outra hora. As opções em letras da mesma resposta também deixam de marcar
+  a sessão, senão a marca voltaria por baixo do pedido dispensado; a resposta seguinte volta a contar.
 - **O texto do pedido vai até 1.500 caracteres**, e não 240: o corte comia as opções, e o dono respondia sem saber o que escolhia.
 - **`[painel: parada]` e `[coord-interno]` não aparecem na conversa** do nativo e do Expo ("Mostrar tudo na conversa" os mostra).
   O primeiro só existe em conversa gravada por versão anterior.
@@ -10177,5 +10178,5 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
 - **Limites:** resposta digitada direto no terminal só fecha o pedido na parada seguinte, quando a conversa é relida, e por até 24 h
   pode ser tomada pela do convidado: uma por tecla de envio dele que não virou mensagem (Enter num menu, Tab que completa no Codex)
   ou por anexo sem texto recusado, a que tem o mesmo texto de uma mensagem dele que não está na conversa atual (recusada, editada
-  ou apagada na fila, de antes do `/clear`) e a que o Claude junta com a dele numa mensagem só. A mensagem do dono pelo app fecha na hora, menos a enviada a várias sessões de uma vez, que
+  ou apagada na fila, de antes do `/clear`) e a que o Claude junta com a dele numa mensagem só. A mensagem do dono pelo app fecha na hora, também a do "Direto" (`/steer`), menos a enviada a várias sessões de uma vez, que
   segue a regra do terminal. Servidor anterior não recebe a conversa à vista.
