@@ -4028,6 +4028,7 @@
   "contas_confirmar_codigo": "Confirmar código",
   "contas_login_ok": "Entrou como {email} · plano {plano}",
   "contas_login_titulo": "Conectar conta {nome}",
+  "contas_login_sem_email": "Nenhum e-mail registrado nesta conta",
   "contas_login_servidor": "Máquina: {nome}",
   "contas_login_servidor_atual": "Nesta máquina",
   "contas_login_preparando": "Preparando autorização…",

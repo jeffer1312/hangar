@@ -12,6 +12,8 @@ pub(super) struct SignIn {
     /// Nome no disco: é ele que vai para as rotas, nunca o apelido.
     label: String,
     name: String,
+    /// Último email conhecido da conta; `None` na que nunca entrou.
+    email: Option<String>,
     /// Número da tentativa: resposta de outra tentativa não mexe nesta.
     attempt: u64,
     /// O servidor tem (ou pode ter, depois de um início incerto) uma tentativa aberta nesta conta.
@@ -310,6 +312,7 @@ impl Hangar {
         if self.accounts_busy() { return; }
         let Some(row) = self.find_row(&id) else { return };
         let (label, name) = (row.label.clone(), row.name.clone());
+        let email = self.accounts.list.ok().and_then(|list| list.iter().find(|c| c.id == id)).and_then(Credential::known_email);
         let code = cx.new(|cx| InputState::new(window, cx).placeholder(tr("accounts_login_code_placeholder")));
         let subscription = cx.subscribe_in(&code, window, |this: &mut Hangar, input, event: &InputEvent, _, cx| match event {
             InputEvent::Change => {
@@ -323,7 +326,7 @@ impl Hangar {
         self.accounts.outcome = None;
         self.accounts.login_attempt += 1;
         let attempt = self.accounts.login_attempt;
-        self.accounts.sign_in = Some(SignIn { label: label.clone(), name, attempt, open: false, starting: false, sending: false, stopping: false,
+        self.accounts.sign_in = Some(SignIn { label: label.clone(), name, email, attempt, open: false, starting: false, sending: false, stopping: false,
             failed: false, url: None, copied: false, step_failed: false, error: None, done: None, code, has_code: false, poll: None,
             _subscription: subscription, choosing: Some(Choosing::Loading), target: None, browser: None, view: None, view_focus: cx.focus_handle(), manual: false, server_machine: None });
         let Some(api) = self.api.clone() else { return };
@@ -827,7 +830,7 @@ impl Hangar {
                 if ok && let Some(Ok(list)) = self.accounts.list.value.as_mut() {
                     match kind {
                         ChangeKind::SignOut => for c in list.iter_mut().filter(|c| c.id == id) {
-                            c.login = Some(Login { state: "ok".into(), logged_in: Some(false), email: None, plan: None, reason: None, refresh_expires_at: None });
+                            c.login = Some(Login { state: "ok".into(), logged_in: Some(false), email: c.known_email(), plan: None, reason: None, refresh_expires_at: None });
                             c.quota = None;
                             if c.kind == "codex" { c.auth_method = Some("none".into()); }
                         },
@@ -930,9 +933,15 @@ impl Hangar {
         let avatar = div().size(px(36.)).flex_shrink_0().rounded(px(10.)).bg(color.opacity(0.16)).flex().items_center().justify_center()
             .children(chrome::provider_logo("claude", 20., color));
         let title = if s.done.is_some() { tr("accounts_login_connected") } else { tr("accounts_login_title").replace("{name}", &s.name) };
+        // Conectada, o email confirmado aparece no corpo.
+        let email = s.done.is_none().then(|| match &s.email {
+            Some(email) => div().text_color(theme::text()).child(email.clone()),
+            None => div().text_color(theme::muted()).child(tr_shared("contas_login_sem_email", &[])),
+        }.min_w_0().truncate().text_size(px(13.)));
         let head = div().flex().items_center().gap(px(12.)).child(avatar)
             .child(div().flex().flex_col().gap(px(2.)).min_w_0()
                 .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .children(email)
                 .child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("accounts_login_server").replace("{server}", &self.server_label(cx)))));
         let line = |text: String, color: Hsla| div().text_size(px(13.)).whitespace_normal().child(div().text_color(color).child(text));
         let footer = || div().mt(px(4.)).flex().justify_end().gap(px(8.));

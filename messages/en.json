@@ -4028,6 +4028,7 @@
   "contas_confirmar_codigo": "Confirm code",
   "contas_login_ok": "Signed in as {email} · plan {plano}",
   "contas_login_titulo": "Connect account {nome}",
+  "contas_login_sem_email": "No email on record for this account",
   "contas_login_servidor": "Machine: {nome}",
   "contas_login_servidor_atual": "On this machine",
   "contas_login_preparando": "Preparing authorization…",
