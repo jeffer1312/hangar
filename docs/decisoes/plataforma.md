@@ -1057,9 +1057,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   encerrado sem regra reaproveitável; a nota com um terço ou mais de estado velho misturado com regra útil é
   enxugada por `promote`, por `merge` com outra do assunto ou, sem par, por `merge` com `absorb_ids` vazio,
   que reescreve só a `keep_id`. Fixada, cortada e resumo de sessão viram sugestão, e o `merge` pedido com
-  absorvidas que não podem sair continua sem efeito, em vez de virar enxugada calada. O enxugamento de nota
-  que outra ação da mesma resposta já reescreveu cai, porque apagaria o que ela acabou de receber; vale o mesmo para
-  a segunda `merge` na mesma nota. Nota com
+  absorvidas que não podem sair continua sem efeito, em vez de virar enxugada calada. Quando uma nota acabou de receber outra na
+  mesma resposta, cai a ação seguinte que a reescreve ou a tira do acervo, porque o que ela recebeu se perderia;
+  cai também a `merge` numa nota que já saiu e o segundo enxugamento da mesma nota. Nota com
   ação descartada continua pendente mesmo que um achado sobre ela valha. Os achados `outdated`, `conflict` e
   `decision` aceitam de 1 a 8 notas; `duplicate` e `link`, de 2 a 8. A op `retire`
   aposenta como superada, com o motivo no corpo, e o Desfazer da rodada a devolve; nota fixada e

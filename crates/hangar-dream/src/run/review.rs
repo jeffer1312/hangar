@@ -220,14 +220,26 @@ impl Analysis {
         });
     }
 
-    /// Tira a mesclagem que apagaria o que a nota acabou de receber de outra, e o enxugamento de nota que outra
-    /// ação da resposta já reescreveu: o corpo deles partiu da nota lida. `promoted_to` é o de [Self::drop_cycles].
+    /// Tira a ação que apagaria ou tiraria do acervo o que a nota acabou de receber de outra, a mesclagem numa nota
+    /// que já saiu, e o enxugamento de nota já reescrita: o corpo deles partiu da nota lida. `promoted_to` é o de [Self::drop_cycles].
     pub fn drop_overwriting(&mut self, promoted_to: impl Fn(&str, &str) -> Option<String>) {
-        let (mut trimmed, mut received) = (BTreeSet::<String>::new(), BTreeSet::<String>::new());
+        let (mut trimmed, mut received, mut gone) = (BTreeSet::<String>::new(), BTreeSet::<String>::new(), BTreeSet::<String>::new());
         self.drop_items(|item| {
-            match item.action.as_ref()? {
+            let action = item.action.as_ref()?;
+            let leaving = match action {
+                ConsolidationAction::Merge { absorb_ids, .. } => absorb_ids.as_slice(),
+                ConsolidationAction::Promote { source_id: id, .. }
+                | ConsolidationAction::Supersede { old_id: id, .. }
+                | ConsolidationAction::Elevate { id, .. }
+                | ConsolidationAction::Retire { id, .. } => std::slice::from_ref(id),
+                ConsolidationAction::Link { .. } => &[],
+            };
+            if leaving.iter().any(|id| received.contains(id)) {
+                return Some(REWRITTEN);
+            }
+            match action {
                 ConsolidationAction::Merge { keep_id, absorb_ids, .. } => {
-                    if received.contains(keep_id) || (absorb_ids.is_empty() && trimmed.contains(keep_id)) {
+                    if received.contains(keep_id) || gone.contains(keep_id) || (absorb_ids.is_empty() && trimmed.contains(keep_id)) {
                         return Some(REWRITTEN);
                     }
                     let done = if absorb_ids.is_empty() { &mut trimmed } else { &mut received };
@@ -238,6 +250,7 @@ impl Analysis {
                 }
                 _ => {}
             }
+            gone.extend(leaving.iter().cloned());
             None
         });
     }
@@ -755,7 +768,7 @@ impl Checker<'_> {
         let label = match finding.kind.as_str() {
             "duplicate" => "Repetição",
             "conflict" => "Contradição a conferir",
-            "outdated" => "Possível decisão superada",
+            "outdated" => "Pendência ou nota vencida a conferir",
             "link" => "Ligação sugerida",
             "decision" => "Decisão proposta",
             _ => return Err(UNKNOWN_FINDING),
@@ -1537,6 +1550,27 @@ mod tests {
         // A mesclagem que vem depois traz o corpo inteiro, e a promoção para nota nova não toca nesta.
         assert_eq!(left(format!("{trim},{merge}"), None), (2, vec![]));
         assert_eq!(left(format!("{promote},{trim}"), None), (2, vec![]));
+    }
+
+    #[test]
+    fn dream_private_a_note_that_just_received_another_does_not_leave_with_it() {
+        let sources = plain_notes(&["notes/a", "notes/b", "notes/c"]);
+        let left = |actions: &str| {
+            let mut analysis = parse_reply(&sources, &format!(r#"{{"actions":[{actions}],"findings":[]}}"#)).unwrap();
+            analysis.drop_overwriting(|_, _| None);
+            (analysis.actions.len(), analysis.dropped.iter().map(|d| d.reason).collect::<Vec<_>>())
+        };
+        let receive = r#"{"op":"merge","keep_id":"notes/a","absorb_ids":["notes/c"],"title":"A","body":"A e C."}"#;
+        let trim = r#"{"op":"merge","keep_id":"notes/a","absorb_ids":[],"title":"A","body":"Só A."}"#;
+        let absorb = r#"{"op":"merge","keep_id":"notes/b","absorb_ids":["notes/a"],"title":"B","body":"B e A."}"#;
+        let supersede = r#"{"op":"supersede","old_id":"notes/a","new_id":"notes/b","reason":"Vale a outra"}"#;
+        let retire = r#"{"op":"retire","id":"notes/a","reason":"Encerrada"}"#;
+        for leave in [absorb, supersede, retire] {
+            assert_eq!(left(&format!("{receive},{leave}")), (1, vec![REWRITTEN]), "{leave}");
+            // Na ordem contrária, a nota já saiu e não pode receber.
+            assert_eq!(left(&format!("{leave},{receive}")), (1, vec![REWRITTEN]), "{leave}");
+        }
+        assert_eq!(left(&format!("{trim},{absorb}")), (2, vec![]));
     }
 
     #[test]
