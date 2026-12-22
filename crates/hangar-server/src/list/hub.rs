@@ -977,7 +977,7 @@ async fn publish_assistant(tx: &watch::Sender<Arc<Published>>, last: &mut Last, 
     tx.send_replace(Arc::new(next));
 }
 
-/// Os cartões abertos, os ainda não vistos pelo dono, a rodada em curso, as pendências abertas, o contador das gravações
+/// Os cartões abertos, os cartões e pendências ainda não vistos pelo dono, a rodada em curso, as pendências abertas, o contador das gravações
 /// delas e quantos cartões venceram nesta leitura. Fora de `Settings::active` as telas escondem o Assistente.
 fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, usize, bool, usize, u64, usize), hangar_assistant::Error> {
     let now = chrono::Utc::now();
@@ -989,7 +989,7 @@ fn assistant_counts(store: &hangar_assistant::Store) -> Result<(usize, usize, bo
     if !store.settings()?.active() {
         return Ok((0, 0, running, 0, rev, expired_cards));
     }
-    Ok((store.open_card_count()?, store.unseen_open_card_count()?, running, store.open_pending_count(now)?, rev, expired_cards))
+    Ok((store.open_card_count()?, store.unseen_count()?, running, store.open_pending_count(now)?, rev, expired_cards))
 }
 
 /// O host que os apps podem usar: conferido de fora e com túnel e Caddy de pé agora (o passo fica em `ready` quando o
@@ -1174,8 +1174,9 @@ fn guest_rows<'a>(rows: impl IntoIterator<Item = &'a SessionRow>, guest: &Guest,
         r.hidden_from_list = false;
         // As portas são da máquina do dono: o túnel não atende convidado.
         r.ports = Vec::new();
-        // As tarefas agendadas são do dono.
+        // As tarefas agendadas e o pedido ao dono são do dono.
         r.scheduled = None;
+        crate::owner_ask::hide(&mut r);
         r.guest_kind = guest.kind_of(&r.name).map(|k| match k { Kind::Share => "share", Kind::Pair => "pair" }.to_owned());
         r.access_request = requests.get(&r.name).map(|q| q.wire().to_owned());
         r
@@ -1358,7 +1359,7 @@ pub(crate) fn unavailable_detail(e: &ListError) -> Value {
 }
 
 async fn login_rows(service:Arc<crate::login_guests::Service>,produced:Produced,guest:crate::login_guests::store::Guest)->Result<Vec<SessionRow>,()> {
-    tokio::task::spawn_blocking(move||produced.rows.iter().filter(|row|service.store.visible(Some(&guest),&row.name,row.lifecycle_id.as_deref())).map(|row|SessionRow{ports:Vec::new(),rename_suggestion:None,rename_weak:false,description_suggestion:None,scheduled:None,..row.clone()}).collect()).await.map_err(|_|())
+    tokio::task::spawn_blocking(move||produced.rows.iter().filter(|row|service.store.visible(Some(&guest),&row.name,row.lifecycle_id.as_deref())).map(|row|{let mut row=row.clone();crate::owner_ask::hide(&mut row);row}).map(|row|SessionRow{ports:Vec::new(),rename_suggestion:None,rename_weak:false,description_suggestion:None,scheduled:None,..row}).collect()).await.map_err(|_|())
 }
 
 async fn login_loop(mut sub:Subscription,service:Arc<crate::login_guests::Service>,token:String,out:mpsc::Sender<Bytes>) {
@@ -1411,7 +1412,7 @@ mod tests {
         assert_eq!(assistant_counts(&store).unwrap(), (0, 0, false, 0, 0, 0));
         store.save_settings(Settings { enabled: true, beta: true, ..Settings::default() }, now).unwrap();
         assert_eq!(assistant_counts(&store).unwrap(), (1, 1, false, 0, 0, 0));
-        store.mark_cards_seen(None).unwrap();
+        store.mark_seen(None).unwrap();
         assert_eq!(assistant_counts(&store).unwrap(), (1, 0, false, 0, 0, 0));
     }
 

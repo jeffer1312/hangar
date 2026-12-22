@@ -48,6 +48,10 @@ const WHATSAPP_WEEK_DAYS: i64 = 7;
 pub const BATCH_CARD_MAX: usize = 200;
 /// Marca na tabela `marks` com o maior `seq` de mensagem já visto pelo dono ao abrir o Assistente.
 const SEEN_MARK: &str = "cards_seen_seq";
+/// A pendência `u` de `unseen_pendings` já apareceu na conversa até o `seq` ?1: uma mensagem depois de `since` a cita. Sem
+/// `since`, o aviso dela já saiu à parte (o recado de uma ligação).
+const TOLD: &str = "(u.since IS NULL OR EXISTS (SELECT 1 FROM messages c, json_each(c.body, '$.pendings') j WHERE c.seq > u.since \
+    AND c.seq <= ?1 AND j.value = u.id))";
 
 /// Integrações que o dono pode tirar do Assistente.
 const EXCLUDED_MAX: usize = 64;
@@ -124,6 +128,7 @@ impl Store {
                 CREATE TABLE IF NOT EXISTS zap_calls (id TEXT PRIMARY KEY, at INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS zap_owner_calls (pending TEXT PRIMARY KEY, at INTEGER NOT NULL);
                 CREATE TABLE IF NOT EXISTS urgent_pendings (id TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS unseen_pendings (id TEXT PRIMARY KEY, since INTEGER);
                 CREATE INDEX IF NOT EXISTS pendings_state ON pendings(json_extract(body, '$.state'));
                 CREATE INDEX IF NOT EXISTS pendings_reply_card ON pendings(json_extract(body, '$.reply_card'));
                 CREATE INDEX IF NOT EXISTS pendings_task_card ON pendings(json_extract(body, '$.task_card'));
@@ -348,29 +353,39 @@ impl Store {
         Ok(usize::try_from(count).unwrap_or_default())
     }
 
-    /// Quantos cartões `open` nasceram depois da última vez em que o dono abriu o Assistente (`cards_seen_seq`).
-    /// Sem marca gravada ainda (`0`), conta todos os `open` até a primeira abertura limpar o badge.
+    /// O que o dono ainda não viu desde a última abertura do Assistente: os cartões `open` depois de `cards_seen_seq` e
+    /// as pendências abertas de `unseen_pendings` que a conversa já mostrou. A pendência cujo assunto já conta por um
+    /// cartão não conta de novo.
+    /// Sem marca gravada ainda (`0`), conta todos os cartões `open` até a primeira abertura limpar o badge.
     ///
     /// # Errors
     ///
     /// `assistant_unavailable` quando o banco falha.
-    pub fn unseen_open_card_count(&self) -> Result<usize, Error> {
+    pub fn unseen_count(&self) -> Result<usize, Error> {
         let connection = self.lock()?;
         let seen = read_seen_seq(&connection)?;
         let count: i64 = connection.query_row(
-            "SELECT COUNT(*) FROM messages WHERE card_id IS NOT NULL AND seq > ?1 AND json_extract(body, '$.card.state') = 'open'",
-            [seen],
+            &format!(
+                "SELECT (SELECT COUNT(*) FROM messages WHERE card_id IS NOT NULL AND seq > ?2 AND json_extract(body, '$.card.state') = 'open') \
+                 + (SELECT COUNT(*) FROM unseen_pendings u CROSS JOIN pendings p ON p.id = u.id WHERE json_extract(p.body, '$.state') = 'open' AND {TOLD} \
+                 AND NOT EXISTS (SELECT 1 FROM messages l JOIN messages m ON m.card_id = l.card_id \
+                     OR json_extract(m.body, '$.card.topic_key') = json_extract(l.body, '$.card.topic_key') \
+                     WHERE l.card_id IN (json_extract(p.body, '$.reply_card'), json_extract(p.body, '$.task_card')) \
+                     AND m.card_id IS NOT NULL AND m.seq > ?2 AND json_extract(m.body, '$.card.state') = 'open'))"
+            ),
+            params![i64::MAX, seen],
             |row| row.get(0),
         )?;
         Ok(usize::try_from(count).unwrap_or_default())
     }
 
-    /// Avança `cards_seen_seq` até `up_to_seq` (ou o maior `seq` gravado); nunca retrocede.
+    /// Avança `cards_seen_seq` até `up_to_seq` (ou o maior `seq` gravado), sem nunca retroceder, e dá como vistas
+    /// as pendências mostradas até ali; a que a rodada ainda não escreveu na conversa espera.
     ///
     /// # Errors
     ///
     /// `assistant_unavailable` quando o banco falha.
-    pub fn mark_cards_seen(&self, up_to_seq: Option<i64>) -> Result<i64, Error> {
+    pub fn mark_seen(&self, up_to_seq: Option<i64>) -> Result<i64, Error> {
         self.transaction(|tx| {
             let max_seq: i64 = tx.query_row("SELECT COALESCE(MAX(seq), 0) FROM messages", [], |row| row.get(0))?;
             let current = read_seen_seq(tx)?;
@@ -378,6 +393,13 @@ impl Store {
             tx.execute(
                 "INSERT INTO marks(name, value) VALUES(?1, ?2) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
                 params![SEEN_MARK, target.to_string()],
+            )?;
+            tx.execute(
+                &format!(
+                    "DELETE FROM unseen_pendings AS u WHERE {TOLD} \
+                     OR u.id IN (SELECT id FROM pendings WHERE json_extract(body, '$.state') IN ('resolved', 'dismissed'))"
+                ),
+                params![target],
             )?;
             Ok(target)
         })

@@ -6,8 +6,23 @@ use super::*;
 /// O servidor dá o app por vivo por 75 s: um sinal a cada 30 s aguenta uma perda.
 const BEAT_EVERY: Duration = Duration::from_secs(30);
 
+/// De quanto em quanto tempo o app confere se a conversa à vista mudou.
+const VIEW_CHECK: Duration = Duration::from_secs(2);
+/// Sem clique nem tecla por esse tempo, a janela aberta não prova que a pessoa está olhando.
+const VIEW_IDLE: Duration = Duration::from_secs(10 * 60);
+
+/// Por quanto tempo a saída se repete, para a que se perdeu: o servidor esquece o aparelho calado em 75 s.
+const LEAVE_REPEAT: Duration = Duration::from_secs(75);
+
+/// A conversa à vista: `None` = a pessoa não está no app; `Some(None)` = está, fora de conversa.
+type View = Option<Option<(String, String)>>;
+
 #[derive(Default)]
 pub(super) struct Presence {
+    /// O último clique ou tecla no app.
+    used: Option<Instant>,
+    /// O que os servidores sabem da conversa à vista, desde quando, e o último envio.
+    viewed: Option<(View, Instant, Instant)>,
     /// O modo de cada máquina pela última resposta dela.
     modes: HashMap<String, String>,
     /// Servidor anterior ao recurso (404/405): fica calado.
@@ -46,7 +61,7 @@ async fn send_report(system: Arc<std::sync::Mutex<Option<sysinfo::System>>>, dev
 
 async fn leave_all(apis: Vec<Api>) {
     futures::future::join_all(apis.iter().map(|api| api.server_send(reqwest::Method::POST, &["presence", "heartbeat"],
-        Some(serde_json::json!({"leaving": true})), 2))).await;
+        Some(serde_json::json!({"leaving": true, "device": crate::update::confirm::device_id()})), 2))).await;
 }
 
 impl Hangar {
@@ -54,6 +69,11 @@ impl Hangar {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(BEAT_EVERY).await;
             if this.update(cx, |this, _| { this.presence_beat(); this.app_report(); }).is_err() { break; }
+        }).detach();
+        self.presence.used = Some(Instant::now());
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(VIEW_CHECK).await;
+            if this.update(cx, |this, _| this.sync_view()).is_err() { break; }
         }).detach();
         // Primeira leitura já agora: o relatório de daqui a 30 s sai com a CPU medida, não zero.
         let system = self.presence.system.clone();
@@ -89,6 +109,30 @@ impl Hangar {
         let owned = self.owned_presence();
         if let Ok(mut list) = self.presence.leaving.lock() { *list = owned.iter().map(|(_, api)| api.clone()).collect(); }
         for (key, api) in owned { self.send_presence(key, api, &["presence", "heartbeat"], serde_json::json!({}), false); }
+    }
+
+    pub(super) fn presence_used(&mut self) { self.presence.used = Some(Instant::now()); }
+
+    fn current_view(&self) -> View {
+        let using = !self.window_tray.hidden && chrome::window_active() && self.presence.used.is_some_and(|at| at.elapsed() < VIEW_IDLE);
+        using.then(|| self.selected.as_ref().filter(|_| !self.page_open()).map(|s| (self.open_server(), s.name.clone())))
+    }
+
+    /// Conta às máquinas do dono qual conversa está à vista, quando muda e a cada 30 s. Só a máquina da conversa recebe o
+    /// nome dela; nas outras a pessoa está em outro lugar do app.
+    fn sync_view(&mut self) {
+        let view = self.current_view();
+        let same = self.presence.viewed.as_ref().filter(|(sent, ..)| *sent == view);
+        if same.is_some_and(|(_, since, at)| at.elapsed() < BEAT_EVERY || view.is_none() && since.elapsed() > LEAVE_REPEAT) { return; }
+        let since = same.map_or_else(Instant::now, |(_, since, _)| *since);
+        let Some(device) = crate::update::confirm::device_id() else { return };
+        self.presence.viewed = Some((view.clone(), since, Instant::now()));
+        for (key, api) in self.owned_presence() {
+            let session = view.as_ref().and_then(Option::as_ref).filter(|(server, _)| *server == key).map(|(_, name)| name.clone());
+            let body = serde_json::json!({"device": device, "session": session, "leaving": view.is_none()});
+            // Servidor anterior ao recurso responde 404; perda de rede se repõe no próximo sinal.
+            self.runtime.spawn(async move { let _ = api.server_send(reqwest::Method::POST, &["presence", "viewing"], Some(body), 10).await; });
+        }
     }
 
     /// Relatório do app para a tela Status: sai com a janela à vista ou na bandeja, ao contrário do sinal de vida.

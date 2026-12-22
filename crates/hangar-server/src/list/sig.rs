@@ -92,6 +92,7 @@ pub fn list_sig<'a>(rows: impl IntoIterator<Item = &'a SessionRow>) -> String {
             if let (Value::Array(items), false) = (&mut sig, i.ports.is_empty()) { items.push(json!({"ports": i.ports})); }
             if let (Value::Array(items), true) = (&mut sig, i.queue_waiting > 0) { items.push(json!({"queue_waiting": i.queue_waiting})); }
             if let (Value::Array(items), true) = (&mut sig, i.awaiting_reply) { items.push(json!({"awaiting_reply": true})); }
+            if let (Value::Array(items), Some(ask)) = (&mut sig, i.owner_ask.as_ref()) { items.push(json!({"owner_ask": ask})); }
             if let (Value::Array(items), true) = (&mut sig, i.subagents_running > 0) { items.push(json!({"subagents": i.subagents_running, "since": i.subagents_since})); }
             // O app prefere estes à statusline: sem eles aqui, o valor velho venceria a linha nova. Custo trabalhando
             // em faixas de 10 centavos (cada resposta muda o centavo e a lista inteira sairia a cada uma); parada, no

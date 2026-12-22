@@ -121,6 +121,14 @@ pub struct ContextUse {
     pub window: f64,
 }
 
+/// `at` identifica o pedido: o app avisa uma vez por ele.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct OwnerAsk { pub reason: String, pub at: f64 }
+
+/// `Ask`: pedido do `notify_owner`, pela hora em que abriu. `Letters`: opções em letras. `Question`: pergunta ou permissão.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Wait { Ask(f64), Letters, Question }
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct SessionInfo {
     pub name: String,
@@ -150,6 +158,8 @@ pub struct SessionInfo {
     /// A resposta final terminou com opções em letras para a pessoa escolher; o estado segue `idle`. Servidor antigo não
     /// manda, e fica falso.
     #[serde(default)] pub awaiting_reply: bool,
+    /// Pedido que a sessão abriu para a pessoa e segue sem resposta, também com ela trabalhando.
+    #[serde(default)] pub owner_ask: Option<OwnerAsk>,
     /// Subagentes rodando agora, pela lista do servidor; servidor antigo não manda, e fica zero.
     #[serde(default)] pub subagents_running: u32,
     /// Começo (segundos desde a época) do subagente rodando mais antigo, quando o servidor sabe.
@@ -328,6 +338,12 @@ impl SessionInfo {
     /// O estado como a pessoa o vê: a parada com opções em letras aparece como "Esperando você". Só para aviso visual;
     /// o que decide se a sessão está ocupada lê `state`.
     pub fn shown_state(&self) -> &str { if self.replied_with_options() { "awaiting_input" } else { &self.state } }
+    /// O que espera a pessoa agora. A pergunta de filha ligada é do pai dela.
+    pub fn wait(&self) -> Option<Wait> {
+        if let Some(ask) = &self.owner_ask { return Some(Wait::Ask(ask.at)); }
+        if self.replied_with_options() { return Some(Wait::Letters); }
+        (self.waits_for_user() && self.linked_by.is_none()).then_some(Wait::Question)
+    }
     /// Esperando a pessoa: pergunta aberta, perguntas pendentes ou opções em letras na resposta final.
     pub fn waits_for_user(&self) -> bool { self.shown_state() == "awaiting_input" || self.pending_questions > 0 }
     pub fn peers(&self) -> &[String] { self.pair_peers.as_deref().unwrap_or_default() }

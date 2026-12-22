@@ -991,7 +991,7 @@ pub struct ListEvent {
     /// Houve gravação: a tela pede as mensagens depois da última que conhece (`after`). A primeira publicação só conta.
     pub messages_changed: bool,
     pub open_cards: usize,
-    /// Cartões abertos ainda não vistos pelo dono desde a última abertura do Assistente (`POST /api/assistant/seen`).
+    /// Cartões e pendências abertos ainda não vistos pelo dono desde a última abertura do Assistente (`POST /api/assistant/seen`).
     /// `None` em servidores anteriores a `CARDS_INBOX_API` (clientes usam `open_cards`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unseen_cards: Option<usize>,

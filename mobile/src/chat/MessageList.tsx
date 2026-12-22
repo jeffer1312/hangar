@@ -349,6 +349,9 @@ export function MessageList({
   useEffect(() => { dataRef.current = data; }, [data]);
   // Medidas lidas na hora do toque, por referência: como dependência, cada mudança de altura do
   // campo de mensagem recriava o `goToQuote` e, com ele, o `renderItem` de todas as linhas.
+  // A pílula da coordenação flutua sobre o fim da lista: a altura dela entra no espaço reservado embaixo.
+  const [coordPillH, setCoordPillH] = useState(0);
+  const endInset = bottomInset + (coordPillH > 0 ? coordPillH + theme.base.space[3] * 2 : 0);
   const layoutRef = useRef({ quoteGap: theme.base.space[3], bottomInset, animated: look !== 'terminal' });
   useEffect(() => { layoutRef.current = { quoteGap: theme.base.space[3], bottomInset, animated: look !== 'terminal' }; }, [theme.base.space, bottomInset, look]);
   const goToQuote = useCallback((ref: QuoteRef) => {
@@ -583,7 +586,7 @@ export function MessageList({
     const frame = requestAnimationFrame(keepAtEnd);
     const later = setTimeout(keepAtEnd, 250);
     return () => { cancelAnimationFrame(frame); clearTimeout(later); };
-  }, [bottomInset, pendingCount, rowCount, hasPreview, waitingPageCount]);
+  }, [endInset, pendingCount, rowCount, hasPreview, waitingPageCount]);
   // Modal "Responder ao trecho" desta conversa: guarda o ponto ao abrir (o teclado e a bandeja mudam
   // a altura da lista enquanto ele está aberto) e volta a ele ao fechar; "Finalizar" vai ao fim.
   useEffect(() => {
@@ -696,7 +699,7 @@ export function MessageList({
             <PendingEcho key={p.id} echo={p} route={route} sessionName={sessionName} serverId={serverId} onQuoteClick={goToQuote} />
           ))}
           {optionsSlot ?? null}
-          {bottomInset > 0 ? <View style={{ height: bottomInset }} /> : null}
+          {endInset > 0 ? <View testID="list-end-inset" style={{ height: endInset }} /> : null}
         </View>
       }
       accessibilityLabel={m.msg_aria_mensagens()}
@@ -708,6 +711,7 @@ export function MessageList({
         events={events}
         preview={rawPreview}
         bottomInset={bottomInset}
+        onHeight={setCoordPillH}
         hasRightFloating={longeDoFim || Boolean(floating)}
       />
     ) : null}

@@ -104,22 +104,26 @@ impl AutoContinue {
 }
 
 /// A pessoa escreveu na sessão pelo `/input`: a corrente do registro zera, como no `limit_switch`.
-pub(crate) fn owner_wrote(st: &AppState, name: &str, text: &str) {
+pub(crate) async fn owner_wrote(st: &Arc<AppState>, name: &str, text: &str, sent_at: f64) {
+    if is_person(text) { crate::owner_ask::answered(st, name, sent_at).await; }
     if let Some(auto) = st.auto_continue.get() { person_wrote(&auto.ledger, name, text); }
 }
 
 /// Recado de outra sessão (`[de: …]`, `[painel: …]`) e o próprio "continue" não são a pessoa.
+pub(crate) fn is_person(text: &str) -> bool { !crate::session_write::input::is_relay(text) && !text::is_auto_continue(text) }
+
 fn person_wrote(ledger: &Mutex<Ledger>, name: &str, text: &str) {
-    if crate::session_write::input::is_relay(text) || text::is_auto_continue(text) { return; }
-    lock(ledger).person_wrote(name);
+    if is_person(text) { lock(ledger).person_wrote(name); }
 }
 
 /// A sessão fechou de vez.
 pub(crate) fn forget(st: &AppState, name: &str) {
+    crate::owner_ask::forget(st, name);
     if let Some(auto) = st.auto_continue.get() { auto.forget(name); }
 }
 
 pub(crate) fn renamed(st: &AppState, old: &str, new: &str) {
+    crate::owner_ask::renamed(st, old, new);
     if let Some(auto) = st.auto_continue.get() { auto.rename(old, new); }
 }
 
