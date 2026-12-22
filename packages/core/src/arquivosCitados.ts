@@ -2,6 +2,7 @@
 // `parseFilePaths` de `format.ts` de propósito: aquele alimenta o chat (só mídia/html/pdf viram
 // preview) e não pode ganhar extensão de código sem mudar o que a bolha desenha.
 import type { ChatEvent } from './types';
+import { isAgentSpeech } from './agentSpeech';
 import { codeCitation } from './format';
 
 // Lista FECHADA no RELATIVO: regex aberta ("qualquer extensão") casa `repo.git` em URL e some com
@@ -197,7 +198,7 @@ function classificar(cru: string, cwd: string): Pick<Citado, 'relativo' | 'nome'
 
 function origemDe(ev: ChatEvent): Origem {
   if (ev.kind === 'user_msg') return 'voce';
-  if (ev.kind === 'assistant_msg') return 'citado';
+  if (isAgentSpeech(ev)) return 'citado';
   const t = ev.tool_name ?? '';
   return (_TOOLS.has(t) ? t : 'tool') as Origem;
 }
@@ -205,7 +206,7 @@ function origemDe(ev: ChatEvent): Origem {
 function* caminhosDe(ev: ChatEvent): Generator<string> {
   if (ev.kind === 'tool_use') {
     for (const s of strings(ev.tool_input)) yield* parseCodePaths(s);
-  } else if ((ev.kind === 'user_msg' || ev.kind === 'assistant_msg') && ev.text) {
+  } else if ((ev.kind === 'user_msg' || isAgentSpeech(ev)) && ev.text) {
     yield* parseCodePaths(ev.text);
   }
 }

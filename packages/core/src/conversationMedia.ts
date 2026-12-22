@@ -1,6 +1,7 @@
 // Tudo o que a conversa anexou ou citou, na ordem em que as bolhas desenham: a galeria da conversa
 // e a tela "Mídia e arquivos" leem daqui, e a chave de cada item casa com a miniatura da bolha.
 import type { AskQuestionItem, ChatEvent } from './types';
+import { isAgentSpeech } from './agentSpeech';
 import { fileKind, parseFilePaths, parseImageMessage, parseMediaUrls, type FileKind, type FileRef } from './format';
 
 export type AttachmentOrigin = 'agent' | 'user';
@@ -110,7 +111,7 @@ export function messageAttachments(ev: ChatEvent): ConversationAttachment[] {
   const push = (origin: AttachmentOrigin, source: AttachmentSource, kind: FileKind, name: string, ref: string) => {
     out.push({ key: `${ev.id}#${out.length}`, eventId: ev.id, ts, origin, source, kind, name, ref });
   };
-  if (ev.kind === 'assistant_msg') {
+  if (isAgentSpeech(ev)) {
     const text = ev.text ?? '';
     for (const r of parseFilePaths(text)) push('agent', 'cited', r.kind, r.name, r.path);
     for (const r of parseMediaUrls(text)) push('agent', 'remote', r.kind, r.name, r.url ?? r.path);

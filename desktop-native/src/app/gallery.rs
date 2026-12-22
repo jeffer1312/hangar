@@ -85,7 +85,7 @@ pub(super) fn collect(events: &[ChatEvent]) -> Vec<Item> {
     for event in events {
         let (refs, origin) = match event.kind.as_str() {
             "user_msg" => (super::attachment_refs(event), Origin::User),
-            "assistant_msg" => (super::attachment_refs(event), Origin::Agent),
+            _ if event.is_agent_speech() => (super::attachment_refs(event), Origin::Agent),
             "tool_use" => {
                 let mut refs = super::tool_file_refs(event);
                 // Código e texto que o agente leu são trabalho dele, não arquivo entregue: do Read só entra a mídia.
@@ -334,7 +334,8 @@ mod tests {
             event("user_msg", "u1", "olha — 📎arquivo:/srv/up/1-a.mp4 📎imagem:/srv/up/1-a-q1.jpg 📎imagem:/srv/up/1-a-q2.jpg", 20.),
             sent,
             // A mesma imagem citada de novo não entra duas vezes.
-            event("assistant_msg", "a2", "De novo /tmp/a/um.png e /tmp/a/dois.png", 40.),
+            ChatEvent { progress_update: Some(true), ..event("thinking", "a2", "De novo /tmp/a/um.png e /tmp/a/dois.png", 40.) },
+            event("thinking", "t2", "Raciocínio não entrega /tmp/a/tres.png", 50.),
         ];
         let items = collect(&events);
         let names: Vec<&str> = items.iter().map(|i| i.name.as_str()).collect();

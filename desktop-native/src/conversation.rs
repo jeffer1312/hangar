@@ -156,7 +156,7 @@ pub fn needs_coord_prefix_buffer(text: &str) -> bool {
 fn hidden_message(event: &ChatEvent, filter_child_chatter: bool, known_children: &HashSet<String>) -> bool {
     let text = event.text.as_deref().or(event.result.as_deref()).unwrap_or("");
     match event.kind.as_str() {
-        "assistant_msg" => {
+        _ if event.is_agent_speech() => {
             if filter_child_chatter && is_coord_only_reply(text) { return true; }
             text.trim().is_empty() && event.tool_input.is_none() && event.orq.is_none()
                 && event.image_count.unwrap_or(0) == 0 && event.is_error != Some(true)
@@ -282,6 +282,7 @@ pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<us
             "tool_result" if tool_key(event).is_some_and(|key| key.starts_with("task:")) => continue,
             // Na Árvore ou com a cápsula de turno ligada, o raciocínio entra no grupo junto das chamadas.
             // Com cápsula ligada, pensamento vazio (ex.: bloco redacted) é descartado em todos os estilos.
+            "thinking" if event.is_progress_update() => {}
             "thinking" if merge => {
                 if is_visible_thinking(event) || (view.merge_thinking && !view.thinking_capsule) {
                     run.push(Tool { call: i, result: None });
@@ -1238,6 +1239,16 @@ mod tests {
         let items = build(&events);
         assert!(matches!(&items[0], Item::Group { id, tools } if id == "g-a" && tools.len() == 3 && tools[0].result == Some(1)));
         assert_eq!(items[1], Item::Event(4));
+    }
+
+    #[test]
+    fn a_progress_update_is_speech_and_stays_out_of_the_thinking_block() {
+        let say = |id: &str, text: &str, progress_update| ChatEvent { text: Some(text.into()), progress_update, ..ev("thinking", id) };
+        let events = vec![say("t1", "hm", None), say("u", "Publicado.", Some(true)), say("t2", " ", Some(true))];
+        assert_eq!(build(&events), vec![Item::Thinking { id: "p-t1".into(), parts: vec![0] }, Item::Event(1),
+            Item::Thinking { id: "p-t2".into(), parts: vec![2] }]);
+        let note = say("c", "[coord-interno] aguardando a filha", Some(true));
+        assert!(hidden_message(&note, true, &HashSet::new()) && !hidden_message(&note, false, &HashSet::new()));
     }
 
     #[test]

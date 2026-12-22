@@ -4,7 +4,7 @@
   // tool_result) — entao o diff aparece no momento da chamada, antes do "Successfully replaced".
   // Estreito (celular) -> unificado de uma coluna, o mesmo dado em outra ordem.
   import * as m from '../paraglide/messages';
-  import { computeEditDiff, type EditDiff, type SplitRow } from '@hangar/core';
+  import { clipDiff, computeEditDiff, type EditDiff, type SplitRow } from '@hangar/core';
   import { highlightCodeLines, type DiffToken } from '../lib/highlightLazy';
   import { toolLook } from '../lib/toolLook.svelte';
   import { rolagemSoAoClicar } from '../lib/rolagemSoAoClicar';
@@ -32,7 +32,7 @@
   interface RenderedEdit { diff: EditDiff; left: (DiffToken[] | null)[]; right: (DiffToken[] | null)[] }
 
   // Diff sincrono (barato); highlight async em cima (Shiki carrega grammar sob demanda).
-  const diffs = $derived(edits.map((e) => computeEditDiff(e.oldText, e.newText)));
+  const diffs = $derived(edits.map((e) => clipDiff(computeEditDiff(e.oldText, e.newText))));
   let rendered = $state<RenderedEdit[]>([]);
 
   $effect(() => {

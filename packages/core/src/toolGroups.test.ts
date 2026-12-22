@@ -44,6 +44,12 @@ describe('agruparConversa', () => {
     expect((r[0] as { eventos: ChatEvent[] }).eventos.map((e) => e.id)).toEqual(['p1', 's', 'p2']);
   });
 
+  it('a frase de andamento do Claude é fala: sai do bloco e o parte; vazia, segue pensamento', () => {
+    const r = agruparConversa([ev('thinking', 'p1', { text: 'hm' }), ev('thinking', 'u', { text: 'Publicado.', progress_update: true }),
+      ev('thinking', 'p2', { text: ' ', progress_update: true })], { entraNoPensamento: soBusca });
+    expect(r.map((i) => `${i.type}:${i.id}`)).toEqual(['pensamento:p-p1', 'event:u', 'pensamento:p-p2']);
+  });
+
   it('busca sem pensamento aberto antes continua card solto', () => {
     const r = agruparConversa([tool('s', 'WebSearch')], { entraNoPensamento: soBusca });
     expect(r[0].type).toBe('tool');

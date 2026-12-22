@@ -529,7 +529,7 @@ fn deterministic_bursts_match_oracle_after_every_batch() {
     for i in 0..320 {
         seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
         let key = format!("tool-{}", (seed >> 32) % 13);
-        let mut value = match (seed >> 16) % 12 {
+        let mut value = match (seed >> 16) % 13 {
             0 => json!({"kind":"thinking","text":"Analisar os dados"}),
             1 => json!({"kind":"tool_use","tool_use_id":key,"tool_name":"Read"}),
             2 => json!({"kind":"tool_use","tool_use_id":key,"tool_name":"WebSearch"}),
@@ -541,6 +541,7 @@ fn deterministic_bursts_match_oracle_after_every_batch() {
             8 => json!({"kind":"tool_use","tool_use_id":key,"tool_name":"TaskUpdate","tool_input":{"taskId":"2","status":"completed"}}),
             9 => json!({"kind":"tool_result","tool_use_id":key,"result":"Task #2 created successfully"}),
             10 => json!({"kind":"assistant_msg","text":""}),
+            11 => json!({"kind":"thinking","text":"Publicado.","progress_update":true}),
             _ => json!({"kind":"user_msg","text":"Continuar"}),
         };
         value["id"] = json!(format!("event-{i}"));

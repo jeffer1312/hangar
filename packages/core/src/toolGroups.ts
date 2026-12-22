@@ -3,6 +3,7 @@
 // Mora aqui porque as duas views precisam da MESMA regra — a versao duplicada ja tinha divergido.
 import type { ChatEvent } from './types';
 import { chavesUnicas } from './messageKeys';
+import { isProgressUpdate } from './agentSpeech';
 import { isHtmlRenderTool } from './htmlPage';
 
 export type ItemConversa =
@@ -38,7 +39,7 @@ export function agruparConversa(eventos: ChatEvent[], opts: OpcoesAgrupar): Item
   for (const ev of eventos) {
     // tool_result nunca e item proprio: ele entra no card do tool_use pareado.
     if (ev.kind === 'tool_result') continue;
-    if (ev.kind === 'thinking') { flush(); pens.push(ev); continue; }
+    if (ev.kind === 'thinking' && !isProgressUpdate(ev)) { flush(); pens.push(ev); continue; }
     // Busca so e engolida quando ha um pensamento ABERTO antes dela — busca solta continua card
     // normal, senão sumiria numa linha que não explica nada. A página publicada nunca é engolida:
     // ela existe para ser vista.

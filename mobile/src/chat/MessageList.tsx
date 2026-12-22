@@ -22,7 +22,7 @@ import { conversationInset } from './conversationColumn';
 import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet';
 import { HtmlPageCard } from './tools/HtmlPageCard';
 import { SentFiles } from './CitedFiles';
-import { isSendUserFile, locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
+import { isAgentSpeech, isSendUserFile, locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { useCiteDialog } from '../stores/citeDialog';
 import { contextRefsKey } from '../stores/contextRefs';
@@ -452,7 +452,7 @@ export function MessageList({
           return <LiveNotice event={ev} serverId={serverId} sessionName={sessionName} />;
         }
         if (ev.kind === 'handoff') return <HandoffLine event={ev} />;
-        if (ev.kind === 'assistant_msg') {
+        if (isAgentSpeech(ev)) {
           return <LiveAssistant text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} />;
         }
         if (ev.kind === 'notice') {

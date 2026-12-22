@@ -1,7 +1,7 @@
 <script lang="ts">
   import { useSessionServer } from '../lib/sessionServer';
   import { provideFollowTail } from '../lib/followTail';
-  import { agruparConversa, type ItemConversa } from '@hangar/core';
+  import { agruparConversa, isAgentSpeech, type ItemConversa } from '@hangar/core';
   import { toolLook } from '../lib/toolLook.svelte';
   import { tick } from 'svelte';
   import type { Snippet } from 'svelte';
@@ -723,7 +723,7 @@
           <!-- Caminho citado DENTRO de uma citação é da resposta de origem, não anexo desta mensagem. -->
           {#if forwardText}{@const fr = parseFilePaths(splitContextRefs(forwardText)?.typed ?? forwardText)}{#if fr.length}<FileAttachment {sessionName} refs={fr} />{/if}{/if}
         {/if}
-      {:else if ev.kind === 'assistant_msg' && ev.text}
+      {:else if isAgentSpeech(ev) && ev.text}
         {@const ctxUso = parseContextoUso(ev.text)}
         {#if ctxUso}
           <ContextCard dados={ctxUso} texto={ev.text} />

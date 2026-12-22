@@ -2,7 +2,7 @@ import { memo, useMemo, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  extractEdits, extractEditPaths, extractFilePath, numberedDiff,
+  clipLine, clipLongLines, extractEdits, extractEditPaths, extractFilePath, numberedDiff,
   summarizeToolInput, summarizeToolResult, terminalFileTool, terminalToolName, toolPhase,
   type ChatEvent, type NumberedDiff, type NumberedLine,
 } from '@hangar/core';
@@ -13,10 +13,10 @@ import { ExitCodeLine } from './ExitCodeLine';
 
 const MAX_LINES = 400;
 
-/** Um Text com milhares de linhas trava a thread da interface: o resto se lê no detalhe da chamada. */
+/** Um Text com milhares de linhas, ou com uma linha gigante, trava a thread da interface: o resto se lê no detalhe da chamada. */
 export function headLines(text: string, max = MAX_LINES): { text: string; hidden: number } {
   const lines = text.split('\n');
-  return lines.length <= max ? { text, hidden: 0 } : { text: lines.slice(0, max).join('\n'), hidden: lines.length - max };
+  return { text: lines.slice(0, max).map((line) => clipLine(line)).join('\n'), hidden: Math.max(0, lines.length - max) };
 }
 const basename = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
@@ -73,6 +73,9 @@ export const TerminalTool = memo(function TerminalTool({ use, result, escrevendo
     <View style={[styles.dot, { backgroundColor: dot }]} />
     <Text style={styles.mono}><Text style={styles.name}>{name}</Text>{`(${arg})`}</Text>
   </View>;
+  const openApart = onOpen ? <Pressable onPress={() => onOpen(use)} style={styles.control} accessibilityRole="button"><Text style={styles.muted}>{m.tool_ver_separado()}</Text></Pressable> : null;
+  const raw = !diff && open ? [JSON.stringify(use.tool_input ?? {}, null, 2), result?.result || outcome] : [];
+  const [input, output] = raw.map((text) => clipLongLines(text));
   let remaining = open ? MAX_LINES : limit;
   return (
     <View>
@@ -106,19 +109,18 @@ export const TerminalTool = memo(function TerminalTool({ use, result, escrevendo
             </View>;
           })}
           {!open && total > limit ? <Text style={styles.muted}>{m.term_mais_linhas({ n: total - limit })}</Text> : null}
-          {open && total > MAX_LINES ? <>
-            <Text style={styles.muted}>{m.native_side_diff_truncated()}</Text>
-            {onOpen ? <Pressable onPress={() => onOpen(use)} style={styles.control} accessibilityRole="button"><Text style={styles.muted}>{m.tool_ver_separado()}</Text></Pressable> : null}
-          </> : null}
+          {open && total > MAX_LINES ? <Text style={styles.muted}>{m.native_side_diff_truncated()}</Text> : null}
+          {(open && total > MAX_LINES) || diff.clipped ? openApart : null}
           {open && expandable ? <Pressable onPress={toggle} style={styles.control} accessibilityRole="button"><Text style={styles.muted}>{m.term_recolher()}</Text></Pressable> : null}
         </View>
       ) : open ? (
         <Pressable style={styles.body} accessible={false} {...bodyPress}>
           <Text style={styles.muted}>{m.native_tool_input()}</Text>
-          <Text style={styles.mono} selectable>{JSON.stringify(use.tool_input ?? {}, null, 2)}</Text>
+          <Text style={styles.mono} selectable>{input}</Text>
           <Text style={styles.muted}>{m.tool_saida()}</Text>
           <ExitCodeLine output={result?.result} />
-          <Text style={[styles.mono, failed && { color: theme.tokens.status.error }]} selectable>{result?.result || outcome}</Text>
+          <Text style={[styles.mono, failed && { color: theme.tokens.status.error }]} selectable>{output}</Text>
+          {input !== raw[0] || output !== raw[1] ? openApart : null}
         </Pressable>
       ) : null}
     </View>

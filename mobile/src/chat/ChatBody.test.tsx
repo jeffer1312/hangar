@@ -71,6 +71,8 @@ vi.mock('expo-blur', () => ({ BlurTargetView: ({ children, ref }: { children: Re
   createElement('div', { ref }, children) }));
 vi.mock('../ui/Background', () => ({ Background: () => createElement('div', { 'data-wallpaper': true }) }));
 vi.mock('react-native-url-polyfill/auto', () => ({}));
+// A folha de novidades carrega animações que abrem folhas: a true-sheet de verdade não roda no Node.
+vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: () => null }));
 vi.mock('../features/updates/pending', () => ({ dropLegacyPendingNews: () => {}, loadArrivedNews: async () => false, whatsNewHref: () => '' }));
 vi.mock('../theme/unistyles', () => ({}));
 vi.mock('../theme/aplicarMaterial', () => ({ aplicarMaterial: () => {} }));

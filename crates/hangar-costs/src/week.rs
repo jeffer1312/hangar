@@ -24,6 +24,11 @@ pub struct Spent {
     /// Tokens de modelos sem preço na tabela: o custo deles não entra, e o cliente avisa.
     #[serde(default)]
     pub unpriced: i64,
+    /// Sessões e subagentes distintos do intervalo; somar entre máquinas não repete, a sessão vive numa só.
+    #[serde(default)]
+    pub sessions: i64,
+    #[serde(default)]
+    pub subagents: i64,
 }
 
 impl Spent {
@@ -37,6 +42,8 @@ impl Spent {
         self.cost_cache_write += other.cost_cache_write;
         self.cost_cache_read += other.cost_cache_read;
         self.unpriced += other.unpriced;
+        self.sessions += other.sessions;
+        self.subagents += other.subagents;
     }
 
     pub fn finite(&self) -> bool {
@@ -126,21 +133,25 @@ pub fn from_micros(start: f64) -> i64 {
 /// limite da conta.
 pub fn since(rows: Vec<UsageRow>, keys: &[String], start: f64) -> Vec<UsageRow> {
     let from = from_micros(start);
-    rows.into_iter().filter(|r| counts(r, keys, from)).collect()
+    rows.into_iter().filter(|r| counts(r, keys, from, i64::MAX)).collect()
 }
 
-fn counts(row: &UsageRow, keys: &[String], from: i64) -> bool { row.ts.0 >= from && keys.contains(&row.provider) }
+fn counts(row: &UsageRow, keys: &[String], from: i64, to: i64) -> bool { row.ts.0 >= from && row.ts.0 < to && keys.contains(&row.provider) }
 
-/// O que as linhas das `keys` gastaram a partir de `start` (segundos).
-pub fn spent(rows: &[UsageRow], keys: &[String], start: f64, pricing: &Pricing) -> Spent {
-    let from = from_micros(start);
+/// O que as linhas das `keys` gastaram de `start` até `end` (segundos; `None`, até agora).
+pub fn spent(rows: &[UsageRow], keys: &[String], start: f64, end: Option<f64>, pricing: &Pricing) -> Spent {
+    let (from, to) = (from_micros(start), end.map_or(i64::MAX, from_micros));
     let mut total = Spent::default();
-    for row in rows.iter().filter(|r| counts(r, keys, from)) {
+    let (mut sessions, mut subagents) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+    for row in rows.iter().filter(|r| counts(r, keys, from, to)) {
+        if row.subagente { subagents.insert(row.session_id.as_str()); } else { sessions.insert(row.session_id.as_str()); }
         let tokens = row.input + row.output + row.cache_write + row.cache_read;
         let (cost, unpriced) = match row_cost(row, pricing) { Some(cost) => (cost, 0), None => (Default::default(), tokens) };
         total.add(&Spent { input: row.input, output: row.output, cache_write: row.cache_write, cache_read: row.cache_read,
-            cost_input: cost[0], cost_output: cost[1], cost_cache_write: cost[2], cost_cache_read: cost[3], unpriced });
+            cost_input: cost[0], cost_output: cost[1], cost_cache_write: cost[2], cost_cache_read: cost[3], unpriced, ..Default::default() });
     }
+    total.sessions = sessions.len() as i64;
+    total.subagents = subagents.len() as i64;
     total
 }
 
@@ -160,9 +171,22 @@ mod tests {
     fn only_the_account_rows_from_the_window_start_count() {
         let keys = vec!["anthropic:a".to_owned()];
         let rows = [row("anthropic:a", 59, 100), row("anthropic:a", 60, 10), row("anthropic:b", 200, 1000), row("openrouter", 300, 1000)];
-        let got = spent(&rows, &keys, 100.0, &Pricing::load(Path::new("/nonexistent-pricing-dir")));
+        let got = spent(&rows, &keys, 100.0, None, &Pricing::load(Path::new("/nonexistent-pricing-dir")));
         assert_eq!((got.input, got.output, got.cache_write, got.cache_read), (10, 2, 3, 4));
         assert_eq!((got.unpriced, got.cost_input), (19, 0.0), "sem tabela de preço, os tokens vão para unpriced");
+    }
+
+    #[test]
+    fn a_past_week_counts_up_to_the_same_point_with_its_sessions() {
+        let keys = vec!["anthropic:a".to_owned()];
+        let mut sub = row("anthropic:a", 600, 1);
+        (sub.subagente, sub.session_id) = (true, "s1/subagents/x".into());
+        let mut late = row("anthropic:a", 1200, 1000);
+        late.session_id = "s2".into();
+        let mut first = row("anthropic:a", 120, 10);
+        first.session_id = "s1".into();
+        let got = spent(&[first.clone(), first, sub, late], &keys, 100.0, Some(1200.0), &Pricing::load(Path::new("/nonexistent-pricing-dir")));
+        assert_eq!((got.input, got.sessions, got.subagents), (21, 1, 1), "o minuto do fim já é da semana atual");
     }
 
     #[test]

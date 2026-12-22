@@ -133,7 +133,7 @@ pub(crate) use invite::computer_name;
 pub(crate) use rows::{agent_card, agent_clock, lettered_button, lettered_line};
 pub(crate) use files::comment_card;
 pub(crate) use org_photo::person_photo;
-pub(crate) use costs::{renewal_button, renewal_strip, week_news, week_overview};
+pub(crate) use costs::{limit_news, renewal_button, renewal_strip, week_news, week_overview};
 pub(crate) use assistant::{card_view as assistant_card_view, engine_chip as assistant_engine_chip, engine_row as assistant_engine_row,
     topbar_button as assistant_topbar_button};
 pub(crate) use quotes::ref_chip;
@@ -6799,7 +6799,7 @@ impl Hangar {
         let mut pending_events = Vec::new();
         let mut revived = false;
         for event in &self.chat.events[stable..] {
-            if !(event.kind == "assistant_msg" || peer_of(event).is_some()) { continue; }
+            if !(event.is_agent_speech() || peer_of(event).is_some()) { continue; }
             let body = display_body(event);
             let digest = {
                 use std::hash::{Hash, Hasher};
@@ -6900,7 +6900,7 @@ impl Hangar {
         for item in &self.conversation.items[from..] {
             let Item::Event(i) = item else { self.tables.remove(&item.id(events)); continue };
             let event = &events[*i];
-            if event.kind != "assistant_msg" || event.is_error == Some(true) { self.tables.remove(&event.id); continue; }
+            if !event.is_agent_speech() || event.is_error == Some(true) { self.tables.remove(&event.id); continue; }
             // Reutiliza o markdown já preparado em `self.prepared`; sem `|` é impossível existir tabela GFM.
             if let Some(Prepared::Message { markdown, .. }) = self.prepared.get(&event.id) {
                 if !markdown.contains('|') {
@@ -7117,7 +7117,7 @@ impl Hangar {
             Item::Thinking { .. } => Some(None),
             Item::Event(i) => {
                 let event = self.chat.events.get(*i)?;
-                (event.kind == "assistant_msg" && !notice_line::is_notice_line(event)).then(|| Some(conversation_line(false) / 2.))
+                (event.is_agent_speech() && !notice_line::is_notice_line(event)).then(|| Some(conversation_line(false) / 2.))
             }
             _ => None,
         }
@@ -8840,7 +8840,7 @@ impl Hangar {
             let Some(Item::Event(event_index)) = self.conversation.items.get(index) else { return div().into_any_element(); };
             let event = &self.chat.events[*event_index];
             let label = match event.kind.as_str() {
-                "user_msg" => tr("you"), "assistant_msg" => tr("assistant"), "thinking" => tr("thinking"),
+                "user_msg" => tr("you"), _ if event.is_agent_speech() => tr("assistant"), "thinking" => tr("thinking"),
                 "tool_use" | "tool_result" => event.tool_name.clone().unwrap_or_else(|| tr("tool")),
                 "notice" => event.loaded_skill()
                     .and_then(|skill| crate::i18n::tr_web("notice_skill_loaded", &HashMap::from([("name".to_owned(), skill.name)])))
@@ -9280,7 +9280,7 @@ fn attachment_refs(event: &ChatEvent) -> Vec<(Source, String, bool)> {
             }
             for i in 0..pasted { refs.push((Source::Transcript(event.id.clone(), i), format!("imagem-{}.png", i + 1), true)); }
         }
-        "assistant_msg" => {
+        _ if event.is_agent_speech() => {
             refs.extend(composer::cited_paths(&body).into_iter().map(cited_ref));
             for url in composer::image_urls(&body) { refs.push((Source::Remote(url.clone()), composer::url_name(&url).to_owned(), true)); }
         }
@@ -10557,7 +10557,11 @@ fn conversation_row_state(session: &SessionInfo, outcome: Option<&SendOutcome>, 
 }
 
 fn kind_of<'a>(items: &[Item], index: usize, events: &'a [ChatEvent]) -> Option<&'a str> {
-    match items.get(index) { Some(Item::Event(i)) => events.get(*i).map(|e| e.kind.as_str()), _ => None }
+    match items.get(index) {
+        // A frase de andamento é desenhada como fala do agente.
+        Some(Item::Event(i)) => events.get(*i).map(|e| if e.is_progress_update() { "assistant_msg" } else { e.kind.as_str() }),
+        _ => None,
+    }
 }
 
 /// A pasta onde o agente trabalha: a worktree para onde ele foi, ou a de abertura.
@@ -11161,10 +11165,10 @@ fn prepare_message(event: &ChatEvent, dead: &HashSet<String>) -> Prepared {
     let card = message_card(event);
     let body = display_body(event);
     // Recado de outra sessão também é escrito por agente: cita arquivo do mesmo jeito que a resposta.
-    let cites = event.kind == "assistant_msg" || peer_of(event).is_some();
+    let cites = event.is_agent_speech() || peer_of(event).is_some();
     let mut map = source_map::SourceMap { source_len: body.len(), ..Default::default() };
     // Caminho que vira anexo embaixo (só na resposta, a única com anexo citado) não aparece de novo no texto.
-    let hidden = if event.kind == "assistant_msg" { composer::attachment_paths(&body) } else { Vec::new() };
+    let hidden = if event.is_agent_speech() { composer::attachment_paths(&body) } else { Vec::new() };
     let source = if cites { composer::citation_markdown_mapped(&body, &|p| dead.contains(p), &hidden, &mut map.cite) } else { body.clone() };
     let markdown = safe_markdown_mapped(&source, &mut map.safe);
     // Mensagem do usuário com citação ou elemento: os blocos saem formatados, nunca crus.
@@ -12276,6 +12280,7 @@ impl Hangar {
             self.open_settings(settings::Page::Integrations, window, cx);
         }
         if note.anchor == crate::tour::anchors::COSTS_WEEK || note.anchor == crate::tour::anchors::COSTS_WEEK_RENEWAL { self.open_costs(window, cx); }
+        if note.anchor == crate::tour::anchors::COSTS_LIMIT_COMPARE { self.open_costs(window, cx); }
         // "Nova pasta" mora no diálogo da Nova sessão.
         if note.anchor == crate::tour::anchors::NEW_FOLDER && self.new_session.is_none() { self.open_new_session(None, window, cx); }
         // O botão "Central" só aparece na barra do topo quando a Central (Beta) está ligada e fora de convite.

@@ -71,6 +71,7 @@ import { LetteredAnswersAnimation } from './LetteredAnswersAnimation';
 import { SessionOrderAnimation } from './SessionOrderAnimation';
 import { WeekLimitAnimation } from './WeekLimitAnimation';
 import { CostsRenewalAnimation } from './CostsRenewalAnimation';
+import { CostsLimitAnimation } from './CostsLimitAnimation';
 import { CompanyConnectAnimation } from './CompanyConnectAnimation';
 import { VisualCardDismissAnimation } from './VisualCardDismissAnimation';
 import { VisualScreensAnimation } from './VisualScreensAnimation';
@@ -97,6 +98,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'kimi-permissions': KimiPermissionsAnimation,
   'limite-semanal': WeekLimitAnimation,
   'custos-desde-renovacao': CostsRenewalAnimation,
+  'custos-limite-contas': CostsLimitAnimation,
   'assistente-motores': AssistantEnginesAnimation,
   'ajustes-sessao-abas': SessionSettingsAnimation,
   antigravity: AntigravityAnimation,

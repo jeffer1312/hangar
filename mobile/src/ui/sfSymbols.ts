@@ -60,6 +60,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   Delete: 'delete.left',
   Download: 'square.and.arrow.down',
   Ellipsis: 'ellipsis',
+  Equal: 'equal',
   Eraser: 'eraser',
   ExternalLink: 'arrow.up.right.square',
   Eye: 'eye',
