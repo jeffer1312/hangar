@@ -1213,8 +1213,7 @@ fn perform(store: &Store, action: Action, home: &Path) -> Result<Value, Error> {
             selected,
         } => {
             let data = preview(markdown, okf_base64, claude_project, home)?;
-            let (batch, imported) = portable::import(store, data, &digest, selected)?;
-            json!({"batch":batch,"imported":imported})
+            json!(portable::import_notes(store, data, &digest, selected)?)
         }
         Action::Read { id } => {
             if let Some(meta) = store.read_meta_doc(&id)? {
@@ -1223,7 +1222,7 @@ fn perform(store: &Store, action: Action, home: &Path) -> Result<Value, Error> {
                 json!({"note": store.read_hit(&id)?})
             }
         }
-        Action::History { id } => json!({"notes":store.history(&id)?}),
+        Action::History { id } => json!(store.history_view(&id)?),
         Action::Save { note } => json!({"note":store.save(note.into_draft())?}),
         Action::Forget {
             id,

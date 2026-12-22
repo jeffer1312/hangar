@@ -4,7 +4,7 @@
 use super::*;
 use super::super::api_keys::Feature;
 use super::super::page_kit::{Look, marked, parse_local, press, s2, s3, svg_icon, toggle};
-use super::super::private_memory::{Choices, ClaudeChange, ClaudePick, Config, Mark};
+use super::super::private_memory::{Choices, ClaudeChange, ClaudePick, Config, Mark, skipped_in};
 use super::detail::small;
 use super::explorer::PlaceKey;
 use super::notes::focus_ring;
@@ -678,8 +678,16 @@ impl Hangar {
                 Ok(value) => {
                     let n = value["imported"].as_u64().unwrap_or(0);
                     let batch = value["batch"].as_str().filter(|b| !b.is_empty() && n > 0).map(|b| (wire.clone(), b.to_owned()));
-                    ui.markdown = None;
-                    ui.imported = Some((tr("memory_page_markdown_imported_line").replace("{n}", &n.to_string()).replace("{lugar}", &label), batch));
+                    let mut line = tr("memory_page_markdown_imported_line").replace("{n}", &n.to_string()).replace("{lugar}", &label);
+                    // O que ficou de fora fica na linha, porque o aviso some sozinho, e o texto continua aberto embaixo:
+                    // pode ser a única cópia dele, e importar de novo não duplica o que já entrou.
+                    if let Some(skipped) = skipped_in(&label, &value) {
+                        line = format!("{line} · {skipped}");
+                        if let Some(md) = ui.markdown.as_mut() { (md.busy, md.preview) = (false, None); }
+                    } else {
+                        ui.markdown = None;
+                    }
+                    ui.imported = Some((line, batch));
                     this.memory_page_toast(tr("memory_page_markdown_imported").replace("{n}", &n.to_string()).replace("{lugar}", &label), cx);
                     this.memory_counts_changed(cx);
                     this.load_memory_list(false, cx);

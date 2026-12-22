@@ -4,7 +4,7 @@ import * as Clipboard from 'expo-clipboard';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet } from 'react-native-unistyles';
 import {
-  errorText, memoryClaudeImport, memoryClaudeSources, memoryPlace, memoryPlaceName, projectPlace, type MemoryClaudeGroup, type MemoryPlaceId,
+  errorText, memoryClaudeImport, memoryClaudeSources, memoryPlace, memoryPlaceName, type MemoryClaudeGroup, type MemoryPlaceId,
   type MemoryPlaces, type MemoryPreview, type Server,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -13,14 +13,40 @@ import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { usePalette } from '../assistant/AssistantPageParts';
-import { keptClear, keptGet, serverScope, useKept, useKeptPage } from '../config/keptState';
+import { keptClear, keptGet, keptSet, serverScope, useKept, useKeptPage } from '../config/keptState';
 import { ChoiceSheet, useSheet } from './MemorySheets';
 import { CLAUDE_BRAND, Group, Pill, Row, Section, StateRow } from './pageParts';
-import { claudeImportFailures, claudeNewNotes, claudeSummary, importTargets, undoTargets } from './transferModel';
+import {
+  claudeEntered, claudeLeftOut, claudeNewNotes, claudeSummary, importTargets, keepLeftOut, leftOutText, undoLeft, undoTargets, undoText,
+  type LeftOut, type UndoLeft, type UndoTarget,
+} from './transferModel';
 
 type Sources = { kind: 'loading' } | { kind: 'error'; text: string } | { kind: 'ok'; groups: MemoryClaudeGroup[] };
-// O andamento da folha de colar, à parte do rascunho (`markdown`, `topic`), que só sai quando entra na memória.
+// O andamento da folha de colar, à parte do rascunho (`markdown`, `topic`), que só sai quando entra inteiro na memória.
 const PASTE_FLOW = ['open', 'step', 'chosen', 'busy', 'error'];
+
+/** O que não voltou no Desfazer e o que ficou fora da importação: fixos no bloco até resolver ou dispensar. */
+interface UndoPending { left: UndoLeft[]; busy: boolean }
+const NO_UNDO: UndoPending = { left: [], busy: false };
+const NONE_LEFT_OUT: LeftOut[][] = [];
+const useTransferNotices = (server: Server) => {
+  const page = useKeptPage('memory-transfer', serverScope(server));
+  return { undoKey: page('undo'), skippedKey: page('skipped') };
+};
+
+/** Desfaz cada lote por si; o que não voltou fica em `undoKey`, para tentar de novo só ele. */
+async function undoBatches(server: Server, targets: UndoTarget[], undoKey: string, onDone: () => void) {
+  keptSet<UndoPending>(undoKey, (was) => ({ ...was, busy: true }), NO_UNDO);
+  const left = undoLeft(targets, await Promise.allSettled(targets.map((t) => memoryPlace(server, t.place).undo(t.batch))));
+  keptSet<UndoPending>(undoKey, (was) => {
+    // Um lote de outra importação que já esperava continua esperando.
+    const others = was.left.filter((w) => !targets.some((t) => t.batch === w.batch));
+    return { left: [...others, ...left], busy: false };
+  }, NO_UNDO);
+  onDone();
+  if (left.length) toast.erro(undoText(left));
+  else toast.ok(m.mobile_memory_undone());
+}
 
 /** "Trazer e levar": memórias do Claude Code, colar Markdown num lugar e exportar um lugar em Markdown. */
 export function MemoryTransferBlock({ server, places, onChanged }: { server: Server; places: MemoryPlaces; onChanged: () => void }) {
@@ -37,6 +63,9 @@ export function MemoryTransferBlock({ server, places, onChanged }: { server: Ser
     if (keptGet(pasteKey('busy'), false)) setPasteOpen(false);
     else for (const field of PASTE_FLOW) keptClear(pasteKey(field));
   };
+  const { undoKey, skippedKey } = useTransferNotices(server);
+  const [undo, setUndo] = useKept(undoKey, NO_UNDO);
+  const [leftOut, setLeftOut] = useKept(skippedKey, NONE_LEFT_OUT);
   const seq = useRef(0);
   const load = useCallback(() => {
     const id = ++seq.current;
@@ -69,6 +98,14 @@ export function MemoryTransferBlock({ server, places, onChanged }: { server: Ser
         <Row glyph="⤓" title={m.mobile_memory_export()} chevron onPress={() => exporting.show(true)} />
       </Group>
       {sources.kind === 'error' ? <StateRow error text={sources.text} retryLabel={m.lista_tentar_novamente()} onRetry={load} /> : null}
+      {leftOut.map((items, i) => <View key={i} style={styles.notice}>
+        <StateRow error text={leftOutText(items)} dismissLabel={m.session_dismiss()} onDismiss={() => setLeftOut((all) => all.filter((x) => x !== items))} />
+      </View>)}
+      {undo.left.length ? <View style={styles.notice}>
+        <StateRow error text={undoText(undo.left)} retryLabel={m.mobile_memory_undo()}
+          onRetry={undo.busy ? undefined : () => { void undoBatches(server, undo.left, undoKey, onChanged); }}
+          dismissLabel={m.session_dismiss()} onDismiss={undo.busy ? undefined : () => setUndo(NO_UNDO)} />
+      </View> : null}
       {claude.value && sources.kind === 'ok' ? <Sheet open={claude.open} onDismiss={claude.gone} sizes={['large']} scrollable>
         <ClaudeImport server={server} groups={sources.groups} onClose={claude.close} onDone={() => { load(); onChanged(); }} />
       </Sheet> : null}
@@ -103,22 +140,21 @@ function ClaudeImport({ server, groups, onClose, onDone }: { server: Server; gro
   // Marcados de saída: os projetos que ainda têm nota nova.
   const [chosen, setChosen] = useState(() => new Set(groups.filter((g) => claudeNewNotes(g) > 0).map((g) => g.project_id)));
   const [busy, setBusy] = useState(false);
+  const { undoKey, skippedKey } = useTransferNotices(server);
   const run = async () => {
-    const sources = groups.filter((g) => chosen.has(g.project_id)).flatMap((g) => g.sources.map((s) => s.source_id));
+    const picked = groups.filter((g) => chosen.has(g.project_id));
+    const sources = picked.flatMap((g) => g.sources.map((s) => s.source_id));
     setBusy(true);
     try {
       const result = await memoryClaudeImport(server, sources);
       onClose();
       onDone();
-      const failures = claudeImportFailures(result);
-      if (failures) toast.erro(failures);
+      const left = claudeLeftOut(result, picked);
+      keptSet<LeftOut[][]>(skippedKey, (was) => keepLeftOut(was, left, claudeEntered(picked, left)), NONE_LEFT_OUT);
       const undo = undoTargets(result);
       toast.notice(m.mobile_memory_imported({ n: result.imported_notes }), m.mobile_memory_claude_imported_body(), undo.length ? {
         label: m.mobile_memory_undo(),
-        onPress: () => {
-          Promise.all(undo.map((u) => memoryPlace(server, projectPlace(u.project)).undo(u.batch)))
-            .then(() => { toast.ok(m.mobile_memory_undone()); onDone(); }, (e: unknown) => toast.erro(errorText(e)));
-        },
+        onPress: () => { void undoBatches(server, undo, undoKey, onDone); },
       } : undefined);
     } catch (e) {
       toast.erro(errorText(e));
@@ -156,7 +192,7 @@ type PasteStep = { step: 'where' } | { step: 'text'; place: MemoryPlaceId } | { 
 /** Colar Markdown: o lugar, o texto e a revisão do que entra. */
 function PasteImport({ server, places, onClose, onDone }: { server: Server; places: MemoryPlaces; onClose: () => void; onDone: () => void }) {
   const p = usePalette();
-  // O texto colado e o tema voltam com a folha até entrarem na memória; a etapa, a escolha, a importação em curso e o
+  // O texto colado e o tema voltam com a folha até entrarem inteiros na memória; a etapa, a escolha, a importação em curso e o
   // erro dela também, para sair e voltar mostrar como ela está ou como terminou.
   const draft = useKeptPage('memory-paste', serverScope(server));
   const [state, setState] = useKept<PasteStep>(draft('step'), { step: 'where' });
@@ -167,6 +203,7 @@ function PasteImport({ server, places, onClose, onDone }: { server: Server; plac
   const toggleChosen = (id: string) => setChosenIds((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
   const [busy, setBusy] = useKept(draft('busy'), false);
   const [error, setError] = useKept(draft('error'), '');
+  const { undoKey, skippedKey } = useTransferNotices(server);
   const source = () => ({ markdown, ...(state.step !== 'where' && state.place === 'conhecimento' ? { topic: topic.trim() } : {}) });
 
   if (state.step === 'where') {
@@ -201,17 +238,27 @@ function PasteImport({ server, places, onClose, onDone }: { server: Server; plac
     setBusy(true);
     setError('');
     const sent = { markdown, topic };
+    const { place } = state;
+    // No Conhecimento o ID da nota leva o tema: o mesmo título noutro tema é outra nota.
+    const target = place === 'conhecimento' ? `${place}/${topic.trim()}` : place;
+    const titles = new Set(state.preview.entries.filter((e) => chosen.has(e.id)).map((e) => e.title));
     try {
-      const { batch, imported } = await api.import(source(), state.preview.digest, [...chosen]);
-      // Só o rascunho que foi importado: o que a pessoa editou enquanto a importação corria fica.
-      if (keptGet(draft('markdown'), '') === sent.markdown && keptGet(draft('topic'), '') === sent.topic) keptClear(draft(''));
+      const { batch, imported, skipped_notes } = await api.import(source(), state.preview.digest, [...chosen]);
+      const left = (skipped_notes ?? []).map((note): LeftOut => ({ place: target, label: name, sources: [], note }));
+      const kept = keepLeftOut(keptGet(skippedKey, NONE_LEFT_OUT), left,
+        (x) => !x.sources.length && x.place === target && !!x.note && titles.has(x.note.file));
+      keptSet(skippedKey, kept, NONE_LEFT_OUT);
+      // O rascunho só sai sem nota colada esperando: ele pode ser a única cópia dela, e importar de novo não duplica. O que a
+      // pessoa editou enquanto a importação corria também fica.
+      const waiting = kept.some((items) => items.some((x) => !x.sources.length));
+      if (!waiting && keptGet(draft('markdown'), '') === sent.markdown && keptGet(draft('topic'), '') === sent.topic) keptClear(draft(''));
       else for (const field of PASTE_FLOW) keptClear(draft(field));
       onClose();
       onDone();
-      toast.notice(m.mobile_memory_imported_in({ n: imported, name }), '', {
+      toast.notice(m.mobile_memory_imported_in({ n: imported, name }), '', batch ? {
         label: m.mobile_memory_undo(),
-        onPress: () => { api.undo(batch).then(() => { toast.ok(m.mobile_memory_undone()); onDone(); }, (e: unknown) => toast.erro(errorText(e))); },
-      });
+        onPress: () => { void undoBatches(server, [{ place, batch }], undoKey, onDone); },
+      } : undefined);
     } catch (e) {
       setError(errorText(e));
       toast.erro(errorText(e));
@@ -255,6 +302,7 @@ const styles = StyleSheet.create((theme) => ({
   sheet: { paddingHorizontal: theme.base.space[4], paddingBottom: theme.base.space[10], gap: theme.base.space[2] },
   title: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold },
   text: { fontSize: theme.base.text.xs, lineHeight: 18 },
+  notice: { marginTop: theme.base.space[2] },
   buttons: { flexDirection: 'row', gap: theme.base.space[2], marginTop: theme.base.space[2] },
   check: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], minHeight: 48, paddingHorizontal: theme.base.space[3],
     paddingVertical: theme.base.space[2] },
