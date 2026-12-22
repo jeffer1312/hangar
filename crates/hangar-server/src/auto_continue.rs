@@ -104,8 +104,8 @@ impl AutoContinue {
 }
 
 /// A pessoa escreveu na sessão pelo `/input`: a corrente do registro zera, como no `limit_switch`.
-pub(crate) async fn owner_wrote(st: &AppState, name: &str, text: &str) {
-    if is_person(text) { crate::owner_ask::answered(st, name).await; }
+pub(crate) async fn owner_wrote(st: &AppState, name: &str, text: &str, sent_at: f64) {
+    if is_person(text) { crate::owner_ask::answered(st, name, sent_at).await; }
     if let Some(auto) = st.auto_continue.get() { person_wrote(&auto.ledger, name, text); }
 }
 

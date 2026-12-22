@@ -65,6 +65,7 @@ pub async fn answer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     if matches!(ctx.target.handle, EntryHandle::OtherTerminal { .. }) && st.term.is_active(&ctx.name) {
         return respond(&ctx, panel_open_refusal());
     }
+    let sent_at = crate::state::monitor::wall_now();
     let result = match &ctx.target.handle {
         EntryHandle::Terminal { handle, .. } => terminal(&ctx, &body, &expected, handle).await,
         headless => {
@@ -82,7 +83,7 @@ pub async fn answer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
             result
         }
     };
-    if ctx.owner && result.0.is_success() { crate::owner_ask::answered(&st, &ctx.name).await; }
+    if ctx.owner && result.0.is_success() { crate::owner_ask::answered(&st, &ctx.name, sent_at).await; }
     respond(&ctx, result)
 }
 

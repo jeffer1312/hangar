@@ -284,6 +284,7 @@ pub async fn select(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         return answer(&ctx, panel_open_refusal());
     }
     let operation_id = random_hex(16);
+    let sent_at = crate::state::monitor::wall_now();
     let result = match &ctx.target.handle {
         EntryHandle::Terminal { handle, .. } => match select_plan(&expected, option, st.term.is_active(&ctx.name)) {
             Err(refused) => refused,
@@ -301,7 +302,7 @@ pub async fn select(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         }
     };
     // Permissão e menu não respondem ao pedido: a sessão pode ter seguido noutra parte com ele aberto.
-    if ctx.owner && expected.target.kind == crate::interactions::InteractionKind::Question && result.0.is_success() { crate::owner_ask::answered(&st, &ctx.name).await; }
+    if ctx.owner && expected.target.kind == crate::interactions::InteractionKind::Question && result.0.is_success() { crate::owner_ask::answered(&st, &ctx.name, sent_at).await; }
     answer(&ctx, result)
 }
 

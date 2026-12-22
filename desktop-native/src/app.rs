@@ -7218,11 +7218,10 @@ impl Hangar {
         for (name, new) in names.filter(|(name, _)| !prefs.suppressed(name, now)) {
             let Some(session) = self.sessions_of(server).iter().find(|s| s.name == name).cloned() else { continue };
             let body = session.owner_ask.as_ref().map_or_else(|| tr("notify_awaiting"), |ask| ask.reason.clone());
-            // A pergunta da conversa aberta avisa pelo stream dela.
+            // Com a janela fora de uso, a pergunta da conversa aberta avisa pelo stream dela.
             let open = self.open_server() == server && self.selected.as_ref().is_some_and(|s| s.name == name);
-            if open && (in_use && !self.page_open() || session.wait() == Some(api::dto::Wait::Question)) { continue; }
-            if !in_use {
-                if !new { continue; }
+            if open && (!self.page_open() && (in_use || !new) || !in_use && session.wait() == Some(api::dto::Wait::Question)) { continue; }
+            if !in_use && new {
                 let title = format!("Hangar · {name}");
                 self.runtime.spawn_blocking(move || show_system_notification(&title, &body));
                 continue;
@@ -7236,7 +7235,7 @@ impl Hangar {
                 }); });
             if new { notices.push(toast); } else { updated.push(toast); }
         }
-        // O mesmo pedido com outro texto troca o aviso no lugar, sem som.
+        // O mesmo pedido com outro texto troca o aviso no lugar, sem som, também com a janela fora de uso.
         for toast in updated { window.push_notification(toast, cx); }
         chime::alert(notices, window, cx);
     }

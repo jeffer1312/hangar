@@ -137,11 +137,12 @@ fn close_at(home: &Path, sid: &str, at: f64) -> io::Result<bool> {
     update(home, |store| store.asks.get(sid).is_some_and(|ask| ask.at == at) && store.asks.remove(sid).is_some())
 }
 
-fn close_named(home: &Path, name: &str) -> io::Result<bool> {
+/// Fecha o que a sessão `name` abriu até `until`: o pedido posterior à resposta entregue é outro.
+fn close_named(home: &Path, name: &str, until: f64) -> io::Result<bool> {
     update(home, |store| {
         let before = store.asks.len() + store.checks.len();
-        store.asks.retain(|_, ask| ask.name != name);
-        store.checks.retain(|_, check| check.name != name);
+        store.asks.retain(|_, ask| ask.name != name || ask.at > until);
+        store.checks.retain(|_, check| check.name != name || check.at > until);
         store.asks.len() + store.checks.len() != before
     })
 }
@@ -219,15 +220,16 @@ fn in_background(st: &AppState, change: impl FnOnce(&Path) -> io::Result<bool> +
 }
 
 /// A pessoa respondeu na sessão: a pendência dela acaba. Espera gravar, para o pedido que a sessão abrir em seguida ser outro.
-pub(crate) async fn answered(st: &AppState, name: &str) {
+/// `sent_at`: a hora de antes da entrega, porque a sessão pode abrir outro pedido antes de ela voltar.
+pub(crate) async fn answered(st: &AppState, name: &str, sent_at: f64) {
     let session = name.to_owned();
-    if stored(st, name, move |home| close_named(home, &session)).await == Some(true) { st.list.invalidate(); }
+    if stored(st, name, move |home| close_named(home, &session, sent_at)).await == Some(true) { st.list.invalidate(); }
 }
 
 /// A sessão fechou de vez.
 pub(crate) fn forget(st: &AppState, name: &str) {
     let name = name.to_owned();
-    in_background(st, move |home| close_named(home, &name));
+    in_background(st, move |home| close_named(home, &name, f64::INFINITY));
 }
 
 pub(crate) fn renamed(st: &AppState, old: &str, new: &str) {
@@ -549,7 +551,8 @@ mod tests {
         assert!(!close_at(home.path(), "sid", 5.0).unwrap(), "a resposta a um pedido anterior não fecha este");
         assert!(claim_push(home.path(), "sid").unwrap().is_some());
         assert!(claim_push(home.path(), "sid").unwrap().is_none(), "um aviso no celular por pedido");
-        assert!(close_named(home.path(), "coord").unwrap());
+        assert!(!close_named(home.path(), "coord", 9.0).unwrap(), "aberto depois de a resposta sair, o pedido segue de pé");
+        assert!(close_named(home.path(), "coord", 11.0).unwrap());
         assert_eq!(read(home.path()).unwrap(), Store::default());
     }
 
