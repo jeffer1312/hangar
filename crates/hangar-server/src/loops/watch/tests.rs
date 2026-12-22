@@ -75,7 +75,10 @@ fn host(dir: &tempfile::TempDir, rows: Vec<SessionRow>) -> Fake {
 
 fn idle(name: &str) -> TurnEvent { TurnEvent { sid: format!("{name}-0000"), state: "idle".into(), ts: 999.0 } }
 
-async fn settle() { tokio::time::sleep(Duration::from_millis(120)).await; }
+/// Só em teste com o relógio parado: a espera não custa tempo real.
+async fn pass(time: Duration) { tokio::time::sleep(time).await; }
+
+async fn settle() { pass(Duration::from_millis(120)).await; }
 
 fn running(store: &Store, name: &str) {
     let mut d = new_loop("g", Some("false"), 10, true, 1.0);
@@ -235,7 +238,7 @@ async fn boot_without_the_list_kills_nothing_and_resumes_when_it_returns() {
     let w = Watcher::new(Arc::new(Fake { rows: Mutex::new(None), ..host(&dir, vec![]) }), Duration::from_millis(20));
     running(&w.host.store(), "s");
     let boot = tokio::spawn({ let w = w.clone(); async move { w.boot().await } });
-    tokio::time::sleep(Duration::from_secs(600)).await;
+    pass(Duration::from_secs(600)).await;
     assert_eq!(status(&w.host.store().get("s").unwrap()), "running");
     assert_eq!(*lock(&w.host.diags), ["loop.boot_resume_falhou:list_unavailable"]);
     assert!(lock(&w.host.ticks).is_empty());
@@ -263,11 +266,11 @@ async fn turn_end_during_a_list_failure_ticks_once_when_the_list_returns() {
     running(&w.host.store(), "s");
     let boot = tokio::spawn({ let w = w.clone(); async move { w.boot().await } });
     w.on_event(idle("s"));
-    tokio::time::sleep(Duration::from_secs(10)).await;
+    pass(Duration::from_secs(10)).await;
     assert_eq!(*lock(&w.host.diags), ["loop.turno_sem_lista:list_failed"], "a falha vai ao diário uma vez");
     *lock(&w.host.rows) = Some(vec![row("s", "claude", false, "idle")]);
     boot.await.unwrap();
-    tokio::time::sleep(Duration::from_secs(120)).await;
+    pass(Duration::from_secs(120)).await;
     assert_eq!(*lock(&w.host.ticks), ["s"]);
 }
 
@@ -278,10 +281,10 @@ async fn new_turn_cancels_the_wait_for_the_list() {
     let w = Watcher::new(Arc::new(Fake { rows: Mutex::new(None), ..host(&dir, vec![]) }), Duration::from_millis(20));
     running(&w.host.store(), "s");
     w.on_event(idle("s"));
-    tokio::time::sleep(Duration::from_secs(10)).await;
+    pass(Duration::from_secs(10)).await;
     w.on_event(TurnEvent { sid: "s-0000".into(), state: "working".into(), ts: 1009.0 });
     *lock(&w.host.rows) = Some(vec![row("s", "claude", false, "working")]);
-    tokio::time::sleep(Duration::from_secs(120)).await;
+    pass(Duration::from_secs(120)).await;
     assert!(lock(&w.host.ticks).is_empty());
 }
 
@@ -294,7 +297,7 @@ async fn tick_refused_by_the_list_is_tried_again() {
     w.on_event(idle("s"));
     settle().await;
     assert!(lock(&w.host.ticks).is_empty());
-    tokio::time::sleep(Duration::from_secs(120)).await;
+    pass(Duration::from_secs(120)).await;
     assert_eq!((lock(&w.host.ticks).clone(), *lock(&w.host.refused_ticks)), (vec!["s".to_owned()], 0));
 }
 
