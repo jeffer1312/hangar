@@ -554,7 +554,10 @@ impl OpenFacts for LocalFacts {
         match read(true) {
             Ok((models, _)) => check(&models).map_err(CodexCatalogError::Invalid),
             // Sem a releitura vale a recusa da primeira lista: catálogo fora do ar deixaria abrir a escolha recusada.
-            Err(_) => Err(CodexCatalogError::Invalid(first)),
+            Err(error) => {
+                tracing::warn!(?error, "a releitura da lista de modelos do Codex falhou; vale a primeira recusa");
+                Err(CodexCatalogError::Invalid(first))
+            }
         }
     }
 
