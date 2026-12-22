@@ -339,6 +339,13 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   erro_opcao_nao_convergiu: (p) => m.erro_opcao_nao_convergiu({ detalhe: String(p.detalhe) }),
   erro_opcao_fora_da_lista: () => m.erro_opcao_fora_da_lista(),
   // O Rust manda estes dois sem `detalhe`.
+  night_invalid: () => m.erro_night_invalid(),
+  night_hour_invalid: () => m.erro_night_hour_invalid(),
+  night_guard_failed: () => m.erro_night_guard_failed(),
+  night_closing: () => m.erro_night_closing(),
+  night_item_missing: () => m.erro_night_item_missing(),
+  night_session_gone: () => m.erro_night_session_gone(),
+  night_unavailable: () => m.erro_night_unavailable(),
   erro_lista_indisponivel: (p) => p.detalhe == null ? m.erro_lista_indisponivel_sem_detalhe()
     : m.erro_lista_indisponivel({ detalhe: String(p.detalhe) }),
   erro_mux_indisponivel: (p) => p.detalhe == null ? m.erro_mux_indisponivel_sem_detalhe()
