@@ -86,27 +86,23 @@ scripts/verificar-local --passos rust      # repete só um passo (o que já pass
 node scripts/test-pi-hangar-state.mjs          # hangar-state.ts: fork de subagente do Pi não rouba o pane
 ```
 
-**Na máquina do dono, os testes rodam uma vez, antes do push, num comando só: os dos arquivos que a entrega mexeu**
-([motivo](docs/decisoes/instalacao.md#build-e-teste-na-máquina-do-dono-21122026)). Falhou → corrija e repita só o que
-falhou. Antes disso, teste só para reproduzir defeito relatado ou a pedido. Suíte inteira, de crate ou de pacote,
-`scripts/verificar-local`, build e subir servidor ou app: só com pedido dele na mensagem do turno; subagente nunca compila nem testa. Etapa de outra regra ou skill que compile ou abra o app
-(novidade, galeria, atualização real) continua devida, mas espera o pedido. O PR diz o que ficou sem prova,
-inclusive o que o CI dele não roda: Rust e PowerShell no Windows e os `scripts/test-*` fora dos workflows.
-Pedido ver funcionando: a prova é o uso real (abrir a tela, clicar, rodar o fluxo). Pedido o completo: `npm run check` na raiz e `vitest` inteiro. **Quem trava o PR é o CI, não a
-máquina**: o check `merge-gate` (`.github/workflows/gate.yml`) barra regra descumprida
-(`scripts/check-*` e os testes de `scripts/rule-tests.py`), PR sem `## Revisão local` na descrição e o
-que não compila ou quebra teste do que o PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`), o desktop inteiro e os
-testes do Expo ligados aos arquivos mudados. A integração do `hangar-server` compila em três binários paralelos para
-quatro fatias (`scripts/rust-pr-tests.py`). O workflow `CI` também seleciona os jobs pelo
-diff do PR (`omp`, `frontend-check`, `frontend`, `dist`, `statusline`). As suítes inteiras e a publicação continuam no push da `main` e da `beta`. Push não
-exige nada local; no Claude Code, o hook do `gh pr create` roda o `scripts/check-pr-locally`. Regra que a máquina confere ganha trava no portão; a que pede
-julgamento é checagem do CodeRabbit (`.coderabbit.yaml`), que só avisa. A marca
-`HANGAR_<REGRA>_AUTORIZADO: <motivo>` só entra num commit com a autorização dita pelo dono; decisão em
-[instalacao.md](docs/decisoes/instalacao.md#portão-do-pr-compila-e-testa-o-que-mudou-24112026).
-`scripts/verificar-local`, quando pedido, confere numa árvore fixa da máquina o ligado aos arquivos do commit, no
-Linux e, com arquivo de Windows no diff, na VM; alcance, faixas paralelas (`git config hangar.verificarProcessos <n>`)
-e registro em [instalacao.md](docs/decisoes/instalacao.md#regras-vigentes). O Node é o do `.node-version`, o mesmo do CI: com o `fnm` instalado, o
-script e o `ci-gates.sh` trocam sozinhos; sem ele, o aviso diz que front e mobile podem falhar por isso. `npm run build` só para servir o `dist` local. Ao reportar, diga o que foi conferido e o que ficou para o CI.
+**Na máquina do dono** ([motivo](docs/decisoes/instalacao.md#build-e-teste-na-máquina-do-dono-21122026)):
+
+- **Testes: uma vez, antes do push, num comando só, os dos arquivos que a entrega mexeu.** Falhou → corrija e
+  repita só o que falhou. Antes disso, teste só para reproduzir defeito relatado ou a pedido.
+- **Só com pedido dele na mensagem do turno:** suíte inteira, de crate ou de pacote, `scripts/verificar-local`,
+  build e subir servidor ou app. Etapa de outra regra ou skill que compile ou abra o app (novidade, galeria,
+  atualização real) continua devida, mas espera o pedido. Pedido ver funcionando: a prova é o uso real (abrir a
+  tela, clicar, rodar o fluxo). Pedido o completo: `npm run check` na raiz e `vitest` inteiro.
+- **Subagente nunca compila nem testa.**
+
+**Quem trava o PR é o CI (`merge-gate`), não a máquina**; push não exige nada local. O PR leva `## Revisão local` na
+descrição e diz o que foi conferido e o que ficou sem prova, inclusive o que o CI dele não roda: Rust e PowerShell
+no Windows e os `scripts/test-*` fora dos workflows. Regra que a máquina confere ganha trava no portão; a que pede
+julgamento é checagem do CodeRabbit (`.coderabbit.yaml`), que só avisa. A marca `HANGAR_<REGRA>_AUTORIZADO: <motivo>`
+só entra num commit com a autorização dita pelo dono. Portão ou job do CI vermelho, mudança no próprio portão ou
+`verificar-local` pedido: leia `merge-gate`, `CI` e `verificar-local` em
+[Regras vigentes](docs/decisoes/instalacao.md#regras-vigentes).
 
 Claude sessions with a terminal must run as `claude --session-id <uuid>` **inside tmux** —
 `scripts/install-claude-wrapper.sh` sets this up. Headless Claude/Codex sessions are created by the

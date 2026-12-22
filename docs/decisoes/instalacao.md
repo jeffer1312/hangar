@@ -248,7 +248,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `--tudo --passos mobile`). Evidência em
   [Verificação local antes do push](#verificação-local-antes-do-push-06102026).
 - **O check `merge-gate` (`gate.yml`) roda em todo pull request e barra regra descumprida e o que
-  não compila ou quebra teste do que o PR mudou.** As
+  não compila ou quebra teste do que o PR mudou.** Também barra PR sem `## Revisão local` na descrição; no
+  Claude Code, o hook do `gh pr create` confere isso e as travas de diff antes, pelo `scripts/check-pr-locally`. As
   regras que saem do diff estão em `scripts/check-*` (linha nova em `backend/app`, crate dependendo do
   `hangar-server`, passo de atualização, `CLIENT_API`); as que são teste, na lista por nome de
   `scripts/rule-tests.py`, que falha se um deles não rodar. Regra nova que a máquina confere entra num
@@ -279,7 +280,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   é o único que compila e instala; os passos rodam em faixas paralelas (`git config
   hangar.verificarProcessos`, padrão 4; `1` = em fila). Um passo que passou
   fica gravado para a árvore, e a rodada seguinte só repete o que falta. O Node é o do `.node-version`
-  da árvore verificada. Evidência em
+  da árvore verificada, o mesmo do CI: com o `fnm` instalado, o script e o `ci-gates.sh` trocam sozinhos; sem
+  ele, o aviso diz que front e mobile podem falhar por isso. Evidência em
   [Verificação local em paralelo](#verificação-local-em-paralelo-09102026).
 - **A verificação não compila sem memória, nem as duas versões do `hangar_server` juntas.** A
   biblioteca do servidor compila e é conferida duas vezes (normal e de teste): primeiro as de teste
