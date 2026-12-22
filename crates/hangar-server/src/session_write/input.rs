@@ -691,9 +691,9 @@ fn is_automatic_child_return(headers: &HeaderMap, conversation: bool) -> bool {
 }
 
 /// Quem precisa saber que o dono escreveu na sessão.
-fn owner_wrote(st: &AppState, name: &str, text: &str) {
+async fn owner_wrote(st: &Arc<AppState>, name: &str, text: &str, sent_at: f64) {
     crate::night::owner_wrote(st, name, text);
-    crate::auto_continue::owner_wrote(st, name, text);
+    crate::auto_continue::owner_wrote(st, name, text, sent_at).await;
 }
 
 /// No Claude, o ator terminal conduz o `/clear`; no Codex, ele é controle de conversa nova.
@@ -708,6 +708,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     let auto_return = is_automatic_child_return(ctx.headers(), wants_conversation);
     let (text, rules_commit) = crate::groups::coord_parent::enrich_child_return(&st, &ctx.name, &text, auto_return).await;
     let noted = if owner { note_origin(&st, &ctx.name, ctx.headers(), peer, &text).await } else { None };
+    let sent_at = crate::state::monitor::wall_now();
     if is_codex_clear(&ctx.target.provider, &text) {
         return answer(&ctx, super::codex::clear(&ctx.target, &text, Some(ctx.st.term.clone())).await);
     }
@@ -715,7 +716,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         let sent = clear_antigravity_headless_sent(&ctx.st, &ctx.name, &ctx.target, &text).await;
         let mut result = antigravity_clear_answer(&sent);
         if wants_conversation && result.0.is_success() { result.1["conversation"] = json!(false); }
-        if owner && result.0.is_success() { owner_wrote(&st, &ctx.name, &text); }
+        if owner && result.0.is_success() { owner_wrote(&st, &ctx.name, &text, sent_at).await; }
         crate::diag::record(crate::diag::diary_dir(), vec![received_line(&ctx.name, ctx.headers(), peer, &text, steer, &result)], "mensagem recebida");
         return answer(&ctx, result);
     }
@@ -782,7 +783,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         tracing::info!(target: "delivery_timing", session=%ctx.name, outcome, "decisão de entrega aplicada");
         result.1["timing_note"] = json!(outcome);
     }
-    if owner && result.0.is_success() { owner_wrote(&st, &ctx.name, &text); }
+    if owner && result.0.is_success() { owner_wrote(&st, &ctx.name, &text, sent_at).await; }
     if result.0.is_success() && let Some(commit) = rules_commit { commit.confirm(); }
     crate::diag::record(crate::diag::diary_dir(), vec![received_line(&ctx.name, ctx.headers(), peer, &text, steer, &result)], "mensagem recebida");
     answer(&ctx, result)

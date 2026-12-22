@@ -24,7 +24,7 @@ const QUESTION_CHARS: usize = 300;
 pub(super) enum What {
     /// Formulário com opções, respondido pelo `/answer`.
     Form(Value),
-    /// Opções em letras no fim da resposta; quem responde é uma mensagem.
+    /// Opções em letras no fim da resposta, ou o pedido que a sessão declarou; quem responde é uma mensagem.
     Letters,
     /// Permissão, menu ou pergunta que o servidor não sabe responder.
     Owner(&'static str),
@@ -70,7 +70,11 @@ pub(super) fn open(row: &SessionRow) -> Option<(String, What)> {
         let what = What::Owner(if id.is_some() { "permission" } else { "question" });
         return Some((id.unwrap_or_else(|| format!("text:{}", row.question.as_deref().unwrap_or_default())), what));
     }
-    if row.awaiting_reply { return Some((format!("reply:{}", row.last_reply_at.unwrap_or_default()), What::Letters)); }
+    if row.awaiting_reply {
+        // O pedido declarado pela sessão se distingue pela hora dele: a resposta que ele cobre pode ser a mesma de antes.
+        let id = row.owner_ask.as_ref().map_or_else(|| format!("reply:{}", row.last_reply_at.unwrap_or_default()), |ask| format!("ask:{}", ask.at));
+        return Some((id, What::Letters));
+    }
     None
 }
 
@@ -118,9 +122,11 @@ pub(super) async fn last_reply(row: &SessionRow) -> std::io::Result<Option<Strin
     blocking(move || crate::list::reply::last_reply_text(provider, &jsonl)).await
 }
 
+fn declared(row: &SessionRow) -> Option<&str> { row.owner_ask.as_ref().map(|ask| ask.reason.as_str()) }
+
 /// O que a pergunta em letras responde: as recomendadas, ou a sessão decide.
-fn lettered(markdown: &str) -> (String, NightChoice) {
-    let question = asked(markdown);
+fn lettered(markdown: &str, declared: Option<&str>) -> (String, NightChoice) {
+    let question = declared.map_or_else(|| asked(markdown), cut);
     match hangar_night::lettered(markdown) {
         Some((reply, chosen)) => (reply, NightChoice { question, answer: Some(cut(&chosen.join(" · "))), ..NightChoice::default() }),
         None => (hangar_night::DECIDE.to_owned(), NightChoice { question, ..NightChoice::default() }),
@@ -131,7 +137,10 @@ fn lettered(markdown: &str) -> (String, NightChoice) {
 pub(super) async fn detail(row: &SessionRow, what: &What) -> String {
     match what {
         What::Form(form) => parts(form).into_iter().map(|part| part.question).collect::<Vec<_>>().join(" · "),
-        What::Letters => last_reply(row).await.ok().flatten().map(|text| asked(&text)).unwrap_or_default(),
+        What::Letters => match declared(row) {
+            Some(reason) => cut(reason),
+            None => last_reply(row).await.ok().flatten().map(|text| asked(&text)).unwrap_or_default(),
+        },
         What::Owner(_) => cut(row.question.as_deref().or(row.label.as_deref()).unwrap_or_default()),
     }
 }
@@ -146,6 +155,7 @@ pub(super) fn has_recommended(what: &What, reply: Option<&str>) -> bool {
 
 /// Responde como o dono responderia. `Err` leva o código da recusa.
 pub(super) async fn answer(st: &Arc<AppState>, night: &Night, key: &str, row: &SessionRow, ask: &Ask) -> Result<(), String> {
+    let sent_at = wall_now();
     let choices = match &ask.what {
         What::Owner(_) => return Ok(()),
         What::Form(form) => {
@@ -160,11 +170,13 @@ pub(super) async fn answer(st: &Arc<AppState>, night: &Night, key: &str, row: &S
         }
         What::Letters => {
             let text = last_reply(row).await.map_err(|_| "night_reply_unreadable")?.ok_or("night_reply_missing")?;
-            let (reply, choice) = lettered(&text);
+            let (reply, choice) = lettered(&text, declared(row));
             crate::session_write::input::send_text(st, &row.name, &reply).await?;
             vec![choice]
         }
     };
+    // Respondido no lugar do dono, o pedido declarado acaba; sem isso, seria respondido de novo na parada seguinte.
+    crate::owner_ask::answered(st, &row.name, sent_at).await;
     let now = wall_now();
     for mut choice in choices {
         (choice.id, choice.key, choice.session, choice.at) = (crate::mods::state::random_hex(8), key.to_owned(), row.name.clone(), now);
@@ -219,6 +231,8 @@ mod tests {
         assert_eq!(open(&row(json!({"name": "a", "state": "awaiting_input", "interaction_id": "p1"}))).unwrap().1, What::Owner("permission"));
         assert_eq!(open(&row(json!({"name": "a", "state": "idle"}))), None);
         assert_eq!(open(&row(json!({"name": "a", "state": "idle", "awaiting_reply": true, "last_reply_at": 7.0}))).unwrap().1, What::Letters);
+        let declared = row(json!({"name": "a", "state": "idle", "awaiting_reply": true, "last_reply_at": 7.0, "owner_ask": {"reason": "Posso abrir o PR?", "at": 9.0}}));
+        assert_eq!(open(&declared), Some(("ask:9".into(), What::Letters)));
     }
 
     #[test]
@@ -250,10 +264,12 @@ mod tests {
 
     #[test]
     fn the_letters_follow_the_recommended_and_keep_the_question() {
-        let (reply, choice) = lettered("Achei dois jeitos. Como sigo?\n\n- **A) Corrigir agora (Recomendado)** — só aqui\n- **B) Abrir tarefa** — depois");
+        let (reply, choice) = lettered("Achei dois jeitos. Como sigo?\n\n- **A) Corrigir agora (Recomendado)** — só aqui\n- **B) Abrir tarefa** — depois", None);
         assert_eq!(reply, "A");
         assert!(choice.question.ends_with("Como sigo?") && choice.answer.unwrap().contains("Corrigir agora"));
-        let (reply, choice) = lettered("Como sigo?\n\n- **A) Corrigir** — só aqui\n- **B) Abrir tarefa** — depois");
+        let (reply, choice) = lettered("Como sigo?\n\n- **A) Corrigir** — só aqui\n- **B) Abrir tarefa** — depois", None);
         assert_eq!((reply.as_str(), choice.answer), (hangar_night::DECIDE, None));
+        let (reply, choice) = lettered("Deixei tudo pronto.", Some("Posso abrir o PR?"));
+        assert_eq!((reply.as_str(), choice.question.as_str()), (hangar_night::DECIDE, "Posso abrir o PR?"));
     }
 }

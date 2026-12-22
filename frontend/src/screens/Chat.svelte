@@ -116,6 +116,8 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     shortcutsFor, loadShortcuts, projectShortcutsFor, projectShortcutsError, loadProjectShortcuts, customOf,
   } from '../lib/shortcuts.svelte';
   import { abrirConfig } from '../lib/configNav';
+  import { viewingToggle } from '@hangar/core';
+  import { watchAttention } from '../lib/viewing';
   import { listServers, listOwnServers, getActiveId, getBaseUrl, selectServer, isActiveInvite } from '../lib/auth';
   import { parentSessionServerId, provideSessionServer } from '../lib/sessionServer';
   import { getIdentificador } from '../lib/peers';
@@ -2852,6 +2854,14 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     }
     if (g !== histGen || !alive) return;
   }
+
+  // Conversa à vista: o servidor sabe que a pessoa está nela (convite não informa).
+  // O chat do par e o arquivo aberto ficam por cima desta.
+  $effect(() => {
+    const server = listOwnServers().find((s) => s.id === chatServerId);
+    if (!server || peerChat || visorAberto) return;
+    return watchAttention(viewingToggle(server, sessionName));
+  });
 
   onMount(() => {
     alive = true;

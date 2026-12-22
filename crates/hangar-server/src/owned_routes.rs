@@ -107,7 +107,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     }
     // Interface dos mods: o Rust atende as sessões dele e repassa as outras.
     if *method == Method::POST {
-        if matches!(path, "/api/sessions" | "/api/claude/defaults" | "/api/presence" | "/api/presence/heartbeat" | "/api/presence/app" | "/api/jev/aux/models" | "/api/jev/aux/proxy/chat/completions" | "/api/mermaid" | "/api/night" | "/api/night/stop" | "/api/night/reports") {
+        if matches!(path, "/api/sessions" | "/api/claude/defaults" | "/api/presence" | "/api/presence/heartbeat" | "/api/presence/app" | "/api/presence/viewing" | "/api/jev/aux/models" | "/api/jev/aux/proxy/chat/completions" | "/api/mermaid" | "/api/night" | "/api/night/stop" | "/api/night/reports") {
             return true;
         }
         let tail = path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).map(|(_, t)| t);

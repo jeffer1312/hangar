@@ -282,6 +282,8 @@ struct ScheduledTasks { action: String, #[serde(default)] id: Option<String>, #[
 struct NotifyOwner {
     #[serde(default)]
     reason: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1313,6 +1315,7 @@ impl Tools {
             if let Some(line) = hangar_agent_hooks::integrations_line(&self.st.hangar_dir) {
                 out.insert("integrations".into(), json!(line));
             }
+            out.insert("owner_view".into(), json!(crate::presence::owner_view(&name).as_str()));
             if out.contains_key("server_id")
                 || out.contains_key("label")
                 || out.contains_key("notes")
@@ -1709,10 +1712,8 @@ impl Tools {
             return Err("notify_owner só pode ser chamado de dentro de uma sessão".into());
         }
         let path = format!("/api/sessions/{}/notify-owner", segment(&me));
-        let body = match a.reason {
-            Some(reason) => json!({"reason": reason}),
-            None => json!({}),
-        };
+        let mut body = json!({});
+        for (key, value) in [("reason", a.reason), ("kind", a.kind)] { if let Some(value) = value { body[key] = json!(value); } }
         self.ok_from(Some(&me), Method::POST, &path, Some(body)).await.map(dict)
     }
 

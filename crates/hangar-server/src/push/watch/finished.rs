@@ -3,6 +3,7 @@ use futures_util::future::BoxFuture;
 use hangar_api::session::SessionRow;
 use serde_json::Value;
 use super::terminal_notices::Sources;
+pub(super) use crate::owner_ask::Hold;
 
 pub(super) trait FinishSources: Sources {
     fn marker(&self, sid: &str) -> Option<(String, f64)>;
@@ -16,6 +17,12 @@ pub(super) trait FinishSources: Sources {
     fn coordination_beta(&self) -> bool { false }
     fn mark_coord_suppressed(&self, _sid: &str, _started: f64) {}
     fn take_coord_suppressed(&self, _sid: &str) -> bool { false }
+    /// O pedido aberto ao dono e a conferência da parada (`owner_ask`). `choice`: terminou em opções com letras.
+    fn settle_ask<'a>(&'a self, _row: &'a SessionRow) -> BoxFuture<'a, bool> { Box::pin(async { false }) }
+    fn holds_finish<'a>(&'a self, _row: &'a SessionRow, _started: f64, _choice: bool) -> BoxFuture<'a, Hold> { Box::pin(async { Hold::No }) }
+    fn schedule_check<'a>(&'a self, _row: &'a SessionRow, _reply: String, _notice: bool) -> BoxFuture<'a, bool> { Box::pin(async { false }) }
+    fn settle_check<'a>(&'a self, _row: &'a SessionRow) -> BoxFuture<'a, bool> { Box::pin(async { false }) }
+    fn take_carried<'a>(&'a self, _row: &'a SessionRow) -> BoxFuture<'a, bool> { Box::pin(async { false }) }
 }
 
 pub(super) fn permitted(enabled: &Value, threshold: &Value, elapsed: f64) -> Result<bool, &'static str> {
@@ -72,21 +79,39 @@ pub(super) async fn finished(source: &dyn FinishSources, sid: &str, started: f64
 pub(super) async fn settled(source: &dyn FinishSources, sid: &str, started: f64, idle_ts: f64) {
     let Some((state, timestamp)) = source.marker(sid) else { return; };
     if state != "idle" || timestamp != idle_ts || !source.same_series(sid, started) { return; }
-    let row = match source.row(sid).await {
+    let mut row = match source.row(sid).await {
         Ok(row) => row,
         Err(code) => { source.failure(sid, &code); return; }
     };
     // Suprime `[coord-interno]` e `[coord-update]` ANTES de consumir a série (evita matar o push final).
     if source.coordination_beta()
-        && row.as_ref().and_then(|r| r.last_reply.as_deref()).is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)
+        && let Some(row) = row.as_ref().filter(|r| r.last_reply.as_deref().is_some_and(hangar_delegation::coord_marker::is_coord_only_reply))
     {
+        // A resposta à conferência encerra a parada que ela segurava: a próxima volta a ter tempo mínimo.
+        if source.settle_check(row).await {
+            // De volta ao trabalho durante a gravação, a série é da parada seguinte.
+            if source.marker(sid).is_some_and(|(state, timestamp)| state == "idle" && timestamp == idle_ts) { source.consume(sid, started); }
+            return;
+        }
         source.mark_coord_suppressed(sid, started);
         return;
     }
-    if !source.consume(sid, started) { return; }
-    let bypass_min = source.take_coord_suppressed(sid);
+    // Respondido no terminal, o pedido sai da linha, e as letras da resposta nova voltam a contar.
+    if let Some(answered) = &row && source.settle_ask(answered).await {
+        row = match source.row(sid).await {
+            Ok(row) => row,
+            Err(code) => { source.failure(sid, &code); return; }
+        };
+    }
+    let choice = row.as_ref().is_some_and(crate::list::reply::awaits_letters);
+    let hold = match &row { Some(row) => source.holds_finish(row, started, choice).await, None => Hold::No };
+    // A leitura da parada pode levar segundos: se a sessão voltou a trabalhar, a série segue para a parada seguinte.
+    if source.marker(sid).is_none_or(|(state, timestamp)| state != "idle" || timestamp != idle_ts) || !source.consume(sid, started) { return; }
+    let carried = match &row { Some(row) => source.take_carried(row).await, None => false };
+    let bypass_min = source.take_coord_suppressed(sid) || carried;
     // Resposta que termina em opções com letras espera o dono: vai como "aguardando", sem o tempo mínimo do "terminou".
-    if let Some(row) = row.filter(|row| row.awaiting_reply) {
+    if hold == Hold::Silent { return; }
+    if let Some(row) = row.as_ref().filter(|_| choice) {
         source.awaiting(&row.name, super::summary(row.last_reply.as_deref()));
         return;
     }
@@ -101,6 +126,7 @@ pub(super) async fn settled(source: &dyn FinishSources, sid: &str, started: f64,
         crate::orchestration::codec::discard(minimum);
         result
     });
+    if let (Hold::Check(reply), Some(row)) = (hold, &row) && source.schedule_check(row, reply, allowed == Ok(true)).await { return; }
     match allowed {
         Ok(true) => match source.row(sid).await {
             Ok(Some(row)) => source.notify_finished(&row.name, started),
@@ -165,6 +191,24 @@ impl FinishSources for super::Watch {
             self.persist();
         }
     }
+    fn settle_ask<'a>(&'a self, row: &'a SessionRow) -> BoxFuture<'a, bool> { Box::pin(crate::owner_ask::settle_ask(&self.st, row)) }
+    fn holds_finish<'a>(&'a self, row: &'a SessionRow, started: f64, choice: bool) -> BoxFuture<'a, Hold> {
+        // Quem já disse que terminou não é perguntado de novo.
+        let choice = choice || super::finish_suppressed(&row.name, started);
+        Box::pin(crate::owner_ask::holds_finish(&self.st, row, choice))
+    }
+    fn schedule_check<'a>(&'a self, row: &'a SessionRow, reply: String, notice: bool) -> BoxFuture<'a, bool> {
+        Box::pin(crate::owner_ask::schedule_check(&self.st, row, reply, notice))
+    }
+    fn settle_check<'a>(&'a self, row: &'a SessionRow) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let settled = crate::owner_ask::settle_check(&self.st, row).await;
+            // A marca do `done` valia para esta parada: a tarefa seguinte tem o "Terminou" dela.
+            if settled { super::take_suppressed_finished(&row.name, f64::MAX); }
+            settled
+        })
+    }
+    fn take_carried<'a>(&'a self, row: &'a SessionRow) -> BoxFuture<'a, bool> { Box::pin(crate::owner_ask::take_carried(&self.st, row)) }
     fn take_coord_suppressed(&self, sid: &str) -> bool {
         let had = self.memory.lock().unwrap_or_else(|e| e.into_inner()).coord_suppressed.remove(sid);
         if had { self.persist(); }
@@ -268,6 +312,46 @@ mod tests {
             let plain = fake(provider, json!({}), "short");
             finished(&*plain, "sid", 1000.0, 1010.0).await;
             assert!(plain.notices.lock().unwrap().is_empty(), "sem a marca, a série curta continua sem aviso: {provider}");
+        }
+    }
+
+    /// A conferência leva se o "Terminou" sairia; a sessão que voltou a trabalhar durante a leitura mantém a série.
+    #[tokio::test]
+    async fn a_held_finish_carries_the_owner_preferences() {
+        struct Held { fake: std::sync::Arc<Fake>, resumed: bool, stored: bool, checks: Mutex<Vec<bool>>, read: Mutex<bool> }
+        impl Sources for Held {
+            fn question(&self, row: &SessionRow) -> Option<String> { self.fake.question(row) }
+            fn pane<'a>(&'a self, row: &'a SessionRow) -> BoxFuture<'a,Result<crate::terminal_state::PaneAnalysis,&'static str>> { self.fake.pane(row) }
+            fn sleep(&self, duration: std::time::Duration) -> BoxFuture<'_,()> { self.fake.sleep(duration) }
+            fn awaiting(&self, name: &str, body: Option<String>) { self.fake.awaiting(name, body); }
+        }
+        impl FinishSources for Held {
+            fn marker(&self, sid: &str) -> Option<(String, f64)> {
+                if self.resumed && *self.read.lock().unwrap() { return Some(("working".into(), 1200.0)); }
+                self.fake.marker(sid)
+            }
+            fn same_series(&self, sid: &str, started: f64) -> bool { self.fake.same_series(sid, started) }
+            fn consume(&self, sid: &str, started: f64) -> bool { self.fake.consume(sid, started) }
+            fn row<'a>(&'a self, sid: &'a str) -> BoxFuture<'a, Result<Option<SessionRow>, String>> { self.fake.row(sid) }
+            fn kimi_working(&self, row: &SessionRow) -> bool { self.fake.kimi_working(row) }
+            fn settings(&self) -> Result<(Value, Value), String> { self.fake.settings() }
+            fn notify_finished(&self, name: &str, started: f64) { self.fake.notify_finished(name, started); }
+            fn failure(&self, sid: &str, code: &str) { self.fake.failure(sid, code); }
+            fn holds_finish<'a>(&'a self, _: &'a SessionRow, _: f64, _: bool) -> BoxFuture<'a, Hold> {
+                Box::pin(async { *self.read.lock().unwrap() = true; Hold::Check("Posso abrir o PR?".into()) })
+            }
+            fn schedule_check<'a>(&'a self, _: &'a SessionRow, _: String, notice: bool) -> BoxFuture<'a, bool> {
+                Box::pin(async move { self.checks.lock().unwrap().push(notice); self.stored })
+            }
+        }
+        // (cenário, voltou a trabalhar, gravou, conferências, "Terminou" na hora, série segue)
+        for (scenario, resumed, stored, checks, notices, open) in [("idle", false, true, vec![true], 0, false), ("disabled", false, true, vec![false], 0, false),
+            ("idle", false, false, vec![true], 1, false), ("idle", true, true, vec![], 0, true)] {
+            let source = Held { fake: fake("pi", json!({}), scenario), resumed, stored, checks: Mutex::default(), read: Mutex::default() };
+            settled(&source, "sid", 1000.0, 1100.0).await;
+            assert_eq!(*source.checks.lock().unwrap(), checks, "{scenario}");
+            assert_eq!(source.fake.notices.lock().unwrap().len(), notices, "{scenario}");
+            assert_eq!(!source.fake.series.lock().unwrap().is_empty(), open, "{scenario}");
         }
     }
 

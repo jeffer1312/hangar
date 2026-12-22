@@ -183,7 +183,7 @@ pub(super) struct Assistant {
     scroll: ScrollHandle,
     /// Cartões abertos por máquina, do evento `assistant`.
     open_cards: HashMap<String, usize>,
-    /// Cartões abertos ainda não vistos por máquina (`None` em servidor antigo → cai em `open_cards`).
+    /// Cartões e pendências ainda não vistos por máquina (`None` em servidor antigo → cai em `open_cards`).
     unseen_cards: HashMap<String, Option<usize>>,
     /// Revisão monotônica dos eventos `assistant`: resposta atrasada de `/seen` não sobrescreve evento mais novo.
     cards_event_gen: u64,
@@ -390,7 +390,7 @@ fn owner_open_cards(open_cards: &HashMap<String, usize>, owner: Option<&str>) ->
     owner.and_then(|key| open_cards.get(key)).copied().unwrap_or(0)
 }
 
-/// Os cartões novos (não vistos) da dona para o badge do topo; servidor antigo sem `unseen_cards` cai em `open_cards`.
+/// Os cartões e as pendências ainda não vistos da dona para o badge do topo; servidor antigo sem `unseen_cards` cai em `open_cards`.
 fn owner_unseen_cards(
     unseen_cards: &HashMap<String, Option<usize>>,
     open_cards: &HashMap<String, usize>,
@@ -494,7 +494,7 @@ impl Hangar {
             .is_some_and(|level| level >= CARDS_INBOX_API)
     }
 
-    /// Marca os cartões do Assistente como vistos no servidor (sincroniza o badge entre desktop e celular).
+    /// Marca os cartões e as pendências do Assistente como vistos no servidor (sincroniza o badge entre desktop e celular).
     fn mark_assistant_seen(&mut self, cx: &mut Context<Self>) {
         let Some(owner) = self.assistant.owner.clone() else { return };
         let Some(machine) = self.assistant_owner() else { return };
@@ -1250,7 +1250,7 @@ fn assistant_error(error: String, retry: impl Fn(&ClickEvent, &mut Window, &mut 
 fn faint_line(text: String) -> Div { div().text_size(px(12.)).text_color(theme::faint()).whitespace_normal().child(text) }
 
 impl Hangar {
-    /// O botão da barra de cima: ✦ Assistente e os cartões novos (não vistos).
+    /// O botão da barra de cima: ✦ Assistente e o que o dono ainda não viu (cartões e pendências).
     pub(super) fn render_assistant_button(&self, online: bool, cx: &mut Context<Self>) -> AnyElement {
         let running = self.assistant_owner().and_then(|m| m.status.ready()).is_some_and(|s| s.running) || self.assistant.busy.contains("run");
         topbar_button(self.assistant.open, self.assistant_unseen_cards(), running, self.assistant.ping, online, cx)
@@ -1259,15 +1259,18 @@ impl Hangar {
     }
 }
 
-/// O botão ✦ Assistente da barra de cima com os cartões abertos, sem o clique; a novidade desenha o mesmo. `ping` é o
-/// cartão novo (sequência, quando): a marca solta o pulso e o número pulsa.
+/// O botão ✦ Assistente da barra de cima com o que ainda não foi visto, sem o clique; a novidade desenha o mesmo. `ping` é o
+/// item novo (sequência, quando): a marca solta o pulso e o número pulsa.
 pub(crate) fn topbar_button(on: bool, count: usize, running: bool, ping: Option<(u64, Instant)>, online: bool, cx: &App) -> Button {
-    let label = if count > 0 { format!("{}, {}", tr("assistant_title"), tr("assistant_open_cards").replace("{n}", &count.to_string())) }
-        else { tr("assistant_title") };
+    let label = match count {
+        0 => tr("assistant_title"),
+        1 => format!("{}, {}", tr("assistant_title"), tr_shared("assistant_unseen_one", &[])),
+        n => format!("{}, {}", tr("assistant_title"), tr_shared("assistant_unseen", &[("count", &n.to_string())])),
+    };
     let ink = if on { theme::accent_text() } else { theme::muted() };
     let badge = div().min_w(px(16.)).h(px(16.)).px(px(4.)).rounded_full().bg(theme::accent())
         .text_color(theme::on_accent()).text_size(px(10.5)).flex().items_center().justify_center().child(count.to_string());
-    // Cartão novo: o número pulsa duas vezes. A GPUI não escala `div`: cresce a pílula e a letra.
+    // Item novo: o número pulsa duas vezes. A GPUI não escala `div`: cresce a pílula e a letra.
     let badge = match ping.filter(|_| !cx.reduce_motion()) {
         Some((seq, _)) => badge.with_animation(SharedString::from(format!("assistant-badge-{seq}")), Animation::new(motion::ASSISTANT_BADGE.duration()),
             |el, t| { let bump = (t * std::f32::consts::TAU).sin().abs(); el.min_w(px(16. + 4. * bump)).h(px(16. + 4. * bump)).text_size(px(10.5 + 2. * bump)) })
@@ -1331,7 +1334,7 @@ impl Hangar {
         let ready = match view { View::Ready(machine, status) => Some((*machine, *status)), _ => None };
         let running = ready.is_some_and(|(_, s)| s.running) || self.assistant.busy.contains("run");
         let state = match ready { Some(_) if running => "working", Some(_) => "idle", None => "" };
-        // Parada sem respirar; o radar quando ele trabalha ou há cartão novo esperando o dono.
+        // Parada sem respirar; o radar quando ele trabalha ou há item não visto esperando o dono.
         let busy = running || self.assistant_unseen_cards() > 0;
         let avatar = AssistantMark::new("assistant-avatar", 40., if busy { MarkMode::Running } else { MarkMode::Still }).plate()
             .ping(self.assistant.ping.map(|(_, at)| at));

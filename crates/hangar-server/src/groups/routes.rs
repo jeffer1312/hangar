@@ -577,7 +577,7 @@ pub(super) async fn linked_child_answer(State(st): State<Arc<AppState>>, Connect
                 forward = forward.header(key, value);
             }
         }
-        let Ok(forward) = forward.body(axum::body::Body::from(payload.to_string())) else {
+        let Ok(forward) = forward.extension(crate::session_write::NotThePerson).body(axum::body::Body::from(payload.to_string())) else {
             super::link_return::parent_answer_settled(&st_task, &target, &attempt, false).await;
             return (StatusCode::INTERNAL_SERVER_ERROR.as_u16(), detail_body("child_answer_failed", "pedido inválido", json!({"maybe_sent": false})), false);
         };

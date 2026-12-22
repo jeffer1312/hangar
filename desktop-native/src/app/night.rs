@@ -364,6 +364,11 @@ impl Hangar {
         self.night.was_on && self.night.machine(server).is_some_and(Machine::on) && self.night.excludes(server, name)
     }
 
+    /// Com a sessão no modo, o aviso dela espera o relatório: o dono está dormindo.
+    pub(super) fn night_quiet(&self, server: &str, name: &str) -> bool {
+        self.night.was_on && self.night.machine(server).is_some_and(Machine::on) && !self.night.excludes(server, name)
+    }
+
     /// O clique na lua: o relatório que ninguém viu vem antes do popover.
     fn night_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.night.open { self.close_night_popover(window, cx); return; }

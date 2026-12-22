@@ -78,6 +78,42 @@ fn parse_app(body: &Value) -> Option<AppSeen> {
     Some(AppSeen { device: text("device")?, machine_id: text("machine_id"), report })
 }
 
+/// Onde a pessoa está em relação a uma conversa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerView { Here, Elsewhere, Away }
+
+impl OwnerView {
+    pub fn as_str(self) -> &'static str { match self { Self::Here => "here", Self::Elsewhere => "elsewhere", Self::Away => "away" } }
+}
+
+/// Por aparelho: a conversa à vista (`None` = no Hangar, fora de conversa desta máquina) e a hora do sinal.
+struct Views(BTreeMap<String, (Option<String>, Instant)>);
+
+impl Views {
+    fn record(&mut self, device: String, session: Option<String>, leaving: bool, at: Instant) {
+        self.0.retain(|_, (_, seen)| alive_at(*seen, at));
+        if leaving { self.0.remove(&device); } else { self.0.insert(device, (session, at)); }
+    }
+
+    fn of(&self, session: &str, now: Instant) -> OwnerView {
+        let mut alive = self.0.values().filter(|(_, seen)| alive_at(*seen, now)).peekable();
+        if alive.peek().is_none() { return OwnerView::Away; }
+        if alive.any(|(open, _)| open.as_deref() == Some(session)) { OwnerView::Here } else { OwnerView::Elsewhere }
+    }
+}
+
+static VIEWS: Mutex<Views> = Mutex::new(Views(BTreeMap::new()));
+
+/// O dono está com esta conversa na tela, em outra, ou fora do Hangar.
+pub fn owner_view(session: &str) -> OwnerView { VIEWS.lock().unwrap_or_else(|e| e.into_inner()).of(session, Instant::now()) }
+
+/// `POST /api/presence/viewing {device, session?, leaving?}`: a conversa à vista num aparelho do dono.
+fn record_view(body: &Value) -> Option<()> {
+    let text = |key: &str| body[key].as_str().map(str::trim).filter(|t| !t.is_empty() && t.len() <= 256).map(str::to_owned);
+    VIEWS.lock().unwrap_or_else(|e| e.into_inner()).record(text("device")?, text("session"), body["leaving"] == true, Instant::now());
+    Some(())
+}
+
 fn file(state: &AppState) -> PathBuf { state.accounts.env.home.join(".hangar").join("presenca.json") }
 
 /// Sem arquivo ou arquivo torto: "No PC", o padrão que só retém push com o app aberto e à vista.
@@ -99,7 +135,7 @@ fn view(state: &AppState, now: Instant) -> Value {
 pub fn present(state: &AppState) -> bool { view(state, Instant::now())["present"] == true }
 
 /// `GET /api/presence`, `POST /api/presence {"mode"}`, `POST /api/presence/heartbeat {"leaving"?}` e
-/// `POST /api/presence/app {device, machine_id?, app_version, platform, host, rss_bytes, cpu_pct}`; só o dono.
+/// `POST /api/presence/viewing` e `POST /api/presence/app {device, machine_id?, app_version, platform, host, rss_bytes, cpu_pct}`; só o dono.
 pub async fn route(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<std::net::SocketAddr>, request: Request) -> Response {
     let (forward, owner) = match gate(&state, peer, &request).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
     if !owner {
@@ -107,7 +143,8 @@ pub async fn route(State(state): State<Arc<AppState>>, ConnectInfo(peer): Connec
     }
     let heartbeat = request.uri().path().ends_with("/heartbeat");
     let app = request.uri().path().ends_with("/presence/app");
-    if request.method() == Method::GET && !heartbeat && !app {
+    let viewing = request.uri().path().ends_with("/presence/viewing");
+    if request.method() == Method::GET && !heartbeat && !app && !viewing {
         return json_response(StatusCode::OK, view(&state, Instant::now()));
     }
     if request.method() != Method::POST {
@@ -116,6 +153,9 @@ pub async fn route(State(state): State<Arc<AppState>>, ConnectInfo(peer): Connec
     let body = to_bytes(request.into_body(), 4 * 1024).await.ok()
         .and_then(|bytes| if bytes.is_empty() { Some(json!({})) } else { serde_json::from_slice::<Value>(&bytes).ok() });
     let Some(body) = body.filter(Value::is_object) else { return invalid() };
+    if viewing {
+        return if record_view(&body).is_some() { json_response(StatusCode::OK, json!({"ok": true})) } else { invalid() };
+    }
     if app {
         let Some(seen) = parse_app(&body) else {
             return json_response(StatusCode::BAD_REQUEST, detail_body("presence_app_invalid", "relatório do app inválido", json!({})));
@@ -124,6 +164,8 @@ pub async fn route(State(state): State<Arc<AppState>>, ConnectInfo(peer): Connec
         return json_response(StatusCode::OK, json!({"ok": true}));
     }
     if heartbeat {
+        // O app que sai também deixa de ter conversa à vista; sem `device` (app anterior), o prazo cobre.
+        if body["leaving"] == true { let _ = record_view(&body); }
         let mut p = STATE.lock().unwrap_or_else(|e| e.into_inner());
         // A janela saiu de vista ou o app fechou: o celular volta a receber na hora, sem esperar o prazo.
         p.seen = if body["leaving"] == true { None } else { Some(Instant::now()) };
@@ -205,6 +247,20 @@ mod tests {
         let mut blank = full;
         blank["device"] = json!("  ");
         assert_eq!(parse_app(&blank), None);
+    }
+
+    #[test]
+    fn the_owner_is_here_elsewhere_or_away() {
+        let t0 = Instant::now();
+        let mut views = Views(BTreeMap::new());
+        assert_eq!(views.of("coord", t0), OwnerView::Away);
+        views.record("pc".into(), Some("outra".into()), false, t0);
+        assert_eq!(views.of("coord", t0), OwnerView::Elsewhere);
+        views.record("cel".into(), Some("coord".into()), false, t0);
+        assert_eq!(views.of("coord", t0), OwnerView::Here, "basta um aparelho com ela à vista");
+        views.record("cel".into(), None, true, t0);
+        assert_eq!(views.of("coord", t0), OwnerView::Elsewhere);
+        assert_eq!(views.of("coord", t0 + Duration::from_secs(76)), OwnerView::Away, "aparelho calado não conta");
     }
 
     #[test]

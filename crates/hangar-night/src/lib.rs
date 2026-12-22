@@ -15,11 +15,16 @@ pub use store::{Event, Journal, Kind, Member, Night, Reading, ReportStore, membe
 /// O dono volta antes disto: limite do mostrador e do pedido.
 pub const MAX_HOURS: f64 = 12.0;
 
+const RULE_PREFIX: &str = "[hangar] Modo noite ligado";
+
+/// A regra chega à sessão como mensagem, mas não é a pessoa escrevendo.
+pub fn is_rule(text: &str) -> bool { text.starts_with(RULE_PREFIX) }
+
 /// A regra que a sessão recebe em texto. O que o servidor barra está aqui também: a sessão que sabe não tenta.
 pub fn rule(can_merge: bool) -> String {
     let merge = if can_merge { "Merge do seu PR está liberado, com o CI verde e a revisão tratada." }
         else { "Merge não está liberado: deixe o PR pronto." };
-    format!("[hangar] Modo noite ligado: o dono está dormindo e não responde. Não pare em pergunta de rotina: siga a opção \
+    format!("{RULE_PREFIX}: o dono está dormindo e não responde. Não pare em pergunta de rotina: siga a opção \
 recomendada (ou a mais segura e fácil de desfazer) e diga na resposta final o que escolheu. Termine só o que já foi aprovado, \
 abra o PR e acompanhe CI e revisão. {merge} Esperam por ele: reiniciar ou atualizar o servidor, abrir janela ou programa na tela, \
 apagar arquivo, branch ou dado, push forçado, build EAS, mensagem em nome dele, produção, senha ou token, mudança de escopo e tela \

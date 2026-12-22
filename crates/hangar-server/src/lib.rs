@@ -24,6 +24,7 @@ pub mod command_capture;
 pub mod cli_probe;
 pub mod commands;
 pub mod orq_conductor;
+mod owner_ask;
 pub use hangar_orq::storage as orq_storage;
 pub mod claude_customizations;
 pub mod jev_aux;
