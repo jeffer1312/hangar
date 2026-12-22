@@ -9905,6 +9905,8 @@ usa o Sparkle: por isso a opção é só do Linux, e a linha não aparece onde o
   `IgnorePkg` fica como está, porque o `pacman -U` passaria por cima dele.
 - **Primeiro baixa (`--downloadonly`), depois instala do cache**, com a janela conferida de novo no meio. O pacman roda
   num escopo próprio do systemd e escreve em arquivo: reiniciar o Hangar não o para no meio da transação.
+- **Consulta que falha vai só ao log**, e o Hangar tenta de novo em 1 h; a tela mostra a falha da atualização. O log leva
+  código e etapa, nunca a saída do pacman ou do instalador da CLI.
 - **O headless do painel embutido não segura a atualização**; janela aberta segura, e a conferência volta a cada minuto.
 - **Ligar o Ardia no Beta marca a opção** (pedido do dono do trabalho, em vez de desligada por padrão). Só a passagem de
   desligado para ligado marca: quem já tinha o Ardia ligado escolhe a opção uma vez.

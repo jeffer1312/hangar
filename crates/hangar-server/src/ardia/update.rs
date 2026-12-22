@@ -125,7 +125,7 @@ pub async fn run(installer: &'static Installer, home: PathBuf, hangar_dir: PathB
                     Ok(Found::Current) => set_status(Status::Current),
                     Ok(Found::Newer(candidate)) => pending = Some(candidate),
                     Err(failure) => {
-                        fail("não consegui conferir a versão nova", failure);
+                        check_failure("não consegui conferir a versão nova", failure);
                         next_check = SystemTime::now() + RETRY_AFTER_ERROR;
                     }
                 }
@@ -164,9 +164,16 @@ pub async fn run(installer: &'static Installer, home: PathBuf, hangar_dir: PathB
     }
 }
 
+/// A atualização falhou: o detalhe vai só à tela, porque pode trazer a saída do pacman ou do instalador.
 fn fail(what: &'static str, failure: Failure) {
-    tracing::warn!(code = failure.code, detail = %failure.detail, "ardia: {what}");
+    tracing::warn!(code = failure.code, "ardia: {what}");
     set_status(Status::Failed { detail: failure.detail });
+}
+
+/// Só a consulta falhou: o Hangar tenta de novo sozinho, e a tela não mostra erro.
+fn check_failure(what: &'static str, failure: Failure) {
+    tracing::warn!(code = failure.code, detail = %failure.detail, "ardia: {what}");
+    set_status(Status::Idle);
 }
 
 enum Applied {
@@ -236,7 +243,7 @@ async fn apply(installer: &'static Installer, home: &Path, hangar_dir: &Path, ca
             return Applied::Done;
         }
         Err(failure) => {
-            fail("não consegui comparar com a versão instalada", failure);
+            check_failure("não consegui comparar com a versão instalada", failure);
             return Applied::Failed;
         }
     }
@@ -286,7 +293,7 @@ async fn apply(installer: &'static Installer, home: &Path, hangar_dir: &Path, ca
             Candidate::Pacman { url, .. } => format!("sudo pacman -U {url}"),
             Candidate::Managed => String::new(),
         };
-        tracing::warn!(version = %latest, detail = %failure.detail, "ardia: sem permissão para atualizar");
+        tracing::warn!(version = %latest, code = failure.code, "ardia: sem permissão para atualizar");
         set_status(Status::NoPermission { latest, command });
         return Applied::Denied(candidate);
     }
@@ -302,7 +309,7 @@ async fn apply(installer: &'static Installer, home: &Path, hangar_dir: &Path, ca
             Applied::Failed
         }
         Err(failure) => {
-            fail("não consegui conferir a versão depois de atualizar", failure);
+            check_failure("não consegui conferir a versão depois de atualizar", failure);
             Applied::Failed
         }
     }
@@ -389,8 +396,8 @@ async fn download_db(url: &str) -> Result<String, Failure> {
     let failed = |detail: String| Failure::new("ardia_update_check_failed", detail);
     let response = install::http_client()?.get(url).timeout(QUERY_TIMEOUT).send().await
         .and_then(reqwest::Response::error_for_status)
-        .map_err(|e| failed(format!("não consegui consultar o repositório do Ardia: {e}")))?;
-    let bytes = response.bytes().await.map_err(|e| failed(format!("a consulta ao repositório do Ardia caiu: {e}")))?;
+        .map_err(|e| failed(format!("não consegui consultar o repositório do Ardia: {}", e.without_url())))?;
+    let bytes = response.bytes().await.map_err(|e| failed(format!("a consulta ao repositório do Ardia caiu: {}", e.without_url())))?;
     if bytes.len() > MAX_DB_BYTES {
         return Err(failed("o índice do repositório do Ardia veio maior que o esperado".into()));
     }
@@ -466,7 +473,7 @@ async fn query(program: &str, args: &[&str]) -> Result<String, Failure> {
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
-        Err(check_failed(format!("`{program}` falhou: {}", String::from_utf8_lossy(&output.stderr).trim())))
+        Err(check_failed(format!("`{program}` terminou com código {:?}", output.status.code())))
     }
 }
 

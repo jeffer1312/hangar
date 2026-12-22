@@ -306,7 +306,7 @@ fn stale_cli(home: &Path, hangar_dir: &Path) -> Option<PathBuf> {
 pub(super) async fn refresh_cli(home: &Path, hangar_dir: &Path) {
     let Some(cli_dir) = stale_cli(home, hangar_dir) else { return };
     if let Err(failure) = install_bundled_cli(home, &cli_dir).await {
-        tracing::warn!(code = failure.code, detail = %failure.detail, "ardia: navegador atualizado, mas a CLI ficou na versão anterior");
+        tracing::warn!(code = failure.code, "ardia: navegador atualizado, mas a CLI ficou na versão anterior");
     }
 }
 
