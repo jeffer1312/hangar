@@ -26,8 +26,8 @@ const VIEWPORT_MAX: f32 = 2000.;
 const BLEED: f32 = 9.;
 /// Lado máximo do quadro da página, em pixels: cabe na textura da placa e segura a memória em tela de escala alta.
 const FRAME_MAX: f32 = 6000.;
-/// Teto de textura que toda placa atual aceita: até ele, o quadro cresce para cobrir uma janela mais alta que o trecho.
-const TEXTURE_MAX: f32 = 8192.;
+/// Teto de textura das placas de mesa (Direct3D 11 e Vulkan): até ele, o quadro cresce para cobrir uma janela mais alta que o trecho.
+const TEXTURE_MAX: f32 = 16384.;
 const FALLBACK: f32 = 240.;
 /// Fração da coluna visível que limita o site: ele tem moldura fixa e rola por dentro.
 const VIEWPORT_RATIO: f32 = 0.75;
@@ -1694,7 +1694,7 @@ mod tests {
         assert!(slice_height(3., 900.) * crate::browser::frame_scale(3.) <= FRAME_MAX);
         assert_eq!(slice_height(1., 900.), 4000.);
         assert_eq!(slice_height(1., 4600.), 4600., "janela mais alta que o trecho: ele a cobre inteira");
-        assert!(slice_height(3., 9000.) * crate::browser::frame_scale(3.) <= 8192.);
+        assert!(slice_height(3., 9000.) * crate::browser::frame_scale(3.) <= 16384.);
         let site = PageRef { url: Some("http://localhost:3000/cidades".into()), height: None, ..p.clone() };
         assert_eq!(frame_height(&site, 700., Some(100.)), 640., "site tem moldura fixa");
         assert_eq!(frame_height(&PageRef { height: Some(900), ..site }, 700., None), 900.);

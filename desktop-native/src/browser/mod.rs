@@ -201,8 +201,8 @@ fn slice_top(height: f32, slice: f32, shown: f32, (from, to): (f32, f32)) -> Opt
     let margin = SLICE_MARGIN.min((slice - (to - from)).max(0.) * 0.35);
     let (first, last) = ((from - margin).max(0.), (to + margin).min(height));
     if shown <= first + 0.5 && shown + slice >= last - 0.5 { return None; }
-    // Passos de 64 px: rolagem contínua não vira um pedido por quadro.
-    let want = (((from + to - slice) / 128.).round() * 64.).clamp(0., (height - slice).max(0.)).floor();
+    // Passos de 64 px: rolagem contínua não vira um pedido por quadro. Sem folga, o passo não descobre o visível.
+    let want = (((from + to - slice) / 128.).round() * 64.).max(to - slice).min(from).clamp(0., (height - slice).max(0.)).floor();
     ((want - shown).abs() > 1.).then_some(want)
 }
 
@@ -289,6 +289,7 @@ mod tests {
         assert!(moved <= 2400. && moved + 4000. >= 5300., "cobre o visível com a folga: {moved}");
         assert_eq!(slice_top(18000., 4000., moved, (3400., 4300.)), None, "o que chegou basta");
         assert_eq!(slice_top(18000., 4000., 0., (17500., 18000.)), Some(14000.), "para no fim da página");
+        assert_eq!(slice_top(18000., 2600., 0., (3400., 6000.)), Some(3400.), "trecho do tamanho da janela a cobre inteira");
         assert_eq!(slice_top(900., 900., 3000., (0., 900.)), Some(0.), "a página encolheu: volta ao começo");
 
         let slice = Slice::default();
