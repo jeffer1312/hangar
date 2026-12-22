@@ -48,8 +48,10 @@ fn count(places: &[Place]) -> NoteCounts {
         if seen.iter().any(|s| s.before == place.before && s.after == place.after) { continue; }
         seen.push(place);
         sum.new += place.after.keys().filter(|k| !place.before.contains_key(*k)).count();
-        sum.changed += place.after.iter().filter(|(k, v)| place.before.get(*k).is_some_and(|b| b != *v)).count();
-        sum.removed += place.before.keys().filter(|k| !place.after.contains_key(*k)).count();
+        let (retired, changed): (Vec<_>, Vec<_>) = place.after.iter()
+            .filter(|(k, v)| place.before.get(*k).is_some_and(|b| b != *v)).partition(|(k, _)| place.retired.contains(*k));
+        sum.changed += changed.len();
+        sum.removed += retired.len() + place.before.keys().filter(|k| !place.after.contains_key(*k)).count();
     }
     sum
 }
@@ -173,8 +175,7 @@ impl Hangar {
     /// Os projetos que a rodada mexeu, com os links de cada um; ainda não lida, pede.
     fn render_night_run(&mut self, dream: &Entity<DreamPage>, status: &mem::Status, run: &Run, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if !self.settings_ui.memory_page.run_changes.contains_key(&run.run_id) {
-            let api = dream.read(cx).dreamer();
-            self.load_memory_run(api, run.run_id.clone(), cx);
+            if let Some(api) = dream.read(cx).dreamer() { self.load_memory_run(api, run.run_id.clone(), cx); }
         }
         let quiet_line = |text: String| ruled(div().px(px(16.)).py(px(11.)).text_size(px(12.5)).text_color(theme::muted()).child(text)).into_any_element();
         let Some(entry) = self.settings_ui.memory_page.run_changes.get(&run.run_id) else { return Vec::new() };
@@ -183,8 +184,7 @@ impl Hangar {
             Some(Err(error)) => {
                 let (id, again) = (run.run_id.clone(), dream.clone());
                 let retry = press("memory-night-retry", Look::Plain).disabled(entry.loading).on_click(cx.listener(move |this, _, _, cx| {
-                    let api = again.read(cx).dreamer();
-                    this.load_memory_run(api, id.clone(), cx);
+                    if let Some(api) = again.read(cx).dreamer() { this.load_memory_run(api, id.clone(), cx); }
                     cx.notify();
                 }));
                 return vec![ruled(div().p(px(16.)).child(failed(tr("memory_page_night_failed").replace("{erro}", error), retry))).into_any_element()];
@@ -201,8 +201,7 @@ impl Hangar {
             let retry = change.again.then(|| {
                 let (id, again) = (run.run_id.clone(), dream.clone());
                 quiet(key("retry"), tr("retry")).disabled(entry.loading).on_click(cx.listener(move |this, _, _, cx| {
-                    let api = again.read(cx).dreamer();
-                    this.load_memory_run(api, id.clone(), cx);
+                    if let Some(api) = again.read(cx).dreamer() { this.load_memory_run(api, id.clone(), cx); }
                     cx.notify();
                 }))
             });
@@ -233,7 +232,7 @@ impl Hangar {
             Some(Err(error)) => {
                 let api = dream.read(cx).dreamer();
                 let retry = press("memory-runs-retry", Look::Plain).disabled(runs.loading).on_click(cx.listener(move |this, _, _, cx| {
-                    this.load_memory_runs(api.clone(), cx);
+                    if let Some(api) = api.clone() { this.load_memory_runs(api, cx); }
                     cx.notify();
                 }));
                 div().p(px(16.)).child(failed(tr("memory_page_runs_failed").replace("{erro}", error), retry))
@@ -293,5 +292,14 @@ mod tests {
         assert!(failed && text.contains(&mem::notes_summary(Some(of("partly").notes))) && text.contains(&mem::error_text("dream_note_unreadable")), "{text}");
         assert_eq!(summary(of("unread")).0, mem::error_text("dream_io"));
         assert_eq!([of("partly").again, of("unread").again, of("unwritten").again, of("some").again], [false, true, false, true]);
+    }
+
+    #[test]
+    fn a_note_the_run_retired_counts_as_archived() {
+        let detail: RunDetail = serde_json::from_value(json!({"projects": [{"project": "memory:a", "places": [
+            {"machine": "a", "root": "r", "written": true, "error": null, "retired": ["gone", "fresh"],
+                "before": {"fixed": "1", "gone": "1"}, "after": {"fixed": "2", "gone": "2", "fresh": "1"}}]}]})).unwrap();
+        let notes = changes(detail)[0].notes;
+        assert_eq!((notes.new, notes.changed, notes.removed), (1, 1, 1));
     }
 }

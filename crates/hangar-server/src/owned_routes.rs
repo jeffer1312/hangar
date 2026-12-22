@@ -158,8 +158,8 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if matches!(*method, Method::PUT | Method::DELETE) && tail == Some("hidden") {
         return true;
     }
-    // Aviso ao dono a partir de sessão oculta (`scheduled_tasks::watch`): só o dono, nunca repassada.
-    if *method == Method::POST && tail == Some("notify-owner") {
+    // Pedido da sessão ao dono (`scheduled_tasks::watch`), aberto por ela e dispensado por ele: só o dono, nunca repassada.
+    if matches!(*method, Method::POST | Method::DELETE) && tail == Some("notify-owner") {
         return true;
     }
     // Continuar sozinho depois de queda (`auto_continue`): interruptor e Cancelar, só do dono, nunca repassada.

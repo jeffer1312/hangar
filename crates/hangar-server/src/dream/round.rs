@@ -50,6 +50,9 @@ pub struct PlaceChange {
     pub dir: Option<String>,
     pub before: BTreeMap<String, String>,
     pub after: BTreeMap<String, String>,
+    /// As notas de `after` que a rodada tirou de vigência; o registro de antes não separa.
+    #[serde(default)]
+    pub retired: BTreeSet<String>,
     pub written: bool,
     pub error: Option<String>,
 }
@@ -82,6 +85,10 @@ pub struct RunRecord {
     /// grava síntese.
     #[serde(default)]
     pub dropped: Vec<String>,
+    /// Os critérios com que a memória do Hangar foi revista: o Desfazer não devolve recusas contadas com
+    /// critérios antigos. A memória nativa não passa por eles e fica em 0, como o registro de antes.
+    #[serde(default)]
+    pub criteria_version: u32,
 }
 
 /// Solta a marca de rodada em andamento mesmo se a tarefa cair no meio.
@@ -592,6 +599,7 @@ async fn dream_one(
         swept: Vec::new(),
         dropped_before: BTreeMap::new(),
         dropped: Vec::new(),
+        criteria_version: 0,
     };
     save_record(ctx.paths, &record)?;
 
@@ -680,6 +688,7 @@ fn place(machine: &str, root: &str, dir: Option<&Path>, files: BTreeMap<String, 
         dir: dir.map(|d| d.to_string_lossy().into_owned()),
         before: files,
         after: BTreeMap::new(),
+        retired: BTreeSet::new(),
         written: false,
         error: None,
     }
@@ -802,6 +811,7 @@ impl BadRecord {
             swept: Vec::new(),
             dropped_before: BTreeMap::new(),
             dropped: Vec::new(),
+            criteria_version: 0,
         }
     }
 }
@@ -921,7 +931,12 @@ fn add_record_notes(total: &mut RunNotes, record: &RunRecord) {
             continue;
         }
         seen.push((&place.before, &place.after));
-        total.add(NoteCounts::between(&place.before, &place.after));
+        let mut counts = NoteCounts::between(&place.before, &place.after);
+        // A arquivada continua gravada com outro texto, e a comparação a vê como mudada.
+        let retired = place.after.iter().filter(|(id, v)| place.retired.contains(*id) && place.before.get(*id).is_some_and(|b| b != *v)).count();
+        counts.changed -= retired;
+        counts.removed += retired;
+        total.add(counts);
     }
 }
 

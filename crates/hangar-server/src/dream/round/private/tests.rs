@@ -104,7 +104,8 @@ async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
             })
             .unwrap();
         let mut saved = State::default();
-        saved.projects.insert(project.clone(), Default::default());
+        // Na versão atual, a marca sai pela poda, e não pela troca de critérios.
+        saved.projects.insert(project.clone(), ProjectState { criteria_version: CRITERIA_VERSION, ..Default::default() });
         // Marca de faxina de uma nota que já saiu do acervo.
         saved.swept.insert(cursor(&project, "sumida"), 4);
         let config = Config {
@@ -199,7 +200,7 @@ async fn dream_private_a_broken_note_or_layer_never_stops_the_review_of_the_proj
     std::fs::create_dir_all(broken.path()).unwrap();
     std::fs::write(broken.path().join(".hangar"), "no lugar da pasta").unwrap();
     let mut saved = State::default();
-    saved.projects.insert(project.clone(), Default::default());
+    saved.projects.insert(project.clone(), ProjectState { criteria_version: CRITERIA_VERSION, ..Default::default() });
     saved.swept.insert(cursor(&project, "quebrada"), 4);
     let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
     let ctx = Ctx {
@@ -469,7 +470,7 @@ async fn dream_private_applies_the_rest_when_one_source_changed_and_one_item_was
     let model = EditsAndErrs(Store::new(store.path()));
     let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.unwrap().unwrap();
     // A síntese e a nota aposentada; a mudada fica como a pessoa deixou.
-    assert_eq!((counts.new, counts.changed), (1, 1));
+    assert_eq!(counts, NoteCounts { new: 1, changed: 0, removed: 1 });
     assert_eq!(store.get("notes/pronta").unwrap().validity, Validity::Superseded);
     let edited = store.get("notes/mudou").unwrap();
     assert_eq!((edited.body.as_str(), edited.validity), ("Texto novo.", Validity::Current));
@@ -621,7 +622,7 @@ async fn dream_private_undo_gives_the_dropped_count_back_with_the_cursors() {
     let note = cursor(&project, "notes/errada");
     let before = Drops { revision: 1, rounds: DROP_ROUNDS - 1 };
     let mut saved = State::default();
-    saved.projects.insert(project.clone(), Default::default());
+    saved.projects.insert(project.clone(), ProjectState { criteria_version: CRITERIA_VERSION, ..Default::default() });
     saved.dropped.insert(note.clone(), before);
     let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
     let ctx = Ctx {
@@ -648,6 +649,181 @@ async fn dream_private_undo_gives_the_dropped_count_back_with_the_cursors() {
     let after = load_state(&app).unwrap();
     assert!(after.cursors.is_empty());
     assert_eq!(after.dropped, BTreeMap::from([(note, before)]));
+}
+
+/// Lê e não propõe nada.
+const NOTHING: &str = r#"{"actions":[],"findings":[]}"#;
+
+#[tokio::test]
+async fn dream_private_new_criteria_reread_the_marked_notes_night_by_night_and_then_stop() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    let mut marks: BTreeMap<String, usize> = BTreeMap::new();
+    for n in 0..40 {
+        let id = format!("notes/antiga-{n:02}");
+        marks.insert(cursor(&project, &id), 1);
+        store
+            .save(Draft { id: Some(id), title: format!("Assunto antigo {n}"), body: "x".repeat(20 * 1024), ..Draft::default() })
+            .unwrap();
+    }
+    let mut swept = marks.clone();
+    // Marca de outro projeto fica como está.
+    swept.insert(cursor(&format!("memory:{}", "b".repeat(64)), "notes/x"), 7);
+    // Estado gravado antes da versão dos critérios: tudo lido e nada pendente.
+    let mut saved: State = serde_json::from_value(json!({
+        "projects": {(project.clone()): {"enabled": true}},
+        "cursors": marks,
+        "swept": swept,
+        "dropped": {(cursor(&project, "notes/antiga-00")): {"revision": 1, "rounds": 2}},
+    }))
+    .unwrap();
+    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "new-criteria",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        fallback: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let model = Says(NOTHING);
+    let (mut nights, mut read) = (0, 0);
+    while review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.unwrap().is_some() {
+        nights += 1;
+        let now = saved.swept.keys().filter(|key| marks.contains_key(*key)).count();
+        assert!(now > read, "a noite {nights} não avançou");
+        read = now;
+    }
+    // O teto da rodada vale: a releitura leva várias noites, alcança todas e acaba.
+    assert!(nights > 1);
+    assert_eq!(saved.swept, swept);
+    assert!(saved.dropped.is_empty());
+    let entry = &saved.projects[&project];
+    assert_eq!((entry.criteria_version, entry.sweep.as_deref()), (CRITERIA_VERSION, None));
+    assert!(review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn dream_private_a_run_from_before_the_new_criteria_is_still_undoable() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    store
+        .save(Draft { id: Some("origin".into()), title: "Prazo".into(), body: "Dois dias.".into(), ..Draft::default() })
+        .unwrap();
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), ProjectState { criteria_version: CRITERIA_VERSION, ..Default::default() });
+    saved.dropped.insert(cursor(&project, "origin"), Drops { revision: 1, rounds: 2 });
+    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
+    let old = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "old-criteria",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        fallback: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let new = Ctx { run_id: "new-criteria", ..old };
+    review(&old, &mut saved, &project, &[], generation, 0, &Review).await.unwrap().unwrap();
+    // A rodada acima passa a ser a de um critério anterior.
+    saved.projects.get_mut(&project).unwrap().criteria_version = 0;
+    let mut record = super::super::load_records(&paths, "old-criteria").unwrap().remove(0);
+    assert_eq!((record.criteria_version, record.dropped_before.len()), (CRITERIA_VERSION, 1));
+    record.criteria_version = 0;
+    super::super::save_record(&paths, &record).unwrap();
+    assert!(review(&new, &mut saved, &project, &[], generation, 0, &Says(NOTHING)).await.unwrap().is_some());
+    saved.save(&paths.state()).unwrap();
+
+    let (code, undone) = call(&app, "POST", "/api/dream/runs/old-criteria/undo", Value::Null).await;
+    assert_eq!(code, 200, "{undone}");
+    assert_eq!(undone["results"][0]["ok"], true, "{undone}");
+    let mut after = load_state(&app).unwrap();
+    assert!(after.cursors.is_empty() && after.swept.is_empty());
+    // A recusa contada com o critério anterior não volta.
+    assert!(after.dropped.is_empty());
+    assert_eq!(after.projects[&project].criteria_version, CRITERIA_VERSION);
+    // O que foi desfeito é relido uma vez, e a faxina para de novo.
+    assert!(review(&new, &mut after, &project, &[], generation, 0, &Says(NOTHING)).await.unwrap().is_some());
+    assert!(review(&new, &mut after, &project, &[], generation, 0, &Says(NOTHING)).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn dream_private_trims_one_note_records_the_retired_one_and_undoes_both() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    for (id, body) in [("mista", "Regra útil. Falta o build."), ("encerrada", "Entregue.")] {
+        store
+            .save(Draft { id: Some(format!("notes/{id}")), title: id.into(), body: body.into(), ..Draft::default() })
+            .unwrap();
+    }
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let config = Config { api_key: "teste".into(), machine: "local".into(), ..Config::default() };
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "trim-check",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        fallback: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let model = Says(
+        r#"{"actions":[
+            {"op":"merge","keep_id":"notes/mista","absorb_ids":[],"title":"mista","body":"Regra útil."},
+            {"op":"retire","id":"notes/encerrada","reason":"Encerrada"}
+        ],"findings":[]}"#,
+    );
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &model).await.unwrap().unwrap();
+    assert_eq!((counts.changed, counts.removed), (1, 1));
+    saved.save(&paths.state()).unwrap();
+    let trimmed = store.get("notes/mista").unwrap();
+    assert_eq!((trimmed.body.as_str(), trimmed.validity), ("Regra útil.", Validity::Current));
+
+    // O histórico conta como o andamento, e o detalhe diz qual saiu.
+    let (_, runs) = call(&app, "GET", "/api/dream/runs", Value::Null).await;
+    assert_eq!((&runs["runs"][0]["notes"]["changed"], &runs["runs"][0]["notes"]["removed"]), (&json!(1), &json!(1)), "{runs}");
+    let (_, detail) = call(&app, "GET", "/api/dream/runs/trim-check", Value::Null).await;
+    let place = &detail["projects"][0]["places"][0];
+    assert_eq!(place["retired"], json!(["notes/encerrada"]), "{detail}");
+    assert_eq!(place["before"]["notes/mista"], "Regra útil. Falta o build.");
+
+    let (code, undone) = call(&app, "POST", "/api/dream/runs/trim-check/undo", Value::Null).await;
+    assert_eq!((code, &undone["results"][0]["ok"]), (200, &json!(true)), "{undone}");
+    assert_eq!(store.get("notes/mista").unwrap().body, "Regra útil. Falta o build.");
+    let back = store.get("notes/encerrada").unwrap();
+    assert_eq!((back.body.as_str(), back.validity), ("Entregue.", Validity::Current));
 }
 
 #[tokio::test]
@@ -994,9 +1170,9 @@ async fn dream_private_consolidates_inbox_merges_links_shows_real_name_and_undoe
         .unwrap()
         .unwrap();
     saved.save(&paths.state()).unwrap();
-    // 2 novas (decisions/cache-local + sessions/dream-...) e 4 edições (inbox superada, merge keep, merge absorb, link).
-    assert_eq!(counts.new, 2);
-    assert_eq!(counts.changed, 4);
+    // 2 novas (decisions/cache-local + sessions/dream-...), 2 edições (merge keep, link) e 2 que saíram
+    // (inbox promovida, merge absorb).
+    assert_eq!(counts, NoteCounts { new: 2, changed: 2, removed: 2 });
 
     // Verifica resultado consolidado no OKF.
     let promoted = store.get("decisions/cache-local").unwrap();
@@ -1459,6 +1635,7 @@ fn dream_private_undo_resumes_after_restoring_an_intermediate_revision() {
         swept: Vec::new(),
         dropped_before: Default::default(),
         dropped: Vec::new(),
+        criteria_version: CRITERIA_VERSION,
     };
     let mut saved = State::default();
     saved.projects.entry(project.clone()).or_default().last_run_id = Some(run_id.into());
@@ -1613,7 +1790,9 @@ async fn dream_private_elevates_to_the_layers_links_the_catalog_and_undoes_every
         paths: &paths,
         generation,
     };
-    review(&ctx, &mut saved, &project, &[], generation, 0, &ElevateModel).await.unwrap().unwrap();
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &ElevateModel).await.unwrap().unwrap();
+    // As duas elevadas saem do projeto; a repetida e a ligada só ganham o link.
+    assert_eq!(counts, NoteCounts { new: 3, changed: 2, removed: 2 });
     saved.save(&paths.state()).unwrap();
 
     let moved = personal.get("decisions/sem-emojis").unwrap();
@@ -1689,6 +1868,7 @@ async fn dream_private_undoes_a_run_that_wrote_only_in_a_layer() {
         swept: Vec::new(),
         dropped_before: BTreeMap::new(),
         dropped: Vec::new(),
+        criteria_version: CRITERIA_VERSION,
     };
     let mut saved = State::default();
     saved.projects.entry(project).or_default().last_run_id = Some("r1".into());
@@ -1747,6 +1927,7 @@ async fn dream_private_detail_keeps_the_night_when_a_project_a_note_or_a_record_
                 swept: Vec::new(),
                 dropped_before: BTreeMap::new(),
                 dropped: Vec::new(),
+                criteria_version: 0,
             },
         )
         .unwrap();
@@ -1807,6 +1988,7 @@ async fn dream_private_detail_tells_a_passing_failure_from_a_lost_note() {
         swept: Vec::new(),
         dropped_before: BTreeMap::new(),
         dropped: Vec::new(),
+        criteria_version: 0,
     };
     let (recorded, readable) = (record.places.clone(), BTreeMap::from([("notes/boa".to_owned(), "Texto.".to_owned())]));
     show_review(&app.hangar_dir, generation, &mut record);
@@ -2309,7 +2491,7 @@ fn dream_private_retire_supersedes_with_the_reason_skips_pinned_and_is_undoable(
     let retired = store.get("notes/andamento").unwrap();
     assert_eq!(retired.validity, Validity::Superseded);
     assert!(retired.body.ends_with("Aposentada pelo Sonho: Andamento encerrado"));
-    assert_eq!(counts.changed, 1);
+    assert_eq!(counts, NoteCounts { new: 0, changed: 0, removed: 1 });
     // A fixada nunca é aposentada, nem que o modelo insista.
     let pinned = store.get("notes/fixada").unwrap();
     assert_eq!((pinned.revision, pinned.validity), (1, Validity::Current));

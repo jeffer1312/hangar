@@ -14,6 +14,7 @@ use hangar_dream::config::Config;
 use hangar_dream::memory::{self, WriteError};
 use hangar_dream::project::memory_dir;
 use hangar_dream::render::{self, Header};
+use hangar_dream::run::review::CRITERIA_VERSION;
 use hangar_dream::state::{Mode, ProjectState, State};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -900,7 +901,9 @@ pub(in crate::dream) fn reread_restored(app: &AppState, restored: &[round::RunRe
     for key in restored.iter().flat_map(|r| &r.swept).filter(|key| !gone(key)) {
         state.swept.remove(key);
     }
-    for (key, before) in restored.iter().flat_map(|r| &r.dropped_before).filter(|(key, _)| !gone(key)) {
+    // Recusa contada com critérios antigos não volta: a troca deles zerou a conta.
+    let current = restored.iter().filter(|r| r.criteria_version >= CRITERIA_VERSION);
+    for (key, before) in current.flat_map(|r| &r.dropped_before).filter(|(key, _)| !gone(key)) {
         match before {
             Some(count) => state.dropped.insert(key.clone(), *count),
             None => state.dropped.remove(key),

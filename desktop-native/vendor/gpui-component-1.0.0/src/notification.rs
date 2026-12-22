@@ -421,15 +421,34 @@ impl Render for Notification {
         let closing = transition_status == ToastTransitionStatus::Ending;
         let icon = match self.type_ {
             None => self.icon.clone(),
+            Some(NotificationType::Info) => None,
             Some(type_) => Some(type_.icon(cx)),
         };
+        let dot = matches!(self.type_, Some(NotificationType::Info)).then(|| {
+            div()
+                .flex_none()
+                .self_start()
+                .h(first_line_height())
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .size(px(13.))
+                        .rounded_full()
+                        .bg(cx.theme().info.opacity(0.18))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(div().size(px(7.)).rounded_full().bg(cx.theme().info)),
+                )
+        });
+        let has_title = self.title.is_some();
         let placement = self.placement.unwrap_or(cx.theme().notification.placement);
 
         BaseToast::new("notification")
             .transition_status(transition_status)
             .h_flex()
             .flex_row_dir(cx)
-            .group("")
             .occlude()
             .relative()
             .w_full()
@@ -438,10 +457,12 @@ impl Render for Notification {
             .bg(cx.theme().tokens.popover)
             .rounded(cx.theme().radius_lg)
             .shadow(toast_shadow(1.))
-            .py_3p5()
-            .px_4()
-            .gap_3()
+            .py_3()
+            .ps(rems(1.), cx)
+            .pe(rems(2.5), cx)
+            .gap_2p5()
             .refine_style(&self.style)
+            .children(dot)
             .when_some(icon, |this, icon| {
                 this.child(
                     div()
@@ -456,6 +477,7 @@ impl Render for Notification {
             .child(
                 v_flex()
                     .flex_1()
+                    .gap_1p5()
                     .overflow_hidden()
                     .when_some(self.title.clone(), |this, title| {
                         this.child(
@@ -471,6 +493,9 @@ impl Render for Notification {
                             div()
                                 .text_sm()
                                 .line_height(first_line_height())
+                                .when(has_title, |this| {
+                                    this.text_color(cx.theme().popover_foreground.opacity(0.86))
+                                })
                                 .child(message),
                         )
                     })
@@ -480,10 +505,8 @@ impl Render for Notification {
             .child(
                 div()
                     .absolute()
-                    .top_1()
-                    .inset_e(rems(0.25), cx)
-                    .invisible()
-                    .group_hover("", |this| this.visible())
+                    .top_2()
+                    .inset_e(rems(0.5), cx)
                     .child(
                         Button::new("close")
                             .icon(IconName::Close)

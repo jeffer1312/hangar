@@ -206,9 +206,12 @@ hangar-send --tasks [list|create|update|enable|disable|delete|run] ...
                                  enable|disable|delete <id> <revision>; run <id> (executa agora;
                                  o resultado sai depois no list). A resposta da rota sai crua no stdout.
 hangar-send --avisar [--kind needs_you|done|resolved] ["<motivo>"]
-                                 avisa o dono no celular (reserva da tool notify_owner): needs_you abre um
-                                 pedido que fica na lista até ele responder, done diz que tudo terminou,
-                                 resolved fecha o pedido aberto; sem --kind, revela ESTA sessão oculta.
+                                 pedido ao dono (reserva da tool notify_owner), sem notificação:
+                                 needs_you marca a sessão e mostra o pedido inteiro, com as opções, junto do
+                                 campo de mensagem até ele escrever qualquer mensagem ou dispensar (não reabra
+                                 pedido que ele deixou para trás); done diz que tudo terminou;
+                                 resolved fecha o pedido aberto. Sem --kind, revela ESTA sessão oculta e
+                                 avisa o celular.
                                  A resposta traz owner_view: here (ele está nesta conversa), elsewhere ou away.
 hangar-send --descricao "<texto>" [<sessao>]
                                  grava a descrição da sessão: a frase curta sob o nome no

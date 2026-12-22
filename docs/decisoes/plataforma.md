@@ -1026,7 +1026,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   a pasta, que pode ser atalho das outras contas. Diário e `last_error` guardam só o código.
   O registro de cada chamada guarda os passos do modelo, nunca o que as ferramentas devolvem; o
   Parar mata as chamadas, mas nunca interrompe a gravação da memória.
-  [Medição](#sonho-da-memória-13112026). Projeto da memória privada sem escolha gravada segue
+  [Medição](#sonho-da-memória-13112026). O app acha a máquina que sonha pela configuração de todas, nunca só
+  pela da ativa: a que aponta para si; entre várias, a mais apontada, a ligada, a com mais projetos ligados e o
+  menor id (`pick_dreamer` no desktop, `pickDreamer` no `packages/core`, a mesma regra nos dois). Só conta a
+  configuração que ela respondeu agora: a guardada de quem caiu, ou está sendo relida, não vota nem disputa. Enquanto
+  as que caíram são relidas, só a maioria troca a que valia. A
+  desligada no app fica fora da escolha. Se quem respondeu aponta mais para uma sem resposta, é ela que falta: a
+  tela diz qual é e por quê, nunca a lista de outra, e a que caiu depois de lida segue à vista marcada como
+  antiga. A escolha velha não é corrigida sozinha
+  ([motivo](#a-máquina-que-sonha-é-achada-pela-configuração-de-todas-22122026)). Projeto da memória privada sem escolha gravada segue
   `new_projects_enabled` e `new_projects_mode` da configuração (padrão: desligado, pela chave); trocar
   qualquer um dos dois grava antes, em cada projeto do acervo sem escolha (pausados inclusive), a que valia,
   e só o que aparecer depois segue a nova (as camadas ficam de fora, com a regra delas). Sem a memória
@@ -1081,9 +1089,23 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   pendentes. Resumo de sessão pendente entra inteiro ou espera outra rodada sem avançar o cursor, e não
   é mesclado, absorvido nem substituído. Da resposta com mais de 32 ações valem as 32 primeiras, e a
   nota citada só nas descartadas não avança cursor nem marca de faxina. O Desfazer tira as marcas de
-  faxina da rodada, e a de nota que saiu do acervo é podada. A op `retire`
+  faxina da rodada, e a de nota que saiu do acervo é podada. As marcas valem para uma versão dos
+  critérios (`review::CRITERIA_VERSION`, guardada em `ProjectState.criteria_version`; estado sem o campo é
+  versão 0): quem muda o texto de `criteria!` sobe a versão, e a primeira rodada de cada projeto apaga as
+  marcas e recusas dele e recomeça a faxina, no mesmo teto por rodada. O Sonho age em vez de só relatar:
+  aposenta andamento (a pendência sem registro de resolvida vira também achado), nota vencida (a que se declara assim ou que outra nota desmente) e registro
+  encerrado sem regra reaproveitável; a nota com um terço ou mais de estado velho misturado com regra útil é
+  enxugada por `promote`, por `merge` com outra do assunto ou, sem par, por `merge` com `absorb_ids` vazio,
+  que reescreve só a `keep_id`. Fixada, cortada e resumo de sessão viram sugestão, e o `merge` pedido com
+  absorvidas que não podem sair continua sem efeito, em vez de virar enxugada calada. Quando uma nota acabou de receber outra na
+  mesma resposta, cai a ação seguinte que a reescreve ou a tira do acervo, porque o que ela recebeu se perderia;
+  cai também a `merge` numa nota que já saiu e o segundo enxugamento da mesma nota. Nota com
+  ação descartada continua pendente mesmo que um achado sobre ela valha. Os achados `outdated`, `conflict` e
+  `decision` aceitam de 1 a 8 notas; `duplicate` e `link`, de 2 a 8. A op `retire`
   aposenta como superada, com o motivo no corpo, e o Desfazer da rodada a devolve; nota fixada e
-  resumo de sessão viram sugestão. `elevate` para a Pessoal só leva regra do dono escrita como regra
+  resumo de sessão viram sugestão. A nota que sai (aposentada, substituída, absorvida, promovida da inbox ou
+  elevada) conta em `NoteCounts.removed`, e não em `changed`, e fica em `PlaceChange.retired` no registro da rodada:
+  o histórico a mostra como arquivada, e registro sem o campo segue contando como mudada. `elevate` para a Pessoal só leva regra do dono escrita como regra
   curta. [Medição](#captura-enxuta-e-faxina-do-sonho-21122026).
 - **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada no motor da vez, enxuto, e só lê
   as integrações.** Os motores são a lista em ordem de `Settings::engines` (provedor, conta, modelo; modelo vazio é o
@@ -1647,6 +1669,33 @@ três vezes e, se continuar, falha só aquele projeto, com os cursores parados. 
 sonhou" e entra na conta `unread`. Faltando a contagem de um
 projeto ligado, os apps releem em 3, 10 e depois a cada 30 s, só com a tela aberta. Configuração ou fuso ilegível
 faz o relógio tentar de novo em 30 min.
+
+O Sonho limpava só parte (22/12/2026). Com o critério antigo, uma rodada real em 21 projetos, sonnet no esforço high,
+tirou 157 de cerca de 1.750 notas: 65 mescladas, 47 aposentadas, 32 elevadas e 13 superadas. Nos 3 primeiros, de 52
+notas ao todo: nenhum `retire`, e 11 achados `outdated` ou `conflict` recusados por citarem uma
+nota só, embora notas que se declaravam vencidas continuassem valendo. Três causas: a conferência pedia duas
+notas nesses achados e o prompt não dizia isso; o critério só mandava aposentar andamento, então a nota
+vencida virava achado, que não muda nada; e as notas já lidas ficavam marcadas como varridas, fora do
+alcance de um critério novo. Os critérios agora são um texto só (`criteria!`), usado nos dois prompts, com
+versão. As marcas são apagadas antes da leitura, e não no fim: a rodada que falha deixa a faxina aberta, e a
+seguinte continua dela. O Desfazer de uma rodada anterior à troca segue valendo: devolve cursores e tira
+marcas, mas não as recusas, contadas com os critérios antigos (`RunRecord.criteria_version`).
+
+Só o texto novo não bastou. Medido com o sonnet no esforço high em cópias de dois acervos, um passou de 0 a 4
+notas mescladas em 21, e o outro, de 23, continuou em zero: quase tudo era nota mista sem par, que nenhuma
+operação reescrevia. Daí o `merge` com `absorb_ids` vazio. A primeira versão dele reescreveu 21 de 21 notas,
+até regra curta já limpa, e o critério ganhou o piso de um terço da nota vencida. Com ele, 6
+de 21 e 5 de 23, sem mexer nas regras limpas, mas uma enxugada cortou calada uma pendência ainda aberta. O critério passou a
+pedir um achado `outdated` para a pendência que sai sem registro de resolvida, e o texto final deu 7 de 21 e 1 de 23: nas lidas
+antes e depois, regra, causa e solução ficaram, e a pendência que saiu apareceu nos achados. O número varia entre rodadas.
+
+O Desfazer continua só na última rodada do projeto, embora a limpeza leve várias noites. Conferir que as
+notas tocadas não mudaram não basta: uma noite seguinte pode substituir outra nota por uma que a noite
+anterior criou, e isso não muda a revisão da criada. Desfazer a anterior apagaria a única que valia, e a
+substituída ficaria arquivada apontando para nada, às vezes noutro projeto, quando o destino é uma camada.
+Além disso, a volta regrava a data do último sonho, as sessões adiadas e os cursores do projeto, que já são
+das noites seguintes. Abrir isso pede recusar quando algo de fora da rodada aponta para nota que sairia,
+devolver só as marcas daquela rodada e dizer aos apps quais noites ainda voltam.
 
 ## Número de agente do WhatsApp pelo zap (20/12/2026)
 
@@ -10062,6 +10111,17 @@ recebem a que valia antes, para não ligarem nem trocarem de pagamento sem a pes
 entrada de um projeto sem escolha com a escolha dos novos, e não com o padrão antigo (ligado, pela chave). Sem isso,
 o primeiro sonho trocaria a conta pela chave. `CLIENT_API` foi a 55.
 
+## A máquina que sonha é achada pela configuração de todas (22/12/2026)
+
+Com um PC Windows como máquina ativa, a Memória mostrou "0 de 5" e "hoje não vai sonhar", enquanto quem sonhava era o
+notebook, com 31 de 47 projetos ligados. O app procurava a que sonha só pelo `machine` da ativa e, sem achar, usava a
+própria ativa sem avisar. A escolha é gravada em cada máquina, e a que estava desligada volta com o valor velho.
+
+A escolha velha não é corrigida sozinha. A que ainda aponta para si com o sonho ligado também sonha, e trocar o valor dela
+desligaria um sonho em uso. Nas outras, o `PUT /api/dream/config` não tem condição: entre ler e gravar, outro app pode ter
+escolhido justamente aquela máquina, e ninguém sonharia. A aba Sonho mostra a que não confirmou, e escolher de novo a mesma
+máquina grava em todas.
+
 ## Assistente vê conversa de grupo no Slack (17/12/2026)
 
 Numa conversa direta no Slack, o Rafael mostrou sessões cortadas na tela e o dono disse que ia arrumar; o Claude Duet
@@ -10269,23 +10329,30 @@ lista só existia para opções em letras, e com o app aberto o push ficava reti
 em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenhum.
 
 - **`notify_owner` com `kind`.** `needs_you` abre um pedido em `~/.hangar/owner-asks.json`, que fica na linha
-  (`owner_ask`) até o dono responder na sessão (mensagem ou pergunta, não permissão nem menu), ou ela mandar `done` ou `resolved`. Recado de filha não o fecha: era assim
-  que a marca das letras sumia. Um push por pedido, sem lembrete (escolha do dono); repetir com ele aberto só troca o texto.
-- **O push do pedido sai também com o dono no PC**; só a conversa à vista o segura, e o pedido que ele deixa sem resposta avisa
-  quando ele sai dela. Mudo, silêncio e convidado seguem valendo.
+  (`owner_ask`) até o dono escrever na sessão ou responder a uma pergunta dela (permissão e menu não contam), ou ela mandar `done` ou `resolved`.
+  Recado de filha não o fecha: era assim que a marca das letras sumia. Repetir o mesmo pedido com ele aberto só troca as respostas.
+- **Qualquer mensagem do dono encerra o pedido, mesmo que não o responda**, como já era com as opções em letras. Quem mudou de
+  assunto não quer a pergunta velha de volta: a descrição da tool manda a sessão não reabrir o que ele deixou para trás.
+- **O Hangar não escreve na sessão para saber se ela precisa do dono.** A conferência automática fazia isso e
+  [saiu no mesmo dia](superado.md#conferência-automática-da-sessão-parada-22122026).
+- **O pedido não notifica.** `needs_you` e `done` só mexem na lista e na conversa: nada de push, aviso do sistema ou aviso no app.
+  Nasceu notificando, e o dono mandou tirar no primeiro dia: a notificação ficava parada na tela e repetia o que a lista já mostrava.
+  Opção de ligar e desligar foi feita e descartada por ele. O "Terminou" do fim do turno e, no celular, a pergunta com cartão seguem avisando
+  pelas preferências; o desktop avisa a pergunta da conversa aberta e as opções em letras de qualquer sessão, como antes. Com pedido aberto, as letras
+  não avisam: a parada sai só como "Terminou". A exceção é a tarefa
+  agendada oculta, que ninguém vê na lista: ela avisa ao se revelar.
 - **Conversa à vista** (`POST /api/presence/viewing`): cada aparelho conta a sua, ao mudar e a cada 30 s, e some com 75 s de
   silêncio. No nativo e na web exige janela em foco e uso nos últimos 10 min, porque janela aberta não prova que há
   alguém olhando; página ou chat por cima da conversa também a tira de vista. A sessão lê `owner_view` (`here`, `elsewhere`, `away`) no `who_am_i` e no retorno do `notify_owner`.
-- **Aviso dentro do nativo:** com a janela em uso e outra conversa aberta, o pedido aparece no app até o clique ou o fim da espera.
-- **Conferência da parada, só com a "Nova coordenação" do Beta:** o Hangar suspeita (texto que termina perguntando, ou o Jev com
-  `p >= 0,5`), segura o "Terminou" e, 2 min depois da parada, pergunta à própria sessão. Quem decide é ela. É opt-in porque manda
-  o fim da resposta ao Jev e gasta um turno. O fim do trabalho só é conferido em sessão que recebe recado de filha.
-- **O "Terminou" segurado não se perde.** A conferência fica no mesmo arquivo e é retomada depois de um reinício. A sessão que responde
-  sem declarar nada, o envio que falha e o Beta desligado na espera soltam o aviso, se as preferências do dono o deixariam sair.
-- **Medição, em conversas reais que ficaram fora do repositório.** Suspeita, em 215 respostas separadas do ajuste: 19 de 20 pedidos
-  achados e 3 alarmes falsos em 195, contra 2 de 20 pelas letras. Pergunta à sessão, em 114 casos escolhidos por serem difíceis:
-  64 de 65 pedidos e 5 alarmes falsos em 49, contra 63 de 65 e 14 em 49 só com o Jev. Mudar a instrução do Jev ou a
-  pergunta pede medir de novo.
+- **A pergunta aparece ao entrar na sessão.** Nativo e Expo desenham o pedido dentro da caixa de mensagem: o texto, até três respostas
+  prontas (`replies`, 60 caracteres cada) e o X. Antes, o `reason` só saía na lista e no aviso: o dono abria a sessão marcada e achava
+  mensagens internas, e nenhuma pergunta. A resposta pronta sai sozinha, sem tocar no rascunho.
+- **O X dispensa o pedido** (`DELETE /api/sessions/{name}/notify-owner?at=<hora do pedido>`) e tira a marca em todos os aparelhos. O `at` evita
+  dispensar um pedido que o dono não viu: outro texto é outro pedido, com outra hora. As opções em letras da mesma resposta também deixam de marcar
+  a sessão, senão a marca voltaria por baixo do pedido dispensado; a resposta seguinte volta a contar.
+- **O texto do pedido vai até 1.500 caracteres**, e não 240: o corte comia as opções, e o dono respondia sem saber o que escolhia.
+- **`[painel: parada]` e `[coord-interno]` não aparecem na conversa** do nativo e do Expo ("Mostrar tudo na conversa" os mostra).
+  O primeiro só existe em conversa gravada por versão anterior.
 - **Só o dono fecha o pedido, também em sessão compartilhada.** A conversa gravada não diz quem escreveu, e a releitura na parada
   tomava a mensagem do convidado pela resposta do dono. O servidor anota em `owner-asks.json` o que o convidado escreve (texto pelas
   rotas, Enter no terminal, Tab no Codex e Alt+Enter no Pi e no omp, que põem a mensagem na fila, resposta de pergunta e plano do
@@ -10294,5 +10361,5 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
 - **Limites:** resposta digitada direto no terminal só fecha o pedido na parada seguinte, quando a conversa é relida, e por até 24 h
   pode ser tomada pela do convidado: uma por tecla de envio dele que não virou mensagem (Enter num menu, Tab que completa no Codex)
   ou por anexo sem texto recusado, a que tem o mesmo texto de uma mensagem dele que não está na conversa atual (recusada, editada
-  ou apagada na fila, de antes do `/clear`) e a que o Claude junta com a dele numa mensagem só. A mensagem do dono pelo app fecha na hora, menos a enviada a várias sessões de uma vez, que
+  ou apagada na fila, de antes do `/clear`) e a que o Claude junta com a dele numa mensagem só. A mensagem do dono pelo app fecha na hora, também a do "Direto" (`/steer`), menos a enviada a várias sessões de uma vez, que
   segue a regra do terminal. Servidor anterior não recebe a conversa à vista.

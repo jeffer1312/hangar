@@ -46,9 +46,9 @@ export default function MemoriaProject() {
         <MachineRow title={status?.running ? m.dream_running() : m.dream_run_now()} action disabled={busy || !project.enabled || !!status?.running || !dreamer}
           onPress={() => { if (dreamer && project.enabled) void d.act(() => startDream(dreamer, project.id)); }} />
         {project.last_run_id ? <TapRow title={m.dream_changes()}
-          onPress={() => router.push({ pathname: '/config/memoria-run', params: { run: project.last_run_id, project: project.id } } as never)} /> : null}
+          onPress={() => router.push({ pathname: '/config/memoria-run', params: { run: project.last_run_id, project: project.id, server: dreamer?.id } } as never)} /> : null}
         {callsRun ? <TapRow title={m.dream_calls_open()}
-          onPress={() => router.push({ pathname: '/config/memoria-calls', params: { run: callsRun, project: project.id } } as never)} /> : null}
+          onPress={() => router.push({ pathname: '/config/memoria-calls', params: { run: callsRun, project: project.id, server: dreamer?.id } } as never)} /> : null}
       </MachineGroup>
     </> : null}
   </Pagina>;

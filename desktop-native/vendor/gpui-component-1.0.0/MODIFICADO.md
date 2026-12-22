@@ -56,6 +56,10 @@ Origem: crate `gpui-component` 1.0.0 do crates.io (repositório `longbridge/gpui
   o `flex_row_dir`; `appearance` entra no construtor novo `with_focus_handle`; a entrada do menu de contexto foi para
   `DeferredMenu::menu`; o nome do `Button` pela dica ficou só o caso dos filhos.
 
+- `src/notification.rs`: o aviso Info leva um ponto com halo no lugar do ícone, o texto sob título é mais claro e o X está sempre à vista (o do
+  kit só aparece com o mouse em cima). Motivo: visual pedido pelo dono. Sucesso, atenção e erro mantêm o ícone do kit, para o tipo
+  não depender só da cor.
+
 Ao atualizar gpui-kit, reaplicar na nova versão com `vendor/rebase.sh` (ver `vendor/PATCHES.md`) ou remover esta cópia
 quando a API equivalente existir no kit.
 

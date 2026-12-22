@@ -44,6 +44,7 @@ O kit 1.0 troca o motor pelo `gpui` oficial, com os crates renomeados: `gpui-pre
 | `set_hidden` no Windows | gpui_platform_windows `window.rs` | adaptado | a janela guarda o estado em `self.inner` |
 | Texto do parágrafo do markdown por `a11y_text` | gpui-base `text/inline_flow.rs` | descartado | o `TextView` do kit é um nó de documento que entrega o texto em `TextRun`; o leitor ouviria duas vezes |
 | Menu longo rolando com teto de metade da janela | gpui-component `menu/popup_menu.rs` (`PopupMenuAppearance::fit_window`) | novo | a 1.0 rola todo menu acima de 20 itens; os menus do app (`menu_style`) voltam a abrir inteiros quando cabem na janela |
+| Aviso Info com ponto e X sempre à vista | gpui-component `notification.rs` | novo | visual do aviso pedido pelo dono |
 | Texto como `Label` sob documento sem nome | gpui `window/a11y.rs` (`text_belongs_to_parent`) | novo | os rótulos de texto do `TextView` repetiriam os `TextRun` do kit; o diff, documento com nome, mantém os rótulos |
 
 ## Estado na atualização 0.9.0 → 0.9.1 (gpui-pre 0.3.11 → 0.3.12)

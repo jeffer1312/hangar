@@ -15,9 +15,10 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function MemoriaCalls() {
   const router = useRouter();
-  const { run, project } = useLocalSearchParams<{ run?: string; project?: string }>();
+  const { run, project, server } = useLocalSearchParams<{ run?: string; project?: string; server?: string }>();
   const d = useDream();
-  const { dreamer, progress } = d;
+  const { progress } = d;
+  const source = d.serverOf(server);
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const [calls, setCalls] = useState<DreamCallMeta[] | null>(null);
@@ -29,18 +30,18 @@ export default function MemoriaCalls() {
   // A lista só muda quando uma chamada começa ou acaba (o status do projeto e o `calls_done` contam isso).
   const tick = row ? `${row.status}:${row.calls_done}` : null;
   useEffect(() => {
-    if (!dreamer || !run || !project) return;
+    if (!source || !run || !project) return;
     let alive = true;
-    getDreamCalls(dreamer, run, project)
+    getDreamCalls(source, run, project)
       .then((r) => { if (alive) { setCalls(r.calls); setUnread(r.unread ?? 0); setError(''); } })
       .catch((e: unknown) => { if (alive) setError(`${m.dream_load_error()} · ${dreamFailure(e)}`); });
     return () => { alive = false; };
-  }, [dreamer, run, project, attempt, tick]);
+  }, [source, run, project, attempt, tick]);
 
   const parts = useMemo(() => dreamCallParts((calls ?? []).map((x) => x.label)), [calls]);
   const cost = (calls ?? []).reduce((sum, x) => sum + (x.cost_usd ?? 0), 0);
   const waiting = !!row && ['reading', 'analyzing'].includes(row.status) && !(calls ?? []).some((x) => x.kind === 'organizer');
-  const failure = run && project ? error || d.error : m.dream_load_error();
+  const failure = run && project ? error || (source ? '' : d.error) : m.dream_load_error();
   const icon = (call: DreamCallMeta) => call.status === 'running' ? <Pulse />
     : <Icon name={call.status === 'done' ? 'Check' : 'X'} size={16} color={call.status === 'done' ? theme.tokens.status.success : theme.tokens.status.error} />;
   const sub = (call: DreamCallMeta) => call.status === 'running' ? m.dream_call_running({ elapsed: dreamSince(call.started_at) })
@@ -54,7 +55,7 @@ export default function MemoriaCalls() {
   return <Pagina>
     <Stack.Screen options={{ title: m.dream_calls_title() }} />
     {failure ? <><Notice text={failure} error />{run && project ? <MachineGroup>
-      <MachineRow title={m.lista_tentar_novamente()} action onPress={() => { if (dreamer) setAttempt((n) => n + 1); else void d.reload(); }} />
+      <MachineRow title={m.lista_tentar_novamente()} action onPress={() => { if (source) setAttempt((n) => n + 1); else void d.reload(); }} />
     </MachineGroup> : null}</> : null}
     {!calls && !failure ? <InfoNotice text={m.comum_carregando()} /> : null}
     {calls ? <>
@@ -65,7 +66,7 @@ export default function MemoriaCalls() {
           const title = dreamCallTitle(dreamCallLabel(call.label, parts), d.labelOf);
           // O título vai junto: só a lista sabe quantas partes a sessão tem.
           return <TapRow key={call.n} leading={icon(call)} title={title} description={sub(call)}
-            onPress={() => router.push({ pathname: '/config/memoria-call', params: { run, project, n: String(call.n), title } } as never)} />;
+            onPress={() => router.push({ pathname: '/config/memoria-call', params: { run, project, n: String(call.n), title, server: source?.id } } as never)} />;
         })}
         {waiting ? <PlainRow leading={<Icon name="Circle" size={14} color={c.faint} />} title={m.dream_call_organizer()} description={m.dream_call_waiting()} /> : null}
       </MachineGroup> : unread ? null : <InfoNotice text={m.dream_calls_empty()} />}

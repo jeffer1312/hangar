@@ -66,6 +66,7 @@ mod vault_requests;
 mod whatsapp_outbox;
 mod rename_suggest;
 mod session_description;
+mod owner_ask;
 mod tags;
 mod notice_line;
 mod viewer;
@@ -1015,8 +1016,8 @@ struct SystemNotifications {
     started: Option<Instant>,
     task: Option<AbortOnDrop>,
     loaded_for: Option<(u64, String)>,
-    /// Por máquina, o que esperava a pessoa na lista anterior: o aviso sai só quando algo entra.
-    replies: HashMap<String, HashMap<String, (api::dto::Wait, Option<String>)>>,
+    /// Por máquina, as sessões paradas com opções em letras na lista anterior: o aviso sai só quando uma entra nelas.
+    replies: HashMap<String, HashSet<String>>,
 }
 
 struct PushPreferences { muted: Vec<String>, quiet: Option<(chrono::NaiveTime, chrono::NaiveTime)> }
@@ -1054,22 +1055,18 @@ fn finished_unless_replied(notice: Option<&'static str>, replied: bool) -> Optio
 impl SystemNotifications {
     fn reset_stream(&mut self) { self.state = None; self.started = None; }
 
-    /// As sessões de `server` que passaram a esperar a pessoa (pergunta, opções em letras ou pedido aberto) e as que deixaram de
-    /// esperar, uma vez por subida. O pedido conta desde que abre, mesmo com a sessão trabalhando. A primeira lista de
-    /// cada máquina só registra: ela não prova quando a espera começou.
-    /// Por último, as que mudaram o texto do mesmo pedido.
-    fn replies_risen(&mut self, server: &str, sessions: &[SessionInfo]) -> (Vec<String>, Vec<String>, Vec<String>) {
-        let now: HashMap<_, _> = sessions.iter()
-            .filter_map(|s| Some((s.name.clone(), (s.wait()?, s.owner_ask.as_ref().map(|ask| ask.reason.clone()))))).collect();
-        let (mut risen, mut gone, mut reworded) = (Vec::new(), Vec::new(), Vec::new());
-        if let Some(before) = self.replies.get(server) {
-            risen = now.iter().filter(|(name, (wait, _))| before.get(*name).map(|(old, _)| old) != Some(wait)).map(|(name, _)| name.clone()).collect();
-            reworded = now.iter().filter(|(name, new)| before.get(*name).is_some_and(|old| old.0 == new.0 && old.1 != new.1)).map(|(name, _)| name.clone()).collect();
-            gone = before.keys().filter(|name| !now.contains_key(*name)).cloned().collect();
-        }
+    /// As sessões de `server` que acabaram de parar com opções em letras, uma vez por subida da marca. A primeira lista
+    /// de cada máquina só registra: ela não prova quando a resposta chegou.
+    fn replies_risen(&mut self, server: &str, sessions: &[SessionInfo]) -> Vec<String> {
+        // O pedido aberto conta como marca de pé: ao ser dispensado, as letras antigas não viram aviso.
+        let now: HashSet<String> = sessions.iter().filter(|s| s.replied_with_options()).map(|s| s.name.clone()).collect();
+        let mut risen: Vec<String> = match self.replies.get(server) {
+            Some(before) => sessions.iter().filter(|s| s.replied_with_letters() && !before.contains(&s.name)).map(|s| s.name.clone()).collect(),
+            None => Vec::new(),
+        };
         risen.sort();
         self.replies.insert(server.to_owned(), now);
-        (risen, gone, reworded)
+        risen
     }
 
     fn advance(&mut self, state: &str, now: Instant) -> Option<&'static str> {
@@ -1172,10 +1169,6 @@ fn merge_batch_changes(changes: &[Changed]) -> (bool, bool, bool, bool) {
 
 /// Tipo das notificações que espelham aviso de mod; a chave de cada uma é o id do aviso.
 struct PluginToast;
-/// Marca do aviso "precisa de você" de outra conversa.
-struct OwnerAskToast;
-
-fn owner_ask_toast(server: &str, name: &str) -> SharedString { SharedString::from(format!("{server}\n{name}")) }
 
 /// Tipo fixo do aviso de falha na digitação ou na troca de aba de um mod: um aviso novo substitui o anterior, e uma
 /// sequência de teclas que falham não empilha um aviso por tecla.
@@ -1269,6 +1262,8 @@ pub struct Hangar {
     /// Quando a lista do servidor selecionado deixou de responder: a página Status mostra "há N min".
     list_down_since: Option<Instant>,
     delivery: DeliveryTracker,
+    /// Pedido já respondido pelo botão, pela hora dele: só sai da tela na lista seguinte.
+    owner_ask_answered: HashMap<SessionKey, f64>,
     stopping: HashSet<SessionKey>,
     stop_feedback: HashMap<SessionKey, (String, bool)>,
     drafts: HashMap<SessionKey, String>,
@@ -1990,7 +1985,7 @@ impl Hangar {
             connection_dialog: true, list_online: false, chat_online: false, loading: false, history_started: false,
             history_installed: false, replace_on_history: false, replace_retry: 0, stream_caught_up: false, hold_expired: false, held_history: None, pending_chat: Vec::new(),
             history_limit: 400, has_older: false, history_fallback: None, revalidate_after_online: false, etag: None, tail_etag: None, history_req_id: 0, cached_bytes: None, sse_cursor: None, session_cache: session_cache::SessionCache::default(), error: None, list_error: None, list_down_since: None,
-            delivery: DeliveryTracker::default(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
+            delivery: DeliveryTracker::default(), owner_ask_answered: HashMap::new(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
             note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), login_expiring: HashMap::new(), login_expiring_redraw: None, vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, api_keys: Default::default(), integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
@@ -2555,10 +2550,6 @@ impl Hangar {
         self.shortcuts = shortcuts::Shortcuts::default();
         self.harness = harness::Harnesses::default();
         self.machines = machines::Machines::default();
-        // Os avisos de pedido não fecham sozinhos, e a conexão nova não saberia que eles acabaram.
-        for (server, waits) in std::mem::take(&mut self.system_notifications.replies) {
-            for name in waits.into_keys() { window.remove_notification1::<OwnerAskToast>(owner_ask_toast(&server, &name), cx); }
-        }
         self.system_notifications = SystemNotifications::default();
         self.computer = computer::Computer::default();
         self.whatsapp = whatsapp::WhatsApp::default();
@@ -3285,7 +3276,7 @@ impl Hangar {
                     };
                     // Menu, renomear, fechar e grupo das linhas desta máquina acompanham a lista dela como os da ativa.
                     let (changed, gone) = self.receive_remote(generation, key.clone(), update, cx);
-                    if changed { self.notify_replies(&key, window, cx); }
+                    if changed { self.notify_replies(&key, window); }
                     if self.window_tray.hidden {
                         if changed { self.window_tray.list_dirty = true; }
                         self.window_tray.remote_dirty.insert(key.clone());
@@ -3422,7 +3413,7 @@ impl Hangar {
                     }
                 }
                 let active = self.active_key();
-                self.notify_replies(&active, window, cx);
+                self.notify_replies(&active, window);
                 if self.selected != selected_before {
                     notify_areas = None;
                 }
@@ -3610,7 +3601,7 @@ impl Hangar {
                                     self.window_tray.list_dirty = true;
                                     // Janela escondida é justamente quando o aviso importa.
                                     let active = self.active_key();
-                                    self.notify_replies(&active, window, cx);
+                                    self.notify_replies(&active, window);
                                 }
                                 self.list_error = None;
                                 visible = false;
@@ -3623,7 +3614,7 @@ impl Hangar {
                                 if changed {
                                     self.replace_sessions(sessions, window, cx);
                                     let active = self.active_key();
-                                    self.notify_replies(&active, window, cx);
+                                    self.notify_replies(&active, window);
                                 } else {
                                     // A sessão aberta que sumiu numa troca de conta só se resolve no prazo: lista igual também conta.
                                     if self.open_api.is_none() && self.selected_target().is_some_and(|t| self.sidebar.moving.contains_key(&t)) {
@@ -4918,7 +4909,7 @@ impl Hangar {
                 if self.chat.state.state != "working" { self.defer_preview_drop(cx); }
             }
             ChatUpdate::State(state) => {
-                let replied = self.selected.as_ref().is_some_and(SessionInfo::replied_with_options);
+                let replied = self.selected.as_ref().is_some_and(SessionInfo::replied_with_letters);
                 let notice = finished_unless_replied(self.system_notifications.advance(&state.state, received_at), replied);
                 if self.history_installed && self.chat_online && self.system_notifications.finished.is_some() && !window.is_window_active() {
                     if let (Some(message), Some(session), Some(prefs)) = (notice, &self.selected, &self.system_notifications.prefs) {
@@ -7234,45 +7225,21 @@ impl Hangar {
         }).detach();
     }
 
-    /// A lista de `server` chegou: a sessão que passou a esperar a pessoa avisa, de qualquer máquina, também com a conversa
-    /// dela fechada. Janela em segundo plano: aviso do sistema. Janela em uso com outra conversa aberta: aviso no app,
-    /// que fica até o clique (abre a conversa) ou até a espera acabar.
-    fn notify_replies(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// A lista de `server` chegou: a sessão que acabou de parar com opções em letras avisa como a pergunta aberta
+    /// ("Esperando você"), de qualquer máquina, também com a conversa dela fechada. O stream do chat só vê `idle`.
+    fn notify_replies(&mut self, server: &str, window: &Window) {
         let active = self.is_active_key(server);
         let sessions: &[SessionInfo] = if active { &self.sessions } else { self.remote.get(server).map_or(&[][..], |l| &l.sessions[..]) };
-        let (risen, gone, reworded) = self.system_notifications.replies_risen(server, sessions);
-        for name in gone { window.remove_notification1::<OwnerAskToast>(owner_ask_toast(server, &name), cx); }
-        // Preferências do push já lidas, como no aviso da pergunta.
+        let risen = self.system_notifications.replies_risen(server, sessions);
+        // Mesmas condições do aviso da pergunta: janela em segundo plano e preferências do push já lidas.
         // Sessão de convite: quem ela espera é o dono dela.
-        if risen.is_empty() && reworded.is_empty() || self.system_notifications.finished.is_none() || self.server_entry(server).is_some_and(|s| s.invite) { return; }
+        if risen.is_empty() || window.is_window_active() || self.system_notifications.finished.is_none() || self.server_entry(server).is_some_and(|s| s.invite) { return; }
         let Some(prefs) = &self.system_notifications.prefs else { return };
         let now = chrono::Local::now().time();
-        let in_use = window.is_window_active();
-        let (mut notices, mut updated) = (Vec::new(), Vec::new());
-        let names = risen.into_iter().map(|name| (name, true)).chain(reworded.into_iter().map(|name| (name, false)));
-        for (name, new) in names.filter(|(name, _)| !prefs.suppressed(name, now) && !self.night_quiet(server, name)) {
-            let Some(session) = self.sessions_of(server).iter().find(|s| s.name == name).cloned() else { continue };
-            let body = session.owner_ask.as_ref().map_or_else(|| tr("notify_awaiting"), |ask| ask.reason.clone());
-            // Com a janela fora de uso, a pergunta da conversa aberta avisa pelo stream dela.
-            let open = self.open_server() == server && self.selected.as_ref().is_some_and(|s| s.name == name);
-            if open && (!self.page_open() && (in_use || !new) || !in_use && session.wait() == Some(api::dto::Wait::Question)) { continue; }
-            if !in_use && new {
-                let title = format!("Hangar · {name}");
-                self.runtime.spawn_blocking(move || show_system_notification(&title, &body));
-                continue;
-            }
-            let (owner, key) = (cx.entity().downgrade(), server.to_owned());
-            let toast = Notification::info(body).title(tr("notify_needs_you").replace("{name}", &name)).id1::<OwnerAskToast>(owner_ask_toast(server, &name)).autohide(false)
-                .on_click(move |_, window, cx| { let _ = owner.update(cx, |this, cx| {
-                    this.close_pages(window, cx);
-                    this.close_assistant(window, cx);
-                    this.select_on(&key, session.clone(), window, cx);
-                }); });
-            if new { notices.push(toast); } else { updated.push(toast); }
+        for name in risen.into_iter().filter(|name| !prefs.suppressed(name, now) && !self.night_quiet(server, name)) {
+            let (title, body) = (format!("Hangar · {name}"), tr("notify_awaiting"));
+            self.runtime.spawn_blocking(move || show_system_notification(&title, &body));
         }
-        // O mesmo pedido com outro texto troca o aviso no lugar, sem som, também com a janela fora de uso.
-        for toast in updated { window.push_notification(toast, cx); }
-        chime::alert(notices, window, cx);
     }
 
     /// Começo do turno: o que vier por último entre o último envio gravado e a virada vista ao vivo. Sem nenhum dos
@@ -8474,6 +8441,8 @@ impl Hangar {
             tr("terminal_suggestion").replace("{text}", &conversation::one_line(&self.terminal_suggestion, 120))
         } else if let Some(folder) = central.then(|| self.new_chat.as_ref().and_then(|view| view.read(cx).folder_name())).flatten() {
             tr("composer_in_folder").replace("{agent}", agent_name(provider)).replace("{folder}", &folder)
+        } else if let Some(ask) = self.owner_ask_here(readable) {
+            tr_shared(if ask.replies.is_empty() { "owner_ask_write" } else { "owner_ask_or_write" }, &[])
         } else { tr("composer").replace("{agent}", agent_name(provider)) };
         // Com a mensagem enviada ainda por cima do campo, o texto de exemplo apareceria por baixo dela.
         let placeholder = if self.send_over_field() { String::new() } else { placeholder };
@@ -8710,10 +8679,12 @@ impl Hangar {
                 steer_pill.into_iter().chain(pills).chain(mode), action);
             (field.into_any_element(), control_row)
         };
-        let card = composer_card(focused)
+        let owner_ask = self.render_owner_ask(readable, blocked || stopping, cx);
+        let card = composer_card(focused || owner_ask.is_some())
             // Conversa nova: canto de 16 e o texto recuado como as caixas acima, com o filete da sugestão.
             .when(beta, |el| el.rounded(px(16.)).pl(px(19.)).pr(px(10.)))
             .when(central, |el| el.gap(px(6.)).pt(px(8.)).pb(px(6.)))
+            .children(owner_ask)
             .children(refs_tray)
             .when_some(tray, |el, tray| el.child(tray))
             .when_some(uploading, |el, (done, total)| el.child(div().text_xs().text_color(theme::accent())
@@ -13748,26 +13719,16 @@ mod tests {
         use crate::api::dto::SessionInfo;
         let row = |name: &str, state: &str, replied: bool| SessionInfo { name: name.into(), state: state.into(), awaiting_reply: replied, ..Default::default() };
         let mut n = SystemNotifications::default();
-        assert!(n.replies_risen("nb", &[row("a", "idle", true)]).0.is_empty(), "a primeira lista da máquina só registra");
-        assert!(n.replies_risen("nb", &[row("a", "idle", true)]).0.is_empty(), "a marca que segue de pé não repete");
-        assert_eq!(n.replies_risen("nb", &[row("a", "idle", true), row("b", "idle", true)]).0, ["b"]);
-        assert!(n.replies_risen("nb", &[row("a", "working", true), row("b", "idle", true)]).0.is_empty(), "trabalhando, a marca não vale");
-        assert_eq!(n.replies_risen("nb", &[row("a", "idle", true), row("b", "idle", true)]).0, ["a"], "subiu de novo depois do turno");
-        assert!(n.replies_risen("dp", &[row("a", "idle", true)]).0.is_empty(), "cada máquina começa registrando");
-        assert_eq!(n.replies_risen("dp", &[row("a", "idle", true), row("c", "idle", true), row("d", "idle", false)]).0, ["c"]);
-        let ask = |state: &str, at: f64| SessionInfo { owner_ask: Some(crate::api::dto::OwnerAsk { reason: "Aprova?".into(), at }), ..row("e", state, state == "idle") };
-        n.replies_risen("vm", &[]);
-        assert_eq!(n.replies_risen("vm", &[ask("working", 1.)]).0, ["e"], "o pedido avisa ainda com a sessão trabalhando");
-        assert!(n.replies_risen("vm", &[ask("idle", 1.)]).0.is_empty(), "parar com o mesmo pedido não avisa de novo");
-        assert_eq!(n.replies_risen("vm", &[ask("idle", 2.)]).0, ["e"], "pedido novo avisa");
-        let mut other = ask("idle", 2.);
-        other.owner_ask.as_mut().unwrap().reason = "Aprova as telas?".into();
-        let (risen, _, reworded) = n.replies_risen("vm", &[other]);
-        assert!(risen.is_empty() && reworded == ["e"], "o mesmo pedido com outro texto troca o aviso, sem repetir");
-        assert_eq!(n.replies_risen("vm", &[row("e", "idle", false)]).1, ["e"], "respondido, o aviso sai da tela");
-        assert_eq!(n.replies_risen("vm", &[row("e", "awaiting_input", false)]).0, ["e"], "a pergunta também avisa");
-        let child = SessionInfo { linked_by: Some("pai".into()), ..row("f", "awaiting_input", false) };
-        assert!(n.replies_risen("vm", &[row("e", "awaiting_input", false), child]).0.is_empty(), "pergunta de filha é do pai");
+        assert!(n.replies_risen("nb", &[row("a", "idle", true)]).is_empty(), "a primeira lista da máquina só registra");
+        assert!(n.replies_risen("nb", &[row("a", "idle", true)]).is_empty(), "a marca que segue de pé não repete");
+        assert_eq!(n.replies_risen("nb", &[row("a", "idle", true), row("b", "idle", true)]), ["b"]);
+        assert!(n.replies_risen("nb", &[row("a", "working", true), row("b", "idle", true)]).is_empty(), "trabalhando, a marca não vale");
+        assert_eq!(n.replies_risen("nb", &[row("a", "idle", true), row("b", "idle", true)]), ["a"], "subiu de novo depois do turno");
+        assert!(n.replies_risen("dp", &[row("a", "idle", true)]).is_empty(), "cada máquina começa registrando");
+        assert_eq!(n.replies_risen("dp", &[row("a", "idle", true), row("c", "idle", true), row("d", "idle", false)]), ["c"]);
+        let ask = SessionInfo { owner_ask: Some(crate::api::dto::OwnerAsk { reason: "A) Sim B) Não".into(), at: 1., replies: Vec::new() }), ..row("e", "idle", true) };
+        assert!(n.replies_risen("nb", &[ask]).is_empty(), "o pedido aberto só marca a lista, sem aviso");
+        assert!(n.replies_risen("nb", &[row("e", "idle", true)]).is_empty(), "dispensado o pedido, as letras antigas não avisam");
     }
 
     #[test]
