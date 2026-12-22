@@ -230,4 +230,25 @@ describe('coordination markers and O(1) filter', () => {
     expect(known.has('par-recusado')).toBe(false);
     expect(known.has('filha-ok')).toBe(true);
   });
+
+  it('moves automatic notices and known-children group marks out of the conversation', () => {
+    const user = (id: string, text: string): ChatEvent => ({ id, kind: 'user_msg', text });
+    const known = new Set(['filha-1']);
+    const events = [
+      user('1', 'The pmedico plugin sent a message: [pmedico] build verde'),
+      user('2', '[painel: parada] Conferência'),
+      user('3', '[grupo: filha-1] parte 1 pronta'),
+      user('4', '[grupo: outra] marco'),
+      user('5', '[de fora: ana] oi'),
+      user('6', 'texto do dono'),
+    ];
+    expect(events.map((ev) => isHiddenCoordinationEvent(ev, known))).toEqual([true, true, true, false, false, false]);
+    const feed = buildCoordinationFeed(events, known);
+    expect(feed.items.map((i) => [i.kind, i.source ?? i.child, i.text])).toEqual([
+      ['notice', 'plugin pmedico', 'build verde'],
+      ['notice', 'parada', 'Conferência'],
+      ['direct_from_child', 'filha-1', 'parte 1 pronta'],
+    ]);
+    expect([feed.hiddenCount, feed.noticeCount, feed.directCount]).toEqual([3, 2, 1]);
+  });
 });

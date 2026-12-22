@@ -162,6 +162,30 @@ pub fn needs_coord_prefix_buffer(text: &str) -> bool {
         .any(|prefix| trimmed.len() < prefix.len() && prefix.starts_with(trimmed))
 }
 
+/// O recado que mora no painel de coordenação, e não na conversa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoordPeer {
+    /// Aviso automático do Hangar, do vigia ou de plugin (`[painel: …]`).
+    Notice,
+    /// Retorno automático de filha ligada (`[filha]`).
+    Return,
+    /// Recado ou marco de grupo mandado por filha.
+    Direct,
+}
+
+/// O filtro da conversa e o painel decidem por aqui: o que some de um aparece no outro.
+pub fn coord_peer(peer: &crate::cards::PeerMessage, known_children: &HashSet<String>) -> Option<CoordPeer> {
+    use crate::cards::PeerScope;
+    let known = || known_children.contains(peer.from.as_str());
+    match (peer.scope, peer.canal.as_deref()) {
+        (PeerScope::Panel, _) => Some(CoordPeer::Notice),
+        (PeerScope::Peer, Some(COORD_CHILD_CHANNEL)) => Some(CoordPeer::Return),
+        (PeerScope::Peer, Some(COORD_CHILD_DIRECT_CHANNEL)) => Some(CoordPeer::Direct),
+        (PeerScope::Peer, None) | (PeerScope::Group, _) => known().then_some(CoordPeer::Direct),
+        (PeerScope::Peer, Some(_)) | (PeerScope::External, _) => None,
+    }
+}
+
 fn hidden_message(event: &ChatEvent, view: View, known_children: &HashSet<String>) -> bool {
     let text = event.text.as_deref().or(event.result.as_deref()).unwrap_or("");
     match event.kind.as_str() {
@@ -174,10 +198,7 @@ fn hidden_message(event: &ChatEvent, view: View, known_children: &HashSet<String
         "user_msg" => crate::cards::peer_message(text).is_some_and(|peer| {
             (peer.scope == crate::cards::PeerScope::Panel && peer.from.eq_ignore_ascii_case("revisão do PR"))
                 || (!view.show_internal && peer.scope == crate::cards::PeerScope::Panel && peer.from == STOP_CHECK_PANEL)
-                || (view.filter_child_chatter
-                    && peer.scope == crate::cards::PeerScope::Peer
-                    && (is_coord_child_channel(peer.canal.as_deref())
-                        || (peer.canal.is_none() && known_children.contains(peer.from.as_str()))))
+                || (view.filter_child_chatter && coord_peer(&peer, known_children).is_some())
         }),
         _ => false,
     }
@@ -311,6 +332,8 @@ pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<us
             "tool_use" if !thinking.is_empty() && joins_thinking(view.thinking, event.tool_name.as_deref()) => { thinking.push(i); continue; }
             _ => {}
         }
+        // O que não aparece também não parte o grupo: sem isto, chamadas vizinhas na tela viravam uma linha cada.
+        if hidden_message(event, view, known_children) { continue; }
         flush_thinking(&mut thinking, &mut items);
         if event.kind == "tool_use" {
             let tool = Tool { call: i, result: paired.get(&i).copied() };
@@ -323,9 +346,7 @@ pub fn build_with_children(events: &[ChatEvent], view: View, pinned: &HashSet<us
             continue;
         }
         flush_run(&mut run, &mut items);
-        if !hidden_message(event, view, known_children) {
-            items.push(if event.kind == "tool_result" { Item::Orphan(i) } else { Item::Event(i) });
-        }
+        items.push(if event.kind == "tool_result" { Item::Orphan(i) } else { Item::Event(i) });
     }
     flush_run(&mut run, &mut items);
     flush_thinking(&mut thinking, &mut items);
@@ -1079,6 +1100,30 @@ mod tests {
             Item::Thinking { id: "p-t".into(), parts: vec![2] },
             Item::Group { id: "g-c".into(), tools: vec![tool(3)] },
         ]);
+    }
+
+    #[test]
+    fn hidden_notices_and_child_messages_do_not_split_a_run() {
+        let said = |id: &str, kind: &str, text: &str| ChatEvent { text: Some(text.into()), ..ev(kind, id) };
+        let events = vec![
+            call("a", "1", "Bash"),
+            said("n1", "user_msg", "The pmedico plugin sent a message: [pmedico] build verde"),
+            said("n2", "user_msg", "[painel: parada] Conferência automática"),
+            said("n3", "assistant_msg", "[coord-interno] conferido"),
+            said("n4", "user_msg", "[grupo: filha-1] terminei a parte 1"),
+            call("b", "2", "Bash"),
+            said("g", "user_msg", "[grupo: outra] marco"),
+            call("c", "3", "Bash"),
+        ];
+        let tool = |call| Tool { call, result: None };
+        let children = HashSet::from(["filha-1".to_owned()]);
+        let view = View { every_run_groups: true, ..View::default() };
+        assert_eq!(super::build_with_children(&events, view.with_child_filter(true), &HashSet::new(), &children), vec![
+            Item::Group { id: "g-a".into(), tools: vec![tool(0), tool(5)] },
+            Item::Event(6),
+            Item::Group { id: "g-c".into(), tools: vec![tool(7)] },
+        ]);
+        assert_eq!(super::build_with_children(&events, view.with_internal_replies(true), &HashSet::new(), &children).len(), events.len(), "sem o filtro tudo aparece");
     }
 
     #[test]

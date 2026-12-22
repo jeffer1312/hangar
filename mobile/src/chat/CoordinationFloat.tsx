@@ -27,7 +27,7 @@ import { superficie } from '../theme/superficie';
 import { mkMarkdownStyle } from './AssistantBubble';
 import { onMarkdownLinkPress } from './openTextLink';
 
-type CoordTab = { kind: 'all' } | { kind: 'updates' } | { kind: 'messages' } | { kind: 'child'; name: string };
+type CoordTab = { kind: 'all' } | { kind: 'updates' } | { kind: 'messages' } | { kind: 'notices' } | { kind: 'child'; name: string };
 
 function formatClock(ts: number | null | undefined): string | null {
   if (!ts || ts <= 0) return null;
@@ -45,6 +45,12 @@ function updateChipLabel(ts: number | null | undefined, body: string, ordinal: n
   return `#${ordinal}`;
 }
 
+function noticeSource(from: string): string {
+  if (from.startsWith('plugin ')) return m.coord_panel_notice_plugin({ name: from.slice(7) });
+  if (from.startsWith('vigia ')) return m.coord_panel_notice_watch({ name: from.slice(6) });
+  return `Hangar · ${from}`;
+}
+
 function childStateLabel(live: AggSession | undefined): string {
   if (!live || live.state === 'dead') return m.coord_panel_state_closed();
   if (live.problema) return m.coord_panel_state_error();
@@ -55,7 +61,7 @@ function childStateLabel(live: AggSession | undefined): string {
 
 /**
  * Pílula flutuante discreta no canto inferior esquerdo + folha inferior com abas
- * (Atualizações, Recados, Todas e cada filha), boletins em Markdown, linha do tempo bilateral
+ * (Atualizações, Recados, Avisos, Todas e cada filha), boletins em Markdown, linha do tempo bilateral
  * com selos Recado/Retorno e interruptor "Mostrar tudo na conversa".
  */
 export const CoordinationFloat = memo(function CoordinationFloat({
@@ -129,7 +135,7 @@ export const CoordinationFloat = memo(function CoordinationFloat({
     () => new Set(liveNamesKey ? liveNamesKey.split('\0') : []),
     [liveNamesKey],
   );
-  const { items, updates, hiddenCount, directCount } = useMemo(
+  const { items, updates, hiddenCount, directCount, noticeCount } = useMemo(
     () => buildCoordinationFeed(events, knownSet),
     [events, knownSet],
   );
@@ -157,7 +163,11 @@ export const CoordinationFloat = memo(function CoordinationFloat({
   const workingChildren = liveChildren.filter((c) => c.row.state === 'working');
   const alertTarget = errorChild?.displayName ?? questionChild?.displayName ?? null;
 
-  const primaryText = liveActive.length === 0
+  // Sessão sem filhas que só recebeu avisos: a pílula conta os avisos.
+  const onlyNotices = childNames.length === 0 && noticeCount > 0 && hiddenCount === noticeCount;
+  const primaryText = onlyNotices
+    ? (noticeCount === 1 ? m.coord_pill_notices_one() : m.coord_pill_notices_many({ n: String(noticeCount) }))
+    : liveActive.length === 0
     ? m.coord_pill_history()
     : liveActive.length === 1
       ? m.coord_pill_children_one()
@@ -187,7 +197,7 @@ export const CoordinationFloat = memo(function CoordinationFloat({
 
   const statText = showAll
     ? m.coord_pill_all_visible()
-    : hiddenCount > 0
+    : hiddenCount > 0 && !onlyNotices
       ? (hiddenCount === 1 ? m.coord_pill_messages_one() : m.coord_pill_messages_many({ n: String(hiddenCount) }))
       : '';
 
@@ -209,6 +219,9 @@ export const CoordinationFloat = memo(function CoordinationFloat({
     ? items.filter((i) => i.child === activeTab.name)
     : activeTab.kind === 'messages'
       ? items.filter((i) => i.kind === 'direct_from_child')
+      : activeTab.kind === 'notices'
+        // Os avisos se acumulam: o mais recente vem primeiro, como nos boletins.
+        ? items.filter((i) => i.kind === 'notice').reverse()
       : activeTab.kind === 'all'
         ? items
         : [];
@@ -232,6 +245,9 @@ export const CoordinationFloat = memo(function CoordinationFloat({
             : theme.tokens.accent.base;
   } else if (activeTab.kind === 'messages') {
     subText = m.coord_panel_status_messages_only();
+    subDotColor = theme.tokens.accent.base;
+  } else if (activeTab.kind === 'notices') {
+    subText = m.coord_panel_status_notices();
     subDotColor = theme.tokens.accent.base;
   } else if (liveActive.length === 0) {
     subText = m.coord_panel_status_closed_all();
@@ -268,6 +284,8 @@ export const CoordinationFloat = memo(function CoordinationFloat({
       setSelectedTab({ kind: 'child', name: alertTarget });
     } else if (!tabTouched && pillUpdatesCount > 0) {
       setSelectedTab({ kind: 'updates' });
+    } else if (!tabTouched && onlyNotices) {
+      setSelectedTab({ kind: 'notices' });
     }
     setOpen(true);
   };
@@ -439,60 +457,33 @@ export const CoordinationFloat = memo(function CoordinationFloat({
                 ) : null}
               </Pressable>
 
-              <Pressable
-                onPress={() => selectTab({ kind: 'messages' })}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: activeTab.kind === 'messages' }}
-                style={[
-                  styles.tab,
-                  { borderBottomColor: activeTab.kind === 'messages' ? theme.tokens.accent.base : 'transparent' },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.tabText,
-                    { color: activeTab.kind === 'messages' ? theme.tokens.text.primary : theme.tokens.text.secondary },
-                  ]}
-                >
-                  {m.coord_panel_tab_messages()}
-                </Text>
-                {directCount > 0 ? (
-                  <View
-                    style={[
-                      styles.tabBadge,
-                      { backgroundColor: activeTab.kind === 'messages' ? theme.tokens.accent.dim : theme.tokens.border.subtle },
-                    ]}
+              {([
+                { kind: 'messages', label: m.coord_panel_tab_messages(), count: directCount },
+                { kind: 'notices', label: m.coord_panel_tab_notices(), count: noticeCount },
+                { kind: 'all', label: m.coord_panel_tab_all(), count: 0 },
+              ] as const).map(({ kind, label, count }) => {
+                const selected = activeTab.kind === kind;
+                return (
+                  <Pressable
+                    key={kind}
+                    onPress={() => selectTab({ kind })}
+                    accessibilityRole="tab"
+                    accessibilityState={{ selected }}
+                    style={[styles.tab, { borderBottomColor: selected ? theme.tokens.accent.base : 'transparent' }]}
                   >
-                    <Text
-                      style={[
-                        styles.tabBadgeText,
-                        { color: activeTab.kind === 'messages' ? theme.tokens.accent.base : theme.tokens.text.secondary },
-                      ]}
-                    >
-                      {directCount}
+                    <Text style={[styles.tabText, { color: selected ? theme.tokens.text.primary : theme.tokens.text.secondary }]}>
+                      {label}
                     </Text>
-                  </View>
-                ) : null}
-              </Pressable>
-
-              <Pressable
-                onPress={() => selectTab({ kind: 'all' })}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: activeTab.kind === 'all' }}
-                style={[
-                  styles.tab,
-                  { borderBottomColor: activeTab.kind === 'all' ? theme.tokens.accent.base : 'transparent' },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.tabText,
-                    { color: activeTab.kind === 'all' ? theme.tokens.text.primary : theme.tokens.text.secondary },
-                  ]}
-                >
-                  {m.coord_panel_tab_all()}
-                </Text>
-              </Pressable>
+                    {count > 0 ? (
+                      <View style={[styles.tabBadge, { backgroundColor: selected ? theme.tokens.accent.dim : theme.tokens.border.subtle }]}>
+                        <Text style={[styles.tabBadgeText, { color: selected ? theme.tokens.accent.base : theme.tokens.text.secondary }]}>
+                          {count}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </Pressable>
+                );
+              })}
 
               {childNames.map((name) => {
                 const live = liveByName.get(name);
@@ -624,12 +615,15 @@ export const CoordinationFloat = memo(function CoordinationFloat({
                 <ScrollView style={styles.feed} contentContainerStyle={styles.feedContent}>
                   {totalEntries === 0 ? (
                     <Text style={[styles.empty, { color: theme.tokens.text.muted }]}>
-                      {activeTab.kind === 'messages' ? m.coord_panel_messages_empty() : m.coord_panel_empty()}
+                      {activeTab.kind === 'messages'
+                        ? m.coord_panel_messages_empty()
+                        : activeTab.kind === 'notices' ? m.coord_panel_notices_empty() : m.coord_panel_empty()}
                     </Text>
                   ) : null}
                   {visibleItems.map((item, idx) => {
                     const isLast = idx + 1 === totalEntries;
-                    const isNote = item.kind === 'internal';
+                    const isNotice = item.kind === 'notice';
+                    const isNote = item.kind === 'internal' || isNotice;
                     const isDirect = item.kind === 'direct_from_child';
                     const isReturn = item.kind === 'from_child';
                     const clock = formatClock(item.ts);
@@ -639,7 +633,7 @@ export const CoordinationFloat = memo(function CoordinationFloat({
                         ? (item.alert === 'error' ? 'TriangleAlert' : item.alert === 'question' ? 'CircleHelp' : 'MessageSquare')
                         : isReturn
                           ? (item.alert === 'error' ? 'TriangleAlert' : item.alert === 'question' ? 'CircleHelp' : 'ArrowLeft')
-                          : 'FileText';
+                          : isNotice ? 'Bell' : 'FileText';
                     const iconColor = item.alert === 'error'
                       ? theme.tokens.status.error
                       : item.alert === 'question'
@@ -656,7 +650,9 @@ export const CoordinationFloat = memo(function CoordinationFloat({
                         : isReturn
                           ? theme.tokens.pill.idle.bg
                           : 'transparent';
-                    const dirTitle = isNote
+                    const dirTitle = isNotice
+                      ? noticeSource(item.source ?? '')
+                      : isNote
                       ? m.coord_panel_dir_internal()
                       : isDirect || isReturn
                         ? `${item.child ?? ''} → ${m.coord_panel_role_coordinator()}`
@@ -698,7 +694,7 @@ export const CoordinationFloat = memo(function CoordinationFloat({
                           </View>
                           <Text
                             style={[styles.entryText, { color: isNote ? theme.tokens.text.secondary : theme.tokens.text.primary }]}
-                            numberOfLines={10}
+                            numberOfLines={isNotice ? undefined : 10}
                           >
                             {item.text}
                           </Text>

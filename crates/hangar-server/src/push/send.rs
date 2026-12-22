@@ -1,6 +1,8 @@
 //! Decisão e envio pelos dois canais, Web Push e Expo:
-//! mudo por sessão, horário de silêncio, convidado escondido e dono no PC seguram todo tipo de aviso;
+//! mudo por sessão, horário de silêncio, convidado escondido e dono no PC seguram todo tipo de aviso; com a Nova coordenação, a filha
+//! só deixa de mandar o que chega sozinho à coordenadora;
 //! "aguardando" quase juntos viram um aviso só.
+use crate::coordination_beta::{ChildNotice, speaks_through_parent};
 use super::{store, webpush};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -209,6 +211,9 @@ pub enum Notice {
 }
 
 impl Notice {
+    /// O fim do trabalho volta sozinho à coordenadora; queda, travada e limite, não.
+    fn reaches_parent(&self) -> bool { matches!(self, Self::Finished(_)) }
+
     pub fn body(&self, locale: &str) -> String {
         match self {
             Self::Awaiting(Some(q)) => clip(q),
@@ -439,6 +444,7 @@ enum AtNight {
 }
 
 /// O que segura um aviso, lido na hora (arquivo de preferências, convidados e presença).
+#[derive(Default)]
 pub struct Gate {
     pub muted: bool,
     pub quiet: bool,
@@ -493,12 +499,7 @@ impl Sender {
                 "push_gate_invalid",
                 "preferências incompatíveis; aviso segurado",
             );
-            Gate {
-                muted: true,
-                quiet: false,
-                hidden_guest: false,
-                owner_at_pc: false,
-            }
+            Gate { muted: true, ..Gate::default() }
         };
         // Com o modo noite ligado, o aviso fica para o relatório da volta.
         if crate::night::holds_notices(&self.st, Some(session)).await {
@@ -515,12 +516,7 @@ impl Sender {
             return if muted.is_err() {
                 blocked()
             } else {
-                Gate {
-                    muted: true,
-                    quiet: false,
-                    hidden_guest: false,
-                    owner_at_pc: false,
-                }
+                Gate { muted: true, ..Gate::default() }
             };
         }
         let quiet = store::in_quiet_hours(&prefs, chrono::Local::now().time());
@@ -529,12 +525,7 @@ impl Sender {
             return if quiet.is_err() {
                 blocked()
             } else {
-                Gate {
-                    muted: false,
-                    quiet: true,
-                    hidden_guest: false,
-                    owner_at_pc: false,
-                }
+                Gate { quiet: true, ..Gate::default() }
             };
         }
         let service = self.st.login_guests.clone();
@@ -576,10 +567,16 @@ impl Sender {
     }
 
     /// Todo aviso que não é "aguardando".
-    pub fn notify(self: &Arc<Self>, session: &str, notice: Notice) {
+    pub fn notify(self: &Arc<Self>, session: &str, notice: Notice) { self.single(session, notice, false); }
+
+    /// O fim da filha quando a entrega dele à coordenadora falhou de vez.
+    pub fn parent_missed(self: &Arc<Self>, session: &str) { self.single(session, Notice::Finished(None), true); }
+
+    fn single(self: &Arc<Self>, session: &str, notice: Notice, parent_missed: bool) {
         let (me, session) = (self.clone(), session.to_owned());
         tokio::spawn(async move {
             if me.gate(&session).await.suppressed() { return; }
+            if !parent_missed && notice.reaches_parent() && speaks_through_parent(&me.st, &session, ChildNotice::Ending).await { return; }
             me.broadcast(Outgoing::single(&session, notice)).await
         });
     }
@@ -666,7 +663,7 @@ impl Sender {
     pub fn awaiting(self: &Arc<Self>, session: &str, question: Option<String>) {
         let (me, session) = (self.clone(), session.to_owned());
         tokio::spawn(async move {
-            if me.gate(&session).await.suppressed() {
+            if me.gate(&session).await.suppressed() || speaks_through_parent(&me.st, &session, ChildNotice::Question).await {
                 return;
             }
             let first = {

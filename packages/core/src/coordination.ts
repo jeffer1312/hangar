@@ -153,13 +153,34 @@ export function parseChildPeerMessage(
   return null;
 }
 
-/** Decisão O(1) local por evento: oculta mensagens de filha (`[filha]`, `[filha-recado]` ou filha conhecida) e `[coord-interno]`/`[coord-update]`. */
+export type CoordinationPeer =
+  | { kind: 'notice'; source: string; body: string }
+  | ({ kind: 'child' } & ParsedChildPeerMessage);
+
+/**
+ * O recado que mora no painel de coordenação, e não na conversa: aviso automático (`[painel: …]`, plugin), mensagem de
+ * filha ou marco `[grupo: <filha conhecida>]`. O filtro e o painel decidem por aqui: o que some de um aparece no outro.
+ */
+export function classifyCoordinationPeer(text: string, knownChildren?: ReadonlySet<string>): CoordinationPeer | null {
+  const child = parseChildPeerMessage(text, knownChildren);
+  if (child) return { kind: 'child', ...child };
+  const msg = parsePeerMessage(text);
+  if (!msg) return null;
+  const body = parseCanal(msg.text)?.text ?? msg.text;
+  if (msg.scope === 'panel') return { kind: 'notice', source: msg.from, body: body.trim() };
+  if (msg.scope === 'group' && knownChildren?.has(msg.from)) {
+    return { kind: 'child', sender: msg.from, body: stripCoordMetadata(body), direct: true };
+  }
+  return null;
+}
+
+/** Decisão O(1) local por evento: oculta avisos automáticos, marcos de grupo de filha conhecida, mensagens de filha (`[filha]`, `[filha-recado]` ou filha conhecida) e `[coord-interno]`/`[coord-update]`. */
 export function isHiddenCoordinationEvent(
   ev: Pick<ChatEvent, 'kind' | 'text' | 'progress_update'>,
   knownChildren?: ReadonlySet<string>,
 ): boolean {
   if (ev.kind === 'user_msg' && typeof ev.text === 'string') {
-    return isStopCheck(ev.text) || parseChildPeerMessage(ev.text, knownChildren) !== null;
+    return isStopCheck(ev.text) || classifyCoordinationPeer(ev.text, knownChildren) !== null;
   }
   if (isAgentSpeech(ev) && typeof ev.text === 'string') {
     return isCoordOnlyReply(ev.text);
@@ -249,7 +270,7 @@ export function collectKnownCoordinationChildren(
   return names;
 }
 
-export type CoordinationFeedKind = 'from_child' | 'direct_from_child' | 'to_child' | 'internal';
+export type CoordinationFeedKind = 'from_child' | 'direct_from_child' | 'to_child' | 'internal' | 'notice';
 export type CoordinationOutboundKind = 'new_session' | 'send' | 'child_answer';
 
 export interface CoordinationFeedItem {
@@ -258,6 +279,8 @@ export interface CoordinationFeedItem {
   outboundKind?: CoordinationOutboundKind;
   /** Nome da filha ligada (ausente em notas internas sem destinatário específico). */
   child?: string;
+  /** Quem mandou o aviso automático (`plugin pmedico`, `parada`). */
+  source?: string;
   text: string;
   ts?: number | null;
   /** Indica alerta de pergunta ou erro estrutural vindo da filha. */
@@ -334,19 +357,24 @@ function extractOutboundChildCall(
 export function buildCoordinationFeed(
   events: readonly ChatEvent[],
   knownChildren: ReadonlySet<string>,
-): { items: CoordinationFeedItem[]; updates: CoordinationUpdateItem[]; hiddenCount: number; directCount: number } {
+): { items: CoordinationFeedItem[]; updates: CoordinationUpdateItem[]; hiddenCount: number; directCount: number; noticeCount: number } {
   const childNames = collectKnownCoordinationChildren(events, knownChildren);
 
   const items: CoordinationFeedItem[] = [];
   const updates: CoordinationUpdateItem[] = [];
   let hiddenCount = 0;
   let directCount = 0;
+  let noticeCount = 0;
 
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i];
     if (ev.kind === 'user_msg' && typeof ev.text === 'string') {
-      const parsed = parseChildPeerMessage(ev.text, childNames);
-      if (parsed) {
+      const parsed = classifyCoordinationPeer(ev.text, childNames);
+      if (parsed?.kind === 'notice') {
+        hiddenCount += 1;
+        noticeCount += 1;
+        items.push({ id: `notice-${ev.id || i}`, kind: 'notice', source: parsed.source, text: parsed.body, ts: ev.ts });
+      } else if (parsed) {
         hiddenCount += 1;
         if (parsed.direct) directCount += 1;
         items.push({
@@ -395,5 +423,5 @@ export function buildCoordinationFeed(
   }
   // Mais recentes primeiro na aba Atualizações.
   updates.reverse();
-  return { items, updates, hiddenCount, directCount };
+  return { items, updates, hiddenCount, directCount, noticeCount };
 }

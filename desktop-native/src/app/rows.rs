@@ -395,7 +395,7 @@ impl Hangar {
         let failed = calls.clone().filter(|t| t.result.is_some_and(|i| events[i].is_error == Some(true))).count();
         let running = calls.clone().any(|t| t.result.is_none() && self.running(t.call));
         // Texto fecha grupo no `build`: a primeira parte "roda" enquanto nenhuma mensagem veio depois e a sessão trabalha.
-        let live = parts.first().is_some_and(|t| self.running(t.call));
+        let live = parts.last().is_some_and(|t| self.running(t.call));
         let open = self.expanded.contains(row);
         let toggle_key = row.to_owned();
         let mark = running.then(|| self.working_mark_slot(super::panes::Area::Conversation, format!("tree-{row}"), 12., theme::accent()));

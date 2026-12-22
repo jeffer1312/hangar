@@ -1415,7 +1415,6 @@ root="$HANGAR_BATON_CHILD_ROOT"
 printf '%s\n' "$$" > "$root/headless-pid"
 printf '%s\000' "$@" > "$root/headless-argv"
 printf '%s\n' "$PWD" "$CLAUDE_CONFIG_DIR" "$HOME" "$HANGAR_CANO_OWNER" > "$root/headless-context"
-trap 'exit 0' USR1
 while IFS= read -r -t 120 line; do
   case "$line" in
     *'"type":"control_request"'*)
@@ -1467,7 +1466,8 @@ esac
         let pid=std::fs::read_to_string(root.join("headless-pid")).ok().and_then(|s|s.trim().parse::<u32>().ok());
         let ours=pid.is_some_and(|pid|hangar_server::runtime::process::argv(pid).is_some_and(|argv|argv.iter().any(|arg|arg==fake.to_str().unwrap())));
         // A CLI sai antes do cano: claude_exit só chega depois que ele colheu o filho.
-        let signalled=ours && unsafe {libc::kill(pid.unwrap() as i32,libc::SIGUSR1)}==0;
+        // SIGTERM sem `trap`: o bash só atende o `trap` quando o `read` volta, e o sinal que chega logo antes dele ficaria preso.
+        let signalled=ours && unsafe {libc::kill(pid.unwrap() as i32,libc::SIGTERM)}==0;
         let joined=if signalled {
             tokio::time::timeout(Duration::from_secs(25),async {
                 while let Ok(event)=events.recv().await {

@@ -6,7 +6,7 @@ pub mod classify;
 pub mod ledger;
 pub mod probe;
 pub mod scheduler;
-pub mod text;
+pub use hangar_api::auto_continue as text;
 
 pub use classify::{StopKind, classify_claude_line, classify_codex_turn};
 pub use ledger::{Cap, Ledger, Source, Waiting};

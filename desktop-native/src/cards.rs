@@ -104,6 +104,8 @@ pub fn peer_message(text: &str) -> Option<PeerMessage> {
     // O Claude Code embrulha o `$.message.send` de um plugin assim; é aviso automático, como o `[painel: …]`.
     if let Some((name, body)) = text.strip_prefix("The ").and_then(|rest| rest.split_once(" plugin sent a message:"))
         .filter(|(name, _)| !name.is_empty() && !name.contains(char::is_whitespace)) {
+        // A frase que o Claude Code põe no fim é instrução ao agente, e não parte do aviso.
+        let body = body.split_once("\nThis is how Claude Code surfaces a prompt a plugin submits").map_or(body, |(notice, _)| notice.trim_end());
         return peer_message(&format!("[painel: plugin {name}] {}", body.trim_start()));
     }
     let rest = text.strip_prefix('[')?;
@@ -210,7 +212,7 @@ mod tests {
         assert_eq!((peer.from.as_str(), peer.scope, peer.canal.as_deref(), peer.body.as_str()), ("orq-arbitro", PeerScope::Peer, Some("vigia"), "**Oi**"));
         assert_eq!(peer_message("[grupo: x] aviso").unwrap().scope, PeerScope::Group);
         assert_eq!(peer_message("[painel: Orquestração] ok").unwrap().scope, PeerScope::Panel);
-        let plugin = peer_message("The acme plugin sent a message: [acme] Aviso automático do mod").unwrap();
+        let plugin = peer_message("The acme plugin sent a message:\n[acme] Aviso automático do mod\n\nThis is how Claude Code surfaces a prompt a plugin submits between turns — it starts this turn.").unwrap();
         assert_eq!((plugin.from.as_str(), plugin.scope, plugin.canal.as_deref(), plugin.body.as_str()),
             ("plugin acme", PeerScope::Panel, Some("acme"), "Aviso automático do mod"));
         let outside = peer_message("[de fora: pc-ana::api] faz o deploy").unwrap();

@@ -71,6 +71,8 @@ pub(super) struct CapsuleSummary {
     pub memories: usize,
     pub duration: Option<Duration>,
     pub first_ts: Option<f64>,
+    /// Segundos parados entre turnos dentro do grupo: a mensagem que abriu o turno seguinte está escondida.
+    pub idle: f64,
 }
 
 /// `ToolSearch` confirmado com sucesso fica fora do resumo e da lista; pendente ou com falha permanece visível.
@@ -140,12 +142,34 @@ pub(super) fn summarize_capsule(
         }
     }
 
+    let idle = idle_between_turns(events, parts);
     let reads = read_files.len() + pathless_reads;
     let duration = first_ts.zip(last_ts).and_then(|(a, b)| {
-        let secs = (b - a).round();
+        let secs = (b - a - idle).round();
         (secs >= 1.).then(|| Duration::from_secs(secs as u64))
     });
-    CapsuleSummary { thoughts, actions, reads, searches, edits, commands, others, failed, memories, duration, first_ts }
+    CapsuleSummary { thoughts, actions, reads, searches, edits, commands, others, failed, memories, duration, first_ts, idle }
+}
+
+/// O tempo entre a resposta de um turno e a mensagem que abriu o seguinte, dentro do grupo.
+fn idle_between_turns(events: &[ChatEvent], parts: &[Tool]) -> f64 {
+    let (Some(first), Some(last)) = (parts.first(), parts.last()) else { return 0. };
+    let (mut replied, mut asked) = (None, false);
+    let mut idle = 0.;
+    for event in &events[first.call..=last.call.max(first.call)] {
+        // Recado de outra sessão vem sem horário: vale o do primeiro evento depois dele.
+        asked |= event.kind == "user_msg";
+        if asked && let Some(to) = event.ts {
+            if let Some(from) = replied.take() { idle += f64::max(to - from, 0.); }
+            asked = false;
+        }
+        match event.kind.as_str() {
+            "assistant_msg" => replied = event.ts.or(replied),
+            "tool_use" | "thinking" => (replied, asked) = (None, false),
+            _ => {}
+        }
+    }
+    idle
 }
 
 /// Rótulos curtos das ações na linha de cabeçalho ("3 arquivos", "2 buscas", "4 comandos").
@@ -503,7 +527,7 @@ impl Hangar {
             .find(|item| matches!(item, Item::Group { id, .. } if id == row)) else {
             return String::new();
         };
-        let live = tools.first().is_some_and(|t| self.running(t.call));
+        let live = tools.last().is_some_and(|t| self.running(t.call));
         let is_last_group = self.prefix_items().last()
             .is_some_and(|item| matches!(item, Item::Group { id, .. } if id == row));
         let absorbed_live = live && is_last_group && !self.chat.live_thinking.trim().is_empty();
@@ -566,7 +590,7 @@ impl Hangar {
         self.deactivate_capsule_scrolls(row);
         let summary = summarize_capsule(&self.chat.events, parts, |call| self.agent_failed(call), |tool| self.memory_saved(tool));
         let open = capsule_is_open(self.expanded.contains(row));
-        let live = parts.first().is_some_and(|t| self.running(t.call));
+        let live = parts.last().is_some_and(|t| self.running(t.call));
         let is_last_group = self.prefix_items().last()
             .is_some_and(|item| matches!(item, Item::Group { id, .. } if id == row));
         let absorbed_live = live && is_last_group && !self.chat.live_thinking.trim().is_empty();
@@ -605,7 +629,7 @@ impl Hangar {
         };
 
         let clock_el: Option<AnyElement> = if live && !self.in_tab_preview {
-            summary.first_ts.and_then(super::activity::since_wall).map(|since| {
+            summary.first_ts.map(|ts| ts + summary.idle).and_then(super::activity::since_wall).map(|since| {
                 div().h(px(16.)).flex().items_center()
                     .child(self.elapsed_slot(panes::Area::Conversation, format!("capsule-elapsed-{row}"), since, None))
                     .into_any_element()
@@ -1139,7 +1163,7 @@ mod tests {
 
         let all_one = super::CapsuleSummary {
             thoughts: 1, actions: 5, reads: 1, searches: 1, edits: 1, commands: 1, others: 1,
-            failed: 0, memories: 0, duration: None, first_ts: None,
+            failed: 0, memories: 0, duration: None, first_ts: None, idle: 0.,
         };
         assert_eq!(capsule_headline(&all_one, false), "Pensou 1×");
         assert_eq!(capsule_meta_items(&all_one), vec!["1 arquivo", "1 busca", "1 edição", "1 comando", "1 ação"]);
@@ -1147,6 +1171,19 @@ mod tests {
         assert_eq!(capsule_headline(&all_one, false), "Thought 1×");
         assert_eq!(capsule_meta_items(&all_one), vec!["1 file", "1 search", "1 edit", "1 command", "1 action"]);
         crate::i18n::english_in_this_thread(false);
+    }
+
+    #[test]
+    fn a_group_across_hidden_turns_does_not_count_the_wait_between_them() {
+        let message = |kind: &str, ts: f64| ChatEvent { kind: kind.into(), ts: Some(ts), ..call("m", "x", json!({}), ts) };
+        let events = vec![
+            call("c1", "Bash", json!({"command": "ls"}), 100.0), res("r1", false, 102.0),
+            message("assistant_msg", 103.0), message("user_msg", 7303.0),
+            call("c2", "Bash", json!({"command": "ls"}), 7304.0), res("r2", false, 7306.0),
+        ];
+        let parts = [Tool { call: 0, result: Some(1) }, Tool { call: 4, result: Some(5) }];
+        let s = summarize_capsule(&events, &parts, |_| false, |_| false);
+        assert_eq!(s.duration.map(|d| d.as_secs()), Some(6));
     }
 
     #[test]

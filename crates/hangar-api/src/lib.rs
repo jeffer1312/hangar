@@ -3,6 +3,7 @@
 //! desconhecido.
 pub mod ask;
 pub mod assistant;
+pub mod auto_continue;
 pub mod central;
 pub mod chat;
 pub mod ext_float;

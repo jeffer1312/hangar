@@ -147,7 +147,7 @@ pub(crate) async fn renamed(st: &AppState, old: &str, new: &str) {
 
 /// Pi, omp e Kimi não têm retorno automático: nem seguram a assinatura da lista.
 pub(crate) fn returnable(provider: &str) -> bool {
-    matches!(Provider::parse(provider), Some(Provider::Claude | Provider::ClaudeHeadless | Provider::Codex | Provider::Antigravity))
+    hangar_api::session::reply_returns_to_parent(provider)
 }
 
 /// Filhas com vínculo válido (o pai entre os `peers`), como (stem, provedor do `harness`), e poda o
@@ -1555,7 +1555,7 @@ pub(crate) fn followed_events(events: Vec<ChatEvent>, whole: bool, asker: &str, 
 
 /// Lê o turno, decide e entrega; `returned_at` só depois da entrega: perder um retorno é pior que
 /// repetir um após queda no meio.
-async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at: f64, rate: &mut RateLimit,
+async fn give_back(st: &Arc<AppState>, row: &SessionRow, check: &Check<'_>, reply_at: f64, rate: &mut RateLimit,
     current: &Rows<'_>) -> Outcome {
     let child = row.name.as_str();
     let (Some(provider), Some(jsonl)) = (Provider::parse(&row.provider), row.jsonl.as_deref().filter(|j| !j.is_empty())) else {
@@ -1614,8 +1614,10 @@ async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at:
         Sent::No(status, answer) => {
             let code = answer["detail"]["code"].as_str().unwrap_or("erro_envio_falhou_desconhecida");
             report(st, child, code, "entrega da resposta da filha ao pai falhou", &status.as_u16().to_string());
-            let again = transient(status);
+            let again = transient(status) && retries_in_time(check.now, reply_at);
             count(child, check, if again { "unreachable" } else { "refused" }, again);
+            // A filha calou o próprio aviso contando com esta entrega.
+            if !again && beta { tell_owner(st, child); }
             return if again { Outcome::Retry } else { Outcome::Done };
         }
     }
@@ -1630,6 +1632,17 @@ async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at:
     // O aviso de resposta descartada já tem código próprio no diário.
     if dropped.is_none() { st.diag.record_line(delivered_line(child)); }
     Outcome::Done
+}
+
+/// Ainda cabe outra tentativa antes de a resposta passar de `MAX_AGE`.
+fn retries_in_time(now: f64, reply_at: f64) -> bool { now + BACKOFF.as_secs_f64() - reply_at < MAX_AGE }
+
+/// A coordenadora não vai receber o resultado: o dono fica sabendo pela própria filha.
+fn tell_owner(st: &Arc<AppState>, child: &str) {
+    match crate::push::send::Sender::from_state(st.clone()) {
+        Ok(sender) => sender.parent_missed(child),
+        Err(code) => report(st, child, code, "a resposta não chegou à coordenadora, e o aviso ao dono não saiu", ""),
+    }
 }
 
 /// `link_return` da telemetria: como terminou a devolução e se o pai é de outra máquina. A falha passageira, que se
@@ -2297,6 +2310,12 @@ mod tests {
         assert!(rate.notice_once("f", t0 + RATE_WINDOW));
         rate.forget_old(t0 + RATE_WINDOW * 3);
         assert!(rate.1.is_empty());
+    }
+
+    #[test]
+    fn the_last_try_is_the_one_that_still_fits_the_age_limit() {
+        assert!(retries_in_time(NOW, NOW - 60.0));
+        assert!(!retries_in_time(NOW, NOW - MAX_AGE + 1.0));
     }
 
     #[test]

@@ -378,6 +378,27 @@ fn published_page_stays_out_of_groups_like_the_full_build() {
 }
 
 #[test]
+fn hidden_messages_keep_the_run_whole_in_every_batch() {
+    let said = |id: &str, kind: &str, text: &str| event(json!({"id":id,"kind":kind,"text":text}));
+    let call = |id: &str| event(json!({"id":id,"kind":"tool_use","tool_use_id":id,"tool_name":"Bash","tool_input":{"command":"ls"}}));
+    let result = |id: &str| event(json!({"id":format!("{id}-r"),"kind":"tool_result","tool_use_id":id,"result":"ok"}));
+    let events = vec![
+        call("a"), said("n1", "user_msg", "The pmedico plugin sent a message: [pmedico] build verde"), result("a"),
+        call("b"), said("n2", "assistant_msg", "[coord-interno] conferido"), said("n3", "user_msg", "[grupo: filha-1] marco"), call("c"), result("c"),
+        said("t", "assistant_msg", "Pronto."), said("n4", "user_msg", "[de: filha-1] acabei"), call("d"), result("b"), result("d"),
+    ];
+    let children = HashSet::from(["filha-1".to_owned()]);
+    for view in views().into_iter().map(|view| view.with_child_filter(true)) {
+        let mut fold = Incremental::default();
+        fold.set_known_children(children.clone());
+        for len in 1..=events.len() {
+            fold.update(&events[..len], len - 1, view);
+            assert_eq!(fold.items, conversation::build_with_children(&events[..len], view, &fold.pinned, &children), "{view:?} até {len}");
+        }
+    }
+}
+
+#[test]
 fn orphan_never_binds_forward_and_duplicate_row_ids_stay_deduplicated() {
     exercise(vec![
         event(json!({"id":"orphan","kind":"tool_result","tool_use_id":"future","result":"Antes"})),
