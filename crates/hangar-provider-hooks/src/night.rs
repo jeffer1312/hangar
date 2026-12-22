@@ -86,7 +86,9 @@ fn classify(tool: &str, input: &Value, cwd: Option<&str>, can_merge: bool, git_b
     let text = input["command"].as_str()?;
     // No PowerShell `\` só separa pasta: lido como escape, `"C:\obra\"; …` esconderia o resto.
     let text = if tool == "PowerShell" { text.replace('\\', "/") } else { text.to_owned() };
-    commands(&text, cwd.map(PathBuf::from), can_merge, 0, git_bash)
+    // Com outro shell ou outra máquina no meio, o `/tmp` de cada parte pode ser outro.
+    let elsewhere = text.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|word| ["ssh", "pwsh", "powershell", "cmd"].contains(&word));
+    commands(&text, cwd.map(PathBuf::from), can_merge, 0, git_bash && !elsewhere)
 }
 
 /// `getJiraIssue` vira `get_jira_issue`.
@@ -201,8 +203,6 @@ fn heredoc_len(body: &[char], word: &str, indented: bool) -> Option<usize> {
 
 /// `git_bash`: ali `/tmp` é a pasta temporária do usuário; no PowerShell e no `cmd`, `C:\tmp`.
 fn commands(text: &str, mut cwd: Option<PathBuf>, can_merge: bool, depth: u8, git_bash: bool) -> Option<(What, String)> {
-    // O heredoc entregue ao PowerShell é lido junto com o comando de fora.
-    let git_bash = git_bash && !(text.contains("<<") && ["pwsh", "powershell", "cmd"].iter().any(|shell| text.to_ascii_lowercase().contains(shell)));
     let text = plain(text);
     // A pasta de fora de cada subshell aberto: o `cd` de dentro não sai dele.
     let mut outside = Vec::new();
@@ -211,7 +211,7 @@ fn commands(text: &str, mut cwd: Option<PathBuf>, can_merge: bool, depth: u8, gi
         while outside.len() > piece.level { cwd = outside.pop().flatten(); }
         let mut words = words(&piece.text);
         if git_bash { words.iter_mut().for_each(user_temp); }
-        if let Some(found) = run(&words, &piece.text, &text, &mut cwd, can_merge, depth) { return Some(found); }
+        if let Some(found) = run(&words, &piece.text, &text, &mut cwd, can_merge, depth, git_bash) { return Some(found); }
     }
     None
 }
@@ -224,7 +224,7 @@ fn user_temp(word: &mut String) {
 }
 
 /// Um comando simples, já em palavras. `whole` é o texto inteiro de onde ele veio.
-fn run(words: &[String], segment: &str, whole: &str, cwd: &mut Option<PathBuf>, can_merge: bool, depth: u8) -> Option<(What, String)> {
+fn run(words: &[String], segment: &str, whole: &str, cwd: &mut Option<PathBuf>, can_merge: bool, depth: u8, git_bash: bool) -> Option<(What, String)> {
     let (name, args) = head(program_words(words));
     let name = name.to_ascii_lowercase();
     if name.is_empty() { return None; }
@@ -235,7 +235,7 @@ fn run(words: &[String], segment: &str, whole: &str, cwd: &mut Option<PathBuf>, 
     if depth < 3 {
         let script = match name.as_str() {
             // Os caminhos vêm da entrada: a pasta daqui não vale.
-            "xargs" => return run(after_options(args, XARGS_VALUES), segment, whole, &mut None, can_merge, depth + 1),
+            "xargs" => return run(after_options(args, XARGS_VALUES), segment, whole, &mut None, can_merge, depth + 1, git_bash),
             "ssh" => remote(args),
             shell if SHELLS.contains(&shell) => inline_script(shell, args),
             // PowerShell e `cmd` recebem o comando sem aspas, no resto da linha.
@@ -244,7 +244,6 @@ fn run(words: &[String], segment: &str, whole: &str, cwd: &mut Option<PathBuf>, 
         };
         if let Some(script) = script {
             let place = if name == "ssh" { None } else { cwd.clone() };
-            let git_bash = cfg!(windows) && SHELLS.contains(&name.as_str());
             return commands(&script, place, can_merge, depth + 1, git_bash);
         }
     }
@@ -254,7 +253,7 @@ fn run(words: &[String], segment: &str, whole: &str, cwd: &mut Option<PathBuf>, 
             let program = &program[..program.iter().position(|a| a == ";" || a == "+").unwrap_or(program.len())];
             // No `rm` direto, a pasta de partida diz se o que some é temporário.
             if program.first().is_some_and(|first| REMOVERS.contains(&first.as_str())) { continue; }
-            if let Some(found) = run(program, segment, whole, &mut None, can_merge, depth + 1) { return Some(found); }
+            if let Some(found) = run(program, segment, whole, &mut None, can_merge, depth + 1, git_bash) { return Some(found); }
         }
     }
     let what = judge(&name, args, segment, whole, cwd.as_deref(), can_merge)?;
@@ -633,10 +632,11 @@ mod tests {
             classify(tool, &json!({"command": text}), Some("C:\\obra"), false, git_bash).map(|(what, _)| what)
         };
         for text in ["rm -rf /tmp/obra", "bash -c 'rm -rf /tmp/obra'", "eval rm -rf /tmp/obra"] { assert_eq!(what("Bash", text, true), None, "{text}"); }
-        for text in ["pwsh -NoProfile -Command Remove-Item /tmp/obra", "pwsh -Command - <<'EOF'\nRemove-Item /tmp/obra\nEOF", "ssh vps 'rm -r /tmp/obra'"] {
+        for text in ["pwsh -NoProfile -Command Remove-Item /tmp/obra", "pwsh -Command - <<'EOF'\nRemove-Item /tmp/obra\nEOF", "ssh vps rm -r /tmp/obra",
+            "ssh vps \"bash -c 'rm -rf /tmp/obra'\"", "ssh vps <<'EOF'\nrm -rf /tmp/obra\nEOF"] {
             assert_eq!(what("Bash", text, true), Some(What::Delete), "{text}");
         }
-        for text in ["Remove-Item -Recurse /tmp/obra", "cd /tmp/obra; rm -r saida"] {
+        for text in ["Remove-Item -Recurse /tmp/obra", "cd /tmp/obra; rm -r saida", "bash -lc 'rm -rf /tmp/obra'"] {
             for tool in ["Bash", "PowerShell"] { assert_eq!(what(tool, text, false), Some(What::Delete), "{tool}: {text}"); }
         }
     }
