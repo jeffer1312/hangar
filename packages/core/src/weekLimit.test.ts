@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { configureLocale, localeAtual } from './i18n';
 import type { CostsWeekAccount } from './types';
 import { getLocale, overwriteGetLocale } from './paraglide/runtime';
-import { DAY, cashFormatter, friendlyCount, shareText, spendRows, tokensText, weekPace, weekSeries } from './weekLimit';
+import { DAY, cashFormatter, friendlyCount, shareText, spendRows, tokensText, weekDayPct, weekPace, weekSeries } from './weekLimit';
 
 const previous = [localeAtual(), getLocale()] as const;
 beforeEach(() => { configureLocale({ getLocale: () => 'pt' }); overwriteGetLocale(() => 'pt'); });
@@ -46,6 +46,17 @@ describe('limite semanal', () => {
     expect(stale.full! - (now - 0.25 * DAY)).toBeCloseTo(30 / 28 * DAY);
     // Leitura velha com a previsão já vencida: nunca antes de agora.
     expect(weekPace(account({ pct: 90, lido_ts: now - 2 * DAY, inicio_ts: now - 5 * DAY }), now).full).toBe(now);
+  });
+  it('separa a % por dia local, atravessa o reset dado e cala o dia sem leitura', () => {
+    // Datas montadas no fuso local: a virada do dia cai na meia-noite em qualquer fuso.
+    const at = (day: number, hour: number) => new Date(2026, 11, day, hour).getTime() / 1000;
+    const week = (patch: Partial<CostsWeekAccount>) => account({ inicio_ts: at(20, 6), reset_ts: at(27, 6), ...patch });
+    const days = weekDayPct(week({ lido_ts: at(22, 6), pct: 58, history: [[at(20, 14), 20], [at(21, 0), 30], [at(21, 12), 40], [at(22, 0), 50]] }), at(22, 7));
+    expect([...days]).toEqual([['2026-12-20', 30], ['2026-12-21', 20], ['2026-12-22', 8]]);
+    const reset = weekDayPct(week({ lido_ts: at(21, 9), pct: 5, history: [[at(20, 14), 60], [at(21, 0), 90], [at(21, 6), 100], [at(21, 7), 0]] }), at(21, 9));
+    expect(reset.get('2026-12-21')).toBe(15);
+    const off = weekDayPct(week({ lido_ts: at(22, 6), pct: 50, history: [[at(20, 14), 20], [at(21, 0), 30]] }), at(22, 6));
+    expect([...off.keys()]).toEqual(['2026-12-20']);
   });
   it('curva começa em 0 no início da semana e termina no ponto atual', () => {
     const start = now - 2.5 * DAY;

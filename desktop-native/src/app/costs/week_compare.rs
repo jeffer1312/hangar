@@ -68,6 +68,34 @@ fn pct_at(points: &[(f64, f64)], start: f64, ts: f64) -> Option<f64> {
     Some(if t1 > t0 { p0 + (p1 - p0) * (ts - t0) / (t1 - t0) } else { p1 })
 }
 
+/// Queda maior que esta entre duas leituras é a cota zerada no meio da semana (um reset dado), não oscilação da leitura.
+const RESET_DROP: f64 = 3.;
+
+/// Quantos pontos da cota foram em cada dia local (`AAAA-MM-DD`); dia sem leitura perto de uma das pontas fica de fora.
+/// Mesma conta de `weekDayPct` em `packages/core`.
+pub(super) fn day_shares(a: &Value, now: f64) -> HashMap<String, f64> {
+    let Point { start, curve: mut points, .. } = current(a, now);
+    let Some(read) = points.last().map(|p| p.0) else { return HashMap::new() };
+    let (mut base, mut last) = (0., 0.);
+    for p in &mut points {
+        if last - p.1 > RESET_DROP { base += last; }
+        last = p.1;
+        p.1 += base;
+    }
+    let mut out = HashMap::new();
+    let mut from = start;
+    while from < read {
+        let date = super::week::local_date(from);
+        let midnight = date.succ_opt().and_then(|d| d.and_time(chrono::NaiveTime::MIN).and_local_timezone(chrono::Local).earliest());
+        let to = midnight.map_or(from + 86400., |t| t.timestamp() as f64).min(read);
+        if let (Some(a), Some(b)) = (pct_at(&points, start, from), pct_at(&points, start, to)) {
+            out.insert(date.format("%Y-%m-%d").to_string(), (b - a).max(0.));
+        }
+        from = to;
+    }
+    out
+}
+
 /// A semana comparada dentro de uma frase: "na semana passada", "há 2 semanas".
 fn pick_phrase(pick: usize, count: usize) -> String {
     match pick {
@@ -452,5 +480,18 @@ mod tests {
         assert_eq!(pct_at(&points, 0., 150.), Some(20.));
         assert_eq!(pct_at(&points, 0., 250.), Some(30.), "logo depois da última leitura vale ela");
         assert_eq!(pct_at(&points, 0., 200. + 3. * 3600.), None);
+    }
+
+    #[test]
+    fn the_daily_share_splits_at_local_midnight_and_survives_a_given_reset() {
+        let at = |day: u32, hour: u32| chrono::NaiveDate::from_ymd_opt(2026, 12, day).unwrap().and_hms_opt(hour, 0, 0).unwrap()
+            .and_local_timezone(chrono::Local).earliest().unwrap().timestamp() as f64;
+        let shares = |read: f64, pct: f64, history: Value| day_shares(&json!({"inicio_ts": at(20, 6), "lido_ts": read, "pct": pct, "history": history}), read);
+        let days = shares(at(22, 6), 58., json!([[at(20, 14), 20.], [at(21, 0), 30.], [at(21, 12), 40.], [at(22, 0), 50.]]));
+        assert_eq!((days["2026-12-20"], days["2026-12-21"], days["2026-12-22"]), (30., 20., 8.));
+        let reset = shares(at(21, 9), 5., json!([[at(20, 14), 60.], [at(21, 0), 90.], [at(21, 6), 100.], [at(21, 7), 0.]]));
+        assert_eq!(reset["2026-12-21"], 15., "os 10 até travar mais os 5 de depois do reset");
+        let off = shares(at(22, 6), 50., json!([[at(20, 14), 20.], [at(21, 0), 30.]]));
+        assert_eq!(off.keys().collect::<Vec<_>>(), ["2026-12-20"], "máquina desligada: não se sabe quanto foi em cada dia");
     }
 }

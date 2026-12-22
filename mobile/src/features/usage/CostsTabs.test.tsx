@@ -577,6 +577,26 @@ it('período oferece "desde a renovação" de cada conta e abre o recorte dela',
   expect(hero()).toBeTruthy();
 });
 
+it('desde a renovação, cada dia diz quanto do limite gastou, e um filtro esconde a % da conta inteira', async () => {
+  fakeWeekClock();
+  useServers.setState({ servers: [a] });
+  const history = Array.from({ length: 10 }, (_, i): [number, number] => [felizardo.inicio_ts + i * 6 * 3600, i * 7]);
+  net.week.mockResolvedValue({ usd_brl: null, maquinas: [{ id: 'a', estado: 'ok' }], contas: [{ ...felizardo, history }] });
+  net.costs.mockImplementation((_server: Server, period: string, _force: boolean, _summary: boolean, renewal?: Renovacao) =>
+    Promise.resolve({ ...costs(period), combos: [{ ...combo, dia: '2026-12-03' }], applied: { period, ...renewal } }));
+  await render(CostsSummaryTab);
+  expect(node.textContent).not.toContain(m.mobile_costs_day_limit_hint());
+  await click(m.custos_periodo());
+  await click(`${m.custos_periodo_renovacao()}, Felizardo`);
+  expect(node.textContent).toContain(m.mobile_costs_day_limit_hint());
+  await click('2026-12-03');
+  expect(node.querySelector('aside')?.textContent).toContain(m.custos_dia_limite_semana({ pct: '28' }));
+  await click(m.native_close());
+  await click(m.custos_dim_projeto());
+  await click(`${m.custos_dim_projeto()}: /project-one`);
+  expect(node.textContent).not.toContain(m.mobile_costs_day_limit_hint());
+});
+
 it('filtros trocam de lista dentro da mesma folha e voltam às linhas', async () => {
   await render(CostsSummaryTab);
   await click(m.custos_dim_projeto());
