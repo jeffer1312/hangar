@@ -183,6 +183,9 @@ async fn url_page_is_published_without_html() {
     assert!(shot.text().await.unwrap().contains("erro_pagina_sem_html"));
     let tall = publish(&s, json!({"session": "s1", "url": "https://example.com", "title": "T", "height": 900})).await;
     assert_eq!(tall["result"]["hangar_page"]["height"], 900);
+    let page = publish(&s, json!({"session": "s1", "html": "<p>oi</p>", "title": "T", "height": 900})).await;
+    assert_eq!(page["ok"], true);
+    assert_eq!(page["result"]["hangar_page"]["height"], Value::Null, "a página segue o conteúdo, sem rolagem própria");
 }
 
 #[tokio::test]

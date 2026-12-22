@@ -2099,8 +2099,9 @@ em cima, corte com rolagem por dentro e moldura azul ao clicar. No nativo:
   página antes de o visível chegar à borda (`slice_top`), e cada quadro traz a rolagem em que foi tirado, que diz onde
   pintá-lo. A folga é de até 600 px e encolhe com o trecho em escala alta, senão cada passo da roda pediria outro.
   Um salto de milhares de pixels de uma vez mostra a área vazia até chegar o quadro novo.
-- **Página limitada pelo agente (`height`) ou acima do teto rola por dentro, num cartão de um trecho.** Mais alto que o
-  trecho, o fim dela ficava fora de alcance.
+- **A página não tem rolagem própria: `height` só vale para site.** O servidor ignora o que o agente mandar para uma
+  página. Só rola por dentro, sem barra e num cartão de um trecho, a que passa de 20.000 px e a publicada antes disto
+  com altura fixa; num cartão mais alto que o trecho, o fim dela ficava fora de alcance.
 - **Link para seção, foco e `scrollIntoView` levam a conversa junto.** A página não tem rolagem própria para isso: a
   ponte manda `ui/reveal` com a posição e o quanto a página já rolou por dentro, que o cartão desconta. Só vale até 2 s
   depois de um gesto na página, para `autofocus` não puxar a conversa ao carregar.

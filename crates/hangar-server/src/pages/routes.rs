@@ -131,7 +131,6 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
     let title_chars = title.chars().count();
     if title_chars == 0 || title_chars > TITLE_MAX_CHARS { return fail("erro_pagina_invalida", "title precisa ter de 1 a 200 caracteres"); }
     if b.height.is_some_and(|h| !(i64::from(HEIGHT_MIN)..=i64::from(HEIGHT_MAX)).contains(&h)) { return fail("erro_pagina_invalida", &format!("height fica entre {HEIGHT_MIN} e {HEIGHT_MAX}")); }
-    let height = b.height.map(|h| h as u32);
     let (shot_width, shot_theme) = match draft_view(b.draft, b.width, b.theme.as_deref()) { Ok(v) => v, Err(v) => return v };
     // Rascunho de site só confere o endereço: sem o login do Jefferson o servidor nem abriria.
     if b.draft && let Some(url) = &site { return json!({"ok": true, "result": {"draft": {"url": url}}}); }
@@ -148,10 +147,11 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
     let conv = PathBuf::from(&jsonl);
     if let Some(url) = site {
         let phone = loopback_url(&url) && crate::session_write::input::owner_on_phone(st, &b.session).await;
-        let out = publish_site(st, key.clone(), jsonl, title, height.unwrap_or(URL_HEIGHT), url, phone).await;
+        let out = publish_site(st, key.clone(), jsonl, title, b.height.map_or(URL_HEIGHT, |h| h as u32), url, phone).await;
         announce(st, &b.session, &key, &conv, &out);
         return out;
     }
+    // `height` só vale para site: página com altura fixa rolaria dentro do quadro, em vez de seguir a conversa.
     let (pages, chromium, draft, own_theme, html) = (st.pages.clone(), st.chromium, b.draft, b.own_theme, b.html.unwrap_or_default());
     let (key2, title2) = (key.clone(), title.clone());
     // Imagens, tema e gravação leem e escrevem disco: fora da thread do runtime.
@@ -162,7 +162,7 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
         } else {
             (images::inline(&html).map_err(too_large)?, Vec::new())
         };
-        let page = NewPage { html, title: title2, height, heights: BTreeMap::new(), draft, own_theme, url: None };
+        let page = NewPage { html, title: title2, height: None, heights: BTreeMap::new(), draft, own_theme, url: None };
         let id = pages.save(&key2, &jsonl, &page).map_err(|e| {
             tracing::warn!(key = %key2, "página não gravada: {e}");
             fail("erro_pagina_nao_gravada", "não foi possível gravar a página")
@@ -213,7 +213,7 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
         if unpainted { out["result"]["draft"]["warning"] = json!(UNPAINTED); }
         return out;
     }
-    let out = published(json!({"id": id, "title": title, "height": height, "heights": heights, "own_theme": own_theme}), &console, browser, browser_reason, unpainted);
+    let out = published(json!({"id": id, "title": title, "height": null, "heights": heights, "own_theme": own_theme}), &console, browser, browser_reason, unpainted);
     announce(st, &b.session, &key, &conv, &out);
     out
 }
