@@ -35,8 +35,8 @@ pub fn plain_text(text: &str) -> String {
     text.split(is_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-fn tail_events(provider: Provider, jsonl: &Path, queue: Option<PathBuf>) -> io::Result<Vec<(f64, ChatEvent)>> {
-    let req = HistoryRequest { provider, jsonl: jsonl.to_owned(), queue, limit: Some(HISTORY_LIMIT), tail_window: TAIL_WINDOW };
+pub(crate) fn tail_events(provider: Provider, jsonl: &Path, queue: Option<PathBuf>, limit: usize) -> io::Result<Vec<(f64, ChatEvent)>> {
+    let req = HistoryRequest { provider, jsonl: jsonl.to_owned(), queue, limit: Some(limit), tail_window: TAIL_WINDOW };
     dated_history_capped(&req, MAX_TAIL)
 }
 
@@ -47,7 +47,7 @@ fn last_event_at(events: &[(f64, ChatEvent)]) -> Option<f64> {
 /// Há quanto a conversa parou. O mtime só vale sem evento datado na cauda: ele anda sem conversa nenhuma.
 /// Falha de leitura é `None`: quem pergunta desiste de adormecer.
 pub fn conversation_idle(provider: Provider, transcript: &Path) -> Option<Duration> {
-    let events = match tail_events(provider, transcript, None) {
+    let events = match tail_events(provider, transcript, None, HISTORY_LIMIT) {
         Ok(events) => events,
         Err(error) => {
             tracing::warn!(kind = ?error.kind(), "adormecer: conversa ilegível, sessão fica acordada");
@@ -97,7 +97,7 @@ impl ReplyCache {
                 c.jsonl == jsonl && c.mtime == row.last_activity && c.provider == row.provider
             });
             if !hit {
-                let mut events = match tail_events(provider, Path::new(&jsonl), queue_of(&row.name)) {
+                let mut events = match tail_events(provider, Path::new(&jsonl), queue_of(&row.name), HISTORY_LIMIT) {
                     Ok(events) => events,
                     Err(error) => {
                         failures.push((row.name.clone(), error));
@@ -105,11 +105,13 @@ impl ReplyCache {
                     }
                 };
                 let activity = last_event_at(&events);
-                let found = events
+                // A resposta à conferência do Hangar não é a da conversa.
+                let end = crate::owner_ask::before_check(&events);
+                let found = events[..end]
                     .iter()
                     .rposition(|(_, ev)| ev.kind == ChatKind::AssistantMsg && ev.text.as_deref().is_some_and(|t| !t.is_empty()));
                 // Pedido do dono depois da resposta: as letras dela já tiveram resposta (ou deram lugar a outro pedido).
-                let answered = found.is_some_and(|i| events[i + 1..].iter().any(|(_, ev)| ev.kind == ChatKind::UserMsg));
+                let answered = found.is_some_and(|i| events[i + 1..end].iter().any(|(_, ev)| ev.kind == ChatKind::UserMsg));
                 let (text, at, awaits) = match found.map(|i| events.swap_remove(i).1) {
                     // As letras se leem no texto cru: `plain_text` tira a marcação que as distingue de uma frase.
                     Some(ev) => (
@@ -150,6 +152,14 @@ impl ReplyCache {
 pub fn orq_groups<'a>(rows: impl IntoIterator<Item = &'a SessionRow>) -> Vec<String> {
     rows.into_iter().filter(|r| r.provider == "orq").filter_map(|r| r.pair_gid.clone()).collect()
 }
+
+/// Os grupos `orq` da última lista; sem lista ainda, nenhum.
+pub(crate) fn current_orq_groups(st: &crate::routes::AppState) -> Vec<String> {
+    st.list.last_rows().map(|rows| orq_groups(rows.iter())).unwrap_or_default()
+}
+
+/// A marca é de opções em letras, e não do pedido aberto pelo `notify_owner`, que também a acende.
+pub(crate) fn awaits_letters(row: &SessionRow) -> bool { row.awaiting_reply && row.owner_ask.is_none() }
 
 /// A escolha em letras é do dono só na sessão livre: parada, sem fila nem pergunta aberta, fora de filha ligada e de
 /// papel de orquestração, onde quem responde é o pai ou o condutor.

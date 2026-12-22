@@ -16,6 +16,9 @@ pub(super) trait FinishSources: Sources {
     fn coordination_beta(&self) -> bool { false }
     fn mark_coord_suppressed(&self, _sid: &str, _started: f64) {}
     fn take_coord_suppressed(&self, _sid: &str) -> bool { false }
+    /// Nenhum aviso desta parada sai agora: o dono já foi avisado do pedido aberto, ou ela parece pedir o dono e espera a
+    /// conferência (`owner_ask`). `choice`: terminou em opções com letras, que avisam por si.
+    fn holds_finish<'a>(&'a self, _row: &'a SessionRow, _choice: bool) -> BoxFuture<'a, bool> { Box::pin(async { false }) }
 }
 
 pub(super) fn permitted(enabled: &Value, threshold: &Value, elapsed: f64) -> Result<bool, &'static str> {
@@ -83,10 +86,13 @@ pub(super) async fn settled(source: &dyn FinishSources, sid: &str, started: f64,
         source.mark_coord_suppressed(sid, started);
         return;
     }
+    let choice = row.as_ref().is_some_and(crate::list::reply::awaits_letters);
+    let held = match &row { Some(row) => source.holds_finish(row, choice).await, None => false };
     if !source.consume(sid, started) { return; }
     let bypass_min = source.take_coord_suppressed(sid);
     // Resposta que termina em opções com letras espera o dono: vai como "aguardando", sem o tempo mínimo do "terminou".
-    if let Some(row) = row.filter(|row| row.awaiting_reply) {
+    if held { return; }
+    if let Some(row) = row.filter(|_| choice) {
         source.awaiting(&row.name, super::summary(row.last_reply.as_deref()));
         return;
     }
@@ -165,6 +171,7 @@ impl FinishSources for super::Watch {
             self.persist();
         }
     }
+    fn holds_finish<'a>(&'a self, row: &'a SessionRow, choice: bool) -> BoxFuture<'a, bool> { Box::pin(crate::owner_ask::holds_finish(&self.st, row, choice)) }
     fn take_coord_suppressed(&self, sid: &str) -> bool {
         let had = self.memory.lock().unwrap_or_else(|e| e.into_inner()).coord_suppressed.remove(sid);
         if had { self.persist(); }

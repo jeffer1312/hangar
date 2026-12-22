@@ -356,6 +356,7 @@ impl Hangar {
     /// Clique ou tecla na janela: a pessoa está usando a sessão aqui, e o navegador do agente vem para este app. Sessão
     /// desta máquina grava a hora em `_focus.json`; de outra, avisa o servidor dela pelo canal. No máximo a cada 10 s.
     pub(super) fn note_session_seen(&mut self, cx: &mut Context<Self>) {
+        self.presence_used();
         let Some(selected) = self.selected.as_ref() else { return };
         let Some(server) = self.open_api.as_ref().or(self.api.as_ref()).map(Api::identity_str) else { return };
         let now = Instant::now();

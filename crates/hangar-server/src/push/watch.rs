@@ -347,7 +347,7 @@ pub fn awaits_choice(row: &hangar_api::session::SessionRow, scanned: Option<Opti
         Some(reply) => reply.is_some_and(|text| {
             !hangar_delegation::coord_marker::is_coord_only_reply(text) && hangar_api::lettered::awaits_reply(text)
         }) && crate::list::reply::may_await(row, orq),
-        None => row.awaiting_reply,
+        None => crate::list::reply::awaits_letters(row),
     }
 }
 
@@ -488,11 +488,10 @@ impl Watch {
             finished::settled(source, &sid, started, idle_ts).await;
             return;
         }
-        let (mut reply, mut answered, mut scanned) = (None, false, false);
+        let (mut reply, mut answered, mut scanned, mut open) = (None, false, false, false);
         if let Some(jsonl) = row.as_ref().filter(|r| r.provider == "claude").and_then(|r| r.jsonl.clone()) {
             match tokio::task::spawn_blocking(move || scan(Path::new(&jsonl), now_epoch())).await {
-                Ok(Ok(s)) if s.open > 0 => return,
-                Ok(Ok(s)) => (reply, answered, scanned) = (s.last_reply, s.answered, true),
+                Ok(Ok(s)) => (reply, answered, scanned, open) = (s.last_reply, s.answered, true, s.open > 0),
                 _ => tracing::warn!(code = "push_finished_scan_failed", "terminou: transcript ilegível; aviso sai mesmo assim"),
             }
         }
@@ -515,6 +514,12 @@ impl Watch {
             self.persist();
             return;
         }
+        let orq = crate::list::reply::current_orq_groups(&self.st);
+        let raw = scanned.then(|| reply.as_deref().filter(|_| !answered));
+        let choice = row.as_ref().is_some_and(|row| turn_notices(&row.provider) && awaits_choice(row, raw, &orq));
+        // Monitor ou build em segundo plano segura o "Terminou", nunca o pedido ao dono.
+        let held = match &row { Some(row) => source.holds_finish(row, choice).await, None => false };
+        if open && (held || !choice) { return; }
         let bypass_min = {
             let mut m = self.memory.lock().unwrap_or_else(|e| e.into_inner());
             if m.started.get(&sid) != Some(&started) { return; }
@@ -528,9 +533,8 @@ impl Watch {
         };
         if !turn_notices(&row.provider) { return; }
         // Resposta que termina em opções com letras espera o dono: vai como "aguardando", sem o tempo mínimo do "terminou".
-        let orq = self.st.list.last_rows().map(|rows| crate::list::reply::orq_groups(rows.iter())).unwrap_or_default();
-        let scanned = scanned.then(|| reply.as_deref().filter(|_| !answered));
-        if awaits_choice(&row, scanned, &orq) {
+        if held { return; }
+        if choice {
             source.awaiting(&row.name, summary(reply.as_deref().or(row.last_reply.as_deref())));
             return;
         }

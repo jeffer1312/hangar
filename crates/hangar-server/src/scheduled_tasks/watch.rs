@@ -553,6 +553,8 @@ struct NotifyOwnerBody {
     reason: Option<String>,
     #[serde(default)]
     message: Option<String>,
+    #[serde(default)]
+    kind: Option<crate::owner_ask::Kind>,
 }
 
 fn refuse(status: StatusCode, code: &str, msg: &str) -> Response {
@@ -614,6 +616,18 @@ async fn handle_notify_owner(st: &Arc<AppState>, name: &str, req: Request) -> Re
     };
     let key = crate::dictation::rename_suggestion::key_of(st, name, row.lifecycle_id.as_deref()).await;
     let reason = clean_reason(parsed.reason.as_deref().or(parsed.message.as_deref()));
+    // Com `kind`, o aviso é o do pedido (um por pedido) ou o de fim, e a sessão oculta só aparece na lista.
+    if let Some(kind) = parsed.kind {
+        if let Err(code) = reveal_session(st, name, key, None, false, "notify_owner").await {
+            return refuse(StatusCode::INTERNAL_SERVER_ERROR, code, "não foi possível revelar a sessão");
+        }
+        return match crate::owner_ask::declare(st, &row, kind, reason.clone()).await {
+            Ok(pushed) => json_response(StatusCode::OK, json!({"ok": true, "session": name, "pushed": pushed, "reason": reason,
+                "owner_view": crate::presence::owner_view(name).as_str()})),
+            Err("owner_ask_without_reason") => refuse(StatusCode::UNPROCESSABLE_ENTITY, "owner_ask_without_reason", "informe em `reason` o pedido ou o resultado numa frase"),
+            Err(code) => refuse(StatusCode::INTERNAL_SERVER_ERROR, code, "o aviso ao dono não foi registrado"),
+        };
+    }
     match reveal_session(st, name, key, reason.clone(), true, "notify_owner").await {
         Ok(revealed) => json_response(
             StatusCode::OK,

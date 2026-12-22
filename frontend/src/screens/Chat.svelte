@@ -116,6 +116,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     shortcutsFor, loadShortcuts, projectShortcutsFor, projectShortcutsError, loadProjectShortcuts, customOf,
   } from '../lib/shortcuts.svelte';
   import { abrirConfig } from '../lib/configNav';
+  import { viewingToggle } from '@hangar/core';
   import { listServers, listOwnServers, getActiveId, getBaseUrl, selectServer, isActiveInvite } from '../lib/auth';
   import { parentSessionServerId, provideSessionServer } from '../lib/sessionServer';
   import { getIdentificador } from '../lib/peers';
@@ -2852,6 +2853,17 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     }
     if (g !== histGen || !alive) return;
   }
+
+  // Conversa à vista: o servidor sabe que a pessoa está nela (convite não informa).
+  onMount(() => {
+    const server = listOwnServers().find((s) => s.id === chatServerId);
+    if (!server) return;
+    const show = viewingToggle(server, sessionName);
+    const sync = () => show(document.visibilityState === 'visible');
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => { document.removeEventListener('visibilitychange', sync); show(false); };
+  });
 
   onMount(() => {
     alive = true;

@@ -7311,6 +7311,7 @@
   "native_loop_done_claimed": "done, awaiting confirmation",
   "native_loop_done": "done",
   "native_notify_finished": "Finished",
+  "native_notify_needs_you": "{name} needs you",
   "native_notify_awaiting": "Awaiting your reply",
   "native_notify_settings_failed": "Could not read notification preferences. System notifications paused until reconnecting.",
   "native_loop_stopped": "stopped",
