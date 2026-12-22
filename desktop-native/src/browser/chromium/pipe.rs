@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use futures::future::{FutureExt, LocalBoxFuture, Shared};
+use futures::{StreamExt, future::{Either, FutureExt, LocalBoxFuture, Shared, select}};
 use gpui_kit::{BackgroundExecutor, ForegroundExecutor, Task};
 use serde_json::{Value, json};
 
@@ -24,19 +24,26 @@ use crate::browser::{downloads, model};
 
 type Reply = Result<Value, String>;
 type Handler = Rc<RefCell<dyn FnMut(Value)>>;
+type Done = Box<dyn FnOnce(Reply) + Send>;
 /// Consome um evento na própria thread de leitura (o quadro do painel, entregue sem passar pela interface).
 pub type Sink = Box<dyn Fn(Value) + Send>;
 /// Confirma ao Chromium o quadro de screencast com este número, de qualquer thread.
 pub type Acker = Box<dyn Fn(Value) + Send + Sync>;
 type Ready = Shared<LocalBoxFuture<'static, Result<(), String>>>;
 const LAUNCH_WAIT: Duration = Duration::from_secs(10);
+const SHOT: &str = "Page.captureScreenshot";
+/// Espera antes de reenviar o primeiro print sem resposta; dobra a cada reenvio, até `SHOT_RESENDS`.
+const SHOT_RESEND: Duration = Duration::from_millis(250);
+const SHOT_RESENDS: u32 = 5;
 
 /// O lado que qualquer thread usa: escrever e casar respostas.
 struct Wire {
+    /// Só no Ardia: relógio do reenvio do print (`request`).
+    resend: Option<BackgroundExecutor>,
     writer: Mutex<std::io::PipeWriter>,
     next: AtomicU64,
     /// id → (sessão, quem espera).
-    pending: Mutex<HashMap<u64, (Option<String>, Box<dyn FnOnce(Reply) + Send>)>>,
+    pending: Mutex<HashMap<u64, (Option<String>, Done)>>,
     /// Sessões cuja página caiu: o Chromium aceita o comando e nunca responde, então ele falha já.
     /// ponytail: só cresce; uma entrada por página caída.
     fallen: Mutex<HashSet<String>>,
@@ -60,8 +67,8 @@ struct Tapped {
 }
 
 impl Wire {
-    fn new(writer: std::io::PipeWriter, child: Option<Child>) -> Arc<Wire> {
-        Arc::new(Wire { writer: Mutex::new(writer), next: AtomicU64::new(1), pending: Mutex::default(), fallen: Mutex::default(), sinks: Mutex::default(),
+    fn new(writer: std::io::PipeWriter, child: Option<Child>, resend: Option<BackgroundExecutor>) -> Arc<Wire> {
+        Arc::new(Wire { resend, writer: Mutex::new(writer), next: AtomicU64::new(1), pending: Mutex::default(), fallen: Mutex::default(), sinks: Mutex::default(),
             taps: Mutex::default(), child: Mutex::new(child), gone: OnceLock::new(), asked: AtomicBool::new(false) })
     }
 
@@ -74,15 +81,15 @@ impl Wire {
         true
     }
 
-    fn send(&self, session: Option<&str>, method: &str, params: Value, done: Option<Box<dyn FnOnce(Reply) + Send>>) {
+    fn send(&self, session: Option<&str>, method: &str, params: Value, done: Option<Done>) -> Option<u64> {
         // Processo que já saiu: a escrita poderia até passar (pipe ainda aberto por um instante) e ninguém responderia.
         if let Some(gone) = self.gone.get() {
             if let Some(done) = done { done(Err(gone.clone())); }
-            return;
+            return None;
         }
         if session.is_some_and(|s| lock(&self.fallen).contains(s)) {
             if let Some(done) = done { done(Err("a pagina fechou".into())); }
-            return;
+            return None;
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let mut message = json!({"id": id, "method": method, "params": params});
@@ -94,12 +101,55 @@ impl Wire {
             // Sem o pipe não haverá resposta: quem espera recebe o erro agora.
             if let Some((_, done)) = lock(&self.pending).remove(&id) { done(Err(format!("{EXITED}: o Chromium fechou: {e}"))); }
         }
+        Some(id)
     }
+
+    /// Envia já; o futuro só espera a resposta. O Ardia deixa prints de página parada sem resposta, e um novo pedido
+    /// solta o anterior: o print é reenviado, e vale a primeira resposta.
+    fn request(self: &Arc<Self>, session: Option<&str>, method: &str, params: Value) -> impl Future<Output = Reply> + Send + use<> {
+        let (tx, mut replies) = futures::channel::mpsc::unbounded();
+        let done = move || -> Done { let tx = tx.clone(); Box::new(move |reply| { let _ = tx.unbounded_send(reply); }) };
+        let first = done();
+        let mut resend = self.resend.as_ref().filter(|_| method == SHOT)
+            .map(|clock| (clock.clone(), Shots { wire: Arc::downgrade(self), ids: Vec::new() }, session.map(str::to_owned), session.is_some_and(|s| self.tapped(s)), params.clone(), done));
+        let id = self.send(session, method, params, Some(first));
+        if let Some((_, shots, ..)) = &mut resend { shots.ids.extend(id); }
+        async move {
+            // Vive até o fim da espera: solta os pedidos que ficaram sem resposta.
+            let mut shots = None;
+            if let Some((clock, sent, session, client, params, done)) = resend {
+                let shots = shots.insert(sent);
+                for n in 0..SHOT_RESENDS {
+                    let timer = clock.timer(SHOT_RESEND * 2u32.pow(n));
+                    if let Either::Left((Some(reply), _)) = select(replies.next(), timer).await { return reply; }
+                    let Some(wire) = shots.wire.upgrade() else { break };
+                    // O cliente de fora desconectou: nada novo sai na sessão que era dele.
+                    if client && !session.as_deref().is_some_and(|s| wire.tapped(s)) { return Err("o cliente saiu".into()); }
+                    shots.ids.extend(wire.send(session.as_deref(), SHOT, params.clone(), Some(done())));
+                }
+            }
+            replies.next().await.unwrap_or_else(|| Err("o Chromium fechou".into()))
+        }
+    }
+
+    /// A sessão é de um cliente CDP de fora.
+    fn tapped(&self, session: &str) -> bool { lock(&self.taps).values().any(|t| t.scope.contains(session)) }
 
     /// Sessão que caiu não responde o que já estava em curso: quem espera por ela recebe o erro agora.
     fn fail(&self, session: &str) {
         let gone: Vec<_> = lock(&self.pending).extract_if(|_, (s, _)| s.as_deref() == Some(session)).collect();
         for (_, (_, done)) in gone { done(Err("a pagina fechou".into())); }
+    }
+}
+
+/// Os pedidos de um print com reenvio: respondido um, ou descartada a espera, os outros saem de `pending`.
+struct Shots { wire: std::sync::Weak<Wire>, ids: Vec<u64> }
+
+impl Drop for Shots {
+    fn drop(&mut self) {
+        let Some(wire) = self.wire.upgrade() else { return };
+        let mut pending = lock(&wire.pending);
+        for id in &self.ids { pending.remove(id); }
     }
 }
 
@@ -423,7 +473,7 @@ impl Browser {
         // Cookies trazidos do Chrome são do perfil do painel; o das páginas nem guarda login.
         let carry = (kind == Kind::Panel).then(|| super::carry::prepare(&profile)).flatten();
         let ardia = (kind == Kind::Panel).then(|| super::carry::prepare_ardia(&profile)).flatten();
-        let browser = Self::spawn(&bin, &profile, kind, scale, executor)?;
+        let browser = Self::spawn(&bin, &profile, kind, scale, executor, background)?;
         let handshake = browser.handshake(&bin, background, kind).boxed_local().shared();
         if let Some(copy) = carry {
             let (ready, weak, profile, background) = (handshake.clone(), Rc::downgrade(&browser), profile.clone(), background.clone());
@@ -483,6 +533,7 @@ impl Browser {
             let answers = async {
                 let version = version.await?;
                 let (_, targets, _) = (discover.await?, targets.await?, downloads.await?);
+                if kind == Kind::Panel { diary_line(&format!("[nav] motor do painel: {bin} ({})", version["product"].as_str().unwrap_or("?"))); }
                 if let Some(browser) = weak.upgrade() {
                     let needs_override = kind == Kind::Panel
                         && crate::browser::control::desktop_agent(&version)["userAgent"].as_str().is_some_and(|u| !u.is_empty());
@@ -520,10 +571,10 @@ impl Browser {
     }
 
     /// Processo, thread de leitura e entrega dos eventos; nenhuma espera pelo CDP.
-    fn spawn(bin: &Path, profile: &Path, kind: Kind, scale: f32, executor: &ForegroundExecutor) -> Result<Rc<Browser>, String> {
+    fn spawn(bin: &Path, profile: &Path, kind: Kind, scale: f32, executor: &ForegroundExecutor, background: &BackgroundExecutor) -> Result<Rc<Browser>, String> {
         let launched = launch::spawn(bin, profile, scale, kind == Kind::Panel)
             .map_err(|e| format!("o Chromium ({}) nao abriu: {e}", bin.display()))?;
-        let wire = Wire::new(launched.writer, Some(launched.child));
+        let wire = Wire::new(launched.writer, Some(launched.child), launch::is_ardia(bin).then(|| background.clone()));
         let (events, received) = async_channel::unbounded::<Value>();
         let reading = wire.clone();
         std::thread::Builder::new().name("chromium-pipe".into())
@@ -892,9 +943,7 @@ impl Browser {
 
     /// Envia já; o futuro só espera a resposta. Descartar o futuro não cancela o comando.
     pub fn call(&self, session: Option<&str>, method: &str, params: Value) -> impl Future<Output = Reply> + use<> {
-        let (tx, rx) = futures::channel::oneshot::channel();
-        self.wire.send(session, method, params, Some(Box::new(move |reply| { let _ = tx.send(reply); })));
-        async move { rx.await.map_err(|_| "o Chromium fechou".to_string())? }
+        self.wire.request(session, method, params)
     }
 
     pub fn on(&self, session: &str, event: &str, f: impl FnMut(Value) + 'static) {
@@ -913,7 +962,7 @@ impl Browser {
 
     pub fn acker(&self, session: &str) -> Acker {
         let (wire, session) = (self.wire.clone(), session.to_owned());
-        Box::new(move |id| wire.send(Some(&session), "Page.screencastFrameAck", json!({"sessionId": id}), None))
+        Box::new(move |id| { wire.send(Some(&session), "Page.screencastFrameAck", json!({"sessionId": id}), None); })
     }
 
     fn forget(&self, session: &str) {
@@ -1070,9 +1119,7 @@ pub struct Port(Arc<Wire>);
 
 impl Port {
     pub fn call(&self, session: Option<&str>, method: &str, params: Value) -> impl Future<Output = Reply> + Send + use<> {
-        let (tx, rx) = futures::channel::oneshot::channel();
-        self.0.send(session, method, params, Some(Box::new(move |reply| { let _ = tx.send(reply); })));
-        async move { rx.await.map_err(|_| "o Chromium fechou".to_string())? }
+        self.0.request(session, method, params)
     }
 
     /// Registra um cliente; `out` é fechado (para todos os remetentes) quando o Chromium cai.
@@ -1102,7 +1149,7 @@ impl Port {
     #[cfg(test)]
     pub(in crate::browser) fn launch(profile: &Path) -> (Port, Child) {
         let launched = launch::spawn(launch::find().unwrap(), profile, 1.0, true).unwrap();
-        let wire = Wire::new(launched.writer, None);
+        let wire = Wire::new(launched.writer, None, None);
         // O processo fica com o teste; o fim dele não vai ao diário de quem roda.
         wire.asked.store(true, Ordering::SeqCst);
         let (events, received) = async_channel::unbounded();
@@ -1241,7 +1288,7 @@ mod tests {
 
     pub(super) fn wire() -> (Arc<Wire>, std::io::PipeReader) {
         let (reader, writer) = std::io::pipe().unwrap();
-        (Wire::new(writer, None), reader)
+        (Wire::new(writer, None, None), reader)
     }
 
     #[test]
@@ -1302,6 +1349,84 @@ mod tests {
         assert!(lock(&wire.pending).is_empty());
     }
 
+    fn ardia_wire(cx: &::gpui::TestAppContext) -> (Arc<Wire>, std::io::PipeReader) {
+        let (reader, writer) = std::io::pipe().unwrap();
+        (Wire::new(writer, None, Some(cx.executor())), reader)
+    }
+
+    fn ids(wire: &Wire) -> Vec<u64> {
+        let mut ids: Vec<u64> = lock(&wire.pending).keys().copied().collect();
+        ids.sort();
+        ids
+    }
+
+    #[::gpui::test]
+    fn an_unanswered_screenshot_is_sent_again_and_the_first_reply_wins(cx: &mut ::gpui::TestAppContext) {
+        let (wire, _reader) = ardia_wire(cx);
+        let (events, _received) = async_channel::unbounded();
+        let shot = cx.executor().spawn(wire.request(Some("S"), "Page.captureScreenshot", json!({"format": "png"})));
+        let other = cx.executor().spawn(wire.request(Some("S"), "Runtime.evaluate", json!({})));
+        cx.run_until_parked();
+        assert_eq!(ids(&wire), [1, 2]);
+        cx.executor().advance_clock(SHOT_RESEND);
+        cx.run_until_parked();
+        assert_eq!(ids(&wire), [1, 2, 3], "só o print sai de novo");
+        route(json!({"id": 3, "result": {"data": "x"}}), &wire, &events);
+        cx.run_until_parked();
+        assert_eq!(shot.now_or_never(), Some(Ok(json!({"data": "x"}))));
+        cx.executor().advance_clock(SHOT_RESEND * 2u32.pow(SHOT_RESENDS));
+        cx.run_until_parked();
+        assert_eq!(ids(&wire), [2], "respondido, não sai mais e solta o pedido sem resposta");
+        route(json!({"id": 1, "result": {"data": "tarde"}}), &wire, &events);
+        drop(other);
+    }
+
+    #[::gpui::test]
+    fn a_client_that_left_gets_no_new_screenshot(cx: &mut ::gpui::TestAppContext) {
+        let (wire, _reader) = ardia_wire(cx);
+        let port = Port(wire.clone());
+        let tap = port.tap(async_channel::unbounded().0);
+        port.adopt(tap, "S");
+        let _shot = cx.executor().spawn(port.call(Some("S"), SHOT, json!({})));
+        cx.run_until_parked();
+        cx.executor().advance_clock(SHOT_RESEND);
+        cx.run_until_parked();
+        assert_eq!(ids(&wire), [1, 2], "ligado, o print é reenviado");
+        port.untap(tap);
+        cx.executor().advance_clock(SHOT_RESEND * 2);
+        cx.run_until_parked();
+        assert!(ids(&wire).is_empty(), "sem reenvio e sem pedido preso");
+    }
+
+    #[::gpui::test]
+    fn a_page_that_never_answers_gets_a_bounded_number_of_screenshots(cx: &mut ::gpui::TestAppContext) {
+        let (wire, _reader) = ardia_wire(cx);
+        let shot = cx.executor().spawn(wire.request(Some("S"), "Page.captureScreenshot", json!({})));
+        for n in 0..SHOT_RESENDS + 3 {
+            cx.run_until_parked();
+            cx.executor().advance_clock(SHOT_RESEND * 2u32.pow(n));
+        }
+        cx.run_until_parked();
+        assert_eq!(ids(&wire).len() as u32, 1 + SHOT_RESENDS);
+        wire.fail("S");
+        cx.run_until_parked();
+        assert_eq!(shot.now_or_never(), Some(Err("a pagina fechou".into())));
+        let abandoned = wire.request(Some("S"), SHOT, json!({}));
+        assert_eq!(ids(&wire).len(), 1);
+        drop(abandoned);
+        assert!(ids(&wire).is_empty(), "quem desiste não deixa pedido para trás");
+        let late = cx.executor().spawn(wire.request(Some("S"), SHOT, json!({})));
+        for n in 0..SHOT_RESENDS {
+            cx.run_until_parked();
+            cx.executor().advance_clock(SHOT_RESEND * 2u32.pow(n));
+        }
+        cx.run_until_parked();
+        assert_eq!(ids(&wire).len() as u32, 1 + SHOT_RESENDS);
+        drop(late);
+        cx.run_until_parked();
+        assert!(ids(&wire).is_empty(), "nem depois do último reenvio");
+    }
+
     #[test]
     fn a_dropped_session_fails_only_its_own_calls() {
         let (wire, _reader) = wire();
@@ -1321,7 +1446,7 @@ mod tests {
         let child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
         let pid = child.id() as i32;
         let (_theirs, writer) = std::io::pipe().unwrap();
-        let wire = Wire::new(writer, Some(child));
+        let wire = Wire::new(writer, Some(child), None);
         // Sem ir ao diário de verdade de quem roda o teste.
         wire.asked.store(true, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
@@ -1358,7 +1483,7 @@ mod tests {
         let bin = launch::find_for(false).unwrap();
         let profile = std::env::temp_dir().join(format!("hangar-page-proof-{}", std::process::id()));
         let launched = launch::spawn(bin, &profile, 1.0, false).unwrap();
-        let wire = Wire::new(launched.writer, None);
+        let wire = Wire::new(launched.writer, None, None);
         wire.asked.store(true, Ordering::SeqCst);
         let (events, _received) = async_channel::unbounded();
         let reading = wire.clone();

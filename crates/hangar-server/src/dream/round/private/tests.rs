@@ -105,6 +105,8 @@ async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
             .unwrap();
         let mut saved = State::default();
         saved.projects.insert(project.clone(), Default::default());
+        // Marca de faxina de uma nota que já saiu do acervo.
+        saved.swept.insert(cursor(&project, "sumida"), 4);
         let config = Config {
             api_key: "teste".into(),
             machine: "local".into(),
@@ -135,6 +137,9 @@ async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
         );
         saved.save(&paths.state()).unwrap();
         assert!(!saved.cursors.is_empty());
+        // O que a rodada leu fica marcado como varrido na revisão lida.
+        assert_eq!(saved.swept.get(&cursor(&project, "origin")), Some(&1));
+        assert!(!saved.swept.contains_key(&cursor(&project, "sumida")));
         let summary = store
             .current_notes()
             .unwrap()
@@ -165,10 +170,74 @@ async fn dream_private_review_is_conditional_and_never_undoes_later_edits() {
         assert_eq!(status, 200, "{result}");
         assert_eq!(result["results"][0]["ok"], !edited);
         assert_eq!(load_state(&app).unwrap().cursors.is_empty(), !edited);
+        // Desfeita a rodada, a faxina relê o que ela tinha lido.
+        assert_eq!(load_state(&app).unwrap().swept.is_empty(), !edited);
         assert_eq!(store.get(&summary.id).is_ok(), edited);
         assert_eq!(store.get("origin").unwrap().revision, 1);
         assert!(!temp.path().join(".claude/projects").exists());
     }
+}
+
+#[tokio::test]
+async fn dream_private_reply_over_the_cap_leaves_the_notes_it_dropped_pending() {
+    struct Long;
+    impl Model for Long {
+        fn call<'a>(&'a self, _: Call<'a>) -> BoxFut<'a, Result<Reply, ModelError>> {
+            let findings: Vec<Value> = (0..33)
+                .map(|n| json!({"kind":"decision","ids":[format!("notes/n{n:02}")],"detail":"Conservar."}))
+                .collect();
+            let text = Value::Array(findings).to_string();
+            Box::pin(async move { Ok(Reply { cost_usd: 0.1, text }) })
+        }
+    }
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    let paths = Paths::of(&app);
+    let generation = settings::set(&app.hangar_dir, true).unwrap().generation;
+    let key = "a".repeat(64);
+    let project = format!("memory:{key}");
+    let store = Store::new(&app.hangar_dir.join("memory/private").join(key));
+    for n in 0..33 {
+        store
+            .save(Draft {
+                id: Some(format!("notes/n{n:02}")),
+                title: format!("Nota {n}"),
+                body: format!("Corpo {n}."),
+                ..Draft::default()
+            })
+            .unwrap();
+    }
+    let mut saved = State::default();
+    saved.projects.insert(project.clone(), Default::default());
+    let config = Config {
+        api_key: "teste".into(),
+        machine: "local".into(),
+        ..Config::default()
+    };
+    let ctx = Ctx {
+        st: &app,
+        config: &config,
+        me: "local",
+        run_id: "private-cap",
+        now: chrono::DateTime::UNIX_EPOCH,
+        accounts: &[],
+        fallback: &[],
+        account_dirs: &[],
+        scrub: &str::to_string,
+        paths: &paths,
+        generation,
+    };
+    let counts = review(&ctx, &mut saved, &project, &[], generation, 0, &Long)
+        .await
+        .unwrap();
+    assert_eq!(counts.unwrap().new, 1);
+    let first = cursor(&project, "notes/n00");
+    assert!(saved.cursors.contains_key(&first) && saved.swept.contains_key(&first));
+    // Só o achado descartado pelo teto cita a n32: ela continua pendente.
+    let dropped = cursor(&project, "notes/n32");
+    assert!(!saved.cursors.contains_key(&dropped) && !saved.swept.contains_key(&dropped));
+    assert!(inputs(&store, &saved, &project).unwrap().pending.contains("notes/n32"));
 }
 
 #[tokio::test]
@@ -326,7 +395,7 @@ async fn memory_replication_preserves_the_review_without_feeding_it_back_into_dr
     assert_eq!(candidates.notes.len(), 1);
     assert_eq!(candidates.notes[0].id, "origin");
     assert!(candidates.pending.is_empty());
-    assert!(select(candidates).0.is_empty());
+    assert!(select(&destination, candidates, None).unwrap().sources.is_empty());
 
     let edited = Store::new(&root.path().join("outro"));
     replica::apply(&edited, &channel, copy).unwrap();
@@ -337,8 +406,8 @@ async fn memory_replication_preserves_the_review_without_feeding_it_back_into_dr
             ..draft
         })
         .unwrap();
-    let (sources, _) = select(inputs(&edited, &foreign, notebook).unwrap());
-    assert_eq!(sources["origin"].body, "Prazo alterado");
+    let picked = select(&edited, inputs(&edited, &foreign, notebook).unwrap(), None).unwrap();
+    assert_eq!(picked.sources["origin"].body, "Prazo alterado");
 
     let (status, result) = call(
         &app,
@@ -351,9 +420,9 @@ async fn memory_replication_preserves_the_review_without_feeding_it_back_into_dr
     assert_eq!(result["results"][0]["ok"], true);
     let undo = replica::batch(&origin, &end, 180 * 1024).unwrap();
     replica::apply(&destination, &channel, undo).unwrap();
-    let (sources, pending) = select(inputs(&destination, &foreign, notebook).unwrap());
-    assert_eq!(sources.len(), 1);
-    assert!(pending.contains("origin"));
+    let picked = select(&destination, inputs(&destination, &foreign, notebook).unwrap(), None).unwrap();
+    assert_eq!(picked.sources.len(), 1);
+    assert!(picked.pending.contains("origin"));
 }
 
 #[test]
@@ -681,6 +750,7 @@ fn dream_private_promotion_reuses_only_a_dream_revision_the_model_read() {
         updated_at: note.updated_at.to_rfc3339(),
         links: note.links.clone(),
         backlinks: note.backlinks.clone(),
+        truncated: false,
     };
     let promote = [ConsolidationAction::Promote {
         source_id: "inbox/ideia".into(),
@@ -1003,6 +1073,7 @@ fn dream_private_undo_resumes_after_restoring_an_intermediate_revision() {
         cursors_before: Default::default(),
         last_dream_before: None,
         deferred_before: Default::default(),
+        swept: Vec::new(),
     };
     let mut saved = State::default();
     saved.projects.entry(project.clone()).or_default().last_run_id = Some(run_id.into());
@@ -1230,6 +1301,7 @@ async fn dream_private_undoes_a_run_that_wrote_only_in_a_layer() {
         cursors_before: BTreeMap::new(),
         last_dream_before: None,
         deferred_before: BTreeMap::new(),
+        swept: Vec::new(),
     };
     let mut saved = State::default();
     saved.projects.entry(project).or_default().last_run_id = Some("r1".into());
@@ -1343,6 +1415,7 @@ fn dream_private_promotion_in_the_knowledge_layer_stays_in_the_source_topic() {
         updated_at: entry.updated_at.to_rfc3339(),
         links: Vec::new(),
         backlinks: Vec::new(),
+        truncated: false,
     };
     let sources = BTreeMap::from([(entry.id.clone(), source)]);
     let mut live = BTreeMap::from([(entry.id.clone(), entry)]);
@@ -1551,4 +1624,191 @@ fn dream_private_layers_follow_projects_that_dream_by_the_new_projects_choice() 
     frozen.projects.insert(paused, hangar_dream::state::ProjectState { enabled: true, ..Default::default() });
     assert!(!dreaming(&frozen, &off, &layer, std::slice::from_ref(&layer)));
     assert_eq!(unsaved(&on, &project).mode, hangar_dream::state::Mode::Account);
+}
+
+#[test]
+fn dream_private_selection_pulls_the_old_lookalike_of_a_pending_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let save = |id: &str, title: &str| {
+        store
+            .save(Draft {
+                id: Some(id.into()),
+                title: title.into(),
+                body: format!("{title}."),
+                kind: Kind::Decision,
+                ..Draft::default()
+            })
+            .unwrap()
+    };
+    let old = save("decisions/index-lock-antigo", "Index lock do git: avisar e não apagar");
+    let other = save("decisions/outro-assunto", "Cor do botão de enviar");
+    let new = save("decisions/index-lock-novo", "Index lock do git avisa em vez de apagar");
+    let mut state = State::default();
+    for note in [&old, &other] {
+        state.cursors.insert(cursor("p", &note.id), note.revision as usize);
+    }
+    // A faxina já passou das duas antigas: só a busca pela pendente traz a parecida.
+    let picked = select(&store, inputs(&store, &state, "p").unwrap(), Some("zzz")).unwrap();
+    assert!(picked.sources.contains_key(&new.id));
+    assert!(picked.sources.contains_key(&old.id));
+    assert!(!picked.sources.contains_key(&other.id));
+    assert_eq!(picked.pending, BTreeSet::from([new.id.clone()]));
+    assert_eq!(picked.sweep, None);
+}
+
+#[test]
+fn dream_private_sweep_covers_the_old_collection_over_consecutive_rounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let mut state = State::default();
+    let mut old = BTreeSet::new();
+    for n in 0..40 {
+        let note = store
+            .save(Draft {
+                id: Some(format!("notes/antiga-{n:02}")),
+                title: format!("Assunto antigo {n}"),
+                body: "x".repeat(20 * 1024),
+                kind: Kind::Note,
+                ..Draft::default()
+            })
+            .unwrap();
+        state.cursors.insert(cursor("p", &note.id), note.revision as usize);
+        old.insert(note.id);
+    }
+    store
+        .save(Draft {
+            id: Some("decisions/regra-nova".into()),
+            title: "Regra nova de deploy".into(),
+            body: "Deploy só com pedido.".into(),
+            kind: Kind::Decision,
+            ..Draft::default()
+        })
+        .unwrap();
+    let mut seen = BTreeSet::new();
+    let mut sweep: Option<String> = None;
+    let mut rounds = 0;
+    loop {
+        rounds += 1;
+        assert!(rounds <= 20, "a faxina não terminou");
+        let picked = select(&store, inputs(&store, &state, "p").unwrap(), sweep.as_deref()).unwrap();
+        assert!(picked.sources.contains_key("decisions/regra-nova"));
+        assert!(picked.sources.values().map(weight).sum::<usize>() <= INPUT_BYTES);
+        seen.extend(picked.sources.into_keys());
+        sweep = picked.sweep;
+        if sweep.is_none() {
+            break;
+        }
+    }
+    // Uma rodada só não cabia o acervo: a passada levou várias e alcançou todas as antigas.
+    assert!(rounds > 1);
+    assert!(old.is_subset(&seen));
+
+    // A passada seguinte pula as antigas que não mudaram desde que foram varridas.
+    for id in &old {
+        let note = store.get(id).unwrap();
+        state.swept.insert(cursor("p", id), note.revision as usize);
+    }
+    let changed = store.get("notes/antiga-07").unwrap();
+    store
+        .save(Draft {
+            id: Some(changed.id.clone()),
+            expected_revision: changed.revision,
+            title: changed.title.clone(),
+            body: "y".repeat(20 * 1024),
+            kind: Kind::Note,
+            ..Draft::default()
+        })
+        .unwrap();
+    let picked = select(&store, inputs(&store, &state, "p").unwrap(), None).unwrap();
+    assert!(picked.sources.contains_key("notes/antiga-07"));
+    assert_eq!(picked.sweep, None);
+    // Além da pendente, da alterada e das parecidas delas, nenhuma antiga volta a ser paga.
+    assert!(picked.sources.len() <= 2 + 2 * NEIGHBORS);
+}
+
+#[test]
+fn dream_private_pending_session_summary_enters_whole_or_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let summary = |id: &str, bytes: usize| {
+        store
+            .save(Draft {
+                id: Some(id.into()),
+                title: "Resumo da sessão".into(),
+                body: "r".repeat(bytes),
+                kind: Kind::Summary,
+                ..Draft::default()
+            })
+            .unwrap()
+    };
+    let long = summary("sessions/longo", 30 * 1024);
+    let picked = select(&store, inputs(&store, &State::default(), "p").unwrap(), None).unwrap();
+    let read = &picked.sources[&long.id];
+    assert_eq!((read.body.len(), read.truncated), (long.body.len(), false));
+    assert!(picked.pending.contains(&long.id));
+    // Os que não cabem na rodada ficam pendentes para a próxima, sem cursor.
+    for n in 0..5 {
+        summary(&format!("sessions/outro-{n}"), 30 * 1024);
+    }
+    let picked = select(&store, inputs(&store, &State::default(), "p").unwrap(), None).unwrap();
+    assert!(picked.sources.values().map(weight).sum::<usize>() <= INPUT_BYTES - SWEEP_BYTES);
+    assert!(picked.pending.len() < 6);
+    assert!(picked.pending.iter().all(|id| picked.sources[id].body.len() == 30 * 1024));
+}
+
+#[test]
+fn dream_private_retire_supersedes_with_the_reason_skips_pinned_and_is_undoable() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let note = |id: &str, pinned: bool| {
+        store
+            .save(Draft {
+                id: Some(id.into()),
+                title: "PR #1120 mesclado".into(),
+                body: "Mesclado na main.".into(),
+                kind: Kind::Note,
+                pinned,
+                ..Draft::default()
+            })
+            .unwrap()
+    };
+    let mut live: BTreeMap<String, Note> = [note("notes/andamento", false), note("notes/fixada", true)]
+        .into_iter()
+        .map(|n| (n.id.clone(), n))
+        .collect();
+    let mut change = super::super::place("local", "p", None, BTreeMap::new());
+    let mut counts = NoteCounts::default();
+    let retire = |id: &str| ConsolidationAction::Retire {
+        id: id.into(),
+        reason: "Andamento encerrado".into(),
+    };
+    apply_actions(
+        &store,
+        &[retire("notes/andamento"), retire("notes/fixada")],
+        &BTreeMap::new(),
+        "Sonho aposentar",
+        &mut live,
+        &mut change,
+        &mut layers_at(store.path()),
+        &mut counts,
+        &mut BTreeMap::new(),
+    )
+    .unwrap();
+    let retired = store.get("notes/andamento").unwrap();
+    assert_eq!(retired.validity, Validity::Superseded);
+    assert!(retired.body.ends_with("Aposentada pelo Sonho: Andamento encerrado"));
+    assert_eq!(counts.changed, 1);
+    // A fixada nunca é aposentada, nem que o modelo insista.
+    let pinned = store.get("notes/fixada").unwrap();
+    assert_eq!((pinned.revision, pinned.validity), (1, Validity::Current));
+    assert!(!change.after.contains_key("notes/fixada"));
+    // O Desfazer da rodada devolve a nota como estava.
+    let (restore, delete) = undo_plan(&store, &change, "Sonho aposentar").unwrap();
+    assert!(delete.is_empty());
+    let [(id, expected, before)] = &restore[..] else {
+        panic!("uma restauração");
+    };
+    assert_eq!((id.as_str(), *expected), ("notes/andamento", 2));
+    assert_eq!((before.validity, before.body.as_str()), (Validity::Current, "Mesclado na main."));
 }

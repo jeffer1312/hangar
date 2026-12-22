@@ -28,7 +28,12 @@ const servers = vi.hoisted(() => ({ servers: [
   { id: 'a', label: 'a', baseUrl: 'http://10.0.0.1:8765', token: 'token-a' },
   { id: 'b', label: 'b', baseUrl: 'http://10.0.0.2:8765', token: 'token-b' },
 ] }));
-vi.mock('../stores/servers', () => ({ useServers: { getState: () => servers } }));
+vi.mock('../stores/servers', () => ({
+  useServers: Object.assign(
+    (select: (s: typeof servers) => unknown) => select(servers),
+    { getState: () => servers },
+  ),
+}));
 const appearance = vi.hoisted(() => ({ ferramentas: undefined as string | undefined }));
 vi.mock('../stores/aparencia', () => ({ useAparencia: (select: (s: unknown) => unknown) => select({ pensamentoTools: 'busca', ferramentas: appearance.ferramentas }) }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));

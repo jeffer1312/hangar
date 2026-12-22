@@ -13,11 +13,12 @@ mod owner;
 mod tests;
 
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use hangar_api::assistant::{CallVoice, PendingKind, Settings};
-use hangar_assistant::{JournalKind, JournalRecord, JournalStatus, PENDING_QUOTE_MAX, Track, stamp};
-use hangar_zap::{CallEnd, CallLine, CallMode, CallStart, Speaker, TranscriptLine, VoiceEngine, ZapClient};
+use hangar_assistant::{Error, JournalKind, JournalRecord, JournalStatus, PENDING_QUOTE_MAX, Track, stamp};
+use hangar_zap::{CallEnd, CallLine, CallMode, CallStart, Contact, LiveCall, LiveVoice, Speaker, TranscriptLine, VoiceEngine, ZapClient, ZapManager};
 use tokio::sync::watch;
 
 use super::zap::OwnerNotice;
@@ -37,6 +38,8 @@ const NOTICE_EXCERPT: usize = 300;
 const MESSAGE_FALLBACK: &str = "O Assistente não conseguiu atender a ligação agora. Mande o recado por mensagem aqui que ele chega.";
 /// A marca do recado que passou do teto da pendência: o resto fica na transcrição.
 const QUOTE_CUT: &str = "\n[\u{2026} o recado continua na transcrição da ligação]";
+/// Prazo da busca do nome de quem está na ligação: até ele chegar, a tela mostra o número.
+const NAME_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// O motor de voz da ponte do zap. Uma ligação por vez: a seguinte espera a anterior fechar o motor dela.
 pub(crate) struct AssistantVoice {
@@ -45,38 +48,43 @@ pub(crate) struct AssistantVoice {
     notice: Arc<dyn OwnerNotice>,
     /// Presa da abertura ao fim de cada ligação, o motor fechado inclusive.
     turn: Arc<tokio::sync::Mutex<()>>,
-    current: Mutex<Option<(String, watch::Sender<Option<CallEnd>>)>>,
+    current: Arc<Mutex<Option<Current>>>,
+}
+
+/// A ligação em curso, do `started` ao `ended` da ponte.
+struct Current {
+    id: String,
+    end: watch::Sender<Option<CallEnd>>,
+    /// A ligação na tela, do anúncio ao `ended`: depois de a voz parar, o desligar ainda toca a fala que sobrou.
+    _on_air: Option<OnAir>,
 }
 
 impl AssistantVoice {
     /// O motor das ligações do zap de `client`. Fraco no estado: a ponte não prende o servidor.
     pub(crate) fn new(st: &Arc<AppState>, client: ZapClient, notice: Arc<dyn OwnerNotice>) -> Self {
-        Self { st: Arc::downgrade(st), client, notice, turn: Arc::default(), current: Mutex::new(None) }
+        Self { st: Arc::downgrade(st), client, notice, turn: Arc::default(), current: Arc::default() }
     }
 }
 
 impl VoiceEngine for AssistantVoice {
     fn started(&self, call: CallStart, line: CallLine) {
         let (end_tx, end) = watch::channel(None);
-        if let Some((previous, sender)) = lock(&self.current).replace((call.id.clone(), end_tx)) {
-            tracing::warn!(code = "assistant_call_replaced", %previous, call = %call.id, "ligação nova sem o fim da anterior");
-            sender.send_replace(Some(CallEnd::Dropped));
+        let previous = lock(&self.current).replace(Current { id: call.id.clone(), end: end_tx, _on_air: None });
+        // Soltar a anterior tira da tela o anúncio dela.
+        if let Some(previous) = previous {
+            tracing::warn!(code = "assistant_call_replaced", previous = %previous.id, call = %call.id, "ligação nova sem o fim da anterior");
+            previous.end.send_replace(Some(CallEnd::Dropped));
         }
         let job = Job { st: self.st.clone(), client: self.client.clone(), notice: self.notice.clone() };
-        let turn = self.turn.clone();
         // A ponte não lê nem fala enquanto o `started` não volta: o motor abre numa tarefa à parte.
-        tokio::spawn(async move {
-            let _turn = turn.lock_owned().await;
-            job.run(call, line, end).await;
-        });
+        tokio::spawn(job.run(call, line, end, self.turn.clone(), self.current.clone()));
     }
 
     fn ended(&self, id: &str, end: CallEnd) {
-        let mut current = lock(&self.current);
-        if current.as_ref().is_some_and(|(current, _)| current == id)
-            && let Some((_, sender)) = current.take()
-        {
-            sender.send_replace(Some(end));
+        let finished = lock(&self.current).take_if(|current| current.id == id);
+        // Soltar a ligação tira o anúncio da tela, depois do fim mandado ao trabalho dela.
+        if let Some(current) = finished {
+            current.end.send_replace(Some(end));
         }
     }
 }
@@ -89,17 +97,37 @@ struct Job {
 }
 
 impl Job {
-    async fn run(self, call: CallStart, line: CallLine, mut end: EndSignal) {
+    /// A ligação inteira. O anúncio sai antes da vez do motor: a ligação que espera a anterior salvar a transcrição já
+    /// aparece na tela e se desliga dela. O motor só abre na vez.
+    async fn run(self, call: CallStart, line: CallLine, end: EndSignal, turn: Arc<tokio::sync::Mutex<()>>, current: Arc<Mutex<Option<Current>>>) {
+        let started = Utc::now();
+        let settings = {
+            let Some(st) = self.st.upgrade() else {
+                line.speech.hang_up();
+                return;
+            };
+            let settings = with_store(&st, |store| store.settings()).await;
+            if let Ok(settings) = &settings {
+                announce(&st, &self.client, &current, &call, voice_for(call.mode, settings), started);
+            }
+            settings
+        };
+        drop(current);
+        let _turn = turn.lock_owned().await;
+        self.serve(call, line, end, started, settings).await;
+    }
+
+    /// A vez do motor: a ligação nos números da semana, a voz e o fim, que grava a transcrição.
+    async fn serve(self, call: CallStart, line: CallLine, mut end: EndSignal, started: DateTime<Utc>, settings: Result<Settings, Error>) {
         let Some(st) = self.st.upgrade() else {
             line.speech.hang_up();
             return;
         };
-        let started = Utc::now();
         let id = call.id.clone();
         if let Err(error) = with_store(&st, move |store| store.count_zap_call(&id, started)).await {
             tracing::warn!(code = error.code, detail = ?error.detail, call = %call.id, "ligação do agente fora dos números da semana");
         }
-        let settings = match with_store(&st, |store| store.settings()).await {
+        let settings = match settings {
             Ok(settings) => settings,
             Err(error) => {
                 tracing::warn!(code = error.code, detail = ?error.detail, call = %call.id, "configuração do Assistente ilegível; ligação desligada");
@@ -123,6 +151,60 @@ impl Job {
         prepared.close(&st);
         finish(&st, &self.client, &*self.notice, &call, prepared.round_id(), talk, started).await;
     }
+}
+
+/// Anuncia `call` se ela ainda é a ligação em curso: a que o `ended` já levou não volta à tela.
+fn announce(st: &Arc<AppState>, client: &ZapClient, current: &Mutex<Option<Current>>, call: &CallStart, voice: CallVoice, started: DateTime<Utc>) {
+    if let Some(current) = lock(current).as_mut().filter(|current| current.id == call.id) {
+        current._on_air = Some(OnAir::announce(st, client, call, voice, started));
+    }
+}
+
+/// A ligação na tela do número de agente (`call` do `GET /api/zap`); soltar a tira.
+struct OnAir {
+    zap: Arc<ZapManager>,
+    id: String,
+}
+
+impl OnAir {
+    /// Anuncia a ligação com a voz que atende e busca na agenda do zap o nome de quem está do outro lado.
+    fn announce(st: &Arc<AppState>, client: &ZapClient, call: &CallStart, voice: CallVoice, started: DateTime<Utc>) -> Self {
+        let zap = crate::zap_update::manager(st);
+        let voice = match voice {
+            CallVoice::Gemini => LiveVoice::Gemini,
+            CallVoice::Codex => LiveVoice::Codex,
+        };
+        zap.call_started(LiveCall { id: call.id.clone(), contact: call.with.clone(), name: String::new(), started_at: started, voice, mode: call.mode });
+        let on_air = Self { zap: Arc::clone(&zap), id: call.id.clone() };
+        let (lookup, id, with) = (client.clone().with_timeout(NAME_TIMEOUT), call.id.clone(), call.with.clone());
+        tokio::spawn(async move {
+            match lookup.contacts(number(&with)).await {
+                Ok(contacts) => {
+                    if let Some(name) = contact_name(&contacts, &with) {
+                        zap.call_named(&id, name);
+                    }
+                }
+                Err(error) => tracing::debug!(call = %id, %error, "nome de quem está na ligação sem a agenda do zap; a tela mostra o número"),
+            }
+        });
+        on_air
+    }
+}
+
+impl Drop for OnAir {
+    fn drop(&mut self) {
+        self.zap.call_ended(&self.id);
+    }
+}
+
+/// O nome de `jid` na busca da agenda do zap; o `@lid` com número vale pela conversa do telefone.
+fn contact_name(contacts: &[Contact], jid: &str) -> Option<String> {
+    contacts
+        .iter()
+        .filter(|contact| contact.jid == jid || contact.chat().is_some_and(|(chat, _)| chat == jid))
+        .map(|contact| contact.name.trim())
+        .find(|name| !name.is_empty())
+        .map(str::to_owned)
 }
 
 /// A voz da ligação. A escolha do dono vale só com ele: o app-server do Codex carrega as instruções globais da conta

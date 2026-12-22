@@ -2,6 +2,14 @@
 
 Use quando a pessoa precisa repetir os passos. Para apresentar o que o Hangar faz, siga a [direção de divulgação](direction.md).
 
+## Critério de entrega
+
+Refaça a tarefa seguindo o vídeo na interface da versão demonstrada. Confira se dá para localizar a entrada, reconhecer cada controle antes do clique e saber se deu certo. Se a pessoa já estiver com a função ativa, mostre qual indicação permite pular a ativação.
+
+Por exemplo, para configurar o Assistente, acompanhe a chave até aparecer “Ligado”. Mostre onde escolher a máquina, os apps e o horário. Termine com “Rodar agora” e “Abrir conversa”. Uma checagem sem novidades também é um resultado válido. Identifique os dados de demonstração e não apresente um resumo anterior como resultado garantido da rodada manual.
+
+Se usar uma referência de animação, aproveite o movimento que ajuda a achar o controle. Preserve a ordem dos passos e deixe o resultado legível antes de mover a câmera. Em telas de autorização, mostre como voltar ao app e confirmar a conexão, sem gravar credenciais.
+
 ## Referência de movimento
 
 Veja a [amostra aprovada de 12 segundos](tutorial.webm). Ela mostra um trecho da instalação com a janela real em tema escuro. Use-a para acertar o movimento. Confira os rótulos na versão que vai demonstrar.

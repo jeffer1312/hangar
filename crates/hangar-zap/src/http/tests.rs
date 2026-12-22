@@ -20,6 +20,8 @@ struct Scene {
     seen: Arc<Mutex<Vec<(String, Value)>>>,
     /// A resposta do zap ao `POST /api/desconectar`.
     logout: Arc<Mutex<(u16, Value)>>,
+    /// A resposta do zap ao `POST /chamadas/desligar`.
+    hangup: Arc<Mutex<(u16, Value)>>,
     _server: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -41,7 +43,7 @@ impl Scene {
             Box::pin(async move { here })
         });
         Self { _home: home, zap: ZapManager::with_context(ctx, assistant_here), here, seen: Arc::default(),
-            logout: Arc::new(Mutex::new((200, json!({"ok": true})))), _server: None }
+            logout: Arc::new(Mutex::new((200, json!({"ok": true})))), hangup: Arc::new(Mutex::new((200, json!({"ok": true})))), _server: None }
     }
 
     fn linux() -> Self {
@@ -67,8 +69,8 @@ impl Scene {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("conta.toml"), "tipo = \"agente\"\n").unwrap();
         let listener = tokio::net::UnixListener::bind(dir.join("zap.sock")).unwrap();
-        let (seen, logout) = (self.seen.clone(), self.logout.clone());
-        let app = Router::new().fallback(move |request: Request| fake_zap(request, seen.clone(), logout.clone()));
+        let (seen, logout, hangup) = (self.seen.clone(), self.logout.clone(), self.hangup.clone());
+        let app = Router::new().fallback(move |request: Request| fake_zap(request, seen.clone(), logout.clone(), hangup.clone()));
         self._server = Some(tokio::spawn(async move { axum::serve(listener, app).await.unwrap() }));
     }
 
@@ -100,7 +102,8 @@ impl Scene {
 
 /// As respostas do `zap serve` de uma conta de agente sem sessão, com o QR da vez (formatos do `zap-api`).
 #[cfg(unix)]
-async fn fake_zap(request: Request, seen: Arc<Mutex<Vec<(String, Value)>>>, logout: Arc<Mutex<(u16, Value)>>) -> Response {
+async fn fake_zap(request: Request, seen: Arc<Mutex<Vec<(String, Value)>>>, logout: Arc<Mutex<(u16, Value)>>,
+    hangup: Arc<Mutex<(u16, Value)>>) -> Response {
     let (method, path) = (request.method().to_string(), request.uri().path().to_owned());
     let query = request.uri().query().unwrap_or_default().to_owned();
     let raw = axum::body::to_bytes(request.into_body(), 1 << 20).await.unwrap();
@@ -116,6 +119,7 @@ async fn fake_zap(request: Request, seen: Arc<Mutex<Vec<(String, Value)>>>, logo
         ("POST", "/conta") if body["dono"] == "x" => (400, json!({"erro": "dono inválido: x"})),
         ("POST", "/conta") => (200, body),
         ("POST", "/api/desconectar") => logout.lock().unwrap().clone(),
+        ("POST", "/chamadas/desligar") => hangup.lock().unwrap().clone(),
         ("GET", "/contatos") => (200, contacts(&query)),
         _ => (404, json!({"erro": "rota desconhecida"})),
     };
@@ -417,4 +421,46 @@ async fn disconnecting_logs_out_and_passes_on_the_refusal_and_the_unconfirmed_lo
     assert_eq!((&reply["ok"], &reply["confirmed"]), (&json!(true), &json!(false)));
     assert_eq!(reply["warning"], "a sessão daqui saiu; confira no celular se o aparelho saiu da lista");
     assert_eq!(logouts(), 3);
+}
+
+/// A ligação que o motor anunciou aparece no estado, com o nome achado depois, até o fim dela; o fim de outra ligação não
+/// a tira. Desligar vai ao zap só com ela no ar e com o id dela; outra no lugar, ou a que acabou no caminho (409 do zap), é a
+/// mesma recusa de sem ligação.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_live_call_shows_in_the_state_and_hangs_up_in_the_zap() {
+    let mut s = Scene::linux();
+    s.install();
+    s.serve_agent().await;
+    let (_, state) = s.call(Method::GET, "/api/zap", true, None).await;
+    assert_eq!(state["call"], Value::Null, "sem ligação, {state}");
+    let hangups = || s.seen.lock().unwrap().iter().filter(|(call, _)| call == "POST /chamadas/desligar").count();
+    let (status, reply) = s.call(Method::POST, "/api/zap/call/hangup", true, Some(r#"{"id":"C1"}"#)).await;
+    assert_eq!((status, code(&reply)), (409, "zap_no_call"));
+    assert_eq!(hangups(), 0, "sem ligação, nada vai ao zap");
+
+    let started_at = DateTime::parse_from_rfc3339("2026-12-21T14:03:00Z").unwrap().with_timezone(&Utc);
+    s.zap.call_started(LiveCall { id: "C1".into(), contact: "5511999990011@s.whatsapp.net".into(), name: String::new(), started_at,
+        voice: LiveVoice::Gemini, mode: CallMode::Message });
+    s.zap.call_named("C0", "Outra Pessoa".into());
+    s.zap.call_named("C1", "Ana Fictícia".into());
+    let (_, state) = s.call(Method::GET, "/api/zap", true, None).await;
+    assert_eq!(state["call"], json!({"id": "C1", "contact": "5511999990011@s.whatsapp.net", "name": "Ana Fictícia",
+        "started_at": "2026-12-21T14:03:00Z", "voice": "gemini", "mode": "message"}));
+
+    let (status, reply) = s.call(Method::POST, "/api/zap/call/hangup", true, Some(r#"{"id":"C0"}"#)).await;
+    assert_eq!((status, code(&reply)), (409, "zap_no_call"), "a tela mostrava outra ligação");
+    assert_eq!(hangups(), 0, "a ligação que ninguém pediu para desligar fica");
+    let (status, reply) = s.call(Method::POST, "/api/zap/call/hangup", true, Some(r#"{"id":"C1"}"#)).await;
+    assert_eq!((status, &reply), (200, &json!({"ok": true})));
+    assert_eq!(hangups(), 1);
+    *s.hangup.lock().unwrap() = (409, json!({"erro": "nenhuma chamada em andamento"}));
+    let (status, reply) = s.call(Method::POST, "/api/zap/call/hangup", true, Some(r#"{"id":"C1"}"#)).await;
+    assert_eq!((status, code(&reply)), (409, "zap_no_call"), "a ligação que acabou no caminho");
+
+    s.zap.call_ended("C0");
+    assert!(s.zap.live_call().is_some(), "o fim de outra ligação não tira esta");
+    s.zap.call_ended("C1");
+    let (_, state) = s.call(Method::GET, "/api/zap", true, None).await;
+    assert_eq!(state["call"], Value::Null, "a ligação que acabou some");
 }

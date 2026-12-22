@@ -3938,12 +3938,17 @@ impl Hangar {
         let missing = |key: &str| format!("erro: a sessao {key} nao tem navegador aberto");
         let (key, verb, args, tab, secret, deadline, reply) = match request {
             Request::Command { key, verb, args, tab, secret, deadline, reply } => (key, verb, args, tab, secret, deadline, reply),
-            Request::Cdp { key, method, params, reply } => {
+            Request::Cdp { key, method, params, mut reply } => {
                 // O pedido de screencast do celular fica guardado: a aba que entrar na tela o repete.
                 if let Some(b) = self.side.browsers.get(&key) { b.read(cx).remember_screencast(&method, &params); }
                 let Some(cdp) = self.side.browsers.get(&key).and_then(|b| b.read(cx).relay_cdp()) else { let _ = reply.send(Err(missing(&key))); return };
                 let call = cdp.call(&method, params);
-                return cx.spawn(async move |_, _| { let _ = reply.send(call.await); }).detach();
+                return cx.spawn(async move |_, _| {
+                    use futures::future::{Either, select};
+                    // Quem pediu desistiu: a espera acaba junto, senão o print seguiria sendo reenviado para ninguém.
+                    let answer = match select(std::pin::pin!(call), reply.cancellation()).await { Either::Left((r, _)) => r, Either::Right(_) => return };
+                    let _ = reply.send(answer);
+                }).detach();
             }
             Request::Watch { key, viewer, reply } => {
                 match self.side.browsers.get(&key).cloned() {

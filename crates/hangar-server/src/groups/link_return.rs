@@ -1187,7 +1187,7 @@ const SCAN_REACH: u64 = 8;
 /// Com Beta ligado numa coordenadora aninhada (avô → pai → neta), retornos `[de: ...] [filha]` das netas
 /// são pulados ao procurar o pedido que originou o trabalho para o avô.
 fn asked_by_parent(turn: &Turn, parent: &str, server: &str, first_counts: bool, beta: bool) -> bool {
-    let mut users = turn.events.iter().filter(|e| {
+    let mut users = turn.events.iter().enumerate().filter(|(_, e)| {
         if !user_request(e) {
             return false;
         }
@@ -1199,14 +1199,38 @@ fn asked_by_parent(turn: &Turn, parent: &str, server: &str, first_counts: bool, 
         }
         true
     });
-    let Some(last) = users.next_back() else { return false };
+    let Some((last_idx, last)) = users.next_back() else { return false };
     let text = last.text.as_deref().unwrap_or_default().trim_start();
     let from_parent = text.starts_with(&format!("[de: {parent}]"))
         || (!server.is_empty() && text.starts_with(&format!("[de: {server}::{parent}]")))
         // A primeira mensagem da filha, mesmo quando a conversa é longa demais para ser lida inteira.
         || text.starts_with(&hangar_delegation::guidance::child_prefix(parent))
         || text.starts_with(&hangar_delegation::guidance::child_prefix_for(parent, true));
-    from_parent || (first_counts && turn.whole && users.next().is_none())
+    let authorized = from_parent || (first_counts && turn.whole && users.next().is_none());
+    if !authorized {
+        return false;
+    }
+    // Na coordenação aninhada, um recado ou retorno de neta que chega depois que o pedido do pai
+    // já teve resposta final real (não narração pré-ferramenta, não `api_error`, não `[coord-*]`)
+    // não reabre aquele pedido nem pode devolver resposta nova ao pai.
+    if beta {
+        for (offset, ev) in turn.events[last_idx + 1..].iter().enumerate() {
+            if ev.kind == ChatKind::UserMsg
+                && ev.text.as_deref().is_some_and(hangar_delegation::coord_marker::is_child_peer_message)
+            {
+                let child_idx = last_idx + 1 + offset;
+                if let Some((prev_answer, _)) = final_answer(&turn.events[last_idx..child_idx])
+                    && !api_error(prev_answer)
+                    && !hangar_delegation::coord_marker::is_coord_only_reply(
+                        prev_answer.text.as_deref().unwrap_or_default(),
+                    )
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// Por que a resposta não volta.
@@ -1240,7 +1264,7 @@ fn decide<'a>(c: &Check, turn: &'a Turn) -> Result<(&'a str, String), Refusal> {
     };
     if c.continues && api_error(answer) { return Err(Refusal::ApiError); }
     if c.coordination_beta
-        && hangar_delegation::coord_marker::is_internal_reply(answer.text.as_deref().unwrap_or_default())
+        && hangar_delegation::coord_marker::is_coord_only_reply(answer.text.as_deref().unwrap_or_default())
     {
         return Err(Refusal::InternalTurn);
     }
@@ -1610,7 +1634,7 @@ async fn deliver(st: &AppState, parent: &str, reply: &Reply) -> Sent {
         return if status.is_success() { Sent::Yes } else { Sent::No(status, answer) };
     };
     let path = format!("/api/sessions/{}/input", super::exit::segment(name));
-    let peers = st.peers.with_message_source(message.wire_source());
+    let peers = st.peers.with_message_source(message.wire_source()).with_child_return();
     remote_sent(peers.call_unsent(server, reqwest::Method::POST, &path, Some(&reply.remote_input())).await)
 }
 
@@ -2849,5 +2873,29 @@ mod tests {
             ev(ChatKind::AssistantMsg, "Conferido em src/a.rs:10"),
         ], false);
         assert!(decide(&beta_check, &verified_done).is_ok());
+
+        // Narração pré-ferramenta seguida de ferramenta antes do retorno da neta NÃO bloqueia a entrega ao avô.
+        let nested_with_pretool_narration = turn(vec![
+            ev(ChatKind::UserMsg, &hangar_delegation::guidance::with_child_prefix_for("pai", "faz X", true)),
+            ev(ChatKind::AssistantMsg, "Vou abrir a neta para conferir."),
+            ev(ChatKind::ToolUse, "new_session"),
+            ev(ChatKind::ToolResult, "ok"),
+            ev(ChatKind::AssistantMsg, "[coord-interno] aguardando neta"),
+            ev(ChatKind::UserMsg, "[de: neta] [filha] Alterado em src/a.rs:10"),
+            ev(ChatKind::AssistantMsg, "Conferido em src/a.rs:10, tudo pronto."),
+        ], true);
+        assert_eq!(
+            decide(&beta_check, &nested_with_pretool_narration).map(|(a, _)| a),
+            Ok("Conferido em src/a.rs:10, tudo pronto.")
+        );
+
+        // Depois de o pedido do pai já ter recebido resposta final, um recado posterior de neta não devolve nova resposta ao pai.
+        let post_completion_grandchild = turn(vec![
+            ev(ChatKind::UserMsg, &hangar_delegation::guidance::with_child_prefix_for("pai", "faz X", true)),
+            ev(ChatKind::AssistantMsg, "Conferido em src/a.rs:10, tudo pronto."),
+            ev(ChatKind::UserMsg, "[de: neta] [filha-recado] lembrei de um detalhe"),
+            ev(ChatKind::AssistantMsg, "Entendido, vou anotar aqui."),
+        ], true);
+        assert_eq!(decide(&beta_check, &post_completion_grandchild), Err(Refusal::NotAsked));
     }
 }

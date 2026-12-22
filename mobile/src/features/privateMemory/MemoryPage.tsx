@@ -72,7 +72,14 @@ export function MemoryPage() {
             <MemoryHero config={config} machines={d.servers.length} nextDream={d.config?.enabled ? dreamNextText(d.config.hour) : ''}
               dreaming={dreaming} canDream={!!d.dreamer && !d.busy} busy={page.busy} onRetry={() => void page.load()}
               onToggle={(enabled) => void page.change({ enabled })} onHow={showHow}
-              onDream={() => { const dreamer = d.dreamer; if (dreamer) void d.act(() => startDream(dreamer)); }} />
+              onDream={() => {
+                const dreamer = d.dreamer;
+                if (!dreamer) return;
+                // Com todos desligados, a rodada acabaria na hora sem ler nada; só o arquivo global de preferências ainda rende uma.
+                const preferences = !d.status?.private_memory && d.config?.user_memory;
+                if (d.status?.projects.length && !d.status.projects.some((x) => x.enabled) && !preferences) { toast.erro(m.mobile_memory_dream_needs_project()); return; }
+                void d.act(() => startDream(dreamer));
+              }} />
             <MemoryHow open={!howHidden} onHide={() => { setHidden(true); toast.passive(m.mobile_memory_how_hidden()); }} onLayout={(y) => { howY.current = y; }} />
           </Reveal></View>
           <Reveal delay={80}><MemoryStatsBlock stats={page.stats} onRetry={page.reloadData} /></Reveal>

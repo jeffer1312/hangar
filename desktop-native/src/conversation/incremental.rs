@@ -32,6 +32,8 @@ pub struct Incremental {
     agent_states: HashMap<String, (bool, Option<f64>)>,
     agent_states_required: bool,
     agents_dirty: bool,
+    known_children: HashSet<String>,
+    children_dirty: bool,
     /// Um evento comum fecha a sequência estrutural anterior, mesmo que sua linha seja deduplicada.
     frontier: usize,
     segments: Vec<usize>,
@@ -64,17 +66,28 @@ impl Incremental {
         }
     }
 
+    pub fn known_children(&self) -> &HashSet<String> { &self.known_children }
+
+    pub fn set_known_children(&mut self, children: HashSet<String>) {
+        if self.known_children != children {
+            self.known_children = children;
+            self.children_dirty = true;
+        }
+    }
+
     pub fn cursor(&self) -> usize { self.cursor }
 
     pub fn update(&mut self, events: &[ChatEvent], stable: usize, view: View) -> Delta {
         let previous_len = self.items.len();
-        let full = self.view != Some(view) || stable < self.cursor || events.len() < self.cursor;
+        let full = self.view != Some(view) || self.children_dirty || stable < self.cursor || events.len() < self.cursor;
         if full {
             let states = std::mem::take(&mut self.agent_states);
             let required = self.agent_states_required;
+            let known_children = std::mem::take(&mut self.known_children);
             *self = Self::default();
             self.agent_states = states;
             self.agent_states_required = required;
+            self.known_children = known_children;
         }
         if !full && self.cursor == events.len() && !self.agents_dirty {
             return Delta { from: previous_len, previous_len, stable_events: stable, full: false, activity_changed: false };
@@ -214,7 +227,7 @@ impl Incremental {
                 continue;
             }
             flush_run(&mut run, &mut items);
-            if !super::hidden_message(event, view.filter_child_chatter) {
+            if !super::hidden_message(event, view.filter_child_chatter, &self.known_children) {
                 items.push((i, if event.kind == "tool_result" { Item::Orphan(i) } else { Item::Event(i) }));
             }
         }

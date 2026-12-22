@@ -1,12 +1,13 @@
 import { Pressable, Text } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { StyleSheet } from 'react-native-unistyles';
-import { intlLocale, memorySemanticDescription, tildePath, type MemoryConfig, type MemoryConfigChange, type MemorySemanticOverview, type Server } from '@hangar/core';
+import { hasClaudeVersions, intlLocale, memorySemanticDescription, tildePath, type MemoryConfig, type MemoryConfigChange, type MemorySemanticOverview, type Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../../ui/Toast';
 import { usePalette } from '../assistant/AssistantPageParts';
 import { ApiKeyPickerRow } from '../apiKeys/ApiKeyPickerRow';
 import { TourAnchor } from '../tour/TourAnchor';
+import { ClaudeModelSheet, claudeModelRows } from './ClaudeModel';
 import { ChoiceSheet, useSheet } from './MemorySheets';
 import { CLAUDE_BRAND, ChoiceTile, Foot, Grid2, Group, Row, RowIcon, Section, StateRow, Switch, Value } from './pageParts';
 import { WRITERS, writerAvailable, writerMode, writerModels, writerOf, type WriterId } from './memoryPageModel';
@@ -35,9 +36,10 @@ function ConfigState({ title, config, onRetry }: { title: string; config: Load<M
   </Section>;
 }
 
-/** "Quem anota": seis blocos de escolha e, embaixo, o modelo de quem anota agora. */
+/** "Quem anota": seis blocos de escolha e, embaixo, o modelo de quem anota agora (com o esforço, no Claude). */
 export function MemoryWriterBlock({ config, busy, change, onRetry }: { config: Load<MemoryConfig>; busy: boolean; change: Change; onRetry: () => void }) {
   const sheet = useSheet<true>();
+  const picker = useSheet<'model' | 'effort'>();
   const title = m.mobile_memory_writer();
   if (config.kind !== 'ok') return <ConfigState title={title} config={config} onRetry={onRetry} />;
   const data = config.data;
@@ -45,6 +47,10 @@ export function MemoryWriterBlock({ config, busy, change, onRetry }: { config: L
   const models = writerModels(data);
   const model = data.effective_summary_model ?? data.summary_model ?? '';
   const name = WRITER_TEXT[current].name();
+  const claude = current === 'claude' && models && hasClaudeVersions(models) ? {
+    options: models, model, effort: data.summary_effort, picker,
+    modelTitle: m.mobile_memory_writer_model({ name }), effortTitle: m.mobile_memory_writer_effort({ name }),
+  } : null;
   return (
     <Section title={title}>
       <Grid2>
@@ -56,7 +62,11 @@ export function MemoryWriterBlock({ config, busy, change, onRetry }: { config: L
             onPress={() => { if (!checked) void change({ enabled: data.enabled, summary: writerMode(id) }); }} />;
         })}
       </Grid2>
-      {models && (models.length || model) ? <Group style={styles.below}>
+      {claude ? <>
+        <Group style={styles.below}>{claudeModelRows({ ...claude, busy })}</Group>
+        <ClaudeModelSheet {...claude} defaultModel="haiku" onChange={(patch) => void change({ enabled: data.enabled,
+          ...(patch.model === undefined ? {} : { summary_model: patch.model }), ...(patch.effort === undefined ? {} : { summary_effort: patch.effort }) })} />
+      </> : models && (models.length || model) ? <Group style={styles.below}>
         <Row title={m.mobile_memory_writer_model({ name })} chevron disabled={busy || !models.length} right={<Value text={model || '—'} />}
           onPress={() => sheet.show(true)} />
       </Group> : null}

@@ -38,11 +38,35 @@ pub(super) struct ArdiaStatus {
     #[serde(default)]
     pub platform_supported: bool,
     pub job: Option<ArdiaJob>,
+    #[serde(default)]
+    pub auto_update: bool,
+    /// Ausente em servidor antigo e em instalação que o Hangar não sabe atualizar: a linha não aparece.
+    #[serde(default)]
+    pub update: Option<ArdiaUpdate>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub(super) struct ArdiaUpdate {
+    pub state: String,
+    pub latest: String,
+    pub command: String,
+    pub detail: String,
 }
 
 impl ArdiaStatus {
     fn installed(&self) -> bool { self.state != "absent" }
     fn running(&self) -> bool { self.job.as_ref().is_some_and(|job| !job.done) }
+    /// A atualização automática tem linha própria e não ocupa a da instalação.
+    fn installing(&self) -> bool { self.job.as_ref().is_some_and(|job| !job.done && job.kind != "update") }
+    fn checking_update(&self) -> bool { self.update.as_ref().is_some_and(|update| matches!(update.state.as_str(), "checking" | "updating")) }
+    /// Depende de a pessoa fechar o Ardia ou rodar o comando mostrado.
+    fn waiting_person(&self) -> bool { self.update.as_ref().is_some_and(|update| matches!(update.state.as_str(), "waiting_close" | "no_permission")) }
+    /// Em quanto tempo reler o estado; `None` quando ele não muda sozinho.
+    fn poll_after(&self, page_open: bool) -> Option<Duration> {
+        if self.running() || self.checking_update() { return Some(Duration::from_secs(1)); }
+        (page_open && self.waiting_person()).then_some(Duration::from_secs(15))
+    }
 }
 
 impl Hangar {
@@ -86,6 +110,7 @@ impl Hangar {
         let hint = self.settings_ui.session_options_error.clone()
             .unwrap_or_else(|| tr(if from_settings { "settings_code_mode_settings" } else { "settings_code_mode_hint" }));
         let (ardia_hint, ardia_enabled, ardia_control) = self.ardia_beta_row(cx);
+        let ardia_update = self.ardia_update_row(cx);
         let auto_login = segments("auto-browser-login-beta", &[tr("settings_code_mode_off"), tr("settings_code_mode_on")],
             a.auto_browser_login as usize, 2, false, tr("settings_next_version"),
             |this: &mut Hangar, index, _: &mut Window, cx| {
@@ -100,6 +125,7 @@ impl Hangar {
             .child(self.row(IconName::MessageSquare, "settings_conversation_beta", Some(tr("settings_conversation_beta_hint")), true, conversation))
             .child(self.row(IconName::Code, "settings_code_mode", Some(hint), server_beta, code_mode))
             .child(self.row(IconName::Globe, "settings_ardia_beta", Some(ardia_hint), ardia_enabled, ardia_control))
+            .children(ardia_update.map(|(hint, control)| self.row(IconName::Download, "settings_ardia_update", Some(hint), true, control)))
             .child(self.row(IconName::Users, "settings_coordination_beta", Some(coord_hint), true, coordination));
         #[cfg(not(target_os = "macos"))]
         {
@@ -123,7 +149,7 @@ impl Hangar {
             let control = Button::new("ardia-loading").outline().xsmall().label(tr("settings_ardia_beta_checking")).disabled(true).into_any_element();
             return (hint, false, control);
         };
-        if status.running() {
+        if status.installing() {
             let step = status.job.as_ref().map(|j| j.step.as_str()).unwrap_or("download");
             let hint = error.unwrap_or_else(|| ardia_step_text(step));
             let control = Button::new("ardia-installing").primary().xsmall().label(tr("settings_ardia_beta_installing")).disabled(true).into_any_element();
@@ -155,6 +181,18 @@ impl Hangar {
         (hint, true, toggle)
     }
 
+    fn ardia_update_row(&self, cx: &mut Context<Self>) -> Option<(String, AnyElement)> {
+        let status = self.settings_ui.ardia_status.as_ref()
+            .filter(|(connection, _)| *connection == self.connection)
+            .and_then(|(_, status)| status.as_ref())?;
+        let update = status.update.as_ref()?;
+        let saving = self.settings_ui.ardia_saving == Some(self.connection);
+        let control = segments("ardia-update", &[tr("settings_code_mode_off"), tr("settings_code_mode_on")],
+            status.auto_update as usize, 2, saving, tr("settings_next_version"),
+            |this: &mut Hangar, index, _: &mut Window, cx| this.save_ardia(serde_json::json!({"auto_update": index == 1}), cx), cx);
+        Some((ardia_update_text(update, status.version.as_deref().unwrap_or_default()), control))
+    }
+
     /// Lê o estado do Ardia no servidor conectado (uma vez por conexão, e a cada 1 s durante uma instalação).
     pub(in crate::app) fn ask_ardia_status(&mut self, cx: &mut Context<Self>) {
         if self.settings_ui.ardia_status.as_ref().is_some_and(|(connection, _)| *connection == self.connection) { return; }
@@ -184,6 +222,10 @@ impl Hangar {
     }
 
     fn toggle_ardia(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.save_ardia(serde_json::json!({"enabled": on}), cx);
+    }
+
+    fn save_ardia(&mut self, body: serde_json::Value, cx: &mut Context<Self>) {
         if self.settings_ui.ardia_saving == Some(self.connection) { return; }
         let Some(api) = self.api.clone() else { return };
         let connection = self.connection;
@@ -193,7 +235,7 @@ impl Hangar {
         self.settings_ui.ardia_error = None;
         cx.notify();
         let task = self.runtime.spawn(async move {
-            api.server_send(reqwest::Method::PUT, &["ardia"], Some(serde_json::json!({"enabled": on})), 15).await
+            api.server_send(reqwest::Method::PUT, &["ardia"], Some(body), 15).await
         });
         self.handle_ardia_reply(connection, seq, task, ArdiaOp::Save, cx);
     }
@@ -222,13 +264,15 @@ impl Hangar {
                 if save && this.settings_ui.ardia_saving == Some(connection) { this.settings_ui.ardia_saving = None; }
                 match result.and_then(|value| serde_json::from_value::<ArdiaStatus>(value).map_err(|e| crate::api::Failure::local(format!("invalid_response: {e}")))) {
                     Ok(status) => {
-                        let running = status.running();
+                        let installing = status.installing();
+                        let poll = status.poll_after(this.settings == Some(Page::Beta));
                         let enabled = status.enabled;
                         let changed = this.settings_ui.ardia_status.as_ref()
                             .and_then(|(c, prev)| (*c == connection).then_some(prev.as_ref()).flatten())
-                            .is_none_or(|prev| prev.enabled != status.enabled || prev.state != status.state || prev.running() != running);
+                            .is_none_or(|prev| prev.enabled != status.enabled || prev.state != status.state || prev.installing() != installing);
                         this.settings_ui.ardia_status = Some((connection, Some(status)));
-                        if !matches!(op, ArdiaOp::Reconcile) || running || changed {
+                        // A atualização automática em curso não diz se a gravação que falhou chegou: o erro dela fica.
+                        if matches!(op, ArdiaOp::Read | ArdiaOp::Save) || installing || changed {
                             this.settings_ui.ardia_error = None;
                         }
                         // Só sincroniza a escolha local do app desktop com o servidor desta mesma máquina.
@@ -239,8 +283,8 @@ impl Hangar {
                                 this.apply_appearance(next, true, cx);
                             }
                         }
-                        if running {
-                            this.schedule_ardia_poll(connection, Duration::from_secs(1), cx);
+                        if let Some(delay) = poll {
+                            this.schedule_ardia_poll(connection, delay, cx);
                         } else {
                             this.settings_ui.ardia_poll = None;
                         }
@@ -249,7 +293,7 @@ impl Hangar {
                         this.settings_ui.ardia_poll = None;
                         let msg = if error.status == Some(404) { tr("settings_ardia_beta_server_old") } else { Hangar::fetch_failure(&error) };
                         let still_running = this.settings_ui.ardia_status.as_ref()
-                            .is_some_and(|(c, s)| *c == connection && s.as_ref().is_some_and(ArdiaStatus::running));
+                            .is_some_and(|(c, s)| *c == connection && s.as_ref().is_some_and(|s| s.poll_after(this.settings == Some(Page::Beta)).is_some()));
                         let known = this.settings_ui.ardia_status.as_ref().is_some_and(|(c, s)| *c == connection && s.is_some());
                         if matches!(op, ArdiaOp::Poll | ArdiaOp::Read) && error.status != Some(404) && (still_running || known) {
                             // Falha de acompanhamento com estado já na tela: ele fica, e a falha vai ao diário e ao log.
@@ -474,6 +518,21 @@ impl Hangar {
 
 #[derive(Clone, Copy)]
 enum BetaChange { Conversation(bool), CodeMode(bool) }
+
+fn ardia_update_text(update: &ArdiaUpdate, version: &str) -> String {
+    let key = match update.state.as_str() {
+        "checking" => "settings_ardia_update_checking",
+        "updating" => "settings_ardia_update_updating",
+        "current" => "settings_ardia_update_current",
+        "waiting_close" => "settings_ardia_update_waiting",
+        "no_permission" => "settings_ardia_update_no_permission",
+        "held" => "settings_ardia_update_held",
+        "failed" => "settings_ardia_update_failed",
+        _ => "settings_ardia_update_hint",
+    };
+    tr(key).replace("{version}", version).replace("{latest}", &update.latest)
+        .replace("{command}", &update.command).replace("{detail}", &update.detail)
+}
 
 fn ardia_step_text(step: &str) -> String {
     match step {

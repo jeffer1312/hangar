@@ -34,12 +34,26 @@ pub(in crate::app::settings) struct Config {
     new_projects_enabled: Option<bool>,
     #[serde(default)]
     new_projects_mode: Option<String>,
+    /// Modelo e esforço do Claude que sonha; servidor antigo não manda nenhum dos quatro.
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    models: Value,
+    /// Quem revê as notas antes do Claude; com ele, o modelo do Sonho só entra se esse falhar.
+    #[serde(default)]
+    pub(in crate::app::settings) first_writer: Option<String>,
 }
 
 impl Config {
     /// "Projetos novos" como a máquina gravou; `None` = servidor que não sabe guardar.
     pub(in crate::app::settings) fn new_projects(&self) -> Option<(bool, &str)> {
         Some((self.new_projects_enabled?, self.new_projects_mode.as_deref()?))
+    }
+
+    pub(in crate::app::settings) fn claude_pick(&self) -> Option<super::private_memory::ClaudePick> {
+        super::private_memory::ClaudePick::new(&self.models, self.model.as_deref()?, self.effort.as_deref(), "sonnet")
     }
 }
 
@@ -1003,6 +1017,27 @@ impl DreamPage {
         cx.notify();
     }
 
+    /// Modelo e esforço gravam na máquina que sonha: é ela que os usa. Reusa a chave "config" do andamento.
+    pub(in crate::app::settings) fn save_claude(&mut self, change: super::private_memory::ClaudeChange, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy.contains(NEW_PROJECTS) {
+            return;
+        }
+        let machine = self.dreamer_slot().and_then(|n| self.targets[n].api.as_ref().map(Api::identity));
+        let mut body = serde_json::Map::new();
+        if let Some(model) = change.model {
+            body.insert("model".into(), json!(model));
+        }
+        if let Some(effort) = change.effort {
+            body.insert("effort".into(), json!(effort));
+        }
+        let shown = move |this: &mut Self, reply: Value, _: &mut Window, _: &mut Context<Self>| {
+            if let (Ok(config), Some(slot)) = (serde_json::from_value::<Config>(reply), this.slot_now(machine.as_deref())) {
+                this.store_config(slot, config);
+            }
+        };
+        self.act("config".into(), reqwest::Method::PUT, path(&["dream", "config"]), Vec::new(), Some(Value::Object(body)), shown, window, cx);
+    }
+
     pub(in crate::app::settings) fn run_now(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let body = project.as_ref().map_or_else(|| json!({}), |id| json!({ "project": id }));
         let busy = format!("run:{}", project.unwrap_or_default());
@@ -1077,6 +1112,12 @@ impl DreamPage {
     /// Há projeto para sonhar: sem nenhum, o "Sonhar agora" não tem o que fazer.
     pub(super) fn has_projects(&self) -> bool {
         self.status.as_ref().is_some_and(|s| !s.projects.is_empty())
+    }
+
+    /// "Sonhar agora" acabaria na hora: todos os projetos desligados e nenhum arquivo global de preferências a gravar.
+    pub(super) fn nothing_to_dream(&self) -> bool {
+        let user_memory = self.dreamer_config().is_some_and(|c| c.user_memory);
+        self.status.as_ref().is_some_and(|s| !s.projects.is_empty() && s.projects.iter().all(|p| !p.enabled) && (s.private_memory || !user_memory))
     }
 
     /// Já leu o estado da máquina que sonha.

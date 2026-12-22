@@ -252,7 +252,7 @@ pub const WARN_CODES: &[&str] = &[
     "claude_commands_sidecar_invalid", "claude_commands_sidecar_unreadable", "claude_killed_unsettled", "claude_login_abandoned",
     "claude_login_abandoned_close_failed", "claude_login_abandoned_unreadable", "claude_login_file_left",
     "claude_login_needed", "claude_login_no_browser_script", "claude_login_recovery_failed", "claude_login_replaced",
-    "claude_login_script_failed", "claude_login_target_unsaved", "claude_md_block_failed", "claude_onboarding_failed",
+    "claude_last_email_unsaved", "claude_login_script_failed", "claude_login_target_unsaved", "claude_md_block_failed", "claude_onboarding_failed",
     "claude_plugin_manifest_invalid", "claude_plugin_source_unreadable", "claude_plugins_registry_invalid",
     "claude_refresh_failed", "claude_refresh_home_unreadable", "claude_refresh_lock_unreadable",
     "claude_refresh_settle_timeout", "claude_refresh_timeout", "clear_barrier_disk", "clear_barrier_disk_panic",
@@ -339,6 +339,7 @@ pub const WARN_CODES: &[&str] = &[
     "loop_turns_lagged", "machine_move_back_forced", "mermaid_cache_unreadable", "mermaid_cache_unwritten", "mermaid_drawing",
     "memory_capture_origin_missing", "memory_depot_unavailable", "memory_embedding_unavailable",
     "memory_pending_cleanup", "memory_pending_unavailable", "memory_sync_approval_unreadable", "memory_sync_unavailable",
+    "memory_review_invalid", "memory_review_skipped",
     "memory_forget_approval_kept", "memory_forget_failed", "memory_forget_links_unreadable",
     "memory_forget_unavailable", "dream_forget_failed",
     "mermaid_requests_blocked", "migration_skipped", "mission_notice_refused", "model_catalog_kept_for_token", "model_catalog_unreadable", "model_catalog_write_failed", "mods_floor_wait",
@@ -433,14 +434,14 @@ pub const WARN_CODES: &[&str] = &[
     "assistant_owner_request_already_used", "assistant_owner_request_consume_failed", "assistant_owner_request_no_message", "assistant_owner_request_unmatched", "assistant_owner_request_unread", "assistant_send_uncertain", "assistant_slack_channel_unreadable", "assistant_watched_rename_failed",
     "assistant_round_failed", "assistant_round_panicked", "assistant_snooze_wake_failed", "assistant_card_expiry_wake_failed", "assistant_supersede_failed", "assistant_journal_write_failed", "assistant_pending_notify_twice", "assistant_snooze_unreadable", "assistant_send_failed", "assistant_tools_unreadable",
     "assistant_unavailable",
-    "coordination_beta_unavailable", "coordination_beta_join_failed", "coord_parent_rows_unavailable",
+    "coordination_beta_unavailable", "coordination_beta_join_failed", "coord_parent_rows_unavailable", "coord_parent_sidecar_read_failed",
     "assistant_call_transcript_missing", "assistant_call_voice_unsaved", "assistant_call_replaced", "assistant_call_fallback_unsent",
     "assistant_call_voice_read_panicked", "assistant_call_voice_unreadable", "assistant_zap_finish_later", "assistant_zap_hold_lost",
     "assistant_call_transcript_unsaved", "assistant_messages_refused", "assistant_zap_ask_uncertain", "assistant_zap_ask_failed",
     "assistant_zap_state_unread", "assistant_zap_events_lagged", "assistant_zap_owner_unread", "assistant_zap_inbox_full",
     "assistant_zap_claim_failed", "assistant_zap_decision_reply_failed", "assistant_zap_gone", "assistant_zap_unknown_request",
     "assistant_zap_off_reply_failed", "assistant_zap_finish_failed", "assistant_zap_notify_failed", "agent_call_stop_failed",
-    "agent_call_file_left",
+    "agent_call_file_left", "assistant_zap_mark_read_failed", "assistant_zap_typing_failed", "assistant_zap_typing_off_failed",
 ];
 
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.
@@ -698,5 +699,5 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/zap", "zap"), ("/api/zap/install", "zap.install"), ("/api/zap/account", "zap.account"), ("/api/zap/update", "zap.update"),
     ("/api/zap/pair", "zap.pair"), ("/api/zap/disconnect", "zap.disconnect"), ("/api/zap/pause", "zap.pause"),
     ("/api/zap/resume", "zap.resume"), ("/api/zap/uninstall", "zap.uninstall"), ("/api/zap/allowed", "zap.allowed"),
-    ("/api/zap/chats", "zap.chats"),
+    ("/api/zap/chats", "zap.chats"), ("/api/zap/call/hangup", "zap.call.hangup"),
 ];

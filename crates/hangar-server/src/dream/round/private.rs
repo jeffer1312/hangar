@@ -10,7 +10,7 @@ use hangar_dream::run::{
 use hangar_memory::{
     Error,
     layer::{self, Layer},
-    project, replica, settings,
+    project, replica, semantic, settings,
     store::{Draft, Kind, Note, REVIEW_SOURCES, Store, Validity, category_dir, relative_link, slug_id},
 };
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,14 @@ const INPUT_BYTES: usize = 192 * 1024;
 const NOTE_BODY_BYTES: usize = 64 * 1024;
 const CATALOG_ENTRIES: usize = 64;
 const CATALOG_BYTES: usize = 16 * 1024;
+/// Parte da rodada guardada para a faxina do acervo antigo: as pendentes não ocupam tudo.
+const SWEEP_SOURCES: usize = 32;
+const SWEEP_BYTES: usize = 48 * 1024;
+/// Parecidas que entram com cada pendente e com cada nota da faxina.
+const NEIGHBORS: usize = 3;
+const SWEEP_NEIGHBORS: usize = 2;
+/// Mesmo piso de cosseno da consulta automática da memória.
+const NEIGHBOR_SCORE: f64 = 0.65;
 
 /// O conteúdo de antes fica no histórico da nota: o registro guarda só revisões, e esquecer a nota
 /// não deixa cópia dela no Sonho.
@@ -41,6 +49,8 @@ struct UndoSnapshot {
 struct Inputs {
     notes: Vec<Note>,
     pending: BTreeSet<String>,
+    /// Notas que a faxina já leu nesta revisão: a passada seguinte não paga para relê-las.
+    swept: BTreeSet<String>,
 }
 
 fn is_dream_note(id: &str) -> bool {
@@ -278,15 +288,20 @@ fn inputs(store: &Store, state: &State, pid: &str) -> Result<Inputs, Error> {
         }
     });
     let mut pending = BTreeSet::new();
+    let mut swept = BTreeSet::new();
     for note in &notes {
         let revision = usize::try_from(note.revision).map_err(|_| Error::Unavailable)?;
-        if state.cursors.get(&cursor(pid, &note.id)) != Some(&revision)
+        let key = cursor(pid, &note.id);
+        if state.cursors.get(&key) != Some(&revision)
             && (reviewed.is_empty() || !reviewed.contains(&replica::version_hash(note)?))
         {
             pending.insert(note.id.clone());
         }
+        if state.swept.get(&key) == Some(&revision) {
+            swept.insert(note.id.clone());
+        }
     }
-    Ok(Inputs { notes, pending })
+    Ok(Inputs { notes, pending, swept })
 }
 
 fn cursor(pid: &str, id: &str) -> String {
@@ -303,53 +318,167 @@ fn kind_label(kind: Kind) -> &'static str {
     }
 }
 
-fn select(inputs: Inputs) -> (BTreeMap<String, Source>, BTreeSet<String>) {
-    let Inputs {
-        mut notes,
-        mut pending,
-    } = inputs;
-    if pending.is_empty() {
-        return (BTreeMap::new(), pending);
+/// Notas da rodada: as pendentes, as parecidas com cada uma e a faxina, e até onde a faxina chegou.
+#[derive(Default)]
+struct Selection {
+    sources: BTreeMap<String, Source>,
+    pending: BTreeSet<String>,
+    sweep: Option<String>,
+}
+
+fn weight(source: &Source) -> usize {
+    source.title.len() + source.body.len() + source.evidence.as_deref().map_or(0, str::len)
+}
+
+/// A nota entra inteira: o cursor de uma pendente só avança sobre o que o modelo leu. A que não
+/// cabe na rodada fica para a próxima. A faxina não lê resumos de sessão, então nada entra cortado.
+fn source_of(note: &Note) -> Source {
+    Source {
+        revision: note.revision,
+        pinned: note.pinned,
+        kind: kind_label(note.kind).to_owned(),
+        title: note.title.clone(),
+        body: note.body.clone(),
+        evidence: note.evidence.clone(),
+        updated_at: note.updated_at.to_rfc3339(),
+        links: note.links.clone(),
+        backlinks: note.backlinks.clone(),
+        truncated: false,
     }
-    // Notas em inbox e pendentes saem primeiro; a folga contextualiza com notas fixadas.
-    notes.sort_by_key(|n| {
-        (
-            !pending.contains(&n.id),
-            n.kind != Kind::Inbox,
-            !n.pinned,
-            n.updated_at,
-        )
+}
+
+/// O corpo lido ainda é o da nota: inteiro ou, cortado, o começo dela.
+fn same_body(note: &Note, read: &Source) -> bool {
+    if read.truncated {
+        note.body.starts_with(&read.body)
+    } else {
+        note.body == read.body
+    }
+}
+
+/// Notas parecidas pelo título, para a duplicata antiga entrar na mesma rodada que a nova.
+fn similar(store: &Store, note: &Note, limit: usize) -> Result<Vec<String>, Error> {
+    if note.kind == Kind::Summary {
+        return Ok(Vec::new());
+    }
+    Ok(store
+        .search(&note.title, limit + 1)?
+        .into_iter()
+        .map(|hit| hit.id)
+        .filter(|id| *id != note.id)
+        .take(limit)
+        .collect())
+}
+
+struct Picker<'a> {
+    notes: &'a BTreeMap<String, Note>,
+    sources: BTreeMap<String, Source>,
+    bytes: usize,
+}
+
+impl Picker<'_> {
+    /// Põe o grupo dentro dos tetos. A primeira nota é a âncora: sem ela, o grupo não entra; as
+    /// parecidas que não cabem ficam de fora.
+    fn group(&mut self, ids: &[String], count: usize, bytes: usize) -> bool {
+        for (n, id) in ids.iter().enumerate() {
+            if self.sources.contains_key(id) {
+                continue;
+            }
+            let Some(note) = self.notes.get(id) else {
+                if n == 0 {
+                    return false;
+                }
+                continue;
+            };
+            if n > 0 && note.kind == Kind::Summary {
+                continue;
+            }
+            let source = source_of(note);
+            let size = weight(&source);
+            if self.sources.len() >= count || self.bytes + size > bytes {
+                if n == 0 {
+                    return false;
+                }
+                continue;
+            }
+            self.bytes += size;
+            self.sources.insert(id.clone(), source);
+        }
+        true
+    }
+}
+
+/// Pendentes mais novas primeiro, cada uma com as parecidas (busca de texto e, com o índice por
+/// significado completo, os vetores já gravados). O que sobra varre o acervo a partir de `sweep`,
+/// em grupos de parecidas, para rodadas seguidas cobrirem as notas antigas.
+fn select(store: &Store, inputs: Inputs, sweep: Option<&str>) -> Result<Selection, Error> {
+    let Inputs { notes, mut pending, swept } = inputs;
+    // Sem pendentes, só uma faxina já começada continua: o acervo parado não paga rodada toda noite.
+    if pending.is_empty() && sweep.is_none() {
+        return Ok(Selection::default());
+    }
+    let notes: BTreeMap<String, Note> = notes.into_iter().map(|n| (n.id.clone(), n)).collect();
+    let mut order: Vec<&Note> = notes.values().filter(|n| pending.contains(&n.id)).collect();
+    order.sort_by(|a, b| {
+        (a.kind != Kind::Inbox)
+            .cmp(&(b.kind != Kind::Inbox))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
     });
-    let mut available = INPUT_BYTES;
-    let mut sources = BTreeMap::new();
-    for note in notes {
-        if sources.len() == REVIEW_SOURCES {
+    order.truncate(REVIEW_SOURCES);
+    let anchors: Vec<String> = order
+        .iter()
+        .filter(|n| n.kind != Kind::Summary)
+        .map(|n| n.id.clone())
+        .collect();
+    // Sem índice completo e compatível, as parecidas vêm só da busca de texto.
+    let vectors = semantic::neighbors(store, &anchors, NEIGHBORS, NEIGHBOR_SCORE).unwrap_or_default();
+    let mut picker = Picker {
+        notes: &notes,
+        sources: BTreeMap::new(),
+        bytes: 0,
+    };
+    for note in order {
+        let mut group = vec![note.id.clone()];
+        group.extend(similar(store, note, NEIGHBORS)?);
+        group.extend(vectors.get(&note.id).into_iter().flatten().cloned());
+        picker.group(&group, REVIEW_SOURCES - SWEEP_SOURCES, INPUT_BYTES - SWEEP_BYTES);
+    }
+
+    let start = sweep.unwrap_or_default();
+    let mut reached: Option<String> = None;
+    let mut finished = true;
+    for note in notes
+        .values()
+        .filter(|n| n.kind != Kind::Summary && n.id.as_str() > start && !swept.contains(&n.id))
+    {
+        if picker.sources.len() >= REVIEW_SOURCES {
+            finished = false;
             break;
         }
-        let bytes =
-            note.title.len() + note.body.len() + note.evidence.as_deref().map_or(0, str::len);
-        if bytes > available {
-            continue;
+        if !picker.sources.contains_key(&note.id) {
+            let mut group = vec![note.id.clone()];
+            group.extend(similar(store, note, SWEEP_NEIGHBORS)?);
+            // Nota maior que a parte da faxina passa adiante: esperar por ela pararia a varredura.
+            if !picker.group(&group, REVIEW_SOURCES, INPUT_BYTES) && weight(&source_of(note)) <= SWEEP_BYTES {
+                finished = false;
+                break;
+            }
         }
-        available -= bytes;
-        sources.insert(
-            note.id,
-            Source {
-                revision: note.revision,
-                pinned: note.pinned,
-                kind: kind_label(note.kind).to_owned(),
-                title: note.title,
-                body: note.body,
-                evidence: note.evidence,
-                updated_at: note.updated_at.to_rfc3339(),
-                links: note.links,
-                backlinks: note.backlinks,
-            },
-        );
+        reached = Some(note.id.clone());
     }
+    let sweep = if finished {
+        None
+    } else {
+        reached.or_else(|| sweep.map(str::to_owned))
+    };
     // Uma fonte usada só como contexto não ganha cursor que sobreviva ao desfazer remoto.
+    let sources = picker.sources;
     pending.retain(|id| sources.contains_key(id));
-    (sources, pending)
+    Ok(Selection {
+        sources,
+        pending,
+        sweep,
+    })
 }
 
 pub(super) async fn execute(
@@ -440,18 +569,25 @@ async fn review(
         .get(pid)
         .cloned()
         .unwrap_or_else(|| unsaved(ctx.config, pid));
-    let (sources, pending, catalog) = with_root_store(dir, generation, pid, false, |root, store| {
+    let (sources, pending, sweep, catalog, known) = with_root_store(dir, generation, pid, false, |root, store| {
         // Absorve arquivos .md soltos em inbox/ antes de montar o lote de consolidação.
         store.ingest_inbox()?;
-        let (sources, pending) = inputs(store, state, pid).map(select)?;
+        let current = inputs(store, state, pid)?;
+        // As notas vigentes do projeto: a marca de faxina de nota que saiu do acervo é podada.
+        let known: BTreeSet<String> = current.notes.iter().map(|n| cursor(pid, &n.id)).collect();
+        let Selection { sources, pending, sweep } = select(store, current, ps.sweep.as_deref())?;
         // Só a revisão de um projeto recebe o catálogo e pode elevar; a de uma camada, não.
         let catalog = match layer_of(pid) {
             None if !sources.is_empty() => Some(catalog(root, &sources)?),
             _ => None,
         };
-        Ok((sources, pending, catalog))
+        Ok((sources, pending, sweep, catalog, known))
     })?;
     if sources.is_empty() {
+        // A faxina que chegou ao fim sem nada a ler encerra a passada.
+        if ps.sweep.is_some() {
+            entry_for(state, ctx.config, pid).sweep = sweep;
+        }
         return Ok(None);
     }
 
@@ -461,7 +597,7 @@ async fn review(
         return Err("dream_stopped".into());
     }
 
-    // Tenta primeiro o provedor configurado na Memória. A chave do Sonho (DreamApi) só passa pelo
+    // Tenta primeiro o provedor configurado na Memória; sendo o Claude, com o modelo e o esforço do Sonho. A chave do Sonho (DreamApi) só passa pelo
     // pagador do Sonho, que respeita o modo do projeto, os tetos e a cobrança.
     // A mesma leitura escolhe o provedor e o pagador: uma troca para DreamApi no meio da rodada
     // não chega ao executor inline.
@@ -473,7 +609,7 @@ async fn review(
         (Ok(payload), Some(configured)) => {
             let mut stop = progress::STOP.subscribe();
             tokio::select! {
-                unified = crate::memory::summary::run_configured_prompt(ctx.st, configured, run::review::INLINE_PROMPT, &payload) => unified,
+                unified = crate::memory::summary::run_configured_prompt(ctx.st, configured, ctx.config, run::review::INLINE_PROMPT, &payload) => unified,
                 _ = stop.wait_for(|stop| *stop) => return Err("dream_stopped".into()),
             }
         }
@@ -507,7 +643,7 @@ async fn review(
 
     let mut cursors: BTreeMap<_, _> = sources
         .iter()
-        .filter(|(id, _)| pending.contains(*id))
+        .filter(|(id, _)| pending.contains(*id) && !analysis.cut.contains(*id))
         .map(|(id, n)| {
             Ok((
                 cursor(pid, id),
@@ -527,6 +663,7 @@ async fn review(
             .collect(),
         last_dream_before: ps.last_dream_at,
         deferred_before: Default::default(),
+        swept: Vec::new(),
     };
     progress::project(idx, |p| p.status = Status::Writing);
     let (counts, updated_revisions, partial) = with_root_store(dir, generation, pid, false, |root, store| {
@@ -547,7 +684,7 @@ async fn review(
             let note = live.get(id).ok_or(Error::Conflict)?;
             if note.revision != read.revision
                 || note.title != read.title
-                || note.body != read.body
+                || !same_body(note, read)
                 || note.pinned != read.pinned
                 || note.evidence != read.evidence
             {
@@ -566,8 +703,10 @@ async fn review(
                 Err(error) => return Err(error),
             }
         }
+        // A pendente que só as ações descartadas citavam continua pendente na próxima rodada.
         let versions = pending
             .iter()
+            .filter(|id| !analysis.cut.contains(*id))
             .map(|id| replica::version_hash(&live[id]))
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -618,17 +757,20 @@ async fn review(
                         body.push_str(&format!("\n- [{id}](/{id}.md)"));
                     }
                 }
-                let saved = store.save_review(
-                    Draft {
-                        id: Some(review_id.clone()),
-                        title: format!("Revisão do Sonho — {}", name(dir, pid)),
-                        body,
-                        kind: Kind::Summary,
-                        evidence: Some(evidence_tag.clone()),
-                        ..Draft::default()
-                    },
-                    versions,
-                );
+                let review = Draft {
+                    id: Some(review_id.clone()),
+                    title: format!("Revisão do Sonho — {}", name(dir, pid)),
+                    body,
+                    kind: Kind::Summary,
+                    evidence: Some(evidence_tag.clone()),
+                    ..Draft::default()
+                };
+                // Rodada só da faxina não tem pendente a marcar como revista.
+                let saved = if versions.is_empty() {
+                    store.save(review)
+                } else {
+                    store.save_review(review, versions)
+                };
                 reconciled(store, &review_id, 1, &evidence_tag, saved, || {
                     unsettled = true;
                 })
@@ -669,14 +811,52 @@ async fn review(
         return Err(code);
     }
 
-    for (id, rev) in updated_revisions {
-        if let Ok(r) = usize::try_from(rev) {
-            cursors.insert(cursor(pid, &id), r);
+    for (id, rev) in &updated_revisions {
+        if let Ok(r) = usize::try_from(*rev) {
+            cursors.insert(cursor(pid, id), r);
+        }
+    }
+    // Tudo o que a rodada leu ou gravou conta como varrido nessa revisão, menos o que só as ações
+    // descartadas pelo teto citavam.
+    let read = sources
+        .iter()
+        .filter(|(id, _)| !analysis.cut.contains(*id))
+        .map(|(id, read)| (id, read.revision));
+    let mut swept = Vec::new();
+    for (id, revision) in read.chain(updated_revisions.iter().map(|(id, rev)| (id, *rev))) {
+        if let Ok(revision) = usize::try_from(revision) {
+            swept.push((cursor(pid, id), revision));
+        }
+    }
+    // O Desfazer tira estas marcas, e a faxina relê o que a rodada desfeita tinha lido; sem o
+    // registro gravado, nenhuma marca entra.
+    if record.places.iter().any(|p| p.written) {
+        record.swept = swept.iter().map(|(key, _)| key.clone()).collect();
+        if super::save_record(ctx.paths, &record).is_err() {
+            // O registro gravado antes já cobre as mudanças: o Desfazer segue valendo, a faxina não avança.
+            entry_for(state, ctx.config, pid).last_run_id = Some(ctx.run_id.into());
+            ctx.st.embeddings.changed();
+            ctx.st.memory_sync.wake.notify_one();
+            return Err("dream_io".into());
         }
     }
     state.cursors.extend(cursors);
+    let prefix = format!("{pid}/");
+    state.swept.retain(|key, _| !key.starts_with(&prefix) || known.contains(key));
+    state.swept.extend(swept);
     let entry = entry_for(state, ctx.config, pid);
     entry.last_dream_at = Some(ctx.now);
+    // Nota antiga que só as ações descartadas citavam ficou sem marca: a passada recomeça do início,
+    // e as marcas de varrida pulam o que já foi lido.
+    entry.sweep = if analysis
+        .cut
+        .iter()
+        .any(|id| sources.contains_key(id) && !pending.contains(id))
+    {
+        Some(String::new())
+    } else {
+        sweep
+    };
     // Revisão sem alterações não tem o que desfazer: o Desfazer continua na última que gravou.
     if record.places.iter().any(|p| p.written) {
         entry.last_run_id = Some(ctx.run_id.into());
@@ -730,7 +910,9 @@ async fn run_via_dream_payer(
         idx,
     )
     .private();
-    let payer = run::Payer::new(auth, &fallback).observed(&recorder);
+    let payer = run::Payer::new(auth, &fallback)
+        .observed(&recorder)
+        .organizing(&ctx.config.model, ctx.effort());
     let result = run::review::analyze_full(reading.sources, reading.catalog, tmp.path(), &payer, cap, model).await;
     let spent = payer.spent();
     super::charge(ctx, state, &spent);
@@ -1387,6 +1569,39 @@ fn apply_actions(
                         kind: src.kind,
                         pinned: src.pinned,
                         validity: if retire { Validity::Superseded } else { src.validity },
+                        evidence: Some(evidence_tag.to_owned()),
+                    },
+                    evidence_tag,
+                )?;
+                updated_revisions.insert(saved.id.clone(), saved.revision);
+                live.insert(saved.id.clone(), saved);
+                counts.changed += 1;
+            }
+            ConsolidationAction::Retire { id, reason } => {
+                let Some(old) = live.get(id).cloned() else {
+                    continue;
+                };
+                // Superada sai da busca e da abertura, e o Desfazer da rodada a devolve.
+                if old.pinned || old.kind == Kind::Summary || old.validity != Validity::Current {
+                    continue;
+                }
+                let next_body = format!("{}\n\nAposentada pelo Sonho: {reason}", old.body);
+                if !fits(&next_body) {
+                    refused.push(id.clone());
+                    continue;
+                }
+                let saved = save_recorded(
+                    store,
+                    change,
+                    Some(&old),
+                    Draft {
+                        id: Some(old.id.clone()),
+                        expected_revision: old.revision,
+                        title: old.title.clone(),
+                        body: next_body,
+                        kind: old.kind,
+                        pinned: old.pinned,
+                        validity: Validity::Superseded,
                         evidence: Some(evidence_tag.to_owned()),
                     },
                     evidence_tag,

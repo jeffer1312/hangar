@@ -682,6 +682,10 @@ fn writer(req: &Request) -> (bool, bool) {
     (!crate::telemetry_routes::guest(req), crate::telemetry_hooks::eligible_request(req))
 }
 
+fn is_automatic_child_return(headers: &HeaderMap, conversation: bool) -> bool {
+    conversation || headers.get("x-hangar-child-return").is_some_and(|v| v == "1")
+}
+
 /// No Claude, o ator terminal conduz o `/clear`; no Codex, ele é controle de conversa nova.
 pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (owner, counted) = writer(&req);
@@ -691,7 +695,8 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     };
     let Some(InputBody { text, steer, task, conversation: wants_conversation }) = parse_input(&bytes).filter(|_| json_content_type(ctx.headers()))
         else { return invalid_body(ctx.headers()) };
-    let (text, rules_commit) = crate::groups::coord_parent::enrich_child_return(&st, &ctx.name, &text);
+    let auto_return = is_automatic_child_return(ctx.headers(), wants_conversation);
+    let (text, rules_commit) = crate::groups::coord_parent::enrich_child_return(&st, &ctx.name, &text, auto_return).await;
     let noted = if owner { note_origin(&st, &ctx.name, ctx.headers(), peer, &text).await } else { None };
     if is_codex_clear(&ctx.target.provider, &text) {
         return answer(&ctx, super::codex::clear(&ctx.target, &text, Some(ctx.st.term.clone())).await);
@@ -968,8 +973,8 @@ async fn queue_opening(st: &AppState, name: &str, key: &str, text: &str, steer: 
 /// `/input` do dono (ou pela ponte) para o Codex com terminal que ainda abre a conversa.
 pub(super) async fn opening_response(st: &Arc<AppState>, name: &str, key: &str, headers: &HeaderMap, bytes: &Bytes) -> Response {
     // Sem turno na conversa que abre, "Na conversa" é só fila.
-    let Some(InputBody { text, steer, .. }) = parse_input(bytes).filter(|_| json_content_type(headers)) else { return invalid_body(headers) };
-    let (text, rules_commit) = crate::groups::coord_parent::enrich_child_return(st, name, &text);
+    let Some(InputBody { text, steer, conversation, .. }) = parse_input(bytes).filter(|_| json_content_type(headers)) else { return invalid_body(headers) };
+    let (text, rules_commit) = crate::groups::coord_parent::enrich_child_return(st, name, &text, is_automatic_child_return(headers, conversation)).await;
     let (status, body) = queue_opening(st, name, key, &text, steer).await;
     if status.is_success() && let Some(commit) = rules_commit { commit.confirm(); }
     let mut response = json_response(status, body);
@@ -979,8 +984,8 @@ pub(super) async fn opening_response(st: &Arc<AppState>, name: &str, key: &str, 
 
 /// `/input` do dono para a sessão que o Rust não adotou (`unowned`), com a linha do diário do handler.
 pub(super) async fn unowned_response(st: &AppState, name: &str, peer: SocketAddr, headers: &HeaderMap, bytes: &Bytes) -> Response {
-    let Some(InputBody { text, steer, .. }) = parse_input(bytes).filter(|_| json_content_type(headers)) else { return invalid_body(headers) };
-    let (text, rules_commit) = crate::groups::coord_parent::enrich_child_return(st, name, &text);
+    let Some(InputBody { text, steer, conversation, .. }) = parse_input(bytes).filter(|_| json_content_type(headers)) else { return invalid_body(headers) };
+    let (text, rules_commit) = crate::groups::coord_parent::enrich_child_return(st, name, &text, is_automatic_child_return(headers, conversation)).await;
     let result = super::unowned::input_answer(send_unowned(st, name, &text, steer).await);
     if result.0.is_success() && let Some(commit) = rules_commit { commit.confirm(); }
     crate::diag::record(crate::diag::diary_dir(), vec![received_line(name, headers, peer, &text, steer, &result)], "mensagem recebida");
@@ -1052,8 +1057,8 @@ async fn queue_while_asleep_entry(st: &AppState, name: &str, key: &str, text: &s
 
 /// `/input` do dono (ou pela ponte) para a sessão adormecida.
 pub(super) async fn asleep_response(st: &Arc<AppState>, name: &str, key: &str, headers: &HeaderMap, bytes: &Bytes) -> Response {
-    let Some(InputBody { text, steer, .. }) = parse_input(bytes).filter(|_| json_content_type(headers)) else { return invalid_body(headers) };
-    let (text, rules_commit) = crate::groups::coord_parent::enrich_child_return(st, name, &text);
+    let Some(InputBody { text, steer, conversation, .. }) = parse_input(bytes).filter(|_| json_content_type(headers)) else { return invalid_body(headers) };
+    let (text, rules_commit) = crate::groups::coord_parent::enrich_child_return(st, name, &text, is_automatic_child_return(headers, conversation)).await;
     let (status, body) = queue_while_asleep_entry(st, name, key, &text, steer).await.0;
     if status.is_success() && let Some(commit) = rules_commit { commit.confirm(); }
     let mut response = json_response(status, body);
@@ -1224,7 +1229,13 @@ pub async fn write_input(st: &AppState, name: &str, text: &str, steer: bool) -> 
 enum Delivery { Queue, Steer, Conversation }
 
 async fn write_input_entry(st: &AppState, name: &str, text: &str, delivery: Delivery) -> ((StatusCode, Value), Option<String>) {
-    let (enriched, rules_commit) = crate::groups::coord_parent::enrich_child_return(st, name, text);
+    let (enriched, rules_commit) = crate::groups::coord_parent::enrich_child_return(
+        st,
+        name,
+        text,
+        matches!(delivery, Delivery::Conversation),
+    )
+    .await;
     let text = enriched.as_str();
     let steer = matches!(delivery, Delivery::Steer);
     let route = match st.state.runtime.get() {

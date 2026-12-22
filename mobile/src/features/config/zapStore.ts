@@ -12,7 +12,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 // Configurações › WhatsApp, número de agente: o estado vive fora da tela, pela chave do servidor, como o store de
 // plugins. Sair e voltar mostra a ação em curso, o resultado e o erro; trocar de servidor zera.
 
-export type ZapAct = 'install' | 'account' | 'pair' | 'update' | 'pause' | 'resume' | 'disconnect' | 'uninstall';
+export type ZapAct = 'install' | 'account' | 'pair' | 'update' | 'pause' | 'resume' | 'disconnect' | 'uninstall' | 'hang_up';
 
 const ERR: Record<string, () => string> = {
   zap_off: m.whatsapp_agent_err_off,
@@ -25,6 +25,7 @@ const ERR: Record<string, () => string> = {
   zap_unsupported: m.whatsapp_agent_err_unsupported,
   zap_accept_required: m.whatsapp_agent_err_accept_required,
   zap_owner_only: m.whatsapp_agent_err_owner_only,
+  zap_no_call: m.whatsapp_agent_err_no_call,
 };
 
 const codeOf = (e: unknown) => {
@@ -32,6 +33,18 @@ const codeOf = (e: unknown) => {
   return typeof code === 'string' ? code : undefined;
 };
 const statusOf = (e: unknown) => (e as { status?: unknown } | null)?.status;
+
+/** Relê em cadeia: a próxima leitura sai `wait` ms depois de a anterior terminar, tenha dado certo ou não. A leitura
+ *  lenta não é atropelada pela seguinte, que o `zapSeq` a faria descartar. Devolve o parar. */
+export function chainZapReads(read: () => Promise<unknown>, wait: number): () => void {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = () => {
+    timer = setTimeout(() => { void read().finally(() => { if (!stopped) arm(); }); }, wait);
+  };
+  arm();
+  return () => { stopped = true; clearTimeout(timer); };
+}
 
 /** A frase do código `zap_*` conhecido; a recusa do próprio zap (`zap_refused`, `zap_disconnect_refused`) chega com a
  *  frase dele no envelope; o resto (rede, prazo) fica com a mensagem do pedido. */
@@ -74,6 +87,7 @@ interface ZapStore {
   select: (s: Server, number: WhatsappNumber) => void;
   load: (s: Server) => Promise<void>;
   loadZap: (s: Server) => Promise<void>;
+  pollZap: (s: Server) => Promise<void>;
   act: <T>(s: Server, kind: ZapAct, run: (s: Server) => Promise<T>) => Promise<T | null>;
   saveAllowed: (s: Server, next: ZapAllowed) => Promise<void>;
   saveWatched: (s: Server, number: WhatsappNumber, mine: WatchedContact[]) => Promise<void>;
@@ -94,6 +108,9 @@ export const useZapStore = create<ZapStore>((set, get) => {
   // Só a leitura mais nova pinta: o poll, a volta do app e a releitura do fim da ação se sobrepõem.
   let zapSeq = 0;
   let allowedSeq = 0;
+  // Releituras de fundo seguidas que falharam com o zap na tela: uma é soluço; repetidas, a falha aparece.
+  let pollMisses = 0;
+  const POLL_MISSES = 3;
   // Gravações em fila: a resposta de uma não desfaz a que veio depois.
   let queue: Promise<unknown> = Promise.resolve();
   const enqueue = (run: () => Promise<void>) => {
@@ -122,34 +139,50 @@ export const useZapStore = create<ZapStore>((set, get) => {
     void getZapChats(s).then((r) => { if (same(s)) get().rememberNames(r.chats); }, () => undefined);
   };
 
-  // `follow`: com o número conectado e sem a lista, busca os nomes e a lista; o `load` busca os dois sempre.
-  const fetchZap = async (s: Server, follow: boolean) => {
+  // Com o número conectado e sem a lista, `follow` (a pessoa, a volta do app) busca os nomes e a lista; `poll` (a releitura
+  // de fundo) só na passagem para conectado e sem insistir na lista que falhou; `load` deixa os dois para o `load`. A
+  // falha do `poll` com o zap na tela não vira aviso: o pedido já a registrou no diário.
+  const fetchZap = async (s: Server, read: 'follow' | 'poll' | 'load') => {
     const n = ++zapSeq;
     try {
       const zap = await getZap(s);
       if (!same(s) || n !== zapSeq) return;
+      const before = get().zap;
+      // O /status calado com a ligação no ar é soluço, não zap parado: a releitura mantém a faixa e segue.
+      if (read === 'poll' && before && zap.reachable === false && zap.call && ++pollMisses < POLL_MISSES) return;
+      pollMisses = 0;
+      const wasConnected = !!before && zapView(before) === 'connected';
       set({ zap, zapError: '', zapMissing: false });
       const view = zapView(zap);
-      if (follow && view === 'connected' && !get().allowed) { loadNames(s); void loadAllowed(s); }
+      const wantsList = read === 'follow' || (read === 'poll' && !wasConnected && !get().allowedError);
+      if (view === 'connected' && !get().allowed && wantsList) { loadNames(s); void loadAllowed(s); }
       if (view === 'connected') set({ unconfirmed: false });
     } catch (e) {
       if (!same(s) || n !== zapSeq) return;
+      const shown = get().zap;
+      if (read === 'poll' && shown && ++pollMisses < POLL_MISSES) return;
+      pollMisses = 0;
+      // A faixa da ligação não fica com o relógio andando sem servidor; a releitura segue e a tira do aviso quando ele volta.
+      if (read === 'poll' && shown) { set({ zap: shown.call ? { ...shown, call: null } : shown, zapError: zapErrorText(e) }); return; }
       if (statusOf(e) === 404 && !codeOf(e)) set({ zapMissing: true, zapError: '' });
       else set({ zapError: zapErrorText(e), zapMissing: false });
     }
   };
 
-  const loadZap = (s: Server) => fetchZap(s, true);
+  const loadZap = (s: Server) => fetchZap(s, 'follow');
+  // A releitura de fundo não insiste na lista de permitidos que falhou: quem tenta de novo é a pessoa.
+  const pollZap = (s: Server) => fetchZap(s, 'poll');
 
   return {
     ...blank({ id: '', label: '', baseUrl: '', token: '' } as Server),
     serverKey: '',
-    reset: (s) => { if (!same(s)) set(blank(s)); },
+    reset: (s) => { if (!same(s)) { pollMisses = 0; set(blank(s)); } },
     select: (s, number) => {
-      if (!same(s)) set(blank(s));
+      if (!same(s)) { pollMisses = 0; set(blank(s)); }
       set({ number });
     },
     loadZap,
+    pollZap,
     load: async (s) => {
       get().reset(s);
       const overview = getAssistantWhatsapp(s).then((o) => { if (same(s)) set({ overview: o, overviewError: '' }); }, (e: unknown) => {
@@ -159,7 +192,7 @@ export const useZapStore = create<ZapStore>((set, get) => {
       const settings = getAssistant(s).then((st) => { if (same(s)) set({ settings: st.settings, settingsError: '' }); }, (e: unknown) => {
         if (same(s)) set({ settingsError: zapErrorText(e) });
       });
-      await Promise.all([fetchZap(s, false), overview, settings]);
+      await Promise.all([fetchZap(s, 'load'), overview, settings]);
       const view = get().zap ? zapView(get().zap as ZapState) : null;
       if (view === 'connected') {
         loadNames(s);

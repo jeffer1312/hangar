@@ -200,6 +200,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   junto a sessão do `webContents.debugger` (`Not attached to an active page`, e o navegador só
   volta com `close` + `open`). Quem for navegar abre a janela `navegando(true)` ANTES do
   `loadURL` e fecha no `did-stop-loading`.
+- **No Ardia, print sem resposta é pedido de novo, no `Wire::request` do pipe.** Só no Ardia e só no
+  `Page.captureScreenshot`: 250 ms, dobrando, até 5 reenvios, e vale a primeira resposta. Print novo passa por
+  `Session::call` ou `Port::call`, que já reenviam; não repita a espera em quem chama.
+  [Medição](#print-do-ardia-é-reenviado-21122026).
 - **Endereço de app da máquina vai ao sistema, sem perguntar e sem exigir clique, e a página não sai do lugar.** Só os
   esquemas de `model::SYSTEM_SCHEMES` (`mailto:`, `tel:`, `slack:`, `zoommtg:`, `msteams:`…) abrem, no máximo uma vez
   a cada 2 s por aba; qualquer outro fora do navegador (`ms-msdt:`, `smb:`, `c:/…`) só é cancelado. Deixado ao
@@ -1383,6 +1387,28 @@ layout, `snapshot` e `shot` de uma tela sem dimensão.
 emulação e devolve o tamanho real, que é zero. Confira com `eval 'innerWidth'` antes de concluir
 que a página está vazia.
 
+## Print do Ardia é reenviado (21/12/2026)
+
+Com o Ardia Beta ligado (0.2.52, Chromium 159), o `shot` do navegador da sessão falhava com "não produziu quadro"
+depois de 15 s, em cerca de metade dos prints de uma página parada. O `Page.captureScreenshot` fica sem resposta uma
+vez sim, outra não, até com uma página vazia; `chrome-headless-shell` 157 e Google Chrome 159, com as mesmas opções de
+abertura e a mesma sequência de comandos, não falharam. A página criada no perfil padrão nasce `hidden` no Ardia e
+`visible` nos outros dois, e `Page.bringToFront` não muda isso. Está relatado em ardia-browser/ardia#8219, ainda
+aberto, e a 0.2.53-nightly.3 falha igual.
+
+Um segundo pedido solta o primeiro. Reenviando, 120 prints em quatro rodadas não falharam nem trouxeram imagem velha,
+com mediana de 0,28 s e pior caso de 2 s. O intervalo que dobra dá o mesmo tempo que o fixo de 250 ms com menos pedidos
+no pior caso (3 contra 7).
+
+O que não resolveu: nenhuma das opções de abertura testadas (GPU, oclusão, vsync, `--headless=new`, tirar a
+`--disable-background-networking`), criar o alvo sem `newWindow`, com `focus` ou com `background: false`, ativar o
+alvo, minimizar e restaurar. Página em contexto próprio
+(`Target.createBrowserContext`) nasce visível e não falha, mas fica sem os logins do perfil. Quando o Ardia corrigir, o
+reenvio deixa de disparar sozinho, porque a resposta chega antes dos 250 ms.
+
+O `native.log` diz o motor do painel e a versão a cada Chromium que sobe, e cada print que passa do prazo entra nele como
+`verb_stuck verb=shot`.
+
 ## Navegador embutido com janela estreita
 
 22/09/2026. Em uma janela Electron de 758×366 com outra conversa aberta, `hangar-preview open`
@@ -1902,7 +1928,8 @@ com `chrome-headless-shell` e página real de 2000 px de altura (`column: 100`, 
   - Quando há superfície sólida atrás do cartão (`busy_background()` → `page_backdrop()`, `Backdrop::Plain` sem
     Folha → `background()`, e no palco da tela cheia → `page_backdrop()`), o Chromium recebe essa cor opaca em
     `Emulation.setDefaultBackgroundColorOverride`, evitando o artefato de straight alpha e melhorando a fonte.
-  - A altura do cartão na conversa é limitada a ~75% de `column_height` (quantizada em passos de 16 px; 608 px
+  - (Só para o site da conversa desde 21/12/2026: ver "Página da conversa faz parte da resposta".)
+    A altura do cartão na conversa é limitada a ~75% de `column_height` (quantizada em passos de 16 px; 608 px
     em 800 px de coluna, 752 px em 1000 px), ativando `scrolls_inside` automaticamente — com 1450×800 em
     `1,25×`, o intervalo cai de ~339 ms (3 fps) para ~52 ms (~19 fps) com ~105 MB de RAM.
   - Tema e fontes entram antes do 1º quadro; mudanças discretas de tamanho (`HostMsg::Height`) aplicam na hora
@@ -2019,6 +2046,7 @@ linhas e refazia a conversa na frente da pessoa, sem ganho de memória medido.
 
 ## Página da conversa sobre imagem ou desktop: fundo liso e a fonte da conversa (12/11/2026)
 
+(Desde 21/12/2026 `--background` é a cor real da conversa: ver "Página da conversa faz parte da resposta".)
 A página do `html_render` é transparente por contrato (`--background: transparent`). Com imagem ou
 desktop atrás, o texto dela ficava ilegível no cartão e nítido na tela cheia. Recortes ampliados
 4× da mesma frase nos dois lugares, no app nativo em escala 1,25, deram letras praticamente
@@ -2043,6 +2071,36 @@ textura de trás.
   que os TTFs.
 - Trocar a Geist pela Inter não mudaria a legibilidade: a 14 px as duas quase não se distinguem.
   A Inter é opção de Aparência, não a fonte padrão.
+
+## Página da conversa faz parte da resposta (21/12/2026)
+
+O dono achava a página do `html_render` um corpo estranho no meio da conversa: faixa cinza em volta, título e barra
+em cima, corte com rolagem por dentro e moldura azul ao clicar. No nativo:
+
+- **O fundo da página é o da conversa.** Medido em 21/12: conversa em `rgb(0,0,0)` e página em `rgb(18,18,18)`. Com
+  `color-scheme: dark` e a página transparente, o Chromium pinta o cinza dele por cima da cor pedida em
+  `setDefaultBackgroundColorOverride`. Com fundo liso, o `PAGE_CONTRAST` pinta o `html` transparente com a cor da conversa.
+- **`--background` é sempre a cor real, nunca `transparent`.** A página também a usa em texto: na Textura, os números
+  escritos com `color:var(--background)` dentro das barras de um gráfico sumiam. Vale no servidor (padrões e print do
+  rascunho), no nativo, no Expo e na PWA; quem deixa a conversa aparecer atrás é o CSS base, que não pinta o `html`. O
+  `html`/`body` que se pinta com essa cor é marcado pela ponte (`data-hangar-bare`) e também fica transparente.
+- **A folga de 8 px do `html` é só nos lados.** Em cima e embaixo, somava a um `body` de `100vh`: a página pedia mais
+  altura a cada resize e a moldura crescia até o teto.
+- **Sem título nem barra.** Tela cheia e recolher ficam numa faixa vazia acima da página e aparecem com o ponteiro na
+  página ou o foco do teclado neles; sobre a página, tapavam o botão que ela tivesse no canto. O site (modo `url`) mantém a faixa, que diz o endereço. A moldura de foco só aparece pelo teclado.
+- **A página cresce com o conteúdo, até 4000 px; só o site segue os 75% da coluna.** Medido no Linux, escala 1, com
+  animação contínua ocupando a página: 60 quadros/s até 1200 px de altura, 47 em 2000 e 23 em 4000. Página parada custa
+  um quadro. O lado do quadro fica em até 6000 px (`FRAME_MAX`), o que encurta o teto em escala alta; no Windows, em fator
+  inteiro, a taxa não foi medida. No Expo e na PWA o teto também é 4000; no Expo, o que passar dele rola por dentro, em
+  vez de ficar cortado. O servidor continua medindo e tirando o print até 2000.
+- **`--surface` é a caixa da conversa (`theme::boxed`)**, não a cor da barra lateral, que no tema de contraste é preta e
+  apagava os cartões da página.
+- **Falha seguida da página de mesmo título no mesmo turno não vira aviso**: o agente já corrigiu, e a chamada recusada fica
+  como linha comum.
+- Com imagem ou área de trabalho no fundo continua o fundo liso com margem da decisão de 12/11/2026.
+
+Conferido no app nativo com propostas, diagrama, gráfico e simulação interativa, nos temas escuro de contraste,
+claro e Tokyo Night (Folha sobre Textura), e com imagem no fundo.
 
 ## Envio que não saiu e envio incerto (27/11/2026)
 
@@ -2204,6 +2262,6 @@ Decisão:
 
 ## Nova coordenação (Beta): filtro O(1) e pílula flutuante no Desktop e Expo (20/12/2026)
 
-- **Filtro puramente local O(1) por evento:** com o Beta ligado e "Mostrar tudo na conversa" desligado na sessão, oculta apenas `user_msg` `[de: <filha>] [filha]` e `assistant_msg` iniciado por `[coord-interno]` (`conversation.rs`, `packages/core/src/coordination.ts`). Não faz classificação retroativa de turno (que esconderia respostas ao dono quando `[de:]` entra no meio via `gentle()`/`turn/steer`) e mantém `incremental == build`. Prévia ao vivo segura a exibição apenas enquanto o início coincide com prefixo incompleto de `[coord-interno]`.
-- **Pílula flutuante e painel de coordenação:** no desktop (`desktop-native/src/app/coordination_float.rs`), pílula no canto inferior esquerdo (`left: 16 px`, `54 px` com `MessageRail`, `bottom: 10 px`) abrindo painel para cima até `420×480 px` com reserva para `jump-latest` (`+46 px`) e desvio/minimização do plugin flutuante externo (`ext_float`); no Expo (`mobile/src/chat/CoordinationFloat.tsx`), pílula a `24 pt` da esquerda abrindo folha inferior até `82%`. Absorve a faixa `linked_children` / `LinkedChildren` para relações pai-filha mantendo pares horizontais e grupos mistos.
+- **Filtro puramente local O(1) por evento:** com o Beta ligado e "Mostrar tudo na conversa" desligado na sessão, oculta `user_msg` de filha ligada (`[de: <filha>] [filha]`, `[de: <filha>] [filha-recado]` e recados diretos sem etiqueta `[de: <filha>]` cujo remetente está no conjunto de filhas conhecidas da sessão) e `assistant_msg` iniciado por `[coord-interno]` ou `[coord-update]` (`conversation.rs`, `packages/core/src/coordination.ts`). Não faz classificação retroativa de turno (que esconderia respostas ao dono quando `[de:]` entra no meio via `gentle()`/`turn/steer`) e mantém `incremental == build`. Prévia ao vivo segura a exibição apenas enquanto o início coincide com prefixo incompleto de `[coord-interno]` ou `[coord-update]`.
+- **Pílula flutuante e painel largo com abas (atualizado em 21/12/2026):** no desktop (`desktop-native/src/app/coordination_float.rs`), pílula no canto inferior esquerdo (`left: 16 px`, `54 px` com `MessageRail`, `bottom: 10 px`) abrindo painel para cima até `860×580 px` (Proposta B aprovada pelo dono, com abas **Atualizações**, **Recados**, **Todas** e cada filha sem truncamento prematuro; boletins `[coord-update]` renderizados em Markdown selecionável e selos `Recado`/`Retorno` na linha do tempo), com reserva para `jump-latest` (`+46 px`) e desvio/minimização do plugin flutuante externo (`ext_float`); no Expo (`mobile/src/chat/CoordinationFloat.tsx`), pílula a `24 pt` da esquerda abrindo folha inferior até `86%` com as mesmas abas e Markdown nativo. Absorve a faixa `linked_children` / `LinkedChildren` para relações pai-filha mantendo pares horizontais e grupos mistos.
 

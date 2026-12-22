@@ -326,9 +326,10 @@ const UNPAINTED: &str = "own_theme sem fundo próprio: o texto claro sumia no br
 Ponha background e color no html/body, ou publique sem own_theme e use as variáveis do tema.";
 
 /// Largura e tema do print do rascunho: a coluna do desktop no escuro, ou o que o agente pedir para conferir a página
-/// no celular ou no tema claro. Só o rascunho tira print.
+/// no celular ou no tema claro. Só o rascunho tira print: na publicação os dois não mudam nada e são ignorados, porque
+/// recusar a página pronta por um campo sobrando a trocava por um aviso de erro na conversa.
 fn draft_view(draft: bool, width: Option<i64>, theme: Option<&str>) -> Result<(u32, Theme), Value> {
-    if !draft && (width.is_some() || theme.is_some()) { return Err(fail("erro_pagina_invalida", "width e theme só valem com draft")); }
+    if !draft { return Ok((SHOT_WIDTH, Theme::Dark)); }
     let width = match width {
         None => SHOT_WIDTH,
         Some(w) if (i64::from(DRAFT_WIDTH_MIN)..=i64::from(DRAFT_WIDTH_MAX)).contains(&w) => w as u32,
@@ -614,9 +615,7 @@ mod tests {
         for (w, t) in [(Some(239), None), (Some(1601), None), (Some(-1), None), (None, Some("sepia"))] {
             assert_eq!(code(draft_view(true, w, t).unwrap_err()), "erro_pagina_invalida", "{w:?} {t:?}");
         }
-        assert_eq!(code(draft_view(false, Some(390), None).unwrap_err()), "erro_pagina_invalida", "largura só vale no rascunho");
-        assert_eq!(code(draft_view(false, None, Some("light")).unwrap_err()), "erro_pagina_invalida", "tema só vale no rascunho");
-        assert!(draft_view(false, None, None).is_ok());
+        assert_eq!(draft_view(false, Some(390), Some("light")).unwrap(), (728, Theme::Dark), "publicação ignora os campos do rascunho");
     }
 
     #[test]

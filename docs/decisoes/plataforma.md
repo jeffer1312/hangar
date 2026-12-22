@@ -845,6 +845,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 ### Integrações e recursos à parte
 
+- **O Ardia instala uma versão fixada e conferida, nunca a "mais nova".** `PINNED_VERSION` e o SHA-256
+  de cada pacote ficam em `crates/hangar-server/src/ardia/install.rs`; a troca de versão é um PR depois de
+  testar a instalação. O workflow `ardia-release.yml` falha quando sai versão nova e diz se o pacote ainda
+  tem o formato esperado. [Motivo](#ardia-instala-uma-versão-fixada-21122026).
+- **A atualização automática do Ardia é opção do Beta, só no Linux, e liga junto com o Ardia.** Dá para desligá-la à parte; ligar o Ardia
+  de novo volta a marcá-la. Instalado pelo
+  Hangar, vai até `PINNED_VERSION`; instalado pelo pacman, segue o repositório `ardia` com `pacman -U <endereço>`,
+  nunca `pacman -Sy`, com `sudo -n`, que nunca pede senha. Só roda sem janela do Ardia aberta.
+  [Motivo](#ardia-atualizado-pelo-hangar-21122026).
 - **O nome antigo (`claude-pocket`) só existe em ponte de compatibilidade.** Escreva com o nome
   novo; nunca leia o antigo em código novo. O que resta é migração, e ela nunca funde duas pastas.
 - **Worktrees mescladas usam a origem e a base publicada.** Base explícita vence; sem ela,
@@ -983,6 +992,45 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   estado; ID fora do acervo ativo é 409 `dream_memory_changed`, como no `PUT /api/dream/project`. No
   status, `path` é a pasta que o registro da memória lembra, ou `null`.
   [Motivo](#projetos-novos-e-mudança-em-lote-no-sonho-17122026).
+  `model` e `effort` da configuração são os do Claude que sonha (padrão `sonnet`, sem esforço); quando quem
+  anota é OpenRouter, API própria ou Codex, ele revê primeiro, com o modelo dele, e o do Sonho só entra se falhar
+  (`first_writer` na resposta). O esforço de quem anota fica em `memory/summary-effort.json`, fora do
+  `settings.json`: a versão anterior recusa campo desconhecido nele e a memória pararia ao voltar de versão. Entre as máquinas ele vai fora das
+  escolhas (`settings-sync-effort.json`); a máquina que recusa o campo (400) recebe as demais sem ele e
+  segue pendente até aceitar o esforço, e escolha que chega sem o campo mantém o esforço daqui.
+- **A captura guarda conhecimento, não andamento; o Sonho junta as parecidas, aposenta o andamento e
+  varre o acervo antigo.** O lote da pausa (10 min sem escrita no transcript, 16 KB ou 96 eventos)
+  só atualiza o resumo da sessão. O conhecimento durável sai de uma revisão à parte, no fim da conversa
+  (fechamento, `/clear` ou troca de arquivo, compactação) e, com a sessão aberta, no máximo uma vez
+  por hora desde a anterior; `memory/reviewed/<chave>` guarda a hora e a contagem, nunca texto. Ela só
+  chama o modelo com 8 eventos e 120 s de conversa desde a anterior e recebe o resumo, os eventos do
+  lote que acabou de ser resumido (o texto dos lotes anteriores não fica guardado: chega pelo resumo) e
+  até 20 notas ligadas ao assunto (busca de texto pelos termos, completada por recentes), com o começo
+  do corpo (até 1200 bytes). Sem entradas é o normal (até 6; com mais, ficam as de maior confiança); cada
+  uma traz `confidence`, em número ou texto numérico, e fora de 0,75 a 1 o código a descarta. Entrada
+  malformada ou recusada pelo acervo sai sozinha, e o servidor registra só o motivo e a contagem.
+  Resposta recusada inteira tem mais uma tentativa sobre a mesma atividade; na segunda a atividade é
+  dada por revista. Os arquivos que a vida seguiu ficam em `memory/transcripts/<chave>` (até 8, só
+  caminho e conversa), e o fim de cada anterior é resumido e revisto antes do atual, também depois de
+  um reinício; arquivo apagado sai da lista. Andamento (PR, commit, release, tarefa, espera, checkout, CI, estado de validação), falha
+  passageira de ambiente, teste de fumaça e narrativa de tarefa única ficam fora; correção ou
+  preferência do dono vira regra. `topic` igual ao ID de uma nota mostrada, com ou sem a pasta,
+  atualiza essa nota no tipo dela. A nota que veio cortada, que mudou depois de mostrada ou que existe
+  e não foi mostrada recebe no fim só as frases que ainda não tem (comparadas sem caixa, acento,
+  pontuação nem as linhas `Relacionado:`), com o título dela, e nota cheia fica para a faxina. Tema de
+  nota superada ou aposentada ganha ID novo, com outro sufixo enquanto o ID também for de nota não
+  vigente (até 4 tentativas). A entrada sem evento citado leva a evidência do resumo. No Sonho de projeto,
+  cada pendente (mais novas primeiro) entra com as parecidas pelo título e, com o índice por
+  significado completo, pelos vetores já gravados, sem chamada nova; 32 notas e 48 KB da rodada ficam
+  para a faxina, que anda por `ProjectState.sweep` na ordem dos IDs, pula a nota que não mudou desde
+  a última varredura (`State.swept`, revisão por nota) e só começa uma passada numa rodada com
+  pendentes. Resumo de sessão pendente entra inteiro ou espera outra rodada sem avançar o cursor, e não
+  é mesclado, absorvido nem substituído. Da resposta com mais de 32 ações valem as 32 primeiras, e a
+  nota citada só nas descartadas não avança cursor nem marca de faxina. O Desfazer tira as marcas de
+  faxina da rodada, e a de nota que saiu do acervo é podada. A op `retire`
+  aposenta como superada, com o motivo no corpo, e o Desfazer da rodada a devolve; nota fixada e
+  resumo de sessão viram sugestão. `elevate` para a Pessoal só leva regra do dono escrita como regra
+  curta. [Medição](#captura-enxuta-e-faxina-do-sonho-21122026).
 - **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada no motor da vez, enxuto, e só lê
   as integrações.** Os motores são a lista em ordem de `Settings::engines` (provedor, conta, modelo; modelo vazio é o
   padrão do motor) ou, sem lista, a ordem automática: as contas Claude de `claude_p::order`, depois as Codex e as
@@ -1364,6 +1412,53 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
 
+## Captura enxuta e faxina do Sonho (21/12/2026)
+
+Medido nos dados do dono em 20 e 21/12: a captura automática (a cada pausa de 120 s) criava cerca de
+195 notas por dia, 33% delas andamento ("PR #1120 mesclado", "Tarefa 12 commitada (1d3fa37)",
+"Checkout local não foi atualizado", "Pedido de merge enviado ao Junior"), e repetia o mesmo título em
+nota, solução e decisão (a regra de não compilar no meio estava em 4 decisões). Das 1084 notas do
+projeto hangar nenhuma estava superada, e só 79 de cerca de 2300 notas foram lidas por agentes em 6
+dias. Causas no código: o prompt aceitava "progresso relevante" e sugeria de 0 a 6 entradas; as notas
+mostradas ao modelo eram as fixadas e as mais recentes (`search("", 40)`), sem relação com a conversa,
+sem corpo e com resumos ocupando vagas; o ID mostrado devolvido como `topic` virava
+`solutions/solutions-x`, e trocar o tipo mudava a pasta, criando outra nota; no Sonho, as pendentes
+mais antigas ocupavam as 128 notas e os 192 KB da rodada, sem busca por parecidas, então a duplicata
+antiga quase nunca entrava junto da nova, e não havia como aposentar andamento sem uma nota que o
+substituísse. O `elevate` levava à Pessoal até relato de incidente de um projeto (a nota sobre
+`index.lock`, com histórico e datas).
+
+Decisões: as da regra vigente. O teto de 6 entradas ficou, porque o problema é o que entra, não o
+número. A nota candidata cortada em 300 bytes recebe o texto novo no fim, em vez de ser reescrita, para
+o modelo não apagar o que não viu. A revisão saiu do lote da pausa, no modelo do ai-memory: cada lote
+via no máximo 16 KB da conversa e decidia o que era durável sem o resto, então a pausa passou a só
+resumir e a revisão olha o resumo da sessão inteira, em poucas chamadas. A pausa subiu de 120 s para
+10 min porque cada pausa é uma chamada paga e o resumo de uma sessão em andamento não precisa estar em
+dia a cada dois minutos; o fechamento e o tamanho do lote continuam disparando. A confiança é cortada
+no código, e não só pedida no prompt, porque o modelo barato segue mal a instrução de não enviar. A faxina reserva parte da rodada porque, com as pendentes do dia, a
+sobra seria zero. Com a reserva, uma rodada com pendentes varre ao menos 11 notas antigas (grupos de
+até 3) e uma sem pendentes, até 128.
+
+Limites: a revisão vê os eventos só do último lote; os anteriores chegam pelo resumo. Sessão com
+menos de 8 eventos ou 120 s de conversa desde a revisão anterior não é revista. Falha ao chamar o modelo
+da revisão deixa a atividade contada, e ela roda no próximo lote gravado ou no fechamento; uma sessão
+aberta e parada há mais de uma hora espera o próximo lote ou o fechamento. O caminho antigo de
+`decisions` (fala do dono começando por "Decidi") continua no lote da pausa, mas o prompt não o pede.
+O Desfazer não volta o cursor da faxina, e as notas daquela parte só voltam na passada
+seguinte; nota equivalente já na Pessoal recebe `supersede` da nota do projeto, sem o Sonho reescrever
+a da camada; os vizinhos por vetor não têm teste automatizado (o teste da seleção cobre a busca de
+texto). Numa sequência de mais de 8 trocas de arquivo sem ler, o fim dos mais antigos se perde, e
+arquivo que a vida não seguiu enquanto o servidor rodava não entra na lista.
+
+Ajustes da revisão de código (21/12/2026): uma resposta da revisão com um campo a mais, a confiança em
+texto ou uma sétima entrada era recusada inteira, e a atividade era zerada mesmo assim; agora sai só a
+entrada ruim, e a resposta inválida tem uma nova tentativa contada no disco. A nota existente que não
+estava entre as candidatas tinha o corpo trocado sem o modelo tê-lo visto, e o trecho de 300 bytes
+escondia a maior parte das cortadas. A faxina relia as mesmas notas antigas a cada passada. O resumo
+pendente cortado em 4 KB avançava o cursor como lido inteiro. O tema de uma nota aposentada ficava
+preso a ela para sempre. Resposta do Sonho com mais de 32 ações era recusada inteira, e a mesclagem ou
+substituição podia apagar um resumo de sessão.
+
 ## Número de agente do WhatsApp pelo zap (20/12/2026)
 
 Plano em `docs/planos/2026-12-20-assistente-whatsapp-zap.md`. O Assistente atende um número de WhatsApp próprio (o
@@ -1446,7 +1541,7 @@ Plano em `docs/planos/2026-12-20-assistente-whatsapp-zap.md`. O Assistente atend
 Pendente: a prova manual de atualização e volta da Task 3 (Step 13) e o uso real da Entrega 1 no número da Claro (Step
 28). A ligação para o dono em pendência urgente saiu depois (`zap_call_owner`, regra acima) e fica para o uso real da
 Entrega 2 (Step 47, em `harnesses.md`). O código desta entrada ainda não foi compilado nem testado: compilação e
-testes rodam uma vez no fim, por ordem do dono.
+testes ficam com o CI do PR, por ordem do dono.
 
 ## Crates do número de agente (20/12/2026)
 
@@ -4153,6 +4248,19 @@ sai da lista.
     aviso, sucesso e fundo de código. O que o app não tem (`--info`, `--chart-5/6`) fica com o padrão
     do esquema.
   - O app do celular passa as fontes que usa: a do sistema e a mono do tema dele.
+- **Ajustes de 21/12/2026.**
+  - O nativo manda também `--info` e `--chart-1` (o destaque do tema). `--chart-2` a `--chart-6` ficam com o padrão do
+    esquema, agora em matizes distintos.
+  - `--muted` e `--secondary` saem de `color-mix` do texto sobre `--surface`: iguais à superfície, os quadros
+    dentro de um cartão ficavam invisíveis (`#111` sobre `#111`).
+  - `inject` põe `<!doctype html>` no fragmento que vem sem ele: no modo de compatibilidade a altura medida sobrava e o
+    cartão terminava num vão.
+  - `width` e `theme` sem `draft` são ignorados, em vez de recusar a chamada.
+- **O agente mostra a página sem o dono pedir.** O gatilho está nos textos que ele lê sempre (descrição da tool, índice do
+  MCP e bloco das instruções), com os casos: tendência ou comparação de dados, propostas, fluxo e mock. Comparados o
+  texto antigo e o novo num MCP de mentira, com o mesmo modelo e uma rodada por caso: propostas passaram de só texto a
+  página; gráfico e fluxo já saíam como página nos dois; a pergunta simples seguiu em texto nos dois. A descrição do
+  `html_render` tem teto próprio de 1.800 caracteres, porque leva o guia de layout e de cores.
 
 ## Motores, convidados e peers no Rust
 
@@ -9773,10 +9881,44 @@ Antes, a sessão coordenadora recebia retornos das filhas ligadas como mensagens
 
 Decisão aprovada pelo dono (revisada em 2 rodadas adversariais):
 - **Flag de Beta em arquivo próprio (`~/.hangar/coordination-beta.json`, `GET`/`PUT /api/coordination/beta`):** fora do `session-options.json` (que usa `deny_unknown_fields`), mantendo compatibilidade de rollback com versões anteriores do servidor; desligado por padrão.
-- **Protocolo e enriquecimento na máquina do pai (`hangar-delegation::coord_marker`, `groups::coord_parent`):** retornos da filha levam canal `[filha]` (`[de: <filha>] [filha]`); na chegada ao pai (local em `write_input_entry` e remoto em `POST /api/sessions/{name}/input`), injeta-se uma vez por vida a regra curta de verificação/anti-eco (fora de grupos `orq`) e o rodapé honesto das filhas ainda ativas localmente (`ativas aqui`). Coordenadora aninhada devolve `Refusal::InternalTurn` sem gravar `returned_key` quando o turno termina em `[coord-interno]`.
-- **Supressão de push sem matar o "Terminou" final (`push/watch.rs` e `push/watch/finished.rs`):** suprime apenas quando a última resposta começa com `[coord-interno]` (nunca só porque há filhas ativas, preservando respostas diretas ao dono), **antes** de consumir a série, e grava `coord_suppressed` em `push-watch.json` para liberar o piso de 45 s na entrega final seguinte mesmo após `SERIES_GAP` ou reinício.
-- **Gate mecânico no hook `Stop` (`hangar-delegation::verification`):** cobre Claude Code (`state-hook`), Codex (`coord-stop-hook` em `codex_hooks.rs`) e Antigravity (`agy-state-hook`). Só bloqueia uma vez por turno (com trava anti-loop + `stop_hook_active`) quando há afirmação técnica no retorno `[filha]` e a coordenadora encerra sem `[coord-interno]`, sem corrigir a filha, sem perguntar ao dono e sem nenhuma verificação local real (excluindo `session_read`, `child_status`, `sessions` e `Bash` rodando `hangar-send`).
+- **Protocolo e enriquecimento na máquina do pai (`hangar-delegation::coord_marker`, `groups::coord_parent`, atualizado em 21/12/2026):** retornos automáticos da filha levam canal `[filha]` (`[de: <filha>] [filha]`) e recados diretos via `send`/`hangar-send` de filha ligada (local via `rows` ou local/remota via `linked_children` do sidecar do pai em `st.groups`) são promovidos ao canal `[filha-recado]` na máquina do pai (regido pelo Beta do pai, cobrindo MCP e CLI sem depender do Beta da filha); ambos recebem a injeção única das regras (fora de grupos `orq`, ensinando `[coord-interno]` e `[coord-update]`) e o rodapé honesto das filhas ainda ativas localmente (`ativas aqui`). `hangar-send::same_message` normaliza `[filha]`/`[filha-recado]` e o rodapé final para preservar `check_arrival`. Coordenadora aninhada devolve `Refusal::InternalTurn` sem gravar `returned_key` quando o turno termina em `[coord-interno]` ou `[coord-update]`.
+- **Supressão de push sem matar o "Terminou" final (`push/watch.rs` e `push/watch/finished.rs`):** suprime apenas quando a última resposta começa com `[coord-interno]` ou `[coord-update]` (nunca só porque há filhas ativas, preservando respostas diretas ao dono), **antes** de consumir a série, e grava `coord_suppressed` em `push-watch.json` para liberar o piso de 45 s na entrega final seguinte mesmo após `SERIES_GAP` ou reinício.
+- **Gate mecânico no hook `Stop` (`hangar-delegation::verification`):** cobre Claude Code (`state-hook`), Codex (`coord-stop-hook` em `codex_hooks.rs`) e Antigravity (`agy-state-hook`). Só bloqueia uma vez por turno (com trava anti-loop + `stop_hook_active`) quando há afirmação técnica no retorno `[filha]` ou recado `[filha-recado]` e a coordenadora encerra sem `[coord-interno]`, sem corrigir a filha, sem perguntar ao dono e sem nenhuma verificação local real (excluindo `session_read`, `child_status`, `sessions` e `Bash` rodando `hangar-send`).
 
+## Ardia instala uma versão fixada (21/12/2026)
 
+O instalador baixava a release mais nova do `ardia-browser/ardia`. A 0.2.52 passou a trazer o navegador em
+`ardia/lib/ardia/`, com um lançador em `ardia/bin/ardia`, e o instalador, que procurava `ardia` na raiz ou uma
+pasta abaixo, apagava o download com "executável ardia não encontrado dentro do pacote". Toda máquina sem o
+Ardia deixou de conseguir instalar no dia em que a versão saiu, sem mudança no Hangar.
 
+Agora o Hangar instala a versão fixada, com o `digest` que o GitHub publica em cada pacote (inclusive os .zip
+do macOS, que antes não tinham conferência). O workflow diário `ardia-release.yml` falha se a release fixada passar a servir outro arquivo com
+o mesmo nome (a instalação cairia na conferência do SHA-256) e compara a release mais nova com a fixada: baixa o pacote Linux x64 e confere se o executável, o `VERSION` e o `cli/ardia-cli-install.sh`
+estão onde o instalador procura. No resumo do run saem as linhas de `PINNED_SHA256` da versão nova. Os pacotes
+de macOS e Windows só têm o nome e o SHA-256 conferidos, não o conteúdo.
+
+## Ardia atualizado pelo Hangar (21/12/2026)
+
+O instalador do Hangar pula quem já tem o Ardia, e o `ardia-update` do próprio Ardia responde `managed` e não
+atualiza quando o pacote é do pacman (lido no script da 0.2.52). Sem alguém rodar o pacman, o navegador parava na
+versão instalada. No Windows a 0.2.52 confere e baixa sozinha (código do Ardia, não testado numa máquina), e no macOS
+usa o Sparkle: por isso a opção é só do Linux, e a linha não aparece onde o Hangar não sabe atualizar.
+
+- **`pacman -U` com o endereço do pacote**, e não `-Sy ardia-bin`: sincronizar os repositórios sem atualizar o
+  resto deixa o Arch atualizado pela metade. A versão sai do `ardia.db`, baixado à parte. A assinatura continua
+  conferida pelo pacman; sem `PackageRequired` na configuração da máquina, o Hangar não atualiza. Pacote em
+  `IgnorePkg` fica como está, porque o `pacman -U` passaria por cima dele.
+- **Primeiro baixa (`--downloadonly`), depois instala do cache**, com a janela conferida de novo no meio. O pacman roda
+  num escopo próprio do systemd e escreve em arquivo: reiniciar o Hangar não o para no meio da transação.
+  Sem esse escopo, no serviço do systemd, o Hangar não instala e mostra o comando.
+- **O que mudou durante o download vale**: opção desligada, pacote segurado, versão trocada por fora ou janela aberta
+  param a instalação.
+- **Falha que passa sozinha (consulta, download, outro pacman em uso) vai só ao log e ao diário**, e o Hangar tenta de
+  novo em 1 h; a tela mostra só a falha que pede a pessoa. O log leva código e etapa, nunca a saída do pacman ou do
+  instalador da CLI.
+- **O headless do painel embutido não segura a atualização**; janela aberta segura, e a conferência volta a cada minuto.
+- **Ligar o Ardia no Beta marca a opção** (pedido do dono do trabalho, em vez de desligada por padrão). Só a passagem de
+  desligado para ligado marca: quem já tinha o Ardia ligado escolhe a opção uma vez.
+- **Risco aceito:** pelo pacman, a versão nova entra sem ter sido testada com o Hangar.
 

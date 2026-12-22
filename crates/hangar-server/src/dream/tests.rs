@@ -94,6 +94,26 @@ async fn config_masks_the_key_and_keeps_it_when_the_mask_comes_back() {
 }
 
 #[tokio::test]
+async fn config_keeps_the_model_and_effort_and_an_empty_effort_goes_back_to_the_default() {
+    let _t = TESTS.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let st = state(home.path());
+    let (status, body) = call(&st, "GET", "/api/dream/config", Value::Null).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!((&body["model"], &body["effort"]), (&json!("sonnet"), &Value::Null));
+    assert!(body["models"].as_array().unwrap().iter().any(|m| m["id"] == "sonnet"));
+
+    let (status, body) = call(&st, "PUT", "/api/dream/config", json!({"model": "opus", "effort": "high"})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!((&body["model"], &body["effort"]), (&json!("opus"), &json!("high")));
+    let (status, body) = call(&st, "PUT", "/api/dream/config", json!({"effort": "enorme"})).await;
+    assert_eq!(status, 422, "{body}");
+    let (status, body) = call(&st, "PUT", "/api/dream/config", json!({"effort": ""})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!((&body["model"], &body["effort"]), (&json!("opus"), &Value::Null));
+}
+
+#[tokio::test]
 async fn state_writes_check_the_round_inside_the_state_lock() {
     let _t = TESTS.lock().await;
     let home = tempfile::tempdir().unwrap();
@@ -141,6 +161,7 @@ async fn private_undo_checks_the_round_inside_the_restore() {
         cursors_before: Default::default(),
         last_dream_before: None,
         deferred_before: Default::default(),
+        swept: Vec::new(),
     };
     save_record(&super::Paths::of(&st), &record).unwrap();
     let uri = format!("/api/dream/runs/{run_id}/undo");
@@ -254,6 +275,7 @@ fn records_of_projects_with_the_same_clean_name_do_not_overwrite_each_other() {
             cursors_before: Default::default(),
             last_dream_before: None,
             deferred_before: Default::default(),
+            swept: Vec::new(),
         };
         save_record(&paths, &record).unwrap();
     }

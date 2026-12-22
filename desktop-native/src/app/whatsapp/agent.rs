@@ -67,6 +67,40 @@ struct ZapState {
     job: Option<Job>,
     #[serde(default)]
     update: Option<ZapUpdate>,
+    /// A ligação do número de agente no ar; servidor sem o campo não manda.
+    #[serde(default)]
+    call: Option<ZapCall>,
+}
+
+/// A ligação no ar em `GET /api/zap`: `started_at` em RFC 3339, `voice` `gemini` ou `codex`, `mode` `owner` ou `message`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+struct ZapCall { id: String, contact: String, name: String, started_at: String, voice: String, mode: String }
+
+/// Os segundos de ligação desde `started_at` até `now` (Unix); o relógio daqui atrás do servidor não dá negativo.
+fn call_elapsed(started_at: &str, now: i64) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(started_at).map_or(0, |start| (now - start.timestamp()).max(0))
+}
+
+/// "mm:ss"; de uma hora em diante, "h:mm:ss".
+fn call_clock(secs: i64) -> String {
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") }
+}
+
+/// As duas linhas da faixa: com quem (o número, sem o nome da agenda) e o tempo, a voz e se é conversa com o dono ou recado.
+fn call_strip_text(call: &ZapCall, now: i64) -> (String, String) {
+    let user = call.contact.split('@').next().unwrap_or_default();
+    let name = match call.name.trim() {
+        "" if !user.is_empty() && user.bytes().all(|b| b.is_ascii_digit()) => phone_text(user),
+        "" => user.to_owned(),
+        name => name.to_owned(),
+    };
+    let voice = if call.voice == "codex" { tr("zap_voice_codex") } else { tr_shared("whatsapp_agent_call_gemini", &[]) };
+    let mode = tr_shared(if call.mode == "owner" { "whatsapp_agent_call_live_owner" } else { "whatsapp_agent_call_live_message" }, &[]);
+    let time = call_clock(call_elapsed(&call.started_at, now));
+    (tr_shared("whatsapp_agent_call_live", &[("name", &name)]),
+        tr_shared("whatsapp_agent_call_live_detail", &[("time", &time), ("voice", &voice), ("mode", &mode)]))
 }
 
 /// Um contato ou grupo do número de agente em `GET /api/zap/chats`: `jid` como a lista de quem pode falar guarda;
@@ -109,6 +143,12 @@ enum AgentView { Unsupported, Elsewhere, Working, Off, NoAccount, Paused, Stoppe
 
 /// A tarefa da passada do relógio do servidor: atualiza sem trocar a tela, como no core (`zapJobRunning`).
 const AUTO_UPDATE: &str = "auto_update";
+/// O ritmo da releitura com o número conectado e sem ligação.
+const CALL_WATCH_EVERY: Duration = Duration::from_secs(3);
+/// Releituras de fundo seguidas que falham antes de a falha ir para a tela: uma só é soluço, várias são servidor ou zap fora.
+const FOLLOW_MISSES: u32 = 3;
+/// Uma volta do pulso da bolinha da ligação no ar.
+const CALL_PULSE: Duration = Duration::from_millis(1600);
 
 /// Sem pacote vem antes de tudo: nada roda aqui. Pausado vem antes de parado: os dois têm o serviço fora.
 fn agent_view(s: &ZapState) -> AgentView {
@@ -135,6 +175,20 @@ fn failed_zap_job(s: &ZapState) -> Option<(String, String)> {
 /// O QR e o código mudam sem aviso: relê enquanto uma tarefa anda ou o pareamento pedido espera o celular.
 fn should_poll_agent(view: AgentView, asked: bool) -> bool {
     view == AgentView::Working || (view == AgentView::Pairing && asked)
+}
+
+/// O `/status` do zap não respondeu no meio da ligação: o servidor ainda a mostra, então é soluço, não zap parado.
+fn call_stalled(state: &ZapState) -> bool { state.reachable == Some(false) && state.call.is_some() }
+
+/// Relê também com o número conectado, para a ligação aparecer e sumir sem recarregar a tela.
+fn should_poll_state(state: &ZapState, asked: bool) -> bool {
+    let view = agent_view(state);
+    should_poll_agent(view, asked) || view == AgentView::Connected
+}
+
+/// Conectado sem ligação, a releitura é devagar; com ela no ar, a cada segundo, que é o relógio da faixa.
+fn poll_wait(state: &ZapState) -> Duration {
+    if agent_view(state) == AgentView::Connected && state.call.is_none() { CALL_WATCH_EVERY } else { POLL_EVERY }
 }
 
 /// O WhatsApp não confirmou a saída: a sessão daqui saiu do mesmo jeito, e a tela avisa para conferir no celular.
@@ -296,6 +350,7 @@ pub(in crate::app) fn assistant_line(value: Value) -> Result<String, String> {
 fn zap_failure(error: &Failure) -> String {
     match error.code.as_deref() {
         Some("zap_disconnect_refused") => tr("zap_err_disconnect_refused").replace("{reason}", &error.detail),
+        Some("zap_no_call") => tr_shared("whatsapp_agent_err_no_call", &[]),
         Some(code) if code.starts_with("zap_") => {
             let key = format!("zap_err_{}", &code[4..]);
             let text = tr(&key);
@@ -306,12 +361,13 @@ fn zap_failure(error: &Failure) -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ZapAct { Install, Account, Pair, Update, Disconnect, Pause, Resume, Uninstall }
+enum ZapAct { Install, Account, Pair, Update, Disconnect, Pause, Resume, Uninstall, HangUp }
 
 impl ZapAct {
-    fn path(self) -> &'static str {
-        match self { Self::Install => "install", Self::Account => "account", Self::Pair => "pair", Self::Update => "update",
-            Self::Disconnect => "disconnect", Self::Pause => "pause", Self::Resume => "resume", Self::Uninstall => "uninstall" }
+    fn path(self) -> &'static [&'static str] {
+        match self { Self::Install => &["zap", "install"], Self::Account => &["zap", "account"], Self::Pair => &["zap", "pair"],
+            Self::Update => &["zap", "update"], Self::Disconnect => &["zap", "disconnect"], Self::Pause => &["zap", "pause"],
+            Self::Resume => &["zap", "resume"], Self::Uninstall => &["zap", "uninstall"], Self::HangUp => &["zap", "call", "hangup"] }
     }
 
     /// Pausar, religar e remover param ou sobem o serviço e esperam o socket do zap antes de responder.
@@ -354,6 +410,8 @@ pub(in crate::app) struct AgentUi {
     last_number: Option<String>,
     /// Uma leitura do estado em voo (a releitura do ritmo inclusive): o desenho não pede outra por cima.
     reading: bool,
+    /// Releituras de fundo seguidas que falharam com o estado na tela.
+    follow_misses: u32,
     adding: Option<Adding>,
     add_error: Option<String>,
     /// Os contatos e grupos do número de agente da busca aberta em "+ contato" ou "+ grupo".
@@ -425,10 +483,10 @@ pub(crate) fn agent_stat_tiles(requests: u32, approvals: u32, calls: u32) -> Div
         .child(tile(grouped_number(u64::from(calls)), tr_shared("whatsapp_agent_stat_calls", &[])))
 }
 
-/// O cartão "Ligação", da página e da animação da novidade: a voz com o detalhe dela e o "Ligar para mim quando for
-/// urgente". `pick` liga cada opção da voz ao valor dela (`gemini`, `codex`).
+/// O cartão "Ligação", da página e da animação da novidade: a faixa da ligação no ar (`live`), a voz com o detalhe dela e o
+/// "Ligar para mim quando for urgente". `pick` liga cada opção da voz ao valor dela (`gemini`, `codex`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn call_card(voice: Option<CallVoice>, off: bool, detail: AnyElement, urgent: bool, pick: impl Fn(Press, &'static str) -> Press,
+pub(crate) fn call_card(voice: Option<CallVoice>, off: bool, live: Option<AnyElement>, detail: AnyElement, urgent: bool, pick: impl Fn(Press, &'static str) -> Press,
     change_urgent: impl Fn(bool, &mut Window, &mut App) + 'static, window: &mut Window, cx: &App) -> Stateful<Div> {
     let options = [(CallVoice::Gemini, "zap_voice_gemini", "gemini"), (CallVoice::Codex, "zap_voice_codex", "codex")].into_iter()
         .map(|(choice, key, value)| pick(seg_option(SharedString::from(format!("zap-voice-{value}")), tr(key), voice == Some(choice), off, window, cx), value)
@@ -438,6 +496,7 @@ pub(crate) fn call_card(voice: Option<CallVoice>, off: bool, detail: AnyElement,
     let switch = toggle("zap-call-urgent".into(), urgent, off, urgent_title.clone(), window, cx, change_urgent);
     settings_box().id("zap-call").p_4().gap_2()
         .child(card_title(tr_shared("whatsapp_agent_call_title", &[])))
+        .children(live)
         .child(card_text(tr_shared("whatsapp_agent_call_body", &[])))
         .child(div().pt_2().flex().flex_wrap().items_center().gap_3()
             .child(div().w(px(56.)).text_sm().text_color(theme::faint()).child(tr_shared("whatsapp_agent_call_voice", &[])))
@@ -448,6 +507,27 @@ pub(crate) fn call_card(voice: Option<CallVoice>, off: bool, detail: AnyElement,
                 .child(div().text_sm().child(urgent_title))
                 .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr_shared("whatsapp_agent_call_urgent_hint", &[]))))
             .child(switch))
+}
+
+/// A faixa verde da ligação no ar: a bolinha pulsando (`pulse`), com quem, o tempo, a voz e o modo, e o `hang_up`.
+fn live_call_strip(call: &ZapCall, now: i64, pulse: bool, hang_up: Button) -> Stateful<Div> {
+    let (title, detail) = call_strip_text(call, now);
+    let strip_tint = theme::success();
+    let ring = pulse.then(|| div().absolute().top_0().left_0().size(px(9.)).rounded_full().bg(strip_tint)
+        .with_animation("zap-call-pulse", Animation::new(CALL_PULSE).repeat(), |el, t| {
+            // O anel cresce e some em 70% da volta, e a bolinha fica parada no meio dele.
+            let grow = (t / 0.7).min(1.);
+            let size = 9. + 16. * grow;
+            el.size(px(size)).top(px((9. - size) / 2.)).left(px((9. - size) / 2.)).opacity(0.55 * (1. - grow))
+        }));
+    div().id("zap-call-live").role(Role::Status).flex().items_center().gap_3().px_3().py(px(10.)).mb_1().rounded(px(9.))
+        .border_1().border_color(strip_tint.opacity(0.35)).bg(strip_tint.opacity(0.08))
+        .child(div().relative().size(px(9.)).flex_shrink_0().children(ring)
+            .child(div().absolute().top_0().left_0().size(px(9.)).rounded_full().bg(strip_tint)))
+        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).truncate().child(title))
+            .child(div().text_xs().text_color(theme::muted()).child(detail)))
+        .child(hang_up)
 }
 
 /// A nota da voz Gemini, no lugar da conta.
@@ -540,19 +620,37 @@ impl Hangar {
         // A releitura não volta ao "Carregando": o que está na tela fica até a resposta.
         let seq = if a.state.value.is_none() { a.state.start() } else { a.state.seq += 1; a.state.seq };
         a.reading = true;
+        let wait = a.state.ok().map_or(POLL_EVERY, poll_wait);
         run_no_window(&self.runtime, async move {
-            if delay { tokio::time::sleep(POLL_EVERY).await; }
+            if delay { tokio::time::sleep(wait).await; }
             api.server_read(&["zap"], &[], 15).await
-        }, cx, move |this: &mut Self, result, cx| this.zap_loaded(seq, result, cx));
+        }, cx, move |this: &mut Self, result, cx| this.zap_loaded(seq, delay, result, cx));
     }
 
-    fn zap_loaded(&mut self, seq: u64, result: Result<Value, Failure>, cx: &mut Context<Self>) {
+    /// A tela do número de agente está aberta: só nela a releitura segue.
+    fn zap_watching(&self) -> bool {
+        self.settings == Some(Page::WhatsApp) && self.whatsapp.tab == NumberTab::Agent && !self.window_tray.hidden
+    }
+
+    /// `follow`: a releitura de fundo, que não troca pela falha o estado que já está na tela.
+    fn zap_loaded(&mut self, seq: u64, follow: bool, result: Result<Value, Failure>, cx: &mut Context<Self>) {
         let a = &mut self.whatsapp.agent;
         if seq != a.state.seq { return; }
         a.reading = false;
         // Servidor anterior ao número de agente: sem a rota, a aba diz que falta atualizar.
         let result = result.map_err(|error| if error.status == Some(404) { tr("zap_old_server") } else { zap_failure(&error) })
             .and_then(|value| serde_json::from_value::<ZapState>(value).map_err(|_| tr("invalid_response")));
+        // Falha de acompanhamento: o estado da tela fica, a falha vai ao log, sem aviso, e a releitura segue. Repetida, vai
+        // para a tela como qualquer falha, e a faixa da ligação não fica com o relógio andando sem servidor.
+        let missed = follow && a.state.ok().is_some() && (result.is_err() || result.as_ref().is_ok_and(call_stalled));
+        a.follow_misses = if missed { a.follow_misses + 1 } else { 0 };
+        if missed && a.follow_misses < FOLLOW_MISSES {
+            let why = match &result { Err(error) => format!("{error}"), Ok(_) => "o zap não respondeu ao status com a ligação no ar".to_owned() };
+            crate::log_line(&format!("[zap] releitura do número de agente falhou: {why}"));
+            let asked = a.qr_wanted || a.by_phone || a.awaiting_pair.is_some_and(|until| Instant::now() < until);
+            if a.state.ok().is_some_and(|state| should_poll_state(state, asked)) && self.zap_watching() { self.zap_read(true, cx); }
+            return;
+        }
         let was_connected = a.state.ok().map(agent_view) == Some(AgentView::Connected);
         let mut read_allowed = false;
         if let Ok(state) = &result {
@@ -577,13 +675,13 @@ impl Hangar {
             }
         }
         let asked = a.qr_wanted || a.by_phone || a.awaiting_pair.is_some_and(|until| Instant::now() < until);
-        let poll = result.as_ref().is_ok_and(|state| should_poll_agent(agent_view(state), asked));
+        let poll = result.as_ref().is_ok_and(|state| should_poll_state(state, asked));
         a.state.finish(seq, result);
         if read_allowed {
             self.zap_read_allowed(cx);
             self.zap_search_chats(String::new(), false, cx);
         }
-        if poll && self.settings == Some(Page::WhatsApp) && self.whatsapp.tab == NumberTab::Agent && !self.window_tray.hidden { self.zap_read(true, cx); }
+        if poll && self.zap_watching() { self.zap_read(true, cx); }
         cx.notify();
     }
 
@@ -633,7 +731,7 @@ impl Hangar {
         (a.busy, a.error) = (Some(act), None);
         if act != ZapAct::Pair { a.unconfirmed_logout = false; }
         let path = act.path();
-        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::POST, &["zap", path], body, act.timeout()).await }, cx,
+        run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::POST, path, body, act.timeout()).await }, cx,
             move |this: &mut Self, result, cx| this.zap_acted(act, result, cx));
         cx.notify();
     }
@@ -997,7 +1095,7 @@ impl Hangar {
             && self.zap_assistant_api().is_some_and(|api| api.identity() != from) { self.zap_read_assistant(cx); }
         let a = &self.whatsapp.agent;
         let asked = a.qr_wanted || a.by_phone || a.awaiting_pair.is_some_and(|until| Instant::now() < until);
-        if !a.reading && a.busy.is_none() && a.state.ok().is_some_and(|s| should_poll_agent(agent_view(s), asked)) { self.zap_read(true, cx); }
+        if !a.reading && a.busy.is_none() && a.state.ok().is_some_and(|s| should_poll_state(s, asked)) { self.zap_read(true, cx); }
         let state = match &self.whatsapp.agent.state.value {
             Some(Ok(state)) => state.clone(),
             Some(Err(error)) => return SettingsPage::new(header, page.child(alert_banner("zap-load-error", error.clone()))
@@ -1516,8 +1614,16 @@ impl Hangar {
             _ => call_gemini_note(),
         };
         let urgent = settings.is_some_and(|s| s.call_owner_urgent);
+        let live = a.state.ok().and_then(|state| state.call.as_ref()).map(|call| {
+            let id = call.id.clone();
+            let hang_up = Button::new("zap-call-hang-up").danger().outline().small().label(tr_shared("whatsapp_agent_call_hang_up", &[]))
+                .loading(a.busy == Some(ZapAct::HangUp)).disabled(a.busy.is_some())
+                .on_click(cx.listener(move |this, _, _, cx| this.zap_act(ZapAct::HangUp, Some(json!({"id": id})), cx)));
+            let pulse = !cx.reduce_motion() && chrome::window_active();
+            live_call_strip(call, chrono::Utc::now().timestamp(), pulse, hang_up).into_any_element()
+        });
         let weak = cx.entity().downgrade();
-        call_card(voice, off, detail, urgent,
+        call_card(voice, off, live, detail, urgent,
             |option, value| option.on_click(cx.listener(move |this, _, _, cx| {
                 let a = &this.whatsapp.agent;
                 let chosen = a.settings.ok().and_then(|s| s.call_voice_account.clone());
@@ -1569,7 +1675,8 @@ mod tests {
     use super::{AddWatched, AgentView, Allowed, CodexChoice, WhatsappNumber, WatchMode, WatchedContact, ZapAct, ZapState, agent_tab, agent_view,
         agent_watch_options, allowed_adding, call_voice_patch,
         allowed_removing, direct_jid, failed_zap_job, group_jid, jid_label, logout_unconfirmed, masked_phone, minutes_left, modes_for, phone_text,
-        should_poll_agent, watched_adding, watched_jid, Tone, ZapChats, chat_sub, remember_names};
+        should_poll_agent, watched_adding, watched_jid, Tone, ZapChats, chat_sub, remember_names, ZapCall, CALL_WATCH_EVERY, call_elapsed,
+        call_stalled, call_strip_text, poll_wait, should_poll_state};
     use core::prelude::v1::test;
     use serde_json::json;
 
@@ -1583,6 +1690,14 @@ mod tests {
     }
 
     fn with(mut value: serde_json::Value, key: &str, field: serde_json::Value) -> serde_json::Value { value[key] = field; value }
+
+    #[test]
+    fn a_silent_status_with_the_call_on_air_is_a_hiccup_and_without_it_the_zap_is_off() {
+        let call = json!({"contact": "5564999990000", "name": "Piterson", "started_at": "2026-12-21T10:00:00Z", "voice": "gemini", "mode": "message"});
+        assert!(call_stalled(&zap(with(with(running(), "reachable", json!(false)), "call", call.clone()))));
+        assert!(!call_stalled(&zap(with(running(), "reachable", json!(false)))), "sem ligação, o zap calado aparece como fora");
+        assert!(!call_stalled(&zap(with(with(running(), "reachable", json!(true)), "call", call))));
+    }
 
     #[test]
     fn each_server_state_has_its_own_view() {
@@ -1785,6 +1900,35 @@ mod tests {
             {"jid": "5521900000001@s.whatsapp.net", "name": "Ana", "number": "5521900000001", "group": false}]})).expect("lista do servidor");
         let subs: Vec<String> = list.chats.iter().map(chat_sub).collect();
         assert_eq!(subs, ["12 pessoas", "1 pessoa", "grupo", "+55 21 90000-0001"]);
+    }
+
+    /// A faixa da ligação no ar como no mock: o nome da agenda, ou o número sem ele, o tempo em mm:ss (h:mm:ss passando
+    /// de uma hora, nunca negativo), a voz e se é conversa com o dono ou recado.
+    #[test]
+    fn the_live_call_strip_reads_like_the_mock() {
+        crate::i18n::english_in_this_thread(false);
+        let call = |name: &str, voice: &str, mode: &str| ZapCall { id: "C1".into(), contact: "5521991234567@s.whatsapp.net".into(), name: name.into(),
+            started_at: "2026-12-21T14:00:00Z".into(), voice: voice.into(), mode: mode.into() };
+        let start = 1_797_861_600;
+        assert_eq!(call_strip_text(&call("Piterson", "gemini", "message"), start + 133),
+            ("Em ligação com Piterson".to_owned(), "02:13 · voz Gemini · só anota o recado".to_owned()));
+        assert_eq!(call_strip_text(&call(" ", "codex", "owner"), start + 3725),
+            ("Em ligação com +55 21 99123-4567".to_owned(), "1:02:05 · voz Codex · conversa com você".to_owned()));
+        assert_eq!(call_elapsed("2026-12-21T14:00:00Z", start - 5), 0, "o relógio daqui atrás do servidor");
+        assert_eq!(call_elapsed("ontem", start), 0);
+    }
+
+    /// Conectado, a tela relê para a ligação aparecer e sumir sozinha: devagar sem ela, a cada segundo com ela no ar.
+    #[test]
+    fn a_connected_number_is_reread_and_faster_with_a_call_on_air() {
+        let idle = zap(running());
+        assert!(should_poll_state(&idle, false));
+        assert_eq!(poll_wait(&idle), CALL_WATCH_EVERY);
+        let on_air = zap(with(running(), "call", json!({"contact": "5521991234567@s.whatsapp.net", "name": "Ana",
+            "started_at": "2026-12-21T14:00:00Z", "voice": "gemini", "mode": "owner"})));
+        assert_eq!(poll_wait(&on_air), std::time::Duration::from_secs(1));
+        let paused = with(with(running(), "paused", json!(true)), "service", json!("stopped"));
+        assert!(!should_poll_state(&zap(paused), false), "pausado não relê");
     }
 
     #[test]

@@ -17,6 +17,7 @@ pub(crate) fn forget_projects(st: &AppState, ids: &[String]) -> Result<bool, Str
             let cursor = format!("{key}/");
             state.projects.remove(&key);
             state.cursors.retain(|name, _| !name.starts_with(&cursor));
+            state.swept.retain(|name, _| !name.starts_with(&cursor));
         }
         if state != before {
             state.save(&Paths::of(st).state()).map_err(|e| format!("dream_io: {e}"))?;
@@ -43,6 +44,8 @@ mod tests {
         saved.cursors.insert(format!("memory:{a}/decisions/regra"), 3);
         saved.cursors.insert(format!("memory:{b}/decisions/outra"), 4);
         saved.cursors.insert("notebook/sessao.jsonl".into(), 5);
+        saved.swept.insert(format!("memory:{a}/decisions/regra"), 3);
+        saved.swept.insert(format!("memory:{b}/decisions/outra"), 4);
         let path = Paths::of(&st).state();
         saved.save(&path).unwrap();
 
@@ -57,6 +60,7 @@ mod tests {
         assert!(!after.projects.contains_key(&format!("memory:{a}")));
         assert!(after.projects.contains_key(&format!("memory:{b}")));
         assert_eq!(after.cursors.keys().cloned().collect::<Vec<_>>(), vec![format!("memory:{b}/decisions/outra"), "notebook/sessao.jsonl".to_owned()]);
+        assert_eq!(after.swept.keys().cloned().collect::<Vec<_>>(), vec![format!("memory:{b}/decisions/outra")]);
     }
 
     #[tokio::test]
@@ -76,6 +80,7 @@ mod tests {
             cursors_before: [(format!("memory:{id}/decisions/regra"), Some(3))].into(),
             last_dream_before: None,
             deferred_before: Default::default(),
+            swept: Vec::new(),
         };
         crate::dream::routes::reread_restored(&st, &[record(&a), record(&b)], true).unwrap();
         let after = State::load(&Paths::of(&st).state()).unwrap();

@@ -71,6 +71,9 @@ pub struct RunRecord {
     /// As sessões que esperavam antes desta rodada: o Desfazer as devolve com os cursores.
     #[serde(default)]
     pub deferred_before: BTreeMap<String, DateTime<Utc>>,
+    /// Marcas de faxina (`State.swept`) que a rodada gravou: o Desfazer as tira.
+    #[serde(default)]
+    pub swept: Vec<String>,
 }
 
 /// Solta a marca de rodada em andamento mesmo se a tarefa cair no meio.
@@ -274,6 +277,10 @@ impl Ctx<'_> {
             accounts: self.st.accounts.clone(),
             api_key: self.config.api_key.clone(),
         }
+    }
+
+    fn effort(&self) -> Option<&str> {
+        crate::memory::claude_models::accepted_effort(self.st, &self.config.model, self.config.effort.as_deref())
     }
 }
 
@@ -524,7 +531,7 @@ async fn dream_one(
     let fallback = move |refused: &[PathBuf]| next_account(&accounts, refused).or_else(|| next_account(&all, refused));
     progress::project(idx, |p| p.calls_total = inputs.len() + 1);
     let recorder = Recorder::new(progress::calls_dir(&ctx.paths.runs(), ctx.run_id, pid), workdir.path(), idx);
-    let payer = run::Payer::new(auth, &fallback).observed(&recorder);
+    let payer = run::Payer::new(auth, &fallback).observed(&recorder).organizing(&ctx.config.model, ctx.effort());
     let job = run::Job { workdir: workdir.path(), base: &base, inputs: &inputs, cap_usd: cap, scrub: ctx.scrub };
     let outcome = run::dream_project(&job, &payer, &model).await;
     if recorder.unrecorded() {
@@ -572,6 +579,7 @@ async fn dream_one(
         cursors_before,
         last_dream_before: ps.last_dream_at,
         deferred_before: ps.deferred.clone(),
+        swept: Vec::new(),
     };
     save_record(ctx.paths, &record)?;
 
@@ -872,7 +880,7 @@ async fn user_pass(ctx: &Ctx<'_>, state: &mut State, idx: usize) -> Result<(), S
     let fallback = move |refused: &[PathBuf]| next_account(&accounts, refused).or_else(|| next_account(&all, refused));
     progress::project(idx, |p| p.calls_total = 1);
     let recorder = Recorder::new(progress::calls_dir(&ctx.paths.runs(), ctx.run_id, progress::USER_PROJECT), workdir.path(), idx);
-    let payer = run::Payer::new(auth, &fallback).observed(&recorder);
+    let payer = run::Payer::new(auth, &fallback).observed(&recorder).organizing(&ctx.config.model, ctx.effort());
     let job = run::UserJob { workdir: workdir.path(), notes: &notes, claude_md: &claude_md, current: &current, cap_usd: cap, scrub: ctx.scrub };
     let outcome = run::dream_user(&job, &payer, &model).await;
     if recorder.unrecorded() {

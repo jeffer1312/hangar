@@ -58,7 +58,7 @@ impl ClaudeModel {
         let mut stop = super::progress::STOP.subscribe();
         let spec = Spec {
             model: call.model,
-            effort: None,
+            effort: call.effort,
             input: Input::Text(&call.prompt),
             workdir: call.workdir,
             budget_usd: Some(call.budget_usd),

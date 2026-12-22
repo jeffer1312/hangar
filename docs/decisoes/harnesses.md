@@ -1683,7 +1683,7 @@ demora, do fim da fala do dono ao primeiro áudio, nos dois fornecedores, com re
 com o dono depois da medida (Step 45); e o uso real com os dois fornecedores (Step 47), que confere também se o `agy`
 fecha a conversa falada ao perder o microfone (sem isso, a transcrição depende de ele gravar ao receber o SIGTERM do
 fechamento) e se a voz do Codex delega o pedido de ação à thread com o MCP da ligação. O código desta entrada ainda
-não foi compilado nem testado por inteiro: compilação e testes rodam uma vez no fim, por ordem do dono.
+não foi compilado nem testado por inteiro: compilação e testes ficam com o CI do PR, por ordem do dono.
 
 ## Volta ao Claude retoma a conversa original (15/12/2026)
 

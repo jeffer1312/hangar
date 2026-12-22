@@ -307,6 +307,11 @@ pub async fn serve_until_with_guest(
         let (readiness, transcription) = (state.startup.clone(), transcription.clone());
         async move { readiness.wait().await; if let Some(home) = std::env::home_dir() { transcription.recover_on_startup(&home).await; } }
     }));
+    let _ardia_updates = AbortOnDrop(tokio::spawn({
+        let (readiness, home, dir) = (state.startup.clone(), state.accounts.env.home.clone(), state.hangar_dir.clone());
+        let diary = diag::diary_dir_in(&state.accounts.env);
+        async move { readiness.wait().await; ardia::routes::keep_updated(home, dir, diary).await; }
+    }));
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     let _allocator_trim = AbortOnDrop(tokio::spawn(async {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));

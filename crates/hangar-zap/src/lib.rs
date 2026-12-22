@@ -19,7 +19,7 @@ mod voice;
 
 pub use call::{CallBridgeOptions, FRAME_DURATION, FrameClock, ZapCallBridge, real_time_clock};
 pub use client::{EventStream, ZapClient, ZapError};
-pub use http::{AssistantHere, ZapManager, router};
+pub use http::{AssistantHere, LiveCall, LiveVoice, ZapManager, router};
 pub use install::{LocalAgent, local_agent};
 pub use listener::{Backoff, ListenerOptions, Pause, ZapListener, new_gateway, real_pause};
 pub use transport::Endpoint;

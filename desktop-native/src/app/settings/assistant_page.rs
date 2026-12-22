@@ -8,8 +8,8 @@ use super::super::settings::{SettingsPage, full_column_width, scope_chip_fleet, 
 use super::super::settings::page_kit::{HoldState, Look, Save, Toast, card, count_progress, head_mark, head_meta, hold_button, live_status, page_head_with_badge, press, s2,
     s3, save_indicator, since_change, spark, stat_tile, svg_icon, toggle, SAVED_FOR};
 use gpui_kit::component::shimmer::ShimmerText;
-use hangar_api::assistant::{Activity, ENGINES_API, ENGINES_MAX, EngineProvider, EngineSlot, IGNORED_ITEM_MAX, IGNORED_MAX, Integration, IntegrationLogo,
-    IntegrationState, MAX_INSTRUCTIONS, Overview, PENDING_AFTER_HOURS, RoundStatus, RoundTrigger, SlackChannel, WATCHED_API, WATCHED_MAX, WatchedChannel};
+use hangar_api::assistant::{Activity, ENGINES_MAX, EngineProvider, EngineSlot, IGNORED_ITEM_MAX, IGNORED_MAX, Integration, IntegrationLogo,
+    IntegrationState, MAX_INSTRUCTIONS, Overview, PENDING_AFTER_HOURS, RoundStatus, RoundTrigger, SlackChannel, WATCHED_MAX, WatchedChannel};
 use super::super::create::choices::{ModelOption, catalog_models};
 use std::collections::VecDeque;
 
@@ -647,7 +647,7 @@ impl Hangar {
             return;
         };
         let Some((api, body)) = self.assistant.machines.iter().find(|m| m.key == key)
-            .and_then(|m| Some((m.api.clone(), settings_body(m.api_level, m.status.ready().map(|s| &s.settings), patch)?))) else {
+            .and_then(|m| Some((m.api.clone(), settings_body(m.effective_api_level(), m.status.ready().map(|s| &s.settings), patch)?))) else {
             return self.finish_write(key, Err(tr("assistant_err_settings_unread")), cx);
         };
         run_no_window(&self.runtime, async move { api.server_send(reqwest::Method::PUT, &["assistant", "settings"], Some(body), TIMEOUT).await }, cx,
@@ -723,7 +723,7 @@ impl Hangar {
         if on {
             let Some(machine) = self.page_machine() else { return then(self, Err(tr("assistant_err_no_machine")), window, cx) };
             let Some((beta, body)) = machine.status.ready()
-                .and_then(|s| Some((s.settings.beta, settings_body(machine.api_level, Some(&s.settings), json!({ "enabled": true }))?))) else {
+                .and_then(|s| Some((s.settings.beta, settings_body(machine.effective_api_level(), Some(&s.settings), json!({ "enabled": true }))?))) else {
                 return then(self, Err(tr("assistant_err_settings_unread")), window, cx);
             };
             let api = machine.api.clone();
@@ -736,7 +736,7 @@ impl Hangar {
         } else {
             let targets: Vec<(String, Api, Option<Value>)> = self.assistant.machines.iter()
                 .filter_map(|m| m.status.ready().filter(|s| s.settings.enabled)
-                    .map(|s| (m.label.clone(), m.api.clone(), settings_body(m.api_level, Some(&s.settings), json!({ "enabled": false })))))
+                    .map(|s| (m.label.clone(), m.api.clone(), settings_body(m.effective_api_level(), Some(&s.settings), json!({ "enabled": false })))))
                 .collect();
             // A que não respondeu não dá para desligar nem conferir: lá ele pode continuar ligado.
             let mut unchecked = unreachable_machines(&self.assistant.machines);
@@ -772,14 +772,14 @@ impl Hangar {
         if self.assistant_switching() { return; }
         let Some((owner, owner_label, carried, off, back)) = self.assistant_owner().and_then(|m| {
             let settings = &m.status.ready()?.settings;
-            let body = |patch: Value| settings_body(m.api_level, Some(settings), patch);
+            let body = |patch: Value| settings_body(m.effective_api_level(), Some(settings), patch);
             Some((m.api.clone(), m.label.clone(), settings.clone(), body(json!({ "enabled": false }))?, body(json!({ "enabled": true }))?))
         }) else { return };
         let Some((api, beta, label, on)) = self.assistant.machines.iter().find(|m| m.key == to).and_then(|m| {
             let status = m.status.ready()?;
             let mut patch = carried_settings(&carried, &status.settings);
             patch["enabled"] = json!(true);
-            Some((m.api.clone(), status.settings.beta, m.label.clone(), settings_body(m.api_level, Some(&status.settings), patch)?))
+            Some((m.api.clone(), status.settings.beta, m.label.clone(), settings_body(m.effective_api_level(), Some(&status.settings), patch)?))
         }) else { return };
         self.assistant.busy.insert("move".into());
         self.assistant.page.touch(Field::Move);
@@ -1088,7 +1088,7 @@ impl Hangar {
             && self.assistant.page.overview_for.as_ref() != Some(&key) {
             self.load_assistant_overview(key, cx);
         }
-        if let Some(key) = self.page_machine().filter(|m| m.status.ready().is_some() && m.api_level.is_some_and(|l| l >= WATCHED_API)).map(|m| m.key.clone())
+        if let Some(key) = self.page_machine().filter(|m| m.status.ready().is_some() && m.supports_watched_channels()).map(|m| m.key.clone())
             && self.assistant.page.channels_for.as_ref() != Some(&key) {
             self.load_assistant_channels(key, cx);
         }
@@ -1143,7 +1143,7 @@ impl Hangar {
         let stats = self.render_page_stats(wide, window, cx);
         let column = || div().flex().flex_col().gap(px(24.)).min_w_0();
         let grow = |mut el: Div, by: f32| { el.style().flex_grow = Some(by); el.style().flex_basis = Some(relative(0.).into()); el };
-        let watches_channels = self.page_machine().and_then(|m| m.api_level).is_some_and(|l| l >= WATCHED_API);
+        let watches_channels = self.page_machine().is_some_and(Machine::supports_watched_channels);
         // Fora do esmaecido: o tutorial de configurar serve justamente com o Assistente desligado.
         let video = self.render_page_video(window, cx);
         let first = column()
@@ -1160,7 +1160,7 @@ impl Hangar {
         // Com espaço, a coluna da esquerda vira duas; senão, uma só como antes.
         let left = if three { div().flex().items_start().gap(px(24.)).child(grow(first, 1.)).child(grow(second, 1.)) }
             else { column().child(first).child(second) };
-        let engines_card = self.page_machine().and_then(|m| m.api_level).map(|level| level >= ENGINES_API);
+        let engines_card = self.page_machine().and_then(Machine::supports_engines);
         // A máquina dona anterior ao cartão não o mostra: a novidade dele sai em vez de ficar pendente.
         if engines_card == Some(false) { self.settings_ui.engines_news = None; }
         if engines_card == Some(true) && let Some(note) = self.settings_ui.engines_news.take() {
@@ -1689,9 +1689,9 @@ impl Hangar {
             }))
     }
 
-    /// Esforço de raciocínio nas rodadas, só na máquina que conhece `EFFORT_API`.
+    /// Esforço de raciocínio nas rodadas, só na máquina que conhece `EFFORT_API` (ou enviou `effort` no JSON).
     fn page_effort(&self, settings: &Settings, cx: &mut Context<Self>) -> Option<Div> {
-        let effort_known = self.page_machine().and_then(|m| m.api_level).is_some_and(|level| level >= hangar_api::assistant::EFFORT_API);
+        let effort_known = self.page_machine().is_some_and(Machine::supports_effort);
         if !effort_known {
             return None;
         }
@@ -1718,7 +1718,7 @@ impl Hangar {
 
     /// O teto de uso da conta, só na máquina que o conhece: a antiga gravaria "Salvo" sem efeito.
     fn page_quota(&self) -> Option<Div> {
-        let quota_known = self.page_machine().and_then(|m| m.api_level).is_some_and(|level| level >= hangar_api::assistant::QUOTA_API);
+        let quota_known = self.page_machine().is_some_and(Machine::supports_quota);
         let input = self.assistant.page.quota.clone().filter(|_| quota_known)?;
         let field = div().flex().items_center().rounded(px(8.)).border_1().border_color(theme::border_strong())
             .bg(theme::inset()).overflow_hidden()

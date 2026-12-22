@@ -195,8 +195,24 @@ fn config_json(st: &AppState, config: &Config) -> Value {
         "user_memory": config.user_memory,
         "new_projects_enabled": config.new_projects_enabled,
         "new_projects_mode": config.new_projects_mode,
+        "model": config.model,
+        "effort": config.effort,
+        "models": crate::memory::claude_models::options(st),
+        "first_writer": first_writer(st),
         "this_machine": this_machine(st),
     })
+}
+
+/// Quem revê as notas antes do Claude, com o modelo que já anota: o modelo do Sonho só entra se ele falhar.
+fn first_writer(st: &AppState) -> Option<&'static str> {
+    use hangar_memory::settings::SummaryMode;
+    let memory = hangar_memory::settings::read(&st.hangar_dir).ok().filter(|m| m.enabled)?;
+    match memory.summary {
+        SummaryMode::OpenRouter => Some("openrouter"),
+        SummaryMode::Api => Some("api"),
+        SummaryMode::Harness { provider } | SummaryMode::Account { provider, .. } if provider == "codex" => Some("codex"),
+        _ => None,
+    }
 }
 
 async fn get_config(st: &Arc<AppState>) -> Response {
@@ -220,6 +236,9 @@ struct ConfigPatch {
     user_memory: Option<bool>,
     new_projects_enabled: Option<bool>,
     new_projects_mode: Option<Mode>,
+    model: Option<String>,
+    /// Vazio volta ao padrão do modelo.
+    effort: Option<String>,
 }
 
 mod double_option {
@@ -266,6 +285,12 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         }
         if let Some(v) = patch.user_memory {
             config.user_memory = v;
+        }
+        if let Some(v) = patch.model {
+            config.model = v;
+        }
+        if let Some(v) = patch.effort {
+            config.effort = Some(v).filter(|e| !e.is_empty());
         }
         let previous = config.new_project();
         if let Some(v) = patch.new_projects_enabled {
@@ -843,6 +868,9 @@ pub(in crate::dream) fn reread_restored(app: &AppState, restored: &[round::RunRe
             Some(n) => state.cursors.insert(key.clone(), *n),
             None => state.cursors.remove(key),
         };
+    }
+    for key in restored.iter().flat_map(|r| &r.swept).filter(|key| !gone(key)) {
+        state.swept.remove(key);
     }
     for record in restored.iter().filter(|record| !gone(&record.project)) {
         let entry = state.projects.entry(record.project.clone()).or_default();

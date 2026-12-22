@@ -14,7 +14,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,7 +33,7 @@ use hangar_assistant::{DispatchHandle, Dispatcher, Error, Host, HostFuture, MESS
 use hangar_server::assistant::round::{Attempt, Executor, Machine, run_round_from};
 use hangar_server::assistant::zap::{
     AgentLedger, ApprovalDesk, FAILED_ROUND_RETRY, INBOX_RETRY, OwnerAsks, OwnerNotice, PendingAsk, QUIET_RECHECK, ROUND_FAILURES_MAX, ReplyFailure,
-    TEXT_MAX, WithZap, ZapBridge, forward_post,
+    TEXT_MAX, WithZap, ZapBridge, forward_post, typing_delay, AROUND_REPLY_TIMEOUT,
 };
 use hangar_server::claude_p::Output;
 use hangar_server::dream::cli::Failure;
@@ -103,6 +103,8 @@ struct Shared {
     occurrences: Mutex<Vec<Value>>,
     /// As que o primeiro `/agente/iniciar` acrescenta.
     occurrences_after_start: Mutex<Vec<Value>>,
+    /// A lida e o "digitando…" (`/api/conversas/…`) ficam sem resposta.
+    silent_chats: AtomicBool,
 }
 
 /// O `zap serve` de uma conta de agente: as fixtures do `zap-api` e as regras da fila que a ponte usa.
@@ -183,6 +185,11 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response
         path: parts.uri.path().to_owned(),
         body: if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).expect("corpo JSON") },
     };
+    if shared.silent_chats.load(Ordering::SeqCst) && call.path.starts_with("/api/conversas/") {
+        shared.calls.lock().unwrap().push(call);
+        shared.changed.notify_waiters();
+        return std::future::pending().await;
+    }
     let response = respond(&shared, &call, parts.uri.query().unwrap_or_default(), &parts.headers);
     shared.calls.lock().unwrap().push(call);
     shared.changed.notify_waiters();
@@ -252,6 +259,9 @@ fn respond(shared: &Shared, call: &Call, query: &str, headers: &HeaderMap) -> Re
             } else {
                 json(StatusCode::OK, fixture("agente-enviar.json"))
             }
+        }
+        path if path.starts_with("/api/conversas/") && (path.ends_with("/lida") || path.ends_with("/digitando")) => {
+            json(StatusCode::OK, fixture("agente-ok.json"))
         }
         _ => json(StatusCode::NOT_FOUND, serde_json::json!({"erro": "rota desconhecida"})),
     }
@@ -831,6 +841,67 @@ async fn zap_reply_sent_again_after_a_dropped_send_keeps_the_key() {
     s.bridge.disconnect().await;
 }
 
+/// Antes de a resposta sair, a conversa fica lida e com "digitando…" pelo tempo de escrever o texto; só depois da espera ela
+/// sai, uma vez.
+#[tokio::test]
+async fn zap_reply_marks_the_chat_read_and_types_before_sending() {
+    let fake = FakeZap::start(vec![direct(18)]).await;
+    let (pause, mut waited, release) = gated_pause();
+    let s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    delivered(&s.bridge, 18, "H1").await;
+
+    let text = "Já te respondo.";
+    let bridge = s.bridge.clone();
+    let reply = tokio::spawn(async move { bridge.reply("r1", &other_message(18, "H1"), text).await });
+    let wait = tokio::time::timeout(CEILING, waited.recv()).await.expect("espera do digitando").expect("ponte viva");
+    assert_eq!(wait, typing_delay(text));
+    let chat = format!("/api/conversas/{}", OTHER.replace('@', "%40"));
+    let seen: Vec<String> = fake.shared.calls.lock().unwrap().iter()
+        .filter(|c| c.path.starts_with("/api/conversas/") || c.path == "/agente/enviar")
+        .map(|c| c.path.clone())
+        .collect();
+    assert_eq!(seen, [format!("{chat}/lida"), format!("{chat}/digitando")], "nada sai antes da espera");
+    assert!(fake.calls_to("/agente/assumir").is_empty(), "o pedido só se assume depois da espera");
+    assert_eq!(fake.calls_to(&format!("{chat}/digitando"))[0].body, json!({"sim": true}));
+
+    release.add_permits(1000);
+    let sent = tokio::time::timeout(CEILING, reply).await.expect("resposta a tempo").expect("tarefa da resposta");
+    assert!(sent.is_ok(), "{sent:?}");
+    let sends = fake.calls_to("/agente/enviar");
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert_eq!((&sends[0].body["para"], &sends[0].body["texto"]), (&Value::from(OTHER), &Value::from(text)));
+    s.bridge.disconnect().await;
+}
+
+/// O zap que não responde à lida nem ao "digitando…" não segura a resposta: cada ação desiste no prazo curto dela, e não
+/// no do envio, e a resposta sai depois da espera de escrever.
+#[tokio::test(start_paused = true)]
+async fn zap_reply_goes_out_when_the_read_and_the_typing_do_not_answer() {
+    let fake = FakeZap::start(vec![direct(18)]).await;
+    fake.shared.silent_chats.store(true, Ordering::SeqCst);
+    let (pause, mut waited, release) = gated_pause();
+    let s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    delivered(&s.bridge, 18, "H1").await;
+
+    let text = "Já te respondo.";
+    let bridge = s.bridge.clone();
+    let asked = tokio::time::Instant::now();
+    let reply = tokio::spawn(async move { bridge.reply("r1", &other_message(18, "H1"), text).await });
+    let wait = tokio::time::timeout(CEILING, waited.recv()).await.expect("a espera do digitando, antes do prazo do envio").expect("ponte viva");
+    assert_eq!(wait, typing_delay(text));
+    assert!(asked.elapsed() >= 2 * AROUND_REPLY_TIMEOUT, "a lida e o digitando esperaram o prazo deles: {:?}", asked.elapsed());
+    let chat = format!("/api/conversas/{}", OTHER.replace('@', "%40"));
+    assert_eq!((fake.calls_to(&format!("{chat}/lida")).len(), fake.calls_to(&format!("{chat}/digitando")).len()), (1, 1));
+
+    release.add_permits(1000);
+    let sent = tokio::time::timeout(CEILING, reply).await.expect("resposta a tempo").expect("tarefa da resposta");
+    assert!(sent.is_ok(), "{sent:?}");
+    assert_eq!(fake.calls_to("/agente/enviar").len(), 1);
+    s.bridge.disconnect().await;
+}
+
 /// O zap respondeu 502 ao envio, que ele dá também quando a mensagem pode ter saído: ela não sai de novo (nem com outra
 /// chave), o pedido conclui como incerto e o dono é avisado para conferir na conversa.
 #[tokio::test]
@@ -874,6 +945,25 @@ async fn zap_reply_refused_with_a_400_finishes_as_failed_and_tells_the_owner_it_
     assert!(finished(&finishes, "incerto").is_empty(), "{finishes:?}");
     let notice = tokio::time::timeout(CEILING, s.notices.recv()).await.expect("aviso ao dono").unwrap();
     assert!(notice.contains(OTHER) && notice.contains("não saiu") && !notice.contains("pode ter saído"), "{notice}");
+    s.bridge.disconnect().await;
+}
+
+/// A resposta que não saiu depois do "digitando…" o desliga: a conversa não fica com ele ligado.
+#[tokio::test]
+async fn zap_reply_that_does_not_leave_turns_the_typing_off() {
+    let fake = FakeZap::start(vec![direct(18)]).await;
+    fake.shared.rejected_sends.store(1, Ordering::SeqCst);
+    let (pause, _waited, release) = gated_pause();
+    release.add_permits(1000);
+    let s = setup(on(), RoundStatus::Done, pause);
+    s.connect(&fake).await;
+    delivered(&s.bridge, 18, "H1").await;
+
+    let sent = s.bridge.reply("r1", &other_message(18, "H1"), "Já te respondo.").await;
+    assert!(sent.is_err(), "{sent:?}");
+    let typing = format!("/api/conversas/{}/digitando", OTHER.replace('@', "%40"));
+    let bodies: Vec<Value> = fake.calls_to(&typing).into_iter().map(|c| c.body).collect();
+    assert_eq!(bodies, [json!({"sim": true}), json!({"sim": false})], "liga antes do envio e desliga depois da falha");
     s.bridge.disconnect().await;
 }
 
