@@ -1017,6 +1017,45 @@ impl DreamPage {
         cx.notify();
     }
 
+    /// Modelo e esforço gravam na máquina que sonha: é ela que os usa. Reusa a chave "config" do andamento.
+    pub(in crate::app::settings) fn save_claude(&mut self, change: super::private_memory::ClaudeChange, window: &mut Window, cx: &mut Context<Self>) {
+        let machine = self.dreamer_slot().and_then(|n| self.targets[n].api.as_ref().map(Api::identity));
+        let api = self.dreamer_api();
+        if self.busy.contains(NEW_PROJECTS) || !self.busy.insert("config".into()) {
+            return;
+        }
+        self.failed.take_if(|f| *f == "config");
+        let mut body = serde_json::Map::new();
+        if let Some(model) = change.model {
+            body.insert("model".into(), json!(model));
+        }
+        if let Some(effort) = change.effort {
+            body.insert("effort".into(), json!(effort));
+        }
+        run(
+            &self.runtime,
+            async move { parse::<Config>(api.server_send(reqwest::Method::PUT, &["dream", "config"], Some(Value::Object(body)), 20).await) },
+            window,
+            cx,
+            move |this, result, window, cx| {
+                this.busy.remove("config");
+                match result {
+                    Ok(config) => {
+                        if let Some(slot) = this.slot_now(machine.as_deref()) {
+                            this.store_config(slot, config);
+                        }
+                    }
+                    Err(error) => {
+                        this.failed = Some("config".into());
+                        window.push_notification(Notification::error(failure_text(&error)), cx);
+                    }
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
     pub(in crate::app::settings) fn run_now(&mut self, project: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let body = project.as_ref().map_or_else(|| json!({}), |id| json!({ "project": id }));
         let busy = format!("run:{}", project.unwrap_or_default());

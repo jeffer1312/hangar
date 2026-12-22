@@ -132,9 +132,10 @@ impl Hangar {
         }));
         let unconfirmed = unconfirmed.into_iter().map(|label| div().text_size(px(12.)).text_color(theme::danger_text())
             .child(tr_shared("dream_machine_unconfirmed", &[("server", &label)])));
-        let claude = config.claude_pick().map(|pick| {
+        let dreamer = dream.read(cx).dreamer_config().cloned();
+        let claude = dreamer.and_then(|c| Some((c.claude_pick()?, c.first_writer))).map(|(pick, first_writer)| {
             let kind = tr(if pick.current.latest { "memory_page_model_follows" } else { "memory_page_model_pinned" });
-            let reviewer = match config.first_writer.as_deref() {
+            let reviewer = match first_writer.as_deref() {
                 Some("openrouter") => Some(tr("memory_page_sum_openrouter")),
                 Some("codex") => Some(tr("memory_page_sum_codex")),
                 Some("api") => Some(tr("memory_page_dream_own_api")),
@@ -146,12 +147,9 @@ impl Hangar {
             };
             let (weak, dream) = (cx.entity().downgrade(), dream.clone());
             let (model, effort) = claude_selects("memory-dream-claude", &pick, busy_config, Rc::new(move |change, window, cx| {
-                let mut body = json!({});
-                if let Some(model) = change.model { body["model"] = json!(model); }
-                if let Some(effort) = change.effort { body["effort"] = json!(effort); }
                 let dream = dream.clone();
                 let _ = weak.update(cx, |this, cx| this.memory_dream_change(&dream, "config", tr("memory_page_saved_toast"), window, cx,
-                    move |d, window, cx| d.save(body, None, window, cx)));
+                    move |d, window, cx| d.save_claude(change, window, cx)));
             }));
             div().flex().flex_col()
                 .child(set_row(tr("memory_page_dream_model"), Some(desc), model).pb(px(6.)))
