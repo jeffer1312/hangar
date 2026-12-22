@@ -260,7 +260,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `RuntimeRegistry`; pergunta segurada e presença do app no Claude, do `plugin::Store`. Falha
   nunca vira lista vazia nem a do Python: 503 com código no `GET`, `list_error` com código no SSE,
   `problema` interno na linha quando só os fatos caíram (a saída o tira e o registra no diário).
+  Um registro ruim não derruba a lista: o de transferência que não se lê marca só a sessão dele
+  (`transfer_record_unreadable`, na tela). Do registro de outra versão ainda se leem nome e fase: a sessão
+  que só ele mostra continua na lista, para não passar por encerrada. Sem nem o nome, vai só ao diário com o
+  id e o motivo, uma vez por mudança. Pasta que não se lê sem leitura boa anterior sai com a lista e
+  `facts.unknown`: ausência não prova morte, então grupos, loops e avisos não encerram ninguém por ela, e quem assina a
+  lista por dentro (`InternalSubscription::rows`) espera a completa.
+  Quem autoriza escrita (`session_phase`, `transfer_active`) segue recusando a sessão do registro ruim.
+  Fim de turno do loop e do `then`, e a retomada na subida, releem a lista que falhou (2 s dobrando até
+  60 s) enquanto houver loop ativo ou vínculo; transição nova da sessão cancela, para não dar duas voltas.
   Medidas em [plataforma.md](#lista-do-dono-no-hangar-server).
+- **Ajuste do servidor que não se leu é lido de novo.** `AppState::settings_snapshot` guarda só a leitura
+  boa (a da vida do servidor); a subida insiste até 3 s antes dos serviços que nascem dela uma vez só.
 - **A porta privada de loopback do Rust mora no mesmo processo**, anunciada na saúde somente como
   endereço; o segredo é gerado na subida e nunca sai dele. O pane é lido da tela-sombra do
   `TerminalPool` (`hangar-terminal-shadow`, alimentada pelo `%output` do observador `-C`), com
@@ -422,18 +433,20 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   "sem identificador" separa token recusado, máquina fora do ar e nome vazio — este último com
   campo no detalhe de qualquer servidor com token aqui.
 - **Servidor que não responde sai da lista de sessões e volta a ser procurado automaticamente**:
-  espera de 2 s, 5 s, 30 s, 1 min, 2 min, 4 min, 5 min, 10 min e depois 30 min, mantendo esse
-  teto. A primeira queda NUNCA espera 30 s: backend reiniciando volta em segundos. O servidor
+  espera de 2 s, 5 s, 30 s e depois 1 min, mantendo esse teto; prazo maior gravado por versão antiga
+  vale no máximo 1 min. Só o `Retry-After` do próprio servidor (429) estica mais, até 30 min. A primeira queda NUNCA espera 30 s: backend reiniciando volta em segundos. O servidor
   ativo e o que serve a página nunca recebem prazo: tentam em 1, 2, 4, 8, 16 e 30 s.
   Prazo e contagem são persistidos para sobreviver à recarga.
   Só uma resposta confirma a recuperação; expirar o prazo apenas permite nova tentativa.
   Erro HTTP e cancelamento da página não são queda de rede. Reconectar permite tentar antes.
   Quem respondeu nas últimas 24 h para em 30 s (2 s, 5 s, 30 s…) e é tentado na hora quando o app
-  abre ou volta a ficar visível: a queda dele é a suspensão do aparelho, não a máquina. No Expo,
-  com três falhas seguidas, servidor inativo segue no prazo ao voltar e não abre SSE após erro de
-  rede. O diário também recua por destino sem rede, até 30 min. Com outro servidor respondendo, esse
-  inativo fica parado (`parkServer`): nada automático sai do aparelho para ele. Só uma resposta, abrir
-  o servidor, Reconectar ou uma máquina ligada dizer por `/api/peers/check` que ele voltou o liberam.
+  abre ou volta a ficar visível: a queda dele é a suspensão do aparelho, não a máquina. No Expo, a volta
+  ao app tenta na hora todos os que não estão parados, sem zerar a contagem, e a máquina que volta de uma
+  queda de rede chama na hora as outras que esperavam. Com três falhas seguidas, servidor inativo não abre
+  SSE após erro de rede. O diário também recua por destino sem rede, até 30 min. Com outro servidor
+  respondendo, esse inativo fica parado (`parkServer`): nada automático sai do aparelho para ele. Só uma
+  resposta, abrir o servidor, Reconectar ou uma máquina ligada dizer por `/api/peers/check` (10 s depois da
+  volta ao app e a cada 1 min) que ele voltou o liberam.
   No Expo, enquanto alguma máquina com rota do Connect caiu sem resposta HTTP e está esperando (ou
   parada), o app em primeiro plano com a conta do Connect guardada mantém UM stream em
   `GET /v1/machines/events` do serviço, com o token da conta: o aviso `online` com o host dela
@@ -447,6 +460,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   O aviso vermelho "offline" no topo da lista só aparece nos 30 s após a primeira falha da queda
   (`OFFLINE_NOTICE_MS`) e some enquanto a máquina continua fora; o início da queda tem registro
   gravado próprio, fora do prazo de tentativas (`startOutage`/`endOutage`), e só uma lista boa o encerra.
+- **Nos aplicativos, um item que não se lê sai sozinho e diz qual é; o resto segue.** Lista de máquinas do
+  aparelho (`connection.json` no desktop, cofre do Expo): a ilegível fica fora da tela com o nome e o campo
+  no aviso, nunca o valor, e volta inteira ao arquivo em toda gravação, porque o token dela só existe ali; só
+  sai quando a pessoa adiciona de novo a mesma máquina e ela responde: entrada criada pelo app no mesmo endereço,
+  adição que falhou e convite não a tiram. Arquivo que não abriu por inteiro nunca é regravado: a
+  gravação recusa e a leitura se repete (2 s crescendo até 1 min).
+  Na web a mesma regra vale para o `cp_servers`, com o aviso na página Máquinas e só o campo no diário, uma vez; lista inteira quebrada vai para `cp_servers_unread` antes de a
+  nova ser gravada, e sair da conta apaga as duas.
+  Na sessão, só o campo ilegível se perde e a linha fica como problema; evento da conversa e mensagem do
+  Assistente viram um aviso no lugar deles, e o cursor passa por eles. Em tela que soma leituras (Contas,
+  conta da sessão, tarefa agendada, Integrações, Git), a que falhou vira aviso com o motivo e não esconde nem
+  trava as outras. Continua tudo ou nada: assinatura, aprovação, credencial do próprio item e a gravação do arquivo.
 - **Rede local, depois Connect, depois o endereço salvo: `baseUrl` é identidade, a rota é `baseOf(s)`.**
   Toda URL de chamada a um servidor sai por `baseOf` (ou `getBaseUrl` do `ApiEnv`); `s.baseUrl` cru
   ignora a rota calado. O token só vai ao endereço local e ao Connect depois da prova HMAC
@@ -819,7 +844,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   transcript, evento, diário nem log.** As outras máquinas pedem pelos peers. Senha **pedir
   sempre** só sai com aprovação do dono num cartão; **liberada** sai direto. O agente usa por
   login preenchido no navegador da sessão, comando com variável de ambiente e saída apagada, ou
-  arquivo 0600 de vida curta. O `guard-tmux` recusa ler esse arquivo (Claude: `Bash|PowerShell|Read|Grep`;
+  arquivo 0600 de vida curta. O `guard-tmux` recusa ler esse arquivo (Claude: `Bash|PowerShell|Read|Grep` e mais;
   Kimi: `Bash`; Codex ainda não). Convidado não vê nem aprova. A aprovação não é barreira contra um
   agente decidido: ele alcança o chaveiro. Decisão e limites em
   [plataforma.md](#cofre-de-senhas-uma-máquina-dona-chave-no-chaveiro-uso-aprovado-por-senha-30102026).
@@ -874,6 +899,22 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#recuperação-manual-de-worktrees-residuais).
   Descoberta global incompleta avisa sobre repositórios ainda não encontrados; não bloqueia a
   limpeza de worktrees conhecidas, cuja identidade, arquivos, locks e uso são reconferidos.
+- **No servidor, o item que não se lê sai sozinho, com nome e motivo, e volta intacto a toda gravação.**
+  Integração sem forma válida no `config.json` aparece na lista como erro (`transport.kind=unreadable`), não
+  roda e só dá para apagar; segredo ilegível só para a integração ligada que depende dele. Credencial
+  quebrada do CLIProxy tira só a conta dela, e o motivo vai ao motor (`cliproxy_warning`); a que é link não é
+  usada, mas o prefixo dela conta como ocupado. No limite semanal, um login do Codex que não se lê tira só a pasta
+  dele, desta ou de outra máquina, e ela vem em `contas_fora` com `login_ilegivel`; as outras contas seguem na
+  soma, e essa entrada é o que diz que as do ChatGPT podem estar sem o uso dela. O relatório por renovação de uma
+  conta do ChatGPT recusa nesse caso, em vez de sair a menos sem avisar. Máquina que a frota já viu desligada tem 3 s de prazo. Ao abrir na conta Claude do Hangar, o atalho, o `settings.json` ou a memória que não
+  sincronizou vira aviso da sessão e a passada seguinte tenta de novo; `settings.json` principal quebrado não
+  é copiado para a conta. Arquivo que não abriu por inteiro nunca é regravado: o da Central recusa a gravação e
+  se relê a cada pedido, sem reinício. A fila de envios, o resultado das cópias, a lista das outras máquinas e o
+  "Usar daqui" (`integrations/*.json`) guardam crua a entrada que não se lê; com a fila inteira ilegível, a cópia
+  responde falha com o motivo em vez de "na fila", e com o "Usar daqui" ilegível nenhuma integração de outra
+  máquina é usada. Seguem tudo ou nada: o JSON inteiro quebrado do `config.json` das
+  integrações, a criação de conta, as travas e o prazo da reconciliação, e a escolha do modo de permissão com o
+  settings da conta ilegível. [Motivo](#no-servidor-um-item-ilegível-sai-sozinho-22122026).
 - **MCP `hangar` (`/mcp`) é do Rust (`crates/hangar-server/src/mcp/`); identidade do chamador vai no
   cabeçalho e o servidor resolve.** Assinatura da voz vence chave, chave vence pane, pane vence
   nome, pane ambíguo não resolve, nada resolvido é erro (nunca `cli`). O bearer do dono é conferido
@@ -941,8 +982,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **A memória privada se replica sozinha entre as máquinas do dono.** Cada máquina da frota
   liga todos os projetos e as camadas Pessoal e Conhecimento, sem cartão nem aprovação. Edições
   concorrentes terminam na mesma versão nas duas máquinas, com a outra no histórico. As escolhas
-  da memória vão junto; a pasta fica em cada máquina. Só o destinatário confirma a gravação. Um
-  terceiro servidor do dono pode guardar lotes cifrados por prazo limitado. A beta começa desligada.
+  da memória vão junto; a pasta fica em cada máquina. Só o destinatário confirma a gravação. Uma nota
+  ou um vínculo com defeito fica de fora sozinho e é tentado de novo; o texto local que só existe no
+  arquivo é guardado ao lado antes de ser trocado ou apagado. Um terceiro servidor do dono pode
+  guardar lotes cifrados por prazo limitado. A beta começa desligada.
   [Contrato e provas](#sincronização-da-memória-privada-13122026) e
   [máquinas do dono](#máquinas-do-dono-sem-cartão-15122026).
 - **Esquecer um projeto da memória vale para sempre e em toda a frota.** `POST /api/memory/forget`
@@ -983,7 +1026,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   a pasta, que pode ser atalho das outras contas. Diário e `last_error` guardam só o código.
   O registro de cada chamada guarda os passos do modelo, nunca o que as ferramentas devolvem; o
   Parar mata as chamadas, mas nunca interrompe a gravação da memória.
-  [Medição](#sonho-da-memória-13112026). Projeto da memória privada sem escolha gravada segue
+  [Medição](#sonho-da-memória-13112026). O app acha a máquina que sonha pela configuração de todas, nunca só
+  pela da ativa: a que aponta para si; entre várias, a mais apontada, a ligada, a com mais projetos ligados e o
+  menor id (`pick_dreamer` no desktop, `pickDreamer` no `packages/core`, a mesma regra nos dois). Só conta a
+  configuração que ela respondeu agora: a guardada de quem caiu, ou está sendo relida, não vota nem disputa. Enquanto
+  as que caíram são relidas, só a maioria troca a que valia. A
+  desligada no app fica fora da escolha. Se quem respondeu aponta mais para uma sem resposta, é ela que falta: a
+  tela diz qual é e por quê, nunca a lista de outra, e a que caiu depois de lida segue à vista marcada como
+  antiga. A escolha velha não é corrigida sozinha
+  ([motivo](#a-máquina-que-sonha-é-achada-pela-configuração-de-todas-22122026)). Projeto da memória privada sem escolha gravada segue
   `new_projects_enabled` e `new_projects_mode` da configuração (padrão: desligado, pela chave); trocar
   qualquer um dos dois grava antes, em cada projeto do acervo sem escolha (pausados inclusive), a que valia,
   e só o que aparecer depois segue a nova (as camadas ficam de fora, com a regra delas). Sem a memória
@@ -1022,7 +1073,15 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   uma traz `confidence`, em número ou texto numérico, e fora de 0,75 a 1 o código a descarta. Entrada
   malformada ou recusada pelo acervo sai sozinha, e o servidor registra só o motivo e a contagem.
   Resposta recusada inteira tem mais uma tentativa sobre a mesma atividade; na segunda a atividade é
-  dada por revista. Os arquivos que a vida seguiu ficam em `memory/transcripts/<chave>` (até 8, só
+  dada por revista. O lote do resumo também tem duas: o parcial espera eventos novos e o cheio é pulado
+  sozinho. Sem vaga local (`BACKGROUND_LIGHT_SLOTS`) a conversa volta em 30 s: não conta falha, não sobe a
+  espera e não registra erro do provedor. Só o texto do modelo (inválido, cortado ou recusa dele) conta como recusado; falha do provedor
+  (rede, cota, login, erro com HTTP 200, texto vazio) mantém o lote e repete em 1, 5, 15 e 60 min, depois
+  de hora em hora, por conversa, e chave sem saldo ou inválida fica 30 min sem ser usada. A pendência de
+  `memory/closing` lê até o tamanho do fechamento, aceita o transcript que só cresceu e só sai concluída,
+  com a memória religada ou de destino trocado, com o projeto em pausa ou esquecido, com a conversa
+  compartilhada ou com o transcript perdido; a saída vai ao diário com o motivo (`memory_pending_dropped`: `done`, ou `reply_refused` quando o último
+  lote foi recusado nas duas tentativas). Os arquivos que a vida seguiu ficam em `memory/transcripts/<chave>` (até 8, só
   caminho e conversa), e o fim de cada anterior é resumido e revisto antes do atual, também depois de
   um reinício; arquivo apagado sai da lista. Andamento (PR, commit, release, tarefa, espera, checkout, CI, estado de validação), falha
   passageira de ambiente, teste de fumaça e narrativa de tarefa única ficam fora; correção ou
@@ -1039,9 +1098,23 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   pendentes. Resumo de sessão pendente entra inteiro ou espera outra rodada sem avançar o cursor, e não
   é mesclado, absorvido nem substituído. Da resposta com mais de 32 ações valem as 32 primeiras, e a
   nota citada só nas descartadas não avança cursor nem marca de faxina. O Desfazer tira as marcas de
-  faxina da rodada, e a de nota que saiu do acervo é podada. A op `retire`
+  faxina da rodada, e a de nota que saiu do acervo é podada. As marcas valem para uma versão dos
+  critérios (`review::CRITERIA_VERSION`, guardada em `ProjectState.criteria_version`; estado sem o campo é
+  versão 0): quem muda o texto de `criteria!` sobe a versão, e a primeira rodada de cada projeto apaga as
+  marcas e recusas dele e recomeça a faxina, no mesmo teto por rodada. O Sonho age em vez de só relatar:
+  aposenta andamento (a pendência sem registro de resolvida vira também achado), nota vencida (a que se declara assim ou que outra nota desmente) e registro
+  encerrado sem regra reaproveitável; a nota com um terço ou mais de estado velho misturado com regra útil é
+  enxugada por `promote`, por `merge` com outra do assunto ou, sem par, por `merge` com `absorb_ids` vazio,
+  que reescreve só a `keep_id`. Fixada, cortada e resumo de sessão viram sugestão, e o `merge` pedido com
+  absorvidas que não podem sair continua sem efeito, em vez de virar enxugada calada. Quando uma nota acabou de receber outra na
+  mesma resposta, cai a ação seguinte que a reescreve ou a tira do acervo, porque o que ela recebeu se perderia;
+  cai também a `merge` numa nota que já saiu e o segundo enxugamento da mesma nota. Nota com
+  ação descartada continua pendente mesmo que um achado sobre ela valha. Os achados `outdated`, `conflict` e
+  `decision` aceitam de 1 a 8 notas; `duplicate` e `link`, de 2 a 8. A op `retire`
   aposenta como superada, com o motivo no corpo, e o Desfazer da rodada a devolve; nota fixada e
-  resumo de sessão viram sugestão. `elevate` para a Pessoal só leva regra do dono escrita como regra
+  resumo de sessão viram sugestão. A nota que sai (aposentada, substituída, absorvida, promovida da inbox ou
+  elevada) conta em `NoteCounts.removed`, e não em `changed`, e fica em `PlaceChange.retired` no registro da rodada:
+  o histórico a mostra como arquivada, e registro sem o campo segue contando como mudada. `elevate` para a Pessoal só leva regra do dono escrita como regra
   curta. [Medição](#captura-enxuta-e-faxina-do-sonho-21122026).
 - **O Assistente (`hangar-assistant` + `assistant/` no servidor) roda cada rodada no motor da vez, enxuto, e só lê
   as integrações.** Os motores são a lista em ordem de `Settings::engines` (provedor, conta, modelo; modelo vazio é o
@@ -1090,8 +1163,9 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   `default` ou `plan`; sem modo dito entra o que pergunta, não o padrão salvo), e outro modo, outro agente, terminal de
   Codex/Antigravity, `inherit: true` ou `resume` vira cartão com o motivo real. Cada ação
   direta deixa uma linha na conversa, que a próxima rodada lê e não repete. O selo no topo (`ListEvent::unseen_cards`,
-  `POST /api/assistant/seen`, `marks.cards_seen_seq`) conta apenas cartões abertos criados depois da última abertura do
-  Assistente (desktop e celular em sincronia); a lista de cartões abertos (`GET /api/assistant/cards?state=open`,
+  `POST /api/assistant/seen`, `marks.cards_seen_seq`, `unseen_pendings`) conta os cartões abertos criados depois da última abertura do
+  Assistente e as pendências abertas que nasceram, reabriram ou voltaram do adiamento e a conversa mostrou desde então, sem contar duas vezes o assunto que já conta por um cartão (desktop e celular em sincronia;
+  [motivo](#selo-do-assistente-conta-também-a-pendência-nova-22122026)); a lista de cartões abertos (`GET /api/assistant/cards?state=open`,
   `dismiss-batch`, `restore-batch`) permite ignorar um, vários ou todos com Desfazer. Cartões novos com o mesmo
   `topic_key` substituem o anterior (`state: hidden` com `superseded_by`, mantendo compatibilidade com clientes e
   binários anteriores), concluir o assunto por ação direta/`start`/`send` fecha o cartão aberto correspondente e
@@ -1338,6 +1412,30 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     (`Store::reserve_owner_call`, tabela `zap_owner_calls`) fica gravada antes de tocar e só volta quando o zap diz que
     a ligação nem saiu (zap fora, 400, 409 ou 503, como `agente_desconectado`). 502 e prazo mantêm a vaga
     (`zap_call_owner_uncertain`), porque a ligação pode ter tocado.
+- **Modo noite (`hangar-night`, `crates/hangar-server/src/night/`): só o dono liga, e a hora de fim é obrigatória.**
+  Vai de 1 minuto a 12 horas. O estado e o diário da noite (com credencial mascarada) ficam em `~/.hangar/night/`; o servidor grava, e os hooks
+  dos agentes leem o arquivo sem depender do servidor no ar. Estado ilegível conta como ligado: a guarda continua
+  valendo e a tela deixa desligar. Ligar só responde certo depois de instalar a guarda no
+  Claude, no Codex, no Kimi e no Antigravity desta máquina, também onde ela não existia.
+- **Com o modo ligado, pergunta de rotina segue a opção marcada como recomendada depois de 2 minutos**, ou 15 quando o
+  dono escreveu naquela sessão durante a noite, ela é filha ligada ou tem papel de orquestração. Sem recomendada, a
+  sessão recebe "decida você", no máximo 5 vezes por noite. O pedido declarado pelo `notify_owner` segue a mesma regra
+  e se encerra com a resposta; responder a um formulário não o encerra, e o que sobrar aberto vai ao relatório. Senha, token e pedido de permissão nunca são respondidos.
+- **O que espera o dono é barrado no servidor e no hook, não só pedido em texto:** merge sem a chave da sessão, EAS,
+  apagar o que o git da própria branch não devolve, push forçado, reiniciar ou atualizar, abrir janela, escrever em
+  nome dele, cofre e mudar o próprio modo. A guarda é barreira contra descuido, não contra comando escondido em script.
+  Produção, mudança de escopo e tela sem mock aprovado ficam só no texto da regra. Convidado e conversa da
+  bancada nunca entram no modo.
+- **Falha da noite aparece, nunca vira silêncio.** Relatório que não fecha chega ao app (`closing_failed`), e Desligar
+  encerra a noite guardando o diário como `<id>.unreported.jsonl`. PR que não deu para consultar sai como não conferido,
+  nunca como "sem PR". Aviso de tarefa agendada, Assistente e bancada fica guardado e sai quando a noite fecha; o que cair
+  no horário de silêncio, inclusive o "Bom dia", espera ele acabar. O desktop também não avisa nem toca som por sessão que
+  está no modo. Máquina fora da noite aparece na tela com o motivo, porque ali o modo não protege.
+- **O merge liberado é por sessão, e o relatório é um por noite.** Sessão aberta depois entra sozinha, sem merge. O app
+  manda o mesmo id às máquinas próprias e junta os relatórios por ele; Autorizar e Trocar vão à máquina dona do item.
+  Trocar manda a nova escolha à sessão e não desfaz o que já foi mesclado. A atualização automática espera a noite
+  acabar. A sessão que recebeu a regra ouve uma vez que o modo acabou, e a que usa integração de outra máquina segue a
+  noite da máquina onde ela roda. [Motivo](#modo-noite-22122026).
 - **Tarefas agendadas (`hangar-scheduled-tasks`): o despachante dorme até a próxima ocorrência, o
   SQLite roda fora das threads do servidor e a execução não sobe a revisão.** Intervalo com conversa
   nova não abre outra com a anterior aberta (`skipped`); falha comprovada se repete em 1, 5 e 15 min,
@@ -1350,6 +1448,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   determinísticos (`awaiting_input`, `pending_questions`, `awaiting_reply`, cofre/WhatsApp, limite/queda), a tool MCP
   `notify_owner` (`POST /api/sessions/{name}/notify-owner` / `hangar-send --avisar`) e a triagem pelo Jev no fim do turno
   (que, se configurada e falhar, revela por segurança).
+  Tarefa cujo corpo esta versão não lê não para as outras: fica intocada no arquivo (uma versão mais nova
+  pode lê-la), sai em `unreadable` (`id`, `reason`, `name`) no `GET` para o dono dela e só aceita
+  `DELETE` sem `revision`; a legível continua exigindo a revisão. Sem ler `CP_AUTOMACOES`, nada roda
+  sozinho e a leitura insiste em segundo plano, sem esperar reinício.
   [Regras](#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026),
   [destino e marca](#tarefas-agendadas-nome-da-conversa-marca-na-lista-e-destino-que-segue-a-sessão-06122026),
   [execução oculta](#tarefas-agendadas-ocultas-e-aviso-sob-demanda-18122026).
@@ -1452,6 +1554,58 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
 
+## No servidor, um item ilegível sai sozinho (22/12/2026)
+
+O dono pediu o fim das regras em que um item ruim derruba todos. Conferido no código, havia seis: o cofre de
+segredos fechado escondia todas as integrações, até as sem segredo; uma entrada inválida no `config.json` delas
+derrubava o catálogo; um arquivo de credencial ruim do CLIProxy tirava todas as contas e motores; um link ou
+`settings.json` com problema impedia abrir o Claude em conta criada pelo Hangar; o cartão do limite semanal
+esperava a máquina desligada e sumia com um `auth.json` ruim do Codex; e a configuração ilegível da Central virava
+a padrão e era apagada na gravação seguinte.
+
+Escolhas: a entrada ilegível de integração é guardada crua e regravada como estava, porque apagá-la perderia uma
+conexão que uma versão mais nova talvez leia; dois itens com o mesmo id ficam os dois de fora, porque não dá para
+saber de qual é o segredo. A conta com `disabled` fora do formato vale como desligada, mas o prefixo dela ainda
+conta para achar repetidos: ignorá-lo mandaria uma sessão para a conta errada. O mesmo vale para a credencial que é
+link, que o proxy segue; a que nem se lê o proxy também não carrega, e não ocupa prefixo. Na conta Claude, sem conseguir
+listar o `~/.claude` nada é podado, porque todo atalho pareceria morto; e o principal quebrado não é copiado,
+porque a cópia seguiria ilegível depois de ele ser consertado. A conta em criação continua recusando na primeira
+falha, para não nascer pela metade. O prazo curto do limite semanal vale só para máquina já vista desligada: valer
+para todas trocaria número certo por falta em rede lenta.
+
+Nos arquivos das integrações entre máquinas, erro de leitura valia como arquivo vazio: um disco com falha momentânea
+apagava a fila na gravação seguinte, e um "Usar daqui" ilegível religava calado o que o dono tinha desligado. Agora
+só arquivo ausente é vazio. O resultado de uma cópia que não se lê aparece como falha na tela que já o mostra.
+
+## Modo noite (22/12/2026)
+
+Issue #1147. O dono deixava as sessões trabalhando ao dormir e, de manhã, encontrava boa parte parada numa pergunta de
+rotina com opção recomendada, ou descobria que uma delas tinha feito algo que era dele decidir.
+
+- **Hora de fim obrigatória:** modo esquecido ligado deixaria as sessões decidindo com o dono já acordado. Doze horas
+  cobrem uma noite longa.
+- **2 e 15 minutos:** dois dão tempo a quem ainda está com o celular na mão. Quinze valem onde alguém está mesmo
+  acompanhando: o dono escreveu ali durante a noite, ou a sessão responde a um pai ou orquestrador, que tem a vez dele.
+- **Teto de 5 "decida você":** sem ele, a sessão que pergunta de novo a cada resposta gastaria a noite num laço.
+- **Guarda no hook:** a regra só em texto depende de o modelo obedecer. O hook lê o arquivo do disco, então continua
+  barrando se o servidor cair no meio da noite. Falha de leitura barra em vez de liberar pelo mesmo motivo.
+- **Relatório montado no servidor:** o app pode estar fechado quando a noite acaba. PR e pipeline vêm do que o Hangar já
+  acompanha nas revisões, sem consulta própria.
+- **Trocar não desfaz:** reverter sozinho um merge feito horas antes mexeria em trabalho de outras sessões; a sessão
+  recebe a escolha nova e ajusta numa mudança nova.
+- **Um relatório por noite, mesmo com volta:** a máquina que sai e volta na mesma noite usa o mesmo id. O relatório novo
+  entra no que já existe, senão o segundo fim apagaria o que o primeiro deixou esperando.
+- **Integração de outra máquina:** só a máquina da sessão sabe se ela está no modo e guarda o relatório dela. Ela diz isso
+  no pedido, a dona da integração recusa, e a recusa é anotada na origem.
+- **Fim avisado uma vez:** a regra fica no contexto da sessão. Sem ouvir que acabou, ela seguiria decidindo de dia.
+
+Limites: Kimi, Pi e omp recebem a regra junto de cada mensagem, porque não têm hook que a injete, e responder a pergunta
+deles é menos garantido com o painel do terminal aberto. Uma sessão de convidado com menos de cerca de 5 s ainda pode
+não estar marcada como fora. Sessão Claude aberta antes desta versão pode não reler o filtro novo dos conectores.
+Reconhecer o processo do próprio Hangar pelo PID só existe no Linux. Aviso guardado fica na memória: reiniciar o servidor
+no meio da noite o perde. A dona de uma integração em versão anterior a esta não conhece o modo e executa a escrita pedida
+por sessão de outra máquina. `git switch -c x && git push origin HEAD` saindo da `main` é barrado, porque a branch é lida antes. Falta medir o hook com cada agente em permissão total.
+
 ## Captura enxuta e faxina do Sonho (21/12/2026)
 
 Medido nos dados do dono em 20 e 21/12: a captura automática (a cada pausa de 120 s) criava cerca de
@@ -1498,6 +1652,59 @@ escondia a maior parte das cortadas. A faxina relia as mesmas notas antigas a ca
 pendente cortado em 4 KB avançava o cursor como lido inteiro. O tema de uma nota aposentada ficava
 preso a ela para sempre. Resposta do Sonho com mais de 32 ações era recusada inteira, e a mesclagem ou
 substituição podia apagar um resumo de sessão.
+
+A revisão do Sonho aproveita o que serve. Ação ou achado inválido sai sozinho, com o motivo na síntese
+(`- Descartada (op) — motivo (ids)`) e a contagem no log (`dream_items_dropped`); mesclagem com um ID
+ruim sai inteira, para o texto mesclado não perder a nota que faltou. Nota ou camada que mudou enquanto
+o modelo trabalhava tira só o que a cita, e camada que não abre tira só as elevações para ela. As notas
+citadas apenas no que saiu continuam pendentes, e sem nenhum item válido a rodada do projeto falha
+dizendo por quê. `State.dropped` conta essas rodadas por nota e revisão: na 3ª a nota conta como lida
+(`dream_notes_given_up` no log), porque a que o modelo erra sempre era paga toda noite. Só conta o que
+a conferência recusou, não o que saiu pelo teto, pela camada fechada ou pela nota mudada; nota editada
+recomeça a conta, e o Desfazer a devolve com os cursores. Resposta que nem dá para ler (JSON inválido,
+cortado ou sem as listas) também fica fora da conta: o defeito é da resposta, não das notas, e contar daria
+por lida nota que ninguém leu; a repetição para no teto de gasto. Rodada só com recusas não grava síntese; o
+motivo fica em `dropped` no registro da rodada, e "O que mudou" mostra até 8 por projeto nos dois apps. Nota ilegível ocupa só o ID dela: a promoção usa o
+próximo sufixo. Quando a IA da Memória falha antes, o erro leva `memory_ai:` com `provider`, `cut` ou
+`refused`, e o app traduz (`dream_memory_ai_*`). `GET /api/dream/status` conta as
+pendentes fora da trava, uma vez por mudança do acervo, com teto de 2 s: `new_sessions` nulo é
+contagem ainda sem número, e `count_error` é a falha só daquele projeto, que faz os apps relerem e fica no
+diário, sem aviso na tela. O registro ilegível de um projeto da noite aparece no detalhe só ele, com
+`dream_record_unreadable`, e não segura o Desfazer dos outros (o Desfazer de um projeto segue tudo ou nada); a nota perdida sai
+só ela do detalhe (`dream_note_unreadable`), e a que caiu numa trava ou no Git volta relendo (`dream_io` com `written`, que o
+da gravação da noite não tem); pasta local com
+nota que não é texto fica fora da rodada (`dream_memory_unreadable`) sem parar o projeto; a que falha por outro motivo é lida
+três vezes e, se continuar, falha só aquele projeto, com os cursores parados. A chamada que não abre fica fora da lista de "Como
+sonhou" e entra na conta `unread`. Faltando a contagem de um
+projeto ligado, os apps releem em 3, 10 e depois a cada 30 s, só com a tela aberta. Configuração ou fuso ilegível
+faz o relógio tentar de novo em 30 min.
+
+O Sonho limpava só parte (22/12/2026). Com o critério antigo, uma rodada real em 21 projetos, sonnet no esforço high,
+tirou 157 de cerca de 1.750 notas: 65 mescladas, 47 aposentadas, 32 elevadas e 13 superadas. Nos 3 primeiros, de 52
+notas ao todo: nenhum `retire`, e 11 achados `outdated` ou `conflict` recusados por citarem uma
+nota só, embora notas que se declaravam vencidas continuassem valendo. Três causas: a conferência pedia duas
+notas nesses achados e o prompt não dizia isso; o critério só mandava aposentar andamento, então a nota
+vencida virava achado, que não muda nada; e as notas já lidas ficavam marcadas como varridas, fora do
+alcance de um critério novo. Os critérios agora são um texto só (`criteria!`), usado nos dois prompts, com
+versão. As marcas são apagadas antes da leitura, e não no fim: a rodada que falha deixa a faxina aberta, e a
+seguinte continua dela. O Desfazer de uma rodada anterior à troca segue valendo: devolve cursores e tira
+marcas, mas não as recusas, contadas com os critérios antigos (`RunRecord.criteria_version`).
+
+Só o texto novo não bastou. Medido com o sonnet no esforço high em cópias de dois acervos, um passou de 0 a 4
+notas mescladas em 21, e o outro, de 23, continuou em zero: quase tudo era nota mista sem par, que nenhuma
+operação reescrevia. Daí o `merge` com `absorb_ids` vazio. A primeira versão dele reescreveu 21 de 21 notas,
+até regra curta já limpa, e o critério ganhou o piso de um terço da nota vencida. Com ele, 6
+de 21 e 5 de 23, sem mexer nas regras limpas, mas uma enxugada cortou calada uma pendência ainda aberta. O critério passou a
+pedir um achado `outdated` para a pendência que sai sem registro de resolvida, e o texto final deu 7 de 21 e 1 de 23: nas lidas
+antes e depois, regra, causa e solução ficaram, e a pendência que saiu apareceu nos achados. O número varia entre rodadas.
+
+O Desfazer continua só na última rodada do projeto, embora a limpeza leve várias noites. Conferir que as
+notas tocadas não mudaram não basta: uma noite seguinte pode substituir outra nota por uma que a noite
+anterior criou, e isso não muda a revisão da criada. Desfazer a anterior apagaria a única que valia, e a
+substituída ficaria arquivada apontando para nada, às vezes noutro projeto, quando o destino é uma camada.
+Além disso, a volta regrava a data do último sonho, as sessões adiadas e os cursores do projeto, que já são
+das noites seguintes. Abrir isso pede recusar quando algo de fora da rodada aponta para nota que sairia,
+devolver só as marcas daquela rodada e dizer aos apps quais noites ainda voltam.
 
 ## Número de agente do WhatsApp pelo zap (20/12/2026)
 
@@ -3739,6 +3946,13 @@ agora para o servidor (`parkServer`) e, a cada 5 min, pergunta a uma máquina li
 ela está de pé. Parar exige outro servidor respondendo, porque na queda do túnel todas falham
 juntas. O ativo nunca para. O PWA não recebe essa regra: a web não ganha recurso novo.
 
+Em 22/12/2026 o dono pediu o fim da espera longa: máquina de volta levava até 30 min para reaparecer, e
+voltar ao app não ajudava depois de três falhas. A escada passou a parar em 1 min (Expo e PWA), a volta ao
+app tenta todos os que não estão parados e a pergunta sobre a parada caiu de 5 para 1 min. O motivo de
+05/11 continua coberto pela parada: com outra máquina respondendo, nada sai do aparelho para a desligada.
+Com todas fora, o celular tenta cada uma no máximo uma vez por minuto. A volta da rede é sentida pela
+primeira máquina que responde, porque o app não tem módulo nativo de rede e somar um pede build novo na loja.
+
 ## Compartilhado por sessão, não por conexão
 
 (`app/difusor.py`, `stats.Accumulator.
@@ -5170,8 +5384,8 @@ convidado, outros métodos e o Python em modo `python` continuam com o `sse.py`/
 - **Falha:** `GET` responde 503 no formato do `api.py` (`erro_mux_indisponivel` com o motivo do
   multiplexador; demais, `erro_lista_indisponivel` com o código, `rust.list_route_failed` no
   diário). O SSE manda `list_error` com `{"code"}` uma vez na transição (`rust.list_failed` no
-  diário) e a volta reemite a lista mesmo igual. Fatos que nunca responderam (`list_facts_unknown`)
-  são falha: acesso e escondidas seriam vazios. Fatos que caíram depois de uma resposta boa só marcam
+  diário) e a volta reemite a lista mesmo igual. Fatos que nunca responderam deixam `facts.unknown` e a
+  lista sai com o que se leu. Fatos que caíram depois de uma resposta boa só marcam
   as linhas (`list_facts_unavailable`). Linha escondida do dono não sai.
 - **Caches por sessão:** nome fora da lista por 10 s sai de resolução, contexto, resposta e
   classificação (o `_forget` de quem morre sem o Python fechar). Os 10 s cobrem a linha que some numa
@@ -7052,7 +7266,7 @@ segue publicando os códigos antigos.
 | Destino | Códigos |
 |---|---|
 | Diário, fora da tela | `state_facts_unavailable` (inclui o detalhe `runtime_binding` do "Estado talvez velho"), `terminal_observacao_falhou`, `permission_observe_failed`, `list_facts_unavailable`, `list_capture_failed`, `list_runtime_unavailable`, `list_runtime_absent`, `list_orq_unavailable`, `codex_sem_conexao`, `state_feed_binding_unavailable`, `runtime_absent`, `state_feed_invalid`, `codex_control_lost`, `cano_reconnect_stopped`, `cano_protocol_invalid`, `claude_sidecar_absent`; `interacao_indisponivel` fora de `awaiting_input` |
-| Tela | `headless_processo_caiu`, `headless_caiu`, `headless_nao_subiu`, `headless_sem_login`, `headless_sem_resposta`, `headless_turno_erro`, `codex_sem_login`, `codex_hooks_nao_aprovados`, `codex_limite_uso`, `codex_headless_nao_subiu`, `limit_switch_no_room`, `limit_switch_failed`, `limit_switch_no_target`, `codex_conversa_nao_abriu`, `codex_abertura_falhou`, `codex_prompt_bloqueado`, `codex_turno_cortado`, `terminal_clear_not_applied`, `terminal_input_*`, `runtime_falhou` (app-server morto e demais origens, como `queue_io`), `codex_esforco_nao_aplicado`, `headless_delivery_stalled`; `interacao_indisponivel` em `awaiting_input` |
+| Tela | `headless_processo_caiu`, `headless_caiu`, `headless_nao_subiu`, `headless_sem_login`, `headless_sem_resposta`, `headless_turno_erro`, `codex_sem_login`, `codex_hooks_nao_aprovados`, `codex_limite_uso`, `codex_headless_nao_subiu`, `limit_switch_no_room`, `limit_switch_failed`, `limit_switch_no_target`, `codex_conversa_nao_abriu`, `codex_abertura_falhou`, `codex_prompt_bloqueado`, `codex_turno_cortado`, `terminal_clear_not_applied`, `terminal_input_*`, `runtime_falhou` (app-server morto e demais origens, como `queue_io`), `codex_esforco_nao_aplicado`, `headless_delivery_stalled`, `transfer_record_unreadable`; `interacao_indisponivel` em `awaiting_input` |
 | Evento `list_error` | continua emitido; o cliente só o desenha com a lista vazia ("Sem resposta de {servidores}"). Com linhas na tela, nativo não mostra "Lista desatualizada" e PWA/Expo não marcam o servidor com erro; o PWA e o Expo registram no diário |
 
 `codex_esforco_nao_aplicado` fica na tela porque a escolha de esforço da pessoa foi recusada e não
@@ -8487,6 +8701,50 @@ A tela que troca a busca com a memória já desligada recebe recusa, e o carimbo
 volta como erro. As permissões antigas por projeto que o `semantic.json` ainda traz são apagadas sozinhas,
 e trocar só o envio do primeiro pedido mantém a autorização da indexação em andamento.
 
+### Um item com defeito não para a sincronização (22/12/2026)
+
+Continuam tudo ou nada: assinatura, canal, idade e versão do lote, corrente de hashes, `sync.json` ilegível e lote corrompido no depósito. O resto sai sozinho:
+
+- **Mudança recusada por quem recebe** (texto que não confere, lugar ocupado, pasta ou atalho no lugar do
+  arquivo ou da subpasta): entra só o cabeçalho e as outras do lote entram. Vale também para exclusão e
+  Desfazer: se a nota existe aqui, a remoção espera na mesma lista; se nunca entrou, a remoção é registrada
+  sem tocar em nenhum arquivo. Na exclusão, o ID fica excluído também no Git daqui e não volta em nenhuma
+  máquina: criar com ele é recusado, e título igual ganha outro ID. No Desfazer, criar de novo com o mesmo ID
+  viaja como versão nova. O motivo fica em `held` no `replica.json` e em `places`, no campo `refused`,
+  separado de `unreadable`, porque a nota pode abrir normal na versão de antes. A recusa sai quando uma
+  versão mais nova entra, quando o vínculo não existe mais e quando o remetente refez o histórico e a
+  versão não voltou nele. Referência do Git ilegível de uma nota só segura essa nota, com motivo `io`.
+- **Id inválido:** o cabeçalho não entra no diário nem segue para uma terceira máquina, que na versão
+  anterior recusaria o lote inteiro por causa dele. Cada versão pulada fica em `held` com a posição dela,
+  e a versão do programa que passar a aceitar o id pede todas desde a primeira. Enquanto faltar a anterior,
+  só a nota espera. Limite: a versão anterior do programa apaga essa espera, e na volta nada avisa da nota
+  pulada até chegar outra versão dela ou o dono usar "Tentar de novo agora" em quem envia.
+- **Desfazer que espera não prende a escolha entre versões concorrentes:** o texto que ele cobre fica fora
+  da escolha, e as outras versões seguem, mesmo que ninguém repita o Desfazer.
+- **Nova tentativa:** todo lote aplicado é confirmado, também no depósito. O recibo devolvido leva a posição
+  de antes da recusada quando o arquivo local muda, o servidor reinicia ou passa uma hora; na falha de disco
+  (`io`), logo na primeira vez e depois a cada minuto, durante uma hora. O remetente repete a página dela e
+  volta para onde estava. O pedido fica marcado em `held` até essa página chegar, e o recibo gravado no
+  diário não recua: os lotes que já estavam no depósito continuam entrando mesmo com o remetente desligado.
+  Um pedido novo só sai depois de um lote que não era repetição, para a mudança nova não esperar por ele.
+  Quem só fala pelo depósito manda um lote vazio por hora, para o outro lado poder pedir.
+- **O remetente sabe quantas não entraram, só no contato direto:** o recibo leva `refused` para quem chama
+  a rota com `?refused=1`, porque o recibo da versão anterior recusa campo novo. O do depósito nunca leva, já
+  que quem o lê pode ter voltado de versão: só pelo depósito, quem envia não fica sabendo das recusadas, e
+  quem recebe as mostra. A ligação com recusadas não aparece em dia.
+- **Volta para a versão anterior:** ela apaga `held` e `unread` do diário. Uma vez por partida, o servidor
+  procura cabeçalho de ponta sem texto e remoção não aplicada, pede de novo a quem mandou e republica a
+  nota daqui cujo texto registrado não se lê. Se ninguém tem o texto, só pergunta de novo na partida seguinte.
+- **Texto que não confere com o registrado, em quem envia:** o arquivo legível vira revisão nova e viaja.
+  O ilegível, como a nota que não se lê nem no arquivo nem no Git, vai só com o cabeçalho ou fica fora do
+  diário (`unread`) e entra quando voltar a ser lido. Antes de regravar, o arquivo que não está assim no
+  Git é copiado como `<id>.md.edited-<hex>`: a regravação só leva os campos conhecidos do cabeçalho.
+- **Aprovação ilegível:** o vínculo fica no livro sem poder ser usado, e nada regrava a aprovação. A
+  ausente ou diferente continua tirando o vínculo.
+- **Recusa e máquina fora do ar são problemas diferentes** (`refused` aparece na tela, também com depósito;
+  fora do ar não). Lote do depósito que não pôde ser aplicado é `memory_sync_apply_failed`, não falha do
+  depósito.
+
 ## Decisões da equipe por projeto (13/12/2026)
 
 A beta é opcional. A ação `team` de `POST /api/memory` usa sessão, vida e escopo conferidos
@@ -8558,8 +8816,17 @@ o servidor confere novamente a autorização, o lote e as revisões. Uma troca d
 descarta a resposta em trânsito. O banco `vectors.sqlite3` de cada projeto é descartável.
 As referências em construção coexistem com as publicadas até a troca transacional.
 Se uma nota mudar durante uma chamada paga, só os vetores cujos textos continuam vigentes
-são aproveitados. Se o envio ficar sem recibo, novas tentativas automáticas ficam suspensas
-até nova autorização. As autorizações em `memory/semantic.json` usam a geração do arquivo
+são aproveitados. Lote sem resposta ou recusado é tentado de novo sozinho, por projeto, depois de
+5 min, 15 min, 1 h e então a cada 6 h; a contagem fica em `memory/unconfirmed-<sha>` e atravessa o
+reinício (a marca vazia da versão anterior, que suspendia para sempre, pode tentar já). Um lote custa
+menos de um centavo: a cobrança dobrada é aceitável, a suspensão permanente não. Lote recusado cai
+pela metade até a nota ruim ficar sozinha; recusada três vezes seguidas já sozinha (a recusa do lote
+maior não conta contra ela, e a contagem recomeça quando o texto sozinho no lote é outro), e só se o
+provedor aceitar um texto de sondagem, ela entra na tabela `skipped` do índice (nota, revisão e status
+HTTP) e volta a ser enviada quando for editada. O projeto só aparece como suspenso a partir da terceira
+falha seguida, e o resumo de todos nomeia em `failing` quem falha, sem contaminar o estado geral. Os apps
+só mostram esses nomes quando nenhum projeto está bem; com algum pronto, a falha fica no diário, porque a
+tentativa é automática. `indexing: true` diz que ainda há projeto no preparo mesmo com o geral pronto. As autorizações em `memory/semantic.json` usam a geração do arquivo
 principal, cujo formato anterior continua válido. Uma divergência bloqueia o envio.
 Só há reaproveitamento quando o perfil e o hash do texto coincidem. Um perfil diferente
 exige novo aceite. Trocar o modelo que resume não altera o modelo dos vetores.
@@ -8653,6 +8920,26 @@ links Markdown padrão do OKF (`[Título](/<id>.md)`), preservando o destino ao 
 Evidência declarada ainda requer conferência. A busca corrente exclui revisões inválidas,
 superadas e conflitantes.
 
+Nota que não pode ser lida (cabeçalho quebrado, acima de 128 KiB, atalho, `.md` solto) fica fora só
+ela: o índice guarda o id, o motivo e o carimbo do arquivo na tabela `unreadable`, o log avisa uma vez
+(`memory_note_unreadable`), `places` a devolve em `unreadable` e ela volta quando o arquivo mudar.
+Gravar por cima dela continua recusado; a revisão da conversa deixa de fora só a entrada dela, e o
+resumo, só a decisão dela.
+Exportar o projeto é recusado com o nome da nota (409 `memory_note_unreadable`); a nota publicada cujo
+arquivo sumiu sai na exportação com a versão do Git, e só recusa se essa também não puder ser lida.
+Na sincronização vale a versão publicada no Git. Antes de a versão, a exclusão ou o Desfazer de outra máquina
+mexer no arquivo, o ilegível é guardado como `<id>.md.unreadable-<hex>` e o editado à mão, diferente do Git,
+como `<id>.md.edited-<hex>`. Nenhum arquivo é movido antes de o lote ser registrado. A versão de um lote já
+registrado cujo número foi ocupado por outra fica em `<id>.md.received-r<revisão>`, e o lote termina.
+O histórico tolerante (`history_view`) devolve as versões boas e, em `unreadable`, as que não abrem. Usam ele a tela, o agente, o
+detalhe da noite, a importação, os dois Desfazer (da noite e da cópia que voltou da camada) e a promoção do Sonho, que olham uma
+revisão certa e recusam, ou criam outra nota, quando é ela que falta. A leitura estrita (`history`) fica para o Sonho conferir se
+uma gravação incerta valeu. O `.hangar-projects.json` que não se interpreta é aproveitado nas entradas boas,
+e só quem vai gravar o copia para o lado, como `.hangar-projects.json.unreadable-<hex>`: recusar a gravação travaria todo projeto novo.
+O original fica no caminho até o novo entrar no lugar dele, para uma queda no meio não deixar a memória sem registro.
+Falha da pasta, do Git ou do índice segue parando o projeto. Camada que falha sai da abertura e da
+busca com `memory_layer_unavailable`, sem parar o projeto.
+
 Resumos são opcionais. O modo manual dispensa modelo. A captura automática considera sessões
 gerenciadas abertas após a escolha do destino. O lote leva o resumo atual e até 96 eventos
 novos em até 16.000 bytes de texto. A verificação a cada 30 segundos tenta concluir após dois
@@ -8723,11 +9010,15 @@ Quem mantém as camadas são os agentes e o Sonho, sem manutenção humana arqui
   `rules/memoria-do-usuario.md` de cada conta escolhida entra na Pessoal, uma nota por seção `## `;
   o `rules/` de uma conta que é link para o de outra só é seguido dentro da home, e cada arquivo
   real é lido uma vez. A cópia que uma importação anterior deixou no projeto fica superada, com link
-  para a nota da camada. Reimportar não duplica.
+  para a nota da camada. Reimportar não duplica. Arquivo que não abre, não é texto ou passa do limite fica fora só ele
+  e volta em `skipped_notes` com o motivo; a pasta inteira só falha (`failed_sources`) sem nenhuma nota boa ou acima do
+  limite de notas. Em qualquer importação, a nota cujo ID no destino guarda algo ilegível também fica fora
+  (`destination_unreadable`): o ID conta como ocupado, também quando só o arquivo vigente está ilegível e o Git ainda tem o
+  texto, e nada é gravado sobre ele nem noutro lugar. O texto colado só sai da tela quando tudo que foi marcado entrou.
 - **Rota do dono:** `POST /api/memory/layer` com `preview`, `import` e `undo`, para trazer um
   pacote OKF ou Markdown (como a exportação do ai-memory) direto numa camada. O agente recebe 403.
   O desfazer apaga o lote da camada e devolve ao projeto as cópias que ele tinha superado, salvo a
-  cópia editada depois da troca.
+  cópia editada depois da troca. Cópia que não volta não segura as outras: sai em `not_restored`, e repetir tenta só ela.
 - **Sonho:** as camadas são revisadas como projetos e ficam ligadas enquanto o Sonho de algum
   projeto estiver, salvo se o dono desligar a camada. A revisão de um projeto recebe o catálogo das
   camadas (até 64 notas e 16 KB, as que mais dividem palavras com o lote primeiro) e pode elevar uma
@@ -9846,6 +10137,17 @@ para "Fora destas pastas", sem apagar nota nem opção. Projeto ligado fica na l
 - **Pasta salva que sumiu do disco continua aceita no `PUT`**: recusá-la impediria tirar ou acrescentar outra.
 - **Sem `CLIENT_API` novo**: os campos só acrescentam, e o cliente esconde as pastas quando `project_folders` não vem.
 
+## A máquina que sonha é achada pela configuração de todas (22/12/2026)
+
+Com um PC Windows como máquina ativa, a Memória mostrou "0 de 5" e "hoje não vai sonhar", enquanto quem sonhava era o
+notebook, com 31 de 47 projetos ligados. O app procurava a que sonha só pelo `machine` da ativa e, sem achar, usava a
+própria ativa sem avisar. A escolha é gravada em cada máquina, e a que estava desligada volta com o valor velho.
+
+A escolha velha não é corrigida sozinha. A que ainda aponta para si com o sonho ligado também sonha, e trocar o valor dela
+desligaria um sonho em uso. Nas outras, o `PUT /api/dream/config` não tem condição: entre ler e gravar, outro app pode ter
+escolhido justamente aquela máquina, e ninguém sonharia. A aba Sonho mostra a que não confirmou, e escolher de novo a mesma
+máquina grava em todas.
+
 ## Assistente vê conversa de grupo no Slack (17/12/2026)
 
 Numa conversa direta no Slack, o Rafael mostrou sessões cortadas na tela e o dono disse que ia arrumar; o Claude Duet
@@ -9986,6 +10288,19 @@ avisou de novo e a queda da sessão gerou aviso e cartão; o cartão aprovado vo
 quando o dono escreveu direto na sessão, o acompanhamento parou sem mandar o segundo passo. Outra máquina não foi provada
 em uso real.
 
+## Selo do Assistente conta também a pendência nova (22/12/2026)
+
+O #1110 passou o selo a contar só cartões não vistos. No banco do dono, em 22/12, o resumo da manhã citava 17 pendências e
+havia 16 abertas, nenhuma com cartão: o selo ficou em zero, inclusive para dois recados de ligação da véspera.
+
+- **A pendência entra em `unseen_pendings` quando nasce, reabre ou volta do adiamento**, e não a cada gravação: a rodada
+  reescreve o texto das abertas, e isso não é novidade.
+- **Só conta depois que uma mensagem a cita** (`since` guarda a última mensagem de antes), porque os apps só mostram
+  pendência citada, e a rodada a registra antes de escrever: quem abrisse o Assistente no meio perderia o aviso.
+  `POST /api/assistant/seen` tira só as já mostradas. O recado de ligação conta na hora: o aviso dele sai à parte.
+- **`unseen_cards` manteve o nome no fio**: os apps já instalados mostram o número certo sem atualizar.
+- **As pendências que já existiam na atualização não contam**: a tabela nasce vazia.
+
 ## Nova coordenação (Beta): verificação pela coordenadora, supressão de push e gate no Stop (20/12/2026)
 
 Antes, a sessão coordenadora recebia retornos das filhas ligadas como mensagens comuns na timeline principal, frequentemente repetia afirmações técnicas sem verificar em fonte real, e disparava push de "Terminou" no celular a cada retorno intermediário.
@@ -10033,3 +10348,44 @@ usa o Sparkle: por isso a opção é só do Linux, e a linha não aparece onde o
   desligado para ligado marca: quem já tinha o Ardia ligado escolhe a opção uma vez.
 - **Risco aceito:** pelo pacman, a versão nova entra sem ter sido testada com o Hangar.
 
+## A sessão chama o dono, e o Hangar sabe qual conversa está à vista (22/12/2026)
+
+Coordenadora que pedia algo em texto comum, sem a tool de pergunta, parava por horas sem o dono notar: a marca da
+lista só existia para opções em letras, e com o app aberto o push ficava retido enquanto o app só avisava com a janela
+em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenhum.
+
+- **`notify_owner` com `kind`.** `needs_you` abre um pedido em `~/.hangar/owner-asks.json`, que fica na linha
+  (`owner_ask`) até o dono escrever na sessão ou responder a uma pergunta dela (permissão e menu não contam), ou ela mandar `done` ou `resolved`.
+  Recado de filha não o fecha: era assim que a marca das letras sumia. Repetir o mesmo pedido com ele aberto só troca as respostas.
+- **Qualquer mensagem do dono encerra o pedido, mesmo que não o responda**, como já era com as opções em letras. Quem mudou de
+  assunto não quer a pergunta velha de volta: a descrição da tool manda a sessão não reabrir o que ele deixou para trás.
+- **O Hangar não escreve na sessão para saber se ela precisa do dono.** A conferência automática fazia isso e
+  [saiu no mesmo dia](superado.md#conferência-automática-da-sessão-parada-22122026).
+- **O pedido não notifica.** `needs_you` e `done` só mexem na lista e na conversa: nada de push, aviso do sistema ou aviso no app.
+  Nasceu notificando, e o dono mandou tirar no primeiro dia: a notificação ficava parada na tela e repetia o que a lista já mostrava.
+  Opção de ligar e desligar foi feita e descartada por ele. O "Terminou" do fim do turno e, no celular, a pergunta com cartão seguem avisando
+  pelas preferências; o desktop avisa a pergunta da conversa aberta e as opções em letras de qualquer sessão, como antes. Com pedido aberto, as letras
+  não avisam: a parada sai só como "Terminou". A exceção é a tarefa
+  agendada oculta, que ninguém vê na lista: ela avisa ao se revelar.
+- **Conversa à vista** (`POST /api/presence/viewing`): cada aparelho conta a sua, ao mudar e a cada 30 s, e some com 75 s de
+  silêncio. No nativo e na web exige janela em foco e uso nos últimos 10 min, porque janela aberta não prova que há
+  alguém olhando; página ou chat por cima da conversa também a tira de vista. A sessão lê `owner_view` (`here`, `elsewhere`, `away`) no `who_am_i` e no retorno do `notify_owner`.
+- **A pergunta aparece ao entrar na sessão.** Nativo e Expo desenham o pedido dentro da caixa de mensagem: o texto, até três respostas
+  prontas (`replies`, 60 caracteres cada) e o X. Antes, o `reason` só saía na lista e no aviso: o dono abria a sessão marcada e achava
+  mensagens internas, e nenhuma pergunta. A resposta pronta sai sozinha, sem tocar no rascunho.
+- **O X dispensa o pedido** (`DELETE /api/sessions/{name}/notify-owner?at=<hora do pedido>`) e tira a marca em todos os aparelhos. O `at` evita
+  dispensar um pedido que o dono não viu: outro texto é outro pedido, com outra hora. As opções em letras da mesma resposta também deixam de marcar
+  a sessão, senão a marca voltaria por baixo do pedido dispensado; a resposta seguinte volta a contar.
+- **O texto do pedido vai até 1.500 caracteres**, e não 240: o corte comia as opções, e o dono respondia sem saber o que escolhia.
+- **`[painel: parada]` e `[coord-interno]` não aparecem na conversa** do nativo e do Expo ("Mostrar tudo na conversa" os mostra).
+  O primeiro só existe em conversa gravada por versão anterior.
+- **Só o dono fecha o pedido, também em sessão compartilhada.** A conversa gravada não diz quem escreveu, e a releitura na parada
+  tomava a mensagem do convidado pela resposta do dono. O servidor anota em `owner-asks.json` o que o convidado escreve (texto pelas
+  rotas, Enter no terminal, Tab no Codex e Alt+Enter no Pi e no omp, que põem a mensagem na fila, resposta de pergunta e plano do
+  Codex) e o que o loop e a tarefa agendada mandam, e desconta isso das mensagens na parada. O formato da conversa e o da fila não
+  mudam.
+- **Limites:** resposta digitada direto no terminal só fecha o pedido na parada seguinte, quando a conversa é relida, e por até 24 h
+  pode ser tomada pela do convidado: uma por tecla de envio dele que não virou mensagem (Enter num menu, Tab que completa no Codex)
+  ou por anexo sem texto recusado, a que tem o mesmo texto de uma mensagem dele que não está na conversa atual (recusada, editada
+  ou apagada na fila, de antes do `/clear`) e a que o Claude junta com a dele numa mensagem só. A mensagem do dono pelo app fecha na hora, também a do "Direto" (`/steer`), menos a enviada a várias sessões de uma vez, que
+  segue a regra do terminal. Servidor anterior não recebe a conversa à vista.

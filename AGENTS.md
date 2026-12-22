@@ -62,7 +62,7 @@ Ao alterar instalação ou empacotamento, consulte a [evidência em instalacao.m
 
 ```bash
 # Conferência: a do que mudou, uma vez, no fim
-scripts/cargo-pinned check -p <crate>      # crates/
+scripts/cargo-pinned check -p <crate>      # crates/; em agente, o hangar-server só uma vez por push e sem --tests (a trava recusa)
 scripts/cargo-pinned check --manifest-path ../desktop-native/Cargo.toml
 npm --prefix frontend run check            # svelte-check + tsc — THIS is the type gate
 npm run check:app                          # Expo; core ou messages/: `npm run check` na raiz, que cobre os três
@@ -187,8 +187,8 @@ vigentes" de `docs/decisoes/windows.md`**.
 - **Reiniciar o backend**: sem `--reload`; mate `-9` o pid da porta e suba destacado. No Linux é
   `systemctl --user restart`.
 
-**Antes de mexer em** `install.sh`/`install.ps1`, `scripts/install-*`, `atualizar.py`,
-`atualizacoes.py`, `docs/atualizacoes/`, `VERSION`, `frontend/dist` servido pelo backend, na
+**Antes de mexer em** `install.sh`/`install.ps1`, `scripts/install-*`,
+`docs/atualizacoes/`, `VERSION`, `frontend/dist` servido pelo backend, na
 criação de sessão sob escopo do systemd ou no pacote por versão (`crates/hangar-package`,
 `crates/hangar-server/src/update/`, `scripts/montar-pacote.py`, `scripts/migrar-pacote.*`,
 `scripts/hangar-server-lookup`, `~/.hangar/config`), no lançador e na subida (`crates/hangar-boot`,

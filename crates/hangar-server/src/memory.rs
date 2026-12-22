@@ -376,7 +376,14 @@ fn denied() -> Response {
 }
 
 fn failure(error: Error) -> Response {
+    let msg = error.to_string();
     let (status, code) = match error {
+        // Só com o nome o dono sabe qual nota consertar.
+        Error::Unreadable(note) => {
+            let code = "memory_note_unreadable";
+            let detail = json!({"code":code,"params":{"note":note},"msg":msg});
+            return json_response(StatusCode::CONFLICT, json!({"code":code,"detail":detail}));
+        }
         Error::Disabled => (StatusCode::FORBIDDEN, "memory_disabled"),
         Error::UnknownProject => (StatusCode::FORBIDDEN, "memory_unknown_project"),
         Error::Invalid => (StatusCode::BAD_REQUEST, "memory_invalid"),
@@ -797,9 +804,14 @@ fn exposes(result: &Value) -> bool {
         || result["context"].as_str().is_some_and(|t| !t.is_empty())
 }
 
-/// Notas vigentes de uma camada; camada nunca usada não cria pasta.
-fn layer_notes(root: &Path, layer: Layer) -> Result<Vec<hangar_memory::store::Note>, Error> {
-    hangar_memory::layer::current_notes(&hangar_memory::layer::open(root, layer)?)
+/// Notas vigentes de uma camada para a abertura; camada nunca usada não cria pasta, e a que falha
+/// não tira o contexto do projeto.
+fn layer_notes(root: &Path, layer: Layer) -> Vec<hangar_memory::store::Note> {
+    use hangar_memory::layer::{current_notes, open, or_left_out};
+
+    or_left_out(layer, root, open(root, layer))
+        .and_then(|store| or_left_out(layer, store.path(), current_notes(&store)))
+        .unwrap_or_default()
 }
 
 async fn execute(
@@ -985,8 +997,8 @@ async fn execute(
             };
             let result = if matches!(other, Action::Brief) {
                 let notes = store.search("", hangar_memory::brief::MAX_NOTES + 1)?;
-                let personal = layer_notes(&root, Layer::Personal)?;
-                let knowledge = layer_notes(&root, Layer::Knowledge)?;
+                let personal = layer_notes(&root, Layer::Personal);
+                let knowledge = layer_notes(&root, Layer::Knowledge);
                 let matched = hangar_memory::layer::detect_topics(&path);
                 let (context, refs) =
                     hangar_memory::brief::layered(&notes, &personal, &knowledge, &matched);
@@ -1201,8 +1213,7 @@ fn perform(store: &Store, action: Action, home: &Path) -> Result<Value, Error> {
             selected,
         } => {
             let data = preview(markdown, okf_base64, claude_project, home)?;
-            let (batch, imported) = portable::import(store, data, &digest, selected)?;
-            json!({"batch":batch,"imported":imported})
+            json!(portable::import_notes(store, data, &digest, selected)?)
         }
         Action::Read { id } => {
             if let Some(meta) = store.read_meta_doc(&id)? {
@@ -1211,7 +1222,7 @@ fn perform(store: &Store, action: Action, home: &Path) -> Result<Value, Error> {
                 json!({"note": store.read_hit(&id)?})
             }
         }
-        Action::History { id } => json!({"notes":store.history(&id)?}),
+        Action::History { id } => json!(store.history_view(&id)?),
         Action::Save { note } => json!({"note":store.save(note.into_draft())?}),
         Action::Forget {
             id,

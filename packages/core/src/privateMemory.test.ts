@@ -1,7 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { syncProblem, type MemorySync } from './memorySync';
-import { claudeModelOf, claudeModelPatch, hasClaudeVersions, memoryCorrection, memorySettings, memorySemanticDescription, projectMemory } from './privateMemory';
+import { claudeModelOf, claudeModelPatch, hasClaudeVersions, memoryCorrection, memorySettings, memorySemanticDescription, memorySemanticFailing, memoryRefused, memoryUnreadable, memoryClaudeSkipped, projectMemory } from './privateMemory';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
+import { errorText } from './errosApi';
 import * as m from './paraglide/messages';
 import { intlLocale } from './i18n';
 import { memoryActivity, memoryActivityLine, memoryDayText, memoryEvidenceText, memoryPlace, memoryPlaceName, memoryPlaces, memoryStats, memoryUsesText,
@@ -147,10 +148,63 @@ it('só envia o consentimento de busca explícita com texto e significado ativad
   }
 });
 
-it('indica texto local em falha transitória e orienta reautorização na suspensão', () => {
+it('indica texto local em falha transitória e diz que tenta sozinho na suspensão', () => {
   const status = {enabled:true, available:true, indexed:3, total:3, profile:'qwen', consent_id:'teste'};
   expect(memorySemanticDescription({...status, state:'unavailable'})).toBe(m.memory_beta_local());
   expect(memorySemanticDescription({...status, state:'suspended'})).toBe(m.memory_semantic_suspended());
+});
+
+it('nomeia os projetos com a busca pelo sentido falhando e a hora da nova tentativa', () => {
+  const failing = ['a', 'b', 'c', 'd', 'e'];
+  const overview = { state: 'ready' as const, indexed: 7, total: 9 };
+  expect(memorySemanticFailing(overview)).toBeNull();
+  expect(memorySemanticFailing({ ...overview, failing: failing.slice(0, 2) })).toBe(m.memory_semantic_failing({ projects: 'a, b' }));
+  expect(memorySemanticFailing({ ...overview, failing })).toBe(
+    m.memory_semantic_failing({ projects: m.memory_semantic_failing_more({ projects: 'a, b, c', n: 2 }) }));
+  vi.useFakeTimers({ now: new Date('2030-01-02T03:00:00Z') });
+  try {
+    const one = { ...overview, failing: failing.slice(0, 1) };
+    const time = new Date('2030-01-02T03:15:00Z').toLocaleTimeString(intlLocale(), { hour: '2-digit', minute: '2-digit' });
+    expect(memorySemanticFailing({ ...one, retry_at: '2030-01-02T03:15:00Z' })).toBe(m.memory_semantic_failing_at({ projects: 'a', time }));
+    expect(memorySemanticFailing({ ...one, retry_at: '2030-01-02T02:59:00Z' })).toBe(m.memory_semantic_failing({ projects: 'a' }));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('diz quais notas não puderam ser lidas, e nada em servidor antigo', () => {
+  const notes = ['notes/a', 'notes/b', 'notes/c', 'notes/d'].map((id) => ({ id, reason: 'no_header' }));
+  expect(memoryUnreadable(undefined)).toBeNull();
+  expect(memoryUnreadable([])).toBeNull();
+  expect(memoryUnreadable(notes.slice(0, 1))).toBe(m.memory_unreadable_one({ notes: 'notes/a' }));
+  expect(memoryUnreadable(notes.slice(0, 2))).toBe(m.memory_unreadable_many({ n: 2, notes: 'notes/a, notes/b' }));
+  expect(memoryUnreadable(notes)).toBe(m.memory_unreadable_many({ n: 4, notes: 'notes/a, notes/b, notes/c…' }));
+});
+
+it('diz os arquivos do Claude que ficaram de fora, com o motivo, até cinco', () => {
+  const skipped = (n: number, reason = 'too_large') => Array.from({ length: n }, (_, i) => ({ source: '.claude/x', file: `${i}.md`, reason }));
+  expect(memoryClaudeSkipped([{ project_label: 'hangar' }])).toBe('');
+  expect(memoryClaudeSkipped([{ project_label: 'hangar', skipped_notes: skipped(1) }, { project_label: 'web', skipped_notes: skipped(1, 'novo') }]))
+    .toBe(m.memory_claude_skipped({ files: `.claude/x/0.md (${m.memory_claude_skipped_too_large()}), .claude/x/0.md (novo)` }));
+  const files = [0, 1, 2, 3, 4].map((i) => `.claude/x/${i}.md (${m.memory_claude_skipped_too_large()})`).join(', ');
+  expect(memoryClaudeSkipped([{ project_label: 'hangar', skipped_notes: skipped(7) }]))
+    .toBe(m.memory_claude_skipped({ files: m.memory_claude_skipped_more({ files, n: 2 }) }));
+});
+
+it('separa por conta o arquivo de mesmo nome; o rótulo do projeto só vale sem a origem', () => {
+  expect(memoryClaudeSkipped([{ project_label: 'hangar', skipped_notes: [
+    { source: '.claude/x', file: 'a.md', reason: 'io' },
+    { source: '.claude-2/x', file: 'a.md', reason: 'io' },
+    { source: '', file: 'Regra', reason: 'destination_unreadable' },
+  ] }])).toBe(m.memory_claude_skipped({ files: [`.claude/x/a.md (${m.memory_claude_skipped_io()})`, `.claude-2/x/a.md (${m.memory_claude_skipped_io()})`,
+    `hangar/Regra (${m.memory_claude_skipped_destination_unreadable()})`].join(', ') }));
+});
+
+it('diz qual versão de outra máquina não entrou e por quê, e nada em servidor antigo', () => {
+  expect(memoryRefused(undefined)).toBeNull();
+  expect(memoryRefused([{ id: 'notes/a', reason: 'bad_content' }])).toBe(m.memory_refused_one({ notes: `notes/a (${m.memory_refused_bad_content()})` }));
+  const line = memoryRefused([{ id: 'notes/a', reason: 'not_a_file' }, { id: 'notes/b', reason: 'motivo_novo' }]);
+  expect(line).toBe(m.memory_refused_many({ n: 2, notes: `notes/a (${m.memory_refused_folder()}), notes/b (${m.memory_refused_other()})` }));
 });
 
 it('pede o estado da sincronização só no projeto aberto pela busca', async () => {
@@ -190,6 +244,8 @@ it('mostra bloqueios reais durante a reconexão automática', () => {
   expect(syncProblem('gap')).toBeUndefined();
   expect(syncProblem('key')).toBe(m.memory_sync_key());
   expect(syncProblem('storage')).toBe(m.memory_sync_storage());
+  expect(syncProblem('refused')).toBe(m.memory_sync_refused());
+  expect(syncProblem('approval')).toBe(m.memory_sync_approval());
   expect(syncProblem('offline','capture')).toBe(m.memory_sync_capture());
   expect(syncProblem(null,'peer')).toBe(m.memory_sync_peer());
   expect(syncProblem(null)).toBeUndefined();
@@ -251,6 +307,22 @@ it('a página do dono fala com as rotas por lugar, sem sessão e com os campos d
     expect(sent().body).toEqual({ place: `projeto:${'f'.repeat(64)}`, action: 'share', id: 'decisions/x', replace: false });
     expect(teamDraftExists(new Error('outro'))).toBe(false);
     expect(teamDraftExists(null)).toBe(false);
+  } finally {
+    fetch.mockRestore();
+    _resetApiEnvForTests();
+  }
+});
+
+it('a exportação recusada nomeia a nota na frase do app', async () => {
+  const server = { id: 'demo', baseUrl: 'https://memory.test', label: 'Teste', token: 'owner' };
+  _resetApiEnvForTests();
+  configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized() {}, origin: null, createEventSource: vi.fn() });
+  const detail = { code: 'memory_note_unreadable', params: { note: 'notes/fila' }, msg: 'texto-do-servidor' };
+  const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ code: detail.code, detail }, { status: 409 }));
+  try {
+    const refused = await memoryPlace(server, 'pessoal').export().catch((e: unknown) => e);
+    expect(errorText(refused)).toBe(m.memory_note_unreadable({ note: 'notes/fila' }));
+    expect(errorText(refused)).toContain('notes/fila');
   } finally {
     fetch.mockRestore();
     _resetApiEnvForTests();

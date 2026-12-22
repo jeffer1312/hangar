@@ -278,6 +278,39 @@ async fn integrations_remote_caller_hidden_here_leaves_the_agent_list() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn integrations_remote_caller_unreadable_hidden_list_frees_nothing_and_recovers_alone() {
+    tokio::time::timeout(LIMIT, async {
+        let pair = pair().await;
+        let mut mcp = McpClient::open(pair.caller.addr, &[("x-hangar-key", &pane_key("s1"))]).await;
+        let file = pair.caller.state.hangar_dir.join("integrations/remote-hidden.json");
+        std::fs::write(&file, "{torto").unwrap();
+
+        // Não dá para saber se o dono a desligou aqui: não é chamada, e o agente vê o motivo.
+        let call = mcp.call("integration_call", json!({"integration": "gmail@notebook", "tool": "read_info"})).await;
+        assert!(is_error(&call) && first_text(&call).starts_with("integration_hidden_unreadable"), "{call}");
+        assert!(pair.mock.tool_calls().is_empty());
+        let items = listed(&mut mcp).await;
+        let gmail = find(&items, "gmail@notebook").unwrap_or_else(|| panic!("sem gmail@notebook: {items:?}"));
+        assert_eq!(gmail["status"], "error", "{gmail}");
+        assert!(gmail["last_error"].as_str().is_some_and(|reason| reason.contains("remote-hidden.json")), "{gmail}");
+        let (_, body) = get_json(&pair.caller, "/api/integrations/remote").await;
+        assert_eq!(body[0]["integrations"][0]["hidden_here"], true, "{body}");
+
+        // Ligar na tela responde o motivo e não grava por cima.
+        let (status, body) = hide(&pair.caller, "gmail@dona", false).await;
+        assert_eq!((status, &body["detail"]["code"]), (503, &json!("integration_remote_hidden_io")), "{body}");
+        assert!(body["detail"]["msg"].as_str().is_some_and(|msg| msg.contains("remote-hidden.json")), "{body}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{torto");
+
+        std::fs::write(&file, r#"{"remote_hidden": []}"#).unwrap();
+        let call = mcp.call("integration_call", json!({"integration": "gmail@notebook", "tool": "read_info", "arguments": {"payload": "r1"}})).await;
+        assert!(!is_error(&call), "{call}");
+    })
+    .await
+    .expect("prazo do teste");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn integrations_remote_caller_project_bound_follows_the_session_folder() {
     tokio::time::timeout(LIMIT, async {
         let pair = pair().await;

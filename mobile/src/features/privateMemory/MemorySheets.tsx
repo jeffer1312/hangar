@@ -20,8 +20,9 @@ export function useSheet<T>() {
   return { value: state?.value ?? null, open: !!state?.open, show, close, gone };
 }
 
-/** `section`: opções seguidas com o mesmo título ficam juntas embaixo dele, e a folha passa a rolar. */
-export type Choice = { id: string; title: string; subtitle?: string; section?: string; selected: boolean; disabled?: boolean };
+/** `section`: opções seguidas com o mesmo título ficam juntas embaixo dele, e a folha passa a rolar. `again`: a já escolhida
+ *  também responde ao toque. */
+export type Choice = { id: string; title: string; subtitle?: string; section?: string; selected: boolean; disabled?: boolean; again?: boolean };
 
 /** Folha de escolha do mock (Modelo, Máquina que sonha): título e a lista com ✓ na escolhida. Escolher fecha. */
 export function ChoiceSheet({ open, title, options, onPick, onClose, onGone }: {
@@ -39,7 +40,7 @@ export function ChoiceSheet({ open, title, options, onPick, onClose, onGone }: {
             {options.filter((o) => o.section === section).map((o) => (
               <Pressable key={o.id} disabled={o.disabled} accessibilityRole="radio" accessibilityLabel={o.title} accessibilityHint={o.subtitle}
                 accessibilityState={{ checked: o.selected, disabled: !!o.disabled }}
-                onPress={() => { haptic.selection(); onClose(); if (!o.selected) onPick(o.id); }}
+                onPress={() => { haptic.selection(); onClose(); if (!o.selected || o.again) onPick(o.id); }}
                 style={({ pressed }) => [styles.row, pressed && { backgroundColor: p.s2 }, o.disabled && styles.disabled]}>
                 <View style={styles.texts}>
                   <Text style={[styles.rt, { color: p.ink }]}>{o.title}</Text>

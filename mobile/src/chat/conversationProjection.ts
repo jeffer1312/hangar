@@ -1,6 +1,6 @@
 import {
   agruparConversa, entraNoPensamento, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
-  isAgentSpeech, isHtmlRenderTool, isProgressUpdate, type ChatEvent, type PensamentoTools, type QueuePanel, type VisualPair,
+  isAgentSpeech, isHiddenInternalMessage, isHtmlRenderTool, isProgressUpdate, type ChatEvent, type PensamentoTools, type QueuePanel, type VisualPair,
 } from '@hangar/core';
 import { accumulateFoldSummary, appendFoldSummary, foldConversation, updateFoldSummary, type ConversationRow, type FoldSummary } from './tools/fold';
 
@@ -53,6 +53,25 @@ export interface ConversationProjection {
 }
 
 const isTask = (ev: ChatEvent) => ev.kind === 'tool_use' && (ev.tool_name === 'TaskCreate' || ev.tool_name === 'TaskUpdate' || ev.tool_name === 'TodoWrite');
+
+/** Tira a conferência automática e as respostas `[coord-interno]` lendo só a cauda nova; a lista volta a mesma quando não há nenhuma. */
+export function internalReplyFilter(): (events: ChatEvent[], revision?: number) => ChatEvent[] {
+  let seen: ChatEvent[] = [];
+  let seenRevision: number | undefined;
+  let out: ChatEvent[] = [];
+  return (events, revision) => {
+    const last = seen.length - 1;
+    const grew = revision !== undefined && revision === seenRevision && last >= 0 && events.length > last && events[last] === seen[last];
+    const added = grew ? events.slice(seen.length) : events;
+    const kept = added.filter((ev) => !isHiddenInternalMessage(ev));
+    if (kept.length === added.length && (!grew || out === seen)) out = events;
+    else if (!grew) out = kept;
+    else if (kept.length) out = [...out, ...kept];
+    seen = events;
+    seenRevision = revision;
+    return out;
+  };
+}
 
 /** Enquanto há passos abertos, a lista fica no fim absoluto da conversa, abaixo de mensagens e ações. */
 function activeTasksSlot(rows: readonly MessageRow[]): number {

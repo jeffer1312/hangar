@@ -3,9 +3,11 @@ mod depot;
 mod protocol;
 mod worker;
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Instant;
 
 use axum::extract::ConnectInfo;
 use axum::http::request::Parts;
@@ -29,6 +31,9 @@ pub(super) use protocol::{call, link, parse};
 pub(crate) use worker::spawn;
 
 pub(super) const EXCHANGE: &str = "/api/memory/exchange";
+/// A mesma rota, dizendo que esta máquina entende a contagem de recusadas no recibo. O recibo da versão
+/// anterior não aceita campo novo, e a rota dela ignora a consulta.
+const COUNTED_EXCHANGE: &str = "/api/memory/exchange?refused=1";
 pub(super) const DEPOSIT: &str = "/api/memory/deposit";
 pub(super) const LINK: &str = "/api/memory/link";
 const LIMIT: usize = 512 * 1024;
@@ -117,6 +122,12 @@ struct Link {
     pending: Vec<Pending>,
     cleanup: Vec<String>,
     problem: Option<String>,
+    /// Quantas notas daqui a outra máquina disse, no último contato direto, que não entraram lá.
+    #[serde(default)]
+    refused: usize,
+    /// Quando o depósito foi usado, ou a posição mudou, pela última vez.
+    #[serde(default)]
+    probed: i64,
 }
 
 impl Link {
@@ -131,7 +142,16 @@ impl Link {
             pending: vec![],
             cleanup: vec![],
             problem: None,
+            refused: 0,
+            probed: 0,
         }
+    }
+
+    /// Só pelo depósito ninguém pergunta se há algo a reenviar: um lote vazio de hora em hora dá à outra
+    /// máquina a vez de pedir de novo o que recusou.
+    fn probe_due(&self) -> bool {
+        let now = chrono::Utc::now().timestamp();
+        self.confirmed.seq > 0 && !(self.probed..self.probed.saturating_add(3600)).contains(&now)
     }
 
     fn retire_pending(&mut self) {
@@ -151,6 +171,18 @@ struct Pending {
 struct Attempt {
     envelope: seal::Envelope,
     more: bool,
+}
+
+/// Freio do aviso de um mesmo item que segue com defeito: o livro é lido várias vezes por volta.
+fn warn_due(key: String) -> bool {
+    static WARNED: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Mutex::default);
+    let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+    warned.retain(|_, at| at.elapsed() < worker::UNAVAILABLE_REPEAT);
+    if warned.contains_key(&key) {
+        return false;
+    }
+    warned.insert(key, Instant::now());
+    true
 }
 
 // Restaurar o diretório de notas não restaura autorizações revogadas.
@@ -184,7 +216,7 @@ fn approved(root: &Path, link: &Link) -> Result<bool, Error> {
 impl Book {
     fn read(root: &Path, generation: u64) -> Result<Self, Error> {
         let mut book = Self::read_all(root, generation)?;
-        book.drop_unapproved(root)?;
+        book.drop_unapproved(root);
         Ok(book)
     }
 
@@ -210,15 +242,19 @@ impl Book {
         })
     }
 
-    fn drop_unapproved(&mut self, root: &Path) -> Result<(), Error> {
-        let mut valid = Vec::new();
-        for link in std::mem::take(&mut self.links) {
-            if approved(root, &link)? {
-                valid.push(link)
+    /// Só a aprovação ausente ou trocada tira o vínculo. A que não pôde ser lida o deixa no livro,
+    /// sem liberar o uso: quem troca lotes confere a aprovação de novo e recusa.
+    fn drop_unapproved(&mut self, root: &Path) {
+        self.links.retain(|link| match approved(root, link) {
+            Ok(keep) => keep,
+            Err(error) => {
+                let (scope, peer) = (link.local.scope(), link.local.peer());
+                if warn_due(format!("approval/{scope}/{peer}")) {
+                    tracing::warn!(code = "memory_sync_approval_unreadable", scope, ?error, "aprovação de um vínculo ilegível; ele fica parado e os outros seguem");
+                }
+                true
             }
-        }
-        self.links = valid;
-        Ok(())
+        });
     }
 
     fn save(&self, root: &Path) -> Result<(), Error> {
@@ -295,13 +331,20 @@ impl Book {
             return Ok(local);
         }
         key.mailbox(&link.local, &remote)?;
+        let file = authorization(root, link)?;
+        // Nunca grava por cima de uma aprovação que não se leu.
+        if let Err(e) = read_replaced(&file)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(e.into());
+        }
         if link.remote.is_some() {
             link.epoch = link.epoch.checked_add(1).ok_or(Error::Unavailable)?;
             link.confirmed = Cursor::default();
+            link.refused = 0;
             link.retire_pending();
         }
         link.remote = Some(remote);
-        let file = authorization(root, link)?;
         std::fs::create_dir_all(file.parent().ok_or(Error::Unavailable)?)?;
         atomic_write(&file, link.channel()?.as_bytes())?;
         Ok(local)
@@ -359,7 +402,7 @@ async fn locked<T: Send + 'static>(
     work: impl FnOnce(&Path, &mut Book) -> Result<T, Error> + Send + 'static,
 ) -> Result<T, Error> {
     locked_unchecked(st, generation, move |root, book| {
-        book.drop_unapproved(root)?;
+        book.drop_unapproved(root);
         work(root, book)
     })
     .await
@@ -390,7 +433,7 @@ pub(super) async fn forget(st: &Arc<AppState>, generation: u64) -> Result<usize,
             let listed = hangar_memory::forget::read(root)?.ids;
             let mut ids: std::collections::BTreeSet<String> =
                 hangar_memory::forget::leftovers(root)?.into_iter().collect();
-            // Uma aprovação ilegível recusa o livro inteiro: as pastas saem mesmo assim e os vínculos esperam.
+            // Com o livro ilegível, as pastas saem mesmo assim e os vínculos esperam.
             let mut book = match Book::read(root, generation) {
                 Ok(book) => Some(book),
                 Err(error) => {
@@ -446,6 +489,19 @@ fn validate_relay(peers: &[String], peer: &str, relay: &Option<String>) -> Resul
     Ok(())
 }
 
+/// Os canais em uso de cada escopo. Sem ler o livro devolve `None`: quem lista recusas não esconde nenhuma.
+pub(super) fn open_channels(st: &AppState, root: &Path, generation: u64) -> Option<HashMap<String, Vec<String>>> {
+    let book = Book::read(root, generation).ok()?;
+    let (machine, peers) = fleet(st);
+    let mut open: HashMap<String, Vec<String>> = HashMap::new();
+    for link in book.links.iter().filter(|link| link.active(&machine, &peers)) {
+        if let Ok(channel) = link.channel() {
+            open.entry(link.local.scope().to_owned()).or_default().push(channel);
+        }
+    }
+    Some(open)
+}
+
 /// Esta máquina e as outras máquinas ativas da frota.
 pub(in crate::memory) fn fleet(st: &AppState) -> (String, Vec<String>) {
     let machine = st.current_server_id();
@@ -488,7 +544,7 @@ pub(super) fn manage(
         }
         Command::Retry { peer, local_card } => {
             let link = book.find(scope, &peer, &local_card)?;
-            if link.remote.is_none() || blocked(link).is_some() {
+            if link.remote.is_none() || !approved(root, link)? || blocked(link).is_some() {
                 return Err(Error::Disabled);
             }
             link.problem = None;
@@ -548,11 +604,12 @@ pub(super) fn manage(
             .rev()
             .find(|item| item.attempt.is_none())
             .map_or(0, |item| item.end.seq);
+        let unread = approved(root, link).is_err();
         links.push(json!({
             "peer":link.local.peer(),"card":link.local.encode()?,
-            "approved":link.remote.is_some(),"blocked":blocked(link),"relay":link.relay,
+            "approved":link.remote.is_some() && !unread,"blocked":blocked(link),"relay":link.relay,
             "confirmed":confirmed,"deposited":deposited,"pending":stats.head.seq.saturating_sub(confirmed),
-            "received":received,"problem":link.problem
+            "received":received,"refused":link.refused,"problem":if unread { Some("approval") } else { link.problem.as_deref() }
         }));
     }
     Ok(

@@ -33,9 +33,10 @@ import { SessionIntegrationRequests } from '../features/integrations/Integration
 import { SessionOutboxRequests } from '../features/whatsapp/OutboxRequests';
 import { AskReopenPill } from '../features/ask/AskReopenPill';
 import { askDraftScope, readAskDraft } from '../features/ask/askDraft';
+import { NightAskCountdown, useNightAsk } from '../features/night/NightAskCountdown';
 import { OptionButtons } from './OptionButtons';
 import { PendingPlan } from './PendingPlan';
-import { SessionProblem, showsSessionProblem } from './SessionProblem';
+import { listOnlyProblem, SessionProblem, showsSessionProblem } from './SessionProblem';
 import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
@@ -653,11 +654,14 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       throw err;
     }
   };
+  // No modo noite, a pergunta com prazo mostra quanto falta mesmo quando a resposta é por letras, sem opções para tocar.
+  const nightAsk = useNightAsk(serverId, name);
   // O plano vem antes das ações: a pessoa lê o que vai aprovar. Sem ações, fica só o plano.
   const planPending = stateEvent?.claude_plan_pending;
   const actionablePlan = ofBench ? null : decidablePlan;
-  const optionsSlot = showOptions || planPending || actionablePlan || aviso ? (
+  const optionsSlot = showOptions || planPending || actionablePlan || aviso || nightAsk ? (
     <View style={styles.slot}>
+      {nightAsk ? <NightAskCountdown serverId={serverId} name={name} /> : null}
       {planPending ? (
         <PendingPlan key={planPending.tool_use_id ?? undefined} {...planPending}
                      {...(showOptions ? { options: stateEvent!.options!, question: stateEvent!.question!, interactionId: stateEvent!.interaction_id,
@@ -674,7 +678,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     </View>
   ) : undefined;
   // Antes da thread o SSE da conversa ainda não publica o problema; a lista (repetida a cada 2 s) sim.
-  const problem = codexPreThread ? currentSession.problema : stateEvent?.problema;
+  const problem = codexPreThread ? currentSession.problema : stateEvent?.problema ?? listOnlyProblem(listSession?.problema);
   const problemDetail = codexPreThread ? null : stateEvent?.problema_detalhe;
   // Mesma condição que monta o Composer (e o painel "Na fila" dentro dele), com mensagem esperando.
   const queuePanelShown = !codexPreThread && fetchedSession != null && !dead && !orq && !soLeitura && queuePanel.entries.length > 0;

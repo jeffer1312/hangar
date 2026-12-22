@@ -72,20 +72,43 @@ pub(super) fn failed(text: String, retry: gpui_kit::base::Button) -> Div {
         .child(retry.child(tr("retry")))
 }
 
-/// O Sonho com a configuração e os projetos já lidos; sem eles, o que a aba mostra no lugar.
-pub(super) fn dream_ready(dream: Option<&Entity<DreamPage>>, cx: &App) -> Result<(Entity<DreamPage>, mem::Config, mem::Status), AnyElement> {
+/// O Sonho com a configuração da máquina que sonha, e o estado dela se já veio; sem a configuração, o que a aba mostra no lugar:
+/// carregando, ou qual máquina não respondeu.
+pub(super) fn dream_ready(dream: Option<&Entity<DreamPage>>, cx: &App) -> Result<(Entity<DreamPage>, mem::Config, Option<mem::Status>), AnyElement> {
     let Some(dream) = dream else { return Err(div().into_any_element()) };
     let d = dream.read(cx);
-    if let (Some(config), Some(status)) = (&d.config, &d.status) { return Ok((dream.clone(), config.clone(), status.clone())); }
-    let body = match &d.error {
-        Some(error) => {
+    if let Some(config) = d.config() { return Ok((dream.clone(), config.clone(), d.status.clone())); }
+    let body = match d.failure() {
+        Some(text) => {
             let again = dream.clone();
-            failed(tr("memory_page_dream_failed").replace("{erro}", error), press("memory-dream-retry", Look::Plain).disabled(d.loading)
+            failed(text, press("memory-dream-retry", Look::Plain).disabled(d.loading())
                 .on_click(move |_, window, cx| again.update(cx, |d, cx| d.load(window, cx))))
         }
         None => div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading")),
     };
     Err(panel().p(px(20.)).child(body).into_any_element())
+}
+
+/// A máquina que sonha caiu depois de lida: o que está na tela é antigo, e isto diz de quem e por quê.
+pub(super) fn dream_outdated(dream: &Entity<DreamPage>, cx: &App) -> Option<Div> {
+    let d = dream.read(cx);
+    let text = d.outdated()?;
+    let again = dream.clone();
+    Some(panel().p(px(20.)).child(failed(text, press("memory-dream-outdated-retry", Look::Plain).disabled(d.loading())
+        .on_click(move |_, window, cx| again.update(cx, |d, cx| d.load(window, cx))))))
+}
+
+/// No lugar do que depende do estado do Sonho (projetos, noites, gasto), enquanto ele não vem: carregando, ou por que falhou.
+pub(super) fn status_missing(dream: &Entity<DreamPage>, cx: &App) -> Div {
+    let body = match &dream.read(cx).status_error {
+        Some(error) => {
+            let again = dream.clone();
+            failed(tr_shared("dream_status_failed", &[("error", error)]), press("memory-dream-status-retry", Look::Plain)
+                .on_click(move |_, window, cx| again.update(cx, |d, cx| d.load(window, cx))))
+        }
+        None => div().text_size(px(13.)).text_color(theme::muted()).child(tr("loading")),
+    };
+    panel().p(px(20.)).child(body)
 }
 
 #[cfg(test)]

@@ -691,6 +691,15 @@ impl Hangar {
         self.send_next_write(key, cx);
     }
 
+    /// A máquina voltou a responder: o que a página pediu com ela calada falhou junto e é lido de novo.
+    pub(super) fn reread_failed_page_lists(&mut self) {
+        fn failed<T>(list: &Remote<T>) -> bool { matches!(list.value, Some(Err(_))) }
+        let page = &mut self.assistant.page;
+        if failed(&page.overview) { page.overview_for = None; }
+        if failed(&page.channels) { page.channels_for = None; }
+        if failed(&page.zap_line) { page.zap_line_for = None; }
+    }
+
     /// Põe por cima da configuração lida de `key` as gravações da fila dela que ainda não voltaram.
     /// Com os canais em gravação, a tela continua mostrando a lista dela.
     pub(super) fn reapply_pending_writes(&mut self, key: &str) {
@@ -1188,8 +1197,10 @@ impl Hangar {
                 .child(grow(right, 1.))
         } else { div().flex().flex_col().gap(px(24.)).child(left).child(right) };
         let dim = |el: Div| if on { el } else { el.opacity(0.45) };
+        let silence = self.assistant.machines.iter().find(|m| m.key == key).and_then(Machine::silence);
         div().relative().w_full().flex().flex_col()
             .child(rise(div(), r0).child(head))
+            .children(silence.map(|text| div().mt(px(16.)).child(settings_alert_banner(theme::Alert::Warning, text))))
             .children(self.assistant.page.errors.iter().map(|(_, error)| div().mt(px(16.)).child(settings_alert_banner(theme::Alert::Danger, error.clone()))))
             .child(rise(div().mt(px(24.)), r1).child(video))
             .child(rise(div().mt(px(24.)), r1).child(dim(div()).child(stats)))
@@ -1366,7 +1377,7 @@ impl Hangar {
                 Probe::Absent => tr("assistant_page_machine_absent"),
                 Probe::Failed(_) => tr("assistant_page_machine_offline"),
             };
-            let offline = matches!(m.status, Probe::Failed(_) | Probe::Absent);
+            let offline = matches!(m.status, Probe::Failed(_) | Probe::Absent) || m.failure.is_some();
             let apps: Vec<String> = ready.map(|s| s.integrations.iter().filter(|i| i.status == IntegrationState::Connected).take(2).map(|i| i.name.clone()).collect()).unwrap_or_default();
             let runs_here = on && m.key == owner_key;
             let tag_in = since_change(SharedString::from(format!("assistant-page-tag-{}", m.key)), runs_here as u64, motion::ASSISTANT_CHIP, window, cx);

@@ -213,7 +213,7 @@ Quando o Ardia (Beta) está ligado e o navegador Ardia está aberto nesta máqui
         doc: r#"# scheduled_tasks — guia detalhado
 
 - **O que é:** tarefa do Hangar que manda um prompt a uma sessão numa hora marcada ou repetida. Compromisso na agenda do dono (Google Agenda) não é isto: é integração (`hangar_help("integrations")`).
-- **Ações:** `list` (tarefas com `id`, `revision`, hora e fuso do servidor), `create`, `update`, `enable`, `disable`, `delete`, `run` (executa agora; resultado aparece em `last_status`/`last_error` no `list`).
+- **Ações:** `list` (tarefas com `id`, `revision`, hora e fuso do servidor; em `unreadable`, as gravadas por outra versão, que só o dono apaga pelo app), `create`, `update`, `enable`, `disable`, `delete`, `run` (executa agora; resultado aparece em `last_status`/`last_error` no `list`).
 - **`create`:** `task = {name, prompt, schedule, target?, enabled?, visibility?}`. Sem `target`, envia para esta sessão. Use `request_id` para evitar duplicação em retentativas.
 - **`visibility` (opcional, só do dono):** `"visible"` (padrão), `"hidden"` (roda oculta e fecha conversa nova se terminar em silêncio) ou `"hidden_notify"` (roda oculta e só aparece com push se precisar falar com o dono — pela tool `notify_owner`, `hangar-send --avisar`, sinais de espera/erro ou triagem do Jev).
 - **`schedule`:** `{"kind":"once","at":"<RFC3339 com fuso>"}` | `{"kind":"weekly","time":"HH:MM","weekdays":[0..6]}` (`0` = domingo) | `{"kind":"interval","minutes":N}`.

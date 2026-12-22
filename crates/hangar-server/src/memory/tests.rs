@@ -610,17 +610,24 @@ async fn memory_layer_history_marks_the_conversation_as_exposed() {
     headless(tmp.path(), "alpha");
     let api = app(tmp.path());
     let hangar = tmp.path().join(".hangar");
-    hangar_memory::layer::open(&hangar.join("memory"), hangar_memory::layer::Layer::Personal)
-        .unwrap()
-        .save(hangar_memory::store::Draft {
-            title: "Sem emojis".into(),
-            body: "Nunca usar emojis.".into(),
-            kind: hangar_memory::store::Kind::Decision,
-            ..Default::default()
-        })
-        .unwrap();
+    let personal = hangar_memory::layer::open(&hangar.join("memory"), hangar_memory::layer::Layer::Personal).unwrap();
+    for (expected_revision, body) in [(0, "Sem emojis."), (1, "Nunca usar emojis.")] {
+        personal
+            .save(hangar_memory::store::Draft {
+                id: Some("decisions/sem-emojis".into()),
+                expected_revision,
+                title: "Sem emojis".into(),
+                body: body.into(),
+                kind: hangar_memory::store::Kind::Decision,
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    // A versão que não pode ser lida sai marcada e não esconde a outra.
+    fs::write(personal.path().join(".git/refs/hangar/notes/decisions/sem-emojis/rev/1"), "1".repeat(40)).unwrap();
     let history = post(&api, json!({"action":"history","id":"pessoal:decisions/sem-emojis"}), Some(SID), StatusCode::OK).await;
     assert_eq!(history["notes"][0]["body"], "Nunca usar emojis.");
+    assert_eq!(history["unreadable"], json!([1]));
     // O convidado não leva para uma sessão dele a conversa que viu o conteúdo privado.
     let life = format!("k:{KEY}");
     let identity = hangar_memory::privacy::Identity::life(NAME, &life);
@@ -1222,7 +1229,7 @@ async fn memory_places_list_projects_layers_and_team_drafts_only_to_the_owner() 
     assert_eq!(again["projects"][0]["label"], "alpha");
     assert_eq!(again["projects"][0]["count"], 2);
 
-    // Ligada sem chave: o pior estado entre os projetos, e o pausado não conta notas.
+    // Ligada sem chave: vale para todos os projetos, e o pausado não conta notas.
     settings::set_semantic_all(&hangar_dir, true, false).unwrap();
     let semantic = places(&api, false, StatusCode::OK).await;
     assert_eq!(semantic["semantic"], json!({"state":"no_key","indexed":0,"total":0}));
@@ -1708,3 +1715,56 @@ async fn memory_places_list_a_project_that_could_not_be_counted() {
     let body = places(&api, false, StatusCode::OK).await;
     assert_eq!((&body["projects"][0]["id"], &body["projects"][0]["count"]), (&json!(id), &json!(0)), "{body}");
 }
+
+#[tokio::test]
+async fn memory_places_name_the_unreadable_note_until_it_is_repaired() {
+    use hangar_memory::project;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (st, id) = place_project(tmp.path(), &["Fila", "Cache"]);
+    let file = project::project_dir(&st.hangar_dir.join("memory"), &id, None).unwrap().join("notes/fila.md");
+    let original = fs::read_to_string(&file).unwrap();
+    fs::write(&file, "Texto sem cabeçalho.").unwrap();
+    let api = super::router(Arc::new(st));
+    for _ in 0..2 {
+        let body = places(&api, false, StatusCode::OK).await;
+        assert_eq!(body["projects"][0]["count"], 1, "{body}");
+        assert_eq!(body["projects"][0]["unreadable"], json!([{"id":"notes/fila","reason":"no_header"}]));
+        assert!(body["layers"][0].get("unreadable").is_none(), "{body}");
+    }
+    let export = json!({"place":format!("projeto:{id}"),"action":"export"});
+    let refused = place_post(&api, export, None, false, StatusCode::CONFLICT).await;
+    assert_eq!(refused["detail"]["code"], "memory_note_unreadable");
+    assert_eq!(refused["detail"]["params"]["note"], "notes/fila");
+    assert!(refused["detail"]["msg"].as_str().unwrap().contains("notes/fila"), "{refused}");
+    fs::write(&file, original).unwrap();
+    let body = places(&api, false, StatusCode::OK).await;
+    assert_eq!(body["projects"][0]["count"], 2, "{body}");
+    assert!(body["projects"][0].get("unreadable").is_none(), "{body}");
+}
+
+#[tokio::test]
+async fn memory_brief_and_search_go_on_without_a_layer_that_fails() {
+    use hangar_memory::layer::{Layer, open};
+
+    let tmp = tempfile::tempdir().unwrap();
+    headless(tmp.path(), "alpha");
+    let api = app(tmp.path());
+    let root = tmp.path().join(".hangar/memory");
+    let personal = open(&root, Layer::Personal).unwrap();
+    personal.save(place_note("Tom das respostas")).unwrap();
+    let note = json!({"title":"Fila do projeto","body":"A fila grava em lote."});
+    post(&api, json!({"action":"save","note":note}), Some(SID), StatusCode::OK).await;
+    let lock = personal.path().join(".hangar/store.lock");
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+
+    let start = post(&api, json!({"action":"brief"}), Some(SID), StatusCode::OK).await;
+    assert!(start["context"].as_str().unwrap().contains("Fila do projeto"), "{start}");
+    let found = post(&api, json!({"action":"search","query":"fila"}), Some(SID), StatusCode::OK).await;
+    assert_eq!(found["notes"][0]["id"], "notes/fila-do-projeto", "{found}");
+    let note = json!({"title":"Fila por lote","body":"Outra regra da fila."});
+    let saved = post(&api, json!({"action":"save","note":note}), Some(SID), StatusCode::OK).await;
+    assert_eq!(saved["related"][0]["id"], "notes/fila-do-projeto", "{saved}");
+}
+

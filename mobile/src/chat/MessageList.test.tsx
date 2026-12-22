@@ -8,6 +8,7 @@ import { configureApi, configureLocale, type ChatEvent, type OrqEntry, type Sess
 import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import { MessageList } from './MessageList';
 import { chatStore, _resetChatsForTests } from '../stores/chat';
+import { useCoordinationBeta } from '../stores/coordinationBeta';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -48,6 +49,8 @@ vi.mock('../ui/Sheet', () => ({ Sheet: ({ children }: { children: ReactNode }) =
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
 vi.mock('./PreviewBubble', () => ({ PreviewBubble: () => null }));
+const pill = vi.hoisted(() => ({ onHeight: (_height: number) => {} }));
+vi.mock('./CoordinationFloat', () => ({ CoordinationFloat: ({ onHeight }: { onHeight: (height: number) => void }) => { pill.onHeight = onHeight; return null; } }));
 vi.mock('./LiveWork', () => ({ AgentesRodando: () => null, PensamentoVivo: () => null, WorkingLine: () => null }));
 vi.mock('./TaskList', () => ({ TaskList: () => null }));
 vi.mock('./tools/ToolCard', () => ({ ToolCard: () => null }));
@@ -136,6 +139,26 @@ afterEach(() => {
 const groupEvents = (count = 2): ChatEvent[] => Array.from({ length: count }, (_, i) => ({ id: `thought-${i}`, kind: 'thinking', text: `thought-${i}-text` }));
 const latestList = () => list.props.mock.lastCall![0];
 const expandGroup = (container: HTMLElement) => act(() => container.querySelector<HTMLButtonElement>('[data-row] button')!.click());
+
+it('a pílula da coordenação reserva espaço no fim da lista enquanto aparece', () => {
+  useCoordinationBeta.getState().setServerEnabled('a', true);
+  const { container } = mount(createElement(MessageList, props([event()], { coordinationEnabled: true, serverId: 'a', sessionName: 'sess', bottomInset: 100 })));
+  const inset = () => parseFloat(container.querySelector<HTMLElement>('[testid="list-end-inset"]')!.style.height);
+  expect(inset()).toBe(100);
+  act(() => pill.onHeight(32));
+  expect(inset()).toBeGreaterThan(132);
+  act(() => pill.onHeight(0));
+  expect(inset()).toBe(100);
+  useCoordinationBeta.getState().setServerEnabled('a', false);
+});
+
+it('a resposta [coord-interno] não aparece com a Nova coordenação desligada', () => {
+  const { container } = mount(createElement(MessageList, props([
+    event({ id: 'reply', kind: 'assistant_msg', text: 'resposta ao dono' }),
+    event({ id: 'internal', kind: 'assistant_msg', text: '[coord-interno] conferido' }),
+  ], { coordinationEnabled: true, serverId: 'a', sessionName: 'sess' })));
+  expect([...container.querySelectorAll('[data-row]')].map((row) => row.getAttribute('data-row'))).toEqual(['reply']);
+});
 
 it('Terminal vai ao fim sem animação e pausa o acompanhamento ao expandir', () => {
   appearance.ferramentas = 'terminal';

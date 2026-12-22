@@ -2,6 +2,7 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { Alert } from 'react-native';
 import * as Linking from 'expo-linking';
 import type { IntegrationPreset, IntegrationView } from '@hangar/core';
 import IntegrationsScreen from '../../../app/config/integrations';
@@ -17,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   listIntegrationTools: vi.fn(),
   startIntegrationOAuth: vi.fn(),
   updateIntegration: vi.fn(),
+  deleteIntegration: vi.fn(),
   registrarDiag: vi.fn(),
   rnOpenURL: vi.fn(async () => true),
   oauthFinished: new Set<(serverId: string) => void>(),
@@ -52,6 +54,7 @@ vi.mock('@hangar/core', async (original) => ({
   listIntegrationTools: mocks.listIntegrationTools,
   startIntegrationOAuth: mocks.startIntegrationOAuth,
   updateIntegration: mocks.updateIntegration,
+  deleteIntegration: mocks.deleteIntegration,
   registrarDiag: mocks.registrarDiag,
 }));
 vi.mock('../machines/parts', () => ({
@@ -155,6 +158,21 @@ it('Slack do catálogo mostra só o aviso e o Conectar; conectar cria a nativa e
   expect(vi.mocked(rememberPendingOAuth).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(Linking.openURL).mock.invocationCallOrder[0]);
 });
 
+it('catálogo que falha não esconde a integração conectada: avisa no lugar dele e volta ao tentar de novo', async () => {
+  mocks.listIntegrations.mockResolvedValue([slack({ status: 'ready', account_label: 'Hangar Teste · contato' })]);
+  mocks.listCatalog.mockRejectedValueOnce(new Error('catalogo-fora'));
+  await renderScreen();
+  expect(container.textContent).toContain('Hangar Teste · contato');
+  expect(container.textContent).toContain(m.integrations_catalog_load_error());
+  expect(container.textContent).toContain('catalogo-fora');
+  expect(container.textContent).not.toContain(m.integrations_catalog_empty());
+
+  await act(async () => { button(m.integrations_retry())!.click(); });
+  expect(mocks.listCatalog).toHaveBeenCalledTimes(2);
+  expect(container.textContent).not.toContain(m.integrations_catalog_load_error());
+  expect(container.textContent).toContain('Hangar Teste · contato');
+});
+
 it('preset escondido (Slack manual antigo) fica fora da grade de adicionar', async () => {
   const legacy: IntegrationPreset = {
     ...slackPreset,
@@ -188,6 +206,29 @@ it('conectada mostra a conta, token vencido pede login na faixa e no detalhe, e 
   const sheet = container.querySelector('section[aria-label="Slack"]')!;
   expect(sheet.textContent).toContain(m.integrations_error_title());
   expect(sheet.querySelector(`button[aria-label="${m.integrations_login_again()}"]`)).not.toBeNull();
+});
+
+it('a que o servidor não leu mostra o motivo e só o Remover, sem esconder as outras', async () => {
+  const unread = { ...slack({ id: 'quebrada', name: 'Quebrada', preset: null, status: 'error', last_error: 'falta o campo url' }),
+    transport: { kind: 'unreadable' }, auth: { kind: 'none' } } as unknown as IntegrationView;
+  mocks.listIntegrations.mockResolvedValue([slack({ status: 'ready', account_label: 'Hangar Teste · contato' }), unread]);
+  mocks.deleteIntegration.mockResolvedValue(undefined);
+  const alert = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
+  try {
+    await renderScreen();
+    expect(container.textContent).toContain('Hangar Teste · contato');
+    expect(container.textContent).not.toContain(m.integrations_unknown_kind());
+
+    await act(async () => { button(`Quebrada, ${m.integrations_unreadable()}`)!.click(); });
+    const sheet = container.querySelector('section[aria-label="Quebrada"]')!;
+    expect(sheet.textContent).toContain('falta o campo url');
+    expect([...sheet.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))).toEqual([m.integrations_remove()]);
+    expect(mocks.listIntegrationTools).not.toHaveBeenCalled();
+
+    await act(async () => { button(m.integrations_remove())!.click(); });
+    await act(async () => { alert.mock.calls[0]![2]!.find((b) => b.style === 'destructive')!.onPress!(); });
+    expect(mocks.deleteIntegration).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ baseUrl: srv.baseUrl }), 'quebrada');
+  } finally { alert.mockRestore(); }
 });
 
 it('login concluído pelo link com a tela aberta lê a lista de novo, só se for o servidor dela', async () => {

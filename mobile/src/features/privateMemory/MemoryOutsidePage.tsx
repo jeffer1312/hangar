@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import { DREAM_MORE_PAGE, dreamProjectsByNotes, intlLocale, isDreaming, sharedDreamNames, splitDreamProjects, tildePath, type DreamProject } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useDream, type Dream } from '../dream/useDream';
-import { DreamReady } from './DreamFields';
+import { DreamReady, DreamStatusRow } from './DreamFields';
 import { dreamLine, PayerSheet, ProjectRow } from './DreamProjectsBlock';
 import { useSheet } from './MemorySheets';
 import { MemoryScreen } from './MemoryTab';
@@ -15,7 +15,7 @@ const BLOCKS = ['places'] as const;
 /** "Fora destas pastas": os projetos que as pastas escolhidas deixam de fora da lista; ligado, ele volta para ela. */
 export function MemoryOutsidePage() {
   const d = useDream();
-  return <MemoryScreen title={m.dream_folders_outside()}><DreamReady d={d}>{() => <Outside d={d} />}</DreamReady></MemoryScreen>;
+  return <MemoryScreen title={m.dream_folders_outside()}><DreamReady d={d}>{(_, status) => (status ? <Outside d={d} /> : <DreamStatusRow d={d} />)}</DreamReady></MemoryScreen>;
 }
 
 function Outside({ d }: { d: Dream }) {

@@ -67,7 +67,7 @@ pub fn plan(store: &Store) -> Result<Plan, Error> {
     let tx = db.transaction()?;
     let mut manifest = None;
     if !storage::prepared(&tx, &source.stamp)? {
-        let current = source.manifest(store)?;
+        let current = source.manifest(store, &storage::skipped(&tx)?)?;
         storage::prepare(&tx, &source.stamp, &current)?;
         manifest = Some(current);
     }
@@ -77,7 +77,7 @@ pub fn plan(store: &Store) -> Result<Plan, Error> {
         // conteúdo integral até das notas cujo vetor foi reaproveitado.
         let current = match manifest {
             Some(current) => current,
-            None => source.manifest(store)?,
+            None => source.manifest(store, &storage::skipped(&tx)?)?,
         };
         if current.fingerprint != plan.fingerprint {
             return Err(Error::Conflict);
@@ -106,7 +106,8 @@ pub fn apply(store: &Store, plan: &Plan, vectors: Vec<Vec<f32>>) -> Result<(), E
     }
     let source = Source::read(store)?;
     if !storage::prepared(&tx, &source.stamp)? {
-        storage::prepare(&tx, &source.stamp, &source.manifest(store)?)?;
+        let current = source.manifest(store, &storage::skipped(&tx)?)?;
+        storage::prepare(&tx, &source.stamp, &current)?;
     }
     // Alterar outra nota durante o envio não justifica recomprar os textos intactos.
     let mut retained = 0;
@@ -137,6 +138,36 @@ pub fn apply(store: &Store, plan: &Plan, vectors: Vec<Vec<f32>>) -> Result<(), E
         return Err(Error::Conflict);
     }
     Ok(())
+}
+
+/// Deixa fora do índice o texto que o provedor recusou sozinho, para o resto do projeto seguir.
+/// Vale para a revisão atual: a nota editada volta a ser enviada. Devolve as notas e revisões.
+///
+/// # Errors
+/// Retorna [Error::Conflict] se nenhuma nota vigente tiver mais esse texto.
+pub fn skip(store: &Store, unit: &Unit, status: u16) -> Result<Vec<(String, u64)>, Error> {
+    let _lock = store.lock()?;
+    let source = Source::read(store)?;
+    let mut db = storage::open(store, false)?;
+    let tx = db.transaction()?;
+    let mut skipped = storage::skipped(&tx)?;
+    let mut notes: Vec<(String, u64)> = Vec::new();
+    for part in source.manifest(store, &skipped)?.parts {
+        if part.hash != unit.hash || notes.iter().any(|(id, _)| *id == part.id) {
+            continue;
+        }
+        let revision = store.latest(&part.id)?.revision;
+        let key = (part.id.clone(), revision, part.hash);
+        storage::skip(&tx, &key, status)?;
+        skipped.insert(key);
+        notes.push((part.id, revision));
+    }
+    if notes.is_empty() {
+        return Err(Error::Conflict);
+    }
+    storage::prepare(&tx, &source.stamp, &source.manifest(store, &skipped)?)?;
+    tx.commit()?;
+    Ok(notes)
 }
 
 /// Ordena cada nota pelo maior cosseno entre seus trechos e a consulta.

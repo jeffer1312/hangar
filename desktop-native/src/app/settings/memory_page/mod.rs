@@ -60,9 +60,11 @@ pub(super) struct PageUi {
     stats_for: Option<u64>,
     /// Cada leitura boa dos números: eles contam de novo a partir dela.
     stats_gen: u64,
-    /// As rodadas recentes na máquina que sonha (as noites, o "Último:" e o gasto) e a máquina de onde vieram.
+    /// As rodadas recentes na máquina que sonha (as noites, o "Último:" e o gasto), a máquina da leitura que vale (`None` =
+    /// reler) e a de onde veio o que está na tela.
     runs: Remote<Runs>,
     runs_for: Option<String>,
+    runs_from: Option<String>,
     /// O que cada rodada aberta nas noites mudou, projeto a projeto.
     run_changes: HashMap<String, Remote<Vec<nights::Change>>>,
     toast: Toast,
@@ -265,10 +267,11 @@ impl Hangar {
     fn watch_memory_dream(&mut self, dream: &Entity<DreamPage>, cx: &mut Context<Self>) {
         let (dreaming, new_notes, dreamer) = {
             let dream = dream.read(cx);
-            (dream.dreaming(), dream.finished_new_notes(), dream.ready().then(|| dream.dreamer()))
+            (dream.dreaming(), dream.finished_new_notes(), dream.dreamer().filter(|_| dream.ready()))
         };
         let page = &mut self.settings_ui.memory_page;
-        if page.was_dreaming && !dreaming {
+        // Sem o estado nem a rodada terminada, quem mudou foi a máquina que sonha, não o Sonho que acabou.
+        if page.was_dreaming && !dreaming && (dreamer.is_some() || new_notes.is_some()) {
             let text = match new_notes {
                 Some(1) => tr("memory_page_dream_done_one"),
                 Some(n) if n > 1 => tr("memory_page_dream_done_many").replace("{n}", &n.to_string()),
@@ -281,6 +284,8 @@ impl Hangar {
         }
         page.was_dreaming = dreaming;
         if let Some(api) = dreamer && page.runs_for.as_deref() != Some(api.identity().as_str()) {
+            // Trocou a máquina que sonha: a atividade ainda lista as rodadas da anterior.
+            if page.runs_for.is_some() { page.activity_for = None; }
             self.load_memory_runs(api, cx);
         }
     }
@@ -323,7 +328,13 @@ impl Hangar {
     /// As rodadas dos últimos 14 dias na máquina que sonha.
     fn load_memory_runs(&mut self, api: Api, cx: &mut Context<Self>) {
         let page = &mut self.settings_ui.memory_page;
-        page.runs_for = Some(api.identity());
+        let machine = api.identity();
+        // De outra máquina, as noites da anterior não ficam na tela enquanto as dela carregam.
+        if page.runs_from.as_ref() != Some(&machine) {
+            page.runs.reset();
+            page.runs_from = Some(machine.clone());
+        }
+        page.runs_for = Some(machine);
         page.run_changes.clear();
         let seq = page.runs.start();
         let since = (chrono::Local::now() - chrono::Duration::days(14)).timestamp().to_string();

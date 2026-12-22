@@ -45,14 +45,14 @@ vi.mock('../../ui/Sheet', () => ({ Sheet: ({ open, children, onDismiss }: { open
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn(), aviso: vi.fn() } }));
 vi.mock('../../ui/haptics', () => ({ haptic: { selection: vi.fn(), success: vi.fn(), error: vi.fn(), light: vi.fn() } }));
 
-import { dreamErrorText } from '@hangar/core';
+import { dreamErrorText, dreamFailure } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
 import { toast } from '../../ui/Toast';
 import { MemoryDreamTab } from './MemoryDreamTab';
 import { MemoryFoldersPage } from './MemoryFoldersPage';
 import { MemoryLayout } from './MemoryLayout';
-import { MemoryProvider } from './MemoryModel';
+import { MemoryProvider, useMemory } from './MemoryModel';
 import { MemoryOutsidePage } from './MemoryOutsidePage';
 import { MemoryProjectsTab } from './MemoryProjectsTab';
 import { MEMORY_ROUTES } from './memoryRoutes';
@@ -127,9 +127,11 @@ it('Projetos mostra a lista assim que o Sonho responde', async () => {
 describe('pastas de projetos', () => {
   const [a, b] = ['/home/eu/Projetos', '/home/eu/promedico'];
   const removeLabel = (folder: string) => m.dream_folders_remove_label({ folder });
+  // Aponta para si: com a leitura fora do ar, é o que mantém a tela nela.
+  const folderConfig = { ...dreamConfig, machine: 'm1' };
   beforeEach(() => {
-    api.config.mockResolvedValue({ ...dreamConfig, project_folders: [a, b] });
-    api.putConfig.mockImplementation(async (_server: Server, patch: object) => ({ ...dreamConfig, ...patch }));
+    api.config.mockResolvedValue({ ...folderConfig, project_folders: [a, b] });
+    api.putConfig.mockImplementation(async (_server: Server, patch: object) => ({ ...folderConfig, ...patch }));
   });
 
   it('tirar manda a lista inteira sem ela, e a próxima mudança parte do que foi aceito mesmo sem releitura', async () => {
@@ -145,7 +147,7 @@ describe('pastas de projetos', () => {
 
   it('pastas de mesmo nome: cada "Tirar" diz o caminho e tira a certa', async () => {
     const [x, y] = ['/home/eu/a/web', '/home/eu/b/web'];
-    api.config.mockResolvedValue({ ...dreamConfig, project_folders: [x, y] });
+    api.config.mockResolvedValue({ ...folderConfig, project_folders: [x, y] });
     await open(MemoryFoldersPage);
     expect(button(removeLabel('~/a/web'))).not.toBeNull();
     await press(removeLabel('~/b/web'));
@@ -156,7 +158,7 @@ describe('pastas de projetos', () => {
     await open(MemoryFoldersPage);
     vi.mocked(toast.ok).mockClear();
     for (const [scan, text] of [['running', m.dream_folders_scan_running()], ['partial', m.dream_folders_scan_partial()]]) {
-      api.putConfig.mockResolvedValueOnce({ ...dreamConfig, project_folders: [a, b], project_folders_scan: scan });
+      api.putConfig.mockResolvedValueOnce({ ...folderConfig, project_folders: [a, b], project_folders_scan: scan });
       await press(removeLabel('Projetos'));
       expect(toast.aviso).toHaveBeenLastCalledWith(text);
     }
@@ -174,14 +176,14 @@ describe('pastas de projetos', () => {
     await live(null);
     expect(reads).toHaveLength(1);
     await press(removeLabel('Projetos'));
-    await act(async () => { reads[0]({ ...dreamConfig, project_folders: [a, b] }); await settle(); });
+    await act(async () => { reads[0]({ ...folderConfig, project_folders: [a, b] }); await settle(); });
     expect(button(removeLabel('Projetos'))).toBeNull();
     await press(removeLabel('promedico'));
     expect(api.putConfig).toHaveBeenLastCalledWith(server, { project_folders: [] });
   });
 
   it('adicionar sugere as pastas dos projetos, e tocar numa manda a lista inteira', async () => {
-    api.config.mockResolvedValue({ ...dreamConfig, project_folders: [a] });
+    api.config.mockResolvedValue({ ...folderConfig, project_folders: [a] });
     api.status.mockResolvedValue(status([project('p1', false, { path: `${b}/p1` }), project('p2', false, { path: `${b}/p2` }), project('p3', false, { path: `${a}/p3` })]));
     await open(MemoryFoldersPage);
     await press(m.dream_folders_add());
@@ -195,7 +197,7 @@ describe('pastas de projetos', () => {
   it('procurar outra pasta fecha as sugestões, busca na máquina que sonha e manda a lista inteira', async () => {
     const dreamer: Server = { id: 's2', label: 'B', baseUrl: 'https://b.test', token: 't' };
     useServers.setState({ servers: [server, dreamer], activeId: server.id, ready: true });
-    api.config.mockImplementation(async (s: Server) => ({ ...dreamConfig, machine: 'm2', this_machine: s.id === 's2' ? 'm2' : 'm1',
+    api.config.mockImplementation(async (s: Server) => ({ ...folderConfig, machine: 'm2', this_machine: s.id === 's2' ? 'm2' : 'm1',
       project_folders: s.id === 's2' ? [a] : [] }));
     api.roots.mockResolvedValue([{ name: 'eu', path: '/home/eu' }]);
     api.scan.mockResolvedValue({ entries: [{ name: 'promedico', path: b, is_git: false, has_claude_md: false }] });
@@ -258,6 +260,71 @@ describe('pastas de projetos', () => {
   });
 });
 
+describe('leitura do Sonho que falha', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); await settle(); });
+  const failure = new Error('rede caiu');
+  const statusFailed = () => m.dream_status_failed({ error: dreamFailure(failure) });
+
+  it('sem o estado, os ajustes seguem na tela com o motivo no lugar dele, e a releitura vem sozinha', async () => {
+    api.status.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure);
+    await show(MemoryDreamTab);
+    expect(container.textContent).toContain('03:00');
+    expect(container.textContent).toContain(statusFailed());
+    expect(button(m.dream_run_now())).toBeNull();
+    await wait(3_000);
+    expect(api.status).toHaveBeenCalledTimes(2);
+    expect(container.textContent).toContain(statusFailed());
+    await wait(9_999);
+    expect(api.status).toHaveBeenCalledTimes(2);
+    await wait(1);
+    expect(api.status).toHaveBeenCalledTimes(3);
+    expect(container.textContent).not.toContain(statusFailed());
+    expect(button(m.dream_run_now())).not.toBeNull();
+  });
+
+  it('tentar de novo que falha na configuração diz por quê, em vez de ficar em carregando', async () => {
+    api.status.mockRejectedValueOnce(failure);
+    await show(MemoryDreamTab);
+    api.config.mockRejectedValueOnce(new Error('outra falha'));
+    await press(m.lista_tentar_novamente());
+    expect(container.textContent).toContain(dreamFailure(new Error('outra falha')));
+    expect(container.textContent).not.toContain(m.comum_carregando());
+  });
+
+  it('sem a configuração, a aba diz por quê e volta sozinha', async () => {
+    api.config.mockRejectedValueOnce(failure);
+    await show(MemoryProjectsTab);
+    expect(container.textContent).toContain(dreamFailure(failure));
+    expect(api.status).not.toHaveBeenCalled();
+    await wait(3_000);
+    expect(button('a')?.getAttribute('aria-checked')).toBe('true');
+    expect(container.textContent).not.toContain(dreamFailure(failure));
+  });
+});
+
+it('trocar a máquina que sonha durante o puxar relê as rodadas da nova', async () => {
+  const other: Server = { id: 's2', label: 'B', baseUrl: 'https://b.test', token: 't' };
+  const points = (machine: string) => api.config.mockImplementation(async (s: Server) => ({ enabled: true, api_key: '', hour: '03:00', project_cap_usd: 1,
+    month_cap_usd: null, machine, user_memory: false, new_projects_enabled: false, new_projects_mode: 'key', this_machine: s.id === 's1' ? 'm1' : 'm2' }));
+  useServers.setState({ servers: [server, other], activeId: server.id, ready: true });
+  points('m1');
+  let refresh: () => Promise<void> = async () => {};
+  await show(() => { refresh = useMemory().refresh; return null; });
+  expect(api.runs.mock.lastCall?.[0].id).toBe('s1');
+
+  points('m2');
+  let release = () => {};
+  api.settings.mockReturnValueOnce(new Promise((done) => { release = () => done({ enabled: true, semantic: false, summary: 'manual' }); }));
+  let pulled = Promise.resolve();
+  await act(async () => { pulled = refresh(); await settle(); });
+  expect(api.runs.mock.lastCall?.[0].id).toBe('s2');
+  const before = api.runs.mock.calls.length;
+  await act(async () => { release(); await pulled; await settle(); });
+  expect(api.runs.mock.calls.slice(before).map(([s]) => s.id)).toEqual(['s2']);
+});
+
 describe('ação do topo do Sonho', () => {
   it('sem projeto ligado leva à aba Projetos', async () => {
     api.status.mockResolvedValue(status([project('a', false)]));
@@ -283,7 +350,7 @@ describe('ação do topo do Sonho', () => {
     await live(null);
     expect(button(m.dream_run_now())).not.toBeNull();
     await press(m.mobile_memory_hero_changes());
-    expect(router.push).toHaveBeenCalledWith({ pathname: '/config/memoria-run', params: { run: 'r1' } });
+    expect(router.push).toHaveBeenCalledWith({ pathname: '/config/memoria-run', params: { run: 'r1', server: server.id } });
   });
 
   it('falhou: mostra o motivo e deixa tentar de novo', async () => {

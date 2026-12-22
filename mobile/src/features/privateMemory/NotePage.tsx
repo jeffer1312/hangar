@@ -6,7 +6,7 @@ import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  errorText, memoryCorrection, memoryEvidenceText, memoryPlace, memoryUsesText, teamDraftExists, type MemoryNote, type MemoryPlaceId, type MemoryPlaceRead,
+  errorText, memoryCorrection, memoryEvidenceText, memoryPlace, memoryUsesText, teamDraftExists, type MemoryHistory, type MemoryNote, type MemoryPlaceId, type MemoryPlaceRead,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
@@ -199,15 +199,15 @@ function EditSheet({ open, note, busy, onSave, onClose, onGone }: {
 }
 
 /** As versões da nota, da mais nova para a mais velha. */
-function HistorySheet({ open, onGone, load }: { open: boolean; onGone: () => void; load: () => Promise<{ notes: MemoryNote[] }> }) {
+function HistorySheet({ open, onGone, load }: { open: boolean; onGone: () => void; load: () => Promise<MemoryHistory> }) {
   const p = usePalette();
   const { theme } = useUnistyles();
-  const [state, setState] = useState<{ kind: 'loading' } | { kind: 'error'; text: string } | { kind: 'ok'; notes: MemoryNote[] }>({ kind: 'loading' });
+  const [state, setState] = useState<{ kind: 'loading' } | { kind: 'error'; text: string } | { kind: 'ok'; notes: MemoryNote[]; unreadable: number[] }>({ kind: 'loading' });
   const loader = useRef(load);
   loader.current = load;
   const run = useCallback(() => {
     setState({ kind: 'loading' });
-    loader.current().then((d) => setState({ kind: 'ok', notes: [...d.notes].sort((a, b) => b.revision - a.revision) }),
+    loader.current().then((d) => setState({ kind: 'ok', notes: [...d.notes].sort((a, b) => b.revision - a.revision), unreadable: d.unreadable ?? [] }),
       (e: unknown) => setState({ kind: 'error', text: errorText(e) }));
   }, []);
   // Uma leitura por abertura: a folha monta ao abrir.
@@ -222,12 +222,13 @@ function HistorySheet({ open, onGone, load }: { open: boolean; onGone: () => voi
         {state.kind === 'ok' ? state.notes.map((n, i) => (
           <View key={n.revision} style={[styles.version, { backgroundColor: p.s1 }]}>
             <Text style={[styles.versionHead, { color: p.sub }]}>
-              {[i === 0 ? m.mobile_memory_version_current({ n: n.revision }) : m.mobile_memory_version({ n: n.revision }), noteWhen(n.updated_at)].join(' · ')}
+              {[i === 0 && !state.unreadable.some((x) => x > n.revision) ? m.mobile_memory_version_current({ n: n.revision }) : m.mobile_memory_version({ n: n.revision }), noteWhen(n.updated_at)].join(' · ')}
             </Text>
             <Text style={[styles.versionTitle, { color: p.ink }]}>{n.title}</Text>
             <EnrichedMarkdownText markdown={n.body} markdownStyle={mkMarkdownStyle(theme)} flavor="github" onLinkPress={onMarkdownLinkPress} />
           </View>
         )) : null}
+        {state.kind === 'ok' && state.unreadable.length ? <StateRow error text={m.memory_history_unreadable({ n: state.unreadable.join(', ') })} /> : null}
       </ScrollView>
     </Sheet>
   );

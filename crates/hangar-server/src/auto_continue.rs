@@ -104,22 +104,28 @@ impl AutoContinue {
 }
 
 /// A pessoa escreveu na sessão pelo `/input`: a corrente do registro zera, como no `limit_switch`.
-pub(crate) fn owner_wrote(st: &AppState, name: &str, text: &str) {
+pub(crate) async fn owner_wrote(st: &Arc<AppState>, name: &str, text: &str, sent_at: f64) {
+    if is_person(text) { crate::owner_ask::answered(st, name, sent_at).await; }
     if let Some(auto) = st.auto_continue.get() { person_wrote(&auto.ledger, name, text); }
 }
 
-/// Recado de outra sessão (`[de: …]`, `[painel: …]`) e o próprio "continue" não são a pessoa.
+/// Recado de outra sessão (`[de: …]`, `[painel: …]`), o próprio "continue" e a regra do modo noite não são a pessoa.
+pub(crate) fn is_person(text: &str) -> bool {
+    !crate::session_write::input::is_relay(text) && !text::is_auto_continue(text) && !hangar_night::is_rule(text)
+}
+
 fn person_wrote(ledger: &Mutex<Ledger>, name: &str, text: &str) {
-    if crate::session_write::input::is_relay(text) || text::is_auto_continue(text) { return; }
-    lock(ledger).person_wrote(name);
+    if is_person(text) { lock(ledger).person_wrote(name); }
 }
 
 /// A sessão fechou de vez.
 pub(crate) fn forget(st: &AppState, name: &str) {
+    crate::owner_ask::forget(st, name);
     if let Some(auto) = st.auto_continue.get() { auto.forget(name); }
 }
 
 pub(crate) fn renamed(st: &AppState, old: &str, new: &str) {
+    crate::owner_ask::renamed(st, old, new);
     if let Some(auto) = st.auto_continue.get() { auto.rename(old, new); }
 }
 
@@ -201,31 +207,36 @@ impl Native {
         lock(&self.sub).get_or_insert_with(|| Arc::new(self.st.hub.subscribe_internal(&self.st.list, &self.st.devices, &self.st.diag))).clone()
     }
 
-    /// As linhas da lista do dono; a assinatura recém-nascida espera a primeira produção, e a lista em erro
-    /// cai na produção avulsa. `Err` com o código quando nenhuma das duas se leu.
-    async fn rows(&self) -> Result<Arc<Vec<SessionRow>>, String> {
+    /// A linha da sessão e a lista do dono; a assinatura recém-nascida espera a primeira produção, e a lista em
+    /// erro ou incompleta cai na produção avulsa. `Err` quando não se leu ou, incompleta, não traz a sessão:
+    /// só a lista inteira prova que ela acabou.
+    async fn listed(&self, name: &str) -> Result<Option<(SessionRow, Arc<Vec<SessionRow>>)>, String> {
+        let found = |rows: Arc<Vec<SessionRow>>| rows.iter().find(|row| row.name == name).cloned().map(|row| (row, rows));
         let sub = self.subscription();
         let start = tokio::time::Instant::now();
         loop {
-            if let Some(rows) = sub.rows() { return Ok(rows) }
-            if start.elapsed() >= FIRST_LIST { break }
+            if let Some(rows) = sub.rows() { return Ok(found(rows)) }
+            if sub.incomplete() || start.elapsed() >= FIRST_LIST { break }
             tokio::time::sleep(POLL).await;
         }
-        self.st.list.snapshot().await.map(|produced| produced.rows).map_err(|error| error.code.to_owned())
+        let produced = self.st.list.snapshot().await.map_err(|error| error.code.to_owned())?;
+        match found(produced.rows) {
+            None if produced.facts.unknown => Err("list_facts_unknown".to_owned()),
+            listed => Ok(listed),
+        }
     }
 
     /// Como `facts`, mas a fila que não se lê é erro: logo depois do restore não há agenda que reconfira, e
     /// sem a fila não se sabe se a pessoa deixou mensagem. O Claude com terminal restaurado ainda sem ator é
     /// adotado antes, senão a fila dele não responde.
     async fn restored_facts(&self, name: &str, since: f64) -> Result<Option<Facts>, String> {
-        let rows = self.rows().await?;
-        let Some(row) = rows.iter().find(|row| row.name == name) else { return Ok(None) };
+        let Some((row, rows)) = self.listed(name).await? else { return Ok(None) };
         if row.provider == "claude" && !row.headless && let Err(error) = self.runtime.adopt_claude_terminal(name).await {
             return Err(error.code);
         }
         let queue = self.queue(name).await?;
-        let mut facts = facts_of(row, &rows, &queue, Some(since), self.runtime.handoff_held(name));
-        facts.off |= self.switch_off(row).await?;
+        let mut facts = facts_of(&row, &rows, &queue, Some(since), self.runtime.handoff_held(name));
+        facts.off |= self.switch_off(&row).await?;
         Ok(Some(facts))
     }
 
@@ -235,7 +246,7 @@ impl Native {
         let Some(home) = env.dirs.as_ref().map(|dirs| dirs.home.clone()) else { return Err("list_dirs_missing".to_owned()) };
         let off = off_keys(&home).await.map_err(|_| SWITCH_UNREADABLE.to_owned())?;
         if off.is_empty() { return Ok(false) }
-        Ok(row_key(&env.mux, row).await.is_some_and(|key| off.contains(&key)))
+        Ok(crate::session_description::row_key(&env.mux, row).await.is_some_and(|key| off.contains(&key)))
     }
 
     async fn queue(&self, name: &str) -> Result<Vec<Value>, String> {
@@ -307,12 +318,11 @@ fn loopback(host: &str) -> bool {
 impl Host for Native {
     fn facts<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Option<Facts>, String>> {
         Box::pin(async move {
-            let rows = self.rows().await?;
-            let Some(row) = rows.iter().find(|row| row.name == name) else { return Ok(None) };
-            let queue = queue_unless_asleep(row, self.queue(name).await)?;
+            let Some((row, rows)) = self.listed(name).await? else { return Ok(None) };
+            let queue = queue_unless_asleep(&row, self.queue(name).await)?;
             let stopped_at = lock(&self.stops).get(name).map(|(at, _)| *at);
-            let mut facts = facts_of(row, &rows, &queue, stopped_at, self.runtime.handoff_held(name));
-            facts.off |= self.switch_off(row).await?;
+            let mut facts = facts_of(&row, &rows, &queue, stopped_at, self.runtime.handoff_held(name));
+            facts.off |= self.switch_off(&row).await?;
             Ok(Some(facts))
         })
     }
@@ -325,7 +335,7 @@ impl Host for Native {
     }
 
     fn send_continue<'a>(&'a self, name: &'a str, text: &'a str) -> BoxFuture<'a, Result<bool, String>> {
-        Box::pin(send_text(&self.st, name, text))
+        Box::pin(crate::session_write::input::send_text(&self.st, name, text))
     }
 
     fn note<'a>(&'a self, name: &'a str, id: &'a str, call: &'a str, text: String, meta: Value) -> BoxFuture<'a, Result<(), String>> {
@@ -337,14 +347,6 @@ impl Host for Native {
     fn now(&self) -> f64 { crate::state::monitor::wall_now() }
 
     fn hhmm(&self, at: f64) -> String { hhmm(at) }
-}
-
-/// O texto automático pelo `/input`. `Ok(true)`: entregue; `Ok(false)`: na fila da sessão.
-pub(crate) async fn send_text(st: &AppState, name: &str, text: &str) -> Result<bool, String> {
-    let message = crate::session_write::message_source::MessageContext::session_automation(st, name);
-    let (status, reply) = message.scope(crate::session_write::input::write_input(st, name, text, false)).await;
-    if status.is_success() { return Ok(reply["delivered"] == true); }
-    Err(reply["detail"]["code"].as_str().unwrap_or("auto_continue_send_refused").to_owned())
 }
 
 /// Sem a hora local, a de UTC marcada: a nota nunca sai com a hora vazia.
@@ -409,15 +411,6 @@ async fn off_keys(home: &Path) -> io::Result<HashSet<String>> {
     read
 }
 
-/// A chave de registro da linha: a da vida `k:`, ou a `CP_SESSION_KEY` do pane na sessão com terminal.
-async fn row_key(mux: &Mux, row: &SessionRow) -> Option<String> {
-    match crate::list::links::runtime_key(row.lifecycle_id.as_deref()) {
-        Some(key) => Some(key.to_owned()),
-        None if !row.headless => crate::session_visibility::fill::pane_key(mux, row).await,
-        None => None,
-    }
-}
-
 /// O interruptor de cada linha, pelo spec. A chave vem da vida `k:`; a sessão com terminal sem ela pergunta
 /// a `CP_SESSION_KEY` ao pane só quando alguma sessão está desligada. Índice que não se lê deixa a linha
 /// ligada e vai ao diário; quem decide continuar relê o índice (`switch_off`) e espera.
@@ -435,7 +428,7 @@ pub async fn fill_rows(home: &Path, mux: &Mux, rows: &mut [SessionRow], diag: &D
     };
     if off.is_empty() { return; }
     for row in rows.iter_mut() {
-        let switched_off = row_key(mux, row).await.is_some_and(|key| off.contains(&key));
+        let switched_off = crate::session_description::row_key(mux, row).await.is_some_and(|key| off.contains(&key));
         row.auto_continue_off = switched_off;
     }
 }

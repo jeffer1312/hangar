@@ -128,11 +128,11 @@ impl Hangar {
             1 => web("custos_contas_semana_anterior"),
             _ => web_with("custos_contas_semana_ha", &[("n", k.to_string())]),
         }).collect();
-        let weeks = segments("costs-limit-week", &labels, week, count, false, String::new(),
+        let weeks = pills("costs-limit-week", &labels, week, count, String::new(),
             |this: &mut Hangar, n, _: &mut Window, cx| { this.costs.limit_pick = Some(n); cx.notify(); }, cx);
         let symbol = currency_value(1., rate).0.to_owned();
-        let units = if mixed { segments("costs-limit-unit-mixed", &[symbol], 0, 1, false, String::new(), |_: &mut Hangar, _, _: &mut Window, _| {}, cx) }
-            else { segments("costs-limit-unit", &[web("ctx_tokens"), symbol], money_unit as usize, 2, false, String::new(),
+        let units = if mixed { pills("costs-limit-unit-mixed", &[symbol], 0, 1, String::new(), |_: &mut Hangar, _, _: &mut Window, _| {}, cx) }
+            else { pills("costs-limit-unit", &[web("ctx_tokens"), symbol], money_unit as usize, 2, String::new(),
                 |this: &mut Hangar, n, _: &mut Window, cx| { this.costs.limit_money = n == 1; cx.notify(); }, cx) };
         let full = ids.len() >= COMPARE_MAX;
         let chips = div().flex().flex_wrap().gap(px(6.)).children(accounts.iter().filter_map(|a| {
@@ -140,8 +140,7 @@ impl Hangar {
             let on = ids.contains(&id);
             let pct = a["limite"][week]["pct"].as_f64().map(|p| format!(" · {}%", dec(p, 0))).unwrap_or_default();
             let current = ids.clone();
-            Some(Button::new(SharedString::from(format!("costs-limit-{id}"))).outline().small().selected(on).disabled(!on && full)
-                .label(format!("{}{pct}", super::week::account_name(a)))
+            Some(toggle_pill(SharedString::from(format!("costs-limit-{id}")), format!("{}{pct}", super::week::account_name(a)), on, on || !full, cx)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let mut next = current.clone();
                     if let Some(at) = next.iter().position(|k| *k == id) { next.remove(at); } else if next.len() < COMPARE_MAX { next.push(id.clone()); }
@@ -158,6 +157,7 @@ impl Hangar {
         if !away.is_empty() { out = out.child(hint_text(web_with("custos_semana_fora", &[("maquinas", away)]))); }
         let (_, left) = super::week::machines(value);
         if !left.is_empty() { out = out.child(hint_text(web_with("custos_limite_fora", &[("maquinas", left.join(", "))]))); }
+        out = out.children(super::week::unread_accounts(value).map(hint_text));
         if money_unit && chosen.iter().any(|a| a["limite"][week]["uso"]["unpriced"].as_f64().unwrap_or(0.) > 0.) {
             out = out.child(hint_text(web("custos_limite_sem_preco")));
         }
@@ -165,7 +165,7 @@ impl Hangar {
         let top = list.iter().map(|r| r.value).fold(1e-9, f64::max);
         out.child(div().flex().flex_wrap().gap(px(10.)).children(list.iter().map(|r| {
             let slot = accounts.iter().position(|a| a["id"].as_str() == Some(r.id.as_str())).unwrap_or(0);
-            account_card(r, chart(slot + 1), week, fmt, ((r.value / top) as f32).max(0.02)).min_w(px(260.))
+            account_card(r, tint(slot % 5 + 1), week, fmt, ((r.value / top) as f32).max(0.02)).min_w(px(260.))
         })))
     }
 }

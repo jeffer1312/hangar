@@ -315,6 +315,16 @@ impl Hangar {
         conversation::one_line(text, max_chars)
     }
 
+    /// Resposta `[coord-interno]` com o Beta desligado: a linha da sessão segue com a resposta anterior.
+    pub(super) fn hides_session_reply(&self, reply: &str) -> bool {
+        !self.coordination_beta_enabled() && is_internal_coord_reply(reply)
+    }
+
+    /// Só o "Mostrar tudo na conversa", que existe com o Beta ligado, põe `[coord-interno]` na conversa.
+    pub(super) fn shows_internal_replies(&self) -> bool {
+        self.coordination_beta_enabled() && !self.should_filter_child_chatter()
+    }
+
     /// Filtro O(1) ativo nesta conversa: Beta ligado e "Mostrar tudo na conversa" desligado para esta sessão.
     pub(super) fn should_filter_child_chatter(&self) -> bool {
         if !self.coordination_beta_enabled() {
@@ -327,11 +337,13 @@ impl Hangar {
 
     /// Oculta a prévia ao vivo enquanto começa com `[coord-interno]` / `[coord-update]` ou prefixo incompleto.
     pub(super) fn preview_hidden_by_coord(&self) -> bool {
-        if !self.should_filter_child_chatter() {
+        if self.shows_internal_replies() {
             return false;
         }
         let text = &self.visible_preview.text;
-        is_coord_only_reply(text) || needs_coord_prefix_buffer(text)
+        is_internal_coord_reply(text)
+            || needs_coord_prefix_buffer(text)
+            || (self.should_filter_child_chatter() && is_coord_only_reply(text))
     }
 
     /// Fecha o painel flutuante pelo Esc; devolve `true` se estava aberto.

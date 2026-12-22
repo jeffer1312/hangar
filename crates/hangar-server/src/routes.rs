@@ -40,7 +40,7 @@ pub struct AppState {
     pub startup: crate::startup::Readiness,
     pub startup_producers: Arc<crate::startup::Producers>,
     pub config_sync_context: Option<crate::config_sync::export::Context>,
-    settings_snapshot: std::sync::OnceLock<Result<Arc<crate::machine_peers::dotenv::SettingsSnapshot>,String>>,
+    settings_snapshot: std::sync::OnceLock<Arc<crate::machine_peers::dotenv::SettingsSnapshot>>,
     pub login_guests: Arc<crate::login_guests::Service>,
     pub omp_sync: Arc<std::sync::OnceLock<Arc<crate::omp_sync::Service>>>,
     pub codex_setup: Arc<std::sync::OnceLock<Result<Arc<crate::codex_setup::service::Service>, String>>>,
@@ -186,6 +186,8 @@ pub struct AppState {
     pub central_widgets: std::sync::OnceLock<Arc<crate::central::CentralWidgetService>>,
     /// Continuar sozinho depois de parada passageira: a agenda e o registro, ligados na subida com o runtime.
     pub auto_continue: std::sync::OnceLock<Arc<crate::auto_continue::AutoContinue>>,
+    /// Modo noite: as perguntas à espera do prazo e quem o dono procurou durante a noite.
+    pub night: Arc<crate::night::Mode>,
     /// Tela Status: hub do retrato e amostrador do processo; o teste troca a coleta.
     pub status: Arc<crate::status::Status>,
     /// Revisão do trabalho (`work_review/v1`) das sessões ligadas a um ticket.
@@ -220,13 +222,22 @@ impl AppState {
     }
 
     /// O boot inicializa antes de servir; o lazy permite injetar contas nas provas isoladas.
+    /// Só a leitura que deu certo fica guardada: a que falhou é refeita no próximo uso.
     pub fn settings_snapshot(&self)->Result<Arc<crate::machine_peers::dotenv::SettingsSnapshot>,String>{
-        self.settings_snapshot.get_or_init(||{
-            crate::machine_peers::dotenv::SettingsSnapshot::capture(
-                &self.accounts.env.home,crate::session_open::cli::backend_dir_for_home(&self.accounts.env.home).as_deref(),
-                crate::machine_peers::dotenv::SettingsEnvironment::from_pairs(self.accounts.env.ordered_pairs()),
-            ).map(Arc::new)
-        }).clone()
+        if let Some(snapshot)=self.settings_snapshot.get(){return Ok(snapshot.clone());}
+        let read=crate::machine_peers::dotenv::SettingsSnapshot::capture(
+            &self.accounts.env.home,crate::session_open::cli::backend_dir_for_home(&self.accounts.env.home).as_deref(),
+            crate::machine_peers::dotenv::SettingsEnvironment::from_pairs(self.accounts.env.ordered_pairs()),
+        );
+        match read {
+            Ok(snapshot)=>Ok(self.settings_snapshot.get_or_init(||Arc::new(snapshot)).clone()),
+            Err(error)=>{
+                if crate::warn_limit::allow(Some("settings"),"settings_snapshot_unreadable") {
+                    tracing::warn!(code="settings_snapshot_unreadable",%error,"arquivo de ajustes do servidor não se leu; nova leitura no próximo uso");
+                }
+                Err(error)
+            }
+        }
     }
 
     /// Ligação concreta das fontes das nove rotas do plugin.
@@ -403,6 +414,7 @@ impl AppState {
             zap: Default::default(),
             central_widgets: Default::default(),
             auto_continue: Default::default(),
+            night: Arc::default(),
             status: Arc::default(),
             work_review,
             bench,
@@ -572,6 +584,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _session_restore = crate::session_open::restore::spawn(state.clone(),restoration.clone()).map(crate::AbortOnDrop);
     if _session_restore.is_none() {restoration.finish();}
     let _bench = crate::AbortOnDrop(crate::bench_service::spawn(state.clone(), restoration.clone()));
+    let _night = crate::AbortOnDrop(crate::night::spawn(state.clone(), restoration.clone()));
     let _scheduled_tasks=crate::AbortOnDrop(crate::scheduled_tasks::spawn(state.clone(),restoration));
     let _scheduled_watch=crate::AbortOnDrop(crate::scheduled_tasks::watch::spawn(state.clone()));
     let _dream_clock = crate::AbortOnDrop(crate::dream::spawn(state.clone()));
@@ -1298,7 +1311,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/alcance/pareamento", axum::routing::any(crate::machine_peers::handle))
         // Ocultar da lista: só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/sessions/{name}/hidden", axum::routing::put(crate::session_visibility::route).delete(crate::session_visibility::route))
-        .route("/api/sessions/{name}/notify-owner", axum::routing::post(crate::scheduled_tasks::watch::notify_owner_route))
+        .route("/api/sessions/{name}/notify-owner", axum::routing::post(crate::scheduled_tasks::watch::notify_owner_route).delete(crate::scheduled_tasks::watch::notify_owner_route))
         .route("/api/session-auto-hide", axum::routing::get(crate::session_visibility::auto::route).put(crate::session_visibility::auto::route))
         .route("/api/tags", axum::routing::get(crate::tags::handle).put(crate::tags::handle))
         .route("/api/notice-ignores", axum::routing::get(crate::notice_ignores::handle).put(crate::notice_ignores::handle))
@@ -1328,6 +1341,10 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/presence", axum::routing::post(crate::presence::route))
         .route("/api/presence/heartbeat", axum::routing::post(crate::presence::route).fallback(pass_registered))
         .route("/api/presence/app", axum::routing::post(crate::presence::route).fallback(pass_registered))
+        .route("/api/night", get(crate::night::route).post(crate::night::route).fallback(pass_registered))
+        .route("/api/night/stop", axum::routing::post(crate::night::route).fallback(pass_registered))
+        .route("/api/night/reports", get(crate::night::route).post(crate::night::route).fallback(pass_registered))
+        .route("/api/presence/viewing", axum::routing::post(crate::presence::route).fallback(pass_registered))
         .route("/api/jev/aux/cliproxy", get(crate::jev_aux::cliproxy).fallback(pass_any))
         .route("/api/jev/aux/models", axum::routing::post(crate::jev_aux::models).fallback(pass_any))
         .route("/api/jev/aux/uso", get(crate::jev_aux_proxy::usage_route).fallback(pass_any))
@@ -2773,6 +2790,26 @@ mod tests {
             assert_eq!(hangar_memory::settings::enabled(dir.path()), enabled);
             assert!(!dir.path().join("memory/private").exists());
         }
+    }
+
+    /// A falha de leitura passa sozinha; a leitura boa é uma só até reiniciar.
+    #[test]
+    fn a_failed_settings_read_is_not_kept() {
+        let home = tempfile::tempdir().unwrap();
+        let env = home.path().join(".hangar/config/.env");
+        std::fs::create_dir_all(&env).unwrap();
+        let mut state = AppState::new(Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(),
+            auth_token: "dono".into(), log_path: None, trusted: auth::TrustedHosts::parse("127.0.0.1") });
+        let path = home.path().to_string_lossy().into_owned();
+        state.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
+            [("HOME".into(), path.clone()), ("USERPROFILE".into(), path)].into()));
+        assert!(state.settings_snapshot().is_err());
+        std::fs::remove_dir(&env).unwrap();
+        std::fs::write(&env, "CP_AUTOMACOES=0\n").unwrap();
+        let value = || state.settings_snapshot().unwrap().value("CP_AUTOMACOES").unwrap();
+        assert_eq!(value().as_deref(), Some("0"));
+        std::fs::write(&env, "CP_AUTOMACOES=1\n").unwrap();
+        assert_eq!(value().as_deref(), Some("0"));
     }
 
     async fn test_state() -> Arc<AppState> {

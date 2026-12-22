@@ -8,7 +8,7 @@ use super::super::page_kit::{Day, Look, day_label, money, parse_local, s2, seg, 
 use super::detail::small;
 use super::folders::split_outside;
 use super::notes::search_field;
-use super::parts::{dream_ready, panel, quiet, rich, ruled, set_hint, stacked};
+use super::parts::{dream_outdated, dream_ready, panel, quiet, rich, ruled, set_hint, stacked, status_missing};
 use super::places::{home_short, shorten};
 use super::settings::ICON_CHEVRON;
 use chrono::Local;
@@ -75,8 +75,13 @@ impl Hangar {
             Ok(ready) => ready,
             Err(instead) => return div().child(instead),
         };
-        let notes = self.settings_ui.memory_page.explorer.places.ok().map(notes_by_project).unwrap_or_default();
         let busy = dream.read(cx).busy.clone();
+        let Some(status) = status else {
+            // "Projetos novos" é da configuração: segue valendo sem a lista.
+            let new_card = self.render_new_projects(&dream, &busy, window, cx);
+            return div().flex().flex_col().gap(px(14.)).children(dream_outdated(&dream, cx)).child(new_card).child(status_missing(&dream, cx));
+        };
+        let notes = self.settings_ui.memory_page.explorer.places.ok().map(notes_by_project).unwrap_or_default();
         let search = dream.read(cx).search.clone();
         let query = search.read(cx).value().trim().to_lowercase();
         let ui = &self.settings_ui.memory_page.dream;
@@ -135,7 +140,7 @@ impl Hangar {
             ruled(div().py(px(22.)).text_center().text_size(px(13.)).text_color(theme::faint()).child(text))
         });
         let outside_card = (!outside.is_empty()).then(|| self.render_outside_projects(&outside, outside_rows, cx));
-        div().flex().flex_col().gap(px(14.)).children(folders).child(bulk).child(tools)
+        div().flex().flex_col().gap(px(14.)).children(dream_outdated(&dream, cx)).children(folders).child(bulk).child(tools)
             .child(panel().child(header).children(rows.into_iter().map(ruled)).children(empty).children(more))
             .children(outside_card)
     }
@@ -180,7 +185,7 @@ impl Hangar {
     /// "Projetos novos": os dois campos da configuração da máquina que sonha, para o projeto que aparecer sem escolha gravada.
     /// Servidor que não os manda também não os guarda: o cartão fica apagado.
     fn render_new_projects(&mut self, dream: &Entity<DreamPage>, busy: &HashSet<String>, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let config = dream.read(cx).dreamer_config();
+        let config = dream.read(cx).config();
         let saved = config.and_then(|c| c.new_projects().map(|(on, mode)| (on, mode.to_owned())));
         let only_folders = config.and_then(|c| c.project_folders.as_ref()).is_some_and(|f| !f.is_empty());
         let supported = saved.is_some();

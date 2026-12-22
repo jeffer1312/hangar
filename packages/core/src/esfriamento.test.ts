@@ -52,9 +52,9 @@ describe('servidor desligado', () => {
     expect(estaDesligado('pc')).toBe(false);
   });
 
-  it('prazo cresce até trinta minutos, sem confundir prazo vencido com resposta', () => {
+  it('prazo cresce até um minuto, sem confundir prazo vencido com resposta', () => {
     vi.useFakeTimers();
-    for (const delay of [2000, 5000, 30000, 60000, 120000, 240000, 300000, 600000, 1800000, 1800000]) {
+    for (const delay of [2000, 5000, 30000, 60000, 60000, 60000]) {
       registrarFalha('pc');
       expect(retryAfterMs('pc')).toBe(delay);
       vi.advanceTimersByTime(1000);
@@ -67,6 +67,22 @@ describe('servidor desligado', () => {
     registrarSucesso('pc');
     registrarFalha('pc');
     expect(retryAfterMs('pc')).toBe(2000);
+  });
+
+  it('prazo longo gravado por versão anterior vale no máximo um minuto', () => {
+    vi.useFakeTimers();
+    const now = Date.parse('2026-06-15T12:00:00Z');
+    vi.setSystemTime(now);
+    const saved = new Map([['hangar_servidores_desligados', JSON.stringify({ pc: { failures: 9, retryAt: now + 1_800_000 } })]]);
+    definirArmazem({ getItem: (k) => saved.get(k) ?? null, setItem: (k, v) => { saved.set(k, v); }, removeItem: (k) => { saved.delete(k); } });
+    try {
+      expect(retryAfterMs('pc')).toBe(60_000);
+      vi.advanceTimersByTime(60_000);
+      registrarFalha('pc');
+      expect(retryAfterMs('pc')).toBe(60_000);
+    } finally {
+      definirArmazem(null);
+    }
   });
 
   it('quem respondeu nas últimas 24 h para em 30 s; passado isso, a escala volta', () => {

@@ -5,7 +5,7 @@ import { ownServers, useServers } from '../../stores/servers';
 
 /** O nome que o app dá à máquina; a que nenhum servidor diz ser fica com o id dela. */
 export const machineLabel = (servers: Server[], configs: Record<string, DreamConfig>, machine: string) =>
-  servers.find((s) => configs[s.id]?.this_machine === machine)?.label ?? machine;
+  servers.find((s) => (configs[s.id]?.this_machine ?? s.lan?.id) === machine)?.label ?? machine;
 
 /** Só os nomes das máquinas, sem o estado nem o andamento ao vivo do sonho que o `useDream` abre. */
 export function useMachineLabels() {

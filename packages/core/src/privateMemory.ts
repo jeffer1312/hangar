@@ -121,8 +121,15 @@ export function memorySemanticDescription(status: MemorySemantic) {
 }
 
 
+/** `unreadable`: as versões que não puderam ser lidas; servidor antigo não manda. */
+export interface MemoryHistory { notes: MemoryNote[]; unreadable?: number[] }
+/** `not_restored`: as cópias que não voltaram ao projeto; repetir o pedido tenta só elas. */
+export interface MemoryUndone { undone: true; not_restored?: string[] }
 export interface MemoryScope { session: string; lifecycle_id: string }
-export interface MemoryPreview { digest: string; entries: Pick<MemoryNote, 'id' | 'title' | 'body'>[] }
+/** `skipped_notes`: só na prévia de uma pasta do Claude Code; com nenhuma nota boa, `entries` vem vazia. */
+export interface MemoryPreview { digest: string; entries: Pick<MemoryNote, 'id' | 'title' | 'body'>[]; skipped_notes?: MemorySkippedNote[] }
+/** `batch` vazio = nada entrou, nada a desfazer. */
+export interface MemoryImported { batch: string; imported: number; skipped_notes?: MemorySkippedNote[] }
 
 export function memoryCorrection(note: MemoryNote | null, title: string, body: string) {
   if (!note) return {title, body};
@@ -162,12 +169,12 @@ export function projectMemory(server: Server, scope: MemoryScope) {
     team: async (request:TeamRequest, binding:TeamBinding | null) =>
       checkedTeamStatus(await post<TeamStatus>('team', {command:teamCommand(request,binding)}, 90_000)),
     read: (id:string) => post<{note:MemoryNote}>('read',{id}),
-    history: (id:string) => post<{notes:MemoryNote[]}>('history',{id}),
+    history: (id:string) => post<MemoryHistory>('history',{id}),
     save: (note:ReturnType<typeof memoryCorrection>) => post<{note:MemoryNote}>('save',{note}),
     forget: (note:MemoryNote) => post<{deleted:true}>('forget',{id:note.id,expected_revision:note.revision,confirm:true}),
     pause: (paused:boolean) => post<{paused:boolean; semantic?:MemorySemantic}>('pause',{paused}),
     preview: (markdown:string) => post<MemoryPreview>('preview',{markdown}),
-    import: (markdown:string,digest:string,selected:string[]) => post<{batch:string; imported:number}>('import',{markdown,digest,selected}),
+    import: (markdown:string,digest:string,selected:string[]) => post<MemoryImported>('import',{markdown,digest,selected}),
     undo: (batch:string) => post<{undone:true}>('undo_import',{batch}),
     export: () => post<{markdown:string}>('export'),
   };
@@ -178,6 +185,52 @@ export type MemoryLayerId = 'pessoal' | 'conhecimento';
 export type MemoryPlaceId = MemoryLayerId | `projeto:${string}`;
 export const projectPlace = (id: string): `projeto:${string}` => `projeto:${id}`;
 
+/** Nota que o servidor deixou fora da lista e da busca; `reason` é um código curto. */
+export interface MemoryUnreadable { id: string; reason: string }
+/** "1 nota não pôde ser lida: notes/x"; `null` sem nenhuma ou em servidor antigo. */
+export function memoryUnreadable(notes?: readonly MemoryUnreadable[]): string | null {
+  if (!notes?.length) return null;
+  const names = notes.slice(0, 3).map((note) => note.id).join(', ') + (notes.length > 3 ? '…' : '');
+  return notes.length === 1 ? m.memory_unreadable_one({ notes: names }) : m.memory_unreadable_many({ n: notes.length, notes: names });
+}
+
+/** Nota que ficou fora da importação; `file` é o arquivo ou o título dela e `reason`, um código curto. `source`, a pasta de
+ *  origem, vem vazia quando quem não abriu foi o lugar no destino. */
+export interface MemorySkippedNote { source: string; file: string; reason: string }
+const SKIPPED_REASON: Record<string, () => string> = {
+  too_large: () => m.memory_claude_skipped_too_large(),
+  not_text: () => m.memory_claude_skipped_not_text(),
+  invalid: () => m.memory_claude_skipped_invalid(),
+  io: () => m.memory_claude_skipped_io(),
+  destination_unreadable: () => m.memory_claude_skipped_destination_unreadable(),
+};
+const SKIPPED_MAX = 5;
+/** "Ficaram de fora: .claude/-home-hangar/a.md (grande demais)."; vazio sem nenhum ou em servidor antigo. Contas diferentes
+ *  têm arquivos de mesmo nome no mesmo projeto: a pasta de origem diz qual é. */
+export function memoryClaudeSkipped(projects: readonly Pick<MemoryClaudeImportedProject, 'project_label' | 'skipped_notes'>[]): string {
+  const all = projects.flatMap((x) => (x.skipped_notes ?? []).map((note) =>
+    `${note.source || x.project_label}/${note.file} (${SKIPPED_REASON[note.reason]?.() ?? note.reason})`));
+  if (!all.length) return '';
+  const files = all.slice(0, SKIPPED_MAX).join(', ');
+  const rest = all.length - SKIPPED_MAX;
+  return m.memory_claude_skipped({ files: rest > 0 ? m.memory_claude_skipped_more({ files, n: rest }) : files });
+}
+
+const REFUSED_REASONS: Record<string, () => string> = {
+  bad_content: () => m.memory_refused_bad_content(),
+  bad_id: () => m.memory_refused_bad_id(),
+  taken: () => m.memory_refused_taken(),
+  folder: () => m.memory_refused_folder(),
+  not_a_file: () => m.memory_refused_folder(),
+  io: () => m.memory_refused_io(),
+};
+/** "A versão de outra máquina não entrou: notes/x (motivo)"; a nota pode abrir normal na versão de antes. */
+export function memoryRefused(notes?: readonly MemoryUnreadable[]): string | null {
+  if (!notes?.length) return null;
+  const names = notes.slice(0, 3).map((note) => `${note.id} (${(REFUSED_REASONS[note.reason] ?? m.memory_refused_other)()})`).join(', ') + (notes.length > 3 ? '…' : '');
+  return notes.length === 1 ? m.memory_refused_one({ notes: names }) : m.memory_refused_many({ n: notes.length, notes: names });
+}
+
 export interface MemoryProject {
   id: string;
   label: string;
@@ -187,13 +240,34 @@ export interface MemoryProject {
   count: number;
   paused: boolean;
   last_at: string | null;
+  unreadable?: MemoryUnreadable[];
+  /** Versões de outra máquina que esta recusou; ausente em servidor antigo. */
+  refused?: MemoryUnreadable[];
 }
-/** A busca por significado de todos os projetos: o pior estado entre eles e as notas somadas. */
-export interface MemorySemanticOverview { state: MemorySemantic['state']; indexed: number; total: number }
+/** A busca por significado de todos os projetos: o estado da maior parte, as notas somadas e quem está falhando. */
+export interface MemorySemanticOverview {
+  state: MemorySemantic['state'];
+  indexed: number;
+  total: number;
+  /** Os nomes dos projetos que falham. */
+  failing?: string[];
+  /** A tentativa mais próxima entre os que falham (RFC 3339, UTC). */
+  retry_at?: string;
+}
+
+/** Em que projetos a busca por significado está falhando e quando o servidor tenta de novo; `null` sem falha. */
+export function memorySemanticFailing({ failing, retry_at }: MemorySemanticOverview): string | null {
+  if (!failing?.length) return null;
+  const names = failing.slice(0, 3).join(', ');
+  const projects = failing.length > 3 ? m.memory_semantic_failing_more({ projects: names, n: failing.length - 3 }) : names;
+  const at = new Date(retry_at ?? NaN);
+  if (!(at.getTime() > Date.now())) return m.memory_semantic_failing({ projects });
+  return m.memory_semantic_failing_at({ projects, time: at.toLocaleTimeString(intlLocale(), { hour: '2-digit', minute: '2-digit' }) });
+}
 /** Um vínculo com a memória de uma empresa; `org_name` = o identificador quando o Connect não responde. */
 export interface MemoryTeamOrg { org: string; org_name: string; name: string }
 export interface MemoryPlaces {
-  layers: { id: MemoryLayerId; count: number }[];
+  layers: { id: MemoryLayerId; count: number; unreadable?: MemoryUnreadable[]; refused?: MemoryUnreadable[] }[];
   team: { drafts: number; orgs: MemoryTeamOrg[] };
   semantic: MemorySemanticOverview;
   /** Do movimento mais novo para o mais velho. */
@@ -289,6 +363,9 @@ export interface MemoryClaudeImportedProject {
   skipped: number;
   batch: string;
   failed_sources?: string[];
+  skipped_notes?: MemorySkippedNote[];
+  /** A camada em que o lote entrou; ausente no projeto. */
+  layer?: MemoryLayerId;
   error?: string;
 }
 export interface MemoryClaudeImport {
@@ -314,7 +391,7 @@ function placeApi(post: PlacePost) {
     search: (query: string, limit?: number) =>
       post<{ notes: MemoryPlaceNote[]; search_mode: 'text' | 'identifier'; paused?: boolean }>('search', { query, limit }),
     read: (id: string) => post<MemoryPlaceRead>('read', { id }),
-    history: (id: string) => post<{ notes: MemoryNote[] }>('history', { id }),
+    history: (id: string) => post<MemoryHistory>('history', { id }),
     /** `topic`: tema da nota nova do Conhecimento (`rust`, `kubectl`). */
     save: (note: ReturnType<typeof memoryCorrection>, topic?: string) =>
       post<{ note: MemoryNote }>('save', { note: topic === undefined ? note : { ...note, topic } }),
@@ -325,8 +402,8 @@ function placeApi(post: PlacePost) {
     export: () => post<{ markdown: string }>('export'),
     preview: (source: MemoryImportSource) => post<MemoryPreview>('preview', source),
     import: (source: MemoryImportSource, digest: string, selected: string[]) =>
-      post<{ batch: string; imported: number }>('import', { ...source, digest, selected }),
-    undo: (batch: string) => post<{ undone: true }>('undo_import', { batch }),
+      post<MemoryImported>('import', { ...source, digest, selected }),
+    undo: (batch: string) => post<MemoryUndone>('undo_import', { batch }),
   };
 }
 

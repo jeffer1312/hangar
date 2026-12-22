@@ -47,8 +47,8 @@ struct FolderDialog {
 }
 
 impl FolderDialog {
-    fn new(dream: Entity<DreamPage>, runtime: Arc<Runtime>, owner: WeakEntity<Hangar>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (api, machine) = { let d = dream.read(cx); (d.dreamer(), d.dreamer_label()) };
+    fn new(dream: Entity<DreamPage>, api: Api, runtime: Arc<Runtime>, owner: WeakEntity<Hangar>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let machine = dream.read(cx).dreamer_label();
         let (tx, rx) = async_channel::unbounded::<PickerReply>();
         let send: PickerSend = {
             let runtime = runtime.clone();
@@ -79,7 +79,7 @@ impl FolderDialog {
                 let _ = owner.update(cx, |this, cx| {
                     let d = dream.read(cx);
                     // A máquina que sonha pode ter saído do ar com o seletor aberto: aí a configuração à mão é a de outra.
-                    let folders = d.dreamer_config().filter(|_| d.dreamer().identity() == opened).and_then(|c| c.project_folders.as_deref());
+                    let folders = d.config().filter(|_| d.dreamer().is_some_and(|api| api.identity() == opened)).and_then(|c| c.project_folders.as_deref());
                     match with_folder(folders, path) {
                         Pick::Save(folders) => this.change_dream_folders(&dream, folders, window, cx),
                         Pick::AlreadyThere => {}
@@ -106,7 +106,7 @@ impl Hangar {
     /// A faixa das pastas, uma ficha por pasta; servidor que não as guarda não a mostra.
     pub(super) fn render_dream_folders(&self, dream: &Entity<DreamPage>, status: &mem::Status, cx: &mut Context<Self>) -> Option<Div> {
         let d = dream.read(cx);
-        let folders = d.dreamer_config()?.project_folders.clone()?;
+        let folders = d.config()?.project_folders.clone()?;
         let off = d.busy.contains("config") || d.busy.contains(mem::NEW_PROJECTS);
         let chips = folders.iter().map(|folder| {
             let (name, count) = (folder_line(folder), folder_count(&status.projects, folder));
@@ -158,8 +158,9 @@ impl Hangar {
     }
 
     fn open_dream_folder_dialog(&mut self, dream: &Entity<DreamPage>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(api) = dream.read(cx).dreamer() else { return };
         let (dream, runtime, owner) = (dream.clone(), self.runtime.clone(), cx.entity().downgrade());
-        let view = cx.new(|cx| FolderDialog::new(dream, runtime, owner, window, cx));
+        let view = cx.new(|cx| FolderDialog::new(dream, api, runtime, owner, window, cx));
         let picker = view.read(cx).picker.clone();
         window.open_dialog(cx, move |d, _, _| popup::dialog(d).title(tr_shared("dream_folders_add", &[])).w(px(560.)).max_w_full()
             .on_ok(enter_to_focused).child(view.clone()));

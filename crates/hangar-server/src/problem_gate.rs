@@ -26,7 +26,7 @@ pub const SCREEN: &[&str] = &[
     "codex_turno_cortado", "codex_esforco_nao_aplicado", "limit_switch_no_room", "limit_switch_failed", "limit_switch_no_target",
     "limit_switch_login_lost", "terminal_clear_not_applied", "terminal_input_stalled", "terminal_input_composer_busy",
     "terminal_input_delivery_unproved", "terminal_input_delivery_composer_busy", "terminal_out_of_memory", "terminal_died",
-    "runtime_falhou", crate::list::bridge::INTERACTION_UNAVAILABLE,
+    "runtime_falhou", crate::list::bridge::INTERACTION_UNAVAILABLE, crate::list::facts::TRANSFER_UNREADABLE,
 ];
 
 /// O código vai só ao diário, qualquer que seja o estado da sessão.
@@ -211,7 +211,7 @@ mod tests {
             "headless_turno_erro", "codex_sem_login", "codex_hooks_nao_aprovados", "codex_limite_uso", "codex_headless_nao_subiu",
             "limit_switch_no_room", "limit_switch_failed", "limit_switch_no_target", "codex_conversa_nao_abriu", "codex_abertura_falhou",
             "codex_prompt_bloqueado", "codex_turno_cortado", "terminal_clear_not_applied", "terminal_input_stalled", "runtime_falhou",
-            "codex_esforco_nao_aplicado", "headless_delivery_stalled"] {
+            "codex_esforco_nao_aplicado", "headless_delivery_stalled", crate::list::facts::TRANSFER_UNREADABLE] {
             assert!(!diagnostic(code, "idle"), "{code} é de tela");
         }
         assert!(diagnostic("interacao_indisponivel", "working"), "P1: fora da espera, diário");

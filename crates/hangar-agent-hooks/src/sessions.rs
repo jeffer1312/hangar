@@ -96,7 +96,7 @@ fn changes(sent: &Lines, lines: &Lines) -> String {
 /// linha de integrações inteiras.
 pub(crate) fn forget(context: &Context, sid: &Value) {
     let (Some(base), Some(key)) = (roster_base(context), input::file_key(sid)) else { return };
-    for folder in [crate::ROSTER, crate::INTEGRATIONS_SENT] {
+    for folder in crate::SENT_FOLDERS {
         remove_marker(context, &base, folder, key);
     }
 }
@@ -178,7 +178,7 @@ fn field(meta: &Map<String, Value>, name: &str) -> String {
 /// ele bater, pelo ambiente da sessão); pane repetido, pelo servidor do psmux. Nada resolvido: ninguém
 /// é "você".
 fn me(context: &Context, keys: &BTreeMap<String, String>, listing: Option<&str>) -> Option<String> {
-    let key = context.var("CP_SESSION_KEY").or_else(|| context.var("HANGAR_CANO_KEY"));
+    let key = context.session_key();
     if let Some(name) = key.and_then(|key| keys.get(key)) {
         return Some(name.clone());
     }

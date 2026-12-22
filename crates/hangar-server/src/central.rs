@@ -32,7 +32,7 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
 
 /// Callback assíncrono que devolve diretórios recentes de sessões/worktrees para os coletores Git e CI.
@@ -142,6 +142,41 @@ impl CentralConfig {
         self.widget_spans = active.widget_spans;
         self.grid_columns = active.grid_columns;
     }
+
+    fn snapshot(&self, config_error: Option<String>) -> CentralConfigSnapshot {
+        let active = self.active_profile();
+        CentralConfigSnapshot {
+            k8s_selected: active.k8s_selected.clone(),
+            trending_since: normalize_since(&active.trending_since).to_owned(),
+            widget_order: active.widget_order.clone(),
+            hidden_widgets: active.hidden_widgets.clone(),
+            widget_spans: active.widget_spans.clone(),
+            grid_columns: active.grid_columns,
+            active_profile_id: active.id.clone(),
+            profiles: self.profiles.clone(),
+            native_visibility_migrated: self.native_visibility_migrated,
+            config_error,
+        }
+    }
+}
+
+/// A configuração que vale agora e por que o arquivo dela não se leu; com motivo, vale o padrão e nada se grava.
+struct LoadedConfig {
+    config: CentralConfig,
+    error: Option<String>,
+}
+
+impl LoadedConfig {
+    fn read(hangar_dir: &Path) -> Self {
+        match load_config(hangar_dir) {
+            Ok(config) => Self { config, error: None },
+            Err(reason) => {
+                let mut config = CentralConfig::default();
+                config.normalize();
+                Self { config, error: Some(reason) }
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -155,6 +190,8 @@ pub struct CentralConfigSnapshot {
     pub active_profile_id: String,
     pub profiles: Vec<CentralProfile>,
     pub native_visibility_migrated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -226,7 +263,7 @@ pub struct CentralWidgetService {
     http: reqwest::Client,
     connectors: Arc<hangar_connectors::Host>,
     repo_paths: Option<RepoPathsFn>,
-    config: Mutex<CentralConfig>,
+    config: Mutex<LoadedConfig>,
     cache: Arc<Mutex<BTreeMap<String, WidgetSnapshot>>>,
     /// Última tentativa que falhou, com o retrato dela: sem retrato bom em cache, é ele que vale no intervalo.
     last_failure: Arc<Mutex<HashMap<String, (i64, WidgetSnapshot)>>>,
@@ -247,8 +284,7 @@ impl CentralWidgetService {
         connectors: Arc<hangar_connectors::Host>,
         repo_paths: Option<RepoPathsFn>,
     ) -> Arc<Self> {
-        let mut config = load_json::<CentralConfig>(&hangar_dir.join(CONFIG_FILE)).unwrap_or_default();
-        config.normalize();
+        let config = LoadedConfig::read(&hangar_dir);
         let disk = load_json::<DiskCache>(&hangar_dir.join(CACHE_FILE)).unwrap_or_default();
         Arc::new(Self {
             hangar_dir,
@@ -283,27 +319,32 @@ impl CentralWidgetService {
         }
     }
 
-    pub fn config_snapshot(&self) -> CentralConfigSnapshot {
-        let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
-        let active = cfg.active_profile();
-        CentralConfigSnapshot {
-            k8s_selected: active.k8s_selected.clone(),
-            trending_since: normalize_since(&active.trending_since).to_owned(),
-            widget_order: active.widget_order.clone(),
-            hidden_widgets: active.hidden_widgets.clone(),
-            widget_spans: active.widget_spans.clone(),
-            grid_columns: active.grid_columns,
-            active_profile_id: active.id.clone(),
-            profiles: cfg.profiles.clone(),
-            native_visibility_migrated: cfg.native_visibility_migrated,
+    /// A configuração, relida quando não se leu: uma falha passageira do disco se desfaz sem reiniciar o servidor.
+    fn loaded(&self) -> MutexGuard<'_, LoadedConfig> {
+        let mut loaded = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        if loaded.error.is_some() {
+            *loaded = LoadedConfig::read(&self.hangar_dir);
         }
+        loaded
+    }
+
+    pub fn config_snapshot(&self) -> CentralConfigSnapshot {
+        let loaded = self.loaded();
+        loaded.config.snapshot(loaded.error.clone())
     }
 
     pub fn update_config(&self, patch: CentralConfigPatch) -> Result<CentralConfigSnapshot, ConfigUpdateError> {
         // Adquire `save_lock` antes de ler e gravar para manter leitura, patch, disco e publicação
         // na mesma ordem entre clientes concorrentes, e só publica após a gravação ter sucesso.
         let _save_guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut next = {
+            let loaded = self.loaded();
+            // Gravar o padrão por cima apagaria os perfis e atalhos que ainda estão no arquivo.
+            if let Some(reason) = &loaded.error {
+                return Err(ConfigUpdateError::Storage(reason.clone()));
+            }
+            loaded.config.clone()
+        };
         next.normalize();
 
         // Se a migração inicial de visibilidade dos widgets nativos chegou junto com a criação de perfil,
@@ -429,19 +470,9 @@ impl CentralWidgetService {
         next.sync_flat_fields();
         save_json_atomic(&self.hangar_dir.join(CONFIG_FILE), &next)
             .map_err(ConfigUpdateError::Storage)?;
-        *self.config.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
-        let active = next.active_profile();
-        Ok(CentralConfigSnapshot {
-            k8s_selected: active.k8s_selected.clone(),
-            trending_since: active.trending_since.clone(),
-            widget_order: active.widget_order.clone(),
-            hidden_widgets: active.hidden_widgets.clone(),
-            widget_spans: active.widget_spans.clone(),
-            grid_columns: active.grid_columns,
-            active_profile_id: active.id.clone(),
-            profiles: next.profiles,
-            native_visibility_migrated: next.native_visibility_migrated,
-        })
+        let snapshot = next.snapshot(None);
+        self.config.lock().unwrap_or_else(|e| e.into_inner()).config = next;
+        Ok(snapshot)
     }
 
     pub async fn update_config_async(
@@ -521,6 +552,7 @@ impl CentralWidgetService {
             active_profile_id: cfg.active_profile_id,
             profiles: cfg.profiles,
             native_visibility_migrated: cfg.native_visibility_migrated,
+            config_error: cfg.config_error,
         }
     }
 
@@ -1262,6 +1294,24 @@ fn without_refresh_error(mut snap: WidgetSnapshot) -> WidgetSnapshot {
     snap
 }
 
+/// A configuração gravada; sem arquivo, a padrão. `Err` = o arquivo existe e não se leu.
+fn load_config(hangar_dir: &Path) -> Result<CentralConfig, String> {
+    let path = hangar_dir.join(CONFIG_FILE);
+    let read = match hangar_core::fs::read_replaced(&path) {
+        Ok(bytes) => serde_json::from_slice::<CentralConfig>(&bytes).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(CentralConfig::default()),
+        Err(e) => Err(e.to_string()),
+    };
+    let mut config = read.map_err(|reason| {
+        if crate::warn_limit::allow(None, "central_config_unreadable") {
+            tracing::warn!(code = "central_config_unreadable", %reason, "configuração da Central ilegível; o arquivo fica como está");
+        }
+        format!("não consegui ler a configuração da Central em {}: {reason}", path.display())
+    })?;
+    config.normalize();
+    Ok(config)
+}
+
 fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     let bytes = std::fs::read(path).ok()?;
     serde_json::from_slice(&bytes).ok()
@@ -1422,6 +1472,29 @@ mod tests {
         assert_eq!(loaded.trending_since, "weekly");
         assert_eq!(loaded.widget_order, vec!["github-trending", "quotas"]);
         assert_eq!(loaded.hidden_widgets, vec!["connector:demo:notas"]);
+    }
+
+    #[test]
+    fn unreadable_config_is_never_overwritten_and_recovers_without_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        std::fs::write(&path, "{quebrado").unwrap();
+        let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
+        let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
+        let weekly = || CentralConfigPatch { trending_since: Some("weekly".into()), ..Default::default() };
+
+        let broken = svc.config_snapshot();
+        assert_eq!(broken.active_profile_id, "default");
+        assert!(broken.config_error.is_some_and(|reason| reason.contains(CONFIG_FILE)));
+        let error = svc.update_config(weekly()).unwrap_err();
+        assert!(matches!(&error, ConfigUpdateError::Storage(reason) if reason.contains(CONFIG_FILE)), "{error:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{quebrado");
+
+        std::fs::write(&path, r#"{"active_profile_id":"infra","profiles":[{"id":"infra","name":"Infra"}]}"#).unwrap();
+        let read = svc.config_snapshot();
+        assert_eq!((read.active_profile_id.as_str(), read.config_error), ("infra", None), "a configuração lida não vem com o motivo antigo");
+        let saved = svc.update_config(weekly()).unwrap();
+        assert_eq!((saved.active_profile_id.as_str(), saved.trending_since.as_str()), ("infra", "weekly"));
     }
 
     #[test]

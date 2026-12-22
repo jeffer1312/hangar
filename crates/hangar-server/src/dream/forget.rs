@@ -18,6 +18,7 @@ pub(crate) fn forget_projects(st: &AppState, ids: &[String]) -> Result<bool, Str
             state.projects.remove(&key);
             state.cursors.retain(|name, _| !name.starts_with(&cursor));
             state.swept.retain(|name, _| !name.starts_with(&cursor));
+            state.dropped.retain(|name, _| !name.starts_with(&cursor));
         }
         if state != before {
             state.save(&Paths::of(st).state()).map_err(|e| format!("dream_io: {e}"))?;
@@ -30,7 +31,7 @@ pub(crate) fn forget_projects(st: &AppState, ids: &[String]) -> Result<bool, Str
 mod tests {
     use super::super::tests::{TESTS, state};
     use super::*;
-    use hangar_dream::state::State;
+    use hangar_dream::state::{Drops, State};
 
     #[tokio::test]
     async fn forgetting_drops_the_project_and_its_cursors_but_waits_for_the_round() {
@@ -46,6 +47,8 @@ mod tests {
         saved.cursors.insert("notebook/sessao.jsonl".into(), 5);
         saved.swept.insert(format!("memory:{a}/decisions/regra"), 3);
         saved.swept.insert(format!("memory:{b}/decisions/outra"), 4);
+        saved.dropped.insert(format!("memory:{a}/decisions/regra"), Drops { revision: 3, rounds: 1 });
+        saved.dropped.insert(format!("memory:{b}/decisions/outra"), Drops { revision: 4, rounds: 2 });
         let path = Paths::of(&st).state();
         saved.save(&path).unwrap();
 
@@ -61,6 +64,7 @@ mod tests {
         assert!(after.projects.contains_key(&format!("memory:{b}")));
         assert_eq!(after.cursors.keys().cloned().collect::<Vec<_>>(), vec![format!("memory:{b}/decisions/outra"), "notebook/sessao.jsonl".to_owned()]);
         assert_eq!(after.swept.keys().cloned().collect::<Vec<_>>(), vec![format!("memory:{b}/decisions/outra")]);
+        assert_eq!(after.dropped.keys().cloned().collect::<Vec<_>>(), vec![format!("memory:{b}/decisions/outra")]);
     }
 
     #[tokio::test]
@@ -81,10 +85,15 @@ mod tests {
             last_dream_before: None,
             deferred_before: Default::default(),
             swept: Vec::new(),
+            dropped_before: [(format!("memory:{id}/decisions/regra"), Some(Drops { revision: 3, rounds: 2 }))].into(),
+            dropped: Vec::new(),
+            criteria_version: hangar_dream::run::review::CRITERIA_VERSION,
         };
         crate::dream::routes::reread_restored(&st, &[record(&a), record(&b)], true).unwrap();
         let after = State::load(&Paths::of(&st).state()).unwrap();
         assert_eq!(after.projects.keys().cloned().collect::<Vec<_>>(), vec![format!("memory:{b}")]);
         assert_eq!(after.cursors.keys().cloned().collect::<Vec<_>>(), vec![format!("memory:{b}/decisions/regra")]);
+        // A conta das recusas volta com os cursores, e só no projeto que ainda existe.
+        assert_eq!(after.dropped, std::collections::BTreeMap::from([(format!("memory:{b}/decisions/regra"), Drops { revision: 3, rounds: 2 })]));
     }
 }

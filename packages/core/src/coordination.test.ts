@@ -4,6 +4,7 @@ import {
   collectKnownCoordinationChildren,
   isCoordOnlyReply,
   isHiddenCoordinationEvent,
+  isHiddenInternalMessage,
   isInternalCoordReply,
   isUpdateCoordReply,
   linkedChildrenForParent,
@@ -81,6 +82,16 @@ describe('coordination markers and O(1) filter', () => {
     expect(isHiddenCoordinationEvent({ kind: 'user_msg', text: '[de: par] oi' }, known)).toBe(false);
     expect(isHiddenCoordinationEvent({ kind: 'assistant_msg', text: 'Entrega final' }, known)).toBe(false);
     expect(isHiddenCoordinationEvent({ kind: 'tool_use', text: 'Read' }, known)).toBe(false);
+  });
+
+  it('hides only [coord-interno] when the new coordination is off', () => {
+    expect(isHiddenInternalMessage({ kind: 'assistant_msg', text: '[coord-interno] conferido' })).toBe(true);
+    expect(isHiddenInternalMessage({ kind: 'assistant_msg', text: '[coord-update] boletim' })).toBe(false);
+    expect(isHiddenInternalMessage({ kind: 'user_msg', text: '[coord-interno] o que é isso?' })).toBe(false);
+    const check: ChatEvent = { id: 'check', kind: 'user_msg', text: '[painel: parada] Conferência automática do Hangar' };
+    expect(isHiddenInternalMessage(check)).toBe(true);
+    expect(isHiddenCoordinationEvent(check)).toBe(true);
+    expect(isHiddenInternalMessage({ kind: 'user_msg', text: '[painel: grupo de trabalho] Grupo alterado' })).toBe(false);
   });
 
   it('builds bilateral feed, separates direct messages and reverses updates newest-first', () => {

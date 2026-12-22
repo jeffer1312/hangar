@@ -1,7 +1,7 @@
 import { Linking, Pressable, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { isUnknownIntegration } from '@hangar/core';
+import { unknownIntegrationText } from '@hangar/core';
 import type {
   IntegrationPreset,
   IntegrationStatus,
@@ -70,7 +70,8 @@ export function toolAccessLabel(access: ToolAccess): string {
 }
 
 export function integrationTransportSummary(integration: IntegrationView): string {
-  if (isUnknownIntegration(integration)) return m.integrations_unknown_kind();
+  const unknown = unknownIntegrationText(integration);
+  if (unknown) return unknown;
   switch (integration.transport.kind) {
     // Google pelo app do Hangar: a conta (e-mail) diz mais que o endereço fixo do preset.
     case 'remote_http':
@@ -87,7 +88,7 @@ export function ConfiguredIntegrationRow({ integration, onPress }: {
   const summary = [
     integration.id,
     integration.account_label,
-    isUnknownIntegration(integration) ? m.integrations_unknown_kind() : null,
+    unknownIntegrationText(integration),
     integrationPolicyLabel(integration.policy, true),
     integrationProjectsLabel(integration.projects),
     integration.last_error,

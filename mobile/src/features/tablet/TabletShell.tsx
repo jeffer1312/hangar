@@ -12,6 +12,7 @@ import { LiveVoiceChatButton } from '../voice/LiveVoiceChatButton';
 import { RowLayoutButton } from '../rowLayout/RowLayoutButton';
 import { HealthIcon } from '../status/HealthIcon';
 import { CompanyInvitesButton } from '../company/CompanyInvitesBanner';
+import { NightButton } from '../night/NightButton';
 import { SessionsBar } from './SessionsBar';
 import { ContextPanel } from './ContextPanel';
 import { usePanelTabRequest } from './panelTab';
@@ -44,8 +45,8 @@ export function TabletShell({ selected, children, active = true }: Props) {
     const onChat = s.serverId === selected?.serverId && s.name === selected?.name && /^\/s\/[^/]+\/[^/]+\/?$/.test(pathname);
     if (!onChat) pickSession(s);
   };
-  // Com o editor das linhas aberto, a barra de abas sai: ela ficava por cima da folha e escondia o fim dela.
-  const editingRows = pathname.startsWith('/row-layout');
+  // Com o editor das linhas ou o modo noite aberto, a barra de abas sai: ela ficava por cima da folha e escondia o fim dela.
+  const editingRows = pathname.startsWith('/row-layout') || pathname === '/night';
   const bar = (position: typeof placement) => active && placement === position && (position === 'left' || (!collapsed && !editingRows)) ? (
     <SessionsBar placement={placement} selected={selected}
       onPick={pickSession} onWorkReview={openReview}
@@ -78,6 +79,7 @@ export function TabletShell({ selected, children, active = true }: Props) {
         <Pressable onPress={() => router.push('/reviews' as never)} accessibilityRole="button" accessibilityLabel={m.native_review_title()} style={styles.button}>
           <Icon name="GitPullRequest" size={20} color={theme.tokens.text.secondary} />
         </Pressable>
+        <NightButton style={styles.button} />
         <RowLayoutButton style={styles.button} />
         <Pressable onPress={() => router.push('/config')} accessibilityRole="button" accessibilityLabel={m.config_modal_titulo()} style={styles.button}>
           <Icon name="Settings" size={20} color={theme.tokens.text.secondary} />

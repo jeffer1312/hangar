@@ -186,7 +186,7 @@ async fn guest_loop_http_reuses_the_pass_while_rename_waits() {
     let gates = runtime.ingress().clone();
     assert!(st.state.runtime.set(runtime).is_ok());
     let pass = gates.enter("s", Duration::ZERO).await.unwrap();
-    let live = Live { st, pass: Some(&pass) };
+    let live = Live { st, pass: Some(&pass), guest: false };
     let close_gates = gates.clone();
     let closing = tokio::spawn(async move { close_gates.close("s", Duration::from_secs(3)).await });
     tokio::time::timeout(Duration::from_secs(1), async {

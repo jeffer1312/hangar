@@ -171,6 +171,26 @@ describe('contas Codex', () => {
     root.unmount();
   });
 
+  it.each([
+    ['o Codex', () => calls.list.mockRejectedValue(new Error('codex-fora')), ['Claude', 'API key'], ['Trabalho'], m.mobile_accounts_codex_error, 'codex-fora'],
+    ['as credenciais', () => calls.credentials.mockRejectedValue(new Error('credenciais-fora')), ['Trabalho'], ['API key'], m.mobile_accounts_credentials_error, 'credenciais-fora'],
+  ] as const)('falha só ao ler %s: as outras contas aparecem e o aviso diz qual leitura falhou', async (_name, fail, shown, hidden, notice, cause) => {
+    fail();
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(Contas)));
+    await act(async () => Promise.resolve());
+
+    for (const text of shown) expect(container.textContent).toContain(text);
+    for (const text of hidden) expect(container.textContent).not.toContain(text);
+    const alerts = [...container.querySelectorAll('[role="alert"]')].map((node) => node.textContent ?? '');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toContain(notice());
+    expect(alerts[0]).toContain(cause);
+    expect(container.textContent).not.toContain('Carregando…');
+    root.unmount();
+  });
+
   it('sair e voltar: o login do Codex aberto volta aberto na mesma conta', async () => {
     const container = document.createElement('div');
     const root = createRoot(container);
@@ -189,6 +209,18 @@ describe('contas Codex', () => {
     expect(back.querySelector('[data-testid="codex-login"]')?.textContent).toBe('work');
     expect(calls.login).toEqual({ server, accountId: 'work' });
     await act(async () => again.unmount());
+  });
+
+  it('motor com uma conta do proxy de fora diz qual e por quê', async () => {
+    calls.credentials.mockResolvedValue([{ id: 'chave:gpt', tipo: 'chave', auth_method: 'api_key', nome: 'GPT', nome_natural: 'GPT', ativa: false, usos: ['claude_code'] }]);
+    calls.engines.mockResolvedValue({ arquivo_corrompido: false, arquivo_caminho: '',
+      motores: { gpt: { label: 'GPT', base_url: 'http://127.0.0.1:8317', model: 'gpt-6.1-sol', cliproxy_accounts: [], cliproxy_warning: 'ruim.json: JSON inválido' } } });
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(Contas)));
+    await act(async () => Promise.resolve());
+    expect(container.textContent).toContain('ruim.json: JSON inválido');
+    await act(async () => root.unmount());
   });
 
   it('o editor guardado de um motor apagado em outro lugar fecha ao reler a lista, sem recriá-lo em branco', async () => {

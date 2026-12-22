@@ -449,10 +449,46 @@ fn read_registry(private: &Path) -> Result<BTreeMap<String, ProjectRecord>, Erro
     let path = private.join(PROJECTS_REGISTRY);
     reject_symlink(&path)?;
     match fs::read(&path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
+        Ok(bytes) => {
+            let (registry, whole) = parse_registry(&bytes);
+            if !whole && hangar_core::warn_limit::allow(None, "memory_projects_unreadable") {
+                tracing::warn!(code = "memory_projects_unreadable", entries = registry.len(), "registro de projetos ilegível; só as entradas boas valem até a próxima gravação");
+            }
+            Ok(registry)
+        }
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
         Err(err) => Err(err.into()),
     }
+}
+
+/// As entradas que ainda se entendem e se o arquivo inteiro se entende. A que falta volta pelo
+/// `project.json` da pasta: o registro ruim não para os projetos que não dependem dele.
+fn parse_registry(bytes: &[u8]) -> (BTreeMap<String, ProjectRecord>, bool) {
+    if let Ok(registry) = serde_json::from_slice(bytes) {
+        return (registry, true);
+    }
+    let entries: BTreeMap<String, serde_json::Value> = serde_json::from_slice(bytes).unwrap_or_default();
+    let readable = entries
+        .into_iter()
+        .filter_map(|(id, value)| Some((id, serde_json::from_value(value).ok()?)))
+        .collect();
+    (readable, false)
+}
+
+/// Copia para o lado o registro que não se entende por inteiro, antes de outro ser gravado no lugar
+/// dele. O original não sai do caminho: uma queda no meio deixaria a memória sem registro nenhum.
+fn copy_registry_aside(path: &Path) -> Result<(), Error> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) if parse_registry(&bytes).1 => return Ok(()),
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
+    // O nome vem do conteúdo: repetir a gravação que falhou não junta cópias iguais.
+    let copy = path.with_file_name(format!("{PROJECTS_REGISTRY}.unreadable-{}", &fingerprint(&bytes)[..8]));
+    atomic_write(&copy, &bytes)?;
+    tracing::warn!(code = "memory_projects_set_aside", "registro de projetos ilegível guardado ao lado antes de gravar outro");
+    Ok(())
 }
 
 fn write_registry(
@@ -463,6 +499,7 @@ fn write_registry(
     let path = private.join(PROJECTS_REGISTRY);
     reject_symlink(&path)?;
     let data = serde_json::to_vec_pretty(registry).map_err(|_| Error::Unavailable)?;
+    copy_registry_aside(&path)?;
     atomic_write(&path, &data)?;
     Ok(())
 }
@@ -665,7 +702,13 @@ fn root_index_lists(private: &Path, dir: &str) -> bool {
 /// primeiro erro de leitura: uma pasta ilegível não esconde as que foram identificadas.
 type Found = (Vec<(String, Option<String>)>, Option<Error>);
 
-fn dirs_of(private: &Path, project_id: &str) -> Result<Found, Error> {
+fn dirs_of(
+    private: &Path,
+    registry: &BTreeMap<String, ProjectRecord>,
+    project_id: &str,
+) -> Result<Found, Error> {
+    // A ilegível que o registro já dá a outro projeto ou camada não pode ser deste.
+    let owned = |name: &str| registry.iter().any(|(id, rec)| id != project_id && rec.dir == name);
     let entries = match fs::read_dir(private) {
         Ok(entries) => entries,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok((Vec::new(), None)),
@@ -689,6 +732,7 @@ fn dirs_of(private: &Path, project_id: &str) -> Result<Found, Error> {
         match read_dir_project_meta(&entry.path()) {
             Ok(Some((id, label))) if id == project_id => found.push((name, label)),
             Ok(_) => {}
+            Err(_) if owned(&name) => {}
             Err(err) => {
                 unreadable.get_or_insert(err);
             }
@@ -700,9 +744,10 @@ fn dirs_of(private: &Path, project_id: &str) -> Result<Found, Error> {
 // Recupera a pasta legível que perdeu a entrada no registro; mais de uma candidata não é adivinhada.
 fn bundle_by_meta(
     private: &Path,
+    registry: &BTreeMap<String, ProjectRecord>,
     project_id: &str,
 ) -> Result<Option<(String, Option<String>)>, Error> {
-    let (found, unreadable) = dirs_of(private, project_id)?;
+    let (found, unreadable) = dirs_of(private, registry, project_id)?;
     if let Some(err) = unreadable {
         return Err(err);
     }
@@ -753,7 +798,7 @@ fn resolve_project_location(
         return Ok((dir, Some(existing.label)));
     }
 
-    if let Some((dir_name, meta_label)) = bundle_by_meta(private, project_id)? {
+    if let Some((dir_name, meta_label)) = bundle_by_meta(private, &registry, project_id)? {
         let label = meta_label
             .or_else(|| hint_label.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
             .unwrap_or_else(|| dir_name.clone());
@@ -862,7 +907,7 @@ pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
             }
         }
     }
-    let (found, scan_error) = dirs_of(private, project_id)?;
+    let (found, scan_error) = dirs_of(private, &registry, project_id)?;
     let unreadable = unreadable.or(scan_error);
     dirs.extend(found.into_iter().map(|(name, _)| name));
     dirs.sort();
@@ -880,7 +925,7 @@ pub(crate) fn remove(private: &Path, project_id: &str) -> Result<(), Error> {
     if let Some(err) = unreadable {
         return Err(err);
     }
-    // Só regrava o índice quando o registro muda: um registro ilegível é lido vazio e apagaria o índice inteiro.
+    // Só regrava o índice quando o registro muda: um registro ilegível é lido sem as entradas ruins e tiraria do índice os projetos delas.
     // O índice vai antes: se ele falha, a entrada que fica no registro faz a próxima volta tentar de novo.
     if registry.remove(project_id).is_some() {
         write_root_index(private, &registry)?;

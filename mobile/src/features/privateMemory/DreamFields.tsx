@@ -1,5 +1,5 @@
 import { parseDreamCap, putDreamConfig, validDreamHour, type DreamConfig, type DreamConfigPatch, type DreamStatus } from '@hangar/core';
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../../ui/Toast';
 import type { Dream } from '../dream/useDream';
@@ -8,17 +8,38 @@ import { StateRow } from './pageParts';
 
 type Field = 'hour' | 'project_cap_usd' | 'month_cap_usd' | 'api_key';
 
-/** Conteúdo que depende do Sonho lido: enquanto carrega, ou se falhou, a linha de estado no lugar. */
-export function DreamReady({ d, children }: { d: Dream; children: (config: DreamConfig, status: DreamStatus) => ReactNode }) {
-  if (d.config && d.status) return <>{children(d.config, d.status)}</>;
+/** Conteúdo que depende da configuração do Sonho: enquanto carrega, ou se falhou, a linha de estado no lugar. O estado
+ *  (projetos, gasto) pode faltar: quem depende dele põe `DreamStatusRow` no lugar. */
+export function DreamReady({ d, children }: { d: Dream; children: (config: DreamConfig, status: DreamStatus | null) => ReactNode }) {
+  if (d.config) {
+    return <>
+      {/* A máquina que sonha caiu depois de lida: o que vem abaixo é antigo. */}
+      {d.outdated ? <StateRow error text={d.outdated} retryLabel={m.lista_tentar_novamente()} onRetry={() => void d.reload()} /> : null}
+      {children(d.config, d.status)}
+    </>;
+  }
   return d.error ? <StateRow error text={d.error} retryLabel={m.lista_tentar_novamente()} onRetry={() => void d.reload()} />
+    : <StateRow text={m.comum_carregando()} />;
+}
+
+/** O estado do Sonho que ainda não veio: carregando, ou por que falhou. */
+export function DreamStatusRow({ d }: { d: Dream }) {
+  const error = d.statusError;
+  // Sem a configuração relida, o estado nem chega a ser pedido: o motivo já está no aviso acima.
+  if (!error && d.outdated) return null;
+  return error ? <StateRow error text={error} retryLabel={m.lista_tentar_novamente()} onRetry={() => void d.reload()} />
     : <StateRow text={m.comum_carregando()} />;
 }
 
 /** Os campos do Sonho que se digitam (horário, tetos, chave): `show` abre a folha do campo, `sheet` é ela. */
 export function useDreamFields(d: Dream) {
-  const field = useSheet<Field>();
+  const field = useSheet<{ name: Field; machine: string | undefined }>();
   const { dreamer, config } = d;
+  const show = (name: Field) => field.show({ name, machine: dreamer?.id });
+  // O texto é para a máquina em que a folha abriu: com outra sonhando, a folha fecha em vez de gravar nela.
+  const moved = !!field.value && field.value.machine !== dreamer?.id;
+  const { gone } = field;
+  useEffect(() => { if (moved) gone(); }, [moved, gone]);
   const put = (patch: DreamConfigPatch) => (dreamer ? d.act(() => putDreamConfig(dreamer, patch)) : Promise.resolve(false));
   const save = (name: Field, text: string): Promise<boolean> | boolean => {
     if (name === 'hour') {
@@ -31,8 +52,8 @@ export function useDreamFields(d: Dream) {
     if (value === undefined || (value === null && name === 'project_cap_usd')) { toast.erro(m.dream_invalid_cap()); return false; }
     return put(value !== null && name === 'project_cap_usd' ? { project_cap_usd: value } : { month_cap_usd: value });
   };
-  const name = field.value;
-  if (!name || !config) return { put, show: field.show, sheet: null };
+  const name = field.value?.name;
+  if (!name || moved || !config) return { put, show, sheet: null };
   const title: Record<Field, string> = {
     hour: m.dream_hour(), project_cap_usd: m.mobile_memory_dream_project_cap(), month_cap_usd: m.mobile_memory_dream_month_cap(), api_key: m.dream_key(),
   };
@@ -44,5 +65,5 @@ export function useDreamFields(d: Dream) {
     value={value[name]} placeholder={name === 'api_key' ? config.api_key || undefined : name === 'hour' ? '01:00' : undefined}
     secure={name === 'api_key'} keyboardType={name === 'hour' ? 'numbers-and-punctuation' : name === 'api_key' ? 'default' : 'decimal-pad'}
     onSave={(text) => save(name, text)} />;
-  return { put, show: field.show, sheet };
+  return { put, show, sheet };
 }

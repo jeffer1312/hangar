@@ -222,6 +222,8 @@ pub(super) struct Motor {
     #[serde(default)] model: String,
     cliproxy_accounts: Option<Vec<crate::api::dto::CliProxyAccount>>,
     cliproxy_error: Option<String>,
+    /// Contas que ficaram de fora; as outras servem.
+    cliproxy_warning: Option<String>,
     cliproxy_binding: Option<String>,
     cliproxy_bound_account: Option<crate::api::dto::CliProxyAccount>,
     cliproxy_binding_error: Option<String>,
@@ -1051,7 +1053,7 @@ impl NewSession {
     }
 
     /// A troca por cota vale para a conta Claude da tela sem sessão; motor, retomada e agendamento ficam de fora.
-    fn quota_rule_applies(&self) -> bool {
+    pub(super) fn quota_rule_applies(&self) -> bool {
         self.provider == "claude" && self.engine.is_empty() && self.target().is_none() && !self.scheduled && !self.is_transfer()
     }
 
@@ -1128,19 +1130,6 @@ impl NewSession {
             .child(gpui_kit::StyledText::new(text).with_highlights(highlights))
             .child(Button::new("new-chat-account-force").link().xsmall().label(action)
                 .on_click(cx.listener(move |this, _, window, cx| this.act_on_account_note(forced, window, cx)))))
-    }
-
-    /// O mesmo aviso, compacto: um ponto vermelho ao lado da conta, com o texto ao passar o mouse; o clique faz a ação do link.
-    pub(super) fn render_account_dot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (text, _, forced, action) = self.account_note_parts()?;
-        let tip = format!("{text}\n{action}");
-        Some(div().id("new-chat-account-dot").size(px(16.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(4.))
-            .cursor_pointer().hover(|s| s.bg(theme::hover()))
-            .role(Role::Button).aria_label(tip.clone())
-            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, window, cx| this.act_on_account_note(forced, window, cx)))
-            .child(div().size(px(6.)).rounded_full().bg(theme::danger()))
-            .into_any_element())
     }
 
     /// Cota lida com a janela de sessão ou de semana cheia e ainda não renovada.
@@ -1579,6 +1568,7 @@ impl NewSession {
         let loading = self.engines.loading;
         let problem = self.engines.value.as_ref().and_then(|v| v.as_ref().err()).cloned()
             .or_else(|| self.selected_engine().and_then(|m| m.cliproxy_error.as_ref()).map(|e| tr("create_proxy_error").replace("{reason}", e)));
+        let warning = self.selected_engine().filter(|_| problem.is_none()).and_then(|m| m.cliproxy_warning.clone());
         let pick = self.engine_pick.as_ref();
         if pick.is_none() && !loading && problem.is_none() { return None; }
         Some(div().flex().flex_col().gap(px(6.))
@@ -1586,6 +1576,7 @@ impl NewSession {
             .when_some(pick, |el, (p, _)| el.child(Select::new(p).id("create-pick-engine").disabled(self.creating || loading)
                 .accessibility_label(tr("create_engine"))))
             .when(loading && pick.is_none(), |el| el.child(muted(tr("loading"))))
+            .children(warning.map(muted))
             .when_some(problem, |el, problem| el.child(alert("create-engine-error", problem))))
     }
 

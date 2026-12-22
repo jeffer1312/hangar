@@ -44,6 +44,10 @@ pub struct ProjectState {
     /// passada nova na próxima rodada com pendentes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sweep: Option<String>,
+    /// Versão dos critérios (`review::CRITERIA_VERSION`) com que as marcas de `State.swept` foram feitas;
+    /// 0 = estado de antes do campo. Abaixo da atual, a faxina relê o projeto.
+    #[serde(default)]
+    pub criteria_version: u32,
 }
 
 impl Default for ProjectState {
@@ -58,6 +62,7 @@ impl Default for ProjectState {
             usd_per_char: None,
             deferred: BTreeMap::new(),
             sweep: None,
+            criteria_version: 0,
         }
     }
 }
@@ -93,6 +98,13 @@ pub struct Suggestion {
     pub conflicts_with: String,
 }
 
+/// Rodadas em que só itens recusados da resposta citaram a nota, na revisão lida.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Drops {
+    pub revision: u64,
+    pub rounds: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     #[serde(default)]
@@ -104,6 +116,10 @@ pub struct State {
     /// seguinte pula a nota que não mudou desde então.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub swept: BTreeMap<String, usize>,
+    /// `memory:<projeto>/<nota>` → rodadas perdidas com ela: a nota que o modelo erra sempre não pode
+    /// ser paga toda noite.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dropped: BTreeMap<String, Drops>,
     /// `máquina/cwd` → raiz e projeto, gravado na primeira vez: a worktree apagada continua sendo
     /// do mesmo projeto.
     #[serde(default)]
@@ -204,5 +220,7 @@ mod tests {
         let p: ProjectState = serde_json::from_str("{}").unwrap();
         assert!(p.enabled);
         assert_eq!(p.mode, Mode::Key);
+        // Estado gravado antes do campo conta como critério antigo.
+        assert_eq!(p.criteria_version, 0);
     }
 }

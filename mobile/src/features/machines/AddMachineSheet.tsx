@@ -52,6 +52,7 @@ export function AddMachineSheet({ owner, onClose, onQr }: { owner: Server | null
     if (!live()) throw Object.assign(new Error('cancelled'), { name: 'AbortError' });
     const typedLabel = label.trim();
     const saved = useServers.getState().add({ baseUrl, token: credential, label: typedLabel || identifier || m.native_settings_group_server() });
+    useServers.getState().confirmAdded(saved.id);
     if (typedLabel && saved.label !== typedLabel) useServers.getState().update(saved.id, { label: typedLabel });
     void discoverSavedMachines();
     const result: Added = { warnings, registered: false };

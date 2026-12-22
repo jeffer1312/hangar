@@ -18,6 +18,8 @@ const ASSISTANT_TAG: &str = "cp-assistant";
 const BENCH_SESSION: &str = "bench";
 /// O fim da rodada seguinte troca o aviso da anterior.
 const BENCH_TAG: &str = "cp-bench";
+const NIGHT_SESSION: &str = "night";
+const NIGHT_TAG: &str = "cp-night";
 
 /// As frases do `push._MSG`; idioma desconhecido cai no pt (inscrição antiga).
 pub fn msg(locale: &str, key: &str) -> &'static str {
@@ -122,6 +124,8 @@ pub fn msg(locale: &str, key: &str) -> &'static str {
         "bancada_empate" => if en { "Tie between {a} and {b}: the {points}-point difference is within the {margin} margin" } else { "Empate entre {a} e {b}: a diferença de {points} pontos cabe na margem de {margin}" },
         "bancada_empate_um_caso" => if en { "Tie between {a} and {b}: a single case does not decide" } else { "Empate entre {a} e {b}: um caso só não decide" },
         "bancada_sem_comparacao" => if en { "No comparison: no case has a score from two competitors" } else { "Sem comparação: falta nota de dois competidores no mesmo caso" },
+        "noite" => if en { "Night mode" } else { "Modo noite" },
+        "noite_acabou" => if en { "Good morning. See what got done and what is waiting for you." } else { "Bom dia. Veja o que terminou e o que espera por você." },
         "tarefa_aviso" => if en { "Scheduled task needs your attention" } else { "Tarefa agendada precisa da sua atenção" },
         _ => "",
     }
@@ -259,6 +263,8 @@ pub enum Opens {
     Assistant { server_id: String, message_id: String },
     /// O fim de uma rodada da bancada: o app abre a página da bancada da máquina.
     Bench { server_id: String, run_id: String },
+    /// O relatório do modo noite.
+    Night { server_id: String, report_id: String },
 }
 
 impl Opens {
@@ -269,6 +275,7 @@ impl Opens {
             Self::WhatsAppDraft { .. } => "whatsapp_draft_id",
             Self::Assistant { .. } => "assistant_message_id",
             Self::Bench { .. } => "bench_run_id",
+            Self::Night { .. } => "night_report_id",
         }
     }
 
@@ -277,7 +284,8 @@ impl Opens {
             Self::Vault { request_id: id, .. }
             | Self::WhatsAppDraft { draft_id: id, .. }
             | Self::Assistant { message_id: id, .. }
-            | Self::Bench { run_id: id, .. } => id,
+            | Self::Bench { run_id: id, .. }
+            | Self::Night { report_id: id, .. } => id,
         }
     }
 
@@ -286,7 +294,8 @@ impl Opens {
             Self::Vault { server_id, .. }
             | Self::WhatsAppDraft { server_id, .. }
             | Self::Assistant { server_id, .. }
-            | Self::Bench { server_id, .. } => server_id,
+            | Self::Bench { server_id, .. }
+            | Self::Night { server_id, .. } => server_id,
         }
     }
 }
@@ -341,6 +350,12 @@ impl Outgoing {
         let run_id = end.run_id.clone();
         Self { session: BENCH_SESSION.to_owned(), body: Box::new(move |l| clip(&bench_body(l, &end))), title: Some(Box::new(|l| msg(l, "bancada").to_owned())),
             tag: Some(BENCH_TAG), url: Some("/".to_owned()), opens: Some(Opens::Bench { server_id, run_id }) }
+    }
+
+    /// Fim do modo noite, sem sessão e sem conteúdo: o app abre o relatório pelo id.
+    pub fn night(server_id: String, report_id: String) -> Self {
+        Self { session: NIGHT_SESSION.to_owned(), body: Box::new(|l| msg(l, "noite_acabou").to_owned()), title: Some(Box::new(|l| msg(l, "noite").to_owned())),
+            tag: Some(NIGHT_TAG), url: Some("/".to_owned()), opens: Some(Opens::Night { server_id, report_id }) }
     }
 
     /// Várias sessões no mesmo ciclo: "N sessões aguardando: a, b", abre a lista.
@@ -411,6 +426,18 @@ fn test_binary() -> bool {
     cfg!(test) || hangar_core::process::cargo_test_binary()
 }
 
+/// O que o modo noite faz com um aviso de quem espera o dono.
+#[derive(Clone, Copy, PartialEq)]
+enum AtNight {
+    Passes,
+    /// Da máquina, sem sessão: guarda com o modo ligado.
+    Machine,
+    /// De uma sessão: guarda se ela está no modo.
+    Task,
+    /// Como `Task`, mas descarta: o cartão segue no app, e o aviso de manhã abriria um pedido já vencido.
+    Card,
+}
+
 /// O que segura um aviso, lido na hora (arquivo de preferências, convidados e presença).
 pub struct Gate {
     pub muted: bool,
@@ -473,6 +500,10 @@ impl Sender {
                 owner_at_pc: false,
             }
         };
+        // Com o modo noite ligado, o aviso fica para o relatório da volta.
+        if crate::night::holds_notices(&self.st, Some(session)).await {
+            return Gate { muted: true, quiet: false, hidden_guest: false, owner_at_pc: false };
+        }
         let dir = self.dir();
         let prefs = match tokio::task::spawn_blocking(move || store::prefs(&dir)).await {
             Ok(Ok(value)) => value,
@@ -548,9 +579,7 @@ impl Sender {
     pub fn notify(self: &Arc<Self>, session: &str, notice: Notice) {
         let (me, session) = (self.clone(), session.to_owned());
         tokio::spawn(async move {
-            if me.gate(&session).await.suppressed() {
-                return;
-            }
+            if me.gate(&session).await.suppressed() { return; }
             me.broadcast(Outgoing::single(&session, notice)).await
         });
     }
@@ -558,45 +587,75 @@ impl Sender {
     /// Pedido do cofre esperando o dono.
     pub fn vault_request(self: &Arc<Self>, session: &str, server_id: String, request_id: String, origin: String, label: String) {
         self.st.scheduled_tasks.reveal_if_tracked(&self.st, session);
-        self.urgent(session, Outgoing::vault_request(session, server_id, request_id, origin, label), "preferências incompatíveis; aviso do cofre segurado");
+        self.urgent(Outgoing::vault_request(session, server_id, request_id, origin, label), AtNight::Card, "preferências incompatíveis; aviso do cofre segurado");
     }
 
     /// Rascunho de WhatsApp esperando o dono.
     pub fn whatsapp_draft(self: &Arc<Self>, session: &str, server_id: String, draft_id: String) {
         self.st.scheduled_tasks.reveal_if_tracked(&self.st, session);
-        self.urgent(session, Outgoing::whatsapp_draft(session, server_id, draft_id), "preferências incompatíveis; aviso do rascunho de WhatsApp segurado");
+        self.urgent(Outgoing::whatsapp_draft(session, server_id, draft_id), AtNight::Card, "preferências incompatíveis; aviso do rascunho de WhatsApp segurado");
     }
 
     /// Tarefa agendada oculta que precisou falar com o dono: respeita o horário de silêncio e abre a conversa no app.
     pub fn scheduled_notice(self: &Arc<Self>, session: &str, reason: Option<String>) {
-        self.urgent(session, Outgoing::single(session, Notice::Scheduled(reason)), "preferências incompatíveis; aviso da tarefa agendada segurado");
+        self.urgent(Outgoing::single(session, Notice::Scheduled(reason)), AtNight::Task, "preferências incompatíveis; aviso da tarefa agendada segurado");
     }
 
     /// Mensagem do Assistente ao fim da rodada.
     pub fn assistant(self: &Arc<Self>, server_id: &str, message_id: &str, text: &str) {
         let out = Outgoing::assistant(server_id.to_owned(), message_id.to_owned(), text.to_owned());
-        self.urgent(ASSISTANT_SESSION, out, "preferências incompatíveis; aviso do Assistente segurado");
+        self.urgent(out, AtNight::Machine, "preferências incompatíveis; aviso do Assistente segurado");
     }
 
     /// Fim da rodada da bancada.
     pub fn bench(self: &Arc<Self>, server_id: &str, end: hangar_bench::Finished) {
-        self.urgent(BENCH_SESSION, Outgoing::bench(server_id.to_owned(), end), "preferências incompatíveis; aviso da bancada segurado");
+        self.urgent(Outgoing::bench(server_id.to_owned(), end), AtNight::Machine, "preferências incompatíveis; aviso da bancada segurado");
     }
 
-    /// Aviso de quem está parado esperando o dono: só o horário de silêncio segura; o mudo da sessão que pediu, não.
+    /// Fim do modo noite.
+    pub fn night(self: &Arc<Self>, server_id: &str, report_id: &str) {
+        self.urgent(Outgoing::night(server_id.to_owned(), report_id.to_owned()), AtNight::Passes, "preferências incompatíveis; aviso do modo noite segurado");
+    }
+
+    /// O horário de silêncio vale agora. Preferência ilegível fica para o envio, que a relata.
+    pub(crate) async fn quiet(&self) -> bool {
+        let dir = self.dir();
+        tokio::task::spawn_blocking(move || store::prefs(&dir).is_ok_and(|prefs| {
+            let quiet = store::in_quiet_hours(&prefs, chrono::Local::now().time()).unwrap_or(false);
+            crate::orchestration::codec::discard(prefs);
+            quiet
+        })).await.unwrap_or(false)
+    }
+
+    /// Aviso que o modo noite guardou, com a noite já fechada.
+    pub(crate) fn release(self: &Arc<Self>, out: Outgoing) {
+        self.urgent(out, AtNight::Passes, "preferências incompatíveis; aviso guardado pelo modo noite segurado");
+    }
+
+    /// Aviso de quem está parado esperando o dono: o horário de silêncio e o modo noite seguram; o mudo da sessão que pediu, não.
     /// Não depende de app aberto nem do dono no PC. `what` é a frase do diário quando as preferências não se leem.
-    fn urgent(self: &Arc<Self>, session: &str, out: Outgoing, what: &'static str) {
+    fn urgent(self: &Arc<Self>, out: Outgoing, at_night: AtNight, what: &'static str) {
         if test_binary() { return; }
-        let (me, session) = (self.clone(), session.to_owned());
+        let (me, session) = (self.clone(), out.session.clone());
         tokio::spawn(async move {
             let held = || me.st.diag.report("rust.push_gate_failed", &session, "push_gate_invalid", what);
+            let holds = match at_night {
+                AtNight::Passes => false,
+                AtNight::Machine => crate::night::holds_notices(&me.st, None).await,
+                AtNight::Task | AtNight::Card => crate::night::holds_notices(&me.st, Some(&session)).await,
+            };
+            if holds {
+                return if at_night == AtNight::Card { crate::night::dropped(&session) } else { crate::night::hold(&me.st, out) };
+            }
             let dir = me.dir();
             let Ok(Ok(prefs)) = tokio::task::spawn_blocking(move || store::prefs(&dir)).await else { return held() };
             let quiet = store::in_quiet_hours(&prefs, chrono::Local::now().time());
             crate::orchestration::codec::discard(prefs);
             match quiet {
                 Ok(false) => {}
-                Ok(true) => return,
+                // O modo noite costuma acabar dentro do silêncio: o aviso dele sai quando o silêncio acabar.
+                Ok(true) if at_night == AtNight::Passes => return crate::night::hold(&me.st, out),
+                Ok(true) => return tracing::info!(code = "push_quiet_hours", session, "horário de silêncio: aviso não saiu"),
                 Err(_) => return held(),
             }
             me.broadcast(out).await

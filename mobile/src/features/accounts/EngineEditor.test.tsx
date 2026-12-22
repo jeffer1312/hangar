@@ -92,6 +92,14 @@ describe('CLIProxyAPI local no editor', () => {
     expect(view.onSaved).toHaveBeenCalledTimes(1);
   });
 
+  it('detecção com conta fora mostra o motivo e ainda usa o proxy', async () => {
+    calls.detect.mockResolvedValue({ ...localProxy, naming_error: 'ruim.json: JSON inválido' });
+    const view = await show();
+    await click(view.container, proxyAction);
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toContain('ruim.json: JSON inválido');
+    expect(input(view.container, 'URL do provedor').value).toBe(localProxy.base_url);
+  });
+
   it('não oferece detecção ao editar um motor existente', async () => {
     const view = await show(existing);
     expect([...view.container.querySelectorAll('button')].some(b => b.getAttribute('aria-label') === proxyAction)).toBe(false);

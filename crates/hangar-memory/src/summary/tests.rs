@@ -153,6 +153,56 @@ fn memory_summary_preserves_the_transferred_source_and_skips_uncertain_decisions
 }
 
 #[test]
+fn memory_summary_saves_the_rest_when_a_decision_note_is_unreadable_or_absent() {
+    let reply = r#"{"summary":"Fila","sources":[1],"decisions":[1,2]}"#;
+    let conversation = |store: &Store| {
+        let mut batch = Capture::begin(store, "key", "tema").unwrap();
+        batch.observe("msg1", Role::User, "Decidi usar a fila");
+        batch.observe("msg2", Role::User, "Decidi usar SQLite");
+        batch
+    };
+    let of_kind = |store: &Store, kind: Kind| -> Vec<Note> {
+        store.current_notes().unwrap().into_iter().filter(|note| note.kind == kind).collect()
+    };
+    // O ID da decisão sai do evento: a mesma conversa em outro acervo dá o mesmo ID.
+    let model = tempfile::tempdir().unwrap();
+    let other = Store::new(model.path());
+    conversation(&other).commit(&other, "claude", "conv", reply).unwrap();
+    let known = of_kind(&other, Kind::Decision)
+        .into_iter()
+        .find(|note| note.body == "Decidi usar a fila")
+        .unwrap();
+
+    for left in [Some("Edição só daqui."), None] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        store
+            .save(Draft {
+                id: Some(known.id.clone()),
+                title: known.title.clone(),
+                body: known.body.clone(),
+                kind: Kind::Decision,
+                ..Default::default()
+            })
+            .unwrap();
+        let file = dir.path().join(format!("{}.md", known.id));
+        match left {
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        let outcome = conversation(&store).commit_outcome(&store, "claude", "conv", reply).unwrap();
+        assert_eq!(outcome, CommitOutcome::Saved);
+        let decisions = of_kind(&store, Kind::Decision);
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].body, "Decidi usar SQLite");
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), left);
+        let summaries = of_kind(&store, Kind::Summary);
+        assert_eq!(summaries.len(), 1);
+        assert!(!summaries[0].body.contains(&known.id));
+    }
+}
+
+#[test]
 fn memory_summary_continues_after_real_codex_normalization() {
     use hangar_conversation_transfer::{SourceProvider, normalize_source};
     use hangar_transcript::{LineParser, Provider};
@@ -231,7 +281,7 @@ fn memory_summary_after_clear_starts_new_context_but_a_gap_still_fails() {
 }
 
 #[test]
-fn memory_summary_rejection_survives_restart_until_new_events() {
+fn memory_summary_rejection_allows_one_retry_and_survives_restart_until_new_events() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
     let prepare = || {
@@ -241,11 +291,85 @@ fn memory_summary_rejection_survives_restart_until_new_events() {
     };
     let batch = prepare();
     assert!(!batch.rejected(dir.path()).unwrap());
-    batch.reject(dir.path()).unwrap();
+    // A primeira resposta inválida deixa o lote para mais uma tentativa.
+    assert_eq!(batch.reject(dir.path()).unwrap(), Rejection::Retry);
     let mut next = prepare();
-    assert!(next.rejected(dir.path()).unwrap());
+    assert!(!next.rejected(dir.path()).unwrap());
+    assert_eq!(next.reject(dir.path()).unwrap(), Rejection::WaitForEvents);
+    assert!(prepare().rejected(dir.path()).unwrap());
     next.observe("b", Role::User, "Novo pedido");
     assert!(!next.rejected(dir.path()).unwrap());
+    // Com evento novo o lote é outro, e a contagem recomeça.
+    assert_eq!(next.reject(dir.path()).unwrap(), Rejection::Retry);
+}
+
+#[test]
+fn memory_summary_a_refused_batch_that_fills_up_later_does_not_hold_the_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(&dir.path().join("store"));
+    let long = "texto comum ".repeat(MAX_BYTES / 12 - 1);
+    let prepare = |extra: bool| {
+        let mut batch = Capture::begin(&store, "life", "tema").unwrap();
+        batch.follow_conversation("claude", "conv");
+        batch.resume_skipped(dir.path(), 1).unwrap();
+        batch.observe("a", Role::User, &long);
+        if extra {
+            batch.observe("b", Role::User, "pedido que chegou depois");
+        }
+        batch
+    };
+    assert_eq!(prepare(false).reject(dir.path()).unwrap(), Rejection::Retry);
+    assert_eq!(prepare(false).reject(dir.path()).unwrap(), Rejection::WaitForEvents);
+    assert!(!prepare(false).full());
+    let grown = prepare(true);
+    assert!(grown.rejected(dir.path()).unwrap() && grown.full());
+    grown.pass(&store, dir.path(), 1, "claude", "conv").unwrap();
+    let next = prepare(true);
+    assert!(!next.rejected(dir.path()).unwrap());
+    assert!(next.input().contains("chegou depois") && !next.input().contains("texto comum"));
+}
+
+#[test]
+fn memory_summary_passes_only_the_full_batch_the_model_cannot_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(&dir.path().join("store"));
+    let long = "texto comum ".repeat(MAX_BYTES / 12 - 1);
+    let prepare = |extra: bool| {
+        let mut batch = Capture::begin(&store, "life", "tema").unwrap();
+        batch.follow_conversation("claude", "conv");
+        batch.resume_skipped(dir.path(), 1).unwrap();
+        batch.observe("a", Role::User, &long);
+        batch.observe("b", Role::User, "pedido seguinte da conversa");
+        if extra {
+            batch.observe("c", Role::User, "pedido que chegou depois");
+        }
+        batch
+    };
+    let first = prepare(false);
+    assert_eq!(first.reject(dir.path()).unwrap(), Rejection::Retry);
+    // O que chega depois do lote cheio não abre outra conta de tentativas.
+    let second = prepare(true);
+    assert_eq!(second.reject(dir.path()).unwrap(), Rejection::PassOver);
+    second.pass(&store, dir.path(), 1, "claude", "conv").unwrap();
+    let next = prepare(true);
+    assert!(next.ready(true).unwrap());
+    let input = next.input();
+    assert!(!input.contains("texto comum"));
+    assert!(input.contains("pedido seguinte") && input.contains("chegou depois"));
+    // Com um resumo gravado, pular outro lote conserva o texto dele.
+    next.commit(&store, "claude", "conv", r#"{"summary":"Resumo","sources":[1]}"#)
+        .unwrap();
+    let last = {
+        let mut batch = prepare(true);
+        batch.observe("d", Role::User, "pedido recusado");
+        batch
+    };
+    last.pass(&store, dir.path(), 1, "claude", "conv").unwrap();
+    let mut after = prepare(true);
+    after.observe("d", Role::User, "pedido recusado");
+    after.observe("e", Role::User, "pedido final");
+    assert!(after.input().contains("Resumo") && after.input().contains("pedido final"));
+    assert!(!after.input().contains("pedido recusado"));
 }
 
 #[test]
@@ -374,9 +498,10 @@ fn memory_summary_distinguishes_reused_ids_across_antigravity_conversations() {
     prepare("a", "Decidi manter a fila")
         .commit(&store, "antigravity", "a", output)
         .unwrap();
-    prepare("b", "Decidi revisar o prazo")
-        .reject(dir.path())
-        .unwrap();
+    let refused = prepare("b", "Decidi revisar o prazo");
+    assert_eq!(refused.reject(dir.path()).unwrap(), Rejection::Retry);
+    assert_eq!(refused.reject(dir.path()).unwrap(), Rejection::WaitForEvents);
+    assert!(refused.rejected(dir.path()).unwrap());
     let batch = prepare("c", "Decidi ajustar a busca");
     assert!(!batch.rejected(dir.path()).unwrap());
     batch.commit(&store, "antigravity", "c", output).unwrap();
@@ -1102,6 +1227,39 @@ fn memory_summary_review_appends_to_an_existing_note_it_did_not_show() {
     assert_eq!(note.title, "Index lock do git");
     assert!(note.body.starts_with("Avisar o dono antes de apagar o lock."));
     assert!(note.body.ends_with("Conferir se há processo do git vivo."));
+}
+
+#[test]
+fn memory_summary_review_leaves_out_only_the_entry_of_an_unreadable_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store
+        .save(Draft {
+            id: Some("notes/quebrada".into()),
+            title: "Quebrada".into(),
+            body: "Texto publicado.".into(),
+            kind: Kind::Note,
+            ..Default::default()
+        })
+        .unwrap();
+    let file = dir.path().join("notes/quebrada.md");
+    std::fs::write(&file, "Edição só daqui.").unwrap();
+    let review = paused(&store, "life", 0, 8, 20.0)
+        .review(&store, true)
+        .unwrap()
+        .unwrap();
+    let entry = |topic: &str, body: &str| {
+        json!({"kind":"note","topic":topic,"title":topic,"body":body,"sources":[1],"confidence":0.9})
+    };
+    let reply = json!({"entries": [
+        entry("quebrada", "Texto novo da nota quebrada."),
+        entry("nova", "Convenção nova do projeto.")
+    ]});
+    let written = review.commit(&store, "claude", "conv", &reply.to_string()).unwrap();
+    assert_eq!(written.saved, 1);
+    assert_eq!(written.skipped.get("unreadable"), Some(&1));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Edição só daqui.");
+    assert!(store.get("notes/nova").is_ok());
 }
 
 #[test]

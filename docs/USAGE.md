@@ -1103,6 +1103,26 @@ no horário, a tarefa vencida tem uma tentativa quando o servidor volta, sem rep
 intervalos perdidos. Uma entrega que ficou sem confirmação após uma queda aparece na lista e
 não é reenviada sozinha: confira a conversa antes de usar **Executar agora**.
 
+### Modo noite
+
+Ligue ao ir dormir e as sessões continuam trabalhando sem parar em pergunta de rotina. No app de desktop, clique na lua
+da barra de cima; no celular, abra o menu **…** da lista e toque em **Modo noite**. Arraste o ponto do mostrador até a hora
+de voltar (até 12 horas) e use **Ligar**. Dá para desligar antes, a qualquer hora.
+
+- **Sessões:** todas entram, menos as que você desmarcar. Sessão aberta depois entra sozinha; a de convidado, nunca.
+- **Podem mesclar:** nenhuma sessão faz merge sem esta chave ligada para ela.
+- **Máquinas:** o modo liga em todas as suas que estiverem ligadas na hora.
+
+Com o modo ligado, a pergunta que tem opção recomendada espera 2 minutos e segue por ela (15 se você escreveu naquela
+sessão durante a noite). Sem recomendada, a sessão decide o que for de rotina e anota o resto. Isto espera por você mesmo
+assim: reiniciar ou atualizar o Hangar, abrir janela, apagar o que não volta, push forçado, build no EAS, mensagem em seu
+nome, produção, senha, mudança de escopo e tela sem mock aprovado. Kimi, Pi e omp podem parar numa pergunta se o terminal
+delas estiver aberto na tela.
+
+Na volta, o relatório **Bom dia** abre uma vez com o que espera por você, as escolhas feitas e o que terminou. **Autorizar**
+libera um item, e **Trocar** manda outra escolha à sessão; o que já foi mesclado não é desfeito. Depois ele fica em
+**Noites anteriores**.
+
 ### Terminal de verdade
 
 O ícone de terminal no topo do chat abre um **terminal de verdade** — não é uma foto da tela: é a

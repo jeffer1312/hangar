@@ -17,7 +17,7 @@ import { ToolGroup } from './tools/ToolGroup';
 import { ToolCard } from './tools/ToolCard';
 import { AgentesRodando, PensamentoVivo, SubagentsBar, WorkingLine } from './LiveWork';
 import type { AgentSubagents } from '../features/activity/useAgentSubagents';
-import { placeVisualRows, projectConversation, type ConversationProjection, type ListRow } from './conversationProjection';
+import { internalReplyFilter, placeVisualRows, projectConversation, type ConversationProjection, type ListRow } from './conversationProjection';
 import { conversationInset } from './conversationColumn';
 import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet';
 import { HtmlPageCard } from './tools/HtmlPageCard';
@@ -30,7 +30,7 @@ import { flashQuoteSource } from '../stores/quoteFlash';
 import { chatJumpRoute, consumeChatJump, JUMP_TTL_MS, useChatJump } from '../stores/chatJump';
 import { ConversationGallery, type ConversationGalleryHandle } from './ConversationGallery';
 import { GalleryContext } from './galleryContext';
-import { collectKnownCoordinationChildren, echoInQueuePanel, hexParaRgb, isCoordOnlyReply, isHiddenCoordinationEvent, linkedChildrenForParent, needsCoordPrefixBuffer, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
+import { collectKnownCoordinationChildren, echoInQueuePanel, hexParaRgb, isCoordOnlyReply, isHiddenCoordinationEvent, isInternalCoordReply, linkedChildrenForParent, needsCoordPrefixBuffer, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
 import { useShallow } from 'zustand/shallow';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
@@ -177,6 +177,7 @@ export function MessageList({
   const coordBeta = useCoordinationBeta((s) => (coordinationEnabled && serverId ? Boolean(s.enabledByServer[serverId]) : false));
   const coordShowAll = useCoordinationBeta((s) => (coordinationEnabled && serverId && sessionName ? Boolean(s.showAllBySession[`${serverId}::${sessionName}`]) : false));
   const filterChildChatter = coordinationEnabled && coordBeta && !coordShowAll;
+  const showInternal = coordBeta && coordShowAll;
   const serverIdentEntries = useServers(
     useShallow((s) =>
       filterChildChatter
@@ -213,8 +214,9 @@ export function MessageList({
     () => (filterChildChatter ? [...knownChildren].sort().join('\0') : ''),
     [filterChildChatter, knownChildren],
   );
-  const coordProjectionRef = useRef<{ filter: boolean; childrenKey: string; baseRev: number | undefined; rev: number }>({
+  const coordProjectionRef = useRef<{ filter: boolean; internal: boolean; childrenKey: string; baseRev: number | undefined; rev: number }>({
     filter: filterChildChatter,
+    internal: showInternal,
     childrenKey: knownChildrenKey,
     baseRev: eventsRevision,
     rev: 1,
@@ -222,20 +224,26 @@ export function MessageList({
   let projectionRevision: number | undefined;
   if (eventsRevision !== undefined) {
     const cur = coordProjectionRef.current;
-    if (cur.filter !== filterChildChatter || cur.childrenKey !== knownChildrenKey || cur.baseRev !== eventsRevision) {
+    if (cur.filter !== filterChildChatter || cur.internal !== showInternal || cur.childrenKey !== knownChildrenKey || cur.baseRev !== eventsRevision) {
       cur.filter = filterChildChatter;
+      cur.internal = showInternal;
       cur.childrenKey = knownChildrenKey;
       cur.baseRev = eventsRevision;
       cur.rev += 1;
     }
     projectionRevision = cur.rev;
   }
-  const visiblePreview = filterChildChatter && rawPreview && (isCoordOnlyReply(rawPreview) || needsCoordPrefixBuffer(rawPreview))
+  const visiblePreview = !showInternal && rawPreview
+    && ((filterChildChatter ? isCoordOnlyReply : isInternalCoordReply)(rawPreview) || needsCoordPrefixBuffer(rawPreview))
     ? ''
     : rawPreview;
+  const dropInternal = useRef(internalReplyFilter());
   const filteredEvents = useMemo(
-    () => (filterChildChatter ? events.filter((ev) => !isHiddenCoordinationEvent(ev, knownChildren)) : events),
-    [events, eventsRevision, filterChildChatter, knownChildrenKey],
+    () => {
+      if (filterChildChatter) return events.filter((ev) => !isHiddenCoordinationEvent(ev, knownChildren));
+      return showInternal ? events : dropInternal.current(events, eventsRevision);
+    },
+    [events, eventsRevision, filterChildChatter, showInternal, knownChildrenKey],
   );
   const detail = useRef<ToolDetailHandle>(null);
   const pref = useAparencia((s) => s.pensamentoTools);
@@ -349,6 +357,9 @@ export function MessageList({
   useEffect(() => { dataRef.current = data; }, [data]);
   // Medidas lidas na hora do toque, por referência: como dependência, cada mudança de altura do
   // campo de mensagem recriava o `goToQuote` e, com ele, o `renderItem` de todas as linhas.
+  // A pílula da coordenação flutua sobre o fim da lista: a altura dela entra no espaço reservado embaixo.
+  const [coordPillH, setCoordPillH] = useState(0);
+  const endInset = bottomInset + (coordPillH > 0 ? coordPillH + theme.base.space[3] * 2 : 0);
   const layoutRef = useRef({ quoteGap: theme.base.space[3], bottomInset, animated: look !== 'terminal' });
   useEffect(() => { layoutRef.current = { quoteGap: theme.base.space[3], bottomInset, animated: look !== 'terminal' }; }, [theme.base.space, bottomInset, look]);
   const goToQuote = useCallback((ref: QuoteRef) => {
@@ -583,7 +594,7 @@ export function MessageList({
     const frame = requestAnimationFrame(keepAtEnd);
     const later = setTimeout(keepAtEnd, 250);
     return () => { cancelAnimationFrame(frame); clearTimeout(later); };
-  }, [bottomInset, pendingCount, rowCount, hasPreview, waitingPageCount]);
+  }, [endInset, pendingCount, rowCount, hasPreview, waitingPageCount]);
   // Modal "Responder ao trecho" desta conversa: guarda o ponto ao abrir (o teclado e a bandeja mudam
   // a altura da lista enquanto ele está aberto) e volta a ele ao fechar; "Finalizar" vai ao fim.
   useEffect(() => {
@@ -696,7 +707,7 @@ export function MessageList({
             <PendingEcho key={p.id} echo={p} route={route} sessionName={sessionName} serverId={serverId} onQuoteClick={goToQuote} />
           ))}
           {optionsSlot ?? null}
-          {bottomInset > 0 ? <View style={{ height: bottomInset }} /> : null}
+          {endInset > 0 ? <View testID="list-end-inset" style={{ height: endInset }} /> : null}
         </View>
       }
       accessibilityLabel={m.msg_aria_mensagens()}
@@ -708,6 +719,7 @@ export function MessageList({
         events={events}
         preview={rawPreview}
         bottomInset={bottomInset}
+        onHeight={setCoordPillH}
         hasRightFloating={longeDoFim || Boolean(floating)}
       />
     ) : null}

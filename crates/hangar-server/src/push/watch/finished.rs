@@ -16,6 +16,8 @@ pub(super) trait FinishSources: Sources {
     fn coordination_beta(&self) -> bool { false }
     fn mark_coord_suppressed(&self, _sid: &str, _started: f64) {}
     fn take_coord_suppressed(&self, _sid: &str) -> bool { false }
+    /// Fecha o pedido ao dono que ele respondeu pelo terminal; `true` quando fechou.
+    fn settle_ask<'a>(&'a self, _row: &'a SessionRow) -> BoxFuture<'a, bool> { Box::pin(async { false }) }
 }
 
 pub(super) fn permitted(enabled: &Value, threshold: &Value, elapsed: f64) -> Result<bool, &'static str> {
@@ -72,7 +74,7 @@ pub(super) async fn finished(source: &dyn FinishSources, sid: &str, started: f64
 pub(super) async fn settled(source: &dyn FinishSources, sid: &str, started: f64, idle_ts: f64) {
     let Some((state, timestamp)) = source.marker(sid) else { return; };
     if state != "idle" || timestamp != idle_ts || !source.same_series(sid, started) { return; }
-    let row = match source.row(sid).await {
+    let mut row = match source.row(sid).await {
         Ok(row) => row,
         Err(code) => { source.failure(sid, &code); return; }
     };
@@ -83,10 +85,19 @@ pub(super) async fn settled(source: &dyn FinishSources, sid: &str, started: f64,
         source.mark_coord_suppressed(sid, started);
         return;
     }
-    if !source.consume(sid, started) { return; }
+    // Respondido no terminal, o pedido sai da linha, e as letras da resposta nova voltam a contar.
+    if let Some(answered) = &row && source.settle_ask(answered).await {
+        row = match source.row(sid).await {
+            Ok(row) => row,
+            Err(code) => { source.failure(sid, &code); return; }
+        };
+    }
+    let choice = row.as_ref().is_some_and(crate::list::reply::awaits_letters);
+    // A leitura da conversa pode demorar: se a sessão voltou a trabalhar, a série segue para a parada seguinte.
+    if source.marker(sid).is_none_or(|(state, timestamp)| state != "idle" || timestamp != idle_ts) || !source.consume(sid, started) { return; }
     let bypass_min = source.take_coord_suppressed(sid);
     // Resposta que termina em opções com letras espera o dono: vai como "aguardando", sem o tempo mínimo do "terminou".
-    if let Some(row) = row.filter(|row| row.awaiting_reply) {
+    if let Some(row) = row.as_ref().filter(|_| choice) {
         source.awaiting(&row.name, super::summary(row.last_reply.as_deref()));
         return;
     }
@@ -165,6 +176,7 @@ impl FinishSources for super::Watch {
             self.persist();
         }
     }
+    fn settle_ask<'a>(&'a self, row: &'a SessionRow) -> BoxFuture<'a, bool> { Box::pin(crate::owner_ask::settle_ask(&self.st, row)) }
     fn take_coord_suppressed(&self, sid: &str) -> bool {
         let had = self.memory.lock().unwrap_or_else(|e| e.into_inner()).coord_suppressed.remove(sid);
         if had { self.persist(); }

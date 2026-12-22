@@ -1265,6 +1265,12 @@ export async function dismissRenameSuggestion(server: Server, name: string): Pro
   await ensureOk(res, server);
 }
 
+/** O dono dispensa, sem responder, o pedido da sessão aberto em `at`; a linha da lista deixa de marcá-la. */
+export async function dismissOwnerAsk(server: Server, name: string, at: number): Promise<void> {
+  const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/notify-owner?at=${at}`, { method: 'DELETE', signal: AbortSignal.timeout(8000) }, server);
+  await ensureOk(res, server);
+}
+
 /** Grava a descrição da sessão; o servidor normaliza os espaços e devolve o que ficou (`null` =
  *  apagada, o que o texto vazio faz). Acima de 160 caracteres recusa com `description_too_long`. */
 export async function setSessionDescription(server: Server, name: string, text: string): Promise<string | null> {
@@ -3110,7 +3116,7 @@ export async function getUpdateNotesEm(s: Server | null, fetcher?: typeof fetch)
 }
 
 /** Sobe junto com o `NEWS_APP_LEVEL` de `desktop-native/src/update/confirm.rs`. */
-export const NEWS_APP_LEVEL = 11;
+export const NEWS_APP_LEVEL = 12;
 
 /** Novidades das atualizações que este aparelho ainda não viu e este app sabe mostrar; `through` é o que marcar
  *  visto. Servidor sem a rota (404/405): `null`. */
@@ -3416,6 +3422,8 @@ export interface Motor {
   // Só em motor do CLIProxyAPI local: as contas ChatGPT do proxy, ou o motivo de não as ter lido.
   cliproxy_accounts?: CliProxyAccount[];
   cliproxy_error?: string;
+  // Contas do proxy que ficaram de fora e o motivo; o motor segue com as outras.
+  cliproxy_warning?: string;
   cliproxy_binding?: string;
   cliproxy_bound_account?: CliProxyAccount;
   cliproxy_binding_error?: string;

@@ -165,6 +165,14 @@ describe('MaquinasSettings — abrir no app', () => {
   });
 });
 
+it('máquina guardada que não se leu aparece com o nome e o campo, sem o token', async () => {
+  localStorage.setItem('cp_servers', JSON.stringify([SRV, { id: 'b', label: 'Notebook', baseUrl: 3, token: 'never-show-secret' }]));
+  const { el, comp } = montar(); await tick();
+  expect(el.querySelector('.ss-aviso')?.textContent).toBe(m.servers_warning_server_unread({ label: 'Notebook', field: 'baseUrl' }));
+  expect(el.textContent).not.toContain('never-show-secret');
+  unmount(comp);
+});
+
 describe('MaquinasSettings — logout idempotente', () => {
   it('Sair + remover-último durante a Promise chamam onLogout UMA vez', async () => {
     const t = montar();

@@ -3,8 +3,8 @@
 //! das notas. Toda troca grava sozinha e avisa no pé da janela; só a pasta tem "Salvar".
 use super::*;
 use super::super::api_keys::Feature;
-use super::super::page_kit::{Look, marked, press, s2, s3, svg_icon, toggle};
-use super::super::private_memory::{Choices, ClaudeChange, ClaudePick, Config, Mark};
+use super::super::page_kit::{Look, marked, parse_local, press, s2, s3, svg_icon, toggle};
+use super::super::private_memory::{Choices, ClaudeChange, ClaudePick, Config, Mark, skipped_in};
 use super::detail::small;
 use super::explorer::PlaceKey;
 use super::notes::focus_ring;
@@ -85,6 +85,9 @@ struct SyncLink {
     #[serde(default)]
     pending: u64,
     problem: Option<String>,
+    /// Notas daqui que a outra máquina recusou.
+    #[serde(default)]
+    refused: u64,
 }
 
 impl SyncLink {
@@ -99,8 +102,17 @@ impl SyncLink {
             "offline" | "relay" | "gap" => return None,
             "key" => "memory_sync_key",
             "storage" => "memory_sync_storage",
+            "refused" => "memory_sync_refused",
+            "apply" => "memory_sync_apply",
+            "approval" => "memory_sync_approval",
             _ => "memory_sync_failure",
         }, &[]))
+    }
+
+    /// As notas que a outra máquina recusou: a ligação confirmada com elas não está em dia.
+    fn left_out(&self) -> Option<String> {
+        let key = match self.refused { 0 => return None, 1 => "memory_sync_left_out_one", _ => "memory_sync_left_out_many" };
+        Some(tr_shared(key, &[("n", &self.refused.to_string())]))
     }
 
     fn retryable(&self) -> bool { self.approved && self.blocked.is_none() }
@@ -175,6 +187,20 @@ pub(super) fn hint(text: String) -> Div {
     let (plain, ranges) = marked(&text, "`");
     div().mt(px(8.)).text_size(px(12.)).text_color(theme::faint()).whitespace_normal()
         .child(StyledText::new(plain).with_highlights(ranges.into_iter().map(move |r| (r, code))))
+}
+
+/// Em que projetos a busca pelo sentido está falhando e quando o servidor tenta de novo.
+fn semantic_failing(state: &super::api::Semantic) -> Option<String> {
+    let names: Vec<&str> = state.failing.iter().take(3).map(String::as_str).collect();
+    if names.is_empty() { return None; }
+    let mut projects = names.join(", ");
+    let more = state.failing.len() - names.len();
+    if more > 0 { projects = tr_shared("memory_semantic_failing_more", &[("projects", &projects), ("n", &more.to_string())]); }
+    let at = state.retry_at.as_deref().and_then(parse_local).filter(|at| *at > chrono::Local::now());
+    Some(match at {
+        Some(at) => tr_shared("memory_semantic_failing_at", &[("projects", &projects), ("time", &at.format("%H:%M").to_string())]),
+        None => tr_shared("memory_semantic_failing", &[("projects", &projects)]),
+    })
 }
 
 /// A barra de 6 px (`.bar2`), cheia até `fraction`.
@@ -652,8 +678,16 @@ impl Hangar {
                 Ok(value) => {
                     let n = value["imported"].as_u64().unwrap_or(0);
                     let batch = value["batch"].as_str().filter(|b| !b.is_empty() && n > 0).map(|b| (wire.clone(), b.to_owned()));
-                    ui.markdown = None;
-                    ui.imported = Some((tr("memory_page_markdown_imported_line").replace("{n}", &n.to_string()).replace("{lugar}", &label), batch));
+                    let mut line = tr("memory_page_markdown_imported_line").replace("{n}", &n.to_string()).replace("{lugar}", &label);
+                    // O que ficou de fora fica na linha, porque o aviso some sozinho, e o texto continua aberto embaixo:
+                    // pode ser a única cópia dele, e importar de novo não duplica o que já entrou.
+                    if let Some(skipped) = skipped_in(&label, &value) {
+                        line = format!("{line} · {skipped}");
+                        if let Some(md) = ui.markdown.as_mut() { (md.busy, md.preview) = (false, None); }
+                    } else {
+                        ui.markdown = None;
+                    }
+                    ui.imported = Some((line, batch));
                     this.memory_page_toast(tr("memory_page_markdown_imported").replace("{n}", &n.to_string()).replace("{lugar}", &label), cx);
                     this.memory_counts_changed(cx);
                     this.load_memory_list(false, cx);
@@ -809,11 +843,11 @@ impl Hangar {
         div().mt(px(8.)).child(rows(items))
     }
 
-    /// O preparo da busca pelo sentido somando os projetos: "N de M" com a barra; pronta, o total.
+    /// O preparo da busca pelo sentido somando os projetos: "N de M" com a barra; pronta, o total. Quem está falhando
+    /// só aparece quando não sobra projeto bem: a tentativa é automática e já vai ao diário.
     fn render_semantic_progress(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let state = self.settings_ui.memory_page.explorer.places.ok().and_then(|p| p.semantic.clone())?;
-        let indexing = state.state == "indexing";
-        if indexing && !self.settings_ui.memory_page.settings.semantic_poll {
+        if (state.indexing || state.state == "indexing") && !self.settings_ui.memory_page.settings.semantic_poll {
             // Enquanto prepara, a contagem anda: relê os lugares de tempos em tempos.
             self.settings_ui.memory_page.settings.semantic_poll = true;
             cx.spawn(async move |this, cx| {
@@ -825,12 +859,14 @@ impl Hangar {
             }).detach();
         }
         let number = |n: u64| super::super::page_kit::thousands(n);
+        let failing = semantic_failing(&state);
         let (title, right, fraction, color) = match state.state.as_str() {
             "indexing" => (tr("memory_page_semantic_preparing"),
                 tr("memory_page_semantic_of").replace("{n}", &number(state.indexed)).replace("{total}", &number(state.total)),
                 if state.total > 0 { state.indexed as f32 / state.total as f32 } else { 0. }, None),
-            "ready" => (tr("memory_page_semantic_ready"), tr("memory_page_semantic_notes").replace("{n}", &number(state.total)), 1., None),
+            "ready" => (tr("memory_page_semantic_ready"), tr("memory_page_semantic_notes").replace("{n}", &number(state.indexed)), 1., None),
             "off" => return None,
+            "suspended" | "unavailable" if failing.is_some() => (failing.unwrap_or_default(), String::new(), 0., Some(theme::danger_text())),
             other => {
                 let key = match other {
                     "no_key" => "memory_semantic_no_key",
@@ -905,7 +941,7 @@ impl Hangar {
                 Some(problem) => (problem, false),
                 None if !link.approved => (tr("memory_page_machine_unapproved"), false),
                 None if link.pending > 0 => (tr("memory_page_machine_waiting").replace("{n}", &link.pending.to_string()), false),
-                None => (tr("memory_page_machine_ok"), true),
+                None => link.left_out().map_or_else(|| (tr("memory_page_machine_ok"), true), |text| (text, false)),
             };
             let state = match &link.relay { Some(relay) if !link.approved => format!("{state}, {}", tr("memory_page_machine_via").replace("{maquina}", relay)), _ => state };
             let el = row(link.problem.as_deref() != Some("offline"), link.peer.clone(), false, state, ok);
@@ -1017,7 +1053,7 @@ impl Hangar {
                     Ok(status) => {
                         let mut names: Vec<String> = Vec::new();
                         if !status.machine.is_empty() { names.push(status.machine.clone()); }
-                        names.extend(status.links.iter().filter(|l| l.approved && l.pending == 0 && l.problem().is_none()).map(|l| l.peer.clone()));
+                        names.extend(status.links.iter().filter(|l| l.approved && l.pending == 0 && l.refused == 0 && l.problem().is_none()).map(|l| l.peer.clone()));
                         Some(tr("memory_page_synced").replace("{maquinas}", &crate::app::assistant::and_list(&names)))
                     }
                     Err(error) => Some(error.clone()),

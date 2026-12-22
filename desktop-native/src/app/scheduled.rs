@@ -39,9 +39,27 @@ struct Task {
     last_session: Option<String>,
 }
 
+/// Tarefa gravada por outra versão, que o servidor não consegue ler: só dá para apagar.
+#[derive(Clone, Deserialize)]
+struct Unreadable {
+    id: String,
+    reason: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+impl Unreadable {
+    fn detail(&self) -> String {
+        [self.name.as_deref(), Some(self.id.as_str()), Some(self.reason.as_str())].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    }
+}
+
 #[derive(Deserialize)]
 struct Snapshot {
     tasks: Vec<Task>,
+    /// Servidor antigo não manda.
+    #[serde(default)]
+    unreadable: Vec<Unreadable>,
     server_time: String,
     timezone: String,
     /// Servidor antigo não manda: vale como ligado.
@@ -481,7 +499,7 @@ impl Hangar {
         let mut rows: Vec<AnyElement> = Vec::new();
         let (mut loaded, mut loading) = (false, false);
         for page in shown {
-            let (key, automatic_off, notice, error, offline, busy, tasks, timezone) = {
+            let (key, automatic_off, notice, error, offline, busy, tasks, unreadable, timezone) = {
                 let state = page.read(cx);
                 (
                     state.key.clone(),
@@ -493,6 +511,8 @@ impl Hangar {
                     state.snapshot.as_ref().map(|s| {
                         s.tasks.iter().filter(|task| filter.includes(task.enabled)).cloned().collect::<Vec<_>>()
                     }),
+                    // Não se sabe se a ilegível está ativa ou pausada: só entra em "Todas".
+                    state.snapshot.as_ref().filter(|_| filter == Filter::All).map(|s| s.unreadable.clone()).unwrap_or_default(),
                     state.snapshot.as_ref().map(|s| s.timezone.clone()).unwrap_or_default(),
                 )
             };
@@ -548,6 +568,9 @@ impl Hangar {
             };
             for task in &tasks {
                 rows.push(page.update(cx, |page, cx| page.row(task, &look, cx)));
+            }
+            for row in &unreadable {
+                rows.push(page.update(cx, |page, cx| page.unreadable_row(row, &look, cx)));
             }
         }
         if loading {
@@ -856,6 +879,86 @@ impl TaskPage {
                 });
             },
         );
+    }
+
+    fn delete_unreadable(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.busy.insert(id.clone()) {
+            return;
+        }
+        self.error = None;
+        self.notice = None;
+        let (api, key) = (self.api.clone(), id.clone());
+        run(
+            &self.runtime,
+            // Sem revisão: ela está no corpo que o servidor não lê.
+            async move { api.server_send(reqwest::Method::DELETE, &["scheduled-tasks", &key], None, 20).await },
+            window,
+            cx,
+            move |this, result, window, cx| {
+                this.busy.remove(&id);
+                match result {
+                    Ok(_) => {
+                        this.notice = Some(t("scheduled_deleted"));
+                        this.load(window, cx);
+                    }
+                    Err(error) => this.error = Some(failure(&error)),
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    /// A tarefa que o servidor não consegue ler: diz qual é e por quê, e só oferece apagar.
+    fn unreadable_row(&self, row: &Unreadable, machine: &MachineLook, cx: &mut Context<Self>) -> AnyElement {
+        let (id, detail, weak) = (row.id.clone(), row.detail(), cx.entity().downgrade());
+        let delete = Button::new(SharedString::from(format!("scheduled-delete-{}", row.id)))
+            .ghost()
+            .small()
+            .icon(IconName::Trash)
+            .accessibility_label(t("scheduled_delete"))
+            .disabled(self.busy.contains(&row.id))
+            .on_click(move |_, window, cx| {
+                let (id, weak) = (id.clone(), weak.clone());
+                confirmation(
+                    window,
+                    cx,
+                    t("scheduled_delete_title"),
+                    vec![detail.clone(), t("scheduled_delete_body")],
+                    "scheduled_keep",
+                    "scheduled_confirm_delete",
+                    move |window, cx| {
+                        let _ = weak.update(cx, |page, cx| page.delete_unreadable(id.clone(), window, cx));
+                    },
+                );
+            });
+        row_frame(SharedString::from(format!("scheduled-row-{}", row.id)))
+            .px_4()
+            .hover(|el| el.bg(theme::hover()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(machine_label(
+                        format!("scheduled-machine-{}", row.id),
+                        machine.icon.clone(),
+                        machine.color,
+                        machine.name.clone(),
+                        tr_shared("scheduled_timezone", &[("timezone", &machine.timezone)]),
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text())
+                            .child(t("scheduled_unreadable")),
+                    )
+                    .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(row.detail())),
+            )
+            .child(delete)
+            .into_any_element()
     }
 
     fn row(&self, task: &Task, machine: &MachineLook, cx: &mut Context<Self>) -> AnyElement {
@@ -1303,6 +1406,23 @@ fn confirmation(
                     ),
             )
     });
+}
+
+#[cfg(test)]
+mod unreadable_tests {
+    use super::Snapshot;
+    use serde_json::{from_value, json};
+
+    /// O servidor antigo não manda a lista à parte; o novo diz qual tarefa e por quê.
+    #[test]
+    fn unreadable_tasks_are_optional_and_say_which_and_why() {
+        let base = json!({"tasks": [], "server_time": "2026-11-13T12:00:00+00:00", "timezone": "UTC"});
+        assert!(from_value::<Snapshot>(base.clone()).unwrap().unreadable.is_empty());
+        let mut newer = base;
+        newer["unreadable"] = json!([{"id": "a1", "reason": "unknown variant", "name": "Resumo"}, {"id": "b2", "reason": "EOF"}]);
+        let details: Vec<_> = from_value::<Snapshot>(newer).unwrap().unreadable.iter().map(|row| row.detail()).collect();
+        assert_eq!(details, ["Resumo · a1 · unknown variant", "b2 · EOF"]);
+    }
 }
 
 #[cfg(test)]

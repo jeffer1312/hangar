@@ -251,7 +251,8 @@ async fn stream_da_lista_nao_cita_outras_sessoes() {
     let t = srv.g.token("s0", Kind::Share);
     let mut es = open_sse(format!("http://{}/api/sessions/events?token={t}", srv.guest)).await;
     let ev = next_named(&mut es, "sessions").await;
-    let temp_name = dir.path().file_name().unwrap().to_str().unwrap();
+    // Sem o ponto: na pasta do transcript o caminho vem com `-` no lugar dele.
+    let temp_name = dir.path().file_name().unwrap().to_str().unwrap().trim_start_matches('.');
     assert!(!ev.data.replace(temp_name, "").contains("s2"), "{}", ev.data);
     let rows: Value = serde_json::from_str(&ev.data).unwrap();
     assert_eq!(row(&rows, "s0")["then_target"], Value::Null);

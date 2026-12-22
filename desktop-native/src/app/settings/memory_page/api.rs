@@ -22,7 +22,7 @@ pub(super) struct Places {
     pub semantic: Option<Semantic>,
 }
 
-/// `state`: o pior entre os projetos (`indexing`, `ready`, `off`, `no_key`...).
+/// `state`: o da maior parte dos projetos (`indexing`, `ready`, `off`, `no_key`...).
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Semantic {
     pub state: String,
@@ -30,11 +30,35 @@ pub(super) struct Semantic {
     pub indexed: u64,
     #[serde(default)]
     pub total: u64,
+    /// Algum projeto ainda no preparo, mesmo com o estado geral pronto.
+    #[serde(default)]
+    pub indexing: bool,
+    /// Os nomes dos projetos com a busca falhando.
+    #[serde(default)]
+    pub failing: Vec<String>,
+    /// A tentativa mais próxima entre os que falham.
+    #[serde(default)]
+    pub retry_at: Option<String>,
 }
 
 /// `pessoal` ou `conhecimento`.
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct Layer { pub id: String, pub count: u64 }
+pub(super) struct Layer {
+    pub id: String,
+    pub count: u64,
+    #[serde(default)]
+    pub unreadable: Vec<Unreadable>,
+    #[serde(default)]
+    pub refused: Vec<Refused>,
+}
+
+/// Nota que o servidor deixou fora da lista e da busca porque o arquivo não pôde ser lido.
+#[derive(Clone, Debug, Deserialize)]
+pub(super) struct Unreadable { pub id: String }
+
+/// Versão de outra máquina que o servidor recusou; a nota pode abrir normal na versão de antes.
+#[derive(Clone, Debug, Deserialize)]
+pub(super) struct Refused { pub id: String, pub reason: String }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub(super) struct Team {
@@ -56,6 +80,11 @@ pub(super) struct Project {
     /// Pasta dos .md na máquina do servidor.
     pub dir: String,
     pub count: u64,
+    /// Vazio em servidor de antes.
+    #[serde(default)]
+    pub unreadable: Vec<Unreadable>,
+    #[serde(default)]
+    pub refused: Vec<Refused>,
 }
 
 /// Uma nota como a página mostra.
@@ -121,7 +150,12 @@ pub(super) struct ReadUses {
 
 /// Ação `history`: as versões anteriores da nota, da mais nova para a mais velha.
 #[derive(Clone, Debug, Deserialize)]
-pub(super) struct PlaceHistory { pub notes: Vec<Note> }
+pub(super) struct PlaceHistory {
+    pub notes: Vec<Note>,
+    /// Versões que o servidor não conseguiu ler; o antigo não manda.
+    #[serde(default)]
+    pub unreadable: Vec<u64>,
+}
 
 /// O vínculo de um projeto com a memória da empresa; `project` é o do cartão, não o id local.
 #[derive(Clone, Debug, Deserialize)]
@@ -258,17 +292,26 @@ pub(super) struct Run {
 #[cfg(test)]
 mod tests {
     use super::super::super::memory_dream::RunDetail;
-    use super::{Activity, PlaceList, PlaceRead, Places, Runs, Stats, TeamDrafts, TeamPublished, TeamStatus};
+    use super::{Activity, PlaceList, PlaceRead, Places, Runs, Semantic, Stats, TeamDrafts, TeamPublished, TeamStatus};
     use serde_json::json;
 
     #[test]
     fn the_server_replies_parse() {
         let places: Places = serde_json::from_value(json!({
-            "layers": [{"id": "pessoal", "count": 3}, {"id": "conhecimento", "count": 0}], "team": {"drafts": 1},
-            "projects": [{"id": "p1", "label": "hangar", "path": "/src/hangar", "dir": "/m/p1", "count": 318, "paused": false, "last_at": null}],
+            "layers": [{"id": "pessoal", "count": 3, "unreadable": [{"id": "notes/x", "reason": "no_header"}]}, {"id": "conhecimento", "count": 0}], "team": {"drafts": 1},
+            "projects": [{"id": "p1", "label": "hangar", "path": "/src/hangar", "dir": "/m/p1", "count": 318, "paused": false, "last_at": null,
+                "refused": [{"id": "notes/y", "reason": "taken"}]}],
             "storage_dir": "/m", "team_supported": true, "sync_supported": false,
         })).unwrap();
         assert_eq!((places.layers.len(), places.team.drafts, places.projects[0].count), (2, 1, 318));
+        assert_eq!(places.layers[0].unreadable[0].id, "notes/x");
+        assert_eq!((places.projects[0].refused[0].id.as_str(), places.layers[0].refused.len()), ("notes/y", 0));
+        assert!(places.layers[1].unreadable.is_empty() && places.projects[0].unreadable.is_empty());
+        let semantic: Semantic = serde_json::from_value(json!({"state": "ready", "indexed": 5, "total": 7, "retry_at": "2030-01-02T03:00:00Z",
+            "failing": ["app"]})).unwrap();
+        assert_eq!((semantic.failing[0].as_str(), semantic.retry_at.is_some()), ("app", true));
+        let old: Semantic = serde_json::from_value(json!({"state": "suspended"})).unwrap();
+        assert!(old.failing.is_empty() && old.retry_at.is_none());
 
         let note = json!({"id": "n", "revision": 2, "title": "t", "body": "b", "kind": "decision", "validity": "current", "pinned": false,
             "updated_at": "2026-12-16T00:00:00Z", "evidence": null});
@@ -302,6 +345,9 @@ mod tests {
             "cost_usd": 0.2, "places": [{"machine": "notebook", "root": "memory:p1", "dir": null, "before": {"a.md": "x"}, "after": {"a.md": "y"},
             "written": true, "error": null}]}]})).unwrap();
         assert_eq!((detail.projects[0].project.as_str(), detail.projects[0].places[0].written), ("memory:p1", true));
+        assert!(detail.projects[0].dropped.is_empty(), "servidor de antes não manda as recusas");
+        let refused: RunDetail = serde_json::from_value(json!({"projects": [{"project": "memory:p1", "places": [], "dropped": ["Descartada (merge) — motivo"]}]})).unwrap();
+        assert_eq!(refused.projects[0].dropped, ["Descartada (merge) — motivo"]);
 
         let drafts: TeamDrafts = serde_json::from_value(json!({"drafts": [{"project": "p1", "label": "hangar",
             "binding": {"name": "Web", "org": "pmedico", "project": "c1", "hosted": true, "card": "x"},

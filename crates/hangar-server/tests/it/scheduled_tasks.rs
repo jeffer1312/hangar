@@ -839,6 +839,43 @@ async fn scheduled_routes_login_guest_reaches_only_its_own_tasks() {
     assert_eq!(list["tasks"].as_array().unwrap().len(), 1);
 }
 
+/// A tarefa que esta versão não lê aparece à parte para quem é dono dela, e só o apagar funciona.
+#[tokio::test]
+async fn scheduled_routes_list_the_unreadable_task_apart_and_delete_it_without_revision() {
+    use reqwest::Method;
+    let server = GuestServer::start().await;
+    let owner = "fixture-owner";
+    let (status, owner_task) = server.call(owner, Method::POST, "", Some(server.input(server.home.path()))).await;
+    assert_eq!(status, 201, "{owner_task}");
+    let (status, ana_task) = server.call("ana-token", Method::POST, "", Some(server.input(&server.root.join("proj")))).await;
+    assert_eq!(status, 201, "{ana_task}");
+    let (owner_id, ana_id) = (owner_task["id"].as_str().unwrap(), ana_task["id"].as_str().unwrap());
+    let database = rusqlite::Connection::open(server.home.path().join(".hangar/scheduled-tasks.sqlite3")).unwrap();
+    database
+        .execute("UPDATE scheduled_tasks SET body = json_set(body, '$.schedule.kind', 'monthly') WHERE id = ?1", [ana_id])
+        .unwrap();
+
+    let (status, list) = server.call(owner, Method::GET, "", None).await;
+    assert_eq!(status, 200, "{list}");
+    let ids = |list: &Value, field: &str| list[field].as_array().unwrap().iter().map(|row| row["id"].clone()).collect::<Vec<_>>();
+    assert_eq!((ids(&list, "tasks"), ids(&list, "unreadable")), (vec![json!(owner_id)], vec![json!(ana_id)]));
+    assert_eq!(list["unreadable"][0]["name"], "Revisão");
+    assert!(list["unreadable"][0]["reason"].as_str().unwrap().contains("monthly"), "{list}");
+    let (_, list) = server.call("ana-token", Method::GET, "", None).await;
+    assert_eq!((ids(&list, "tasks"), ids(&list, "unreadable")), (vec![], vec![json!(ana_id)]));
+    let (_, list) = server.call("bia-token", Method::GET, "", None).await;
+    assert_eq!((ids(&list, "tasks"), ids(&list, "unreadable")), (vec![], vec![]), "a de outro convidado não aparece");
+
+    let (status, body) = server.call("bia-token", Method::DELETE, &format!("/{ana_id}"), None).await;
+    assert_eq!((status, body["detail"]["code"].as_str()), (404, Some("scheduled_task_not_found")));
+    let (status, body) = server.call(owner, Method::DELETE, &format!("/{owner_id}"), None).await;
+    assert_eq!((status, body["detail"]["code"].as_str()), (400, Some("scheduled_task_invalid")), "a legível segue exigindo a revisão");
+    let (status, body) = server.call("ana-token", Method::DELETE, &format!("/{ana_id}"), None).await;
+    assert_eq!(status, 200, "{body}");
+    let (_, list) = server.call(owner, Method::GET, "", None).await;
+    assert_eq!((ids(&list, "tasks"), ids(&list, "unreadable")), (vec![json!(owner_id)], vec![]));
+}
+
 /// Repete o teste num processo com HOME próprio: a abertura lê o ambiente do processo.
 #[cfg(unix)]
 fn isolated(test: &str) -> bool {

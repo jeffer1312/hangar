@@ -12,7 +12,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 type LocalBranches = BranchInfo & { elsewhere?: Record<string, { path: string; main: boolean }> };
 type Identity = { cwd: string; jsonl: string | null; provider: SessionInfo['provider']; headless: boolean };
 type Target = { identity: Identity; branches: LocalBranches };
-type Repo = Target & { files: ChangedFile[]; ahead: number | null; behind: number | null };
+type Repo = Target & { files: ChangedFile[]; ahead: number | null; behind: number | null; countersError: Error | null };
 type Write = <T>(call: () => Promise<T>) => Promise<T>;
 const elsewhereFor = (branches: LocalBranches, branch: string) => branches.elsewhere && Object.hasOwn(branches.elsewhere, branch) ? branches.elsewhere[branch] : undefined;
 const sameTarget = (a: Target, b: Target) => a.identity.cwd === b.identity.cwd && a.identity.jsonl === b.identity.jsonl && a.identity.provider === b.identity.provider && a.identity.headless === b.identity.headless && a.branches.current === b.branches.current;
@@ -173,11 +173,14 @@ export function GitPanel({ server, name }: { server: Server; name: string }) {
     setLoading(true); setReadError(null); setRevision((value) => value + 1);
     try {
       const target = await readTarget();
-      const [files, log] = await Promise.all([deadline(() => getChangedFiles(name, server)), deadline(() => getGitLog(name, undefined, 1, server))]);
+      // Os contadores à frente e atrás são só informação: a falha deles não segura arquivos, commit nem branches.
+      const [files, log] = await Promise.all([deadline(() => getChangedFiles(name, server)),
+        deadline(() => getGitLog(name, undefined, 1, server)).then(({ ahead, behind }) => ({ ahead, behind, countersError: null }),
+          (error) => ({ ahead: null, behind: null, countersError: failure(error) }))]);
       const confirmed = await readTarget();
       if (!alive.current || turn !== generation.current) return;
       if (!sameTarget(target, confirmed)) throw new LocalGitError(m.mobile_git_context_changed());
-      setRepo({ ...target, files: files.files, ahead: log.ahead, behind: log.behind });
+      setRepo({ ...target, files: files.files, ...log });
       setFilePath((path) => files.files.some((file) => file.path === path) ? path : null);
       setSelection((previous) => Object.fromEntries(files.files.map((file) => [file.path, Object.hasOwn(previous, file.path) ? previous[file.path] : true])));
     } catch (error) {
@@ -274,6 +277,7 @@ export function GitPanel({ server, name }: { server: Server; name: string }) {
       <GitButton label={m.native_git_reload()} icon="RefreshCw" disabled={busy} onPress={() => void reload()} />
     </View>
     {repo ? <Text style={styles.meta}>{repo.ahead === null ? '' : m.native_git_ahead({ n: repo.ahead })} {repo.behind === null ? '' : m.native_git_behind({ n: repo.behind })}</Text> : null}
+    {repo?.countersError && !readError ? <Text selectable accessibilityRole="alert" style={styles.meta}>{m.mobile_git_counters_error({ error: repo.countersError.message })}</Text> : null}
     <View style={styles.bar}>
       {([
         ['changes', m.native_git_changes()],

@@ -236,22 +236,25 @@ fn render_notes(notes: &[Note], provider: &str, opened: &[(String, u64)]) -> Str
 
 /// Seleção nas três camadas: projeto primeiro, depois Pessoal e Conhecimento, até [MAX_HITS]
 /// acertos e mais [MAX_LINKED] notas ligadas a eles (um nível). IDs de camada vêm qualificados.
+/// A camada que falha fica de fora, com aviso no log.
 ///
 /// # Errors
-/// Como [select].
+/// Como [select], para o projeto.
 pub fn select_layers(
     project: &Store,
     memory_root: &std::path::Path,
     prompt: &Prompt,
     vector: Option<&[f32]>,
 ) -> Result<Vec<Hit>, Error> {
-    let layers = crate::layer::existing(memory_root)?;
+    let layers = crate::layer::available(memory_root);
     let mut hits = select(project, prompt, vector)?;
     for (layer, store) in &layers {
         if hits.len() >= MAX_HITS {
             break;
         }
-        for mut hit in select(store, prompt, None)? {
+        let found = crate::layer::or_left_out(*layer, store.path(), select(store, prompt, None));
+        let Some(found) = found else { continue };
+        for mut hit in found {
             hit.id = qualify(*layer, &hit.id);
             hits.push(hit);
         }
@@ -272,7 +275,8 @@ pub fn select_layers(
             if hits.iter().chain(&linked).any(|h| h.id == target) {
                 continue;
             }
-            if let Some(found) = resolve(project, &layers, &target)?
+            // Uma ligada que não pôde ser lida não custa os acertos do pedido.
+            if let Ok(Some(found)) = resolve(project, &layers, &target)
                 && found.validity == Validity::Current
             {
                 linked.push(Hit { id: target, revision: found.revision, digest: digest(&found), linked: true });
@@ -309,7 +313,7 @@ pub fn render_layers_read(
     provider: &str,
     opened: &[(String, u64)],
 ) -> Result<(String, Vec<String>), Error> {
-    let layers = crate::layer::existing(memory_root)?;
+    let layers = crate::layer::available(memory_root);
     let mut notes = Vec::new();
     for hit in hits.iter().take(MAX_HITS + MAX_LINKED) {
         match resolve(project, &layers, &hit.id)? {
@@ -336,7 +340,7 @@ pub fn render_layers_read(
     Ok((text, read))
 }
 
-/// A nota com o ID qualificado no lugar do local; camada ausente ou nota apagada é `None`.
+/// A nota com o ID qualificado no lugar do local; camada ausente ou que falhou e nota apagada são `None`.
 fn resolve(project: &Store, layers: &[(Layer, Store)], id: &str) -> Result<Option<Note>, Error> {
     let (layer, local) = split(id);
     let store = match layer {
@@ -346,14 +350,15 @@ fn resolve(project: &Store, layers: &[(Layer, Store)], id: &str) -> Result<Optio
             None => return Ok(None),
         },
     };
-    match store.get(local) {
-        Ok(mut note) => {
-            note.id = id.to_owned();
-            Ok(Some(note))
+    let note = match store.get(local) {
+        Err(Error::NotFound | Error::Invalid) => None,
+        // O lugar é a nota: a leitura boa das outras não pode repetir o aviso desta.
+        read if layer != Layer::Project => {
+            crate::layer::or_left_out(layer, &store.path().join(local), read)
         }
-        Err(Error::NotFound | Error::Invalid) => Ok(None),
-        Err(error) => Err(error),
-    }
+        read => Some(read?),
+    };
+    Ok(note.map(|note| Note { id: id.to_owned(), ..note }))
 }
 
 #[cfg(test)]

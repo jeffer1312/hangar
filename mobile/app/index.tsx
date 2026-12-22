@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { isFallenSession } from '@hangar/core';
+import { isFallenSession, ownUpdatableServers } from '@hangar/core';
 import { BackHandler, Keyboard, PanResponder, Platform, Pressable as NativePressable, Text, View } from 'react-native';
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { Pressable } from 'react-native-gesture-handler';
@@ -117,17 +117,21 @@ export default function Index() {
   );
 }
 
-// Custos, Revisões, Servidores, as linhas da lista e os tours: com nome no menu do sistema, a engrenagem fica sempre à vista.
-// A dica do tour das linhas e o passo dos tours apontam para este botão.
+// Custos, Revisões, Servidores, modo noite, as linhas da lista e os tours: com nome no menu do sistema, a engrenagem fica sempre à vista.
+// As dicas das linhas e do modo noite e o passo dos tours apontam para este botão.
 function MoreMenu({ onServers }: { onServers: () => void }) {
   const router = useRouter();
   const { theme } = useUnistyles();
   const anchor = useTourAnchor('row-layout');
   const more = useTourAnchor('home-more');
+  // Só máquina própria tem modo noite: quem entrou só por convite não o vê.
+  const ownsMachine = useServers((s) => ownUpdatableServers(s.servers).length > 0);
+  const night = useTourAnchor(ownsMachine ? 'home-night' : null);
   const actions = [
     { id: 'costs', title: m.nav_custos(), image: Platform.select({ ios: 'dollarsign.circle' }) },
     { id: 'reviews', title: m.native_review_title(), image: Platform.select({ ios: 'arrow.triangle.pull' }) },
     { id: 'servers', title: m.maquinas_titulo(), image: Platform.select({ ios: 'server.rack' }) },
+    ...(ownsMachine ? [{ id: 'night', title: m.night_title(), image: Platform.select({ ios: 'moon' }) }] : []),
     { id: 'row-layout', title: m.native_settings_row_layout_open(), image: Platform.select({ ios: 'list.bullet.rectangle' }) },
     { id: 'tours', title: m.native_tours_button(), image: Platform.select({ ios: 'questionmark.circle' }) },
   ];
@@ -137,9 +141,9 @@ function MoreMenu({ onServers }: { onServers: () => void }) {
     if (nativeEvent.event === 'servers') onServers();
     else router.push(`/${nativeEvent.event}` as never);
   };
-  // A mesma peça leva duas âncoras: a dica das linhas e o passo dos tours.
-  const ref = useCallback((view: View | null) => { anchor.ref(view); more.ref(view); }, [anchor.ref, more.ref]);
-  const onLayout = useCallback(() => { anchor.onLayout(); more.onLayout(); }, [anchor.onLayout, more.onLayout]);
+  // A mesma peça leva três âncoras: as dicas das linhas e do modo noite e o passo dos tours.
+  const ref = useCallback((view: View | null) => { anchor.ref(view); more.ref(view); night.ref(view); }, [anchor.ref, more.ref, night.ref]);
+  const onLayout = useCallback(() => { anchor.onLayout(); more.onLayout(); night.onLayout(); }, [anchor.onLayout, more.onLayout, night.onLayout]);
   return (
     <View ref={ref} onLayout={onLayout} collapsable={false}>
       <MenuView actions={actions} onPressAction={onPressAction}>

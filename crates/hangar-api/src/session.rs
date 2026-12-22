@@ -160,6 +160,19 @@ pub fn shown_name<'a>(name: Option<&'a str>, account: &'a str) -> &'a str { disp
 /// Campos na ordem de models.py, para o JSON sair igual ao `model_dump_json`. `state` e `provider`
 /// ficam em texto como no `StateEvent`: valor novo do Python passa adiante igual. Só `name` é
 /// obrigatório; o resto tem o padrão do pydantic.
+/// Pedido que a sessão abriu pelo `notify_owner`; `at` identifica o pedido.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OwnerAsk {
+    pub reason: String,
+    pub at: f64,
+    /// Respostas prontas que a sessão sugeriu.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replies: Vec<String>,
+    /// A última resposta e a marca de espera que o pedido cobre na linha; só o servidor usa.
+    #[serde(skip)]
+    pub behind: (Option<String>, bool),
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionRow {
     pub name: String,
@@ -242,6 +255,9 @@ pub struct SessionRow {
     /// no Rust; `false` não vai ao JSON.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub awaiting_reply: bool,
+    /// O pedido ao dono ainda sem resposta, também enquanto a sessão trabalha. Só existe no Rust.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_ask: Option<OwnerAsk>,
     /// Subagentes rodando agora (`list::subagents_count`); zero não vai ao JSON. Só existe no Rust. Vai também ao
     /// convidado da sessão, por token e por login (`list::hub`): é atividade da sessão que ele já vê, como o estado.
     #[serde(default, skip_serializing_if = "is_zero")]

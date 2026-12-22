@@ -78,6 +78,17 @@ fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
+/// A linha gravada que esta versão não consegue ler: aparece para a pessoa, que só pode apagá-la.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Unreadable {
+    pub id: String,
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip)]
+    pub guest: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
@@ -187,6 +198,17 @@ impl Error {
             code: "scheduled_task_not_found",
             message: "A tarefa não existe mais.".into(),
         }
+    }
+    /// 409: a falha é desta tarefa, não do armazenamento.
+    pub(crate) fn unreadable() -> Self {
+        Self {
+            status: 409,
+            code: "scheduled_task_unreadable",
+            message: "Esta versão do Hangar não consegue ler esta tarefa. Atualize a lista para poder apagá-la.".into(),
+        }
+    }
+    pub(crate) fn is_unreadable(&self) -> bool {
+        self.code == "scheduled_task_unreadable"
     }
     pub(crate) fn request_conflict() -> Self {
         Self {

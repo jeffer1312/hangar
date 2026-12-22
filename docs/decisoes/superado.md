@@ -4,6 +4,20 @@ Estes trechos descrevem como algo **funcionava antes**. Ficam registrados porque
 medição continua valendo como história, mas não descrevem o código de hoje: cada um
 aponta a decisão que o substituiu. Não leia daqui para decidir implementação.
 
+## Conferência automática da sessão parada (22/12/2026)
+
+(Entrou no #1145 e saiu no mesmo dia → [a sessão chama o dono](plataforma.md#a-sessão-chama-o-dono-e-o-hangar-sabe-qual-conversa-está-à-vista-22122026).)
+Com a "Nova coordenação" do Beta ligada, o Hangar suspeitava de uma parada (texto que termina perguntando, ou o Jev com `p >= 0,5`),
+segurava o "Terminou" e, 2 min depois, mandava `[painel: parada] …` à sessão, que respondia chamando `notify_owner` ou com `[coord-interno] conferido`.
+
+O dono mandou tirar por três motivos: enchia a conversa de mensagens internas; dava um turno novo a sessão que ele deixou parada
+de propósito, o que renovava a hora do cache dela; e pedia para procurar "pedidos seus de antes", o que reabriu uma escolha
+que ele já tinha deixado para trás ao mandar outra mensagem.
+
+**Medição, em conversas reais que ficaram fora do repositório.** Suspeita, em 215 respostas separadas do ajuste: 19 de 20 pedidos
+achados e 3 alarmes falsos em 195, contra 2 de 20 pelas letras. Pergunta à sessão, em 114 casos escolhidos por serem difíceis:
+64 de 65 pedidos e 5 alarmes falsos em 49, contra 63 de 65 e 14 em 49 só com o Jev.
+
 ## `StateMonitor` e `PreviewBroker` de Claude com terminal com o Rust de pé
 
 (Até a Task 5 da parte 4 da migração para Rust, 06/10/2026 → [estado ao vivo no `Monitor` do

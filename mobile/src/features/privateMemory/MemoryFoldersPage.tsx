@@ -13,7 +13,7 @@ import { haptic } from '../../ui/haptics';
 import { usePalette } from '../assistant/AssistantPageParts';
 import { CwdPicker } from '../create/CwdPicker';
 import { useDream, type Dream } from '../dream/useDream';
-import { DreamReady } from './DreamFields';
+import { DreamReady, DreamStatusRow } from './DreamFields';
 import { useSheet } from './MemorySheets';
 import { MemoryScreen } from './MemoryTab';
 import { Foot, Group, Row, StateRow } from './pageParts';
@@ -23,7 +23,7 @@ export function MemoryFoldersPage() {
   const d = useDream();
   return (
     <MemoryScreen title={m.dream_folders_title()}>
-      <DreamReady d={d}>{(config, status) => (config.project_folders
+      <DreamReady d={d}>{(config, status) => (!status ? <DreamStatusRow d={d} /> : config.project_folders
         ? <Folders d={d} folders={config.project_folders} projects={status.projects} />
         : <StateRow text={m.memory_beta_old()} />)}</DreamReady>
     </MemoryScreen>

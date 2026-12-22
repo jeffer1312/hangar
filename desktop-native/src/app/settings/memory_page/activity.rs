@@ -108,7 +108,7 @@ impl Hangar {
                     let (mut plain, ranges) = marked(&text, "**");
                     let mut styles: Vec<(std::ops::Range<usize>, HighlightStyle)> = ranges.into_iter().map(|r| (r, strong)).collect();
                     // "O que mudou" fica na mesma linha da frase, como no desenho.
-                    let changes = item.run_id.clone().filter(|_| dreamed).zip(dream.cloned()).map(|(run, dream)| {
+                    let changes = item.run_id.clone().filter(|_| dreamed).zip(dream.filter(|d| d.read(cx).activity_source().is_some()).cloned()).map(|(run, dream)| {
                         plain.push(' ');
                         let start = plain.len();
                         plain.push_str(&tr("memory_page_dream_changes"));
@@ -119,7 +119,7 @@ impl Hangar {
                     let styled = StyledText::new(plain).with_highlights(styles);
                     let line: AnyElement = match changes {
                         Some((range, run, dream)) => InteractiveText::new(SharedString::from(format!("memory-activity-{run}")), styled)
-                            .on_click(vec![range], move |_, window, cx| dream.update(cx, |d, cx| d.open_changes(run.clone(), None, window, cx)))
+                            .on_click(vec![range], move |_, window, cx| dream.update(cx, |d, cx| d.open_activity_changes(run.clone(), window, cx)))
                             .into_any_element(),
                         None => styled.into_any_element(),
                     };

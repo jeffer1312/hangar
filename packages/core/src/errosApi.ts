@@ -54,8 +54,9 @@ function fmtParam(v: unknown): string {
 export function formataErro(e: unknown): string | undefined {
   if (typeof e === 'string') return e;
   if (e && typeof e === 'object' && typeof (e as EnvelopeErro).code === 'string') {
-    const env = e as EnvelopeErro;
-    return mensagemDeErro(env.code, env.params ?? {})
+    // O erro lançado pelo `apiFetch` guarda os parâmetros dentro do `envelope`.
+    const env = e as EnvelopeErro & { envelope?: Partial<EnvelopeErro> };
+    return mensagemDeErro(env.code, env.params ?? env.envelope?.params ?? {})
       ?? env.msg
       ?? (env.code.startsWith('codex_account_') || env.code.startsWith('codex_login_')
         ? m.codex_account_error_unknown() : env.code);
@@ -338,6 +339,13 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   erro_sessao_opcao_nao_enviada: () => m.erro_sessao_opcao_nao_enviada(),
   erro_opcao_nao_convergiu: (p) => m.erro_opcao_nao_convergiu({ detalhe: String(p.detalhe) }),
   erro_opcao_fora_da_lista: () => m.erro_opcao_fora_da_lista(),
+  erro_night_invalid: () => m.erro_night_invalid(),
+  erro_night_hour_invalid: () => m.erro_night_hour_invalid(),
+  erro_night_guard_failed: () => m.erro_night_guard_failed(),
+  erro_night_closing: () => m.erro_night_closing(),
+  erro_night_item_missing: () => m.erro_night_item_missing(),
+  erro_night_session_gone: () => m.erro_night_session_gone(),
+  erro_night_unavailable: () => m.erro_night_unavailable(),
   // O Rust manda estes dois sem `detalhe`.
   erro_lista_indisponivel: (p) => p.detalhe == null ? m.erro_lista_indisponivel_sem_detalhe()
     : m.erro_lista_indisponivel({ detalhe: String(p.detalhe) }),
@@ -739,6 +747,7 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   assistant_not_found: () => m.assistant_error_not_found(),
   assistant_note_not_found: () => m.assistant_error_note_not_found(),
   assistant_send_failed: () => m.assistant_error_send_failed(),
+  memory_note_unreadable: (p) => m.memory_note_unreadable({ note: fmtParam(p.note) }),
 };
 
 // Etapas internas da troca de vida da sessão: uma frase por família basta a quem lê.
