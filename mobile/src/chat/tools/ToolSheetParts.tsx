@@ -190,7 +190,7 @@ export function JsonView({ entries }: { entries: JsonEntry[] }) {
 
 function JsonRow({ entry }: { entry: JsonEntry }) {
   const { theme } = useUnistyles();
-  const key = entry.key ? <Text style={[styles.jsonKey, { color: theme.tokens.text.muted }]}>{entry.key}</Text> : null;
+  const key = entry.key ? <Text style={[styles.jsonKey, { color: theme.tokens.text.muted }]}>{clipLongLines(entry.key, DETAIL_LINE_MAX_CHARS)}</Text> : null;
   if (entry.type === 'field') {
     return (
       <View style={styles.field}>
@@ -211,7 +211,7 @@ function JsonRow({ entry }: { entry: JsonEntry }) {
   }
   return (
     <View style={styles.block}>
-      {key ? <Text style={[styles.jsonKey, { color: theme.tokens.text.muted }]}>{entry.key} · {entry.items.length}</Text> : null}
+      {key ? <Text style={[styles.jsonKey, { color: theme.tokens.text.muted }]}>{clipLongLines(entry.key, DETAIL_LINE_MAX_CHARS)} · {entry.items.length}</Text> : null}
       {entry.items.map((item, i) => <JsonItem key={i} item={item} />)}
     </View>
   );

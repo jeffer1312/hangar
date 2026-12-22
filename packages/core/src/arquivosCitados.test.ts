@@ -40,8 +40,8 @@ describe('parseCodePaths', () => {
 
 describe('acumularCitados', () => {
   it('frase de andamento cita arquivo como a resposta', () => {
-    const frase: ChatEvent = { kind: 'thinking', id: 't', text: 'gravei src/a.ts', progress_update: true };
-    expect([...acumularCitados(estadoVazio(), [frase], 0, '/repo').porCru.values()].map((c) => c.origens)).toEqual([{ citado: 1 }]);
+    const update: ChatEvent = { kind: 'thinking', id: 't', text: 'gravei src/a.ts', progress_update: true };
+    expect([...acumularCitados(estadoVazio(), [update], 0, '/repo').porCru.values()].map((c) => c.origens)).toEqual([{ citado: 1 }]);
   });
   const eventos: ChatEvent[] = [
     ev('tool_use', { tool_name: 'Read', tool_input: { file_path: `${CWD}/backend/app/api.py` } }, 10),
