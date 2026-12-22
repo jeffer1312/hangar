@@ -125,6 +125,12 @@ describe('bootSnapshot', () => {
     storage.set(BOOT_SNAPSHOT_KEY, JSON.stringify({ v: 99, savedAt: NOW, servers: [], byServer: {} }));
     expect(loadBootSnapshot(storage, NOW)).toBeNull();
     expect(storage.getString(BOOT_SNAPSHOT_KEY)).toBeUndefined();
+
+    // O formato anterior não dizia quais sessões eram da bancada.
+    storage.set(BOOT_SNAPSHOT_KEY, JSON.stringify({ v: 1, savedAt: NOW, servers: [{ id: 'a', label: 'A', baseUrl: 'http://a' }],
+      byServer: { a: [{ name: 'bench-1', state: 'working' }] } }));
+    expect(loadBootSnapshot(storage, NOW)).toBeNull();
+    expect(storage.getString(BOOT_SNAPSHOT_KEY)).toBeUndefined();
   });
 
   test('remove snapshot quando não há sessões próprias para guardar', () => {

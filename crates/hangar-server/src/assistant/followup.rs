@@ -298,7 +298,7 @@ async fn remote_verdict(st: &Arc<AppState>, server: &str, follow: &FollowUp, row
 }
 
 /// A lista de outra máquina; `Err` = o tipo da falha, e nada se conclui dela.
-async fn remote_rows(st: &Arc<AppState>, server: &str) -> Result<Vec<SessionRow>, &'static str> {
+pub(super) async fn remote_rows(st: &Arc<AppState>, server: &str) -> Result<Vec<SessionRow>, &'static str> {
     match tokio::time::timeout(REMOTE_WAIT, st.peers.call(server, reqwest::Method::GET, "/api/sessions", None)).await {
         Ok(Ok(rows)) => serde_json::from_value(rows.unwrap_or(Value::Null)).map_err(|_| "unreadable_list"),
         Ok(Err(error)) => Err(error.code()),

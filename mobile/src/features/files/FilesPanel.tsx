@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useServers } from '../../stores/servers';
+import { useSessions } from '../../stores/sessions';
 import { filesStore, entriesOf, listaCortadaOf } from './filesStore';
 import { FileTree } from './FileTree';
 import { FileSearchBar } from './FileSearchBar';
@@ -40,6 +41,8 @@ export function FilesPanel({ serverId, name: sessionName, path: pathParam, onBac
   const [editando, setEditando] = useState(false);
   const [qBusca, setQBusca] = useState('');
   const [modoBusca, setModoBusca] = useState<'names' | 'contents'>('names');
+  // Mudar um arquivo da sessão da bancada mudaria o que ela mede.
+  const readOnly = useSessions((s) => !!s.rows.find((r) => r.serverId === serverId && r.name === sessionName)?.bench_env);
   const ready = useServers((s) => s.ready);
   // O painel fala com o servidor da sessão; o servidor ativo não muda aqui.
   const servidor = useServers((s) => s.servers.find((x) => x.id === serverId));
@@ -147,7 +150,7 @@ export function FilesPanel({ serverId, name: sessionName, path: pathParam, onBac
       ) : null}
 
       {aba === 'arquivo' ? (
-        editando && conteudo && conteudo.path === selecionado ? (
+        editando && !readOnly && conteudo && conteudo.path === selecionado ? (
           <FileEditor
             path={selecionado!}
             initialText={conteudo.text}
@@ -163,7 +166,7 @@ export function FilesPanel({ serverId, name: sessionName, path: pathParam, onBac
             erro={erro}
             escopo={escopo}
             onEscopo={(e) => void api.trocarEscopo(e)}
-            onEditar={() => setEditando(true)}
+            onEditar={readOnly ? undefined : () => setEditando(true)}
             name={sessionName}
             server={servidor}
           />

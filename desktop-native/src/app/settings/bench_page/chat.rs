@@ -99,35 +99,40 @@ impl Hangar {
         let Some(competitor) = self.settings_ui.bench.chat.open.clone() else { return };
         let session = self.bench_agent_running(&competitor).and_then(|r| r.session).filter(|name| !name.is_empty());
         self.settings_ui.bench.chat.follow(session.as_deref());
-        if let (Some(api), Some(name)) = (self.api.clone(), session) {
-            let etag = self.settings_ui.bench.chat.etag.clone();
-            let asked = name.clone();
-            run_no_window(&self.runtime, async move { api.history_quiet(&name, EVENTS, etag.as_deref()).await }, cx, move |this: &mut Self, result, cx| {
-                let chat = &mut this.settings_ui.bench.chat;
-                if chat.seq != seq || chat.session.as_deref() != Some(asked.as_str()) { return; }
-                let changed = match result {
-                    Ok(history) => {
-                        let news = chat.error.take().is_some() || history.events.is_some();
-                        if let Some(events) = history.events {
-                            // Quem rolou para cima está lendo: só segue o fim quem estava nele.
-                            let at_end = chat.events.is_empty() || chat.scroll.offset().y <= -chat.scroll.max_offset().y + px(40.);
-                            chat.pieces = pieces(&events);
-                            chat.events = events;
-                            chat.etag = history.etag;
-                            if at_end { chat.scroll.scroll_to_bottom(); }
-                        }
-                        news
+        let (Some(api), Some(name)) = (self.api.clone(), session) else { return self.schedule_bench_chat(seq, cx) };
+        let etag = self.settings_ui.bench.chat.etag.clone();
+        let asked = name.clone();
+        run_no_window(&self.runtime, async move { api.history_quiet(&name, EVENTS, etag.as_deref()).await }, cx, move |this: &mut Self, result, cx| {
+            this.schedule_bench_chat(seq, cx);
+            let chat = &mut this.settings_ui.bench.chat;
+            if chat.seq != seq || chat.session.as_deref() != Some(asked.as_str()) { return; }
+            let changed = match result {
+                Ok(history) => {
+                    let news = chat.error.take().is_some() || history.events.is_some();
+                    if let Some(events) = history.events {
+                        // Quem rolou para cima está lendo: só segue o fim quem estava nele.
+                        let at_end = chat.events.is_empty() || chat.scroll.offset().y <= -chat.scroll.max_offset().y + px(40.);
+                        chat.pieces = pieces(&events);
+                        chat.events = events;
+                        chat.etag = history.etag;
+                        if at_end { chat.scroll.scroll_to_bottom(); }
                     }
-                    // A sessão que acabou de nascer ou de fechar ainda não tem conversa para ler.
-                    Err(error) if error.status == Some(404) => chat.error.take().is_some(),
-                    Err(error) => {
-                        chat.error = Some(Hangar::fetch_failure(&error));
-                        true
-                    }
-                };
-                if changed { cx.notify(); }
-            });
-        }
+                    news
+                }
+                // A sessão que acabou de nascer ou de fechar ainda não tem conversa para ler.
+                Err(error) if error.status == Some(404) => chat.error.take().is_some(),
+                Err(error) => {
+                    chat.error = Some(Hangar::fetch_failure(&error));
+                    true
+                }
+            };
+            if changed { cx.notify(); }
+        });
+    }
+
+    /// Só depois da leitura anterior: duas ao mesmo tempo poderiam voltar fora de ordem.
+    fn schedule_bench_chat(&mut self, seq: u64, cx: &mut Context<Self>) {
+        if self.settings_ui.bench.chat.seq != seq { return; }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(POLL).await;
             let _ = this.update(cx, |this, cx| this.read_bench_chat(seq, cx));
@@ -202,7 +207,7 @@ impl Hangar {
 
 /// "Leu 2 arquivos · rodou 1 comando", com o que ainda corre ou falhou.
 fn tools_line(events: &[ChatEvent], tools: &[Tool]) -> Div {
-    let running = tools.last().is_some_and(|t| t.result.is_none());
+    let running = tools.iter().any(|t| t.result.is_none());
     let failed = tools.iter().filter(|t| t.result.is_some_and(|ix| events[ix].is_error == Some(true))).count();
     let icon = if running { chrome::Spinner::new(SharedString::from(format!("bench-chat-tools-{}", tools[0].call)), IconName::LoaderCircle, px(13.), theme::muted()).into_any_element() }
         else { chrome::small_icon(if failed > 0 { IconName::TriangleAlert } else { IconName::Check }, 13., if failed > 0 { theme::warning_text() } else { theme::success_text() }).into_any_element() };

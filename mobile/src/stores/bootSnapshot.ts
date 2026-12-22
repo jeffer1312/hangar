@@ -20,7 +20,8 @@ export interface SnapshotServer {
 }
 
 export interface BootSnapshot {
-  v: 1;
+  /** O 1 guardava sessões da bancada como as outras: ele é descartado. */
+  v: 2;
   savedAt: number;
   servers: SnapshotServer[];
   byServer: Record<string, SessionInfo[]>;
@@ -119,7 +120,7 @@ export function saveBootSnapshot(
     return;
   }
 
-  const snapshot: BootSnapshot = { v: 1, savedAt: now, servers: snapServers, byServer };
+  const snapshot: BootSnapshot = { v: 2, savedAt: now, servers: snapServers, byServer };
   try {
     storage.set(BOOT_SNAPSHOT_KEY, JSON.stringify(snapshot));
   } catch {
@@ -150,7 +151,7 @@ export function loadBootSnapshot(storage: SnapshotStorage, now = Date.now()): Bo
   }
   const data = parsed as Record<string, unknown>;
   if (
-    data.v !== 1
+    data.v !== 2
     || typeof data.savedAt !== 'number'
     || !Number.isFinite(data.savedAt)
     || !Array.isArray(data.servers)
@@ -187,5 +188,5 @@ export function loadBootSnapshot(storage: SnapshotStorage, now = Date.now()): Bo
     return null;
   }
 
-  return { v: 1, savedAt: data.savedAt, servers: validServers, byServer };
+  return { v: 2, savedAt: data.savedAt, servers: validServers, byServer };
 }

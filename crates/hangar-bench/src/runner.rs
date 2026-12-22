@@ -220,6 +220,8 @@ struct Shared<D> {
     opening: Mutex<BTreeSet<String>>,
     /// Nomes cujo fechamento no fim da execução não se confirmou: a cópia do agente ficou por causa deles.
     unconfirmed: Mutex<BTreeSet<String>>,
+    /// Execuções devolvidas sem registro com a sessão ainda aberta: a pasta delas só sai quando ela fechar.
+    returned: Mutex<BTreeSet<String>>,
 }
 
 impl<D> Shared<D> {
@@ -407,6 +409,7 @@ where
         live: Mutex::new(BTreeMap::new()),
         opening: Mutex::new(BTreeSet::new()),
         unconfirmed: Mutex::new(BTreeSet::new()),
+        returned: Mutex::new(BTreeSet::new()),
     });
     quota::record(shared.driver.as_ref(), &plan.paths.run_file(), quota::Phase::Start).await;
     let mut queue: VecDeque<Exec> = plan_execs(&plan).into_iter().filter(|exec| !skip.contains(&exec.id)).collect();
@@ -513,13 +516,20 @@ where
             continue;
         }
         shared.live().remove(&name);
-        // A execução tinha guardado a cópia só porque a sessão podia seguir mexendo nela.
-        if locked(&shared.unconfirmed).contains(&name) && !plan.keep_copies {
-            let work = plan.paths.work_dir(&exec);
-            match copy::remove_entry(&work) {
-                Ok(()) => eprintln!("hangar-server bench: {exec}: a sessão {name} fechou no fim da rodada; a cópia saiu"),
+        // A execução tinha guardado a pasta só porque a sessão podia seguir mexendo nela.
+        let returned = locked(&shared.returned).contains(&exec);
+        let mut dirs = Vec::new();
+        if locked(&shared.unconfirmed).contains(&name) && (returned || !plan.keep_copies) {
+            dirs.push(plan.paths.work_dir(&exec));
+        }
+        if returned {
+            dirs.push(plan.paths.exec_dir(&exec));
+        }
+        for dir in dirs {
+            match copy::remove_entry(&dir) {
+                Ok(()) => eprintln!("hangar-server bench: {exec}: a sessão {name} fechou no fim da rodada; {} saiu", dir.display()),
                 Err(error) => {
-                    eprintln!("hangar-server bench: {exec}: a cópia {} não saiu: {error}", work.display());
+                    eprintln!("hangar-server bench: {exec}: a pasta {} não saiu: {error}", dir.display());
                     shared.events.emit("failed", &exec, json!({"phase": "cleanup", "error": error.to_string()}));
                 }
             }
@@ -1186,7 +1196,9 @@ impl<D: Driver> ExecRun<'_, D> {
 
     /// A execução que não iniciou não deixa registro nem pasta: a pasta vazia entraria no placar como registro ilegível.
     fn give_back(self, reason: String) -> ExecEnd {
-        if !self.keep_agent_copy {
+        if self.keep_agent_copy {
+            locked(&self.shared.returned).insert(self.exec.id.clone());
+        } else {
             for dir in [&self.work, &self.exec_dir] {
                 if let Err(error) = copy::remove_entry(dir) {
                     eprintln!("hangar-server bench: {}: a pasta {} não saiu: {error}", self.exec.id, dir.display());
@@ -1587,6 +1599,18 @@ pub(crate) mod tests {
         let summary = run_all(&driver, &plan).await;
         assert_eq!(summary.results, [ExecResult { exec_id: "TOY-1__cc".into(), status: Some("ok"), pct: Some(100.0), error: None }]);
         assert_eq!((summary.paused.len(), driver.opens_of("cc")), (0, 2));
+    }
+
+    /// A partida que falhou com a sessão sem fechar espera o fechamento do fim da rodada, e aí a pasta dela também sai.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_failure_whose_session_closes_late_leaves_no_folder() {
+        let toy = toy::standard();
+        let plan = make_plan(&toy, vec![competitor("off", "unborn", None)], 1, false);
+        let driver = Arc::new(FakeDriver { unconfirmed_closes: AtomicUsize::new(1), ..FakeDriver::new(toy.root.path().join("transcripts")) });
+        let summary = run_all(&driver, &plan).await;
+        assert!(summary.left_open.is_empty(), "{:?}", summary.left_open);
+        assert_eq!(driver.live(), 0);
+        assert!(!plan.paths.exec_dir("TOY-1__off").exists() && !plan.paths.work_dir("TOY-1__off").exists());
     }
 
     /// Duas execuções em paralelo que falham juntas contam uma vez, e a falha de antes de um Tentar de novo não conta.

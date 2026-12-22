@@ -48,11 +48,11 @@ pub(super) fn accounts_from(harness: &str, value: &Value) -> Vec<AccountChoice> 
             Some(AccountChoice { label: text(item, "name").unwrap_or_else(|| id.clone()), default: item["is_default"] == true,
                 query: ("codex_account", id.clone()), quota: text(item, "credential_id"), value: id })
         }).collect(),
-        "antigravity" => value["accounts"].as_array().into_iter().flatten().filter_map(|item| {
+        "antigravity" => value["contas"].as_array().into_iter().flatten().filter_map(|item| {
             let (id, folder) = (text(item, "id")?, text(item, "pasta")?);
             let default = item["padrao"] == true;
             Some(AccountChoice { label: if default { tr("bench_agent_default_account") } else { id.clone() }, default, query: ("conta", id),
-                quota: text(item, "credential_id"), value: folder })
+                quota: text(item, "credencial"), value: folder })
         }).collect(),
         _ => Vec::new(),
     }
@@ -179,11 +179,13 @@ impl AgentsUi {
     }
 }
 
-/// O competidor que o servidor devolveu, montado do pedido: o cartão aparece sem esperar a lista ser relida.
-fn entry_from(body: &Value, id: String, name: String) -> CompetitorEntry {
+/// O competidor que o servidor devolveu, montado do pedido: o cartão aparece sem esperar a lista ser relida. Com o
+/// mesmo modelo, o motor de `old` segue, como no servidor.
+fn entry_from(body: &Value, old: Option<&CompetitorEntry>, id: String, name: String) -> CompetitorEntry {
     let text = |key: &str| body[key].as_str().map(str::to_owned);
-    CompetitorEntry { id, name, harness: text("harness").unwrap_or_default(), model: text("model").unwrap_or_default(), effort: text("effort"),
-        account: text("account"), ..Default::default() }
+    let (harness, model) = (text("harness").unwrap_or_default(), text("model").unwrap_or_default());
+    let engine = old.filter(|e| body["from"] == e.id.as_str() && e.harness == harness && e.model == model).and_then(|e| e.engine.clone());
+    CompetitorEntry { id, name, harness, model, effort: text("effort"), account: text("account"), engine, ..Default::default() }
 }
 
 fn group_title(text: String) -> Div { div().px(px(8.)).pt(px(8.)).pb(px(4.)).text_size(px(11.5)).text_color(theme::faint()).child(text) }
@@ -305,7 +307,7 @@ impl Hangar {
             if !agents.saving.finish(seq, made.as_ref().map(|_| ()).map_err(String::clone)) { return; }
             if let Ok((id, name)) = made {
                 let page = &mut this.settings_ui.bench.new_run;
-                page.learn(entry_from(&asked, id.clone(), name));
+                page.learn(entry_from(&asked, entry.as_ref(), id.clone(), name));
                 page.competitors_for = None;
                 let taken = page.current(this.settings_ui.bench.overview.ok()).is_some_and(|c| c.competitors.contains(&id));
                 if taken {
@@ -518,7 +520,7 @@ fn card_box() -> Div { div().flex_1().min_w(px(220.)).max_w(px(CARD_WIDTH)).flex
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountChoice, AgentsUi, Change, ModelChoice, accounts_from, effort_options, split_models};
+    use super::{AccountChoice, AgentsUi, Change, ModelChoice, accounts_from, effort_options, entry_from, split_models};
     use crate::api::bench::CompetitorEntry;
     use serde_json::json;
 
@@ -533,8 +535,9 @@ mod tests {
             quota: Some("claude:/h/.claude-b".into()) }]);
         let codex = accounts_from("codex", &json!([{"id": "outra", "name": "Outra", "is_default": false, "credential_id": "codex:/h/x"}]));
         assert_eq!((codex[0].value.as_str(), codex[0].query.0, codex[0].quota.as_deref()), ("outra", "codex_account", Some("codex:/h/x")));
-        let agy = accounts_from("antigravity", &json!({"accounts": [{"id": "default", "padrao": true, "pasta": "/h/.gemini"}, {"id": "extra", "pasta": "/h/.gemini-extra"}]}));
-        assert_eq!((agy[0].default, agy[1].default, agy[1].value.as_str()), (true, false, "/h/.gemini-extra"));
+        let agy = accounts_from("antigravity", &json!({"instalado": true, "contas": [{"id": "default", "padrao": true, "pasta": "/h/.gemini", "credencial": "antigravity:/h/.gemini"},
+            {"id": "extra", "padrao": false, "pasta": "/h/.gemini-extra", "credencial": "antigravity:/h/.gemini-extra"}]}));
+        assert_eq!((agy[0].default, agy[1].default, agy[1].value.as_str(), agy[1].quota.as_deref()), (true, false, "/h/.gemini-extra", Some("antigravity:/h/.gemini-extra")));
     }
 
     #[test]
@@ -564,5 +567,15 @@ mod tests {
         let new = agents.variant_body(None, &Change::Model("codex".into(), model("g", "GPT", &["high"])), Some("high")).unwrap();
         assert_eq!((&new["effort"], &new["model_label"]), (&json!("high"), &json!("GPT")), "o novo nasce pensando como os outros");
         assert!(agents.variant_body(None, &Change::Effort(None), None).is_none());
+    }
+
+    /// O motor segue na troca de esforço, como o servidor grava, e cai com outro modelo.
+    #[test]
+    fn the_new_card_keeps_the_engine_only_with_the_same_model() {
+        let agents = AgentsUi::default();
+        let old = CompetitorEntry { id: "c1".into(), harness: "claude".into(), model: "o6".into(), engine: Some("motor".into()), ..Default::default() };
+        let made = |change: Change| entry_from(&agents.variant_body(Some(&old), &change, None).unwrap(), Some(&old), "c2".into(), "C2".into()).engine;
+        assert_eq!(made(Change::Effort(Some("high".into()))).as_deref(), Some("motor"));
+        assert_eq!(made(Change::Model("claude".into(), model("s", "Sonnet 5.6", &["high"]))), None);
     }
 }

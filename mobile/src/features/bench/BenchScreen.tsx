@@ -190,7 +190,8 @@ function AgentTask({ server, agent, task, title }: { server: Server; agent: Benc
         <Text style={[styles.body, { color: c.text }]} numberOfLines={4}>{last.text}</Text>
       </View> : null}
     </View>
-    {task.session ? <MachineRow title={m.bench_mobile_open_chat()} accessibilityLabel={`${m.bench_mobile_open_chat()}: ${agent.name || agent.id}, ${title || task.case}`} action
+    {/* Servidor sem `bench_env` abriria a conversa com o envio ligado. */}
+    {task.session && row?.bench_env ? <MachineRow title={m.bench_mobile_open_chat()} accessibilityLabel={`${m.bench_mobile_open_chat()}: ${agent.name || agent.id}, ${title || task.case}`} action
       onPress={() => router.push(`/s/${encodeURIComponent(server.id)}/${encodeURIComponent(task.session!)}` as never)} /> : null}
   </>;
 }

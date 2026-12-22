@@ -105,7 +105,11 @@ pub(crate) struct RunState {
 /// `Ok(None)`: a rodada não tem o arquivo. Ilegível é erro: quem grava por cima do padrão apagaria o Parar e o
 /// `request_id` que estavam nele.
 pub(crate) fn load_state(root: &Path, run_id: &str) -> Result<Option<RunState>, String> {
-    let path = view::run_dir(root, run_id).join(STATE_FILE);
+    state_in(&view::run_dir(root, run_id))
+}
+
+pub(crate) fn state_in(run_dir: &Path) -> Result<Option<RunState>, String> {
+    let path = run_dir.join(STATE_FILE);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -121,8 +125,7 @@ pub(crate) fn read_state(root: &Path, run_id: &str) -> Option<RunState> {
 
 /// Quem saiu da comparação, para o placar e a CLI; sem o estado do servidor, ninguém.
 pub(crate) fn dropped_in(run_dir: &Path) -> Vec<String> {
-    let state = std::fs::read_to_string(run_dir.join(STATE_FILE)).ok().and_then(|text| serde_json::from_str::<RunState>(&text).ok());
-    state.map(|state| state.dropped).unwrap_or_default()
+    state_in(run_dir).ok().flatten().map(|state| state.dropped).unwrap_or_default()
 }
 
 fn write_state(root: &Path, run_id: &str, state: &RunState) -> Result<(), String> {
@@ -779,7 +782,7 @@ impl Service {
             match if drop_out { control.drop_out(competitor) } else { control.retry(competitor) } {
                 Lifted::Done => {
                     self.save_board(run_id, &control).map_err(ServiceError::Io)?;
-                    drop(gate);
+                    // Com a trava: o fim da rodada publica depois, e este retrato não passa por cima do dele.
                     self.publish(None).await;
                     return Ok(());
                 }
@@ -1011,8 +1014,8 @@ impl Service {
                     if let Err(error) = self.save_board(&run_id, &control) {
                         eprintln!("hangar-server bench: {run_id}: quem está pausado não gravou: {error}");
                     }
-                    drop(gate);
                     self.publish(None).await;
+                    drop(gate);
                 }
             }
         };

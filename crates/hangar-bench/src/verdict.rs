@@ -95,7 +95,7 @@ pub(crate) fn verdict(report: &Report, category: Option<&str>) -> Verdict {
     ranked.sort_by(|x, y| y.1.total_cmp(&x.1));
     let dropped = |id: &str| report.competitors.iter().any(|row| row.dropped && row.info.id == id);
     // Quem saiu fez poucos casos: só entra no par quando não sobram dois que ficaram.
-    if ranked.iter().filter(|(id, _)| !dropped(id)).count() >= 2 {
+    if report.competitors.iter().filter(|row| !row.dropped).count() >= 2 {
         ranked.retain(|(id, _)| !dropped(id));
     }
     let total = cases.len();
@@ -323,6 +323,11 @@ mod tests {
         board.cases[0].cells.insert("c".to_owned(), cell(Some(100.0), 1.0));
         let kept = verdict(&board, None);
         assert_eq!((kept.a.as_deref(), kept.b.as_deref(), kept.n_paired), (Some("a"), Some("b"), 2));
+        for case in &mut board.cases {
+            case.cells.insert("b".to_owned(), cell(None, 1.0));
+        }
+        let waiting = verdict(&board, None);
+        assert_eq!((waiting.kind, waiting.a.as_deref(), waiting.b), (Kind::None, Some("a"), None), "quem ficou ainda sem nota não traz de volta quem saiu");
         board.competitors.remove(1);
         let left = verdict(&board, None);
         assert_eq!((left.a.as_deref(), left.b.as_deref(), left.total_a), (Some("c"), Some("a"), 1), "sem outro par, quem saiu ainda aparece");

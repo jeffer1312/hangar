@@ -426,7 +426,7 @@ impl Hangar {
     /// Troca o servidor ativo sem diálogo, como o `selectServer` do web. A sessão aberta continua aberta, na máquina dela.
     pub(super) fn activate_server(&mut self, entry: ServerEntry, window: &mut Window, cx: &mut Context<Self>) {
         let target = norm(&entry.address);
-        self.ready_sessions = self.remote.get(&target).filter(|l| l.loaded).map(|l| l.sessions.clone());
+        self.ready_sessions = self.remote.get(&target).filter(|l| l.loaded).map(|l| self.settings_ui.bench.join_sessions(&target, l.sessions.clone()));
         let draft = self.selected.is_none().then(|| self.composer.read(cx).value().to_string()).filter(|d| !d.is_empty());
         self.address.update(cx, |input, cx| input.set_value(entry.address, window, cx));
         self.token.update(cx, |input, cx| input.set_value(entry.token, window, cx));

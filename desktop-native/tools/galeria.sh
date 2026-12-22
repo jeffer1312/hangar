@@ -698,6 +698,11 @@ run_bancada() {
     elif [[ -d "$REPO_ROOT/desktop-native/mocks/bancada" ]]; then
         mock_dir="$REPO_ROOT/desktop-native/mocks/bancada"
     fi
+    mkdir -p "$OUT_DIR"
+    if [[ -n $mock_dir && $(cd -- "$mock_dir" && pwd -P) == $(cd -- "$OUT_DIR" && pwd -P) ]]; then
+        echo "galeria: --mock e --out são a mesma pasta; a captura apagaria os prints de referência" >&2
+        return 2
+    fi
 
     local t0 t1
     t0=$(date +%s%3N)
@@ -710,8 +715,10 @@ run_bancada() {
         echo "galeria: capturando estado '$st'..."
         capture_app_state "$st" "XDG_CONFIG_HOME='$fixture_dir/$scenario/config' HANGAR_NATIVE_OPEN=settings:bench $app_env" "$settle"
         all_app+=("$OUT_DIR/$st.png")
-        if [[ -n $mock_dir && -f "$mock_dir/$st.png" ]]; then
-            cp "$mock_dir/$st.png" "$OUT_DIR/mock-$st.png"
+        local reference="$mock_dir/$st.png"
+        [[ -f $reference ]] || reference="$mock_dir/mock-$st.png"
+        if [[ -n $mock_dir && -f $reference ]]; then
+            cp "$reference" "$OUT_DIR/mock-$st.png"
             paired+=("$OUT_DIR/mock-$st.png" "$OUT_DIR/$st.png")
         elif [[ -n $mock_dir ]]; then
             echo "galeria: sem mock para '$st' em $mock_dir; fica só na folha do app" >&2

@@ -141,6 +141,12 @@ impl PageUi {
         (rest, changed)
     }
 
+    /// A lista guardada sem as da bancada, de volta com elas: quem a recebe separa de novo.
+    pub(in crate::app) fn join_sessions(&self, server: &str, mut sessions: Vec<SessionInfo>) -> Vec<SessionInfo> {
+        sessions.extend(self.sessions.get(server).into_iter().flatten().cloned());
+        sessions
+    }
+
     pub(super) fn session(&self, server: &str, name: &str) -> Option<&SessionInfo> { self.sessions.get(server)?.iter().find(|s| s.name == name) }
 
     /// Outro servidor na tela: o que era do anterior sai antes de chegar o dele.
@@ -619,6 +625,8 @@ mod tests {
         assert_eq!((rest.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), changed), (vec!["minha"], true));
         assert!(page.session("pc", "bench-1").is_some() && page.session("outro", "bench-1").is_none());
         assert!(!page.split_sessions("pc", vec![session("bench-1", Some("user"))]).1, "igual não muda");
+        let whole = page.join_sessions("pc", vec![session("minha", None)]);
+        assert!(!page.split_sessions("pc", whole).1, "a troca de servidor não perde as da bancada");
         assert!(page.split_sessions("pc", Vec::new()).1 && page.session("pc", "bench-1").is_none(), "fechada, sai");
     }
 

@@ -277,7 +277,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/bench/cases/check": None,
             "/api/claude-configs": [{"path": p, "label": n, "active": p == WORK} for p, n in ACCOUNTS.items()],
             "/api/codex-contas": [{"id": "default", "name": "padrão", "is_default": True, "credential_id": "codex:exemplo"}],
-            "/api/antigravity-contas": {"instalado": True, "contas": [], "accounts": [{"id": "padrao", "pasta": "/exemplo/antigravity", "padrao": True}]},
+            "/api/antigravity-contas": {"instalado": True, "contas": [{"id": "default", "pasta": "/exemplo/antigravity", "padrao": True, "credencial": "antigravity:/exemplo/antigravity"}]},
             "/api/cotas": [{"id": f"claude:{p}", "estado": "lida", "janelas": [{"rotulo": "7d", "pct": pct, "reset_ts": NOW + 3 * 86400}]}
                            for p, pct in ((WORK, 31.0), (HOME, 12.0))] + [{"id": "codex:exemplo", "estado": "lida", "janelas": [{"rotulo": "7d", "pct": 100.0, "reset_ts": NOW + 86400}]}],
         }

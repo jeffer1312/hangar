@@ -10,7 +10,7 @@ export type BenchVerdictKind = 'tie' | 'exact' | 'win' | 'none';
 export type BenchExecState = 'queue' | 'running' | 'done' | 'failed' | 'unknown';
 
 /** `harness`, `effort` e `mean_pct` faltam em rodada ou servidor antigo. */
-export interface BenchCompetitor { id: string; name: string; harness: string | null; effort: string | null; mean_pct: number | null }
+export interface BenchCompetitor { id: string; name: string; harness: string | null; effort: string | null; mean_pct?: number | null }
 /** `session`: a conversa aberta agora para a tarefa. */
 export interface BenchRunning { exec_id: string; case: string; competitor: string; since_ts: number | null; session: string | null }
 /** Agente que não conseguiu iniciar: as tarefas dele esperam o dono decidir e não viram nota zero. */
@@ -87,7 +87,7 @@ function summary(o: Obj): BenchRunSummary {
     state: oneOf(o.state, RUN_STATES, 'unknown'), total: count(o.total), done: count(o.done), failed: count(o.failed),
     running: list(o.running, (r) => ({ exec_id: str(r.exec_id), case: str(r.case), competitor: str(r.competitor), since_ts: num(r.since_ts), session: str(r.session) || null })),
     cost_usd: num(o.cost_usd) ?? 0, estimate_usd: num(o.estimate_usd),
-    competitors: list(o.competitors, (c) => ({ id: str(c.id), name: str(c.name), harness: str(c.harness) || null, effort: str(c.effort) || null, mean_pct: num(c.mean_pct) })),
+    competitors: list(o.competitors, (c) => ({ id: str(c.id), name: str(c.name), harness: str(c.harness) || null, effort: str(c.effort) || null, ...('mean_pct' in c ? { mean_pct: num(c.mean_pct) } : {}) })),
     cases: count(o.cases), env: str(o.env), error: textOrJson(o.error),
     paused: list(o.paused, (p) => ({ competitor: str(p.competitor), reason: str(p.reason), since_ts: num(p.since_ts) })).filter((p) => p.competitor),
     dropped: strs(o.dropped), capped: o.capped === true,
@@ -224,12 +224,12 @@ export const benchReady = (done: number, total: number) => {
   const params = { feitas: String(done), total: String(total) };
   return done === 1 ? m.bench_mobile_ready_one(params) : m.bench_mobile_ready_many(params);
 };
-const EFFORTS: Record<string, () => string> = {
+const EFFORTS = new Map<string, () => string>(Object.entries({
   low: m.reasoning_level_low, medium: m.reasoning_level_medium, high: m.reasoning_level_high,
   xhigh: m.reasoning_level_xhigh, max: m.reasoning_level_max, ultra: m.reasoning_level_ultra,
-};
+}));
 /** "esforço alto"; nível desconhecido sai como veio. */
-export const benchEffort = (level: string | null) => (level ? m.bench_mobile_effort({ nivel: EFFORTS[level]?.().toLowerCase() ?? level }) : '');
+export const benchEffort = (level: string | null) => (level ? m.bench_mobile_effort({ nivel: EFFORTS.get(level)?.().toLowerCase() ?? level }) : '');
 
 /** "hoje às 17:42" ou "16/12 21:44". */
 export function benchWhen(ts: number, now = new Date()): string {
@@ -289,6 +289,7 @@ export function benchRunLine(run: BenchRunSummary): { title: string; detail: str
   if (run.state === 'stopped') return { title: m.bench_mobile_stopped(), detail: benchReady(run.done, run.total) };
   if (run.competitors.length === 1) {
     const mean = run.competitors[0].mean_pct;
+    if (mean === undefined) return null;
     return { title: mean === null ? m.bench_mobile_no_grade() : benchPct(mean), detail: m.bench_mobile_alone() };
   }
   const v = run.verdict;

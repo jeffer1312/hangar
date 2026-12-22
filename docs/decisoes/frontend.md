@@ -28,7 +28,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   e com ela a peça da dica; a novidade com `requer: bancada` sai das listas do servidor. Aberta por link, a página
   abre, no estado vazio. [Motivo](#recurso-de-uso-específico-aparece-só-para-quem-usa-20122026).
 - **Sessão que a bancada abriu não entra em lista de sessões: ela aparece na página da bancada, ao lado da comparação, só
-  para leitura.** O servidor marca a linha com `bench_env` e cada cliente a separa ao receber a lista. Na tela, a
+  para leitura.** O servidor marca a linha com `bench_env`, e o nativo e o celular a separam ao receber a lista; a web, que
+  não tem a página da bancada, continua a mostrá-la, senão a sessão ficaria sem lugar onde ser vista. Na tela, a
   bancada fala em agente, tarefa, conjunto de tarefas e comparação, nunca em harness, caso, suíte ou rodada.
   [Motivo](#sessão-da-bancada-fica-na-página-da-bancada-21122026).
 - **Configurações: começou, continua; saiu e voltou, a tela mostra como está ou como terminou.** Ação em voo,

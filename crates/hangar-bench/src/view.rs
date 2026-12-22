@@ -252,7 +252,10 @@ pub(crate) fn load(root: &Path, run_id: &str, saved: Option<&RunState>, live: Li
     let events = read_exec_events(&dir.join("events.jsonl"));
     let recorded = |id: &str| records.contains_key(id) || events.get(id).is_some_and(|e| e.recorded);
     let dropped = saved.map(|saved| saved.dropped.clone()).unwrap_or_default();
-    let planned: Vec<Planned> = planned(&run).into_iter().filter(|exec| recorded(&exec.id) || !dropped.contains(&exec.competitor)).collect();
+    // Quem saiu com uma execução ainda aberta segue na tela até ela fechar.
+    let alive = saved.is_some_and(|saved| saved.state.is_active() && (live.running_here || !live.booted));
+    let open_now = |id: &str| alive && events.get(id).is_some_and(|e| e.since_ts.is_some());
+    let planned: Vec<Planned> = planned(&run).into_iter().filter(|exec| recorded(&exec.id) || !dropped.contains(&exec.competitor) || open_now(&exec.id)).collect();
     let done = planned.iter().filter(|exec| recorded(&exec.id)).count();
     let all_recorded = done == planned.len();
     let (state, error) = match saved {

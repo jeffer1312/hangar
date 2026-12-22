@@ -89,7 +89,7 @@ pub(crate) async fn task_card(st: &Arc<AppState>, a: TaskArgs) -> Result<CardBod
                 None if !identity::exists(&Local { home: &home(st), mux: &st.list.env().mux }, &target).await => {
                     return Err(format!("assistant_invalid_send_to: a sessão '{target}' não está viva nesta máquina (sessions)"));
                 }
-                None => {}
+                None => refuse_bench(st, &target).await?,
             }
             Some(target)
         }
@@ -125,14 +125,28 @@ fn agent_of(provider: Option<String>) -> Result<AgentProvider, String> {
 async fn peer_session_alive(st: &Arc<AppState>, peer: &str, name: &str) -> Result<(), String> {
     const WAIT: std::time::Duration = std::time::Duration::from_millis(2500);
     match tokio::time::timeout(WAIT, st.peers.call(peer, reqwest::Method::GET, "/api/sessions", None)).await {
-        Ok(Ok(Some(Value::Array(rows)))) if rows.iter().any(|row| row["name"].as_str() == Some(name)) => Ok(()),
-        Ok(Ok(Some(Value::Array(_)))) => {
-            Err(format!("assistant_invalid_send_to: a sessão '{peer}::{name}' não está viva em {peer} (sessions)"))
-        }
+        Ok(Ok(Some(Value::Array(rows)))) => match rows.iter().find(|row| row["name"].as_str() == Some(name)) {
+            Some(row) if row["bench_env"].is_string() => Err(bench_refusal(&format!("{peer}::{name}"))),
+            Some(_) => Ok(()),
+            None => Err(format!("assistant_invalid_send_to: a sessão '{peer}::{name}' não está viva em {peer} (sessions)")),
+        },
         Ok(Ok(_)) => Err(format!("assistant_unavailable: {peer} respondeu sem a lista de sessões; abra uma sessão nova")),
         Ok(Err(error)) => Err(format!("assistant_unavailable: {peer} não respondeu ({}); abra uma sessão nova", error.text(peer))),
         Err(_) => Err(format!("assistant_unavailable: {peer} não respondeu em {} ms; abra uma sessão nova", WAIT.as_millis())),
     }
+}
+
+fn bench_refusal(target: &str) -> String {
+    format!("assistant_invalid_send_to: a sessão '{target}' é da bancada e só se acompanha; escolha outra")
+}
+
+/// Um recado no meio mudaria o que a bancada mede. A lista que não abre não barra: quem confere a entrega é a tool `send`.
+pub(crate) async fn refuse_bench(st: &Arc<AppState>, target: &str) -> Result<(), String> {
+    let bench = match target.split_once("::") {
+        Some((peer, name)) => matches!(super::followup::remote_rows(st, peer).await, Ok(rows) if rows.iter().any(|row| row.name == name && row.bench_env.is_some())),
+        None => matches!(st.list.find_row(target).await, Ok(Some(row)) if row.bench_env.is_some()),
+    };
+    if bench { Err(bench_refusal(target)) } else { Ok(()) }
 }
 
 /// A sessão que recebe o Mandar, `nome` desta máquina ou `servidor::nome` com o id do peer. Não confere se ela está

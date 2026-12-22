@@ -270,8 +270,8 @@ fn free_name(base: &str, effort: Option<&str>, account: Option<&str>, taken: imp
     (2_u32..).map(|n| format!("{name} {n}")).find(|numbered| !taken(numbered)).unwrap_or(name)
 }
 
-fn free_id(name: &str, taken: impl Fn(&str) -> bool) -> String {
-    let base = id_from_name(name);
+fn free_id(text: &str, taken: impl Fn(&str) -> bool) -> String {
+    let base = id_from_name(text);
     if !taken(&base) {
         return base;
     }
@@ -309,8 +309,10 @@ pub(crate) fn variant(root: &Path, file: &Path, draft: &[String], request: &Vari
     let name = free_name(&format!("{} · {model_label}", harness_label(harness)), effort.as_deref(), account_label.as_deref(), |name| {
         kept.iter().any(|c| c.name.trim() == name)
     });
+    // Com a configuração inteira, e não só o nome: outro aparelho que recriasse o nome livre daria o mesmo id a outra conta.
+    let whole: Vec<&str> = [Some(harness_label(harness)), Some(model.as_str()), effort.as_deref(), account_label.as_deref(), engine.as_deref()].into_iter().flatten().collect();
     // O id de quem já rodou e saiu do arquivo à mão juntaria os dois históricos.
-    let id = free_id(&name, |id| ran.contains(id) || kept.iter().any(|c| session_safe(&c.id) == session_safe(id)));
+    let id = free_id(&whole.join(" "), |id| ran.contains(id) || kept.iter().any(|c| session_safe(&c.id) == session_safe(id)));
     let mut entry = toml::Table::new();
     let fields = [
         ("id", Some(id.clone())),

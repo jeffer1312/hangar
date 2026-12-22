@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { overwriteGetLocale } from './paraglide/runtime';
 import * as m from './paraglide/messages';
 import {
-  benchCaseGroups, benchCompetitorCards, benchElapsed, benchLiveText, benchPoints, benchRunActive, benchRunLine, benchTimeLeft, benchUsd, benchVerdictText, benchWhen,
+  benchCaseGroups, benchCompetitorCards, benchEffort, benchElapsed, benchLiveText, benchPoints, benchRunActive, benchRunLine, benchTimeLeft, benchUsd, benchVerdictText, benchWhen,
   parseBenchCaseDetail, parseBenchEvent, parseBenchOverview, parseBenchRunDetail, parseBenchSuiteCases, type BenchVerdict,
 } from './bench';
 
@@ -28,7 +28,7 @@ describe('leitura tolerante', () => {
     });
     expect(overview.active).toMatchObject({ run_id: 'r2', state: 'running', total: 4, done: 0, cases: 2, cost_usd: 1.5, estimate_usd: null, error: '{"code":"boom"}' });
     expect(overview.active!.running).toHaveLength(1);
-    expect(overview.active!.competitors).toEqual([{ id: 'a', name: 'Alfa', harness: null, effort: null, mean_pct: null }]);
+    expect(overview.active!.competitors).toEqual([{ id: 'a', name: 'Alfa', harness: null, effort: null }]);
     // Servidor de antes do pausado: nada pausado nem fora, e sem dizer o veredito no resumo.
     expect([overview.active!.paused, overview.active!.dropped, overview.active!.verdict]).toEqual([[], [], undefined]);
     expect(overview.runs.map((r) => [r.run_id, r.state])).toEqual([['r1', 'unknown']]);
@@ -139,6 +139,14 @@ describe('frase do veredito', () => {
     expect(benchRunLine(run({}))).toBeNull();
     expect(benchRunLine(run({ state: 'stopped', done: 1 }))).toEqual({ title: m.bench_mobile_stopped(), detail: m.bench_mobile_ready_one({ feitas: '1', total: '4' }) });
     expect(benchRunLine(run({ competitors: [{ id: 'a', name: 'Alfa', mean_pct: 70 }] }))).toEqual({ title: '70%', detail: m.bench_mobile_alone() });
+    expect(benchRunLine(run({ competitors: [{ id: 'a', name: 'Alfa', mean_pct: null }] }))?.title).toBe(m.bench_mobile_no_grade());
+    // Sem a nota no resumo (servidor antigo) não é o mesmo que sem nota.
+    expect(benchRunLine(run({ competitors: [{ id: 'a', name: 'Alfa' }] }))).toBeNull();
+  });
+
+  it('o esforço desconhecido sai como veio, mesmo com nome de propriedade de objeto', () => {
+    expect(benchEffort('high')).toBe(m.bench_mobile_effort({ nivel: m.reasoning_level_high().toLowerCase() }));
+    expect(benchEffort('constructor')).toBe(m.bench_mobile_effort({ nivel: 'constructor' }));
   });
 
   it('a comparação de hoje sai pela hora e a de outro dia leva a data', () => {
