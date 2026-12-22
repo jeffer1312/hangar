@@ -59,16 +59,20 @@ pub enum Tick {
 
 /// O que segura a atualização, do mais forte ao mais fraco.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Busy { Uncertain, Working, Queue }
+pub enum Busy { Night, Uncertain, Working, Queue }
 
 impl Busy {
     pub(crate) fn why(self) -> &'static str {
-        match self { Busy::Uncertain => "entrega incerta", Busy::Working => "sessao trabalhando", Busy::Queue => "fila com mensagem esperando" }
+        match self { Busy::Night => "modo noite ligado", Busy::Uncertain => "entrega incerta", Busy::Working => "sessao trabalhando", Busy::Queue => "fila com mensagem esperando" }
     }
 }
 
 /// O que segura a atualização nesta máquina; fila ilegível segura como fila esperando.
 pub async fn busy_now(list: &crate::list::bridge::ListBridge, state: &crate::state::live::StateEnv) -> Result<Option<Busy>, String> {
+    if let Some(home) = list.env().dirs.as_ref().map(|dirs| dirs.home.clone())
+        && tokio::task::spawn_blocking(move || crate::night::active(&home, crate::state::monitor::wall_now())).await.unwrap_or(true) {
+        return Ok(Some(Busy::Night));
+    }
     let produced = list.snapshot().await.map_err(|e| e.code.to_owned())?;
     let working = produced.rows.iter().any(|row| row.state == "working");
     let Some(registry) = state.runtime.get() else { return Ok(working.then_some(Busy::Working)) };
@@ -131,8 +135,9 @@ pub async fn tick_held(machine: &impl Machine, now: Time, since: Option<Time>, u
 }
 
 async fn tick_inner(machine: &impl Machine, now: Time, since: Option<Time>, uncertain: &mut Option<Time>) -> Tick {
-    // Segura enquanto o motivo não completou 24 h; a entrega incerta conta da primeira vez que apareceu.
-    let holds = |busy: Busy, uncertain: Option<Time>| (if busy == Busy::Uncertain { uncertain } else { since }).is_none_or(|start| now - start < DEFER_CEILING);
+    // Segura enquanto o motivo não completou 24 h; a entrega incerta conta da primeira vez que apareceu. O modo noite tem hora
+    // para acabar e segura até lá.
+    let holds = |busy: Busy, uncertain: Option<Time>| busy == Busy::Night || (if busy == Busy::Uncertain { uncertain } else { since }).is_none_or(|start| now - start < DEFER_CEILING);
     let skip = |why: &str| Tick::Skipped(why.to_owned());
     // O portão que segurou antes do índice vai à telemetria: sem ele, máquina parada numa versão não diz por quê.
     let gate = |code: &'static str, why: &str| { crate::telemetry_hooks::update_check("skipped", Some(code)); skip(why) };
@@ -154,7 +159,7 @@ async fn tick_inner(machine: &impl Machine, now: Time, since: Option<Time>, unce
     // Já adiada, a máquina ainda ocupada responde sem ir ao índice a cada `RECHECK`.
     let early = if since.is_some() { Some(machine.busy().await) } else { None };
     // Lida sem incerta, a de antes acabou: uma nova que apareça durante o índice conta do zero.
-    if let Some(Ok(busy)) = &early && *busy != Some(Busy::Uncertain) { *uncertain = None; }
+    if let Some(Ok(busy)) = &early && !matches!(busy, Some(Busy::Uncertain | Busy::Night)) { *uncertain = None; }
     if let Some(Ok(Some(busy))) = &early && holds(*busy, *uncertain) {
         return Tick::Deferred(busy.why().to_owned());
     }

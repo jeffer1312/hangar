@@ -6,9 +6,6 @@ use std::time::Duration;
 
 use crate::routes::AppState;
 
-/// Quanto a retomada espera o restauro das sessões antes de seguir sem ele.
-const RESTORATION_DEADLINE: Duration = Duration::from_secs(300);
-
 /// De quanto em quanto o servidor relê se a bancada tem uso: a rodada pelo terminal e o `competitors.toml` escrito à
 /// mão não passam por ele, e o app esconde a página até saber.
 const AVAILABLE_EVERY: Duration = Duration::from_secs(30);
@@ -47,11 +44,7 @@ pub(crate) fn spawn(state: Arc<AppState>, restoration: crate::startup::Readiness
     let mut feed = state.bench.subscribe();
     let mut told = feed.borrow_and_update().finished.clone();
     tokio::spawn(async move {
-        let ready = async {
-            state.startup.wait().await;
-            restoration.wait().await;
-        };
-        if tokio::time::timeout(RESTORATION_DEADLINE, ready).await.is_err() {
+        if !crate::startup::restored(&state, &restoration).await {
             tracing::warn!(code = "bench_restoration_timeout", "restauro das sessões sem fim; a bancada retoma sem ele");
         }
         state.bench.boot().await;

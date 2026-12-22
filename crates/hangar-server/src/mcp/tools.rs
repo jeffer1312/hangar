@@ -971,6 +971,14 @@ impl Tools {
             return CallToolResult::error(vec![ContentBlock::text(format!(
                 "erro_fora_do_convidado: {name} é só do dono; a sessão de convidado não o usa"))]);
         }
+        if guest.is_none() && let Some(what) = crate::night::owner_only_tool(name, &raw) {
+            let refusal = match self.resolve(headers).await {
+                Ok((caller, origin)) if origin.is_session() => crate::night::refuse(&self.st, &caller, what, name.to_owned()).await,
+                Ok(_) => None,
+                Err(_) => crate::night::refuse_unidentified(&self.st, name).await,
+            };
+            if let Some(refusal) = refusal { return CallToolResult::error(vec![ContentBlock::text(refusal)]); }
+        }
         let outcome = GUEST.scope(guest, async move { match name {
             "who_am_i" => self.who_am_i(headers).await,
             "sessions" => match args(name, raw) { Ok(a) => self.sessions(headers, a).await, Err(e) => Err(e) },

@@ -7,6 +7,6 @@ pub mod memory;
 pub mod project;
 pub mod render;
 pub mod run;
-pub mod secrets;
+pub use hangar_core::secrets;
 pub mod state;
 pub mod steps;

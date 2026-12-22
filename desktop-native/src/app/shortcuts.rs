@@ -154,16 +154,9 @@ fn clip(text: &str, max: usize) -> Option<String> {
 
 /// `formId` do web para um atalho novo: "a-<tempo base 36>-<4 aleatórios>".
 fn new_id() -> String {
+    use crate::night::base36;
     use std::hash::{BuildHasher, Hasher};
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let base36 = |mut n: u128| {
-        let mut s = String::new();
-        loop {
-            s.insert(0, char::from_digit((n % 36) as u32, 36).unwrap_or('0'));
-            n /= 36;
-            if n == 0 { break s; }
-        }
-    };
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u128(nanos);
     format!("a-{}-{}", base36(nanos / 1_000_000), base36(u128::from(hasher.finish()) % 1_679_616))

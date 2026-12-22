@@ -27,6 +27,10 @@ pub fn set_software_gpu(software: bool) { SOFTWARE_GPU.set(software); }
 
 /// Animação pode andar: sem movimento reduzido, com a janela em foco e com desenho por GPU.
 pub fn motion_allowed(cx: &App) -> bool { !cx.reduce_motion() && WINDOW_ACTIVE.get() && !SOFTWARE_GPU.get() }
+
+/// Números com dígitos da mesma largura: o valor que muda não empurra o vizinho.
+pub(crate) fn tabular() -> FontFeatures { FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])) }
+
 /// Resposta que chega antes disso não mostra esqueleto: o espaço fica vazio e a lista entra direto.
 const SKELETON_DELAY: Duration = Duration::from_millis(150);
 
@@ -954,9 +958,14 @@ pub fn glass_panel(panel: impl IntoElement, radius: Pixels) -> AnyElement {
 
 /// Superfície dos popovers do compositor: mesma borda de vidro e sombra `--elev-2` do web.
 pub fn popover(content: AnyElement, narrow: bool) -> AnyElement {
-    let surface = div().when(narrow, |el| el.w(px(380.))).rounded(px(12.)).border_1().border_color(theme::glass_border())
-        .bg(theme::popup_fill(theme::raised())).shadow(theme::popover_shadow()).child(content);
-    if appearance::get().surface_material == SurfaceMaterial::Glass { Glass::new(surface, px(12.)).into_any_element() }
+    popover_rounded(div().when(narrow, |el| el.w(px(380.))).child(content), 12.)
+}
+
+/// A mesma superfície com outro raio: o do modo noite acompanha o mostrador redondo.
+pub fn popover_rounded(content: Div, radius: f32) -> AnyElement {
+    let surface = content.rounded(px(radius)).border_1().border_color(theme::glass_border())
+        .bg(theme::popup_fill(theme::raised())).shadow(theme::popover_shadow());
+    if appearance::get().surface_material == SurfaceMaterial::Glass { Glass::new(surface, px(radius)).into_any_element() }
     else { surface.into_any_element() }
 }
 

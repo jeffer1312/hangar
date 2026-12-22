@@ -215,6 +215,10 @@ desktop app), `frontend/` (Svelte PWA), `mobile/` (Expo app, in development), `p
 `items` com referências de artefatos Claude (`id`, `url`, `title` e `version` opcional).
 A consulta é passiva e não publica conteúdo.
 
+**Modo noite (Rust, somente o dono):** `GET /api/night` traz o estado, as sessões e o prazo das perguntas abertas;
+`POST /api/night` liga ou atualiza (hora de fim, sessões de fora, quem pode mesclar) e `POST /api/night/stop` desliga.
+`GET /api/night/reports` lista os relatórios e `POST /api/night/reports` marca visto, autoriza um item ou troca uma escolha.
+
 **Tarefas por horário (Rust, somente o dono):** `GET /api/scheduled-tasks` lista as tarefas e o
 fuso do servidor; `POST` cria (o `request_id` opcional faz a repetição devolver a mesma tarefa)
 e `PUT /api/scheduled-tasks/{id}` edita com revisão. A mesma tarefa

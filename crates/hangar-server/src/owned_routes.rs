@@ -83,7 +83,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if *method == Method::GET {
         if matches!(path, "/api/sessions" | "/api/sessions/events" | "/api/sessions/creation-progress" | "/api/costs" | "/api/costs/week" | "/api/costs/week/local" | "/api/cotacao" | "/api/uso" | "/api/status" | "/api/status/events" | "/api/presence" | "/api/update/notes" | "/api/update/arrived" | "/api/news" | "/api/manual"
             | "/api/voice" | "/api/voice/settings" | "/api/voice/memory" | "/api/jev/aux/cliproxy" | "/api/jev/aux/uso" | "/api/jev/delivery" | "/api/client-api"
-            | "/api/search" | "/api/search/context" | "/api/port-tunnel" | "/api/browser-host") {
+            | "/api/search" | "/api/search/context" | "/api/port-tunnel" | "/api/browser-host" | "/api/night" | "/api/night/reports") {
             return true;
         }
         if path.strip_prefix("/api/status/peer/").is_some_and(|id| !id.is_empty() && !id.contains('/')) { return true; }
@@ -107,7 +107,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     }
     // Interface dos mods: o Rust atende as sessões dele e repassa as outras.
     if *method == Method::POST {
-        if matches!(path, "/api/sessions" | "/api/claude/defaults" | "/api/presence" | "/api/presence/heartbeat" | "/api/presence/app" | "/api/presence/viewing" | "/api/jev/aux/models" | "/api/jev/aux/proxy/chat/completions" | "/api/mermaid") {
+        if matches!(path, "/api/sessions" | "/api/claude/defaults" | "/api/presence" | "/api/presence/heartbeat" | "/api/presence/app" | "/api/presence/viewing" | "/api/jev/aux/models" | "/api/jev/aux/proxy/chat/completions" | "/api/mermaid" | "/api/night" | "/api/night/stop" | "/api/night/reports") {
             return true;
         }
         let tail = path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).map(|(_, t)| t);

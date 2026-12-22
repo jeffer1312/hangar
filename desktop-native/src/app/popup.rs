@@ -226,7 +226,7 @@ impl<T: Clone> Presence<T> {
 
 /// Painel do compositor e a cópia do que ele mostra.
 #[derive(Clone)]
-enum Floating { Controls(super::controls::Open), Commands, Recent(Recent), NewChat(super::create::Menu), Usage, Context, Hangar, Health, Voice, Machines, Artifacts, WorktreeCleanup,
+enum Floating { Controls(super::controls::Open), Commands, Recent(Recent), NewChat(super::create::Menu), Usage, Context, Hangar, Health, Voice, Machines, Artifacts, WorktreeCleanup, Night,
     /// O menu de uma parte da frase do cartão de sugestão do Assistente.
     Suggestion,
     /// Mini-cartão Peek aberto ao clicar numa pílula de menção de sessão na conversa.
@@ -246,8 +246,10 @@ impl Hangar {
         if self.hangar_open { return Some(Floating::Hangar); }
         // O popover de saúde também: o ícone mora na barra de sessões ou, com abas, na barra do topo.
         if self.health_open { return Some(Floating::Health); }
-        if self.machines_tray.open && appearance::get().navigation.tabs() && !page && self.costs.view.is_none()
-            && self.worktrees.view.is_none() && self.reviews.view.is_none() && !self.main_expanded() { return Some(Floating::Machines); }
+        // O modo noite também: a lua mora na barra do topo.
+        if self.night.open { return Some(Floating::Night); }
+        if self.machines_tray.open && appearance::get().navigation.tabs() && !page && !self.work_page_open()
+            && !self.main_expanded() { return Some(Floating::Machines); }
         // O painel da voz também: a pílula mora na barra do topo. Sem a pílula, não há onde prendê-lo.
         if self.voice.open && (self.voice.enabled || self.voice.call.is_some()) { return Some(Floating::Voice); }
         if let Some(menu) = self.new_chat_folders.get().filter(|_| !page && self.selected.is_none() && self.api.is_some()) {
@@ -278,8 +280,9 @@ impl Hangar {
         let picker = self.pair_access.close();
         let open = folders || suggestion || mention_peek || self.controls_open() || self.command_panel || self.recent.is_some() || self.accounts.card || self.context_card
             || self.hangar_open || self.health_open || self.voice.open || self.machines_tray.open || self.artifacts.open || self.worktrees.cleanup_open
-            || picker;
+            || picker || self.night.open;
         self.worktrees.cleanup_open = false;
+        (self.night.open, self.night.dragging) = (false, false);
         self.close_controls();
         self.hangar_open = false;
         self.health_open = false;
@@ -311,8 +314,9 @@ impl Hangar {
         let mut placement = Placement::Bottom;
         // O de saúde ganha a largura do trilho das máquinas quando há mais de uma.
         let health_wide = matches!(shown, Floating::Health) && self.health_wide();
-        // O menu da frase do Assistente e o Peek de menção têm a largura própria.
-        let own_width = matches!(shown, Floating::Suggestion | Floating::MentionPeek(_));
+        // O menu da frase do Assistente, o Peek de menção e o modo noite têm a largura própria.
+        let night = matches!(shown, Floating::Night);
+        let own_width = night || matches!(shown, Floating::Suggestion | Floating::MentionPeek(_));
         let viewport = window.viewport_size().height;
         let (anchor, align, narrow, content) = match shown {
             Floating::WorktreeCleanup => ("topbar-worktree-cleanup".to_owned(), Align::End, true, self.render_worktree_cleanup_panel(cx)),
@@ -331,6 +335,7 @@ impl Hangar {
                 if appearance::get().navigation == appearance::Navigation::BottomTabs { placement = Placement::Top; }
                 ("machines-tray-toggle".to_owned(), Align::Start, true, Some(self.render_machines_tray(window, cx)))
             }
+            Floating::Night => (crate::tour::anchors::TOPBAR_NIGHT.to_owned(), Align::End, false, Some(self.render_night_popover(window, cx))),
             Floating::Voice => ("topbar-voice".to_owned(), Align::End, true, Some(self.render_voice_panel(window, cx))),
             Floating::Suggestion => {
                 let anchor = self.assistant.suggest.menu.as_ref().map(|m| m.anchor.clone())?;
@@ -351,14 +356,14 @@ impl Hangar {
             Floating::NewChat(menu) => {
                 let (up, room) = vertical_room(anchor_bounds(menu.anchor()), viewport, menu.above());
                 if up { placement = Placement::Top; }
-                (menu.anchor().to_owned(), if menu.above() { Align::End } else { Align::Start }, true,
+                (menu.anchor().to_owned(), if menu.above() && !self.central_enabled() { Align::End } else { Align::Start }, true,
                     self.new_chat.clone().map(|view| view.update(cx, |view, cx| view.render_menu(menu, room, cx))))
             }
         };
         let trigger = anchor_bounds(&anchor)?;
         // O seletor de modelos tem trilho, lista e coluna de raciocínio lado a lado: mais largo que os outros.
         let picker = anchor == "ctl-model" || anchor == "new-chat-model";
-        let surface = chrome::popover(content?, narrow && !card && !picker && !health_wide && anchor != "machines-tray-toggle");
+        let surface = if night { chrome::popover_rounded(div().child(content?), 20.) } else { chrome::popover(content?, narrow && !card && !picker && !health_wide && anchor != "machines-tray-toggle") };
         // O de contas acomoda o selo do harness, o email inteiro e a barra com reset curto na mesma linha.
         let surface = if own_width { surface }
             else if card { div().w(px(540.)).max_w(window.viewport_size().width - px(16.)).child(surface).into_any_element() }

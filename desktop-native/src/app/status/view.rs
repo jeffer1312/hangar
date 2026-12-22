@@ -10,7 +10,7 @@ use super::model::{
     AttentionItem, BANDS, Band, Block, CpuLive, Chip, ChipIcon, Days, HangarParts, Health, Host, Machines, Memory, Outside, PcNow, Seg,
     SessionRow, SessionTable, SessionsKind, Slow, StateLook, TileIcon, Tone, band_name, fill, pct_text,
 };
-use super::super::chrome::Skeleton;
+use super::super::chrome::{Skeleton, tabular};
 use super::super::settings::{PageHeader, SettingsPage};
 use crate::i18n::tr_shared;
 
@@ -108,9 +108,6 @@ fn chip_row(chips: &[Chip]) -> Div {
 
 /// Cor de cada faixa, a mesma do ícone e do mock.
 fn band_color(band: Band) -> Hsla { super::pulse_view::band_colors()[band as usize] }
-
-/// Números com dígitos da mesma largura: o valor que muda não empurra o vizinho.
-fn tabular() -> FontFeatures { FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])) }
 
 fn pill(text: String) -> Div {
     div().flex_shrink_0().px(px(7.)).py(px(2.)).rounded_full().bg(theme::text().opacity(0.07)).text_size(px(10.5)).text_color(theme::muted())

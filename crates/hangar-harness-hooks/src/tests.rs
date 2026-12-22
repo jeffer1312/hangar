@@ -295,7 +295,7 @@ fn selected_hooks_repair_existing_guards_and_remove_retired_entries_on_both_plat
         );
         assert_eq!(
             data["hooks"]["PreToolUse"][1]["matcher"],
-            "Bash|PowerShell|Read|Grep"
+            crate::GUARD_MATCHER
         );
         assert_eq!(
             commands(&data, "SessionStart"),
