@@ -70,6 +70,47 @@ export function weekPace(account: CostsWeekAccount, now: number): WeekPace {
   return { rate, full: null, final: Math.round(account.pct + rate * Math.max(0, account.reset_ts - read) / DAY) };
 }
 
+/** Queda maior que esta entre duas leituras é a cota zerada no meio da semana (um reset dado), não oscilação da leitura. */
+const RESET_DROP = 3;
+/** Só volta para perto de zero quem foi zerado; queda que para acima disto é o provedor corrigindo o número, sem gasto novo. */
+const AFTER_RESET = 10;
+/** Entre leituras mais longe que isto (máquina desligada) não dá para dizer a % de um instante. */
+const GAP = 12 * 3600;
+/** Leitura mais velha que isto não vale pelo resto do dia. */
+const STALE = 2 * 3600;
+/** O relatório de custos agrupa os dias em UTC-3, em qualquer aparelho (`LOCAL_OFFSET_S` em `hangar-costs`). */
+const REPORT_OFFSET = -3 * 3600;
+
+/** Quantos pontos da cota foram em cada dia do relatório (`AAAA-MM-DD`); dia sem leitura perto de uma das pontas fica de
+ *  fora. Mesma conta de `day_shares` no desktop nativo. */
+export function weekDayPct(account: CostsWeekAccount, now: number): Map<string, number> {
+  const start = account.inicio_ts;
+  const read = account.lido_ts ?? now;
+  const points: [number, number][] = [[start, 0], ...(account.history ?? []).filter(([ts]) => ts > start && ts < read), [read, account.pct]];
+  let base = 0;
+  const spent = points.map(([ts, pct], index): [number, number] => {
+    const before = points[index - 1]?.[1] ?? 0;
+    if (before - pct > RESET_DROP) base += pct <= AFTER_RESET ? before : before - pct;
+    return [ts, base + pct];
+  });
+  const at = (ts: number): number | null => {
+    const next = spent.findIndex(([t]) => t >= ts);
+    if (next <= 0) return next === 0 ? spent[0][1] : null;
+    const [[t0, p0], [t1, p1]] = [spent[next - 1], spent[next]];
+    return t1 - t0 > GAP ? null : p0 + (p1 - p0) * (ts - t0) / (t1 - t0);
+  };
+  const out = new Map<string, number>();
+  for (let from = start; from < read;) {
+    const day = Math.floor((from + REPORT_OFFSET) / DAY);
+    const midnight = (day + 1) * DAY - REPORT_OFFSET;
+    const to = Math.min(read, midnight);
+    const [a, b] = [at(from), at(to)];
+    if (a !== null && b !== null && Math.min(now, midnight) - to <= STALE) out.set(new Date(day * DAY * 1000).toISOString().slice(0, 10), Math.max(0, b - a));
+    from = to;
+  }
+  return out;
+}
+
 /** Pontos [ts, pct] da curva: o início da semana em 0, as leituras e o ponto atual. */
 export function weekSeries(account: CostsWeekAccount, now: number): { points: [number, number][]; sparse: boolean } {
   const current = account.lido_ts ?? now;

@@ -100,7 +100,7 @@ impl Week {
 // ── Números e datas ─────────────────────────────────────────────────────────
 
 /// Sem centavos a partir de 100: o valor grande é para dar a ordem de grandeza, não a conta exata.
-fn cash(usd: f64, rate: Option<f64>) -> String {
+pub(super) fn cash(usd: f64, rate: Option<f64>) -> String {
     let (symbol, value) = currency_value(usd, rate);
     if value.abs() >= 100. { format!("{symbol} {}", dec(value, 0)) } else { money2(usd, rate) }
 }
@@ -141,10 +141,17 @@ pub(super) fn local_date(ts: f64) -> chrono::NaiveDate { local(ts).date_naive() 
 
 /// "dom 20" a partir do dia do relatório, em `AAAA-MM-DD`.
 pub(super) fn day_tick(key: &str) -> String {
+    named_day(key, "status_weekdays", " ")
+}
+
+/// "domingo, 20" a partir do dia do relatório.
+pub(super) fn day_long(key: &str) -> String { named_day(key, "guide_weekdays", ", ") }
+
+fn named_day(key: &str, names: &'static str, separator: &str) -> String {
     use chrono::Datelike;
     let Ok(date) = chrono::NaiveDate::parse_from_str(key, "%Y-%m-%d") else { return key.to_owned() };
-    let name = tr("status_weekdays").split(',').nth(date.weekday().num_days_from_sunday() as usize).unwrap_or_default().trim().to_owned();
-    format!("{name} {}", date.format("%d"))
+    let name = tr(names).split(',').nth(date.weekday().num_days_from_sunday() as usize).unwrap_or_default().trim().to_owned();
+    format!("{name}{separator}{}", date.format("%d"))
 }
 
 /// Só o dia da semana, o rótulo do eixo.

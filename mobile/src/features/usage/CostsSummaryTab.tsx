@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
-import { custoDesconhecido, fillDayGaps, weekPace, type DimBucket } from '@hangar/core';
+import { custoDesconhecido, fillDayGaps, weekDayPct, weekPace, type DimBucket } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
@@ -22,6 +22,7 @@ export function CostsSummaryTab() {
   const [day, setDay] = useState<string | null>(null);
   const { total, raw, inputTokens, money, unknownCost, emptySelection, view, noCache, savingsKnown, activeFilter, forecast } = model;
   const dayBucket = day ? view.days.find((item) => item.key === day) ?? { ...sumCombos([]), key: day } : undefined;
+  const dayPct = useDayPct();
   const cacheShare = total.input + total.cache_write + total.cache_read;
   const savedPct = savingsKnown && noCache! > 0 ? Math.max(0, 100 - total.cost / noCache! * 100) : null;
   return <><CostsPage title={m.custos_menu_resumo()} scrollRef={model.summaryScroll}>
@@ -49,12 +50,13 @@ export function CostsSummaryTab() {
       <ForecastLine cumulative={forecast.cumulative} daysInMonth={forecast.daysInMonth} projected={forecast.projected} lastMonth={forecast.lastMonth} label={`${m.custos_previsao_mes()}: ${money(forecast.projected)}`} />
     </Panel>}
     {raw === 0 && <Copy>{activeFilter ? m.custos_sem_dados_recorte() : m.custos_sem_dados_periodo()}</Copy>}
-    <Daily onDay={setDay} />
+    <Daily dayPct={dayPct} onDay={setDay} />
     </CostsPage>
     {/* Fora da página: uma recarga desmonta o relatório, e a folha não pode sair da árvore aberta. */}
     <ReportSheet open={day !== null} onDismiss={() => setDay(null)}>{day !== null && dayBucket && model.load.accepted && <View style={{ paddingHorizontal: SPACE[4], paddingBottom: SPACE[5], gap: SPACE[3] }}>
       <SheetTitle>{day}</SheetTitle>
       <Copy>{`${compactNumber(rawTokens(dayBucket))} (${number(rawTokens(dayBucket))}) · ${model.cost(dayBucket)}`}</Copy>
+      {dayPct.has(day) && <Copy>{m.custos_dia_limite_semana({ pct: number(dayPct.get(day)!) })}</Copy>}
       <Copy>{model.sessionsText(dayBucket, view.rows.filter((row) => row.dia === day))}</Copy>
       <Copy muted>{m.custos_dia_reuso({ pct: percent(dayBucket.cache_read, dayBucket.input + dayBucket.cache_write + dayBucket.cache_read) })}</Copy>
       <SheetScroll><TypeBars bucket={dayBucket} /></SheetScroll>
@@ -154,7 +156,16 @@ export function TypeBars({ bucket }: { bucket: DimBucket }) {
   return <View style={{ gap: SPACE[2] }}>{tokenTypes.map((type) => <Bar key={type} label={types[type]} value={bucket[`cost_${type}`]} max={bucket.cost} detail={`${compactNumber(bucket[type])} · ${typeCost(type)} · ${m.custos_col_pct_conta()}: ${custoDesconhecido(bucket) && bucket[type] > 0 ? '—' : percent(bucket[`cost_${type}`], bucket.cost)}`} />)}</View>;
 }
 
-function Daily({ onDay }: { onDay: (day: string) => void }) {
+/** A % do limite gasta em cada dia da conta vista; vazia num recorte ou sem todas as máquinas, porque ela é da conta inteira. */
+function useDayPct(): Map<string, number> {
+  const { week, renewal, activeFilter, selected, own, load } = useCosts();
+  const whole = !activeFilter && selected.length === own.length && load.parts.every((part) => part.report && !part.pending && !part.error);
+  // Conta que renovou com a tela aberta já fala de outra semana; o reset do Codex varia alguns segundos entre leituras.
+  const account = renewal && whole ? week.accounts.find((item) => item.id === renewal.identidade && Math.abs(item.inicio_ts - renewal.inicio) < 3600) : undefined;
+  return account ? weekDayPct(account, Date.now() / 1000) : new Map();
+}
+
+function Daily({ dayPct, onDay }: { dayPct: ReadonlyMap<string, number>; onDay: (day: string) => void }) {
   const { view, money, moneyAxis, labelOf } = useCosts();
   const colors = useChartColors();
   const { theme } = useUnistyles();
@@ -176,7 +187,8 @@ function Daily({ onDay }: { onDay: (day: string) => void }) {
   const visible = layers.filter((item) => !hiddenLayers.includes(item.key));
   const days = fillDayGaps(view.days).reverse().map((item) => {
     const bucket = view.days.find((b) => b.key === item.key) ?? { ...sumCombos([]), key: item.key };
-    return { key: item.key, values: visible.map((layer) => {
+    const pct = dayPct.get(item.key);
+    return { key: item.key, ...(pct === undefined ? {} : { note: `${number(pct)}%`, detail: m.custos_dia_limite_semana({ pct: number(pct) }) }), values: visible.map((layer) => {
       if (byType) {
         const type = layer.key as TokenType;
         return metric === 'tokens' ? bucket[type] : custoDesconhecido(bucket) && bucket[type] > 0 ? null : bucket[`cost_${type}`];
@@ -198,7 +210,7 @@ function Daily({ onDay }: { onDay: (day: string) => void }) {
   return <Panel title={m.custos_uso_por_dia()} icon="ChartColumn" tone={sc.accent}>
     <Segmented label={m.custos_metrica_diaria()} value={metric} onChange={(v) => changeMetric(v as 'cost' | 'tokens')} options={[{ key: 'tokens', label: m.ctx_tokens() }, { key: 'cost', label: m.custos_estimativa_api() }]} />
     {view.cross && <ScrollView horizontal showsHorizontalScrollIndicator={false}><Segmented label={m.custos_agrupar_por()} value={group} onChange={changeGroup} options={[{ key: 'tipo', label: m.custos_grupo_tipo() }, { key: 'source', label: m.custos_grupo_cli() }, { key: 'model', label: m.custos_grupo_modelo() }, { key: 'servidor', label: m.custos_grupo_maquina() }]} /></ScrollView>}
-    <Copy muted>{m.mobile_costs_daily_hint()}</Copy>
+    <Copy muted>{dayPct.size ? `${m.mobile_costs_daily_hint()} ${m.mobile_costs_day_limit_hint()}` : m.mobile_costs_daily_hint()}</Copy>
     <Columns fit marks={marks} label={m.custos_grafico_diario({ metrica: metric === 'tokens' ? m.ctx_tokens() : m.custos_estimativa_api() })} days={days} series={visible} format={metric === 'tokens' ? number : money} axisFormat={metric === 'tokens' ? axisNumber : moneyAxis} onPress={onDay} />
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: SPACE[2] }}>{layers.map((layer) => <LayerChip key={layer.key} label={layer.label} color={layer.color} on={!hiddenLayers.includes(layer.key)} onPress={() => setHiddenLayers((previous) => {
       const next = previous.includes(layer.key) ? previous.filter((key) => key !== layer.key) : [...previous, layer.key];

@@ -573,6 +573,10 @@ impl Kind {
         web(match self { Kind::Input => "custos_input_sem_cache", Kind::Output => "custos_output_total", Kind::CacheWrite => "custos_tipo_cache_gravado",
             Kind::CacheRead => "custos_tipo_cache_lido" })
     }
+    fn hint(self) -> String {
+        web(match self { Kind::Input => "custos_dia_input_pe", Kind::Output => "custos_dia_output_pe", Kind::CacheWrite => "custos_dia_cache_gravado_pe",
+            Kind::CacheRead => "custos_dia_cache_lido_pe" })
+    }
     fn color(self) -> Hsla { tint(match self { Kind::Output => 1, Kind::Input => 2, Kind::CacheWrite => 3, Kind::CacheRead => 4 }) }
 }
 
@@ -597,7 +601,10 @@ impl Group {
 type DaySeries = (String, Bucket, HashMap<String, f64>);
 
 /// Uma coluna do gráfico por dia; `later` é o dia da semana que ainda não chegou.
-struct DayColumn { day: String, bucket: Bucket, segs: Vec<(String, f64, Hsla)>, total: f64, later: bool }
+struct DayColumn { day: String, bucket: Bucket, segs: Vec<DaySeg>, total: f64, later: bool }
+
+/// Uma fatia da coluna; `kind` só quando ela é um tipo de token.
+struct DaySeg { label: String, kind: Option<Kind>, value: f64, color: Hsla }
 
 /// Um número de "Tokens e cache", com o detalhe no balão.
 struct Tile { label: String, value: String, foot: String, tip: String, color: Option<Hsla> }
@@ -1735,12 +1742,18 @@ impl Hangar {
         let series = self.daily_series(report, d, by, &layers);
         let days = self.with_renewal_days(series);
         let columns: Vec<DayColumn> = days.into_iter().map(|(day, bucket, values, later)| {
-            let segs: Vec<(String, f64, Hsla)> = visible.iter().map(|(id, label, color)| (label.clone(), values.get(id).copied().unwrap_or(0.), *color))
-                .filter(|s| s.1 > 0.).collect();
-            let total = segs.iter().map(|s| s.1).sum();
+            let segs: Vec<DaySeg> = visible.iter().map(|(id, label, color)| DaySeg { label: label.clone(), value: values.get(id).copied().unwrap_or(0.), color: *color,
+                kind: Kind::ALL.into_iter().find(|k| by_kind && k.id() == id.as_str()) }).filter(|s| s.value > 0.).collect();
+            let total = segs.iter().map(|s| s.value).sum();
             DayColumn { day, bucket, segs, total, later }
         }).collect();
         let renewal = self.costs.renewal.as_ref().map(|r| r.start);
+        // A % é da conta inteira: ao lado do valor de um recorte ela diria outra coisa.
+        let whole = !d.filtering && self.costs.whole && self.costs.layers_off.is_subset(&default_layers(&mode));
+        // Conta que renovou com a página aberta já fala de outra semana; o reset do Codex varia alguns segundos entre leituras.
+        let shares = self.costs.renewal.as_ref().filter(|_| whole).and_then(|r| self.week_account(&r.identity)
+                .filter(|a| a["inicio_ts"].as_f64().is_some_and(|start| (start - r.start).abs() < 3600.)))
+            .map(|a| week_compare::day_shares(a, chrono::Utc::now().timestamp() as f64)).unwrap_or_default();
 
         let symbol = currency_value(1., rate).0.to_owned();
         let metric_seg = pills("costs-daily-metric", &[web("ctx_tokens"), symbol], (metric == Metric::Cost) as usize, 2, String::new(),
@@ -1786,8 +1799,13 @@ impl Hangar {
         let step = if max / nice > 5. { nice * 2. } else if max / nice > 2. { nice } else { nice / 2. };
         let top = if few { max } else { (max / step).ceil() * step };
         let lines: Vec<f64> = if few { Vec::new() } else { (0..).map(|i| i as f64 * step).take_while(|g| *g <= top + 1e-9).collect() };
-        let plot_w = (f32::from(window.viewport_size().width).min(layout::PAGE) * 0.5 - 96.).max(280.);
+        let plot_w = (layout::main_card_width(f32::from(window.viewport_size().width)) - if few { 0. } else { 56. }).max(280.);
         let every = (n as f32 / (plot_w / 52.).floor().max(3.)).ceil().max(1.) as usize;
+        // Sem largura para o valor em cima da coluna, ele fica só no balão.
+        let tagged = few && plot_w / n as f32 >= 76.;
+        // Dia de modelo sem tarifa não custou zero: não se sabe quanto foi.
+        let unpriced = |b: &Bucket| metric == Metric::Cost && b.unknown() && !d.free_only;
+        let headroom = if tagged { 46. } else { 10. };
         let gap = if few { 10. } else if n <= 31 { 4. } else if n <= 180 { 1. } else { 0. };
         let hover = self.costs.hover_day.clone();
         let at = |g: f64| relative((1. - g / top) as f32);
@@ -1798,7 +1816,6 @@ impl Hangar {
         // O dia é atípico pelo total dele, não pelas camadas que a legenda deixou ligadas.
         let mut spikes = outliers(&past.iter().map(|c| c.bucket.value(metric)).collect::<Vec<_>>());
         spikes.resize(n, false);
-        let mean = past.iter().map(|c| c.total).sum::<f64>() / past.len().max(1) as f64;
         let animate = !cx.reduce_motion();
         let seq = self.costs.shown;
         let bars = div().relative().flex_1().min_w_0().child(grid).child(div().absolute().inset_0().flex().items_end().gap(px(gap))
@@ -1810,12 +1827,20 @@ impl Hangar {
                 }
                 let key = c.day.clone();
                 let lit = hover.as_deref() == Some(c.day.as_str());
-                let (segs, total, spike, faded) = (c.segs.clone(), c.total, spikes[i], hover.is_some() && !lit);
+                let segs: Vec<(f64, Hsla)> = c.segs.iter().map(|s| (s.value, s.color)).collect();
+                let (total, spike, faded) = (c.total, spikes[i], hover.is_some() && !lit);
+                let tag = tagged.then(|| (if unpriced(&c.bucket) { "—".to_owned() } else if metric == Metric::Tokens { tok(total) } else { week::cash(total, rate) },
+                    shares.get(&c.day).map(|p| web_with("custos_dia_limite", &[("pct", dec(*p, 0))]))));
                 let stack = move |t: f32| div().relative().w_full().max_w(px(72.)).h_full().flex().flex_col_reverse().gap(px(if few { 2. } else { 1. }))
                     .when(faded, |el| el.opacity(0.35))
-                    .children(segs.iter().map(|(_, v, color)| div().w_full().min_h(px(1.)).rounded(px(if few { 4. } else { 2. })).bg(*color)
+                    .children(segs.iter().map(|(v, color)| div().w_full().min_h(px(1.)).rounded(px(if few { 4. } else { 2. })).bg(*color)
                         .h(relative((*v / top) as f32 * t))))
-                    .when(spike, |el| el.child(div().absolute().left_0().right_0().bottom(relative((total / top) as f32)).mb(px(4.)).flex().justify_center()
+                    .children(tag.clone().map(|(value, share)| div().absolute().left(px(-30.)).right(px(-30.)).bottom(relative((total / top) as f32 * t)).pb(px(6.))
+                        .flex().flex_col().items_center().whitespace_nowrap().line_height(px(17.))
+                        .child(div().flex().items_center().gap(px(5.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)
+                            .when(spike, |el| el.child(div().size(px(7.)).rounded_full().bg(theme::danger()))).child(value))
+                        .children(share.map(|s| div().text_size(px(12.5)).text_color(theme::accent_text()).child(s)))))
+                    .when(spike && tag.is_none(), |el| el.child(div().absolute().left_0().right_0().bottom(relative((total / top) as f32)).mb(px(4.)).flex().justify_center()
                         .child(div().size(px(7.)).rounded_full().bg(theme::danger()))));
                 let column = div().w_full().h_full().flex().justify_center();
                 let column = if animate {
@@ -1836,29 +1861,35 @@ impl Hangar {
                 .text_color(if c.later || !few { theme::faint() } else { theme::muted() })
                 .child(if few { week::day_tick(&c.day) } else if i % every == 0 { day_label(&c.day) } else { String::new() })
         }));
-        let caption = match hover.as_ref().and_then(|h| columns.iter().find(|c| &c.day == h)) {
-            Some(c) => {
-                let entry = c.bucket.input + c.bucket.cache_read + c.bucket.cache_write;
-                div().flex().flex_wrap().items_center().gap(px(10.))
-                    .child(div().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(week::day_tick(&c.day)))
-                    .child(format!("{} · {}", fmt2(c.total), self.sessions_text(d.has_combos, &c.bucket)))
-                    .when(entry > 0., |el| el.child(web_with("custos_dia_reuso", &[("pct", pct(c.bucket.cache_read, entry))])))
-                    .when(mean > 0., |el| {
-                        let up = c.total > mean;
-                        el.child(div().text_color(if up { theme::danger() } else { theme::success() })
-                            .child(format!("{} {} {}%", web("custos_vs_media"), if up { "▲" } else { "▼" }, dec((c.total / mean - 1.).abs() * 100., 0))))
-                    })
-                    .children(c.segs.iter().map(|(label, v, color)| div().flex().items_center().gap(px(5.)).child(swatch(*color)).child(format!("{label} {}", fmt2(*v)))))
-            }
-            None => div().child(web("custos_dia_passe")),
-        };
+        let balloon = hover.as_ref().and_then(|h| columns.iter().position(|c| &c.day == h)).map(|i| {
+            let c = &columns[i];
+            // Do meio da coluna para o lado de dentro do gráfico; por cima da legenda e sem sair da janela.
+            let right = i * 2 < n;
+            let away = if few { 44. } else { 12. };
+            let card = div().w(px(286.)).px(px(14.)).py(px(12.)).rounded(px(10.)).border_1().border_color(theme::border_strong()).bg(theme::raised()).shadow_lg()
+                    .flex().flex_col().text_size(px(13.)).text_color(theme::body_text())
+                    .child(div().flex().justify_between().gap(px(12.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text())
+                        .child(week::day_long(&c.day)).child(if unpriced(&c.bucket) { "—".to_owned() } else { fmt2(c.total) }))
+                    .child(div().pt(px(2.)).pb(px(8.)).text_size(px(12.5)).text_color(theme::muted())
+                        .children(shares.get(&c.day).map(|p| div().child(web_with("custos_dia_limite_semana", &[("pct", dec(*p, 0))]))))
+                        .child(self.sessions_text(d.has_combos, &c.bucket)))
+                    // Na ordem em que se veem na coluna, de cima para baixo.
+                    .children(c.segs.iter().rev().map(|s| div().flex().items_start().gap(px(8.)).py(px(5.)).border_t_1().border_color(theme::border())
+                        .child(div().pt(px(5.)).child(swatch(s.color)))
+                        .child(div().flex_1().min_w_0().child(div().truncate().child(s.label.clone()))
+                            .children(s.kind.map(|k| div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(k.hint()))))
+                        .child(div().whitespace_nowrap().child(fmt2(s.value)))));
+            div().absolute().top(px(headroom)).bottom_0().right_0().left(px(if few { 0. } else { 56. }))
+                .child(div().absolute().top_0().size_0().left(relative((i as f32 + 0.5) / n as f32)).ml(px(if right { away } else { -away }))
+                    .child(deferred(anchored().anchor(if right { Anchor::TopLeft } else { Anchor::TopRight }).snap_to_window_with_margin(px(8.)).child(card)).with_priority(1)))
+        });
         let spiky = spikes.iter().any(|s| *s).then(|| div().flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(theme::muted())
             .child(div().size(px(7.)).rounded_full().bg(theme::danger())).child(web("custos_legenda_fora_curva")));
-        body.child(div().id("costs-daily").flex_1().min_h(px(276.)).flex().flex_col().gap(px(6.))
+        body.child(div().id("costs-daily").relative().flex_1().min_h(px(266. + headroom)).flex().flex_col().gap(px(6.))
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| if !*hovered && this.costs.hover_day.take().is_some() { cx.notify() }))
-                .child(div().flex_1().min_h(px(240.)).pt(px(10.)).flex().border_b_1().border_color(theme::border()).children(axis).child(bars)).child(labels))
-            .child(div().flex().flex_wrap().items_center().justify_between().gap(px(12.)).child(legend).children(spiky)
-                .child(div().min_h(px(20.)).text_size(px(13.)).text_color(theme::muted()).child(caption)))
+                .child(div().flex_1().min_h(px(230. + headroom)).pt(px(headroom)).flex().border_b_1().border_color(theme::border()).children(axis).child(bars))
+                .child(labels).children(balloon))
+            .child(div().flex().flex_wrap().items_center().justify_between().gap(px(12.)).child(legend).children(spiky))
     }
 
     /// Na semana da renovação, os sete dias dela: o parado entra zerado e o que ainda não chegou vem marcado.

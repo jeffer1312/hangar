@@ -68,6 +68,46 @@ fn pct_at(points: &[(f64, f64)], start: f64, ts: f64) -> Option<f64> {
     Some(if t1 > t0 { p0 + (p1 - p0) * (ts - t0) / (t1 - t0) } else { p1 })
 }
 
+/// Queda maior que esta entre duas leituras é a cota zerada no meio da semana (um reset dado), não oscilação da leitura.
+const RESET_DROP: f64 = 3.;
+/// Só volta para perto de zero quem foi zerado; queda que para acima disto é o provedor corrigindo o número, sem gasto novo.
+const AFTER_RESET: f64 = 10.;
+
+/// O relatório de custos agrupa os dias em UTC-3, em qualquer aparelho (`LOCAL_OFFSET_S` em `hangar-costs`).
+const REPORT_OFFSET: f64 = -3. * 3600.;
+
+/// Quantos pontos da cota foram em cada dia do relatório (`AAAA-MM-DD`); dia sem leitura perto de uma das pontas fica de
+/// fora. Mesma conta de `weekDayPct` em `packages/core`.
+pub(super) fn day_shares(a: &Value, now: f64) -> HashMap<String, f64> {
+    const DAY: f64 = 86400.;
+    /// Leitura mais velha que isto não vale pelo resto do dia.
+    const STALE: f64 = 2. * 3600.;
+    let Point { start, curve: mut points, .. } = current(a, now);
+    points.insert(0, (start, 0.));
+    let read = points[points.len() - 1].0;
+    let (mut base, mut last) = (0., 0.);
+    for p in &mut points {
+        if last - p.1 > RESET_DROP { base += if p.1 <= AFTER_RESET { last } else { last - p.1 }; }
+        last = p.1;
+        p.1 += base;
+    }
+    let mut out = HashMap::new();
+    let mut from = start;
+    while from < read {
+        let day = ((from + REPORT_OFFSET) / DAY).floor();
+        let midnight = (day + 1.) * DAY - REPORT_OFFSET;
+        let to = midnight.min(read);
+        if let (Some(a), Some(b)) = (pct_at(&points, start, from), pct_at(&points, start, to)) {
+            if midnight.min(now) - to <= STALE {
+                let key = chrono::DateTime::from_timestamp((day * DAY) as i64, 0).unwrap_or_default().format("%Y-%m-%d").to_string();
+                out.insert(key, (b - a).max(0.));
+            }
+        }
+        from = to;
+    }
+    out
+}
+
 /// A semana comparada dentro de uma frase: "na semana passada", "há 2 semanas".
 fn pick_phrase(pick: usize, count: usize) -> String {
     match pick {
@@ -452,5 +492,25 @@ mod tests {
         assert_eq!(pct_at(&points, 0., 150.), Some(20.));
         assert_eq!(pct_at(&points, 0., 250.), Some(30.), "logo depois da última leitura vale ela");
         assert_eq!(pct_at(&points, 0., 200. + 3. * 3600.), None);
+    }
+
+    #[test]
+    fn the_daily_share_splits_at_the_report_midnight_and_survives_a_given_reset() {
+        // Dia e hora em UTC-3, o fuso em que o relatório separa os dias.
+        let at = |day: u32, hour: u32| chrono::NaiveDate::from_ymd_opt(2026, 12, day).unwrap().and_hms_opt(hour, 0, 0).unwrap().and_utc().timestamp() as f64 + 3. * 3600.;
+        let shares_at = |now: f64, read: f64, pct: f64, history: Value| day_shares(&json!({"inicio_ts": at(20, 6), "lido_ts": read, "pct": pct, "history": history}), now);
+        let shares = |read: f64, pct: f64, history: Value| shares_at(read, read, pct, history);
+        let days = shares(at(22, 6), 58., json!([[at(20, 14), 20.], [at(21, 0), 30.], [at(21, 12), 40.], [at(22, 0), 50.]]));
+        assert_eq!((days["2026-12-20"], days["2026-12-21"], days["2026-12-22"]), (30., 20., 8.));
+        let reset = shares(at(21, 9), 5., json!([[at(20, 14), 60.], [at(21, 0), 90.], [at(21, 6), 100.], [at(21, 7), 0.]]));
+        assert_eq!(reset["2026-12-21"], 15., "os 10 até travar mais os 5 de depois do reset");
+        let off = shares(at(22, 6), 50., json!([[at(20, 14), 20.], [at(21, 0), 30.]]));
+        assert_eq!(off.keys().collect::<Vec<_>>(), ["2026-12-20"], "máquina desligada: não se sabe quanto foi em cada dia");
+        let fixed = shares(at(20, 18), 52., json!([[at(20, 10), 60.], [at(20, 14), 50.]]));
+        assert_eq!(fixed["2026-12-20"], 62., "o provedor baixou o número sem zerar a cota: só os 2 de depois são gasto");
+        let late = shares(at(20, 23), 30., json!([[at(20, 19), 12.]]));
+        assert_eq!(late["2026-12-20"], 30., "na renovação a cota é zero, mesmo com a primeira leitura longe");
+        let stale = shares_at(at(21, 20), at(21, 9), 40., json!([[at(20, 14), 20.], [at(21, 0), 30.]]));
+        assert_eq!(stale.keys().collect::<Vec<_>>(), ["2026-12-20"], "leitura parada de manhã não fala pelo dia todo");
     }
 }

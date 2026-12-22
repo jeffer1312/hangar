@@ -30,6 +30,7 @@ pub(super) type Marks = Rc<[Cell<Option<Bounds<Pixels>>>; 8]>;
 pub(super) const TWO_COLUMNS: f32 = 1280.;
 /// Abaixo desta largura o menu lateral sai: a grade precisa do espaço.
 pub(super) const WITH_RAIL: f32 = 1000.;
+const RAIL: f32 = 264.;
 /// Largura máxima da página: em tela muito larga ela centraliza em vez de esticar as linhas.
 pub(super) const PAGE: f32 = 1760.;
 /// Passo entre os itens do menu e a altura de cada um.
@@ -64,6 +65,12 @@ pub(super) fn grid_row(wide: bool, main: Div, side: Div) -> Div {
     if wide {
         div().flex().gap(px(16.)).child(main.flex_basis(px(0.)).flex_grow(2.).min_w_0()).child(side.flex_basis(px(0.)).flex_grow(1.).min_w_0())
     } else { div().flex().flex_col().gap(px(16.)).child(main).child(side) }
+}
+
+/// Quanto cabe dentro de um cartão da coluna larga de `grid_row`, numa janela desta largura.
+pub(super) fn main_card_width(window: f32) -> f32 {
+    let page = window.min(PAGE) - 40. - if window >= WITH_RAIL { RAIL } else { 0. };
+    (if window >= TWO_COLUMNS { (page - 16.) * 2. / 3. } else { page }) - 40.
 }
 
 /// Coluna de cartões; o último estica até a altura da vizinha.
@@ -146,7 +153,7 @@ impl Hangar {
                 .on_click(cx.listener(move |this, _, _, cx| this.scroll_to_section(s, cx)))
         });
         let [label, who, detail] = foot;
-        div().w(px(264.)).flex_shrink_0().pl(px(24.)).pt(px(20.)).child(
+        div().w(px(RAIL)).flex_shrink_0().pl(px(24.)).pt(px(20.)).child(
             div().flex().flex_col().rounded(px(12.)).border_1().border_color(theme::border()).bg(theme::boxed())
                 .child(div().relative().p(px(8.)).flex().flex_col().child(mark).children(items))
                 .child(div().mx(px(8.)).px(px(10.)).py(px(14.)).border_t_1().border_color(theme::border()).flex().flex_col().gap(px(2.))
