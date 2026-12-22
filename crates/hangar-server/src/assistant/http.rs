@@ -154,7 +154,7 @@ async fn handle(routes: &Arc<Routes>, req: Request) -> Result<Value, Error> {
             let Seen { up_to_seq } = optional_body(req).await?;
             let (seen_seq, open_cards, unseen_cards, expired) = with_store(st, move |store| {
                 let expired = store.expire_due_cards(Utc::now())?;
-                let seen_seq = store.mark_cards_seen(up_to_seq)?;
+                let seen_seq = store.mark_seen(up_to_seq)?;
                 Ok((seen_seq, store.open_card_count()?, store.unseen_count()?, expired))
             })
             .await?;

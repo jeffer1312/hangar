@@ -43,7 +43,7 @@ fn seen_mark_clears_unseen_count_while_keeping_open_cards() {
     assert_eq!(store.open_card_count().unwrap(), 2);
     assert_eq!(store.unseen_count().unwrap(), 2);
 
-    store.mark_cards_seen(None).unwrap();
+    store.mark_seen(None).unwrap();
     assert_eq!(store.open_card_count().unwrap(), 2);
     assert_eq!(store.unseen_count().unwrap(), 0);
 

@@ -1411,7 +1411,7 @@ mod tests {
         assert_eq!(assistant_counts(&store).unwrap(), (0, 0, false, 0, 0, 0));
         store.save_settings(Settings { enabled: true, beta: true, ..Settings::default() }, now).unwrap();
         assert_eq!(assistant_counts(&store).unwrap(), (1, 1, false, 0, 0, 0));
-        store.mark_cards_seen(None).unwrap();
+        store.mark_seen(None).unwrap();
         assert_eq!(assistant_counts(&store).unwrap(), (1, 0, false, 0, 0, 0));
     }
 

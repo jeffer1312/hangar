@@ -183,7 +183,7 @@ pub(super) struct Assistant {
     scroll: ScrollHandle,
     /// Cartões abertos por máquina, do evento `assistant`.
     open_cards: HashMap<String, usize>,
-    /// Cartões abertos ainda não vistos por máquina (`None` em servidor antigo → cai em `open_cards`).
+    /// Cartões e pendências ainda não vistos por máquina (`None` em servidor antigo → cai em `open_cards`).
     unseen_cards: HashMap<String, Option<usize>>,
     /// Revisão monotônica dos eventos `assistant`: resposta atrasada de `/seen` não sobrescreve evento mais novo.
     cards_event_gen: u64,
@@ -494,7 +494,7 @@ impl Hangar {
             .is_some_and(|level| level >= CARDS_INBOX_API)
     }
 
-    /// Marca os cartões do Assistente como vistos no servidor (sincroniza o badge entre desktop e celular).
+    /// Marca os cartões e as pendências do Assistente como vistos no servidor (sincroniza o badge entre desktop e celular).
     fn mark_assistant_seen(&mut self, cx: &mut Context<Self>) {
         let Some(owner) = self.assistant.owner.clone() else { return };
         let Some(machine) = self.assistant_owner() else { return };
@@ -1339,7 +1339,7 @@ impl Hangar {
         let ready = match view { View::Ready(machine, status) => Some((*machine, *status)), _ => None };
         let running = ready.is_some_and(|(_, s)| s.running) || self.assistant.busy.contains("run");
         let state = match ready { Some(_) if running => "working", Some(_) => "idle", None => "" };
-        // Parada sem respirar; o radar quando ele trabalha ou há cartão novo esperando o dono.
+        // Parada sem respirar; o radar quando ele trabalha ou há item não visto esperando o dono.
         let busy = running || self.assistant_unseen_cards() > 0;
         let avatar = AssistantMark::new("assistant-avatar", 40., if busy { MarkMode::Running } else { MarkMode::Still }).plate()
             .ping(self.assistant.ping.map(|(_, at)| at));

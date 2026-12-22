@@ -113,46 +113,90 @@ fn snoozed_pending_counts_as_open_again_when_it_expires() {
     assert_eq!(store.snooze_pending(&pending.id, now, later).unwrap_err().status, 400, "adiar para o passado");
 }
 
+fn tell(store: &Store, id: &str, now: DateTime<Utc>) {
+    store.add_post("Mudou isto", None, false, vec![id.into()], Vec::new(), now).unwrap();
+}
+
 #[test]
 fn unseen_count_includes_new_reopened_and_woken_pendings_until_the_owner_opens() {
     let (_dir, store) = open();
     let now = at("2026-12-16T12:00:00Z");
     let (pending, _) = store.track_pending(track("slack:C1:1", "2026-12-16T08:00:00Z"), now).unwrap();
+    tell(&store, &pending.id, now);
     assert_eq!(store.unseen_count().unwrap(), 1, "pendência sem cartão conta");
-    store.mark_cards_seen(None).unwrap();
+    store.mark_seen(None).unwrap();
     assert_eq!((store.unseen_count().unwrap(), store.open_pending_count(now).unwrap()), (0, 1), "vista segue aberta");
 
     let mut reworded = track("slack:C1:1", "2026-12-16T08:00:00Z");
     reworded.why = "DM há 6 h".into();
     assert_eq!(store.track_pending(reworded, now).unwrap().1, Change::Updated);
-    assert_eq!(store.unseen_count().unwrap(), 0, "texto atualizado não é novidade");
+    tell(&store, &pending.id, now);
+    assert_eq!(store.unseen_count().unwrap(), 0, "a já vista citada de novo não é novidade");
 
     store.resolve_pending(&pending.id, now).unwrap();
     assert_eq!(store.track_pending(track("slack:C1:1", "2026-12-16T09:00:00Z"), now).unwrap().1, Change::Reopened);
+    tell(&store, &pending.id, now);
     assert_eq!(store.unseen_count().unwrap(), 1, "a reaberta conta de novo");
     store.resolve_pending(&pending.id, now).unwrap();
     assert_eq!(store.unseen_count().unwrap(), 0, "a resolvida sai da conta");
 
     store.track_pending(track("slack:C1:1", "2026-12-16T10:00:00Z"), now).unwrap();
-    store.mark_cards_seen(None).unwrap();
+    tell(&store, &pending.id, now);
+    store.mark_seen(None).unwrap();
     store.snooze_pending(&pending.id, now + Duration::hours(21), now).unwrap();
-    assert_eq!(store.unseen_count().unwrap(), 0);
-    store.expire_due(now + Duration::days(1)).unwrap();
+    let later = now + Duration::days(1);
+    store.expire_due(later).unwrap();
+    tell(&store, &pending.id, later);
     assert_eq!(store.unseen_count().unwrap(), 1, "a adiada que voltou conta de novo");
+}
+
+#[test]
+fn opening_before_the_round_posts_keeps_the_pending_unseen() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    let (pending, _) = store.track_pending(track("slack:C1:1", "2026-12-16T08:00:00Z"), now).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 0, "a conversa ainda não mostrou");
+    let seen = store.mark_seen(None).unwrap();
+    tell(&store, &pending.id, now);
+    assert_eq!(store.unseen_count().unwrap(), 1);
+    store.mark_seen(Some(seen)).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 1, "visto só até antes da mensagem");
+    store.mark_seen(None).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 0);
+}
+
+#[test]
+fn call_message_counts_without_a_message_citing_it() {
+    let (_dir, store) = open();
+    let now = at("2026-12-16T12:00:00Z");
+    store.track_call_message(track("zap-call:1", "2026-12-16T08:00:00Z"), now).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 1);
+    store.mark_seen(None).unwrap();
+    assert_eq!(store.unseen_count().unwrap(), 0);
 }
 
 #[test]
 fn unseen_count_takes_a_pending_and_its_new_card_as_one() {
     let (_dir, store) = open();
     let now = at("2026-12-16T12:00:00Z");
-    let card = store.add_message(MessageKind::Assistant, "", None, Some(reply()), now).unwrap().card.unwrap().id;
+    let propose = || {
+        let mut body = reply();
+        if let CardBody::Action { arguments, .. } = &mut body {
+            arguments["thread_ts"] = "1".into();
+        }
+        store.add_message(MessageKind::Assistant, "", None, Some(body), now).unwrap().card.unwrap().id
+    };
     let mut with_card = track("slack:C1:1", "2026-12-16T08:00:00Z");
-    with_card.reply_card = Some(card);
-    store.track_pending(with_card, now).unwrap();
+    with_card.reply_card = Some(propose());
+    let (pending, _) = store.track_pending(with_card, now).unwrap();
+    tell(&store, &pending.id, now);
     assert_eq!(store.unseen_count().unwrap(), 1);
-    store.track_pending(track("slack:C1:2", "2026-12-16T08:00:00Z"), now).unwrap();
+    propose();
+    assert_eq!(store.unseen_count().unwrap(), 1, "o cartão que substituiu o primeiro é o mesmo assunto");
+    let (other, _) = store.track_pending(track("slack:C1:2", "2026-12-16T08:00:00Z"), now).unwrap();
+    tell(&store, &other.id, now);
     assert_eq!(store.unseen_count().unwrap(), 2);
-    store.mark_cards_seen(None).unwrap();
+    store.mark_seen(None).unwrap();
     assert_eq!(store.unseen_count().unwrap(), 0);
 }
 

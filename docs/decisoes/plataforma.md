@@ -1082,7 +1082,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Codex/Antigravity, `inherit: true` ou `resume` vira cartão com o motivo real. Cada ação
   direta deixa uma linha na conversa, que a próxima rodada lê e não repete. O selo no topo (`ListEvent::unseen_cards`,
   `POST /api/assistant/seen`, `marks.cards_seen_seq`, `unseen_pendings`) conta os cartões abertos criados depois da última abertura do
-  Assistente e as pendências abertas que nasceram, reabriram ou voltaram do adiamento desde então, sem contar duas vezes a pendência com cartão já contado (desktop e celular em sincronia;
+  Assistente e as pendências abertas que nasceram, reabriram ou voltaram do adiamento e a conversa mostrou desde então, sem contar duas vezes o assunto que já conta por um cartão (desktop e celular em sincronia;
   [motivo](#selo-do-assistente-conta-também-a-pendência-nova-22122026)); a lista de cartões abertos (`GET /api/assistant/cards?state=open`,
   `dismiss-batch`, `restore-batch`) permite ignorar um, vários ou todos com Desfazer. Cartões novos com o mesmo
   `topic_key` substituem o anterior (`state: hidden` com `superseded_by`, mantendo compatibilidade com clientes e
@@ -9967,7 +9967,10 @@ O #1110 passou o selo a contar só cartões não vistos. No banco do dono, em 22
 havia 16 abertas, nenhuma com cartão: o selo ficou em zero, inclusive para dois recados de ligação da véspera.
 
 - **A pendência entra em `unseen_pendings` quando nasce, reabre ou volta do adiamento**, e não a cada gravação: a rodada
-  reescreve o texto das abertas, e isso não é novidade. `POST /api/assistant/seen` esvazia a tabela.
+  reescreve o texto das abertas, e isso não é novidade.
+- **Só conta depois que uma mensagem a cita** (`since` guarda a última mensagem de antes), porque os apps só mostram
+  pendência citada, e a rodada a registra antes de escrever: quem abrisse o Assistente no meio perderia o aviso.
+  `POST /api/assistant/seen` tira só as já mostradas. O recado de ligação conta na hora: o aviso dele sai à parte.
 - **`unseen_cards` manteve o nome no fio**: os apps já instalados mostram o número certo sem atualizar.
 - **As pendências que já existiam na atualização não contam**: a tabela nasce vazia.
 
