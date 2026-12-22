@@ -400,7 +400,7 @@ async fn dispatcher_followup_runs_after_the_owner_and_does_not_move_since() {
     let origin = RoundOrigin::SessionFollowUp { followup: follow.id, session: "api".into(), event: FollowUpEvent::Finished };
     assert_eq!(s.calls.recv().await, Some((RoundTrigger::Manual, None, Some(origin))));
     no_more_calls(&mut s.calls).await;
-    assert!(s.store.followups(now).unwrap().is_empty(), "a rodada que terminou encerra o acompanhamento");
+    assert!(s.store.followups().unwrap().is_empty(), "a rodada que terminou encerra o acompanhamento");
     let news = s.store.last_news_round().unwrap().unwrap();
     assert_eq!(news.trigger, RoundTrigger::Owner);
 }

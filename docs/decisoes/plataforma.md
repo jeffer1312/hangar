@@ -1125,7 +1125,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   depois de 20 s parada (60 s no limite, na queda e no erro de turno, que se recuperam sozinhos), só quando o último turno foi pedido pelo
   Assistente (`link_return::followed_turn`): se o dono assumiu, ele para sem avisar; se o último recado veio de outra
   sessão (o retorno de uma filha, um par externo) ou a leitura não alcança o começo da conversa, a rodada avisa e só propõe cartão. O prazo é de
-  12 h (`FOLLOWUP_MAX_AGE_SECS`), que não corta o desfecho já na fila, e a máquina fora do ar só espera.
+  12 h (`FOLLOWUP_MAX_AGE_SECS`), que não corta o desfecho já na fila e, vencido, deixa uma linha na conversa; a máquina fora do ar só espera.
   Cada desfecho pede uma rodada `RoundOrigin::SessionFollowUp` (com `RoundTrigger::Manual`: gatilho novo quebraria o
   cliente antigo), depois do dono e do WhatsApp, uma por vez, com até 3 tentativas (a que falhou depois de falar
   com o dono não se repete). Antes dela o desfecho é conferido de novo numa lista

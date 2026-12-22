@@ -1,9 +1,9 @@
 //! As sessões que o Assistente abriu ou acionou a pedido do dono, acompanhadas até o desfecho.
 use chrono::{DateTime, Utc};
-use hangar_api::assistant::{CardBody, FollowUpEvent, Message};
+use hangar_api::assistant::{CardBody, FollowUpEvent, Message, MessageKind};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
-use super::{JournalStatus, Store, new_message, read_settings, supersede_open_tx};
+use super::{JournalStatus, Store, insert_row, new_message, read_settings, supersede_open_tx};
 use crate::Error;
 
 /// Prazo do acompanhamento, contado da ordem do dono.
@@ -225,15 +225,22 @@ impl Store {
         read(&*self.lock()?, id)
     }
 
-    /// Os acompanhamentos em curso, depois de encerrar os que passaram do prazo sem desfecho; o que já está na fila vai até
-    /// o fim das tentativas.
-    pub fn followups(&self, now: DateTime<Utc>) -> Result<Vec<FollowUp>, Error> {
+    /// Os acompanhamentos em curso.
+    pub fn followups(&self) -> Result<Vec<FollowUp>, Error> {
+        all(&*self.lock()?)
+    }
+
+    /// Encerra os que passaram do prazo sem desfecho e conta ao dono, na conversa; o que já está na fila vai até o fim das
+    /// tentativas. Devolve quantos encerrou.
+    pub fn expire_followups(&self, now: DateTime<Utc>) -> Result<usize, Error> {
         self.transaction(|tx| {
-            let (live, late): (Vec<_>, Vec<_>) = all(tx)?.into_iter().partition(|follow| follow.event.is_some() || follow.expires_at > now.timestamp());
+            let late: Vec<_> = all(tx)?.into_iter().filter(|follow| follow.event.is_none() && follow.expires_at <= now.timestamp()).collect();
             for follow in &late {
                 end(tx, follow, JournalStatus::Failed, "Sem desfecho em 12 horas; parei de acompanhar", now)?;
+                let text = format!("Parei de acompanhar a sessão {}: 12 horas sem ela terminar nem pedir nada.", follow.target());
+                insert_row(tx, &new_message(MessageKind::System, &text, None, None, false, now))?;
             }
-            Ok(live)
+            Ok(late.len())
         })
     }
 
@@ -391,7 +398,7 @@ impl Store {
     ///
     /// Os de `add_message`.
     pub fn add_followup_card(&self, round: &str, card: CardBody, target: &str, now: DateTime<Utc>) -> Result<Message, Error> {
-        let mut message = new_message(hangar_api::assistant::MessageKind::Assistant, "", Some(round), Some(card), false, now);
+        let mut message = new_message(MessageKind::Assistant, "", Some(round), Some(card), false, now);
         if let Some(card) = message.card.as_mut() {
             card.topic_key = Some(followup_topic_key(target));
         }

@@ -259,11 +259,12 @@ async fn remote_verdict(st: &Arc<AppState>, server: &str, follow: &FollowUp, row
     verdict(turn, key)
 }
 
-/// A lista de outra máquina; `None` = não respondeu ou não se lê, e nada se conclui dela.
-async fn remote_rows(st: &Arc<AppState>, server: &str) -> Option<Vec<SessionRow>> {
+/// A lista de outra máquina; `Err` = o tipo da falha, e nada se conclui dela.
+async fn remote_rows(st: &Arc<AppState>, server: &str) -> Result<Vec<SessionRow>, &'static str> {
     match tokio::time::timeout(REMOTE_WAIT, st.peers.call(server, reqwest::Method::GET, "/api/sessions", None)).await {
-        Ok(Ok(Some(rows))) => serde_json::from_value(rows).ok(),
-        _ => None,
+        Ok(Ok(rows)) => serde_json::from_value(rows.unwrap_or(Value::Null)).map_err(|_| "unreadable_list"),
+        Ok(Err(error)) => Err(error.code()),
+        Err(_) => Err("timeout"),
     }
 }
 
@@ -271,7 +272,7 @@ async fn remote_rows(st: &Arc<AppState>, server: &str) -> Option<Vec<SessionRow>
 /// com segundos de idade, ainda mostra a pergunta que o dono acabou de responder.
 async fn row_now(st: &Arc<AppState>, follow: &FollowUp) -> Option<SessionRow> {
     let rows = match &follow.server {
-        Some(server) => remote_rows(st, server).await?,
+        Some(server) => remote_rows(st, server).await.ok()?,
         None => return locate(follow, &st.list.refresh().await.ok()?.rows).cloned(),
     };
     locate(follow, &rows).cloned()
@@ -352,7 +353,9 @@ impl Order {
 
 /// A máquina (`None` = esta) e o nome da sessão; `None` para o que não é sessão das máquinas do dono.
 async fn session_of(st: &Arc<AppState>, alvo: &str) -> Option<(Option<String>, String)> {
-    let target = super::suggest::session_target(st, alvo).await.ok()?;
+    let target = super::suggest::session_target(st, alvo).await
+        .inspect_err(|_| tracing::warn!(code = "assistant_followup_unread", kind = "target", "a sessão acionada pelo Assistente ficou sem acompanhamento"))
+        .ok()?;
     Some(match target.split_once("::") {
         Some((server, name)) => (Some(server.to_owned()), name.to_owned()),
         None => (None, target),
@@ -363,7 +366,7 @@ async fn session_of(st: &Arc<AppState>, alvo: &str) -> Option<(Option<String>, S
 async fn sent_to(st: &Arc<AppState>, alvo: &str) -> Option<NewFollowUp> {
     let (server, session) = session_of(st, alvo).await?;
     let row = match &server {
-        Some(server) => remote_rows(st, server).await.and_then(|rows| rows.into_iter().find(|row| row.name == session)),
+        Some(server) => remote_rows(st, server).await.ok().and_then(|rows| rows.into_iter().find(|row| row.name == session)),
         None => st.list.find_row(&session).await.ok().flatten(),
     };
     let life = row.as_ref().and_then(|row| runtime_key(row.lifecycle_id.as_deref())).map(str::to_owned);
@@ -378,7 +381,7 @@ async fn sent_to(st: &Arc<AppState>, alvo: &str) -> Option<NewFollowUp> {
 }
 
 struct Remote {
-    rows: Option<Vec<SessionRow>>,
+    rows: Result<Vec<SessionRow>, &'static str>,
     read_at: Duration,
 }
 
@@ -392,8 +395,13 @@ pub(super) async fn watch(st: Arc<AppState>) {
     let mut local: Option<InternalSubscription> = None;
     loop {
         changed.borrow_and_update();
-        let all = match with_store(&st, |store| store.followups(Utc::now())).await {
-            Ok(all) => all,
+        let all = match with_store(&st, |store| Ok((store.expire_followups(Utc::now())?, store.followups()?))).await {
+            Ok((expired, all)) => {
+                if expired > 0 {
+                    st.assistant.mark_changed();
+                }
+                all
+            }
             Err(error) => {
                 tracing::warn!(code = error.code, detail = ?error.detail, "sessões acompanhadas pelo Assistente ilegíveis");
                 tokio::time::sleep(UNREADABLE_PAUSE).await;
@@ -423,7 +431,7 @@ pub(super) async fn watch(st: Arc<AppState>) {
             let watch = watches.entry(follow.id.clone()).or_default();
             match &follow.server {
                 // Vale a hora da leitura: entre duas, a lista de lá não prova que a sessão segue parada.
-                Some(server) => if let Some(Remote { rows: Some(rows), read_at }) = remotes.get(server) {
+                Some(server) => if let Some(Remote { rows: Ok(rows), read_at }) = remotes.get(server) {
                     step(&st, follow, rows, watch, *read_at).await;
                 },
                 None => if let Some(rows) = local.as_ref().and_then(InternalSubscription::rows) {
@@ -451,6 +459,12 @@ async fn poll_remotes(st: &Arc<AppState>, watched: &[&FollowUp], watches: &HashM
     due.retain(|server, every| remotes.get(*server).is_none_or(|remote| now.saturating_sub(remote.read_at) >= *every));
     let reads = due.into_keys().map(|server| async move { (server.to_owned(), remote_rows(st, server).await) });
     for (server, rows) in futures_util::future::join_all(reads).await {
+        // Uma vez por falha nova: a máquina fora do ar é lida de novo a cada volta.
+        if let Err(kind) = &rows
+            && remotes.get(&server).is_none_or(|last| last.rows.as_ref().err() != Some(kind))
+        {
+            tracing::warn!(code = "assistant_followup_unread", %server, kind, "a lista da outra máquina não se leu; a sessão acompanhada espera");
+        }
         remotes.insert(server, Remote { rows, read_at: started.elapsed() });
     }
 }

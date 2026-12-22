@@ -51,7 +51,7 @@ fn a_new_order_restarts_the_count_and_closes_the_previous_item() {
 
     let new = track(&s.store, &second);
     assert!(s.store.use_followup_resume(&new.id).unwrap());
-    assert_eq!(s.store.followups(now()).unwrap().len(), 1);
+    assert_eq!(s.store.followups().unwrap().len(), 1);
     assert_eq!(s.store.journal_entry(&first).unwrap().status, JournalStatus::Done);
     assert_eq!(s.store.journal_entry(&second).unwrap().status, JournalStatus::WaitingSession);
 }
@@ -75,7 +75,7 @@ fn a_failed_round_waits_and_gives_up_after_three_tries() {
     let served = s.store.next_followup(at).unwrap().expect("a terceira tentativa");
     assert!(served.last_try());
     s.store.settle_followup(&served, false, at).unwrap();
-    assert!(s.store.followups(at).unwrap().is_empty());
+    assert!(s.store.followups().unwrap().is_empty());
     assert_eq!(s.store.journal_entry(&journal).unwrap().status, JournalStatus::Failed);
 }
 
@@ -125,8 +125,12 @@ fn the_deadline_ends_the_follow_up() {
     let s = setup(true);
     let journal = waiting(&s.store);
     track(&s.store, &journal);
-    assert_eq!(s.store.followups(now() + Duration::seconds(FOLLOWUP_MAX_AGE_SECS - 1)).unwrap().len(), 1);
-    assert!(s.store.followups(now() + Duration::seconds(FOLLOWUP_MAX_AGE_SECS)).unwrap().is_empty());
+    assert_eq!(s.store.expire_followups(now() + Duration::seconds(FOLLOWUP_MAX_AGE_SECS - 1)).unwrap(), 0);
+    assert_eq!(s.store.followups().unwrap().len(), 1);
+    assert_eq!(s.store.expire_followups(now() + Duration::seconds(FOLLOWUP_MAX_AGE_SECS)).unwrap(), 1);
+    assert!(s.store.followups().unwrap().is_empty());
+    let told = s.store.messages(None, 10).unwrap();
+    assert!(told.iter().any(|message| message.kind == MessageKind::System && message.text.contains("api")), "o dono fica sabendo");
     assert_eq!(s.store.journal_entry(&journal).unwrap().status, JournalStatus::Failed);
 }
 
@@ -138,7 +142,7 @@ fn a_rename_onto_a_newer_order_keeps_the_newer_one() {
     let new = NewFollowUp { session: "web".into(), journal_id: Some(second.clone()), ..NewFollowUp::default() };
     let new = s.store.track_session(new, now()).unwrap().unwrap();
     s.store.followup_seen(&old.id, "web", None, now()).unwrap();
-    assert_eq!(s.store.followups(now()).unwrap().into_iter().map(|follow| follow.id).collect::<Vec<_>>(), [new.id]);
+    assert_eq!(s.store.followups().unwrap().into_iter().map(|follow| follow.id).collect::<Vec<_>>(), [new.id]);
     assert_eq!(s.store.journal_entry(&first).unwrap().status, JournalStatus::Done);
     assert_eq!(s.store.journal_entry(&second).unwrap().status, JournalStatus::WaitingSession);
 }
@@ -152,7 +156,7 @@ fn a_rename_onto_the_name_of_a_closed_session_keeps_the_live_one() {
     let closed = NewFollowUp { session: "web".into(), life: Some("k2".into()), journal_id: Some(second.clone()), ..NewFollowUp::default() };
     s.store.track_session(closed, now()).unwrap().unwrap();
     s.store.followup_seen(&live.id, "web", Some("k1"), now()).unwrap();
-    assert_eq!(s.store.followups(now()).unwrap().into_iter().map(|follow| follow.id).collect::<Vec<_>>(), [live.id]);
+    assert_eq!(s.store.followups().unwrap().into_iter().map(|follow| follow.id).collect::<Vec<_>>(), [live.id]);
     assert_eq!(s.store.journal_entry(&first).unwrap().status, JournalStatus::WaitingSession);
     assert_eq!(s.store.journal_entry(&second).unwrap().status, JournalStatus::Done);
 }
@@ -163,7 +167,7 @@ fn a_queued_outcome_outlives_the_deadline() {
     let follow = track(&s.store, &waiting(&s.store));
     s.store.queue_followup(&follow.id, FollowUpEvent::Finished, "reply:1", true, now()).unwrap();
     let late = now() + Duration::seconds(FOLLOWUP_MAX_AGE_SECS);
-    assert_eq!(s.store.followups(late).unwrap().len(), 1, "o dono ainda não soube do desfecho");
+    assert_eq!(s.store.expire_followups(late).unwrap(), 0, "o dono ainda não soube do desfecho");
     assert!(s.store.next_followup(late).unwrap().is_some());
 }
 
@@ -181,7 +185,7 @@ fn only_the_rounds_own_words_count_as_told() {
 fn a_disabled_assistant_follows_nothing() {
     let s = setup(false);
     assert!(s.store.track_session(NewFollowUp { session: "api".into(), ..NewFollowUp::default() }, now()).unwrap().is_none());
-    assert!(s.store.followups(now()).unwrap().is_empty());
+    assert!(s.store.followups().unwrap().is_empty());
 }
 
 #[test]
