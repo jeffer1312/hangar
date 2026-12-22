@@ -167,6 +167,11 @@ export function isHiddenCoordinationEvent(
   return false;
 }
 
+/** `[coord-interno]` fica oculto mesmo sem a Nova coordenação: a conferência automática do servidor também o usa. */
+export function isHiddenInternalReply(ev: Pick<ChatEvent, 'kind' | 'text' | 'progress_update'>): boolean {
+  return isAgentSpeech(ev) && typeof ev.text === 'string' && isInternalCoordReply(ev.text);
+}
+
 /** Filhas ligadas locais e remotas (`<servidor>::<pai>`) na lista de sessões agregadas. */
 export function linkedChildrenForParent<T extends { name: string; linked_by?: string | null; serverId?: string }>(
   rows: readonly T[],

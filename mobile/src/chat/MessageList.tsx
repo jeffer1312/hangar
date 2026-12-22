@@ -30,7 +30,7 @@ import { flashQuoteSource } from '../stores/quoteFlash';
 import { chatJumpRoute, consumeChatJump, JUMP_TTL_MS, useChatJump } from '../stores/chatJump';
 import { ConversationGallery, type ConversationGalleryHandle } from './ConversationGallery';
 import { GalleryContext } from './galleryContext';
-import { collectKnownCoordinationChildren, echoInQueuePanel, hexParaRgb, isCoordOnlyReply, isHiddenCoordinationEvent, linkedChildrenForParent, needsCoordPrefixBuffer, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
+import { collectKnownCoordinationChildren, echoInQueuePanel, hexParaRgb, isCoordOnlyReply, isHiddenCoordinationEvent, isHiddenInternalReply, isInternalCoordReply, linkedChildrenForParent, needsCoordPrefixBuffer, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type SubagentsRunning, type VisualPair } from '@hangar/core';
 import { useShallow } from 'zustand/shallow';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
@@ -177,6 +177,7 @@ export function MessageList({
   const coordBeta = useCoordinationBeta((s) => (coordinationEnabled && serverId ? Boolean(s.enabledByServer[serverId]) : false));
   const coordShowAll = useCoordinationBeta((s) => (coordinationEnabled && serverId && sessionName ? Boolean(s.showAllBySession[`${serverId}::${sessionName}`]) : false));
   const filterChildChatter = coordinationEnabled && coordBeta && !coordShowAll;
+  const showInternal = coordBeta && coordShowAll;
   const serverIdentEntries = useServers(
     useShallow((s) =>
       filterChildChatter
@@ -213,8 +214,9 @@ export function MessageList({
     () => (filterChildChatter ? [...knownChildren].sort().join('\0') : ''),
     [filterChildChatter, knownChildren],
   );
-  const coordProjectionRef = useRef<{ filter: boolean; childrenKey: string; baseRev: number | undefined; rev: number }>({
+  const coordProjectionRef = useRef<{ filter: boolean; internal: boolean; childrenKey: string; baseRev: number | undefined; rev: number }>({
     filter: filterChildChatter,
+    internal: showInternal,
     childrenKey: knownChildrenKey,
     baseRev: eventsRevision,
     rev: 1,
@@ -222,20 +224,25 @@ export function MessageList({
   let projectionRevision: number | undefined;
   if (eventsRevision !== undefined) {
     const cur = coordProjectionRef.current;
-    if (cur.filter !== filterChildChatter || cur.childrenKey !== knownChildrenKey || cur.baseRev !== eventsRevision) {
+    if (cur.filter !== filterChildChatter || cur.internal !== showInternal || cur.childrenKey !== knownChildrenKey || cur.baseRev !== eventsRevision) {
       cur.filter = filterChildChatter;
+      cur.internal = showInternal;
       cur.childrenKey = knownChildrenKey;
       cur.baseRev = eventsRevision;
       cur.rev += 1;
     }
     projectionRevision = cur.rev;
   }
-  const visiblePreview = filterChildChatter && rawPreview && (isCoordOnlyReply(rawPreview) || needsCoordPrefixBuffer(rawPreview))
+  const visiblePreview = !showInternal && rawPreview
+    && ((filterChildChatter ? isCoordOnlyReply : isInternalCoordReply)(rawPreview) || needsCoordPrefixBuffer(rawPreview))
     ? ''
     : rawPreview;
   const filteredEvents = useMemo(
-    () => (filterChildChatter ? events.filter((ev) => !isHiddenCoordinationEvent(ev, knownChildren)) : events),
-    [events, eventsRevision, filterChildChatter, knownChildrenKey],
+    () => {
+      if (filterChildChatter) return events.filter((ev) => !isHiddenCoordinationEvent(ev, knownChildren));
+      return !showInternal && events.some(isHiddenInternalReply) ? events.filter((ev) => !isHiddenInternalReply(ev)) : events;
+    },
+    [events, eventsRevision, filterChildChatter, showInternal, knownChildrenKey],
   );
   const detail = useRef<ToolDetailHandle>(null);
   const pref = useAparencia((s) => s.pensamentoTools);

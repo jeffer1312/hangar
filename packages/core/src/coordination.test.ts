@@ -4,6 +4,7 @@ import {
   collectKnownCoordinationChildren,
   isCoordOnlyReply,
   isHiddenCoordinationEvent,
+  isHiddenInternalReply,
   isInternalCoordReply,
   isUpdateCoordReply,
   linkedChildrenForParent,
@@ -81,6 +82,12 @@ describe('coordination markers and O(1) filter', () => {
     expect(isHiddenCoordinationEvent({ kind: 'user_msg', text: '[de: par] oi' }, known)).toBe(false);
     expect(isHiddenCoordinationEvent({ kind: 'assistant_msg', text: 'Entrega final' }, known)).toBe(false);
     expect(isHiddenCoordinationEvent({ kind: 'tool_use', text: 'Read' }, known)).toBe(false);
+  });
+
+  it('hides only [coord-interno] when the new coordination is off', () => {
+    expect(isHiddenInternalReply({ kind: 'assistant_msg', text: '[coord-interno] conferido' })).toBe(true);
+    expect(isHiddenInternalReply({ kind: 'assistant_msg', text: '[coord-update] boletim' })).toBe(false);
+    expect(isHiddenInternalReply({ kind: 'user_msg', text: '[coord-interno] o que é isso?' })).toBe(false);
   });
 
   it('builds bilateral feed, separates direct messages and reverses updates newest-first', () => {
