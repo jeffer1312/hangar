@@ -22,11 +22,21 @@ fn folder_count(projects: &[mem::Project], folder: &str) -> usize {
     projects.iter().filter(|p| p.folder.as_deref() == Some(folder)).count()
 }
 
-/// As pastas com a nova no fim; `None` = ela já está entre as escolhidas.
-fn with_folder(folders: &[String], path: &str) -> Option<Vec<String>> {
+/// O que fazer com a pasta escolhida no seletor.
+#[derive(Debug, PartialEq)]
+enum Pick {
+    Save(Vec<String>),
+    AlreadyThere,
+    /// Não se sabe mais a lista gravada: mandar só a nova apagaria as outras.
+    Unknown,
+}
+
+/// `folders`: a lista gravada; a nova entra no fim.
+fn with_folder(folders: Option<&[String]>, path: &str) -> Pick {
+    let Some(folders) = folders else { return Pick::Unknown };
     let key = folder_key(path);
-    if folders.iter().any(|f| folder_key(f) == key) { return None; }
-    Some(folders.iter().cloned().chain([path.to_owned()]).collect())
+    if folders.iter().any(|f| folder_key(f) == key) { return Pick::AlreadyThere; }
+    Pick::Save(folders.iter().cloned().chain([path.to_owned()]).collect())
 }
 
 /// "Adicionar pasta": o seletor de pasta da nova sessão, lendo a máquina que sonha.
@@ -49,6 +59,7 @@ impl FolderDialog {
         };
         // O seletor do sistema lista as pastas deste computador: só serve quando é ele que sonha.
         let computer = api.is_loopback();
+        let opened = api.identity();
         let picker = cx.new(|cx| {
             let mut picker = FolderPicker::new(api, runtime, send, window, cx);
             (picker.computer, picker.use_root, picker.remember_roots, picker.submit_on_enter) = (computer, true, false, false);
@@ -66,8 +77,14 @@ impl FolderDialog {
                 let FolderPickerEvent::Picked(path) = event else { return };
                 window.close_dialog(cx);
                 let _ = owner.update(cx, |this, cx| {
-                    let folders = dream.read(cx).dreamer_config().and_then(|c| c.project_folders.clone()).unwrap_or_default();
-                    if let Some(folders) = with_folder(&folders, path) { this.change_dream_folders(&dream, folders, window, cx); }
+                    let d = dream.read(cx);
+                    // A máquina que sonha pode ter saído do ar com o seletor aberto: aí a configuração à mão é a de outra.
+                    let folders = d.dreamer_config().filter(|_| d.dreamer().identity() == opened).and_then(|c| c.project_folders.as_deref());
+                    match with_folder(folders, path) {
+                        Pick::Save(folders) => this.change_dream_folders(&dream, folders, window, cx),
+                        Pick::AlreadyThere => {}
+                        Pick::Unknown => this.memory_page_toast(tr("memory_page_not_saved_toast"), cx),
+                    }
                 });
             }),
         ];
@@ -152,7 +169,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{folder_count, split_outside, with_folder};
+    use super::{Pick, folder_count, split_outside, with_folder};
     use super::super::super::memory_dream::Project;
 
     fn project(name: &str, enabled: bool, extra: serde_json::Value) -> Project {
@@ -197,7 +214,13 @@ mod tests {
     #[test]
     fn a_folder_already_chosen_is_not_added_again() {
         let chosen = ["/srv/a".to_owned()];
-        assert_eq!(with_folder(&chosen, "/srv/a/"), None);
-        assert_eq!(with_folder(&chosen, "/srv/a/b"), Some(vec!["/srv/a".to_owned(), "/srv/a/b".to_owned()]));
+        assert_eq!(with_folder(Some(&chosen), "/srv/a/"), Pick::AlreadyThere);
+        assert_eq!(with_folder(Some(&chosen), "/srv/a/b"), Pick::Save(vec!["/srv/a".to_owned(), "/srv/a/b".to_owned()]));
+        assert_eq!(with_folder(Some(&[]), "/srv/a"), Pick::Save(vec!["/srv/a".to_owned()]));
+    }
+
+    #[test]
+    fn without_the_saved_list_the_new_folder_does_not_replace_it() {
+        assert_eq!(with_folder(None, "/srv/a"), Pick::Unknown);
     }
 }

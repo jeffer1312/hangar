@@ -1000,7 +1000,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   escolha gravada segue a dele mesmo fora, e trocar as pastas congela os listados como a troca dos projetos novos. No
   status, `folder` é a pasta escolhida em que o projeto mora e `outside` só é verdadeiro com pasta escolhida (camadas
   nunca). Ao salvar e no começo da rodada, uma varredura (3 níveis, 512 repositórios) preenche a `path` só de
-  registro existente que não tem. [Motivo](#pastas-de-projetos-no-sonho-22122026).
+  registro existente que não tem. Antes de gravar a escolha de partida de um projeto sem `path` (congelamento ou troca
+  só de quem paga), ela roda nas pastas que valem agora. O `PUT` aceita `~` e, quando acrescenta pasta, responde
+  `project_folders_scan`: `done`, `partial` (algo não foi lido ou bateu no teto) ou `running` (passou de 5 s e segue
+  sozinha); o `GET` nunca o traz. Sem a memória privada, a configuração não traz `project_folders`. [Motivo](#pastas-de-projetos-no-sonho-22122026).
   `model` e `effort` da configuração são os do Claude que sonha (padrão `sonnet`, sem esforço); quando quem
   anota é OpenRouter, API própria ou Codex, ele revê primeiro, com o modelo dele, e o do Sonho só entra se falhar
   (`first_writer` na resposta). O esforço de quem anota fica em `memory/summary-effort.json`, fora do
@@ -9834,9 +9837,12 @@ para "Fora destas pastas", sem apagar nota nem opção. Projeto ligado fica na l
 
 - **Registro antigo não tem pasta**, nem o projeto que chegou de outra máquina, e ficaria "fora" sem estar. A varredura
   usa o mesmo `resolve` das sessões e grava a raiz principal, também quando acha só uma worktree. Ela não cria registro
-  nem troca pasta gravada, e chama o Git fora da trava da memória. O `PUT` varre só as pastas acrescentadas; ele e a
-  rodada esperam até 5 s, abaixo do prazo de 8 s dos clientes, e passando disso ela termina sozinha, uma por vez. Pasta já
-  gravada no registro nem chega ao Git. Pasta ou repositório que falha é pulado e sai no log e no diário.
+  nem troca pasta gravada, e chama o Git fora da trava da memória. O `PUT` varre as pastas acrescentadas; ele e a
+  rodada esperam até 5 s ao todo, abaixo do prazo de 8 s dos clientes, e passando disso ela termina sozinha, uma por vez.
+  Pasta sem Git é achada pela chave do caminho ou pelo vínculo. Pasta já gravada no registro nem chega ao Git, salvo a
+  gravada pela chave do caminho: o `origin` acrescentado depois muda o id. O que falha é pulado, com a causa no log.
+- **Projeto sem `path` não fica de fora do congelamento**: tirar todas as pastas o ligaria sozinho. Por isso ele é
+  procurado antes de congelar, e o que não é achado em 5 s fica gravado como de fora.
 - **Pasta salva que sumiu do disco continua aceita no `PUT`**: recusá-la impediria tirar ou acrescentar outra.
 - **Sem `CLIENT_API` novo**: os campos só acrescentam, e o cliente esconde as pastas quando `project_folders` não vem.
 

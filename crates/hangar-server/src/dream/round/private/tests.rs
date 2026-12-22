@@ -1671,6 +1671,70 @@ async fn status_row(app: &std::sync::Arc<crate::routes::AppState>, id: &str) -> 
     status["projects"].as_array().unwrap().iter().find(|p| p["id"] == id).cloned().unwrap()
 }
 
+/// Registro sem pasta de um repositório, como o antigo ou o que veio de outra máquina.
+fn pathless_project(app: &crate::routes::AppState, repo: &std::path::Path) -> String {
+    let memory_root = app.hangar_dir.join("memory");
+    std::fs::create_dir_all(repo).unwrap();
+    let git = std::process::Command::new("git")
+        .current_dir(repo)
+        .args(["init", "--template="])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .unwrap();
+    assert!(git.status.success(), "Git de teste");
+    let key = hangar_memory::project::resolve(&memory_root, repo).unwrap();
+    hangar_memory::project::open_store_with_label(&memory_root, &key, repo.file_name().and_then(|name| name.to_str()))
+        .unwrap()
+        .save(Draft { title: "nota".into(), body: "corpo".into(), ..Draft::default() })
+        .unwrap();
+    format!("{PREFIX}{key}")
+}
+
+#[tokio::test]
+async fn dream_project_folders_search_the_lost_projects_before_saving_their_first_choice() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    settings::set(&app.hangar_dir, true).unwrap();
+    let folder = temp.path().join("projetos");
+    std::fs::create_dir(&folder).unwrap();
+    // `~` é a pasta pessoal do dono, como ao abrir uma sessão.
+    let (code, body) = call(&app, "PUT", "/api/dream/config", json!({"new_projects_enabled": true, "project_folders": ["~/projetos"]})).await;
+    assert_eq!((code, &body["project_folders"], &body["project_folders_scan"]), (200, &json!([shown(&folder)]), &json!("done")), "{body}");
+
+    // Trocar só quem paga grava a escolha de partida: a pasta é procurada antes.
+    let one = pathless_project(&app, &folder.join("um"));
+    assert_eq!(call(&app, "PUT", &format!("/api/dream/project?id={one}"), json!({"mode": "account"})).await.0, 200);
+    assert!(load_state(&app).unwrap().projects[&one].enabled);
+    let many = pathless_project(&app, &folder.join("lote"));
+    assert_eq!(call(&app, "PUT", "/api/dream/projects", json!({"ids": [many], "mode": "account"})).await.0, 200);
+    assert!(load_state(&app).unwrap().projects[&many].enabled);
+
+    // Tirar as pastas congela o de dentro ligado e o de fora desligado.
+    let (inside, outside) = (pathless_project(&app, &folder.join("dentro")), pathless_project(&app, &temp.path().join("fora")));
+    let (code, body) = call(&app, "PUT", "/api/dream/config", json!({"project_folders": []})).await;
+    assert_eq!(code, 200, "{body}");
+    assert!(body.get("project_folders_scan").is_none(), "nenhuma pasta acrescentada: {body}");
+    let saved = load_state(&app).unwrap();
+    assert!(saved.projects[&inside].enabled && !saved.projects[&outside].enabled);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dream_project_folders_answer_while_the_search_is_still_waiting() {
+    let _guard = TESTS.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = state(temp.path());
+    settings::set(&app.hangar_dir, true).unwrap();
+    // Outra varredura segura a vez: o prazo do `PUT` vence no relógio parado do teste.
+    let _turn = FOLDER_SCAN.lock().await;
+    let (code, body) = call(&app, "PUT", "/api/dream/config", json!({"project_folders": [temp.path()]})).await;
+    assert_eq!((code, &body["project_folders_scan"]), (200, &json!("running")), "{body}");
+    assert!(call(&app, "GET", "/api/dream/config", Value::Null).await.1.get("project_folders_scan").is_none());
+}
+
 #[tokio::test]
 async fn dream_project_folders_scope_new_projects_and_freeze_the_listed_ones() {
     use hangar_memory::layer::{self, Layer};
@@ -1682,6 +1746,8 @@ async fn dream_project_folders_scope_new_projects_and_freeze_the_listed_ones() {
     // Sem a memória privada a escolha não teria efeito.
     let (code, body) = call(&app, "PUT", "/api/dream/config", json!({"project_folders": [folder]})).await;
     assert_eq!((code, body["detail"]["code"].clone()), (409, json!("dream_memory_changed")), "{body}");
+
+    assert!(call(&app, "GET", "/api/dream/config", Value::Null).await.1.get("project_folders").is_none());
 
     settings::set(&app.hangar_dir, true).unwrap();
     assert_eq!(call(&app, "GET", "/api/dream/config", Value::Null).await.1["project_folders"], json!([]));
@@ -1742,32 +1808,15 @@ async fn dream_project_folders_find_old_records_on_save_and_at_the_start_of_a_ro
     settings::set(&app.hangar_dir, true).unwrap();
     let memory_root = app.hangar_dir.join("memory");
     let folder = temp.path().join("projetos");
-    // Registro sem pasta, como o de antes dela existir ou o que veio de outra máquina.
     let old_record = |name: &str| {
         let repo = folder.join(name);
-        std::fs::create_dir_all(&repo).unwrap();
-        let git = std::process::Command::new("git")
-            .current_dir(&repo)
-            .args(["init", "--template="])
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .output()
-            .unwrap();
-        assert!(git.status.success(), "Git de teste");
-        let key = hangar_memory::project::resolve(&memory_root, &repo).unwrap();
-        hangar_memory::project::open_store_with_label(&memory_root, &key, Some(name))
-            .unwrap()
-            .save(Draft { title: "nota".into(), body: "corpo".into(), ..Draft::default() })
-            .unwrap();
-        (format!("{PREFIX}{key}"), repo)
+        (pathless_project(&app, &repo), repo)
     };
     let (first, first_repo) = old_record("antigo");
     assert_eq!(status_row(&app, &first).await["path"], Value::Null);
     let me = crate::dream::this_machine(&app);
     let (code, body) = call(&app, "PUT", "/api/dream/config", json!({"machine": me, "project_folders": [folder]})).await;
-    assert_eq!(code, 200, "{body}");
+    assert_eq!((code, &body["project_folders_scan"]), (200, &json!("done")), "{body}");
     let row = status_row(&app, &first).await;
     assert_eq!((&row["path"], &row["folder"], &row["outside"]), (&json!(shown(&first_repo)), &json!(shown(&folder)), &json!(false)));
 
@@ -1776,9 +1825,11 @@ async fn dream_project_folders_find_old_records_on_save_and_at_the_start_of_a_ro
     assert_eq!(status_row(&app, &second).await["outside"], true);
     // Acrescentar ou tirar outra pasta não relê a que já estava na lista.
     let other = temp.path().join("outra");
-    std::fs::create_dir(&other).unwrap();
-    for folders in [json!([folder, other]), json!([folder])] {
-        assert_eq!(call(&app, "PUT", "/api/dream/config", json!({"project_folders": folders})).await.0, 200);
+    std::fs::create_dir_all(other.join("quebrado")).unwrap();
+    std::fs::write(other.join("quebrado/.git"), "gitdir: ausente").unwrap();
+    for (folders, scan) in [(json!([folder, other]), json!("partial")), (json!([folder]), Value::Null)] {
+        let (code, body) = call(&app, "PUT", "/api/dream/config", json!({"project_folders": folders})).await;
+        assert_eq!((code, &body["project_folders_scan"]), (200, &scan), "{body}");
         assert_eq!(status_row(&app, &second).await["path"], Value::Null);
     }
     crate::dream::round::run(&app, crate::dream::round::Options::nightly()).await.unwrap();

@@ -147,14 +147,15 @@ export function useDream() {
   /**
    * Ação da pessoa: uma por vez, toast com vibração no resultado e releitura antes de responder, para quem espera
    * já ver o valor do servidor. Texto devolvido = falha parcial. `false` = falhou ou foi recusada.
+   * `success` como função: o aviso depende da resposta, e quem chamou o mostra.
    */
-  const act = useCallback(async (action: () => Promise<unknown>, success?: string): Promise<boolean> => {
+  const act = useCallback(async (action: () => Promise<unknown>, success?: string | (() => void)): Promise<boolean> => {
     if (operation.current) return false;
     operation.current = true; setBusy(true);
     try {
       const failed = await action();
       if (typeof failed === 'string') { toast.erro(failed); return false; }
-      if (success) toast.ok(success); else haptic.success();
+      if (typeof success === 'function') success(); else if (success) toast.ok(success); else haptic.success();
       return true;
     } catch (e) {
       toast.erro(dreamFailure(e));

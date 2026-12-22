@@ -1065,10 +1065,14 @@ impl DreamPage {
     /// frase da recusa `dream_invalid_config`.
     fn put_dreamer_config(&mut self, body: Value, invalid: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy.contains(NEW_PROJECTS) {
+            // Nada foi enviado: sem a marca, o aviso da página diria que salvou.
+            self.failed = Some("config".into());
+            cx.notify();
             return;
         }
         let machine = self.dreamer_slot().and_then(|n| self.targets[n].api.as_ref().map(Api::identity));
         let shown = move |this: &mut Self, reply: Value, window: &mut Window, cx: &mut Context<Self>| {
+            let scan = scan_notice(&reply);
             let Ok(config) = serde_json::from_value::<Config>(reply) else {
                 this.failed = Some("config".into());
                 window.push_notification(Notification::error(tr("invalid_response")), cx);
@@ -1076,6 +1080,10 @@ impl DreamPage {
             };
             if let Some(slot) = this.slot_now(machine.as_deref()) {
                 this.store_config(slot, config);
+            }
+            if let Some((key, incomplete)) = scan {
+                let notice = if incomplete { Notification::warning(t(key)) } else { Notification::info(t(key)) };
+                window.push_notification(notice, cx);
             }
         };
         self.act("config".into(), reqwest::Method::PUT, path(&["dream", "config"]), Vec::new(), Some(body), invalid, shown, window, cx);
@@ -1986,6 +1994,15 @@ pub(in crate::app::settings) fn error_text(code: &str) -> String {
     if text == key { tr_shared("dream_error_generic", &[("detail", code)]) } else { text }
 }
 
+/// A frase da busca de projetos nas pastas recém-salvas, e se ela deixou algo sem ler; terminada, nada a dizer.
+fn scan_notice(reply: &Value) -> Option<(&'static str, bool)> {
+    match reply["project_folders_scan"].as_str()? {
+        "running" => Some(("dream_folders_scan_running", false)),
+        "partial" => Some(("dream_folders_scan_partial", true)),
+        _ => None,
+    }
+}
+
 fn failure_text(error: &Failure) -> String {
     match error.code.as_deref() {
         // A mensagem traz o detalhe (`dream_memory_changed: vps, notebook`); o código sozinho o perde.
@@ -2088,7 +2105,7 @@ fn file_changes(place: &Place) -> Vec<(String, &'static str)> {
 mod tests {
     // Nomes explícitos: o `super::*` traz um `test` do gpui que encobre o `#[test]` padrão.
     use super::{
-        call_title, cap, error_text, facts, file_changes, fraction, model_name, notes_summary, reconcile_targets, span, t, tr_shared, valid_hour, Api,
+        call_title, cap, error_text, facts, file_changes, fraction, model_name, notes_summary, reconcile_targets, scan_notice, span, t, tr_shared, valid_hour, Api,
         Config, NoteCounts, Place, Progress, ProjectProgress, Target,
     };
 
@@ -2160,6 +2177,15 @@ mod tests {
         assert_eq!(folders(serde_json::json!({})), None);
         assert_eq!(folders(serde_json::json!({ "project_folders": [] })), Some(Vec::new()));
         assert_eq!(folders(serde_json::json!({ "project_folders": ["/srv/a"] })), Some(vec!["/srv/a".to_owned()]));
+    }
+
+    #[test]
+    fn only_an_unfinished_folder_scan_says_something() {
+        let notice = |state: &str| scan_notice(&serde_json::json!({ "project_folders_scan": state }));
+        assert_eq!(notice("running"), Some(("dream_folders_scan_running", false)));
+        assert_eq!(notice("partial"), Some(("dream_folders_scan_partial", true)));
+        assert_eq!(notice("done"), None);
+        assert_eq!(scan_notice(&serde_json::json!({ "project_folders": [] })), None);
     }
 
     #[test]

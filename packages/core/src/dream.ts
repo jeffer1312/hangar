@@ -23,6 +23,8 @@ export interface DreamConfig {
   new_projects_mode: DreamMode;
   /** Pastas escolhidas para os projetos que sonham, absolutas na máquina que sonha; o PUT troca a lista inteira. Servidor antigo não manda. */
   project_folders?: string[];
+  /** Só na resposta do PUT que acrescentou pasta: como foi a procura dos projetos delas. */
+  project_folders_scan?: 'done' | 'partial' | 'running';
   /** Modelo e esforço do Claude que sonha (`effort` `null` = padrão do modelo). Servidor antigo não manda nenhum dos quatro. */
   model?: string;
   effort?: string | null;
@@ -32,7 +34,7 @@ export interface DreamConfig {
   /** Id deste servidor, para casar a escolha com a lista de servidores do app. */
   this_machine: string;
 }
-export type DreamConfigPatch = Partial<Omit<DreamConfig, 'this_machine' | 'models' | 'first_writer'>>;
+export type DreamConfigPatch = Partial<Omit<DreamConfig, 'this_machine' | 'models' | 'first_writer' | 'project_folders_scan'>>;
 export type DreamMode = 'key' | 'account';
 export interface DreamProject {
   /** `new_sessions` `null` = contagem desconhecida; o fato fica de fora. */

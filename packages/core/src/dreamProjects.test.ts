@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DreamProject } from './dream';
-import { boldParts, dreamAllSummary, dreamFolderCountText, dreamFolderNames, dreamProjectsByNotes, newDreamProjectsText, sharedDreamNames,
+import { boldParts, dreamAllSummary, dreamFolderCountText, dreamFolderLabels, dreamFolderNames, dreamFolderScanText, dreamProjectsByNotes, newDreamProjectsText, sharedDreamNames,
   splitDreamProjects, suggestDreamFolders, visibleDreamProjects, withDreamChanges } from './dreamProjects';
 import * as m from './paraglide/messages';
 
@@ -56,6 +56,19 @@ describe('projetos que sonham', () => {
     expect(dreamFolderCountText('/srv/vazia', list)).toBe(m.dream_folders_count({ folder: '/srv/vazia', n: 0 }));
     expect(newDreamProjectsText(false)).toBe(m.mobile_memory_dream_new_sub_off());
     expect(newDreamProjectsText(true, true)).toBe(m.dream_folders_new_only({ state: m.mobile_memory_dream_new_sub_on() }));
+  });
+
+  it('pastas de mesmo nome aparecem pelo caminho, só elas', () => {
+    const folders = ['/home/x/a/web', '/home/x/Projetos', '/srv/web'];
+    expect(dreamFolderLabels(folders)).toEqual(['~/a/web', 'Projetos', '/srv/web']);
+    expect(dreamFolderNames(folders)).toBe(m.assistant_page_and({ a: '~/a/web, Projetos', b: '/srv/web' }));
+  });
+
+  it('só avisa da procura nas pastas novas quando ela ainda anda ou não leu tudo', () => {
+    expect(dreamFolderScanText('running')).toBe(m.dream_folders_scan_running());
+    expect(dreamFolderScanText('partial')).toBe(m.dream_folders_scan_partial());
+    expect(dreamFolderScanText('done')).toBeNull();
+    expect(dreamFolderScanText(undefined)).toBeNull();
   });
 
   const at = (...paths: (string | null)[]) => paths.map((path, i) => project(`p${i}`, false, { path }));

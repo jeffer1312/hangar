@@ -14022,6 +14022,8 @@
   "dream_folders_new_only": "{state}, only from these folders",
   "dream_folders_invalid": "Choose a folder that exists on the machine that dreams, up to 16 folders",
   "dream_folders_saved": "Folders updated",
+  "dream_folders_scan_running": "Folders saved. I am still looking for their projects; come back here in a few minutes.",
+  "dream_folders_scan_partial": "Folders saved, but I could not read everything inside them. Some project may stay in \"Outside these folders\".",
   "dream_calls_open": "See how it dreamed",
   "dream_calls_title": "How it dreamed",
   "dream_calls_run": "Round of {when}",

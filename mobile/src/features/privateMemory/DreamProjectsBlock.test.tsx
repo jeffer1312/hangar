@@ -242,6 +242,17 @@ describe('bloco Projetos que sonham', () => {
     expect(byLabel(c, 'Fora destas pastas. 1')).toHaveLength(1);
   });
 
+  it('lista que esvazia com texto na busca ainda mostra o caminho para os de fora', async () => {
+    const outside = { outside: true };
+    const d = fakeDream([project('ligado', true, outside), project('fora', false, outside)], { project_folders: ['/home/eu/Projetos'] });
+    const c = await show(d);
+    await type(c, 'ligado');
+    expect(byLabel(c, 'Fora destas pastas. 1')).toHaveLength(0);
+    await reread(d, [project('ligado', false, outside), project('fora', false, outside)]);
+    expect(c.querySelector('textarea')).toBeNull();
+    expect(byLabel(c, 'Fora destas pastas. 2')).toHaveLength(1);
+  });
+
   it('sem pasta escolhida mostra tudo e oferece escolher; servidor antigo não mostra nada de pastas', async () => {
     const c = await show(fakeDream([project('a', false), project('b', false)], { project_folders: [] }));
     expect(c.textContent).toContain('0 de 2 sonham');

@@ -185,7 +185,7 @@ fn config_with_key(st: &AppState) -> Result<Config, String> {
 }
 
 fn config_json(st: &AppState, config: &Config) -> Value {
-    json!({
+    let mut out = json!({
         "enabled": config.enabled,
         "api_key": crate::engines::store::mask(&config.api_key),
         "hour": config.hour,
@@ -195,13 +195,17 @@ fn config_json(st: &AppState, config: &Config) -> Value {
         "user_memory": config.user_memory,
         "new_projects_enabled": config.new_projects_enabled,
         "new_projects_mode": config.new_projects_mode,
-        "project_folders": config.project_folders,
         "model": config.model,
         "effort": config.effort,
         "models": crate::memory::claude_models::options(st),
         "first_writer": first_writer(st),
         "this_machine": this_machine(st),
-    })
+    });
+    // Sem a memória privada as pastas não valem: a tela as esconde, como num servidor sem o campo.
+    if hangar_memory::settings::enabled(&st.hangar_dir) {
+        out["project_folders"] = json!(config.project_folders);
+    }
+    out
 }
 
 /// Quem revê as notas antes do Claude, com o modelo que já anota: o modelo do Sonho só entra se ele falhar.
@@ -237,7 +241,7 @@ struct ConfigPatch {
     user_memory: Option<bool>,
     new_projects_enabled: Option<bool>,
     new_projects_mode: Option<Mode>,
-    /// A lista inteira, em caminhos absolutos desta máquina.
+    /// A lista inteira, em caminhos desta máquina: absolutos ou a partir de `~`.
     project_folders: Option<Vec<String>>,
     model: Option<String>,
     /// Vazio volta ao padrão do modelo.
@@ -256,6 +260,11 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         Ok(p) => p,
         Err(r) => return r,
     };
+    // Um prazo só para as duas buscas: a das pastas de agora, antes de congelar, e a das acrescentadas.
+    let deadline = tokio::time::Instant::now() + private::FOLDER_SCAN_WAIT;
+    if patch.project_folders.is_some() || patch.new_projects_enabled.is_some() || patch.new_projects_mode.is_some() {
+        private::learn_unsaved(st, None, deadline).await;
+    }
     let app = st.clone();
     let locked = tokio::task::spawn_blocking(move || super::with_config_lock(|| -> Result<(Config, bool, Vec<String>), Response> {
         let st = &app;
@@ -302,7 +311,10 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
         if let Some(v) = patch.new_projects_mode {
             config.new_projects_mode = v;
         }
-        let folders = patch.project_folders.map_or(Ok(()), |list| config.set_project_folders(list));
+        let folders = patch.project_folders.map_or(Ok(()), |list| {
+            let own = |folder: String| crate::list::bridge::expand_home(&folder, &st.accounts.env.home).to_string_lossy().into_owned();
+            config.set_project_folders(list.into_iter().map(own).collect())
+        });
         if let Err(field) = folders.and_then(|()| config.validate()) {
             return Err(hangar_core::http::detail(StatusCode::UNPROCESSABLE_ENTITY, "dream_invalid_config", "valor inválido", json!({"field": field})));
         }
@@ -339,8 +351,12 @@ async fn put_config(st: &Arc<AppState>, req: Request) -> Response {
     }
     WAKE.notify_one();
     // A tela relê o status logo depois; varredura longa termina sozinha, sem estourar o prazo dela.
-    let _ = tokio::time::timeout(private::FOLDER_SCAN_WAIT, private::learn_paths(st, added_folders)).await;
-    ok(config_json(st, &saved))
+    let scan = private::learn_paths(st, added_folders, deadline).await;
+    let mut reply = config_json(st, &saved);
+    if let Some(scan) = scan {
+        reply["project_folders_scan"] = json!(scan);
+    }
+    ok(reply)
 }
 
 /// Os projetos do acervo sem escolha gravada, pausados inclusive, ficam com a que valia antes da troca
@@ -583,6 +599,9 @@ async fn put_project(st: &Arc<AppState>, query: &HashMap<String, String>, req: R
         Ok(p) => p,
         Err(r) => return r,
     };
+    if patch.enabled.is_none() {
+        private::learn_unsaved(st, Some(vec![id.clone()]), tokio::time::Instant::now() + private::FOLDER_SCAN_WAIT).await;
+    }
     let app = st.clone();
     tokio::task::spawn_blocking(move || super::with_state_lock(|| {
         if let Some(busy) = round_running() {
@@ -665,6 +684,9 @@ async fn put_projects(st: &Arc<AppState>, req: Request) -> Response {
     let mut ids = patch.ids;
     ids.sort();
     ids.dedup();
+    if patch.enabled.is_none() {
+        private::learn_unsaved(st, Some(ids.clone()), tokio::time::Instant::now() + private::FOLDER_SCAN_WAIT).await;
+    }
     let app = st.clone();
     tokio::task::spawn_blocking(move || super::with_state_lock(|| {
         if let Some(busy) = round_running() {

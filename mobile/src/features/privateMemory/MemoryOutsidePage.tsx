@@ -24,7 +24,7 @@ function Outside({ d }: { d: Dream }) {
   const payer = useSheet<DreamProject>();
   const [shown, setShown] = useState(DREAM_MORE_PAGE);
   const shared = useMemo(() => sharedDreamNames(projects), [projects]);
-  const notes = useMemo(() => new Map(places.kind === 'ok' ? places.data.projects.map((x) => [`memory:${x.id}`, x.count] as const) : []), [places]);
+  const notes = useMemo(() => new Map<string, number>(places.kind === 'ok' ? places.data.projects.map((x) => [`memory:${x.id}`, x.count] as const) : []), [places]);
   // A ordem fica a da primeira contagem: releitura muda o número da linha, não o lugar dela.
   const firstNotes = useRef<typeof notes | null>(null);
   if (places.kind === 'ok') firstNotes.current ??= notes;

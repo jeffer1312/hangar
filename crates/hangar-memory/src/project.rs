@@ -3,7 +3,7 @@
 
 mod origin;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -471,7 +471,7 @@ fn write_registry(
 #[derive(Debug, Default)]
 pub struct Unlocated {
     pub ids: BTreeSet<String>,
-    known: HashSet<PathBuf>,
+    known: HashMap<PathBuf, String>,
 }
 
 /// O que a varredura das pastas precisa saber do registro, lido sob a trava da memória.
@@ -483,7 +483,7 @@ pub fn unlocated(memory_root: &Path) -> Result<Unlocated, Error> {
     let mut out = Unlocated::default();
     for (id, rec) in read_registry(&private)? {
         if let Some(path) = rec.path {
-            out.known.insert(path.into());
+            out.known.insert(path.into(), id);
         } else if crate::layer::Layer::from_id(&id).is_none() {
             out.ids.insert(id);
         }
@@ -495,14 +495,24 @@ pub fn unlocated(memory_root: &Path) -> Result<Unlocated, Error> {
 #[derive(Debug, Default)]
 pub struct FolderScan {
     pub paths: BTreeMap<String, String>,
-    pub failed: Vec<PathBuf>,
+    /// A pasta ou o repositório pulado e a causa.
+    pub failed: Vec<(PathBuf, String)>,
     pub truncated: bool,
 }
 
-/// Procura em `folders` os repositórios dos projetos `wanted`, com o mesmo id e a mesma pasta que uma
+/// Procura em `folders` as pastas dos projetos `wanted`, com o mesmo id e a mesma pasta que uma
 /// sessão aberta neles gravaria. Só lê: roda fora da trava da memória, porque chama o Git por repositório.
 pub fn scan_folders(memory_root: &Path, folders: &[String], wanted: &Unlocated) -> FolderScan {
     let mut scan = FolderScan::default();
+    let bindings = match read_bindings(memory_root) {
+        Ok(bindings) => bindings,
+        Err(error) => {
+            scan.failed.push((memory_root.join("bindings.json"), error.to_string()));
+            return scan;
+        }
+    };
+    // Pasta vinculada só serve ao alvo que a varredura não achar.
+    let mut bound = BTreeMap::new();
     let mut seen = HashSet::new();
     let mut repos = 0;
     let mut queue: VecDeque<(PathBuf, usize)> = folders.iter().map(|folder| (folder.into(), 0)).collect();
@@ -513,7 +523,25 @@ pub fn scan_folders(memory_root: &Path, folders: &[String], wanted: &Unlocated) 
         if !seen.insert(dir.clone()) {
             continue;
         }
-        if !wanted.known.contains(&dir) && fs::symlink_metadata(dir.join(".git")).is_ok() {
+        let real = match dir.canonicalize() {
+            Ok(real) => real,
+            Err(error) => {
+                scan.failed.push((dir, error.to_string()));
+                continue;
+            }
+        };
+        // Caminho que não é texto fica com chave vazia: nenhum projeto tem esse id.
+        let local = local_key(&real).unwrap_or_default();
+        if fs::symlink_metadata(dir.join(".git")).is_err() {
+            if let Some(path) = recorded_path(&real) {
+                if wanted.ids.contains(&local) {
+                    scan.paths.insert(local, path);
+                } else if let Some(target) = bindings.get(&local).filter(|target| wanted.ids.contains(*target)) {
+                    bound.entry(target.clone()).or_insert(path);
+                }
+            }
+        // Gravada pela chave da pasta, ela pode ter ganhado um `origin` depois, que muda o id.
+        } else if wanted.known.get(&dir).is_none_or(|id| *id == local) {
             if repos == SCAN_REPOS {
                 scan.truncated = true;
                 break;
@@ -525,9 +553,9 @@ pub fn scan_folders(memory_root: &Path, folders: &[String], wanted: &Unlocated) 
                     Some(path) => {
                         scan.paths.entry(id).or_insert(path);
                     }
-                    None => scan.failed.push(dir.clone()),
+                    None => scan.failed.push((dir.clone(), Error::UnknownProject.to_string())),
                 },
-                Err(_) => scan.failed.push(dir.clone()),
+                Err(error) => scan.failed.push((dir.clone(), error.to_string())),
             }
         }
         if depth == SCAN_DEPTH {
@@ -535,8 +563,11 @@ pub fn scan_folders(memory_root: &Path, folders: &[String], wanted: &Unlocated) 
         }
         match subfolders(&dir) {
             Ok(children) => queue.extend(children.into_iter().map(|child| (child, depth + 1))),
-            Err(_) => scan.failed.push(dir),
+            Err(error) => scan.failed.push((dir, error.to_string())),
         }
+    }
+    for (id, path) in bound {
+        scan.paths.entry(id).or_insert(path);
     }
     scan
 }

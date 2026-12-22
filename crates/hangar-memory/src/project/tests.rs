@@ -337,7 +337,7 @@ fn registry_written_without_the_folder_still_lists_the_project() {
 fn scanning_the_chosen_folders_fills_only_records_without_a_path() {
     use std::collections::BTreeMap;
 
-    use super::{fill_paths, read_registry, scan_folders, unlocated};
+    use super::{bind, fill_paths, read_registry, scan_folders, unlocated};
 
     let temp = tempfile::tempdir().unwrap();
     // Sem o prefixo do Windows, como as pastas escolhidas chegam.
@@ -365,6 +365,15 @@ fn scanning_the_chosen_folders_fills_only_records_without_a_path() {
     let recorded = folder(root, "projetos/ja-registrado");
     fs::write(recorded.join(".git"), "gitdir: ausente").unwrap();
     let shown = |dir: &Path| hangar_core::account_env::display_account_path(dir);
+    // Pastas sem Git: uma do próprio registro, uma vinculada a alvo de fora e uma a alvo de dentro.
+    let plain = folder(root, "projetos/anotacoes");
+    let (bound, far) = (folder(root, "projetos/vinculada"), folder(root, "fora/alvo"));
+    bind(root, &bound, &far).unwrap();
+    let (early, near) = (folder(root, "projetos/a-vinculada"), folder(root, "projetos/alvo"));
+    bind(root, &early, &near).unwrap();
+    // Gravado sem `origin`; com ele o id mudou, e o registro do id novo chegou sem pasta.
+    let renamed = repo("projetos/ganhou-origem", "ganhou-origem");
+    let old_key = super::local_key(&renamed.canonicalize().unwrap()).unwrap();
 
     let id = |dir: &Path| resolve(root, dir).unwrap();
     let layer = crate::layer::Layer::Personal.id().unwrap();
@@ -377,6 +386,11 @@ fn scanning_the_chosen_folders_fills_only_records_without_a_path() {
     record(id(&main), "principal", None);
     record(id(&known), "conhecido", Some("/ja/gravada"));
     record(layer.clone(), "_pessoal", None);
+    record(id(&plain), "anotacoes", None);
+    record(id(&far), "alvo-de-fora", None);
+    record(id(&near), "alvo", None);
+    record(old_key, "ganhou-origem", Some(&shown(&renamed)));
+    record(id(&renamed), "ganhou-origem-2", None);
     record(crate::fingerprint(b"registrado"), "ja-registrado", Some(&shown(&recorded)));
     for (n, dir) in hidden.iter().enumerate() {
         record(id(dir), &format!("escondido-{n}"), None);
@@ -385,12 +399,14 @@ fn scanning_the_chosen_folders_fills_only_records_without_a_path() {
     super::write_registry(&private, &registry).unwrap();
 
     let wanted = unlocated(root).unwrap();
-    assert_eq!(wanted.ids.len(), 3 + hidden.len(), "nem a camada nem o que já tem pasta");
+    assert_eq!(wanted.ids.len(), 7 + hidden.len(), "nem a camada nem o que já tem pasta");
     // Uma pasta escolhida que sumiu aparece na falha e não impede as outras; a que o registro já
     // conhece nem chega ao Git, que a recusaria.
     let gone = root.join("sumiu");
     let scan = scan_folders(root, &[shown(&gone), shown(&root.join("projetos"))], &wanted);
-    assert_eq!(scan.failed, [gone, root.join("projetos/quebrado")]);
+    let failed: Vec<&PathBuf> = scan.failed.iter().map(|(path, _)| path).collect();
+    assert_eq!(failed, [&gone, &root.join("projetos/quebrado")]);
+    assert!(scan.failed.iter().all(|(_, cause)| !cause.is_empty()));
     assert!(!scan.truncated);
     fill_paths(root, &scan.paths).unwrap();
 
@@ -402,6 +418,10 @@ fn scanning_the_chosen_folders_fills_only_records_without_a_path() {
     assert_eq!(path(&id(&deep)), Some(shown(&deep)));
     assert_eq!(path(&id(&main)), Some(shown(&main)), "a worktree leva à raiz principal, como na sessão");
     assert_eq!(path(&id(&known)).as_deref(), Some("/ja/gravada"));
+    assert_eq!(path(&id(&plain)), Some(shown(&plain)));
+    assert_eq!(path(&id(&far)), Some(shown(&bound)));
+    assert_eq!(path(&id(&near)), Some(shown(&near)), "a pasta do próprio alvo vale mais que a vinculada");
+    assert_eq!(path(&id(&renamed)), Some(shown(&renamed)));
     assert_eq!(path(&layer), None);
     for dir in &hidden {
         assert_eq!(path(&id(dir)), None);

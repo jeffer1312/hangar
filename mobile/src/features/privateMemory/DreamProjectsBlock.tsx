@@ -136,7 +136,8 @@ export function DreamProjectsBlock({ d }: { d: Dream }) {
           {rest > 0 ? <LinkRow label={m.mobile_memory_dream_more({ n: rest })} onPress={() => setShown((n) => n + DREAM_MORE_PAGE)} /> : null}
         </Group> : <Text style={[styles.empty, { color: p.ter }]}>{filter === 'on' && !query.trim() ? m.mobile_memory_dream_empty_on() : m.mobile_memory_dream_empty()}</Text>}
       </> : outside.length ? <Text style={[styles.empty, { color: p.ter }]}>{m.dream_folders_none_inside()}</Text> : null}
-      {folders?.length && outside.length && !query.trim() ? <Group plain>
+      {/* Sem projeto na lista, o campo de busca some: o texto que ficou nele não esconde esta linha. */}
+      {folders?.length && outside.length && (!hasProjects || !query.trim()) ? <Group plain>
         <Row title={m.dream_folders_outside()} description={m.dream_folders_outside_hint()} chevron right={<Value text={outside.length.toLocaleString(intlLocale())} />}
           label={`${m.dream_folders_outside()}. ${outside.length}`} onPress={() => router.push(MEMORY_ROUTES.outside as never)} />
       </Group> : null}

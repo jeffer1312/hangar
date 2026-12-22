@@ -2,9 +2,13 @@ import { useRef } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet } from 'react-native-unistyles';
-import { basename, dreamFolderCountText, dreamFolderText, isDreaming, putDreamConfig, suggestDreamFolders, type DreamFolderSuggestion, type DreamProject } from '@hangar/core';
+import {
+  basename, dreamFolderCountText, dreamFolderLabels, dreamFolderScanText, dreamFolderText, isDreaming, putDreamConfig, suggestDreamFolders,
+  type DreamFolderSuggestion, type DreamProject,
+} from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Sheet } from '../../ui/Sheet';
+import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { usePalette } from '../assistant/AssistantPageParts';
 import { CwdPicker } from '../create/CwdPicker';
@@ -36,24 +40,29 @@ function Folders({ d, folders, projects }: { d: Dream; folders: string[]; projec
   const { dreamer } = d;
   const running = isDreaming(d);
   const locked = running || d.busy || !dreamer;
+  const labels = dreamFolderLabels(folders);
   const save = (next: string[]) => {
     if (!dreamer) return;
+    let scan: string | null = null;
     // O PUT troca a lista inteira: a próxima mudança tem de partir do que o servidor acabou de aceitar, mesmo sem releitura.
-    void d.act(async () => d.storeConfig(dreamer.id, await putDreamConfig(dreamer, { project_folders: next })), m.dream_folders_saved());
+    void d.act(async () => {
+      const reply = await putDreamConfig(dreamer, { project_folders: next });
+      d.storeConfig(dreamer.id, reply);
+      scan = dreamFolderScanText(reply.project_folders_scan);
+    }, () => { if (scan) toast.aviso(scan); else toast.ok(m.dream_folders_saved()); });
   };
   const add = (folder: string) => save(folders.includes(folder) ? folders : [...folders, folder]);
   return <>
     {running ? <Foot>{m.mobile_memory_dream_running_note()}</Foot> : null}
     {folders.length ? <Group>
-      {folders.map((folder) => {
-        const name = basename(folder);
-        return <Row key={folder} icon="Folder" accent title={name} description={dreamFolderCountText(folder, projects)}
+      {folders.map((folder, i) => (
+        <Row key={folder} icon="Folder" accent title={basename(folder)} description={dreamFolderCountText(folder, projects)}
           right={<Pressable onPress={() => { haptic.selection(); save(folders.filter((f) => f !== folder)); }} disabled={locked} hitSlop={8}
-            accessibilityRole="button" accessibilityLabel={m.dream_folders_remove_label({ folder: name })} accessibilityState={{ disabled: locked }}
+            accessibilityRole="button" accessibilityLabel={m.dream_folders_remove_label({ folder: labels[i] })} accessibilityState={{ disabled: locked }}
             style={({ pressed }) => [styles.remove, (pressed || locked) && styles.dim]}>
             <Text style={[styles.text, { color: p.danger }]}>{m.dream_folders_remove()}</Text>
-          </Pressable>} />;
-      })}
+          </Pressable>} />
+      ))}
     </Group> : <StateRow text={m.dream_folders_empty()} />}
     <View>
       <Group>

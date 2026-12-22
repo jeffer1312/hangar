@@ -17,6 +17,7 @@ use hangar_memory::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use super::{
     AppState, Auth, Ctx, Limits, NoteCounts, Plan, ProjectState, Recorder, RunRecord, State, Status, budget,
@@ -151,25 +152,62 @@ pub(in crate::dream) fn freeze_new(state: &mut State, previous: &Config, listed:
 pub(in crate::dream) const FOLDER_SCAN_WAIT: Duration = Duration::from_secs(5);
 static FOLDER_SCAN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Descobre em `folders` onde moram os projetos que o registro guardou sem pasta. Falha só atrasa a
-/// descoberta até a próxima rodada, por isso não sobe; quem desiste de esperar não a interrompe.
-pub(in crate::dream) async fn learn_paths(st: &Arc<AppState>, folders: Vec<String>) {
+/// Descobre em `folders` onde moram os projetos que o registro guardou sem pasta e diz como acabou:
+/// `done`, `partial` (algo não foi lido) ou `running` (segue sozinha depois de `deadline`); sem pastas,
+/// nada. Falha só atrasa a descoberta até a próxima rodada, por isso não sobe como erro.
+pub(in crate::dream) async fn learn_paths(st: &Arc<AppState>, folders: Vec<String>, deadline: Instant) -> Option<&'static str> {
     if folders.is_empty() {
-        return;
+        return None;
     }
     let app = st.clone();
     let scan = tokio::spawn(async move {
         // Uma varredura por vez: a seguinte espera aqui, sem ocupar thread de bloqueio.
         let _turn = FOLDER_SCAN.lock().await;
         let worker = app.clone();
-        if tokio::task::spawn_blocking(move || scan_paths(&worker, &folders)).await.is_err() {
+        tokio::task::spawn_blocking(move || scan_paths(&worker, &folders)).await.unwrap_or_else(|_| {
             app.diag.record_line(json!({"evento": "dream.folder_scan_failed", "nivel": "aviso", "codigo": "dream_io"}));
-        }
+            false
+        })
     });
-    let _ = scan.await;
+    Some(match tokio::time::timeout_at(deadline, scan).await {
+        Ok(Ok(true)) => "done",
+        Ok(_) => "partial",
+        Err(_) => "running",
+    })
 }
 
-fn scan_paths(st: &AppState, folders: &[String]) {
+/// Antes de gravar a escolha de partida de projetos sem escolha (`ids`; sem lista, todos), procura nas
+/// pastas que valem agora os que ainda não têm pasta conhecida: sem isso, o de dentro ficaria gravado desligado.
+pub(in crate::dream) async fn learn_unsaved(st: &Arc<AppState>, ids: Option<Vec<String>>, deadline: Instant) {
+    let app = st.clone();
+    let folders = tokio::task::spawn_blocking(move || folders_to_search(&app, ids.as_deref())).await;
+    // A gravação que vem a seguir lê tudo de novo e é ela que devolve a falha de leitura.
+    if let Ok(Ok(folders)) = folders {
+        learn_paths(st, folders, deadline).await;
+    }
+}
+
+fn folders_to_search(st: &AppState, ids: Option<&[String]>) -> Result<Vec<String>, String> {
+    let config = crate::dream::load_config(st)?;
+    // Com os projetos novos desligados, a escolha de partida é a mesma dentro e fora.
+    if !config.new_projects_enabled || config.project_folders.is_empty() {
+        return Ok(Vec::new());
+    }
+    let generation = settings::read(&st.hangar_dir).map_err(failure)?.generation;
+    let listed = all_listed(&st.hangar_dir, generation)?;
+    let state = crate::dream::load_state(st)?;
+    let lost = |id: &String| {
+        layer_of(id).is_none() && !state.projects.contains_key(id) && listed.get(id).is_some_and(Option::is_none)
+    };
+    let search = match ids {
+        Some(ids) => ids.iter().any(lost),
+        None => listed.keys().any(lost),
+    };
+    Ok(if search { config.project_folders } else { Vec::new() })
+}
+
+/// `true` quando leu tudo.
+fn scan_paths(st: &AppState, folders: &[String]) -> bool {
     let dir = &st.hangar_dir;
     let learn = || {
         let generation = settings::read(dir)?.generation;
@@ -185,14 +223,19 @@ fn scan_paths(st: &AppState, folders: &[String]) {
     };
     match learn() {
         Ok(scan) => {
-            for path in &scan.failed {
-                tracing::warn!(code = "dream_folder_unreadable", path = %path.display(), "Pasta ou repositório pulado ao procurar projetos");
+            for (path, cause) in &scan.failed {
+                tracing::warn!(code = "dream_folder_unreadable", path = %path.display(), %cause, "Pasta ou repositório pulado ao procurar projetos");
             }
-            if !scan.failed.is_empty() || scan.truncated {
+            let complete = scan.failed.is_empty() && !scan.truncated;
+            if !complete {
                 st.diag.record_line(json!({"evento": "dream.folder_scan_partial", "nivel": "aviso", "codigo": "dream_folder_unreadable", "pastas": scan.failed.len(), "truncated": scan.truncated}));
             }
+            complete
         }
-        Err(error) => st.diag.record_line(json!({"evento": "dream.folder_scan_failed", "nivel": "aviso", "codigo": failure(error)})),
+        Err(error) => {
+            st.diag.record_line(json!({"evento": "dream.folder_scan_failed", "nivel": "aviso", "codigo": failure(error)}));
+            false
+        }
     }
 }
 
@@ -540,7 +583,7 @@ pub(super) async fn execute(
     let st = ctx.st;
     // Projeto novo de pasta ainda desconhecida fica desligado até ser achado; o que já tem escolha não depende disso.
     if opts.project.as_ref().is_none_or(|id| !state.projects.contains_key(id)) {
-        let _ = tokio::time::timeout(FOLDER_SCAN_WAIT, learn_paths(st, ctx.config.project_folders.clone())).await;
+        learn_paths(st, ctx.config.project_folders.clone(), Instant::now() + FOLDER_SCAN_WAIT).await;
     }
     let all = projects(&st.hangar_dir, generation)?;
     let listed = listed_of(&all);

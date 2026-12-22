@@ -14022,6 +14022,8 @@
   "dream_folders_new_only": "{state}, só destas pastas",
   "dream_folders_invalid": "Escolha uma pasta que exista na máquina que sonha, até 16 pastas",
   "dream_folders_saved": "Pastas atualizadas",
+  "dream_folders_scan_running": "Pastas salvas. Ainda estou procurando os projetos delas; volte aqui em alguns minutos.",
+  "dream_folders_scan_partial": "Pastas salvas, mas não consegui ler tudo dentro delas. Algum projeto pode continuar em \"Fora destas pastas\".",
   "dream_calls_open": "Ver como sonhou",
   "dream_calls_title": "Como sonhou",
   "dream_calls_run": "Rodada de {when}",

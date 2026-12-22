@@ -1,5 +1,5 @@
 import { folderPathKey, pickFolderRoot } from './api';
-import type { DreamMode, DreamProgress, DreamProject, DreamProjectsPatch, DreamStatus } from './dream';
+import type { DreamConfig, DreamMode, DreamProgress, DreamProject, DreamProjectsPatch, DreamStatus } from './dream';
 import { basename, cwdParts, isHomeDir, joinList } from './format';
 import * as m from './paraglide/messages';
 import { tildePath } from './privateMemory';
@@ -25,8 +25,18 @@ export function splitDreamProjects(projects: DreamProject[]): { main: DreamProje
   return { main: projects.filter((p) => !isOutside(p)), outside: projects.filter(isOutside) };
 }
 
+/** O nome de cada pasta; quando ele se repete, o caminho, que é o que as distingue. */
+export function dreamFolderLabels(folders: readonly string[]): string[] {
+  const names = folders.map(basename);
+  const shared = sharedDreamNames(names.map((name) => ({ name })));
+  return names.map((name, i) => (shared.has(name) ? tildePath(folders[i]) : name));
+}
 /** "Projetos e promedico"; vazio sem pasta escolhida. */
-export const dreamFolderNames = (folders: readonly string[]) => joinList(folders.map(basename));
+export const dreamFolderNames = (folders: readonly string[]) => joinList(dreamFolderLabels(folders));
+
+/** O aviso quando a procura dos projetos das pastas novas ainda anda ou não leu tudo; `null` = nada a avisar. */
+export const dreamFolderScanText = (scan: DreamConfig['project_folders_scan']): string | null =>
+  (scan === 'running' ? m.dream_folders_scan_running() : scan === 'partial' ? m.dream_folders_scan_partial() : null);
 
 /** "~/Projetos, 7 projetos". */
 export const dreamFolderText = (folder: string, n: number) =>

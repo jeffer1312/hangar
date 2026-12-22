@@ -42,7 +42,7 @@ vi.mock('../../ui/Sheet', () => ({ Sheet: ({ open, children, onDismiss }: { open
   useEffect(() => { if (open === false) onDismiss?.(); }, [open]);
   return open === false ? null : createElement('aside', null, children);
 } }));
-vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
+vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn(), aviso: vi.fn() } }));
 vi.mock('../../ui/haptics', () => ({ haptic: { selection: vi.fn(), success: vi.fn(), error: vi.fn(), light: vi.fn() } }));
 
 import { dreamErrorText } from '@hangar/core';
@@ -141,6 +141,28 @@ describe('pastas de projetos', () => {
     await press(removeLabel('promedico'));
     expect(api.putConfig).toHaveBeenLastCalledWith(server, { project_folders: [] });
     expect(container.textContent).toContain(m.dream_folders_empty());
+  });
+
+  it('pastas de mesmo nome: cada "Tirar" diz o caminho e tira a certa', async () => {
+    const [x, y] = ['/home/eu/a/web', '/home/eu/b/web'];
+    api.config.mockResolvedValue({ ...dreamConfig, project_folders: [x, y] });
+    await open(MemoryFoldersPage);
+    expect(button(removeLabel('~/a/web'))).not.toBeNull();
+    await press(removeLabel('~/b/web'));
+    expect(api.putConfig).toHaveBeenLastCalledWith(server, { project_folders: [x] });
+  });
+
+  it('procura que ainda anda ou não leu tudo troca o "Pastas atualizadas" pelo aviso dela', async () => {
+    await open(MemoryFoldersPage);
+    vi.mocked(toast.ok).mockClear();
+    for (const [scan, text] of [['running', m.dream_folders_scan_running()], ['partial', m.dream_folders_scan_partial()]]) {
+      api.putConfig.mockResolvedValueOnce({ ...dreamConfig, project_folders: [a, b], project_folders_scan: scan });
+      await press(removeLabel('Projetos'));
+      expect(toast.aviso).toHaveBeenLastCalledWith(text);
+    }
+    expect(toast.ok).not.toHaveBeenCalled();
+    await press(removeLabel('Projetos'));
+    expect(toast.ok).toHaveBeenLastCalledWith(m.dream_folders_saved());
   });
 
   it('leitura que saiu antes da gravação não traz de volta a pasta tirada', async () => {
