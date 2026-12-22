@@ -1601,8 +1601,9 @@ diário, sem aviso na tela. Faltando a contagem de um
 projeto ligado, os apps releem em 3, 10 e depois a cada 30 s, só com a tela aberta. Configuração ou fuso ilegível
 faz o relógio tentar de novo em 30 min.
 
-O Sonho relatava e não limpava (22/12/2026). Medido numa rodada real em 3 projetos, 52 notas ao todo, com o
-sonnet no esforço high: nenhum `retire`, e 11 achados `outdated` ou `conflict` recusados por citarem uma
+O Sonho limpava só parte (22/12/2026). Com o critério antigo, uma rodada real em 21 projetos, sonnet no esforço high,
+tirou 157 de cerca de 1.750 notas: 65 mescladas, 47 aposentadas, 32 elevadas e 13 superadas. Nos 3 primeiros, de 52
+notas ao todo: nenhum `retire`, e 11 achados `outdated` ou `conflict` recusados por citarem uma
 nota só, embora notas que se declaravam vencidas continuassem valendo. Três causas: a conferência pedia duas
 notas nesses achados e o prompt não dizia isso; o critério só mandava aposentar andamento, então a nota
 vencida virava achado, que não muda nada; e as notas já lidas ficavam marcadas como varridas, fora do

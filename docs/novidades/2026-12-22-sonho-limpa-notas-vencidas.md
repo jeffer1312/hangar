@@ -1,10 +1,10 @@
 ---
-titulo: O Sonho agora limpa as notas vencidas
+titulo: O Sonho agora limpa também as notas vencidas
 tipo: correcao
 onde: todos
 ---
 
-O Sonho via que uma nota estava vencida e só avisava, sem tirar nada do lugar. Agora ele arquiva a nota que perdeu a validade, o andamento de tarefa e o registro de trabalho encerrado que não ensina mais nada. Quando uma nota mistura andamento velho com regra que ainda vale, ele corta o que venceu e mantém a regra inteira.
+O Sonho já arquivava parte do andamento encerrado, mas muita nota vencida ficava no lugar, só com um aviso. Agora ele arquiva também a nota que perdeu a validade e o registro de trabalho encerrado que não ensina mais nada. Quando uma nota mistura andamento velho com regra que ainda vale, ele corta o que venceu e mantém a regra inteira.
 
 Em "O que mudou" de cada noite, a nota que saiu aparece como arquivada, e não mais como alterada.
 
