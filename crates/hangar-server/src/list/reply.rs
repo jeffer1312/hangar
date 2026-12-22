@@ -18,6 +18,8 @@ use crate::transcript::history::dated_history_capped;
 use crate::transcript::{HistoryRequest, Provider, TAIL_WINDOW};
 
 const HISTORY_LIMIT: usize = 8;
+/// A resposta à conferência do Hangar pode vir depois de várias ferramentas: a anterior a ela fica mais longe.
+const CHECK_LIMIT: usize = 200;
 // Mesmo teto do `DEEP_TAIL` dos links: cauda sem evento não pode fazer a lista reler o arquivo todo.
 const MAX_TAIL: u64 = 8 * 1024 * 1024;
 const MAX_CHARS: usize = 160;
@@ -35,9 +37,15 @@ pub fn plain_text(text: &str) -> String {
     text.split(is_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-fn tail_events(provider: Provider, jsonl: &Path, queue: Option<PathBuf>) -> io::Result<Vec<(f64, ChatEvent)>> {
-    let req = HistoryRequest { provider, jsonl: jsonl.to_owned(), queue, limit: Some(HISTORY_LIMIT), tail_window: TAIL_WINDOW };
+pub(crate) fn tail_events(provider: Provider, jsonl: &Path, queue: Option<PathBuf>, limit: usize) -> io::Result<Vec<(f64, ChatEvent)>> {
+    let req = HistoryRequest { provider, jsonl: jsonl.to_owned(), queue, limit: Some(limit), tail_window: TAIL_WINDOW };
     dated_history_capped(&req, MAX_TAIL)
+}
+
+/// Onde a conversa acaba para a lista e a resposta dela: a resposta à conferência do Hangar não é a da conversa.
+fn shown_reply(events: &[(f64, ChatEvent)]) -> (usize, Option<usize>) {
+    let end = crate::owner_ask::before_check(events);
+    (end, events[..end].iter().rposition(|(_, ev)| ev.kind == ChatKind::AssistantMsg && ev.text.as_deref().is_some_and(|t| !t.is_empty())))
 }
 
 fn last_event_at(events: &[(f64, ChatEvent)]) -> Option<f64> {
@@ -47,7 +55,7 @@ fn last_event_at(events: &[(f64, ChatEvent)]) -> Option<f64> {
 /// Há quanto a conversa parou. O mtime só vale sem evento datado na cauda: ele anda sem conversa nenhuma.
 /// Falha de leitura é `None`: quem pergunta desiste de adormecer.
 pub fn conversation_idle(provider: Provider, transcript: &Path) -> Option<Duration> {
-    let events = match tail_events(provider, transcript, None) {
+    let events = match tail_events(provider, transcript, None, HISTORY_LIMIT) {
         Ok(events) => events,
         Err(error) => {
             tracing::warn!(kind = ?error.kind(), "adormecer: conversa ilegível, sessão fica acordada");
@@ -97,7 +105,7 @@ impl ReplyCache {
                 c.jsonl == jsonl && c.mtime == row.last_activity && c.provider == row.provider
             });
             if !hit {
-                let mut events = match tail_events(provider, Path::new(&jsonl), queue_of(&row.name)) {
+                let mut events = match tail_events(provider, Path::new(&jsonl), queue_of(&row.name), HISTORY_LIMIT) {
                     Ok(events) => events,
                     Err(error) => {
                         failures.push((row.name.clone(), error));
@@ -105,11 +113,22 @@ impl ReplyCache {
                     }
                 };
                 let activity = last_event_at(&events);
-                let found = events
-                    .iter()
-                    .rposition(|(_, ev)| ev.kind == ChatKind::AssistantMsg && ev.text.as_deref().is_some_and(|t| !t.is_empty()));
+                let (mut end, mut found) = shown_reply(&events);
+                if found.is_none_or(|i| events[i].1.text.as_deref().is_some_and(hangar_delegation::coord_marker::is_coord_only_reply)) && events.len() >= HISTORY_LIMIT {
+                    match tail_events(provider, Path::new(&jsonl), queue_of(&row.name), CHECK_LIMIT) {
+                        // Só a conferência pede a leitura longa: sem ela, a linha segue com a cauda curta.
+                        Ok(longer) => if crate::owner_ask::before_check(&longer) < longer.len() {
+                            events = longer;
+                            (end, found) = shown_reply(&events);
+                        },
+                        Err(error) => {
+                            failures.push((row.name.clone(), error));
+                            continue;
+                        }
+                    }
+                }
                 // Pedido do dono depois da resposta: as letras dela já tiveram resposta (ou deram lugar a outro pedido).
-                let answered = found.is_some_and(|i| events[i + 1..].iter().any(|(_, ev)| ev.kind == ChatKind::UserMsg));
+                let answered = found.is_some_and(|i| events[i + 1..end].iter().any(|(_, ev)| ev.kind == ChatKind::UserMsg));
                 let (text, at, awaits) = match found.map(|i| events.swap_remove(i).1) {
                     // As letras se leem no texto cru: `plain_text` tira a marcação que as distingue de uma frase.
                     Some(ev) => (
@@ -150,6 +169,14 @@ impl ReplyCache {
 pub fn orq_groups<'a>(rows: impl IntoIterator<Item = &'a SessionRow>) -> Vec<String> {
     rows.into_iter().filter(|r| r.provider == "orq").filter_map(|r| r.pair_gid.clone()).collect()
 }
+
+/// Os grupos `orq` da última lista; sem lista ainda, nenhum.
+pub(crate) fn current_orq_groups(st: &crate::routes::AppState) -> Vec<String> {
+    st.list.last_rows().map(|rows| orq_groups(rows.iter())).unwrap_or_default()
+}
+
+/// A marca é de opções em letras, e não do pedido aberto pelo `notify_owner`, que também a acende.
+pub(crate) fn awaits_letters(row: &SessionRow) -> bool { row.awaiting_reply && row.owner_ask.is_none() }
 
 /// A escolha em letras é do dono só na sessão livre: parada, sem fila nem pergunta aberta, fora de filha ligada e de
 /// papel de orquestração, onde quem responde é o pai ou o condutor.

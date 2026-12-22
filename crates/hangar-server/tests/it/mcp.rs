@@ -411,7 +411,7 @@ async fn whatsapp_tools_and_instructions_appear_only_when_installed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn identity_follows_quem_chama() {
     let s = scene().await;
-    let ok = |name: &str, origin: &str| Ok(json!({"name": name, "origem": origin}));
+    let ok = |name: &str, origin: &str| Ok(json!({"name": name, "origem": origin, "owner_view": "away"}));
     assert_eq!(caller(&s, &[("x-hangar-key", "k123"), ("x-hangar-pane", "%7")]).await, ok("sem-term", "chave"), "a chave vence o pane herdado");
     assert!(caller(&s, &[("x-hangar-key", "nada"), ("x-hangar-pane", "%7")]).await.is_err(), "chave sem sidecar não cai no pane");
     // Claude com terminal aberto pelo Rust: a chave mora no registro, e quem diz o nome é o pane.
@@ -447,7 +447,7 @@ async fn old_names_still_answer_off_the_catalog() {
     let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
     let listed = mcp.request("tools/list", json!({})).await.to_string();
     assert!(!listed.contains("\"quem_sou\"") && !listed.contains("\"nav_abrir\""));
-    assert_eq!(mcp.call("quem_sou", json!({})).await["structuredContent"], json!({"name": "beta", "origem": "pane"}));
+    assert_eq!(mcp.call("quem_sou", json!({})).await["structuredContent"], json!({"name": "beta", "origem": "pane", "owner_view": "away"}));
 }
 
 #[tokio::test(flavor = "multi_thread")]

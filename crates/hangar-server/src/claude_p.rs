@@ -23,7 +23,7 @@ pub fn limited(o: &Output) -> bool {
     out.chars().count() <= LIMIT_EXIT0_MAX && LIMIT_EXIT0.is_match(out)
 }
 
-fn last_chars(s: &str, n: usize) -> String {
+pub(crate) fn last_chars(s: &str, n: usize) -> String {
     let total = s.chars().count();
     s.chars().skip(total.saturating_sub(n)).collect()
 }
