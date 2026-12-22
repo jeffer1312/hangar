@@ -220,10 +220,10 @@ impl Analysis {
         });
     }
 
-    /// Tira a ação que apagaria ou tiraria do acervo o que a nota acabou de receber de outra, a mesclagem numa nota
-    /// que já saiu, e o enxugamento de nota já reescrita: o corpo deles partiu da nota lida. `promoted_to` é o de [Self::drop_cycles].
+    /// Tira a ação que apagaria ou tiraria do acervo o que a nota acabou de receber de outra, e o enxugamento de nota já
+    /// reescrita: o corpo deles partiu da nota lida. `promoted_to` é o de [Self::drop_cycles].
     pub fn drop_overwriting(&mut self, promoted_to: impl Fn(&str, &str) -> Option<String>) {
-        let (mut trimmed, mut received, mut gone) = (BTreeSet::<String>::new(), BTreeSet::<String>::new(), BTreeSet::<String>::new());
+        let (mut trimmed, mut received) = (BTreeSet::<String>::new(), BTreeSet::<String>::new());
         self.drop_items(|item| {
             let action = item.action.as_ref()?;
             let leaving = match action {
@@ -239,7 +239,7 @@ impl Analysis {
             }
             match action {
                 ConsolidationAction::Merge { keep_id, absorb_ids, .. } => {
-                    if received.contains(keep_id) || gone.contains(keep_id) || (absorb_ids.is_empty() && trimmed.contains(keep_id)) {
+                    if received.contains(keep_id) || (absorb_ids.is_empty() && trimmed.contains(keep_id)) {
                         return Some(REWRITTEN);
                     }
                     let done = if absorb_ids.is_empty() { &mut trimmed } else { &mut received };
@@ -250,7 +250,6 @@ impl Analysis {
                 }
                 _ => {}
             }
-            gone.extend(leaving.iter().cloned());
             None
         });
     }
@@ -1567,8 +1566,6 @@ mod tests {
         let retire = r#"{"op":"retire","id":"notes/a","reason":"Encerrada"}"#;
         for leave in [absorb, supersede, retire] {
             assert_eq!(left(&format!("{receive},{leave}")), (1, vec![REWRITTEN]), "{leave}");
-            // Na ordem contrária, a nota já saiu e não pode receber.
-            assert_eq!(left(&format!("{leave},{receive}")), (1, vec![REWRITTEN]), "{leave}");
         }
         assert_eq!(left(&format!("{trim},{absorb}")), (2, vec![]));
     }
