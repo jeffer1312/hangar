@@ -198,7 +198,8 @@ impl Hangar {
             .child(div().w(view.width).h(view.height).occlude()
                 .on_any_mouse_down(cx.listener(|this, _, _, cx| { this.costs.filters_open = false; cx.stop_propagation(); cx.notify(); }))))
             .with_priority(1);
-        let body = div().occlude().child(chrome::popover(self.render_filters(report, multi, cx).into_any_element(), false));
+        let list = div().id("costs-filters-scroll").max_h((view.height - px(140.)).max(px(220.))).overflow_y_scroll().child(self.render_filters(report, multi, cx));
+        let body = div().occlude().child(chrome::popover(list.into_any_element(), false));
         let body = if cx.reduce_motion() { body.into_any_element() } else {
             body.with_animation("costs-filters-in", Animation::new(Duration::from_millis(180)).with_easing(crate::motion::ease_out),
                 |el, t| el.opacity(t).mt(px(-4. * (1. - t)))).into_any_element()

@@ -1269,7 +1269,7 @@ impl Hangar {
                 vec![
                     if d.unknown || d.empty_cut { Hint::None } else { text(money(f.cost, rate)) },
                     self.week_compare_hint().map_or(Hint::None, |(t, c)| Hint::Text(t, c)),
-                    text(if renewal.is_some() { web_with("custos_menu_dias_de", &[("n", spent_days.to_string()), ("m", "7".into())]) }
+                    text(if renewal.is_some() { web_with("custos_menu_dias_de", &[("n", spent_days.min(7).to_string()), ("m", "7".into())]) }
                         else { web_with("custos_menu_dias_n", &[("n", spent_days.to_string())]) }),
                     if entry > 0. { text(web_with("custos_menu_cache_n", &[("pct", format!("{}%", dec(f.cache_read / entry * 100., 0)))])) } else { Hint::None },
                     text(web_with("custos_menu_projetos_n", &[("n", self.list_of(report, Dim::Project).len().to_string())])),
@@ -1785,7 +1785,7 @@ impl Hangar {
         let lines: Vec<f64> = if few { Vec::new() } else { (0..).map(|i| i as f64 * step).take_while(|g| *g <= top + 1e-9).collect() };
         let plot_w = (f32::from(window.viewport_size().width).min(layout::PAGE) * 0.5 - 96.).max(280.);
         let every = (n as f32 / (plot_w / 52.).floor().max(3.)).ceil().max(1.) as usize;
-        let gap = if few { 10. } else if n <= 31 { 4. } else { 1. };
+        let gap = if few { 10. } else if n <= 31 { 4. } else if n <= 180 { 1. } else { 0. };
         let hover = self.costs.hover_day.clone();
         let at = |g: f64| relative((1. - g / top) as f32);
         let grid = div().absolute().inset_0().children(lines.iter().map(|g| div().absolute().left_0().right_0().top(at(*g)).h(px(1.)).bg(theme::border())));
@@ -1954,7 +1954,8 @@ impl Hangar {
             let hide_key = b.key.clone();
             div().relative().group(group.clone()).child(row)
                 .when(hide, |el| el.child(div().absolute().right(px(8.)).top_0().bottom_0().flex().items_center().opacity(0.).group_hover(group, |s| s.opacity(1.))
-                    .child(Button::new(SharedString::from(format!("costs-hide-{hide_key}"))).ghost().xsmall().icon(IconName::Close)
+                    // Por cima da linha clicável: sem isto o X também recortaria a página pelo projeto que está saindo.
+                    .occlude().child(Button::new(SharedString::from(format!("costs-hide-{hide_key}"))).ghost().xsmall().icon(IconName::Close)
                         .accessibility_label(web_with("custos_tirar_da_lista", &[("nome", hide_key.clone())])).tooltip(web("custos_tirar_lista_conta"))
                         .on_click(cx.listener(move |this, _, window, cx| this.set_hidden(Some(hide_key.clone()), true, window, cx))))))
                 .into_any_element()
@@ -2018,7 +2019,8 @@ impl Hangar {
             let parts = Kind::ALL.iter().map(|k| (rest.iter().map(|b| b.cost_of(*k)).sum(), k.color())).collect();
             let motion = (!cx.reduce_motion()).then_some(self.costs.shown);
             body = body.child(div().px(px(8.)).py(px(10.)).child(rank_cells(TOP + 1, web_with("custos_quem_outros", &[("n", rest.len().to_string())]), None,
-                rank_bar("costs-rank-in-rest".into(), parts, (cost / peak).min(1.), motion), money2(cost, rate))));
+                rank_bar("costs-rank-in-rest".into(), parts, (cost / peak).min(1.), motion),
+                if rest.iter().all(Bucket::unknown) { "—".into() } else { money2(cost, rate) })));
         }
         if long {
             body = body.child(div().flex().pt(px(8.)).child(Button::new("costs-projects-more").ghost().small().rounded(px(16.))

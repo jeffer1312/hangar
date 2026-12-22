@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { averageWeek, currentWeek, pastWeeks, relativeChange, signedNumber, tokensText, weekAt, weekPace, weekPickCount, weekPickLabel, weekPickPhrase, weekVerdict, type CostsWeekAccount, type WeekPoint } from '@hangar/core';
+import { currentWeek, pastWeeks, relativeChange, signedNumber, tokensText, weekAt, weekPace, weekPickCount, weekPickLabel, weekPickPhrase, weekVerdict, type CostsWeekAccount, type WeekPoint } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
@@ -70,7 +70,8 @@ function WeekCompare() {
   const shown = unit ?? (other.pct === null ? 'tokens' : 'pct');
   const amount = (point: WeekPoint) => shown === 'cost' ? point.cost : point.fresh;
   const amountText = (point: WeekPoint) => shown === 'cost' ? moneyShort(point.cost) : compactNumber(point.fresh);
-  const average = averageWeek(list);
+  // A linha é a média das barras desenhadas; com a média escolhida, é a mesma dos números embaixo.
+  const mean = list.length < 2 ? null : at.pick === count ? amount(other) : list.reduce((sum, point) => sum + amount(point), 0) / count;
   const bars: WeekBar[] = [
     ...list.map((point, index) => ({ key: String(index), label: index === 0 ? m.mobile_costs_bar_last() : m.mobile_costs_bar_ago({ n: index + 1 }), name: weekPickLabel(index, count),
       value: amount(point), text: amountText(point), picked: index === at.pick, onPick: () => setPick(index) })).reverse(),
@@ -89,13 +90,14 @@ function WeekCompare() {
     {shown === 'pct' ? <>
       <WeekLines key={account.id} account={account} now={now} other={other} history={account.comparar?.semanas[at.pick]?.history ?? []} label={label} />
       {other.pct === null && <Copy muted>{m.custos_semana_sem_pct_nota({ quando: dayMonth(account.reset_ts) })}</Copy>}
-    </> : <WeekBars key={`${account.id}:${shown}`} bars={bars} mean={average && { value: amount(average), text: amountText(average) }} />}
+    </> : <WeekBars key={`${account.id}:${shown}`} bars={bars} mean={mean === null ? null : { value: mean, text: shown === 'cost' ? moneyShort(mean) : compactNumber(mean) }} />}
     <View>
       <Measure icon="Clock" tint={theme.tokens.status.warning} name={m.custos_semana_unid_pct()} now={cur.pct === null ? null : { value: cur.pct, text: `${number(cur.pct)}%` }} then={other.pct === null ? null : { value: other.pct, text: `${number(other.pct)}%` }}
         delta={cur.pct === null || other.pct === null ? null : { text: `${signedNumber(cur.pct - other.pct)} ${m.custos_semana_pts_curto()}`, color: tone(cur.pct - other.pct) }} index={0} />
       <Measure icon="Cpu" tint={sc.accent} name={m.custos_semana_tokens_novos()} now={{ value: cur.fresh, text: compactNumber(cur.fresh) }} then={{ value: other.fresh, text: compactNumber(other.fresh) }} delta={change(cur, other, 'fresh', tone)} index={1} />
       <Measure icon="CircleDollarSign" tint={theme.tokens.status.success} name={m.custos_semana_estimativa()} now={{ value: cur.cost, text: money(cur.cost) }} then={{ value: other.cost, text: money(other.cost) }} delta={change(cur, other, 'cost', tone)} index={2} />
-      <View accessible style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: SPACE[2], paddingTop: SPACE[3], borderTopWidth: 1, borderColor: sc.border }}>
+      <View accessible accessibilityLabel={`${m.custos_semana_sessoes()}, ${m.custos_semana_esta()}: ${number(cur.sessions)}, ${number(cur.subagents)}, ${m.mobile_costs_compared()}: ${number(other.sessions)}, ${number(other.subagents)}`}
+        style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: SPACE[2], paddingTop: SPACE[3], borderTopWidth: 1, borderColor: sc.border }}>
         <Text style={{ color: sc.muted, fontSize: theme.base.text.xs }}>{m.custos_semana_sessoes()}</Text>
         <Text style={{ color: sc.text, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] }}>
           {`${number(cur.sessions)} · ${number(cur.subagents)}`}<Text style={{ color: sc.muted, fontWeight: theme.base.weight.normal }}>{`   |   ${number(other.sessions)} · ${number(other.subagents)}`}</Text>

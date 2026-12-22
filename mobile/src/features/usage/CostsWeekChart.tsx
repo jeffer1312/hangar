@@ -77,12 +77,17 @@ export function WeekBars({ bars, mean }: { bars: WeekBar[]; mean: { value: numbe
       <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: SPACE[2] }}>{bars.map((bar, index) => {
         const color = bar.current ? c.accent : bar.picked ? c.muted : c.borderStrong;
         const strong = bar.current || bar.picked;
-        return <Pressable key={bar.key} accessibilityRole={bar.onPick ? 'button' : 'text'} accessibilityLabel={`${bar.name}: ${bar.text}`} accessibilityState={{ selected: !!bar.picked }} disabled={!bar.onPick}
-          onPress={() => { haptic.selection(); bar.onPick?.(); }} style={{ flex: 1, height: BAR + 40, justifyContent: 'flex-end', alignItems: 'center', gap: SPACE[1] }}>
+        const spoken = `${bar.name}: ${bar.text}`;
+        const column = { flex: 1, height: BAR + 40, justifyContent: 'flex-end', alignItems: 'center', gap: SPACE[1] } as const;
+        const content = <>
           <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={{ marginBottom: 'auto', color: strong ? c.text : c.muted, fontSize: theme.base.text.xxs, fontWeight: strong ? theme.base.weight.bold : theme.base.weight.normal, fontVariant: ['tabular-nums'] }}>{bar.text}</Text>
           <Rise height={Math.max(3, bar.value / top * BAR)} color={color} delay={index * 50} />
           <Text numberOfLines={1} style={{ height: 15, color: bar.current ? c.accentText : bar.picked ? c.text : c.muted, fontSize: theme.base.text.xxxs, fontWeight: strong ? theme.base.weight.semibold : theme.base.weight.normal }}>{bar.label}</Text>
-        </Pressable>;
+        </>;
+        const { onPick } = bar;
+        return onPick ? <Pressable key={bar.key} accessibilityRole="button" accessibilityLabel={spoken} accessibilityState={{ selected: !!bar.picked }}
+          onPress={() => { haptic.selection(); onPick(); }} style={column}>{content}</Pressable>
+          : <View key={bar.key} accessible accessibilityLabel={spoken} style={column}>{content}</View>;
       })}</View>
       {mean && <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, bottom: 15 + SPACE[1] + mean.value / top * BAR }}><Svg width="100%" height={2}><Line x1="0" x2="100%" y1={1} y2={1} stroke={warning} strokeWidth={1.4} strokeDasharray="4 4" /></Svg></View>}
     </View>
