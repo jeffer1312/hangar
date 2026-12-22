@@ -113,15 +113,9 @@ impl Hangar {
 
     pub(super) fn presence_used(&mut self) { self.presence.used = Some(Instant::now()); }
 
-    /// A conversa aberta está na tela, sem uma página por cima (Configurações, Custos, Revisões, Worktrees, missões, Assistente).
-    pub(super) fn chat_on_screen(&self) -> bool {
-        self.settings.is_none() && self.costs.view.is_none() && self.reviews.view.is_none() && self.worktrees.view.is_none()
-            && !self.mission.open && !self.assistant.open
-    }
-
     fn current_view(&self) -> View {
         let using = !self.window_tray.hidden && chrome::window_active() && self.presence.used.is_some_and(|at| at.elapsed() < VIEW_IDLE);
-        using.then(|| self.selected.as_ref().filter(|_| self.chat_on_screen()).map(|s| (self.open_server(), s.name.clone())))
+        using.then(|| self.selected.as_ref().filter(|_| !self.page_open()).map(|s| (self.open_server(), s.name.clone())))
     }
 
     /// Conta às máquinas do dono qual conversa está à vista, quando muda e a cada 30 s. Só a máquina da conversa recebe o

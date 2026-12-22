@@ -158,10 +158,10 @@ fn claim_push(home: &Path, sid: &str) -> io::Result<Option<Ask>> {
     Ok(claimed)
 }
 
-fn take_check(home: &Path, sid: &str, sent_only: bool) -> io::Result<Option<Check>> {
+fn take_check(home: &Path, sid: &str, wanted: impl FnOnce(&Check) -> bool) -> io::Result<Option<Check>> {
     let mut taken = None;
     update(home, |store| {
-        if store.checks.get(sid).is_some_and(|check| check.sent || !sent_only) { taken = store.checks.remove(sid); }
+        if store.checks.get(sid).is_some_and(wanted) { taken = store.checks.remove(sid); }
         taken.is_some()
     })?;
     Ok(taken)
@@ -185,12 +185,17 @@ pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag
     if asks.is_empty() { return; }
     for row in rows {
         let Some(ask) = sid_of(row).and_then(|sid| asks.get(&sid)) else { continue };
-        row.owner_ask = Some(OwnerAsk { reason: ask.reason.clone(), at: ask.at });
+        row.owner_ask = Some(OwnerAsk { reason: ask.reason.clone(), at: ask.at, behind: (row.last_reply.clone(), row.awaiting_reply) });
         if row.state == "idle" {
             row.awaiting_reply = true;
             row.last_reply = Some(ask.reason.clone());
         }
     }
+}
+
+/// A linha como o convidado a vê: o pedido é ao dono, e a resposta que ele cobria volta.
+pub(crate) fn hide(row: &mut SessionRow) {
+    if let Some(ask) = row.owner_ask.take() { (row.last_reply, row.awaiting_reply) = ask.behind; }
 }
 
 async fn stored<T: Send + 'static>(st: &AppState, name: &str, run: impl FnOnce(&Path) -> io::Result<T> + Send + 'static) -> Option<T> {
@@ -240,6 +245,8 @@ pub(crate) fn renamed(st: &AppState, old: &str, new: &str) {
 pub(crate) async fn declare(st: &Arc<AppState>, row: &SessionRow, kind: Kind, reason: Option<String>) -> Result<bool, &'static str> {
     let sid = sid_of(row).ok_or("owner_ask_without_conversation")?;
     if kind != Kind::Resolved && reason.is_none() { return Err("owner_ask_without_reason"); }
+    // Respondido pelo terminal no mesmo turno, o pedido anterior acaba aqui, e este é outro, com o aviso dele.
+    if kind == Kind::NeedsYou { settle_ask(st, row).await; }
     let (key, name, text) = (sid.clone(), row.name.clone(), reason.clone().unwrap_or_default());
     let new = stored(st, &row.name, move |home| match kind {
         Kind::NeedsYou => open(home, &key, &name, &text, crate::state::monitor::wall_now()),
@@ -288,7 +295,7 @@ pub(crate) fn resume(st: &Arc<AppState>) {
     let now = crate::state::monitor::wall_now();
     for (sid, check) in store.checks {
         let left = CHECK_DELAY.saturating_sub(Duration::try_from_secs_f64(now - check.at).unwrap_or_default());
-        tokio::spawn(run_check(st.clone(), sid, left.max(RESUME_DELAY)));
+        tokio::spawn(run_check(st.clone(), sid, check.at, left.max(RESUME_DELAY)));
     }
     for (sid, _) in store.asks.into_iter().filter(|(_, ask)| !ask.pushed) { tokio::spawn(deliver(st.clone(), sid)); }
 }
@@ -387,9 +394,10 @@ pub(crate) async fn holds_finish(st: &Arc<AppState>, row: &SessionRow, choice: b
     let stop = read_stop(row, HISTORY_LIMIT).await;
     if sent {
         // Parou na resposta à conferência sem declarar nada; com mensagem nova depois dela, vale a parada nova.
-        if stop.as_ref().is_none_or(|stop| stop.checked) { settle_check(st, row).await; return Hold::Silent; }
+        // As letras têm o aviso delas, que diz mais que o "Terminou".
+        if !choice && stop.as_ref().is_none_or(|stop| stop.checked) { settle_check(st, row).await; return Hold::Silent; }
         let key = sid.clone();
-        stored(st, &row.name, move |home| take_check(home, &key, true)).await;
+        stored(st, &row.name, move |home| take_check(home, &key, |check| check.sent)).await;
     }
     if !watched { return Hold::No; }
     let Some(Stop { reply: Some(reply), checked: false, coordinates, .. }) = stop else { return Hold::No };
@@ -412,7 +420,7 @@ fn watches(st: &AppState, row: &SessionRow) -> bool {
 pub(crate) async fn schedule_check(st: &Arc<AppState>, row: &SessionRow, reply: String, notice: bool) -> bool {
     let Some(sid) = sid_of(row) else { return false };
     let check = Check { name: row.name.clone(), reply, at: crate::state::monitor::wall_now(), sent: false, notice };
-    let key = sid.clone();
+    let (key, at) = (sid.clone(), check.at);
     let new = stored(st, &row.name, move |home| update(home, |store| {
         // A mesma parada vista de novo (idle repetido) não marca outra conferência.
         if let Some(old) = store.checks.get_mut(&key).filter(|old| old.reply == check.reply) {
@@ -423,17 +431,31 @@ pub(crate) async fn schedule_check(st: &Arc<AppState>, row: &SessionRow, reply: 
         store.checks.insert(key.clone(), check);
         true
     })).await;
-    if new == Some(true) { tokio::spawn(run_check(st.clone(), sid, CHECK_DELAY)); }
+    if new == Some(true) { tokio::spawn(run_check(st.clone(), sid, at, CHECK_DELAY)); }
     new.is_some()
 }
 
-/// A sessão respondeu à conferência sem chamar o `notify_owner`: sai o "Terminou" que ficou segurado. `true` quando havia
-/// uma conferência em curso.
+/// A sessão respondeu à conferência: sem o `notify_owner`, sai o "Terminou" que ficou segurado. `true` quando a parada é a
+/// dela, também com a conferência já encerrada pelo `notify_owner`.
 pub(crate) async fn settle_check(st: &Arc<AppState>, row: &SessionRow) -> bool {
     let Some(sid) = sid_of(row) else { return false };
-    let Some(Some(check)) = stored(st, &row.name, move |home| take_check(home, &sid, true)).await else { return false };
-    release(st, check);
-    true
+    if let Some(Some(check)) = stored(st, &row.name, move |home| take_check(home, &sid, |check| check.sent)).await {
+        release(st, check);
+        return true;
+    }
+    read_stop(row, HISTORY_LIMIT).await.is_some_and(|stop| stop.checked)
+}
+
+/// A sessão voltou a trabalhar antes da conferência e parou de novo noutra resposta: o "Terminou" segurado passa para esta
+/// parada, que sai mesmo abaixo do tempo mínimo.
+pub(crate) async fn take_carried(st: &AppState, row: &SessionRow) -> bool {
+    let Some(sid) = sid_of(row) else { return false };
+    if !read(&st.accounts.env.home).is_ok_and(|store| store.checks.get(&sid).is_some_and(|check| !check.sent)) { return false; }
+    let Some(stop) = read_stop(row, HISTORY_LIMIT).await else { return false };
+    let (reply, person) = (stop.reply, stop.person_at);
+    let taken = stored(st, &row.name, move |home| take_check(home, &sid, |check| !check.sent && reply.as_deref() != Some(check.reply.as_str()))).await;
+    // Com mensagem de uma pessoa no meio, ela já viu a parada anterior.
+    taken.flatten().is_some_and(|check| check.notice && person.is_none_or(|at| at <= check.at))
 }
 
 fn release(st: &Arc<AppState>, check: Check) {
@@ -446,31 +468,39 @@ fn release(st: &Arc<AppState>, check: Check) {
 
 /// Manda a conferência se a sessão continua parada na mesma resposta. Sem conseguir mandar, sai o "Terminou" que ficou
 /// segurado: a parada nunca passa calada.
-async fn run_check(st: Arc<AppState>, sid: String, delay: Duration) {
+/// `at` diz qual conferência este relógio espera: a de uma parada nova tem o dela.
+async fn run_check(st: Arc<AppState>, sid: String, at: f64, delay: Duration) {
     tokio::time::sleep(delay).await;
-    let Some(check) = read(&st.accounts.env.home).ok().and_then(|store| store.checks.get(&sid).cloned()) else { return };
-    let row = st.list.find_row(&check.name).await.ok().flatten().filter(|row| sid_of(row).as_deref() == Some(sid.as_str()));
+    let (check, row) = loop {
+        let found = read(&st.accounts.env.home).ok().and_then(|store| store.checks.get(&sid).filter(|check| check.at == at).cloned());
+        let Some(check) = found else { return };
+        let row = st.list.find_row(&check.name).await.ok().flatten().filter(|row| sid_of(row).as_deref() == Some(sid.as_str()));
+        // Trabalhando ou com pergunta aberta: o aviso segurado espera a parada seguinte, que o leva (`take_carried`).
+        if row.as_ref().is_some_and(|row| row.state != "idle" || row.pending_questions > 0) {
+            tokio::time::sleep(CHECK_DELAY).await;
+            continue;
+        }
+        break (check, row);
+    };
     let next = match &row {
-        // Trabalhando ou com pergunta aberta: a parada seguinte tem o aviso dela.
-        Some(row) if row.state != "idle" || row.pending_questions > 0 => if check.sent { return } else { Next::Drop },
         Some(row) => next_of(&check, watches(&st, row), read_stop(row, HISTORY_LIMIT).await.as_ref()),
         None => Next::Release,
     };
     let key = sid.clone();
     if next != Next::Send {
-        let taken = stored(&st, &check.name, move |home| take_check(home, &key, false)).await.flatten();
+        let taken = stored(&st, &check.name, move |home| take_check(home, &key, |check| check.at == at)).await.flatten();
         if let Some(check) = taken.filter(|_| next == Next::Release) { release(&st, check); }
         return;
     }
     // Marcada antes do envio: a resposta pode chegar antes de ele voltar.
     let marked = stored(&st, &check.name, move |home| update(home, |store| {
-        store.checks.get_mut(&key).is_some_and(|check| !std::mem::replace(&mut check.sent, true))
+        store.checks.get_mut(&key).filter(|check| check.at == at).is_some_and(|check| !std::mem::replace(&mut check.sent, true))
     })).await;
     if marked == Some(false) { return; }
     let Err(code) = crate::auto_continue::send_text(&st, &check.name, CHECK).await else { return };
     tracing::warn!(code = "owner_ask_check_failed", session = %check.name, reason = %code, "conferência da parada não entrou na sessão");
     st.diag.report("rust.owner_ask", &check.name, "owner_ask_check_failed", "conferência da parada não entrou na sessão");
-    if let Some(check) = stored(&st, &check.name, move |home| take_check(home, &sid, false)).await.flatten() { release(&st, check); }
+    if let Some(check) = stored(&st, &check.name, move |home| take_check(home, &sid, |check| check.at == at)).await.flatten() { release(&st, check); }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -529,7 +559,7 @@ mod tests {
         let check = Check { name: "coord".into(), reply: "Tudo fechado.".into(), at: 10.0, sent: false, notice: true };
         update(home.path(), |store| { store.checks.insert("sid".into(), check.clone()); true }).unwrap();
         assert_eq!(load(home.path()).unwrap().checks["sid"], check, "gravada, volta do disco");
-        assert_eq!(take_check(home.path(), "sid", true).unwrap(), None, "ainda não enviada, a resposta não a encerra");
+        assert_eq!(take_check(home.path(), "sid", |check| check.sent).unwrap(), None, "ainda não enviada, a resposta não a encerra");
         open(home.path(), "sid", "coord", "Aprova?", 20.0).unwrap();
         assert!(read(home.path()).unwrap().checks.is_empty(), "declarada, não sobra Terminou para soltar");
     }
@@ -555,6 +585,9 @@ mod tests {
         let mut rows = [row("idle"), row("working")];
         fill_rows(home.path(), &mut rows, &crate::diag::DiagClient::new());
         assert_eq!((rows[0].awaiting_reply, rows[0].last_reply.as_deref(), rows[0].owner_ask.as_ref().map(|a| a.at)), (true, Some("Aprova as telas?"), Some(10.0)));
+        let mut guest = rows[0].clone();
+        hide(&mut guest);
+        assert_eq!((guest.owner_ask, guest.last_reply.as_deref(), guest.awaiting_reply), (None, Some("boletim"), false), "o convidado não lê o pedido");
         assert_eq!((rows[1].awaiting_reply, rows[1].last_reply.as_deref(), rows[1].owner_ask.as_ref().map(|a| a.at)), (false, Some("boletim"), Some(10.0)));
     }
 

@@ -1175,7 +1175,8 @@ fn guest_rows<'a>(rows: impl IntoIterator<Item = &'a SessionRow>, guest: &Guest,
         // As portas são da máquina do dono: o túnel não atende convidado.
         r.ports = Vec::new();
         // As tarefas agendadas e o pedido ao dono são do dono.
-        (r.scheduled, r.owner_ask) = (None, None);
+        r.scheduled = None;
+        crate::owner_ask::hide(&mut r);
         r.guest_kind = guest.kind_of(&r.name).map(|k| match k { Kind::Share => "share", Kind::Pair => "pair" }.to_owned());
         r.access_request = requests.get(&r.name).map(|q| q.wire().to_owned());
         r
@@ -1358,7 +1359,7 @@ pub(crate) fn unavailable_detail(e: &ListError) -> Value {
 }
 
 async fn login_rows(service:Arc<crate::login_guests::Service>,produced:Produced,guest:crate::login_guests::store::Guest)->Result<Vec<SessionRow>,()> {
-    tokio::task::spawn_blocking(move||produced.rows.iter().filter(|row|service.store.visible(Some(&guest),&row.name,row.lifecycle_id.as_deref())).map(|row|SessionRow{ports:Vec::new(),rename_suggestion:None,rename_weak:false,description_suggestion:None,scheduled:None,owner_ask:None,..row.clone()}).collect()).await.map_err(|_|())
+    tokio::task::spawn_blocking(move||produced.rows.iter().filter(|row|service.store.visible(Some(&guest),&row.name,row.lifecycle_id.as_deref())).map(|row|{let mut row=row.clone();crate::owner_ask::hide(&mut row);row}).map(|row|SessionRow{ports:Vec::new(),rename_suggestion:None,rename_weak:false,description_suggestion:None,scheduled:None,..row}).collect()).await.map_err(|_|())
 }
 
 async fn login_loop(mut sub:Subscription,service:Arc<crate::login_guests::Service>,token:String,out:mpsc::Sender<Bytes>) {

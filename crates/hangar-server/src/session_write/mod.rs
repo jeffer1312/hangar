@@ -51,6 +51,10 @@ const INVALID_BODY_MSG: &str = "Pedido em formato inválido para esta rota; nada
 const UNHEALTHY_MSG: &str = "A sessão está com problema no Rust; tente de novo em instantes.";
 
 /// O que a rota precisa para escrever: o passe mantém a porta aberta até o fim da escrita.
+/// Marca do pedido interno em que outra sessão responde com o acesso do dono: não é a pessoa.
+#[derive(Clone)]
+pub(crate) struct NotThePerson;
+
 pub(crate) struct Ctx {
     pub(crate) st: Arc<AppState>,
     pub(crate) name: String,
@@ -94,7 +98,7 @@ pub(crate) async fn admit(st: &Arc<AppState>, peer: SocketAddr, req: Request, ro
         _ => Default::default(),
     };
     let owner = matches!(who, Some(Caller::Owner)) && !crate::telemetry_routes::guest(&req)
-        && req.extensions().get::<crate::telemetry_hooks::NoTelemetry>().is_none();
+        && req.extensions().get::<NotThePerson>().is_none();
     if matches!(route, WriteRoute::Input | WriteRoute::Interrupt)
         && let Some(response) = orchestration_guard(st, &name, req.headers()).await {
         return Err(response);

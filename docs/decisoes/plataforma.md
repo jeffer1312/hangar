@@ -10011,7 +10011,7 @@ lista só existia para opções em letras, e com o app aberto o push ficava reti
 em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenhum.
 
 - **`notify_owner` com `kind`.** `needs_you` abre um pedido em `~/.hangar/owner-asks.json`, que fica na linha
-  (`owner_ask`) até o dono responder na sessão (mensagem, cartão ou menu), ou ela mandar `done` ou `resolved`. Recado de filha não o fecha: era assim
+  (`owner_ask`) até o dono responder na sessão (mensagem ou pergunta, não permissão nem menu), ou ela mandar `done` ou `resolved`. Recado de filha não o fecha: era assim
   que a marca das letras sumia. Um push por pedido, sem lembrete (escolha do dono); repetir com ele aberto só troca o texto.
 - **O push do pedido sai também com o dono no PC**; só a conversa à vista o segura, e o pedido que ele deixa sem resposta avisa
   quando ele sai dela. Mudo, silêncio e convidado seguem valendo.

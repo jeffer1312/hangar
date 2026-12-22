@@ -7217,7 +7217,7 @@ impl Hangar {
             let body = session.owner_ask.as_ref().map_or_else(|| tr("notify_awaiting"), |ask| ask.reason.clone());
             // A pergunta da conversa aberta avisa pelo stream dela.
             let open = self.open_server() == server && self.selected.as_ref().is_some_and(|s| s.name == name);
-            if open && (in_use && self.chat_on_screen() || session.wait() == Some(api::dto::Wait::Question)) { continue; }
+            if open && (in_use && !self.page_open() || session.wait() == Some(api::dto::Wait::Question)) { continue; }
             if !in_use {
                 if !new { continue; }
                 let title = format!("Hangar · {name}");
@@ -7226,7 +7226,11 @@ impl Hangar {
             }
             let (owner, key) = (cx.entity().downgrade(), server.to_owned());
             let toast = Notification::info(body).title(tr("notify_needs_you").replace("{name}", &name)).id1::<OwnerAskToast>(owner_ask_toast(server, &name)).autohide(false)
-                .on_click(move |_, window, cx| { let _ = owner.update(cx, |this, cx| { this.select_on(&key, session.clone(), window, cx); }); });
+                .on_click(move |_, window, cx| { let _ = owner.update(cx, |this, cx| {
+                    this.close_pages(window, cx);
+                    this.close_assistant(window, cx);
+                    this.select_on(&key, session.clone(), window, cx);
+                }); });
             if new { notices.push(toast); } else { updated.push(toast); }
         }
         // O mesmo pedido com outro texto troca o aviso no lugar, sem som.

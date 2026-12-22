@@ -94,6 +94,7 @@ pub(crate) async fn answer_as_owner(st: &Arc<AppState>, name: &str, body: &Value
         .body(axum::body::Body::from(body.to_string()));
     let Ok(mut req) = built else { return (StatusCode::INTERNAL_SERVER_ERROR, detail_body("answer_request_invalid", "pedido interno inválido", serde_json::json!({}))) };
     req.extensions_mut().insert(crate::telemetry_hooks::NoTelemetry);
+    req.extensions_mut().insert(super::NotThePerson);
     let response = answer(State(st.clone()), ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 0))), req).await;
     let status = response.status();
     let value = match axum::body::to_bytes(response.into_body(), 1 << 20).await {

@@ -300,7 +300,8 @@ pub async fn select(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
             select_headless_answer(&headless.command(RuntimeCommand { operation_id, kind: OperationKind::Select, payload }).await)
         }
     };
-    if ctx.owner && result.0.is_success() { crate::owner_ask::answered(&st, &ctx.name).await; }
+    // Permissão e menu não respondem ao pedido: a sessão pode ter seguido noutra parte com ele aberto.
+    if ctx.owner && expected.target.kind == crate::interactions::InteractionKind::Question && result.0.is_success() { crate::owner_ask::answered(&st, &ctx.name).await; }
     answer(&ctx, result)
 }
 
@@ -322,7 +323,6 @@ pub async fn select_submit(State(st): State<Arc<AppState>>, ConnectInfo(peer): C
         if st.term.is_active(&ctx.name) {return answer(&ctx,panel_open_refusal());}
         let (answered,diary)=submit_answer(&handle.control(random_hex(16),"submit_selected".into(),json!({"interaction_id":supplied})).await);
         report(&ctx,diary);
-        if ctx.owner && answered.0.is_success() { crate::owner_ask::answered(&st, &ctx.name).await; }
         return answer(&ctx,answered);
     }
     let EntryHandle::Terminal { handle, .. } = &ctx.target.handle else { unreachable!("o sem terminal foi recusado acima") };
@@ -332,7 +332,6 @@ pub async fn select_submit(State(st): State<Arc<AppState>>, ConnectInfo(peer): C
         report(&ctx, diary);
         answered
     };
-    if ctx.owner && result.0.is_success() { crate::owner_ask::answered(&st, &ctx.name).await; }
     answer(&ctx, result)
 }
 

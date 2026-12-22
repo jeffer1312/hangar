@@ -13,7 +13,7 @@ export function watchAttention(show: (visible: boolean) => void): () => void {
     if (Date.now() - last < 1000) return;
     last = Date.now();
     clearTimeout(idle);
-    idle = setTimeout(sync, VIEW_IDLE_MS);
+    idle = setTimeout(() => show(false), VIEW_IDLE_MS);
     sync();
   };
   document.addEventListener('visibilitychange', sync);

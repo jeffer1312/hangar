@@ -162,7 +162,13 @@ pub fn shown_name<'a>(name: Option<&'a str>, account: &'a str) -> &'a str { disp
 /// obrigatório; o resto tem o padrão do pydantic.
 /// Pedido que a sessão abriu pelo `notify_owner`; `at` identifica o pedido, e o cliente avisa uma vez por ele.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct OwnerAsk { pub reason: String, pub at: f64 }
+pub struct OwnerAsk {
+    pub reason: String,
+    pub at: f64,
+    /// A última resposta e a marca de espera que o pedido cobre na linha; só o servidor usa.
+    #[serde(skip)]
+    pub behind: (Option<String>, bool),
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionRow {

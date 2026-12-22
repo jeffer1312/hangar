@@ -542,7 +542,8 @@ impl Watch {
             if let (finished::Hold::Check(reply), Some(row)) = (hold, &row) { source.schedule_check(row, reply, false).await; }
             return;
         }
-        let bypass_min = {
+        let carried = match &row { Some(row) => source.take_carried(row).await, None => false };
+        let bypass_min = carried | {
             let mut m = self.memory.lock().unwrap_or_else(|e| e.into_inner());
             if m.started.get(&sid) != Some(&started) { return; }
             m.started.remove(&sid);
