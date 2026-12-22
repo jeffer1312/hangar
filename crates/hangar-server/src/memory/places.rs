@@ -65,7 +65,7 @@ fn places(st: &AppState, available: bool) -> Result<(Value, Vec<(String, String)
     }
     let storage_dir = settings::effective_storage_dir(hangar_dir, &cfg);
     // Sob a trava só a lista; ler as notas segura a memória dos agentes, então fica para depois.
-    let (root, layers, projects, drafts, bound) = settings::with_enabled(hangar_dir, cfg.generation, |root| {
+    let (root, layers, projects, drafts, bound, open) = settings::with_enabled(hangar_dir, cfg.generation, |root| {
         let mut layers = Vec::new();
         for which in Layer::EXTRA {
             layers.push((which, layer::open(root, which)?));
@@ -79,7 +79,8 @@ fn places(st: &AppState, available: bool) -> Result<(Value, Vec<(String, String)
             projects.push((info, paused));
         }
         let (drafts, bound) = team::saved_summary(root)?;
-        Ok((root.to_path_buf(), layers, projects, drafts, bound))
+        let open = replication::open_channels(st, root, cfg.generation);
+        Ok((root.to_path_buf(), layers, projects, drafts, bound, open))
     })?;
     // Um lugar que não deu para contar segue na lista com zero: a página não some por causa dele.
     let mut unreadable = 0usize;
@@ -87,7 +88,7 @@ fn places(st: &AppState, available: bool) -> Result<(Value, Vec<(String, String)
     for (which, store) in layers {
         let census = census(&store).inspect_err(|_| unreadable += 1).unwrap_or_default();
         let mut entry = json!({"id": which.name(), "count": census.count});
-        attach_unreadable(&mut entry, &store, &census);
+        attach_left_out(&mut entry, &store, &census, open.as_ref());
         layer_counts.push(entry);
     }
     // A ordem é só um apoio da tela: um arquivo de uso ilegível não esconde a lista.
@@ -110,7 +111,7 @@ fn places(st: &AppState, available: bool) -> Result<(Value, Vec<(String, String)
             entry["path"] = json!(path);
         }
         if let Some(census) = &census {
-            attach_unreadable(&mut entry, &store, census);
+            attach_left_out(&mut entry, &store, census, open.as_ref());
         }
         listed.push((last_at, entry));
         if let Some(census) = census
@@ -144,20 +145,25 @@ fn places(st: &AppState, available: bool) -> Result<(Value, Vec<(String, String)
     Ok((data, bound))
 }
 
-/// As notas ilegíveis e as que esta máquina recusou de outra. A recusa mora no diário da
-/// sincronização, que a contagem guardada não acompanha.
-fn attach_unreadable(entry: &mut Value, store: &Store, census: &Census) {
-    let mut unreadable = census.unreadable.clone();
-    if store.path().is_dir() {
-        // O diário ilegível já aparece como problema da própria sincronização.
-        for note in replica::refused(store).unwrap_or_default() {
-            if unreadable.iter().all(|known| known.id != note.id) {
-                unreadable.push(note);
-            }
-        }
+/// As notas ilegíveis e, à parte, as mudanças de outra máquina que não entraram: a nota destas pode
+/// abrir normalmente na versão velha. A recusa de um vínculo que não existe mais não se resolve e sai.
+fn attach_left_out(entry: &mut Value, store: &Store, census: &Census, open: Option<&HashMap<String, Vec<String>>>) {
+    if !census.unreadable.is_empty() {
+        entry["unreadable"] = json!(census.unreadable);
     }
-    if !unreadable.is_empty() {
-        entry["unreadable"] = json!(unreadable);
+    if !store.path().is_dir() {
+        return;
+    }
+    let scope = store.project_id().unwrap_or_default();
+    let channels = open.map(|open| open.get(scope).map_or(&[][..], Vec::as_slice));
+    // O diário ilegível já aparece como problema da própria sincronização.
+    let mut refused = replica::refused(store, channels).unwrap_or_default();
+    for note in &mut refused {
+        // O id recusado pode ser qualquer texto.
+        note.id = note.id.chars().filter(|c| !c.is_control()).take(128).collect();
+    }
+    if !refused.is_empty() {
+        entry["refused"] = json!(refused);
     }
 }
 

@@ -31,6 +31,9 @@ pub(super) use protocol::{call, link, parse};
 pub(crate) use worker::spawn;
 
 pub(super) const EXCHANGE: &str = "/api/memory/exchange";
+/// A mesma rota, dizendo que esta máquina entende a contagem de recusadas no recibo. O recibo da versão
+/// anterior não aceita campo novo, e a rota dela ignora a consulta.
+const COUNTED_EXCHANGE: &str = "/api/memory/exchange?refused=1";
 pub(super) const DEPOSIT: &str = "/api/memory/deposit";
 pub(super) const LINK: &str = "/api/memory/link";
 const LIMIT: usize = 512 * 1024;
@@ -119,6 +122,15 @@ struct Link {
     pending: Vec<Pending>,
     cleanup: Vec<String>,
     problem: Option<String>,
+    /// Quantas notas daqui a outra máquina disse que não entraram lá.
+    #[serde(default)]
+    refused: usize,
+    /// Se a outra máquina entende essa contagem no recibo que recebe daqui.
+    #[serde(default)]
+    counts: bool,
+    /// Quando o depósito foi usado, ou a posição mudou, pela última vez.
+    #[serde(default)]
+    probed: i64,
 }
 
 impl Link {
@@ -133,7 +145,17 @@ impl Link {
             pending: vec![],
             cleanup: vec![],
             problem: None,
+            refused: 0,
+            counts: false,
+            probed: 0,
         }
+    }
+
+    /// Só pelo depósito ninguém pergunta se há algo a reenviar: um lote vazio de hora em hora dá à outra
+    /// máquina a vez de pedir de novo o que recusou.
+    fn probe_due(&self) -> bool {
+        let now = chrono::Utc::now().timestamp();
+        self.confirmed.seq > 0 && !(self.probed..self.probed.saturating_add(3600)).contains(&now)
     }
 
     fn retire_pending(&mut self) {
@@ -323,6 +345,8 @@ impl Book {
         if link.remote.is_some() {
             link.epoch = link.epoch.checked_add(1).ok_or(Error::Unavailable)?;
             link.confirmed = Cursor::default();
+            link.refused = 0;
+            link.counts = false;
             link.retire_pending();
         }
         link.remote = Some(remote);
@@ -470,6 +494,19 @@ fn validate_relay(peers: &[String], peer: &str, relay: &Option<String>) -> Resul
     Ok(())
 }
 
+/// Os canais em uso de cada escopo. Sem ler o livro devolve `None`: quem lista recusas não esconde nenhuma.
+pub(super) fn open_channels(st: &AppState, root: &Path, generation: u64) -> Option<HashMap<String, Vec<String>>> {
+    let book = Book::read(root, generation).ok()?;
+    let (machine, peers) = fleet(st);
+    let mut open: HashMap<String, Vec<String>> = HashMap::new();
+    for link in book.links.iter().filter(|link| link.active(&machine, &peers)) {
+        if let Ok(channel) = link.channel() {
+            open.entry(link.local.scope().to_owned()).or_default().push(channel);
+        }
+    }
+    Some(open)
+}
+
 /// Esta máquina e as outras máquinas ativas da frota.
 pub(in crate::memory) fn fleet(st: &AppState) -> (String, Vec<String>) {
     let machine = st.current_server_id();
@@ -577,7 +614,7 @@ pub(super) fn manage(
             "peer":link.local.peer(),"card":link.local.encode()?,
             "approved":link.remote.is_some() && !unread,"blocked":blocked(link),"relay":link.relay,
             "confirmed":confirmed,"deposited":deposited,"pending":stats.head.seq.saturating_sub(confirmed),
-            "received":received,"problem":if unread { Some("approval") } else { link.problem.as_deref() }
+            "received":received,"refused":link.refused,"problem":if unread { Some("approval") } else { link.problem.as_deref() }
         }));
     }
     Ok(

@@ -8527,20 +8527,35 @@ e trocar só o envio do primeiro pedido mantém a autorização da indexação e
 ### Um item com defeito não para a sincronização (22/12/2026)
 
 Continuam tudo ou nada: assinatura, canal, idade e versão do lote, corrente de hashes, pais desconhecidos,
-exclusão e Desfazer que não podem ser aplicados, `sync.json` ilegível e lote corrompido no depósito.
-O resto sai sozinho:
+`sync.json` ilegível e lote corrompido no depósito. O resto sai sozinho:
 
-- **Nota recusada por quem recebe** (id ou texto inválido, pasta no lugar do arquivo): entra só o
-  cabeçalho e as outras do lote entram. O motivo fica em `held` no `replica.json` e aparece em `places`,
-  em `unreadable`. O recibo do canal volta até antes dela quando o arquivo local muda, o servidor
-  reinicia ou passa uma hora, e o remetente reenvia dali; recibo e lote não ganharam campo. Só pelo
-  depósito, sem contato direto, a nova tentativa espera o próximo lote do remetente.
+- **Mudança recusada por quem recebe** (texto que não confere, lugar ocupado, pasta ou atalho no lugar do
+  arquivo ou da subpasta): entra só o cabeçalho e as outras do lote entram. Vale também para exclusão e
+  Desfazer: se a nota existe aqui, a remoção espera na mesma lista; se nunca entrou, só o diário a registra
+  e nenhum arquivo é tocado. O motivo fica em `held` no `replica.json` e em `places`, no campo `refused`,
+  separado de `unreadable`, porque a nota pode abrir normal na versão de antes. A de um vínculo que não
+  existe mais sai da lista.
+- **Id inválido:** o cabeçalho não entra no diário nem segue para uma terceira máquina, que na versão
+  anterior recusaria o lote inteiro por causa dele.
+- **Nova tentativa:** depois de aplicar o lote recebido, o recibo do canal volta até antes da recusada
+  quando o arquivo local muda, o servidor reinicia ou passa uma hora, e o remetente reenvia dali. Falha de
+  disco (`io`) tenta de novo a cada minuto e, no depósito, o lote fica sem recibo por até uma hora para ser
+  entregue de novo. Quem só fala pelo depósito manda um lote vazio por hora, para o outro lado poder pedir.
+- **O remetente sabe quantas não entraram:** o recibo leva `refused`, só para quem chama a rota com
+  `?refused=1`, porque o recibo da versão anterior recusa campo novo. A ligação com recusadas não aparece
+  em dia.
+- **Volta para a versão anterior:** ela apaga `held` e `unread` do diário. Uma vez por partida, o servidor
+  procura cabeçalho de ponta sem texto e remoção não aplicada, pede de novo a quem mandou e republica a
+  nota daqui cujo texto registrado não se lê. Se ninguém tem o texto, só pergunta de novo na partida seguinte.
 - **Texto que não confere com o registrado, em quem envia:** o arquivo legível vira revisão nova e viaja.
   O ilegível, como a nota que não se lê nem no arquivo nem no Git, vai só com o cabeçalho ou fica fora do
-  diário (`unread`) e entra quando voltar a ser lido.
+  diário (`unread`) e entra quando voltar a ser lido. Antes de regravar, o arquivo que não está assim no
+  Git é copiado como `<id>.md.edited-<hex>`: a regravação só leva os campos conhecidos do cabeçalho.
 - **Aprovação ilegível:** o vínculo fica no livro sem poder ser usado, e nada regrava a aprovação. A
   ausente ou diferente continua tirando o vínculo.
-- **Recusa e máquina fora do ar são problemas diferentes** (`refused` aparece na tela, fora do ar não).
+- **Recusa e máquina fora do ar são problemas diferentes** (`refused` aparece na tela, também com depósito;
+  fora do ar não). Lote do depósito que não pôde ser aplicado é `memory_sync_apply_failed`, não falha do
+  depósito.
 
 ## Decisões da equipe por projeto (13/12/2026)
 

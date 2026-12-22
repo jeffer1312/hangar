@@ -51,6 +51,16 @@ struct Transfer {
 struct Receipt {
     ticket: String,
     cursor: Cursor,
+    /// Quantas notas do remetente não entraram. Só vai a quem disse que entende o campo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused: Option<usize>,
+}
+
+/// O recibo de um lote aplicado.
+pub(super) struct Received {
+    pub(super) ack: Envelope,
+    /// Algo do lote falhou por um motivo que costuma passar logo: o depósito deve guardá-lo.
+    pub(super) again: bool,
 }
 
 pub(super) fn ticket(envelope: &Envelope) -> Result<String, Error> {
@@ -68,12 +78,13 @@ pub(in crate::memory) async fn parse<T: DeserializeOwned>(req: Request) -> Resul
 }
 
 pub(in crate::memory) async fn exchange(State(st): State<Arc<AppState>>, req: Request) -> Response {
+    let counts = req.uri().query().is_some_and(|query| query.split('&').any(|part| part == "refused=1"));
     let input = match parse::<Envelope>(req).await {
         Ok(value) => value,
         Err(response) => return response,
     };
-    match receive(&st, input, None).await {
-        Ok(ack) => json_response(StatusCode::OK, serde_json::json!(ack)),
+    match receive(&st, input, None, Some(counts)).await {
+        Ok(received) => json_response(StatusCode::OK, serde_json::json!(received.ack)),
         Err(error) => failure(error),
     }
 }
@@ -139,11 +150,14 @@ pub(super) fn open_scope(root: &std::path::Path, scope: &str, label: &str) -> Re
     hangar_memory::project::open_store_with_label(root, scope, (!label.is_empty()).then_some(label))
 }
 
+/// `counts` diz se o remetente entende a contagem de recusadas; `None` usa o que ele disse no último
+/// contato direto.
 pub(super) async fn receive(
     st: &AppState,
     envelope: Envelope,
     expected: Option<&str>,
-) -> Result<Envelope, Error> {
+    counts: Option<bool>,
+) -> Result<Received, Error> {
     if expected.is_some_and(|channel| channel != envelope.channel) {
         return Err(Error::Invalid);
     }
@@ -182,24 +196,25 @@ pub(super) async fn receive(
     let ticket = ticket(&envelope)?;
 
     let usage_root = st.hangar_dir.join("memory");
-    let (cursor, forgotten) = pair
+    let (applied, refused, forgotten) = pair
         .access(st, generation, move |store, link| {
-            let (cursor, deleted) = replica::apply_reporting(store, &envelope.channel, transfer.batch)?;
+            let applied = replica::apply_reporting(store, &envelope.channel, transfer.batch)?;
             // A nota excluída na outra máquina não deixa o uso para um ID reaproveitado aqui.
-            let forgotten = hangar_memory::usage::forget_notes(&usage_root, link.local.scope(), &deleted).is_ok();
-            Ok((cursor, forgotten))
+            let forgotten = hangar_memory::usage::forget_notes(&usage_root, link.local.scope(), &applied.deleted).is_ok();
+            link.counts = counts.unwrap_or(link.counts);
+            let refused = Some(applied.refused).filter(|count| link.counts && *count > 0);
+            Ok((applied, refused, forgotten))
         })
         .await?;
     if !forgotten {
         super::super::usage::unrecorded(st);
     }
     st.embeddings.changed();
-    key.seal(
-        &pair.local,
-        pair.other()?,
-        RECEIPT,
-        &encode(&Receipt { ticket, cursor })?,
-    )
+    let receipt = Receipt { ticket, cursor: applied.cursor, refused };
+    Ok(Received {
+        ack: key.seal(&pair.local, pair.other()?, RECEIPT, &encode(&receipt)?)?,
+        again: applied.again,
+    })
 }
 
 impl Link {
@@ -295,18 +310,19 @@ impl Link {
         ))
     }
 
+    /// Até onde a outra máquina recebeu e quantas notas não entraram lá.
     pub(super) fn receipt(
         &self,
         key: &Identity,
         expected: &str,
         envelope: Envelope,
-    ) -> Result<Cursor, Error> {
+    ) -> Result<(Cursor, usize), Error> {
         let decoded = key.open(&self.local, self.other()?, RECEIPT, &envelope)?;
         let receipt: Receipt = serde_json::from_slice(&decoded).map_err(|_| Error::Invalid)?;
         if receipt.ticket != expected {
             return Err(Error::Conflict);
         }
-        Ok(receipt.cursor)
+        Ok((receipt.cursor, receipt.refused.unwrap_or_default()))
     }
 }
 

@@ -233,8 +233,8 @@ pub fn page(
 pub struct Unreadable {
     pub id: String,
     /// `not_a_file`, `too_large`, `not_text`, `no_header`, `bad_header`, `revision_mismatch`,
-    /// `folder` (a pasta da nota) ou `io`; na versão recusada de outra máquina, também `bad_id`,
-    /// `bad_content` e `taken`.
+    /// `folder` (a pasta da nota) ou `io`; na versão recusada de outra máquina, só `bad_id`,
+    /// `bad_content`, `taken`, `folder`, `not_a_file` ou `io`.
     pub reason: String,
 }
 
@@ -483,7 +483,27 @@ impl Store {
     /// O que impede tirar do lugar o arquivo da nota para receber a versão de outra máquina. Chamar
     /// com a trava.
     pub(crate) fn obstacle(&self, id: &str) -> Result<Option<&'static str>, Error> {
-        Ok(self.fault(id)?.filter(|reason| IMMOVABLE.contains(reason)))
+        if self.folder_swapped(id) {
+            return Ok(Some("folder"));
+        }
+        let reason = self.fault(id)?.filter(|reason| IMMOVABLE.contains(reason));
+        // A nota que ainda não existe aqui não acusa defeito, mas o lugar dela pode não servir.
+        Ok(reason.or_else(|| self.note_path(id).is_err().then_some("folder")))
+    }
+
+    /// Um atalho ou arquivo comum no lugar da subpasta da nota.
+    fn folder_swapped(&self, id: &str) -> bool {
+        id.split_once('/').is_some_and(|(dir, _)| {
+            fs::symlink_metadata(self.root.join(dir)).is_ok_and(|meta| !meta.is_dir())
+        })
+    }
+
+    /// Como [Self::note_stamp], mudando também quando a subpasta trocada volta a ser uma pasta.
+    pub(crate) fn place_stamp(&self, id: &str) -> Option<String> {
+        if self.folder_swapped(id) {
+            return Some("folder".to_owned());
+        }
+        self.note_stamp(id)
     }
 
     /// Guarda ao lado o arquivo que a versão de outra máquina vai trocar ou apagar quando o texto dele
@@ -498,6 +518,24 @@ impl Store {
         let copy = format!("{id}.md.{kind}-{}", hangar_core::ids::random_hex(4));
         fs::rename(self.note_path(id)?, self.root.join(&copy))?;
         self.warn_aside(id, reason, &copy);
+        Ok(())
+    }
+
+    /// Copia ao lado o arquivo que vai ser regravado no lugar e não está assim no Git: a regravação só
+    /// leva os campos conhecidos. O nome sai do conteúdo, para a repetição não juntar cópias.
+    pub(crate) fn copy_aside(&self, id: &str) -> Result<(), Error> {
+        if !self.only_on_disk(id)? {
+            return Ok(());
+        }
+        let bytes = fs::read(self.note_path(id)?)?;
+        let digest = crate::fingerprint(&bytes);
+        let copy = format!("{id}.md.edited-{}", &digest[..8]);
+        let target = self.root.join(&copy);
+        reject_symlink(&target)?;
+        if !target.try_exists()? {
+            atomic_write(&target, &bytes)?;
+            self.warn_aside(id, "edited", &copy);
+        }
         Ok(())
     }
 

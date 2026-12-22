@@ -216,7 +216,7 @@ async fn only_fleet_machines_link_and_exchange() {
     let mut peers: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     peers.as_object_mut().unwrap().remove("desktop");
     fs::write(&path, peers.to_string()).unwrap();
-    assert!(protocol::receive(&b.st, old, None).await.is_err());
+    assert!(protocol::receive(&b.st, old, None, None).await.is_err());
     let card = a.key().card("desktop", "notebook", &a.scope).unwrap();
     let offer = protocol::Offer {
         card: card.encode().unwrap(),
@@ -323,7 +323,7 @@ async fn receipt_cannot_be_replayed_for_another_deposit_or_a_new_pair() {
         .prepare(&a.st, a.generation(), a.key(), false)
         .await
         .unwrap();
-    let ack = protocol::receive(&b.st, data.clone(), None).await.unwrap();
+    let ack = protocol::receive(&b.st, data.clone(), None, None).await.unwrap().ack;
     let (next, _, _) = pair_before
         .prepare(&a.st, a.generation(), a.key(), false)
         .await
@@ -345,7 +345,7 @@ async fn receipt_cannot_be_replayed_for_another_deposit_or_a_new_pair() {
             .receipt(a.key(), &ticket(&data).unwrap(), ack)
             .is_err()
     );
-    assert!(protocol::receive(&b.st, data, None).await.is_err());
+    assert!(protocol::receive(&b.st, data, None, None).await.is_err());
     assert_eq!(a.link().confirmed.seq, 0);
 }
 
@@ -395,7 +395,7 @@ async fn a_revoked_approval_stops_the_exchange_on_both_machines() {
         .unwrap();
     fs::remove_dir_all(b.st.hangar_dir.join("memory-approvals")).unwrap();
     assert!(matches!(
-        protocol::receive(&b.st, data, None).await,
+        protocol::receive(&b.st, data, None, None).await,
         Err(Error::UnknownProject)
     ));
     fs::remove_dir_all(a.st.hangar_dir.join("memory-approvals")).unwrap();
@@ -657,7 +657,7 @@ async fn an_unreadable_approval_stops_only_its_link_and_is_neither_dropped_nor_r
     let back = b.link();
     let (data, _, _) = back.prepare(&b.st, b.generation(), b.key(), false).await.unwrap();
     assert_eq!(back.local.scope(), a.scope);
-    assert!(protocol::receive(&a.st, data, None).await.is_err());
+    assert!(protocol::receive(&a.st, data, None, None).await.is_err());
     let status = a.command(json!({"op":"status"})).await;
     assert_eq!(status["links"][0]["approved"], false);
     assert_eq!(status["links"][0]["problem"], "approval");
@@ -725,6 +725,15 @@ async fn a_note_refused_by_the_other_machine_arrives_once_it_can_and_both_conver
     a.tick().await.unwrap();
     assert!(b.store().get(&free).is_ok());
     assert_eq!(a.link().confirmed.seq, 2);
+    let status = a.command(json!({"op":"status"})).await;
+    assert_eq!((&status["links"][0]["pending"], &status["links"][0]["refused"]), (&json!(0), &json!(1)));
+    // Quem não diz que entende a contagem recebe o recibo de sempre.
+    let (data, _, _) = a.link().prepare(&a.st, a.generation(), a.key(), false).await.unwrap();
+    let id = ticket(&data).unwrap();
+    for (route, count) in [(crate::memory::replication::EXCHANGE, 0), (COUNTED_EXCHANGE, 1)] {
+        let ack = protocol::call::<Envelope>(&a.st, "notebook", route, &data).await.unwrap();
+        assert_eq!(a.link().receipt(a.key(), &id, ack).unwrap().1, count, "{route}");
+    }
 
     fs::remove_dir(&obstacle).unwrap();
     assert!(a.tick().await.unwrap(), "o recibo menor pede outra volta logo");
@@ -734,6 +743,117 @@ async fn a_note_refused_by_the_other_machine_arrives_once_it_can_and_both_conver
         assert_eq!(machine.store().current_notes().unwrap().len(), 2);
         assert_eq!(machine.store().history(&blocked).unwrap().len(), 1);
     }
+    assert_eq!(a.link().refused, 0);
+}
+
+#[tokio::test]
+async fn only_through_the_depot_a_refused_note_is_asked_again_when_the_probe_is_due() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    let relay = Machine::new("relay").await;
+    pair(&a, &b, Some("relay")).await;
+    relay.command(json!({"op":"host","enabled":true})).await;
+    a.connect(&relay);
+    b.connect(&relay);
+    let id = a.save();
+    let obstacle = b.store().path().join(format!("{id}.md"));
+    fs::create_dir_all(&obstacle).unwrap();
+    a.tick().await.unwrap();
+    b.tick().await.unwrap();
+    a.tick().await.unwrap();
+    assert_eq!(a.link().confirmed.seq, 1);
+
+    fs::remove_dir(&obstacle).unwrap();
+    a.tick().await.unwrap();
+    assert!(a.link().pending.is_empty(), "sem nada novo e sem a hora, nada é depositado");
+    let file = a.root().join("sync.json");
+    let mut book: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for link in book["links"].as_array_mut().unwrap() {
+        link["probed"] = json!(0);
+    }
+    fs::write(&file, book.to_string()).unwrap();
+    a.tick().await.unwrap();
+    assert_eq!(a.link().pending.len(), 1);
+    b.tick().await.unwrap();
+    assert_eq!(a.tick().await, Err("gap"));
+    a.tick().await.unwrap();
+    b.tick().await.unwrap();
+    assert_eq!(b.store().search("lacre", 1).unwrap()[0].id, id);
+    a.tick().await.unwrap();
+    a.tick().await.unwrap();
+    assert!(a.link().pending.is_empty(), "atendido o pedido, o lote vazio não se repete");
+}
+
+#[tokio::test]
+async fn a_batch_that_failed_for_a_passing_reason_stays_in_the_depot() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    let relay = Machine::new("relay").await;
+    pair(&a, &b, Some("relay")).await;
+    let import = |machine: &Machine| {
+        let preview = hangar_memory::portable::preview("# Origem\nTexto").unwrap();
+        let (digest, id) = (preview.digest.clone(), preview.entries[0].id.clone());
+        let batch = hangar_memory::portable::import(&machine.store(), preview, &digest, vec![id.clone()]).unwrap().0;
+        (batch, id)
+    };
+    let (first, _) = import(&a);
+    let (other, id) = import(&b);
+    // O Git não devolve a versão de B, a que sobra quando A desfizer a dela.
+    let version = b.store().path().join(format!(".git/refs/hangar/notes/{id}/rev/1"));
+    let good = fs::read(&version).unwrap();
+    fs::write(&version, "1".repeat(40)).unwrap();
+    a.connect(&b);
+    assert_eq!(a.tick().await, Err("relay"), "a entrega é direta; só o depósito está fora");
+    assert_eq!(a.link().confirmed.seq, 1);
+
+    a.set_route(&b, "http://127.0.0.1:0".into());
+    a.connect(&relay);
+    b.connect(&relay);
+    relay.command(json!({"op":"host","enabled":true})).await;
+    hangar_memory::portable::undo(&a.store(), &first).unwrap();
+    a.tick().await.unwrap();
+    let waiting = a.link().pending[0].ticket.clone();
+    b.tick().await.unwrap();
+    a.tick().await.unwrap();
+    let link = a.link();
+    assert_eq!((&link.pending[0].ticket, link.confirmed.seq), (&waiting, 1), "sem recibo, o lote continua guardado");
+
+    fs::write(&version, good).unwrap();
+    b.tick().await.unwrap();
+    a.tick().await.unwrap();
+    assert!(a.link().confirmed.seq > 1);
+    assert_eq!(b.store().get(&id).unwrap().evidence, Some(format!("Importação {other}")));
+}
+
+/// As recusas que `places` mostra para o projeto do teste.
+async fn listed_refusals(machine: &Machine) -> Value {
+    let request = Request::get("/api/memory/places").body(Body::empty()).unwrap();
+    let response = memory::router(machine.st.clone()).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+    let project = body["projects"].as_array().unwrap().iter().find(|project| project["id"] == machine.scope).unwrap();
+    assert!(project.get("unreadable").is_none(), "{project}");
+    project["refused"].clone()
+}
+
+#[tokio::test]
+async fn places_names_the_note_refused_only_while_its_link_exists() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    pair(&a, &b, None).await;
+    let id = a.save();
+    let mut batch = json!(hangar_memory::replica::batch(&a.store(), &Cursor::default(), 180 * 1024).unwrap());
+    batch["frames"][0]["content"]["title"] = json!("Outro");
+    let channel = b.link().channel().unwrap();
+    hangar_memory::replica::apply(&b.store(), &channel, serde_json::from_value(batch).unwrap()).unwrap();
+    assert_eq!(listed_refusals(&b).await, json!([{"id": id, "reason": "bad_content"}]));
+
+    // A máquina saiu da frota: ninguém mais vai mandar a versão de novo.
+    let path = b.home.path().join("peers.json");
+    let mut peers: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    peers.as_object_mut().unwrap().remove("desktop");
+    fs::write(&path, peers.to_string()).unwrap();
+    assert_eq!(listed_refusals(&b).await, Value::Null);
 }
 
 #[tokio::test]

@@ -13,7 +13,7 @@ use hangar_memory::{
 use hangar_memory::seal::Card;
 
 use super::{
-    AppState, Attempt, DEPOSIT, EXCHANGE, LINK, Link, Pending,
+    AppState, Attempt, COUNTED_EXCHANGE, DEPOSIT, LINK, Link, Pending,
     depot::{self, Operation, Reply, RequestBox},
     approved, locked,
     protocol::{self, ticket},
@@ -120,6 +120,10 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
             let mut failed_codes: HashSet<(String, &'static str)> = HashSet::new();
             for link in links.iter().filter(|v| v.active(&machine, &peers)) {
                 if link.relay.is_none() && offline.contains(link.local.peer()) {
+                    // A recusa de antes não vale mais: agora a máquina nem responde.
+                    if link.problem.as_deref() == Some("refused") {
+                        record_problem(&st, generation, link, None).await;
+                    }
                     continue;
                 }
                 if key.is_none() {
@@ -163,35 +167,38 @@ pub(crate) fn spawn(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                         None
                     }
                     Some("refused") => {
-                        let code = "memory_sync_refused";
-                        failed_codes.insert((link.local.peer().to_owned(), code));
-                        if unavailable.should_report(link.local.peer(), code, born.elapsed()) {
-                            tracing::warn!(code = "memory_sync_refused", scope = link.local.scope(), "A outra máquina respondeu e recusou as notas; a tentativa se repete");
+                        let (scope, peer) = (link.local.scope(), link.local.peer());
+                        if warn_due(format!("refused/{scope}/{peer}")) {
+                            tracing::warn!(code = "memory_sync_refused", scope, "A outra máquina respondeu e recusou as notas; a tentativa se repete");
                         }
                         Some("refused")
                     }
                     other => other,
                 };
-                // Regravar o mesmo estado relia o livro inteiro uma vez por vínculo a cada volta.
-                if link.problem.as_deref() == problem {
-                    continue;
-                }
-                let outcome = link
-                    .access(&st, generation, move |_, live| {
-                        live.problem = problem.map(str::to_owned);
-                        Ok(())
-                    })
-                    .await;
-                if matches!(outcome, Err(Error::Unavailable)) {
-                    tracing::warn!(
-                        code = "memory_sync_unavailable",
-                        "Falha ao registrar o estado da sincronização"
-                    );
-                }
+                record_problem(&st, generation, link, problem).await;
             }
             unavailable.clear_recovered(&ok_peers, &failed_codes);
         }
     })
+}
+
+async fn record_problem(st: &AppState, generation: u64, link: &Link, problem: Option<&'static str>) {
+    // Regravar o mesmo estado relia o livro inteiro uma vez por vínculo a cada volta.
+    if link.problem.as_deref() == problem {
+        return;
+    }
+    let outcome = link
+        .access(st, generation, move |_, live| {
+            live.problem = problem.map(str::to_owned);
+            Ok(())
+        })
+        .await;
+    if matches!(outcome, Err(Error::Unavailable)) {
+        tracing::warn!(
+            code = "memory_sync_unavailable",
+            "Falha ao registrar o estado da sincronização"
+        );
+    }
 }
 
 /// Liga cada escopo local (projetos e camadas) a cada máquina ativa da frota que ainda não o
@@ -325,7 +332,7 @@ async fn run(
         .await
         .map_err(|_| "storage")?;
     let id = ticket(&data).map_err(|_| "storage")?;
-    let direct = protocol::call::<Envelope>(st, link.local.peer(), EXCHANGE, &data).await;
+    let direct = protocol::call::<Envelope>(st, link.local.peer(), COUNTED_EXCHANGE, &data).await;
     let failure = match &direct {
         Err(Error::Unavailable) => "unreachable",
         // Está no ar e respondeu que não: diferente de estar desligada.
@@ -333,7 +340,7 @@ async fn run(
         _ => "offline",
     };
     if let Ok(ack) = direct {
-        let cursor = link.receipt(key, &id, ack).map_err(|_| "key")?;
+        let (cursor, refused) = link.receipt(key, &id, ack).map_err(|_| "key")?;
         let gap = cursor != end;
         link.access(st, generation, move |store, live| {
             if hangar_memory::replica::is_current(store, &cursor)? {
@@ -346,7 +353,12 @@ async fn run(
                     live.cleanup.push(live.pending.remove(0).ticket);
                 }
             }
-            live.confirmed = cursor;
+            // Gravar a hora em toda volta regravaria o livro sem nada ter mudado.
+            if live.confirmed != cursor {
+                live.probed = chrono::Utc::now().timestamp();
+                live.confirmed = cursor;
+            }
+            live.refused = refused;
             Ok(())
         })
         .await
@@ -354,7 +366,7 @@ async fn run(
         let mut incoming = false;
         if link.relay.is_some() {
             // O caminho de volta pode estar indisponível mesmo quando o envio direto funcionou.
-            incoming = pull(st, generation, link, key).await.map_err(|_| "relay")?;
+            incoming = pull(st, generation, link, key).await?;
             flush(st, generation, link, key)
                 .await
                 .map_err(|_| "relay")?;
@@ -368,6 +380,9 @@ async fn run(
     let received = pull(st, generation, link, key).await;
     let sent = push(st, generation, link, key).await;
     match (received, sent) {
+        (Err("apply"), _) => Err("apply"),
+        // O depósito segue entregando, mas quem respondeu que não continua dizendo não.
+        _ if failure == "refused" => Err(failure),
         (Ok(incoming), Ok(outgoing)) => Ok(incoming || outgoing),
         (_, Err(Error::Conflict)) => Err("gap"),
         _ => Err("relay"),
@@ -378,7 +393,7 @@ async fn confirm(
     st: &AppState,
     generation: u64,
     link: &Link,
-    cursor: Cursor,
+    (cursor, refused): (Cursor, usize),
     expected: String,
 ) -> Result<(), Error> {
     link.access(st, generation, move |_, live| {
@@ -392,6 +407,8 @@ async fn confirm(
             live.retire_pending();
         }
         live.confirmed = cursor;
+        live.refused = refused;
+        live.probed = chrono::Utc::now().timestamp();
         Ok(())
     })
     .await
@@ -455,16 +472,32 @@ pub(super) fn purge(st: Arc<AppState>, old: Link) {
     });
 }
 
-async fn pull(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Result<bool, Error> {
-    let reply = mailbox(st, generation, link, key, false, Operation::Next).await?;
+/// `relay` quando o depósito falhou e `apply` quando o lote chegou e não pôde ser aplicado.
+async fn pull(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Result<bool, &'static str> {
+    let reply = mailbox(st, generation, link, key, false, Operation::Next).await.map_err(|_| "relay")?;
     let Some(data) = reply.envelope else {
         return Ok(false);
     };
-    let id = ticket(&data)?;
+    let id = ticket(&data).map_err(|_| "relay")?;
     if reply.ticket.as_ref() != Some(&id) {
-        return Err(Error::Invalid);
+        return Err("relay");
     }
-    let ack = protocol::receive(st, data, Some(&link.channel()?)).await?;
+    let channel = link.channel().map_err(|_| "storage")?;
+    let received = match protocol::receive(st, data, Some(&channel), None).await {
+        Ok(received) => received,
+        Err(error) => {
+            let (scope, peer) = (link.local.scope(), link.local.peer());
+            // `Disabled`: a memória ou o projeto foi desligado no meio da volta.
+            if !matches!(error, Error::Disabled) && warn_due(format!("apply/{scope}/{peer}")) {
+                tracing::warn!(code = "memory_sync_apply_failed", scope, ?error, "Lote do depósito não pôde ser aplicado; ele fica lá e a tentativa se repete");
+            }
+            return Err("apply");
+        }
+    };
+    // Sem o recibo, o depósito entrega o mesmo lote na próxima volta.
+    if received.again {
+        return Ok(false);
+    }
     mailbox(
         st,
         generation,
@@ -473,10 +506,11 @@ async fn pull(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
         false,
         Operation::Ack {
             ticket: id,
-            envelope: ack,
+            envelope: received.ack,
         },
     )
-    .await?;
+    .await
+    .map_err(|_| "relay")?;
     Ok(true)
 }
 
@@ -532,9 +566,9 @@ async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
             return Err(Error::Conflict);
         }
         if let Some(ack) = reply.envelope {
-            let cursor = link.receipt(key, &first.ticket, ack)?;
-            let gap = cursor != first.end;
-            confirm(st, generation, link, cursor, first.ticket.clone()).await?;
+            let receipt = link.receipt(key, &first.ticket, ack)?;
+            let gap = receipt.0 != first.end;
+            confirm(st, generation, link, receipt, first.ticket.clone()).await?;
             flush(st, generation, link, key).await?;
             if gap {
                 return Err(Error::Conflict);
@@ -586,7 +620,7 @@ async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
     }
     let (envelope, end, more) = link.prepare(st, generation, key, true).await?;
     let start = queue.last().map_or(&link.confirmed, |v| &v.end);
-    if &end == start {
+    if &end == start && !(queue.is_empty() && link.probe_due()) {
         return Ok(false);
     }
     let attempt = Attempt { envelope, more };
@@ -598,6 +632,7 @@ async fn push(st: &AppState, generation: u64, link: &Link, key: &Identity) -> Re
     // A consulta de recuperação precisa do ticket mesmo se a resposta nunca voltar.
     link.access(st, generation, move |_, live| {
         live.pending.push(pending);
+        live.probed = chrono::Utc::now().timestamp();
         Ok(())
     })
     .await?;

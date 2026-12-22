@@ -19,6 +19,10 @@ const STAGING: &str = "replica.pending";
 const DIRTY: &str = "replica.dirty";
 /// Prazo para tentar de novo a versão recusada quando nada mudou nesta máquina.
 const RETRY_SECS: i64 = 3600;
+/// O mesmo prazo enquanto a falha é de disco, que costuma passar logo.
+const PASSING_SECS: i64 = 60;
+/// Cabeçalho cuja recusa se perdeu com o diário regravado pela versão anterior do programa.
+const LOST: &str = "lost";
 
 /// Muda a cada partida do servidor: a versão nova pode aceitar o que a anterior recusou.
 static RUN: LazyLock<String> = LazyLock::new(|| hangar_core::ids::random_hex(4));
@@ -33,20 +37,45 @@ pub(super) struct Journal {
     unread: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     held: Vec<Held>,
+    /// A partida que já procurou o que a versão anterior do programa esqueceu.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    checked: String,
 }
 
-/// Versão de outra máquina que esta recusou. O cabeçalho entrou sem o texto.
+/// Mudança de outra máquina que esta recusou. O cabeçalho entrou sem o efeito dela.
 #[derive(Deserialize, Serialize)]
 pub(super) struct Held {
     pub(super) id: String,
     pub(super) reason: String,
     hash: String,
-    channel: String,
+    pub(super) channel: String,
     /// Quantas mudanças do remetente vêm antes dela: é para onde o recibo volta.
     seq: u64,
     stamp: Option<String>,
     at: i64,
+    /// Desde quando o motivo é o mesmo.
+    #[serde(default)]
+    since: i64,
     run: String,
+}
+
+impl Held {
+    /// O pedido do que se perdeu não é uma recusa: não vai para a tela.
+    pub(super) fn listed(&self) -> bool {
+        self.reason != LOST
+    }
+
+    /// A falha de disco que dura mais que o prazo passa a esperar como as outras recusas.
+    fn passing(&self, now: i64) -> bool {
+        self.reason == "io" && (self.since..self.since.saturating_add(RETRY_SECS)).contains(&now)
+    }
+
+    fn due(&self, now: i64, stamp: Option<&String>) -> bool {
+        let wait = if self.passing(now) { PASSING_SECS } else { RETRY_SECS };
+        self.stamp.as_ref() != stamp
+            || self.run != *RUN
+            || !(self.at..self.at.saturating_add(wait)).contains(&now)
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -56,7 +85,7 @@ pub(super) struct Entry {
     header: Header,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 struct State {
     revision: u64,
     deleted: bool,
@@ -64,7 +93,7 @@ struct State {
     heads: BTreeMap<String, Source>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Source {
     revision: u64,
     validity: Validity,
@@ -103,7 +132,8 @@ impl Journal {
         let path = file(store, JOURNAL)?;
         let marker = file(store, DIRTY)?;
         let saved = load(store)?;
-        let mut changed = saved.is_none() || marker.try_exists()?;
+        let fresh = saved.is_none();
+        let mut changed = fresh || marker.try_exists()?;
         let mut journal = saved.unwrap_or_default();
         let ids = if changed {
             store.known_ids()?
@@ -112,6 +142,16 @@ impl Journal {
         };
         for id in ids {
             changed |= journal.capture(store, &id)?;
+        }
+        // Uma vez por partida: sem ninguém com o texto, o pedido não se repete a cada volta.
+        if journal.checked != *RUN {
+            let unread = if fresh { Vec::new() } else { journal.recover_lost(store) };
+            for id in unread {
+                journal.leave_out(store, &id);
+                let _ = journal.capture(store, &id)?;
+            }
+            journal.checked.clone_from(&RUN);
+            changed = true;
         }
         if changed {
             atomic_write(&path, &encode(&journal)?)?;
@@ -148,17 +188,83 @@ impl Journal {
         Ok(new)
     }
 
-    /// Volta o recibo deste canal até antes da versão recusada quando vale tentar de novo: o
+    /// A versão anterior do programa regrava o diário sem `held` nem `unread`. A ponta sem texto e a
+    /// remoção não aplicada são pedidas de novo a quem as mandou; devolve as notas cujo texto
+    /// registrado não se lê, para saírem como revisão nova.
+    fn recover_lost(&mut self, store: &Store) -> Vec<String> {
+        let known = self.known();
+        let parents: HashSet<&String> =
+            self.entries.iter().flat_map(|entry| &entry.header.parents).collect();
+        let mut unread = Vec::new();
+        let mut missing = BTreeMap::new();
+        for entry in &self.entries {
+            let id = &entry.header.id;
+            if !self.unread.contains(id) && self.frame(store, entry).1 {
+                unread.push(id.clone());
+            }
+            // O diário com buraco não deixa de abrir por causa desta procura.
+            if !parents.contains(&entry.hash)
+                && self.held.iter().all(|held| held.hash != entry.hash)
+                && !self.settled(&entry.header, &entry.hash, &known).unwrap_or(true)
+            {
+                missing.insert(&entry.hash, id);
+            }
+        }
+        let mut found = BTreeMap::new();
+        if !missing.is_empty() {
+            for (channel, receipt) in &self.receipts {
+                let mut position = Cursor::default();
+                for chain in receipt {
+                    for (hash, id) in &missing {
+                        if position.advance(hash).is_ok_and(|next| next.hash == *chain) {
+                            found.insert((channel, *hash), (position.seq, *id));
+                        }
+                    }
+                    position = Cursor { seq: position.seq + 1, hash: chain.clone() };
+                }
+            }
+        }
+        // Com data zero, o pedido sai no primeiro contato.
+        let found: Vec<Held> = found
+            .into_iter()
+            .map(|((channel, hash), (seq, id))| Held {
+                id: id.clone(),
+                reason: LOST.to_owned(),
+                hash: hash.clone(),
+                channel: channel.clone(),
+                seq,
+                stamp: None,
+                at: 0,
+                since: 0,
+                run: String::new(),
+            })
+            .collect();
+        if !found.is_empty() {
+            tracing::warn!(
+                code = "memory_replica_note_lost",
+                project = store.project_id().unwrap_or_default(),
+                notes = found.len(),
+                "mudanças de outra máquina registradas aqui sem o texto; pedidas de novo"
+            );
+            self.held.extend(found);
+        }
+        unread
+    }
+
+    /// Volta o recibo deste canal até antes da mudança recusada quando vale tentar de novo: o
     /// arquivo daqui mudou, o servidor reiniciou ou o prazo venceu. O remetente reenvia dali.
-    pub(super) fn retry(&mut self, store: &Store, channel: &str) -> Result<(), Error> {
+    /// `true` quando o recibo voltou.
+    pub(super) fn retry(&mut self, store: &Store, channel: &str) -> Result<bool, Error> {
+        if self.held.is_empty() {
+            return Ok(false);
+        }
+        let known = self.known();
+        let released = self.release(&known)?;
         let now = Utc::now().timestamp();
         let mut back: Option<u64> = None;
         for held in self.held.iter_mut().filter(|held| held.channel == channel) {
             let stamp = held_stamp(store, &held.id);
-            if held.stamp == stamp
-                && held.run == *RUN
-                && (held.at..held.at.saturating_add(RETRY_SECS)).contains(&now)
-            {
+            if !held.due(now, stamp.as_ref()) {
                 continue;
             }
             held.stamp = stamp;
@@ -166,15 +272,42 @@ impl Journal {
             held.run.clone_from(&RUN);
             back = Some(back.map_or(held.seq, |seq| seq.min(held.seq)));
         }
-        let Some(seq) = back else {
-            return Ok(());
-        };
-        if let Some(receipt) = self.receipts.get_mut(channel) {
+        if let Some(seq) = back
+            && let Some(receipt) = self.receipts.get_mut(channel)
+        {
             receipt.truncate(usize::try_from(seq).map_err(|_| Error::Unavailable)?);
         }
-        // Gravado antes da resposta: a tentativa seguinte só vale com outra mudança ou outro prazo.
-        atomic_write(&file(store, JOURNAL)?, &encode(self)?)?;
-        Ok(())
+        if back.is_some() || released {
+            // Gravado antes da resposta: a tentativa seguinte só vale com outra mudança ou outro prazo.
+            atomic_write(&file(store, JOURNAL)?, &encode(self)?)?;
+        }
+        Ok(back.is_some())
+    }
+
+    /// Quantas notas deste canal esperam fora.
+    pub(super) fn refused(&self, channel: &str) -> usize {
+        self.held
+            .iter()
+            .filter(|held| held.channel == channel && held.listed())
+            .map(|held| &held.id)
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    /// Se alguma mudança deste trecho do remetente falhou por um motivo que costuma passar logo.
+    pub(super) fn passing(&self, channel: &str, span: &std::ops::Range<u64>) -> bool {
+        let now = Utc::now().timestamp();
+        self.held
+            .iter()
+            .any(|held| held.channel == channel && span.contains(&held.seq) && held.passing(now))
+    }
+
+    fn known(&self) -> HashMap<String, usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.hash.clone(), index))
+            .collect()
     }
 
     pub(super) fn contains(&self, cursor: &Cursor) -> bool {
@@ -256,33 +389,126 @@ impl Journal {
             && rest.iter().zip(chain).all(|(old, new)| old == new)
     }
 
-    // Um cabeçalho sem texto só foi superado se uma das versões aplicadas descende dele.
-    fn covered(&self, id: &str, hash: &str, known: &HashMap<String, usize>) -> Result<bool, Error> {
-        let state = self.notes.get(id).ok_or(Error::Unavailable)?;
+    /// Se a mudança já vale aqui: a versão vigente é ela ou descende dela, ou a remoção já foi feita.
+    fn settled(
+        &self,
+        header: &Header,
+        hash: &str,
+        known: &HashMap<String, usize>,
+    ) -> Result<bool, Error> {
+        let Some(state) = self.notes.get(&header.id) else {
+            return Ok(false);
+        };
         if state.deleted || state.heads.contains_key(hash) {
             return Ok(true);
         }
-        let mut ancestors: Vec<_> = state.heads.keys().collect();
-        // Uma importação independente pode ter substituído o marcador local de desfazer.
-        ancestors.extend(
-            self.entries
-                .iter()
-                .filter(|entry| {
-                    entry.header.id == id && matches!(entry.header.operation, Operation::Undo)
+        match header.operation {
+            Operation::Write(_) => {
+                let mut from: Vec<_> = state.heads.keys().collect();
+                // Uma importação independente pode ter substituído o marcador local de desfazer. O que
+                // espera em `held` ainda não cobriu nada.
+                from.extend(
+                    self.entries
+                        .iter()
+                        .filter(|entry| {
+                            entry.header.id == header.id
+                                && matches!(entry.header.operation, Operation::Undo)
+                                && self.held.iter().all(|held| held.hash != entry.hash)
+                        })
+                        .map(|entry| &entry.hash),
+                );
+                self.reaches(from, known, |candidate| candidate == hash)
+            }
+            Operation::Delete => Ok(false),
+            Operation::Undo => self
+                .reaches(header.parents.iter().collect(), known, |candidate| {
+                    state.heads.contains_key(candidate)
                 })
-                .map(|entry| &entry.hash),
-        );
+                .map(|current| !current),
+        }
+    }
+
+    /// Procura nestas versões e em tudo o que elas substituíram.
+    fn reaches<'a>(
+        &'a self,
+        mut from: Vec<&'a String>,
+        known: &HashMap<String, usize>,
+        found: impl Fn(&str) -> bool,
+    ) -> Result<bool, Error> {
         let mut visited = HashSet::new();
-        while let Some(candidate) = ancestors.pop() {
-            if candidate == hash {
+        while let Some(candidate) = from.pop() {
+            if found(candidate) {
                 return Ok(true);
             }
             if visited.insert(candidate) {
                 let index = known.get(candidate).ok_or(Error::Unavailable)?;
-                ancestors.extend(&self.entries[*index].header.parents);
+                from.extend(&self.entries[*index].header.parents);
             }
         }
         Ok(false)
+    }
+
+    /// Tira da espera o que já vale aqui; `true` quando algo saiu.
+    fn release(&mut self, known: &HashMap<String, usize>) -> Result<bool, Error> {
+        let mut done = HashSet::new();
+        for held in &self.held {
+            let Some(entry) = known.get(&held.hash).and_then(|index| self.entries.get(*index)) else {
+                continue;
+            };
+            if self.settled(&entry.header, &held.hash, known)? {
+                done.insert(held.hash.clone());
+            }
+        }
+        self.held.retain(|held| !done.contains(&held.hash));
+        Ok(!done.is_empty())
+    }
+
+    /// Põe a mudança na espera, no lugar da recusa anterior dela neste canal.
+    fn hold(&mut self, store: &Store, channel: &str, seq: u64, id: &str, hash: &str, reason: &str) {
+        let old = self
+            .held
+            .iter()
+            .position(|held| held.channel == channel && held.hash == hash)
+            .map(|index| self.held.remove(index))
+            .filter(|old| old.reason == reason);
+        if old.is_none() {
+            // O id recusado pode ser qualquer texto: não vai ao diário.
+            tracing::warn!(
+                code = "memory_replica_note_refused",
+                project = store.project_id().unwrap_or_default(),
+                id = if reason == "bad_id" { "" } else { id },
+                reason,
+                "mudança de outra máquina recusada nesta; as outras notas do lote entraram e ela é tentada de novo"
+            );
+        }
+        let now = Utc::now().timestamp();
+        self.held.push(Held {
+            id: id.to_owned(),
+            reason: reason.to_owned(),
+            hash: hash.to_owned(),
+            channel: channel.to_owned(),
+            seq,
+            stamp: held_stamp(store, id),
+            at: now,
+            since: old.map_or(now, |old| old.since),
+            run: RUN.clone(),
+        });
+    }
+
+    /// O remetente repetiu o cabeçalho sem o texto: a recusa continua esperando, na posição de agora,
+    /// e o que se perdeu não tem quem mande.
+    fn resent(&mut self, channel: &str, hash: &str, seq: u64) -> bool {
+        let before = self.held.len();
+        self.held
+            .retain(|held| held.listed() || held.channel != channel || held.hash != hash);
+        let mut changed = self.held.len() != before;
+        for held in &mut self.held {
+            if held.channel == channel && held.hash == hash && held.seq != seq {
+                held.seq = seq;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Por que esta versão não entra nesta máquina agora. Nada é alterado aqui.
@@ -293,9 +519,6 @@ impl Journal {
         expected: &str,
         data: &Content,
     ) -> Result<Option<&'static str>, Error> {
-        if !store::valid_id(id) {
-            return Ok(Some("bad_id"));
-        }
         let intact = digest(data)? == expected
             && data
                 .note(id, revision)
@@ -313,8 +536,8 @@ impl Journal {
         Ok(taken.then_some("taken"))
     }
 
-    /// `first` é a posição do primeiro cabeçalho no histórico do remetente. A versão que esta
-    /// máquina não consegue gravar entra só como cabeçalho, sem prender as outras do lote.
+    /// `first` é a posição do primeiro cabeçalho no histórico do remetente. A versão ou a remoção que
+    /// esta máquina não consegue aplicar entra só como cabeçalho, sem prender as outras do lote.
     pub(super) fn accept(
         &mut self,
         store: &Store,
@@ -324,31 +547,36 @@ impl Journal {
         chain: Vec<String>,
         frames: Vec<Frame>,
     ) -> Result<Vec<String>, Error> {
-        let mut known: HashMap<String, usize> = self
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| (entry.hash.clone(), index))
-            .collect();
-        // A cópia que recomeça do zero refaz todas as posições deste canal.
-        let answered_until = if start == 0 { u64::MAX } else { first.saturating_add(frames.len() as u64) };
-        let (answered, kept): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.held)
-            .into_iter()
-            .partition(|held| held.channel == channel && (first..answered_until).contains(&held.seq));
-        self.held = kept;
-        let mut held_changed = !answered.is_empty();
+        let mut known = self.known();
+        let mut changed = false;
         let mut pending = Vec::new();
         for (seq, frame) in (first..).zip(frames) {
             let hash = digest(&frame.header)?;
-            if known.contains_key(&hash)
-                && (frame.content.is_none() || self.covered(&frame.header.id, &hash, &known)?)
-            {
+            let Frame { header, content } = frame;
+            let id = &header.id;
+            let removal = !matches!(header.operation, Operation::Write(_));
+            if !store::valid_id(id) {
+                // Guardado, o cabeçalho seguiria daqui para uma terceira máquina, que na versão anterior
+                // recusa o lote inteiro por causa dele.
+                if removal || content.is_some() {
+                    self.held.retain(|held| {
+                        held.channel != channel || held.id != *id || (!removal && held.hash == hash)
+                    });
+                    if !removal {
+                        self.hold(store, channel, seq, id, &hash, "bad_id");
+                    }
+                    changed = true;
+                } else {
+                    changed |= self.resent(channel, &hash, seq);
+                }
                 continue;
             }
-            let header = frame.header;
-            let id = &header.id;
-            if !matches!(header.operation, Operation::Write(_)) {
-                let _ = store.note_path(id)?;
+            let repeated = known.contains_key(&hash);
+            if repeated
+                && ((!removal && content.is_none()) || self.settled(&header, &hash, &known)?)
+            {
+                changed |= self.resent(channel, &hash, seq);
+                continue;
             }
             if !header.parents.is_sorted()
                 || header.parents.windows(2).any(|w| w[0] == w[1])
@@ -373,44 +601,24 @@ impl Journal {
             } else {
                 state.revision
             };
-            if !state.deleted
-                && let (Operation::Write(expected), Some(data)) = (&header.operation, &frame.content)
-                && let Some(reason) =
+            let mut refused = match (&header.operation, &content) {
+                _ if state.deleted => None,
+                (Operation::Write(_), None) => None,
+                (Operation::Write(expected), Some(data)) => {
                     Self::refusal(store, id, revision.checked_add(1).ok_or(Error::Unavailable)?, expected, data)?
-            {
-                if !answered.iter().any(|old| old.hash == hash && old.reason == reason) {
-                    // O id recusado pode ser qualquer texto: não vai ao diário.
-                    tracing::warn!(
-                        code = "memory_replica_note_refused",
-                        project = store.project_id().unwrap_or_default(),
-                        id = if reason == "bad_id" { "" } else { id.as_str() },
-                        reason,
-                        "versão de outra máquina recusada nesta; as outras notas do lote entraram e ela é tentada de novo"
-                    );
                 }
-                held_changed = true;
-                self.held.push(Held {
-                    id: id.clone(),
-                    reason: reason.to_owned(),
-                    hash: hash.clone(),
-                    channel: channel.to_owned(),
-                    seq,
-                    stamp: held_stamp(store, id),
-                    at: Utc::now().timestamp(),
-                    run: RUN.clone(),
-                });
-                if !known.contains_key(&hash) {
-                    known.insert(hash.clone(), self.entries.len());
-                    self.append(header, hash)?;
-                }
-                continue;
+                _ => store.obstacle(id)?,
+            };
+            // A nota que nunca entrou aqui não tem arquivo a apagar: basta o diário saber da remoção.
+            let absent = removal
+                && refused.is_some()
+                && state.revision == 0
+                && store::revisions(store, id)?.is_empty();
+            if absent {
+                refused = None;
             }
-            if !state.deleted
-                && !matches!(
-                    (&header.operation, &frame.content),
-                    (Operation::Write(_), None)
-                )
-            {
+            if refused.is_none() && !state.deleted && (removal || content.is_some()) {
+                let before = state.clone();
                 state.revision = revision;
                 // Um lote pode pular o texto de várias revisões antigas entre duas pontas.
                 let previous = state.heads.len();
@@ -422,35 +630,48 @@ impl Journal {
                         to_visit.extend(&self.entries[*index].header.parents);
                     }
                 }
-                if matches!((&header.operation, &frame.content), (Operation::Undo, None))
+                if matches!((&header.operation, &content), (Operation::Undo, None))
                     && !state.undone
                     && !state.heads.is_empty()
                 {
-                    if previous != state.heads.len() {
-                        state.restore_survivor(store, id, &mut pending)?;
+                    if previous != state.heads.len()
+                        && state.restore_survivor(store, id, &mut pending).is_err()
+                    {
+                        // Sem ler a versão que sobra, desfazer deixaria a nota sem texto nenhum.
+                        *state = before;
+                        refused = Some("io");
                     }
                 } else {
-                    state.merge(&header, &hash, frame.content, &mut pending)?;
+                    let mut unused = Vec::new();
+                    let target = if absent { &mut unused } else { &mut pending };
+                    state.merge(&header, &hash, content, target)?;
                     if !state.undone {
                         self.unread.remove(id);
                     }
+                }
+            }
+            if let Some(reason) = refused {
+                self.hold(store, channel, seq, id, &hash, reason);
+                changed = true;
+                if repeated {
+                    continue;
+                }
+            } else {
+                let before = self.held.len();
+                self.held.retain(|held| held.hash != hash);
+                changed |= self.held.len() != before;
+                // O cabeçalho da remoção já seguiu para as outras máquinas quando chegou.
+                if repeated && removal {
+                    changed = true;
+                    continue;
                 }
             }
             // Uma terceira máquina pode já ter confirmado o cabeçalho sem o texto.
             known.insert(hash.clone(), self.entries.len());
             self.append(header, hash)?;
         }
-        if !self.held.is_empty() {
-            let mut superseded = HashSet::new();
-            for held in &self.held {
-                if self.covered(&held.id, &held.hash, &known)? {
-                    superseded.insert(held.hash.clone());
-                }
-            }
-            held_changed |= !superseded.is_empty();
-            self.held.retain(|held| !superseded.contains(&held.hash));
-        }
-        if chain.is_empty() && pending.is_empty() && !held_changed && start > 0 {
+        changed |= self.release(&known)?;
+        if chain.is_empty() && pending.is_empty() && !changed && start > 0 {
             return Ok(Vec::new());
         }
         let receipt = self.receipts.entry(channel.to_owned()).or_default();
@@ -472,10 +693,20 @@ impl Journal {
     /// hash desempatando. As duas máquinas aplicam a mesma regra às mesmas versões, gravam a
     /// mesma entrada e convergem; a versão preterida fica no histórico da nota.
     pub(super) fn settle(mut self, store: &Store) -> Result<(), Error> {
+        // Escolher com um Desfazer na espera traria de volta, como versão nova, o texto desfeito.
+        let undoing: HashSet<&String> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                matches!(entry.header.operation, Operation::Undo)
+                    && self.held.iter().any(|held| held.hash == entry.hash)
+            })
+            .map(|entry| &entry.header.id)
+            .collect();
         let conflicted: Vec<String> = self
             .notes
             .iter()
-            .filter(|(_, state)| state.conflicted())
+            .filter(|(id, state)| state.conflicted() && !undoing.contains(id))
             .map(|(id, _)| id.clone())
             .collect();
         let mut pending = Vec::new();
@@ -819,7 +1050,7 @@ pub(crate) fn has_conflict(store: &Store, id: &str) -> Result<bool, Error> {
     }))
 }
 
-/// Versões de outras máquinas que esta recusou.
+/// Mudanças de outras máquinas que esperam fora desta.
 pub(super) fn held(store: &Store) -> Result<Vec<Held>, Error> {
     Ok(load(store)?.map(|journal| journal.held).unwrap_or_default())
 }
@@ -835,16 +1066,20 @@ fn load(store: &Store) -> Result<Option<Journal>, Error> {
 }
 
 fn held_stamp(store: &Store, id: &str) -> Option<String> {
-    store::valid_id(id).then(|| store.note_stamp(id)).flatten()
+    store::valid_id(id).then(|| store.place_stamp(id)).flatten()
 }
 
-/// Grava o arquivo de agora como revisão nova; `false` quando nem ele se lê. A data fica a mesma:
-/// não houve edição nova.
+/// Grava o arquivo de agora como revisão nova; `false` quando não deu para ler ou copiar. A data fica
+/// a mesma: não houve edição nova.
 fn republish(store: &Store, id: &str) -> Result<bool, Error> {
     let Ok(mut note) = store.latest(id) else {
         return Ok(false);
     };
     note.revision = note.revision.checked_add(1).ok_or(Error::Unavailable)?;
+    // Sem a cópia, o que só está no arquivo se perderia: a nota espera e é tentada de novo.
+    if store.copy_aside(id).is_err() {
+        return Ok(false);
+    }
     dirty(store)?;
     store.publish_replica(&note)?;
     Ok(true)

@@ -150,8 +150,8 @@ fn applying_a_remote_delete_reports_the_note_that_left() {
     a.delete("rota", 1).unwrap();
     let after = received(&b, CHANNEL).unwrap();
     let transfer = batch(&a, &after, MAX_BYTES).unwrap();
-    let (_, deleted) = apply_reporting(&b, CHANNEL, transfer).unwrap();
-    assert_eq!(deleted, ["rota"]);
+    let applied = apply_reporting(&b, CHANNEL, transfer).unwrap();
+    assert_eq!(applied.deleted, ["rota"]);
     assert!(b.is_deleted("rota").unwrap());
     assert!(!b.is_deleted("fila").unwrap());
 }
@@ -218,14 +218,14 @@ fn a_note_refused_here_lets_the_others_in_and_enters_when_the_obstacle_leaves() 
     assert_eq!(apply(&b, CHANNEL, transfer.clone()).unwrap(), transfer.end);
     assert_eq!(b.get("a").unwrap().body, "Primeira");
     assert!(!b.root.join(".hangar/replica.pending").exists());
-    assert_eq!(refused(&b).unwrap()[0].id, "b");
+    assert_eq!(refused(&b, None).unwrap()[0].id, "b");
     // Sem nada novo aqui, o remetente não é chamado a reenviar a cada volta.
     assert_eq!(send(&a, &b), transfer.end);
 
     std::fs::remove_dir(&obstacle).unwrap();
     assert_eq!(send(&a, &b).seq, 1);
     assert_eq!(send(&a, &b), transfer.end);
-    assert!(refused(&b).unwrap().is_empty());
+    assert!(refused(&b, None).unwrap().is_empty());
     send(&b, &a);
     for store in [&a, &b] {
         assert!(settled(store));
@@ -245,40 +245,184 @@ fn a_refused_note_is_asked_again_after_an_hour_or_a_restart_without_repeating_it
     std::fs::create_dir_all(b.root.join("b.md")).unwrap();
     let end = send(&a, &b);
     let entries = Journal::open(&b).unwrap().entries.len();
-    let path = b.root.join(".hangar/replica.json");
     for (field, value) in [("at", serde_json::json!(0)), ("run", serde_json::json!("outra"))] {
-        let mut journal: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        journal["held"][0][field] = value;
-        std::fs::write(&path, journal.to_string()).unwrap();
+        rewrite_journal(&b, |journal| journal["held"][0][field] = value);
         assert_eq!(send(&a, &b).seq, 1, "{field}");
         assert_eq!(send(&a, &b), end, "{field}");
         assert_eq!(send(&a, &b), end, "{field}");
-        assert_eq!(refused(&b).unwrap().len(), 1, "{field}");
+        assert_eq!(refused(&b, None).unwrap().len(), 1, "{field}");
     }
     assert_eq!(Journal::open(&b).unwrap().entries.len(), entries);
 }
 
+/// Mexe no diário gravado, como o passar do tempo ou outra versão do programa fariam.
+fn rewrite_journal(store: &Store, change: impl FnOnce(&mut serde_json::Value)) {
+    let path = store.root.join(".hangar/replica.json");
+    let mut journal = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    change(&mut journal);
+    std::fs::write(&path, journal.to_string()).unwrap();
+}
+
+/// A versão anterior regrava o diário só com os campos que conhece.
+fn forget_like_the_older_version(store: &Store) {
+    rewrite_journal(store, |journal| {
+        for field in ["held", "unread", "checked"] {
+            journal.as_object_mut().unwrap().remove(field);
+        }
+    });
+}
+
 #[test]
-fn a_note_with_a_broken_id_or_text_is_refused_alone() {
+fn a_refused_note_sent_again_without_its_text_stays_listed() {
     let dir = tempfile::tempdir().unwrap();
     let a = Store::new(&dir.path().join("a"));
     let b = Store::new(&dir.path().join("b"));
-    for id in ["a", "b", "c"] {
-        edit(&a, id, 0, "Texto");
-    }
+    edit(&a, "b", 0, "Segunda");
+    std::fs::create_dir_all(b.root.join("b.md")).unwrap();
+    send(&a, &b);
+    rewrite_journal(&b, |journal| journal["held"][0]["at"] = serde_json::json!(0));
+    assert_eq!(send(&a, &b), Cursor::default());
     let mut transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
-    transfer.frames[0].header.id = "../fora".into();
-    transfer.frames[1].content.as_mut().unwrap().title = "Outro".into();
-    transfer.end = transfer.frames.iter().fold(Cursor::default(), |end, frame| {
-        end.advance(&digest(&frame.header).unwrap()).unwrap()
-    });
+    transfer.frames[0].content = None;
     assert_eq!(apply(&b, CHANNEL, transfer.clone()).unwrap(), transfer.end);
-    let notes = b.current_notes().unwrap();
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].id, "c");
-    assert!(!dir.path().join("fora.md").exists());
-    let reasons: Vec<_> = refused(&b).unwrap().into_iter().map(|note| note.reason).collect();
-    assert_eq!(reasons, ["bad_id", "bad_content"]);
+    assert_eq!(refused(&b, None).unwrap()[0].id, "b");
+}
+
+#[test]
+fn a_removal_of_a_note_never_accepted_here_is_only_recorded() {
+    for removal in ["delete", "undo"] {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Store::new(&dir.path().join("a"));
+        let b = Store::new(&dir.path().join("b"));
+        let import = import_source(&a);
+        let id = a.current_notes().unwrap()[0].id.clone();
+        let obstacle = b.root.join(format!("{id}.md"));
+        std::fs::create_dir_all(&obstacle).unwrap();
+        send(&a, &b);
+        assert_eq!(refused(&b, None).unwrap().len(), 1, "{removal}");
+
+        if removal == "delete" {
+            a.delete(&id, 1).unwrap();
+        } else {
+            crate::portable::undo(&a, &import).unwrap();
+        }
+        edit(&a, "fila", 0, "Entra junto");
+        let end = send(&a, &b);
+        assert!(is_current(&a, &end).unwrap(), "{removal}");
+        assert_eq!(send(&a, &b), end, "{removal}");
+        assert!(refused(&b, None).unwrap().is_empty(), "{removal}");
+        assert_eq!(b.get("fila").unwrap().body, "Entra junto");
+        assert!(obstacle.is_dir(), "{removal}");
+        std::fs::remove_dir(&obstacle).unwrap();
+        assert_eq!(send(&a, &b), end, "{removal}");
+        assert!(b.get(&id).is_err(), "{removal}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_note_whose_folder_was_swapped_is_refused_alone() {
+    for swapped in ["link", "file"] {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Store::new(&dir.path().join("a"));
+        let b = Store::new(&dir.path().join("b"));
+        let outside = dir.path().join("fora");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::create_dir_all(&b.root).unwrap();
+        let folder = b.root.join("notes");
+        if swapped == "link" {
+            std::os::unix::fs::symlink(&outside, &folder).unwrap();
+        } else {
+            std::fs::write(&folder, "Não é uma pasta.").unwrap();
+        }
+        edit(&a, "notes/nova", 0, "Nova");
+        edit(&a, "rota", 0, "Azul");
+        let end = send(&a, &b);
+        assert!(is_current(&a, &end).unwrap(), "{swapped}");
+        assert_eq!(b.get("rota").unwrap().body, "Azul");
+        let notes = refused(&b, None).unwrap();
+        assert_eq!((notes[0].id.as_str(), notes[0].reason.as_str()), ("notes/nova", "folder"));
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+
+        std::fs::remove_file(&folder).unwrap();
+        assert_ne!(send(&a, &b), end, "{swapped}");
+        assert_eq!(send(&a, &b), end, "{swapped}");
+        assert_eq!(b.get("notes/nova").unwrap().body, "Nova");
+        assert!(refused(&b, None).unwrap().is_empty(), "{swapped}");
+    }
+}
+
+#[test]
+fn what_the_older_version_forgot_is_asked_again_once_per_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = Store::new(&dir.path().join("a"));
+    let b = Store::new(&dir.path().join("b"));
+    edit(&a, "a", 0, "Primeira");
+    edit(&a, "b", 0, "Segunda");
+    let obstacle = b.root.join("b.md");
+    std::fs::create_dir_all(&obstacle).unwrap();
+    let end = send(&a, &b);
+    std::fs::remove_dir(&obstacle).unwrap();
+
+    forget_like_the_older_version(&b);
+    let after = send(&a, &b);
+    assert_eq!(after.seq, 1);
+    // Quem mandou também não tem mais o texto: o pedido não vira laço nem aviso na tela.
+    let mut transfer = batch(&a, &after, MAX_BYTES).unwrap();
+    transfer.frames[0].content = None;
+    assert_eq!(apply(&b, CHANNEL, transfer).unwrap(), end);
+    assert_eq!(send(&a, &b), end);
+    assert!(refused(&b, None).unwrap().is_empty());
+    assert!(b.get("b").is_err());
+
+    forget_like_the_older_version(&b);
+    assert_eq!(send(&a, &b).seq, 1);
+    assert_eq!(send(&a, &b), end);
+    assert_eq!(b.get("b").unwrap().body, "Segunda");
+}
+
+#[test]
+fn a_removal_the_older_version_forgot_is_asked_again() {
+    let (_dir, a, b) = with_a_blocked_removal();
+    forget_like_the_older_version(&b);
+    unblock(&b);
+    let end = batch(&a, &received(&b, CHANNEL).unwrap(), MAX_BYTES).unwrap().end;
+    assert_ne!(send(&a, &b), end);
+    assert_eq!(send(&a, &b), end);
+    assert!(b.is_deleted("rota").unwrap());
+}
+
+#[test]
+fn a_note_with_a_broken_id_or_text_is_refused_alone_and_the_id_goes_no_further() {
+    for removal in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Store::new(&dir.path().join("a"));
+        let b = Store::new(&dir.path().join("b"));
+        for id in ["a", "b", "c"] {
+            edit(&a, id, 0, "Texto");
+        }
+        let mut transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
+        transfer.frames[0].header.id = "../fora".into();
+        if removal {
+            transfer.frames[0].header.operation = Operation::Delete;
+            transfer.frames[0].content = None;
+        }
+        transfer.frames[1].content.as_mut().unwrap().title = "Outro".into();
+        transfer.end = transfer.frames.iter().fold(Cursor::default(), |end, frame| {
+            end.advance(&digest(&frame.header).unwrap()).unwrap()
+        });
+        assert_eq!(apply(&b, CHANNEL, transfer.clone()).unwrap(), transfer.end);
+        let notes = b.current_notes().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].id, "c");
+        assert!(!dir.path().join("fora.md").exists());
+        let reasons: Vec<_> = refused(&b, None).unwrap().into_iter().map(|note| note.reason).collect();
+        assert_eq!(reasons, if removal { &["bad_content"][..] } else { &["bad_id", "bad_content"][..] });
+        // A versão anterior, numa terceira máquina, recusaria o lote inteiro por esse cabeçalho.
+        let relayed = batch(&b, &Cursor::default(), MAX_BYTES).unwrap();
+        assert!(relayed.frames.iter().all(|frame| store::valid_id(&frame.header.id)));
+        assert_eq!(relayed.frames.len(), 2);
+    }
 }
 
 #[test]
@@ -698,23 +842,88 @@ fn a_crash_before_the_unreadable_file_moves_still_publishes_the_received_version
     assert_eq!(files_aside(&b), 1);
 }
 
-#[test]
-fn no_file_is_moved_when_a_removal_of_the_batch_cannot_be_applied() {
+/// A nota `rota` existe nas duas, foi excluída em `a` e em `b` há uma pasta no lugar do arquivo.
+fn with_a_blocked_removal() -> (tempfile::TempDir, Store, Store) {
     let dir = tempfile::tempdir().unwrap();
     let a = Store::new(&dir.path().join("a"));
     let b = Store::new(&dir.path().join("b"));
     edit(&a, "fila", 0, "Azul");
     edit(&a, "rota", 0, "Azul");
     send(&a, &b);
-    std::fs::write(b.root.join("fila.md"), "Edição só daqui.").unwrap();
-    std::fs::remove_file(b.root.join("rota.md")).unwrap();
-    std::fs::create_dir(b.root.join("rota.md")).unwrap();
+    let path = b.root.join("rota.md");
+    std::fs::rename(&path, b.root.join("rota.guardada")).unwrap();
+    std::fs::create_dir(&path).unwrap();
     edit(&a, "fila", 1, "Verde");
     a.delete("rota", 1).unwrap();
-    let transfer = batch(&a, &received(&b, CHANNEL).unwrap(), MAX_BYTES).unwrap();
-    assert!(apply(&b, CHANNEL, transfer).is_err());
-    assert_eq!(std::fs::read_to_string(b.root.join("fila.md")).unwrap(), "Edição só daqui.");
-    assert_eq!(files_aside(&b), 0);
+    let end = send(&a, &b);
+    assert!(is_current(&a, &end).unwrap());
+    (dir, a, b)
+}
+
+fn unblock(b: &Store) {
+    let path = b.root.join("rota.md");
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(b.root.join("rota.guardada"), path).unwrap();
+}
+
+#[test]
+fn a_removal_that_cannot_be_applied_waits_alone_and_the_rest_enters() {
+    let (_dir, a, b) = with_a_blocked_removal();
+    assert_eq!(b.get("fila").unwrap().body, "Verde");
+    assert!(!b.is_deleted("rota").unwrap());
+    let notes = refused(&b, None).unwrap();
+    assert_eq!((notes.len(), notes[0].id.as_str(), notes[0].reason.as_str()), (1, "rota", "not_a_file"));
+    let end = received(&b, CHANNEL).unwrap();
+    assert_eq!(send(&a, &b), end);
+    let entries = Journal::open(&b).unwrap().entries.len();
+
+    unblock(&b);
+    assert_ne!(send(&a, &b), end);
+    assert_eq!(send(&a, &b), end);
+    assert!(b.is_deleted("rota").unwrap());
+    assert!(refused(&b, None).unwrap().is_empty());
+    assert_eq!(Journal::open(&b).unwrap().entries.len(), entries);
+}
+
+#[test]
+fn an_undo_that_fails_for_a_passing_reason_keeps_the_batch_waiting_for_a_while() {
+    for repaired in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let a = Store::new(&dir.path().join("a"));
+        let b = Store::new(&dir.path().join("b"));
+        let first = import_source(&a);
+        let other = import_source(&b);
+        let id = b.current_notes().unwrap()[0].id.clone();
+        let transfer = batch(&a, &Cursor::default(), MAX_BYTES).unwrap();
+        {
+            let _guard = b.lock().unwrap();
+            accept_locked(&b, transfer).unwrap();
+        }
+        // Sem o Desfazer, resta a versão daqui, cujo texto o Git não devolve agora.
+        let version = b.root.join(format!(".git/refs/hangar/notes/{id}/rev/1"));
+        let good = std::fs::read(&version).unwrap();
+        break_in_git(&b, &id, 1);
+        crate::portable::undo(&a, &first).unwrap();
+        edit(&a, "fila", 0, "Entra junto");
+        let transfer = batch(&a, &received(&b, CHANNEL).unwrap(), MAX_BYTES).unwrap();
+        let applied = apply_reporting(&b, CHANNEL, transfer.clone()).unwrap();
+        assert!(applied.again, "{repaired}");
+        assert_eq!((applied.cursor, applied.refused), (transfer.end.clone(), 1));
+        assert_eq!(b.get("fila").unwrap().body, "Entra junto");
+
+        if repaired {
+            std::fs::write(&version, good).unwrap();
+            let applied = apply_reporting(&b, CHANNEL, transfer).unwrap();
+            assert_eq!((applied.again, applied.refused), (false, 0));
+            let notes = b.current_notes().unwrap();
+            let kept = notes.iter().find(|note| note.id == id).unwrap();
+            assert_eq!(kept.evidence, Some(format!("Importação {other}")));
+        } else {
+            // Falha que não passou em uma hora não segura mais os lotes seguintes.
+            rewrite_journal(&b, |journal| journal["held"][0]["since"] = serde_json::json!(0));
+            assert!(!apply_reporting(&b, CHANNEL, transfer).unwrap().again);
+        }
+    }
 }
 
 #[test]
@@ -850,6 +1059,31 @@ fn an_unreadable_note_without_its_registered_text_goes_later_and_the_others_go_n
     assert!(matches!(b.get("rota"), Err(Error::NotFound)));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "Sem cabeçalho.");
 
+    std::fs::write(&path, good).unwrap();
+    send(&a, &b);
+    assert_eq!(b.get("rota").unwrap().body, "Segunda mão");
+}
+
+#[test]
+fn a_republished_hand_edit_keeps_the_whole_file_aside() {
+    let (_dir, a, b) = with_lost_text();
+    edit_by_hand(&a, "rota", "\ntitle:", "\ntags: [lacre]\ntitle:");
+    send(&a, &b);
+    send(&a, &b);
+    assert_eq!(b.get("rota").unwrap().body, "Segunda mão");
+    let copies = kept(&a.root, "edited");
+    assert_eq!(copies.len(), 1);
+    assert!(copies[0].contains("tags: [lacre]") && copies[0].contains("Segunda mão"));
+}
+
+#[test]
+fn a_text_that_could_not_be_read_still_travels_after_the_older_version_forgot_it() {
+    let (_dir, a, b) = with_lost_text();
+    let path = a.root.join("rota.md");
+    let good = std::fs::read(&path).unwrap();
+    std::fs::write(&path, "Sem cabeçalho.").unwrap();
+    send(&a, &b);
+    forget_like_the_older_version(&a);
     std::fs::write(&path, good).unwrap();
     send(&a, &b);
     assert_eq!(b.get("rota").unwrap().body, "Segunda mão");

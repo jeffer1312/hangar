@@ -254,14 +254,15 @@ fn assemble(
     Ok((result, unread))
 }
 
-/// Versões de outras máquinas que esta recusou, para o dono ver junto das notas ilegíveis.
+/// Mudanças que vieram por estes canais e esta máquina recusou; sem `channels`, de todos.
 ///
 /// # Errors
 /// [Error::Unavailable] se o diário não puder ser lido.
-pub fn refused(store: &Store) -> Result<Vec<Unreadable>, Error> {
+pub fn refused(store: &Store, channels: Option<&[String]>) -> Result<Vec<Unreadable>, Error> {
     let mut seen = std::collections::BTreeSet::new();
     Ok(journal::held(store)?
         .into_iter()
+        .filter(|held| held.listed() && channels.is_none_or(|open| open.contains(&held.channel)))
         .filter(|held| seen.insert(held.id.clone()))
         .map(|held| Unreadable {
             id: held.id,
@@ -270,7 +271,7 @@ pub fn refused(store: &Store) -> Result<Vec<Unreadable>, Error> {
         .collect())
 }
 
-/// Aplica um lote já autenticado. Uma lacuna devolve a posição para reenvio, e a versão recusada
+/// Aplica um lote já autenticado. Uma lacuna devolve a posição para reenvio, e a mudança recusada
 /// numa volta anterior também, quando vale tentar de novo.
 /// O cursor só é confirmado após publicar os arquivos e invalidar os índices.
 ///
@@ -278,15 +279,27 @@ pub fn refused(store: &Store) -> Result<Vec<Unreadable>, Error> {
 /// [Error::Invalid] se a versão, sequência ou conteúdo não conferir.
 /// [Error::Unavailable] em falha de persistência.
 pub fn apply(store: &Store, channel: &str, batch: Batch) -> Result<Cursor, Error> {
-    apply_reporting(store, channel, batch).map(|(cursor, _)| cursor)
+    apply_reporting(store, channel, batch).map(|applied| applied.cursor)
 }
 
-/// Como [apply], devolvendo também os IDs que o lote excluiu neste store. A exclusão que só se
-/// completa na recuperação de uma publicação interrompida não entra.
+/// O que o remetente e o dono precisam saber de um lote aplicado.
+pub struct Applied {
+    pub cursor: Cursor,
+    /// IDs que o lote excluiu neste store. A exclusão que só se completa na recuperação de uma
+    /// publicação interrompida não entra.
+    pub deleted: Vec<String>,
+    /// Quantas notas deste canal esperam fora, recusadas.
+    pub refused: usize,
+    /// Algo deste lote falhou por um motivo que costuma passar logo: quem o guarda deve entregá-lo
+    /// de novo em vez de confirmar.
+    pub again: bool,
+}
+
+/// Como [apply], com o que ficou de fora.
 ///
 /// # Errors
 /// Como em [apply].
-pub fn apply_reporting(store: &Store, channel: &str, batch: Batch) -> Result<(Cursor, Vec<String>), Error> {
+pub fn apply_reporting(store: &Store, channel: &str, batch: Batch) -> Result<Applied, Error> {
     if batch.version != VERSION
         || encode(&batch)?.len() > MAX_BYTES
         || (batch.frames.is_empty() && batch.more)
@@ -294,8 +307,28 @@ pub fn apply_reporting(store: &Store, channel: &str, batch: Batch) -> Result<(Cu
         return Err(Error::Invalid);
     }
     let _guard = store.lock()?;
+    let span = batch.after.seq..batch.end.seq;
+    let (mut cursor, deleted) = take(store, channel, batch)?;
+    // Só depois do lote: recuar antes faria descartar o que acabou de chegar.
     let mut journal = Journal::open(store)?;
-    journal.retry(store, channel)?;
+    let again = journal.passing(channel, &span);
+    if journal.retry(store, channel)? {
+        let back = journal.received(channel)?;
+        if back.seq < cursor.seq {
+            cursor = back;
+        }
+    }
+    Ok(Applied {
+        cursor,
+        deleted,
+        refused: journal.refused(channel),
+        again,
+    })
+}
+
+/// A posição confirmada e os IDs excluídos; o lote que não encaixa só devolve a posição.
+fn take(store: &Store, channel: &str, batch: Batch) -> Result<(Cursor, Vec<String>), Error> {
+    let mut journal = Journal::open(store)?;
     let cursor = journal.received(channel)?;
     if batch
         .replaces
