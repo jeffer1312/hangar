@@ -356,7 +356,7 @@ impl Hangar {
             Floating::NewChat(menu) => {
                 let (up, room) = vertical_room(anchor_bounds(menu.anchor()), viewport, menu.above());
                 if up { placement = Placement::Top; }
-                (menu.anchor().to_owned(), if menu.above() { Align::End } else { Align::Start }, true,
+                (menu.anchor().to_owned(), if menu.above() && !self.central_enabled() { Align::End } else { Align::Start }, true,
                     self.new_chat.clone().map(|view| view.update(cx, |view, cx| view.render_menu(menu, room, cx))))
             }
         };
