@@ -10,7 +10,7 @@ import { haptic } from '../../ui/haptics';
 import { Notice } from '../machines/parts';
 import { UpdateRow, UpdateSummary, checkText, checkTone } from '../machines/UpdateAllRows';
 import { NewsSections, PrimaryButton, SheetHeader, styles, useNewsTones, useSmallMarkdown } from './WhatsNewSheet';
-import { ScrollWatch, useScrollWatch } from './NewsVideo';
+import { ScrollWatch, useScrollWatch } from '../../ui/onScreen';
 import { type ConfirmRequest, type MachineChecks, type UpdateAcceptances } from './pending';
 import * as m from '@hangar/core/src/paraglide/messages';
 

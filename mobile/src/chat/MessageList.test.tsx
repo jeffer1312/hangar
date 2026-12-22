@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, memo, useImperativeHandle, type ComponentProps, type ReactNode, type Ref } from 'react';
+import { act, createElement, memo, useContext, useImperativeHandle, type ComponentProps, type ReactNode, type Ref } from 'react';
 import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import type { LegendListRef } from '@legendapp/list/react-native';
 import { createRoot, type Root } from 'react-dom/client';
@@ -51,7 +51,11 @@ vi.mock('../ui/Toast', () => ({ toast: { erro: vi.fn() } }));
 vi.mock('./PreviewBubble', () => ({ PreviewBubble: () => null }));
 const pill = vi.hoisted(() => ({ onHeight: (_height: number) => {} }));
 vi.mock('./CoordinationFloat', () => ({ CoordinationFloat: ({ onHeight }: { onHeight: (height: number) => void }) => { pill.onHeight = onHeight; return null; } }));
-vi.mock('./LiveWork', () => ({ AgentesRodando: () => null, PensamentoVivo: () => null, WorkingLine: () => null }));
+vi.mock('./LiveWork', async () => {
+  const { WorkingMarkPaused } = await import('../ui/WorkingMark');
+  return { AgentesRodando: () => null, PensamentoVivo: () => null,
+    WorkingLine: () => createElement('u', { 'data-work-paused': String(useContext(WorkingMarkPaused)) }) };
+});
 vi.mock('./TaskList', () => ({ TaskList: () => null }));
 vi.mock('./tools/ToolCard', () => ({ ToolCard: () => null }));
 vi.mock('./tools/ToolDetailSheet', () => ({ ToolDetailSheet: () => null }));
@@ -115,7 +119,14 @@ function mount(node: ReactNode) {
 }
 const discardButtons = (container: HTMLElement) => [...container.querySelectorAll<HTMLButtonElement>('[aria-label^="native_queue_discard_message:"]')];
 
+// A medida nativa, que o DOM não tem: a posição na janela de quem perguntar.
+const onWindow = { y: 700 };
+Object.assign(HTMLElement.prototype, {
+  measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(0, onWindow.y, 390, 32),
+});
+
 beforeEach(() => {
+  onWindow.y = 700;
   appearance.ferramentas = undefined;
   list.memoRows = false;
   list.render.mockClear();
@@ -227,6 +238,19 @@ it('expansão manual pausa todos os gatilhos e resiste a clone, append e callbac
 const scrollList = (y: number, height: number, viewport: number) => act(() => latestList().onScroll({
   nativeEvent: { contentOffset: { y }, contentSize: { height }, layoutMeasurement: { height: viewport } },
 } as NativeSyntheticEvent<NativeScrollEvent>));
+
+it('a linha de trabalho para de animar fora da vista e volta com ela', () => {
+  const { container } = mount(createElement(MessageList, props([event({ id: 'sent' })])));
+  const paused = () => container.querySelector('[data-work-paused]')?.getAttribute('data-work-paused');
+  scrollList(2500, 3000, 500);
+  expect(paused()).toBe('false');
+  onWindow.y = 900; // Abaixo da janela de 844 do dublê.
+  scrollList(2300, 3000, 500);
+  expect(paused()).toBe('true');
+  onWindow.y = 700;
+  scrollList(2500, 3000, 500);
+  expect(paused()).toBe('false');
+});
 
 it('scroll atrasado não desfaz pausa antes nem depois da nova medida', () => {
   vi.useFakeTimers();

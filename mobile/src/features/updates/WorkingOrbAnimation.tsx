@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { WorkingLine } from '../../chat/LiveWork';
 import { superficie } from '../../theme/superficie';
 import type { OrbActivity } from '../../ui/orbFrame';
+import { PauseOffScreen } from '../../ui/onScreen';
 import { useScriptStep } from './scriptStep';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -22,7 +23,7 @@ export function WorkingOrbAnimation({ width }: { width: number }) {
   const t = useScriptStep(STEPS, SCRIPT.length * STEP, 0, useReducedMotion());
   const [activity, label] = SCRIPT[Math.min(SCRIPT.length - 1, Math.floor(t / STEP))];
   return <View style={[styles.stage, { width }]} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-    <WorkingLine label={label()} since={null} activity={activity} />
+    <PauseOffScreen><WorkingLine label={label()} since={null} activity={activity} /></PauseOffScreen>
   </View>;
 }
 
