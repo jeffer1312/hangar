@@ -427,6 +427,7 @@ impl Host for SessionHost {
                     } else {
                         (None, false)
                     };
+                    crate::owner_ask::guest_wrote(&state, name, Some(&dispatched_prompt), crate::state::monitor::wall_now()).await;
                     // A vida achada agora é a conferida: a conversa dela é a que recebe, também depois do `/clear`.
                     let (status, body) = message.scope(crate::session_write::input::write_bound_input(
                         &state,

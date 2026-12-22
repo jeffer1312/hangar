@@ -10045,5 +10045,13 @@ em segundo plano. Quem estava no app, em outra conversa, não recebia aviso nenh
   achados e 3 alarmes falsos em 195, contra 2 de 20 pelas letras. Pergunta à sessão, em 114 casos escolhidos por serem difíceis:
   64 de 65 pedidos e 5 alarmes falsos em 49, contra 63 de 65 e 14 em 49 só com o Jev. Mudar a instrução do Jev ou a
   pergunta pede medir de novo.
-- **Limites:** resposta digitada direto no terminal só fecha o pedido na parada seguinte, quando a conversa é relida; servidor
-  anterior não recebe a conversa à vista.
+- **Só o dono fecha o pedido, também em sessão compartilhada.** A conversa gravada não diz quem escreveu, e a releitura na parada
+  tomava a mensagem do convidado pela resposta do dono. O servidor anota em `owner-asks.json` o que o convidado escreve (texto pelas
+  rotas, Enter no terminal, Tab no Codex e Alt+Enter no Pi e no omp, que põem a mensagem na fila, resposta de pergunta e plano do
+  Codex) e o que o loop e a tarefa agendada mandam, e desconta isso das mensagens na parada. O formato da conversa e o da fila não
+  mudam.
+- **Limites:** resposta digitada direto no terminal só fecha o pedido na parada seguinte, quando a conversa é relida, e por até 24 h
+  pode ser tomada pela do convidado: uma por tecla de envio dele que não virou mensagem (Enter num menu, Tab que completa no Codex)
+  ou por anexo sem texto recusado, a que tem o mesmo texto de uma mensagem dele que não está na conversa atual (recusada, editada
+  ou apagada na fila, de antes do `/clear`) e a que o Claude junta com a dele numa mensagem só. A mensagem do dono pelo app fecha na hora, menos a enviada a várias sessões de uma vez, que
+  segue a regra do terminal. Servidor anterior não recebe a conversa à vista.
