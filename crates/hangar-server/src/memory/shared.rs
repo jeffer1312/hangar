@@ -241,15 +241,18 @@ pub(super) async fn push(st: &AppState) -> Result<(), Error> {
     for peer in missing {
         let mut sent =
             replication::call::<serde_json::Value>(st, &peer, PATH, &shared).await;
-        // A máquina na versão anterior recusa o campo que não conhece: as demais escolhas vão sem ele.
-        if shared.summary_effort.is_some() && matches!(sent, Err(Error::Disabled)) {
+        let mut whole = true;
+        // A máquina na versão anterior recusa o campo que não conhece: as demais escolhas vão sem ele, e a
+        // entrega fica pendente até ela aceitar o esforço. Vazio é o padrão, que ela já usa.
+        if shared.summary_effort.is_some() && matches!(sent, Err(Error::Invalid)) {
+            whole = shared.summary_effort.as_deref() == Some("");
             let known = Shared {
                 summary_effort: None,
                 ..shared.clone()
             };
             sent = replication::call(st, &peer, PATH, &known).await;
         }
-        if sent.is_ok() {
+        if sent.is_ok() && whole {
             stamp.pushed.insert(peer, shared.stamp);
             delivered = true;
         }

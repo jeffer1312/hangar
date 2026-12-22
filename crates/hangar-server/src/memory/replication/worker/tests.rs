@@ -951,6 +951,40 @@ async fn the_effort_travels_and_a_machine_that_does_not_know_it_does_not_erase_i
 }
 
 #[tokio::test]
+async fn a_machine_updated_later_still_receives_the_effort() {
+    let a = Machine::new("desktop").await;
+    let b = Machine::new("notebook").await;
+    // A versão anterior recusa o campo que não conhece.
+    let st = b.st.clone();
+    let older = axum::Router::new().fallback(move |body: axum::body::Bytes| {
+        let st = st.clone();
+        async move {
+            let sent: Value = serde_json::from_slice(&body).unwrap();
+            if sent.get("summary_effort").is_some() {
+                return hangar_core::http::json_response(StatusCode::BAD_REQUEST, json!({"code":"memory_invalid"}));
+            }
+            let sent = serde_json::from_value(sent).unwrap();
+            let applied = crate::memory::shared::receive(&st, sent).await.unwrap();
+            hangar_core::http::json_response(StatusCode::OK, json!({"applied":applied}))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    a.set_route(&b, format!("http://{}", listener.local_addr().unwrap()));
+    let _older = crate::AbortOnDrop(tokio::spawn(async move {
+        axum::serve(listener, older).await.unwrap();
+    }));
+    let there = || settings::read(&b.st.hangar_dir).unwrap();
+    configure(&a, json!({"enabled":true,"summary":"manual","summary_effort":"high"})).await;
+    crate::memory::shared::push(&a.st).await.unwrap();
+    assert!(there().enabled);
+    assert!(there().summary_effort.is_none());
+
+    a.connect(&b);
+    crate::memory::shared::push(&a.st).await.unwrap();
+    assert_eq!(there().summary_effort.as_deref(), Some("high"));
+}
+
+#[tokio::test]
 async fn a_change_cut_before_its_stamp_leaves_the_effort_of_the_current_one() {
     let a = Machine::new("desktop").await;
     let b = Machine::new("notebook").await;
