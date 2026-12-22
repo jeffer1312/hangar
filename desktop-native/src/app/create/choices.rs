@@ -880,11 +880,20 @@ impl NewSession {
         [c.active.then(|| tr("create_current")), Some(quota).filter(|q| !q.is_empty())].into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
 
+    fn model_name(&self) -> String {
+        matched_model(self.catalog(), self.provider, self.proxy_accounts().is_some(), &self.model).map(ModelOption::label)
+            .unwrap_or_else(|| provider_name(self.provider).to_owned())
+    }
+
+    /// O modelo, o esforço e a velocidade escolhidos, num texto só.
+    pub(super) fn model_text(&self) -> String {
+        [Some(self.model_name()), Some(self.effort.clone()).filter(|e| !e.is_empty()), controls::speed_label(self.service_tier_for_creation()).map(|s| s.to_string())]
+            .into_iter().flatten().collect::<Vec<_>>().join(" ")
+    }
+
     /// A pílula de modelo da tela sem sessão, dentro do compositor: o provider, o modelo e o esforço escolhidos.
     pub(super) fn render_model_pill(&self, cx: &mut Context<Self>) -> Div {
-        let id = Menu::Model.anchor();
-        let model = matched_model(self.catalog(), self.provider, self.proxy_accounts().is_some(), &self.model).map(ModelOption::label)
-            .unwrap_or_else(|| provider_name(self.provider).to_owned());
+        let (id, model) = (Menu::Model.anchor(), self.model_name());
         popup::anchor(div(), id).child(chrome::pill_button(id, cx).gap(px(6.)).selected(self.menu.get() == Some(Menu::Model)).disabled(self.creating)
             .accessibility_label(format!("{}: {model}", tr("create_model")))
             .child(chrome::provider_glyph(self.provider, 16.))
@@ -1128,19 +1137,6 @@ impl NewSession {
             .child(gpui_kit::StyledText::new(text).with_highlights(highlights))
             .child(Button::new("new-chat-account-force").link().xsmall().label(action)
                 .on_click(cx.listener(move |this, _, window, cx| this.act_on_account_note(forced, window, cx)))))
-    }
-
-    /// O mesmo aviso, compacto: um ponto vermelho ao lado da conta, com o texto ao passar o mouse; o clique faz a ação do link.
-    pub(super) fn render_account_dot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (text, _, forced, action) = self.account_note_parts()?;
-        let tip = format!("{text}\n{action}");
-        Some(div().id("new-chat-account-dot").size(px(16.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(4.))
-            .cursor_pointer().hover(|s| s.bg(theme::hover()))
-            .role(Role::Button).aria_label(tip.clone())
-            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, window, cx| this.act_on_account_note(forced, window, cx)))
-            .child(div().size(px(6.)).rounded_full().bg(theme::danger()))
-            .into_any_element())
     }
 
     /// Cota lida com a janela de sessão ou de semana cheia e ainda não renovada.

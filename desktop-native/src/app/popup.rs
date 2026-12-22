@@ -351,8 +351,12 @@ impl Hangar {
             Floating::NewChat(menu) => {
                 let (up, room) = vertical_room(anchor_bounds(menu.anchor()), viewport, menu.above());
                 if up { placement = Placement::Top; }
-                (menu.anchor().to_owned(), if menu.above() { Align::End } else { Align::Start }, true,
-                    self.new_chat.clone().map(|view| view.update(cx, |view, cx| view.render_menu(menu, room, cx))))
+                let more = menu == super::create::Menu::More;
+                // O estilo do ditado é do app, não da conversa nova: entra embaixo da máquina e do terminal, e o menu rola inteiro.
+                let styles = if more { self.render_dictation_styles(cx) } else { None };
+                let content = self.new_chat.clone().map(|view| view.update(cx, |view, cx| view.render_menu(menu, if more { px(10000.) } else { room }, cx)));
+                (menu.anchor().to_owned(), if more || menu.above() { Align::End } else { Align::Start }, true,
+                    content.map(|menu| if more { div().id("new-chat-more").max_h(room).overflow_y_scroll().child(menu).children(styles).into_any_element() } else { menu }))
             }
         };
         let trigger = anchor_bounds(&anchor)?;

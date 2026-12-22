@@ -944,6 +944,28 @@ impl Hangar {
         }));
     }
 
+    /// O estilo do ditado em linhas, no menu de opções da conversa nova; sem organização ligada, o caminho para ligá-la.
+    pub(super) fn render_dictation_styles(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let organized = self.dictation_options(cx)?.mode != "none";
+        let busy = self.dictation.recorder.is_some() || self.dictation.request.is_some();
+        let now = self.dictation.style(self.connection).unwrap_or("prosa");
+        let below = |text: String| Some(div().text_xs().text_color(theme::muted()).whitespace_normal().child(text).into_any_element());
+        let rows: Vec<AnyElement> = if organized {
+            STYLES.into_iter().map(|style| super::create::menu_row_marked(SharedString::from(format!("new-chat-dictation-{style}")), style == now, None,
+                    style_label(style), String::new(), below(tr(&format!("voice_style_{style}_hint"))))
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _, _, cx| { this.close_popups(); this.set_dictation_style(style, cx); cx.notify(); }))
+                .into_any_element()).collect()
+        } else {
+            vec![super::create::menu_row_marked("new-chat-dictation-none", false, None, tr("voice_organization_none"), String::new(),
+                    below(tr("voice_organization_none_hint")))
+                .on_click(cx.listener(|this, _, window, cx| { this.close_popups(); this.open_settings(settings::Page::Voice, window, cx); }))
+                .into_any_element()]
+        };
+        Some(div().p(px(popup::INSET)).border_t_1().border_color(theme::border()).flex().flex_col().gap(px(2.))
+            .child(popup::title(tr("dictation_style"), None)).children(rows).into_any_element())
+    }
+
     fn set_dictation_style(&mut self, style: &'static str, cx: &mut Context<Self>) {
         if self.dictation.recorder.is_some() || self.dictation.request.is_some() { return; }
         let Some((api,_)) = self.dictation_target(cx) else { return; };
