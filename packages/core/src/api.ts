@@ -1265,6 +1265,12 @@ export async function dismissRenameSuggestion(server: Server, name: string): Pro
   await ensureOk(res, server);
 }
 
+/** O dono dispensa, sem responder, o pedido da sessão aberto em `at`; a linha da lista deixa de marcá-la. */
+export async function dismissOwnerAsk(server: Server, name: string, at: number): Promise<void> {
+  const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/notify-owner?at=${at}`, { method: 'DELETE', signal: AbortSignal.timeout(8000) }, server);
+  await ensureOk(res, server);
+}
+
 /** Grava a descrição da sessão; o servidor normaliza os espaços e devolve o que ficou (`null` =
  *  apagada, o que o texto vazio faz). Acima de 160 caracteres recusa com `description_too_long`. */
 export async function setSessionDescription(server: Server, name: string, text: string): Promise<string | null> {

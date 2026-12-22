@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-component-1.0.0/MODIFICADO.md gpui-component-1.0.0/MODIFICADO.md
 --- gpui-component-1.0.0/MODIFICADO.md
 +++ gpui-component-1.0.0/MODIFICADO.md
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,81 @@
 +# Cópia modificada do gpui-component 1.0.0
 +
 +Origem: crate `gpui-component` 1.0.0 do crates.io (repositório `longbridge/gpui-kit`), checksum `9f7120d6584a1008974c4cd47085dc7e3a418db22dc499fa2fac062961300339`, licença Apache-2.0 (`LICENSE-APACHE`). Entra pelo `[patch.crates-io]` de `desktop-native/Cargo.toml`.
@@ -59,6 +59,10 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +- Adaptados: a linha de título do `PopupMenu` com `label_renderer` segue `presentational` como no kit, e a sem ele ganhou
 +  o `flex_row_dir`; `appearance` entra no construtor novo `with_focus_handle`; a entrada do menu de contexto foi para
 +  `DeferredMenu::menu`; o nome do `Button` pela dica ficou só o caso dos filhos.
++
++- `src/notification.rs`: o aviso Info leva um ponto com halo no lugar do ícone, o texto sob título é mais claro e o X está sempre à vista (o do
++  kit só aparece com o mouse em cima). Motivo: visual pedido pelo dono. Sucesso, atenção e erro mantêm o ícone do kit, para o tipo
++  não depender só da cor.
 +
 +Ao atualizar gpui-kit, reaplicar na nova versão com `vendor/rebase.sh` (ver `vendor/PATCHES.md`) ou remover esta cópia
 +quando a API equivalente existir no kit.
@@ -669,6 +673,92 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      }
  }
  
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-component-1.0.0/src/notification.rs gpui-component-1.0.0/src/notification.rs
+--- gpui-component-1.0.0/src/notification.rs
++++ gpui-component-1.0.0/src/notification.rs
+@@ -421,15 +421,34 @@
+         let closing = transition_status == ToastTransitionStatus::Ending;
+         let icon = match self.type_ {
+             None => self.icon.clone(),
++            Some(NotificationType::Info) => None,
+             Some(type_) => Some(type_.icon(cx)),
+         };
++        let dot = matches!(self.type_, Some(NotificationType::Info)).then(|| {
++            div()
++                .flex_none()
++                .self_start()
++                .h(first_line_height())
++                .flex()
++                .items_center()
++                .child(
++                    div()
++                        .size(px(13.))
++                        .rounded_full()
++                        .bg(cx.theme().info.opacity(0.18))
++                        .flex()
++                        .items_center()
++                        .justify_center()
++                        .child(div().size(px(7.)).rounded_full().bg(cx.theme().info)),
++                )
++        });
++        let has_title = self.title.is_some();
+         let placement = self.placement.unwrap_or(cx.theme().notification.placement);
+ 
+         BaseToast::new("notification")
+             .transition_status(transition_status)
+             .h_flex()
+             .flex_row_dir(cx)
+-            .group("")
+             .occlude()
+             .relative()
+             .w_full()
+@@ -438,10 +457,12 @@
+             .bg(cx.theme().tokens.popover)
+             .rounded(cx.theme().radius_lg)
+             .shadow(toast_shadow(1.))
+-            .py_3p5()
+-            .px_4()
+-            .gap_3()
++            .py_3()
++            .ps(rems(1.), cx)
++            .pe(rems(2.5), cx)
++            .gap_2p5()
+             .refine_style(&self.style)
++            .children(dot)
+             .when_some(icon, |this, icon| {
+                 this.child(
+                     div()
+@@ -456,6 +477,7 @@
+             .child(
+                 v_flex()
+                     .flex_1()
++                    .gap_1p5()
+                     .overflow_hidden()
+                     .when_some(self.title.clone(), |this, title| {
+                         this.child(
+@@ -471,6 +493,9 @@
+                             div()
+                                 .text_sm()
+                                 .line_height(first_line_height())
++                                .when(has_title, |this| {
++                                    this.text_color(cx.theme().popover_foreground.opacity(0.86))
++                                })
+                                 .child(message),
+                         )
+                     })
+@@ -480,10 +505,8 @@
+             .child(
+                 div()
+                     .absolute()
+-                    .top_1()
+-                    .inset_e(rems(0.25), cx)
+-                    .invisible()
+-                    .group_hover("", |this| this.visible())
++                    .top_2()
++                    .inset_e(rems(0.5), cx)
+                     .child(
+                         Button::new("close")
+                             .icon(IconName::Close)
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-component-1.0.0/src/popover.rs gpui-component-1.0.0/src/popover.rs
 --- gpui-component-1.0.0/src/popover.rs
 +++ gpui-component-1.0.0/src/popover.rs

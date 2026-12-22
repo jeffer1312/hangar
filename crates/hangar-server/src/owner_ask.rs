@@ -27,8 +27,6 @@ const REPLY_CHARS: usize = 3_000;
 const CHECK_DELAY: Duration = Duration::from_secs(100);
 /// Depois de um reinício, o tempo para a lista e os agentes voltarem.
 const RESUME_DELAY: Duration = Duration::from_secs(20);
-/// Com a conversa na tela do dono, de quanto em quanto tempo se confere se ele saiu dela sem responder.
-const VIEW_RECHECK: Duration = Duration::from_secs(30);
 const HISTORY_LIMIT: usize = 200;
 /// Para achar a última mensagem de uma pessoa num turno longo; a leitura tem o teto de bytes da lista.
 const PERSON_LIMIT: usize = 50_000;
@@ -41,7 +39,7 @@ const GUEST_CHARS: usize = 500;
 const CLOCK_SLACK: f64 = 1.0;
 
 pub(crate) const CHECK_PREFIX: &str = "[painel: parada]";
-/// A resposta curta leva `[coord-interno]`: o app a esconde e ela não vira "Terminou".
+/// Os apps escondem esta mensagem e a resposta curta (`[coord-interno]`), que também não vira "Terminou".
 const CHECK: &str = "[painel: parada] Conferência automática do Hangar, não é mensagem do dono. Olhe a conversa inteira, inclusive \
 pedidos seus de antes que ele ainda não respondeu, e escolha um caminho:
 - O dono precisa responder, escolher, aprovar ou fazer algo, mesmo que outra parte do trabalho siga andando: chame `notify_owner` \
@@ -50,6 +48,7 @@ com `kind: \"needs_you\"` e, em `reason`, o pedido completo numa frase que ele e
 `reason`, o resultado numa frase.
 - Você espera filha, build, revisor ou outra pessoa, o pedido a ele só virá depois, ou restou apenas uma oferta opcional: encerre \
 sem avisar.
+Se couber responder em poucas palavras, mande em `replies` até três respostas prontas.
 Sem a tool, use `hangar-send --avisar --kind needs_you|done \"<reason>\"`. Depois, responda só `[coord-interno] conferido`.";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,8 +56,10 @@ struct Ask {
     name: String,
     reason: String,
     at: f64,
-    /// O celular já foi avisado; `false` enquanto o dono está com a conversa na tela.
-    #[serde(default)] pushed: bool,
+    /// Respostas prontas que a sessão sugeriu.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] replies: Vec<String>,
+    /// O dono o tirou da tela sem responder: fora da lista, mas ainda sem conferência nova, que o traria de volta.
+    #[serde(default)] dismissed: Option<f64>,
     /// A última vez que a sessão o declarou; repetir com ele aberto não muda `at`.
     #[serde(default)] declared: f64,
     /// Até que hora da conversa as mensagens de pessoas já foram conferidas, e quantas delas são dessa mesma hora.
@@ -112,7 +113,7 @@ pub enum Kind { NeedsYou, Done, Resolved }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Hold {
     No,
-    /// O dono já tem o aviso dela, ou não há o que avisar.
+    /// A parada é a resposta à conferência: não há o que avisar.
     Silent,
     /// Parece pedir o dono: a resposta a conferir com a sessão.
     Check(String),
@@ -125,6 +126,13 @@ struct Store { asks: BTreeMap<String, Ask>, checks: BTreeMap<String, Check>, gue
 
 /// O que está gravado, por home: a lista consulta a cada rodada, e só este processo escreve.
 static STORES: Mutex<BTreeMap<PathBuf, Store>> = Mutex::new(BTreeMap::new());
+
+/// Quando cada sessão disse `done`: a parada desse turno não é conferida.
+static DONE: Mutex<BTreeMap<String, f64>> = Mutex::new(BTreeMap::new());
+
+fn said_done(name: &str, started: f64) -> bool {
+    DONE.lock().unwrap_or_else(|e| e.into_inner()).get(name).is_some_and(|at| *at >= started)
+}
 
 fn path(home: &Path) -> PathBuf { home.join(".hangar").join("owner-asks.json") }
 
@@ -158,24 +166,31 @@ fn update(home: &Path, change: impl FnOnce(&mut Store) -> bool) -> io::Result<bo
     })
 }
 
-/// Abre a pendência; `true` quando é nova. Com uma já aberta só o texto muda: o dono recebe um aviso por pendência. A
-/// sessão se declarou, e a conferência dela acaba.
-fn open(home: &Path, sid: &str, name: &str, reason: &str, now: f64) -> io::Result<bool> {
-    let mut new = false;
+/// Abre a pendência. O mesmo pedido repetido guarda a hora; outro texto é outro pedido, que um X atrasado não dispensa. A conferência fica: o
+/// "Terminou" que ela segura sai na parada.
+fn open(home: &Path, sid: &str, name: &str, reason: &str, replies: Vec<String>, now: f64) -> io::Result<bool> {
     update(home, |store| {
-        let before = store.asks.get(sid).cloned();
-        new = before.is_none();
-        let (at, pushed, read) = before.as_ref().map_or((now, false, (0.0, 0)), |ask| (ask.at, ask.pushed, ask.read));
-        let ask = Ask { name: name.to_owned(), reason: reason.to_owned(), at, pushed, declared: now, read };
-        let checked = store.checks.remove(sid).is_some();
-        store.asks.insert(sid.to_owned(), ask.clone());
-        checked || before != Some(ask)
-    })?;
-    Ok(new)
+        let before = store.asks.get(sid);
+        let (at, read) = before.filter(|ask| ask.dismissed.is_none())
+            .map_or((now, (0.0, 0)), |ask| (if ask.reason == reason { ask.at } else { now }, ask.read));
+        let ask = Ask { name: name.to_owned(), reason: reason.to_owned(), at, replies, dismissed: None, declared: now, read };
+        store.asks.insert(sid.to_owned(), ask);
+        true
+    })
 }
 
-fn close(home: &Path, sid: &str) -> io::Result<bool> {
-    update(home, |store| { let (ask, check) = (store.asks.remove(sid), store.checks.remove(sid)); ask.is_some() || check.is_some() })
+fn close(home: &Path, sid: &str) -> io::Result<bool> { update(home, |store| store.asks.remove(sid).is_some()) }
+
+/// Só o pedido que o dono viu: `at` é o da linha, com folga para o arredondamento do JSON.
+fn dismiss_named(home: &Path, name: &str, at: f64, now: f64) -> io::Result<bool> {
+    update(home, |store| {
+        let mut changed = false;
+        for ask in store.asks.values_mut().filter(|ask| ask.name == name && ask.dismissed.is_none() && (ask.at - at).abs() < 0.001) {
+            ask.dismissed = Some(now);
+            changed = true;
+        }
+        changed
+    })
 }
 
 /// Fecha o pedido quando sobra, depois dele, mensagem de pessoa que nenhum convidado escreveu. `start`: onde a conversa lida
@@ -249,34 +264,19 @@ fn note_guest(home: &Path, name: &str, new: Vec<GuestMark>) -> io::Result<bool> 
     })
 }
 
-/// Fecha o que a sessão `name` declarou até `until`. O pedido repetido depois disso é outro: ganha data e aviso próprios, e
-/// quem chama recebe as conversas em que falta mandá-lo.
-fn close_named(home: &Path, name: &str, until: f64) -> io::Result<(bool, Vec<String>)> {
-    let mut renewed = Vec::new();
-    let changed = update(home, |store| {
+/// Fecha o que a sessão `name` declarou até `until`. O pedido repetido depois disso é outro, com a data dele.
+fn close_named(home: &Path, name: &str, until: f64) -> io::Result<bool> {
+    update(home, |store| {
         let before = store.asks.len() + store.checks.len();
         store.asks.retain(|_, ask| ask.name != name || ask.declared > until);
         store.checks.retain(|_, check| check.name != name || check.at > until);
-        for (sid, ask) in store.asks.iter_mut().filter(|(_, ask)| ask.name == name && ask.at <= until) {
+        let mut renewed = false;
+        for ask in store.asks.values_mut().filter(|ask| ask.name == name && ask.at <= until) {
             ask.at = ask.declared;
-            ask.pushed = false;
-            renewed.push(sid.clone());
+            renewed = true;
         }
-        !renewed.is_empty() || store.asks.len() + store.checks.len() != before
-    })?;
-    Ok((changed, renewed))
-}
-
-/// O pedido cujo aviso ainda não saiu passa a avisado e volta; `None` para os outros. Só um chamador o recebe.
-fn claim_push(home: &Path, sid: &str) -> io::Result<Option<Ask>> {
-    let mut claimed = None;
-    update(home, |store| {
-        let Some(ask) = store.asks.get_mut(sid).filter(|ask| !ask.pushed) else { return false };
-        ask.pushed = true;
-        claimed = Some(ask.clone());
-        true
-    })?;
-    Ok(claimed)
+        renewed || store.asks.len() + store.checks.len() != before
+    })
 }
 
 fn take_check(home: &Path, sid: &str, wanted: impl FnOnce(&Check) -> bool) -> io::Result<Option<Check>> {
@@ -291,9 +291,10 @@ fn take_check(home: &Path, sid: &str, wanted: impl FnOnce(&Check) -> bool) -> io
 fn sid_of(row: &SessionRow) -> Option<String> { row.jsonl.as_deref().filter(|j| !j.is_empty()).map(crate::locate::session_key) }
 
 /// Põe a pendência na linha: quem espera o dono fica marcado, com o pedido no lugar da última resposta. A linha que
-/// trabalha leva só o pedido: o app avisa uma vez, na hora em que ele abre.
+/// trabalha leva só o pedido, que o app mostra na conversa.
 pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag::DiagClient) {
-    let asks = match with_store(home, |store| Ok(store.asks.clone())) {
+    let open = |store: &Store| store.asks.iter().filter(|(_, ask)| ask.dismissed.is_none()).map(|(sid, ask)| (sid.clone(), ask.clone())).collect::<BTreeMap<_, _>>();
+    let asks = match with_store(home, |store| Ok(open(store))) {
         Ok(asks) => asks,
         Err(e) => {
             if crate::warn_limit::allow(None, "owner_ask_unreadable") {
@@ -306,7 +307,7 @@ pub(crate) fn fill_rows(home: &Path, rows: &mut [SessionRow], diag: &crate::diag
     if asks.is_empty() { return; }
     for row in rows {
         let Some(ask) = sid_of(row).and_then(|sid| asks.get(&sid)) else { continue };
-        row.owner_ask = Some(OwnerAsk { reason: ask.reason.clone(), at: ask.at, behind: (row.last_reply.clone(), row.awaiting_reply) });
+        row.owner_ask = Some(OwnerAsk { reason: ask.reason.clone(), at: ask.at, replies: ask.replies.clone(), behind: (row.last_reply.clone(), row.awaiting_reply) });
         if row.state == "idle" {
             row.awaiting_reply = true;
             row.last_reply = Some(ask.reason.clone());
@@ -343,9 +344,15 @@ fn in_background(st: &AppState, change: impl FnOnce(&Path) -> io::Result<bool> +
 /// `sent_at`: a hora de antes da entrega, porque a sessão pode abrir outro pedido antes de ela voltar.
 pub(crate) async fn answered(st: &Arc<AppState>, name: &str, sent_at: f64) {
     let session = name.to_owned();
-    let Some((changed, renewed)) = stored(st, name, move |home| close_named(home, &session, sent_at)).await else { return };
-    if changed { st.list.invalidate(); }
-    for sid in renewed { announce(st, sid, name).await; }
+    if stored(st, name, move |home| close_named(home, &session, sent_at)).await == Some(true) { st.list.invalidate(); }
+}
+
+/// O dono tirou o pedido da tela sem responder. `false` quando não gravou.
+pub(crate) async fn dismiss(st: &AppState, name: &str, at: f64) -> bool {
+    let (session, now) = (name.to_owned(), crate::state::monitor::wall_now());
+    let done = stored(st, name, move |home| dismiss_named(home, &session, at, now)).await;
+    if done == Some(true) { st.list.invalidate(); }
+    done.is_some()
 }
 
 /// O que entrou na sessão às `at` não é do dono: a mensagem não responde ao pedido dele. Grava antes da entrega, porque a
@@ -398,7 +405,7 @@ pub(crate) fn forget(st: &AppState, name: &str) {
     let name = name.to_owned();
     in_background(st, move |home| {
         update(home, |store| store.guests.remove(&name).is_some())?;
-        close_named(home, &name, f64::INFINITY).map(|(changed, _)| changed)
+        close_named(home, &name, f64::INFINITY)
     });
 }
 
@@ -413,61 +420,28 @@ pub(crate) fn renamed(st: &AppState, old: &str, new: &str) {
     }));
 }
 
-/// O `kind` do `notify_owner`. Devolve se o celular foi avisado: com a conversa na tela do dono, ele já está vendo, e o
-/// pedido que ele deixar sem resposta avisa quando sair dela.
-pub(crate) async fn declare(st: &Arc<AppState>, row: &SessionRow, kind: Kind, reason: Option<String>) -> Result<bool, &'static str> {
+/// O `kind` do `notify_owner`: marca ou desmarca a sessão, sem aviso no celular nem na tela.
+pub(crate) async fn declare(st: &Arc<AppState>, row: &SessionRow, kind: Kind, reason: Option<String>, replies: Vec<String>) -> Result<(), &'static str> {
     let sid = sid_of(row).ok_or("owner_ask_without_conversation")?;
     if kind != Kind::Resolved && reason.is_none() { return Err("owner_ask_without_reason"); }
-    // Respondido pelo terminal no mesmo turno, o pedido anterior acaba aqui, e este é outro, com o aviso dele.
+    // Respondido pelo terminal no mesmo turno, o pedido anterior acaba aqui, e este é outro.
     if kind == Kind::NeedsYou { settle_ask(st, row).await; }
-    let (key, name, text) = (sid.clone(), row.name.clone(), reason.clone().unwrap_or_default());
-    let new = stored(st, &row.name, move |home| match kind {
-        Kind::NeedsYou => open(home, &key, &name, &text, crate::state::monitor::wall_now()),
-        Kind::Done | Kind::Resolved => close(home, &key).map(|_| kind == Kind::Done),
+    let now = crate::state::monitor::wall_now();
+    let (name, text) = (row.name.clone(), reason.unwrap_or_default());
+    stored(st, &row.name, move |home| match kind {
+        Kind::NeedsYou => open(home, &sid, &name, &text, replies, now),
+        Kind::Done | Kind::Resolved => close(home, &sid),
     }).await.ok_or("owner_ask_store_failed")?;
-    st.list.invalidate();
-    // O pedido aberto já segura o "Terminou" deste turno; o de fim é o próprio aviso dele.
-    if kind == Kind::Done { crate::push::watch::suppress_finished(&row.name); }
-    let here = crate::presence::owner_view(&row.name) == crate::presence::OwnerView::Here;
-    if !new { return Ok(false); }
     if kind == Kind::Done {
-        if !here { crate::push::send::Sender::from_state(st.clone())?.owner_ask(&row.name, crate::push::send::Notice::AllDone(reason.unwrap_or_default())); }
-        return Ok(!here);
+        let mut done = DONE.lock().unwrap_or_else(|e| e.into_inner());
+        done.retain(|_, at| now - *at < GUEST_SECS);
+        done.insert(row.name.clone(), now);
     }
-    Ok(announce(st, sid, &row.name).await)
+    st.list.invalidate();
+    Ok(())
 }
 
-/// Com a conversa na tela do dono, o aviso espera ele sair dela; senão vai já ao celular.
-async fn announce(st: &Arc<AppState>, sid: String, name: &str) -> bool {
-    if crate::presence::owner_view(name) == crate::presence::OwnerView::Here {
-        tokio::spawn(deliver(st.clone(), sid));
-        return false;
-    }
-    push_ask(st, sid, name).await
-}
-
-async fn push_ask(st: &Arc<AppState>, sid: String, name: &str) -> bool {
-    let Ok(sender) = crate::push::send::Sender::from_state(st.clone()) else {
-        st.diag.report("rust.owner_ask", name, "owner_ask_push_unavailable", "aviso do pedido ao dono indisponível");
-        return false;
-    };
-    let Some(Some(ask)) = stored(st, name, move |home| claim_push(home, &sid)).await else { return false };
-    sender.owner_ask(&ask.name, crate::push::send::Notice::Awaiting(Some(ask.reason)));
-    true
-}
-
-/// O pedido que o dono viu na tela e não respondeu avisa o celular quando ele sai da conversa.
-async fn deliver(st: Arc<AppState>, sid: String) {
-    loop {
-        tokio::time::sleep(VIEW_RECHECK).await;
-        let Some(ask) = read(&st.accounts.env.home).ok().and_then(|store| store.asks.get(&sid).filter(|ask| !ask.pushed).cloned()) else { return };
-        if crate::presence::owner_view(&ask.name) == crate::presence::OwnerView::Here { continue; }
-        push_ask(&st, sid, &ask.name).await;
-        return;
-    }
-}
-
-/// Retoma, depois de um reinício, as conferências em curso e os pedidos ainda sem aviso.
+/// Retoma, depois de um reinício, as conferências em curso.
 pub(crate) fn resume(st: &Arc<AppState>) {
     let Ok(store) = read(&st.accounts.env.home) else { return };
     let now = crate::state::monitor::wall_now();
@@ -475,7 +449,6 @@ pub(crate) fn resume(st: &Arc<AppState>) {
         let left = CHECK_DELAY.saturating_sub(Duration::try_from_secs_f64(now - check.at).unwrap_or_default());
         tokio::spawn(run_check(st.clone(), sid, check.at, left.max(RESUME_DELAY)));
     }
-    for (sid, _) in store.asks.into_iter().filter(|(_, ask)| !ask.pushed) { tokio::spawn(deliver(st.clone(), sid)); }
 }
 
 /// O que a conversa diz sobre a parada.
@@ -577,14 +550,18 @@ pub(crate) async fn settle_ask(st: &AppState, row: &SessionRow) -> bool {
     closed
 }
 
+/// O dispensado vale só pela série em que o dono o tirou; o trabalho que começou depois volta a ser conferido.
+fn covers_stop(ask: &Ask, started: f64) -> bool { ask.dismissed.is_none_or(|at| at >= started) }
+
 /// O que fazer com o "Terminou" desta parada; chamado depois de `settle_ask`. `choice`: a resposta termina em opções com
-/// letras, que têm aviso próprio.
-pub(crate) async fn holds_finish(st: &Arc<AppState>, row: &SessionRow, choice: bool) -> Hold {
+/// letras, que têm aviso próprio. `started`: o começo da série que parou.
+pub(crate) async fn holds_finish(st: &Arc<AppState>, row: &SessionRow, started: f64, choice: bool) -> Hold {
     let Some(sid) = sid_of(row) else { return Hold::No };
     let store = read(&st.accounts.env.home).unwrap_or_default();
-    if store.asks.contains_key(&sid) { return Hold::Silent; }
     let sent = store.checks.get(&sid).is_some_and(|check| check.sent);
-    let watched = !choice && watches(st, row);
+    // O pedido aberto já diz o que falta, o dispensado nesta parada não volta, e quem disse que terminou não é perguntado de novo.
+    let answered = store.asks.get(&sid).is_some_and(|ask| covers_stop(ask, started)) || said_done(&row.name, started);
+    let watched = !choice && !answered && watches(st, row);
     if !sent && !watched { return Hold::No; }
     let stop = read_stop(row, HISTORY_LIMIT).await;
     if sent {
@@ -630,8 +607,8 @@ pub(crate) async fn schedule_check(st: &Arc<AppState>, row: &SessionRow, reply: 
     new.is_some()
 }
 
-/// A sessão respondeu à conferência: sem o `notify_owner`, sai o "Terminou" que ficou segurado. `true` quando a parada é a
-/// dela, também com a conferência já encerrada pelo `notify_owner`.
+/// A sessão respondeu à conferência: sai o "Terminou" que ficou segurado, tenha ela chamado o `notify_owner` ou não. `true` quando a parada é a
+/// dela, também com a conferência já encerrada.
 pub(crate) async fn settle_check(st: &Arc<AppState>, row: &SessionRow) -> bool {
     let Some(sid) = sid_of(row) else { return false };
     if let Some(Some(check)) = stored(st, &row.name, move |home| take_check(home, &sid, |check| check.sent)).await {
@@ -766,7 +743,7 @@ mod tests {
         let sid = sid_of(&row).unwrap();
         let is_open = || read(&st.accounts.env.home).unwrap().asks.contains_key(&sid);
 
-        open(&st.accounts.env.home, &sid, "coord", "Aprova as telas?", T0 + 10.0).unwrap();
+        open(&st.accounts.env.home, &sid, "coord", "Aprova as telas?", vec![], T0 + 10.0).unwrap();
         guest_wrote(&st, "coord", Some("aprovado\npode seguir"), T0 + 20.0).await;
         conversation(&jsonl, &[(5, "faz"), (21, "aprovado\npode seguir")]);
         assert!(!settle_ask(&st, &row).await && is_open(), "o texto do convidado não responde ao dono");
@@ -795,7 +772,7 @@ mod tests {
     fn a_guest_message_is_told_apart_from_the_owner_one() {
         let home = tempfile::tempdir().unwrap();
         let guest = |at, text: Option<&str>| { note_guest(home.path(), "coord", vec![GuestMark { at, text: text.map(plain) }]).unwrap(); };
-        let ask = |now| { open(home.path(), "sid", "coord", "Aprova?", now).unwrap(); };
+        let ask = |now| { open(home.path(), "sid", "coord", "Aprova?", vec![], now).unwrap(); };
         let closes_from = |start, people: Vec<Person>| close_answered(home.path(), "sid", "coord", people, start).unwrap();
         let closes = |people| closes_from(0.0, people);
 
@@ -857,28 +834,52 @@ mod tests {
     #[test]
     fn an_open_ask_survives_updates_and_ends_with_the_owner() {
         let home = tempfile::tempdir().unwrap();
-        assert!(open(home.path(), "sid", "coord", "Aprova as telas?", 10.0).unwrap());
-        assert!(!open(home.path(), "sid", "coord", "Aprova as telas e o tour?", 20.0).unwrap(), "um aviso por pendência");
-        assert_eq!(read(home.path()).unwrap().asks["sid"], Ask { name: "coord".into(), reason: "Aprova as telas e o tour?".into(), at: 10.0, pushed: false, declared: 20.0, read: (0.0, 0) });
+        let ask = || read(home.path()).unwrap().asks["sid"].clone();
+        open(home.path(), "sid", "coord", "Aprova as telas?", vec![], 10.0).unwrap();
+        open(home.path(), "sid", "coord", "Aprova as telas?", vec!["Aprovo".into()], 20.0).unwrap();
+        assert_eq!(ask(), Ask { name: "coord".into(), reason: "Aprova as telas?".into(), at: 10.0, replies: vec!["Aprovo".into()],
+            dismissed: None, declared: 20.0, read: (0.0, 0) }, "o mesmo pedido, com as respostas novas");
         assert!(!close_answered(home.path(), "sid", "coord", vec![person(5.0, "sim")], 0.0).unwrap(), "a resposta a um pedido anterior não fecha este");
-        assert!(claim_push(home.path(), "sid").unwrap().is_some());
-        assert!(claim_push(home.path(), "sid").unwrap().is_none(), "um aviso no celular por pedido");
-        assert_eq!(close_named(home.path(), "coord", 9.0).unwrap(), (false, vec![]), "aberto depois de a resposta sair, o pedido segue de pé");
-        assert_eq!(close_named(home.path(), "coord", 15.0).unwrap(), (true, vec!["sid".to_owned()]), "repetido depois da resposta, é outro pedido");
-        assert_eq!(claim_push(home.path(), "sid").unwrap().map(|ask| ask.at), Some(20.0), "e tem o aviso dele");
-        assert_eq!(close_named(home.path(), "coord", 21.0).unwrap(), (true, vec![]));
+        assert!(!close_named(home.path(), "coord", 9.0).unwrap(), "aberto depois de a resposta sair, o pedido segue de pé");
+        assert!(close_named(home.path(), "coord", 15.0).unwrap());
+        assert_eq!(ask().at, 20.0, "repetido depois da resposta, é outro pedido");
+        assert!(close_named(home.path(), "coord", 21.0).unwrap());
         assert_eq!(read(home.path()).unwrap(), Store::default());
     }
 
     #[test]
-    fn a_check_survives_a_restart_and_ends_with_a_declaration() {
+    fn a_dismissed_ask_leaves_the_list_until_the_session_asks_again() {
+        let home = tempfile::tempdir().unwrap();
+        let shown = || {
+            let mut rows = [serde_json::from_value::<SessionRow>(json!({"name": "coord", "provider": "claude", "state": "idle", "jsonl": "/t/abc.jsonl"})).unwrap()];
+            fill_rows(home.path(), &mut rows, &crate::diag::DiagClient::new());
+            rows[0].owner_ask.as_ref().map(|ask| (ask.at, rows[0].awaiting_reply))
+        };
+        let sid = crate::locate::session_key("/t/abc.jsonl");
+        open(home.path(), &sid, "coord", "Aprova?", vec![], 10.0).unwrap();
+        assert_eq!(shown(), Some((10.0, true)));
+        open(home.path(), &sid, "coord", "Aprova o PR?", vec![], 12.0).unwrap();
+        assert!(!dismiss_named(home.path(), "coord", 10.0, 13.0).unwrap(), "o X do pedido anterior não tira o que o dono não viu");
+        assert_eq!(shown(), Some((12.0, true)));
+        assert!(dismiss_named(home.path(), "coord", 12.0, 14.0).unwrap());
+        assert_eq!(shown(), None);
+        let kept = read(home.path()).unwrap().asks[&sid].clone();
+        assert!(covers_stop(&kept, 11.0), "a parada dispensada não é conferida, o que o traria de volta");
+        assert!(!covers_stop(&kept, 20.0), "a parada de um trabalho novo é");
+        open(home.path(), &sid, "coord", "E o tour?", vec![], 30.0).unwrap();
+        assert_eq!(shown(), Some((30.0, true)), "a sessão pediu outra coisa");
+    }
+
+    #[test]
+    fn a_check_survives_a_restart_and_a_declaration() {
         let home = tempfile::tempdir().unwrap();
         let check = Check { name: "coord".into(), reply: "Tudo fechado.".into(), at: 10.0, sent: false, notice: true };
         update(home.path(), |store| { store.checks.insert("sid".into(), check.clone()); true }).unwrap();
         assert_eq!(load(home.path()).unwrap().checks["sid"], check, "gravada, volta do disco");
         assert_eq!(take_check(home.path(), "sid", |check| check.sent).unwrap(), None, "ainda não enviada, a resposta não a encerra");
-        open(home.path(), "sid", "coord", "Aprova?", 20.0).unwrap();
-        assert!(read(home.path()).unwrap().checks.is_empty(), "declarada, não sobra Terminou para soltar");
+        open(home.path(), "sid", "coord", "Aprova?", vec![], 20.0).unwrap();
+        close(home.path(), "sid").unwrap();
+        assert_eq!(read(home.path()).unwrap().checks["sid"], check, "declarada, o Terminou segurado ainda sai na parada");
     }
 
     #[test]
@@ -898,7 +899,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let row = |state: &str| -> SessionRow { serde_json::from_value(json!({"name": "coord", "provider": "claude", "state": state, "jsonl": "/t/abc.jsonl", "last_reply": "boletim"})).unwrap() };
         let sid = sid_of(&row("idle")).unwrap();
-        open(home.path(), &sid, "coord", "Aprova as telas?", 10.0).unwrap();
+        open(home.path(), &sid, "coord", "Aprova as telas?", vec!["Aprovo".into()], 10.0).unwrap();
         let mut rows = [row("idle"), row("working")];
         fill_rows(home.path(), &mut rows, &crate::diag::DiagClient::new());
         assert_eq!((rows[0].awaiting_reply, rows[0].last_reply.as_deref(), rows[0].owner_ask.as_ref().map(|a| a.at)), (true, Some("Aprova as telas?"), Some(10.0)));

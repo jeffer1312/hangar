@@ -121,13 +121,9 @@ pub struct ContextUse {
     pub window: f64,
 }
 
-/// `at` identifica o pedido: o app avisa uma vez por ele.
+/// `at`: a hora em que o pedido abriu.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct OwnerAsk { pub reason: String, pub at: f64 }
-
-/// `Ask`: pedido do `notify_owner`, pela hora em que abriu. `Letters`: opções em letras. `Question`: pergunta ou permissão.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Wait { Ask(f64), Letters, Question }
+pub struct OwnerAsk { pub reason: String, pub at: f64, #[serde(default)] pub replies: Vec<String> }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct SessionInfo {
@@ -338,12 +334,8 @@ impl SessionInfo {
     /// O estado como a pessoa o vê: a parada com opções em letras aparece como "Esperando você". Só para aviso visual;
     /// o que decide se a sessão está ocupada lê `state`.
     pub fn shown_state(&self) -> &str { if self.replied_with_options() { "awaiting_input" } else { &self.state } }
-    /// O que espera a pessoa agora. A pergunta de filha ligada é do pai dela.
-    pub fn wait(&self) -> Option<Wait> {
-        if let Some(ask) = &self.owner_ask { return Some(Wait::Ask(ask.at)); }
-        if self.replied_with_options() { return Some(Wait::Letters); }
-        (self.waits_for_user() && self.linked_by.is_none()).then_some(Wait::Question)
-    }
+    /// As letras são da resposta final, e não do pedido aberto, que acende a mesma marca.
+    pub fn replied_with_letters(&self) -> bool { self.replied_with_options() && self.owner_ask.is_none() }
     /// Esperando a pessoa: pergunta aberta, perguntas pendentes ou opções em letras na resposta final.
     pub fn waits_for_user(&self) -> bool { self.shown_state() == "awaiting_input" || self.pending_questions > 0 }
     pub fn peers(&self) -> &[String] { self.pair_peers.as_deref().unwrap_or_default() }

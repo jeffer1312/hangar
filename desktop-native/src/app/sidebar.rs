@@ -138,7 +138,7 @@ struct MenuRead { target: Target, seq: u64, mute: Mute, branches: Option<Branche
 
 #[derive(Clone, Debug)]
 /// O renomear leva o número do pedido: resposta de um diálogo cancelado não fecha a tentativa seguinte na mesma sessão.
-pub(super) enum Write { Rename(String, u64), Mute(bool), Editor, Delete, Mode(bool), Reload, Account { path: String, label: String, engine_account: Option<String> }, Provider { label: String, request: hangar_api::session::ClaudeProviderSwitch }, DismissRename, AnotherRename, Hide, Show, Reopen { continue_turn: bool, lifecycle: Option<String> }, AutoContinue(bool), Dismiss(Option<String>), Description(String) }
+pub(super) enum Write { Rename(String, u64), Mute(bool), Editor, Delete, Mode(bool), Reload, Account { path: String, label: String, engine_account: Option<String> }, Provider { label: String, request: hangar_api::session::ClaudeProviderSwitch }, DismissRename, DismissAsk(f64), AnotherRename, Hide, Show, Reopen { continue_turn: bool, lifecycle: Option<String> }, AutoContinue(bool), Dismiss(Option<String>), Description(String) }
 
 /// Gravações de git e o remover vínculo: o resultado é a notificação da sessão, já em texto.
 enum GitWrite { Pull, Checkout(String), StashCheckout(String), Unlink }
@@ -1422,6 +1422,8 @@ impl Hangar {
                 Write::Rename(new, _) => api.act(name, &["rename"], Some(json!({"new": new})), false, 30).await,
                 // 204 sem corpo: o `act` tentaria ler JSON.
                 Write::DismissRename => api.server_send(reqwest::Method::DELETE, &["sessions", name.as_str(), "rename-suggestion"], None, 15).await,
+                Write::DismissAsk(at) => api.server_send_query(reqwest::Method::DELETE, &["sessions", name.as_str(), "notify-owner"],
+                    &[("at", at.to_string().as_str())], None, 15).await,
                 // O executor do ditado gera o nome; o prazo cobre a fila dele.
                 Write::AnotherRename => api.server_send_query(reqwest::Method::POST, &["sessions", name.as_str(), "rename-suggestion"],
                     &[("again", "1")], None, 120).await,
@@ -1969,7 +1971,8 @@ impl Hangar {
                     (Write::Hide | Write::Show, Ok(_)) => None,
                     (Write::Hide, Err(error)) => Some(Notification::error(tr("sidebar_hide_failed").replace("{n}", &Self::visibility_failure(&error)))),
                     (Write::Show, Err(error)) => Some(Notification::error(tr("sidebar_show_failed").replace("{n}", &Self::visibility_failure(&error)))),
-                    (Write::DismissRename, Ok(_)) => None,
+                    (Write::DismissRename | Write::DismissAsk(_), Ok(_)) => None,
+                    (Write::DismissAsk(_), Err(error)) => Some(Notification::error(tr_shared("owner_ask_dismiss_failed", &[("n", &Self::fetch_failure(&error))]))),
                     (Write::DismissRename, Err(error)) => {
                         self.rename_suggest.dismissed.retain(|(dismissed, _)| *dismissed != target);
                         Some(Notification::error(Self::fetch_failure(&error)))

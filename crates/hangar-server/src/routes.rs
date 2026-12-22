@@ -1307,7 +1307,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/alcance/pareamento", axum::routing::any(crate::machine_peers::handle))
         // Ocultar da lista: só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/sessions/{name}/hidden", axum::routing::put(crate::session_visibility::route).delete(crate::session_visibility::route))
-        .route("/api/sessions/{name}/notify-owner", axum::routing::post(crate::scheduled_tasks::watch::notify_owner_route))
+        .route("/api/sessions/{name}/notify-owner", axum::routing::post(crate::scheduled_tasks::watch::notify_owner_route).delete(crate::scheduled_tasks::watch::notify_owner_route))
         .route("/api/session-auto-hide", axum::routing::get(crate::session_visibility::auto::route).put(crate::session_visibility::auto::route))
         .route("/api/tags", axum::routing::get(crate::tags::handle).put(crate::tags::handle))
         .route("/api/notice-ignores", axum::routing::get(crate::notice_ignores::handle).put(crate::notice_ignores::handle))

@@ -45,6 +45,7 @@ import { AttachSheet } from '../ui/AttachSheet';
 import { AttachmentPreview } from '../ui/AttachmentPreview';
 import { ContextRefTray } from '../ui/ContextRefTray';
 import { CiteReplyModal } from './CiteReplyModal';
+import { OwnerAskBox, ownerAskOf } from './OwnerAskBox';
 import { useComposerSend } from './composerSend';
 import { ensureAiConsent, hasAiConsent, subscribeAiConsent } from '../features/aiConsent/aiConsent';
 import { composeWithContextRefs, refsForMessage, splitContextRefs } from '@hangar/core';
@@ -208,6 +209,10 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     return byServer?.find((x) => x.name === name)?.pair_peers ?? s.rows.find((x) => x.name === name)?.pair_peers ?? null;
   });
   const pairPeersKey = pairPeers?.join('\u0000') ?? '';
+  const ownerAsked = useSessions((s) => {
+    const ask = ownerAskOf(s, serverId, name);
+    return ask ? (ask.replies?.length ? 'replies' : 'text') : null;
+  });
   const isCodex = provider === 'codex';
   const isClaude = !provider || provider === 'claude';
   const isAgy = provider === 'antigravity';
@@ -765,6 +770,17 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     throw new Error(issue?.message ?? (current.phase === 'created'
       ? m.composer_falha_envio() : m.nova_conversa_envio_incerto()));
   }, [serverId, name, firstInputId, draft, chat, persistText, deliveryTiming, sendToPair, pairPeers]);
+
+  // Só a resposta pronta sai: o rascunho e os anexos do campo ficam onde estão.
+  const answerOwnerAsk = useCallback((reply: string) => {
+    if (sendingRef.current || isSubmitting(origin.serverId, origin.name)) return;
+    sendingRef.current = true;
+    setSending(true);
+    void sendText(reply, undefined, true)
+      .then(() => setError(''))
+      .catch((e: unknown) => setError(e instanceof Error ? e.message : m.composer_falha_envio()))
+      .finally(() => { sendingRef.current = false; setSending(false); });
+  }, [sendText, origin]);
 
   const handleSend = useCallback(async (voiceReady = false) => {
     if (voiceReady && (chat.use.getState().queueEdit || submissionBlocksSend || sendingRef.current || sending || uploading
@@ -1906,6 +1922,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       value={text}
       onChangeText={handleInputChangeText}
       placeholder={busyVoice ? m.composer_transcrevendo_audio()
+        : ownerAsked ? (ownerAsked === 'replies' ? m.owner_ask_or_write() : m.owner_ask_write())
         : provider ? m.composer_mensagem_para({ nome: providerName(provider as Provider) }) : m.composer_mensagem()}
       onKeyPress={handleKeyPress}
       selection={selection}
@@ -2096,7 +2113,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   return (
     <>
-    <ComposerBox focused={focado} footer={actions} field={field} below={below} recording={gravando}>
+    <ComposerBox focused={focado || !!ownerAsked} footer={actions} field={field} below={below} recording={gravando}>
+        <OwnerAskBox serverId={serverId} name={name} disabled={sending || uploading || editing || readBlocked || submissionBlocksSend} onReply={answerOwnerAsk} />
         {/* Faixa de cima da caixa: o que espera a vez no Hangar e as ações por mensagem. */}
         <QueuePanel panel={queueList} locals={queueLocals} route={flightRoute(serverId, name)}
           editingId={queueEdit?.entryId ?? null} busy={queueBusy}

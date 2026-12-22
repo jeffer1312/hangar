@@ -193,20 +193,14 @@ impl FinishSources for super::Watch {
     }
     fn settle_ask<'a>(&'a self, row: &'a SessionRow) -> BoxFuture<'a, bool> { Box::pin(crate::owner_ask::settle_ask(&self.st, row)) }
     fn holds_finish<'a>(&'a self, row: &'a SessionRow, started: f64, choice: bool) -> BoxFuture<'a, Hold> {
-        // Quem já disse que terminou não é perguntado de novo.
         let choice = choice || super::finish_suppressed(&row.name, started);
-        Box::pin(crate::owner_ask::holds_finish(&self.st, row, choice))
+        Box::pin(crate::owner_ask::holds_finish(&self.st, row, started, choice))
     }
     fn schedule_check<'a>(&'a self, row: &'a SessionRow, reply: String, notice: bool) -> BoxFuture<'a, bool> {
         Box::pin(crate::owner_ask::schedule_check(&self.st, row, reply, notice))
     }
     fn settle_check<'a>(&'a self, row: &'a SessionRow) -> BoxFuture<'a, bool> {
-        Box::pin(async move {
-            let settled = crate::owner_ask::settle_check(&self.st, row).await;
-            // A marca do `done` valia para esta parada: a tarefa seguinte tem o "Terminou" dela.
-            if settled { super::take_suppressed_finished(&row.name, f64::MAX); }
-            settled
-        })
+        Box::pin(crate::owner_ask::settle_check(&self.st, row))
     }
     fn take_carried<'a>(&'a self, row: &'a SessionRow) -> BoxFuture<'a, bool> { Box::pin(crate::owner_ask::take_carried(&self.st, row)) }
     fn take_coord_suppressed(&self, sid: &str) -> bool {

@@ -736,6 +736,12 @@ pub fn pill_button(id: impl Into<ElementId>, cx: &App) -> Button {
         .when(!ghost && !theme::legacy(), |el| el.border_1().border_color(theme::control_border()))
 }
 
+/// Ponto com halo da mesma cor: algo espera a pessoa.
+pub fn halo_dot(color: Hsla) -> Div {
+    div().flex_shrink_0().size(px(13.)).rounded_full().bg(color.opacity(0.18)).flex().items_center().justify_center()
+        .child(div().size(px(7.)).rounded_full().bg(color))
+}
+
 /// Tecla de atalho mostrada ao lado de uma ação.
 pub fn kbd(keys: impl Into<SharedString>) -> Div {
     div().flex_shrink_0().px(px(4.)).rounded(px(4.)).border_1().border_color(theme::border_strong())

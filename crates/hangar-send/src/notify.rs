@@ -1,11 +1,11 @@
-//! `--avisar` / `--notify`: revela esta sessão oculta na lista do dono e envia push, reserva da tool `notify_owner`.
+//! `--avisar` / `--notify`: o pedido desta sessão ao dono, ou a revelação da sessão oculta; reserva da tool `notify_owner`.
 use std::io::Write;
 
 use serde_json::{Value, json};
 
 use crate::{Ctx, identity, parse, path_segment, unreadable};
 
-const USAGE: &str = "uso: hangar-send --avisar [--kind needs_you|done|resolved] [\"<motivo>\"]  (avisa o dono; sem --kind, revela esta sessão oculta)";
+const USAGE: &str = "uso: hangar-send --avisar [--kind needs_you|done|resolved] [\"<motivo>\"]  (com --kind, marca a sessão e mostra o pedido ao dono; sem ele, revela esta sessão oculta e avisa o celular)";
 
 pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let (kind, args) = match args {
@@ -37,8 +37,7 @@ pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn 
     let Some(Value::Object(reply)) = parse(&raw) else {
         return unreadable(err, &route);
     };
-    // `pushed` diz que o servidor mandou enviar: mudo e horário de silêncio ainda podem segurar. Sem `kind`, ele não vem.
-    let done = if kind.is_none() { "dono avisado" } else if reply.get("pushed") == Some(&json!(true)) { "notificação pedida" } else { "registrado, sem notificação" };
+    let done = if kind.is_none() { "dono avisado" } else { "registrado" };
     let view = reply.get("owner_view").and_then(Value::as_str).map(|view| format!(" (owner_view: {view})")).unwrap_or_default();
     let _ = writeln!(out, "{done}: {session}{view}");
     0

@@ -34,7 +34,10 @@ const MAX_RUN_AGE_SECS: f64 = 12.0 * 3600.0;
 const APPEAR_GRACE_SECS: f64 = 45.0;
 const HISTORY_LIMIT: usize = 120;
 const MAX_HISTORY_BYTES: u64 = 8 * 1024 * 1024;
-const REASON_MAX_CHARS: usize = 240;
+/// O pedido aparece inteiro na conversa: cortado, ele perdia as últimas opções. O push tem o corte dele.
+const REASON_MAX_CHARS: usize = 1_500;
+const REPLIES_MAX: usize = 3;
+const REPLY_MAX_CHARS: usize = 60;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrackedRun {
@@ -555,13 +558,22 @@ struct NotifyOwnerBody {
     message: Option<String>,
     #[serde(default)]
     kind: Option<crate::owner_ask::Kind>,
+    #[serde(default)]
+    replies: Vec<String>,
+}
+
+/// `None` quando a sugestão não cabe num botão: cortada, ela diria outra coisa.
+fn clean_replies(raw: &[String]) -> Option<Vec<String>> {
+    let replies: Vec<String> = raw.iter().map(|reply| reply.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|reply| !reply.is_empty()).collect();
+    (replies.len() <= REPLIES_MAX && replies.iter().all(|reply| reply.chars().count() <= REPLY_MAX_CHARS)).then_some(replies)
 }
 
 fn refuse(status: StatusCode, code: &str, msg: &str) -> Response {
     json_response(status, detail_body(code, msg, json!({})))
 }
 
-/// `POST /api/sessions/{name}/notify-owner`: revela a sessão oculta na lista do dono e envia push.
+/// `POST /api/sessions/{name}/notify-owner`: revela a sessão oculta na lista do dono; com `kind`, abre ou fecha o pedido dela.
+/// `DELETE ?at=`: o dono tira da tela, sem responder, o pedido daquela hora.
 pub async fn notify_owner_route(
     State(st): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -577,6 +589,14 @@ pub async fn notify_owner_route(
         ),
         Ok((_, true)) => match session_name(req.uri().path()) {
             None => StatusCode::NOT_FOUND.into_response(),
+            Some(name) if *req.method() == axum::http::Method::DELETE => {
+                let asked = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).find(|(key, _)| key == "at").and_then(|(_, at)| at.parse::<f64>().ok());
+                match asked {
+                    None => refuse(StatusCode::UNPROCESSABLE_ENTITY, "erro_corpo_invalido", "informe em `at` o pedido a dispensar"),
+                    Some(at) if crate::owner_ask::dismiss(&st, &name, at).await => StatusCode::NO_CONTENT.into_response(),
+                    Some(_) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "owner_ask_store_failed", "o pedido não foi dispensado"),
+                }
+            }
             Some(name) => handle_notify_owner(&st, &name, req).await,
         },
     };
@@ -585,13 +605,13 @@ pub async fn notify_owner_route(
 }
 
 async fn handle_notify_owner(st: &Arc<AppState>, name: &str, req: Request) -> Response {
-    let bytes = match to_bytes(req.into_body(), 4 * 1024).await {
+    let bytes = match to_bytes(req.into_body(), 16 * 1024).await {
         Ok(bytes) => bytes,
         Err(_) => {
             return refuse(
                 StatusCode::BAD_REQUEST,
                 "erro_corpo_invalido",
-                "o motivo do aviso ultrapassa 4 KiB",
+                "o motivo do aviso ultrapassa 16 KiB",
             );
         }
     };
@@ -615,19 +635,23 @@ async fn handle_notify_owner(st: &Arc<AppState>, name: &str, req: Request) -> Re
         Err(e) => return refuse(StatusCode::SERVICE_UNAVAILABLE, e.code, e.detail),
     };
     let key = crate::dictation::rename_suggestion::key_of(st, name, row.lifecycle_id.as_deref()).await;
+    let scheduled = st.scheduled_tasks.tracker.snapshot().iter().any(|run| run.session_name == name || key.as_deref() == Some(run.session_key.as_str()));
     let reason = clean_reason(parsed.reason.as_deref().or(parsed.message.as_deref()));
-    // Com `kind`, o aviso é o do pedido (um por pedido) ou o de fim, e a sessão oculta só aparece na lista. O registro vem
-    // antes: recusado, a sessão segue oculta e acompanhada.
+    // Com `kind`, a sessão só fica marcada; avisa o celular apenas a tarefa agendada, que rodava oculta. O registro vem antes: recusado, a
+    // sessão segue oculta e acompanhada.
     if let Some(kind) = parsed.kind {
-        let pushed = match crate::owner_ask::declare(st, &row, kind, reason.clone()).await {
-            Ok(pushed) => pushed,
-            Err("owner_ask_without_reason") => return refuse(StatusCode::UNPROCESSABLE_ENTITY, "owner_ask_without_reason", "informe em `reason` o pedido ou o resultado numa frase"),
-            Err(code) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, code, "o aviso ao dono não foi registrado"),
+        let Some(replies) = clean_replies(&parsed.replies) else {
+            return refuse(StatusCode::UNPROCESSABLE_ENTITY, "owner_ask_replies_invalid", &format!("`replies` aceita até {REPLIES_MAX} respostas de até {REPLY_MAX_CHARS} caracteres"));
         };
-        if let Err(code) = reveal_session(st, name, key, None, false, "notify_owner").await {
+        match crate::owner_ask::declare(st, &row, kind, reason.clone(), replies).await {
+            Ok(()) => {}
+            Err("owner_ask_without_reason") => return refuse(StatusCode::UNPROCESSABLE_ENTITY, "owner_ask_without_reason", "informe em `reason` o pedido ou o resultado"),
+            Err(code) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, code, "o aviso ao dono não foi registrado"),
+        }
+        if let Err(code) = reveal_session(st, name, key, reason.clone(), scheduled && kind != crate::owner_ask::Kind::Resolved, "notify_owner").await {
             return refuse(StatusCode::INTERNAL_SERVER_ERROR, code, "o aviso foi registrado, mas não foi possível revelar a sessão");
         }
-        return json_response(StatusCode::OK, json!({"ok": true, "session": name, "pushed": pushed, "reason": reason,
+        return json_response(StatusCode::OK, json!({"ok": true, "session": name, "reason": reason,
             "owner_view": crate::presence::owner_view(name).as_str()}));
     }
     match reveal_session(st, name, key, reason.clone(), true, "notify_owner").await {
@@ -1480,5 +1504,13 @@ mod tests {
         let clipped = clean_reason(Some(&long)).unwrap();
         assert_eq!(clipped.chars().count(), REASON_MAX_CHARS);
         assert!(clipped.ends_with('…'));
+    }
+
+    #[test]
+    fn suggested_replies_fit_the_buttons_or_are_refused() {
+        let of = |replies: &[&str]| clean_replies(&replies.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>());
+        assert_eq!(of(&["  Pode  encerrar ", ""]), Some(vec!["Pode encerrar".to_owned()]));
+        assert_eq!(of(&["a", "b", "c", "d"]), None);
+        assert_eq!(of(&[&"a".repeat(REPLY_MAX_CHARS + 1)]), None);
     }
 }

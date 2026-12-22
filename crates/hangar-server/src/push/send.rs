@@ -37,7 +37,6 @@ pub fn msg(locale: &str, key: &str) -> &'static str {
                 "Terminou"
             }
         }
-        "concluiu" => if en { "All done" } else { "Concluiu tudo" },
         "caiu" => {
             if en {
                 "Died"
@@ -189,8 +188,6 @@ fn clip(text: &str) -> String {
 pub enum Notice {
     Awaiting(Option<String>),
     Finished(Option<String>),
-    /// A sessão declarou que não sobrou nada do pedido do dono (`notify_owner` com `kind: "done"`).
-    AllDone(String),
     Dead,
     Stalled,
     Limited(Option<String>),
@@ -214,7 +211,6 @@ impl Notice {
             Self::Awaiting(None) => msg(locale, "aguardando").to_owned(),
             Self::Finished(Some(r)) => format!("{}: {r}", msg(locale, "terminou")),
             Self::Finished(None) => msg(locale, "terminou").to_owned(),
-            Self::AllDone(result) => clip(&format!("{}: {result}", msg(locale, "concluiu"))),
             Self::Dead => msg(locale, "caiu").to_owned(),
             Self::Stalled => msg(locale, "travada").to_owned(),
             Self::Limited(Some(reset)) => format!(
@@ -549,17 +545,10 @@ impl Sender {
     }
 
     /// Todo aviso que não é "aguardando".
-    pub fn notify(self: &Arc<Self>, session: &str, notice: Notice) { self.single(session, notice, false); }
-
-    /// Aviso que a própria sessão pediu (`notify_owner` com `kind`): sai também com o dono no PC, porque ele pode estar em
-    /// outra conversa. Mudo, silêncio e convidado seguram como sempre.
-    pub fn owner_ask(self: &Arc<Self>, session: &str, notice: Notice) { self.single(session, notice, true); }
-
-    fn single(self: &Arc<Self>, session: &str, notice: Notice, even_at_pc: bool) {
+    pub fn notify(self: &Arc<Self>, session: &str, notice: Notice) {
         let (me, session) = (self.clone(), session.to_owned());
         tokio::spawn(async move {
-            let gate = me.gate(&session).await;
-            if (Gate { owner_at_pc: gate.owner_at_pc && !even_at_pc, ..gate }).suppressed() { return; }
+            if me.gate(&session).await.suppressed() { return; }
             me.broadcast(Outgoing::single(&session, notice)).await
         });
     }

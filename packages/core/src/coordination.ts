@@ -4,7 +4,7 @@ import { isMissingRoute } from './pluginUi';
 import type { Server } from './servers';
 import type { ChatEvent } from './types';
 import { isAgentSpeech } from './agentSpeech';
-import { parseCanal } from './format';
+import { parseCanal, parsePeerMessage } from './format';
 
 export const CHILD_CHANNEL = 'filha';
 export const CHILD_DIRECT_CHANNEL = 'filha-recado';
@@ -159,7 +159,7 @@ export function isHiddenCoordinationEvent(
   knownChildren?: ReadonlySet<string>,
 ): boolean {
   if (ev.kind === 'user_msg' && typeof ev.text === 'string') {
-    return parseChildPeerMessage(ev.text, knownChildren) !== null;
+    return isStopCheck(ev.text) || parseChildPeerMessage(ev.text, knownChildren) !== null;
   }
   if (isAgentSpeech(ev) && typeof ev.text === 'string') {
     return isCoordOnlyReply(ev.text);
@@ -167,9 +167,16 @@ export function isHiddenCoordinationEvent(
   return false;
 }
 
-/** `[coord-interno]` fica oculto mesmo sem a Nova coordenação: a conferência automática do servidor também o usa. */
-export function isHiddenInternalReply(ev: Pick<ChatEvent, 'kind' | 'text' | 'progress_update'>): boolean {
-  return isAgentSpeech(ev) && typeof ev.text === 'string' && isInternalCoordReply(ev.text);
+/** Conferência automática da parada: o servidor a manda à sessão, e o dono não tem o que fazer com ela. */
+function isStopCheck(text: string): boolean {
+  const peer = parsePeerMessage(text.trimStart());
+  return peer?.scope === 'panel' && peer.from === 'parada';
+}
+
+/** A conferência automática e a resposta `[coord-interno]` ficam ocultas mesmo sem a Nova coordenação. */
+export function isHiddenInternalMessage(ev: Pick<ChatEvent, 'kind' | 'text' | 'progress_update'>): boolean {
+  if (typeof ev.text !== 'string') return false;
+  return ev.kind === 'user_msg' ? isStopCheck(ev.text) : isAgentSpeech(ev) && isInternalCoordReply(ev.text);
 }
 
 /** Filhas ligadas locais e remotas (`<servidor>::<pai>`) na lista de sessões agregadas. */
