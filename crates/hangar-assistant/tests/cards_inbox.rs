@@ -41,16 +41,16 @@ fn seen_mark_clears_unseen_count_while_keeping_open_cards() {
     store.add_message(MessageKind::Assistant, "c1", None, Some(action_new_session("s1")), t0).unwrap();
     store.add_message(MessageKind::Assistant, "c2", None, Some(task_card("Tarefa A")), t0 + Duration::seconds(5)).unwrap();
     assert_eq!(store.open_card_count().unwrap(), 2);
-    assert_eq!(store.unseen_open_card_count().unwrap(), 2);
+    assert_eq!(store.unseen_count().unwrap(), 2);
 
-    store.mark_cards_seen(None).unwrap();
+    store.mark_seen(None).unwrap();
     assert_eq!(store.open_card_count().unwrap(), 2);
-    assert_eq!(store.unseen_open_card_count().unwrap(), 0);
+    assert_eq!(store.unseen_count().unwrap(), 0);
 
     // Novo cartão depois da abertura volta a contar só ele.
     store.add_message(MessageKind::Assistant, "c3", None, Some(task_card("Tarefa B")), t0 + Duration::seconds(10)).unwrap();
     assert_eq!(store.open_card_count().unwrap(), 3);
-    assert_eq!(store.unseen_open_card_count().unwrap(), 1);
+    assert_eq!(store.unseen_count().unwrap(), 1);
 }
 
 #[test]

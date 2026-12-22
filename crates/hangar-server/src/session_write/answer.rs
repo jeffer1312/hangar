@@ -65,6 +65,7 @@ pub async fn answer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     if matches!(ctx.target.handle, EntryHandle::OtherTerminal { .. }) && st.term.is_active(&ctx.name) {
         return respond(&ctx, panel_open_refusal());
     }
+    let sent_at = crate::state::monitor::wall_now();
     let result = match &ctx.target.handle {
         EntryHandle::Terminal { handle, .. } => terminal(&ctx, &body, &expected, handle).await,
         headless => {
@@ -82,6 +83,7 @@ pub async fn answer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
             result
         }
     };
+    if ctx.owner && result.0.is_success() { crate::owner_ask::answered(&st, &ctx.name, sent_at).await; }
     respond(&ctx, result)
 }
 
@@ -93,6 +95,7 @@ pub(crate) async fn answer_as_owner(st: &Arc<AppState>, name: &str, body: &Value
         .body(axum::body::Body::from(body.to_string()));
     let Ok(mut req) = built else { return (StatusCode::INTERNAL_SERVER_ERROR, detail_body("answer_request_invalid", "pedido interno inválido", serde_json::json!({}))) };
     req.extensions_mut().insert(crate::telemetry_hooks::NoTelemetry);
+    req.extensions_mut().insert(super::NotThePerson);
     let response = answer(State(st.clone()), ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 0))), req).await;
     let status = response.status();
     let value = match axum::body::to_bytes(response.into_body(), 1 << 20).await {

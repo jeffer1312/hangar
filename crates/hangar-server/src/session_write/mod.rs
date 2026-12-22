@@ -51,11 +51,17 @@ const INVALID_BODY_MSG: &str = "Pedido em formato inválido para esta rota; nada
 const UNHEALTHY_MSG: &str = "A sessão está com problema no Rust; tente de novo em instantes.";
 
 /// O que a rota precisa para escrever: o passe mantém a porta aberta até o fim da escrita.
+/// Marca do pedido interno em que outra sessão responde com o acesso do dono: não é a pessoa.
+#[derive(Clone)]
+pub(crate) struct NotThePerson;
+
 pub(crate) struct Ctx {
     pub(crate) st: Arc<AppState>,
     pub(crate) name: String,
     pub(crate) target: WriteTarget,
     message: message_source::MessageContext,
+    /// Quem escreve é a pessoa: nem convidado, nem a sessão-mãe respondendo por dentro do servidor (`answer_as_owner`).
+    pub(crate) owner: bool,
     // Só segura a porta: o `Drop` a solta quando a escrita termina.
     pub(crate) _pass: IngressPass,
     parts: Parts,
@@ -91,6 +97,8 @@ pub(crate) async fn admit(st: &Arc<AppState>, peer: SocketAddr, req: Request, ro
             message_source::MessageContext::request(st, &req, matches!(who, Some(Caller::Owner))),
         _ => Default::default(),
     };
+    let owner = matches!(who, Some(Caller::Owner)) && !crate::telemetry_routes::guest(&req)
+        && req.extensions().get::<NotThePerson>().is_none();
     if matches!(route, WriteRoute::Input | WriteRoute::Interrupt)
         && let Some(response) = orchestration_guard(st, &name, req.headers()).await {
         return Err(response);
@@ -116,7 +124,7 @@ pub(crate) async fn admit(st: &Arc<AppState>, peer: SocketAddr, req: Request, ro
     if !other && let Some(response)=control::asleep_queue(&runtime,&name,route,st.write_gate_wait,&parts,&bytes).await {return Err(response);}
     match route_write(&runtime, &name, route, st.write_gate_wait).await {
         Write::Rust(_, _) if !shaped => Err(invalid_body(&parts.headers)),
-        Write::Rust(pass_in, target) => Ok((Ctx { st: st.clone(), name, target, message, _pass: pass_in, parts }, bytes)),
+        Write::Rust(pass_in, target) => Ok((Ctx { st: st.clone(), name, target, message, owner, _pass: pass_in, parts }, bytes)),
         Write::Unowned if route == WriteRoute::Input => Err(message.scope(input::unowned_response(st, &name, peer, &parts.headers, &bytes)).await),
         // O Python não tem a rota de parar: sem agente do Rust no nome, a recusa é a mesma do Codex.
         Write::Unowned if route == WriteRoute::StopTask => Err(control::stop_unowned(&parts.headers)),
