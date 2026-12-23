@@ -909,7 +909,7 @@ async fn browser_verbs_go_to_the_desktop_app() {
     let layout = mcp.call("browser", json!({"verbo": "layout", "args": [1366, 768]})).await;
     assert_eq!((first_text(&layout), layout.get("structuredContent")), ("layout: 1366x768".to_owned(), None));
     // O prazo da chamada vai junto: o app desiste do verbo que passou dele na fila.
-    assert_eq!(seen.lock().unwrap()[0], json!({"chave": "casa::beta", "verbo": "layout", "args": ["1366", "768"], "deadline_ms": 45000}));
+    assert_eq!(seen.lock().unwrap()[0], json!({"chave": "casa::beta", "verbo": "layout", "args": ["1366", "768"], "deadline_ms": 45000, "changes": true}));
     assert!(!failed(&mcp.call("browser", json!({"verbo": "shot", "aba": 2})).await));
     let shot = seen.lock().unwrap()[1].clone();
     assert_eq!(shot["aba"], 2);
@@ -945,7 +945,11 @@ async fn shot_comes_back_as_an_image() {
 #[tokio::test(flavor = "multi_thread")]
 async fn browser_open_records_the_request_in_rust_and_waits_for_the_page() {
     let s = scene().await;
-    let seen = desktop(&s.home, |verb| if verb == "url" { "ok: \"http://x/\"".into() } else { "ativo".into() }).await;
+    let seen = desktop(&s.home, |verb| match verb {
+        "url" => "ok: \"http://x/\"".into(),
+        "wait" => "ok: wait --ready http://x/".into(),
+        _ => "ativo".into(),
+    }).await;
     // Fixo e depois de qualquer pedido: a página carregou depois dele.
     let later: u64 = 4_102_444_800_000;
     write_json(&s.home.join(".hangar/nav/casa-beta.json"), json!({"chave": "casa::beta", "url": "http://x/", "ts": later}));
@@ -958,14 +962,40 @@ async fn browser_open_records_the_request_in_rust_and_waits_for_the_page() {
         .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
         .is_some_and(|v| v["beta"]["url"] == "http://x")).await;
     let verbs: Vec<_> = seen.lock().unwrap().iter().map(|b| b["verbo"].clone()).collect();
-    assert_eq!(verbs, [json!("estado"), json!("url")]);
+    assert_eq!(verbs, [json!("estado"), json!("url"), json!("wait")]);
+}
+
+/// A página que não assentou no prazo abre assim mesmo, e a tool diz; o clique pede ao app o que mudou.
+#[tokio::test(flavor = "multi_thread")]
+async fn browser_open_tells_the_page_still_loading_and_a_click_asks_for_the_changes() {
+    let s = scene().await;
+    let seen = desktop(&s.home, |verb| match verb {
+        "url" => "ok: \"http://x/\"".into(),
+        "wait" => "ok: wait --ready http://x/entrar (a página ainda carregava)".into(),
+        "click" => "ok: click @e1\nmudou:\n+ alert \"Erro\"".into(),
+        _ => "ativo".into(),
+    }).await;
+    write_json(&s.home.join(".hangar/nav/casa-beta.json"), json!({"chave": "casa::beta", "url": "http://x/", "ts": 4_102_444_800_000u64}));
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
+    let opened = mcp.call("browser_open", json!({"url": "http://x"})).await;
+    assert_eq!(opened["structuredContent"]["url"], "http://x/entrar", "o endereço é o de depois da espera: {opened}");
+    assert_eq!(opened["structuredContent"]["avisos"], json!(["a página ainda carregava"]), "{opened}");
+    let clicked = mcp.call("browser", json!({"verbo": "click", "args": ["@e1"]})).await;
+    assert!(!failed(&clicked) && first_text(&clicked).contains("+ alert"), "{clicked}");
+    let asked = seen.lock().unwrap().iter().find(|b| b["verbo"] == "click").cloned().unwrap();
+    assert_eq!(asked["changes"], true);
 }
 
 /// O arquivo do mockup abre como página da sessão, sem servidor local; `goto` sem navegador aberto também abre.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_html_file_opens_and_goto_opens_a_closed_browser() {
     let s = scene().await;
-    let seen = desktop(&s.home, |verb| if verb == "url" { "ok: \"http://x/\"".into() } else { "ativo".into() }).await;
+    // App de antes do `wait --ready`: recusa o alvo, e o `open` vale como valia.
+    let seen = desktop(&s.home, |verb| match verb {
+        "url" => "ok: \"http://x/\"".into(),
+        "wait" => "erro: wait: alvo invalido: --ready (use @eN, --url texto, --text texto, --idle ou ms; teto com --timeout ms)".into(),
+        _ => "ativo".into(),
+    }).await;
     let (sidecar, pending) = (s.home.join(".hangar/nav/casa-s0.json"), s.home.join(".hangar/nav/_pendentes.json"));
     // O app: cria o navegador quando o pedido com `part` no endereço chega.
     let app_opens = |part: &'static str| { let (file, pending) = (sidecar.clone(), pending.clone()); tokio::spawn(async move {
@@ -978,7 +1008,7 @@ async fn an_html_file_opens_and_goto_opens_a_closed_browser() {
     std::fs::write(&mock, "<p>tela</p>").unwrap();
     let app = app_opens("/api/sessions/s0/pages/");
     let opened = mcp.call("browser_open", json!({"url": mock})).await;
-    assert!(!failed(&opened), "{opened}");
+    assert!(!failed(&opened) && opened["structuredContent"].get("avisos").is_none(), "{opened}");
     app.await.unwrap();
     let missing = mcp.call("browser_open", json!({"url": s.home.join("falta.html")})).await;
     assert!(failed(&missing), "{missing}");
@@ -2073,6 +2103,52 @@ async fn placement_suggest_chooses_without_opening() {
     assert_eq!(bad.status(), 422);
     let anonymous = client().post(&url).json(&json!({"cwd": "/tmp"})).send().await.unwrap();
     assert!(matches!(anonymous.status().as_u16(), 401 | 403), "só o dono: {}", anonymous.status());
+}
+
+/// `account_order` acha as contas pelo nome, grava a ordem do agente e avisa da que está desligada da troca automática;
+/// lista vazia volta ao automático, e nome desconhecido não grava nada.
+#[tokio::test(flavor = "multi_thread")]
+async fn account_order_saves_the_named_accounts_and_clears_with_an_empty_list() {
+    use axum::routing::{get, put};
+    use hangar_server::groups::peers::{PeerBook, PeerClient};
+    let answer = |body: Value| hangar_core::http::json_response(axum::http::StatusCode::OK, body);
+    let saved: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let sink = saved.clone();
+    let app = axum::Router::new()
+        .route("/api/credenciais", get(move || async move { answer(json!([
+            {"id": "claude:/h/.claude", "nome": "Pessoal", "nome_natural": "padrão", "ativa": true},
+            {"id": "claude:/h/.claude-b", "nome": "Trabalho", "nome_natural": "b", "ativa": false},
+            {"id": "codex:/h/.codex", "nome": "Trabalho", "codex_account": "default", "ativa": true}])) }))
+        .route("/api/limit-switch/config", get(move || async move { answer(json!({"disabled_accounts": ["claude:/h/.claude-b"]})) }))
+        .route("/api/accounts/order", put(move |raw: String| {
+            let sink = sink.clone();
+            async move {
+                sink.lock().unwrap().push(serde_json::from_str(&raw).unwrap());
+                answer(json!({}))
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("peers.json");
+    write_json(&file, json!({"lab": {"base_url": format!("http://{addr}"), "token": "tok-lab"}}));
+    let s = scene_tuned(false, Some(PeerClient::new(PeerBook::new(Some(file)))), false, "", Share::Absent, isolated_accounts).await;
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
+
+    let placed = mcp.call("account_order", json!({"provider": "claude", "accounts": ["trabalho", "default"], "machine": "lab"})).await;
+    assert!(!failed(&placed), "{placed}");
+    let content = &placed["structuredContent"];
+    assert_eq!((&content["order"], &content["switched_off"]), (&json!(["Trabalho", "Pessoal"]), &json!(["Trabalho"])));
+
+    let unknown = mcp.call("account_order", json!({"provider": "claude", "accounts": ["outra"], "machine": "lab"})).await;
+    assert!(failed(&unknown), "{unknown}");
+    let cleared = mcp.call("account_order", json!({"provider": "codex", "accounts": [], "machine": "lab"})).await;
+    assert_eq!(cleared["structuredContent"]["automatic"], true, "{cleared}");
+    assert_eq!(*saved.lock().unwrap(), [
+        json!({"provider": "claude", "accounts": ["claude:/h/.claude-b", "claude:/h/.claude"]}),
+        json!({"provider": "codex", "accounts": []})]);
+    server.abort();
 }
 
 /// Frota no MCP (#812): `machines` lista peers + repos + perfil, `sessions` agrega todas as máquinas

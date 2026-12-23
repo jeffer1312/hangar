@@ -1260,6 +1260,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/placement/config", axum::routing::get(crate::placement::routes::config).put(crate::placement::routes::config))
         // Configuração da troca automática por limite: só o dono, nunca na porta 8766.
         .route("/api/limit-switch/config", axum::routing::get(crate::session_write::limit_switch_routes::config).put(crate::session_write::limit_switch_routes::config))
+        // Ordem das contas de cada agente: só o dono, nunca na porta 8766.
+        .route("/api/accounts/order", axum::routing::get(crate::accounts::order_routes::order).put(crate::accounts::order_routes::order))
         .route("/api/placement/facts", get(crate::placement::facts::facts))
         .route("/api/placement/suggest", axum::routing::post(crate::placement::suggest::suggest))
         .route("/api/placement/clone", axum::routing::post(crate::placement::clone::clone))

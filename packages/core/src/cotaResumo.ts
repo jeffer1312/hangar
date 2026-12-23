@@ -68,13 +68,15 @@ type CotaUso = {
   limit_switch_off?: boolean;
   /** O plano da credencial Claude (`pro`, `max`). */
   plano?: string | null;
+  /** Lugar na ordem das contas escolhida pelo dono (1 = primeira). */
+  pin?: number | null;
 };
-type Priority = [belowLimit: boolean, largePlan: boolean, value: number];
+type Priority = [belowLimit: boolean, pin: number, largePlan: boolean, value: number];
 const WEEK_H = 168;
 
 /** A ordem do servidor (`hangar_quota_priority`): abaixo de COTA_LIMITE vale a folga dos 7 dias por hora até
  *  o reset, porque a folga que vira logo se perde sem uso, e a Pro fica atrás de qualquer outra; a partir dele,
- *  depois de todas, só a folga. null sem janela geral. */
+ *  depois de todas, só a folga. A ordem do dono vence só abaixo dele. null sem janela geral. */
 function generalWindows(c: CotaUso, agora: number) {
   return c.janelas.filter((j) => !j.por_modelo && typeof j.pct === 'number' && isFinite(j.pct))
     .map((j) => ({ j, pct: typeof j.reset_ts === 'number' && j.reset_ts <= agora ? 0 : j.pct }));
@@ -91,16 +93,17 @@ function accountPriority(c: CotaUso, agora: number): Priority | null {
   const gerais = generalWindows(c, agora);
   if (!gerais.length) return null;
   const uso = Math.max(...gerais.map((g) => g.pct));
-  if (uso >= COTA_LIMITE) return [false, true, 100 - uso];
+  if (uso >= COTA_LIMITE) return [false, Infinity, true, 100 - uso];
   const semana = gerais.find((g) => g.j.rotulo === '7d');
   const reset = semana?.j.reset_ts;
   const horas = typeof reset === 'number' && reset > agora ? Math.min(Math.max((reset - agora) / 3600, 1), WEEK_H) : WEEK_H;
-  return [true, c.plano !== 'pro', (100 - (semana ? semana.pct : uso)) / horas];
+  return [true, c.pin ?? Infinity, c.plano !== 'pro', (100 - (semana ? semana.pct : uso)) / horas];
 }
 
 function ranksBefore(a: Priority, b: Priority): boolean {
   if (a[0] !== b[0]) return a[0];
-  return a[1] !== b[1] ? a[1] : a[2] > b[2];
+  if (a[1] !== b[1]) return a[1] < b[1];
+  return a[2] !== b[2] ? a[2] : a[3] > b[3];
 }
 
 /** Maior janela, de qualquer tipo, como no servidor: a última leitura guardada de conta `expirada` conta;

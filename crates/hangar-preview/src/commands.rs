@@ -43,7 +43,7 @@ pub(crate) fn run(cx: &Cx<'_>, input: &mut dyn Read) -> Result<u8, Fail> {
             "batch" => batch(cx, input).await,
             "folha" => sheet(cx),
             _ if server_verb(verb) => app_verb(cx, verb).await,
-            _ => Err(Fail::new(format!("comando desconhecido: {verb} (vale open|list|snapshot|click|fill|type|press|hover|wait|goto|back|\
+            _ => Err(Fail::new(format!("comando desconhecido: {verb} (vale open|list|snapshot|form|query|click|fill|type|press|hover|wait|goto|back|\
                 reload|dialog|eval|tema|layout|console|network|text|url|shot|folha|tab|downloads|confere|objetivo|close|batch)"))),
         }
     })
@@ -165,7 +165,7 @@ async fn open(cx: &Cx<'_>) -> Result<u8, Fail> {
         // O app de quem usa a sessão só responde com o navegador pronto: a espera é a resposta do servidor.
         let Reply { text, code } = call_server(cx, &name, "open", std::slice::from_ref(url), cx.flags.tab()).await?;
         if code != 0 { return Err(Fail::new(without_token(text.strip_prefix("erro: ").unwrap_or(&text)))); }
-        let ready = parsed(text.strip_prefix("ok: ").unwrap_or(&text));
+        let ready = nav::Opened::of(&text).map_or(text, |opened| opened.to_string());
         cx.say(&format!("ok: navegador de \"{name}\" pronto em {} (no app desktop de quem usa a sessão, em outra máquina)", without_token(&ready)));
         return Ok(0);
     }
@@ -184,7 +184,7 @@ async fn open(cx: &Cx<'_>) -> Result<u8, Fail> {
     match nav::wait_ready(&cx.http, &cx.inv.home, &name, since, before.as_deref(), url).await {
         Ok(ready) => {
             cx.say(&format!("ok: navegador de \"{name}\" pronto em {} (o painel só aparece na tela do usuário quando ele abrir esta sessão)",
-                without_token(&ready)));
+                without_token(&ready.to_string())));
             Ok(0)
         }
         Err(nav::Unavailable(_, Some("desktop_app_closed" | "desktop_app_dead"))) => Err(app_gone(cx)),
@@ -292,9 +292,6 @@ fn jev(cx: &Cx<'_>) -> Result<u8, Fail> {
         Err(error) => Err(Fail::new(format!("o Node não rodou ({error}): objetivo e confere precisam do node no PATH"))),
     }
 }
-
-/// O texto depois de `ok: `, sem as aspas quando o app o manda como JSON.
-fn parsed(text: &str) -> String { serde_json::from_str::<Value>(text).map_or_else(|_| text.to_owned(), |value| js_str(&value)) }
 
 /// `!pid` do script: ausente, nulo, zero e texto vazio não valem.
 fn truthy_pid(value: &Value) -> bool {

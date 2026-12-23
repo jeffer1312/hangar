@@ -847,7 +847,7 @@
  },
  {
   "name": "browser",
-  "description": "Executa um verbo no navegador da sessão (abra antes com `browser_open`). Principais: `snapshot` (`[\"--refs\"]`), `text`, `url`, `console`, `network`, `click`/`hover`/`fill`/`type`/`press` (`@eN`, texto ou `css=`), `goto`/`back`/`reload`, `wait --text|--url|@eN|--idle`, `shot`, `upload`, `dialog`, `tab-list`/`tab-new`/`tab-switch`/`tab-close`, `downloads`, `login`, `close`. Guia completo de verbos, abas e segurança: `hangar_help(topic=\"browser\")`.",
+  "description": "Executa um verbo no navegador da sessão (abra com `browser_open`): `snapshot` (`[\"--refs\"]`), `form` (campos e erros), `query <css>` (linhas em JSON), `text`, `url`, `console`, `network`, `click`/`fill`/`type`/`press` (`@eN`, texto ou `css=`; já dizem o que mudou, sem novo `snapshot`), `hover`, `goto`/`back`/`reload`, `wait --text|--url|@eN|--idle|--ready`, `shot`, `upload`, `dialog`, `tab-list`/`tab-new`/`tab-switch`/`tab-close`, `downloads`, `login`, `close`. Guia: `hangar_help(\"browser\")`.",
   "inputSchema": {
    "properties": {
     "verbo": {
@@ -2319,6 +2319,48 @@
   "outputSchema": {
    "additionalProperties": true,
    "title": "accountsDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "account_order",
+  "description": "Define a ordem das contas de um agente (`provider`): as de `accounts` recebem primeiro toda sessão aberta sem conta escolhida e a troca por limite; as outras seguem a escolha automática. A lista substitui a ordem inteira: uma conta só = \"abre só nesta\"; vazia = volta ao automático. Conta a 95% ou mais cede a vez à próxima. O Antigravity com terminal abre sempre a conta padrão. Use só a pedido do dono; nomes na tool `accounts`.",
+  "inputSchema": {
+   "properties": {
+    "accounts": {
+     "items": {
+      "type": "string"
+     },
+     "title": "Accounts",
+     "type": "array"
+    },
+    "machine": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Machine"
+    },
+    "provider": {
+     "title": "Provider",
+     "type": "string"
+    }
+   },
+   "required": [
+    "provider",
+    "accounts"
+   ],
+   "title": "account_orderArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "account_orderDictOutput",
    "type": "object"
   }
  },

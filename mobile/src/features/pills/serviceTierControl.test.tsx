@@ -31,6 +31,7 @@ vi.mock('@hangar/core', async (original) => ({
   setModelEffort: api.modelWrite, setEngineModel: api.modelWrite, setCodexModel: api.modelWrite,
   setPermissionMode: api.modeWrite, setCodexMode: api.modeWrite,
 }));
+vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {} }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, set: () => {} }) }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));

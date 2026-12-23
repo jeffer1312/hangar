@@ -37,6 +37,11 @@ describe('texto das dicas do celular', () => {
     });
   });
 
+  it('a da ordem das contas aponta a conta e fala do toque longo', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'account-order', anchor: 'account-order', need: 'none', screen: 'settings' });
+    expect(tourText('account-order')).toEqual({ title: m.native_tour_tip_account_order_title(), body: m.mobile_tour_tip_account_order_body() });
+  });
+
   it('a das letras aponta a primeira linha de letras da conversa e fala do toque que responde', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'lettered-answers', anchor: 'lettered-answers', need: 'none', screen: 'chat' });
     expect(tourText('lettered-answers')).toEqual({
