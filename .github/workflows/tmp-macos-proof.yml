@@ -23,6 +23,9 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo test --locked -p hangar-session-ports -p hangar-port-stop
-      - run: cargo test --locked -p hangar-server --test surface port_stop
-      - run: "cargo test --locked -p hangar-server --lib accounts::"
-      - run: "cargo test --locked -p hangar-server --lib list::ports"
+      - if: always()
+        run: cargo test --locked -p hangar-server --test it_surface port_stop
+      - if: always()
+        run: "cargo test --locked -p hangar-server --lib accounts::"
+      - if: always()
+        run: "cargo test --locked -p hangar-server --lib list::ports"
