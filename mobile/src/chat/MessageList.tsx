@@ -462,9 +462,9 @@ export function MessageList({
   const work = useMemo<Work>(() => ({ label: stateEvent?.label, doing, since: desde, activity, thinking, writing: ferramentaEv }),
     [stateEvent?.label, doing, desde, activity, thinking, ferramentaEv]);
   // Uma linha só diz o que acontece: na Árvore, ela mora no trecho de trabalho do fim da conversa, e a do rodapé entra
-  // quando não há esse trecho. O que espera na fila fica depois do trabalho e não o encerra.
+  // quando não há esse trecho. O que espera na fila e a lista de tarefas aberta ficam depois do trabalho e não o encerram.
   const liveLine = working || !!thinking || !!ferramentaEv;
-  const tail = data.findLast((row) => !(row.type === 'event' && row.ev.id.startsWith('queued-')));
+  const tail = data.findLast((row) => row.type !== 'tasks' && !(row.type === 'event' && row.ev.id.startsWith('queued-')));
   const workHost = look === 'tree' && liveLine && tail?.type === 'fold' && !visiblePreview && !waitingPages.length
     && !pending.some((p) => p.solid && !p.queue) ? tail.id : null;
   const hosted = useMemo(() => (workHost ? { host: workHost, work } : null), [workHost, work]);
@@ -741,7 +741,7 @@ export function MessageList({
           {!workHost && (look === 'tree' ? liveLine : thinking || (working && !ferramentaEv)) ? <PauseOffScreen><WorkingLine label={work.label} doing={doing}
             since={desde} activity={activity} thinking={thinking}
             onPress={look === 'tree' && ferramentaEv ? () => abrirDetalhe(ferramentaEv) : undefined} /></PauseOffScreen> : null}
-          {subagents || projection.held.length || agentesRodando.length || agentSubagents.error ? <RunningAgents held={projection.held} running={agentesRodando}
+          {subagents || projection.held.length || agentesRodando.length ? <RunningAgents held={projection.held} running={agentesRodando}
             count={subagents?.count ?? agentesRodando.length} since={subagents?.since ?? null} working={working} /> : null}
           {/* Rótulo passageiro do servidor (some sozinho em segundos): não é mensagem da conversa. */}
           {!working && stateEvent?.turn_note ? <Text style={styles.turnNote}>{stateEvent.turn_note}</Text> : null}

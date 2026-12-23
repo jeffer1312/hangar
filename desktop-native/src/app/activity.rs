@@ -1652,8 +1652,9 @@ impl Hangar {
                 self.act.count = subs.len();
                 // Redesenha só quando muda quem falhou, o modelo de alguém ou o que o terminado deixou: a batida não refaz a conversa a
                 // cada chamada contada.
+                let ended = |s: &SubRun| s.state.as_deref().map_or(s.finished || s.failed || s.ended.is_some(), |state| state != "running");
                 let shown = |subs: &[SubRun]| subs.iter().map(|s| (s.agent_id.clone(), s.failed, s.model.clone(), s.state.clone(), s.finished, s.ended,
-                    (s.state.as_deref() != Some("running")).then(|| (s.calls, s.last_text.clone())))).collect::<Vec<_>>();
+                    ended(s).then(|| (s.calls, s.last_text.clone())))).collect::<Vec<_>>();
                 let changed = shown(&subs) != shown(&self.act.subs);
                 self.act.subs = subs;
                 self.act.view.update(cx, |view, cx| view.receive_snapshot(&key, &self.act.subs, cx));

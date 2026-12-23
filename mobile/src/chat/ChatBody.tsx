@@ -399,7 +399,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   }, [serverId, name, conversationLoaded, subagentsCount, localSubagentsSince, subagentsOwner]);
   useEffect(() => () => publishOpenSubagents({ serverId, name }, null, subagentsOwner), [serverId, name, subagentsOwner]);
   // A mesma lista enquanto nenhum subagente muda: evento comum não redesenha os grupos deles na conversa.
-  const agentRunsKey = JSON.stringify(activity.agents.map((agent) => [agent.id, agent.running, agent.waiting, agent.description, agent.agentId ?? agentIds.get(agent.id)]));
+  const agentRunsKey = JSON.stringify(activity.agents.map((agent) => [agent.id, agent.running, agent.waiting, agent.description, agent.subagentType, agent.model, agent.agentPath,
+    agent.agentId ?? agentIds.get(agent.id)]));
   const agentRuns = useMemo(() => activity.agents.map((agent) => ({ ...agent, agentId: agent.agentId ?? (provider === 'codex' ? undefined : agentIds.get(agent.id)) })),
     [agentRunsKey, provider]);
   // Com todos parados, uma leitura só traz os números finais dos grupos; até ela chegar, valem os da última.

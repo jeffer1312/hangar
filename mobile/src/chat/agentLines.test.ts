@@ -38,6 +38,15 @@ describe('fase', () => {
     expect(line({ run: background, results: [launched, result('task:s', { is_error: true, result: '\nlimite de uso\nlog' })] }))
       .toMatchObject({ phase: 'failed', ending: 'limite de uso' });
   });
+
+  it('no Codex, o resultado da chamada só confirma o lançamento: vale o fim da lista, e a recusa encerra', () => {
+    const spawn: ChatEvent = { id: 'e', kind: 'tool_use', tool_use_id: 'c', tool_name: 'spawn_agent', ts: 10 };
+    const codex = (launched: ChatEvent, found?: SubagentRun) => agentLine({ id: 'c', call: spawn, run: run({ running: false }), sub: found, running: false,
+      resultOf: (id) => (id === 'c' ? launched : undefined) });
+    expect(codex(result('c', { ts: 11 }))).toMatchObject({ phase: 'unsure', endedAt: null });
+    expect(codex(result('c', { ts: 11 }), sub({ state: 'finished', endedAt: '1970-01-01T00:01:23Z' }))).toMatchObject({ phase: 'done', endedAt: 83 });
+    expect(codex(result('c', { ts: 11, is_error: true, result: 'sem vaga' }))).toMatchObject({ phase: 'failed', endedAt: 11, ending: 'sem vaga' });
+  });
 });
 
 it('o tempo do grupo vai do primeiro começo ao último fim e some quando falta algum', () => {

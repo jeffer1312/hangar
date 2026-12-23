@@ -46,8 +46,9 @@ export interface Work {
 }
 
 /** "Editando app.rs 12s", e o raciocínio chegando embaixo. O tempo é o do terminal; sem ele, conta do começo do turno.
- *  Com `done` (o que o trecho já fez) a linha é o cabeçalho dele, e o toque abre os passos. */
-export function WorkingLine({ label, doing, since, activity = 'think', thinking = '', done, open = false, onPress }: Omit<Work, 'writing'> & {
+ *  Com `done` (o que o trecho já fez) a linha é o cabeçalho dele, e o toque abre os passos. `open` diz que o toque
+ *  expande; sem ele, leva a outro lugar. */
+export function WorkingLine({ label, doing, since, activity = 'think', thinking = '', done, open, onPress }: Omit<Work, 'writing'> & {
   done?: string[]; open?: boolean; onPress?: () => void;
 }) {
   const { theme } = useUnistyles();
@@ -61,22 +62,24 @@ export function WorkingLine({ label, doing, since, activity = 'think', thinking 
   const aria = [verbo, tempo, tokens, feito].filter(Boolean).join(', ');
   const linha = (
     <View style={styles.linha}>
-      <WorkingLabel text={verbo} activity={activity} />
+      {/* Só a ação é anunciada: o relógio muda a cada segundo. */}
+      <View style={styles.acao} accessibilityLiveRegion="polite" accessibilityLabel={verbo}><WorkingLabel text={verbo} activity={activity} /></View>
       {tempo ? <Text style={[styles.tempo, { color: theme.tokens.text.muted }]}>{tempo}</Text> : null}
       {tokens ? <Text style={[styles.detalhe, { color: theme.tokens.text.muted }]} numberOfLines={1}>{tokens}</Text> : null}
-      {onPress ? <DisclosureChevron open={open} size={14} color={theme.tokens.text.muted} /> : null}
+      {!onPress ? null : open === undefined ? <Icon name="ChevronRight" size={14} color={theme.tokens.text.muted} />
+        : <DisclosureChevron open={open} size={14} color={theme.tokens.text.muted} />}
     </View>
   );
   return (
     <View style={styles.trabalho}>
       {onPress ? (
         <Pressable onPress={onPress} style={({ pressed }) => [styles.toque, pressed && { backgroundColor: theme.tokens.bg.hover }]}
-          accessibilityRole="button" accessibilityLabel={aria} accessibilityState={{ expanded: open }}>
+          accessibilityRole="button" accessibilityLabel={aria} accessibilityState={open === undefined ? undefined : { expanded: open }}>
           {linha}
           {feito ? <Text style={[styles.feito, { color: theme.tokens.text.muted }]} numberOfLines={1}>{feito}</Text> : null}
         </Pressable>
       ) : (
-        <View accessibilityRole="text" accessibilityLiveRegion="polite" accessibilityLabel={aria}>{linha}</View>
+        <View accessibilityRole="text" accessibilityLabel={aria}>{linha}</View>
       )}
       {/* Só a cauda: o texto inteiro a cada pedaço é trabalho à toa. */}
       {thinking ? <Text style={[styles.cauda, { color: theme.tokens.text.muted }]} numberOfLines={4}>
@@ -88,6 +91,7 @@ export function WorkingLine({ label, doing, since, activity = 'think', thinking 
 
 const styles = StyleSheet.create((theme) => ({
   linha: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 32 },
+  acao: { flexShrink: 1, minWidth: 0 },
   verbo: { flexShrink: 1, fontSize: theme.base.text.xs },
   tempo: { flexShrink: 0, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] },
   // O encolhimento pesa pelo tamanho do texto: o peso alto faz os tokens cederem antes do verbo.

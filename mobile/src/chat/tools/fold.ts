@@ -106,6 +106,8 @@ export function updateFoldSummary(before: FoldSummary, uses: ChatEvent[], oldRes
   return out;
 }
 
+export const callsLabel = (n: number) => (n === 1 ? m.native_chip_calls_1() : m.native_chip_calls({ n }));
+
 export function summaryTitle(summary: FoldSummary): string {
   const n = summary.counts;
   const parts = [

@@ -1,13 +1,11 @@
 import {
-  agruparConversa, entraNoPensamento, isCodexAgentSpawn, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
+  agruparConversa, chavesUnicas, entraNoPensamento, isCodexAgentSpawn, foldTasks, groupVisualPairsByTurn, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
   isAgentSpeech, isHiddenInternalMessage, isHtmlRenderTool, isProgressUpdate, type ChatEvent, type PensamentoTools, type QueuePanel, type VisualPair,
 } from '@hangar/core';
 import { accumulateFoldSummary, appendFoldSummary, foldConversation, updateFoldSummary, type ConversationRow, type FoldSummary } from './tools/fold';
 
 /** Subagentes lançados juntos, depois que o último termina: uma linha só. */
 export type AgentsRow = { type: 'agents'; id: string; parts: ChatEvent[] };
-/** Chamada que espera fora da conversa: o lote dela ainda tem alguém rodando. */
-export interface HeldAgent { call: ChatEvent; group: string }
 export type MessageRow = (ConversationRow | AgentsRow) & {
   dayTs?: number;
   summary?: FoldSummary;
@@ -44,7 +42,6 @@ export interface ConversationProjection {
   tools: Map<string, ChatEvent[]>;
   toolRows: Map<ChatEvent, number>;
   eventRows: Map<string, number>;
-  starts: Map<string, number | null>;
   group: GroupState;
   lastDay: string;
   lastSent: number | null;
@@ -54,7 +51,8 @@ export interface ConversationProjection {
   lastAnchor: string | null;
   seenIds: Set<string>;
   duplicateIds: boolean;
-  held: HeldAgent[];
+  /** Chamadas que esperam fora da conversa: o lote delas ainda tem alguém rodando. */
+  held: ChatEvent[];
 }
 
 const isTask = (ev: ChatEvent) => ev.kind === 'tool_use' && (ev.tool_name === 'TaskCreate' || ev.tool_name === 'TaskUpdate' || ev.tool_name === 'TodoWrite');
@@ -109,13 +107,18 @@ function agentBatches(input: ProjectionInput) {
     /** O lote de dois ou mais em que a chamada entra. */
     batchOf: (ev: ChatEvent) => { const group = groupOf(ev); return group && size.get(group)! > 1 ? group : undefined; },
     /** O lote inteiro espera quem ainda roda, para o grupo não aparecer em dois lugares. */
-    heldBy: (ev: ChatEvent) => {
-      if (ev.kind !== 'tool_use') return undefined;
+    isHeld: (ev: ChatEvent) => {
+      if (ev.kind !== 'tool_use') return false;
       const group = groupOf(ev);
-      if (group) return running.has(group) ? group : undefined;
-      return input.running.has(ev.tool_use_id ?? '') ? ev.id : undefined;
+      return group ? running.has(group) : input.running.has(ev.tool_use_id ?? '');
     },
   };
+}
+/** Põe a chamada na linha do lote dela, que é a última ou nasce agora. */
+function pushToBatch(rows: MessageRow[], batch: string, ev: ChatEvent) {
+  const last = rows[rows.length - 1];
+  if (last?.type !== 'agents' || last.id !== `a-${batch}`) rows.push({ type: 'agents', id: `a-${batch}`, parts: [ev] });
+  else if (!last.parts.some((part) => part.tool_use_id === ev.tool_use_id)) last.parts.push(ev);
 }
 const emptyGroup = (): GroupState => ({ mode: null, count: 0, first: '' });
 
@@ -152,10 +155,10 @@ export function projectConversation(before: ConversationProjection | null, input
   const next: ConversationProjection = append ? {
     ...before, events: input.events, rows: before.rows.slice(), group: { ...before.group },
     results: new Map(before.results), tools: new Map(before.tools), toolRows: new Map(before.toolRows),
-    eventRows: new Map(before.eventRows), starts: new Map(before.starts), taskEvents: before.taskEvents.slice(), seenIds: new Set(before.seenIds),
+    eventRows: new Map(before.eventRows), taskEvents: before.taskEvents.slice(), seenIds: new Set(before.seenIds),
   } : {
     events: input.events, revision: input.eventsRevision, config, rows: [], data: [], results: new Map(),
-    tools: new Map(), toolRows: new Map(), eventRows: new Map(), starts: new Map(), group: emptyGroup(),
+    tools: new Map(), toolRows: new Map(), eventRows: new Map(), group: emptyGroup(),
     lastDay: '', lastSent: null, taskEvents: [], tasks: [], taskAnchor: null, lastAnchor: null, seenIds: new Set(), duplicateIds: false, held: [],
   };
   const batches = append ? null : agentBatches(input);
@@ -218,16 +221,14 @@ export function projectConversation(before: ConversationProjection | null, input
     if (kind === 'tool_use' && ev.tool_use_id) {
       const id = ev.tool_use_id;
       next.tools.set(id, [...(next.tools.get(id) ?? []), ev]);
-      if (!next.starts.has(id)) next.starts.set(id, ev.ts ? ev.ts * 1000 : null);
     }
     if (isTask(ev)) {
       next.taskEvents.push(ev);
       next.taskAnchor = next.lastAnchor;
       tasksChanged = true;
     } else next.lastAnchor = ev.id;
-    const heldBy = batches?.heldBy(ev);
-    if (heldBy) {
-      if (!next.held.some((held) => held.call.tool_use_id === ev.tool_use_id)) next.held.push({ call: ev, group: heldBy });
+    if (batches?.isHeld(ev)) {
+      if (!next.held.some((held) => held.tool_use_id === ev.tool_use_id)) next.held.push(ev);
       continue;
     }
     if (!visible(ev) || (input.tasksEnabled && isTask(ev))
@@ -235,7 +236,7 @@ export function projectConversation(before: ConversationProjection | null, input
       || inQueuePanel(ev, input)) continue;
     const batch = batches?.batchOf(ev);
     const g = next.group;
-    if ((kind === 'thinking' && !isProgressUpdate(ev)) || (g.mode === 'thought' && kind === 'tool_use'
+    if ((kind === 'thinking' && !isProgressUpdate(ev)) || (g.mode === 'thought' && kind === 'tool_use' && !batch
       && !isHtmlRenderTool(ev.tool_name) && entraNoPensamento(input.pref, ev.tool_name))) {
       const extend = g.mode === 'thought';
       addFold(ev, extend ? `p-${g.first}` : `p-${ev.id}`, 'pensamento', extend);
@@ -244,9 +245,7 @@ export function projectConversation(before: ConversationProjection | null, input
       g.count = 0;
     } else if (batch) {
       next.group = emptyGroup();
-      const last = rows[rows.length - 1];
-      if (last?.type !== 'agents' || last.id !== `a-${batch}`) rows.push({ type: 'agents', id: `a-${batch}`, parts: [ev] });
-      else if (!last.parts.some((part) => part.tool_use_id === ev.tool_use_id)) last.parts.push(ev);
+      pushToBatch(rows, batch, ev);
       remember(ev, rows.length - 1);
     } else if (kind === 'tool_use' && ev.tool_name !== 'Agent' && !isHtmlRenderTool(ev.tool_name)) {
       const extend = g.mode === 'run';
@@ -329,10 +328,23 @@ export function projectConversation(before: ConversationProjection | null, input
   if (normalizeKeys) {
     const days = new Map(rows.flatMap((r) => r.type === 'event' ? [[r.ev, r.dayTs] as const] : []));
     const visibleEvents = input.events.filter((ev) => visible(ev) && !(input.tasksEnabled && isTask(ev))
-      && !(ev.kind === 'tool_use' && (input.running.has(ev.tool_use_id ?? '') || next.held.some((held) => held.call.tool_use_id === ev.tool_use_id)))
+      && !(ev.kind === 'tool_use' && (input.running.has(ev.tool_use_id ?? '') || next.held.some((held) => held.tool_use_id === ev.tool_use_id)))
       && !inQueuePanel(ev, input));
-    const normalized = foldConversation(agruparConversa(visibleEvents, { entraNoPensamento: (name) => entraNoPensamento(input.pref, name), groupMin }), input.merge, pageOf);
-    rows.splice(0, rows.length, ...normalized.map((r) => ({ ...r,
+    const { batchOf } = batches ?? agentBatches(input);
+    const normalized: MessageRow[] = [];
+    let plain: ChatEvent[] = [];
+    const flush = () => {
+      normalized.push(...foldConversation(agruparConversa(plain, { entraNoPensamento: (name) => entraNoPensamento(input.pref, name), groupMin }), input.merge, pageOf));
+      plain = [];
+    };
+    for (const ev of visibleEvents) {
+      const batch = batchOf(ev);
+      if (batch) { flush(); pushToBatch(normalized, batch, ev); } else plain.push(ev);
+    }
+    flush();
+    // Cada trecho desempata só as chaves dele.
+    const keys = chavesUnicas(normalized.map((r) => r.id));
+    rows.splice(0, rows.length, ...normalized.map((r, i) => ({ ...r, id: keys[i],
       ...(r.type === 'event' && r.ev.orq && { dayTs: days.get(r.ev) }),
       ...(r.type === 'fold' && { summary: appendFoldSummary(undefined, r.parts, resultOf(next.results)), resultOf: resultOf(next.results) }),
     })));
@@ -353,7 +365,7 @@ export function projectConversation(before: ConversationProjection | null, input
       const previous = old.get(rows[i].id);
       if (previous && sameRow(rows[i], previous, next.results, before.results)) rows[i] = previous;
     }
-    if (before.held.length === next.held.length && before.held.every((held, i) => held.call === next.held[i].call && held.group === next.held[i].group)) next.held = before.held;
+    if (before.held.length === next.held.length && before.held.every((held, i) => held === next.held[i])) next.held = before.held;
   }
   next.data = rows;
   if (input.tasksEnabled && next.tasks.length) {

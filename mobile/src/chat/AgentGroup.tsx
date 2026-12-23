@@ -13,8 +13,8 @@ import { PauseOffScreen } from '../ui/onScreen';
 import { useLoop } from '../ui/useLoop';
 import { useNow } from '../ui/useNow';
 import { agentLine, groupFacts, lineSummary, openLine, type AgentLine } from './agentLines';
-import type { HeldAgent } from './conversationProjection';
 import { doneLabel, failedLabel, SubagentsButton } from './SubagentsButton';
+import { callsLabel } from './tools/fold';
 import { WorkingLabel } from './WorkingLabel';
 
 // Subagentes lançados juntos: um grupo só, em acordeão. A mesma linha serve ao fim da conversa, enquanto alguém roda, e
@@ -46,14 +46,14 @@ function useLines(calls: readonly Call[], running: ReadonlySet<string>): AgentLi
 /** Os que ainda rodam, no fim da conversa: a pílula é o único cabeçalho e a lista só abre no toque. Com a sessão parada,
  *  diz que seguem em segundo plano e corre uma linha na base, porque a sessão parece pronta. */
 export const RunningAgents = memo(function RunningAgents({ held, running, count, since, working }: {
-  held: readonly HeldAgent[]; running: readonly AgentRun[]; count: number; since: number | null; working: boolean;
+  held: readonly ChatEvent[]; running: readonly AgentRun[]; count: number; since: number | null; working: boolean;
 }) {
   const { theme } = useUnistyles();
   const { onOpen, error } = useContext(AgentRunsContext);
   const [open, setOpen] = useState(false);
   const calls = useMemo<Call[]>(() => {
-    const listed = new Set(held.map(({ call }) => call.tool_use_id));
-    return [...held.map(({ call }) => ({ id: call.tool_use_id!, call })), ...running.filter((run) => !listed.has(run.id)).map(({ id }) => ({ id }))];
+    const listed = new Set(held.map((call) => call.tool_use_id));
+    return [...held.map((call) => ({ id: call.tool_use_id!, call })), ...running.filter((run) => !listed.has(run.id)).map(({ id }) => ({ id }))];
   }, [held, running]);
   const lines = useLines(calls, useMemo(() => new Set(running.map((run) => run.id)), [running]));
   const { done, failed } = groupFacts(lines);
@@ -111,8 +111,6 @@ export const AgentGroup = memo(function AgentGroup({ parts, onExpand }: { parts:
     </View>
   );
 });
-
-const callsLabel = (n: number) => (n === 1 ? m.native_chip_calls_1() : m.native_chip_calls({ n }));
 
 function Appear({ children, style }: { children: ReactNode; style?: ComponentProps<typeof Animated.View>['style'] }) {
   const reduced = useReducedMotion();

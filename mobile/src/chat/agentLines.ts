@@ -1,9 +1,10 @@
 import {
-  agentReport, basename, familiaTool, firstSentence, rotuloDeComando, toolVerbo, type AgentRun, type ChatEvent, type FamiliaTool, type SubagentRun,
+  agentReport, basename, currentTool, familiaTool, firstSentence, isCodexAgentSpawn, rotuloDeComando, toolVerbo, type AgentRun, type ChatEvent, type SubagentRun,
 } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { agentModel } from '../features/activity/agentModel';
 import type { OrbActivity } from '../ui/orbFrame';
+import { workActivity } from './liveWork';
 
 export type AgentPhase = 'running' | 'waiting' | 'done' | 'failed' | 'unsure';
 
@@ -26,7 +27,6 @@ export interface AgentLine {
 }
 
 const STEPS = 3;
-const ACTIVITY: Record<FamiliaTool, OrbActivity> = { leu: 'search', buscou: 'search', editou: 'edit', criou: 'edit', rodou: 'run', outra: 'think' };
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
 const seconds = (iso: string | null | undefined): number | null => {
@@ -58,8 +58,10 @@ export function agentLine({ id, call, run, sub, running, resultOf }: {
   const text = (key: string) => (typeof input[key] === 'string' ? oneLine(input[key]) : '');
   const launch = resultOf(id);
   const agentId = sub?.agentId ?? run?.agentId;
-  // De fundo, o resultado da chamada só confirma o lançamento; o fim chega depois, como `task:<id>`.
-  const end = (agentId && resultOf(`task:${agentId}`)) || (launch?.bg_agent_id ? undefined : launch);
+  // De fundo e no Codex, o resultado da chamada só confirma o lançamento, e só a falha encerra: o fim chega depois, como
+  // `task:<id>` ou pela lista de subagentes.
+  const onlyLaunched = !!launch?.bg_agent_id || isCodexAgentSpawn(call?.tool_name ?? '');
+  const end = (agentId && resultOf(`task:${agentId}`)) || (onlyLaunched && !launch?.is_error ? undefined : launch);
   const refused = [launch, end].find((result) => result?.is_error);
   const failed = !!refused || sub?.state === 'failed' || !!sub?.failed;
   const phase: AgentPhase = running ? (run?.waiting ? 'waiting' : 'running')
@@ -80,7 +82,7 @@ export function agentLine({ id, call, run, sub, running, resultOf }: {
     calls: sub && !sub.ilegivel ? sub.toolCalls : null,
     steps: recent.slice(from).map((step, i) => ({ n: (sub?.toolCalls ?? 0) - recent.length + from + i, text: stepText(step.name, step.target) })),
     ending: phase === 'done' ? said || m.native_agent_done() : phase === 'failed' ? reason || said || m.formato_tool_falhou() : '',
-    activity: recent.length ? ACTIVITY[familiaTool(recent[recent.length - 1].name)] : 'think',
+    activity: recent.length ? workActivity(currentTool(recent[recent.length - 1].name, {}).family, false) : 'think',
     ...(agentId && { agentId }),
   };
 }

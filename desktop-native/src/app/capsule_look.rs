@@ -524,8 +524,8 @@ impl Hangar {
             return String::new();
         };
         let live = tools.last().is_some_and(|t| self.running(t.call));
-        let is_last_group = self.prefix_items().last()
-            .is_some_and(|item| matches!(item, Item::Group { id, .. } if id == row));
+        let is_last_group = self.live_group_at()
+            .is_some_and(|at| matches!(&self.prefix_items()[at], Item::Group { id, .. } if id == row));
         let absorbed_live = live && is_last_group && !self.chat.live_thinking.trim().is_empty();
         collect_reasoning_with_live(&self.chat.events, tools, absorbed_live.then_some(self.chat.live_thinking.as_str()))
     }
@@ -534,14 +534,14 @@ impl Hangar {
     /// mesmo lugar volta a ser o resumo.
     fn work_line_header(&self, row: &str, open: bool, done: &[String], cx: &mut Context<Self>) -> Button {
         let toggle_key = row.to_owned();
-        let action = doing_label(self.doing_tool().as_ref(), self.chat.state.label.as_deref()).unwrap_or_else(|| tr("working_line"));
+        let (line, action) = self.work_line(done);
         Button::new(SharedString::from(format!("work-line-{row}")))
             .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
                 .hover(theme::hover()).active(theme::hover()))
             .w_full().h_auto().px(px(4.)).py(px(0.)).rounded(px(8.)).toggled(open)
             .accessibility_label(done.iter().fold(action, |label, item| format!("{label} · {item}")))
             .child(div().w_full().flex().items_center().gap(px(10.))
-                .child(self.work_line(done).flex_1().min_w_0())
+                .child(line.flex_1().min_w_0())
                 .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted())))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx)))
     }
@@ -607,8 +607,8 @@ impl Hangar {
         let summary = summarize_capsule(&self.chat.events, parts, |call| self.agent_failed(call), |tool| self.memory_saved(tool));
         let open = capsule_is_open(self.expanded.contains(row));
         let live = parts.last().is_some_and(|t| self.running(t.call));
-        let is_last_group = self.prefix_items().last()
-            .is_some_and(|item| matches!(item, Item::Group { id, .. } if id == row));
+        let is_last_group = self.live_group_at()
+            .is_some_and(|at| matches!(&self.prefix_items()[at], Item::Group { id, .. } if id == row));
         let absorbed_live = live && is_last_group && !self.chat.live_thinking.trim().is_empty();
         // Só o pensamento gravado abre as abas (`has_both`): contar o ao vivo esconderia as ações sem aba para voltar.
         let filter = self.capsule_filters.get(row).copied()

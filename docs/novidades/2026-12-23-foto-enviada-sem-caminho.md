@@ -4,4 +4,4 @@ tipo: correcao
 onde: todos
 ---
 
-Ao mandar um print, por um momento a fila mostrava o endereço do arquivo e a foto continuava no campo de mensagem. Agora a fila mostra a miniatura com a legenda, e a foto sai do campo assim que a mensagem aparece.
+Ao mandar um print, por um momento a fila mostrava o endereço do arquivo. Agora ela mostra a miniatura com a legenda. No computador, a foto também sai do campo de mensagem assim que a mensagem aparece.

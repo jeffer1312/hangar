@@ -10,7 +10,7 @@ import { DesktopToolGroup } from './DesktopToolGroup';
 import { ThinkingBlock } from '../ThinkingBlock';
 import { WorkingLine, type Work } from '../LiveWork';
 import { PauseOffScreen } from '../../ui/onScreen';
-import { appendFoldSummary, doneSoFar, failedLabel, memoriesLabel, summaryTitle, type FoldSummary } from './fold';
+import { appendFoldSummary, callsLabel, doneSoFar, failedLabel, memoriesLabel, summaryTitle, type FoldSummary } from './fold';
 import type { Ferramentas } from '../../stores/aparencia';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -80,7 +80,7 @@ export const ToolGroup = memo(function ToolGroup({
   if (linhas.length === 1 && !work) return chips && linhas[0].kind === 'tool_use' ? tabela(linhas) : linha(linhas[0]);
 
   const titulo = summaryTitle(folded);
-  const chamadas = chips && calls ? ` · ${calls === 1 ? m.native_chip_calls_1() : m.native_chip_calls({ n: calls })}` : '';
+  const chamadas = chips && calls ? ` · ${callsLabel(calls)}` : '';
   const visiveis = aberto ? (tudo ? linhas : linhas.slice(0, TETO)) : [];
   const virar = () => {
     if (!aberto) onExpand?.();

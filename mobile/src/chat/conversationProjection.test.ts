@@ -56,7 +56,7 @@ describe('subagentes lançados juntos', () => {
     const events = [tool('t'), ...agents];
     const live = projectConversation(null, input(events, { merge, running: new Set(['a2']) }));
     expect(shape(live)).toEqual(['f-t']);
-    expect(live.held.map(({ call, group }) => [call.id, group])).toEqual([['a1', 'a1'], ['a2', 'a1']]);
+    expect(live.held.map((call) => call.id)).toEqual(['a1', 'a2']);
 
     const done = projectConversation(live, input([...events, result('a2')], { merge }));
     expect(shape(done)).toEqual(['f-t', ['a1', 'a2']]);
@@ -70,6 +70,15 @@ describe('subagentes lançados juntos', () => {
     const before = projectConversation(null, input(agents));
     expect(shape(projectConversation(before, input([...agents, tool('a3', 'Agent')])))).toEqual([['a1', 'a2', 'a3']]);
     expect(shape(projectConversation(before, input([...agents, message('m'), tool('a3', 'Agent')])))).toEqual([['a1', 'a2'], 'm', 'f-a3']);
+  });
+
+  it('o lote fica junto depois de um pensamento que absorve tudo e numa conversa com chave repetida', () => {
+    const thought: ChatEvent = { id: 'p', kind: 'thinking', text: 'reason' };
+    expect(shape(projectConversation(null, input([thought, ...agents], { pref: 'tudo' })))).toEqual(['f-p-p', ['a1', 'a2']]);
+    const repeated = [message('same'), ...agents, message('same')];
+    const state = projectConversation(null, input(repeated));
+    expect(shape(state)).toEqual(['same', ['a1', 'a2'], 'same#2']);
+    expect(shape(projectConversation(state, input([...repeated, message('same')])))).toEqual(['same', ['a1', 'a2'], 'same#2', 'same#3']);
   });
 
   it('sozinho, o subagente continua com a linha dele', () => {

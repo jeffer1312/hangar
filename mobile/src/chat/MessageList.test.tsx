@@ -850,6 +850,10 @@ it('uma linha só diz o que acontece: no trecho do fim enquanto trabalha, o resu
   draw(events, { pensamento: 'vendo o erro' });
   expect(lines().map((line) => line.textContent)).toEqual([`${action} | vendo o erro`]);
 
+  // A lista de tarefas aberta fica no fim e não tira a linha do trecho.
+  draw([...events, { id: 't1', kind: 'tool_use', tool_use_id: 't1', tool_name: 'TodoWrite', tool_input: { todos: [{ content: 'Passo', status: 'in_progress' }] } }]);
+  expect(inRow()).toEqual(['f-c1']);
+
   // A resposta chegando encerra o trecho: o resumo volta e a linha vai para depois dela.
   draw(events, { preview: 'Pronto' });
   expect(inRow()).toEqual([null]);

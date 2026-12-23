@@ -4,7 +4,6 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { agentIdentities, projectSubagentActivity, type Activity, type AgentRun, type ChatEvent, type CodexSubagents, type SubagentRun } from '@hangar/core';
 import { AgentGroup, AgentRunsContext, RunningAgents } from './AgentGroup';
-import type { HeldAgent } from './conversationProjection';
 import { useAgentSubagents } from '../features/activity/useAgentSubagents';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -64,12 +63,12 @@ async function show(node: 'running' | 'ended', runs: AgentRun[], results: ChatEv
   const el = document.createElement('div');
   const root = createRoot(el);
   roots.push(root);
-  const held: HeldAgent[] = runs.map(({ id }) => ({ call: call(id), group: 'e-1' }));
+  const held = runs.map(({ id }) => call(id));
   const live = runs.filter((item) => item.running);
   await act(async () => root.render(createElement(AgentRunsContext.Provider, { value: {
     runs, subs: [], error: '', onOpen, resultOf: (id) => results.find((ev) => ev.tool_use_id === id),
   } }, node === 'running' ? createElement(RunningAgents, { held, running: live, count: live.length, since: 10, working: false })
-    : createElement(AgentGroup, { parts: held.map((item) => item.call) }))));
+    : createElement(AgentGroup, { parts: held }))));
   return el;
 }
 
