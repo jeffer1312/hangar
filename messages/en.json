@@ -8469,6 +8469,7 @@
   "coord_panel_status_notices": "Notices from Hangar and plugins, which the agent also receives",
   "coord_panel_notice_plugin": "Plugin {name}",
   "coord_panel_notice_watch": "Watcher {name}",
+  "coord_panel_notice_subagent": "Subagent {name}",
   "coord_panel_resize": "Resize the panel",
   "coord_panel_status_closed_all": "Closed sessions",
   "coord_panel_status_ready_one": "1 child ready",

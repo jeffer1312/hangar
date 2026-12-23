@@ -690,6 +690,9 @@ pub(crate) fn attrs(raw: &str) -> HashMap<&str, &str> {
     PEER_ATTR.captures_iter(raw).map(|c| (c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str())).collect()
 }
 
+/// O `teammate_id` que o Claude Code dá à sessão que montou a equipe.
+const TEAM_LEAD: &str = "team-lead";
+
 /// `_teammate_textos` (transcript.py:106): (recados a mostrar, colegas que ficaram ociosos).
 fn teammate_texts(text: Option<&Value>) -> Option<(Vec<String>, Vec<(String, Option<f64>)>)> {
     let t = lstrip(text?.as_str()?);
@@ -713,7 +716,9 @@ fn teammate_texts(text: Option<&Value>) -> Option<(Vec<String>, Vec<(String, Opt
             }
         }
         if !body.is_empty() {
-            out.push(format!("[de: {name}] {body}"));
+            // Dentro do colega, o recado do líder é pedido, e não relato.
+            out.push(if name == TEAM_LEAD { format!("[de: {name}] {body}") }
+                else { format!("[de: {name}] [{}] {body}", hangar_delegation::coord_marker::SUBAGENT_CHANNEL) });
         }
     }
     Some((out, idle))
@@ -1627,6 +1632,9 @@ mod tests {
         let recado = user(" summary=\"x\">\nfecho a frente agora.\n");
         assert!(recado.iter().all(|e| e.kind == ChatKind::UserMsg));
         assert_eq!(recado.len(), 1);
+        assert_eq!(recado[0].text.as_deref(), Some("[de: frente-c] [subagente] fecho a frente agora."));
+        let from_lead = super::teammate_texts(Some(&json!("<teammate-message teammate_id=\"team-lead\">\nrevise\n</teammate-message>"))).unwrap().0;
+        assert_eq!(from_lead, ["[de: team-lead] revise"]);
     }
 
     #[test]
