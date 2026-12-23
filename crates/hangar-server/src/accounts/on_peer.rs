@@ -86,6 +86,7 @@ fn antigravity(rows: &[Value], account: &str, server: &str) -> Result<String, St
         }
     }
     let ids: Vec<&str> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
+    if ids.is_empty() { return Err(format!("'{server}' não tem conta do Antigravity")); }
     Err(format!("conta '{trimmed}' não existe no Antigravity em '{server}' — lá há: {}", ids.join(", ")))
 }
 

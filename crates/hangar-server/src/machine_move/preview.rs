@@ -98,7 +98,7 @@ fn measure(path: &Path) -> (u64, bool) {
     let (mut total, mut keep) = (0, false);
     while let Some((next, mut rebuilt)) = stack.pop() {
         // Pasta que não coube na conta: sem prova de que se refaz, ela aparece.
-        if left == 0 { keep |= !rebuilt; break; }
+        if left == 0 { keep |= !rebuilt || stack.iter().any(|(_, rebuilt)| !rebuilt); break; }
         left -= 1;
         let name = next.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
         rebuilt |= REBUILT.contains(&name.as_ref());
