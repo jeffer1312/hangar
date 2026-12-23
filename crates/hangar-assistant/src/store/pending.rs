@@ -646,6 +646,9 @@ fn watched(settings: &Settings, kind: PendingKind) -> bool {
 fn check_track(track: &Track) -> Result<(), Error> {
     let optional = |value: &Option<String>, max: usize| value.as_deref().is_none_or(|value| short(value, max));
     let quote_ok = track.quote.as_deref().is_none_or(|quote| !quote.trim().is_empty() && quote.len() <= TEXT_MAX && !quote.contains('\0'));
+    if track.ask.as_ref().is_some_and(|ask| ask.answers.iter().any(|answer| answer.trim_start().starts_with('/'))) {
+        return Err(Error::invalid("Resposta pronta não pode ser comando de barra: escreva o texto que o dono mandaria."));
+    }
     let ok = short(&track.key, 512)
         && short(&track.source, 128)
         && short(&track.title, 200)
@@ -667,7 +670,7 @@ fn ask_ok(ask: &PendingAsk) -> bool {
         && short(&ask.question, 200)
         && short(&ask.reply, 64)
         && ask.answers.len() <= PENDING_ANSWERS_MAX
-        && ask.answers.iter().all(|answer| !answer.trim().is_empty() && !answer.trim_start().starts_with('/') && answer.chars().count() <= PENDING_ANSWER_MAX && !answer.contains('\0'))
+        && ask.answers.iter().all(|answer| !answer.trim().is_empty() && answer.chars().count() <= PENDING_ANSWER_MAX && !answer.contains('\0'))
 }
 
 /// O cartão citado existe e é do tipo certo: resposta é cartão de ação, tarefa é cartão de tarefa.

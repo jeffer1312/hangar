@@ -318,12 +318,12 @@ impl Hangar {
         });
     }
 
-    /// O erro fica na linha; com a lista fora da tela, sai também num aviso, senão o dono acha que respondeu.
+    /// O erro fica na linha; com a lista ou a linha fora da tela, sai também num aviso, senão o dono acha que respondeu.
     fn inbox_failed(&mut self, pending: &str, text: String, cx: &mut Context<Self>) {
-        if !(self.assistant.open && self.assistant.cards_inbox.open)
-            && let Some(title) = self.assistant.inbox.items.ok().and_then(|list| list.iter().find(|p| p.id == pending)).map(|p| p.title.clone())
+        let title = self.assistant.inbox.items.ok().and_then(|list| list.iter().find(|p| p.id == pending)).map(|p| p.title.clone());
+        if (title.is_none() || !(self.assistant.open && self.assistant.cards_inbox.open))
             && let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
-            let notice = format!("{title}: {text}");
+            let notice = format!("{}: {text}", title.unwrap_or_else(|| tr_shared("assistant_inbox_title", &[])));
             cx.defer(move |cx| { let _ = cx.update_window(window, |_, window, cx| window.push_notification(Notification::error(notice), cx)); });
         }
         self.assistant.card_errors.insert(error_key(pending), text);
@@ -350,7 +350,10 @@ impl Hangar {
             self.assistant.card_errors.insert(error_key(&pending), tr_shared("assistant_inbox_err_long", &[("max", &PENDING_ANSWER_MAX.to_string())]));
             return cx.notify();
         }
-        let Some(reply) = self.shown_reply(&pending) else { return };
+        let Some(reply) = self.shown_reply(&pending) else {
+            self.assistant.card_errors.insert(error_key(&pending), tr_shared("assistant_inbox_err_moved", &[]));
+            return cx.notify();
+        };
         // A pergunta trocou enquanto ele escrevia: avisa, e o próximo clique responde à nova.
         if self.assistant.inbox.written_for.insert(pending.clone(), reply.clone()).is_some_and(|before| before != reply) {
             self.assistant.card_errors.insert(error_key(&pending), tr_shared("assistant_inbox_err_moved", &[]));
@@ -433,7 +436,7 @@ impl Hangar {
                 }
                 // Sem resposta, o merge pode ter saído: o estado relido diz.
                 Err(error) => {
-                    this.assistant.card_errors.insert(error_key(&pending), reviews::failure_text(&error));
+                    this.inbox_failed(&pending, reviews::failure_text(&error), cx);
                     this.assistant.inbox.prs.remove(&pending);
                     this.check_inbox_prs(cx);
                 }

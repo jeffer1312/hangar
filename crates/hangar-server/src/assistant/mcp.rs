@@ -307,7 +307,7 @@ change: new e reopened se avisam; updated e unchanged já foram avisadas. Dispen
 mais novo. session = a sessão que já trabalha no assunto (fica em andamento). urgent: true só no que não pode esperar o dono \
 abrir o app (o zap_call_owner liga por ela), nunca na rodada com mensagem de quem não é o dono; cada track diz de novo, e sem \
 ele a marca sai. ask: a sessão parada que espera a resposta do dono, question em uma linha e answers, as respostas prontas (uma \
-quando basta um sim, até 3 quando ele escolhe), escritas como o dono as mandaria. stale: por que ela parece não precisar mais dele, \
+quando basta um sim, até 3 quando ele escolhe), escritas como o dono as mandaria, nunca comando de barra. stale: por que ela parece não precisar mais dele, \
 quando falta prova para fechar; sem ele a marca sai.", false,
             json!({"key": text, "kind": {"type": "string", "enum": ["waiting", "promised", "hangar"]}, "source": text, "who": text,
                 "title": text, "why": text, "quote": text, "link": text, "at": text, "session": text, "reply_card": text,
