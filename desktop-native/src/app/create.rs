@@ -1201,7 +1201,8 @@ impl NewSession {
 
     /// A ordem das contas de `provider` mudou com esta tela aberta: a conta que ninguém escolheu acompanha.
     pub(super) fn follow_account_order(&mut self, provider: &str, cx: &mut Context<Self>) {
-        if provider != self.provider || self.creating || self.scheduled || self.is_transfer() { return; }
+        // Retomar uma conversa prende a conta dela.
+        if provider != self.provider || self.creating || self.scheduled || self.is_transfer() || self.target().is_some() { return; }
         match provider {
             "claude" if !self.account_touched && !self.configs.loading && self.engine.is_empty() => self.request_suggestion(cx),
             "codex" if !self.codex_touched => self.read_codex(cx),
@@ -1999,7 +2000,7 @@ impl NewSession {
                 if turn != self.suggestion_turn { return None; }
                 if self.suggestion_pending == Some(seq) { self.suggestion_pending = None; }
                 // Trocar conta, provider ou motor relê o catálogo e invalida a sugestão inicial.
-                if seq != self.configs.seq || models != self.models.seq || self.account_touched || self.creating || self.account_busy
+                if seq != self.configs.seq || models != self.models.seq || self.account_touched || (self.scheduled && self.model_choice_touched) || self.creating || self.account_busy
                     || self.force_account || self.provider != "claude" || !self.engine.is_empty() || self.target().is_some() { return None; }
                 let path = result.ok().and_then(|v| v.get("path").and_then(Value::as_str).map(str::to_owned));
                 if let Some(path) = path.filter(|p| self.accounts().any(|c| &c.path == p) && self.config.as_ref() != Some(p)) {
@@ -2018,7 +2019,8 @@ impl NewSession {
                 let list = self.codex.ok().cloned().unwrap_or_default();
                 let at = choose_codex_account(&list, (self.is_transfer() || self.codex_touched || (self.scheduled && !self.codex_account.is_empty())).then_some(self.codex_account.as_str()));
                 let before = self.codex_account.clone();
-                if !self.is_transfer() { self.codex_account = at.map(|n| list[n].id.clone()).unwrap_or_default(); }
+                // Releitura que falhou não apaga a conta que estava valendo.
+                if !self.is_transfer() && (before.is_empty() || self.codex.ok().is_some()) { self.codex_account = at.map(|n| list[n].id.clone()).unwrap_or_default(); }
                 let choices = list.iter().map(|a| ModelChoice { id: a.id.clone(), label: a.name.clone(), hint: a.hint() }).collect();
                 self.codex_pick = Some(picker(choices, at, false, |this, id, window, cx| {
                     if this.creating { return; }

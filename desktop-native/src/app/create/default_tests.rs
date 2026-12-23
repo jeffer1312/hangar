@@ -178,7 +178,7 @@ fn the_google_account_follows_the_owner_order_only_without_a_terminal(cx: &mut T
 fn an_open_screen_follows_a_new_account_order_unless_the_account_was_picked(cx: &mut TestAppContext) {
     let (view, cx) = dialog(cx);
     cx.update(|window, cx| view.update(cx, |dialog, cx| {
-        let catalog = || Ok(json!({"models": [{"id": "opus"}, {"id": "sonnet"}]}));
+        let catalog = || Ok(json!({"models": [{"id": "opus", "efforts": ["high"]}, {"id": "sonnet"}]}));
         dialog.provider = "claude";
         dialog.configs.set(Ok(serde_json::from_value(json!([{"path": "/a", "label": "A", "active": true}, {"path": "/b", "label": "B"}])).unwrap()));
         dialog.suggestion_pending = None;
@@ -217,8 +217,15 @@ fn an_open_screen_follows_a_new_account_order_unless_the_account_was_picked(cx: 
         let mut first_b = list;
         first_b[1]["suggested"] = json!(true);
         dialog.follow_account_order("codex", cx);
+        dialog.receive(CreateReply::Models(models, catalog(), Default::default(), Ok(None)), window, cx);
+        (dialog.model, dialog.effort) = ("opus".into(), "high".into());
         dialog.receive(CreateReply::Codex(dialog.codex.seq, Ok(first_b)), window, cx);
         assert_eq!(dialog.codex_account, "b");
+        dialog.receive(CreateReply::Models(dialog.models.seq, catalog(), Default::default(), Ok(None)), window, cx);
+        assert_eq!((dialog.model.as_str(), dialog.effort.as_str()), ("opus", "high"));
+        dialog.follow_account_order("codex", cx);
+        dialog.receive(CreateReply::Codex(dialog.codex.seq, Ok(json!("inválida"))), window, cx);
+        assert_eq!((dialog.codex_account.as_str(), dialog.model.as_str()), ("b", "opus"), "a releitura que falhou não apaga a escolha");
     }));
 }
 
