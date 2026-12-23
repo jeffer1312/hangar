@@ -736,6 +736,7 @@
   "owner_ask_dismiss_failed": "The request was not dismissed: {n}",
   "owner_ask_write": "Write your reply…",
   "owner_ask_or_write": "Or write your reply…",
+  "owner_ask_enter_again": "Press Enter again to send: {text}",
   "session_dismiss": "Dismiss",
   "auto_continue_waiting_line": "The connection dropped at {stopped}; I'll continue when the network is back.",
   "auto_continue_line": "The connection dropped at {stopped}; I continued at {continued}.",

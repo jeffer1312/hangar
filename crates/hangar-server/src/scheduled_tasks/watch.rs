@@ -38,6 +38,8 @@ const MAX_HISTORY_BYTES: u64 = 8 * 1024 * 1024;
 const REASON_MAX_CHARS: usize = 1_500;
 const REPLIES_MAX: usize = 3;
 const REPLY_MAX_CHARS: usize = 60;
+/// Não manda repetir: o dono pode já ter respondido ou dispensado, e a repetição reabriria o pedido.
+const REPLIES_HINT: &str = "o pedido apareceu para o dono sem botões. Não o repita. No próximo que uma frase curta responda, mande as respostas prontas (`replies`, ou `--reply` no hangar-send): até 3, a recomendada por último";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrackedRun {
@@ -572,9 +574,15 @@ struct NotifyOwnerBody {
 fn clean_replies(raw: &[String]) -> Option<Vec<String>> {
     let mut replies: Vec<String> = Vec::new();
     for reply in raw.iter().map(|reply| reply.split_whitespace().collect::<Vec<_>>().join(" ")) {
-        if !reply.is_empty() && !replies.contains(&reply) { replies.push(reply); }
+        // A repetida fica no último lugar, que é o da recomendada.
+        replies.retain(|kept| *kept != reply);
+        if !reply.is_empty() { replies.push(reply); }
     }
     (replies.len() <= REPLIES_MAX && replies.iter().all(|reply| reply.chars().count() <= REPLY_MAX_CHARS)).then_some(replies)
+}
+
+fn replies_hint(kind: crate::owner_ask::Kind, replies: &[String]) -> Option<&'static str> {
+    (kind == crate::owner_ask::Kind::NeedsYou && replies.is_empty()).then_some(REPLIES_HINT)
 }
 
 fn refuse(status: StatusCode, code: &str, msg: &str) -> Response {
@@ -661,6 +669,7 @@ async fn handle_notify_owner(st: &Arc<AppState>, name: &str, req: Request) -> Re
         let Some(replies) = clean_replies(&parsed.replies) else {
             return refuse(StatusCode::UNPROCESSABLE_ENTITY, "owner_ask_replies_invalid", &format!("`replies` aceita até {REPLIES_MAX} respostas de até {REPLY_MAX_CHARS} caracteres"));
         };
+        let hint = replies_hint(kind, &replies);
         match crate::owner_ask::declare(st, &row, kind, reason.clone(), replies).await {
             Ok(()) => {}
             Err("owner_ask_without_reason") => return refuse(StatusCode::UNPROCESSABLE_ENTITY, "owner_ask_without_reason", "informe em `reason` o pedido ou o resultado"),
@@ -669,8 +678,9 @@ async fn handle_notify_owner(st: &Arc<AppState>, name: &str, req: Request) -> Re
         if let Err(code) = reveal_session(st, name, key, notice, scheduled && kind != crate::owner_ask::Kind::Resolved, "notify_owner").await {
             return refuse(StatusCode::INTERNAL_SERVER_ERROR, code, "o aviso foi registrado, mas não foi possível revelar a sessão");
         }
-        return json_response(StatusCode::OK, json!({"ok": true, "session": name, "reason": reason,
-            "owner_view": crate::presence::owner_view(name).as_str()}));
+        let mut body = json!({"ok": true, "session": name, "reason": reason, "owner_view": crate::presence::owner_view(name).as_str()});
+        if let Some(hint) = hint { body["hint"] = json!(hint); }
+        return json_response(StatusCode::OK, body);
     }
     match reveal_session(st, name, key, notice.clone(), true, "notify_owner").await {
         Ok(revealed) => json_response(
@@ -1528,7 +1538,16 @@ mod tests {
     fn suggested_replies_fit_the_buttons_or_are_refused() {
         let of = |replies: &[&str]| clean_replies(&replies.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>());
         assert_eq!(of(&["  Pode  encerrar ", ""]), Some(vec!["Pode encerrar".to_owned()]));
+        assert_eq!(of(&["Pode", "Não", "Pode"]), Some(vec!["Não".to_owned(), "Pode".to_owned()]), "a recomendada continua por último");
         assert_eq!(of(&["a", "b", "c", "d"]), None);
         assert_eq!(of(&[&"a".repeat(REPLY_MAX_CHARS + 1)]), None);
+    }
+
+    #[test]
+    fn only_a_request_without_replies_gets_the_hint() {
+        use crate::owner_ask::Kind;
+        assert!(replies_hint(Kind::NeedsYou, &[]).is_some());
+        assert!(replies_hint(Kind::NeedsYou, &["Pode aplicar".to_owned()]).is_none());
+        assert!(replies_hint(Kind::Done, &[]).is_none() && replies_hint(Kind::Resolved, &[]).is_none());
     }
 }
