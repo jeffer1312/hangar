@@ -8,7 +8,7 @@ use std::path::{Path,PathBuf};
 pub fn dir(home:&Path) -> PathBuf { home.join(".hangar").join("opencode-sessions") }
 
 /// Campos que o ator grava pelo `session.patch_meta`; a conversa é fixa desde a abertura.
-const CATALOG:&[&str] = &["model","effort","choose_model","permission_mode","problema"];
+const CATALOG:&[&str] = &["model","effort","apply_choices","permission_mode","problema"];
 
 pub fn patch(dir:&Path,name:&str,key:&str,payload:&Value,view:&Value) -> Result<Value,RuntimeError> {
     super::antigravity_sidecar::patch_fields(dir,name,key,payload,view,CATALOG,

@@ -1161,8 +1161,8 @@ async fn opencode_life(host: &dyn OpenHost, spec: &mut SessionSpec, initial_prom
     // `headless`: o ator nunca depende de pane; o terminal é um cliente à parte.
     let mut meta = json!({"name": spec.name, "provider": "opencode", "headless": true, "key": spec.key, "cwd": spec.cwd, "conversation_id": conversation,
         "model": spec.model, "effort": spec.effort, "permission_mode": spec.permission_mode.map(PermissionMode::name), "jev": spec.jev, "created": created});
-    // A conversa que já existe tem o modelo dela: o escolhido agora precisa ser trocado nela.
-    if resume.is_some() && spec.model.is_some() { meta["choose_model"] = json!(true); }
+    // A conversa que já existe tem modelo e agente dela: o escolhido agora precisa ser trocado nela.
+    if resume.is_some() && (spec.model.is_some() || spec.permission_mode.is_some()) { meta["apply_choices"] = json!(true); }
     worktree_origin(spec, &mut meta);
     let meta = meta.as_object().cloned().unwrap_or_default();
     if let Err(error) = persist(host, spec, diary, "sidecar_gravado", &crate::runtime::opencode_sidecar::dir(host.home()), &meta) {

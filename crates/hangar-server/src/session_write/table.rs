@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn owned_modes_come_from_the_table() {
-        assert_eq!(owned_modes(), vec![(Provider::Claude, true), (Provider::Claude, false), (Provider::Codex, true), (Provider::Codex, false), (Provider::Pi,false), (Provider::Omp,false), (Provider::Kimi,false), (Provider::Antigravity, true), (Provider::Antigravity, false)]);
+        assert_eq!(owned_modes(), vec![(Provider::Claude, true), (Provider::Claude, false), (Provider::Codex, true), (Provider::Codex, false), (Provider::Pi,false), (Provider::Omp,false), (Provider::Kimi,false), (Provider::Antigravity, true), (Provider::Antigravity, false), (Provider::OpenCode, true), (Provider::OpenCode, false)]);
     }
 
     #[test]

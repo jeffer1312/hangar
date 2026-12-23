@@ -215,13 +215,16 @@ async fn emit(lines:&mpsc::Sender<IoEvent>,line:Value) -> Option<()> { lines.sen
 async fn read(link:Arc<Link>,lines:mpsc::Sender<IoEvent>) -> Option<()> {
     let opening = json!({"type":"opencode_link","up":false,"opening":true});
     let (path,session,cwd) = (link.setup.mirror.clone(),link.setup.conversation.clone(),link.setup.cwd.clone());
+    let mut wait = RETRY_FIRST;
     let mut mirror = loop {
         let (path,session,cwd) = (path.clone(),session.clone(),cwd.clone());
         let opened = tokio::task::spawn_blocking(move||Mirror::open(&path,&session,&cwd)).await.map_err(std::io::Error::other).and_then(|found|found);
         let trouble = match opened { Ok(mirror)=>break mirror, Err(error)=>Trouble::Mirror(error.to_string()) };
         stale(&link,&trouble);
         emit(&lines,json!({"type":"opencode_link","up":false,"code":trouble.code(),"detail":trouble.detail()})).await?;
-        link.retry.notified().await;
+        // Com mensagem na fila, a seguinte não chega ao motor para acordar a ligação.
+        tokio::select! { () = link.retry.notified() => {}, () = tokio::time::sleep(wait) => {} }
+        wait = (wait * 2).min(RETRY_LAST);
     };
     let mut subscription = link.hub.subscribe(&link.setup.conversation);
     if link.asked.load(Ordering::Acquire) { link.hub.wake(); emit(&lines,opening.clone()).await?; }
