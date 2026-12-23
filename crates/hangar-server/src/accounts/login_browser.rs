@@ -92,6 +92,7 @@ pub struct Target {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Platform {
     Linux,
+    Macos,
     Windows,
     Other,
 }
@@ -134,6 +135,8 @@ pub fn local_targets(machine: &str, host: &BrowserHost) -> Vec<Target> {
 pub(crate) fn current_platform() -> Platform {
     if cfg!(target_os = "linux") {
         Platform::Linux
+    } else if cfg!(target_os = "macos") {
+        Platform::Macos
     } else if cfg!(windows) {
         Platform::Windows
     } else {
@@ -158,6 +161,20 @@ fn detect_host_from(platform: Platform, env: impl Fn(&str) -> Option<String>) ->
                 find_on_path("google-chrome-stable", &path),
                 env("HOME").map(|home| PathBuf::from(home).join(".config/google-chrome/Local State")),
                 find_on_path("xdg-open", &path),
+            )
+        }
+        Platform::Macos => {
+            let home = env("HOME").map(PathBuf::from);
+            let chrome = home
+                .iter()
+                .cloned()
+                .chain([PathBuf::from("/")])
+                .map(|root| root.join("Applications/Google Chrome.app"))
+                .find(|app| app.is_dir());
+            (
+                chrome,
+                home.map(|home| home.join("Library/Application Support/Google/Chrome/Local State")),
+                Some(PathBuf::from("/usr/bin/open")).filter(|file| file.is_file()),
             )
         }
         Platform::Windows => {
@@ -203,13 +220,18 @@ pub fn browser_command(host: &BrowserHost, target: &Target, url: &str) -> Option
         (_, TargetKind::ChromeProfile) => {
             let dir = target.profile.as_deref()?;
             list_chrome_profiles(host.local_state.as_deref()?).iter().find(|profile| profile.dir == dir)?;
-            Some(BrowserCommand {
-                program: host.chrome.clone()?,
-                // Janela própria: é ela que a transmissão acompanha e que o fim do login fecha.
-                args: vec![format!("--profile-directory={dir}"), "--new-window".to_owned(), url.to_owned()],
-            })
+            let chrome = host.chrome.clone()?;
+            // Janela própria: é ela que a transmissão acompanha e que o fim do login fecha.
+            let mut args = vec![format!("--profile-directory={dir}"), "--new-window".to_owned(), url.to_owned()];
+            let mut program = chrome;
+            if host.platform == Platform::Macos {
+                // Pelo `open`, o Chrome não nasce filho do serviço. Sem `-n`, o que já está aberto ignora os argumentos.
+                args.splice(0..0, ["-na".to_owned(), program.to_str()?.to_owned(), "--args".to_owned()]);
+                program = host.default_opener.clone()?;
+            }
+            Some(BrowserCommand { program, args })
         }
-        (Platform::Linux, TargetKind::DefaultBrowser) => Some(BrowserCommand {
+        (Platform::Linux | Platform::Macos, TargetKind::DefaultBrowser) => Some(BrowserCommand {
             program: host.default_opener.clone()?,
             args: vec![url.to_owned()],
         }),
@@ -249,7 +271,7 @@ pub fn url_file_name(operation: &str) -> String {
 /// onde o login segue pelo link impresso.
 pub fn browser_script(platform: Platform, operation: &str, url: &str) -> Option<(String, String)> {
     match platform {
-        Platform::Linux => Some((
+        Platform::Linux | Platform::Macos => Some((
             format!("claude-login-browser-{operation}"),
             format!("#!/bin/sh\nd=$(dirname \"$0\")\nprintf '%s\\n' \"$1\" > \"$d/{url}.tmp\" && mv \"$d/{url}.tmp\" \"$d/{url}\"\n"),
         )),
@@ -1505,7 +1527,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn linux_script_keeps_the_whole_link_even_with_a_space_in_the_folder() {
+    fn unix_script_keeps_the_whole_link_even_with_a_space_in_the_folder() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("a b");
         std::fs::create_dir(&folder).unwrap();
@@ -1699,6 +1721,18 @@ mod tests {
     }
 
     #[test]
+    fn detects_a_mac_from_the_apps_and_the_library_of_the_user() {
+        let root = tempfile::tempdir().unwrap();
+        let app = root.path().join("Applications/Google Chrome.app");
+        std::fs::create_dir_all(&app).unwrap();
+        touch(&root.path().join("Library/Application Support/Google/Chrome/Local State"), LOCAL_STATE);
+        let home = root.path().display().to_string();
+        let found = detect_host_from(Platform::Macos, |key| (key == "HOME").then(|| home.clone()));
+        assert_eq!(found.chrome, Some(app));
+        assert_eq!(local_targets("mac", &found).iter().filter(|t| t.kind == TargetKind::ChromeProfile).count(), 4);
+    }
+
+    #[test]
     fn a_machine_with_nothing_installed_offers_nothing() {
         let found = detect_host_from(Platform::Linux, |_| None);
         assert_eq!(local_targets("pc", &found), Vec::new());
@@ -1721,10 +1755,19 @@ mod tests {
     }
 
     #[test]
+    fn on_a_mac_the_profile_reaches_a_chrome_already_open() {
+        let command = browser_command(&host(Platform::Macos, true, true), &target("mac", TargetKind::ChromeProfile, Some("Profile 1")), LINK).unwrap();
+        assert_eq!(command.program, PathBuf::from("/bin/open"));
+        assert_eq!(command.args, ["-na", "/bin/chrome", "--args", "--profile-directory=Profile 1", "--new-window", LINK]);
+    }
+
+    #[test]
     fn default_browser_differs_by_platform() {
         let default = target("pc", TargetKind::DefaultBrowser, None);
         let linux = browser_command(&host(Platform::Linux, true, true), &default, LINK).unwrap();
         assert_eq!((linux.program, linux.args), (PathBuf::from("/bin/open"), vec![LINK.to_owned()]));
+        let mac = browser_command(&host(Platform::Macos, true, true), &default, LINK).unwrap();
+        assert_eq!((mac.program, mac.args), (PathBuf::from("/bin/open"), vec![LINK.to_owned()]));
         let windows = browser_command(&host(Platform::Windows, true, true), &default, LINK).unwrap();
         assert_eq!(windows.args, vec!["url.dll,FileProtocolHandler".to_owned(), LINK.to_owned()]);
     }

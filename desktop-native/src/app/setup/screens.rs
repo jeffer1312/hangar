@@ -1084,7 +1084,7 @@ impl SetupWizard {
         let mark = phase_mark(&format!("setup-phase-mark-{phase:?}"), status, icon, window, cx);
         let title_el: AnyElement = if status == Status::Doing && !cx.reduce_motion() {
             div().h(px(21.)).child(chrome::Shimmer::new(SharedString::from(format!("setup-phase-shimmer-{phase:?}")), SharedString::from(title))
-                .with_style(chrome::ShimmerStyle { accent: false, size: 14.5, weight: FontWeight::SEMIBOLD })).into_any_element()
+                .with_style(chrome::ShimmerStyle { size: 14.5, weight: FontWeight::SEMIBOLD })).into_any_element()
         } else {
             div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD)
                 .text_color(if status == Status::Pending { theme::muted() } else { theme::text() }).child(title).into_any_element()

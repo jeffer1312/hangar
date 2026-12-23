@@ -106,6 +106,8 @@ export function updateFoldSummary(before: FoldSummary, uses: ChatEvent[], oldRes
   return out;
 }
 
+export const callsLabel = (n: number) => (n === 1 ? m.native_chip_calls_1() : m.native_chip_calls({ n }));
+
 export function summaryTitle(summary: FoldSummary): string {
   const n = summary.counts;
   const parts = [
@@ -119,6 +121,24 @@ export function summaryTitle(summary: FoldSummary): string {
   const thought = !summary.thoughts ? '' : summary.thoughts === 1 ? m.native_thinking() : m.native_tree_thoughts({ n: summary.thoughts });
   const counts = thought ? parts : parts.charAt(0).toUpperCase() + parts.slice(1);
   return thought && counts ? `${thought} · ${counts.charAt(0).toLowerCase()}${counts.slice(1)}` : thought || counts;
+}
+
+/** O que o trecho já fez, para a linha ao vivo: "1 arquivo", "2 edições", "1 falhou". O pensamento e a
+ *  chamada em curso ficam de fora, como no app de PC: a linha já diz os dois. */
+export function doneSoFar(summary: FoldSummary): string[] {
+  const counts = summary.counts.slice();
+  for (const ev of summary.live) counts[family(ev.tool_name)]--;
+  const [read, searched, edited, created, ran, other] = counts;
+  const edits = edited + created;
+  return [
+    read ? (read === 1 ? m.native_capsule_files_1() : m.native_capsule_files({ n: read })) : '',
+    searched ? (searched === 1 ? m.native_capsule_searches_1() : m.native_capsule_searches({ n: searched })) : '',
+    edits ? (edits === 1 ? m.native_capsule_edits_1() : m.native_capsule_edits({ n: edits })) : '',
+    ran ? (ran === 1 ? m.native_capsule_commands_1() : m.native_capsule_commands({ n: ran })) : '',
+    other ? (other === 1 ? m.native_capsule_actions_1() : m.native_capsule_actions({ n: other })) : '',
+    memoriesLabel(summary.memories),
+    failedLabel(summary.failures),
+  ].filter(Boolean);
 }
 
 /** Chamadas do trecho, sem o carregador de ferramentas: "select:WebSearch" é encanamento, não ação. */

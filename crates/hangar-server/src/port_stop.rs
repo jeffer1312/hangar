@@ -25,7 +25,7 @@ pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
 
 async fn stop(st: &AppState, name: &str, port: &str) -> Response {
     if !hangar_port_stop::SUPPORTED {
-        return refusal(StatusCode::NOT_IMPLEMENTED, "port_stop_unsupported", "parar servidor só existe no Linux");
+        return refusal(StatusCode::NOT_IMPLEMENTED, "port_stop_unsupported", "parar servidor só existe no Linux e no macOS");
     }
     let Some(port) = port.parse::<u16>().ok().filter(|port| *port > 0) else { return not_found() };
     let facts = match st.list.port_stop_pids(name).await {

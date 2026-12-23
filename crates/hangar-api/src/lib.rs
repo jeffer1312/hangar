@@ -6,6 +6,7 @@ pub mod assistant;
 pub mod auto_continue;
 pub mod central;
 pub mod chat;
+pub mod current_tool;
 pub mod ext_float;
 pub mod lettered;
 pub mod night;

@@ -11,6 +11,7 @@ use gpui_kit::component::notification::Notification;
 use serde_json::{Value, json};
 
 mod activity;
+mod agent_group;
 mod session_cache;
 mod session_tabs;
 mod manual_order;
@@ -4114,7 +4115,7 @@ impl Hangar {
                 }
                 let rows = self.row_ids.len();
                 if rows > 0 { self.follow_content_changed(cx); self.list_state.remeasure_items(0..rows); }
-                notify_areas = Some(panes::AreaSet::CONVERSATION);
+                notify_areas = Some(panes::AreaSet::CONVERSATION | panes::AreaSet::BOTTOM);
                 media::trace(format_args!("thumb install took {:.2} ms, remeasured {rows} rows", started.elapsed().as_secs_f64() * 1000.));
             }
             Payload::Config(seq, result) => {
@@ -5208,7 +5209,8 @@ impl Hangar {
     }
 
     fn toggle_here(&mut self, key: String, cx: &mut Context<Self>) {
-        toggle_detail(&mut self.expanded, &mut self.prepared, &key);
+        let batches = self.drawer_agent_groups(&key);
+        if !agent_group::toggle_row(&mut self.expanded, &key, &batches) { toggle_detail(&mut self.expanded, &mut self.prepared, &key); }
         self.refresh_group_anchors();
         self.prepare_tools();
         if let Some(row) = self.row_of(&key) { self.list_state.remeasure_items(row..row + 1); }
@@ -5221,7 +5223,7 @@ impl Hangar {
         self.row_ids.iter().position(|id| id == key).or_else(|| {
             let events = &self.chat.events;
             self.conversation.items.iter().position(|item| match item {
-                Item::Group { tools, .. } => tools.iter().any(|t| events[t.call].id == key),
+                Item::Group { tools, .. } | Item::Agents { tools, .. } => tools.iter().any(|t| events[t.call].id == key),
                 Item::Thinking { parts, .. } => parts.iter().any(|&i| events[i].id == key),
                 _ => false,
             })
@@ -6610,13 +6612,11 @@ impl Hangar {
     /// Reconstrói somente o sufixo invalidado; as linhas anteriores conservam vetores e caches.
     fn sync_row_ids(&mut self, rebuilt: Option<conversation::incremental::Delta>, cx: &mut Context<Self>) {
         let items = self.prefix_items().len();
-        let cap_live_last = items > 0
-            && matches!(self.conversation.items.get(items - 1),
-                Some(Item::Group { tools, .. }) if tools.last().is_some_and(|t| self.running(t.call))
-                    && conversation::has_visible_thinking(&self.chat.events, tools));
+        let cap_live = self.live_group_at();
         let has_live_thinking = !self.chat.live_thinking.trim().is_empty();
-        let absorbs_live = cap_live_last && has_live_thinking;
-        let had_cap_live = items > 0 && self.row_signatures.get(items - 1).is_some_and(|s| s.contains("|cap-live"));
+        let absorbs_live = cap_live.is_some() && has_live_thinking;
+        // Depois dele só cabe a lista de tarefas.
+        let had_cap_live = (items.saturating_sub(2)..items).find(|&i| self.row_signatures.get(i).is_some_and(|s| s.contains("|cap-live")));
         let base_from = row_patch::suffix_from(
             rebuilt.map(|delta| delta.from),
             items,
@@ -6624,7 +6624,7 @@ impl Hangar {
             self.row_signatures.len(),
             self.row_assets.len(),
         );
-        let from = if (cap_live_last || had_cap_live) && items > 0 { base_from.min(items - 1) } else { base_from };
+        let from = [cap_live, had_cap_live].into_iter().flatten().fold(base_from, usize::min);
         let stable = rebuilt.map_or(self.chat.events.len(), |delta| delta.stable_events);
         let opening = self.opening_row_shown();
         self.idle_tick(cx);
@@ -6637,7 +6637,7 @@ impl Hangar {
             let day = matches!(item, Item::Event(_)) && self.orq_days.contains(&id);
             let signature = if day { format!("day{}", signature(item, events)) } else { signature(item, events) };
             let signature = if after_card(prefix, events, from + n) { format!("card{signature}") } else { signature };
-            let signature = if cap_live_last && from + n + 1 == items {
+            let signature = if cap_live == Some(from + n) {
                 if absorbs_live { format!("{signature}|cap-live:{}", self.chat.live_thinking.len()) }
                 else { format!("{signature}|cap-live") }
             } else { signature };
@@ -6672,7 +6672,11 @@ impl Hangar {
         }
         if !self.visible_preview.text.is_empty() && !self.preview_hidden_by_coord() { ids.push(PREVIEW.into()); signatures.push(String::new()); }
         if opening { ids.push(landing::OPENING.into()); signatures.push(String::new()); }
-        if self.working_row_shown() { ids.push(WORKING.into()); signatures.push(String::new()); }
+        // A linha entrar ou sair do trecho muda a altura dele.
+        let work_at = (0..ids.len()).rev().find(|&i| !self.is_tasks_row(from + i)).filter(|&i| self.hosts_work_line(from + i, &ids[i]));
+        let work_host = work_at.map(|i| ids[i].clone());
+        if let Some(i) = work_at { signatures[i].push_str("|work-line"); }
+        else if self.working_row_shown() { ids.push(WORKING.into()); signatures.push(String::new()); }
         let patch = row_patch::RowPatch::between(from, &self.row_ids[from..], &self.row_signatures[from..],
             &ids, &signatures, if rebuilt.is_some() { items - from } else { 0 });
         let prefix = patch.remove.start;
@@ -6740,7 +6744,7 @@ impl Hangar {
         if entering {
             let now = Instant::now();
             for (n, id) in ids[patch.insert.clone()].iter().enumerate() {
-                if id == WORKING || Some(id) == heir.as_ref() || Some(id) == thought.as_ref() { continue; }
+                if id == WORKING || Some(id) == work_host.as_ref() || Some(id) == heir.as_ref() || Some(id) == thought.as_ref() { continue; }
                 self.arrived.insert(id.clone(), now);
                 // A que toma o lugar de uma linha que saiu já tem o espaço; as demais abrem a altura junto com o fade.
                 if n >= taken { self.row_opens(id, cx); }
@@ -7123,6 +7127,7 @@ impl Hangar {
             (_, Some(Item::Tool(tool))) => self.render_tool(tool, &id, cx),
             (_, Some(Item::Orphan(result))) => self.render_orphan(result, &id, cx),
             (_, Some(Item::Group { tools, .. })) => self.render_group(&id, &tools, cx),
+            (_, Some(Item::Agents { tools, .. })) => self.render_agent_group(&id, &tools, window, cx),
             (_, Some(Item::Thinking { parts, .. })) => self.render_thinking(&id, &parts, cx),
             (_, Some(Item::Tasks { tasks, .. })) => self.render_tasks(&id, &tasks, window, cx),
             (_, None) => div().into_any_element(),
@@ -7283,7 +7288,7 @@ impl Hangar {
     fn sync_working_row(&mut self, cx: &mut Context<Self>) {
         self.sync_footer_dock(cx);
         let at = self.row_ids.iter().position(|id| id == WORKING);
-        if at.is_some() == self.working_row_shown() { return; }
+        if at.is_some() == (self.working_row_shown() && self.work_line_host().is_none()) { return; }
         self.follow_content_changed(cx);
         match at {
             Some(at) => {
@@ -7300,8 +7305,79 @@ impl Hangar {
         }
     }
 
-    /// Marca, verbo e segundos numa linha só, de altura fixa: o texto que muda não remede a lista. Marca e segundos
-    /// animam fora da conversa guardada (`working_mark_float`); aqui ficam só os lugares deles.
+    /// A chamada que a conversa ainda espera: diz a ação na hora, também a rápida. O Antigravity só a mostra na faixa do
+    /// terminal, que chega pela lista.
+    fn doing_tool(&self) -> Option<hangar_api::session::CurrentTool> {
+        hangar_api::current_tool::pending(&self.chat.events)
+            .or_else(|| self.selected.as_ref().filter(|s| s.provider == "antigravity").and_then(|s| s.current_tool.clone()))
+    }
+
+    /// O que acontece agora numa linha só, de altura fixa: marca, ação, tempo, o que o trecho já fez (`done`) e tokens. O
+    /// texto que muda não remede a lista. Marca e segundos animam fora da conversa guardada (`working_mark_float`); aqui
+    /// ficam só os lugares deles.
+    fn work_line(&self, done: &[String]) -> (Div, String) {
+        let tool = self.doing_tool();
+        let label = self.chat.state.label.as_deref();
+        let live_label = doing_label(tool.as_ref(), label);
+        let verb = live_label.clone().unwrap_or_else(|| tr("working_line"));
+        let action = verb.clone();
+        // O que anima é pintado pela área da conversa, por baixo da prévia da aba: lá fica parado. Com a barra única do
+        // rodapé, o tempo já está nela.
+        let since = self.turn_start().filter(|_| !self.in_tab_preview && !self.working_in_footer_bar());
+        let tokens = working_tokens(label);
+        let thinking = !self.chat.live_thinking.trim().is_empty();
+        let activity = working_orb::OrbActivity::of(tool.as_ref().map(|tool| tool.family), thinking, !self.visible_preview.text.is_empty());
+        // Conversa nova: o que acontece agora vem primeiro, em texto cinza com onda de destaque; o texto inteiro fica na dica.
+        if appearance::conversation_beta() {
+            let act = live_label.unwrap_or_else(|| if thinking { tr("beta_thinking") } else { tr("beta_working") });
+            let done = if done.is_empty() { String::new() } else { format!("· {}", done.join(" · ")) };
+            let tokens = tokens.map(|t| turn_tokens_text(&t)).unwrap_or_default();
+            let act_el = self.orb_label_slot(panes::Area::Conversation, "working-orb", activity, act,
+                working_orb::OrbLabelStyle { gap: 10., size: 14.5, weight: FontWeight::SEMIBOLD });
+            let line = working_line_box().gap(px(10.))
+                .child(div().id("working-beta").flex_none().min_w_0().max_w(px(350.))
+                    .child(act_el).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(verb.clone()).build(window, cx)));
+            // O resto da linha no mesmo lugar pintado fora da conversa: o tempo cresce sem invadir o vizinho.
+            let line = match since {
+                Some(since) => line.child(self.ago_slot(panes::Area::Conversation, "working-ago", since, Some(format!("{done}{tokens}").into()),
+                    chrome::ElapsedLook::Work { size: 14.5, done: done.len() })),
+                None => line.child(chrome::work_details(&done, &tokens)),
+            };
+            return (line, action);
+        }
+        let rest: Vec<String> = done.iter().cloned().chain(tokens).collect();
+        let rest = (!rest.is_empty()).then(|| SharedString::from(rest.join(" · ")));
+        let line = working_line_box().child(self.orb_label_slot(panes::Area::Conversation, "working-orb", activity, verb,
+            working_orb::OrbLabelStyle { gap: 8., size: 12., weight: FontWeight::NORMAL })).map(|el| match since {
+            Some(since) => el.child(self.elapsed_slot(panes::Area::Conversation, "working-elapsed", since, rest)),
+            // Sem começo conhecido não há segundos, mas o resto vale sozinho.
+            None => el.when_some(rest, |el, rest| el.child(div().min_w_0().truncate().pt(px(1.)).text_size(px(11.)).text_color(theme::faint()).child(rest))),
+        });
+        (line, action)
+    }
+
+    fn is_tasks_row(&self, index: usize) -> bool { matches!(self.prefix_items().get(index), Some(Item::Tasks { .. })) }
+
+    /// O bloco do turno em curso: o último item, sem contar a lista de tarefas aberta, que fica sempre no fim.
+    fn live_group_at(&self) -> Option<usize> {
+        let items = self.prefix_items();
+        let at = items.iter().rposition(|item| !matches!(item, Item::Tasks { .. }))?;
+        matches!(&items[at], Item::Group { tools, .. } if tools.last().is_some_and(|t| self.running(t.call))
+            && conversation::has_visible_thinking(&self.chat.events, tools)).then_some(at)
+    }
+
+    /// Se a linha ao vivo mora nesta linha, a última da conversa: o bloco do turno em curso ou o pensamento chegando. Uma
+    /// linha só diz o que acontece; a de baixo (`WORKING`) entra quando não há essa.
+    fn hosts_work_line(&self, index: usize, id: &str) -> bool {
+        self.chat.state.state == "working" && (id == LIVE_THINKING || self.live_group_at() == Some(index))
+    }
+
+    fn work_line_host(&self) -> Option<&str> {
+        let index = (0..self.row_ids.len()).rev().find(|&i| self.row_ids[i] != WORKING && !self.is_tasks_row(i))?;
+        let id = self.row_ids[index].as_str();
+        self.hosts_work_line(index, id).then_some(id)
+    }
+
     fn render_working(&self, cx: &mut Context<Self>) -> AnyElement {
         let sending = self.sending_shown();
         // Turno acabado: a mesma linha, parada, com quanto durou e quando terminou, como o "Worked for" do Claude Code.
@@ -7314,43 +7390,12 @@ impl Hangar {
                     el.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::warning_text()).child(format!("· {note}"))))
                 .into_any_element();
         }
-        let verb = if sending { tr("sending") } else { working_verb(self.chat.state.label.as_deref()) };
-        let since = if sending { None } else { self.turn_start() };
-        let tokens = if sending { None } else { working_tokens(self.chat.state.label.as_deref()).map(SharedString::from) };
-        // Sem recuo: a marca começa na borda da coluna, alinhada com o texto das mensagens.
-        // O que anima é pintado pela área da conversa, por baixo da prévia da aba: lá fica parado.
-        let preview = self.in_tab_preview;
-        let thinking = !self.chat.live_thinking.trim().is_empty();
-        // Enviando ainda não há ferramenta: a da lista é do turno anterior.
-        let activity = if sending { working_orb::OrbActivity::Think } else {
-            working_orb::OrbActivity::of(self.selected.as_ref().and_then(|s| s.current_tool.as_ref()).map(|tool| tool.family),
-                thinking, !self.visible_preview.text.is_empty())
-        };
-        // Conversa nova: o que acontece agora vem primeiro (com o status vivo do terminal quando houver, ex. `Reading file…`,
-        // ou "Trabalhando"/"Pensando"), em texto cinza com onda de destaque; o verbo completo fica na dica.
-        let beta = appearance::conversation_beta() && !sending;
-        let live_label = (!sending).then(|| live_activity_label(self.chat.state.label.as_deref())).flatten();
-        let row = if beta {
-            let act = live_label.unwrap_or_else(|| if thinking { tr("beta_thinking") } else { tr("beta_working") });
-            let tokens = tokens.map(|t| SharedString::from(turn_tokens_text(&t)));
-            let act_el = self.orb_label_slot(panes::Area::Conversation, "working-orb", activity, act,
-                working_orb::OrbLabelStyle { gap: 10., size: 14.5, weight: FontWeight::SEMIBOLD });
-            let row = working_line_box().border_t_1().border_color(theme::border()).gap(px(10.))
-                .child(div().id("working-beta").flex_none().min_w_0().max_w(px(350.))
-                    .child(act_el).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(verb.clone()).build(window, cx)));
-            // O tempo e os tokens no mesmo lugar pintado fora da conversa: o tempo cresce sem invadir os tokens.
-            match since.filter(|_| !preview) {
-                Some(since) => row.child(self.ago_slot(panes::Area::Conversation, "working-ago", since, tokens,
-                    chrome::ElapsedLook::Ago { size: 14.5, color: theme::muted(), dot: true })),
-                None => row.when_some(tokens, |el, text| el.child(div().min_w_0().truncate().text_size(px(12.5)).text_color(theme::faint()).child(text))),
-            }
+        let row = if sending {
+            working_line_box().child(self.orb_label_slot(panes::Area::Conversation, "working-orb", working_orb::OrbActivity::Think, tr("sending"),
+                working_orb::OrbLabelStyle { gap: 8., size: 12., weight: FontWeight::NORMAL }))
         } else {
-            working_line_box().child(self.orb_label_slot(panes::Area::Conversation, "working-orb", activity, verb,
-                working_orb::OrbLabelStyle { gap: 8., size: 12., weight: FontWeight::NORMAL })).map(|el| match since.filter(|_| !preview) {
-                Some(since) => el.child(self.elapsed_slot(panes::Area::Conversation, "working-elapsed", since, tokens)),
-                // Sem começo conhecido não há segundos, mas os tokens do terminal valem sozinhos.
-                None => el.when_some(tokens, |el, tokens| el.child(div().min_w_0().truncate().pt(px(1.)).text_size(px(11.)).text_color(theme::faint()).child(tokens))),
-            })
+            // Sem recuo: a marca começa na borda da coluna, alinhada com o texto das mensagens.
+            self.work_line(&[]).0.when(appearance::conversation_beta(), |el| el.border_t_1().border_color(theme::border()))
         };
         if cx.reduce_motion() { return row.into_any_element(); }
         row.with_animation("working-line-in", Animation::new(WORKING_FADE).with_easing(motion::ease_out),
@@ -7484,6 +7529,7 @@ impl Hangar {
         for item in &self.conversation.items[from..] {
             match item {
                 Item::Tool(tool) => tools.push(*tool),
+                Item::Agents { tools: batch, .. } => tools.extend(batch),
                 // O raciocínio que a Árvore põe no grupo não tem entrada nem resultado a preparar.
                 Item::Group { tools: group, .. } => tools.extend(group.iter().copied().filter(|t| events[t.call].kind != "thinking")),
                 Item::Thinking { parts, .. } => tools.extend(parts.iter().filter(|&&i| events[i].kind != "thinking")
@@ -8202,8 +8248,18 @@ impl Hangar {
             .into_any_element()
     }
 
+    /// O envio em voo de `key` já aparece na fila ou na conversa com o arquivo `path`.
+    fn sending_shows(&self, key: &SessionKey, path: &str) -> bool {
+        self.delivery.pending(key) && self.selected_key().as_ref() == Some(key)
+            && (self.chat.queue_panel().entries.iter().any(|entry| entry.text.contains(path))
+                || self.chat.events.iter().rev().take(20).any(|e| e.kind == "user_msg" && e.text.as_deref().is_some_and(|text| text.contains(path))))
+    }
+
     fn render_attachments(&self, key: &SessionKey, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let list = self.attachments.get(key).filter(|list| !list.is_empty())?;
+        // O que a fila ou a conversa já mostra sai daqui antes da resposta do envio; se ele falhar, volta.
+        let list: Vec<_> = self.attachments.get(key)?.iter()
+            .filter(|a| !matches!(&a.state, AttachState::Uploaded(up) if self.sending_shows(key, &up.path))).collect();
+        if list.is_empty() { return None; }
         let busy = self.uploading.contains_key(key);
         // O visor recebe só as imagens, na ordem da faixa: as setas dele passam de uma para a outra.
         let images: Vec<(u64, Source)> = list.iter().filter(|a| a.image.is_some())
@@ -9160,10 +9216,14 @@ const ROW_GROUP: &str = "message-row";
 /// Linha logo depois de um cartão de subagente que não é outro cartão: o cartão tem borda, e sem respiro a linha encosta
 /// nele. Entra na assinatura da linha, para a altura medida acompanhar quando o cartão chega antes dela.
 fn after_card(items: &[Item], events: &[ChatEvent], index: usize) -> bool {
-    let card = |item: Option<&Item>| matches!(item, Some(Item::Tool(t)) if {
-        let name = events[t.call].tool_name.as_deref();
-        conversation::is_agent_call(name) || conversation::is_page_call(name)
-    });
+    let card = |item: Option<&Item>| match item {
+        Some(Item::Agents { .. }) => true,
+        Some(Item::Tool(t)) => {
+            let name = events[t.call].tool_name.as_deref();
+            conversation::is_agent_call(name) || conversation::is_page_call(name)
+        }
+        _ => false,
+    };
     index > 0 && items.get(index).is_some() && card(items.get(index - 1)) && !card(items.get(index))
 }
 
@@ -11114,7 +11174,7 @@ fn capture_group_anchors(
     anchors: &mut HashMap<String, String>,
 ) {
     for item in items {
-        let Item::Group { id, tools } = item else { continue };
+        let (Item::Group { id, tools } | Item::Agents { id, tools }) = item else { continue };
         let Some(last) = tools.last().and_then(|t| events.get(t.call)) else { continue };
         if group_has_state(id, expanded, filters) {
             anchors.insert(last.id.clone(), id.clone());
@@ -11134,7 +11194,7 @@ fn reconcile_group_keys(
     anchors: &mut HashMap<String, String>,
 ) {
     for item in items {
-        let Item::Group { id, tools } = item else { continue };
+        let (Item::Group { id, tools } | Item::Agents { id, tools }) = item else { continue };
         let Some(last_ev) = tools.last().and_then(|t| events.get(t.call)) else { continue };
         let matched = tools.iter().rev().find_map(|t| {
             let ev = events.get(t.call)?;
@@ -11263,7 +11323,7 @@ fn signature(item: &Item, events: &[ChatEvent]) -> String {
         Item::Event(_) => String::new(),
         Item::Orphan(i) => events[*i].result.as_deref().map(str::len).unwrap_or(0).to_string(),
         Item::Tool(t) => tool(t),
-        Item::Group { tools, .. } => tools.iter().map(tool).collect::<Vec<_>>().join(","),
+        Item::Group { tools, .. } | Item::Agents { tools, .. } => tools.iter().map(tool).collect::<Vec<_>>().join(","),
         Item::Thinking { parts, .. } => parts.iter().map(|&i| format!("{}:{}", events[i].id, events[i].text.as_deref().map(str::len).unwrap_or(0))).collect::<Vec<_>>().join(","),
         Item::Tasks { tasks, .. } => format!("{tasks:?}"),
     }
@@ -11295,6 +11355,11 @@ pub(super) fn live_activity_label(label: Option<&str>) -> Option<String> {
         return (!stem.is_empty()).then(|| format!("{stem}…"));
     }
     (head.ends_with('…') && head.chars().count() > 1).then(|| head.to_owned())
+}
+
+/// O que acontece agora: a ferramenta em uso, que diz mais que o verbo do terminal, e sem ela o verbo.
+fn doing_label(tool: Option<&hangar_api::session::CurrentTool>, label: Option<&str>) -> Option<String> {
+    tool.map(row_pieces::current_tool_text).or_else(|| live_activity_label(label))
 }
 
 fn working_verb(label: Option<&str>) -> String {
@@ -13314,7 +13379,7 @@ mod tests {
             assert_eq!(body.matches(detail).count(), 1);
         }
     }
-    use super::{message_card, preview_step, safe_markdown, stream_motion, working_tokens, working_verb};
+    use super::{doing_label, message_card, preview_step, safe_markdown, stream_motion, working_tokens, working_verb};
     use crate::{api::dto::ChatEvent, cards::Card, i18n::tr};
     use std::{collections::HashSet, time::Duration};
 
@@ -13774,6 +13839,11 @@ mod tests {
         // Rótulo sem verbo (outro harness) ou ausente: a palavra nossa.
         assert_eq!(working_verb(Some("Running")), tr("working_line"));
         assert_eq!(working_verb(None), tr("working_line"));
+        // A linha acompanha a ferramenta em uso; entre uma e outra, vale o verbo do terminal.
+        let edit = hangar_api::session::CurrentTool { family: hangar_api::session::ToolFamily::Edit, name: "Edit".into(), target: Some("app.rs".into()) };
+        assert_eq!(doing_label(Some(&edit), Some("Pensando…")).as_deref(), Some("Editando app.rs"));
+        assert_eq!(doing_label(None, Some("Compactando…")).as_deref(), Some("Compactando…"));
+        assert_eq!(doing_label(None, None), None);
         assert_eq!(working_tokens(Some("Gitifying… (37s · ↓ 1.4k tokens · thought for 5s)")).as_deref(), Some("↓ 1.4k tokens"));
         assert_eq!(working_tokens(Some("Gitifying… (2m 3s · ↑ 812 tokens)")).as_deref(), Some("↑ 812 tokens"));
         assert_eq!((working_tokens(Some("Sketching… (6s · esc to interrupt)")), working_tokens(Some("Writing tests…")), working_tokens(None)), (None, None, None));
@@ -13824,8 +13894,10 @@ mod tests {
         use crate::conversation::{Item, Tool};
         let tool = |call| Item::Tool(Tool { call, result: None });
         let items = vec![tool(0), tool(1), Item::Thinking { id: "p".into(), parts: vec![2] }, tool(3)];
-        let room: Vec<bool> = (0..5).map(|i| super::after_card(&items, &events, i)).collect();
-        assert_eq!(room, [false, false, true, false, false]);
+        let room = |items: &[Item]| (0..5).map(|i| super::after_card(items, &events, i)).collect::<Vec<bool>>();
+        assert_eq!(room(&items), [false, false, true, false, false]);
+        let batch = vec![Item::Agents { id: "a".into(), tools: vec![Tool { call: 0, result: None }, Tool { call: 1, result: None }] }, tool(3)];
+        assert_eq!(room(&batch), [false, true, false, false, false]);
     }
 
     #[test]

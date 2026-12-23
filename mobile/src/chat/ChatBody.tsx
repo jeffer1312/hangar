@@ -398,6 +398,19 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     publishOpenSubagents({ serverId, name }, { loaded: conversationLoaded, count: subagentsCount, since: localSubagentsSince }, subagentsOwner);
   }, [serverId, name, conversationLoaded, subagentsCount, localSubagentsSince, subagentsOwner]);
   useEffect(() => () => publishOpenSubagents({ serverId, name }, null, subagentsOwner), [serverId, name, subagentsOwner]);
+  // A mesma lista enquanto nenhum subagente muda: evento comum não redesenha os grupos deles na conversa.
+  const agentRunsKey = JSON.stringify(activity.agents.map((agent) => [agent.id, agent.running, agent.waiting, agent.description, agent.subagentType, agent.model, agent.agentPath,
+    agent.agentId ?? agentIds.get(agent.id)]));
+  const agentRuns = useMemo(() => activity.agents.map((agent) => ({ ...agent, agentId: agent.agentId ?? (provider === 'codex' ? undefined : agentIds.get(agent.id)) })),
+    [agentRunsKey, provider]);
+  // Com todos parados, uma leitura só traz os números finais dos grupos; até ela chegar, valem os da última.
+  const settledSubagents = useAgentSubagents(serverId, name, !subagentsFetch && agentRuns.filter((agent) => agent.kind === 'agent').length > 1,
+    agentConversation, provider === 'codex', undefined, false);
+  const { subs, error: subagentsError, loaded: subagentsLoaded, retry: retrySubagents } = subagentsFetch ? agentSubagents : settledSubagents;
+  const lastSubs = useRef({ conversation: agentConversation, subs: NO_SUBAGENTS });
+  if (subagentsLoaded) lastSubs.current = { conversation: agentConversation, subs };
+  const shownSubs = subagentsLoaded || lastSubs.current.conversation !== agentConversation ? subs : lastSubs.current.subs;
+  const agentData = useMemo(() => ({ subs: shownSubs, error: subagentsError, retry: retrySubagents }), [shownSubs, subagentsError, retrySubagents]);
   const { queuePanel, pendingAsk, proposedPlan, replyPlan } = useMemo(
     () => projectEvents(events, eventsRevision, provider, serverQueue),
     [projectEvents, events, eventsRevision, provider, serverQueue],
@@ -701,6 +714,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
       .finally(() => setDescriptionBusy(false));
   }, [serverId, name]);
   const onAbrirAgentes = useCallback(() => router.push(`/s/${serverId}/${name}/activity` as never), [router, serverId, name]);
+  const onOpenAgent = useCallback((agentId?: string, title = '') => router.push((agentId
+    ? `/s/${serverId}/${name}/activity?agent=${encodeURIComponent(agentId)}&title=${encodeURIComponent(title)}` : `/s/${serverId}/${name}/activity`) as never), [router, serverId, name]);
   const loopStatus = stateEvent?.loop_status;
   const loopIter = stateEvent?.loop_iter;
   const loopMax = stateEvent?.loop_max;
@@ -833,8 +848,9 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
               stateEvent={stateEvent}
               turnSeen={turnSeen}
               agentesRodando={agentesRodando}
-              agentSubagents={agentSubagents}
-              onAbrirAgentes={onAbrirAgentes}
+              agentRuns={agentRuns}
+              agentSubagents={agentData}
+              onOpenAgent={onOpenAgent}
               subagents={subagents}
               queuePanel={queuePanel}
               canQuote={!servidorSumiu && fetchedSession !== null && !dead && !orq && !soLeitura}

@@ -232,7 +232,7 @@ fn the_address_survives_the_resolve_of_session_and_outside_sockets() {
 #[test]
 fn the_tunnel_dials_the_loopback_that_reaches_the_session_process() {
     let ours = |s: &Socket| s.pid == Some(11);
-    let pick = |list: &[Socket]| reach(&list.iter().collect::<Vec<_>>(), &ours);
+    let pick = |list: &[Socket]| reach(&LOOPBACKS, &list.iter().collect::<Vec<_>>(), &ours);
     let (s, out) = (Some(11), Some(50));
     // Sem disputa, o de sempre.
     assert_eq!(pick(&[socket_at(3000, s, "node", "0.0.0.0")]), Some(ip("127.0.0.1")));
@@ -256,7 +256,7 @@ fn dial_first_keeps_only_the_ports_where_the_usual_loopback_misses_the_session()
     let owned = BTreeMap::from([("s".to_owned(), set(&[11]))]);
     let sockets = [socket_at(3000, Some(11), "node", "::"), socket_at(3000, Some(50), "svchost", "127.0.0.1"),
         socket_at(5432, Some(11), "pg", "127.0.0.1"), socket_at(8000, Some(50), "x", "::1")];
-    let dial = dial_first(&owned, &HashMap::new(), &HashSet::new(), &sockets, &HashMap::new());
+    let dial = dial_first(&LOOPBACKS, &owned, &HashMap::new(), &HashSet::new(), &sockets, &HashMap::new());
     assert_eq!(dial.first, HashMap::from([(3000, ip("::1"))]));
     assert!(dial.unreached.is_empty(), "toda porta da sessão tem um loopback só dela");
     // A linha continua uma por porta, com o aviso de porta dividida.
@@ -270,14 +270,14 @@ fn dial_first_names_the_session_ports_that_no_loopback_reaches_alone() {
     let owned = BTreeMap::from([("s".to_owned(), set(&[11]))]);
     let sockets = [socket_at(3000, Some(11), "node", "0.0.0.0"), socket_at(3000, None, "", "0.0.0.0"),
         socket_at(5432, Some(11), "pg", "127.0.0.1"), socket_at(8000, Some(50), "x", "127.0.0.1")];
-    let dial = dial_first(&owned, &HashMap::new(), &HashSet::new(), &sockets, &HashMap::new());
+    let dial = dial_first(&LOOPBACKS, &owned, &HashMap::new(), &HashSet::new(), &sockets, &HashMap::new());
     assert_eq!(dial, Dial { first: HashMap::new(), unreached: BTreeSet::from([3000]) });
     // A porta que outra sessão alcança sozinha não entra: ela tem para onde discar.
     let owned = BTreeMap::from([("a".to_owned(), set(&[11])), ("b".to_owned(), set(&[12]))]);
     let sockets = [socket_at(3000, Some(11), "node", "0.0.0.0"), socket_at(3000, Some(12), "node", "127.0.0.1"), socket_at(3000, None, "", "127.0.0.2")];
-    assert_eq!(dial_first(&BTreeMap::from([("a".to_owned(), set(&[11]))]), &HashMap::new(), &HashSet::new(), &sockets, &HashMap::new()).unreached,
+    assert_eq!(dial_first(&LOOPBACKS, &BTreeMap::from([("a".to_owned(), set(&[11]))]), &HashMap::new(), &HashSet::new(), &sockets, &HashMap::new()).unreached,
         BTreeSet::from([3000]), "sozinha, a sessão a não tem loopback só dela");
-    assert_eq!(dial_first(&owned, &HashMap::new(), &HashSet::new(), &sockets, &HashMap::new()).unreached, BTreeSet::new());
+    assert_eq!(dial_first(&LOOPBACKS, &owned, &HashMap::new(), &HashSet::new(), &sockets, &HashMap::new()).unreached, BTreeSet::new());
 }
 
 #[test]
@@ -285,5 +285,15 @@ fn a_port_of_two_sessions_stays_with_the_first_even_on_the_usual_loopback() {
     // a no 127.0.0.1 de sempre, b no 0.0.0.0 da mesma porta: o 127.0.0.2 chegaria só a b, mas a porta é de a.
     let owned = BTreeMap::from([("a".to_owned(), set(&[11])), ("b".to_owned(), set(&[12]))]);
     let sockets = [socket_at(3000, Some(11), "node", "127.0.0.1"), socket_at(3000, Some(12), "vite", "0.0.0.0")];
-    assert_eq!(dial_first(&owned, &HashMap::new(), &HashSet::new(), &sockets, &HashMap::new()), Dial::default());
+    assert_eq!(dial_first(&LOOPBACKS, &owned, &HashMap::new(), &HashSet::new(), &sockets, &HashMap::new()), Dial::default());
+}
+
+#[test]
+fn a_loopback_the_system_does_not_answer_leaves_the_port_to_the_session_it_reaches() {
+    // De fora no 127.0.0.1, a no 0.0.0.0 e b no ::1: só o 127.0.0.2 chegaria a `a`.
+    let owned = BTreeMap::from([("a".to_owned(), set(&[11])), ("b".to_owned(), set(&[12]))]);
+    let sockets = [socket_at(3000, Some(50), "x", "127.0.0.1"), socket_at(3000, Some(11), "node", "0.0.0.0"), socket_at(3000, Some(12), "vite", "::1")];
+    let dial = |loopbacks: &[IpAddr]| dial_first(loopbacks, &owned, &HashMap::new(), &HashSet::new(), &sockets, &HashMap::new());
+    assert_eq!(dial(&LOOPBACKS).first, HashMap::from([(3000, ip("127.0.0.2"))]));
+    assert_eq!(dial(&LOOPBACKS[..2]), Dial { first: HashMap::from([(3000, ip("::1"))]), unreached: BTreeSet::new() });
 }

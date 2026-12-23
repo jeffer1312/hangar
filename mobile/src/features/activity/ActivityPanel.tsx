@@ -36,11 +36,14 @@ interface Props {
   serverId: string;
   name: string;
   focused: boolean;
+  /** Subagente cuja conversa já nasce aberta; voltar leva à lista. */
+  openAgent?: string;
+  openTitle?: string;
   onBackRequest?: (handler: () => boolean) => void;
   onClose?: () => void;
 }
 
-export function ActivityPanel({ serverId, name, focused, onBackRequest, onClose }: Props) {
+export function ActivityPanel({ serverId, name, focused, openAgent: requestedAgent, openTitle = '', onBackRequest, onClose }: Props) {
   const { theme } = useUnistyles();
   const insets = useSafeAreaInsets();
   const readActivity = useActivityRequest();
@@ -96,6 +99,7 @@ export function ActivityPanel({ serverId, name, focused, onBackRequest, onClose 
   const [agentAberto, setAgentAberto] = useState<string | null>(null);
   const [subAgentId, setSubAgentId] = useState<string | null>(null);
   const [subTitle, setSubTitle] = useState('');
+  const requested = useRef(requestedAgent);
   const genWf = useRef(0);
   const genAgent = useRef(0);
   const genList = useRef(0);
@@ -161,12 +165,14 @@ export function ActivityPanel({ serverId, name, focused, onBackRequest, onClose 
   useEffect(() => {
     genList.current += 1;
     setList({ key: listKey, workflows: [], subs: [], workflowLoading: true, subLoading: true, workflowError: '', subError: '' });
-    setLevel('list');
+    // O servidor pode chegar depois da tela e refazer isto: quem já voltou à lista não é levado de novo.
+    const agent = requested.current;
+    setLevel(agent ? 'subagent' : 'list');
     setRunId(null);
     setDetail(null);
     setAgentDetail(null);
-    setSubAgentId(null);
-    setSubTitle('');
+    setSubAgentId(agent ?? null);
+    setSubTitle(agent ? openTitle : '');
     setOlderOpen(false);
     void fetchAll();
     return () => { genList.current += 1; };
@@ -444,6 +450,7 @@ export function ActivityPanel({ serverId, name, focused, onBackRequest, onClose 
 
   const back = useCallback(() => {
     if (level === 'subagent') {
+      requested.current = undefined;
       setSubAgentId(null);
       setSubTitle('');
       setLevel('list');

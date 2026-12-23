@@ -1,0 +1,438 @@
+//! Subagentes lançados juntos: um grupo só, em acordeão. A mesma linha serve à gaveta do rodapé, enquanto alguém roda, e à
+//! conversa, depois que o último termina.
+use std::hash::{Hash, Hasher};
+
+use super::{panes::Area, working_orb::{ORB, OrbActivity, OrbLabelStyle}, *};
+use crate::conversation::{AgentRun, Family};
+
+const ROW: f32 = 34.;
+const PAD: f32 = 9.;
+const GAP: f32 = 9.;
+const TASK_TEXT: f32 = 13.;
+const TASK_MAX: f32 = 440.;
+const TIME_W: f32 = 52.;
+const GROUP_MAX_W: f32 = 860.;
+/// Últimas ações na linha aberta.
+const STEPS: usize = 3;
+const STEP: f32 = 23.;
+/// O traço de cada ação sobe até o meio da linha de cima.
+const STEP_RISE: f32 = 12.;
+/// Teto da altura do corpo enquanto ele abre ou fecha; aberto, fica com a altura que tiver.
+const BODY_MAX: f32 = 200.;
+/// Separa o grupo da linha dele nas chaves de aberto; sozinho no fim, marca que a pessoa já escolheu.
+const ROW_MARK: &str = "#@";
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum AgentPhase { Running, Waiting, Done, Failed, Unsure(String) }
+
+/// Um subagente como a linha dele mostra.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct AgentLine {
+    group: String,
+    id: String,
+    request: (Option<String>, String),
+    task: String,
+    kind: String,
+    model: Option<String>,
+    pub phase: AgentPhase,
+    started: Option<f64>,
+    finished: Option<f64>,
+    elapsed: Option<Duration>,
+    /// Nada enquanto a lista de subagentes não trouxe este.
+    calls: Option<u64>,
+    /// As últimas ações com o número de cada uma na contagem, que não muda quando chega outra.
+    steps: Vec<(u64, String)>,
+    ending: Option<String>,
+    activity: OrbActivity,
+}
+
+impl AgentLine {
+    /// O que muda o desenho; o tempo fica de fora, porque corre sozinho.
+    pub fn fingerprint(&self, h: &mut impl Hasher) {
+        (&self.group, &self.id, &self.task, &self.kind, &self.model, self.calls, &self.steps, &self.ending).hash(h);
+        (self.started.map(f64::to_bits), self.finished.map(f64::to_bits)).hash(h);
+        std::mem::discriminant(&self.phase).hash(h);
+        if let AgentPhase::Unsure(note) = &self.phase { note.hash(h); }
+    }
+
+    fn row_key(&self) -> String { format!("{}{ROW_MARK}{}", self.group, self.id) }
+
+    /// Fim da linha fechada: a ação de agora, a conclusão ou o motivo.
+    fn summary(&self) -> (String, Hsla) {
+        match &self.phase {
+            AgentPhase::Running => (self.steps.last().map_or_else(|| tr("agent_starting"), |(_, text)| text.clone()), theme::muted()),
+            AgentPhase::Waiting => (super::activity::web("tool_agente_esperando"), theme::muted()),
+            AgentPhase::Unsure(note) => (note.clone(), theme::muted()),
+            AgentPhase::Done => (self.ending.clone().unwrap_or_else(|| tr("agent_done")), theme::body_text()),
+            AgentPhase::Failed => (self.ending.clone().unwrap_or_else(|| tr("tool_failed")), theme::danger()),
+        }
+    }
+}
+
+pub(super) fn group_key(first: &str) -> String { format!("a-{first}") }
+
+fn chosen_key(group: &str) -> String { format!("{group}{ROW_MARK}") }
+
+/// Abre ou fecha a linha de `key` e fecha as outras de `groups`. `false` quando a chave não é de uma linha de subagente.
+pub(super) fn toggle_row(expanded: &mut HashSet<String>, key: &str, groups: &[String]) -> bool {
+    let Some((group, row)) = key.split_once(ROW_MARK) else { return false };
+    let opens = !row.is_empty() && !expanded.contains(key);
+    for group in groups.iter().map(String::as_str).chain([group]) {
+        let mark = chosen_key(group);
+        expanded.retain(|k| !k.starts_with(&mark));
+        expanded.insert(mark);
+    }
+    if opens { expanded.insert(key.to_owned()); }
+    true
+}
+
+/// A linha aberta e a chave que a fecha: a escolhida ou, sem escolha nenhuma, a primeira que falhou.
+fn open_row(expanded: &HashSet<String>, lines: &[AgentLine]) -> Option<(usize, String)> {
+    if let Some(at) = lines.iter().position(|line| expanded.contains(&line.row_key())) { return Some((at, lines[at].row_key())); }
+    if lines.iter().any(|line| expanded.contains(&chosen_key(&line.group))) { return None; }
+    lines.iter().position(|line| line.phase == AgentPhase::Failed).map(|at| (at, chosen_key(&lines[at].group)))
+}
+
+/// Uma ação do subagente em uma linha: verbo e arquivo, o comando enxuto ou a descrição do script.
+fn step_text(name: &str, target: &str) -> String {
+    let target = target.trim();
+    let named = |verb: String, target: &str| if target.is_empty() { verb } else { conversation::one_line(&format!("{verb} {target}"), 140) };
+    match conversation::family(Some(name)) {
+        Family::Read | Family::Edit | Family::Create => named(rows::verb(Some(name)), target.rsplit(['/', '\\']).next().unwrap_or(target)),
+        Family::Run if !target.is_empty() => conversation::one_line(&if name == "REPL" { target.to_owned() } else { conversation::command_label(target) }, 140),
+        _ => named(rows::verb(Some(name)), target),
+    }
+}
+
+/// A primeira frase do que o subagente respondeu. Resposta que é só dado (JSON, bloco de código) não vira frase.
+fn ending_text(text: &str) -> Option<String> {
+    let body = text.trim();
+    if body.starts_with('{') || body.starts_with("```") || body.starts_with('[') && !body.contains("](") { return None; }
+    let said: Vec<&str> = body.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("---")).collect();
+    let said = if said.is_empty() { body.to_owned() } else { said.join("\n") };
+    Some(conversation::thought_summary(&capsule_look::strip_markdown_inline(&said))).filter(|text| !text.is_empty())
+}
+
+fn activity_of(tool: Option<&str>) -> OrbActivity {
+    match conversation::family(tool) {
+        Family::Read | Family::Search => OrbActivity::Search,
+        Family::Edit | Family::Create => OrbActivity::Edit,
+        Family::Run => OrbActivity::Run,
+        Family::Other => OrbActivity::Think,
+    }
+}
+
+/// Do começo do primeiro ao fim do último; sem o horário de algum, nada.
+fn group_time(lines: &[AgentLine]) -> Option<Duration> {
+    let start = lines.iter().map(|line| line.started).collect::<Option<Vec<_>>>()?.into_iter().reduce(f64::min)?;
+    let end = lines.iter().map(|line| line.finished).collect::<Option<Vec<_>>>()?.into_iter().reduce(f64::max)?;
+    Duration::try_from_secs_f64((end - start).max(0.)).ok()
+}
+
+/// "2 concluídos" e "1 falhou", o que houver, com a cor de cada um.
+pub(super) fn outcome_counts(lines: &[AgentLine]) -> Vec<(String, Hsla)> {
+    let count = |phase: AgentPhase| lines.iter().filter(|line| line.phase == phase).count();
+    let (done, failed) = (count(AgentPhase::Done), count(AgentPhase::Failed));
+    let mut out = Vec::new();
+    if done > 0 { out.push((rows::counted("agents_done", done), theme::success())); }
+    if failed > 0 { out.push((rows::failed_count(failed), theme::danger())); }
+    out
+}
+
+/// Quanto o que abre em `key` já abriu, de 0 a 1, indo e voltando; o primeiro desenho já nasce no lugar.
+fn fold_turn(key: String, open: bool, window: &mut Window, cx: &App) -> f32 {
+    let changed = window.with_global_id(ElementId::Name(key.into()), |id, window| window.with_element_state(id, |state: Option<(bool, Option<Instant>)>, _| {
+        let (was, at) = state.unwrap_or((open, None));
+        let at = if was == open { at } else { Some(Instant::now()) };
+        (at, (open, at))
+    }));
+    let t = match changed.filter(|_| !cx.reduce_motion()) {
+        Some(at) => {
+            let raw = motion::ROW_OPEN.raw(at);
+            if raw < 1. { motion::request_frame(window, cx); }
+            motion::ROW_OPEN.ease(raw)
+        }
+        None => 1.,
+    };
+    if open { t } else { 1. - t }
+}
+
+/// Corpo que abre e fecha: recortado enquanto anda, solto quando termina.
+fn folding(body: Div, turn: f32, max: f32) -> Div {
+    body.when(turn < 1., |el| el.max_h(px(max * turn)).overflow_hidden().opacity(turn))
+}
+
+fn chevron(turn: f32) -> Icon {
+    chrome::small_icon(IconName::ChevronRight, 13., theme::faint()).transform(Transformation::rotate(percentage(0.25 * turn)))
+}
+
+fn line_button(id: String, height: f32, cx: &App) -> Button {
+    Button::new(SharedString::from(id))
+        .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
+        .w_full().h(px(height)).px(px(PAD)).rounded(px(8.))
+}
+
+fn text_width(text: &str, window: &mut Window) -> f32 {
+    let mut style = window.text_style();
+    style.font_weight = FontWeight::MEDIUM;
+    let line = window.text_system().shape_line(SharedString::from(text.to_owned()), px(TASK_TEXT), &[style.to_run(text.len())], None);
+    f32::from(line.width)
+}
+
+impl Hangar {
+    /// O subagente da chamada `call` como a linha dele mostra. Na prévia da aba vale só o que a conversa traz: a lista do
+    /// disco é a da sessão aberta.
+    pub(super) fn agent_line(&self, group: &str, call: usize) -> Option<AgentLine> {
+        let event = self.chat.events.get(call)?;
+        let request = super::activity::agent_request(event)?;
+        let input = |field: &str| event.tool_input.as_ref().and_then(|i| i.get(field)).and_then(Value::as_str)
+            .map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
+        let preview = self.in_tab_preview;
+        let run: Option<AgentRun> = if preview { self.conversation.activity.agents.iter().find(|agent| agent.call == call).cloned() }
+            else { self.effective_agent(call) };
+        let result = self.conversation.paired.get(&call).map(|&i| &self.chat.events[i]);
+        let refused = result.filter(|result| result.is_error == Some(true));
+        let failed = refused.is_some() || !preview && self.agent_failed(call);
+        let note = (!preview && !failed).then(|| self.codex_agent_state_note(call)).flatten();
+        let work = if preview { None } else { self.agent_work(call) };
+        // De fundo, o resultado da chamada só confirma o lançamento: sem a lista não dá para dizer que acabou bem.
+        let unknown = work.is_none() && self.subagents_unread() && result.is_some_and(|result| result.bg_agent_id.is_some());
+        let ended = !preview && self.agent_ended(call);
+        let phase = match (&run, note) {
+            _ if failed => AgentPhase::Failed,
+            (Some(run), _) if run.waiting => AgentPhase::Waiting,
+            (_, Some(note)) => AgentPhase::Unsure(note),
+            (Some(run), None) if run.running => AgentPhase::Running,
+            _ if result.is_none() && !ended => AgentPhase::Unsure(tr("tool_no_result")),
+            _ if !preview && unknown => AgentPhase::Unsure(super::activity::web("atividade_estado_indisponivel")),
+            _ => AgentPhase::Done,
+        };
+        let now = chrono::Utc::now().timestamp_millis() as f64 / 1000.;
+        let elapsed = run.as_ref().filter(|run| match phase {
+            AgentPhase::Running | AgentPhase::Done => true, AgentPhase::Failed => !run.running, _ => false,
+        }).and_then(|run| run.elapsed(now));
+        let steps = work.map(|(calls, recent, _)| {
+            // Uma além das que ficam: é a que sai de cena quando chega outra.
+            let from = recent.len().saturating_sub(STEPS + 1);
+            recent.iter().enumerate().skip(from)
+                .map(|(at, (name, target))| ((calls + at as u64).saturating_sub(recent.len() as u64), step_text(name, target))).collect()
+        }).unwrap_or_default();
+        let said = work.and_then(|(_, _, text)| ending_text(text));
+        let ending = match phase {
+            AgentPhase::Done => said,
+            AgentPhase::Failed => refused.and_then(|result| result.result.as_deref()?.lines().map(str::trim).find(|line| !line.is_empty()))
+                .map(|line| conversation::one_line(line, 140)).or(said),
+            _ => None,
+        };
+        Some(AgentLine {
+            group: group.to_owned(), id: event.id.clone(),
+            task: run.as_ref().map_or_else(|| request.1.clone(), |run| run.description.clone()),
+            request,
+            kind: input("subagent_type").or_else(|| input("agent_type")).unwrap_or_else(|| conversation::tool_display_name("Agent")),
+            model: if preview { input("model") } else { self.agent_card_model(call, input("model")) },
+            phase, elapsed,
+            started: run.as_ref().and_then(|run| run.started_at),
+            finished: run.as_ref().filter(|run| !run.running).and_then(|run| run.finished_at),
+            calls: work.map(|(calls, _, _)| calls),
+            activity: activity_of(work.and_then(|(_, recent, _)| recent.last()).map(|(name, _)| name.as_str())),
+            steps, ending,
+        })
+    }
+
+    /// As linhas dos subagentes, uma aberta por vez. As tarefas ocupam a mesma largura, para as ações começarem juntas.
+    pub(super) fn render_agent_lines(&self, area: Area, lines: &[AgentLine], window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let open = if self.in_tab_preview { None } else { open_row(&self.expanded, lines) };
+        let task_w = lines.iter().map(|line| text_width(&line.task, window)).fold(0., f32::max).ceil().min(TASK_MAX);
+        let mut rows = Vec::with_capacity(lines.len());
+        for (at, line) in lines.iter().enumerate() {
+            let closes = open.as_ref().filter(|(row, _)| *row == at).map(|(_, key)| key.clone());
+            rows.push(self.render_agent_line(area, line, closes, task_w, window, cx));
+        }
+        let unread = lines.first().filter(|_| !self.in_tab_preview && self.subagents_unread()).map(|line| {
+            div().w_full().flex().items_center().gap(px(8.)).px(px(PAD)).py(px(4.)).text_size(px(12.5)).text_color(theme::warning())
+                .child(div().min_w_0().truncate().child(super::activity::web("atividade_erro_subagentes")))
+                .child(Button::new(SharedString::from(format!("{}-retry", line.row_key()))).ghost().small().label(tr("retry"))
+                    .on_click(cx.listener(|this, _, _, _| this.count_subagents())))
+        });
+        div().w_full().flex().flex_col().gap(px(1.)).children(rows).children(unread)
+    }
+
+    /// `closes`: a chave que fecha a linha, quando ela está aberta.
+    fn render_agent_line(&self, area: Area, line: &AgentLine, closes: Option<String>, task_w: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (preview, key, open) = (self.in_tab_preview, line.row_key(), closes.is_some());
+        let turn = if preview { 0. } else { fold_turn(format!("{key}-turn"), open, window, cx) };
+        let live = line.phase == AgentPhase::Running && !preview;
+        let lead = if live {
+            self.orb_label_slot(area, format!("{key}-orb"), line.activity, line.task.clone(), OrbLabelStyle { gap: GAP, size: TASK_TEXT, weight: FontWeight::MEDIUM })
+        } else {
+            let mark = match line.phase {
+                AgentPhase::Done => chrome::small_icon(IconName::CircleCheck, 15., theme::success()).into_any_element(),
+                AgentPhase::Failed => chrome::small_icon(IconName::CircleX, 15., theme::danger()).into_any_element(),
+                AgentPhase::Waiting => chrome::small_icon(IconName::Hourglass, 13., theme::muted()).into_any_element(),
+                AgentPhase::Running | AgentPhase::Unsure(_) => div().size(px(7.)).rounded_full().bg(theme::accent()).into_any_element(),
+            };
+            let shown = if preview { 1. } else { motion::enter(SharedString::from(format!("{key}-mark")), motion::FADE_QUICK, window, cx) };
+            div().min_w_0().flex().items_center().gap(px(GAP))
+                .child(div().size(px(ORB)).flex_shrink_0().flex().items_center().justify_center().opacity(shown).child(mark))
+                .child(div().min_w_0().truncate().text_size(px(TASK_TEXT)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(line.task.clone()))
+                .into_any_element()
+        };
+        let (summary, color) = line.summary();
+        let since = line.elapsed.filter(|_| live).and_then(|elapsed| Instant::now().checked_sub(elapsed));
+        let time = div().w(px(TIME_W)).h(px(16.)).flex_shrink_0().flex().items_center().justify_end().text_size(px(11.5)).text_color(theme::muted())
+            .map(|el| match (since, line.elapsed) {
+                (Some(since), _) => el.child(self.ago_slot(area, format!("{key}-elapsed"), since, None, chrome::ElapsedLook::End { size: 11.5, color: theme::muted() })),
+                (None, Some(elapsed)) => el.child(chrome::format_elapsed(elapsed)),
+                (None, None) => el,
+            });
+        let name = format!("{}. {summary}", line.task);
+        let head = div().w_full().h_full().min_w_0().flex().items_center().gap(px(GAP))
+            .child(div().w(px(ORB + GAP + task_w)).min_w_0().flex_shrink(1.).flex().child(lead))
+            .child(div().flex_1().min_w_0().pl(px(7.)).truncate().text_size(px(12.5)).text_color(color).when(!open, |el| el.child(summary)))
+            .child(time)
+            .when(!preview, |el| el.child(chevron(turn)));
+        if preview { return div().w_full().h(px(ROW)).px(px(PAD)).child(head).into_any_element(); }
+        let toggle = closes.unwrap_or_else(|| key.clone());
+        div().w_full().flex().flex_col().rounded(px(8.)).when(open, |el| el.bg(theme::text().alpha(0.035)))
+            .child(line_button(key.clone(), ROW, cx).toggled(open).accessibility_label(name).child(head)
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle.clone(), cx))))
+            .when(turn > 0., |el| el.child(folding(self.render_agent_body(line, &key, window, cx), turn, BODY_MAX)))
+            .into_any_element()
+    }
+
+    /// O que a linha aberta mostra: a conclusão, as últimas ações e quem é o subagente.
+    fn render_agent_body(&self, line: &AgentLine, key: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let live = line.phase == AgentPhase::Running;
+        let (ending, color) = line.summary();
+        let ending = matches!(line.phase, AgentPhase::Done | AgentPhase::Failed).then(|| div().pt(px(2.)).pb(px(6.)).text_size(px(13.)).line_height(px(19.))
+            .text_color(if line.phase == AgentPhase::Failed { color } else { theme::text() }).child(ending));
+        // Aberta agora, as ações já estão lá; depois disso, só a que chega entra andando.
+        let settled = motion::enter(SharedString::from(format!("{key}-body")), motion::TOOL_REVEAL, window, cx);
+        let arrival = line.steps.last().map(|(n, _)| motion::enter(SharedString::from(format!("{key}-step-{n}")), motion::TOOL_REVEAL, window, cx));
+        let t = arrival.filter(|_| live && settled >= 1.).unwrap_or(1.);
+        let last = line.steps.len().saturating_sub(1);
+        let kept = line.steps.len().saturating_sub(STEPS);
+        let from = if t < 1. { kept.saturating_sub(1) } else { kept };
+        let steps = line.steps.iter().enumerate().skip(from).map(|(at, (_, text))| {
+            let shown = if at < kept { 1. - t } else if at == last { t } else { 1. };
+            let height = if at == last { STEP * t } else { STEP };
+            div().relative().w_full().h(px(height)).flex_shrink_0().pl(px(16.)).flex().items_center().opacity(shown)
+                .child(div().absolute().left(px(3.)).top(px(-STEP_RISE)).w(px(9.)).h(px(STEP)).border_l_1().border_b_1().border_color(theme::border_strong()).rounded_bl(px(6.)))
+                .child(div().min_w_0().truncate().text_size(px(12.5)).text_color(if live && at == last { theme::text() } else { theme::muted() }).child(text.clone()))
+        }).collect::<Vec<_>>();
+        // A lista cheia não muda de altura: a ação que chega empurra a mais velha para fora por cima.
+        let height = if kept > 0 { STEP * STEPS as f32 } else { STEP * (last as f32 + t) };
+        let steps = (!steps.is_empty()).then(|| div().w_full().mt(px(-STEP_RISE)).pt(px(STEP_RISE)).h(px(height + STEP_RISE)).overflow_hidden()
+            .flex().flex_col().justify_end().children(steps));
+        let faint = |text: String| div().flex_shrink_0().child(text);
+        let request = line.request.clone();
+        let label = tr_shared("linked_children_open", &[]);
+        div().w_full().flex().flex_col().pl(px(PAD + ORB + GAP + 1.)).pr(px(PAD)).pb(px(9.))
+            .children(ending)
+            .children(steps)
+            .child(div().w_full().min_w_0().flex().items_center().gap(px(8.)).pt(px(7.)).text_size(px(12.)).text_color(theme::faint())
+                .child(faint(line.kind.clone()))
+                .when_some(line.model.clone(), |el, model| el.child(faint("·".into()))
+                    .child(div().min_w_0().truncate().font_family(theme::MONO).text_size(px(11.)).child(model)))
+                .when_some(line.calls, |el, calls| el.child(faint("·".into())).child(faint(rows::counted("chip_calls", calls as usize))))
+                .child(div().flex_1())
+                .child(Button::new(SharedString::from(format!("{key}-chat")))
+                    .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::accent_text()).hover(theme::accent_dim()).active(theme::accent_dim()))
+                    .h(px(26.)).px(px(9.)).rounded(px(7.)).border_1().border_color(theme::border()).accessibility_label(label.clone())
+                    .child(div().flex().items_center().gap(px(6.)).text_size(px(12.)).child(label)
+                        .child(chrome::small_icon(IconName::ExternalLink, 12., theme::accent_text())))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_agent(request.clone(), cx)))))
+    }
+
+    /// O grupo na conversa, depois que o último termina: uma linha fechada, que só abre no clique.
+    pub(super) fn render_agent_group(&self, id: &str, tools: &[Tool], window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let lines: Vec<AgentLine> = tools.iter().filter_map(|tool| self.agent_line(id, tool.call)).collect();
+        let open = self.expanded.contains(id);
+        let turn = fold_turn(format!("{id}-turn"), open, window, cx);
+        let calls = lines.iter().map(|line| line.calls).collect::<Option<Vec<_>>>().map(|calls| calls.into_iter().sum::<u64>() as usize);
+        let facts = [group_time(&lines).map(chrome::format_elapsed), calls.map(|calls| rows::counted("chip_calls", calls))]
+            .into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let title = chrome::subagents_label(lines.len());
+        let counts = outcome_counts(&lines);
+        let name = [title.clone(), facts.clone()].into_iter().chain(counts.iter().map(|(text, _)| text.clone())).filter(|text| !text.is_empty()).collect::<Vec<_>>().join(", ");
+        let key = id.to_owned();
+        let head = line_button(format!("{id}-head"), 32., cx).toggled(open).accessibility_label(name)
+            .child(div().w_full().h_full().min_w_0().flex().items_center().gap(px(8.)).text_size(px(13.))
+                .child(chrome::small_icon(IconName::Bot, 14., theme::muted()))
+                .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(title))
+                .child(div().flex_1().min_w_0().truncate().text_color(theme::faint()).child(facts))
+                .children(counts.into_iter().map(|(text, color)| div().flex_shrink_0().text_color(color).child(text)))
+                .child(chevron(turn)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)));
+        let body = (turn > 0.).then(|| {
+            let max = lines.len() as f32 * (ROW + 1.) + BODY_MAX;
+            folding(self.render_agent_lines(Area::Conversation, &lines, window, cx).pt(px(2.)), turn, max)
+        });
+        div().w_full().max_w(px(GROUP_MAX_W)).flex().flex_col().p(px(4.)).rounded(px(12.)).border_1().border_color(theme::border()).bg(theme::boxed())
+            .font_family(theme::ui_font()).child(head).children(body).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // O glob traz o `test` da gpui, que colide com o atributo padrão; o nome explícito vence o glob.
+    use core::prelude::v1::test;
+
+    fn line(id: &str, phase: AgentPhase) -> AgentLine {
+        AgentLine { group: "a-1".into(), id: id.into(), request: (None, String::new()), task: id.into(), kind: String::new(), model: None, phase,
+            started: Some(10.), finished: Some(20.), elapsed: None, calls: Some(1), steps: Vec::new(), ending: None, activity: OrbActivity::Think }
+    }
+
+    #[test]
+    fn one_row_opens_at_a_time_and_a_closed_one_stays_closed() {
+        let lines = [line("1", AgentPhase::Done), line("2", AgentPhase::Failed), line("3", AgentPhase::Running)];
+        let mut expanded = HashSet::new();
+        let opened = |expanded: &HashSet<String>| open_row(expanded, &lines).map(|(at, _)| at);
+        assert_eq!(opened(&expanded), Some(1), "sem escolha, abre a que falhou");
+        let close = open_row(&expanded, &lines).unwrap().1;
+        assert!(toggle_row(&mut expanded, &close, &[]));
+        assert_eq!(opened(&expanded), None, "fechada pela pessoa, não reabre sozinha");
+        toggle_row(&mut expanded, &lines[0].row_key(), &[]);
+        assert_eq!(opened(&expanded), Some(0));
+        toggle_row(&mut expanded, &lines[2].row_key(), &[]);
+        assert_eq!(opened(&expanded), Some(2), "abrir uma fecha a outra");
+        toggle_row(&mut expanded, &lines[2].row_key(), &[]);
+        assert_eq!(opened(&expanded), None);
+    }
+
+    #[test]
+    fn a_row_closes_the_ones_of_the_batches_beside_it_and_keeps_other_keys() {
+        let mut expanded: HashSet<String> = ["a-1#@x", "a-9", "t1#tabela"].map(String::from).into();
+        assert!(toggle_row(&mut expanded, "a-9#@y", &["a-1".into(), "a-9".into()]));
+        assert!(!expanded.contains("a-1#@x") && expanded.contains("a-9#@y") && expanded.contains("a-9") && expanded.contains("t1#tabela"));
+        assert!(!toggle_row(&mut expanded, "t1#tabela", &[]), "chave de outra linha segue o caminho comum");
+    }
+
+    #[test]
+    fn a_step_says_the_file_the_command_or_the_script() {
+        assert!(step_text("Read", "/repo/src/app.rs").ends_with(" app.rs"));
+        assert!(step_text("Edit", "C:\\repo\\app.rs").ends_with(" app.rs"));
+        assert_eq!(step_text("Bash", "cd /repo && cargo check 2>&1 | tail -5"), "cargo check");
+        assert_eq!(step_text("REPL", "Lê os testes"), "Lê os testes");
+        assert_eq!(step_text("Bash", ""), rows::verb(Some("Bash")));
+    }
+
+    #[test]
+    fn the_ending_is_a_sentence_and_never_raw_data_or_markdown() {
+        assert_eq!(ending_text("## Resultado\n\nA **pílula** só aparece com `footer`. Depois some.").as_deref(), Some("A pílula só aparece com footer."));
+        assert_eq!(ending_text("[Guia](https://x.dev) pronto.").as_deref(), Some("Guia pronto."));
+        for raw in ["{\"ok\":true}", "[1, 2]", "```json\n{}\n```", "  "] { assert_eq!(ending_text(raw), None, "{raw}"); }
+    }
+
+    #[test]
+    fn the_group_counts_outcomes_and_spans_from_first_start_to_last_end() {
+        let mut lines = vec![line("1", AgentPhase::Done), line("2", AgentPhase::Failed), line("3", AgentPhase::Running)];
+        assert_eq!(outcome_counts(&lines).len(), 2);
+        assert!(outcome_counts(&lines[2..]).is_empty());
+        lines[1].finished = Some(83.);
+        assert_eq!(group_time(&lines), Some(Duration::from_secs(73)));
+        lines[0].finished = None;
+        assert_eq!(group_time(&lines), None);
+    }
+}

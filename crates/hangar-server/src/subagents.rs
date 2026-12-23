@@ -895,7 +895,8 @@ fn parse_agent_claude(f: &Path, tail: usize) -> Option<Map<String, Value>> {
                             {
                                 bg_pending.insert(id.to_owned());
                             }
-                            acc.call(name, b.get("input"));
+                            // O `Poll` só espera pelo script: não é ação do subagente.
+                            if name != "Poll" { acc.call(name, b.get("input")); }
                         }
                         Some("text") => {
                             let t = s(b, "text").unwrap_or("").trim();
@@ -1887,6 +1888,20 @@ mod tests {
         claude_agent(dir.path(), "c", "a2", "sem resposta com modelo");
         let a2 = list_subagents("claude", &own).into_iter().find(|a| a["agentId"] == "a2").unwrap();
         assert!(!a2.contains_key("model"));
+    }
+
+    #[test]
+    fn waiting_for_a_script_is_not_a_call_of_the_subagent() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("c.jsonl");
+        let call = |name: &str, input: Value| json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": name, "name": name, "input": input}]}});
+        write(&dir.path().join("c/subagents/agent-a1.jsonl"), &[
+            json!({"type": "user", "message": {"content": "faz X"}}),
+            call("REPL", json!({"description": "Lê os testes"})),
+            call("Poll", json!({})),
+        ]);
+        let a = &list_subagents("claude", &own)[0];
+        assert_eq!((a["toolCalls"].clone(), a["recent"].clone()), (json!(1), json!([{"name": "REPL", "target": "Lê os testes"}])));
     }
 
     #[test]
