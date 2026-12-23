@@ -20,17 +20,14 @@ async fn cli_probe_non_executable_is_absent() {
 #[cfg(unix)]
 async fn cli_probe_cache_isolates_environment_and_invalidates_all_contexts() {
     use hangar_server::cli_probe::Probe;
-    use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("claude");
-    std::fs::write(
+    crate::write_executable(
         &script,
         r#"#!/bin/sh
 printf '%s' "$PROBE_VERSION"
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let make = |version: &str| {
         AccountEnvironment::from_map(
             [
@@ -51,7 +48,7 @@ printf '%s' "$PROBE_VERSION"
             Some(version)
         );
     }
-    std::fs::write(&script, "#!/bin/sh\nprintf changed\n").unwrap();
+    crate::write_executable(&script, "#!/bin/sh\nprintf changed\n");
     probe.invalidate_cli("claude");
     for version in ["1.2.3", "4.5.6"] {
         assert_eq!(
@@ -95,7 +92,6 @@ async fn cli_probe_account_capture_preserves_account_and_filters_private_keys() 
 #[cfg(unix)]
 async fn cli_probe_retries_failed_capture_and_nonzero_exit_without_invalidation() {
     use hangar_server::cli_probe::Probe;
-    use std::os::unix::fs::PermissionsExt;
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("claude");
     let env = AccountEnvironment::from_pairs([
@@ -104,22 +100,20 @@ async fn cli_probe_retries_failed_capture_and_nonzero_exit_without_invalidation(
     ]);
     let mut probe = Probe::default();
     probe.timeout = std::time::Duration::from_millis(100);
-    std::fs::write(&script, "#!/bin/sh\n/bin/sleep 2\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::write_executable(&script, "#!/bin/sh\n/bin/sleep 2\n");
     assert_eq!(
         probe.version_text(&env, "claude").await.as_deref(),
         Some("")
     );
-    std::fs::write(
+    crate::write_executable(
         &script,
         "#!/bin/sh\nprintf '2.1.999 --plugin-dir'\nprintf 'falha de configuração' >&2\nexit 1\n",
-    )
-    .unwrap();
+    );
     assert_eq!(
         probe.version_text(&env, "claude").await.as_deref(),
         Some("")
     );
-    std::fs::write(&script, "#!/bin/sh\nprintf '2.1.999 --plugin-dir'\n").unwrap();
+    crate::write_executable(&script, "#!/bin/sh\nprintf '2.1.999 --plugin-dir'\n");
     assert_eq!(
         probe.version_text(&env, "claude").await.as_deref(),
         Some("2.1.999 --plugin-dir")
