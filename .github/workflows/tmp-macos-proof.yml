@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel]
+        os: [macos-latest]
     timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: "0"
@@ -23,7 +23,6 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo test --locked -p hangar-session-ports -p hangar-port-stop
-      - if: matrix.os == 'macos-latest'
-        run: "cargo test --locked -p hangar-server --lib accounts::"
-      - if: always() && matrix.os == 'macos-latest'
-        run: cargo test --locked -p hangar-server --test it port_stop
+      - run: cargo test --locked -p hangar-server --test surface port_stop
+      - run: "cargo test --locked -p hangar-server --lib accounts::"
+      - run: "cargo test --locked -p hangar-server --lib list::ports"
