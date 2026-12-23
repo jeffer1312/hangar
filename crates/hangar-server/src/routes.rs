@@ -269,6 +269,7 @@ impl AppState {
         if let Some(groups) = &self.groups { groups.set_server_id(id.clone()); }
         self.list.tags.bind(self.accounts.clone(), id.clone());
         self.list.notice_ignores.bind(self.accounts.env.home.to_path_buf());
+        self.list.hide_children.bind(self.accounts.env.home.to_path_buf());
         *self.machine_identity.write().unwrap_or_else(|e| e.into_inner()) = Some(id);
     }
 
@@ -528,6 +529,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     // Ligado com o estado final: o evento lê as mesmas contas que a rota `/api/tags`.
     state.list.tags.bind(state.accounts.clone(), state.server_id.clone());
     state.list.notice_ignores.bind(state.accounts.env.home.to_path_buf());
+    state.list.hide_children.bind(state.accounts.env.home.to_path_buf());
     let has_runtime = crate::config::Config::runtime_instance().ok().flatten().is_some();
     let omp_sync = has_runtime.then(|| {
         let service = crate::omp_sync::start(state.clone());
@@ -589,6 +591,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _scheduled_watch=crate::AbortOnDrop(crate::scheduled_tasks::watch::spawn(state.clone()));
     let _dream_clock = crate::AbortOnDrop(crate::dream::spawn(state.clone()));
     let _memory_sync = crate::AbortOnDrop(crate::memory::replication::spawn(state.clone()));
+    let _hide_children = crate::AbortOnDrop(crate::hide_children::spawn(state.clone()));
     let _memory_embeddings = crate::AbortOnDrop(crate::memory::embedding::spawn(state.clone()));
     let _memory_summary = crate::AbortOnDrop(crate::memory::summary::spawn(state.clone()));
     let _group_sweep = crate::groups::sweep::spawn(state.clone()).map(crate::AbortOnDrop);
@@ -1315,6 +1318,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/sessions/{name}/notify-owner", axum::routing::post(crate::scheduled_tasks::watch::notify_owner_route).delete(crate::scheduled_tasks::watch::notify_owner_route))
         .route("/api/session-auto-hide", axum::routing::get(crate::session_visibility::auto::route).put(crate::session_visibility::auto::route))
         .route("/api/tags", axum::routing::get(crate::tags::handle).put(crate::tags::handle))
+        .route("/api/hide-children", axum::routing::get(crate::hide_children::handle).put(crate::hide_children::handle))
         .route("/api/notice-ignores", axum::routing::get(crate::notice_ignores::handle).put(crate::notice_ignores::handle))
         // Temas do app nativo (tool `theme` do MCP): só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/themes", axum::routing::get(crate::themes_routes::collection).post(crate::themes_routes::collection))
