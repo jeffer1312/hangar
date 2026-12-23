@@ -11,6 +11,8 @@ pub(super) struct Wish {
     default_account: bool,
     model: Option<String>,
     effort: Option<String>,
+    subagent: Option<String>,
+    service_tier: Option<String>,
     /// Alguma parte não existe mais aqui: o aviso sai quando o resto assentar.
     missed: bool,
     /// A chave do aviso de parte que faltou: a do atalho ou a do cartão do Assistente.
@@ -19,11 +21,24 @@ pub(super) struct Wish {
 
 fn filled(value: &str) -> Option<String> { Some(value.trim().to_owned()).filter(|v| !v.is_empty()) }
 
+impl Wish {
+    fn waits_catalog(&self) -> bool { [&self.model, &self.effort, &self.subagent, &self.service_tier].iter().any(|v| v.is_some()) }
+}
+
 impl NewSession {
     /// Ainda chegando a lista de contas, o catálogo ou o resto de um atalho: o retrato da tela não é o final.
     pub(in crate::app) fn choices_settling(&self) -> bool {
         self.wish.is_some() || self.models.loading || self.configs.loading || self.codex.loading || self.agy.loading
             || self.providers.loading || self.engines.loading || self.headless_unread()
+    }
+
+    /// O que foi escolhido à mão, para voltar depois de a conta automática trocar e reler o catálogo.
+    pub(super) fn kept_choice(&self) -> Option<Wish> {
+        if self.is_transfer() || self.scheduled { return None; }
+        let touched = |value: &str| filled(value).filter(|_| self.model_choice_touched);
+        let kept = Wish { model: touched(&self.model), effort: touched(&self.effort), subagent: touched(&self.subagent),
+            service_tier: self.service_tier.clone(), partial: "create_kept_partial", ..Default::default() };
+        kept.waits_catalog().then_some(kept)
     }
 
     /// Com motor do Claude a conta é a do motor, que o atalho não guarda: essa combinação não vira atalho.
@@ -81,6 +96,7 @@ impl NewSession {
             // Direto, como a tarefa agendada: o modo vale mesmo antes de o padrão do servidor ser lido.
             self.headless = surface == "headless";
             self.headless_touched = true;
+            self.settle_agy_account(window, cx);
             self.restore_saved_permission();
             self.build_permission_pick(window, cx);
         }
@@ -155,6 +171,7 @@ impl NewSession {
                     let found = account.as_deref().and_then(|wanted| list.iter()
                         .find(|a| a.id == wanted || a.credential_id.as_deref() == Some(wanted))).map(|a| a.id.clone());
                     if account.is_some() && found.is_none() { wish.missed = true; }
+                    self.codex_touched = found.is_some();
                     let id = found.or_else(|| choose_codex_account(&list, None).map(|n| list[n].id.clone()));
                     if let Some(id) = id && self.codex_account != id {
                         self.codex_account = id;
@@ -168,21 +185,24 @@ impl NewSession {
                     let found = account.as_deref().and_then(|wanted| accounts.iter()
                         .find(|a| a.id == wanted || a.folder == wanted || a.credential == wanted)).map(|a| a.id.clone());
                     if account.is_some() && found.is_none() { wish.missed = true; }
-                    let id = found.or_else(|| default_agy_account(&accounts).or_else(|| accounts.first()).map(|a| a.id.clone()));
-                    if let Some(id) = id { self.choose_agy_account(id, window, cx); }
+                    match found {
+                        Some(id) => self.choose_agy_account(id, window, cx),
+                        None => { self.agy_touched = false; self.settle_agy_account(window, cx); }
+                    }
                 }
                 _ => {}
             }
             wish.account = None;
             wish.default_account = false;
         }
-        if wish.model.is_some() || wish.effort.is_some() {
+        if wish.waits_catalog() {
             // O catálogo vale só depois de a conta assentar: cada troca de conta relê o dele.
             if self.models.loading || self.models.value.is_none() || self.configs.loading || self.codex.loading || self.agy.loading {
                 self.wish = Some(wish);
                 return;
             }
             if !self.apply_wished_model(wish.model.as_deref(), wish.effort.as_deref(), window, cx) { wish.missed = true; }
+            if !self.restore_extras(wish.subagent.as_deref(), wish.service_tier.as_deref(), window, cx) { wish.missed = true; }
         }
         if wish.missed { self.error = Some(tr(wish.partial)); }
         cx.notify();

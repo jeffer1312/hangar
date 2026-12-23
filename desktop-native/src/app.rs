@@ -186,7 +186,7 @@ pub(crate) use settings::{memory_dream, news_group_heading, news_kind_icon, news
 pub(crate) use plugins::{plugin_meta, plugin_name, plugin_switch, plugin_update_button, reopen_notice as plugins_reopen_notice,
     row_box as plugin_row_box, text_block as plugin_text_block};
 pub(crate) use accounts::{AgyTermsAction, AgyTermsStage, agy_terms_buttons, agy_terms_panel, CLIPROXY_INSTALL_ITEMS, CliproxyBrand, CliproxyItem, cliproxy_account_row, cliproxy_default_name, cliproxy_fast_field,
-    UsageBarView, UsageQuotaView, UsageRowView, usage_account_row_view, usage_filter_chip, usage_footer_summary, usage_group_header,
+    UsageBarView, UsageQuotaView, UsageRowView, usage_account_row_view, usage_filter_chip, usage_footer_summary, usage_group_header, usage_order_auto_button,
     cliproxy_install_item, cliproxy_name_preview, cliproxy_steps, cliproxy_update_available_banner, cliproxy_update_button,
     cliproxy_update_done_banner, cliproxy_update_running_banner, CliproxyCardView, cliproxy_adopt_button, cliproxy_adopt_done_banner,
     cliproxy_adopt_running_banner, cliproxy_card_note, cliproxy_card_view, cliproxy_connect_button, login_heading, target_row};
@@ -12334,6 +12334,10 @@ impl Hangar {
     /// "Mostrar no app" do modal de novidades: fecha o diálogo e aponta a peça com o balão do tour.
     /// Quando falta pré-condição (ex.: conversa legível para `TREE_ACTIONS`), avisa e mantém o modal aberto.
     pub(crate) fn show_news(&mut self, note: crate::tour::Note, window: &mut Window, cx: &mut Context<Self>) {
+        if note.anchor == crate::tour::anchors::ACCOUNT_ORDER && self.selected.is_none() {
+            window.push_notification(Notification::info(tr("tours_need_open")), cx);
+            return;
+        }
         if note.anchor == crate::tour::anchors::TREE_ACTIONS
             && (self.open_read_only() || !self.selected.as_ref().is_some_and(|s| s.readable()))
         {
@@ -12373,6 +12377,11 @@ impl Hangar {
         }
         if note.anchor == crate::tour::anchors::COSTS_WEEK || note.anchor == crate::tour::anchors::COSTS_WEEK_RENEWAL { self.open_costs(window, cx); }
         if note.anchor == crate::tour::anchors::COSTS_LIMIT_COMPARE { self.open_costs(window, cx); }
+        // O cartão abre de todo jeito; com uma conta só de cada agente não há ordem para apontar.
+        if note.anchor == crate::tour::anchors::ACCOUNT_ORDER {
+            if !self.accounts.card || self.accounts.card_top { self.toggle_usage_card(cx); }
+            if !self.session_accounts().loading && !self.can_order_accounts() { return; }
+        }
         // "Nova pasta" mora no diálogo da Nova sessão.
         if note.anchor == crate::tour::anchors::NEW_FOLDER && self.new_session.is_none() { self.open_new_session(None, window, cx); }
         // O botão "Central" só aparece na barra do topo quando a Central (Beta) está ligada e fora de convite.

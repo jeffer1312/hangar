@@ -3,13 +3,16 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { intlLocale, motivoCotaAntiga, motivoLoginIndisponivel, quotaFailureReason, resetsIn, type Credencial } from '@hangar/core';
 import { Icon } from '../ui/Icon';
 import { superficie } from '../theme/superficie';
+import { AccountOrderBadge, type AccountOrderPress } from '../features/accounts/AccountOrder';
 import { accountFolder } from './sessionAccountOptions';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = { label: string; context?: string | null; credential?: Credencial; path?: string; pct?: number | null;
-  full?: boolean; unconfirmed?: boolean; noLogin?: boolean; current?: boolean; disabled?: boolean; onPress?: () => void };
+  full?: boolean; unconfirmed?: boolean; noLogin?: boolean; current?: boolean; disabled?: boolean; onPress?: () => void;
+  /** Lugar na ordem do dono; 0 ou ausente = automático. */
+  place?: number; orderPress?: AccountOrderPress };
 
-export function SessionAccountCard({ label, context, credential, path, pct, full, unconfirmed, noLogin, current, disabled, onPress }: Props) {
+export function SessionAccountCard({ label, context, credential, path, pct, full, unconfirmed, noLogin, current, disabled, onPress, place, orderPress }: Props) {
   const { theme } = useUnistyles();
   const quota = credential?.cota;
   const windows = quota?.estado === 'lida' ? quota.janelas.filter(w => Number.isFinite(w.pct)) : [];
@@ -40,6 +43,7 @@ export function SessionAccountCard({ label, context, credential, path, pct, full
     <View style={styles.heading}>
       <View style={[styles.avatar, { backgroundColor: current ? theme.tokens.accent.dim : superficie(theme, 0.6) }]}>
         <Icon name="CircleUser" size={22} color={current ? theme.tokens.accent.base : theme.tokens.text.secondary} />
+        <AccountOrderBadge place={place ?? 0} />
       </View>
       <View style={styles.identity}>
         <Text style={styles.title}>{label}</Text>
@@ -73,8 +77,11 @@ export function SessionAccountCard({ label, context, credential, path, pct, full
     {loginReason ? <Text style={styles.warning}>{loginReason}</Text> : null}
   </>;
   const card = [styles.card, { backgroundColor: superficie(theme, 0.4) }, current && styles.active, (exhausted || noLogin) && !current && styles.exhausted];
-  return onPress ? <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityHint={[email, folder].filter(Boolean).join(', ')}
-    accessibilityValue={{ text: spoken }} accessibilityState={{ disabled: !!disabled }} disabled={disabled} onPress={onPress}
+  const hint = [email, folder, orderPress ? m.mobile_account_order_hint() : ''].filter(Boolean).join(', ');
+  // A conta que não pode receber a conversa ainda se ordena: com o toque longo, só o toque simples desliga.
+  return onPress || orderPress ? <Pressable {...orderPress} accessibilityRole={onPress ? 'button' : undefined} accessibilityLabel={label} accessibilityHint={hint}
+    accessibilityValue={{ text: [place ? m.mobile_account_order_place({ n: place }) : '', spoken].filter(Boolean).join(', ') }}
+    accessibilityState={{ disabled: !!disabled }} disabled={orderPress ? undefined : disabled} onPress={disabled ? undefined : onPress}
     style={({ pressed }) => [...card, pressed && styles.pressed]}>{body}</Pressable> : <View style={card}>{body}</View>;
 }
 

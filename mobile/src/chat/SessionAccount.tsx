@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { fetchSessionsForServer, formataErro, getCredentialsForServer, getEnginesForServer, listAccountTargets, setSessionAccount, setSessionEngineAccount, type Credencial, type Server } from '@hangar/core';
+import { fetchSessionsForServer, formataErro, getCredentialsForServer, getEnginesForServer, listAccountTargets, setSessionAccount, setSessionEngineAccount, orderedAccounts, withAccountOrder, type Credencial, type Server } from '@hangar/core';
 import { chatStore } from '../stores/chat';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
 import { sessionAccountLabel } from './sessionAccountLabel';
 import { accountOptions, isCurrentAccount, sessionCredential, type AccountSession, type SwitchTarget } from './sessionAccountOptions';
 import { SessionAccountCard } from './SessionAccountCard';
+import { AccountOrderMenu, accountOrderProvider, accountPlace, useSaveAccountOrder, type AccountOrderPress } from '../features/accounts/AccountOrder';
 import { ConversationTransfer, canTransferSession } from './ConversationTransfer';
 import { Icon } from '../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -208,6 +209,24 @@ export function SessionAccount({ serverId, name }: { serverId: string; name: str
       [{ text: m.comum_cancelar(), style: 'cancel', onPress: cancel }, { text: m.comum_confirmar(), onPress: () => { void execute(); } }],
       { cancelable: true, onDismiss: cancel });
   };
+  const [orderError, setOrderError] = useState('');
+  const saveOrder = useSaveAccountOrder(server, (provider, order) => setCatalog(prev => prev.credentials
+    ? { ...prev, credentials: withAccountOrder(prev.credentials, provider, order) } : prev), setOrderError);
+  const credentials = current.credentials ?? [];
+  // A troca entre contas ChatGPT do proxy não segue a ordem do dono.
+  const orderable = (id?: string) => {
+    const credential = session?.engine ? undefined : credentials.find(c => c.id === id);
+    const provider = accountOrderProvider(credential);
+    return credential && provider && credentials.filter(c => c.tipo === provider).length > 1 ? { credential, provider } : null;
+  };
+  const ordered = (id: string | undefined, title: string, card: (extra: { place?: number; orderPress?: AccountOrderPress }) => ReactElement) => {
+    const found = orderable(id);
+    return found ? <AccountOrderMenu key={id} order={orderedAccounts(credentials, found.provider)} id={found.credential.id} title={title}
+      onSave={order => saveOrder(found.provider, order)}>
+      {orderPress => card({ place: accountPlace(credentials, found.credential), orderPress })}
+    </AccountOrderMenu> : card({});
+  };
+  const currentLabel = noBinding ? m.cliproxy_no_bound_account() : activeTarget?.label || activeCredential?.apelido || activeCredential?.nome || label || m.native_invalid_response();
   const loading = <View style={styles.notice}><ActivityIndicator color={theme.tokens.text.muted} /><Text style={styles.text}>{m.comum_carregando()}</Text></View>;
   const failure = (text: string) => <View style={styles.notice}>
     <Text accessibilityRole="alert" style={styles.error}>{text}</Text>
@@ -217,8 +236,9 @@ export function SessionAccount({ serverId, name }: { serverId: string; name: str
   </View>;
   return <ScrollView style={styles.scroll} contentInsetAdjustmentBehavior="never" contentContainerStyle={[styles.content, { paddingBottom: theme.base.space[8] + insets.bottom }]}>
     {!ready ? loading : refused ? <Text accessibilityRole="alert" style={styles.error}>{m.chat_servidor_removido()}</Text> : <>
-      <SessionAccountCard current label={noBinding ? m.cliproxy_no_bound_account() : activeTarget?.label || activeCredential?.apelido || activeCredential?.nome || label || m.native_invalid_response()}
-        context={displayedSession?.engine ? label : null} credential={activeCredential} path={displayedSession?.conta?.replace(/^(claude|codex):/, '')} />
+      {ordered(activeCredential?.id, currentLabel, extra => <SessionAccountCard current label={currentLabel}
+        context={displayedSession?.engine ? label : null} credential={activeCredential} path={displayedSession?.conta?.replace(/^(claude|codex):/, '')} {...extra} />)}
+      {orderError ? <Text accessibilityRole="alert" style={styles.error}>{orderError}</Text> : null}
       {!session ? sessionError ? failure(sessionError) : listed ? <Text style={styles.error}>{m.chat_sessao_encerrada()}</Text> : bucket?.error ? failure(bucket.error) : loading
         : (session.provider === 'antigravity' || session.provider === 'codex' || session.provider === 'kimi') && session.guest_kind !== 'pair' && server
           ? canTransferSession(session)
@@ -238,9 +258,9 @@ export function SessionAccount({ serverId, name }: { serverId: string; name: str
                   {current.credentialsError ? failure(m.mobile_session_credentials_error({ erro: current.credentialsError })) : null}
                   {shownTargets.length === 0 ? current.credentialsError ? null : <Text style={styles.text}>{session.engine ? m.accounts_none() : m.conta_nenhuma_outra()}</Text>
                   : <Text accessibilityRole="header" style={styles.caption}>{m.mobile_account_order()}</Text>}
-                  {shownTargets.map(target => <SessionAccountCard key={target.path} label={target.label} credential={target.credential} path={target.path}
+                  {shownTargets.map(target => ordered(target.credential?.id, target.label, extra => <SessionAccountCard key={target.path} label={target.label} credential={target.credential} path={target.path}
                     pct={target.pct} full={target.full} unconfirmed={target.unconfirmed} noLogin={target.login === false}
-                    disabled={target.full || target.login === false || !idle || applying || confirming} onPress={() => requestSwitch(target)} />)}
+                    disabled={target.full || target.login === false || !idle || applying || confirming} onPress={() => requestSwitch(target)} {...extra} />))}
                 </>}
             {!session.engine && canTransferSession(session) && server && !current.loading
               ? <ConversationTransfer server={server} source={session} idle={idle} excludeSameHarness initialCredentials={current.credentials} />

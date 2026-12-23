@@ -620,7 +620,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   herdada) e a troca ao bater o limite; a conta escolhida, a retomada e a desligada da troca automática ficam de fora, e a
   sessão da bancada (`bench_env`) para no limite sem troca.
   [Decisão](#conta-claude-não-escolhida-vai-para-a-de-mais-folga-por-hora-até-o-reset-05122026).
-- **Conta Claude Pro só entra na escolha automática quando nenhuma outra está abaixo de 95%.** O plano sai do
+- **A ordem de contas do dono vence a escolha automática, por agente (Claude, Codex, Antigravity).** Vale na abertura sem
+  conta escolhida, inclusive a das sessões abertas por agentes, na sugestão da nova conversa e na troca ao bater o limite. Conta sem lugar
+  segue a escolha automática; a de 95% ou mais cede a vez; a pedida pelo nome vence a ordem; a desligada da troca automática nunca é destino,
+  nem na abertura do Codex. Mora em arquivo próprio, fora do `limit-switch.json`, e muda por
+  `/api/accounts/order` ou pela tool `account_order` do MCP. As telas mandam `config_dir: "default"` quando a pessoa escolhe a conta padrão do Antigravity e a ordem abriria outra.
+  [Decisão](#ordem-de-contas-escolhida-pelo-dono-23122026).
+- **Conta Claude Pro só entra na escolha automática quando nenhuma outra está abaixo de 95%, salvo com lugar na ordem do dono.** O plano sai do
   `subscriptionType` da credencial (ou do `organizationRateLimitTier` do `.claude.json`), no campo `plano` de `/api/cotas`, e vale na mesma ordem
   (`claude_row_priority`) e também nas tarefas de fundo: resumos da memória, sonho, `claude -p` e Assistente.
   Pedida pelo nome, ou sendo a única conta, a Pro segue valendo.
@@ -1562,6 +1568,25 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   A barra de progresso, a escrita no plano, a orquestrar e o bastão leem as duas pastas. Nome
   repetido vale o de `docs/planos/`, e o plano arquivado vai para `feitos/` da pasta onde estava.
   [Motivo](#pasta-de-planos-sem-o-nome-do-superpowers-18122026).
+
+## Ordem de contas escolhida pelo dono (23/12/2026)
+
+A conta que acabou de renovar ia para o fim da escolha automática (reset semanal distante), mas tinha um reset extra que
+vencia no dia seguinte. O dono queria gastá-la primeiro, e toda sessão aberta por agente caía em outra conta, trocada à mão.
+
+- Uma lista por agente, porque a conversa só troca de conta dentro do mesmo agente. Só as contas posicionadas têm lugar;
+  as demais seguem a regra de folga por hora. Posicionar uma conta na tela dá lugar também às que ficam acima dela.
+- O lugar entra em `hangar_quota_priority::Priority` depois de "abaixo de 95%" e antes do plano e da folga: a ordem não
+  segura uma conta esgotada, e uma Pro posicionada vale como as outras.
+- Arquivo próprio porque os apps regravam o `limit-switch.json` inteiro: um app antigo apagaria a ordem.
+- As linhas de `/api/cotas` e `/api/credenciais` levam `pin`; as de `/api/codex-contas` e `/api/antigravity-contas` levam
+  `suggested` na conta que a ordem abriria, para a tela de criação não repetir a regra.
+- A cota do Antigravity sai de um arquivo que sobrevive ao login: a conta que o `agy` diz estar fora é pulada na sugestão e na
+  abertura. A conferência na abertura pode levar até 20 s com o resultado fora do cache de 1 min.
+- A ordem só atua com cota lida: sem leitura, a conta posicionada é pulada, e a tool `account_order` do MCP devolve o nome dela em `quota_unread`.
+- O Antigravity com terminal só abre a conta padrão; a ordem dele vale para a sessão sem terminal, e na troca por limite
+  só a conta padrão é considerada.
+- Mudança de comportamento: a conta Codex desligada da troca automática deixou de ser destino na abertura, mesmo com a atual esgotada.
 
 ## No servidor, um item ilegível sai sozinho (22/12/2026)
 

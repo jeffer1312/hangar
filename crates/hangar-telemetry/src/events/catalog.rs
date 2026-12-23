@@ -228,7 +228,7 @@ pub const SERVER_CODES: &[&str] = &[
 /// Os `code = "…"` dos `tracing::warn!`/`error!` dos crates: só eles saem em `server_warn`, nunca a mensagem.
 pub const WARN_CODES: &[&str] = &[
     "bench_available_failed", "bench_bind_failed", "bench_restoration_timeout",
-    "access_line_body_unreadable", "account_reconcile_warning", "account_release_kill_failed",
+    "access_line_body_unreadable", "account_order_unavailable", "account_order_unreadable", "account_reconcile_warning", "account_release_kill_failed",
     "account_release_moved", "account_release_mux", "account_unlock_failed", "account_usage_task_failed",
     "agy_account_check_failed", "agy_cli_home_failed", "agy_cli_home_not_removed", "agy_footer_unreadable", "agy_hooks_after_login_failed", "agy_live_task_failed",
     "agy_models_failed", "agy_parent_unreadable", "agy_persona_failed", "agy_persona_truncated",
@@ -411,7 +411,7 @@ pub const WARN_CODES: &[&str] = &[
     "status_funnel_unread", "status_own_user_unread", "status_peer_version_unread", "status_sample_missed", "status_spec_unreadable",
     "steer_receipt", "stop_intent_life_unreadable", "stop_intent_not_removed", "stop_intent_unwritable",
     "stop_intent_update_seen_unwritable", "stop_intent_without_server", "stop_signal_unavailable",
-    "submit_enter_repeated", "suggestion_limit_switch_config_unreadable", "systemd_notify_failed", "systemd_scope_refused", "systemd_watchdog_diary_busy",
+    "submit_enter_repeated", "suggestion_limit_switch_config_unreadable", "suggestion_quota_read_failed", "systemd_notify_failed", "systemd_scope_refused", "systemd_watchdog_diary_busy",
     "systemd_watchdog_diary_failed", "systemd_watchdog_late", "systemd_watchdog_send_failed",
     "systemd_watchdog_withheld", "telemetry_diary_write_failed", "telemetry_disk_failed", "telemetry_owner_unsaved",
     "telemetry_save_failed", "telemetry_spec_unreadable", "telemetry_task_failed", "telemetry_turn_facts_failed",
@@ -503,7 +503,7 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/archive-por-cwd", "archive_por_cwd"), ("/api/archive/recent", "archive.recent"),
     ("/api/atualizacao", "atualizacao"), ("/api/atualizacao/dev-mode", "atualizacao.dev_mode"),
     ("/api/atualizacao/iniciar", "atualizacao.iniciar"), ("/api/atualizacao/reiniciar", "atualizacao.reiniciar"),
-    ("/api/auto-report", "auto_report"), ("/api/browser-host", "browser_host"),
+    ("/api/accounts/order", "accounts.order"), ("/api/auto-report", "auto_report"), ("/api/browser-host", "browser_host"),
     ("/api/claude-configs", "claude_configs"), ("/api/claude/customizations", "claude.customizations"),
     ("/api/claude/defaults", "claude.defaults"), ("/api/codex-contas", "codex_contas"),
     ("/api/computer-control", "computer_control"), ("/api/config", "config"),
