@@ -76,8 +76,8 @@ const styles = StyleSheet.create((theme) => ({
   page: { alignItems: 'center', backgroundColor: '#fff6e5' },
   pageTitle: { fontSize: theme.base.text.xl, lineHeight: 28, fontWeight: theme.base.weight.bold, color: '#2b1038' },
   flags: { flexDirection: 'row', gap: theme.base.space[2] },
-  flag: { width: 22, height: 22, borderBottomLeftRadius: 11, borderBottomRightRadius: 11 },
-  line: { width: '70%', height: 5, borderRadius: 3, backgroundColor: '#2b1038' },
+  flag: { width: 22, height: 22, borderBottomLeftRadius: theme.base.radius.full, borderBottomRightRadius: theme.base.radius.full },
+  line: { width: '70%', height: 5, borderRadius: theme.base.radius.full, backgroundColor: '#2b1038' },
   short: { width: '45%' },
   fill: { flex: 1, minWidth: 0 },
 }));
