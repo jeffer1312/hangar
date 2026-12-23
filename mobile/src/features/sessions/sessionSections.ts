@@ -54,7 +54,8 @@ const rowKey = (r: AggSession) => pickKey(r.serverId, r.name);
 /** Linha de filha recolhida em "Ocultas" pela opção do Beta. Só deste aparelho: o servidor não sabe dela. */
 type ListRow = AggSession & { hiddenAsChild?: boolean };
 const isListed = (r: AggSession) => r.state !== 'dead' || isFallenSession(r);
-const childrenHidden = new WeakMap<readonly AggSession[], { idents: ReadonlyMap<string, string>; rows: AggSession[] }>();
+// Por mapa também: cada tela montada tem o seu, e com um só elas se refazem sem fim.
+const childrenHidden = new WeakMap<readonly AggSession[], WeakMap<ReadonlyMap<string, string>, AggSession[]>>();
 // Por linha: a mesma filha devolve a mesma cópia, e o `memo` da linha continua valendo entre atualizações.
 const hiddenChild = new WeakMap<AggSession, ListRow>();
 function asHiddenChild(r: AggSession): ListRow {
@@ -68,14 +69,15 @@ function asHiddenChild(r: AggSession): ListRow {
  *  Memoizado: serve dentro de um seletor do store. */
 export function hideLinkedChildren(rows: AggSession[], on: boolean, idents: ReadonlyMap<string, string> = NO_IDENTITIES): AggSession[] {
   if (!on) return rows;
-  const known = childrenHidden.get(rows);
-  if (known?.idents === idents) return known.rows;
+  const byIdents = childrenHidden.get(rows) ?? new WeakMap<ReadonlyMap<string, string>, AggSession[]>();
+  const known = byIdents.get(idents);
+  if (known) return known;
   const shown = new Set(rows.filter(isListed).flatMap((r) => [rowKey(r), pickKey(idents.get(r.serverId) ?? r.serverId, r.name)]));
   const isChild = (r: AggSession) => !!r.linked_by && !waitsForUser(r) && !r.owner_ask
     && shown.has(r.linked_by.includes('::') ? r.linked_by : pickKey(r.serverId, r.linked_by));
   const marked = rows.map((r) => (isChild(r) ? asHiddenChild(r) : r));
   const out = marked.some((r, i) => r !== rows[i]) ? marked : rows;
-  childrenHidden.set(rows, { idents, rows: out });
+  childrenHidden.set(rows, byIdents.set(idents, out));
   return out;
 }
 

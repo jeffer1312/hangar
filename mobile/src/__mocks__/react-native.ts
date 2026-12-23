@@ -59,6 +59,7 @@ export const Dimensions = {
 };
 export const Appearance = { setColorScheme: (_s: 'light' | 'dark' | 'unspecified') => {} };
 export const AccessibilityInfo = {
+  isScreenReaderEnabled: () => Promise.resolve(false),
   isReduceTransparencyEnabled: () => Promise.resolve(false),
   addEventListener: () => ({ remove: () => {} }),
   announceForAccessibility: () => {},
