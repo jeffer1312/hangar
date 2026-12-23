@@ -2398,13 +2398,27 @@ Decisão:
 
 ## Nova coordenação (Beta): filtro O(1) e pílula flutuante no Desktop e Expo (20/12/2026)
 
-- **Filtro puramente local O(1) por evento:** com o Beta ligado e "Mostrar tudo na conversa" desligado na sessão, oculta `user_msg` de filha ligada (`[de: <filha>] [filha]`, `[de: <filha>] [filha-recado]` e recados diretos sem etiqueta `[de: <filha>]` cujo remetente está no conjunto de filhas conhecidas da sessão) e `assistant_msg` iniciado por `[coord-interno]` ou `[coord-update]` (`conversation.rs`, `packages/core/src/coordination.ts`). Não faz classificação retroativa de turno (que esconderia respostas ao dono quando `[de:]` entra no meio via `gentle()`/`turn/steer`) e mantém `incremental == build`. Prévia ao vivo segura a exibição apenas enquanto o início coincide com prefixo incompleto de `[coord-interno]` ou `[coord-update]`.
+- **Filtro puramente local O(1) por evento:** com o Beta ligado e "Mostrar tudo na conversa" desligado na sessão, oculta `user_msg` de filha ligada (`[de: <filha>] [filha]`, `[de: <filha>] [filha-recado]` e recados diretos sem etiqueta `[de: <filha>]` cujo remetente está no conjunto de filhas conhecidas da sessão) e `assistant_msg` iniciado por `[coord-interno]` ou `[coord-update]` (`conversation.rs`, `packages/core/src/coordination.ts`). A única classificação por turno é a do [texto do meio de um turno automático](#texto-do-meio-de-um-turno-automático-vai-para-o-painel-23122026); a resposta final sem marcador nunca some. Mantém `incremental == build`. Prévia ao vivo segura a exibição apenas enquanto o início coincide com prefixo incompleto de `[coord-interno]` ou `[coord-update]`.
 - **`[coord-interno]` some mesmo com o Beta desligado (22/12/2026).** A conferência automática do servidor, que [já saiu](superado.md#conferência-automática-da-sessão-parada-22122026), pedia `[coord-interno] conferido` às sessões, e as conversas gravadas ainda a trazem: com o Beta desligado a linha aparecia para o dono sem painel que a explicasse. Fora do Beta, desktop e Expo ocultam só esse prefixo, na conversa, na prévia ao vivo e no resumo da sessão, que segue com a resposta anterior. "Mostrar tudo na conversa" continua mostrando.
 - **Pílula flutuante e painel largo com abas (atualizado em 21/12/2026):** no desktop (`desktop-native/src/app/coordination_float.rs`), pílula no canto inferior esquerdo (`left: 16 px`, `54 px` com `MessageRail`, `bottom: 10 px`) abrindo painel para cima até `860×580 px` (Proposta B aprovada pelo dono, com abas **Atualizações**, **Recados**, **Todas** e cada filha sem truncamento prematuro; boletins `[coord-update]` renderizados em Markdown selecionável e selos `Recado`/`Retorno` na linha do tempo), com reserva para `jump-latest` (`+46 px`) e desvio/minimização do plugin flutuante externo (`ext_float`); no Expo (`mobile/src/chat/CoordinationFloat.tsx`), pílula a `24 pt` da esquerda abrindo folha inferior até `86%` com as mesmas abas e Markdown nativo. Absorve a faixa `linked_children` / `LinkedChildren` para relações pai-filha mantendo pares horizontais e grupos mistos.
 - **Avisos automáticos na aba Avisos (22/12/2026, escolha do dono):** com o filtro ligado, todo `[painel: …]` e todo `The X plugin sent a message:` sai da conversa para a aba **Avisos**, também em sessão sem filhas (a pílula conta só os avisos). `[grupo: <filha conhecida>]` vai para **Recados**; de outra sessão, e `[de fora: …]`, ficam na conversa. Aba própria porque os avisos são centenas e esconderiam os boletins. O agente recebe tudo igual.
 - **Mensagem escondida não parte o grupo de ferramentas:** ela não chega ao `flush_run` nem move a `frontier` do incremental. Antes, chamadas vizinhas na tela viravam uma linha "Rodou 1 comando" cada.
 - **Tamanho do painel no desktop:** arrastado pelas bordas de cima e da direita ou pelo canto, gravado em `appearance.coord_panel_size`. A janela menor encolhe o painel sem apagar a escolha, e só a medida puxada é gravada. O arrasto ouve o mouse na janela toda, porque o painel cobre a raiz.
 - **Faixa de mod que não desenha nada** (nulo, texto em branco, caixa sem borda nem fundo) não segura a barra do rodapé: `shown_band` devolve `None`.
+
+## Texto do meio de um turno automático vai para o painel (23/12/2026)
+
+- **Caso.** A coordenadora abria a resposta a uma filha com uma frase solta ("A sessão está trabalhando…"), chamava comandos e
+  fechava com `[coord-interno]`. Só a última saía da conversa.
+- **O que sai.** Com o filtro ligado, a fala seguida de outra chamada e de outra fala, num turno aberto por filha, vigia ou plugin, vai para o
+  painel como nota interna (`conversation/mid_turn.rs` no desktop, `midTurn` no core). As linhas de comando continuam na conversa.
+- **O que fica.** A última fala do turno, quando sem marcador, mesmo com uma chamada depois dela; e a fala que antecede `notify_owner`,
+  pergunta, página ou `request_secret`. São para o dono. Depois de uma pergunta, o turno passa a ser dele.
+- **Turno do dono não muda.** O recado que chega sem o agente ter fechado o turno com uma fala entrou no meio dele (`gentle()`, `turn/steer`),
+  e o turno segue sendo do dono. Mensagem do dono no meio de um turno automático o torna dele. Começo de conversa cortado conta como do dono.
+- **Outro recado no meio do turno automático** (coordenadora com muitas filhas) não o fecha: as falas à espera continuam à espera.
+- **Turno em curso.** A última fala e a prévia ao vivo esperam no painel; quando o turno acaba, a fala volta à conversa. O incremental
+  refaz só do trecho dela em diante (`turn_over`).
 
 ## Balão do tour no Expo só com a peça à vista (22/12/2026)
 

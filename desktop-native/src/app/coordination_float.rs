@@ -516,7 +516,8 @@ impl Hangar {
         !self.coord_float.show_all.contains(&key)
     }
 
-    /// Oculta a prévia ao vivo enquanto começa com `[coord-interno]` / `[coord-update]` ou prefixo incompleto.
+    /// Oculta a prévia ao vivo enquanto começa com `[coord-interno]` / `[coord-update]` ou prefixo incompleto, e a de um
+    /// turno aberto por aviso automático, que pode ser do meio dele.
     pub(super) fn preview_hidden_by_coord(&self) -> bool {
         if self.shows_internal_replies() {
             return false;
@@ -524,7 +525,8 @@ impl Hangar {
         let text = &self.visible_preview.text;
         is_internal_coord_reply(text)
             || needs_coord_prefix_buffer(text)
-            || (self.should_filter_child_chatter() && is_coord_only_reply(text))
+            || (self.should_filter_child_chatter()
+                && (is_coord_only_reply(text) || self.chat.state.state == "working" && self.conversation.automatic_turn()))
     }
 
     /// Fecha o painel flutuante pelo Esc; devolve `true` se estava aberto.
@@ -734,7 +736,7 @@ impl Hangar {
                     }
                     continue;
                 }
-                if let Some(clean) = strip_internal_coord_prefix(text) {
+                if let Some(clean) = strip_internal_coord_prefix(text).or_else(|| self.conversation.is_mid_turn(ev_idx).then_some(text)) {
                     hidden_count += 1;
                     if need_items {
                         items.push(FeedItem {
@@ -1030,9 +1032,11 @@ impl Hangar {
         let preview_text = &self.chat.preview.text;
         let streaming_internal = active_tab == CoordTab::All
             && self.preview_hidden_by_coord()
-            && is_internal_coord_reply(preview_text);
+            && !preview_text.trim().is_empty()
+            && !is_update_coord_reply(preview_text)
+            && !needs_coord_prefix_buffer(preview_text);
         let streaming_body = streaming_internal
-            .then(|| strip_internal_coord_prefix(preview_text).unwrap_or("").to_owned());
+            .then(|| strip_internal_coord_prefix(preview_text).unwrap_or(preview_text).to_owned());
 
         let streaming_update = active_tab == CoordTab::Updates
             && self.preview_hidden_by_coord()

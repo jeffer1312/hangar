@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use hangar_machine_move::git;
 use hangar_machine_move::mode;
+use hangar_workspace::irreplaceable;
 use serde_json::{Value, json};
 
 use super::outgoing::{Origin, Remote, Target, PeerTarget};
@@ -86,31 +87,32 @@ pub(crate) async fn check(st: &Arc<AppState>, runtime: &Arc<RuntimeRegistry>, na
     Ok(Checked { origin, url, branch, spec, row })
 }
 
-/// Os que não se refazem sozinhos depois de apagados: segredo e banco local.
-fn irreplaceable(path: &str) -> bool {
-    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-    name.starts_with(".env") || [".db", ".sqlite", ".sqlite3", ".pem", ".key"].iter().any(|ext| name.ends_with(ext))
-}
+/// Pastas que se refazem por comando: o `.pem` ou o `.env` de dentro veio do pacote.
+const REBUILT: [&str; 5] = ["node_modules", "target", "dist", ".venv", "venv"];
 
-/// Tamanho com teto de entradas: `node_modules` não segura a prévia.
-fn size(path: &Path) -> u64 {
+/// O tamanho, com teto de entradas (`node_modules` não segura a prévia), e se há algo que não se refaz lá, ele ou o de dentro.
+fn measure(path: &Path) -> (u64, bool) {
     // ponytail: até 20 mil entradas por item ignorado; acima disso o número sai menor que o real.
     let mut left = 20_000u32;
-    let mut stack = vec![path.to_path_buf()];
-    let mut total = 0;
-    while let Some(next) = stack.pop() {
-        if left == 0 { break; }
+    let mut stack = vec![(path.to_path_buf(), false)];
+    let (mut total, mut keep) = (0, false);
+    while let Some((next, mut rebuilt)) = stack.pop() {
+        // Pasta que não coube na conta: sem prova de que se refaz, ela aparece.
+        if left == 0 { keep |= !rebuilt || stack.iter().any(|(_, rebuilt)| !rebuilt); break; }
         left -= 1;
+        let name = next.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+        rebuilt |= REBUILT.contains(&name.as_ref());
+        keep |= !rebuilt && irreplaceable(&name);
         let Ok(meta) = std::fs::symlink_metadata(&next) else { continue };
         if meta.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(&next) { stack.extend(entries.flatten().map(|e| e.path())); }
+            if let Ok(entries) = std::fs::read_dir(&next) { stack.extend(entries.flatten().map(|e| (e.path(), rebuilt))); }
         } else { total += meta.len(); }
     }
-    total
+    (total, keep)
 }
 
-/// `ignored` leva o tamanho só quando a pasta fica aqui (`sized`); a apagada lista só os caminhos.
-struct Numbers { local_commits: u64, changed: usize, staged: usize, untracked: usize, ignored: Vec<(String, u64)>, bytes: Result<u64, OpenError> }
+/// `ignored`: caminho, tamanho e se não se refaz lá. Só a pasta que fica aqui (`sized`) é medida por dentro.
+struct Numbers { local_commits: u64, changed: usize, staged: usize, untracked: usize, ignored: Vec<(String, u64, bool)>, bytes: Result<u64, OpenError> }
 
 /// Depois do `check` que já passou.
 fn numbers(home: &Path, git_cwd: &str, sized: bool) -> Numbers {
@@ -118,7 +120,10 @@ fn numbers(home: &Path, git_cwd: &str, sized: bool) -> Numbers {
     let count = |args: &[&str]| git_out(dir, args).map_or(0, |out| out.split('\0').filter(|s| !s.is_empty()).count());
     let local_commits = git_out(dir, &["rev-list", "--count", "HEAD", "--not", "--remotes=origin"]).and_then(|s| s.trim().parse().ok()).unwrap_or(0);
     let ignored = git_out(dir, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).unwrap_or_default()
-        .split('\0').filter(|s| !s.is_empty()).map(|p| (p.to_owned(), if sized { size(&dir.join(p)) } else { 0 })).collect();
+        .split('\0').filter(|s| !s.is_empty()).map(|p| {
+            let (bytes, keep) = if sized { measure(&dir.join(p)) } else { (0, irreplaceable(p)) };
+            (p.to_owned(), bytes, keep)
+        }).collect();
     // O tamanho de verdade é o do bundle (a estimativa pelos objetos soltos não conta a compressão do pacote, e o
     // teto recusa por ele): montado numa pasta à parte e apagado.
     // Id próprio: a ref do pacote é do repositório, e outra worktree dele pode montar a dela ao mesmo tempo.
@@ -183,10 +188,10 @@ async fn preview(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> 
     let cwd_there = there["cwd"].as_str().unwrap_or_default().to_owned();
     let conversation = mode::mode(checked.origin.provider, Path::new(&checked.spec.cwd), Path::new(&cwd_there));
     let deleted = checked.origin.managed_worktree;
-    let mut ignored: Vec<(String, u64)> = numbers.ignored.clone();
-    ignored.sort_by_key(|(path, _)| !irreplaceable(path));
+    let mut ignored = numbers.ignored.clone();
+    ignored.sort_by_key(|(_, _, keep)| !keep);
     let mut warnings = Vec::new();
-    let lost: Vec<&str> = ignored.iter().map(|(p, _)| p.as_str()).filter(|p| irreplaceable(p)).collect();
+    let lost: Vec<&str> = ignored.iter().filter(|(_, _, keep)| *keep).map(|(p, _, _)| p.as_str()).collect();
     if deleted && !lost.is_empty() {
         warnings.push(json!({"code": "machine_move_ignored_lost", "detail": format!("apagados aqui e sem cópia lá: {}", lost.join(", "))}));
     }
@@ -207,8 +212,8 @@ async fn preview(st: &Arc<AppState>, name: &str, machine: &str, agent: bool) -> 
         "machine": machine, "ok": true, "branch": checked.branch, "local_commits": numbers.local_commits, "changed": numbers.changed,
         "staged": numbers.staged, "untracked": numbers.untracked, "bytes": bytes, "conversation": conversation,
         "route": st.peers.upload_route(machine).await, "cwd_there": cwd_there, "clone": there["repo"]["clone_dir"].is_string(),
-        "ignored_deleted": if deleted { ignored.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>() } else { Vec::new() },
-        "ignored_left": if deleted { Vec::new() } else { ignored.iter().map(|(p, b)| json!({"path": p, "bytes": b})).collect::<Vec<_>>() },
+        "ignored_deleted": if deleted { ignored.iter().map(|(p, _, _)| p.clone()).collect::<Vec<_>>() } else { Vec::new() },
+        "ignored_left": if deleted { Vec::new() } else { ignored.iter().map(|(p, b, keep)| json!({"path": p, "bytes": b, "keep": keep})).collect::<Vec<_>>() },
         "warnings": warnings,
     })
 }
@@ -267,6 +272,19 @@ mod tests {
     fn secrets_and_local_databases_are_the_ignored_files_that_do_not_come_back() {
         for lost in [".env", ".env.local", "data/app.db", "dev.sqlite3", "certs/server.key"] { assert!(irreplaceable(lost), "{lost}"); }
         for back in ["node_modules/", "target/", "dist/", ".venv/"] { assert!(!irreplaceable(back), "{back}"); }
+    }
+
+    #[test]
+    fn an_ignored_folder_with_a_local_database_does_not_come_back_either() {
+        let (base, a) = repo();
+        std::fs::write(a.join(".gitignore"), "data/\nnode_modules/\ncache/\n").unwrap();
+        for file in ["data/app.db", "node_modules/pkg/test.pem", "cache/x.bin"] {
+            std::fs::create_dir_all(a.join(file).parent().unwrap()).unwrap();
+            std::fs::write(a.join(file), "x").unwrap();
+        }
+        let ignored = numbers(&base.path().join("home"), &a.to_string_lossy(), true).ignored;
+        let keep = |path: &str| ignored.iter().find(|(p, _, _)| p == path).map(|(_, _, keep)| *keep);
+        assert_eq!((keep("data/"), keep("node_modules/"), keep("cache/")), (Some(true), Some(false), Some(false)), "{ignored:?}");
     }
 
     #[test]
