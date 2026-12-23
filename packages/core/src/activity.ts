@@ -56,11 +56,14 @@ function readableAgentPrompt(value: unknown): string | undefined {
   return typeof value === 'string' && !/^gAAAA[A-Za-z0-9_-]{40,}={0,2}$/.test(value) ? value : undefined;
 }
 
+/** Chamada feita de dentro de um script do Code Mode: `repl_` nas versões antigas do Claude Code, `toolu_cc_` nas de hoje. */
+const isScriptCall = (id: string) => id.startsWith('repl_') || id.startsWith('toolu_cc_');
+
 /** Folga entre a hora da chamada e a do registro do subagente dela. */
 const LAUNCH_SLACK_S = 30;
 
 /** A identidade explícita vence o prompt; caminhos Codex nunca são tratados como UUIDs. Pelo prompt, o subagente que já
- *  existia na hora da chamada é de outra execução. */
+ *  existia na hora da chamada é de outra execução; a chamada de script só é gravada no fim dele, e a hora não serve. */
 export function matchAgentSubagent(subs: readonly SubagentRun[], agent: Pick<AgentRun, 'id' | 'prompt' | 'agentId' | 'agentPath' | 'ts'>, ids?: Map<string, string>): SubagentRun | undefined {
   const id = agent.agentId ?? ids?.get(agent.id);
   if (id) return subs.find(sub => sub.agentId === id);
@@ -68,7 +71,8 @@ export function matchAgentSubagent(subs: readonly SubagentRun[], agent: Pick<Age
   const normalize = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
   const full = normalize(agent.prompt ?? '');
   if (!full) return undefined;
-  const earlier = (sub: SubagentRun) => agent.ts !== undefined && Date.parse(sub.startedAt) / 1000 < agent.ts - LAUNCH_SLACK_S;
+  const launchedAt = isScriptCall(agent.id) ? undefined : agent.ts;
+  const earlier = (sub: SubagentRun) => launchedAt !== undefined && Date.parse(sub.startedAt) / 1000 < launchedAt - LAUNCH_SLACK_S;
   const only = (test: (prompt: string) => boolean) => {
     const found = subs.filter(sub => sub.prompt && test(normalize(sub.prompt)) && !earlier(sub));
     return found.length === 1 ? found[0] : undefined;

@@ -266,7 +266,9 @@ fn match_key<'a>(subs: &'a [SubRun], full: &str, launched: Option<f64>) -> Optio
 fn match_agent<'a>(subs: &'a [SubRun], agent: &AgentRun) -> Option<&'a SubRun> {
     if let Some(id) = &agent.agent_id { return subs.iter().find(|sub| &sub.agent_id == id); }
     if let Some(path) = &agent.agent_path { return subs.iter().find(|sub| sub.agent_path.as_ref() == Some(path)); }
-    agent.prompt_key.as_deref().and_then(|key| match_key(subs, key, agent.started_at))
+    // A chamada de script só é gravada no fim dele: a hora dela não separa execuções.
+    let launched = agent.started_at.filter(|_| !crate::conversation::is_script_call(&agent.id));
+    agent.prompt_key.as_deref().and_then(|key| match_key(subs, key, launched))
 }
 
 fn agent_running(agent: &AgentRun, agents: &[AgentRun], subs: &[SubRun], now: f64) -> bool {
@@ -2633,6 +2635,7 @@ mod tests {
         let launched = |at: f64| AgentRun { started_at: Some(at), ..parent("t1", "tarefa um", None, true) };
         assert!(super::match_agent(&old, &launched(99.)).is_some());
         assert_eq!(super::match_agent(&old, &launched(500.)), None);
+        assert!(super::match_agent(&old, &AgentRun { id: "toolu_cc_1".into(), ..launched(500.) }).is_some());
         assert_eq!(match_sub(&subs, Some("nada")), None);
         assert_eq!(match_sub(&subs, None), None);
     }
